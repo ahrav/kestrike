@@ -500,7 +500,7 @@ impl AdmittedDir {
         &self.0
     }
 
-    /// The cell's admission under this guard, held to the directory its lock holds ([`admitted_held`]) and to the guarded directory: the run is refused with [`GUARDED_ELSEWHERE`] unless the admission's lock holds the directory the guard was taken on, by that directory's numbers. The guard was taken by the state directory's name and the lock is taken by the name again, and the two can differ. The refusal comes behind the admission: where another directory took the name between the guard and the admission, the cell's admission has by then taken that directory's owner lock and probed under it, since it takes its lock by the name alone.
+    /// The cell's admission under this guard, held to the directory its lock holds ([`admitted_held`]) and to the guarded directory: the run is refused with [`GUARDED_ELSEWHERE`] unless the admission's lock holds the directory the guard was taken on, by that directory's numbers. The guard was taken by the state directory's name and the lock is taken by the name again, and the two can differ. The lock is compared inside the admission's probe, ahead of `probe` itself: the cell's admission runs its probe under the owner lock and ahead of every change it makes in the directory, so under a lock on another directory the device is not read, no input is checked and no identity is claimed there. Where another directory took the name between the guard and the admission, only the lock file `bind.lock`, which the cell's acquisition of its lock by the name creates, can still stay in that directory. The lock is compared once more behind the admission, so an admission that returned without a call of its probe is refused as well.
     pub(super) fn admitting(
         self,
         base: &Base,
@@ -509,8 +509,22 @@ impl AdmittedDir {
     ) -> Result<(Self, Admitted), String> {
         // The guard's numbers are read once: an unread guard and an unread lock each refuse, and two reads that both fail do not compare equal.
         let guarded = self.identity();
-        let admitted = admitted_held(base, owner, probe)?;
-        match guarded.is_some() && identity(&admitted.lock) == guarded {
+        let here = |lock: &OwnerLock| guarded.is_some() && identity(lock) == guarded;
+        // The cell's admission words a probe's refusal as the device's, so the refusal of a lock on another directory is kept here and not read from the admission's words.
+        let elsewhere = std::cell::Cell::new(false);
+        let held = |lock: &OwnerLock| match here(lock) {
+            true => probe(lock),
+            false => {
+                elsewhere.set(true);
+                Err(GUARDED_ELSEWHERE.to_owned())
+            }
+        };
+        let admitted = admitted_held(base, owner, held);
+        if elsewhere.get() {
+            return Err(GUARDED_ELSEWHERE.to_owned());
+        }
+        let admitted = admitted?;
+        match here(&admitted.lock) {
             true => Ok((self, admitted)),
             false => Err(GUARDED_ELSEWHERE.to_owned()),
         }

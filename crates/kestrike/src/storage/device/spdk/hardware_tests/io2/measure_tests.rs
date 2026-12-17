@@ -1319,32 +1319,105 @@ fn a_second_run_is_refused_by_the_guard_with_no_owner_lock_taken() {
     assert!(again.is_ok(), "behind the first run's end");
 }
 
-/// The admission's lock is held to the directory the run's guard was taken on. An admission under a guard that was taken on another directory than the one the admission's lock holds is refused; under the guard of the state directory itself the run enters, with the guard and the lock on one directory by their numbers.
+/// The admission's lock is held to the directory the run's guard was taken on, inside the admission's probe. An admission under a guard that was taken on another directory than the one the admission's lock holds is refused with its probe never called: the device is not read, the guard's directory stays empty, and the lock's directory holds no identity record and no entry but the lock file that the acquisition by name made. So a run of another cycle, which a claim of the refused run would keep out, is admitted there under the guard of the state directory itself, with the guard and the lock on one directory by their numbers.
 #[test]
 fn the_admission_s_lock_is_held_to_the_directory_the_guard_was_taken_on() {
+    use super::super::cell::record::IDENTITY;
     use super::measure::GUARDED_ELSEWHERE;
     let (state, other) = (Dir::new(), Dir::new());
     let inputs = inputs(state.path(), false);
     let (base, user) = (inputs.base(), owner(state.path()));
+    let probes = Cell::new(0u32);
+    let probe = |_: &OwnerLock| {
+        probes.set(probes.get() + 1);
+        Ok(probed(&inputs))
+    };
     let elsewhere = AdmittedDir::at(other.path()).expect("a guard on another directory");
-    let refused = elsewhere.admitting(&base, user, |_| Ok(probed(&inputs)));
+    let refused = elsewhere.admitting(&base, user, probe);
     assert_eq!(refused.map(|_| ()), Err(GUARDED_ELSEWHERE.to_owned()));
+    assert_eq!(probes.get(), 0, "the probe is not called");
     assert_eq!(std::fs::read_dir(other.path()).unwrap().count(), 0);
+    assert!(
+        !state.path().join(IDENTITY).exists(),
+        "no identity is claimed in the lock's directory"
+    );
+    let left = entries(state.path());
+    let left: Vec<_> = left.iter().map(|(name, ..)| name.as_path()).collect();
+    assert_eq!(left, [Path::new("bind.lock")], "the lock file alone");
 
     // The refused admission released its owner lock; a child process of another case can hold a copy of it for a moment.
+    let later = Inputs {
+        cycle: inputs.cycle + 1,
+        ..inputs.clone()
+    };
+    let later = later.base();
     let asked = std::time::Instant::now();
     let guarded = || AdmittedDir::at(state.path()).expect("the guard");
-    let mut entry = guarded().admitting(&base, user, |_| Ok(probed(&inputs)));
+    let mut entry = guarded().admitting(&later, user, probe);
     while entry
         .as_ref()
         .is_err_and(|held| held.contains("the owner lock"))
         && asked.elapsed() < std::time::Duration::from_secs(10)
     {
-        entry = guarded().admitting(&base, user, |_| Ok(probed(&inputs)));
+        entry = guarded().admitting(&later, user, probe);
     }
-    let (guard, admitted) = entry.expect("the run enters under its directory's guard");
+    let (guard, admitted) =
+        entry.expect("a run of another cycle enters under its directory's guard");
+    assert_eq!(probes.get(), 1, "the admitted run's probe");
     assert!(guard.identity().is_some());
     assert_eq!(identity(&admitted.lock), guard.identity());
+}
+
+/// The hold inside the admission's probe also keeps an input that stands in a directory the state path is led to behind the run's earlier check of its inputs and ahead of its entry. The state path goes through a link above the state directory, and the workload stands at the claim mark's name of another directory, so the earlier check, which reads the inputs against the directory the path leads to then, passes. The link is then pointed at that other directory's parent, so the run's guard and its owner lock are both taken on the directory that holds the input, where the cell's admission would remove the entry at the mark's name as a stale mark. The run is refused by the input's variable with the device unread; the input is the entry it was, by its device and inode numbers, its one link and its bytes, and no identity is claimed there.
+#[test]
+fn an_input_in_the_directory_the_state_path_is_led_to_ahead_of_the_entry_stays_the_entry_it_was() {
+    use super::super::cell::record::IDENTITY;
+    use std::os::unix::fs::{MetadataExt, PermissionsExt, symlink};
+    let root = Dir::new();
+    let private = |path: &Path| {
+        std::fs::create_dir_all(path).unwrap();
+        std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o700)).unwrap();
+    };
+    let (first, second) = (root.path().join("first"), root.path().join("second"));
+    private(&first.join("state"));
+    private(&second.join("state"));
+    let above = root.path().join("above");
+    symlink(&first, &above).unwrap();
+    let mark = second.join("state").join("cell-identity.tmp");
+    std::fs::write(&mark, "an operator's input\n").unwrap();
+    let given = Inputs {
+        workload: mark.clone(),
+        ..inputs(&above.join("state"), false)
+    };
+    let user = owner(&first.join("state"));
+    let earlier = reserved_input(&unset, &given).or_else(|| colliding_input(&unset, &given));
+    assert_eq!(earlier, None, "premise: the earlier check passes");
+    let numbers = |path: &Path| {
+        let entry = std::fs::symlink_metadata(path).unwrap();
+        (entry.dev(), entry.ino(), entry.nlink())
+    };
+    let before = numbers(&mark);
+    assert_eq!(before.2, 1, "premise: an input of one link");
+
+    std::fs::remove_file(&above).unwrap();
+    symlink(&second, &above).unwrap();
+    let (refused, read) = (Cell::new(None), Cell::new(0u32));
+    let device = |_: &OwnerLock| {
+        read.set(read.get() + 1);
+        Ok(probed(&given))
+    };
+    let probe = probing(&unset, &given, &refused, device);
+    let entry = entered(&given.base(), user, probe);
+    assert!(entry.is_err(), "the run is refused at its probe");
+    assert_eq!(refused.get(), Some("KESTRIKE_CELL_WORKLOAD"));
+    assert_eq!(read.get(), 0, "the device is not read");
+    assert_eq!(numbers(&mark), before, "the input is the entry it was");
+    let kept = std::fs::read_to_string(&mark).unwrap();
+    assert_eq!(kept, "an operator's input\n", "the input's bytes");
+    assert!(
+        !second.join("state").join(IDENTITY).exists(),
+        "no identity is claimed"
+    );
 }
 
 /// A device as the admission's probe reads one that fits `inputs` and is to be bound.
@@ -1467,7 +1540,7 @@ fn the_driver_reaches_the_cell_s_admission_through_the_guard_and_the_holds_alone
     assert_eq!(calls("= admit(base, owner, probe)?;\n    let line = "), 1);
     assert_eq!(calls(" admitted_held("), 2, "its definition and one call");
     assert_eq!(
-        calls("= admitted_held(base, owner, probe)?;\n        match "),
+        calls("= admitted_held(base, owner, held);\n        if elsewhere.get() {"),
         1
     );
     assert_eq!(calls(".admitting("), 1);
@@ -1554,7 +1627,7 @@ fn an_input_at_a_name_of_the_locked_directory_refuses_the_run_inside_the_admissi
     );
 }
 
-/// The admission compares its owner lock's directory with one read of the guard's numbers, by its source: the guard is read once, ahead of the admission, and the lock's numbers are held to that reading, so an unread guard and an unread lock each refuse and two reads that both fail do not compare equal.
+/// The admission compares its owner lock's directory with one read of the guard's numbers, by its source: the guard is read once, ahead of the admission, and the lock's numbers are held to that reading inside the admission's probe, ahead of the one call of the run's probe, and once more behind the admission, so an unread guard and an unread lock each refuse and two reads that both fail do not compare equal.
 #[test]
 fn the_admission_holds_its_lock_to_one_read_of_the_guard_s_numbers() {
     let source = include_str!("measure.rs");
@@ -1562,13 +1635,21 @@ fn the_admission_holds_its_lock_to_one_read_of_the_guard_s_numbers() {
     let admitting = admitting.expect("the admission under the guard");
     let admitting = admitting.split("\n    }\n").next().unwrap();
     assert_eq!(admitting.matches("self.identity()").count(), 1);
-    let read = "let guarded = self.identity();\n        let admitted = admitted_held(base, owner, probe)?;";
-    let held = "match guarded.is_some() && identity(&admitted.lock) == guarded {";
+    let read = "let guarded = self.identity();\n        let here = |lock: &OwnerLock| guarded.is_some() && identity(lock) == guarded;";
+    let inside =
+        "let held = |lock: &OwnerLock| match here(lock) {\n            true => probe(lock),";
+    let held = "match here(&admitted.lock) {";
     assert_eq!(
         admitting.matches(read).count(),
         1,
         "read ahead of the admission"
     );
+    assert_eq!(
+        admitting.matches(inside).count(),
+        1,
+        "the lock held to that reading ahead of the probe"
+    );
+    assert_eq!(admitting.matches("probe(lock)").count(), 1);
     assert_eq!(
         admitting.matches(held).count(),
         1,
