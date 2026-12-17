@@ -54,7 +54,9 @@ the state directory: an input at or below that name there is refused as one at a
 and an admitted run removes that file of an earlier run ahead of the bind and is refused where an entry that is
 no regular file stands at the name. A run cut as identity-unsynced where the state directory's identity record
 is not read as the run's own removes no file of an earlier run, binds nothing, releases no binding that stands,
-publishes nothing in that directory and ends with exit 1.
+publishes nothing in that directory and ends with exit 1. An earlier record of the same run and cycle then
+stays at its name, and the case judged reads the record that stands, whichever measure published it: a caller
+takes its RESULT for a measure only where that measure exited 0 and its MEASURE and RECORD lines were captured.
 The judge runs on the first samples file, and behind its exit 0 on the
 capture samples where the pass stood in flight for 95 percent or more of each capture span and released for
 none of either, ran to its end with its cut proven intact, and the capture samples were published. Each judge

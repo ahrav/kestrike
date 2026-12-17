@@ -77,7 +77,7 @@ macro_rules! mark_words {
     };
 }
 
-/// Except for a late-start refusal, a runner error can occur before or after `fio-run` starts. If `fio-run` started, `RECORD` treats it and every `fio` process it started as possible volume writers. `unstopped` reports the mark.
+/// The note of [`Writer::Left`] under `fio_left`: but for the refusal of a late start, an error of the runner at `fio-run` can lie ahead of the start or behind it, and the note says so without stating a capture or a kill. Where `fio-run` started, it and every fio process it started can still write the volume. `unstopped` states the mark.
 const FIO_LEFT_NOTE: &str = "the runner ended in an error at fio-run that cannot be told from one behind a start: if fio-run started, it and \
      every fio it started can still write the volume; unstopped states the mark";
 
@@ -557,7 +557,7 @@ pub(super) enum Writer {
     Ended,
     /// `fio-run` exited otherwise than 0. That is the tool's own end, and its text names ends at which fio or a job of it can live behind its exit, which this case cannot tell from a refusal that started no fio.
     Exited,
-    /// A late-start refusal yields [`Writer::Ended`]. `Left` covers all other `fio-run` runner errors, including pre-spawn failures, because `fio` can remain active after the runner attempts to kill the tools program.
+    /// A late-start refusal yields [`Writer::Ended`]. `Left` is every other error of the runner at `fio-run`, one ahead of the spawn among them: this case cannot tell such an error from one behind a start, and where `fio-run` started, fio can live on behind the runner's end. The doc states no capture and no kill, since an error ahead of the spawn had neither.
     Left,
 }
 
