@@ -4381,7 +4381,7 @@ impl<'c> Fleet<'c> {
     /// keep the label of their own exit. A final status a supervisor handed over that the host's agent has not
     /// taken ([`Fleet::handed_over`]) is the volume's one status of the turn: it stands for the volume where no
     /// process of it published this turn, and under the planted early start it replaces the status its
-    /// successor built.
+    /// successor built, behind the successor's `Starting` status where its `begin` published one.
     ///
     /// Beside the statuses the fleet makes, the agent receives each status the incarnations of the host's
     /// processes published to their volumes' cells since its last turn ([`Fleet::announced`]): a `Starting`

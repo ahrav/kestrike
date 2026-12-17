@@ -32,15 +32,20 @@
 //! hand-over published stands in the supervisor's cell until the agent's turn takes it ([`Fleet::handed_over`])
 //! or until the supervisor's next child starts: that child's first publication replaces it, so the agent then
 //! reads the successor's status and never the predecessor's ([`Fleet::start_child`]). The planted early start
-//! publishes the final status behind the successor's, and the agent reads the predecessor's in its place.
+//! publishes the final status behind the successor's, in place of the status the fleet built for the successor
+//! in that turn. An agent that received the successor's `Starting` status ahead of it drops it as a
+//! predecessor's late one, by the incarnation order of `host::agent`; where the successor published none, the
+//! agent reads the predecessor's.
 //!
 //! That cell is the one every incarnation of the volume's process on the host publishes to ([`Wire`]): `begin`
 //! its `Starting` status and the held status of a restart held behind its bump, and a short bring-up its held
 //! final status, at its end or at `settle`'s try. The link side takes a `Starting` status inside the wait of
 //! the `begin` that published it, and the agent's next turn receives it with whatever the cell holds then,
-//! each volume's statuses in the order the volume published them and ahead of the status the fleet builds for
+//! each volume's statuses in the order the volume published them and ahead of the status the fleet makes for
 //! the volume that turn ([`Fleet::announced`]). A status that the volume's next start finds untaken is not
-//! delivered: the successor's `Starting` status replaces it.
+//! delivered: the successor's `Starting` status replaces it. The agent takes what it is handed by its own
+//! rules: a status the fleet makes for an older incarnation behind a newer run's `Starting` status, as the
+//! `Withdrawn` one of a process that stopped, is one its incarnation order drops.
 //!
 //! A cell's log ([`Supervised`]) keeps what its supervisors and incarnations did, in order, and
 //! [`starting_order`] judges it.
