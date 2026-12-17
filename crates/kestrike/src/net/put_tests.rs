@@ -528,10 +528,14 @@ mod scope {
     /// The drop retires a registered device whole: the device is gone at
     /// the builder's end wherever its driver is bound then, also where a
     /// body released the driver and bound it to a table over an arena of
-    /// its own. Behind the dropped commands the drop sets the device's
-    /// quiesce mode to [`QuiesceMode::Reset`], which runs no command and
-    /// logs no event by itself: a table that still holds the driver gets
-    /// its stop proof from its next quiesce, and its buffers back with it.
+    /// its own. Behind the dropped commands the drop disarms a driver-call
+    /// unwind that a body left scripted and sets the device's quiesce mode
+    /// to [`QuiesceMode::Reset`]; neither runs a command or logs an event
+    /// by itself. A table that still holds the driver with commands
+    /// outstanding then gets its stop proof from its next quiesce, which
+    /// ends as many of those commands, and so returns as many of their
+    /// buffers, as its output has room for: it reports `Delivering` while
+    /// commands remain and `Quiesced(DeviceStopped)` with the last.
     ///
     /// `'a` is the lifetime of the arenas the builder scopes. The type is
     /// invariant in `'a` and has a destructor, so each arena it scopes
@@ -558,6 +562,7 @@ mod scope {
         fn drop(&mut self) {
             for control in self.devices.get_mut().iter() {
                 control.drop_pending();
+                control.unwind_next(None);
                 control.set_quiesce(QuiesceMode::Reset);
             }
         }
@@ -13239,4 +13244,146 @@ fn a_table_bound_to_a_released_driver_proves_the_stop_past_its_builder() {
         assert_eq!(out.len(), 2, "both writes' buffers came back with the stop");
     }
     assert_eq!(outer.release().map_err(|_| ()), Ok(Released::Complete));
+}
+
+/// The handoff of
+/// `a_table_bound_to_a_released_driver_proves_the_stop_past_its_builder` as
+/// its body ends: a second device over a scene's arena, its idle driver
+/// released and bound to a command table over `outer`, two writes submitted
+/// there, one of them posted and unpicked. Behind the last submit and the
+/// post the body scripts `left` at the device: a driver call that unwinds,
+/// or none. It keeps the table and the device's control past the builder,
+/// and the call returns both.
+fn bound_to_a_released_driver(
+    outer: &BufferArena<TestPlatform>,
+    left: Option<Unwind>,
+) -> (crate::storage::CommandTable<'_, SimDisk>, SimControl) {
+    use crate::storage::owner_fixture::BUFFER;
+    use crate::storage::{CommandTable, DeviceRange, PoolKind, Quiesced};
+
+    let other = storage(8);
+    let mut kept = None;
+    scene(&PRINCIPALS, |scene| {
+        let buffers = scene.buffers.expect("the scene holds its owner's arena");
+        let second = buffers.device(&other);
+        let Ok((proof, driver)) = second.volume.release_driver() else {
+            panic!("an idle volume releases its driver");
+        };
+        assert_eq!(proof, Quiesced::AllReturned);
+        let mut table = CommandTable::new(driver, outer, 2, &mut EngineBudget::new(1 << 20))
+            .map_err(|(error, _)| error)
+            .expect("a table over the body's own arena");
+        let mut write = |block: u64| {
+            let buffer = outer.acquire(PoolKind::ReceiveWrite).expect("a buffer");
+            let range = DeviceRange::new(block * u64::from(BUFFER), BUFFER);
+            let submitted = table.submit_write(buffer, range.expect("a range of one buffer"));
+            let Ok(token) = submitted else {
+                panic!("the table accepts a write");
+            };
+            token
+        };
+        let (posted, _pending) = (write(0), write(1));
+        second.control.post(posted);
+        assert_eq!(
+            (second.control.pending(), second.control.outstanding()),
+            (1, 2),
+            "one write stands pending and the other's completion posted, unpicked"
+        );
+        second.control.unwind_next(left);
+        kept = Some((table, second.control.clone()));
+    });
+    kept.expect("the body kept its table and its control")
+}
+
+/// Asserts that a table bound to a released driver, whose body left the
+/// driver call `left` scripted to unwind, gets its stop proof from its
+/// first quiesce behind the builder, which has room in its output for every
+/// buffer: the quiesce does not unwind, it ends `Quiesced(DeviceStopped)`
+/// with both writes' buffers, and the arena releases whole. The script is
+/// single-use, so a quiesce that unwound there would leave the next one to
+/// pass: the first one's result is the one read.
+fn proves_the_stop_at_its_first_quiesce_past(left: Unwind) {
+    use crate::storage::{QuiesceProgress, Quiesced, Released, Terminal};
+
+    let outer = arena(4);
+    {
+        let (mut table, _control) = bound_to_a_released_driver(&outer, Some(left));
+        let mut out = Vec::with_capacity(4);
+        let first =
+            std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| table.quiesce(&mut out)));
+        assert_eq!(
+            first.map_err(|_| "the quiesce unwound"),
+            Ok(QuiesceProgress::Quiesced(Quiesced::DeviceStopped)),
+            "{left:?}: the table's first quiesce behind the builder proves the device's stop"
+        );
+        assert!(
+            matches!(
+                out.as_slice(),
+                [Terminal::Quiesced { .. }, Terminal::Quiesced { .. }]
+            ),
+            "{left:?}: both writes' buffers came back with the stop: {out:?}"
+        );
+    }
+    assert_eq!(outer.release().map_err(|_| ()), Ok(Released::Complete));
+}
+
+/// A table bound to a released driver proves the stop at its first quiesce
+/// behind the builder also where its body left the driver's next pick
+/// scripted to unwind: the builder's end disarms the script with the
+/// commands it drops. The table's quiesce picks ahead of its stop request,
+/// so a pick left scripted would unwind the quiesce with no stop proof and
+/// no buffer.
+#[test]
+fn a_table_bound_to_a_released_driver_proves_the_stop_past_a_pick_left_scripted_to_unwind() {
+    proves_the_stop_at_its_first_quiesce_past(Unwind::Pick);
+}
+
+/// A table bound to a released driver proves the stop at its first quiesce
+/// behind the builder also where its body left the driver's next loss
+/// query scripted to unwind: the builder's end disarms the script. The
+/// table's quiesce asks the driver for its loss behind its pick and ahead
+/// of its stop request, so a query left scripted would unwind the quiesce
+/// with no stop proof and no buffer.
+#[test]
+fn a_table_bound_to_a_released_driver_proves_the_stop_past_a_loss_query_left_scripted_to_unwind() {
+    proves_the_stop_at_its_first_quiesce_past(Unwind::LossQuery);
+}
+
+/// A control that a body keeps past its builder still scripts a driver-call
+/// unwind. The builder's end disarms what its body left scripted and
+/// disables nothing: behind it the kept control scripts the driver's next
+/// pick, or its next loss query, to unwind, and the table's quiesce unwinds
+/// at that call with no buffer delivered. The script is then spent, and the
+/// quiesce behind it proves the stop with both writes' buffers.
+#[test]
+fn a_control_kept_past_its_builder_still_scripts_a_driver_call_unwind() {
+    use crate::storage::{QuiesceProgress, Quiesced, Released};
+
+    for late in [Unwind::Pick, Unwind::LossQuery] {
+        let outer = arena(4);
+        {
+            let (mut table, control) = bound_to_a_released_driver(&outer, None);
+            control.unwind_next(Some(late));
+            let mut out = Vec::with_capacity(4);
+            let unwound =
+                std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| table.quiesce(&mut out)));
+            let payload = unwound.err();
+            assert_eq!(
+                payload.as_ref().and_then(|payload| payload.downcast_ref()),
+                Some(&"the driver unwound"),
+                "{late:?}: the quiesce unwinds at the driver call the kept control scripted"
+            );
+            assert!(
+                out.is_empty(),
+                "{late:?}: the unwound quiesce delivered nothing"
+            );
+            assert_eq!(
+                table.quiesce(&mut out),
+                QuiesceProgress::Quiesced(Quiesced::DeviceStopped),
+                "{late:?}: the script is spent, and the next quiesce proves the device's stop"
+            );
+            assert_eq!(out.len(), 2, "{late:?}: both writes' buffers came back");
+        }
+        assert_eq!(outer.release().map_err(|_| ()), Ok(Released::Complete));
+    }
 }
