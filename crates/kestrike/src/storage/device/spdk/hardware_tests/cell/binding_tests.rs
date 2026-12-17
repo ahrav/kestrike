@@ -1127,14 +1127,20 @@ const REPLACEMENTS: [(&str, &str, &str); 55] = [
     ),
     (
         ADAPTER,
-        "/// format 4 record that `standing` admits or a valid format 3 record. It returns `Err` for every other record.\n",
-        "/// format 3 record that `standing` admits. It returns `Err` for every other record.\n",
+        concat!(
+            "/// `recorded_serial` returns `Ok(None)` for a missing mappings record of `state`, and `Err` for a record whose stored boot ID fails `boot_id` or whose stored instance ID fails `instance_id`.\n",
+            "/// It returns `Ok(Some(serial))` for a format 4 record that `standing` admits or a valid format 3 record, and `Err` for every other record.\n",
+        ),
+        concat!(
+            "/// `recorded_serial` returns `Ok(None)` for a missing mappings record of `state` and `Ok(Some(serial))` for a\n",
+            "/// format 3 record that `standing` admits. It returns `Err` for every other record.\n",
+        ),
     ),
     (
         ADAPTER,
         concat!(
             "\n",
-            "/// `exercised` returns the serial of a format 4 record that `volume_alone` admits under a stored boot ID `boot_id` accepts. A record of kind `ebs` or `hdd` holds the serial of its volume ID. A record of kind `nvme` holds a serial of the form `bind::is_serial` accepts, the one an entry of that kind takes its stated serial in, under any cache name.\n",
+            "/// `exercised` returns `Err` if the stored boot ID fails `boot_id` or the stored instance ID fails `instance_id`. When both IDs pass, `exercised` returns the serial of a format 4 record that `volume_alone` admits. An `ebs` or `hdd` record holds the serial of its volume ID. For any cache name, an `nvme` record holds its stated serial in the form `bind::is_serial` accepts.\n",
             "fn exercised(mappings: &Mappings) -> Result<String, String> {\n",
             "    if !boot_id(&mappings.boot) {\n",
             "        return Err(\"the mappings record: a stored boot ID that is empty or malformed\".to_owned());\n",
@@ -5134,9 +5140,15 @@ fn each_block_counts_the_measure_build_s_codegen_units_and_refuses_ambient_flags
         );
     }
     let limit = concat!(
-        "No run was made with a package from another registry: a row that carries a source in parentheses is ",
-        "refused by that source unless the reviewed set names it, and where Cargo prints no source for a package ",
-        "of another registry, the check reads that package as one of crates.io.",
+        "One run was made with a package from another registry, over a scratch copy of this tree whose ",
+        "`kept-threads` takes `libc` 0.2.191 from a local registry named `local`, a Git index of files that ",
+        "`CARGO_REGISTRIES_LOCAL_INDEX` names and that the copy's `Cargo.lock` records as the source ",
+        "`registry+file://` with the index's path: the `cargo tree` of Cargo 1.99.0 printed that package as ",
+        "``libc v0.2.191 (registry `local`)``, with the registry's name in parentheses, and the check ended with ",
+        "exit 1 and ``depends: Cargo resolves kept-threads with the dependencies: libc v0.2.191 (registry `local`),",
+        "loom v0.7.2``. A row that carries a source in parentheses is refused by that source unless the reviewed ",
+        "set names it; a registry for which Cargo prints no source stands outside the runs made for this text, and ",
+        "the check reads its package as one of crates.io.",
     );
     let recipe = include_str!("start-commit-recipe.md");
     let spaced = recipe.split_whitespace().collect::<Vec<_>>().join(" ");

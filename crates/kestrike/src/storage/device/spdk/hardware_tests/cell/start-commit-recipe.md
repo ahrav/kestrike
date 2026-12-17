@@ -49,7 +49,7 @@ commit lacks, and the rigs' other files call each of them through it. The two fo
 | `staging_refused`, `install_refused`, `installed_unsynced` | the typed cause of the record writer's error: the staging name, or the record's name, links another file than the one written, or the record's name links the written file and the directory sync failed | `false`: the start commit's writer carries no typed cause |
 | `unstaged` | nothing: the head's record writer removes the staging file it created where a write fails | the unlink of the staging name behind a failed write, where the start commit's writer leaves its staging file |
 | `records_refused` | whether a draw's panic payload is the soak's `RecordsRefused`, which the opener's draw raises where the store's own records give no session | `false`: the start commit's opener raises no typed refusal, so no opener refusal answers the removal behind a refused draw |
-| `held_state` | the directory the owner lock holds, as the path of its descriptor under `/proc/thread-self/fd`: the measure's seal and the merge publish and remove through it, the device rig's draw reads and removes the retirement marker and removes the store behind a refused draw through it, the tenure's store recovery (`recover_held_store`) resolves each of its names under it, and the release reads the stop mark and clears, creates and fills its handoff directory `cell-release` through it | the lock's state path, which the tenure's store recovery (`recover_store`) takes |
+| `held_state` | the directory the owner lock holds, as the path of its descriptor under `/proc/thread-self/fd`: the measure's seal and the merge publish and remove through it, the measure's tenure begins and ends its custody mark through it, the measure's bench zeroes and opens through it, with the owner-file and scope writes of each tenure, the device rig's draw reads and removes the retirement marker and removes the store behind a refused draw through it, the tenure's store recovery (`recover_held_store`) resolves each of its names under it, and the release reads the stop mark and clears, creates and fills its handoff directory `cell-release` through it | the lock's state path, which the tenure's store recovery (`recover_store`) takes |
 | `state_held` | the refusal of a state path whose entry, read with no link followed at its last component, is another than the directory the owner lock holds, so a link at the path is refused. The measure reads it on both sides of its judge's run, and the device rig's `Sessions::draw` reads it ahead of its draws | `Ok`: the start form's acts all go by the path |
 | `removed` | an unlink and a sync through one held descriptor of the directory, where `NotFound` counts as removed at the unlink alone | the path writer's discard, with `NotFound` from any of its steps answered by a sync of the directory by its path |
 | `record_discarded` | the unlink of the mappings record in the directory the owner lock holds | the discard of the mappings record by the state path |
@@ -273,6 +273,17 @@ the named file for the plain key, for a quoted key with its first letter written
 `\U00000069` or `\x69`, and for the plain key behind a byte order mark, in one run each. The commit's file
 holds none of the three in the start commit and in this one. A Cargo configuration file outside the tree, in a parent directory or in Cargo's home, is the
 operator's to keep empty.
+
+A host that runs a publishing block holds at least 32 GiB of memory for the block's builds. The first block's
+measure build, its `cargo test -v --locked -p kestrike --lib --release --no-run` under
+`KESTRIKE_MEASURE_INSTALL_RUN=shipped` and `CARGO_PROFILE_RELEASE_CODEGEN_UNITS=1` in the start tree, completed
+twice on an aarch64 host of 32 vCPUs (Neoverse V2) and 256 GiB, in 31 minutes and 47 seconds and in 31 minutes
+and 26 seconds, and `/usr/bin/time -v` read the peak resident size of its largest process as 27,759,384 KiB and
+27,760,652 KiB, about 26.5 GiB. A later block's measure build, under its manifest's one unit, read
+17,638,220 KiB in one run of 18 minutes on the same host; it built the tree that first held the entry of
+2026-12-15 on a publishing block's memory in `docs/DECISIONS.md`. The entry of 2026-12-05 on the release profile in
+`docs/DECISIONS.md` records an earlier one-unit build of the library test target that passed 23 GiB and did not
+finish inside 24 GiB.
 
 ## Commands
 
@@ -1661,10 +1672,16 @@ as no pair.
   and over normal, build and dev edges, so the read is of the lock as Cargo reads it, whatever its spelling.
   It drops the crate's own row and the mark of a repeated row and takes each remaining row once, whole. A row
   is a package as the `cargo tree` of Cargo 1.99.0 printed it in the runs made for this text: its name and
-  version and, for a package from a path or a Git revision, its source in parentheses; a package from
-  crates.io printed none. No run was made with a package from another registry: a row that carries a source
-  in parentheses is refused by that source unless the reviewed set names it, and where Cargo prints no
-  source for a package of another registry, the check reads that package as one of crates.io. The block compares
+  version and, for a package from a path or a Git revision, its source in parentheses, and for a package of a
+  registry other than crates.io the registry's name in parentheses; a package from crates.io printed none. One run was made with a package from another registry, over a scratch copy of this
+  tree whose `kept-threads` takes `libc` 0.2.191 from a local registry named `local`, a Git index of files that
+  `CARGO_REGISTRIES_LOCAL_INDEX` names and that the copy's `Cargo.lock` records as the source
+  `registry+file://` with the index's path: the `cargo tree` of Cargo 1.99.0 printed that package as
+  ``libc v0.2.191 (registry `local`)``, with the registry's name in parentheses, and the check ended with exit 1
+  and ``depends: Cargo resolves kept-threads with the dependencies: libc v0.2.191 (registry `local`),loom v0.7.2``.
+  A row that carries a source in parentheses is refused by that source unless the reviewed set names it; a
+  registry for which Cargo prints no source stands outside the runs made for this text, and the check reads its
+  package as one of crates.io. The block compares
   those rows with the reviewed set, which this text states as literals: none for `unit-test-attribute`, and
   `libc v0.2.191` and `loom v0.7.2`, both from crates.io, for `kept-threads`, as the tracked `Cargo.lock`
   resolved them when the set was reviewed. It reads no expected value from the tree's own lock file. The
