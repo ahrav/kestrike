@@ -142,7 +142,7 @@ fn owing(record: &Value, kind: &str, none: &Arm, capture: &Arm) -> Result<(), St
     Err("the record states no targets file and owed rows other than its kind's own".to_owned())
 }
 
-/// One arm's member of the record's `arms`: whether its lines were printed, the word of why not, and whether each target id it owes stands among those it relayed. An arm stated as printed with a word, or as withheld with none, is refused, and so is an arm stated as printed with no relayed target or with an `owed` of null. A member that states no `targets` as a list of texts, or no `owed` as such a list or as null, lacks a member this case reads and is refused as well. The refusal of an arm's member names the arm.
+/// One arm's member of the record's `arms`: whether its lines were printed, the word of why not, and whether each target id it owes stands among those it relayed. An arm stated as printed with a word, or as withheld with none, is refused, and so is an arm stated as printed with no relayed target or with an `owed` that is null or an empty list. A member that states no `targets` as a list of texts, or no `owed` as such a list or as null, lacks a member this case reads and is refused as well. The refusal of an arm's member names the arm.
 fn arm<'r>(arms: &'r Value, name: &str) -> Result<Arm<'r>, String> {
     let arm = stated(arms, name)?;
     let unread = || format!("the record's arms.{name} states no printed and withheld");
@@ -165,9 +165,9 @@ fn arm<'r>(arms: &'r Value, name: &str) -> Result<Arm<'r>, String> {
         Some(listed) => Some(ids(listed).ok_or_else(unlisted)?),
         None => return Err(unlisted()),
     };
-    if printed && (targets.is_empty() || owed.is_none()) {
+    if printed && (targets.is_empty() || owed.as_ref().is_none_or(Vec::is_empty)) {
         return Err(format!(
-            "the record's arms.{name} is stated as printed with no relayed target or with no owed"
+            "the record's arms.{name} is stated as printed with no relayed target or with no owed row"
         ));
     }
     let whole = owed

@@ -330,6 +330,16 @@ fn a_run_with_a_targets_file_owes_the_rows_of_each_arm_s_copy() {
     let (exit, result) = checked(run.state.path());
     let result = result.expect("a RESULT line");
     assert_eq!((exit, &result["ok"]), (0, &json!(true)), "both rows");
+    let name = run.state.path().join(RECORD);
+    for arm in ["none", "capture"] {
+        let mut emptied = record.clone();
+        emptied["arms"][arm]["owed"] = json!([]);
+        std::fs::write(&name, format!("{emptied}\n")).unwrap();
+        let read = checked(run.state.path());
+        assert_eq!(read, (1, None), "{arm}: printed with no owed row");
+    }
+    std::fs::write(&name, format!("{record}\n")).unwrap();
+    assert_eq!(checked(run.state.path()).0, 0, "the record as published");
 
     judge_with(&inputs, &[NONE[2]], 0);
     let record = published(&inputs, run.ended(&inputs, Ok(&run.none), true));
@@ -1016,6 +1026,10 @@ fn a_state_directory_with_no_record_of_this_cycle_ends_with_exit_1_and_no_line()
             (
                 "printed with an owed of null",
                 arm_stated(None, &["made.hit-throughput"], None),
+            ),
+            (
+                "printed with an empty owed",
+                arm_stated(None, &["made.hit-throughput"], Some(&[])),
             ),
             (
                 "no targets",
