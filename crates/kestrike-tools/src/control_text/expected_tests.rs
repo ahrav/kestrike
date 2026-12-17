@@ -226,6 +226,36 @@ fn the_expected_text_is_read_from_the_attributes_of_the_selected_fn() {
             "#[test]\nfn t() {\n    #\u{200f}![should_panic]\n}\n",
             Unreadable,
         ),
+        (
+            "in an inner attribute of a body that opens behind a block of the signature",
+            "#[test]\nfn t() where [(); { 1 }]: Sized {\n    #![should_panic]\n}\n",
+            Unreadable,
+        ),
+        (
+            "no attribute, on a function whose signature holds a block",
+            "#[test]\nfn t() where [(); { 1 }]: Sized {}\n",
+            NoText,
+        ),
+        (
+            "in an inner attribute of a body behind a const argument of the return type",
+            "#[test]\nfn t() -> Result<(), Fault<{ 1 }>> {\n    #![should_panic]\n}\n",
+            Unreadable,
+        ),
+        (
+            "in an inner attribute of a body behind an arrow inside a type's list",
+            "#[test]\nfn t() where Holder<fn() -> u8, { 1 }>: Sized {\n    #![should_panic]\n}\n",
+            Unreadable,
+        ),
+        (
+            "in an inner attribute of a body behind a macro's input",
+            "#[test]\nfn t() -> unit! { u8 } {\n    #![should_panic]\n}\n",
+            Unreadable,
+        ),
+        (
+            "in an inner attribute of a body behind the never type",
+            "#[test]\nfn t() -> ! {\n    #![should_panic]\n}\n",
+            Unreadable,
+        ),
     ];
     let any = OsStr::new("*");
     for (what, source, expected) in rows {

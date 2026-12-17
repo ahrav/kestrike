@@ -2,8 +2,9 @@
 //!
 //! The read takes every attribute from the scope's own text and expands no macro, so it does not
 //! see a `should_panic` that only an expansion adds. It reaches the attributes of the reader's
-//! item and those directly above the item's first line, and the inner attributes behind the
-//! first `{` of the item, where the item's span opens the body. Among those, a `should_panic` in
+//! item and those directly above the item's first line, and the inner attributes at the head of
+//! the function's body, which opens at the first `{` behind the header that stands outside the
+//! brackets of the signature. Among those, a `should_panic` in
 //! a form the read does not take gives [`ExpectedPanic::Unreadable`] and never reads as no
 //! attribute. Other code between an attribute and the `fn` line, such as a qualifier on a line
 //! of its own, ends the run, and an attribute above it is not read. The text is the reader's:
@@ -14,10 +15,12 @@ use std::ops::Range;
 use std::sync::LazyLock;
 
 use regex::Regex;
+use unicode_ident::is_xid_continue;
 
 use super::cfg::cfg_value;
 use super::items::attribute_run;
 use crate::classes::{compiled, word_edges};
+use crate::production_text::closing;
 use crate::rust_text::{self, Lexeme};
 
 /// What the attributes of a test's `fn` say of the text its panic must hold.
@@ -68,8 +71,7 @@ static SHAPE: LazyLock<Regex> = LazyLock::new(|| {
 /// it, and [`ExpectedPanic::Unreadable`] where two name it or an inner attribute does.
 pub(super) fn expected_panic(source: &str, code: &str, item: Range<usize>) -> ExpectedPanic {
     let header = item.start + attribute_run(&code[item.clone()]);
-    let body = code[header..item.end].find('{').map(|open| header + open);
-    if body.is_some_and(|open| inner_names(code, open + 1)) {
+    if body_open(code, header).is_some_and(|open| inner_names(code, open + 1)) {
         return ExpectedPanic::Unreadable;
     }
     let mut said = outer_attributes(code, header)
@@ -85,6 +87,41 @@ pub(super) fn expected_panic(source: &str, code: &str, item: Range<usize>) -> Ex
 /// Whether the compiler passes over `c` between two tokens: a member of [`BLANK`].
 fn blank(c: char) -> bool {
     BLANK.contains(&c)
+}
+
+/// The `{` that opens the body of the `fn` whose header starts at `from` in `code`: the first
+/// one behind it that stands outside every `(..)`, `[..]` and `<..>` of the signature and
+/// behind no macro's name. A `{` inside one of those groups, as the block of an array's length
+/// or of a const argument, and the input of a macro call are passed over with what they hold.
+/// The item's span ends at the first `{` of all, so the body can open behind its end. `None`
+/// where the text ends first.
+fn body_open(code: &str, from: usize) -> Option<usize> {
+    let bytes = code.as_bytes();
+    let (mut groups, mut angles) = (0_usize, 0_usize);
+    let mut at = from;
+    loop {
+        match *bytes.get(at)? {
+            b'(' | b'[' => groups += 1,
+            b')' | b']' => groups = groups.saturating_sub(1),
+            b'<' if groups == 0 => angles += 1,
+            // The `>` of the arrow ahead of a return type closes no `<`.
+            b'>' if groups == 0 && !code[..at].ends_with('-') => angles = angles.saturating_sub(1),
+            b'{' if groups > 0 || angles > 0 || macro_call(&code[..at]) => {
+                at = closing(code, at)?;
+                continue;
+            }
+            b'{' => return Some(at),
+            _ => {}
+        }
+        at += 1;
+    }
+}
+
+/// Whether `head` ends in the name and the `!` of a macro call, whose input follows. The `!`
+/// of the never type follows an arrow and no name.
+fn macro_call(head: &str) -> bool {
+    let name = head.trim_end_matches(blank).strip_suffix('!');
+    name.is_some_and(|name| name.trim_end_matches(blank).ends_with(is_xid_continue))
 }
 
 /// The span of each outer attribute of the run that ends at `at` in `code`, the nearest first.
