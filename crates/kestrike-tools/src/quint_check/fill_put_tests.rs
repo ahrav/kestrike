@@ -72,7 +72,7 @@ fn each_family_gives_the_recorded_cases_in_order_with_their_texts_and_argv() {
         let name = &case.fields().name;
         let expected = recorded_fields(get("fields"));
         assert_eq!(object(get("fields")).len(), 16, "{name}");
-        assert_eq!(case.fields(), &expected, "{name}");
+        recorded_tests::departs(case.fields(), &expected).unwrap();
         assert_eq!(
             case.fields().settings.entries(),
             expected.settings.entries(),
