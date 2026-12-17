@@ -2378,8 +2378,18 @@ fn one_write_pipe() -> [std::fs::File; 2] {
     [reader, writer]
 }
 
-fn packet(reader: &std::fs::File) -> Option<Vec<u8>> {
-    use std::io::Read;
+/// `packet` polls with this timeout, in milliseconds.
+const POLL_MS: libc::c_int = 5;
+
+/// `packet` polls `reader` with a `POLL_MS`-millisecond timeout and reads up to `PIPE_BUF` bytes on `POLLIN`. It
+/// returns `Ok(None)` when the poll times out.
+///
+/// # Errors
+///
+/// `packet` returns an error when `poll` fails, when `poll` reports an event without `POLLIN`
+/// (`ErrorKind::BrokenPipe`), when `read` fails, and when `read` returns zero bytes (`ErrorKind::UnexpectedEof`).
+fn packet(reader: &std::fs::File) -> std::io::Result<Option<Vec<u8>>> {
+    use std::io::{Error, ErrorKind, Read};
     use std::os::fd::AsRawFd;
     let mut ready = libc::pollfd {
         fd: reader.as_raw_fd(),
@@ -2387,15 +2397,28 @@ fn packet(reader: &std::fs::File) -> Option<Vec<u8>> {
         revents: 0,
     };
     // SAFETY: `ready` is one writable poll entry.
-    let polled = unsafe { libc::poll(&raw mut ready, 1, 5) };
-    if polled != 1 || ready.revents & libc::POLLIN == 0 {
-        return None;
+    let polled = unsafe { libc::poll(&raw mut ready, 1, POLL_MS) };
+    if polled < 0 {
+        let failed = Error::last_os_error();
+        return Err(Error::new(failed.kind(), format!("poll: {failed}")));
+    }
+    if polled == 0 {
+        return Ok(None);
+    }
+    if ready.revents & libc::POLLIN == 0 {
+        let events = ready.revents;
+        let closed = format!("poll: events {events:#x} with no write to read");
+        return Err(Error::new(ErrorKind::BrokenPipe, closed));
     }
     let mut write = vec![0; libc::PIPE_BUF];
     let mut reader = reader;
-    let read = reader.read(&mut write).ok()?;
+    let read = reader.read(&mut write);
+    let read = read.map_err(|failed| Error::new(failed.kind(), format!("read: {failed}")))?;
+    if read == 0 {
+        return Err(Error::new(ErrorKind::UnexpectedEof, "read: no byte"));
+    }
     write.truncate(read);
-    Some(write)
+    Ok(Some(write))
 }
 
 #[derive(Debug, PartialEq)]
@@ -2404,7 +2427,9 @@ struct HeldServing {
     quiet: bool,
     /// Whether the SIGTERM guard lived when the first held line reached the reader.
     guarded: Option<bool>,
+    /// `exit` records the serving thread's result.
     exit: String,
+    /// `released` is true when `Serving::try_installed` succeeds after the serving thread is joined.
     released: bool,
 }
 
@@ -2412,12 +2437,27 @@ type Served = std::thread::JoinHandle<(String, custody::Cycle)>;
 
 const HELD_PARSES: usize = 120;
 
+/// `read_serving` returns `Cut::Bytes` when appending the bytes returned by `packet` would grow its capture past
+/// `CAPTURED` bytes.
+const CAPTURED: usize = 1 << 20;
+
+/// `Cut` is the reason `read_serving` returns a serving thread unjoined.
+#[derive(Debug)]
+enum Cut {
+    /// `read_serving` observes `owner` unfinished, then measures elapsed time at or above `limit`.
+    Limit,
+    /// Appending the bytes returned by `packet` would grow the capture past `CAPTURED` bytes.
+    Bytes,
+    /// `packet` returns this error.
+    Stream(std::io::Error),
+}
+
 fn read_serving(
     owner: Served,
     reader: &std::fs::File,
     reached: impl Fn() -> bool,
     (stall, limit): (Duration, Duration),
-) -> Result<(HeldServing, Vec<u8>, custody::Cycle), Served> {
+) -> Result<(HeldServing, Vec<u8>, custody::Cycle), (Cut, Served)> {
     use std::time::Instant;
 
     use crate::net::serving::Serving;
@@ -2430,17 +2470,26 @@ fn read_serving(
     let began = Instant::now();
     loop {
         let finished = owner.is_finished();
-        match packet(reader) {
-            Some(write) => {
-                if guarded.is_none() && write.starts_with(b"[") {
-                    let held = Serving::try_installed().err();
-                    guarded = Some(held.is_some_and(|held| held.raw_os_error().is_none()));
-                }
-                text.extend(write);
+        let taken = match packet(reader) {
+            Ok(taken) => taken,
+            Err(failed) => return Err((Cut::Stream(failed), owner)),
+        };
+        let drained = taken.is_none();
+        if let Some(write) = taken {
+            if guarded.is_none() && write.starts_with(b"[") {
+                let held = Serving::try_installed().err();
+                guarded = Some(held.is_some_and(|held| held.raw_os_error().is_none()));
             }
-            None if finished => break,
-            None if began.elapsed() >= limit => return Err(owner),
-            None => {}
+            if text.len().saturating_add(write.len()) > CAPTURED {
+                return Err((Cut::Bytes, owner));
+            }
+            text.extend(write);
+        }
+        if finished && drained {
+            break;
+        }
+        if !finished && began.elapsed() >= limit {
+            return Err((Cut::Limit, owner));
         }
     }
     let (exit, cycle) = match owner.join() {
@@ -2456,14 +2505,35 @@ fn read_serving(
     Ok((held, text, cycle))
 }
 
-fn held_owner(unwinds: bool) -> (HeldServing, String, Option<String>) {
+#[derive(Clone, Copy)]
+struct Row {
+    unwinds: bool,
+    limit: Duration,
+    lingers: Duration,
+}
+
+impl Row {
+    fn prompt(unwinds: bool) -> Self {
+        Self {
+            unwinds,
+            limit: Duration::from_secs(60),
+            lingers: Duration::ZERO,
+        }
+    }
+}
+
+fn held_owner(row: Row) -> (HeldServing, String, Option<String>) {
     use std::os::fd::AsFd;
 
     use super::super::cell::binding::Binder;
     use super::super::cell::exercise::{Exercise, record_name};
     use super::super::cell::owner::Refused;
     const STALL: Duration = Duration::from_secs(20);
-    const LIMIT: Duration = Duration::from_secs(60);
+    let Row {
+        unwinds,
+        limit,
+        lingers,
+    } = row;
     let mut cycle = custody::Cycle::new();
     cycle.started(1);
     let exercise = Exercise::read(&cycle.var()).unwrap();
@@ -2498,6 +2568,7 @@ fn held_owner(unwinds: bool) -> (HeldServing, String, Option<String>) {
         let served = || super::commands::served(&exercise, given, &binder, (&records, &crash));
         let exit = std::panic::catch_unwind(std::panic::AssertUnwindSafe(served));
         let exit = exit.map_or_else(|_| "unwound".to_owned(), |exit| exit.to_string());
+        std::thread::sleep(lingers);
         (exit, cycle)
     };
     let [reader, writer] = one_write_pipe();
@@ -2506,13 +2577,18 @@ fn held_owner(unwinds: bool) -> (HeldServing, String, Option<String>) {
     std::panic::set_hook(Box::new(|_| {}));
     let seen = crate::exact_child::on_standard_error(writer.as_fd(), || {
         let reached = || logged.load(Ordering::Acquire) && (unwinds || ended().is_some());
-        read_serving(std::thread::spawn(owner), &reader, reached, (STALL, LIMIT))
+        read_serving(std::thread::spawn(owner), &reader, reached, (STALL, limit))
     });
     std::panic::set_hook(hook);
     let read = seen.unwrap_or_else(|panic| std::panic::resume_unwind(panic));
-    let (held, text, cycle) = read.unwrap_or_else(|owner| {
+    let (held, text, cycle) = read.unwrap_or_else(|(cut, owner)| {
         std::mem::forget(owner);
-        panic!("the serving with unwinds = {unwinds} stayed unfinished at the reader's limit")
+        let why = match cut {
+            Cut::Limit => "stayed unfinished at the reader's limit".to_owned(),
+            Cut::Bytes => format!("wrote past the {CAPTURED} bytes the reader captures"),
+            Cut::Stream(failed) => format!("left a stream the reader failed on: {failed}"),
+        };
+        panic!("the serving with unwinds = {unwinds} {why}")
     });
     let end = ended();
     drop(cycle);
@@ -2528,7 +2604,7 @@ fn the_gated_owner_queues_its_banner_and_drains_its_held_lines_under_the_sigterm
         "the_gated_owner_queues_its_banner_and_drains_its_held_lines_under_the_sigterm_guard",
     );
     crate::exact_child::run(case, Duration::from_secs(180), || {
-        let [refused, unwound] = [false, true].map(held_owner);
+        let [refused, unwound] = [false, true].map(|unwinds| held_owner(Row::prompt(unwinds)));
         let whole = |exit: &str| HeldServing {
             quiet: true,
             guarded: Some(true),
@@ -2584,13 +2660,133 @@ fn the_stream_s_reader_returns_a_serving_thread_that_is_live_at_its_limit() {
     });
     let [reader, _writer] = one_write_pipe();
     let limits = (Duration::ZERO, Duration::from_millis(50));
-    let Err(owner) = read_serving(owner, &reader, || true, limits) else {
+    let Err((cut, owner)) = read_serving(owner, &reader, || true, limits) else {
         panic!("the reader joined a serving thread that was live at its limit");
     };
     assert!(!owner.is_finished(), "the returned thread is live");
     drop(release);
     let (exit, _cycle) = owner.join().unwrap();
     assert_eq!(exit, "released");
+    assert!(
+        matches!(cut, Cut::Limit),
+        "the limit ends the read: {cut:?}"
+    );
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum Serves {
+    Writes(usize),
+    Closes,
+}
+
+fn cut_serving(serves: Serves, limit: Duration) -> (Cut, usize) {
+    use std::io::Write;
+    use std::os::fd::AsRawFd;
+    use std::sync::atomic::AtomicUsize;
+    use std::sync::mpsc::RecvTimeoutError;
+    const WRITES: usize = 1_000;
+    let [reader, writer] = one_write_pipe();
+    let filler = packet(&reader).unwrap();
+    assert_eq!(filler, Some(vec![0]), "the filler leaves the pipe");
+    // SAFETY: `writer` is an open pipe, and the request takes no argument.
+    let flags = unsafe { libc::fcntl(writer.as_raw_fd(), libc::F_GETFL) };
+    assert!(flags >= 0, "{}", std::io::Error::last_os_error());
+    // SAFETY: `writer` is an open pipe, and the request takes the status flags as its one argument.
+    let set = unsafe { libc::fcntl(writer.as_raw_fd(), libc::F_SETFL, flags | libc::O_NONBLOCK) };
+    assert_eq!(set, 0, "{}", std::io::Error::last_os_error());
+    let (release, held) = std::sync::mpsc::channel::<()>();
+    let wrote = Arc::new(AtomicUsize::new(0));
+    let counted = Arc::clone(&wrote);
+    let cycle = custody::Cycle::new();
+    let owner = std::thread::spawn(move || {
+        let part = match serves {
+            Serves::Writes(bytes) => vec![b'w'; bytes],
+            Serves::Closes => Vec::new(),
+        };
+        let stream = (serves != Serves::Closes).then_some(writer);
+        for _ in 0..WRITES {
+            let Some(mut stream) = stream.as_ref() else {
+                break;
+            };
+            if stream.write(&part).is_ok_and(|took| took == part.len()) {
+                counted.fetch_add(1, Ordering::Release);
+            }
+            if held.recv_timeout(Duration::from_millis(1)) != Err(RecvTimeoutError::Timeout) {
+                break;
+            }
+        }
+        let _ = held.recv_timeout(Duration::from_secs(60));
+        ("released".to_owned(), cycle)
+    });
+    let reached = || serves == Serves::Closes || wrote.load(Ordering::Acquire) > 0;
+    let read = read_serving(owner, &reader, reached, (Duration::from_secs(20), limit));
+    let Err((cut, owner)) = read else {
+        panic!("the reader joined a serving thread that had not ended");
+    };
+    drop(release);
+    let (exit, _cycle) = owner.join().unwrap();
+    assert_eq!(exit, "released");
+    (cut, wrote.load(Ordering::Acquire))
+}
+
+#[test]
+fn the_stream_s_reader_cuts_a_serving_thread_at_its_limit_its_byte_cap_and_a_closed_stream() {
+    let limit = Duration::from_millis(50);
+    let (cut, wrote) = cut_serving(Serves::Writes(1), limit);
+    let most = usize::try_from(limit.as_millis()).unwrap() + usize::try_from(POLL_MS).unwrap() + 1;
+    assert!(
+        matches!(cut, Cut::Limit) && (1..=most).contains(&wrote),
+        "a thread that writes once a millisecond returns within the limit and one poll, behind {most} writes at most: {cut:?} behind {wrote}"
+    );
+    let long = Duration::from_secs(60);
+    let (cut, wrote) = cut_serving(Serves::Writes(libc::PIPE_BUF), long);
+    let most = CAPTURED / libc::PIPE_BUF + 2;
+    assert!(
+        matches!(cut, Cut::Bytes) && (1..=most).contains(&wrote),
+        "a thread whose writes pass the capture's cap returns at the cap, behind {most} writes at most: {cut:?} behind {wrote}"
+    );
+    let (cut, _) = cut_serving(Serves::Closes, long);
+    assert!(
+        matches!(&cut, Cut::Stream(failed) if failed.kind() == std::io::ErrorKind::BrokenPipe),
+        "a thread whose stream closed returns with the stream's error: {cut:?}"
+    );
+}
+
+#[test]
+fn a_row_whose_serving_is_live_at_the_reader_s_limit_fails_there_and_starts_no_later_row() {
+    use std::time::Instant;
+
+    use crate::exact_child::{ExactChild, Outcome, is_child, report};
+    const ID: &str = concat!(
+        "storage::device::spdk::hardware_tests::gated::commands_tests::",
+        "a_row_whose_serving_is_live_at_the_reader_s_limit_fails_there_and_starts_no_later_row",
+    );
+    if is_child(ID) {
+        let lingering = Row {
+            unwinds: false,
+            limit: Duration::from_millis(250),
+            lingers: Duration::from_secs(60),
+        };
+        for (row, served) in [lingering, Row::prompt(true)].into_iter().enumerate() {
+            report(&format!("row {row} starts"));
+            held_owner(served);
+        }
+        return;
+    }
+    let child = ExactChild::spawn(ID, &[]).unwrap_or_else(|error| panic!("spawn {ID}: {error}"));
+    let outcome = child.finish(Instant::now() + Duration::from_secs(120));
+    let Outcome::Failed { stdout, stderr, .. } = &outcome else {
+        panic!("the child fails at its first row: {outcome:?}");
+    };
+    let started = |row: usize| {
+        let report = format!("row {row} starts");
+        stdout.iter().any(|line| line.ends_with(&report))
+    };
+    let stayed = "the serving with unwinds = false stayed unfinished at the reader's limit";
+    assert!(
+        started(0) && !started(1) && stderr.iter().any(|line| line.contains(stayed)),
+        "the first row fails at the reader's limit and no second row starts: {outcome:?}"
+    );
 }
 
 struct Lingering {
@@ -3270,8 +3466,8 @@ fn the_owner_command_sizes_and_watches_from_the_unit_s_instant_around_its_tenure
         "instants::Watch::of(&base.state, base, of, crash.instant, instants::parked())",
         "Armed::lodged(&base.state, base, ordinal, crash)",
         "let watching = instants::watching(watch);",
-        "commands::owner_held(&exercise.base, ordinal, |lock| {",
-        "drop(watching);",
+        "commands::owner_held(&exercise.base, ordinal, |lock| {\n        tenure(",
+        "    });\n    drop(watching);\n    exit",
     ];
     let places = steps.map(|step| served.find(step).unwrap_or_else(|| panic!("{step}")));
     assert!(
