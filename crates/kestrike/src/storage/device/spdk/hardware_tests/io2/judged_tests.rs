@@ -487,6 +487,13 @@ fn a_state_directory_with_no_record_of_this_cycle_ends_with_exit_1_and_no_line()
     std::fs::create_dir(state.join(RECORD)).unwrap();
     assert_eq!(checked(state), (1, None), "no regular file");
     std::fs::remove_dir(state.join(RECORD)).unwrap();
+    let elsewhere = state.join("elsewhere");
+    std::fs::write(&elsewhere, format!("{text}\n")).unwrap();
+    std::os::unix::fs::symlink(&elsewhere, state.join(RECORD)).unwrap();
+    assert_eq!(checked(state), (1, None), "a link to a whole record");
+    std::fs::remove_file(state.join(RECORD)).unwrap();
+    std::fs::rename(&elsewhere, state.join(RECORD)).unwrap();
+    assert_eq!(checked(state).0, 0, "the control: that record at the name");
 }
 
 /// The checker requires the published JSON spelling with an optional final line feed. `serde_json::Value` ignores formatting whitespace and keeps the last value for each duplicate key, so distinct spellings can parse to the same value.
