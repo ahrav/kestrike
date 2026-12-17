@@ -304,6 +304,8 @@ impl Completion {
     }
 
     /// The manifest's allocation of a `Complete` get. Absent under every other outcome, and for a complete object with no byte, from which the driver took no fragment: the driver did not observe it, and it is never the number 0 in its place.
+    ///
+    /// Two present allocations compare only where both gets name one endpoint whose owner served both without restarting: equal ones there name one object and its bytes. Another endpoint or a restarted owner may reuse the number for other bytes, absence equals nothing, and unequal allocations say nothing about bytes; the completion proves neither continuity nor freshness.
     pub fn allocation(&self) -> Option<u64> {
         (self.done().terminal().object).and_then(|object| object.allocation)
     }
