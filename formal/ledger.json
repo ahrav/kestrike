@@ -103,7 +103,7 @@
       "text": "A unit released after admission closed, while the block that records its entry's removal is not persisted, is written by no later fill of the tenure.",
       "intent": {
         "kind": "owner",
-        "ref": "docs/DECISIONS.md, the decision of 2026-12-15 on the agreed properties of checkpoint and recovery correctness, invariant 5"
+        "ref": "docs/DECISIONS.md, the decision of 2026-12-15 on the agreed properties of checkpoint and recovery correctness, invariants 2 and 5"
       },
       "status": "unchecked",
       "bounds": null,
@@ -143,8 +143,16 @@
       "why": "Held by the repository's loom lane, class bounded check, one kernel over the production advance and reusable at preemption bound 4, admission open, with the writer, the block's persistence, the extent's return and service with its load as stand-ins inside the kernel. loom is no backend of the formal binary. Record durable-prefix-release-orders-persistence-before-reuse, cited under excluded of verification/checkpoint-recovery/ledger.json."
     },
     {
+      "item": "d-standing-extent-placement-model",
+      "why": "Held by the repository's quint lane, class bounded check, quint/extent.qnt at BOUND = 15: eight units, an index of two runs, with each directed run at its recipe's length; the check holds for the model alone: the model is written by hand, and the workspace lane's replay of its committed traces, 10 traces of 178 steps and one further case of 14 steps, links it to the code on those traces and on no other schedule. A second check by the formal binary is out of scope. Records extent-placement-model and extent-trace-correspondence, cited under excluded of verification/checkpoint-recovery/ledger.json."
+    },
+    {
       "item": "d-standing-extent-plan-decisions-and-owner-map-verified",
       "why": "Held by the repository's verus lane, class proven, every input that meets the requires clauses of the items the record names, over the ghost unit map; the proofs judge the contracts alone: that the claim installs the reserved locator on its own slot's record and that the table release reads its own slot's record stay with the audited effect-site rows and the seeded gate-held reserve history, and that the slot record's locator, written by the claim or by a restored install, names the owner's extent is the rightful-locator item that the Verus inventory lists as trusted at the commit that adds this item. Verus is verify-only in the formal binary. Record extent-plan-decisions-and-owner-map-verified, cited under excluded of verification/checkpoint-recovery/ledger.json."
+    },
+    {
+      "item": "d-standing-grace-reader-protection-model",
+      "why": "Held by the repository's quint lane, class bounded check, quint/grace.qnt at BOUND = 10: two readers, two records, with each directed run at its recipe's length; the check holds for the model alone, in the order of whole calls, and the memory orderings inside a call are outside it: the model is written by hand, and the workspace lane's replay of its committed traces, 13 traces of 165 steps, links it to the code on those traces and on no other schedule. A second check by the formal binary is out of scope. Records grace-reader-protection-model and grace-trace-correspondence, cited under excluded of verification/checkpoint-recovery/ledger.json."
     },
     {
       "item": "d-standing-grace-sc-points-protect-pinned-reader",
@@ -159,8 +167,16 @@
       "why": "Held by the repository's verus lane, class proven, every input of durable::advance with a prefix below u64::MAX, which its requires clause admits; the proof judges the contract alone, and the rule that every persisted block is the next one is the suffix log's UNIQUE-BLOCK. The suffix delta writer is an excluded effect site: the log advances the durable prefix only through `advance`, and the tick stores that prefix with release. Verus is verify-only in the formal binary. Record persisted-prefix-advances-only-over-gapless-completions-verified, cited under excluded of verification/checkpoint-recovery/ledger.json."
     },
     {
+      "item": "d-standing-pool-custody-model",
+      "why": "Held by the repository's quint lane, class bounded check, quint/pool.qnt at BOUND = 11: two buffers, incarnations 0 to 3, two device references a buffer, with each directed run at its recipe's length; the check holds for the model alone: the model is written by hand, and the workspace lane's replay of its committed traces, 12 traces of 147 steps, links it to the code on those traces and on no other schedule. A second check by the formal binary is out of scope. Records pool-custody-model and pool-trace-correspondence, cited under excluded of verification/checkpoint-recovery/ledger.json."
+    },
+    {
       "item": "d-standing-preserve-barrier-gated-reuse-model",
       "why": "Held by the repository's quint lane, class bounded check, quint/preserve.qnt at BOUND = 9: two keys, three payload units, three checkpoint slots, a journal of two blocks, with its two damage cases at BOUND = 8 and each run at its recipe's length; the model frees a quarantined unit inside a tenure only at its barrier, while the code runs no in-tenure barrier; the hypothesis d-stale-payload-attempt-lands-on-reused-unit states that case; the model quarantines the row units of every slot that leaves the possibly named set, while the code leaves free the slot named at the tenure's start when it leaves the set, since no attempt of that tenure reached it; the record's entry of excluded names these two differences beside the difference in the reuse of journal blocks, the fence's two further premises, the durable lineage registrant set and the all-registrant refinement, and the second hypothesis. A second check by the formal binary is out of scope. Record preserve-barrier-gated-reuse-model, cited under excluded of verification/checkpoint-recovery/ledger.json."
+    },
+    {
+      "item": "d-standing-reclaim-slot-reuse-model",
+      "why": "Held by the repository's quint lane, class bounded check, quint/reclaim.qnt at BOUND = 11: two readers, two lease rights, with each directed run at its recipe's length; the check holds for the model alone, in the order of whole calls, and the memory orderings inside an operation are outside it: the model is written by hand, and the workspace lane's replay of its committed traces, 11 traces of 156 steps, links it to the code on those traces and on no other schedule. A second check by the formal binary is out of scope. Records reclaim-slot-reuse-model and reclaim-trace-correspondence, cited under excluded of verification/checkpoint-recovery/ledger.json."
     },
     {
       "item": "d-standing-reuse-needs-no-refs-and-a-durable-retire-verified",

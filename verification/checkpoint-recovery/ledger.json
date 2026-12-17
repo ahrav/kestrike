@@ -1,7 +1,296 @@
 {
   "schema": 1,
   "system": "kestrike",
-  "rows": [],
+  "rows": [
+    {
+      "id": "d-buffer-held-until-its-terminal",
+      "property": {
+        "text": "A buffer or an extent is reused only after every operation issued against it has reached its terminal event or has passed a barrier that ends its late completion.",
+        "agreed": "owner",
+        "source": {
+          "kind": "owner",
+          "ref": "docs/DECISIONS.md, the decision of 2026-12-15 on the agreed properties of checkpoint and recovery correctness, invariant 5"
+        }
+      },
+      "kind": "harness",
+      "artifact": "source",
+      "statement": {
+        "path": "crates/kestrike/src/storage/device/table_tests.rs",
+        "text": "fn stale_completions_are_counted_and_free_nothing() {"
+      },
+      "judge": "scripts/tool.sh verify-receipts row --ledger verification/checkpoint-recovery/ledger.json --project verification/checkpoint-recovery/project.yaml --row d-buffer-held-until-its-terminal --job workspace --record exact-token-terminal-returns-buffer-once",
+      "bounds": "class simulation result; the 3 tests of the record exact-token-terminal-returns-buffer-once, with its 1 control in the live run and not under the mutant, over a simulated driver whose completions the test scripts, with no seeded sequence and no model of the table; of the property the tests read a cancelled read: at a cancel, at its terminal and at the next acquire, the pool's free, storage and quarantined counts, the table's abandoned count and the buffer's arena offset, with the conservation check of the table's slots against the pools' census; the record's other two tests read that a stale token frees nothing and is counted and that each token pairs with its own buffer",
+      "assumptions": [
+        "the simulated device stands for the device below the Disk seam"
+      ],
+      "strength": "sampled",
+      "witness": {
+        "check": "record exact-token-terminal-returns-buffer-once, job workspace: the record's 3 tests and its 1 control ran and passed in the lane's run",
+        "expect": "storage::device::table_tests::stale_completions_are_counted_and_free_nothing ... ok"
+      },
+      "mutant": {
+        "path": "crates/kestrike/src/storage/device/pool.rs",
+        "old": "self.pool.event(self.index, Event::Detach);",
+        "new": "self.pool.free(self.index);",
+        "expect": "a cancelled read's buffer stays quarantined until its terminal"
+      },
+      "oracle": "Record exact-token-terminal-returns-buffer-once of verification/obligations.json, whose invariant reads: \"a stale token frees nothing and is counted; cancel quarantines and only the terminal event frees; each token pairs with its own buffer\". The expected counts, offsets and statuses are the ones each test states for the completions it scripts.",
+      "status": "open"
+    },
+    {
+      "id": "d-cancelled-command-keeps-custody",
+      "property": {
+        "text": "A buffer or an extent is reused only after every operation issued against it has reached its terminal event or has passed a barrier that ends its late completion.",
+        "agreed": "owner",
+        "source": {
+          "kind": "owner",
+          "ref": "docs/DECISIONS.md, the decision of 2026-12-15 on the agreed properties of checkpoint and recovery correctness, invariant 5"
+        }
+      },
+      "kind": "harness",
+      "artifact": "source",
+      "statement": {
+        "path": "crates/kestrike/src/storage/volume/lifecycle_tests.rs",
+        "text": "fn a_deadline_cancels_the_command_and_holds_its_record_and_buffer_until_the_real_terminal() {"
+      },
+      "judge": "scripts/tool.sh verify-receipts row --ledger verification/checkpoint-recovery/ledger.json --project verification/checkpoint-recovery/project.yaml --row d-cancelled-command-keeps-custody --job workspace --record cancelled-command-keeps-custody-native",
+      "bounds": "class simulation result; the 1 test of the record cancelled-command-keeps-custody-native, with its 1 control in the live run and not under the mutant, native in the workspace lane on the simulated device: a read whose one command the simulated device holds across the read's deadline, and a further read cancelled before its deadline with its command held; the test's own custody reading at each sample: the volume's quarantine and timeout counts, the command table's abandoned count, the read-response pool's quarantined and free counts and whether a read's record is live; limit, in the record's words: buffer identity and custody between the samples are unread; the interpreted run of the same test is the record miri-cancelled-command-keeps-custody's, which this row assumes and does not run",
+      "assumptions": [
+        "the simulated device stands for the device below the Disk seam",
+        "verification/obligations.json, record miri-cancelled-command-keeps-custody"
+      ],
+      "strength": "sampled",
+      "witness": {
+        "check": "record cancelled-command-keeps-custody-native, job workspace: the record's 1 test and its 1 control ran and passed in the lane's run",
+        "expect": "storage::volume::lifecycle_tests::a_deadline_cancels_the_command_and_holds_its_record_and_buffer_until_the_real_terminal ... ok"
+      },
+      "mutant": {
+        "path": "crates/kestrike/src/storage/device/pool.rs",
+        "old": "self.pool.event(self.index, Event::Detach);",
+        "new": "self.pool.free(self.index);",
+        "expect": "at the deadline"
+      },
+      "oracle": "Record cancelled-command-keeps-custody-native of verification/obligations.json, whose invariant reads: \"At timeout and after two later rounds with the command held, one read record is live and one buffer is quarantined, a second read at timeout cannot get the operation slot, and after release and four rounds the record and quarantine are gone without a second Done\". The expected custody at each sample is the value the test states for the hold and the release it scripts.",
+      "status": "open"
+    },
+    {
+      "id": "d-closed-release-recovers-intact",
+      "property": {
+        "text": "Every eligible object survives recovery with its exact contents within the defined durability and failure guarantees, and each object that a recovery drops is accounted to a cause that a stated guarantee names.",
+        "agreed": "owner",
+        "source": {
+          "kind": "owner",
+          "ref": "docs/DECISIONS.md, the decision of 2026-12-15 on the agreed properties of checkpoint and recovery correctness, invariant 2"
+        }
+      },
+      "kind": "harness",
+      "artifact": "source",
+      "statement": {
+        "path": "crates/kestrike/src/storage/volume/suffix_sim_tests.rs",
+        "text": "fn a_slot_returned_under_closed_admission_takes_no_claim_and_the_next_tenure_loads_its_entry_intact()"
+      },
+      "judge": "scripts/tool.sh verify-receipts row --ledger verification/checkpoint-recovery/ledger.json --project verification/checkpoint-recovery/project.yaml --row d-closed-release-recovers-intact --job workspace --record return-under-closed-admission-recovers-intact",
+      "bounds": "class simulation result; the 2 tests of the record return-under-closed-admission-recovers-intact, with its 1 control in the live run and not under the mutant, over the simulated device and the store double, in four named cases: the closed arm with its crash after the close, after the return and after the refusals, and the open-refill arm; of invariant 2 the row states the hold of a removed entry's units until its removal is durable, for an entry whose REMOVE block lies outside the durable prefix at the crash: under open admission slot service keeps the entry's slot, behind a return under closed admission no write of the tenure reaches the returned extent through a new fill or a reservation, and the successor's read of the entry is complete with the published bytes; limits, in the record's words: no case runs a landing of that block, ahead of the fence or behind it; a removal by invalidation, a REMOVE that lands after the close and a model or loom case of the closed return are not checked; a placement of a promised object of several extents is not checked; the suffix is opened directly over [0, 16) under the predecessor's session, the checkpoint is published over a record that named a checkpoint the tenure never wrote, and SuffixLimits values are unqualified candidates",
+      "assumptions": [
+        "DURABLE",
+        "END-foreign",
+        "NEW-EXCLUSION",
+        "the deployment assumption HOST-GATE",
+        "the simulated device and the store double stand for the device and the store below their seams"
+      ],
+      "strength": "sampled",
+      "witness": {
+        "check": "record return-under-closed-admission-recovers-intact, job workspace: the record's 2 tests and its 1 control ran and passed in the lane's run",
+        "expect": "storage::volume::warm::suffix_sim_tests::a_slot_returned_under_closed_admission_takes_no_claim_and_the_next_tenure_loads_its_entry_intact ... ok"
+      },
+      "mutant": {
+        "path": "crates/kestrike/src/storage/release.rs",
+        "old": "let closed = self.is_closed();",
+        "new": "let closed = true;",
+        "expect": "the successor's read of the entry is complete with its published bytes"
+      },
+      "oracle": "Record return-under-closed-admission-recovers-intact of verification/obligations.json, whose invariant reads: \"the successor's load ends open with every unit of the named checkpoint read, its read of the entry is complete with the published bytes and its read of the bystander is complete with the bystander's own, so neither read delivers a byte of another key\". The expected bytes are the ones the fixture's fills published, and the slot states and unit counts are values the tests state for the history they script.",
+      "status": "open"
+    },
+    {
+      "id": "d-ended-fill-keeps-its-accepted-writes",
+      "property": {
+        "text": "A buffer or an extent is reused only after every operation issued against it has reached its terminal event or has passed a barrier that ends its late completion.",
+        "agreed": "owner",
+        "source": {
+          "kind": "owner",
+          "ref": "docs/DECISIONS.md, the decision of 2026-12-15 on the agreed properties of checkpoint and recovery correctness, invariant 5"
+        }
+      },
+      "kind": "harness",
+      "artifact": "source",
+      "statement": {
+        "path": "crates/kestrike/src/storage/writable_tests.rs",
+        "text": "fn revocation_refuses_receives_and_keeps_the_owner_s_extent_and_record() {"
+      },
+      "judge": "scripts/tool.sh verify-receipts row --ledger verification/checkpoint-recovery/ledger.json --project verification/checkpoint-recovery/project.yaml --row d-ended-fill-keeps-its-accepted-writes --job workspace --record fill-end-disposes-then-departs-under-revocation-and-loss",
+      "bounds": "class simulation result; the 9 tests of the record fill-end-disposes-then-departs-under-revocation-and-loss in the record's order, 3 of the library and 6 of net::put_tests, with its 1 control in the live run and not under the mutant; abort, cancel, invalidation, publish refusal and volume loss of a fill with writes in flight, over the simulated device; the six tests of net::put_tests read, outside the fill, the simulated device's accepted and held write tokens, the owner's live census and a GET through a fresh session; the three library tests read the reserved partition and the attempt records behind a revocation, the slot's state behind a revoked attempt's refused publication and behind service, and a write set's counts with the slot's right from an unwound submit to the proven stop, and none of them takes a reservation against an extent under a write in flight; limit, in the record's words: the census cannot show whether a buffer or an extent was reused while a write was in flight; under the mutant the run shows a request released with writes in flight and no extent reused under a write",
+      "assumptions": [
+        "the simulated device stands for the device below the Disk seam"
+      ],
+      "strength": "sampled",
+      "witness": {
+        "check": "record fill-end-disposes-then-departs-under-revocation-and-loss, job workspace: the record's 9 tests and its 1 control ran and passed in the lane's run",
+        "expect": "storage::writable_tests::revocation_refuses_receives_and_keeps_the_owner_s_extent_and_record ... ok"
+      },
+      "mutant": {
+        "path": "crates/kestrike/src/net/put.rs",
+        "old": "Some(Stage::Draining(..)) if put.commands == 0 => {",
+        "new": "Some(Stage::Draining(..)) => {",
+        "expect": "the fill drains its writes"
+      },
+      "oracle": "Record fill-end-disposes-then-departs-under-revocation-and-loss of verification/obligations.json, whose invariant reads: \"an ended fill keeps each accepted write until its terminal or the proven stop, a revoked attempt publishes Superseded and its late terminal leaves a live successor's record exact, and a lost volume refuses later BEGINs while the ended fill keeps its accepted write\". The expected census counts, replies and records are the ones each test states for the frames, holds and faults it scripts.",
+      "status": "open"
+    },
+    {
+      "id": "d-held-write-extent-refuses-reservation",
+      "property": {
+        "text": "A buffer or an extent is reused only after every operation issued against it has reached its terminal event or has passed a barrier that ends its late completion.",
+        "agreed": "owner",
+        "source": {
+          "kind": "owner",
+          "ref": "docs/DECISIONS.md, the decision of 2026-12-15 on the agreed properties of checkpoint and recovery correctness, invariant 5"
+        }
+      },
+      "kind": "harness",
+      "artifact": "source",
+      "statement": {
+        "path": "crates/kestrike/src/storage/volume/write_tests.rs",
+        "text": "fn a_reservation_for_the_units_of_an_ended_fill_is_refused_until_its_held_write_ends() {"
+      },
+      "judge": "scripts/tool.sh verify-receipts row --ledger verification/checkpoint-recovery/ledger.json --project verification/checkpoint-recovery/project.yaml --row d-held-write-extent-refuses-reservation --job workspace --record held-write-extent-refuses-reservation",
+      "bounds": "class simulation result; the 5 tests of the record held-write-extent-refuses-reservation, with its 4 controls in the live run and not under the mutant: four cases of storage::volume::write_tests on one storage of eight slots and 17 payload units over the simulated device, each under two fixed pairs of hash keys, in the two named cases of the late terminal, written and failed, with the siblings' terminals ahead of the fill's end, and in a third case with those terminals behind it, and in a fourth with them behind its first service pass as well, and one test of storage::write_right_interval_tests on a storage of 128 payload units; limits, in the record's words: one tenure on one thread with no capture, checkpoint or suffix, so what a recovery reads is judged as the metadata region's bytes and the membership a capture would cut, and neither the mutant of the release rule nor the mutant of the header's identity check fails that judgment; the failed terminals are status faults that move no byte, and a failed write that lands part of its bytes is not run; the held command is the header's; both siblings are released together, reach the write set in one poll of the volume and are applied in an order that the test neither sets nor reads, and no control plants its state in the fourth case; the test of storage::write_right_interval_tests holds a part of this for a held second-interval command with a written terminal: its reservations end with units still free, and it reads no refusal, no refill, no ledger and nothing a recovery reads; the mutant's expected text is the message of the tests' reading of the slot's count while the held command is outstanding, and none of the record's four violation texts",
+      "assumptions": [
+        "DURABLE",
+        "the simulated device stands for the device below the Disk seam"
+      ],
+      "strength": "sampled",
+      "witness": {
+        "check": "record held-write-extent-refuses-reservation, job workspace: the record's 5 tests and its 4 controls ran and passed in the lane's run",
+        "expect": "storage::volume::write_tests::a_reservation_for_the_units_of_an_ended_fill_is_refused_until_its_held_write_ends ... ok"
+      },
+      "mutant": {
+        "path": "crates/kestrike/src/storage/volume/write.rs",
+        "old": "if record.progress.outstanding_commands == 0 {",
+        "new": "if !written || record.progress.outstanding_commands == 0 {",
+        "expect": "the slot counts one right while the held command is outstanding"
+      },
+      "oracle": "Record held-write-extent-refuses-reservation of verification/obligations.json, whose invariant reads: \"While the held command is outstanding, behind its sibling's failed terminal and after the abort, the service and the reservations, the slot counts one right, the write set outlives its fill, service returns nothing and holds the slot, and the reservations take every free unit but the clean reserve and share no unit with the fill's extent, so the storage refuses the next one for want of units with the fill's nine units held\". The expected count is the one right the tests state for the command they hold, and the extents compared are the locators the reservations returned and the fills' extents as device byte ranges.",
+      "status": "open"
+    },
+    {
+      "id": "d-late-terminal-leaves-recovery-unchanged",
+      "property": {
+        "text": "An asynchronous operation that completes late, fails or is cancelled leaves unchanged what a recovery reads: the checkpoint that the store names and the journal above its cut.",
+        "agreed": "owner",
+        "source": {
+          "kind": "owner",
+          "ref": "docs/DECISIONS.md, the decision of 2026-12-15 on the agreed properties of checkpoint and recovery correctness, invariant 4"
+        }
+      },
+      "kind": "harness",
+      "artifact": "source",
+      "statement": {
+        "path": "crates/kestrike/src/storage/volume/authority_tests.rs",
+        "text": "fn a_write_terminal_after_a_withdrawal_counts_nothing_written_and_publishes_nothing() {"
+      },
+      "judge": "scripts/tool.sh verify-receipts row --ledger verification/checkpoint-recovery/ledger.json --project verification/checkpoint-recovery/project.yaml --row d-late-terminal-leaves-recovery-unchanged --job workspace --record a-late-terminal-counts-publishes-and-delivers-nothing",
+      "bounds": "class simulation result; the 2 tests of the record a-late-terminal-counts-publishes-and-delivers-nothing, with its 1 control in the live run and not under the mutant, over a volume on the simulated device whose serving machine withdraws for a flipped shard record, a newer page fence or a deposing 0x83 status, or withdraws and then closes; the property is stated at the publication step: the write arm of the record; no recovery runs; the control and the mutant stand on the write alone, and the record's test of a read's terminal is selected beside it; the write's bytes still land on the media, which the record does not judge",
+      "assumptions": [
+        "the simulated device stands for the device below the Disk seam"
+      ],
+      "strength": "sampled",
+      "witness": {
+        "check": "record a-late-terminal-counts-publishes-and-delivers-nothing, job workspace: the record's 2 tests and its 1 control ran and passed in the lane's run; the check reads the fill publisher's answer and the look-up of the key in the withdrawn tenure; no journal byte and no load is read",
+        "expect": "storage::volume::authority_tests::a_write_terminal_after_a_withdrawal_counts_nothing_written_and_publishes_nothing ... ok"
+      },
+      "mutant": {
+        "path": "crates/kestrike/src/storage/volume/write.rs",
+        "old": "let written = if written {",
+        "new": "let written = written || if written {",
+        "expect": "a write terminal after a withdrawal counts as failed, not as written"
+      },
+      "oracle": "Record a-late-terminal-counts-publishes-and-delivers-nothing of verification/obligations.json, whose invariant reads: \"the device delivers the write's success terminal, which leaves writes_done unchanged and raises writes_failed by one, publication refuses as Closed and the key stays missing, and no command stays pending\". The expected counts, the refusal Closed and the answer Missing are values the test states, and its run with no event, which counts the write as written and publishes the fill, is the judgment's counterpart.",
+      "status": "open"
+    },
+    {
+      "id": "d-stale-attempt-on-reused-extent-serves-no-byte",
+      "property": {
+        "text": "A buffer or an extent is reused only after every operation issued against it has reached its terminal event or has passed a barrier that ends its late completion.",
+        "agreed": "owner",
+        "source": {
+          "kind": "owner",
+          "ref": "docs/DECISIONS.md, the decision of 2026-12-15 on the agreed properties of checkpoint and recovery correctness, invariant 5"
+        }
+      },
+      "kind": "harness",
+      "artifact": "source",
+      "statement": {
+        "path": "crates/kestrike/src/storage/volume/write_tests.rs",
+        "text": "fn a_stale_attempt_on_an_extent_reused_under_another_key_is_refused_by_key_and_serves_no_byte() {"
+      },
+      "judge": "scripts/tool.sh verify-receipts row --ledger verification/checkpoint-recovery/ledger.json --project verification/checkpoint-recovery/project.yaml --row d-stale-attempt-on-reused-extent-serves-no-byte --job workspace --record stale-attempt-on-a-reused-extent-serves-no-byte",
+      "bounds": "class simulation result; the 2 tests of the record stale-attempt-on-a-reused-extent-serves-no-byte, with its 2 controls in the live run and not under the mutant, over the simulated device, in the two named cases of the new owner's key, another key and the ended fill's key: the written case of the held-write scenario of the record held-write-extent-refuses-reservation, continued by landing again on the media the attempt the simulated device recorded for the held command, and three reads through the volume; the row claims what its record claims and no more, in the record's words: the landing is a completed write that the device applies again, a fault outside the device's contract; the case under another key does not isolate the key comparison, since the new owner's allocation differs as well and the refusal names the key first; the case under the ended fill's key isolates the allocation's; the claim is safety at the hit: it holds without END, and it claims no retention of the entry the landing reverted, whose read ends in that refusal",
+      "assumptions": [
+        "the deployment assumption HOST-GATE",
+        "the simulated device stands for the device below the Disk seam"
+      ],
+      "strength": "sampled",
+      "witness": {
+        "check": "record stale-attempt-on-a-reused-extent-serves-no-byte, job workspace: the record's 2 tests and its 2 controls ran and passed in the lane's run",
+        "expect": "storage::volume::write_tests::a_stale_attempt_on_an_extent_reused_under_another_key_is_refused_by_key_and_serves_no_byte ... ok"
+      },
+      "mutant": {
+        "path": "crates/kestrike/src/storage/record/header.rs",
+        "old": "if !admits(&found, &expected.identity, expected.reader) {",
+        "new": "if false {",
+        "expect": "a read of the reused extent was not refused by identity with no byte delivered"
+      },
+      "oracle": "Record stale-attempt-on-a-reused-extent-serves-no-byte of verification/obligations.json, whose invariant reads: \"the new owner's read through its lease and the keyed read of its key, a fresh lookup and the read of the object it finds, each end in the header's identity refusal, HeaderMismatch::Key under another key and HeaderMismatch::Allocation naming both allocations under the ended fill's key, with no byte delivered; and the neighbour reads its own bytes\". The expected refusals and the count of zero delivered bytes are values the tests state, and the landed bytes are the attempt the simulated device recorded when the held command executed.",
+      "status": "open"
+    },
+    {
+      "id": "d-write-right-holds-its-extent",
+      "property": {
+        "text": "A buffer or an extent is reused only after every operation issued against it has reached its terminal event or has passed a barrier that ends its late completion.",
+        "agreed": "owner",
+        "source": {
+          "kind": "owner",
+          "ref": "docs/DECISIONS.md, the decision of 2026-12-15 on the agreed properties of checkpoint and recovery correctness, invariant 5"
+        }
+      },
+      "kind": "harness",
+      "artifact": "source",
+      "statement": {
+        "path": "crates/kestrike/src/storage/writable_tests.rs",
+        "text": "fn an_abandoned_fill_with_a_write_in_flight_is_held_until_its_last_terminal() {"
+      },
+      "judge": "scripts/tool.sh verify-receipts row --ledger verification/checkpoint-recovery/ledger.json --project verification/checkpoint-recovery/project.yaml --row d-write-right-holds-its-extent --job workspace --record abandoned-fill-held-until-terminal-native",
+      "bounds": "class simulation result; the 2 tests of the record abandoned-fill-held-until-terminal-native, with its 2 controls in the live run and not under the mutant, native in the workspace lane on the simulated device: a fill of three write commands whose header write is held while its two payload writes complete, abandoned with that write held, once with the abort taking the pool gate and once parked behind it, and in the second test a fill of three write commands abandoned, by the abort that takes the pool gate, with its second payload write and its header write held; the tests read the slot's count through the live pool, the volume's count of write sets and the locator the reservation held; limits, in the record's words: the checks do not date the right's release between the last held reading and the zero reading after settling, and the first test does not track the units between grants; the loop takes reservations of one unit of body and ends at the storage's first refusal, whose kind the test does not read; the second test takes no reservation beside the extent; the interpreted run of the first test is the record miri-abandoned-fill-held-until-terminal's, which this row assumes and does not run",
+      "assumptions": [
+        "the simulated device stands for the device below the Disk seam",
+        "verification/obligations.json, record miri-abandoned-fill-held-until-terminal"
+      ],
+      "strength": "sampled",
+      "witness": {
+        "check": "record abandoned-fill-held-until-terminal-native, job workspace: the record's 2 tests and its 2 controls ran and passed in the lane's run",
+        "expect": "storage::writable_tests::an_abandoned_fill_with_a_write_in_flight_is_held_until_its_last_terminal ... ok"
+      },
+      "mutant": {
+        "path": "crates/kestrike/src/storage/volume/write.rs",
+        "old": "if record.progress.outstanding_commands == 0 {",
+        "new": "if record.progress.outstanding_commands == 1 {",
+        "expect": "held to the last terminal"
+      },
+      "oracle": "Record abandoned-fill-held-until-terminal-native of verification/obligations.json, whose invariant reads: \"In both abort paths the slot counts one right after the payload completions and after service with the header write held, every reservation that the storage granted in the loop is disjoint from the saved extent, and after the header is released and the volume settles the right and set counts are zero and service frees the slot\". The expected counts are the ones the tests state for the holds and releases they script, and the extent is the locator saved before the fill's first receive.",
+      "status": "open"
+    }
+  ],
   "excluded": [
     {
       "property": "d: A buffer frees only once its last obligation and its last device reference ended, and a completion or a cancel reaches only the command record that holds exactly its token.",
@@ -24,6 +313,16 @@
       "detail": "A standing check, cited and not checked again. Record takeover-history-ownership-monitor-judges-device-effects-and-recovery-cuts of verification/obligations.json; lane workspace; class simulation result; bound: the record's tests: scripted histories over the simulated device and the store double, and step lists that the ownership monitor judges, within the record's own limits, among them: the fence is the harness's script, the cut comparison reads two harness values from a table that holds one entry in the listed runs, a passing seeded cycle carries no evidence of the fence rule, and a pass says nothing about swept campaigns, a real reservation or writes the device executed without a delivered completion; the monitor rejects a delivered success for a deposed tenure's command accepted at or after its fence floor; at recovery it judges the harness's cut for the warm source carried into the attach, or no cut, against its fence and counted-drop record; the recovery label does not establish that the loader installed the cut's entries; control: the 5 controls the record names, where on recorded histories the monitor's second rule fails only through a step list and no control covers the seeded cycles' wiring of the monitor's verdict; assumptions: NEW-EXCLUSION, which the fixture supplies as a scripted reservation conflict on a command that a deposed tenure's device has not executed; END-foreign for a command queued ahead of the fence, which no test of the record exercises, with the fence's two further premises that the entry of the preservation model names, the durable lineage registrant set and the all-registrant refinement; the deployment assumption HOST-GATE. END is not modeled: each test asserts that a tenure it keeps stepping holds no waiting command when a takeover preempts it, and the monitor's first rule exempts a command accepted before the fence, so the record shows the property's first clause for commands issued behind the fence alone."
     },
     {
+      "property": "d: A held pool buffer stays off the free stack, its references are counted, and each incarnation is issued once.",
+      "reason": "owner-declined",
+      "detail": "A standing check, cited and not checked again. Record pool-custody-model of verification/obligations.json; lane quint; class bounded check; bound: quint/pool.qnt at BOUND = 11: two buffers, incarnations 0 to 3, two device references a buffer, each action one call taken whole on one thread, with each directed run at its recipe's length; the model's premise for a return: lent and raw count, for each buffer, the references the caller keeps and the device owns and name no single reference, the device returns only a reference it owns, and a return is otherwise enabled only where it names no reference of the current incarnation; the check holds for the model alone; the model is written by hand; record pool-trace-correspondence links it to the code on its traces; control: the 5 controls the record names; assumptions: none. Coverage of the clause that each buffer has one owner at every step, and of invariant 5 for a buffer under a device reference."
+    },
+    {
+      "property": "d: A pinned reader holds no copy of a released anchor or a reused slot, in the order of whole calls.",
+      "reason": "owner-declined",
+      "detail": "A standing check, cited and not checked again. Record grace-reader-protection-model of verification/obligations.json; lane quint; class bounded check; bound: quint/grace.qnt at BOUND = 10: two readers, two records, for one slot, one maintainer and a terminal band that starts at era 3, each action one call of the grace module or one act of its callers taken whole, in one total order, with each directed run at its recipe's length; the check holds for the model alone, and the memory orderings inside a call are outside it; the model is written by hand; record grace-trace-correspondence links it to the code on its traces; control: the 4 controls the record names; assumptions: none. Coverage of invariant 5 in the model alone, in the order of whole calls."
+    },
+    {
       "property": "d: A pinned reader never observes a released anchor or a reused slot.",
       "reason": "owner-declined",
       "detail": "A standing check, cited and not checked again. Record grace-sc-points-protect-pinned-reader of verification/obligations.json; lane loom, module grace_model; class bounded check; bound: the record's kernels within the preemption bounds the module sets, 3 for the grace kernel and 2 for the reused-registration, collector and terminal-band kernels; control: the 9 controls the record names, six of the grace kernel, two of the terminal-band kernel, one of the collector kernel and none of the reused-registration kernel; of the six grace-kernel controls, five change unlink, pass completeness, the claimed-bound load or the fences; the double-release control checks the count at its own second anchor decrement; the two terminal-band controls check for recycled admission from the terminal band; the collector control checks charging of busy gate attempts, not pinned-reader protection; none runs the reused-registration kernel; the reused-registration kernel delays the second announcement and checks a reader that observes the entry, but does not count executions in which the removal, bump and pass all fall between the era load and the announcement; assumptions: loom's model of threads and atomics, over the substitutions the module's head states, in which loom atomics stand for the index entry, the slot's record and the claimed bound, the kernels' service is the module's own code and the strength Model, Release and Acquire accesses with a SeqCst fence at each of the three points, stands in for the production Sequential; in the reused-registration kernel the second claimant's delayed announcement, its era load and its pin store with a yield between them, is written out in the module, in the collector kernel a loom mutex over the pass cursor stands for the maintenance gate, and the terminal-band kernel runs the module's own era, cutoff, stamps, marks, gate, service and allocation; for the kernel of pin, retirement, certification and reuse, with one reader and with two, its readers releasing their rights inside their intervals, the weak-memory orderings rest on the records genmc-grace-one-reader and genmc-grace-two-readers; the record rc11-grace-fence-shapes-match-the-declared-matrix checks only the pin-observe, remove-bump, start-visit and claim-bound shapes and their composite, with no right release, anchor exchange, payload access or reuse; no weak-memory record runs the kernels of a reused registration, of two collectors or of the terminal band, which rest on loom's model alone."
@@ -37,6 +336,11 @@
       "property": "d: A reader's payload read precedes the slot's reuse.",
       "reason": "owner-declined",
       "detail": "A standing check, cited and not checked again. Record mc-cas-result-reclamation of verification/obligations.json; lane loom, module grace_model; class bounded check; bound: the record's kernels within the preemption bounds the module sets, 3 for the grace kernel and 2 for the handoff kernel; control: the 4 controls the record names; the four controls concern the ordering of the payload read before reuse; the record supplies no failing control for one slot return per incarnation; both kernels check that the slot reaches incarnation two; the handoff kernel also checks that its gate-held reclaimers return the slot at most once; that count does not include the service pass after the joins; no control plants a second slot return; assumptions: loom's model of threads and atomics, over the substitutions the module's head states, in which loom atomics stand for the index entry, the slot's record and the claimed bound, the kernels' service and reclaimers are the module's own code, the reclaimers behind the production pool gate over a loom word, and the strength Model, Release and Acquire accesses with a SeqCst fence at each of the three points, stands in for the production Sequential; for the anchor-last reuse whose readers release their rights inside their intervals, the one reuse the GenMC grace kernel explores, the orderings of the right's release, the anchor exchange and the payload read rest on the records genmc-grace-one-reader and genmc-grace-two-readers; the record rc11-grace-fence-shapes-match-the-declared-matrix checks only the pin-observe, remove-bump, start-visit and claim-bound shapes and their composite, with no right release, anchor exchange, payload access or reuse; for the anchor-last reuse under a right that outlives its reader's interval, where the reader unpins and then reads the payload and releases its right, no GenMC case and no RC11 shape stands, and the orderings rest on loom's model of threads and atomics with the record's two controls of that reuse in the grace kernel, in which an anchor exchange whose success ordering is Release alone reuses under a read and a Relaxed right release reuses under a read; for the reuse from a count sighted behind the last right's release no GenMC case and no RC11 shape stands, and the orderings rest on loom's model of threads and atomics with the record's two controls of that reuse in the handoff kernel: one handoff control relaxes only the service sighting; the other relaxes the reader's right release and leaves reuse after a zero-producing anchor exchange to a later sighting; both expect a causality violation; that diagnostic does not identify which release left the count that the sighting read."
+    },
+    {
+      "property": "d: A reader's read precedes the slot's reuse, the slot returns once an incarnation, and the reuse carries the next incarnation.",
+      "reason": "owner-declined",
+      "detail": "A standing check, cited and not checked again. Record reclaim-slot-reuse-model of verification/obligations.json; lane quint; class bounded check; bound: quint/reclaim.qnt at BOUND = 11: two readers, two lease rights, for one slot on a live storage and one maintainer, each action one storage operation taken whole, in one total order, with each directed run at its recipe's length; the check holds for the model alone, and the memory orderings inside an operation are outside it; the model is written by hand; record reclaim-trace-correspondence links it to the code on its traces; control: the 5 controls the record names; assumptions: none. Coverage of invariant 5 in the model alone, in the order of whole calls."
     },
     {
       "property": "d: A slot's return on the durable prefix it loaded follows its block's persistence.",
@@ -59,6 +363,11 @@
       "detail": "A standing check, cited and not checked again. Record each-claim-holding-exit-ends-in-the-rule of verification/obligations.json; lane workspace; class simulation result; bound: the record's tests, after each of which the storage's tables pass the conservation judge and the claimed slot holds the exit's state, Free once its claims returned, Filling for a builder that keeps its placement, Retired or parked with ABANDONED for an owner that left its extent to service; neither the conservation judge over holdings and index bindings nor the slot-state and `ABANDONED` check observes a lease credit, a pending index pair, the fill's place word, the escrow or a sequence block holding no placed extent; no listed test reaches the exits that only a forged table reaches, the fill reservation's IndexFull at a chain's depth bound or on an empty overflow stack, the Contended of PlacingFill::reserve_storage that only follows a caught unwind, and publication's refusal at the capture's pool gate try; control: the 1 control the record names, which sets a published object's slot word to Free and leaks a unit on a live storage and fails the free-run check of the conservation judge, while no control of the record fails the check of the claimed slot's state or plants a second return of a claim; assumptions: none. Coverage of the clause that each buffer and each extent has one owner at every step, and of no invariant."
     },
     {
+      "property": "d: Held extents stay disjoint and the free index names the maximal free runs.",
+      "reason": "owner-declined",
+      "detail": "A standing check, cited and not checked again. Record extent-placement-model of verification/obligations.json; lane quint; class bounded check; bound: quint/extent.qnt at BOUND = 15: eight units, an index of two runs, each reservation of one to three units and each action one call taken whole on one thread, with each directed run at its recipe's length; a return of a range inside the volume whose units are all taken and that equals no held extent is not enabled, so it is outside the model; the check holds for the model alone; the model is written by hand; record extent-trace-correspondence links it to the code on its traces; control: the 5 controls the record names; assumptions: none. Coverage of the clause that each buffer and each extent has one owner at every step, and of no invariant."
+    },
+    {
       "property": "d: No earlier write attempt reverts a reused payload unit, row unit or journal block: a quarantined unit becomes free only at a completed barrier.",
       "reason": "owner-declined",
       "detail": "A standing check, cited and not checked again. Record preserve-barrier-gated-reuse-model of verification/obligations.json; lane quint; class bounded check; bound: quint/preserve.qnt at BOUND = 9: two keys, three payload units, three checkpoint slots, a journal of two blocks, with its two damage cases at BOUND = 8 and each run at its recipe's length; control: the 15 controls the record names, each a mutant of the model run along its own recipe at that recipe's length, none in the free search at BOUND = 9 and none under the damage step of the two damage cases at BOUND = 8; assumptions: END-self, END-foreign, NEW-EXCLUSION, DURABLE, EXPIRY-CLOCK, and RESTORE for the rollbacks the free scheduler reaches; the durable lineage registrant set, which is a premise of the fence; the all-registrant refinement: the model's fence ends every lineage registration, while the code preempts only the Report holder key and retains other recorded registrants; the in-tenure barrier: the model frees a quarantined unit inside a tenure only at a barrier that ends the tenure's earlier attempts under END-self, while the code runs no in-tenure barrier: when service visits a retired resident with no rights left and admission open, the reuse test requires the loaded durable prefix to cover the newest recorded removal seen at retirement, if there was one, and that removal may be later than the slot's own; the hypotheses d-stale-payload-attempt-lands-on-reused-unit and d-closed-release-then-claim-then-crash of formal/ledger.json state two cases, an earlier attempt that lands on a unit which a later fill of the same tenure took, and a return under closed admission while the removal's block is not yet persisted; the tenure-start slot: the model quarantines the row units of every slot that leaves the possibly named set, while the code leaves free the slot named at the tenure's start when it leaves the set, since no attempt of that tenure reached it; the journal blocks: the model quarantines the block of a completed tombstone below a newly settled cut at the Publish's acknowledgment and frees it only at a barrier, as its directed run journalWrap does before a later tombstone reuses the block, while the code runs no in-tenure barrier and bounds a tenure's LSNs by the capacity min(floor, start) + J, for the floor a settled record names and the tenure's first LSN, so that a tenure writes the unit of an earlier block only where an earlier tenure wrote that block below the settled floor, that tenure's attempts being the ones the fence's premises end, and writes no unit for two LSNs of its own; the model is written by hand and no conformance check links it to the code."
@@ -72,6 +381,26 @@
       "property": "d: The durable prefix advances only over a gapless run of persisted blocks; a returned slot holds no right, and while admission is open a slot whose record is needed returns only once the block naming it lies inside the durable prefix.",
       "reason": "owner-declined",
       "detail": "A standing check, cited and not checked again. Record persisted-prefix-advances-only-over-gapless-completions-verified and reuse-needs-no-refs-and-a-durable-retire-verified of verification/obligations.json; lane verus; class proven; bound: every input of durable::reusable, and every input of durable::advance with a prefix below u64::MAX and of durable::position with an LSN at or below LSN_LIMIT, which their requires clauses admit; `reusable` admits a retired slot only at zero rights; with admission open it admits `NO_RECORD` at any prefix; otherwise the position must not be `UNSTAGED` and its block LSN must be below the loaded prefix; with admission closed it admits any position at zero rights; admission by this predicate does not itself return the slot; the proofs judge the contracts alone: the call of reusable in Walk::visit stays with the workspace reuse tests, and the rule that every persisted block is the next one is the suffix log's UNIQUE-BLOCK; control: the lane's verdict and the trust reconcile; assumptions: DURABLE; the suffix delta writer is an excluded effect site: the log advances the durable prefix only through `advance`, and the tick stores that prefix with release."
+    },
+    {
+      "property": "d: The production code agrees with the model quint/extent.qnt on the committed traces.",
+      "reason": "owner-declined",
+      "detail": "A standing check, cited and not checked again. Record extent-trace-correspondence of verification/obligations.json; lane workspace; class simulation result; bound: 10 committed traces, 178 steps, and one further case of 14 steps, the committed trace fullIndexDrop with four states appended in the test, replayed on one thread through the reservation and the return of ExtentAllocator over a table of eight units and an index of two entries; limits: the replay covers the traces it replays, the committed ones and that one further case, and no other schedule; no lane regenerates the traces from the model; a trace's digest of the model's text ties it to the model, and the replay refuses a digest that differs; no run of the model wrote the four appended states; the replay does not hold the recorded states to the trace's recipe; the replay runs on one thread; the model's held set is not compared: the replay keeps the extents its own reservations placed and holds each accepted return to one of them; the model's misplaced history stays inside the model; control: the 1 control the record names; assumptions: none. Coverage of invariant 6 for that model on its committed traces, and of no invariant of 1 to 5."
+    },
+    {
+      "property": "d: The production code agrees with the model quint/grace.qnt on the committed traces.",
+      "reason": "owner-declined",
+      "detail": "A standing check, cited and not checked again. Record grace-trace-correspondence of verification/obligations.json; lane workspace; class simulation result; bound: 13 committed traces, 165 steps, replayed on one thread against the grace module's pin, unpin, bump, PassCursor and releasable at the production strength Sequential over std atomics; each model step that names a call of the module runs that call, and an observation, a removal and a reuse, acts of the module's callers, run no call, so their recorded outcomes are read from the trace and held to no code; limits: the replay covers the traces it replays and no other schedule; no lane regenerates the traces from the model; a trace's digest of the model's text ties it to the model, and the replay refuses a digest that differs; the replay does not hold the recorded states to the trace's recipe; the replay runs on one thread; the model's copies, visible, anchored, released and reused are not compared; control: the 1 control the record names; assumptions: none. Coverage of invariant 6 for that model on its committed traces, and of no invariant of 1 to 5."
+    },
+    {
+      "property": "d: The production code agrees with the model quint/pool.qnt on the committed traces.",
+      "reason": "owner-declined",
+      "detail": "A standing check, cited and not checked again. Record pool-trace-correspondence of verification/obligations.json; lane workspace; class simulation result; bound: 12 committed traces, 147 steps, replayed on one thread against one pool of a heap-backed BufferArena, every trace with both buffers planted so that the model's last incarnation is u64::MAX, and every trace that retires no buffer from incarnation 0 as well; limits: the replay covers the traces it replays and no other schedule; no lane regenerates the traces from the model; a trace's digest of the model's text ties it to the model, and the replay refuses a digest that differs; the replay does not hold the recorded states to the trace's recipe; the replay runs on one thread; the model's lent, raw, issued and reissued are not compared; control: the 1 control the record names; assumptions: none. Coverage of invariant 6 for that model on its committed traces, and of no invariant of 1 to 5."
+    },
+    {
+      "property": "d: The production code agrees with the model quint/reclaim.qnt on the committed traces.",
+      "reason": "owner-declined",
+      "detail": "A standing check, cited and not checked again. Record reclaim-trace-correspondence of verification/obligations.json; lane workspace; class simulation result; bound: 11 committed traces, 156 steps, replayed against a Storage on the heap-backed platform with one slot and two registered readers, each reader on its own thread, the replay sending one command at a time and waiting for its reply; a lease's duplicate, the resident's retire and the next object's publication run through test-only code, and the publication step runs neither WritableFill::publish nor the index's insertion; limits: the replay covers the traces it replays and no other schedule; no lane regenerates the traces from the model; a trace's digest of the model's text ties it to the model, and the replay refuses a digest that differs; the replay does not hold the recorded states to the trace's recipe; the replay runs one call at a time and covers the order of whole calls; the model's watch, returns and published are not compared; control: the 1 control the record names; assumptions: none. Coverage of invariant 6 for that model on its committed traces, and of no invariant of 1 to 5."
     },
     {
       "property": "d: While admission is open, a removed entry's slot whose removal is recorded returns only after the block that records its removal persisted.",

@@ -30,7 +30,19 @@ frozen_paths:
   - .github/workflows/agent-checks.yml
   - Cargo.lock
   - Cargo.toml
-  - crates/kestrike-tools/src/tools/judge_row/
+  - crates/kestrike-tools/src/tools/verify_receipts.rs
+  - crates/kestrike-tools/src/verify_receipts/
+  - crates/kestrike/src/net/put.rs
+  - crates/kestrike/src/storage/device/pool.rs
+  - crates/kestrike/src/storage/device/table_tests.rs
+  - crates/kestrike/src/storage/record/header.rs
+  - crates/kestrike/src/storage/release.rs
+  - crates/kestrike/src/storage/volume/authority_tests.rs
+  - crates/kestrike/src/storage/volume/lifecycle_tests.rs
+  - crates/kestrike/src/storage/volume/suffix_sim_tests.rs
+  - crates/kestrike/src/storage/volume/write.rs
+  - crates/kestrike/src/storage/volume/write_tests.rs
+  - crates/kestrike/src/storage/writable_tests.rs
   - scripts/rust-lane.sh
   - scripts/tool.sh
   - verification/checkpoint-recovery/findings-policy.md
