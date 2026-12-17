@@ -40,7 +40,11 @@
 # `build` clones SPDK_URL (default https://github.com/spdk/spdk) into a fresh
 # tree and checks out SPDK_COMMIT with its dpdk submodule at DPDK_COMMIT and
 # its isa-l and isa-l-crypto submodules. It applies
-# native/patches/*.patch in name order, configures with the options
+# native/patches/*.patch in name order to the tree's files and leaves each
+# index as the checkout made it: a patch names a file by its path from the
+# SPDK root, and the SPDK index holds no file of a submodule
+# (`dpdk/drivers/net/ena/ena_ethdev.c`). `build` then configures with the
+# options
 # crates/spdk-sys/src/lib.rs names, `--prefix=PREFIX` and each
 # CONFIGURE_OPTION (`--target-arch=x86-64-v2`, `--enable-asan`), builds with
 # the DPDK driver set and installs. It keeps the effective build inputs (the
@@ -64,12 +68,21 @@
 # `record` rewrites the lineage of the install record the install selects,
 # src/generated/installs/<target>-<core>[-asan], whose target line must equal
 # the install's with the include root normalized and whose `Header digest`
-# must equal the install's headers' (native/header-digest.sh): build.txt's
+# must equal the install's headers' (native/header-digest.sh), taken with the
+# install's prefix replaced by the record's: build.txt's
 # `Source` line and the install's measurement, which must equal the
-# measurement build.txt holds. regenerate.sh rewrites a record without its
-# lineage, so run it before `record` when the headers change; `record` refuses
-# a record whose header digest is other than the install's. An install without
-# build.txt carries no controlled build, and `record` refuses it.
+# measurement build.txt holds. The install's prefix is the `prefix` variable
+# of its libdpdk metadata, and the record's is its include root without the
+# final `/include`; where the install's include root is another path than its
+# prefix and `/include`, or the record's does not end in `/include`, the
+# digest is taken of the raw bytes. The word `digest-prefixes` of the tool
+# `native-install` holds that rule: `record` starts it through
+# scripts/tool.sh behind its checks of the install's flags and target line,
+# and stops at a nonzero exit with that exit code. regenerate.sh rewrites a
+# record without its lineage, so run it before `record` when the headers
+# change; `record` refuses a record whose header digest is other than the
+# install's. An install without build.txt carries no controlled build, and
+# `record` refuses it.
 # `build.txt` must contain the exact line `Source: SPDK $SPDK_COMMIT DPDK $DPDK_COMMIT` with both pins expanded.
 #
 # `measure` writes DIR/native-archives.txt, the `sha256sum` listing of
@@ -90,12 +103,19 @@
 # crates/spdk-sys/native/select.rs uses this normalized form to select a
 # record; `record` and the lanes use it to compare target lines.
 set -euo pipefail
+# A shell that inherits BASHOPTS can start with `nocasematch` on, and each `[[ ]]` match below would then be blind
+# to case where select.rs compares bytes: `normalize` would take the `-include` of a target line for an include
+# root. With the option off, every match of this script reads the bytes it names.
+shopt -u nocasematch
 # For a relative `cd` operand whose first component is neither `.` nor `..`, CDPATH can direct Bash to another
 # checkout, and Bash prints the directory it takes there.
 unset CDPATH || { echo "install.sh: CDPATH does not unset, so a relative cd can leave this checkout" >&2; exit 1; }
 # A GLOBIGNORE that the caller's BASH_ENV file set removes each matching name from the script's globs over
 # the patches, the stage and the archives.
 unset GLOBIGNORE || { echo "install.sh: GLOBIGNORE does not unset, so a glob can drop an entry" >&2; exit 1; }
+# A GLOBSORT that the caller's BASH_ENV file set gives the script's globs over the patches and the archives
+# another order than the names', under Bash 5.3 and later.
+unset GLOBSORT || { echo "install.sh: GLOBSORT does not unset, so a glob can leave the order of the names" >&2; exit 1; }
 # A relative TMPDIR, PIP_CONFIG_FILE, RUSTUP_HOME or CARGO_HOME resolves against the caller's working
 # directory. The script changes directory before it starts the launcher, `mktemp` and `make install`.
 for variable in TMPDIR PIP_CONFIG_FILE RUSTUP_HOME CARGO_HOME; do
@@ -248,7 +268,7 @@ normalize_include_root() {
 # `record` and `build` run in subshells, so each one's EXIT trap removes its own scratch tree on every exit.
 record() (
   local prefix=$1 held=${2:-} written=${3:-} pc target cflags core includedir roots libs sanitizer install line
-  local recorded scratch lineage sources source headers new= text
+  local recorded scratch lineage sources source headers new= text answer configured digest=(native/header-digest.sh)
   local build=$prefix/share/spdk-sys/build.txt
   # When `held` is nonempty, `record` requires `prefix` to name the directory the build installed into before
   # reading `build` and again before writing `install`.
@@ -291,9 +311,15 @@ record() (
   recorded=$(grep -m1 '^Target: ' "$install")
   [ "$(normalize_include_root "$recorded")" = "$(normalize_include_root "$line")" ] \
     || die "$install records \`$recorded\`, not this install's \`$line\`"
+  # The word `digest-prefixes` of the tool `native-install` holds the prefix rule, as select.rs (prefixes) holds it
+  # for the build. It answers `record` and the record's prefix where the digest is taken with the install's prefix,
+  # which its DPDK metadata names, replaced by the record's, and `raw` where it is taken of the raw bytes.
+  configured=$(PKG_CONFIG_PATH=$pc PKG_CONFIG_LIBDIR=$pc pkg-config --variable=prefix libdpdk)
+  answer=$("${TOOL[@]}" digest-prefixes "$includedir" "$configured" "$recorded") || exit
+  [ "$answer" = raw ] || digest+=(--prefixes "$configured" "${answer#record }")
   # regenerate.sh rewrites a record whose headers changed, and drops its lineage, so the lineage lands on a record
   # whose Header digest is this install's.
-  headers=$("${TOOL[@]}" cleared -- native/header-digest.sh "$includedir" "${cflags[@]}")
+  headers=$("${TOOL[@]}" cleared -- "${digest[@]}" "$includedir" "${cflags[@]}")
   [[ $headers =~ ^[0123456789abcdef]{64}$ ]] \
     || die "native/header-digest.sh answered \`$headers\`, which is no SHA-256 digest"
   recorded=$(sed -n 's/^Header digest: //p' "$install" | head -n 1)
@@ -372,13 +398,15 @@ build() (
   dpdk=$(git -C "$tree/spdk/dpdk" rev-parse HEAD)
   [ "$spdk" = "$SPDK_COMMIT" ] && [ "$dpdk" = "$DPDK_COMMIT" ] \
     || die "the tree holds SPDK $spdk and DPDK $dpdk, not $SPDK_COMMIT and $DPDK_COMMIT"
-  # `git apply` and the digest read one copy of the patch set, in the build's tree.
+  # `git apply` and the digest read one copy of the patch set, in the build's tree. The apply changes the tree's
+  # files and leaves each index as the checkout made it: the SPDK index holds no file of the `dpdk` submodule,
+  # and no step behind the apply reads an index.
   mkdir "$tree/patches"
   patches native > /dev/null || die "$CRATE/native/patches cannot be read as a patch set"
   (shopt -s nullglob; set -- native/patches/*.patch; [ $# -eq 0 ] || cp -- "$@" "$tree/patches/")
   applied=$(patches "$tree")
   (cd "$tree" && export LC_ALL=C && shopt -s nullglob && for patch in patches/*.patch; do
-    git -C "$tree/spdk" apply --index "$tree/$patch" || exit
+    git -C "$tree/spdk" apply "$tree/$patch" || exit
   done)
   stage=$tree/stage$prefix
   mkdir -p "$stage"

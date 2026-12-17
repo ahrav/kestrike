@@ -999,8 +999,9 @@ fn every_lane_keeps_its_prerequisite_and_run_deadlines() {
 #[test]
 fn a_tlc_startup_failure_clears_the_previous_run() {
     for fail_lock in [false, true] {
-        tlc_startup_failure(fail_lock);
+        tlc_startup_failure(fail_lock, &[]);
     }
+    tlc_startup_failure(true, &["+B"]);
 }
 
 #[cfg(target_os = "linux")]
@@ -1068,18 +1069,31 @@ fn a_refused_tlc_start_keeps_the_previous_evidence() {
 }
 
 #[cfg(target_os = "linux")]
-fn tlc_startup_failure(fail_lock: bool) {
-    use std::fs;
-    use std::time::Duration;
+const EARLIER_TLC_RUN: [&str; 14] = [
+    "tlc/results.json",
+    "results.json",
+    "tlc.argv",
+    "tlc.exit",
+    "tlc.txt",
+    "identity.json",
+    "pins.txt",
+    "report.json",
+    "receipt.json",
+    "credit.json",
+    "exit.txt",
+    "failure.txt",
+    "tlctools.txt",
+    "identity.txt",
+];
 
+#[cfg(target_os = "linux")]
+const ENDS_AT_IDENTITY: &str = "#!/bin/sh\ncase \"$1 ${2:-} ${3:-}\" in\n  'scripts/tool.sh judge-tlc identity') printf 'identity reached\\n'; exit 19 ;;\nesac\nexec /bin/bash \"$@\"\n";
+
+#[cfg(target_os = "linux")]
+fn earlier_tlc_run(lane: &crate::rust_lane::Lane) -> (std::path::PathBuf, std::path::PathBuf) {
     use crate::judge_tlc::fixture::{member, parsed, top};
-    use crate::restart::executable;
-    use crate::rust_lane::Lane;
-    use crate::verify_tlc::capture;
 
-    let lane = Lane::new();
-    let top = top();
-    let declared = parsed(&fs::read(top.join("verification/tlc/expected.json")).unwrap());
+    let declared = parsed(&fs::read(top().join("verification/tlc/expected.json")).unwrap());
     let [java, jar] = ["java", "jar"].map(|item| {
         kestrike_tools::python::str_of(member(member(&declared, item), "sha256")).to_string()
     });
@@ -1091,50 +1105,103 @@ fn tlc_startup_failure(fail_lock: bool) {
     fs::write(cache.join("tla2tools.jar"), b"unused jar").unwrap();
     let evidence = lane.path("evidence");
     fs::create_dir_all(evidence.join("tlc")).unwrap();
-    let old = [
-        "tlc/results.json",
-        "results.json",
-        "tlc.argv",
-        "tlc.exit",
-        "tlc.txt",
-        "identity.json",
-        "pins.txt",
-        "report.json",
-        "receipt.json",
-        "credit.json",
-        "exit.txt",
-        "failure.txt",
-        "tlctools.txt",
-        "identity.txt",
-    ];
-    for name in old {
+    for name in EARLIER_TLC_RUN {
         fs::write(evidence.join(name), b"previous run\n").unwrap();
     }
+    (home, evidence)
+}
+
+#[cfg(target_os = "linux")]
+fn tlc_startup_failure(fail_lock: bool, options: &[&str]) {
+    use std::time::Duration;
+
+    use crate::judge_tlc::fixture::top;
+    use crate::restart::executable;
+    use crate::rust_lane::Lane;
+    use crate::verify_tlc::capture;
+
+    let lane = Lane::new();
+    let top = top();
+    let (home, evidence) = earlier_tlc_run(&lane);
+    let old = EARLIER_TLC_RUN;
     let expected = if fail_lock {
         executable(&lane.bin().join("sha256sum"), "#!/bin/sh\nexit 19\n");
         "sha256sum cannot read Cargo.lock"
     } else {
-        executable(
-            &lane.bin().join("bash"),
-            "#!/bin/sh\ncase \"$1 ${2:-} ${3:-}\" in\n  'scripts/tool.sh judge-tlc identity') printf 'identity reached\\n'; exit 19 ;;\nesac\nexec /bin/bash \"$@\"\n",
-        );
+        executable(&lane.bin().join("bash"), ENDS_AT_IDENTITY);
         "identity reached"
     };
-    let mut command = lane.lane(&top, &top.join("scripts/rust-lane.sh"), &["tlc", "pr"]);
-    command.env("HOME", home);
+    let mut command = lane.command("bash");
+    command
+        .args(options)
+        .arg(top.join("scripts/rust-lane.sh"))
+        .args(["tlc", "pr"])
+        .current_dir(&top)
+        .env("HOME", home);
     let run = capture(command, Duration::from_secs(15));
-    assert_ne!(run.code, Some(0), "{run}");
-    assert!(run.out().contains(expected), "{run}");
+    assert_ne!(run.code, Some(0), "{options:?}: {run}");
+    assert!(run.out().contains(expected), "{options:?}: {run}");
     for name in old {
         let path = evidence.join(name);
         if name == "failure.txt" || (!fail_lock && matches!(name, "tlctools.txt" | "identity.txt"))
         {
             if path.exists() {
-                assert_ne!(fs::read(path).unwrap(), b"previous run\n", "{name}");
+                assert_ne!(
+                    fs::read(path).unwrap(),
+                    b"previous run\n",
+                    "{options:?}: {name}"
+                );
             }
         } else {
-            assert!(!path.exists(), "{name} from the previous run");
+            assert!(!path.exists(), "{options:?}: {name} from the previous run");
         }
+    }
+}
+
+/// Under `nocasematch`, Bash matches the patterns of `case` and `[[` without regard to case.
+/// Lane selection stays case-sensitive under an inherited `nocasematch`: `TLC` and
+/// `KANI-COMPARE` must end at the usage line on standard error with exit status 2, and each
+/// record of the earlier run must keep its bytes.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_lane_name_in_capitals_ends_at_the_usage_line_under_an_inherited_nocasematch() {
+    use std::time::Duration;
+
+    use crate::judge_tlc::fixture::top;
+    use crate::restart::executable;
+    use crate::rust_lane::Lane;
+    use crate::verify_tlc::capture;
+
+    for words in [["TLC", "pr"], ["KANI-COMPARE", "a_harness"]] {
+        let lane = Lane::new();
+        let top = top();
+        let (home, evidence) = earlier_tlc_run(&lane);
+        executable(&lane.bin().join("bash"), ENDS_AT_IDENTITY);
+        let mut command = lane.command("bash");
+        command
+            .arg(top.join("scripts/rust-lane.sh"))
+            .args(words)
+            .current_dir(&top)
+            .env("HOME", home)
+            .env("BASHOPTS", "nocasematch")
+            .env_remove("GITHUB_STEP_SUMMARY");
+        let run = capture(command, Duration::from_secs(60));
+        assert_eq!(run.code, Some(2), "{words:?}: {run}");
+        assert!(
+            run.err().contains("usage: rust-lane.sh toolchains|"),
+            "{words:?}: {run}"
+        );
+        for name in EARLIER_TLC_RUN {
+            assert_eq!(
+                fs::read(evidence.join(name)).ok().as_deref(),
+                Some(&b"previous run\n"[..]),
+                "{words:?}: {name}"
+            );
+        }
+        assert!(
+            !evidence.join("summary.md").exists(),
+            "{words:?}: the script wrote a summary"
+        );
     }
 }
 
