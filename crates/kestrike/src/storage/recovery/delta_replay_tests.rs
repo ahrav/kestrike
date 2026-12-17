@@ -2226,7 +2226,10 @@ fn pins_that_the_replay_today_applies_a_removal_that_names_a_later_tenures_ident
 /// sequence 0, certified to its end, O is live, N's identity is the one exclusion, and the judge fails by its first
 /// reading. The second control gives N a second extent, past the payload area: N fails the reader's limits, the
 /// REPLACE's block is a content hole among the damage, which the malformed pair keeps out of the limited count, both
-/// identities are still excluded, and the judge fails by its reading of the damage cause.
+/// identities are still excluded, and the judge fails by its reading of the damage cause. That load's damage cause is
+/// `Saved` and the load reads not installable; the arm asserts both through `damage_cause` and `installable`, the
+/// methods behind the judge's third and fourth readings, which give no cause and an installable load for every other
+/// load of this test.
 #[test]
 fn pins_that_the_replay_today_names_no_damage_under_a_replace_with_a_malformed_pair_that_is_then_removed()
  {
@@ -2330,6 +2333,11 @@ fn pins_that_the_replay_today_names_no_damage_under_a_replace_with_a_malformed_p
         },
     };
     assert_eq!(control, holed, "the second control's whole load: one hole");
+    assert_eq!(
+        (control.report.damage_cause(), control.installable()),
+        (Some(LoadCause::Saved), false),
+        "the second control's load: its damage cause and whether it is installable"
+    );
 }
 
 #[test]
