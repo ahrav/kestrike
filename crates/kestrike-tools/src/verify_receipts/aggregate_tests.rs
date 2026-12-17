@@ -1016,16 +1016,18 @@ fn a_second_read_shares_the_aggregates_time_and_a_scan_it_answers_is_no_document
 /// join's artifact.
 const SHARD_RUNS: [&str; 2] = ["quint-shard-0-77-2", "quint-shard-1-77-2"];
 
-/// Plants in `directory` of `lanes` the five files a Quint join saves, its receipt for the
-/// names of `NAMES`.
+/// Plants in `directory` of `lanes` the five files a passing Quint join saves: its receipt for
+/// the names of `NAMES`, and a report and a credit that claim the pass with no refusal.
 fn plant_join(lanes: &Path, directory: &str) {
+    let report = r#"{"code": 0, "verdict": "credited", "credited": true}"#;
+    let credit = r#"{"job": "quint", "module": null, "obligations": ["quint-one"], "executions": 2, "completion": "completed", "blocked": {}, "refusals": []}"#;
     plant(
         lanes,
         directory,
         &[
-            ("report.json", "{}"),
+            ("report.json", report),
             ("receipt.json", &receipt("quint", None, NAMES, 2)),
-            ("credit.json", "{}"),
+            ("credit.json", credit),
             ("pins.txt", "quint 0.0.0\n"),
             ("quint-shards.json", "{}"),
         ],
@@ -1045,8 +1047,9 @@ fn plant_shard_runs(lanes: &Path, shards: &str, cases: [&str; 2]) {
 
 /// Judges that stand in for the Quint judge and for credit. `derive` reads the cases each of
 /// the two shard runs lists in its `cases.txt` and returns the receipt of both lists, which is
-/// the saved receipt only where the runs list the cases the join saved. `credit` refuses
-/// nothing, and `derived` counts the calls of `derive`.
+/// the saved receipt only where the runs list the cases the join saved, and answers each time
+/// that the saved report is the derived one. `credit` refuses nothing, and `derived` counts
+/// the calls of `derive`.
 struct ShardJudges {
     derived: Cell<usize>,
 }
@@ -1132,7 +1135,9 @@ impl Children for InProcess<'_> {
 /// artifact as one directory of the lane collection, named for the lane, the run and the
 /// attempt: the join's five saved files and, where the join uploads its `shards` directory,
 /// both raw shard runs under `shards/`. The gate credits the lane from its own second judgment
-/// of those runs alone. Without `shards/` the lane is incomplete under `saved-join-only` and
+/// of those runs alone: the saved report and the saved credit claim a pass in every state, and
+/// the stand-in judges agree with the saved report and refuse no credit, so the three states
+/// turn on the shard runs. Without `shards/` the lane is incomplete under `saved-join-only` and
 /// no judge derives a receipt. With shard runs that derive another receipt than the saved one
 /// the lane is incomplete under `unbound-input`. With the shard runs the join judged, the
 /// derived receipt is the saved one and the lane is complete.
