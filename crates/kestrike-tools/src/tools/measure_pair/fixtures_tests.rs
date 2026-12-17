@@ -187,13 +187,16 @@ pub(crate) fn gate() -> Vec<String> {
 /// miss, a refusal and an error where the rate is [`WORKLOAD`]'s, none of them of the large
 /// record where the workload draws another as well, and the others are hits.
 ///
-/// The loop passes every 3 microseconds from the first intended send, and no other stamp of
-/// the file is a pass. A GET is first tried at the first pass at or behind its intended send,
-/// up to 2 microseconds behind it, and admitted in request order at the first pass from then
-/// on at which one of the header's two slots is free, the first GET in the pass that first
-/// tries it. Its answer is whole 300 to 6,300 microseconds behind its admission. The turn of
-/// the first pass at or behind that instant decides the GET and ends 2 microseconds behind
-/// its pass, and the GET's slot is free from the next pass on. So at [`WORKLOAD`]'s rate runs
+/// The loop passes every 3 microseconds from the first intended send, and each first attempt
+/// and each admission of the file is a pass. A GET is first tried at the first pass at or
+/// behind its intended send, up to 2 microseconds behind it, and admitted in request order at
+/// the first pass from then on at which one of the header's two slots is free, the first GET
+/// in the pass that first tries it. Its answer is whole 300 to 6,300 microseconds behind its
+/// admission. The turn of the first pass at or behind that instant decides the GET, and the
+/// GET's slot is free from the next pass on. A turn ends 2 microseconds behind its pass, and
+/// the turn of every fourth pass 3 microseconds behind it, at the reading of the next pass:
+/// one turn gives one end to the GETs it decides, and a GET that waits for a slot freed by
+/// such a turn is admitted at the end of the GET that held it. So at [`WORKLOAD`]'s rate runs
 /// of long GETs fill both slots and the GETs behind them wait for one.
 pub(crate) fn gate_of(workload: &Workload, seed: u64) -> Vec<String> {
     let rate = workload.requests_per_second();
@@ -226,8 +229,9 @@ pub(crate) fn gate_of(workload: &Workload, seed: u64) -> Vec<String> {
         let attempted = pass(intended);
         let slot = usize::from(free[1] < free[0]);
         let admitted = attempted.max(free[slot]);
-        let end = pass(admitted + 300 + (i * 7919 % 4001) * 3 / 2) + 2;
-        free[slot] = end + 1;
+        let decided = pass(admitted + 300 + (i * 7919 % 4001) * 3 / 2);
+        let end = decided + if (decided - first) / 3 % 4 == 0 { 3 } else { 2 };
+        free[slot] = decided + 3;
         let record = hit_gate::draw(seed, i, workload.weights()).expect("the weights sum above 0");
         if i % 1000 == 7 && i / 1000 < requests / 1000 {
             owed += 1;

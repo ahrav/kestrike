@@ -5,6 +5,7 @@
 //! earlier lines that differ stand on either side of it, and a first GET admitted behind its
 //! first attempt.
 
+use std::collections::BTreeSet;
 use std::fs;
 
 use super::super::fixtures::{
@@ -99,7 +100,9 @@ fn a_refused_reservation_of_the_judge_s_reader_is_told_with_a_reason() {
 /// no line for it and exits 1 with the point's refusal. A line past the header's plan is
 /// counted and not read: the file that holds one, whatever its text, is refused by its count.
 /// The fixture's GETs wait for a slot: no more than the header's two stand between admission
-/// and end at one instant, and more than two between first attempt and end.
+/// and end at one instant, and more than two between first attempt and end. One of them is
+/// admitted at the end of an earlier GET, in the pass whose reading is that of the turn's
+/// end before it.
 /// Each refusal returns ahead of the record's creation: the same words with `--record` exit 1
 /// with no line and leave no entry at the record's path, the file whose GETs crowd its
 /// header's own slots among them.
@@ -144,6 +147,10 @@ fn each_point_of_the_hit_gate_s_schedule_refuses_the_file_that_differs_in_it() {
     assert_ne!(number(2, 0), number(2, 1), "sample 1 is first tried late");
     assert_eq!(flying(&base[1..], 2, 3), 2, "both slots fill and no third");
     assert!(flying(&base[1..], 1, 3) > 2, "a GET waits for a slot");
+    let ends: BTreeSet<u64> = (1..base.len()).map(|at| number(at, 3)).collect();
+    let freed = |at: &usize| number(*at, 2) > number(*at, 1) && ends.contains(&number(*at, 2));
+    let freed = (1..base.len()).filter(freed).count();
+    assert!(freed > 0, "a GET that waited is admitted at an earlier end");
     let waited = (1..base.len()).find(|at| number(*at, 2) > number(*at, 1) + 2);
     let waited = waited.expect("a GET is admitted behind its first attempt");
     let crowded = lined(waited, 2, number(waited, 1));
@@ -382,11 +389,21 @@ fn each_point_of_the_hit_gate_s_schedule_refuses_the_file_that_differs_in_it() {
 /// the GET before it first tried at its intended send, and a microsecond ahead of its first
 /// attempt, the two ends of the instants at which it was due and not tried; and the GET
 /// itself first tried a microsecond behind the admission of the GET before it, where that
-/// admission alone is the pass that came. The controls are taken: the GET before it first
+/// admission alone is the pass that came. Two files that differ from the fixture in one
+/// admission are refused as well. In the first the GET two lines ahead of that GET is
+/// admitted a microsecond behind its intended send: the GET before it is admitted behind its
+/// first attempt, so the pass that came is the admission of no line directly ahead, and a
+/// reader of the line before alone takes the file. In the second a GET admitted in the pass
+/// that first tried it, ahead of a GET that is first tried late, is admitted at that GET's
+/// intended send instead: the pass stands at the first of the instants at which the GET was
+/// due, and a reader that passes over an admission at the intended send takes the file.
+///
+/// The controls are taken: the GET before it first
 /// tried at its own first attempt, two GETs of one pass; that GET first tried a microsecond
-/// ahead of its intended send, a pass at which it was not due; and the GET itself first tried
+/// ahead of its intended send, a pass at which it was not due; the GET itself first tried
 /// at the admission of the GET before it, one pass that admits the one and first tries the
-/// other.
+/// other; the GET two lines ahead admitted at its first attempt; and, in the second file,
+/// the admission a microsecond ahead of the intended send.
 #[test]
 fn a_first_attempt_behind_a_pass_at_which_its_get_was_due_refuses_the_file() {
     let base = gate();
@@ -401,24 +418,52 @@ fn a_first_attempt_behind_a_pass_at_which_its_get_was_due_refuses_the_file() {
     let at = tried_late_behind_a_waiting_get(&base);
     let (intended, tried, before) = (number(at, 0), number(at, 1), number(at - 1, 2));
     let skipped = format!("sample {}: {SKIPPED}", at - 1);
+    // The GET two lines ahead holds its slot past the first attempt of the GET `at`, so it
+    // can be admitted anywhere up to that attempt with its four times in order.
+    assert!(
+        at > 3 && number(at - 2, 3) >= tried,
+        "the GET two lines ahead"
+    );
+    // A GET first tried late, behind a GET that was admitted in the pass that first tried
+    // it and ends at or behind the late GET's intended send.
+    let late = |at: &usize| {
+        number(*at, 1) > number(*at, 0)
+            && number(at - 1, 2) == number(at - 1, 1)
+            && number(at - 1, 3) >= number(*at, 0)
+    };
+    let late = (3..base.len()).find(late).expect("a GET first tried late");
+    let passed = format!("sample {}: {SKIPPED}", late - 1);
     let desk = Desk::new();
-    for (lines, what) in [
+    for (lines, what, refusal) in [
         (
             lined(at - 1, 1, intended),
             "the GET before it first tried at its intended send",
+            &skipped,
         ),
         (
             lined(at - 1, 1, tried - 1),
             "the GET before it first tried a microsecond ahead of its first attempt",
+            &skipped,
         ),
         (
             lined(at, 1, before + 1),
             "the GET first tried behind the admission of the GET before it",
+            &skipped,
+        ),
+        (
+            lined(at - 2, 2, intended + 1),
+            "the GET two lines ahead admitted behind its intended send",
+            &skipped,
+        ),
+        (
+            lined(late - 1, 2, number(late, 0)),
+            "the GET before a late GET admitted at that GET's intended send",
+            &passed,
         ),
     ] {
         let ended = desk.lines(&lines, &[]);
         assert_eq!((ended.code, ended.out.as_str()), (1, ""), "{what}");
-        assert!(ended.err[0].ends_with(&skipped), "{what}: {:?}", ended.err);
+        assert!(ended.err[0].ends_with(refusal), "{what}: {:?}", ended.err);
         desk.unrecorded(&text(&lines), &ended);
     }
     for (lines, what) in [
@@ -430,6 +475,14 @@ fn a_first_attempt_behind_a_pass_at_which_its_get_was_due_refuses_the_file() {
         (
             lined(at, 1, before),
             "the GET first tried at the admission of the GET before it",
+        ),
+        (
+            lined(at - 2, 2, tried),
+            "the GET two lines ahead admitted at its first attempt",
+        ),
+        (
+            lined(late - 1, 2, number(late, 0) - 1),
+            "the GET before a late GET admitted ahead of that GET's intended send",
         ),
     ] {
         let ended = desk.lines(&lines, &[]);
