@@ -1512,31 +1512,33 @@ fn settled_in(document: &mut Object, added: &Added) -> Result<(), String> {
 }
 
 fn settled_text(raw: &str, part: &str, outcomes: bool, added: &Added) -> Result<String, String> {
-    let Ok(Value::Object(mut whole)) = json::parse(raw) else {
+    let Ok(mut document @ Value::Object(_)) = json::parse(raw) else {
         return Ok(raw.to_owned());
     };
     let layouts: [fn(&Value) -> String; 2] = [json::line_sorted, |value| {
         json::indented_by_nonfinite(value, 2)
     }];
-    let written = |whole: &Object, layout: fn(&Value) -> String| {
-        format!("{}\n", layout(&Value::Object(whole.clone())))
-    };
+    let written =
+        |document: &Value, layout: fn(&Value) -> String| format!("{}\n", layout(document));
     let found = layouts
         .into_iter()
-        .find(|layout| written(&whole, *layout) == raw);
+        .find(|layout| written(&document, *layout) == raw);
     let Some(layout) = found else {
         return Err(format!(
             "{part} parses to a document the tool's writers write otherwise"
         ));
     };
+    let Value::Object(whole) = &mut document else {
+        unreachable!("the parse above gave an object");
+    };
     if outcomes {
-        kept(&mut whole, added)?;
+        kept(whole, added)?;
     } else if part.ends_with("quint-shards.json") {
-        moved(&mut whole, &added.is, &added.was)?;
+        moved(whole, &added.is, &added.was)?;
     } else {
-        settled_in(&mut whole, added)?;
+        settled_in(whole, added)?;
     }
-    Ok(written(&whole, layout))
+    Ok(written(&document, layout))
 }
 
 /// `without` returns `raw` unchanged where it lacks a final `\n`. Otherwise it removes the
