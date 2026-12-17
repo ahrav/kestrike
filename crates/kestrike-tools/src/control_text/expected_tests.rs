@@ -87,6 +87,26 @@ fn the_expected_text_is_read_from_the_attributes_of_the_selected_fn() {
             text("a text"),
         ),
         (
+            "a direction mark between two tokens of the attribute",
+            "#[should_panic(expected\u{200e}= \"a text\")]\n#[test]\nfn t() {}\n",
+            text("a text"),
+        ),
+        (
+            "the other direction mark ahead of the literal",
+            "#[should_panic(expected =\u{200f}\"a text\")]\n#[test]\nfn t() {}\n",
+            text("a text"),
+        ),
+        (
+            "a separator that is no white space to the compiler, between two tokens",
+            "#[should_panic(expected\u{1c}= \"a text\")]\n#[test]\nfn t() {}\n",
+            Unreadable,
+        ),
+        (
+            "a space that is no white space to the compiler, between two tokens",
+            "#[should_panic(expected\u{a0}= \"a text\")]\n#[test]\nfn t() {}\n",
+            Unreadable,
+        ),
+        (
             "above a qualifier on a line of its own, which ends the run",
             "#[test]\n#[should_panic(expected = \"a text\")]\nconst\nfn t() {}\n",
             NoText,

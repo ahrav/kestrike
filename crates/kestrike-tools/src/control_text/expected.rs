@@ -16,9 +16,8 @@ use std::sync::LazyLock;
 use regex::Regex;
 
 use super::cfg::cfg_value;
-use super::declarations::spaces;
 use super::items::attribute_run;
-use crate::classes::{SPACE, compiled, word_edges};
+use crate::classes::{compiled, word_edges};
 use crate::rust_text::{self, Lexeme};
 
 /// What the attributes of a test's `fn` say of the text its panic must hold.
@@ -38,11 +37,26 @@ pub enum ExpectedPanic {
 
 const SHOULD_PANIC: &str = "should_panic";
 
+/// The white space of the compiler's lexer, which stands between two tokens: the tab, the line
+/// feed, the vertical tab, the form feed, the carriage return, the space, the next line, the two
+/// direction marks and the two separators of lines and paragraphs. The mask of a comment or a
+/// literal is made of two of them, the space and the line feed.
+const BLANK: [char; 11] = [
+    '\t', '\n', '\u{b}', '\u{c}', '\r', ' ', '\u{85}', '\u{200e}', '\u{200f}', '\u{2028}',
+    '\u{2029}',
+];
+
 /// One attribute whose path is the word alone: bare, or with `expected` and the blanked place
-/// of its value, which the one group holds, and an optional comma behind it.
+/// of its value, which the one group holds, and an optional comma behind it. Between two of its
+/// tokens stands [`BLANK`] alone.
 static SHAPE: LazyLock<Regex> = LazyLock::new(|| {
+    let class: String = BLANK
+        .iter()
+        .map(|blank| format!(r"\x{{{:x}}}", u32::from(*blank)))
+        .collect();
     compiled(&format!(
-        r"\A#{SPACE}*\[{SPACE}*{SHOULD_PANIC}{SPACE}*(?:\({SPACE}*expected{SPACE}*=({SPACE}*)(?:,{SPACE}*)?\){SPACE}*)?\]\z"
+        r"\A#{GAP}*\[{GAP}*{SHOULD_PANIC}{GAP}*(?:\({GAP}*expected{GAP}*=({GAP}*)(?:,{GAP}*)?\){GAP}*)?\]\z",
+        GAP = format_args!("[{class}]")
     ))
 });
 
@@ -68,11 +82,9 @@ pub(super) fn expected_panic(source: &str, code: &str, item: Range<usize>) -> Ex
     }
 }
 
-/// Whether the compiler passes over `c` between two tokens: the white space of [`spaces`], which
-/// a comment's mask also holds, and the two direction marks that are white space to the
-/// compiler alone.
+/// Whether the compiler passes over `c` between two tokens: a member of [`BLANK`].
 fn blank(c: char) -> bool {
-    spaces(c) || matches!(c, '\u{200e}' | '\u{200f}')
+    BLANK.contains(&c)
 }
 
 /// The span of each outer attribute of the run that ends at `at` in `code`, the nearest first.
