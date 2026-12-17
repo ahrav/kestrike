@@ -18,7 +18,8 @@
 //!   a record holds ends above its cut, so a record with no own-session suffix whose ancestry still holds a
 //!   predecessor's suffix fails W3: its checkpoint does not cover that suffix;
 //! - W4: the newest coverage reading, fed after mutations stopped, shows no write that can still be acknowledged;
-//! - W5: the record names the transfer's target as standby, or any standby for a restart or roll;
+//! - W5: the record names the transfer's target as standby, or, for a restart or roll, any standby or a reach that
+//!   one host holds;
 //! - W6: the deadline has not passed.
 //!
 //! A suffix that moved past the certified end while the certify ran certifies again at its settled end; the
@@ -43,11 +44,21 @@
 use std::num::{NonZeroU32, NonZeroU64};
 
 use crate::failover::planned::request::AuthenticatedRequest;
-use crate::failover::records::{ATTEMPTS_MAX, Host, NamedCheckpoint, ShardRecord};
+use crate::failover::records::{ATTEMPTS_MAX, Host, NamedCheckpoint, Reach, ShardRecord};
 use crate::failover::report::{ExitStatus, Restart, Resume};
 use crate::failover::retire::Target;
 use crate::net::ownership::Shard;
 use crate::storage::Session;
+
+/// Whether a restart or a roll of the tenure `record` names proceeds with no standby named: a record of a reach
+/// that one host holds names no standby, and its tenure restarts on its own host.
+pub(crate) fn unaccompanied(record: &ShardRecord) -> bool {
+    #[cfg(test)]
+    if tests::planted(tests::Plant::StandbyRequired) {
+        return false;
+    }
+    record.reach != Reach::Shared
+}
 
 /// The validated cap on a planned exit's deadline, in microseconds of the owner's suspend-aware clock.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -705,7 +716,9 @@ impl Planned {
         }
         let standby = match self.kind {
             ExitKind::Transfer { target } => record.standby == Some(target),
-            ExitKind::Restart | ExitKind::Roll { .. } => record.standby.is_some(),
+            ExitKind::Restart | ExitKind::Roll { .. } => {
+                record.standby.is_some() || unaccompanied(record)
+            }
         };
         #[cfg(test)]
         let standby = standby || tests::planted(tests::Plant::StandbyIgnored);

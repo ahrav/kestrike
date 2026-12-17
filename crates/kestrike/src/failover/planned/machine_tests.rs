@@ -20,6 +20,8 @@ pub(crate) enum Plant {
     OwnSuffixRequired,
     /// A restart or roll proceeds over a record that names no standby, and the roll's start skips its standby check.
     StandbyIgnored,
+    /// A restart or roll over a record of a reach that one host holds requires a named standby.
+    StandbyRequired,
 }
 
 thread_local! {
@@ -2184,7 +2186,7 @@ fn a_roll_or_restart_runs_its_steps_in_order_and_restarts_once() {
 }
 
 #[test]
-fn a_single_reach_record_resumes_a_roll_and_a_requested_restart_for_the_standby_it_cannot_name() {
+fn a_single_reach_record_starts_a_roll_and_a_requested_restart_with_no_standby_named() {
     use crate::failover::records::{CodecError, Reach};
     for reach in [Reach::Instance, Reach::Attached] {
         let single = ShardRecord {
@@ -2210,18 +2212,23 @@ fn a_single_reach_record_resumes_a_roll_and_a_requested_restart_for_the_standby_
         ] {
             assert_eq!(
                 machine(kind).step(Input::Record(single)),
-                Step::Resume(Resume::Standby),
-                "{reach:?} {kind:?}"
+                machine(kind).step(Input::Record(receipt(0))),
+                "{reach:?} {kind:?}: the step over a shared record that names a standby"
             );
-            let ignored = with_plant(Plant::StandbyIgnored, || {
+            let required = with_plant(Plant::StandbyRequired, || {
                 machine(kind).step(Input::Record(single))
             });
-            assert_ne!(
-                ignored,
+            assert_eq!(
+                required,
                 Step::Resume(Resume::Standby),
-                "{reach:?} {kind:?}: the standby check decides the step"
+                "{reach:?} {kind:?}: the reach decides the step"
             );
         }
+        assert_eq!(
+            machine(transfer()).step(Input::Record(single)),
+            Step::Resume(Resume::Standby),
+            "{reach:?}: a transfer names its target as standby"
+        );
     }
 }
 

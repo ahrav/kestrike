@@ -5,9 +5,9 @@
 //!
 //! - ROLL-START: a roll starts only for a serving tenure with a capture policy and an idle capture pass, at `Opened`
 //!   with the log reopen settled, when a view that read the volume record and the shard record shows the tenure's own suffix, a named
-//!   standby and room in `E` and `g` for the restart's bump, and the duties' read names that view's checkpoint and
-//!   cut with no Confirm owed to settle the set. Until then the tenure keeps serving hits and its log refuses
-//!   mutations at its bound.
+//!   standby or a reach that one host holds, and room in `E` and `g` for the restart's bump, and the duties' read
+//!   names that view's checkpoint and cut with no Confirm owed to settle the set. Until then the tenure keeps
+//!   serving hits and its log refuses mutations at its bound.
 //! - BOUND-CUT ROLL: a Publish whose cut reaches the end of the tenure's reserved suffix drops that suffix from the
 //!   record, and at the tenure's bound the store step leaves the record as that Publish wrote it. With the handoff
 //!   due, a view that names the read's checkpoint and cut and a duties' read that shows the dropped suffix satisfy
@@ -86,6 +86,7 @@ use super::super::lane::Job;
 use super::super::serve;
 use super::capture::Pass;
 use super::{Duties, Open};
+use crate::failover::planned::machine::unaccompanied;
 use crate::failover::planned::{
     AuthenticatedRequest, Binding, Certified, Deadline, ExitKind, Input, Ledger, Planned, Position,
     Published, RequestKey, State as PlannedState, Step, Then, Transferred,
@@ -485,7 +486,8 @@ impl<S: Store, L: WatermarkLog, P: Platform> Duties<'_, S, L, P> {
     }
 
     /// Whether a roll starts this turn (ROLL-START). The tests run in this order and the first that fails ends the
-    /// check: a roll cap ([`Duties::rolling`]), `roll_due` and a view of the tenure, the named standby, the volume
+    /// check: a roll cap ([`Duties::rolling`]), `roll_due` and a view of the tenure, the named standby or a reach
+    /// that one host holds, the volume
     /// record read, the duties' read reconciled with the view ([`Duties::reconciled`]), the retry time
     /// `now >= roll.start_at`, the room in `E` and `g`, the open at `Opened`, the idle pass, the authority's state,
     /// and the record's suffixes.
@@ -499,7 +501,7 @@ impl<S: Store, L: WatermarkLog, P: Platform> Duties<'_, S, L, P> {
         let Some(record) = roll.viewed.as_ref().filter(|_| bound && self.roll_due) else {
             return false;
         };
-        let named = record.standby.is_some();
+        let named = record.standby.is_some() || unaccompanied(record);
         #[cfg(test)]
         let named = named || {
             use crate::failover::planned::machine::tests::{Plant, planted};
