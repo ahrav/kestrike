@@ -732,6 +732,50 @@ fn a_write_whose_line_would_pass_the_reader_s_bound_latches_ahead_of_the_device(
     assert_eq!(held.quiesce(), QuiesceStatus::Stopped);
 }
 
+/// LATCH at a line past the record's bound, for a write the device itself would refuse. The wrapper tests the
+/// line's length ahead of the device, so a write whose line would pass the bound latches the record and reads
+/// to its caller as a lost device, also where the driver's own word for the write is a refusal of its range.
+/// Inside the bound the same range's refusal passes on unchanged, behind the write's line and with its own.
+#[test]
+fn a_line_past_the_bound_latches_also_where_the_driver_would_refuse_the_write() {
+    let (disk, control) = attached(config_for(29));
+    let past = disk.geometry().capacity / UNIT;
+    let kept = Rc::new(Kept::default());
+    let writes = Writes::over(Box::new(Journaled(Rc::clone(&kept)))).within(160);
+    let writes = Rc::new(RefCell::new(writes));
+    let mut held = HoldAt::new(disk, Rc::clone(&writes));
+    let arena = arena();
+    let buffers: Vec<_> = (0..2)
+        .map(|_| arena.acquire(PoolKind::ReceiveWrite).unwrap())
+        .collect();
+    let one = buffers[0].range(UNIT as u32).unwrap();
+    // SAFETY: the simulated device reaches the buffers only on this thread inside driver and control calls; a
+    // refusal ends the obligation at once.
+    let refused = unsafe { held.submit_write(token(1), units(past, 1), one) };
+    assert_eq!(
+        refused.map_err(|refusal| refusal.reason),
+        Err(RefusalReason::InvalidRange),
+        "the driver's own refusal, behind a line inside the bound"
+    );
+    assert!(!writes.borrow().latched() && !held.lost());
+    let two = buffers[1].range(2 * UNIT as u32).unwrap();
+    // SAFETY: as above.
+    let latched = unsafe { held.submit_write(token(2), units(past, 2), two) };
+    assert_eq!(
+        latched,
+        Err(GONE),
+        "a lost device, ahead of the driver's word"
+    );
+    assert!(writes.borrow().latched() && held.lost());
+    assert_eq!(control.accepted(Operation::Write), 0);
+    let lines = kept.durable();
+    let stated = (
+        stated(&lines, "write").len(),
+        stated(&lines, "refused").len(),
+    );
+    assert_eq!(stated, (1, 1), "no line of the second write: {lines:?}");
+}
+
 /// LATCH behind a refusal's line that does not sync: the device's own refusal passes on unchanged, and the
 /// wrapper reports the device lost.
 #[test]
