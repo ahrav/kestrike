@@ -450,7 +450,7 @@ impl Corpus {
             && self
                 .events()
                 .filter(|(file, _, _)| path(&self.files[*file].path))
-                .any(|(file, _, event)| match event {
+                .any(|(file, site, event)| match event {
                     Event::Text(literal) => literal == text,
                     // A file's own constant of the name shadows the
                     // catalog's.
@@ -458,8 +458,13 @@ impl Corpus {
                         constants
                             .iter()
                             .any(|(constant, value)| name == constant && value == text)
-                            && !self.files[file].found.iter().any(|(_, event)| {
-                                matches!(event, Event::Const { name: declared, .. } if declared == name)
+                            && !self.files.iter().enumerate().any(|(other, source)| {
+                                source.found.iter().any(|(at, event)| {
+                                    matches!(event, Event::Const { name: declared, .. } if declared == name)
+                                        && (other == file
+                                            || self.group(other, &at.inline)
+                                                == self.group(file, &site.inline))
+                                })
                             })
                     }
                     _ => false,
@@ -899,6 +904,7 @@ impl<'a> Solver<'a> {
         let mut matches = Vec::new();
         let mut hidden = Vec::new();
         let mut guarded = Vec::new();
+        let mut beside_file = false;
         for (other, at, event) in self.corpus.events() {
             match event {
                 Event::Const {
@@ -931,6 +937,8 @@ impl<'a> Solver<'a> {
                         } else {
                             usize::MAX
                         };
+                        beside_file |=
+                            other != file && target == group && self.corpus.same_root(file, other);
                         matches.push((
                             rank,
                             other == file && target == group,
@@ -988,8 +996,7 @@ impl<'a> Solver<'a> {
         // An opaque macro in the same inline module can declare the rule constant's name even
         // when the read's own module has a unique match.
         let beside = hidden.iter().any(|(other, at, ..)| {
-            *other == file
-                && !at.inline.is_empty()
+            (*other != file || !at.inline.is_empty())
                 && self.corpus.group(*other, &at.inline) == group
         });
         // A block glob stands nearer than the module's own items, so the
@@ -1054,6 +1061,10 @@ impl<'a> Solver<'a> {
                 sink,
                 &format!("cannot resolve glob-imported rule constant {name}"),
             );
+        }
+        // A same-module constant from another file ties every other match.
+        if matches.len() > 1 && beside_file {
+            return self.error(file, sink, &format!("ambiguous rule constant {name}"));
         }
         if matches.first().is_some_and(|matched| matched.4) {
             return self.error(file, sink, "conditional rule binding");

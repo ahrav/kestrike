@@ -6387,6 +6387,47 @@ fn the_declarations_of_a_conditional_include_stand_in_some_builds_alone() {
 }
 
 #[test]
+fn a_constant_another_file_of_the_module_declares_ties_every_other_reading() {
+    let fragment = ("frag.rs", "const RULE_TEXT: &str = \"fragment\";");
+    for (root, failure) in [
+        (
+            "mod other { pub const RULE_TEXT: &str = \"glob\"; }\nuse other::*;\ninclude!(\"frag.rs\");\npub fn run() { Failure::Violation(0, RULE_TEXT); }",
+            "lib.rs:4:16: ambiguous rule constant RULE_TEXT",
+        ),
+        (
+            "const RULE_TEXT: &str = \"own\";\ninclude!(\"frag.rs\");\npub fn run() { Failure::Violation(0, self::RULE_TEXT); }",
+            "lib.rs:3:16: ambiguous rule constant RULE_TEXT",
+        ),
+    ] {
+        assert_ast_refusals(
+            &ast_fixture(&[("lib.rs", root), fragment], false).scan(),
+            &[failure],
+        );
+    }
+    let root = "mod m {\npub const RULE_TEXT: &str = \"own\";\ninclude!(\"frag.rs\");\npub fn run() { Failure::Violation(0, RULE_TEXT); }\n}";
+    let opaque = ("frag.rs", "wrap! { const RULE_TEXT: &str = \"hidden\"; }");
+    assert_ast_refusals(
+        &ast_fixture(&[("lib.rs", root), opaque], false).scan(),
+        &["frag.rs:1:15: opaque wrap can declare rule constant RULE_TEXT"],
+    );
+    let constants = [("SAVED".into(), "actual rule".into())];
+    let history = (
+        "net/world_tests/histories/check.rs",
+        "include!(\"part.rs\");\nfn judge(first: &FirstFailure) { first.record(Failure::Violation(0, SAVED)); }",
+    );
+    let part = (
+        "net/world_tests/histories/part.rs",
+        "const SAVED: &str = \"other rule\";",
+    );
+    let corpus = ast_fixture(&[history, part], false);
+    assert!(!corpus.writes(
+        |path| path.starts_with("net/world_tests/histories"),
+        "actual rule",
+        &constants
+    ));
+}
+
+#[test]
 fn an_include_cycle_fails_the_scan() {
     let root = (
         "lib.rs",
