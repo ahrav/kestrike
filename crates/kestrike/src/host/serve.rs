@@ -204,7 +204,8 @@ pub struct Handover<'w> {
     /// Before hand-over, on its own thread, [`bring_up`] offers the entire record to `sink` in a single `write` call,
     /// so a short write emits only a prefix of the record. The caller supplies a nonblocking sink. A sink that
     /// reaches a descriptor of the process also needs `SIGXFSZ` and `SIGPIPE` ignored for the process, or blocked
-    /// on each thread that writes to it: the default action of either ends the process with its custody held.
+    /// on each thread that writes to it and left blocked for the thread's life: the default action of either ends
+    /// the process with its custody held, and an unblock delivers the signal a refused write left pending.
     pub sink: &'w mut dyn std::io::Write,
 }
 
@@ -871,8 +872,9 @@ pub enum Served<'s, 'a, 'm, P: Platform, D: Disk, T> {
 /// `record` is written on the owner's thread too, so the caller passes a sink that never blocks, a bounded buffer
 /// or a handoff it drains on another thread; a sink that blocks stalls the polls, the stop read and the teardown
 /// for that write. A sink that reaches a descriptor of the process also needs `SIGXFSZ` and `SIGPIPE` ignored
-/// for the process, or blocked on each thread that writes to it: the default action of either ends the process
-/// with its custody held.
+/// for the process, or blocked on each thread that writes to it and left blocked for the thread's life: the
+/// default action of either ends the process with its custody held, and an unblock delivers the signal a
+/// refused write left pending.
 ///
 /// Once the recovery report's first-safe-hit span has closed, `serve` makes one attempt to write one
 /// [`recovery_line`] to `record`, on the turn that closed the span even when that turn's duties unwound. The
