@@ -4563,6 +4563,47 @@ fn the_directory_check_refuses_a_held_directory_whose_own_descriptor_reads_a_ser
     );
 }
 
+/// The cleanup must remove the `authority` record of a held directory that reads as FUSE or fails its type read.
+#[test]
+fn a_retention_behind_a_held_directory_of_a_served_or_unread_type_removes_the_local_record() {
+    let setup = Setup::new();
+    let locked_record = setup.state.join("authority");
+    let stored = fs::read(&locked_record).unwrap();
+    let held = setup
+        .lock
+        .directory()
+        .anchored()
+        .file_name()
+        .and_then(|number| number.to_str()?.parse::<i32>().ok())
+        .expect("premise: the held directory's descriptor number");
+    let runs = [Ok(libc::FUSE_SUPER_MAGIC), Err(libc::EIO)].map(|answer| {
+        HELD_TYPE.set(Some((held, answer)));
+        super::binder::STAND_IN_TYPE.set(Some(held_reads));
+        let run = cleanup_run(&setup, &locked_record, Some(&stored), vec![]);
+        super::binder::STAND_IN_TYPE.set(None);
+        HELD_TYPE.set(None);
+        let left = fs::symlink_metadata(&locked_record)
+            .err()
+            .map(|error| error.kind());
+        (run, left)
+    });
+    let removed = (
+        (
+            Ok(()),
+            Err(AdmissionError::StateDirectory),
+            REMOVAL.to_vec(),
+            0,
+        ),
+        Some(io::ErrorKind::NotFound),
+    );
+    assert_eq!(
+        runs,
+        [removed.clone(), removed],
+        "((the record standing ahead of the retention, the retention, the record steps reached, the scripted \
+         outcomes left), the record's read behind it) with the held descriptor read as FUSE and as a failed read"
+    );
+}
+
 /// A stand-in reader's answer: a file system type, or the error number of a failed read.
 type TypeAnswer = Result<super::local_fs::Magic, i32>;
 
