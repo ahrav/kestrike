@@ -412,6 +412,35 @@ fn the_two_forms_of_the_cell_s_calls_hold_the_same_functions_with_the_same_signa
     }
 }
 
+/// Both forms hold the one macro of the file, the forward of `located` that the kind's `Reads` impl expands once, as its last item. The form for the start commit's cell, whose `Reads` holds no such method, expands it to no item; the form this build compiles forwards to the binder's `located`, or is the start commit's form where the module is laid over that tree. A form that lost the macro would stop its own tree's build alone, and a build of this tree compiles one of the two.
+#[test]
+fn both_forms_of_the_cell_s_calls_hold_the_forward_that_the_kind_s_reads_impl_expands() {
+    let (compiled, start) = (
+        include_str!("cell_form.rs"),
+        include_str!("cell_form.start.rs"),
+    );
+    for form in [compiled, start] {
+        assert_eq!(form.matches("macro_rules! ").count(), 1);
+        let defined = form.matches("\nmacro_rules! forward_located {\n").count();
+        let exported = form
+            .matches("\n}\npub(super) use forward_located;\n")
+            .count();
+        assert_eq!((defined, exported), (1, 1));
+    }
+    let empty = "\nmacro_rules! forward_located {\n    () => {};\n}\n";
+    assert!(
+        start.contains(empty),
+        "the start commit's form expands to no item"
+    );
+    let forward = "super::super::cell::measure::Reads::located(&self.0, serial)";
+    assert!(compiled.contains(forward) || compiled == start);
+    let kind = include_str!("admission.rs");
+    let reads = &kind[kind.find("\nimpl Reads for Io2 {\n").expect("the impl")..];
+    let reads = &reads[..reads.find("\n}\n").unwrap()];
+    assert!(reads.ends_with("\n\n    super::cell_form::forward_located!();"));
+    assert_eq!(kind.matches("forward_located!").count(), 1);
+}
+
 /// The steps of the tenure's setup and end that take a directory act in the one the stand's owner lock holds, given the directory the stand admits. Behind a swap the store's recovery puts the held directory's kept store back at its name, the stop mark is lodged there, taken off there behind a clean end and left there behind an unproven one, and the directory at the path, which holds a kept store of its own, keeps every entry and byte.
 #[test]
 fn the_setup_s_recovery_and_stop_mark_act_in_the_held_directory_when_another_takes_its_path() {

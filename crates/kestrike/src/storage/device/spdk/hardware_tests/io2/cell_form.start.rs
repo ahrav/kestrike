@@ -71,3 +71,9 @@ pub(super) fn scratch_checked(base: &Path) -> Result<std::path::PathBuf, std::pa
     }
     Ok(canonical)
 }
+
+/// The forward of `Reads::located`, which the kind's `Reads` impl in `admission.rs` expands as its last item. The start commit's `Reads` ends at `resolved`, which the read behind its release asks for the serial's controller, so this form expands to no item.
+macro_rules! forward_located {
+    () => {};
+}
+pub(super) use forward_located;
