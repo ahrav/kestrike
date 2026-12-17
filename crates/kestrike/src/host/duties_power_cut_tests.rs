@@ -21,7 +21,7 @@
 //! opens cold behind the fallback's drop, three restarts in a row end short of `Live`, or the load opens warm and
 //! the GET of each installed object ends in an error.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, VecDeque};
 
 use super::*;
 use crate::failover::evidence::Registrant;
@@ -113,6 +113,50 @@ struct Left {
     rolled: [Option<u64>; 3],
     /// The store writes the tenure's duties had issued when the roll first read due, and at the tenure's end.
     stores: (Option<u64>, u64),
+    pool: Pooled,
+}
+
+/// The pool's slot ledger over a tenure's serving rounds, read at the start and at the end of each turn of the
+/// tenure's duties.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+struct Pooled {
+    /// The most retired slots at one reading, and the retired slots at the last reading.
+    retired: (u64, u64),
+    /// The fewest free slots at one reading.
+    free: Option<u64>,
+    /// The falls of the retired count, summed.
+    returned: u64,
+    /// The rounds the returned slots stood retired, summed, and the longest.
+    waited: (u64, u64),
+    /// The round at which each slot still retired was first read retired, oldest first.
+    since: VecDeque<u64>,
+    /// The FILL publications refused `History`, and the sum of their payload lengths.
+    refused: (u64, u64),
+    /// The refused reservations, by the refusal's name.
+    reserves: BTreeMap<String, u64>,
+    /// The first round at which a FILL publication was refused `History`, and the last round read.
+    span: (Option<u64>, u64),
+}
+
+impl Pooled {
+    /// Takes the ledger's `retired` and `free` slot counts read at round `turn`. A fall of the retired count is
+    /// counted against the slots read retired earliest.
+    fn read(&mut self, turn: u64, retired: u64, free: u64) {
+        let standing = self.since.len() as u64;
+        for _ in retired..standing {
+            if let Some(since) = self.since.pop_front() {
+                let waited = turn - since;
+                self.returned += 1;
+                self.waited = (self.waited.0 + waited, self.waited.1.max(waited));
+            }
+        }
+        for _ in standing..retired {
+            self.since.push_back(turn);
+        }
+        self.retired = (self.retired.0.max(retired), retired);
+        self.free = Some(self.free.map_or(free, |least| least.min(free)));
+        self.span.1 = turn;
+    }
 }
 
 /// `Press` sets the keys, the length and the flush interval of a tenure whose storage evicts.
@@ -148,6 +192,11 @@ thread_local! {
     /// While set, a rolling tenure whose roll reads due withdraws and exits in the turn of its next acknowledged
     /// mutation, before that mutation's block seals and with no certify.
     static ABRUPT: Cell<bool> = const { Cell::new(false) };
+    /// While set to `refusals`, a tenure under a [`Press`] mutates past its suffix log's bound until the log refused
+    /// `refusals` FILL publications and INVALIDATEs.
+    static LONG: Cell<Option<u64>> = const { Cell::new(None) };
+    /// The refused reservations of the tenure that runs, by the refusal's name.
+    static RESERVES: RefCell<BTreeMap<String, u64>> = const { RefCell::new(BTreeMap::new()) };
 }
 
 /// Runs `body` with [`HALT`] set to `halt`.
@@ -185,6 +234,19 @@ fn pressed<R>(press: Press, body: impl FnOnce() -> R) -> R {
     }
     let _cleared = Cleared;
     PRESS.set(Some(press));
+    body()
+}
+
+/// Runs `body` with [`LONG`] set to `refusals`.
+fn long<R>(refusals: u64, body: impl FnOnce() -> R) -> R {
+    struct Cleared;
+    impl Drop for Cleared {
+        fn drop(&mut self) {
+            LONG.set(None);
+        }
+    }
+    let _cleared = Cleared;
+    LONG.set(Some(refusals));
     body()
 }
 
@@ -382,7 +444,14 @@ fn fill_sized<'w>(
     (n, payload): (u8, &[u8]),
 ) -> Option<Result<(), FillPublishError>> {
     if filling.is_none() {
-        let fill = try_reserve_at(storage, &object_key(n), 4, payload.len() - 4)?;
+        let reserved = reserve_named(storage, &object_key(n), 4, payload.len() - 4);
+        let fill = match reserved {
+            Ok(fill) => fill,
+            Err(refusal) => {
+                RESERVES.with_borrow_mut(|refused| *refused.entry(refusal).or_default() += 1);
+                return None;
+            }
+        };
         *filling = Some((fill, 0));
     }
     let (fill, taken) = filling.as_mut()?;
@@ -652,6 +721,18 @@ fn tenure(
             let adopted = RefCell::new(Vec::<[u8; 32]>::new());
             let span = Cell::new((u64::MAX, 0));
             let mut turns = 0;
+            RESERVES.with_borrow_mut(BTreeMap::clear);
+            let pool = RefCell::new(Pooled::default());
+            let read_pool = |turn: u64| {
+                if let Some(ledger) = storage.pool_report().and_then(|report| report.ledger) {
+                    let (retired, free) = (ledger.slots.retired as u64, ledger.slots.free as u64);
+                    pool.borrow_mut().read(turn, retired, free);
+                }
+            };
+            let pooled = || Pooled {
+                reserves: RESERVES.with_borrow(BTreeMap::clone),
+                ..pool.borrow().clone()
+            };
             let (served, _) = stage.serve_until(
                 |rounds, turn, stop| {
                     span.set((span.get().0.min(turn), turn));
@@ -724,6 +805,7 @@ fn tenure(
                             stuck: stuck.get(),
                             rolled: phases.get(),
                             stores: (stores_due.get(), writes.get()),
+                            pool: pooled(),
                         });
                         dead.set(true);
                     }
@@ -737,6 +819,7 @@ fn tenure(
                     }
                     let exit = duties.turn(owner, now);
                     turns += 1;
+                    read_pool(span.get().1);
                     if let Some((kept, image)) = halted.borrow_mut().take() {
                         kept.0.borrow_mut().unschedule();
                         let (durable, certified) = floors.get();
@@ -767,6 +850,7 @@ fn tenure(
                             stuck: stuck.get(),
                             rolled: phases.get(),
                             stores: (stores_due.get(), writes.get()),
+                            pool: pooled(),
                         });
                         dead.set(true);
                         return None;
@@ -865,7 +949,8 @@ fn tenure(
                         Some(press) => {
                             let bound = storage
                                 .with_suffix(|log| log.tenure().is_some() && log.head() >= log.bound());
-                            mutations < press.span && !probing.get() && bound != Ok(true)
+                            let long = LONG.get().is_some_and(|refusals| histories.get() < refusals);
+                            mutations < press.span && !probing.get() && (bound != Ok(true) || long)
                         }
                         None => published_at.is_none_or(|at| mutations < at + 3),
                     };
@@ -979,6 +1064,10 @@ fn tenure(
                                         last.replace(format!("fill of {n}: {refusal:?}"));
                                         if refusal == FillPublishError::History {
                                             histories.set(histories.get() + 1);
+                                            let mut pool = pool.borrow_mut();
+                                            pool.refused.0 += 1;
+                                            pool.refused.1 += payload.len() as u64;
+                                            pool.span.0.get_or_insert(span.get().1);
                                         }
                                         target = None;
                                     }
@@ -1006,6 +1095,7 @@ fn tenure(
                     }
                     let idle = storage.with_suffix(|log| log.idle()).unwrap_or(false);
                     ended.set(!mutating && idle && !probing.get());
+                    read_pool(span.get().1);
                     exit
                 },
             );
@@ -1048,6 +1138,7 @@ fn tenure(
                 stuck: stuck.get(),
                 rolled: phases.get(),
                 stores: (stores_due.get(), writes.get()),
+                pool: pooled(),
             }))
         };
         match (acquire, shape.wide()) {

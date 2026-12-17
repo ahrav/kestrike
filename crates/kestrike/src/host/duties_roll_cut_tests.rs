@@ -5,6 +5,9 @@ use super::single_reach_tests::{
 use super::*;
 use crate::failover::planned::machine::tests::{Plant, with_plant};
 
+#[path = "duties_refused_fill_tests.rs"]
+mod refused_fill_tests;
+
 /// The volume a rolling tenure starts over, the objects it holds, the seed's choices behind the earlier tenures, the
 /// FILL count and how a tenure acquires it.
 struct Based {

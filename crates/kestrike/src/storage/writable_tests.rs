@@ -129,6 +129,22 @@ pub(crate) fn try_reserve_at<'s, 'a>(
     (attempt.reserve_storage(admitted, Some(metadata), Some(body), TRIES, &mut budget())).ok()
 }
 
+/// [`try_reserve_at`] that names the refusal of the fill's begin or of its reservation.
+pub(crate) fn reserve_named<'s, 'a>(
+    storage: &'s Storage<TestPlatform>,
+    key: &Key,
+    metadata: usize,
+    body: usize,
+) -> Result<WritableFill<'s, 'a, TestPlatform>, String> {
+    let version = crate::storage::CacheVersion(0);
+    let attempt = storage
+        .begin_fill(key, version, TRIES, &mut budget())
+        .map_err(|refusal| format!("begin {refusal:?}"))?;
+    let admitted = admit(storage, metadata, body);
+    (attempt.reserve_storage(admitted, Some(metadata), Some(body), TRIES, &mut budget()))
+        .map_err(|refusal| format!("{refusal:?}"))
+}
+
 pub(super) fn partition(storage: &Storage<TestPlatform>) -> (super::RawPartition, SlotPartition) {
     let ledger = storage.pool_report().unwrap().ledger.unwrap();
     (ledger.raw, ledger.slots)

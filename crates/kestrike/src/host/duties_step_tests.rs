@@ -29,7 +29,7 @@ use crate::storage::checkpoint::{
     PlacementRefusal, ReserveRefusal, StageRefusal, SuffixBounds, SuffixDue, WriteRefused,
 };
 use crate::storage::device::sim::Media;
-use crate::storage::owner_fixture::{set_clock, try_reserve_at};
+use crate::storage::owner_fixture::{reserve_named, set_clock, try_reserve_at};
 use crate::storage::page_coverage::Interval;
 use crate::storage::store::sim::Arm;
 use crate::storage::store::sim::{MemLog, Shared};

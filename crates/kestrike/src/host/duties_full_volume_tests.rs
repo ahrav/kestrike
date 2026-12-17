@@ -236,6 +236,8 @@ struct Tally {
     /// the cut, `[4]` free units at the cut, `[5]` cuts with a retired slot.
     sums: [u64; 6],
     whole: String,
+    /// [`Left::pool`] of the uncut tenure.
+    pool: Pooled,
 }
 
 /// After the judging restart, `second_tenure` runs 40 mutations over `left`, then restarts and judges that restart's
@@ -422,6 +424,7 @@ fn full_sweep(
         None,
     )?;
     tally.counts = whole.pressed;
+    tally.pool = whole.pool.clone();
     tally.whole = format!(
         "{} seed {seed} prior {prior}: rounds {}..={} history {} ledger {} publications {} History refusals {} counts {:?} ended {}",
         full.name,
@@ -906,4 +909,35 @@ fn control_each_planted_defect_behind_a_cut_of_a_tenure_that_evicts_is_marked() 
             tally.unacked,
         );
     }
+}
+
+#[test]
+fn a_cut_at_every_round_of_a_tenure_that_evicts_and_is_held_at_its_log_s_bound_restarts_on_objects_that_read()
+ {
+    let full = Full {
+        press: Press {
+            span: usize::MAX,
+            ..SMALL.press
+        },
+        ..SMALL
+    };
+    let tally = long(30, || {
+        full_sweep(full, 1, 2, 2, (true, false, shaped(full)))
+    })
+    .expect("the sweep");
+    unmarked_full(&tally);
+    let pool = &tally.pool;
+    assert!(
+        pool.refused.0 > 0 && pool.returned > pool.refused.0,
+        "{}: {pool:?}",
+        tally.whole
+    );
+    assert!(
+        pool.reserves
+            .get("RetiredPressure")
+            .is_some_and(|refused| *refused > 0),
+        "{}: {pool:?}",
+        tally.whole
+    );
+    assert!(tally.seconds > 0, "{}", tally.whole);
 }
