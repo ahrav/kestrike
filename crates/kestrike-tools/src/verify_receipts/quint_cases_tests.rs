@@ -255,12 +255,13 @@ fn a_case_that_steps_under_a_scripted_prefix_passes_and_is_no_exhaustive_check()
 /// A step that names an action of the model stands for no exhaustive check either: the reader
 /// takes a step by its name, and a name tells no action that scripts a prefix from one that
 /// admits every step of the model. A step that is the empty text is no step, as the runner
-/// takes it.
+/// takes it, and the case counts as the one beside it that names none.
 #[test]
 fn a_step_that_names_an_action_of_the_model_is_no_exhaustive_check_and_an_empty_one_no_step() {
     let scratch = Scratch::new("quint-cases");
     let cases = format!(
-        "[{}, {}]",
+        "[{}, {}, {}]",
+        case("kept", "a", TEXTS),
         case("named", "a", &format!(r#""step": "restartStep", {TEXTS}"#)),
         case("unset", "a", &format!(r#""step": "", {TEXTS}"#))
     );
@@ -271,7 +272,14 @@ fn a_step_that_names_an_action_of_the_model_is_no_exhaustive_check_and_an_empty_
         .iter()
         .map(|case| (case.name.as_str(), case.passes, case.exhaustive))
         .collect();
-    assert_eq!(read, [("named", true, false), ("unset", true, true)]);
+    assert_eq!(
+        read,
+        [
+            ("kept", true, true),
+            ("named", true, false),
+            ("unset", true, true)
+        ]
+    );
 }
 
 /// Two cases under one name are named once, and the texts are those of the one that passes.
@@ -366,8 +374,9 @@ fn a_listing_of_other_cases_than_the_ones_named_is_a_crash() {
 }
 
 /// An output that is no array of cases, and a case that lacks a member or holds it as another
-/// kind, ends the listing as a crash that names the command and the reason. A start that fails
-/// is the start's own crash, which names the start's words.
+/// kind, ends the listing as a crash that names the command and the reason. A case that holds
+/// no `step` member is such a crash and never reads as a case that names no step. A start that
+/// fails is the start's own crash, which names the start's words.
 #[test]
 fn an_output_that_lists_no_cases_is_a_crash() {
     let head = "Crash: quint-check cases printed no list of cases: ";
@@ -384,6 +393,10 @@ fn an_output_that_lists_no_cases_is_a_crash() {
             "a case's command is no text",
         ),
         (&case("a", "a", r#""step": 7"#), "a case's step is no text"),
+        (
+            &case("a", "a", "").replace(r#", "step": null"#, ""),
+            "a case holds no step",
+        ),
         (
             &case("a", "a", r#""inputs": {"a.qnt": 7}"#),
             "a case's inputs hold a value that is no text",

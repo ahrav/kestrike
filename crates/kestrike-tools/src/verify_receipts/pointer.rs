@@ -301,11 +301,13 @@ fn quint_target_gap(
 /// nothing at that path. A `held-bounded` one carries the `check` `quint:<record>@<commit>`, its
 /// target's `bounds` text and a record file of exactly its `status`, `bounds` and `check`; its
 /// record `record`, which its link names as `linked`, holds no case the lane withholds from
-/// credit and names a test that the Quint runner lists as an exhaustive check that passes; the
+/// credit and names a test that the Quint runner lists as an exhaustive check that passes, a
+/// `tlc` case that expects `ok`, applies no mutation, follows no recipe and names no step; the
 /// head reaches the commit, whose ledger is read by its kind and holds the property under its
 /// id once, each item [`property_items`] compares equals the working tree's there, and the
 /// expected outcome of each case the record names is the entry the lane pins for it. Any other
-/// status is refused.
+/// status is refused. The exhaustive check is a condition on what the runner declares of the
+/// case, and no finding that a run of it searched every state.
 fn held_gap<'a>(
     head: &mut Head<'a>,
     ledger: &Ledger,
