@@ -1870,6 +1870,88 @@ fn a_rate_part_runs_on_the_slots_below_its_depth_whatever_ran_before() {
     }
 }
 
+/// A scratch directory of the case's own, of mode 0700 and with `prefix` in its name, below `base`, where the
+/// crate's check of a scratch base, [`crate::scratch::checked`], accepts `base` for the running user: from the
+/// base up to `/` each directory is root's or the user's with no write bit for its group or for others, or
+/// sticky and root's. A case writes, changes modes and removes by path, and below such a base no other account
+/// can put another entry on the way to one of those paths.
+///
+/// # Panics
+///
+/// Before any entry is made, when the check refuses `base`, with the entry it refuses.
+fn scratch_below(base: &std::path::Path, prefix: &str) -> std::path::PathBuf {
+    let checked = crate::scratch::checked(base, crate::bind::fixture::euid());
+    let checked = checked.unwrap_or_else(|entry| {
+        panic!(
+            "the scratch base {} is refused at {}",
+            base.display(),
+            entry.display()
+        )
+    });
+    crate::scratch::own_dir(&checked, prefix, 0o700)
+}
+
+/// [`scratch_below`] the crate's scratch base, which [`crate::scratch::temp_base`] selects for the running user.
+fn scratch(prefix: &str) -> std::path::PathBuf {
+    scratch_below(&crate::bind::fixture::temp_base(), prefix)
+}
+
+/// Removes what a case made in its scratch directory, each entry by its name: the files and links of `files`,
+/// then the directories of `dirs`, which stand in the order of their removal, a directory behind what it held.
+/// An entry the case did not make stays, with whatever it holds.
+///
+/// # Errors
+///
+/// The first removal that fails, as that of a directory which holds an entry the case did not name.
+fn cleared(files: &[&std::path::Path], dirs: &[&std::path::Path]) -> std::io::Result<()> {
+    for file in files {
+        std::fs::remove_file(file)?;
+    }
+    for dir in dirs {
+        std::fs::remove_dir(dir)?;
+    }
+    Ok(())
+}
+
+/// A base that another account can write and that is not sticky is refused before any entry is made below it,
+/// and the same directory closed to other accounts is taken. The case makes that base below its own directory,
+/// which no other user can enter, and removes what it made by name: a directory that holds an entry the case
+/// did not name is not removed, and that entry stays.
+#[test]
+fn a_scratch_base_another_account_can_write_is_refused_before_any_entry_is_made() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = scratch("raw-wire-scratch");
+    let shared = dir.join("shared");
+    std::fs::create_dir(&shared).unwrap();
+    let moded = |mode: u32| {
+        std::fs::set_permissions(&shared, std::fs::Permissions::from_mode(mode)).unwrap();
+    };
+    moded(0o777);
+    let refused = std::panic::catch_unwind(|| scratch_below(&shared, "raw-wire-refused"));
+    let refused = refused.unwrap_err().downcast::<String>().unwrap();
+    let named = shared.display();
+    assert_eq!(
+        *refused,
+        format!("the scratch base {named} is refused at {named}")
+    );
+    let entries = std::fs::read_dir(&shared).unwrap().count();
+    assert_eq!(entries, 0, "no entry is made below the refused base");
+    moded(0o700);
+    let taken = scratch_below(&shared, "raw-wire-taken");
+    assert_eq!(taken.parent(), Some(shared.as_path()));
+    let kept = taken.join("kept");
+    std::fs::write(&kept, "kept").unwrap();
+    let refused = cleared(&[], &[&taken, &shared, &dir]).unwrap_err();
+    assert_eq!(
+        refused.kind(),
+        std::io::ErrorKind::DirectoryNotEmpty,
+        "{refused}"
+    );
+    assert_eq!(std::fs::read_to_string(&kept).unwrap(), "kept");
+    cleared(&[&kept], &[&taken, &shared, &dir]).unwrap();
+    assert!(dir.symlink_metadata().is_err());
+}
+
 /// The samples path is refused where it is relative, and where its directory or a directory above a private one
 /// is one others can write, by that directory's name. Its own reading takes a path with no entry and refuses one
 /// that goes on behind its file's name, one that holds an entry, a link without a target among them, and one
@@ -1893,7 +1975,7 @@ fn the_samples_path_is_absolute_below_private_directories_and_holds_no_entry() {
         placed_below(Path::new("wire.samples"), passed).unwrap_err(),
         "KESTRIKE_RAW_SAMPLES is no absolute path"
     );
-    let dir = crate::scratch::own_dir(&std::env::temp_dir(), "raw-wire-placed", 0o700);
+    let dir = scratch("raw-wire-placed");
     let dir = std::fs::canonicalize(dir).unwrap();
     let shared_by = |shared: &Path| {
         format!(
@@ -1966,7 +2048,8 @@ fn the_samples_path_is_absolute_below_private_directories_and_holds_no_entry() {
         0o700,
         "the case's own directory stays closed to other users"
     );
-    std::fs::remove_dir_all(&dir).unwrap();
+    let link = dir.join("link.samples");
+    cleared(&[&held, &link], &[&inner, &shared, &dir]).unwrap();
 }
 
 /// The samples file's flush hands the buffered lines to the file and then syncs the file, and reports a sync that
@@ -1989,7 +2072,7 @@ fn a_flush_of_the_samples_file_hands_its_lines_over_and_syncs_the_file() {
     let mut handed = String::new();
     reader.read_to_string(&mut handed).unwrap();
     assert_eq!(handed, "a part's lines\n");
-    let dir = crate::scratch::own_dir(&std::env::temp_dir(), "raw-wire-settled", 0o700);
+    let dir = scratch("raw-wire-settled");
     let path = dir.join("wire.samples");
     let mut settled = Settled(std::io::BufWriter::new(created(&path).unwrap()));
     settled.write_all(b"a part's lines\n").unwrap();
@@ -2000,7 +2083,7 @@ fn a_flush_of_the_samples_file_hands_its_lines_over_and_syncs_the_file() {
     );
     settled.flush().unwrap();
     assert_eq!(std::fs::read(&path).unwrap(), b"a part's lines\n");
-    std::fs::remove_dir_all(&dir).unwrap();
+    cleared(&[&path], &[&dir]).unwrap();
 }
 
 /// A sink that keeps what the run writes and, at each flush, the bytes it then holds and the clock reads made so
@@ -2118,7 +2201,7 @@ fn the_run_flushes_each_part_ahead_of_the_next_part_s_begin_and_ends_at_a_write_
 /// and the link's target keeps its bytes. A commit is 40 lowercase hexadecimal digits.
 #[test]
 fn the_samples_file_is_created_new_and_the_commit_is_forty_hexadecimal_digits() {
-    let dir = crate::scratch::own_dir(&std::env::temp_dir(), "raw-wire-samples", 0o700);
+    let dir = scratch("raw-wire-samples");
     let path = dir.join("wire.samples");
     drop(created(&path).expect("a path with no entry is created"));
     assert!(created(&path).is_err(), "an existing file is refused");
@@ -2127,7 +2210,7 @@ fn the_samples_file_is_created_new_and_the_commit_is_forty_hexadecimal_digits() 
     std::os::unix::fs::symlink(&target, &link).unwrap();
     assert!(created(&link).is_err(), "a link is refused");
     assert_eq!(std::fs::read_to_string(&target).unwrap(), "kept");
-    std::fs::remove_dir_all(&dir).unwrap();
+    cleared(&[&path, &target, &link], &[&dir]).unwrap();
     assert!(hexadecimal(COMMIT, 40));
     for other in [
         "",

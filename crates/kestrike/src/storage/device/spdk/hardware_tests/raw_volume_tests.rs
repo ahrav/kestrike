@@ -1024,6 +1024,60 @@ fn scripted_queued(
     (arena, disk)
 }
 
+/// A scratch directory of the case's own, of mode 0700 and with `prefix` in its name, below `base`, where the
+/// crate's check of a scratch base, [`crate::scratch::checked`], accepts `base` for the running user: from the
+/// base up to `/` each directory is root's or the user's with no write bit for its group or for others, or
+/// sticky and root's. A case writes, changes modes and removes by path, and below such a base no other account
+/// can put another entry on the way to one of those paths.
+///
+/// # Panics
+///
+/// Before any entry is made, when the check refuses `base`, with the entry it refuses.
+fn scratch_below(base: &std::path::Path, prefix: &str) -> std::path::PathBuf {
+    let checked = crate::scratch::checked(base, crate::bind::fixture::euid());
+    let checked = checked.unwrap_or_else(|entry| {
+        panic!(
+            "the scratch base {} is refused at {}",
+            base.display(),
+            entry.display()
+        )
+    });
+    crate::scratch::own_dir(&checked, prefix, 0o700)
+}
+
+/// [`scratch_below`] the crate's scratch base, which [`crate::scratch::temp_base`] selects for the running user.
+fn scratch(prefix: &str) -> std::path::PathBuf {
+    scratch_below(&crate::bind::fixture::temp_base(), prefix)
+}
+
+/// A base that another account can write and that is not sticky is refused before any entry is made below it,
+/// and the same directory closed to other accounts is taken. The case makes that base below its own directory,
+/// which no other user can enter.
+#[test]
+fn a_scratch_base_another_account_can_write_is_refused_before_any_entry_is_made() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = scratch("raw-volume-scratch");
+    let shared = dir.join("shared");
+    std::fs::create_dir(&shared).unwrap();
+    let moded = |mode: u32| {
+        std::fs::set_permissions(&shared, std::fs::Permissions::from_mode(mode)).unwrap();
+    };
+    moded(0o777);
+    let refused = std::panic::catch_unwind(|| scratch_below(&shared, "raw-volume-refused"));
+    let refused = refused.unwrap_err().downcast::<String>().unwrap();
+    let named = shared.display();
+    assert_eq!(
+        *refused,
+        format!("the scratch base {named} is refused at {named}")
+    );
+    let entries = std::fs::read_dir(&shared).unwrap().count();
+    assert_eq!(entries, 0, "no entry is made below the refused base");
+    moded(0o700);
+    let taken = scratch_below(&shared, "raw-volume-taken");
+    assert_eq!(taken.parent(), Some(shared.as_path()));
+    cleared(&[], &[&taken, &shared, &dir]).unwrap();
+}
+
 /// Removes what a case made in its scratch directory, each entry by its name: the files and links of `files`,
 /// then the directories of `dirs`, which stand in the order of their removal, a directory behind what it held.
 /// An entry the case did not make stays, with whatever it holds.
@@ -1045,7 +1099,7 @@ fn cleared(files: &[&std::path::Path], dirs: &[&std::path::Path]) -> std::io::Re
 /// name is not removed and the removal says so, and that entry and what it holds stay as they were.
 #[test]
 fn a_case_removes_the_entries_it_made_and_leaves_any_other() {
-    let dir = crate::scratch::own_dir(&std::env::temp_dir(), "raw-volume-cleared", 0o700);
+    let dir = scratch("raw-volume-cleared");
     let made = dir.join("volume.samples");
     std::fs::write(&made, "made").unwrap();
     let other = dir.join("other");
@@ -1882,7 +1936,7 @@ fn the_run_flushes_each_part_ahead_of_the_next_part_s_begin() {
     assert_eq!(flushed[..5], expected[..]);
     assert_eq!(flushed.len(), 6, "the header and five parts");
     assert_eq!(flushed[5].0, text.len());
-    let dir = crate::scratch::own_dir(&std::env::temp_dir(), "raw-volume-settled", 0o700);
+    let dir = scratch("raw-volume-settled");
     let path = dir.join("volume.samples");
     let mut settled = Settled(std::io::BufWriter::new(created(&path).unwrap()));
     std::io::Write::write_all(&mut settled, b"a part's lines\n").unwrap();
@@ -2041,7 +2095,7 @@ fn identified(disk: &ScriptedDisk, cached: bool) -> AttachFacts {
 fn a_refusal_behind_the_attach_leaves_no_samples_file_and_no_command_outstanding() {
     use std::os::unix::fs::PermissionsExt;
     let (arena, mut disk) = scripted("timed", 256 << 10);
-    let dir = crate::scratch::own_dir(&std::env::temp_dir(), "raw-volume-timed", 0o700);
+    let dir = scratch("raw-volume-timed");
     let samples = dir.join("volume.samples");
     let base = submitted().len();
     let attempt = |disk: &mut ScriptedDisk, plan: &Plan| {
@@ -2531,7 +2585,7 @@ fn the_samples_path_is_absolute_below_private_directories_and_holds_no_entry() {
         placed_below(Path::new("volume.samples"), passed).unwrap_err(),
         "KESTRIKE_RAW_SAMPLES is no absolute path"
     );
-    let dir = crate::scratch::own_dir(&std::env::temp_dir(), "raw-volume-placed", 0o700);
+    let dir = scratch("raw-volume-placed");
     let dir = std::fs::canonicalize(dir).unwrap();
     let shared_by = |shared: &Path| {
         format!(
@@ -2613,7 +2667,7 @@ fn the_samples_path_is_absolute_below_private_directories_and_holds_no_entry() {
 #[test]
 fn the_samples_file_is_created_new_and_the_commit_is_forty_hexadecimal_digits() {
     use std::os::unix::fs::PermissionsExt;
-    let dir = crate::scratch::own_dir(&std::env::temp_dir(), "raw-volume-samples", 0o700);
+    let dir = scratch("raw-volume-samples");
     let path = dir.join("volume.samples");
     drop(created(&path).expect("a path with no entry is created"));
     let mode = std::fs::metadata(&path).unwrap().permissions().mode();
