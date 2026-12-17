@@ -72,7 +72,7 @@ pub struct Counters {
     pub entries_in_use: u32,
     /// Calls refused `Busy`.
     pub busy: u64,
-    /// Results dropped behind a terminal: the table's, of a result the polling thread published behind a caller's expiry, a cancel or the stop, and the driver's own as of the last finished turn. A cancelled put's answer counts here when it arrives, which is no fault. The count says of no request whether it took effect.
+    /// Answers that came too late for their ticket: the table's, of a result the polling thread published behind a caller's expiry, a cancel or the stop, and the driver's own as of the last finished turn. It counts no ending that no reply decided. A cancelled put's answer counts here when it arrives, which is no fault. The count says of no request whether it took effect.
     pub late_results: u64,
 }
 
