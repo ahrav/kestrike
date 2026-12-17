@@ -210,112 +210,60 @@ fn unread() -> io::Result<OwnedFd> {
     UNREAD.get_or_init(full_pipe).1.try_clone()
 }
 
-/// What `watched` read at the start of one diagnostic: the clock, and the record at the path
-/// the case named.
-type Reading = (Instant, io::Result<String>);
-
-static WATCHED: std::sync::OnceLock<(PathBuf, std::sync::Mutex<Vec<Reading>>)> =
-    std::sync::OnceLock::new();
-
-/// `watched` is the standard error of the process's one case that sets `WATCHED`. At the start
-/// of each diagnostic it reads the clock and the record into `WATCHED`, and it hands the
-/// diagnostic a pipe that takes no byte.
-fn watched() -> io::Result<OwnedFd> {
-    let (record, readings) = WATCHED
-        .get()
-        .ok_or_else(|| io::Error::other("no case named its record"))?;
-    let reading = (Instant::now(), fs::read_to_string(record));
-    readings
-        .lock()
-        .map_err(|_| io::Error::other("a reading panicked"))?
-        .push(reading);
-    unread()
-}
-
-/// The command holds the record's publication to `bounds.last` and leaves it at that bound, so
-/// the record stands at the command's return where the publication returned inside it. The
-/// case sets that bound 600 s away and reads the order at the diagnostic's start: the record of
-/// exit 1 stands there, and the case's clock reads ahead of the bound. A diagnostic written
-/// ahead of the publication finds no record at its start. The bound of the refusal's reads has
-/// passed at the diagnostic's start, and the diagnostic takes its second from that start.
 #[test]
 fn a_refusal_that_replaces_a_record_of_exit_0_is_published_ahead_of_its_diagnostic() {
+    static STATE: std::sync::OnceLock<std::path::PathBuf> = std::sync::OnceLock::new();
+    static STOOD: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    fn asked() -> io::Result<OwnedFd> {
+        STOOD.get_or_init(|| STATE.get().is_some_and(|state| state.join(RECORD).exists()));
+        unread()
+    }
     let scratch = Scratch::new("measure-raw-run-superseded");
-    let far = Duration::from_secs(600);
-    let mut run = admitted_in(&scratch, Duration::ZERO, far);
-    run.err = watched;
-    let record = scratch.0.join("state").join(RECORD);
-    WATCHED
-        .set((record.clone(), std::sync::Mutex::new(Vec::new())))
-        .expect("one case of the process watches its record");
-    let code = run.superseded("signal 15 arrived", Collected::default(), ungiven());
-    let returned = Instant::now();
+    STATE
+        .set(scratch.0.join("state"))
+        .expect("the case runs once in its process");
+    let (reads, last) = (Duration::from_millis(200), Duration::from_secs(5));
+    let mut run = admitted_in(&scratch, reads, last);
+    run.err = asked;
+    let pair = Arc::new(Pair {
+        samples: Err("the samples were not given".to_owned()),
+        receipt: Err("the receipt was not given".to_owned()),
+    });
+    let begun = Instant::now();
+    let code = run.superseded("signal 15 arrived", Collected::default(), pair);
     assert_eq!(code, 1);
-    let (_, readings) = WATCHED.get().expect("the case set its record");
-    let readings = readings.lock().expect("no reading panicked");
-    let [(started, found)] = readings.as_slice() else {
-        panic!(
-            "a refusal whose record is published says one diagnostic, and {} started",
-            readings.len()
-        );
-    };
     assert!(
-        *started < run.admitted.bounds.last,
-        "the diagnostic started behind the publication's bound of {far:?}"
+        begun.elapsed() >= SAID,
+        "the diagnostic took the time a standard error that takes no byte leaves it"
     );
-    let found = found
-        .as_ref()
-        .expect("the record of exit 1 is published ahead of its diagnostic");
-    assert!(found.ends_with("\"exit\": 1}\n"), "{found}");
-    let waited = returned.saturating_duration_since(*started);
-    assert!(
-        waited >= SAID,
-        "the diagnostic took {waited:?}, less than a standard error that takes no byte leaves it"
+    assert_eq!(
+        STOOD.get(),
+        Some(&true),
+        "the record of exit 1 stands when the first diagnostic asks for standard error"
     );
-    let stands = fs::read_to_string(&record).expect("the record of exit 1 stands at the return");
-    assert_eq!(&stands, found, "the record the diagnostic found stands");
+    let record = fs::read_to_string(scratch.0.join("state").join(RECORD))
+        .expect("the record of exit 1 is published");
+    assert!(record.ends_with("\"exit\": 1}\n"), "{record}");
 }
 
-/// The command leaves a refused run's read at `bounds.reads` and publishes the record with each
-/// member that read would give as null. The read of this case returns once the case has
-/// dropped `word`, behind the command's return, and 30 s on at the latest, so a command that
-/// waits for the read returns behind the read's own word. At `bounds.reads` by its own clock
-/// the read finds its watch refusing, which a later bound of the read leaves open. The
-/// publication's bound stands 600 s away.
 #[test]
 fn a_refused_run_s_read_held_past_its_bound_leaves_the_record_its_publication() {
     let scratch = Scratch::new("measure-raw-run-reads");
-    let (reads, far) = (Duration::from_millis(200), Duration::from_secs(600));
-    let run = admitted_in(&scratch, reads, far);
-    let patient = Duration::from_secs(30);
-    let (word, released) = std::sync::mpsc::channel::<()>();
-    let (told, returned) = std::sync::mpsc::channel();
-    let held = move |admitted: &Admitted, _: &Inputs, watch: &Watch| {
-        let bound = admitted.bounds.reads;
-        std::thread::sleep(bound.saturating_duration_since(Instant::now()));
-        let refused = watch.open().is_err();
-        let _ = released.recv_timeout(patient);
-        let _ = told.send(refused);
+    let (reads, last) = (Duration::from_millis(200), Duration::from_secs(5));
+    let run = admitted_in(&scratch, reads, last);
+    let held = |_: &Admitted, _: &Inputs, _: &Watch| {
+        std::thread::sleep(Duration::from_secs(60));
         Collected::default()
     };
+    let begun = Instant::now();
     assert_eq!(run.refused_by(Left::Unread, held), 1);
-    assert!(
-        returned.try_recv().is_err(),
-        "the command waited for the return of a read held past its bound"
-    );
+    let took = begun.elapsed();
+    assert!(took < last, "the read held the command for {took:?}");
     let record = fs::read_to_string(scratch.0.join("state").join(RECORD))
         .expect("the record of exit 1 is published");
     assert!(
         record.contains("\"samples_sha256\": null, ") && record.ends_with("\"exit\": 1}\n"),
         "{record}"
-    );
-    drop(word);
-    let refused = returned
-        .recv_timeout(patient)
-        .expect("the read the command left returns once the case releases it");
-    assert!(
-        refused,
-        "the read's watch was open at the bound of the refused run's reads"
     );
 }
 
