@@ -19,7 +19,7 @@ use unicode_ident::is_xid_continue;
 
 use super::cfg::cfg_value;
 use super::items::attribute_run;
-use crate::classes::{compiled, word_edges};
+use crate::classes::compiled;
 use crate::production_text::closing;
 use crate::rust_text::{self, Lexeme};
 use crate::rust_tokens::shebang_end;
@@ -194,13 +194,17 @@ fn pair(bytes: &[u8], at: usize) -> Option<usize> {
     }
 }
 
-/// Whether `code`, the masked code of an attribute, holds `should_panic` as a word that no `::`
-/// precedes. A path that only ends in the word, as `kani::should_panic`, names another
-/// attribute.
+/// Whether `code`, the masked code of an attribute, holds `should_panic` as an identifier of its
+/// own that no `::` precedes, plain or raw. A path that only ends in the word, as
+/// `kani::should_panic` or `kani::r#should_panic`, names another attribute, and so does a longer
+/// identifier that holds the word.
 fn names(code: &str) -> bool {
-    code.match_indices(SHOULD_PANIC).any(|(at, _)| {
-        word_edges(code, at, at + SHOULD_PANIC.len())
-            && !code[..at].trim_end_matches(blank).ends_with("::")
+    code.match_indices(SHOULD_PANIC).any(|(at, word)| {
+        let head = &code[..at];
+        let head = head.strip_suffix("r#").unwrap_or(head);
+        !head.ends_with(is_xid_continue)
+            && !code[at + word.len()..].starts_with(is_xid_continue)
+            && !head.trim_end_matches(blank).ends_with("::")
     })
 }
 

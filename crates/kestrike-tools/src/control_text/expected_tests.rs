@@ -127,6 +127,26 @@ fn the_expected_text_is_read_from_the_attributes_of_the_selected_fn() {
             NoText,
         ),
         (
+            "a tool's path whose last name is a raw identifier",
+            "#[kani::proof]\n#[kani::r#should_panic]\nfn t() {}\n",
+            NoText,
+        ),
+        (
+            "a tool's path under a condition, its last name a raw identifier",
+            "#[cfg_attr(kani, kani::r#should_panic)]\n#[test]\nfn t() {}\n",
+            NoText,
+        ),
+        (
+            "a tool's path with a raw last name in an inner attribute of the body",
+            "#[test]\nfn t() {\n    #![kani::r#should_panic]\n}\n",
+            NoText,
+        ),
+        (
+            "a longer identifier that a combining mark ends",
+            "#[cfg(should_panic\u{301})]\n#[test]\nfn t() {}\n",
+            NoText,
+        ),
+        (
             "in a comment above",
             "// #[should_panic(expected = \"a text\")]\n#[test]\nfn t() {}\n",
             NoText,
