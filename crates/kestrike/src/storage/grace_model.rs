@@ -135,9 +135,10 @@
 //!   certificate through the production `complete`; two reclaimers, the
 //!   first making two attempts and the second one, each attempt at the
 //!   production [`Gate`] over a loom word, holding it acquire the
-//!   certificate, read the report, release the anchor and reuse as one
-//!   service visit allows, and count the return in a gate-held table cell
-//!   every holder reads. A reader on its own thread leases its right past
+//!   certificate and, where that load reads one published, read the
+//!   report, release the anchor and reuse as one service visit allows;
+//!   every holder writes a gate-held table cell, adding the return its
+//!   visit reported, if any. A reader on its own thread leases its right past
 //!   its interval. The slot returns at most once and is reused as
 //!   incarnation two, and the kernel counts the executions with a contended
 //!   attempt, with a handoff between the reclaimers, and with a reclaimer's
@@ -145,10 +146,17 @@
 //!   events that happen before any join. Negative controls: the
 //!   certificate published `Relaxed`, acquired `Relaxed`, the gate word's
 //!   release or take `Relaxed`, and the service sighting `Relaxed`, each
-//!   one substitution; and the reader's right released `Relaxed` with the
+//!   one substitution; the reader's right released `Relaxed` with the
 //!   anchor-last reuse left to a later sighting, so the race lands on the
-//!   reader-last reuse. Loom reports each as a causality violation on the
-//!   report, the table or the payload.
+//!   reader-last reuse; and a service visit that releases the anchor last,
+//!   reports the slot's return and skips its reuse, so a later gate-held
+//!   visit in the failing execution reuses the slot and reports incarnation
+//!   one's return a second time. Loom reports each ordering control as a
+//!   causality violation on the report, the table or the payload; the last
+//!   control fails the assertion on the table cell's count,
+//!   `protection violated: the slot returned twice`. One more case, on one
+//!   thread, holds that control's plant to the anchor-last visit: the next
+//!   visit reuses the slot and a third reports no return.
 //!
 //! Bounds: loom `0.7.2`, preemption bound 3 for the grace kernel and its
 //! controls, 2 for the maintenance, terminal and handoff kernels above;
@@ -429,6 +437,11 @@ enum Fault {
     /// reclaimer's or the pass after the joins, performs the reuse an
     /// anchor-last exchange would.
     RelaxedRightReaderLast,
+    /// A service visit that releases the anchor last reports the slot's
+    /// return and skips the reuse, so the word stays at incarnation one
+    /// with no right and no anchor; a later visit reuses the slot and
+    /// reports the same incarnation's return a second time.
+    ReturnWithoutReuse,
 }
 
 /// A registration's claim of `record`: the claimed bound covers the record
@@ -535,17 +548,25 @@ fn release_once(slot: &Slot, sighted: u64, fault: Fault) -> (usize, bool) {
     (left, retried)
 }
 
-/// Which release left the count a reuse read at zero.
+/// Where a service visit read the zero count it reports a return from.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Last {
-    /// The anchor's exchange, with every right already released.
+    /// The visit's own release of the anchor left the count at zero: its
+    /// exchange, or the second decrement in the double-release control.
     Anchor,
-    /// The last right's release, after the anchor's exchange.
+    /// The visit's sighting read the count at zero. In the passing tests of
+    /// the grace and handoff kernels the last right's release left that
+    /// count, after the anchor's exchange. A sighting also reads a zero
+    /// that an earlier exchange left with no reuse: a collector's exchange
+    /// in the collector kernel, or that of a visit whose anchor-last reuse
+    /// a control defers or skips.
     Right,
 }
 
-/// How a service visit ended: the release that let it reuse the slot, if
-/// it did, and whether the anchor's exchange retried.
+/// How a service visit ended: the return it reports, if any, tagged with
+/// where the visit read its zero count, and whether the anchor's exchange
+/// retried. A visit that reports a return reuses the slot, except the
+/// anchor-last visit of the return-without-reuse control.
 #[derive(Default, Clone, Copy)]
 struct Reclaimed {
     reused: Option<Last>,
@@ -575,7 +596,10 @@ fn release_if_releasable(
 /// the count the anchor's exchange left or the one the sighting read. The
 /// word's count holds the anchor until its release and the next
 /// incarnation's anchor after a reuse, so a zero count is incarnation one's
-/// last release.
+/// last release. In the return-without-reuse control a visit that releases
+/// the anchor last reports the return and skips the reuse, so a later
+/// visit reads the same zero count at incarnation one, reuses the slot
+/// and reports the return again.
 fn service(slot: &Slot, certified: u64, fault: Fault) -> Reclaimed {
     let sighting = if fault == Fault::RelaxedSighting {
         Ordering::Relaxed
@@ -589,7 +613,13 @@ fn service(slot: &Slot, certified: u64, fault: Fault) -> Reclaimed {
     };
     let deferred = fault == Fault::RelaxedRightReaderLast && last == Last::Anchor;
     let reuse = left == 0 && word::incarnation(sighted) == 1 && !deferred;
-    if reuse {
+    // The return-without-reuse control skips the reuse on the anchor-last
+    // visit alone. The next visit sights the zero count that visit left at
+    // incarnation one, so it reuses the slot and reports the return again,
+    // as `Last::Right`; a visit behind it sights incarnation two and
+    // reports none. The handoff kernel's gate-held count therefore cannot
+    // exceed two.
+    if reuse && !(fault == Fault::ReturnWithoutReuse && last == Last::Anchor) {
         slot.record.reuse();
     }
     Reclaimed {
@@ -1036,7 +1066,8 @@ fn certifier<P: Strength>(handoff: &Handoff<impl GateWord>) {
 }
 
 /// What one reclaimer's gate attempt did: found the gate held, or held it
-/// and reused the slot through the release `Last` names, if it did.
+/// with the return its service visit reported, if it made a visit and the
+/// visit reported one.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Attempt {
     Contended,
@@ -1044,10 +1075,13 @@ enum Attempt {
 }
 
 /// A reclaimer: one attempt at the production pool gate. Holding it, the
-/// reclaimer acquires the certificate at `acquire`, reads the certifier's
-/// report, releases the anchor and reuses the slot as one service visit
-/// allows, and counts the return in the gate-held table every holder
-/// reads.
+/// reclaimer acquires the certificate at `acquire`. A holder whose load
+/// reads a published certificate reads the certifier's report and makes
+/// one service visit, which releases the anchor and reuses the slot as it
+/// allows; a holder whose load reads zero goes straight to the table.
+/// Every holder writes the gate-held table, adding the return its visit
+/// reported, if any, and reads the table's count for the assertion behind
+/// the gate's release.
 fn reclaimer<W: GateWord>(handoff: &Handoff<W>, acquire: Ordering, fault: Fault) -> Attempt {
     let Ok(guard) = handoff.gate.try_lock() else {
         return Attempt::Contended;
@@ -1078,7 +1112,12 @@ fn reclaimer<W: GateWord>(handoff: &Handoff<W>, acquire: Ordering, fault: Fault)
 /// Executions of the handoff kernel, counted outside the model: a
 /// reclaimer found the gate held, both reclaimers held it in turn, and a
 /// reclaimer reused with the anchor last and with the last right's release
-/// last.
+/// last. The kernel asserts them only where its `fault` is `Fault::None`,
+/// the value the passing test passes, as do the controls that substitute
+/// the publication, the acquisition or the gate word. In the passing test
+/// each reported return is a reuse, tagged `Last::Anchor` where the
+/// anchor's exchange left the zero count and `Last::Right` where the last
+/// right's release did.
 #[derive(Default)]
 struct HandoffWitnesses {
     contended: StdUsize,
@@ -1236,6 +1275,54 @@ fn negative_control_a_relaxed_service_sighting_reuses_under_a_read() {
 #[should_panic(expected = "Causality violation")]
 fn negative_control_a_relaxed_right_release_races_the_reader_last_reuse() {
     model_handoff::<Fenced, _>(loom_gate, Ordering::Acquire, Fault::RelaxedRightReaderLast);
+}
+
+#[test]
+#[should_panic(expected = "protection violated: the slot returned twice")]
+fn negative_control_a_return_that_skips_the_reuse_returns_the_slot_twice() {
+    model_handoff::<Fenced, _>(loom_gate, Ordering::Acquire, Fault::ReturnWithoutReuse);
+}
+
+/// The return-without-reuse plant on one thread, over a slot retired with
+/// no reader, so the first of three service visits releases the anchor
+/// last. That visit reports the return and leaves the word at incarnation
+/// one; the next reports the return again and reuses the slot; the third
+/// sights incarnation two and reports none. The second visit's reuse
+/// holds the skip to the anchor-last visit alone.
+#[test]
+fn the_return_without_reuse_plant_skips_the_anchor_last_reuse_alone() {
+    loom::model(|| {
+        let slot = Slot::new();
+        writer::<Fenced>(&slot, Fault::None);
+        let visit = || maintain::<Fenced>(&slot, Fault::ReturnWithoutReuse).reused;
+        assert!(
+            visit() == Some(Last::Anchor),
+            "the first visit reported no anchor-last return"
+        );
+        assert_eq!(
+            incarnation(&slot),
+            1,
+            "the anchor-last visit reused the slot"
+        );
+        assert!(
+            visit() == Some(Last::Right),
+            "the visit behind the skip reported no return from its sighting"
+        );
+        assert_eq!(
+            incarnation(&slot),
+            2,
+            "the visit behind the skip left the slot unreused"
+        );
+        assert!(
+            visit().is_none(),
+            "a visit behind the reuse reported a return"
+        );
+        assert_eq!(
+            incarnation(&slot),
+            2,
+            "a visit behind the reuse moved the slot's incarnation"
+        );
+    });
 }
 
 #[test]
