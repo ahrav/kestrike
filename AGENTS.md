@@ -132,6 +132,12 @@ block device.
   has no lane's form; one that does either is refused. A verification ledger
   is read with the `project.yaml` beside
   it, whose `frozen_paths` both of the list's readers must give alike. The
+  comparison of frozen paths reads the `project.yaml` beside the ledger and
+  each project file that the judge of a `credited` row names with
+  `--project`. A row whose `assumptions` name a record the catalog lacks, or
+  are no list of texts, is refused by name, and under a standing credit a
+  `credited` row keeps each record its `assumptions` name as the base has
+  it. The
   hosted admission step runs `admit` with a base and no
   `--ledger` on every pull request of this repository and every push to
   `main`, so it reads the listed ledgers. The pre-push hook starts the
