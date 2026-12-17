@@ -1360,13 +1360,25 @@ fn the_device_adapter_reads_the_rig_s_pair_limits_and_stop_mark_and_refuses_ahea
     assert!(no_store_in(held.0.state_dir()) && untouched(&rig));
 
     assert!(!direct().unproven(&rig));
-    rig.unstopped = true;
-    assert!(direct().unproven(&rig));
+    for unstopped in [false, true] {
+        rig.unstopped = unstopped;
+        let registration = crate::native::registration_tests::registered(&env, &arena);
+        rig.registration = Some(registration);
+        assert!(direct().unproven(&rig), "registered, unstopped {unstopped}");
+        let registration = rig.registration.take().unwrap();
+        let _ = crate::native::registration_tests::undone(registration);
+        let behind = direct().unproven(&rig);
+        assert_eq!(behind, unstopped, "behind the registration's undo");
+    }
     let tenured = on_device(&mut rig, &mut shipped, 5);
     assert_eq!(
         tenured.stopped,
         Stopped::Unproven("rig-unstopped".to_owned())
     );
+
+    let adapter = include_str!("owner.rs");
+    let read = "    fn unproven(&self, rig: &Spdk<'a, 'l>) -> bool {\n        !rig.idle()\n    }\n";
+    assert_eq!(adapter.matches(read).count(), 1, "{read}");
 }
 
 #[test]

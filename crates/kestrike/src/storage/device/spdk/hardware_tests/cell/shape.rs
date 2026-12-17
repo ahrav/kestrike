@@ -348,12 +348,7 @@ pub(crate) fn planned(
     }
     .validate()
     .map_err(|error| format!("arena config: {error:?}"))?;
-    let free = BufferArena::initialize(
-        &fresh,
-        TestPlatform::heap(PAGE),
-        &mut EngineBudget::new(usize::MAX),
-    )
-    .map_err(|error| format!("arena: {error:?}"))?;
+    let free = unbudgeted_arena(&fresh, TestPlatform::heap(PAGE))?;
     let authority = match disk.reservation_limits() {
         Some(limits) => ServingAuthority::fixture_limits_under(limits, session),
         None => ServingAuthority::fixture_under(session),
@@ -373,6 +368,14 @@ pub(crate) fn planned(
     let mut budget = EngineBudget::new(planner.budget);
     (budget.charge(charge)).map_err(|over| variant(&AttachError::Envelope(over)))?;
     Ok(charge)
+}
+
+pub(crate) fn unbudgeted_arena(
+    config: &ValidatedBufferConfig,
+    platform: TestPlatform,
+) -> Result<BufferArena<TestPlatform>, String> {
+    BufferArena::initialize(config, platform, &mut EngineBudget::new(usize::MAX))
+        .map_err(|error| format!("arena: {error:?}"))
 }
 
 /// `warm_at` uses `DRY_NONCE` as a fixed-width nonce placeholder to size a dry charge.
