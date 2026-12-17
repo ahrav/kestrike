@@ -576,14 +576,10 @@ fn tabled(declared: &Declared, package: &Path, target: &str) -> Result<Vec<Candi
     for table in declared.tables.iter().filter(|table| table.keyed(target)) {
         let (kind, name) = (table.kind, &table.name);
         let test = kind == "test";
-        match table.tested {
-            Some(false) if !test => continue,
-            None if !test => {
-                return Err(Stop::Unread(format!(
-                    "gives the bin target {name} a test member that is no boolean"
-                )));
-            }
-            _ => {}
+        if !test && table.tested.is_none() {
+            return Err(Stop::Unread(format!(
+                "gives the bin target {name} a test member that is no boolean"
+            )));
         }
         let (rooting, shown) = match &table.path {
             Written::Untyped => {
@@ -605,6 +601,11 @@ fn tabled(declared: &Declared, package: &Path, target: &str) -> Result<Vec<Candi
                 (rooting, format!("the [[{kind}]] table {name}"))
             }
         };
+        // Path validation can fail even for a `[[bin]]` table with `test = false`, so
+        // `tabled` validates the path before skipping the table.
+        if !test && table.tested == Some(false) {
+            continue;
+        }
         found.push(Candidate { shown, rooting });
     }
     Ok(found)
@@ -718,6 +719,10 @@ fn candidates(
 /// [`Rooting::Unread`] with a clause that names the table, ahead of the library's lookup and
 /// of discovery. A `[[bin]]` table with `test = false` builds zero test executables, so a
 /// nonempty `required-features` array of such a table yields zero refusals.
+/// `rooting` reads the path of a `[[bin]]` table with `test = false` before it sets the
+/// table aside. A `path` value of any TOML type other than string yields
+/// [`Rooting::Unread`], and so does an absent `path` when zero or two sources that Cargo
+/// infers match the table's name.
 ///
 /// # Errors
 ///

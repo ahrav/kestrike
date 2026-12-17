@@ -794,7 +794,7 @@ fn a_binary_of_the_key_counts_where_its_tests_are_on_and_owns_its_file_where_the
         (
             format!("{OPEN}{}", binary("test = false\n")),
             FLAT,
-            Rooting::Tests,
+            unread(unsourced),
         ),
         (
             format!("{OPEN}{}", tool("./src/bin//probe.rs")),
@@ -814,6 +814,50 @@ fn a_binary_of_the_key_counts_where_its_tests_are_on_and_owns_its_file_where_the
     }
     let nested: &[&str] = &["src/bin/pro-be/main.rs"];
     assert_eq!(asked(OPEN, nested, "pro_be"), Ok(elsewhere(nested[0])));
+}
+
+#[test]
+fn a_binary_whose_tests_are_off_is_set_aside_once_its_path_is_read() {
+    let off = |members: &str| format!("{OPEN}\n[[bin]]\nname = \"far\"\n{members}test = false\n");
+    let both: &[&str] = &["src/lib.rs", "src/main.rs"];
+    let alone: &[&str] = &["src/lib.rs"];
+    let features = "required-features = [\"net\"]\n";
+    let untyped = unread("gives the target far a path that is no string");
+    let unsourced =
+        unread("gives the bin target far no path, and the reader finds no source for it");
+    let refused = [
+        (off(""), alone, unsourced.clone()),
+        (off(features), alone, unsourced),
+        (off("path = 5\n"), both, untyped.clone()),
+        (off("path = [\"src/main.rs\"]\n"), both, untyped.clone()),
+        (off(&format!("path = 5\n{features}")), both, untyped),
+    ];
+    for (manifest, files, expected) in refused {
+        let found = sourced("far", &manifest, files);
+        assert_eq!(found, Ok(expected), "{manifest} {files:?}");
+    }
+    let probe = format!("{OPEN}\n[[bin]]\nname = \"probe\"\ntest = false\n");
+    let twice: &[&str] = &[
+        "tests/probe.rs",
+        "src/bin/probe.rs",
+        "src/bin/probe/main.rs",
+    ];
+    let clause = "leaves probe to src/bin/probe.rs and src/bin/probe/main.rs, which both stand";
+    assert_eq!(rooted(&probe, twice), Ok(unread(clause)));
+    let kept = [
+        off(""),
+        off(features),
+        off("path = \"src/main.rs\"\n"),
+        off("path = \"./src//main.rs\"\n"),
+    ];
+    for manifest in kept {
+        let found = sourced("far", &manifest, both);
+        assert_eq!(found, Ok(Rooting::First), "{manifest}");
+    }
+    let kit = "[package]\nname = \"far-kit\"\n\n[[bin]]\nname = \"far-kit\"\ntest = false\n";
+    assert_eq!(sourced("far-kit", kit, both), Ok(Rooting::First));
+    let beside: &[&str] = &["tests/probe.rs", "src/bin/probe.rs"];
+    assert_eq!(rooted(&probe, beside), Ok(Rooting::Tests));
 }
 
 #[test]
@@ -1007,7 +1051,8 @@ fn the_library_is_the_first_root_where_the_manifest_leaves_its_name_and_path() {
         assert_eq!(found, Ok(Rooting::First), "{manifest}");
     }
     let disabled = format!("{pathless}test = false\n");
-    assert_eq!(library("far", &disabled), Ok(Rooting::First));
+    let unsourced = "gives the bin target far no path, and the reader finds no source for it";
+    assert_eq!(library("far", &disabled), Ok(unread(unsourced)));
     let unread = [
         ("[package]\nname = 5\n", "package.name is no string"),
         ("lib = 5\n\n[package]\nname = \"far\"\n", "lib is no table"),
