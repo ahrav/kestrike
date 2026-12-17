@@ -36,11 +36,15 @@ use crate::storage::{BufferArena, QuiesceProgress, Quiesced, ReservationLimits};
 /// returns: the trial's line and the record's end are written with the stop's failure leading the trial's
 /// fault, and the case then parks with its table, its registration and every buffer held, as the shared proven
 /// stop does.
+///
+/// Returns the error of the shared proven stop where it failed. Such an error follows the proven disable and
+/// consumes both of the driver's handles, with the controller attached or the arena registered for the
+/// process's life: it leads the trial's fault, and the case ends by its abort behind the record's end.
 fn earlier<'a>(
     side: &mut Side<'_>,
     (lock, env, arena): (&OwnerLock, &'a Environment, &'a BufferArena<TestPlatform>),
     trial: &mut Trial,
-) {
+) -> Option<String> {
     let (own, limits, pace) = (side.steps.own, side.steps.limits, side.steps.pace);
     let (registration, mut table, in_flight) = writing((lock, env, arena), (own, limits));
     let mut writer = side.writer(trial.number, in_flight);
@@ -64,9 +68,16 @@ fn earlier<'a>(
     // hold it as the stop's time.
     let (tokens, at) = (writer.tokens(), pace.now());
     let mut out = Vec::with_capacity(tokens.len());
+    let mut unclean = None;
     let note = if tokens.is_empty() {
         // The table may still own a reservation command that passed its deadline, which the shared stop ends.
-        drop(connect::stop_table(table, registration, STOP).unwrap());
+        match connect::stop_table(table, registration, STOP) {
+            Ok(watchdog) => drop(watchdog),
+            Err(error) => {
+                let stop = "the earlier incarnation's stop failed behind its proven disable";
+                unclean = Some(format!("{stop}: {error}"));
+            }
+        }
         "no write was outstanding at the stop".to_owned()
     } else {
         let patient = || pace.now() - at < PATIENCE.as_nanos() as u64;
@@ -111,9 +122,18 @@ fn earlier<'a>(
     if let Err(fault) = writer.stopped(out, at) {
         trial.fault.get_or_insert(fault);
     }
-    let detached = "the earlier incarnation detached".to_owned();
-    trial.notes.push((pace.now(), detached));
     trial.writes = Some(writer);
+    let Some(stop) = unclean else {
+        let detached = "the earlier incarnation detached".to_owned();
+        trial.notes.push((pace.now(), detached));
+        return None;
+    };
+    // The stop's error leads the fault, with a fault of the writing behind it.
+    trial.fault = Some(match trial.fault.take() {
+        Some(wrote) => format!("{stop}; {wrote}"),
+        None => stop.clone(),
+    });
+    Some(stop)
 }
 
 /// Writes what the restart's device steps showed into `trial`: each Report whole, and the self Preempt-and-Abort
@@ -175,15 +195,28 @@ pub(in super::super) fn restart() {
     // Declared after the arena, so an unwind aborts before a returned buffer is acquired again or a registration ends.
     let guard = AbortOnUnwind;
     // The driver a restart released with its scans taken, the release of a restart that failed, each trial's
-    // scans for the closing scans, and a successor's registration that failed and kept the arena held.
+    // scans for the closing scans, and the step that left the arena registered or the controller attached: a
+    // successor's registration that failed and kept the arena held, or a shared proven stop that failed behind
+    // its proven disable.
     let (mut successor, mut failed, mut watched) = (None, None, Vec::new());
     let mut retained = None;
     for number in 0..side.inputs.trials {
-        if let Some((disk, registration)) = successor.take() {
-            drop(connect::stop(disk, registration, STOP).unwrap());
-        }
         let mut trial = Trial::new(number, side.inputs.region_of(number));
-        earlier(&mut side, (&lock, &env, &arena), &mut trial);
+        // The stop of the trial before's successor. Its error follows the proven disable and stands on this
+        // trial, which takes no step.
+        if let Some((disk, registration)) = successor.take()
+            && let Err(error) = connect::stop(disk, registration, STOP)
+        {
+            let stop =
+                "the successor of the trial before failed its stop behind its proven disable";
+            trial.fault = Some(format!("{stop}: {error}"));
+            retained.clone_from(&trial.fault);
+        }
+        if trial.fault.is_none()
+            && let Some(stop) = earlier(&mut side, (&lock, &env, &arena), &mut trial)
+        {
+            retained = Some(stop);
+        }
         let registered =
             (trial.fault.is_none()).then(|| ArenaRegistration::register(&env, &arena, POLICY));
         if let Some(Err(error)) = &registered {
@@ -244,8 +277,8 @@ pub(in super::super) fn restart() {
         None => {}
     }
     say_refused(refused);
-    // A registration whose cleanup failed keeps the arena registered: behind the record's end the case ends by
-    // its abort, so the arena is never unmapped under that registration.
+    // A failed step that left the arena registered or the controller attached: behind the record's end the
+    // case ends by its abort, so the arena is never unmapped under a registration that may still stand.
     if let Some(fault) = retained {
         panic!("{fault}");
     }
