@@ -134,6 +134,14 @@ const _: () = {
     }
 };
 
+/// Each combination of device kind and PCI ID pair occurs exactly once in
+/// the output.
+pub fn identities() -> impl Iterator<Item = (DeviceKind, &'static str, (u16, u16))> {
+    IDENTITIES
+        .iter()
+        .map(|row| (row.kind, row.identity.model, row.identity.pci))
+}
+
 /// For a (`kind`, `pci`) pair outside [`IDENTITIES`], [`Reach::Shared`] treats the device as reachable from several
 /// hosts.
 pub(crate) fn identity_reach(kind: DeviceKind, pci: (u16, u16)) -> Reach {

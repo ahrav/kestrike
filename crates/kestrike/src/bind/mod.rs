@@ -372,11 +372,11 @@ pub use eni::{Eni, EniError, NetState, is_eni_id};
 #[cfg(test)]
 pub(crate) use held_directory::UNREPORTED;
 pub(crate) use held_directory::{HeldDirectory, Place};
-pub use host::{Fed, Host, Kernel, Started, SysfsKernel, is_cache_volume, is_volume_id};
-pub(crate) use host::{STATUS_BYTES, serial_of};
+pub(crate) use host::STATUS_BYTES;
+pub use host::{Fed, Host, Kernel, Started, SysfsKernel, is_cache_volume, is_volume_id, serial_of};
 #[cfg(test)]
 pub(crate) use identity::IDENTITIES;
-pub use identity::{Controller, IdentityError};
+pub use identity::{Controller, IdentityError, identities};
 pub(crate) use identity::{
     ControllerIdentity, SerialRule, format_pci, identity_reach, identity_row,
 };
@@ -391,4 +391,4 @@ pub(crate) use mappings::{MAPPINGS_NAME, STAGING_SUFFIX, check_record_name, stag
 pub(crate) use mappings::{Unconfirmed, Unsynced};
 pub use metadata::{ENDPOINT, Imds, LIMITS, Limits, Metadata};
 pub(crate) use tool::{Word, raw};
-pub use wc::{KernelMismatch, ModuleLine, WcError, WcManifest, WcModule};
+pub use wc::{KernelFault, ManifestStep, ModuleLine, WcError, WcManifest, WcModule};

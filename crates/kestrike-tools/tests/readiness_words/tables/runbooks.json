@@ -983,6 +983,8 @@
              "Self::Lock(error) => write!(f, \"Lock({error:?})\"),": 1,
              "Self::RecordChanged { state_dir } => { write!(f, \"RecordChanged {{ state_dir: {state_dir:?} }}\") }": 1,
              "Self::AlreadyBound => f.write_str(\"AlreadyBound\"),": 1,
+             "Self::OtherOwner { bdf, state_dir } => { write!(f, \"OtherOwner {{ bdf: {bdf:?}, state_dir: {state_dir:?} }}\") }": 1,
+             "Self::Posture => f.write_str(\"Posture\"),": 1,
              "checkpoint::step(\"consultRecords\", \"\", || { self.check_unrecorded(&lock, &bdfs, request.others) })?;": 1,
              "checkpoint::step(\"releaseConsult\", \"\", || { self.check_unrecorded(&lock, &bdfs, others) })?;": 1,
              "let own = lock.directory().metadata().map_err(io)?; let name = OsStr::new(MAPPINGS_NAME); for state_dir in others { let held = HeldDirectory::open(state_dir)": 1,

@@ -86,14 +86,14 @@ pub enum WcError {
     Manifest(&'static str),
     /// `step` identifies the manifest file operation that failed.
     ManifestFile {
-        step: &'static str,
+        step: ManifestStep,
         kind: io::ErrorKind,
     },
     /// A manifest `module=` line failed validation.
     ManifestModule(ModuleLine),
     /// Kernel verification encounters an unreadable release or
     /// configuration, a release mismatch, or a digest mismatch.
-    Kernel(KernelMismatch),
+    Kernel(KernelFault),
     /// The configuration assigns `CONFIG_IOMMUFD` or
     /// `CONFIG_VFIO_DEVICE_CDEV`, or omits the backend this host's VFIO mode
     /// uses; `iommu` when the IOMMU class that selects the mode is
@@ -127,6 +127,24 @@ impl fmt::Display for WcError {
 
 impl std::error::Error for WcError {}
 
+/// `ManifestStep` identifies the manifest file operation that failed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ManifestStep {
+    Open,
+    Fstat,
+    Read,
+}
+
+impl fmt::Display for ManifestStep {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            Self::Open => "open",
+            Self::Fstat => "fstat",
+            Self::Read => "read",
+        })
+    }
+}
+
 /// `ModuleLine` identifies why a manifest `module=` line failed validation.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ModuleLine {
@@ -138,10 +156,12 @@ pub enum ModuleLine {
     Repeated(String),
 }
 
-/// `KernelMismatch` distinguishes read failures from release and digest
+/// `KernelFault` distinguishes read failures from release and digest
 /// mismatches; `approved` holds the manifest's value.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub enum KernelMismatch {
+pub enum KernelFault {
+    /// `ReleaseUnread` records the approved release when verification cannot
+    /// obtain the running release.
     ReleaseUnread {
         approved: String,
     },
@@ -149,6 +169,8 @@ pub enum KernelMismatch {
         running: String,
         approved: String,
     },
+    /// `ConfigUnread` records the approved digest when verification cannot
+    /// read the configuration file of `release`.
     ConfigUnread {
         release: String,
         approved: String,
@@ -287,8 +309,8 @@ impl WcManifest {
             .read(true)
             .custom_flags(libc::O_NOFOLLOW)
             .open(path)
-            .map_err(failed("open"))?;
-        let meta = file.metadata().map_err(failed("fstat"))?;
+            .map_err(failed(ManifestStep::Open))?;
+        let meta = file.metadata().map_err(failed(ManifestStep::Fstat))?;
         if meta.mode() & 0o022 != 0 {
             return Err(WcError::Manifest("mode"));
         }
@@ -296,7 +318,8 @@ impl WcManifest {
             return Err(WcError::Manifest("owner"));
         }
         let mut text = String::new();
-        file.read_to_string(&mut text).map_err(failed("read"))?;
+        file.read_to_string(&mut text)
+            .map_err(failed(ManifestStep::Read))?;
         Self::parse(&text)
     }
 }
@@ -595,16 +618,15 @@ impl Host {
     ///   without a guest IOMMU requires `CONFIG_VFIO_NOIOMMU` built in.
     fn check_wc_kernel(&self, manifest: &WcManifest) -> Result<(), WcError> {
         let printed = self.proc.join("sys/kernel/osrelease");
-        let approved = || manifest.kernel.clone();
         let release = (self.kernel_text(&printed)).ok_or_else(|| {
-            WcError::Kernel(KernelMismatch::ReleaseUnread {
-                approved: approved(),
+            WcError::Kernel(KernelFault::ReleaseUnread {
+                approved: manifest.kernel.clone(),
             })
         })?;
         if release != manifest.kernel {
-            return Err(WcError::Kernel(KernelMismatch::Release {
+            return Err(WcError::Kernel(KernelFault::Release {
                 running: release,
-                approved: approved(),
+                approved: manifest.kernel.clone(),
             }));
         }
         let [iommufd, cdev] = VFIO_UNSET;
@@ -615,19 +637,18 @@ impl Host {
             hasher.update(chunk);
             settings.feed(chunk);
         });
-        let approved = || manifest.config_sha256.clone();
         if read.is_none() {
-            return Err(WcError::Kernel(KernelMismatch::ConfigUnread {
+            return Err(WcError::Kernel(KernelFault::ConfigUnread {
                 release,
-                approved: approved(),
+                approved: manifest.config_sha256.clone(),
             }));
         }
         let computed = hex(hasher.finalize());
         if computed != manifest.config_sha256 {
-            return Err(WcError::Kernel(KernelMismatch::Digest {
+            return Err(WcError::Kernel(KernelFault::Digest {
                 release,
                 computed,
-                approved: approved(),
+                approved: manifest.config_sha256.clone(),
             }));
         }
         let [iommufd, cdev, type1, noiommu] = settings.finish();

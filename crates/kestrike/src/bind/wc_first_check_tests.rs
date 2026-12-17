@@ -28,7 +28,7 @@ use super::binder_tests::{
 use super::fixture::{CONFIG, ENI, ENI_BDF, FakeMetadata, Fixture, RELEASE};
 use super::mappings::Mappings;
 use super::record_step::{RecordStep, SCRIPT, Script};
-use super::wc::{KernelMismatch, WcError, WcManifest};
+use super::wc::{KernelFault, WcError, WcManifest};
 
 /// How a bind ended.
 #[derive(Debug, PartialEq, Eq)]
@@ -207,7 +207,7 @@ fn another_kernel_release_refuses_before_any_write_or_record() {
         |wc| wc.kernel = format!("{RELEASE}-other"),
         |error| {
             *error
-                == WcError::Kernel(KernelMismatch::Release {
+                == WcError::Kernel(KernelFault::Release {
                     running: RELEASE.into(),
                     approved: format!("{RELEASE}-other"),
                 })
@@ -224,7 +224,7 @@ fn another_configuration_digest_refuses_before_any_write_or_record() {
         |wc| wc.config_sha256 = "00".repeat(32),
         |error| {
             *error
-                == WcError::Kernel(KernelMismatch::Digest {
+                == WcError::Kernel(KernelFault::Digest {
                     release: RELEASE.into(),
                     computed: super::wc::sha256(CONFIG.as_bytes()),
                     approved: "00".repeat(32),
