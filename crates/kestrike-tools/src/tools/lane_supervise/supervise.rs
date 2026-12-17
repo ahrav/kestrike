@@ -751,8 +751,7 @@ fn passed(mut mark: &File) -> bool {
 /// retrying on success. A successful attempt makes [`halted`] clear the group immediately when
 /// the start returns the child. With no successful attempt, [`halted`] allows the group what is
 /// left of [`GRACE`] from the cut, as for a running command. A start still pending at [`REAP`]
-/// permits a final attempt. The cut returns 128 plus the signal number recorded at the end of
-/// the wait if the child ended and was reaped; otherwise it returns [`UNREAD`].
+/// permits a final attempt.
 ///
 /// Invariant: before [`REAP`], observing EOF on `mark` rules out later SIGKILL attempts through
 /// the descriptor.

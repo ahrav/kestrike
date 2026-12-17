@@ -1246,6 +1246,96 @@ fn the_grace_of_a_child_handed_back_behind_a_cut_counts_from_the_cut() {
     assert_eq!(state, Held::Gone, "the child stays unreaped");
 }
 
+const UNPAUSED: &str = "KESTRIKE_LANE_SUPERVISE_UNPAUSED";
+
+/// The case runs in a process of its own because it sets [`RELEASED`].
+#[test]
+fn a_launch_cut_by_a_failed_pause_gives_the_code_of_an_unread_exit_beside_a_recorded_signal() {
+    const NAME: &str =
+        "a_launch_cut_by_a_failed_pause_gives_the_code_of_an_unread_exit_beside_a_recorded_signal";
+    if crate::restart::started_again(UNPAUSED).is_none() {
+        let executable = Command::new(std::env::current_exe().expect("the test executable"));
+        crate::restart::rerun(executable, module_path!(), NAME, UNPAUSED);
+        return;
+    }
+    let interrupt = Interrupt::new();
+    let (sends, lines) = (RefCell::new(Vec::new()), RefCell::new(Vec::new()));
+    let (group, prepared, failed) = (Cell::new(0), Cell::new(false), Cell::new(false));
+    let signal = |to: libc::pid_t, signal: libc::c_int| {
+        group.set(to);
+        sends.borrow_mut().push(signal);
+        (Kernel::REAL.signal)(to, signal)
+    };
+    let pause = |time: Duration| {
+        if !prepared.get() || failed.replace(true) {
+            return (Kernel::REAL.pause)(time);
+        }
+        interrupt.record(libc::SIGTERM);
+        RELEASED.store(true, Ordering::SeqCst);
+        Err(io::Error::from_raw_os_error(libc::EPERM))
+    };
+    let kernel = Kernel {
+        signal: &signal,
+        pause: &pause,
+        prepare: &|_| prepared.set(true),
+        start: held_start,
+        say: &|line| lines.borrow_mut().push(line),
+        ..Kernel::REAL
+    };
+    let command = words(&["sleep", "600"]);
+    let request = requested(Duration::from_secs(600), "600", &command);
+    let code = supervised(&request, &kernel, &interrupt);
+    let said = "deadline: the start of sleep cannot be awaited: the pause between two readings \
+                failed: Operation not permitted (os error 1); stopping it";
+    assert_eq!((code, lines.into_inner()), (UNREAD, vec![said.to_owned()]));
+    assert_eq!(interrupt.recorded(), Some(libc::SIGTERM));
+    assert_eq!(sends.into_inner(), [libc::SIGTERM, libc::SIGKILL]);
+    let left = left(group.get().unsigned_abs());
+    assert_eq!(left, Some(Held::Gone), "the command stays unreaped");
+}
+
+const UNSTARTED: &str = "KESTRIKE_LANE_SUPERVISE_UNSTARTED";
+
+/// The case runs in a process of its own because it sets [`RELEASED`].
+#[test]
+fn a_launch_cut_by_a_signal_gives_the_signal_s_code_where_the_start_then_fails() {
+    const NAME: &str =
+        "a_launch_cut_by_a_signal_gives_the_signal_s_code_where_the_start_then_fails";
+    if crate::restart::started_again(UNSTARTED).is_none() {
+        let executable = Command::new(std::env::current_exe().expect("the test executable"));
+        crate::restart::rerun(executable, module_path!(), NAME, UNSTARTED);
+        return;
+    }
+    let interrupt = Interrupt::new();
+    let (sends, lines) = (RefCell::new(Vec::new()), RefCell::new(Vec::new()));
+    let prepared = Cell::new(false);
+    let signal = |to: libc::pid_t, signal: libc::c_int| {
+        sends.borrow_mut().push(signal);
+        (Kernel::REAL.signal)(to, signal)
+    };
+    let pause = |time: Duration| {
+        if interrupt.recorded().is_some() {
+            RELEASED.store(true, Ordering::SeqCst);
+        } else if prepared.get() {
+            interrupt.record(libc::SIGTERM);
+        }
+        (Kernel::REAL.pause)(time)
+    };
+    let kernel = Kernel {
+        signal: &signal,
+        pause: &pause,
+        prepare: &|_| prepared.set(true),
+        start: held_start,
+        say: &|line| lines.borrow_mut().push(line),
+        ..Kernel::REAL
+    };
+    let command = words(&[ABSENT]);
+    let request = requested(Duration::from_secs(600), "600", &command);
+    let code = supervised(&request, &kernel, &interrupt);
+    assert_eq!((code, lines.into_inner()), (143, Vec::new()));
+    assert_eq!(sends.into_inner(), []);
+}
+
 /// `passed` returns false for a pipe with a writer and for a descriptor that cannot be read. A
 /// child forked by another test thread can inherit the writer, so the case polls up to [`HANG`]
 /// for the pipe's end.
