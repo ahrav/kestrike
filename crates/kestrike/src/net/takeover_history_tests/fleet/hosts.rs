@@ -1096,8 +1096,10 @@ impl Scenario {
             }],
         };
         let loss = |episode: &Episode| {
-            matches!(episode.action, Action::Crash | Action::Pause)
-                || episode.action == Action::Partition && episode.scope == [0]
+            matches!(
+                episode.action,
+                Action::Crash | Action::Pause | Action::Kill(_)
+            ) || episode.action == Action::Partition && episode.scope == [0]
         };
         (script.into_iter())
             .filter(|episode| !(planted && loss(episode)))

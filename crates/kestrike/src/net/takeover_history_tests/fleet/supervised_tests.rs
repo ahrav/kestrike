@@ -539,6 +539,45 @@ fn a_replacement_volume_s_first_start_comes_from_a_supervisor_that_read_no_end()
     assert!(!matches!(own[fresh - 2], Supervised::End { .. }), "{own:?}");
 }
 
+/// Control: the no-crash plant removes the kill from the scenario's script, as it removes a crash. The legal
+/// script holds the kill. Under the plant the script holds none, the run counts no crash, the killed cell's log
+/// holds its boot start and no end, both witnesses of the scenario are missing, and the volume check reads
+/// unrun under "no crash episode ran".
+#[test]
+fn control_the_no_crash_plant_runs_no_kill_and_no_supervised_restart() {
+    let kills = |config: &Config| {
+        let (script, _) = config.script();
+        let kill = |episode: &faults::Episode| matches!(episode.action, faults::Action::Kill(_));
+        script.iter().filter(|episode| kill(episode)).count()
+    };
+    let legal = Config::supervised_kill(1);
+    assert_eq!(kills(&legal), 1);
+    let config = legal.hostile(Plant::NoCrashEpisode, 0);
+    assert_eq!(kills(&config), 0);
+    let report = run(&config).expect("a run inside the limits");
+    assert_eq!(report.crashes, 0, "{}", report.summary());
+    let log = killed_log(&report);
+    assert!(
+        matches!(
+            log[..],
+            [
+                Supervised::Start { .. },
+                Supervised::Starting { .. },
+                Supervised::Recovered { .. }
+            ]
+        ),
+        "{log:?}"
+    );
+    assert_eq!(
+        kill_witnesses(&report),
+        [(false, FINAL_HANDED_OVER), (false, SUPERVISED_RESTART)]
+    );
+    assert_eq!(
+        report.verdicts.keeps_volume,
+        Verdict::Unrun(oracles::NO_CRASH)
+    );
+}
+
 /// `config`'s seeded fleet with its hosts started.
 fn hosted(config: &Config) -> Fleet<'_> {
     let mut draws = Draws::record(config.root);
