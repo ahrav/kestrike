@@ -5327,3 +5327,28 @@ fn a_shorter_completed_write_at_a_fresh_piece_of_an_unresolved_unit_refuses_the_
         assert!(refused.contains(part), "terminal {terminal:?}: {refused}");
     }
 }
+
+/// A write the driver refused keeps no charge on the replay's budget, however often the cache staged it
+/// again: the wrapper states every attempt and its refusal, and the record of a tenure whose driver refused
+/// one write many times replays inside a budget of that one write's pieces. A write with no refusal keeps
+/// its charge.
+#[test]
+fn a_write_the_driver_refused_many_times_charges_the_replay_s_budget_once() {
+    let bytes = pieces_of(0x40, 4);
+    let attempts = 64_u64;
+    let staged = (0..attempts).flat_map(|number| [write(number, 0, &bytes), refused(number)]);
+    let taken = [write(attempts, 0, &bytes), completed(attempts, true)];
+    let lines: Vec<Value> = staged.chain(taken).collect();
+    // The fixture record states one attach; the budget holds the four pieces of one write and that attach.
+    let replay = replay_within(&record(&lines), (4, 1));
+    let replay = replay.unwrap_or_else(|why| panic!("{attempts} refused attempts: {why}"));
+    let settled: Vec<Judged> = (bytes.chunks(PIECE).enumerate())
+        .map(|(index, piece)| settled_as(attempts, index as u64 * UNIT, piece))
+        .collect();
+    assert_eq!(replay.judged, settled, "the write the device took");
+    // A write that was not refused keeps its charge: two outstanding writes of four pieces pass the budget.
+    let both = [write(0, 0, &bytes), write(1, 4 * UNIT, &bytes)];
+    let refused = replay_within(&record(&both), (4, 1)).err();
+    let refused = refused.expect("eight pieces under a budget of four");
+    assert!(refused.contains("more than 4 pieces"), "{refused}");
+}
