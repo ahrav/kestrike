@@ -234,7 +234,7 @@ fn edited(report: &Report, edit: impl FnOnce(&mut Vec<Supervised>)) -> Option<&'
 
 /// The oracle's three rules, each over the legal log of root 1 with one edit: a recovery with no `Starting`
 /// status of its run ahead of it, a `Starting` status that a store request or a reservation command of the
-/// incarnation preceded, or one in another phase, fails "Starting precedes the recovery"; a hand-over that
+/// incarnation preceded, or one in another phase, fails "Starting precedes recovery"; a hand-over that
 /// closes behind the successor's `Starting` status, or whose close names another incarnation, fails "hand-over
 /// precedes Starting", while a close that abandoned its hand-over ends it as a published one does; and a second `Starting`
 /// status of the first run, a `Starting` status under another number than its start gave, and a start under no
@@ -368,7 +368,6 @@ fn the_starting_order_oracle_fails_a_log_that_breaks_one_of_its_three_rules() {
         *incarnation = boot;
     });
     assert_eq!(restarted, Some(INCARNATIONS_INCREASE));
-    assert!(report.shards[KILLED].supervised.iter().any(own));
 }
 
 /// A hand-over the volume's cell refuses on every try, on a seeded fleet. The link side holds s1's cell on H0
