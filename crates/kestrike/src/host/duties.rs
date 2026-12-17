@@ -391,7 +391,7 @@ type Viewed<R> = Result<Read<R>, StoreError>;
 
 pub struct Duties<'l, S, L, P: Platform> {
     /// The gate of the owner's reclaim step, [`Owner::owner_reclaim`], and of the planned transfer, which only test
-    /// builds construct. A transfer job carries it while it runs.
+    /// builds and a build under the lab cfg construct. A transfer job carries it while it runs.
     standby: Option<StandbyGate>,
     lane: Lane<'l, S, L, P>,
     records: Records<'l>,
