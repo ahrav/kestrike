@@ -411,13 +411,15 @@ impl<'c> Fleet<'c> {
     /// Ends the park at `index` with its last period's `exit`, or with `None` at a crash of its host. The tenure slot
     /// a parked restart holds is freed before the host loop next reads or takes a slot ([`Fleet::free_unparked`]). A
     /// park whose last period ended with an exit that names a rerun queues the process's next incarnation as a first
-    /// refusal ([`Fleet::queue_rerun`]) from the round before this one, so the host loop runs it in this round. Its
+    /// refusal ([`Fleet::schedule_rerun`]) from the round before this one, so the host loop runs it in this round.
+    /// The period's exit tells how the park ended and is no exit of the process: the supervisor reads the end of
+    /// the incarnation that parked under the exit that parked it. Its
     /// recovery counts its rounds from this round, the round the park ended, as a standby wait's does
     /// ([`Fleet::standby_waits`]).
     pub(super) fn leave_park(&mut self, index: usize, exit: Option<Exit>) {
         let parked = self.parks.remove(index);
         if let Some(exit) = &exit {
-            self.queue_rerun(parked.at, parked.member, exit, false);
+            self.schedule_rerun(parked.at, parked.member, exit, false);
             if matches!(exit, Exit::Rerun(_)) {
                 let key = (parked.at, parked.member);
                 // The queued entry is due in this round: `Fleet::refused_due` reads an entry of an earlier round.

@@ -578,6 +578,42 @@ fn control_the_no_crash_plant_runs_no_kill_and_no_supervised_restart() {
     );
 }
 
+/// A park's end leaves the exit of the incarnation that parked as the label of its end. In the ended handoff of
+/// root 1 the target H1 restarts s6 over its ended attach, is refused and parks; the park's last view period
+/// ends `Rerun(RoleChanged)`, and the process reruns. The supervisor reads the parked incarnation's end under
+/// the label of the refusal that parked it, the label the next start carries, and not under the label of the
+/// period that ended the park.
+#[test]
+fn a_park_s_end_keeps_the_parking_exit_as_the_label_of_the_incarnation_s_end() {
+    const H1: u64 = 1002;
+    let report = run_shared(&Config::handoff_ended(1)).expect("a run inside the limits");
+    let [park] = &report.hosts.parks[..] else {
+        panic!("one park: {:?}", report.hosts.parks);
+    };
+    assert_eq!(park.host, H1);
+    let (_, left) = park.left.clone().expect("the park ends");
+    let left = left.expect("the park's last period ended with an exit");
+    let (parking, leaving) = (Ended::from(&park.exit), Ended::from(&left));
+    assert_ne!(parking, leaving, "{park:?}");
+    let shard = &report.shards[hosts::HANDOFF_CELL];
+    let own: Vec<Supervised> = (shard.supervised.iter())
+        .filter(|entry| entry.host().get() == H1)
+        .copied()
+        .collect();
+    let ended = |entry: &Supervised| matches!(entry, Supervised::End { .. });
+    let last = own.iter().rposition(ended);
+    let last = last.unwrap_or_else(|| panic!("no end of H1: {own:?}"));
+    let [
+        Supervised::End { label, .. },
+        Supervised::Start { ended: behind, .. },
+        ..,
+    ] = own[last..]
+    else {
+        panic!("{own:?}");
+    };
+    assert_eq!((label, behind), (Some(parking), Some(parking)), "{own:?}");
+}
+
 /// `config`'s seeded fleet with its hosts started.
 fn hosted(config: &Config) -> Fleet<'_> {
     let mut draws = Draws::record(config.root);

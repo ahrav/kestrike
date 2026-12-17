@@ -5381,7 +5381,10 @@ impl<'c> Fleet<'c> {
     /// Queues the next incarnation of `member`'s process for cell `at` when `exit` names a rerun
     /// (`host::Exit::Rerun`); `after_loss` tells whether the incarnation that ended followed a loss. The entry keeps
     /// the round a serving tenure's rerun counts from (`Cell::rerun_from`) in [`Fleet::rerun_starts`]. Every other
-    /// exit queues nothing: a hold holds, a parking exit parks, and `Deposed`, `Stopped` and `Fault` end the process.
+    /// exit queues nothing: a hold holds, a parking exit parks, and `Deposed` and `Fault` end the process. The
+    /// exit is the incarnation's own, so the supervisor of the process reads its end under that exit's label
+    /// ([`Fleet::note_exit`]), whether or not a rerun is queued. A view period that ended `Stopped` ends no
+    /// process: its wait goes on, and nothing is noted for it.
     pub(super) fn queue_rerun(
         &mut self,
         at: usize,
@@ -5389,10 +5392,23 @@ impl<'c> Fleet<'c> {
         exit: &crate::host::Exit,
         after_loss: bool,
     ) {
-        // A view period that ended `Stopped` ends no process: its wait goes on.
         if *exit != crate::host::Exit::Stopped {
             self.note_exit(member, at, exit);
         }
+        self.schedule_rerun(at, member, exit, after_loss);
+    }
+
+    /// The queueing of [`Fleet::queue_rerun`] alone, with no note of `exit`. A park's end calls it with the exit
+    /// of the park's last view period, which tells how the park ended and is not the exit of the incarnation
+    /// that parked: that incarnation noted its one exit where it parked, and the supervisor reads its end under
+    /// that label.
+    pub(super) fn schedule_rerun(
+        &mut self,
+        at: usize,
+        member: usize,
+        exit: &crate::host::Exit,
+        after_loss: bool,
+    ) {
         if matches!(exit, crate::host::Exit::Rerun(_)) {
             // The refusal is a first one until the rerun of a refused incarnation marks it (`Fleet::rerun_refused`).
             self.refuse_first((at, member), (self.round, after_loss));
