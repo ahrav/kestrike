@@ -752,7 +752,9 @@ fn retained_set_after_host_loss() {
 /// excuses the entry's omission and is no proof that this publication
 /// cannot be the restore's origin, so the restore stands. Acknowledged, the
 /// same invalidation leaves the witnessed publication as the one origin:
-/// the omission still passes and the restore fails. An unversioned
+/// the omission still passes and the restore fails, and it fails as well
+/// where the first tenure evicts the entry behind the capture, since a
+/// removal makes no origin portable. An unversioned
 /// acknowledged invalidation counts the same way where it follows the
 /// publication without the witness in every legal order, and not where it
 /// may take effect ahead of that publication's fill.
@@ -775,7 +777,7 @@ fn a_live_only_restore_or_hit_fails_only_where_no_other_origin_explains_it() {
         assert_eq!(assert_violates(&history, Obligation::Restart), live_only);
     };
 
-    let beside_a_range = |cover: Outcome, restore: bool| {
+    let beside_a_range = |cover: Outcome, restore: bool, evicted: bool| {
         let mut s = Script::new();
         s.untrusted_next(K);
         let mut witnessed = s.begin_publish(K, A, BODY, None);
@@ -792,16 +794,21 @@ fn a_live_only_restore_or_hit_fails_only_where_no_other_origin_explains_it() {
         } else {
             s.close_custody(invalidation, cover);
         }
+        if evicted {
+            s.evict(K, A);
+        }
         s.activate(RECOVERED, Some(T1), Some(CUT));
         if restore {
             s.restore(K, A, CUT);
         }
         s.finish()
     };
-    passes(beside_a_range(timed_out, false));
-    passes(beside_a_range(timed_out, true));
-    passes(beside_a_range(ACK, false));
-    fails(beside_a_range(ACK, true));
+    passes(beside_a_range(timed_out, false, false));
+    passes(beside_a_range(timed_out, true, false));
+    passes(beside_a_range(ACK, false, false));
+    fails(beside_a_range(ACK, true, false));
+    passes(beside_a_range(ACK, false, true));
+    fails(beside_a_range(ACK, true, true));
 
     let beside_an_unversioned = |ahead_of_the_fill: bool| {
         let mut s = Script::new();

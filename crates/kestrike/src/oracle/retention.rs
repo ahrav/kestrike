@@ -69,8 +69,9 @@
 //! with the witness keeps no entry required, and an entry is live-only as
 //! well where each publication without the witness is covered in every
 //! legal order by an acknowledged invalidation below the activated tenure,
-//! one invalidation or several, and no effect removes the entry
-//! under one with it, since its omission is right and a restore of it wrong
+//! one invalidation or several: the restore's origin can then only be a
+//! publication with the witness, whatever later removes the entry, so its
+//! omission is right and a restore of it wrong
 //! whichever of them the cut captured
 //! (`Retained::WitnessOnTheUncoveredLanding`). An effect that only may have
 //! removed the entry under a publication without the witness excuses its
@@ -490,11 +491,11 @@ fn covers_in_every_order(
 /// takes hold in the activated tenure or above it is not the one the cut
 /// captured. The tenure must restore the entry while a candidate without
 /// the witness keeps it. Otherwise the entry is live-only when each
-/// candidate carries the witness, or when one that carries it keeps the
-/// entry and each one without it is covered in every legal order by an
-/// acknowledged invalidation below the activated tenure
-/// ([`covers_in_every_order`]), so that none of those can
-/// be the origin of a restore. The tenure owes the entry nothing in every
+/// candidate carries the witness, or when each one without it is covered
+/// in every legal order by an acknowledged invalidation below the
+/// activated tenure ([`covers_in_every_order`]), so that none of those can
+/// be the origin of a restore, whatever removes the entry under a candidate
+/// that carries the witness. The tenure owes the entry nothing in every
 /// other case: an effect that may have removed it under a candidate without
 /// the witness excuses its omission and leaves a restore of it standing.
 fn owed(live: &[&Row], log: &ActivationLog, activation: &Activation, entry: &Row) -> Owed {
@@ -575,9 +576,7 @@ fn owed(live: &[&Row], log: &ActivationLog, activation: &Activation, entry: &Row
     }
     if captured_from(false).any(kept) {
         Owed::Restore
-    } else if captured_from(false).next().is_none()
-        || (captured_from(false).all(covered) && captured_from(true).any(kept))
-    {
+    } else if captured_from(false).all(covered) {
         Owed::Omission
     } else {
         Owed::Nothing
