@@ -51,12 +51,14 @@ pub(super) fn drive(scene: &mut Scene<'_, '_>, turns: u64) {
 pub(super) fn open_upload(scene: &mut Scene<'_, '_>) -> (RequestId, Vec<u8>) {
     let object = payload(2 * FRAGMENT, 61);
     let id = upload(scene, NAME, &object, 30_000_000);
-    for _ in 0..400 {
-        if scene.clients[0].supply(id, 0, fragment(&object, 0)).is_ok() {
-            break;
+    let supplied = (0..400).any(|_| {
+        let taken = scene.clients[0].supply(id, 0, fragment(&object, 0)).is_ok();
+        if !taken {
+            drive(scene, 1);
         }
-        drive(scene, 1);
-    }
+        taken
+    });
+    assert!(supplied, "the upload took its first fragment");
     drive(scene, 10);
     assert_eq!(scene.clients[0].put_outcome(id), None, "the upload is open");
     (id, object)

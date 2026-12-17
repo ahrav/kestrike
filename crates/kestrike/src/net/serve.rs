@@ -672,7 +672,8 @@ impl ServeCore {
     ///
     /// # Errors
     ///
-    /// Returns `EngineBudgetExceeded` if the charge exceeds the remaining budget;
+    /// Returns `EngineBudgetExceeded` if the charge exceeds the remaining budget, or if
+    /// [`charge`](Self::charge) refuses the geometry, whatever the budget's limit;
     /// `budget` stays unchanged.
     pub fn new<C, F>(
         config: ServeConfig,
@@ -688,8 +689,15 @@ impl ServeCore {
             "attach refuses deeper read-ahead"
         );
         let (request_slots, peers) = (requests.table().slots(), requests.table().peers());
-        let bytes = Self::charge(&config, peers, request_slots, batch, windows, read_ahead)
-            .unwrap_or(usize::MAX);
+        // A geometry the charge refuses fits no budget: a limit of `usize::MAX` would take a charge of that size.
+        let Some(bytes) = Self::charge(&config, peers, request_slots, batch, windows, read_ahead)
+        else {
+            return Err(EngineBudgetExceeded {
+                limit: budget.limit(),
+                used: budget.used(),
+                requested: usize::MAX,
+            });
+        };
         budget.charge(bytes)?;
         let words = Self::ready_words(request_slots);
         let due = vec![u64::MAX; request_slots as usize].into_boxed_slice();
@@ -861,7 +869,7 @@ impl ServeCore {
         self.staged.push(frame);
     }
 
-    /// Stages `peer`'s oldest queued reply, if one is queued and the peer's pacing admits it; an entry a CANCEL emptied leaves the ring without a send.
+    /// Stages `peer`'s oldest queued reply, if one is queued and the peer's pacing admits it; an entry that a CANCEL, or a PARKED answer's request at its wake or end, emptied leaves the ring without a send.
     #[inline(never)]
     fn stage_reply(&mut self, peer: u16, now_us: u64) -> Step {
         let (head, len) = self.reply_heads[usize::from(peer)];
@@ -1145,7 +1153,7 @@ impl ServeCore {
         request: u64,
         key: [u8; 32],
     ) -> Answer {
-        let shared = self.parked_at(peer, request, &key).is_some();
+        let shared = self.parked_at(peer, epoch, request, &key).is_some();
         #[cfg(test)]
         let shared = shared && !super::parked::planted(super::parked::Plant::AnswerEach);
         if shared {
@@ -1167,8 +1175,8 @@ impl ServeCore {
         }
     }
 
-    /// The index in `replies` of the PARKED answer `peer`'s ring queues for wire request `request` and `key`. It reads the ring's queued entries from its head, at most the ring's width and none while the ring is empty; a ring's entries are all of its peer's current session.
-    fn parked_at(&self, peer: PeerId, request: u64, key: &[u8; 32]) -> Option<usize> {
+    /// The index in `replies` of the PARKED answer `peer`'s ring queues for wire request `request` and `key` under session `epoch`. It reads the ring's queued entries from its head, at most the ring's width and none while the ring is empty.
+    fn parked_at(&self, peer: PeerId, epoch: u64, request: u64, key: &[u8; 32]) -> Option<usize> {
         let width = self.config.replies as usize;
         let &(head, len) = self.reply_heads.get(usize::from(peer.0))?;
         let ring = usize::from(peer.0) * width;
@@ -1177,15 +1185,16 @@ impl ServeCore {
             .find(|&at| {
                 self.replies[at].is_some_and(|reply| {
                     matches!(reply.terminal, Terminal::Parked)
+                        && reply.epoch == epoch
                         && reply.request == request
                         && reply.key == *key
                 })
             })
     }
 
-    /// Empties the PARKED answer `peer`'s ring queues for wire request `request` and `key`, if it queues one, so the ring passes the entry without a send and the answer spends no pacing token ahead of the request's START or ERROR.
-    fn clear_parked(&mut self, peer: PeerId, request: u64, key: &[u8; 32]) {
-        if let Some(at) = self.parked_at(peer, request, key) {
+    /// Empties the PARKED answer `peer`'s ring queues for wire request `request` and `key` under session `epoch`, if it queues one, so the ring passes the entry without a send and the answer spends no pacing token ahead of the request's START or ERROR.
+    fn clear_parked(&mut self, peer: PeerId, epoch: u64, request: u64, key: &[u8; 32]) {
+        if let Some(at) = self.parked_at(peer, epoch, request, key) {
             self.replies[at] = None;
         }
     }
@@ -1237,8 +1246,9 @@ impl ServeCore {
     ) {
         if let Some(serve) = requests.serve_mut(id) {
             serve.progress_us = now_us;
-            let (peer, request, key) = (serve.peer, serve.request, serve.fingerprint.key);
-            self.clear_parked(peer, request, &key);
+            let (peer, epoch) = (serve.peer, serve.epoch);
+            let (request, key) = (serve.request, serve.fingerprint.key);
+            self.clear_parked(peer, epoch, request, &key);
         }
     }
 
@@ -1667,8 +1677,9 @@ impl ServeCore {
             return;
         }
         serve.error_due = status;
-        let (peer, request, key) = (serve.peer, serve.request, serve.fingerprint.key);
-        self.clear_parked(peer, request, &key);
+        let (peer, epoch) = (serve.peer, serve.epoch);
+        let (request, key) = (serve.request, serve.fingerprint.key);
+        self.clear_parked(peer, epoch, request, &key);
         let terminal = Terminal::Error(status.unwrap_or(Status::Cancelled));
         self.mark(id);
         self.finish(requests, id, terminal, now_us);

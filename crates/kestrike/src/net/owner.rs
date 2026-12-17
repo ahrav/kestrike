@@ -1607,7 +1607,7 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
         })
     }
 
-    /// The bytes [`start`](Self::start) charges by part, or `None` when a sum overflows.
+    /// The bytes [`start`](Self::start) charges by part, or `None` when a sum overflows or the serve core's charge refuses the reply rings' geometry.
     pub fn charges(
         config: &OwnerConfig,
         volume: &Volume<'s, 'a, P, D>,

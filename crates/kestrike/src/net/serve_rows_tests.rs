@@ -7,9 +7,9 @@ use crate::net::requests::{RequestId, RequestTable};
 use crate::net::serve_tests::{CONFIG, Core, get, payload, session};
 use crate::net::served::{Request, Requests};
 use crate::storage::owner_fixture::{Device, arena, storage_reading_ahead_by};
-use crate::storage::{EngineBudget, MAX_READ_AHEAD};
+use crate::storage::{EngineBudget, EngineBudgetExceeded, MAX_READ_AHEAD};
 
-use super::{GetOutcome, Manifest, ReplyBound, ServeConfig, ServeCore};
+use super::{Answer, GetOutcome, Manifest, ReplyBound, ServeConfig, ServeCore};
 
 type Chunk = Box<[u8]>;
 
@@ -209,4 +209,42 @@ fn a_charge_admits_the_last_reply_geometry_within_each_bound_and_refuses_the_fir
         }
     }
     assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
+/// A geometry the charge refuses is refused by the constructor under any budget, one of `usize::MAX` included, which would take a charge of that size: the budget stays unchanged and no ring is allocated.
+#[test]
+fn a_core_refuses_a_reply_geometry_past_its_bounds_under_an_unlimited_budget() {
+    let table = RequestTable::<Request<Chunk>>::new(SLOTS, 2, 2);
+    let requests = Requests::new(table, CONFIG.slots, &mut EngineBudget::new(1 << 20)).unwrap();
+    let mut budget = EngineBudget::unlimited();
+    let config = ServeConfig {
+        replies: (1 << 31) + 1,
+        ..CONFIG
+    };
+    let refused = ServeCore::new(config, &requests, BATCH, 0, WINDOWS as u32, 0, &mut budget).err();
+    assert_eq!(
+        (refused, budget.used()),
+        (
+            Some(EngineBudgetExceeded {
+                limit: usize::MAX,
+                used: 0,
+                requested: usize::MAX,
+            }),
+            0
+        ),
+        "the constructor's refusal and the bytes it charged"
+    );
+}
+
+/// A PARKED answer queued under one session answers no GET frame of another: the same request and key under a later session queue an answer of their own.
+#[test]
+fn a_queued_answer_of_another_session_answers_no_frame() {
+    let (mut core, _) = built(0);
+    let mut queue =
+        |epoch| (core.serve).queue_parked(crate::net::datagram::PeerId(0), epoch, 7, [1; 32]);
+    assert_eq!(
+        [queue(4), queue(4), queue(5)],
+        [Answer::Queued, Answer::Shared, Answer::Queued],
+        "a session's first frame queues its answer, its next shares it, and another session's frame queues its own"
+    );
 }

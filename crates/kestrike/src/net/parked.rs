@@ -90,19 +90,28 @@
 //!   reader's poll and the owner's receive step cover them and the reader
 //!   sends no other request's frame from a slot between theirs, they
 //!   resend in the same order and the owner takes their frames in one
-//!   receive step. With a narrower ring the same requests' answers then
-//!   drop in every round, and those GETs end `OwnerUnavailable` by their
-//!   reader's wait on a healthy owner, at their ladder's end or `attempts`
-//!   retries and one wait behind the last answer they drew.
-//!   [`ParkedReport::answers_dropped`] counts each drop. The drain:
-//!   answers leave under the peer's pacer, ahead of its request frames.
-//!   With `p` GETs of one peer parked and a pacer that frees `d` of the
-//!   peer's replies in a resend round, an answer leaves within
-//!   `ceil(p / d)` rounds of the frame that queued it, and a round's
-//!   answers take one pacing token at most for each parked GET. A pacer
-//!   whose rate is at or under that answer rate, `p` tokens in each capped
-//!   retry wait, leaves no token for the peer's other frames, and a START
-//!   or an ERROR of the same peer then waits behind the answers.
+//!   receive step. With a narrower ring the entries that come last in the
+//!   step then drop in every round. Where the parked GETs' frames alone
+//!   arrive, those are the same requests' answers, and those GETs end
+//!   `OwnerUnavailable` by their reader's wait on a healthy owner, at their
+//!   ladder's end or `attempts` retries and one wait behind the last answer
+//!   they drew; [`ParkedReport::answers_dropped`] counts each such drop. A
+//!   refusal, a replay or a PUT reply that comes behind the answers drops
+//!   in their place and counts among the serve core's dropped replies
+//!   alone. The drain:
+//!   answers leave under the peer's pacer, ahead of its request frames and
+//!   behind the replies queued ahead of them. With `p` GETs of one peer
+//!   parked and a pacer that frees `d` of the peer's replies in a resend
+//!   round, an answer with no other reply ahead of it leaves within
+//!   `ceil(p / d)` rounds of the frame that queued it, and the answers a
+//!   ring queues at one time take one pacing token each, at most one for
+//!   each parked GET. A pacer
+//!   that frees no more of the peer's frames in a capped retry wait than
+//!   its parked GETs draw answers there, by its rate or by a burst that
+//!   caps what one poll can spend, leaves no token for the peer's other
+//!   frames, and a START or an ERROR of the same peer then waits behind
+//!   the answers; the retries ahead of the capped wait draw answers faster
+//!   than one in each capped wait.
 //!
 //! What a parked GET holds, and how it ends:
 //!
@@ -120,6 +129,8 @@
 //!   `Missing` when the fill left neither.
 //! - The owner ends it `TimedOut` at its deadline: the lesser of the wait
 //!   its GET named and the owner's `max_wait_us`, counted from admission.
+//!   The wire carries the wait as a count of milliseconds in 32 bits, about
+//!   49.7 days.
 //! - The owner's read admission ends it: `OwnerUnavailable` after a turn
 //!   unwound, once the volume is lost or under a denial of the serving
 //!   authority other than a withheld read, and `Missing` while the serving

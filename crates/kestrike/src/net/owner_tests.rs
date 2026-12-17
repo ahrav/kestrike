@@ -4030,6 +4030,18 @@ fn every_startup_refusal_leaves_the_budget_unchanged() {
             &receive,
             OwnerError::Requests,
         ),
+        // Two peers' rings of 2^31 entries each hold 2^32 entries in all, one past the count's bound.
+        (
+            OwnerConfig {
+                serve: ServeConfig {
+                    replies: 1 << 31,
+                    ..OWNER.serve
+                },
+                ..OWNER
+            },
+            &receive,
+            OwnerError::Requests,
+        ),
         (OWNER, &receive, OwnerError::Borrowed),
         (
             OwnerConfig {

@@ -277,7 +277,11 @@ fn a_get_at_the_retry_counts_end_ends_three_resends_behind_its_last_answer() {
         .seed_attempts(&mut client.requests, id, u32::MAX);
     client.parked(SESSION, &parked(wire, KEY));
     let mut sent = Vec::new();
-    while client.outcome(id).is_none() {
+    // Three resends and the turn that ends the GET, with one turn to spare.
+    for _ in 0..=ATTEMPTS + 1 {
+        if client.outcome(id).is_some() {
+            break;
+        }
         assert!(
             sent.len() <= ATTEMPTS as usize,
             "a GET at the retry count's end resends {} times behind its last answer and waits on",

@@ -769,11 +769,15 @@ fn negative_control_an_owner_that_queues_an_answer_for_each_frame_fails_the_slow
     a_slow_ring();
 }
 
-/// A reader that takes no PARKED frame, as an end that lists no kind 29
-/// drops each one: the link loses every PARKED frame from the GET's
-/// admission on. The GET ends `OwnerUnavailable` by its reader's own wait
-/// at its ladder's end, where it ended before the owner answered, while the
-/// owner answered each of its frames.
+/// The ladder under the loss of every answer: the link loses each PARKED
+/// frame from the GET's admission on, so the reader counts none, as a
+/// reader that lists no kind 29 counts none. The case runs no such
+/// reader's intake: a PARKED frame it drops at its kind check still takes
+/// a place of its receive batch, which a lost frame does not, and for that
+/// reason the order of rollout is required, readers first. The GET ends
+/// `OwnerUnavailable` by its reader's own wait at its ladder's end, where
+/// it ended before the owner answered, while the owner answered each of
+/// its frames.
 #[test]
 fn a_reader_that_takes_no_parked_frame_ends_at_its_ladders_end() {
     scene(&PRINCIPALS, |mut scene| {
@@ -925,7 +929,7 @@ fn a_get_frame_at_the_deadline_draws_no_answer_and_the_end_empties_the_queued_on
         let before = scene.owner.report();
         let duplicate = frame(&mut scene);
         scene.inject(1, &duplicate);
-        let ended = sent_in(&mut scene, 30);
+        let ended = sent_in(&mut scene, 60);
         assert_eq!(
             counts(&scene, &before),
             (0, 0, 0, 1),
@@ -936,7 +940,7 @@ fn a_get_frame_at_the_deadline_draws_no_answer_and_the_end_empties_the_queued_on
                 && ended[0].kind == Kind::Error
                 && ended[0].request == at
                 && ended[0].status == Status::TimedOut as u16,
-            "the pacer's next token carries the request's ERROR, and its queued answer never leaves: {ended:?}"
+            "the pacer's next token carries the request's ERROR, and its queued answer leaves with no later token of the window: {ended:?}"
         );
     });
 }
@@ -969,12 +973,15 @@ fn a_paced_wake() {
         scene.inject(1, &other);
         let sent = sent_in(&mut scene, 30);
         assert!(
-            counts(&scene, &before) == (1, 2, 0, 4)
-                && sent.len() == 2
+            sent.len() == 2
                 && answers(&sent[0], at)
                 && (sent[1].kind, sent[1].request) == (Kind::Start, hit),
-            "a round's duplicates of a parked GET take one pacing token, and the START of the peer's other GET the next: {sent:?}, {:?}",
-            counts(&scene, &before)
+            "a round's duplicates of a parked GET take one pacing token, and the START of the peer's other GET the next: {sent:?}"
+        );
+        assert_eq!(
+            counts(&scene, &before),
+            (1, 2, 0, 4),
+            "the three duplicates queue one answer and share it twice"
         );
         let cancel = Header {
             kind: Kind::Cancel,
@@ -1001,7 +1008,7 @@ fn a_paced_wake() {
             }
         }
         let (held, mut sent) = woke.expect("premise: the fill published and woke the GET");
-        sent.extend(sent_in(&mut scene, 30));
+        sent.extend(sent_in(&mut scene, 60));
         assert!(
             held == 1
                 && (sent.first())
