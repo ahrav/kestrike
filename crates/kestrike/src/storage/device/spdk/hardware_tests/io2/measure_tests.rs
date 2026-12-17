@@ -1963,9 +1963,12 @@ fn a_run_is_refused_as_busy_where_another_command_holds_the_lifecycle_lock_first
     assert_eq!(entries(state.path()), before, "no owner lock file is made");
     drop(other);
 
+    // A parallel case that forks while the refused entry's descriptors are open can keep a copy of the guard or of the lifecycle lock until its child's `exec`: the entry is asked again for either refusal, inside ten seconds.
     let asked = std::time::Instant::now();
     let mut entry = entered(&base, user, probe);
-    while entry.as_ref().is_err_and(|held| *held == refusal)
+    while entry
+        .as_ref()
+        .is_err_and(|held| *held == refusal || held.as_str() == HELD_BY_A_RUN)
         && asked.elapsed() < std::time::Duration::from_secs(10)
     {
         entry = entered(&base, user, probe);
