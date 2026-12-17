@@ -410,17 +410,26 @@ fn runner_of(
     found.and_then(|(_, job)| job.arch)
 }
 
+/// The module that the record of `fields` names, which places a `loom` record's tests.
+fn module_of(fields: &json::Object) -> Option<&json::Text> {
+    match fields.get("module") {
+        Some(Value::String(module)) => Some(module),
+        _ => None,
+    }
+}
+
 /// The checkout's records of the lanes `miri` and `sweep` run the library of the crate that the
 /// inventory's `miri` entry names. Each test they cite is placed in that library, is a test
 /// function in its file under those lanes' build, and has one text there for its controls.
 #[test]
 fn each_citation_of_a_lane_that_runs_the_kernel_s_library_is_a_test_of_that_library() {
     use crate::selector::cited_tests;
-    use crate::verify_receipts::placement::{Required, Resolved};
+    use crate::verify_receipts::placement::{LIBRARY_CRATE, Required, Resolved};
 
     let top = checkout();
     let read = Checkout::read(&top).unwrap();
-    let required = Required::read(&read.inventory, &read.catalog, &read.fuzz).unwrap();
+    let required =
+        Required::read(&read.inventory, &read.catalog, &read.fuzz, LIBRARY_CRATE).unwrap();
     let mut catalog = read.catalog();
     let jobs = read.jobs().unwrap();
     let runner = |job: &str| runner_of(&jobs, job);
@@ -436,13 +445,18 @@ fn each_citation_of_a_lane_that_runs_the_kernel_s_library_is_a_test_of_that_libr
             continue;
         };
         for test in cited_tests(record) {
-            let resolved = required.resolved(&test, job);
+            let resolved = required.resolved(&test, job, module_of(fields));
             let placed = matches!(resolved, Resolved::Library(Some(krate)) if krate.to_str() == Some("kestrike"));
             assert!(placed, "{test:?}");
             let builds = catalog.builds_of(lane, runner(lane));
             let unresolved = catalog.unresolved(&test, resolved, builds);
             assert_eq!(unresolved, Ok(None), "{test:?}");
-            let text = catalog.resolved_text(&test, lane, required.resolved(&test, job), builds);
+            let text = catalog.resolved_text(
+                &test,
+                lane,
+                required.resolved(&test, job, module_of(fields)),
+                builds,
+            );
             let text = text.unwrap().expect("the library gives a text");
             assert!(!text.is_empty(), "{test:?}");
             cited += 1;
@@ -462,11 +476,12 @@ fn each_citation_of_a_second_target_of_the_kernel_is_held_by_that_target_s_sourc
     use std::collections::BTreeMap;
 
     use crate::selector::cited_tests;
-    use crate::verify_receipts::placement::{Required, Resolved};
+    use crate::verify_receipts::placement::{LIBRARY_CRATE, Required, Resolved};
 
     let top = checkout();
     let read = Checkout::read(&top).unwrap();
-    let required = Required::read(&read.inventory, &read.catalog, &read.fuzz).unwrap();
+    let required =
+        Required::read(&read.inventory, &read.catalog, &read.fuzz, LIBRARY_CRATE).unwrap();
     let mut catalog = read.catalog();
     let jobs = read.jobs().unwrap();
     let runner = |job: &str| runner_of(&jobs, job);
@@ -479,11 +494,11 @@ fn each_citation_of_a_second_target_of_the_kernel_is_held_by_that_target_s_sourc
             continue;
         };
         for test in cited_tests(record) {
-            let Resolved::Target(place) = required.resolved(&test, job) else {
+            let Resolved::Target(place) = required.resolved(&test, job, module_of(fields)) else {
                 continue;
             };
             let target = format!("{:?}/{:?}", place.krate, place.target);
-            let resolved = required.resolved(&test, job);
+            let resolved = required.resolved(&test, job, module_of(fields));
             let word = job.to_str().unwrap();
             let builds = catalog.builds_of(word, runner(word));
             let unresolved = catalog.unresolved(&test, resolved, builds);
@@ -516,11 +531,12 @@ fn each_citation_of_the_checkout_is_placed_in_one_target_or_is_a_checker_s_case(
 
     use crate::selector::cited_tests;
     use crate::verify_receipts::checker::Checker;
-    use crate::verify_receipts::placement::{Required, Resolved};
+    use crate::verify_receipts::placement::{LIBRARY_CRATE, Required, Resolved};
 
     let top = checkout();
     let read = Checkout::read(&top).unwrap();
-    let required = Required::read(&read.inventory, &read.catalog, &read.fuzz).unwrap();
+    let required =
+        Required::read(&read.inventory, &read.catalog, &read.fuzz, LIBRARY_CRATE).unwrap();
     let mut catalog = read.catalog();
     let jobs = read.jobs().unwrap();
     let runner = |job: &str| runner_of(&jobs, job);
@@ -535,8 +551,11 @@ fn each_citation_of_the_checkout_is_placed_in_one_target_or_is_a_checker_s_case(
         let word = job.to_str().unwrap();
         let builds = catalog.builds_of(word, runner(word));
         for test in cited_tests(record) {
-            let kind = match required.resolved(&test, job) {
-                Resolved::Unplaced | Resolved::Shared(..) => panic!("{word}: {test:?}"),
+            let kind = match required.resolved(&test, job, module_of(fields)) {
+                Resolved::Unplaced
+                | Resolved::Shared(..)
+                | Resolved::Foreign(_)
+                | Resolved::NoLibrary(_) => panic!("{word}: {test:?}"),
                 Resolved::Case => {
                     assert!(Checker::of(word).is_some(), "{word}: {test:?}");
                     "case"
@@ -546,7 +565,7 @@ fn each_citation_of_the_checkout_is_placed_in_one_target_or_is_a_checker_s_case(
                 Resolved::Target(_) => "target",
                 Resolved::Lane(_) => "lane",
             };
-            let resolved = required.resolved(&test, job);
+            let resolved = required.resolved(&test, job, module_of(fields));
             let unresolved = catalog.unresolved(&test, resolved, builds);
             assert_eq!(unresolved, Ok(None), "{word}: {test:?}");
             *placed.entry(kind).or_default() += 1;

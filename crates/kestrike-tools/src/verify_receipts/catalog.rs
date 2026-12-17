@@ -13,7 +13,7 @@ use regex::Regex;
 use super::checker::{Checker, PROFILED, TAG_COMPARE, checker_declaration};
 use super::fault::Fault;
 use super::lane::{Arch, Build, Mode};
-use super::placement::{Place, Required, Resolved};
+use super::placement::{LIBRARY_CRATE, Place, Required, Resolved};
 use super::quint_cases::Runner;
 use super::records::{keyed, malformed, records_of};
 use super::report::Refusal;
@@ -246,6 +246,8 @@ pub(super) struct Catalog<'a> {
     cases: HashMap<(String, Origin, Builds), Result<Vec<String>, String>>,
     /// The package the `kani` checker's declaration names, read once.
     package: Option<Option<Text>>,
+    /// The crate whose library the commands of the lanes `miri`, `sweep` and `qemu` run.
+    library: &'a str,
     reader: Reader<'a>,
 }
 
@@ -274,8 +276,18 @@ impl<'a> Catalog<'a> {
             harnesses: HashMap::new(),
             cases: HashMap::new(),
             package: None,
+            library: LIBRARY_CRATE,
             reader: Reader::new(top),
         }
+    }
+
+    /// This catalog for a checkout whose lane script runs the library of `krate` for the
+    /// lanes `miri`, `sweep` and `qemu`, where a case plants a crate of another name than
+    /// [`LIBRARY_CRATE`].
+    #[cfg(test)]
+    pub(super) fn running(mut self, krate: &'a str) -> Self {
+        self.library = krate;
+        self
     }
 
     /// `checker_declaration` returns the declaration for `job`. For Kani, the judge expands the
@@ -908,7 +920,7 @@ impl Catalog<'_> {
                 .map(|(_, job)| job)
         };
         let needs = job(GATE).map_or(&[][..], |gate| &gate.needs[..]);
-        let required = Required::read(inventory, catalog, self.fuzz)?;
+        let required = Required::read(inventory, catalog, self.fuzz, self.library)?;
         let mut marks = Marks::default();
         let records = records_of(catalog)?;
         refusals.extend(keyed(catalog, self.fuzz));
@@ -998,7 +1010,12 @@ impl Catalog<'_> {
         // A citation that a source answers for needs the one build its lane's command compiles.
         let sourced = !matches!(
             resolved,
-            Resolved::Unplaced | Resolved::Case | Resolved::Library(None) | Resolved::Shared(..)
+            Resolved::Unplaced
+                | Resolved::Case
+                | Resolved::Library(None)
+                | Resolved::Foreign(_)
+                | Resolved::NoLibrary(_)
+                | Resolved::Shared(..)
         );
         if sourced && builds == Builds::Unread {
             let unread = " is cited by a lane whose command compiles one build, and nothing \
@@ -1036,6 +1053,17 @@ impl Catalog<'_> {
                 let listed = text!(*test, " is listed by the required targets ", targets);
                 let reason = text!(listed, ", and a cited test belongs to one target");
                 return Ok(Some(reason));
+            }
+            Resolved::Foreign(krate) => {
+                let lane = " is cited by a lane whose command runs the library of ";
+                let named = ", and the lane's entry in the inventory names the crate ";
+                return Ok(Some(text!(*test, lane, self.library, named, *krate)));
+            }
+            Resolved::NoLibrary(place) => {
+                let lane = " is cited by a lane whose command runs one crate's library, and \
+                            the lane's entry names the target ";
+                let other = ", which is no library of that crate";
+                return Ok(Some(text!(*test, lane, place.shown(), other)));
             }
         };
         let listed = || text!(*test, " is listed for the target ", place.target);
@@ -1146,7 +1174,9 @@ impl Catalog<'_> {
             }
             Resolved::Holder(place) => (place, true),
             Resolved::Target(place) | Resolved::Lane(place) => (place, false),
-            Resolved::Shared(..) => return Ok(None),
+            Resolved::Shared(..) | Resolved::Foreign(_) | Resolved::NoLibrary(_) => {
+                return Ok(None);
+            }
         };
         Ok(match self.origin(place, holder)? {
             Read::From(origin) => Some(self.item_text(test, place.krate, origin, builds)?),
@@ -1243,7 +1273,7 @@ impl Catalog<'_> {
                 let reason = text!(*test, " is not in the inventory for job ", *job);
                 refusals.push(refusal("nonexistent-test", named(), reason));
             } else if let Some(reason) =
-                self.unresolved(test, required.resolved(test, job), builds)?
+                self.unresolved(test, required.resolved(test, job, module), builds)?
             {
                 refusals.push(refusal("nonexistent-test", named(), reason));
             }
@@ -1274,7 +1304,7 @@ impl Catalog<'_> {
                 let stands = if TAG_COMPARE.contains(&word) {
                     holds(&self.flags(&test, word)?, written)?
                 } else {
-                    let resolved = required.resolved(&test, job);
+                    let resolved = required.resolved(&test, job, module);
                     // A case of a target that runs its own harness runs the function its
                     // table's entry names, which no reader binds to the case: a control on it
                     // has no source to be judged against.

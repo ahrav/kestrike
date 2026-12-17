@@ -60,6 +60,28 @@ fn lane_jobs() -> Vec<(Text, super::catalog::WorkflowJob)> {
     workflow_jobs(&format!("{WORKFLOW}{RUNNERS}")).unwrap()
 }
 
+/// The crate whose library the lane script of a fixture's checkout runs for the lanes `miri`,
+/// `sweep` and `qemu`: the one that the fixture's `miri` entry names, else its `qemu` entry,
+/// else `k`. A fixture states its kernel by those entries, and a case that plants an entry
+/// of another crate than the command's names the command's crate itself.
+fn lane_library(inventory: &Value) -> String {
+    let named = |lane: &str| {
+        let Value::Object(members) = inventory else {
+            return None;
+        };
+        match members.get(lane) {
+            Some(Value::Object(entry)) => match entry.get("crate") {
+                Some(Value::String(krate)) => krate.to_str().map(str::to_owned),
+                _ => None,
+            },
+            _ => None,
+        }
+    };
+    named("miri")
+        .or_else(|| named("qemu"))
+        .unwrap_or_else(|| "k".to_owned())
+}
+
 #[test]
 fn a_job_reads_its_needs_timeout_budget_upload_and_credit_from_its_lines() {
     let jobs = workflow_jobs(WORKFLOW).unwrap();
@@ -543,7 +565,8 @@ fn judging(
         records.join(", ")
     );
     let quint = listing(&top, "[]");
-    let mut judge = Catalog::new(&top.0, &quint, inventory, &[], &[]);
+    let library = lane_library(inventory);
+    let mut judge = Catalog::new(&top.0, &quint, inventory, &[], &[]).running(&library);
     let jobs = lane_jobs();
     let refusals = judge.refusals(&json::parse(&catalog).unwrap(), &jobs)?;
     let kept = refusals
@@ -2498,7 +2521,9 @@ fn by_its_lane(job: &str, tests: &[&str], controls: &[String]) -> Vec<(String, S
 
 /// The refusals of the one record of `job` that cites `tests` with `controls` under
 /// `inventory`, whose qualified lanes are `qualified`, in a checkout of `sources`, by their
-/// codes of a test and of a violation: the job's module is `model` for `loom`.
+/// codes of a test and of a violation. A `job` written `loom/<module>` is a `loom` record of
+/// that module, and the plain job `loom` one of the module `model`. The checkout's lane
+/// script runs the library of the crate that [`lane_library`] reads from the inventory.
 fn by_a_lane(
     inventory: &str,
     sources: &[(&str, &str)],
@@ -2507,6 +2532,25 @@ fn by_a_lane(
     tests: &[&str],
     controls: &[String],
 ) -> Vec<(String, String)> {
+    let library = lane_library(&json::parse(inventory).unwrap());
+    let cited = (job, tests, controls);
+    by_the_command(inventory, sources, qualified, cited, &library)
+}
+
+/// [`by_a_lane`] for a checkout whose lane script runs the library of the crate `library`
+/// for the lanes `miri`, `sweep` and `qemu`, whatever the inventory's entries name; `cited`
+/// is the record's job, its tests and its controls.
+fn by_the_command(
+    inventory: &str,
+    sources: &[(&str, &str)],
+    qualified: &[&str],
+    (job, tests, controls): (&str, &[&str], &[String]),
+    library: &str,
+) -> Vec<(String, String)> {
+    let (job, module) = match job.split_once('/') {
+        Some((job, module)) => (job, Some(module)),
+        None => (job, (job == "loom").then_some("model")),
+    };
     let cited: Vec<String> = tests.iter().map(|test| format!("\"{test}\"")).collect();
     let (cited, controls) = (cited.join(", "), controls.join(", "));
     let mut record = record(
@@ -2516,8 +2560,8 @@ fn by_a_lane(
         &format!("[{controls}]"),
         "r",
     );
-    if job == "loom" {
-        record = record.replacen('{', "{\"module\": \"model\", ", 1);
+    if let Some(module) = module {
+        record = record.replacen('{', &format!("{{\"module\": \"{module}\", "), 1);
     }
     let top = Scratch::new("catalog-lanes");
     for (name, text) in sources {
@@ -2529,7 +2573,7 @@ fn by_a_lane(
     let catalog = format!(r#"{{"baseline": "b1", "records": [{record}]}}"#);
     let quint = listing(&top, "[]");
     let qualified: Vec<Text> = qualified.iter().map(|lane| Text::from(*lane)).collect();
-    let mut judge = Catalog::new(&top.0, &quint, &inventory, &[], &qualified);
+    let mut judge = Catalog::new(&top.0, &quint, &inventory, &[], &qualified).running(library);
     let jobs = lane_jobs();
     let refusals = judge.refusals(&json::parse(&catalog).unwrap(), &jobs);
     let kept = refusals.unwrap().into_iter().filter(|refusal| {
@@ -2555,13 +2599,13 @@ fn by_a_lane(
 #[test]
 fn a_citation_that_no_list_places_is_read_from_the_target_its_lane_s_entry_names_or_refused() {
     let absent = [
-        ("loom", "m::model::absent", "k"),
-        ("asan", "m::elsewhere", "k"),
-        ("qemu", "m::elsewhere", "k"),
-        ("nightly", "m::elsewhere", "unit"),
+        ("loom", "m::model::absent", "library"),
+        ("asan", "m::elsewhere", "target k"),
+        ("qemu", "m::elsewhere", "library"),
+        ("nightly", "m::elsewhere", "target unit"),
     ];
     for (job, test, target) in absent {
-        let place = "is no #[test] fn under its module path in the target";
+        let place = "is no #[test] fn under its module path in the";
         let name = format!("{test} {place} {target} of the k sources");
         let text = format!("'assert!(decoy())' is absent from the attributes and body of {test}");
         let expected = [
@@ -2601,6 +2645,295 @@ fn a_citation_that_no_list_places_is_read_from_the_target_its_lane_s_entry_names
         &[control("m::t", "assert!(library())")],
     );
     assert_eq!(found, expected);
+}
+
+/// An inventory in which holders and committed lists hold the ids that the lanes' records
+/// cite. The library of `k` holds the `workspace` job and lists `m::held`, the target `other`
+/// of `k` lists `m::listed`, and the library of `aux` lists `m::abroad` and `m::nightly`. The
+/// qualified lane `nightly` names the target `unit` of `k`, the `asan` entry lists its tests
+/// for `unit`, the fuzz lane `fuzzed` names no crate, and the `loom` modules `left` and
+/// `right` list one id for the libraries of two crates, beside a module whose target is a
+/// binary.
+const ENTRIES: &str = r#"{"baseline": "b1",
+  "loom": {
+    "left": {"target": "k", "ignored": [], "tests": ["m::model::same", "m::model::own"]},
+    "right": {"target": "aux", "ignored": [], "tests": ["m::model::same"]},
+    "binned": {"target": "tool", "ignored": [], "tests": ["m::model::tooled"]}},
+  "asan": {"targets": ["unit"], "ignored": {},
+           "required": {"unit": {"modules": ["m"], "tests": ["m::held", "m::nightly"]}}},
+  "qualified": {
+    "nightly": {"crate": "k", "target": "unit",
+                "rows": [{"tests": ["m::held", "m::listed", "m::abroad", "m::nightly"]}]},
+    "fuzzed": {"rows": [{"tests": ["m::held"]}]}},
+  "ordinary": {
+    "k": {"targets": ["k", "unit", "other", "tool"], "ignored": {},
+          "required": {"k": {"catalog": "workspace", "tests": ["m::held"]},
+                       "other": {"tests": ["m::listed"]}}},
+    "aux": {"targets": ["aux"], "ignored": {},
+            "required": {"aux": {"tests": ["m::abroad", "m::nightly"]}}}}}"#;
+
+/// The sources of [`ENTRIES`]. Each id that a holder or a committed list holds is a test of
+/// that list's target, and only `m::nightly` is a test of the lane's own target `unit`.
+const ENTRIES_SOURCES: [(&str, &str); 7] = [
+    (
+        "crates/k/Cargo.toml",
+        "[package]\nname = \"k\"\n\n[[bin]]\nname = \"tool\"\npath = \"src/tool.rs\"\n",
+    ),
+    (
+        "crates/k/src/lib.rs",
+        concat!(
+            "mod m {\n    #[test]\n    fn held() {\n        assert!(library())\n    }\n\n",
+            "    #[cfg(loom)]\n    mod model {\n        #[test]\n        fn same() {\n",
+            "            assert!(left())\n        }\n\n        #[test]\n        fn own() {\n",
+            "            assert!(left())\n        }\n    }\n}\n",
+        ),
+    ),
+    (
+        "crates/k/src/tool.rs",
+        concat!(
+            "mod m {\n    #[cfg(loom)]\n    mod model {\n        #[test]\n",
+            "        fn tooled() {\n            assert!(tool())\n        }\n    }\n}\n",
+            "fn main() {}\n",
+        ),
+    ),
+    (
+        "crates/k/tests/unit.rs",
+        "mod m {\n    #[test]\n    fn nightly() {\n        assert!(unit())\n    }\n}\n",
+    ),
+    (
+        "crates/k/tests/other.rs",
+        "mod m {\n    #[test]\n    fn listed() {\n        assert!(other())\n    }\n}\n",
+    ),
+    ("crates/aux/Cargo.toml", "[package]\nname = \"aux\"\n"),
+    (
+        "crates/aux/src/lib.rs",
+        concat!(
+            "mod m {\n    #[test]\n    fn abroad() {\n        assert!(aux())\n    }\n\n",
+            "    #[test]\n    fn nightly() {\n        assert!(aux())\n    }\n\n",
+            "    #[cfg(loom)]\n    mod model {\n        #[test]\n        fn same() {\n",
+            "            assert!(right())\n        }\n    }\n}\n",
+        ),
+    ),
+];
+
+/// The refusals of the one record of `job` under [`ENTRIES`] that cites `test` with a control
+/// on it that states `violation`.
+fn by_an_entry(job: &str, test: &str, violation: &str) -> Vec<(String, String)> {
+    let qualified = ["nightly", "fuzzed"];
+    let controls = [control(test, violation)];
+    by_a_lane(
+        ENTRIES,
+        &ENTRIES_SOURCES,
+        &qualified,
+        job,
+        &[test],
+        &controls,
+    )
+}
+
+/// A lane with an entry of its own is placed by that entry, ahead of every holder and every
+/// committed list: the entry says where the lane's command runs. An id that the holder of the
+/// lane's own crate lists, one that the committed list of another target of that crate holds
+/// and one that the list of another crate holds are each a test of that list's target and no
+/// test of the lane's target: the lane's citation of each is refused in the lane's target,
+/// with its control, where the holder or the list answered for it. A test of the lane's own
+/// target is admitted from that target, though another crate's list holds its id too, and a
+/// control that states the other crate's text is refused. A fuzz lane, whose entry names no
+/// crate, places no test, and the `workspace` record of the holder's id is the holder's.
+#[test]
+fn a_lane_s_entry_places_its_citation_ahead_of_every_holder_and_committed_list() {
+    let absent = |test: &str, violation: &str| {
+        let place = "is no #[test] fn under its module path in the target unit of the k sources";
+        let name = ("nonexistent-test".to_owned(), format!("{test} {place}"));
+        let text = format!("'{violation}' is absent from the attributes and body of {test}");
+        vec![name.clone(), name, ("missing-violation".to_owned(), text)]
+    };
+    for (test, violation) in [
+        ("m::held", "assert!(library())"),
+        ("m::listed", "assert!(other())"),
+        ("m::abroad", "assert!(aux())"),
+    ] {
+        let found = by_an_entry("nightly", test, violation);
+        assert_eq!(found, absent(test, violation), "{test}");
+    }
+    let found = by_an_entry("asan", "m::held", "assert!(library())");
+    assert_eq!(found, absent("m::held", "assert!(library())"));
+    for job in ["nightly", "asan"] {
+        assert_eq!(
+            by_an_entry(job, "m::nightly", "assert!(unit())"),
+            [],
+            "{job}"
+        );
+        let foreign = by_an_entry(job, "m::nightly", "assert!(aux())");
+        let text = "'assert!(aux())' is absent from the attributes and body of m::nightly";
+        let expected = [("missing-violation".to_owned(), text.to_owned())];
+        assert_eq!(foreign, expected, "{job}");
+    }
+    let unplaced = "m::held is placed by no required target and by no entry of the lane that \
+                    cites it, so no source answers for it";
+    let unplaced = ("nonexistent-test".to_owned(), unplaced.to_owned());
+    let found = by_an_entry("fuzzed", "m::held", "assert!(library())");
+    assert_eq!(found, [unplaced.clone(), unplaced]);
+    assert_eq!(
+        by_an_entry("workspace", "m::held", "assert!(library())"),
+        []
+    );
+}
+
+/// A `loom` record is placed by the list of its own module, in the library of the crate that
+/// declares the module's target: the lane's command runs that crate's library for the module.
+/// One id that two modules of two crates list is each module's own test, with that module's
+/// text, and an id that one module alone lists is its test. A module whose target is a binary
+/// of its crate is refused: the command builds the library and never that target, though the
+/// binary's root holds the test.
+#[test]
+fn a_loom_record_is_placed_by_its_own_module_in_the_library_of_the_module_s_crate() {
+    assert_eq!(
+        by_an_entry("loom/left", "m::model::same", "assert!(left())"),
+        []
+    );
+    assert_eq!(
+        by_an_entry("loom/right", "m::model::same", "assert!(right())"),
+        []
+    );
+    assert_eq!(
+        by_an_entry("loom/left", "m::model::own", "assert!(left())"),
+        []
+    );
+    let crossed = by_an_entry("loom/left", "m::model::same", "assert!(right())");
+    let text = "'assert!(right())' is absent from the attributes and body of m::model::same";
+    assert_eq!(crossed, [("missing-violation".to_owned(), text.to_owned())]);
+    let binary = "m::model::tooled is cited by a lane whose command runs one crate's library, \
+                  and the lane's entry names the target tool of crate k, which is no library of \
+                  that crate";
+    let binary = ("nonexistent-test".to_owned(), binary.to_owned());
+    let found = by_an_entry("loom/binned", "m::model::tooled", "assert!(tool())");
+    assert_eq!(found, [binary.clone(), binary]);
+}
+
+/// An inventory whose `miri` and `qemu` entries name the crates and the target that a case
+/// writes in the place of `MIRI`, `QEMU` and `TARGET`.
+const COMMANDS: &str = r#"{"baseline": "b1", "loom": {}, "qualified": {},
+  "miri": {"crate": "MIRI", "tests": ["m::t"], "ignored": []},
+  "miri_sweep": {"tests": ["m::t"]},
+  "qemu": {"crate": "QEMU", "target": "TARGET", "tests": ["m::guest"]},
+  "ordinary": {"kestrike": {"targets": ["kestrike", "unit"], "ignored": {}},
+               "aux": {"targets": ["aux"], "ignored": {}}}}"#;
+
+/// The sources of [`COMMANDS`]: the kernel's library, its integration target `unit` and the
+/// library of `aux` each hold a test at the paths the lanes cite, each with a text of its own.
+const COMMANDS_SOURCES: [(&str, &str); 5] = [
+    (
+        "crates/kestrike/Cargo.toml",
+        "[package]\nname = \"kestrike\"\n",
+    ),
+    (
+        "crates/kestrike/src/lib.rs",
+        concat!(
+            "mod m {\n    #[test]\n    fn t() {\n        assert!(kernel())\n    }\n\n",
+            "    #[test]\n    #[ignore = \"needs a guest\"]\n    fn guest() {\n",
+            "        assert!(kernel())\n    }\n}\n",
+        ),
+    ),
+    (
+        "crates/kestrike/tests/unit.rs",
+        "mod m {\n    #[test]\n    fn guest() {\n        assert!(unit())\n    }\n}\n",
+    ),
+    ("crates/aux/Cargo.toml", "[package]\nname = \"aux\"\n"),
+    (
+        "crates/aux/src/lib.rs",
+        concat!(
+            "mod m {\n    #[test]\n    fn t() {\n        assert!(foreign())\n    }\n\n",
+            "    #[test]\n    fn guest() {\n        assert!(foreign())\n    }\n}\n",
+        ),
+    ),
+];
+
+/// The refusals of the one record of `job` under [`COMMANDS`], with its `miri` entry naming
+/// the crate `miri` and its `qemu` entry the target `target` of the crate `qemu`, that cites
+/// `test` with a control on it that states `violation`. The checkout's lane script runs the
+/// kernel's library, as the script of this repository does.
+fn by_the_script(
+    (miri, qemu, target): (&str, &str, &str),
+    job: &str,
+    test: &str,
+    violation: &str,
+) -> Vec<(String, String)> {
+    use super::placement::LIBRARY_CRATE;
+
+    let inventory = COMMANDS
+        .replace("MIRI", miri)
+        .replace("QEMU", qemu)
+        .replace("TARGET", target);
+    let controls = [control(test, violation)];
+    let cited = (job, &[test][..], &controls[..]);
+    by_the_command(&inventory, &COMMANDS_SOURCES, &[], cited, LIBRARY_CRATE)
+}
+
+/// The commands of the lanes `miri`, `sweep` and `qemu` run the library of one crate, which
+/// the lane script names and no entry of the inventory moves. An entry that names another
+/// crate is refused, though that crate's library holds a test of the cited path with the
+/// control's text, and so is a `qemu` entry that names another target of the kernel than its
+/// library. The kernel's library answers for each lane with no holder: for `qemu` with a
+/// test that carries an ignore, which that lane's command selects.
+#[test]
+fn a_lane_that_runs_the_kernel_s_library_is_read_from_that_library_whatever_its_entry_names() {
+    let kernel = ("kestrike", "kestrike", "kestrike");
+    for job in ["miri", "sweep"] {
+        assert_eq!(
+            by_the_script(kernel, job, "m::t", "assert!(kernel())"),
+            [],
+            "{job}"
+        );
+        let moved = ("aux", "kestrike", "kestrike");
+        let found = by_the_script(moved, job, "m::t", "assert!(foreign())");
+        let foreign = "m::t is cited by a lane whose command runs the library of kestrike, and \
+                       the lane's entry in the inventory names the crate aux";
+        let foreign = ("nonexistent-test".to_owned(), foreign.to_owned());
+        assert_eq!(found, [foreign.clone(), foreign], "{job}");
+    }
+    let found = by_the_script(kernel, "qemu", "m::guest", "assert!(kernel())");
+    assert_eq!(found, []);
+    let moved = ("kestrike", "aux", "aux");
+    let found = by_the_script(moved, "qemu", "m::guest", "assert!(foreign())");
+    let foreign = "m::guest is cited by a lane whose command runs the library of kestrike, and \
+                   the lane's entry in the inventory names the crate aux";
+    let foreign = ("nonexistent-test".to_owned(), foreign.to_owned());
+    assert_eq!(found, [foreign.clone(), foreign]);
+    let other = ("kestrike", "kestrike", "unit");
+    let found = by_the_script(other, "qemu", "m::guest", "assert!(unit())");
+    let target = "m::guest is cited by a lane whose command runs one crate's library, and the \
+                  lane's entry names the target unit of crate kestrike, which is no library of \
+                  that crate";
+    let target = ("nonexistent-test".to_owned(), target.to_owned());
+    assert_eq!(found, [target.clone(), target]);
+}
+
+/// The crate whose library the admission reads for the lanes `miri`, `sweep` and `qemu` is
+/// the one this checkout's lane script gives their commands: the two commands under Miri and
+/// the `qemu` lane's listing each select `-p <crate> --lib`.
+#[test]
+fn the_library_lanes_crate_is_the_one_the_lane_script_s_commands_select() {
+    use super::placement::LIBRARY_CRATE;
+
+    let top = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let script = fs::read_to_string(top.join("scripts/rust-lane.sh")).unwrap();
+    let selected = format!(" --locked -p {LIBRARY_CRATE} --lib");
+    let under_miri = format!("miri test{selected} -- --exact");
+    let runs: Vec<&str> = script
+        .lines()
+        .filter(|line| line.trim_start().starts_with("RUN=(") && line.contains(" miri test "))
+        .collect();
+    assert_eq!(runs.len(), 2, "{runs:?}");
+    for run in runs {
+        assert!(run.contains(&under_miri), "{run}");
+    }
+    let listed = format!("LIST=(deadline 15m \"${{STABLE_CARGO[@]}}\" test{selected})");
+    let qemu = script
+        .split_once("\nqemu() {\n")
+        .expect("the qemu lane's function");
+    let body = qemu.1.split_once("\n}\n").expect("the function's end").0;
+    assert!(body.lines().any(|line| line.trim() == listed), "{listed}");
 }
 
 /// An inventory whose lanes each cite the tests of one library: the lanes that run it under
@@ -2678,7 +3011,7 @@ fn a_lane_s_record_is_read_for_the_one_build_its_command_compiles() {
         let text = format!("'{violation}' is absent from the attributes and body of {test}");
         vec![name.clone(), name, ("missing-violation".to_owned(), text)]
     };
-    for job in ["miri", "sweep"] {
+    for job in ["miri", "sweep", "loom"] {
         let refused = absent("m::arm", "assert!(arm_only())", "library");
         assert_eq!(
             judged(job, "m::arm", "assert!(arm_only())"),
@@ -2691,19 +3024,11 @@ fn a_lane_s_record_is_read_for_the_one_build_its_command_compiles() {
             "{job}"
         );
     }
-    for job in ["loom", "nightly"] {
-        let refused = absent("m::arm", "assert!(arm_only())", "target kestrike");
-        assert_eq!(
-            judged(job, "m::arm", "assert!(arm_only())"),
-            refused,
-            "{job}"
-        );
-        assert_eq!(
-            judged(job, "m::intel", "assert!(intel_only())"),
-            [],
-            "{job}"
-        );
-    }
+    let refused = absent("m::arm", "assert!(arm_only())", "target kestrike");
+    let found = judged("nightly", "m::arm", "assert!(arm_only())");
+    assert_eq!(found, refused);
+    let found = judged("nightly", "m::intel", "assert!(intel_only())");
+    assert_eq!(found, []);
     let refused = absent(
         "m::arm_sanitized",
         "assert!(arm_report())",
