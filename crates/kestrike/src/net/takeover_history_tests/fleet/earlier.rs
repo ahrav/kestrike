@@ -4,6 +4,7 @@
 use std::cell::RefCell;
 
 use crate::failover::records::{EventKind, Host, Record, VolumeId, VolumeRecord};
+use crate::host::{Exit, Rerun};
 use crate::storage::Readiness;
 use crate::storage::store::sim::Shared;
 use crate::storage::store::{Item, Key};
@@ -71,12 +72,26 @@ pub(crate) struct Case {
     /// read served.
     pub(crate) served: Option<(u64, usize, usize, usize, usize, usize, usize)>,
     pub(crate) round: u64,
+    /// `(cell, exit)`: the first exit of each cell's serving duties that a round's reading met behind the event. A
+    /// tenure that ends and is torn down inside one round leaves no entry here, and the run's report holds its exit.
+    pub(crate) exits: Vec<(usize, &'static str)>,
     pub(crate) owners: Seen,
     pub(crate) lives: Seen,
     pub(crate) not_live: Vec<u32>,
     pub(crate) flips: Vec<usize>,
     pub(crate) trace: Vec<String>,
     pub(crate) last: String,
+}
+
+fn exit_name(exit: &Exit) -> &'static str {
+    match exit {
+        Exit::Stopped => "stopped",
+        Exit::Retire(_) => "retire",
+        Exit::Rerun(Rerun::Withdrawn) => "rerun-withdrawn",
+        Exit::Rerun(_) => "rerun",
+        Exit::Deposed => "deposed",
+        _ => "other",
+    }
 }
 
 thread_local! {
@@ -216,21 +231,28 @@ impl Fleet<'_> {
                 record.attempts,
                 record.standby.map(Host::get),
             ));
+            let exit = serving.and_then(|serving| serving.duty_exit.as_ref());
             cells.push((
                 record.owner.get(),
                 record.attempts,
                 by,
                 stands && ready,
                 flips,
+                exit.map(exit_name),
             ));
         }
         let line = format!("hosts {ups} | {}", parts.join(" "));
         with(|case| {
             case.round = round + 1;
             let behind = case.event.is_some() && case.done.is_some_and(|done| round < done);
-            for (cell, &(owner, tries, by, live, flips)) in cells.iter().enumerate() {
+            for (cell, &(owner, tries, by, live, flips, exit)) in cells.iter().enumerate() {
                 if !behind {
                     continue;
+                }
+                if let Some(exit) = exit
+                    && case.exits.iter().all(|(of, _)| *of != cell)
+                {
+                    case.exits.push((cell, exit));
                 }
                 let new = |seen: &Seen, host: u64| {
                     let mut seen = seen.iter();

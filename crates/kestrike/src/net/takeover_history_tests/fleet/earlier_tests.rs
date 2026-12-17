@@ -68,7 +68,8 @@ fn shown(root: u64, row: &Row) -> String {
             let blockers: Vec<&Vec<String>> =
                 report.shards.iter().map(|shard| &shard.blockers).collect();
             format!(
-                "blockers {blockers:?}, alarms {:?}, one owner {:?}, volume kept {:?}, credit {:?}",
+                "retired {}, blockers {blockers:?}, alarms {:?}, one owner {:?}, volume kept {:?}, credit {:?}",
+                retired(report),
                 fired(report),
                 report.verdicts.one_owner.rule(),
                 report.verdicts.keeps_volume.rule(),
@@ -78,10 +79,11 @@ fn shown(root: u64, row: &Row) -> String {
         Err(stopped) => format!("stopped {stopped}"),
     };
     format!(
-        "ROW root {root} aim {:?} form {:?}: served {served:?}, endpoints live behind the event {later:?}, owner changes {:?}, \
-         rounds with no live endpoint {:?}, flip requests {:?}, {report}",
+        "ROW root {root} aim {:?} form {:?}: served {served:?}, exits {:?}, endpoints live behind the event \
+         {later:?}, owner changes {:?}, rounds with no live endpoint {:?}, flip requests {:?}, {report}",
         case.aim,
         case.form,
+        case.exits,
         moves(case),
         case.not_live,
         case.flips,
@@ -99,11 +101,21 @@ fn alarms_of(row: &Row) -> BTreeSet<String> {
 fn quiet(row: &Row) {
     let trace = &row.case.trace;
     assert_eq!(row.case.not_live, QUIET, "{trace:?}");
+    assert_eq!(row.case.exits, [], "{trace:?}");
     assert!(row.case.served.is_some(), "{trace:?}");
     assert_eq!(alarms_of(row), rows_of(&["host-silent"]), "{trace:?}");
     let report = row.report.as_ref().expect("a report");
+    assert_eq!(retired(report), 0, "{trace:?}");
     assert_eq!(report.verdicts.keeps_volume.rule(), None);
     assert_eq!(report.credit().rule(), None);
+}
+
+/// The count of `Exit::Retire` among the exits the run's serving duties took.
+fn retired(report: &Report) -> usize {
+    let exits = report.duties.exits.iter();
+    exits
+        .filter(|(_, _, exit, _)| matches!(exit, crate::host::Exit::Retire(_)))
+        .count()
 }
 
 fn rows_of(names: &[&str]) -> BTreeSet<String> {
@@ -131,6 +143,7 @@ fn rows(root: u64) {
                     quiet(&row);
                 }
                 (Form::BeforeAttach, 28 | 34) => {
+                    assert_eq!(row.case.exits, [(0, "retire")], "{trace:?}");
                     assert_eq!(row.case.not_live, [396, 0, 0, 0, 0, 0], "{trace:?}");
                     let stopped = row.report.as_ref().expect_err("a run that stalls");
                     assert!(stopped.contains("the host scenario's settle"), "{stopped}");
@@ -145,6 +158,7 @@ fn rows(root: u64) {
                     ];
                     assert_eq!(alarms_of(&row), rows_of(&paged), "{trace:?}");
                     let report = row.report.as_ref().expect("a report");
+                    assert_eq!(retired(report), 1, "{trace:?}");
                     assert_eq!(report.verdicts.keeps_volume.rule(), Some(FLIP));
                     assert_eq!(report.verdicts.one_owner.rule(), None);
                 }
