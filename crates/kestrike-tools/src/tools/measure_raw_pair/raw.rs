@@ -4,9 +4,10 @@
 //! Line 1 is `{"raw":WHICH,"kind":K,"seed":S,"workload_sha256":H,"built_from":C,"facts":{...}}`. Five parts follow
 //! in the order of [`Which::parts`], each opened by `{"part":NAME,"depth":D,"begin_us":N}` and closed by
 //! `{"part":NAME,"end_us":N}` around its rows `[intended_us,start_us,end_us,op,class,outcome]`. Every line holds
-//! at most [`LINE_MAX_BYTES`] bytes ahead of its line feed, and a part at most `bounds::COUNT_MAX` rows. A line
-//! is one JSON value with no white space around it, and an object's members stand in the order above, as the
-//! raw cases write them.
+//! at most [`LINE_MAX_BYTES`] bytes ahead of its line feed, and a part at most `bounds::COUNT_MAX` rows, a rate
+//! part one row fewer: a raw case ends a rate part that filled the rows of a part with no line of the part
+//! written. A line is one JSON value with no white space around it, and an object's members stand in the order
+//! above, as the raw cases write them.
 //!
 //! What an accepted file holds:
 //!
@@ -674,8 +675,8 @@ impl<R: BufRead> Opened<R> {
     /// send. Each row is held to what `schedule` gives it and starts at or behind the row before it. A rate part
     /// holds at most `depth` rows in flight and at most `depth` rows that end at or behind its span, none of
     /// them ahead of a later row's start, as [`Drain`] holds them; the wire's open part holds at most [`SLOTS`]
-    /// rows in flight, and a part holds at most
-    /// `cap` rows. A row of the volume's open part starts only where the commands of its class, at the header's
+    /// rows in flight, and a part holds at most `cap` rows, a rate part fewer than `cap`. A row of the volume's
+    /// open part starts only where the commands of its class, at the header's
     /// block and transfer, and one command for each row in flight are no more than [`queue`] of the workload's
     /// `concurrency`. The room of the open part's rows, the schedule's count, is reserved once, behind the
     /// part's first row.
@@ -726,8 +727,20 @@ impl<R: BufRead> Opened<R> {
             let expected = expected(schedule, follows, samples.len());
             let read = sample(self.which, row, begin_us, expected);
             let (sample, start_us) = read.map_err(|reason| self.lines.refused(reason))?;
-            if samples.len() as u64 == cap {
-                let fault = format!("the part {name} holds more than {cap} rows");
+            // The open part holds the cap's rows at the most. A rate part holds fewer: a raw case ends a rate
+            // part that filled the rows of a part, with no line of the part written.
+            let held = samples.len() as u64;
+            let fault = match follows {
+                Follows::Open if held == cap => {
+                    Some(format!("the part {name} holds more than {cap} rows"))
+                }
+                Follows::Open => None,
+                _ if held.saturating_add(1) >= cap => Some(format!(
+                    "the part {name} holds the {cap} rows of a part, and a raw case writes no rate part that filled them"
+                )),
+                _ => None,
+            };
+            if let Some(fault) = fault {
                 return Err(self.lines.refused(fault));
             }
             if start_us < started_us {

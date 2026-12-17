@@ -928,7 +928,7 @@ fn a_file_of_another_workload_or_form_is_refused() {
 }
 
 /// A part holds at most the reader's count of rows: the open part's 3,000 rows are read under a limit of 3,000
-/// and refused at their last row under one of 2,999, and a rate part of 3,001 rows is refused under 3,000.
+/// and refused at their last row under one of 2,999.
 #[test]
 fn a_part_of_more_rows_than_the_limit_is_refused_at_the_row_above_it() {
     let workload = workload();
@@ -945,12 +945,38 @@ fn a_part_of_more_rows_than_the_limit_is_refused_at_the_row_above_it() {
         (refused.line, refused.reason.as_str()),
         (3002, "the part open holds more than 2999 rows")
     );
+}
+
+/// A rate part holds fewer rows than the reader's count of a part's rows: both raw cases end a rate part that
+/// filled the storage of its rows, which holds a part's rows at the most, with no line of the part written. A
+/// rate part of 3,001 rows is refused at its last row under a limit of 3,001, the count the cases never
+/// write, and at its 3,000th row under a limit of 3,000. The same part is read under a limit of 3,002, one
+/// row below the limit, and so is the open part of exactly the limit's 3,000 rows beside it.
+#[test]
+fn a_rate_part_of_the_limit_s_rows_is_refused_at_its_last_row() {
+    let workload = workload();
+    let within = |text: &str, cap: u64| {
+        let opened = Opened::open(Which::Volume, text.as_bytes(), &workload).unwrap();
+        let schedule = Schedule::of(&workload, opened.seed()).unwrap();
+        let read = opened
+            .read_within(&schedule, cap)
+            .map(|raw| raw.parts[4].samples.len());
+        read.map_err(|refused| (refused.line, refused.reason))
+    };
     let long = drained(2601, 0, 10_021_040);
-    assert!(within(Which::Volume, &long, 3001).is_ok());
-    let refused = within(Which::Volume, &long, 3000).unwrap_err();
+    assert_eq!(within(&long, 3002), Ok(3001), "a row below the limit");
+    let filled = |cap: u64| {
+        format!(
+            "the part write holds the {cap} rows of a part, and a raw case writes no rate part that filled them"
+        )
+    };
+    assert_eq!(within(&long, 3001), Err((4510 + 3001, filled(3001))));
+    assert_eq!(within(&long, 3000), Err((4510 + 3000, filled(3000))));
+    let fixture = samples(Which::Volume, 3);
     assert_eq!(
-        (refused.line, refused.reason.as_str()),
-        (4510 + 3001, "the part write holds more than 3000 rows")
+        within(&fixture, 3000),
+        Ok(400),
+        "an open part of the limit's rows and rate parts below it"
     );
 }
 

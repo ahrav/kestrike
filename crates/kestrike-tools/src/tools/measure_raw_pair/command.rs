@@ -58,7 +58,8 @@ row of the wire is ok where it ends less than a second behind its start and lost
 span fits the device, and that the queue the driver granted, which can be shorter than the one the case
 asks for, holds the objects, stays the raw volume case's rule: the header names neither the device's bytes
 nor the granted queue. A line
-of a file holds at most 4096 bytes and a part at most 33554432 rows, and the rows of both files are kept in
+of a file holds at most 4096 bytes and a part at most 33554432 rows, a rate part one row fewer, since a raw
+case ends a rate part that filled the rows of a part, and the rows of both files are kept in
 memory, 24 bytes a row, in lists that can hold up to twice their rows while they grow.
 It then prints one MEASURE line for each of the kind's seven rows that has a value. A latency line is a
 nearest-rank quantile of sums: each counting row of the volume's open part that the line counts gives its
