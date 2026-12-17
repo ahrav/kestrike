@@ -16,7 +16,7 @@ use super::super::cell::measure::{
     timely,
 };
 use super::super::cell::ops::{Op, Outcome};
-use super::super::cell::phases::{Ran, gated};
+use super::super::cell::phases::{PHASES, Ran, gated};
 use super::super::cell::record::{
     self, Binding, Ended, LOAD_SOURCE, Provenance, Released, SAMPLES, ended,
 };
@@ -29,7 +29,8 @@ use super::super::cell::tools::{
 use super::admission::{Io2, admitted};
 use super::cell_form::{guarded, tenures};
 use super::relay::{
-    CAPTURED, Copied, Driven, Owed, SUFFIX, Saturated, Windowed, amended, copy_of, owed_of, renamed,
+    CAPTURED, Copied, Driven, Owed, Phased, SUFFIX, Saturated, Windowed, amended, copy_of, owed_of,
+    renamed,
 };
 use super::stand::{Volume, tenured};
 use super::tenure::{Captured, Counted, captured, identity, thread_cpu_us};
@@ -115,7 +116,13 @@ inside the span at which that thread's processor clock was read. That clock is r
 phases read their own, and no closer than cpu_grain_us, 10 ms, behind the reading kept before, so the grain is
 the least spacing between two such readings and the window can lie short of the span by more than the grain:
 pair cpu_us with cpu_window_us and never with length_us. Both are null where fewer than two such readings lie
-inside the span.";
+inside the span.
+RECORD's spans states each span of the arm none that closed, in the order of that text's five phases: phase,
+the span's name; length_us, completed, hits, refused and failed as saturation states them, of the rows between
+the span's opening line and its closing one in the arm's samples; and fills_refused and fills_failed, the fills
+among those rows that the cache refused and that ended in an error. The samples hold no get of the load and of
+the refill, so those two spans count fills alone. A run whose samples closed no span states an empty list.
+capture's spans state no count of fills: a capture span sends none.";
 
 fn usage(why: &str) -> i32 {
     said::said(format_args!("measure: {why}\n{USAGE}\n{NOTE}"));
@@ -128,11 +135,12 @@ pub(crate) fn load() -> Option<String> {
     load_of(source.parent()?, source)
 }
 
-/// What a tenure's two arms left: the capture tenure, the five phases, and the five phases' saturation span.
+/// What a tenure's two arms left: the capture tenure, the five phases, and the five phases' saturation span and closed spans.
 pub(super) struct Arms {
     pub(super) capture: Captured,
     pub(super) none: Ran,
     pub(super) saturation: Option<Saturated>,
+    pub(super) spans: Vec<Phased>,
 }
 
 impl Arms {
@@ -905,36 +913,67 @@ fn row_of(line: &str) -> Option<(Op, Outcome)> {
     Some((op, outcome))
 }
 
-/// The arm "none"'s saturation span, from the five phases' samples and the processor time `cpu_between` gives for the span's two readings: the count of the rows the span sampled, read from the rows between the span's opening line and its closing one, and its microseconds. A line there that names no operation and outcome of the cell's is a row of `completed` alone. `None` where the samples hold no closed saturation span.
+/// The count of the rows each closed span of `samples` sampled, with the span's phase as the samples spell it, in the samples' order: the rows between a span's opening line and its closing one. A line there that names no operation and outcome of the cell's is a row of `completed` alone. A span with no closing line gives no count.
+fn counted(samples: &Samples) -> Vec<(&str, Counted)> {
+    let mut closed = Vec::new();
+    let mut open: Option<(&str, Counted)> = None;
+    for line in samples.text().lines() {
+        let phased = (line.strip_prefix("{\"phase\":\"")).and_then(|rest| rest.split_once('"'));
+        match open.as_mut() {
+            None => {
+                if let Some((phase, rest)) = phased
+                    && rest.starts_with(",\"begin_us\":")
+                {
+                    open = Some((phase, Counted::default()));
+                }
+            }
+            Some((phase, rows)) => {
+                let closes = |(named, rest): (&str, &str)| {
+                    named == *phase && rest.starts_with(",\"end_us\":")
+                };
+                match (phased.is_some_and(closes), row_of(line)) {
+                    (true, _) => closed.extend(open.take()),
+                    (false, Some((op, outcome))) => rows.row(op, outcome),
+                    (false, None) => rows.completed += 1,
+                }
+            }
+        }
+    }
+    closed
+}
+
+/// The arm "none"'s saturation span, from the five phases' samples and the processor time `cpu_between` gives for the span's two readings: the count of the rows the span sampled, read from the rows between the span's opening line and its closing one ([`counted`]), and its microseconds. `None` where the samples hold no closed saturation span.
 pub(super) fn saturated(
     samples: &Samples,
     cpu_between: impl FnOnce(u64, u64) -> Option<Windowed>,
 ) -> Option<Saturated> {
     let span = samples.spanned("saturation")?;
-    let (open, close) = (
-        "{\"phase\":\"saturation\",\"begin_us\":",
-        "{\"phase\":\"saturation\",\"end_us\":",
-    );
-    let sampled = (samples.text().lines())
-        .skip_while(|line| !line.starts_with(open))
-        .skip(1)
-        .take_while(|line| !line.starts_with(close));
-    let mut rows = Counted::default();
-    for line in sampled {
-        match row_of(line) {
-            Some((op, outcome)) => rows.row(op, outcome),
-            None => rows.completed += 1,
-        }
-    }
+    let closed = counted(samples);
+    let rows = closed.iter().find(|(phase, _)| *phase == "saturation");
     Some(Saturated {
-        rows,
+        rows: rows.map_or_else(Counted::default, |(_, rows)| *rows),
         length_us: span.end_us.saturating_sub(span.begin_us),
         cpu: cpu_between(span.begin_us, span.end_us),
         cpu_grain_us: CPU_GRAIN_US,
     })
 }
 
-/// What the end of a run judges with: the run's inputs and kind, the pinned tools, the owner lock the samples files were published under, the sealed copy of the arm "none"'s samples, the run's limit, the workload's open-loop rate, the plan's restart span, the arm "none"'s saturation span and the seal of an arm's targets copy.
+/// The arm "none"'s closed spans for `RECORD`'s `spans`, from the five phases' samples, in the phases' order: for each phase whose span closed, the span's microseconds between its two readings and the count of the rows it sampled, read as [`saturated`] reads the saturation span's. The count holds the span's refused and failed fills beside its gets'. Empty where the samples closed no span.
+pub(super) fn phased(samples: &Samples) -> Vec<Phased> {
+    let closed = counted(samples);
+    let phased = |phase: &&'static str| {
+        let span = samples.spanned(phase)?;
+        let (_, rows) = closed.iter().find(|(named, _)| named == phase)?;
+        Some(Phased {
+            phase,
+            length_us: span.end_us.saturating_sub(span.begin_us),
+            rows: *rows,
+        })
+    };
+    PHASES.iter().filter_map(phased).collect()
+}
+
+/// What the end of a run judges with: the run's inputs and kind, the pinned tools, the owner lock the samples files were published under, the sealed copy of the arm "none"'s samples, the run's limit, the workload's open-loop rate, the plan's restart span, the arm "none"'s saturation span and closed spans, and the seal of an arm's targets copy.
 pub(super) struct End<'e> {
     pub(super) inputs: &'e Inputs,
     pub(super) kind: &'e str,
@@ -947,6 +986,8 @@ pub(super) struct End<'e> {
     /// The plan's restart span in seconds, against which `RECORD` reads whether the first recovered hit was seen.
     pub(super) restart_span_s: u64,
     pub(super) saturation: Option<Saturated>,
+    /// The arm "none"'s closed spans, in the phases' order, which `RECORD` states under `spans`.
+    pub(super) spans: &'e [Phased],
     pub(super) seal: Seal<'e>,
 }
 
@@ -1021,6 +1062,7 @@ impl End<'_> {
         };
         let driven = Driven {
             saturation: self.saturation,
+            spans: self.spans.to_vec(),
             owed,
             restart_span_s: self.restart_span_s,
             rate: self.rate,
@@ -1201,6 +1243,7 @@ fn measured(var: &dyn Fn(&str) -> Option<std::ffi::OsString>) -> i32 {
     let mut custody: Option<OwnerLock> = None;
     let mut capture: Option<Captured> = None;
     let mut saturation: Option<Saturated> = None;
+    let mut spans: Vec<Phased> = Vec::new();
     let unbound = |why: String, standing: Standing| Concluded {
         ran: Err(why),
         released: unwound(&device, standing, (&binder, admitted.identity()), limit_us),
@@ -1257,6 +1300,7 @@ fn measured(var: &dyn Fn(&str) -> Option<std::ffi::OsString>) -> i32 {
                     });
                     let between = |begin_us, end_us| metered.between(begin_us, end_us);
                     let saturation = saturated(&none.samples, between);
+                    let spans = phased(&none.samples);
                     let (buffer, seed) = (plan.shape.values().buffer_bytes, tape.header().seed);
                     let clock: Clock<'_> = (&mut clock_us, plan.limit_us);
                     *generated = generator(&none.samples, buffer, seed, clock);
@@ -1264,6 +1308,7 @@ fn measured(var: &dyn Fn(&str) -> Option<std::ffi::OsString>) -> i32 {
                         capture,
                         none,
                         saturation,
+                        spans,
                     }
                 };
                 tenured(
@@ -1278,6 +1323,7 @@ fn measured(var: &dyn Fn(&str) -> Option<std::ffi::OsString>) -> i32 {
             let ran = ran.map(|(arms, stopped)| {
                 capture = Some(arms.capture);
                 saturation = arms.saturation;
+                spans = arms.spans;
                 (arms.none, stopped)
             });
             // The release goes through the binder's saved state path, so it is held to the admitted directory directly ahead of its start.
@@ -1314,6 +1360,7 @@ fn measured(var: &dyn Fn(&str) -> Option<std::ffi::OsString>) -> i32 {
         rate: plan.rate,
         restart_span_s: plan.restart_span_s,
         saturation,
+        spans: &spans,
         seal: &Pinned::of,
     };
     let none = ran.as_ref().map_err(Clone::clone);

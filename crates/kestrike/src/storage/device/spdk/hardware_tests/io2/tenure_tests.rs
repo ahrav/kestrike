@@ -470,6 +470,7 @@ fn the_capture_tenure_plays_the_tape_s_hits_under_one_paced_pass_and_sends_no_fi
                 hits: sampled,
                 refused: 0,
                 failed: 0,
+                ..Counted::default()
             },
             cpu_us,
         }
@@ -1979,7 +1980,7 @@ fn a_capture_span_of_no_length_stands_the_capture_arm_down() {
     assert!(ran.stands());
 }
 
-/// A span's rows are counted where the timed loop hands each one over: `completed` counts every row, and `hits`, `refused` and `failed` the gets answered with a hit, refused and failed. The rows here hold four hits, three misses, two refused gets and one failed, so that no count stands for another and a missed get is told from each. A get that missed and the fill it queued, whatever answered the fill, are rows of `completed` alone.
+/// A span's rows are counted where the timed loop hands each one over: `completed` counts every row, and `hits`, `refused` and `failed` the gets answered with a hit, refused and failed. The rows here hold four hits, three misses, two refused gets and one failed, so that no count stands for another and a missed get is told from each. A get that missed and the fill it queued, where the fill was acknowledged, are rows of `completed` alone. A fill that the cache refused, and one that ended in an error, count under `fills_refused` and `fills_failed` beside `completed`, and under no count of a get.
 #[test]
 fn a_span_s_count_holds_every_row_and_its_hits_refused_and_failed_gets_apart() {
     let mut rows = Counted::default();
@@ -2000,6 +2001,7 @@ fn a_span_s_count_holds_every_row_and_its_hits_refused_and_failed_gets_apart() {
         hits: 4,
         refused: 2,
         failed: 1,
+        ..Counted::default()
     };
     assert_eq!(rows, counted);
     for outcome in [Outcome::Refused, Outcome::Error] {
@@ -2007,6 +2009,8 @@ fn a_span_s_count_holds_every_row_and_its_hits_refused_and_failed_gets_apart() {
     }
     let fills = Counted {
         completed: 13,
+        fills_refused: 1,
+        fills_failed: 1,
         ..counted
     };
     assert_eq!(rows, fills, "a fill refused or failed is no get");

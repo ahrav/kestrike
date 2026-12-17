@@ -314,6 +314,7 @@ fn spanned(cut: Option<&str>, released_us: u64) -> Captured {
             hits: length_us / 20 - 3,
             refused: 2,
             failed: 1,
+            ..Counted::default()
         },
         cpu_us: Some(length_us - 7),
     };
@@ -354,6 +355,7 @@ fn ended(exit: i32, measures: &[&str]) -> Ended {
 fn driven(saturation: Option<Saturated>, install_run: usize) -> Driven {
     Driven {
         saturation,
+        spans: Vec::new(),
         owed: Owed::plain("io2"),
         restart_span_s: 120,
         rate: 1200,
@@ -745,6 +747,7 @@ fn the_record_states_the_recovery_figures_of_the_arm_none_s_lines_and_its_satura
             hits: 2_399_000,
             refused: 40,
             failed: 2,
+            ..Counted::default()
         },
         length_us: 60_000_500,
         cpu: Some(Windowed {

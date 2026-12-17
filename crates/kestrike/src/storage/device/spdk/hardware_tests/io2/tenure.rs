@@ -137,13 +137,15 @@ fn admitted_pinned<'a, S: Stand<'a>>(stand: &S, dir: &Path) -> Result<(PathBuf, 
     }
 }
 
-/// The count of the rows a span sampled. `completed` counts every row: each get, whatever answered it, and each fill. Of the rows that are a get, `hits` counts those answered with a hit, `refused` those the cache refused and `failed` those that ended in an error. A get that missed and the fill it queued are rows of `completed` alone, so `hits` and no other member is the count of the hits a judge measures.
+/// The count of the rows a span sampled. `completed` counts every row: each get, whatever answered it, and each fill. Of the rows that are a get, `hits` counts those answered with a hit, `refused` those the cache refused and `failed` those that ended in an error. Of the rows that are a fill, `fills_refused` counts those the cache refused and `fills_failed` those that ended in an error: the two are counts of fills and of no get. A get that missed and the fill it queued are rows of `completed` alone, so `hits` and no other member is the count of the hits a judge measures.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub(crate) struct Counted {
     pub(crate) completed: u64,
     pub(crate) hits: u64,
     pub(crate) refused: u64,
     pub(crate) failed: u64,
+    pub(crate) fills_refused: u64,
+    pub(crate) fills_failed: u64,
 }
 
 impl Counted {
@@ -154,6 +156,8 @@ impl Counted {
             (Op::Get, Outcome::Hit) => self.hits += 1,
             (Op::Get, Outcome::Refused) => self.refused += 1,
             (Op::Get, Outcome::Error) => self.failed += 1,
+            (Op::Fill, Outcome::Refused) => self.fills_refused += 1,
+            (Op::Fill, Outcome::Error) => self.fills_failed += 1,
             _ => {}
         }
     }

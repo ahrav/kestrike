@@ -257,6 +257,27 @@ impl Saturated {
     }
 }
 
+/// One closed span of the arm "none" for `RECORD`'s `spans`: the phase, the span's microseconds from its opening reading to its closing one in the five phases' samples, and the count of the rows it sampled between its opening line and its closing one.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct Phased {
+    pub(crate) phase: &'static str,
+    pub(crate) length_us: u64,
+    pub(crate) rows: Counted,
+}
+
+impl Phased {
+    /// The span's object: `phase`, `length_us`, the four counts as `saturation` states them, and `fills_refused` and `fills_failed`, the span's fills that the cache refused and that ended in an error.
+    fn json(&self) -> Value {
+        let stated = json!({
+            "phase": self.phase,
+            "length_us": self.length_us,
+            "fills_refused": self.rows.fills_refused,
+            "fills_failed": self.rows.fills_failed,
+        });
+        counted(stated, self.rows)
+    }
+}
+
 /// The capture arm's member of `RECORD`: the digest of its samples file, its open, each span's length with the microseconds the pass stood in flight and released, the rows the span sampled as `completed` with the gets among them answered with a hit, refused and failed as `hits`, `refused` and `failed`, and `cpu_us`, the serving thread's processor microseconds between the two reads that bracket the span's timed loop (the doc of the span's `cpu_us` names them), the pass's units and pace and the microseconds of the poll that encoded its cut, the working values, and what kept its lines back: the tenure's or the pass's cut, or the judge's refusal. `rate` is the workload's open-loop rate.
 pub(crate) fn record(
     captured: &Captured,
@@ -399,6 +420,8 @@ fn targets_of(lines: &[String]) -> Vec<String> {
 pub(crate) struct Driven {
     /// The arm "none"'s saturation span, or `None` where its samples closed none.
     pub(crate) saturation: Option<Saturated>,
+    /// The arm "none"'s closed spans, in the phases' order; empty where its samples closed none.
+    pub(crate) spans: Vec<Phased>,
     /// The ids each arm owes a line of: those of the targets copies the run sealed, or of a run with no targets file.
     pub(crate) owed: Owed,
     /// The plan's restart span in seconds, which the judge's line of the first recovered hit reads where the span holds no recovered hit.
@@ -441,7 +464,7 @@ fn seen(
     json!({"first_recovered_hit": hit, "refill_time": refill})
 }
 
-/// `amended` adds to a run's end what the case states beside the cell's record. `capture` is the capture tenure with its samples' digest, where one ran, and `judged` what its judge run gave; its record goes under `capture`. A successful `judged` holds the capture judge's lines already kept and renamed for the capture arm, as [`renamed`] gives them for [`CAPTURED`] and [`SUFFIX`] and as `measure::relayed` returns them, with no `members` yet. Of the lines it is handed `amended` takes those of the arm's measures under the suffix alone and adds the member to each: a judge's output handed as the judge printed it holds none, so it prints no line under the arm "none"'s names and none of a measure the capture arm did not run, and the arm reads as one whose judge printed none. Where the run ended with exit 0, the capture lines follow the arm "none"'s lines with the same member, and the record's count states the lines of both arms; a run that ended otherwise prints no line of either arm. The cell's record reads the verdict `none` only for a run that ended with exit 0 and no line, so a record that gains capture lines reads no verdict, as the cell's own reads with a line. `arms` states for each arm whether its lines were printed and, where they were withheld, one word of why. Beside them it states under `targets` the target ids of the lines the arm relayed, in their order, and under `owed` the ids of the rows it owes, as `driven.owed` holds them, or null. For the arm "none" the relayed ids are those of the lines in `ended.measures` as the cell's end took them, the lines of a run with no targets file that are no row of the arm among them; for the capture arm they are those of the lines added here, under the suffix; an arm that relayed no line states an empty list. `arms` states what the run's end selected ahead of the final seal: a record whose `unsynced` is not null or whose `exit` is not 0 printed no line, whatever `arms` reads. `first_recovered_hit` and `refill_time` hold the values of the lines of those names in `ended.measures`, the lines the run took from the arm "none"'s judge, in seconds as the judge wrote them, or null where `ended.measures` holds no line of the name or holds one whose figure [`line_value`] refuses: an end that took no line of that judge states null for both, whatever the judge wrote. A value is the judge's own figure. A figure with a point is stated only below 2^33 seconds, and the record states none at or above it: from there on two figures of six places can read as one double, and the record's writer can state another last digit than the judge wrote, where no run's clock reaches. The judge's line of the first recovered hit reads the restart span's seconds where that span holds no recovered hit, so a value stated does not by itself show a recovered hit: `seen` states for each of the two figures whether its event was seen, as [`seen`] reads the lines against `driven.restart_span_s`. Each of its two members, `first_recovered_hit` and `refill_time`, is true where the event was seen, false where the lines show that it was not, and null where the run took no line that can show it: a run with a targets file, which the record states by a `targets_sha256` that is not null, an end that took no line of that judge, and a figure that the record does not restate. A hit that ends exactly at the restart span's end reads as not seen, and a first figure above the span is no figure of that judge and reads null. A run with a targets file states null for both figures: the arm "none"'s copy of that file holds the rows of its five measures and no row of either of these, so its judge prints no line of them. `saturation` holds the arm "none"'s saturation span, or null.
+/// `amended` adds to a run's end what the case states beside the cell's record. `capture` is the capture tenure with its samples' digest, where one ran, and `judged` what its judge run gave; its record goes under `capture`. A successful `judged` holds the capture judge's lines already kept and renamed for the capture arm, as [`renamed`] gives them for [`CAPTURED`] and [`SUFFIX`] and as `measure::relayed` returns them, with no `members` yet. Of the lines it is handed `amended` takes those of the arm's measures under the suffix alone and adds the member to each: a judge's output handed as the judge printed it holds none, so it prints no line under the arm "none"'s names and none of a measure the capture arm did not run, and the arm reads as one whose judge printed none. Where the run ended with exit 0, the capture lines follow the arm "none"'s lines with the same member, and the record's count states the lines of both arms; a run that ended otherwise prints no line of either arm. The cell's record reads the verdict `none` only for a run that ended with exit 0 and no line, so a record that gains capture lines reads no verdict, as the cell's own reads with a line. `arms` states for each arm whether its lines were printed and, where they were withheld, one word of why. Beside them it states under `targets` the target ids of the lines the arm relayed, in their order, and under `owed` the ids of the rows it owes, as `driven.owed` holds them, or null. For the arm "none" the relayed ids are those of the lines in `ended.measures` as the cell's end took them, the lines of a run with no targets file that are no row of the arm among them; for the capture arm they are those of the lines added here, under the suffix; an arm that relayed no line states an empty list. `arms` states what the run's end selected ahead of the final seal: a record whose `unsynced` is not null or whose `exit` is not 0 printed no line, whatever `arms` reads. `first_recovered_hit` and `refill_time` hold the values of the lines of those names in `ended.measures`, the lines the run took from the arm "none"'s judge, in seconds as the judge wrote them, or null where `ended.measures` holds no line of the name or holds one whose figure [`line_value`] refuses: an end that took no line of that judge states null for both, whatever the judge wrote. A value is the judge's own figure. A figure with a point is stated only below 2^33 seconds, and the record states none at or above it: from there on two figures of six places can read as one double, and the record's writer can state another last digit than the judge wrote, where no run's clock reaches. The judge's line of the first recovered hit reads the restart span's seconds where that span holds no recovered hit, so a value stated does not by itself show a recovered hit: `seen` states for each of the two figures whether its event was seen, as [`seen`] reads the lines against `driven.restart_span_s`. Each of its two members, `first_recovered_hit` and `refill_time`, is true where the event was seen, false where the lines show that it was not, and null where the run took no line that can show it: a run with a targets file, which the record states by a `targets_sha256` that is not null, an end that took no line of that judge, and a figure that the record does not restate. A hit that ends exactly at the restart span's end reads as not seen, and a first figure above the span is no figure of that judge and reads null. A run with a targets file states null for both figures: the arm "none"'s copy of that file holds the rows of its five measures and no row of either of these, so its judge prints no line of them. `saturation` holds the arm "none"'s saturation span, or null. `spans` holds one object for each closed span of the arm "none", in the phases' order, as `driven.spans` gives them: `phase`, `length_us` and the four counts as `saturation` states them, with `fills_refused` and `fills_failed`, the span's fills that the cache refused and that ended in an error; a run whose samples closed no span states an empty list. `capture`'s spans state no count of fills: a capture span carries none.
 pub(crate) fn amended(
     mut ended: Ended,
     capture: Option<(&Captured, Option<&str>)>,
@@ -450,6 +473,7 @@ pub(crate) fn amended(
 ) -> Ended {
     let Driven {
         saturation,
+        spans,
         owed,
         restart_span_s,
         rate,
@@ -507,5 +531,10 @@ pub(crate) fn amended(
     ended.record["first_recovered_hit"] = first.unwrap_or(Value::Null);
     ended.record["refill_time"] = refill.unwrap_or(Value::Null);
     ended.record["saturation"] = saturation.map_or(Value::Null, |span| span.json());
+    ended.record["spans"] = spans
+        .iter()
+        .map(Phased::json)
+        .collect::<Vec<Value>>()
+        .into();
     ended
 }

@@ -26,11 +26,11 @@ use super::admission::Io2;
 use super::measure::{
     AdmittedDir, Arms, CAPTURE_SAMPLES, CPU_GRAIN_US, End, HELD_BY_A_RUN, IDENTITY_ELSEWHERE,
     Judging, Metered, TARGETS_BYTES, admitted_held, class_admitted, colliding_input, entered,
-    finished_sealed, gate, identified, probing, published_as, published_capture, published_sealed,
-    relayed, reread, resealed, reserved, reserved_input, retired_earlier, saturated, sealed,
-    shed_capture, stale, standing_of, stepped, targets_read,
+    finished_sealed, gate, identified, phased, probing, published_as, published_capture,
+    published_sealed, relayed, reread, resealed, reserved, reserved_input, retired_earlier,
+    saturated, sealed, shed_capture, stale, standing_of, stepped, targets_read,
 };
-use super::relay::{CAPTURED, Driven, Owed, SUFFIX, Saturated, Windowed, amended, copies};
+use super::relay::{CAPTURED, Driven, Owed, Phased, SUFFIX, Saturated, Windowed, amended, copies};
 use super::tenure::{Captured, Counted, identity};
 use super::tenure_tests::{
     Dir, Entry, FIRST_US, Restored, STEP_US, TAPE, clocked, entries, hooked, plan, played,
@@ -241,6 +241,7 @@ impl Run {
             rate: 3,
             restart_span_s: 120,
             saturation: None,
+            spans: &[],
             seal: &Pinned::of,
         };
         let arm = capture.then_some((&self.capture, self.copies.1.as_ref()));
@@ -647,6 +648,7 @@ fn a_capture_arm_that_does_not_stand_has_no_targets_copy_made_or_sealed() {
             rate: 3,
             restart_span_s: 120,
             saturation: None,
+            spans: &[],
             seal: &seal,
         };
         let arm = capture.then_some((&run.capture, run.copies.1.as_ref()));
@@ -802,6 +804,7 @@ fn the_five_phases_run_unchanged_behind_the_capture_tenure_on_one_device() {
         capture,
         none: behind,
         saturation: None,
+        spans: Vec::new(),
     };
     assert_eq!(arms.last_session(), last);
     arms.none.opens.clear();
@@ -2358,12 +2361,18 @@ fn the_saturation_span_of_the_five_phases_states_its_rows_its_length_and_its_pro
 }
 
 /// `samples` with one closed saturation span behind what it holds, from `begin_us` to `end_us`, with a row for each operation and outcome of `rows`, as the cell's writer writes them: a get under a key of its own, and a fill under the key of the row ahead of it, the get that missed and queued it.
-fn saturation_behind(
+fn saturation_behind(samples: Samples, span: (u64, u64), rows: &[(Op, Outcome)]) -> Samples {
+    span_behind(samples, "saturation", span, rows)
+}
+
+/// `samples` with one closed span of `phase` behind what it holds, from `begin_us` to `end_us`, with a row for each operation and outcome of `rows`, as [`saturation_behind`] writes a saturation span's.
+fn span_behind(
     mut samples: Samples,
+    phase: &'static str,
     (begin_us, end_us): (u64, u64),
     rows: &[(Op, Outcome)],
 ) -> Samples {
-    samples.begin("saturation", begin_us, None).unwrap();
+    samples.begin(phase, begin_us, None).unwrap();
     let mut key = 0;
     for (at, &(op, outcome)) in rows.iter().enumerate() {
         if op != Op::Fill {
@@ -2398,6 +2407,7 @@ fn recorded(span: Option<Saturated>) -> Value {
     };
     let driven = Driven {
         saturation: span,
+        spans: Vec::new(),
         owed: Owed::plain("made"),
         rate: 3,
         restart_span_s: 120,
@@ -2505,6 +2515,7 @@ fn the_saturation_span_counts_every_row_as_completed_and_its_hit_alone_as_hits()
         hits: 1,
         refused: 2,
         failed: 1,
+        ..Counted::default()
     };
     assert_eq!((span.rows, span.length_us), (counted, 2_000));
     let stated = recorded(Some(span));
@@ -2515,6 +2526,128 @@ fn the_saturation_span_counts_every_row_as_completed_and_its_hit_alone_as_hits()
         &stated["failed"],
     );
     assert_eq!(counts, (&json!(6), &json!(1), &json!(2), &json!(1)));
+}
+
+/// The member `spans` of a run's record for the closed spans `spans` of its arm "none", with `saturation` as its saturation span.
+fn spans_recorded(spans: Vec<Phased>, saturation: Option<Saturated>) -> (Value, Value) {
+    let ended = Ended {
+        exit: 0,
+        measures: Vec::new(),
+        record: json!({"kind": "made"}),
+    };
+    let driven = Driven {
+        saturation,
+        spans,
+        owed: Owed::plain("made"),
+        rate: 3,
+        restart_span_s: 120,
+        install_run: 16,
+    };
+    let record = amended(ended, None, None, driven).record;
+    (record["spans"].clone(), record["saturation"].clone())
+}
+
+/// `RECORD` states under `spans` each closed span of the arm "none" with the refused and the failed gets and the refused and the failed fills of its own rows. The steady span here holds a hit, a refused get, a failed get and three gets that missed, whose fills were refused, failed and acknowledged; the saturation span behind it holds two hits. The steady's entry states one of each of the four counts and the saturation's none of them, so a rule that reads a span's refused and failed requests reads them of that span alone. Samples that closed no span state an empty list.
+#[test]
+fn the_record_s_spans_state_each_closed_span_s_refused_and_failed_gets_and_fills() {
+    let steady = [
+        (Op::Get, Outcome::Hit),
+        (Op::Get, Outcome::Refused),
+        (Op::Get, Outcome::Error),
+        (Op::Get, Outcome::Miss),
+        (Op::Fill, Outcome::Refused),
+        (Op::Get, Outcome::Miss),
+        (Op::Fill, Outcome::Error),
+        (Op::Get, Outcome::Miss),
+        (Op::Fill, Outcome::Acked),
+    ];
+    let hits = [(Op::Get, Outcome::Hit), (Op::Get, Outcome::Hit)];
+    let samples = Samples::bounded(FILE_LIMIT);
+    let samples = span_behind(samples, "steady", (1_000, 4_000), &steady);
+    let samples = saturation_behind(samples, (7_000, 9_000), &hits);
+    let spans = phased(&samples);
+    let counted = Counted {
+        completed: 9,
+        hits: 1,
+        refused: 1,
+        failed: 1,
+        fills_refused: 1,
+        fills_failed: 1,
+    };
+    let closed = [
+        Phased {
+            phase: "steady",
+            length_us: 3_000,
+            rows: counted,
+        },
+        Phased {
+            phase: "saturation",
+            length_us: 2_000,
+            rows: Counted {
+                completed: 2,
+                hits: 2,
+                ..Counted::default()
+            },
+        },
+    ];
+    assert_eq!(spans, closed);
+    let (stated, _) = spans_recorded(spans, None);
+    let expected = json!([
+        {
+            "phase": "steady", "length_us": 3_000, "completed": 9, "hits": 1, "refused": 1,
+            "failed": 1, "fills_refused": 1, "fills_failed": 1,
+        },
+        {
+            "phase": "saturation", "length_us": 2_000, "completed": 2, "hits": 2, "refused": 0,
+            "failed": 0, "fills_refused": 0, "fills_failed": 0,
+        },
+    ]);
+    assert_eq!(stated, expected);
+
+    let mut open = Samples::bounded(FILE_LIMIT);
+    assert_eq!(phased(&open), Vec::new(), "samples with no span");
+    open.begin("steady", 1_000, None).unwrap();
+    assert_eq!(phased(&open), Vec::new(), "a span that did not close");
+    let (stated, saturation) = spans_recorded(phased(&open), None);
+    assert_eq!((stated, saturation), (json!([]), Value::Null));
+}
+
+/// The entry of `spans` for the saturation phase states the four counts and the length that `saturation` states: both are read from the same rows of the five phases' samples. The spans of a whole run stand in the phases' order, each with the length of its two readings, and the load and the refill count no get, since the samples hold none of theirs.
+#[test]
+fn the_saturation_span_s_entry_of_spans_states_the_counts_that_saturation_states() {
+    let none = five(&Dir::new());
+    let spans = phased(&none.samples);
+    let phases: Vec<&str> = spans.iter().map(|span| span.phase).collect();
+    assert_eq!(
+        phases,
+        ["load", "steady", "saturation", "restart", "refill"]
+    );
+    for span in &spans {
+        let read = none.samples.spanned(span.phase).expect("a closed span");
+        assert_eq!(
+            span.length_us,
+            read.end_us - read.begin_us,
+            "{}",
+            span.phase
+        );
+        let fills_alone = ["load", "refill"].contains(&span.phase);
+        assert!(span.rows.completed > 0, "{}", span.phase);
+        if span.phase != "restart" {
+            assert_eq!(span.rows.hits == 0, fills_alone, "{}", span.phase);
+        }
+    }
+    let saturation = saturated(&none.samples, |_, _| None).expect("a closed saturation span");
+    assert_eq!(
+        (spans[2].rows, spans[2].length_us),
+        (saturation.rows, saturation.length_us)
+    );
+    let (stated, span) = spans_recorded(spans, Some(saturation));
+    for member in ["completed", "hits", "refused", "failed", "length_us"] {
+        assert_eq!(stated[2][member], span[member], "{member}");
+        assert!(span[member].is_u64(), "{member}: {span}");
+    }
+    assert_eq!(stated[2]["phase"], "saturation");
+    assert_eq!(stated.as_array().map(Vec::len), Some(5));
 }
 
 /// A refusal ahead of the bind leaves the standing the cell's own refusal of an unread manifest leaves at the same step.
@@ -2666,6 +2799,7 @@ fn a_state_name_that_leads_elsewhere_ahead_of_the_capture_judge_starts_no_judge_
         rate: 3,
         restart_span_s: 120,
         saturation: None,
+        spans: &[],
         seal: &Pinned::of,
     };
     let released = Ok("ok".to_owned());
@@ -3062,6 +3196,7 @@ fn a_capture_seal_that_fails_and_a_late_capture_arm_leave_the_arm_none_s_verdict
         rate: 3,
         restart_span_s: 120,
         saturation: None,
+        spans: &[],
         seal: &seal,
     };
     let far = clock_us().unwrap() + 600_000_000;
