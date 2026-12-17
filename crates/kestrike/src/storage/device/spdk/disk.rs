@@ -114,7 +114,8 @@ pub enum SpdkAttachError {
     /// A timeout threshold or the depth is zero.
     Config,
     Authority(AdmissionError),
-    /// CTRATT bit 0 is clear, so SPDK would select the short host-ID Report format.
+    /// The device is of a kind whose ownership mechanism is NVMe reservations and its controller reports CTRATT bit 0
+    /// clear, so SPDK would select the short host-ID Report format.
     ExtendedReportUnsupported,
     /// The reservation share or Report buffer of a kind whose ownership mechanism is NVMe reservations exceeds the
     /// effective queue limits. Attach requires reservation limits for each such kind.
@@ -139,8 +140,8 @@ pub enum SpdkAttachError {
     Geometry,
     /// SPDK returned no namespace Identify data to copy.
     Capture,
-    /// SPDK could not allocate the I/O qpair.
-    Qpair,
+    /// Attach returns the acceptance record when SPDK fails to allocate the I/O qpair.
+    Qpair(Box<DeviceAcceptance>),
     /// Get Features read a host identifier other than the one the controller was connected with.
     HostIdMismatch,
     /// Get Features left the host identifier unconfirmed; `HostIdFailure` records the cause.
@@ -1144,7 +1145,9 @@ impl<'l, N: Native> SpdkDisk<'l, N> {
         qopts.__bindgen_anon_1.delay_cmd_submit = true;
         // SAFETY: the controller is connected and `qopts` holds its defaults with the sizes above.
         let qpair = unsafe { N::alloc_io_qpair(ctrlr.as_ptr(), &qopts) };
-        let qpair = NonNull::new(qpair).ok_or(SpdkAttachError::Qpair)?;
+        let Some(qpair) = NonNull::new(qpair) else {
+            return Err(SpdkAttachError::Qpair(Box::new(acceptance)));
+        };
         let slots = Slots::new(limits.depth);
         // SAFETY: the timeout argument stays allocated until detach, after which SPDK holds no pointer to it.
         unsafe {

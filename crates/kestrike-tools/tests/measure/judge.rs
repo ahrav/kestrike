@@ -15,6 +15,23 @@ fn golden_workload() -> Workload {
     Workload::read(&read(&golden("workload.json"))).expect("the made workload reads")
 }
 
+fn flushed_mixed_text() -> String {
+    let mut text = String::from_utf8(read(&golden("workload.json"))).expect("UTF-8");
+    for (from, to) in [
+        (
+            "\"large_object_bytes\": 1048576",
+            "\"large_object_bytes\": 12288",
+        ),
+        ("[4096, 1048576]", "[8192, 12288]"),
+        ("[0, 1]", "[1, 1]"),
+        ("\"raw_flush\": false", "\"raw_flush\": true"),
+    ] {
+        assert_eq!(text.matches(from).count(), 1, "{from}");
+        text = text.replacen(from, to, 1);
+    }
+    text
+}
+
 fn phase(samples: &Samples, name: PhaseName) -> &Phase {
     samples
         .phase(name)
@@ -190,29 +207,20 @@ fn the_made_fio_output_gives_the_seven_golden_raw_lines() {
 #[test]
 fn a_flushed_fio_run_of_a_mixed_split_gives_its_seven_raw_lines() {
     let scratch = Scratch::new();
-    let mut flushed = String::from_utf8(read(&golden("workload.json"))).expect("UTF-8");
-    for (from, to) in [
-        (
-            "\"large_object_bytes\": 1048576",
-            "\"large_object_bytes\": 12288",
-        ),
-        ("[4096, 1048576]", "[8192, 12288]"),
-        ("[0, 1]", "[1, 1]"),
-        ("\"raw_flush\": false", "\"raw_flush\": true"),
-    ] {
-        assert_eq!(flushed.matches(from).count(), 1, "{from}");
-        flushed = flushed.replacen(from, to, 1);
-    }
-    let workload = scratch.file("flush-mixed.json", flushed.as_bytes());
+    let workload = scratch.file("flush-mixed.json", flushed_mixed_text().as_bytes());
     let output = path("fio-flush-mixed.out");
     let run = judge(&["fio", "--workload", &workload, "--output", &output]);
     assert_eq!(run.status.code(), Some(0), "{}", stderr(&run));
     assert_eq!(run.stdout, read(&golden("raw-measures-flush-mixed.txt")));
     let job = tool(&["fio-job", "--workload", &workload]);
     assert_eq!(job.status.code(), Some(0), "{}", stderr(&job));
+    assert_eq!(job.stdout, read(&golden("job-flush-mixed.fio")));
     let job = String::from_utf8(job.stdout).expect("UTF-8");
-    assert_eq!(job.matches("bs_unaligned=1\n").count(), 4);
-    assert_eq!(job.matches("fsync=1\nend_fsync=1\n").count(), 2);
+    assert_eq!(job.matches("bs_unaligned=1\n").count(), 2);
+    assert_eq!(job.matches("\nsync=dsync\n").count(), 2);
+    assert_eq!(job.matches("\nfsync=1\nend_fsync=1\n").count(), 1);
+    assert_eq!(job.matches("group_reporting=1\n").count(), 4);
+    assert_eq!(job.matches("\n\n[").count(), 7);
 }
 
 #[test]
@@ -223,6 +231,20 @@ fn fio_job_prints_the_golden_job_file_of_the_made_workload() {
     assert_eq!(run.stdout, read(&golden("job.fio")));
     let text = String::from_utf8(run.stdout).expect("UTF-8");
     assert!(!text.contains("filename") && !text.contains("size="));
+}
+
+#[test]
+fn fio_job_prints_the_golden_job_file_of_the_ebs_workload() {
+    let sealed = package().join("../../verification/measurement/targets/workload-ebs.json");
+    let workload = sealed.to_str().expect("UTF-8");
+    let run = tool(&["fio-job", "--workload", workload]);
+    assert_eq!(run.status.code(), Some(0), "{}", stderr(&run));
+    let held = String::from_utf8(read(&golden("job-ebs.fio"))).expect("UTF-8");
+    let stamp = "description=workload_sha256=";
+    let named = held.lines().find_map(|line| line.strip_prefix(stamp));
+    let named = named.expect("a job of the golden file names a digest");
+    let expected = held.replace(named, &hexdigest(&read(&sealed)));
+    assert_eq!(String::from_utf8(run.stdout).expect("UTF-8"), expected);
 }
 
 #[test]
@@ -237,7 +259,8 @@ fn fio_job_prints_the_golden_flushed_job_file_where_raw_flush_is_true() {
     assert_eq!(run.stdout, read(&golden("job-flush.fio")));
     let plain = String::from_utf8(read(&golden("job.fio"))).expect("UTF-8");
     let with = String::from_utf8(run.stdout).expect("UTF-8");
-    assert_eq!(with.matches("fsync=1\nend_fsync=1\n").count(), 2);
+    let syncs: Vec<&str> = with.lines().filter(|line| line.contains("sync=")).collect();
+    assert_eq!(syncs, ["sync=dsync", "fsync=1", "end_fsync=1"]);
     assert_eq!(with.matches("iodepth=1\n").count(), 2);
     let digest = |text: &str| {
         let workload = Workload::read(text.as_bytes()).expect("the workload reads");
@@ -246,10 +269,118 @@ fn fio_job_prints_the_golden_flushed_job_file_where_raw_flush_is_true() {
     let stamp = format!("description=workload_sha256={}\n", digest(&flushed));
     assert_eq!(with.matches(&stamp).count(), 6);
     let unflushed = with
-        .replace("fsync=1\nend_fsync=1\n", "")
+        .replace("\nfsync=1\nend_fsync=1\n", "\n")
+        .replace("\nsync=dsync\n", "\n")
         .replacen("iodepth=1\n", "iodepth=2\n", 2)
         .replace(&digest(&flushed), &digest(&made));
     assert_eq!(unflushed, plain);
+}
+
+const RATE_KEYS: [&str; 5] = ["rate", "rate_iops", "rate_min", "ratemin", "rate_iops_min"];
+const SYNC_KEYS: [&str; 5] = [
+    "fsync",
+    "fdatasync",
+    "sync_file_range",
+    "end_fsync",
+    "fsync_on_close",
+];
+
+type Section<'a> = (&'a str, Vec<(&'a str, &'a str)>);
+
+fn sections(job_file: &str) -> Vec<Section<'_>> {
+    let mut sections = Vec::new();
+    for section in job_file.split("\n\n") {
+        let mut lines = section.lines();
+        let job = lines.next().expect("a section opens with its job's name");
+        let options = lines.map(|line| line.split_once('=').expect("an option is key=value"));
+        sections.push((job, options.collect()));
+    }
+    sections
+}
+
+fn holding<'a>(sections: &[Section<'a>], keys: &[&str]) -> Vec<&'a str> {
+    let mut jobs = Vec::new();
+    for (job, options) in sections {
+        if options.iter().any(|(key, _)| keys.contains(key)) {
+            jobs.push(*job);
+        }
+    }
+    jobs
+}
+
+fn rated_and_syncing<'a>(sections: &[Section<'a>]) -> Vec<&'a str> {
+    let syncing = holding(sections, &SYNC_KEYS);
+    let mut both = holding(sections, &RATE_KEYS);
+    both.retain(|job| syncing.contains(job));
+    both
+}
+
+#[test]
+fn no_job_of_a_flushed_job_file_holds_a_rate_together_with_an_option_that_issues_a_sync_request() {
+    let scratch = Scratch::new();
+    let made = String::from_utf8(read(&golden("workload.json"))).expect("UTF-8");
+    let flushed = made.replacen("\"raw_flush\": false", "\"raw_flush\": true", 1);
+    assert_ne!(made, flushed);
+    let one: (&[&str], &[&str]) = (&["[read]", "[read-large]", "[write]"], &["[write]"]);
+    let several: (&[&str], &[&str]) = (
+        &[
+            "[read]",
+            "[read-12288]",
+            "[read-large]",
+            "[write]",
+            "[write-12288]",
+        ],
+        &["[write]", "[write-12288]"],
+    );
+    for (name, text, (paced, written)) in [
+        ("one-size.json", flushed, one),
+        ("mixed.json", flushed_mixed_text(), several),
+    ] {
+        let workload = scratch.file(name, text.as_bytes());
+        let run = tool(&["fio-job", "--workload", &workload]);
+        assert_eq!(run.status.code(), Some(0), "{}", stderr(&run));
+        let job_file = String::from_utf8(run.stdout).expect("UTF-8");
+        let sections = sections(&job_file);
+        let both = rated_and_syncing(&sections);
+        assert!(
+            both.is_empty(),
+            "{name}: {both:?} hold a rate together with a sync option"
+        );
+        let rated = holding(&sections, &RATE_KEYS);
+        assert_eq!(rated, paced, "{name}");
+        assert_eq!(holding(&sections, &SYNC_KEYS), ["[write-rate]"], "{name}");
+        let mut opened_dsync = Vec::new();
+        for (job, options) in &sections {
+            if options.contains(&("sync", "dsync")) {
+                assert!(options.contains(&("direct", "1")), "{name}: {job}");
+                assert!(options.contains(&("iodepth", "1")), "{name}: {job}");
+                opened_dsync.push(*job);
+            }
+        }
+        assert_eq!(opened_dsync, written, "{name}");
+    }
+}
+
+#[test]
+fn a_section_that_holds_a_rate_key_and_a_sync_key_is_read_as_rated_and_syncing_by_each_key() {
+    let golden = String::from_utf8(read(&golden("job-flush.fio"))).expect("UTF-8");
+    assert!(rated_and_syncing(&sections(&golden)).is_empty());
+    let (dsync, fsync) = ("\nsync=dsync\n", "\nfsync=1\n");
+    let rates = ["rate", "rate_iops", "rate_min", "ratemin", "rate_iops_min"];
+    let syncs = [
+        "fsync",
+        "fdatasync",
+        "sync_file_range",
+        "end_fsync",
+        "fsync_on_close",
+    ];
+    for (at, keys, job) in [(fsync, rates, "[write-rate]"), (dsync, syncs, "[write]")] {
+        assert_eq!(golden.matches(at).count(), 1, "{at:?}");
+        for key in keys {
+            let added = golden.replacen(at, &format!("\n{key}=1{at}"), 1);
+            assert_eq!(rated_and_syncing(&sections(&added)), [job], "{key}");
+        }
+    }
 }
 
 #[test]
@@ -542,27 +673,31 @@ fn a_usage_fault_exits_2_and_states_the_limit_of_the_raw_figures() {
         for sentence in [
             "intended issue of an operation that starts late",
             "holds no wait for a free slot of the queue depth",
-            "refuses an output whose jobs hold another digest or none",
+            "fio reports it among a job's options and as its desc. measure-judge fio refuses an \
+             output that reports another digest or none in either place",
+            "Of a section of one job a size the output reports the digest of the first job, as \
+             desc, and of the last, among its options.",
             "write at requests_per_second times rates.miss_share",
             "its rate plus 1 percent and its slack",
-            "The slack is two largest blocks for a byte rate over a split",
-            "a count of syncs outside its count of writes less one",
+            "The slack is two blocks of each size for a section of one job a size",
+            "under raw_flush, a write-rate job that reports a count of syncs outside its count of \
+             writes less one up to that count",
             "writes + floor(bytes / (span - least + 1)) syncs",
             "a section runs below its cap where the device is slower",
             "counted up to its seconds plus 1 ms",
             "whose job_runtime is below its seconds less 1 ms",
             "a timed side whose bytes do not fit its",
             "truncates the file it is given under --output. Each job of JOBFILE holds",
-            "the four split sections of the job file hold bs_unaligned=1, and fio writes the line \
+            "read-rate and write-rate hold bs_unaligned=1, and fio writes the line \
              'fio: bs_unaligned may not work with raw io' into that file once for each of them, \
              ahead of the JSON",
-            "measure-judge fio reads past exactly those four lines, or past none, and refuses any \
+            "measure-judge fio reads past exactly those two lines, or past none, and refuses any \
              other text ahead of the JSON",
             "DEVICE and every directory of its path exist before fio starts: fio makes the missing \
              directories of the path, with mode 0700 less the bits that the process's umask \
              clears, before it fails on an absent file, and no option of the job file prevents \
              that.",
-            "hold randseed=137, so a pass that begins again continues the draw",
+            "holds randseed=137, so a pass that begins again continues the draw",
             "a rate job whose side holds no bandwidth sample",
             "less than its rate less 1 percent and its slack",
             "below its job_runtime by",
@@ -592,18 +727,52 @@ fn a_usage_fault_exits_2_and_states_the_limit_of_the_raw_figures() {
             "the job file makes no file at an absent path",
             "which can stand outside the same object's lat_ns.min and lat_ns.max by a histogram bucket",
             "which hold only windows in which a byte completed",
-            "both write jobs then run at depth 1",
+            "Under raw_flush every write job runs at depth 1.",
+            "Each job of write, the rated section, holds sync=dsync: fio opens DEVICE with \
+             O_DSYNC, so each write completes once the storage behind DEVICE has reported its \
+             data durable, and raw-write-p99 holds the write up to that completion.",
+            "What that asks of a block device follows its write cache: a write marked forced unit \
+             access, a cache flush behind the write, or the write alone.",
+            "fio's output holds no sync and no count of flushes for write: measure-judge fio holds \
+             the section to sync=dsync among the options that fio reports for it and to no sync, \
+             and reads no figure of a flush.",
+            "write-rate, which holds no rate, holds fsync=1 and end_fsync=1: fio issues a sync \
+             behind each write and reports it on the job's sync side, where its lat_ns counts \
+             from the submission of the write before it, and raw-write-rate holds the write and \
+             its sync.",
             "offsets past that take a smaller size of the split",
-            "The write sections are paced in bytes, so the sizes that a pass's end forces can raise \
-             their request rate above the stated cap, by at most the 1 in 100 writes that the fit \
-             check admits.",
+            "fio holds a job of one size to the length of DEVICE alone, so fio-job and \
+             measure-judge fio refuse a split of several sizes in which the write job of a size \
+             that leaves a remainder of the span could move more than a pass's whole blocks in \
+             seconds * 1000 + 1 ms, the time in which fio issues the job's requests, at its rate \
+             plus 1 percent and two blocks; no write of such a job then ends past the span while \
+             fio paces the job.",
+            "fio 3.32 handles SIGUSR1, its status signal, and runs on: the signal ends the sleep \
+             that paces a job, and fio issues the job's next request ahead of its due time, so \
+             SIGUSR1 sent again and again lets such a job write the block that ends past the span \
+             of a longer DEVICE. measure-judge fio-run starts fio with SIGUSR1 blocked; fio \
+             changes no signal mask and its jobs inherit it, so the signal stays pending. A run \
+             by hand starts fio with SIGUSR1 blocked as well, as in env --block-signal=USR1 fio \
+             ... with the env of GNU coreutils 8.31 or later, or receives no SIGUSR1. SIGINT, \
+             SIGTERM and SIGQUIT stay open: each ends the run, and a job that ends issues no \
+             request. The C library's own signals are outside the mask: glibc unblocks its \
+             signals 32 and 33 where fio starts its first thread and handles 33, and a signal 33 \
+             from another process ends a pacing sleep as SIGUSR1 does. No status request sends \
+             it; during a run no process sends fio or its jobs a signal other than one that ends \
+             the run.",
+            "One job's limit is seconds * 1000 + 1 ms with its driven side's longest request \
+             (lat_ns.max), for write-rate under raw_flush the sync's longest latency as well, and \
+             1 percent of its seconds.",
             "a split block above 1/1024 of the span",
             "could hold more than 1 in 100 of a size the span's end forced",
             "a span above 2^63 - 1 bytes, the largest size fio reads, and a block above 2,147,418,112 bytes",
             "one block for a byte rate over one size, and one request for a rate in requests",
             "The under-rate bound refuses nothing where rate times seconds is below its slack",
-            "(lat_ns.max, with the sync's under raw_flush) and 1 percent of its seconds",
-            "a timed side whose runtime is 0, above its job_runtime plus 1 ms",
+            "or above one job's limit less 1 ms, or whose side's runtime is above one job's limit;",
+            "a timed side whose runtime is 0, and the side of a section's one job whose runtime \
+             is above its job_runtime plus 1 ms",
+            "a timed job whose driven side, or the sync side of write-rate under raw_flush, \
+             reports a lat_ns whose min is above its max",
             "a side that reports a short or dropped transfer, or whose undriven side reports a request",
             "a prefill whose requests do not give the span in 1 MiB blocks",
             "a timed job whose driven side moved no request",
@@ -626,7 +795,8 @@ fn a_usage_fault_exits_2_and_states_the_limit_of_the_raw_figures() {
              inside that bound with three members of the summary changed; the check does not \
              authenticate an output",
             "its fio version reads exactly fio-3.32",
-            "plus 1 ns a sample for the rounding of the mean, or above 0 where N is 0",
+            "plus 1 ns a sample for the rounding of the mean, or whose min, mean or max is above 0 \
+             where N is 0",
             "lat_ns.mean is read in the six decimals that fio prints",
             "whose undriven side reports a request or a latency sample",
             "a completion of 0 bytes is not told from fio's totals",
@@ -688,20 +858,73 @@ fn the_usage_text_states_each_byte_limit() {
 }
 
 #[test]
-fn the_usage_text_states_byte_pacing_for_every_rated_section_with_a_size_split() {
+fn the_usage_text_states_one_job_a_size_for_every_rated_section_of_several_sizes() {
     let run = judge(&[]);
     assert_eq!(run.status.code(), Some(2));
     let text = stderr(&run);
     let flat = text.split_whitespace().collect::<Vec<&str>>().join(" ");
     let cap = "each cap rounded up to at least one request a second; a section runs below its cap \
                where the device is slower.";
-    let paced = "Every rated section with a size split, read and write, is paced in bytes, at its \
-                 request cap times the split's weighted mean size rounded up, so the cap is a \
-                 nominal request rate: the sizes drawn, the rounding and the device decide any one \
-                 second's requests.";
-    let behind = format!("{cap} {paced} read-rate and write-rate run with no cap.");
+    let paced = "A rated section, read or write, of a split of several sizes is one job for each \
+                 size: the job holds bs, the size, and rate, the section's request cap times the \
+                 size's percent of the split in bytes a second, rounded up. fio paces a job of \
+                 one size at rate / bs requests a second, so the section issues each size at its \
+                 share of the cap.";
+    let behind = format!("{cap} {paced}");
     assert_eq!(flat.matches(paced).count(), 1, "{paced}: {text}");
     assert_eq!(flat.matches(&behind).count(), 1, "{behind}: {text}");
+    let depth = "each of its jobs holds group_reporting=1 and the section's depth, so a section of \
+                 K sizes can hold K times that depth in flight, and under raw_flush K writes at \
+                 once.";
+    assert_eq!(flat.matches(depth).count(), 1, "{depth}: {text}");
+    let merged = "fio reports such a section as one entry: the totals and the merged latency \
+                  percentiles of its jobs, a job_runtime that is the sum of their run times, a \
+                  side's runtime that is the longest of theirs, the description of the first job \
+                  as desc, and the options of the last job. measure-judge fio holds that desc and \
+                  those options; the options of the section's other jobs are not in the output.";
+    assert_eq!(flat.matches(merged).count(), 1, "{merged}: {text}");
+    let rest = "A rated section of a split of one size is one job, paced in bytes at its request \
+                cap times that size. measure-judge fio holds a rated section's requests to its \
+                request cap by a rule below. read-rate and write-rate run with no cap, one job \
+                each, which draws its sizes by the split.";
+    assert_eq!(flat.matches(rest).count(), 1, "{rest}: {text}");
+    let window = "For the rules below a section's run time is its job_runtime where the section \
+                  is one job. For a section of one job a size, of K jobs, it is job_runtime - (K \
+                  - 1) * (seconds * 1000 - 1) ms, the most one of the jobs ran where each other \
+                  job ran its seconds less 1 ms. A section's window is its run time, counted up \
+                  to its seconds plus 1 ms.";
+    assert_eq!(flat.matches(window).count(), 1, "{window}: {text}");
+    let rated = "- a rated section that moved more than its rate plus 1 percent and its slack over \
+                 its window, and one that moved less than its rate less 1 percent and its slack \
+                 over its seconds.";
+    assert_eq!(flat.matches(rated).count(), 1, "{rated}: {text}");
+    let held = "- a section paced in bytes whose requests (total_ios) are above its request cap \
+                plus 1 percent and its slack over its window, or below its request cap less 1 \
+                percent and its slack over its seconds. \
+                That slack is two requests for each size of a section of one job a size and one \
+                request for one size. The rule holds a section's total: no single second's \
+                requests and no single size's;";
+    assert_eq!(flat.matches(held).count(), 1, "{held}: {text}");
+    let summed = "- a section of one job a size, of K jobs, whose job_runtime is below K * \
+                  (seconds * 1000 - 1) ms, or above K * (one job's limit - 1 ms); one whose \
+                  side's runtime is above its run time plus 1 ms, or above one job's limit; and \
+                  one whose job_runtime is above K times the sum of that runtime and 1 percent of \
+                  its seconds;";
+    assert_eq!(flat.matches(summed).count(), 1, "{summed}: {text}");
+    let single = "- a timed job that is its section's one job whose job_runtime is below its \
+                  seconds less 1 ms, or above one job's limit less 1 ms, or whose side's runtime \
+                  is above one job's limit;";
+    assert_eq!(flat.matches(single).count(), 1, "{single}: {text}");
+    let flushed = "Each job of write, the rated section, holds sync=dsync: fio opens DEVICE with \
+                   O_DSYNC,";
+    assert_eq!(flat.matches(flushed).count(), 1, "{flushed}: {text}");
+    let unsynced = "measure-judge fio holds the section to sync=dsync among the options that fio \
+                    reports for it and to no sync, and reads no figure of a flush.";
+    assert_eq!(flat.matches(unsynced).count(), 1, "{unsynced}: {text}");
+    let synced = "- under raw_flush, a write-rate job that reports a count of syncs outside its \
+                  count of writes less one up to that count, or a count of sync latency samples \
+                  other than its syncs.";
+    assert_eq!(flat.matches(synced).count(), 1, "{synced}: {text}");
 }
 
 const FIO_RUN_USAGE: &str = "measure-judge fio-run collects an output that a targets file can take. In order, it reads \
@@ -734,15 +957,31 @@ const FIO_RUN_USAGE: &str = "measure-judge fio-run collects an output that a tar
     the run where one of them is not synced, and makes --job with the fio-job text, --output \
     empty and the .part name, each by an exclusive create at mode 0644, which the kernel reduces \
     by the process's umask or, in a directory with a default ACL, sets from 0644 and that ACL in \
-    the umask's place; starts --fio, an absolute path, with exactly the arguments of the command \
-    above, standard input null and its standard output on the tool's standard error, and waits \
-    for its exit with no timeout and no retry, so a caller bounds the run; reads the identity of \
+    the umask's place; starts /usr/bin/env --block-signal=USR1 with --fio, an absolute path \
+    that holds no '=', and exactly the arguments of the command above behind it, so that fio \
+    starts with SIGUSR1 blocked, standard input null and its standard output on the tool's \
+    standard error, and waits for its exit with no timeout and no retry, so a caller bounds the \
+    run; /usr/bin/env is the env of GNU coreutils 8.31 or later: it exits 125 where it fails \
+    itself, as an env that does not take the option does, and fio-run reports that as fio's \
+    status; reads the identity of \
     --device again and requires the first, holding the first descriptor open from the first read \
     to the second; requires that --output still names the file it made, which fio truncates and \
     writes, refuses it empty, syncs it and its directory and reads it under its 16 MiB bound \
     through the descriptor of its create; and writes the receipt whole, syncs it and its \
     directory and exits 0. --job and --output stand with ./ ahead of them or as absolute paths, \
-    and --device, --fio, --job and --output are UTF-8. The mount list is read twice, ahead of \
+    and --device, --fio, --job and --output are UTF-8. env starts --fio through execvp, which \
+    hands a file that the kernel refuses with ENOEXEC to /bin/sh, so ahead of its creates \
+    fio-run refuses a --fio that is absent or no regular file, reads up to the first 256 bytes \
+    of the file and refuses one whose first line is neither the ELF magic nor a #! line with an \
+    interpreter's name. The name starts at the first byte behind #! that is no space or tab \
+    and stands ahead of a line feed or a NUL, and a file of 256 bytes or more with neither in \
+    its first 256, the kernel's bound, holds a space or a tab behind the name's start. A --fio \
+    whose open for reading fails with EACCES is started unread: /bin/sh runs with fio-run's \
+    rights and cannot read that file either. The check reads those bytes alone and takes a file \
+    that the kernel refuses \
+    with ENOEXEC for a cause outside them, such as a script whose #! line names an interpreter \
+    that is itself a text file with no #! line, or a text file that opens with the ELF magic, \
+    which some shells run. The mount list is read twice, ahead of \
     the creates: a procfs mounted behind those reads is not seen, nor a name that names another \
     file in fio through a file system of another type. On kernels before 5.8 a mount removed \
     during one read can hide the next row, and two equal reads narrow that and do not close it, \
@@ -873,9 +1112,11 @@ fn the_usage_text_states_fio_run_the_receipt_and_its_admission() {
          type and file type through that descriptor; refuses a block device that holds fewer \
          bytes than the span, read by a seek to its end through that descriptor; takes DEVICE \
          from the path by the colon rule above and holds it to the rules of form above;",
-        "starts --fio, an absolute path, with exactly the arguments of the command above, \
-         standard input null and its standard output on the tool's standard error, and waits \
-         for its exit with no timeout and no retry, so a caller bounds the run; reads the \
+        "starts /usr/bin/env --block-signal=USR1 with --fio, an absolute path that holds no '=', \
+         and exactly the arguments of the command above behind it, so that fio starts with \
+         SIGUSR1 blocked, standard input null and its standard output on the tool's standard \
+         error, and waits for its exit with no timeout and no retry, so a caller bounds the run;",
+        "and fio-run reports that as fio's status; reads the \
          identity of --device again and requires the first,",
         "and writes the receipt whole, syncs it and its directory and exits 0.",
         "and the length, which the prefill extends for a short regular file, is no part of the \
@@ -2150,6 +2391,186 @@ fn an_output_whose_earlier_section_inherited_another_file_meets_no_targets_file(
 }
 
 #[test]
+fn fio_run_refuses_an_executable_text_file_with_no_interpreter_line_and_writes_no_receipt() {
+    let scratch = Scratch::new();
+    let dir = scratch.0.clone();
+    let device = scratch.sparse("a.img", SPAN);
+    let body = STAND_IN
+        .strip_prefix("#!/bin/sh\n")
+        .expect("the stand-in opens with its interpreter line");
+    let script = stand_in(&dir);
+    let neither = "the file opens with neither the ELF magic nor \"#!\"";
+    let unnamed = "the file's \"#!\" line names no interpreter whole in its first 256 bytes";
+    let blanks = format!("#!{}\0\n", " ".repeat(253));
+    for (name, first, reason) in [
+        ("text", "", neither),
+        ("bare", "#!\n", unnamed),
+        ("blanks", &blanks, unnamed),
+    ] {
+        let fio = dir.join(format!("{name}-fio"));
+        crate::stand_in::executable(&fio, &format!("{first}{body}"));
+        let fio = fio.to_str().expect("UTF-8");
+        let report = named_output(&device);
+        scratch.file(&format!("{name}.json.report"), report.as_bytes());
+        let run = collected(&dir, fio, &device, name);
+        assert_eq!(run.status.code(), Some(1), "{name}: {}", stderr(&run));
+        assert!(run.stdout.is_empty(), "{name}");
+        let refusal = format!("--fio {fio:?}: {reason}");
+        assert!(stderr(&run).contains(&refusal), "{name}: {}", stderr(&run));
+        unmade(&dir, name);
+    }
+    let report = named_output(&device);
+    scratch.file("script.json.report", report.as_bytes());
+    let run = collected(&dir, &script, &device, "script");
+    let shown = stderr(&run);
+    assert_eq!(run.status.code(), Some(0), "the same body: {shown}");
+    bound(&dir, &script, &device, "script");
+}
+
+#[test]
+fn a_fio_is_taken_where_it_opens_with_the_elf_magic_or_a_line_that_names_an_interpreter() {
+    use kestrike_tools::tools::measure_judge::kernel_form;
+    let scratch = Scratch::new();
+    let dir = scratch.0.clone();
+    let neither = "the file opens with neither the ELF magic nor \"#!\"";
+    let unnamed = "the file's \"#!\" line names no interpreter whole in its first 256 bytes";
+    let long = |name: usize, behind: &str| format!("#!/{}{behind}", "a".repeat(name));
+    let blanks = format!("#!{}/bin/sh\n", " ".repeat(254));
+    let blanks_to_a_nul = format!("#!{}\0", " ".repeat(253));
+    let heads: [(&str, Vec<u8>, Option<&str>); 31] = [
+        ("elf", b"\x7fELF".to_vec(), None),
+        ("elf-longer", b"\x7fELF\x02\x01\x01".to_vec(), None),
+        ("script", b"#!/bin/sh\n".to_vec(), None),
+        ("script-unended", b"#!/bin/sh".to_vec(), None),
+        ("script-blanks", b"#! \t /bin/sh -e\n".to_vec(), None),
+        ("script-one-byte", b"#!a".to_vec(), None),
+        ("line-of-256", long(252, "\n").into_bytes(), None),
+        (
+            "cut-behind-a-blank",
+            long(100, " -e ").repeat(4).into_bytes(),
+            None,
+        ),
+        ("unended-of-255", long(252, "").into_bytes(), None),
+        ("name-to-a-nul", b"#!/bin/sh\0\n".to_vec(), None),
+        (
+            "name-to-a-nul-in-byte-256",
+            long(252, "\0").into_bytes(),
+            None,
+        ),
+        ("bare", b"#!".to_vec(), Some(unnamed)),
+        ("bare-line", b"#!\n/bin/sh\n".to_vec(), Some(unnamed)),
+        ("blank-line", b"#! \t \n/bin/sh\n".to_vec(), Some(unnamed)),
+        ("blanks-alone", b"#! \t ".to_vec(), Some(unnamed)),
+        ("blanks-to-the-bound", blanks.into_bytes(), Some(unnamed)),
+        (
+            "blanks-to-a-nul-in-byte-256",
+            blanks_to_a_nul.into_bytes(),
+            Some(unnamed),
+        ),
+        ("nul-first", b"#!\0/bin/sh\n".to_vec(), Some(unnamed)),
+        (
+            "blanks-to-a-nul",
+            b"#! \t \0/bin/sh\n".to_vec(),
+            Some(unnamed),
+        ),
+        ("nul-alone", b"#!\0".to_vec(), Some(unnamed)),
+        ("unended-of-256", long(253, "").into_bytes(), Some(unnamed)),
+        ("cut-name", long(254, "").into_bytes(), Some(unnamed)),
+        ("cut-long-name", long(400, "\n").into_bytes(), Some(unnamed)),
+        ("empty", Vec::new(), Some(neither)),
+        ("hash", b"#".to_vec(), Some(neither)),
+        ("elf-short", b"\x7fEL".to_vec(), Some(neither)),
+        ("elf-case", b"\x7fELf".to_vec(), Some(neither)),
+        ("elf-behind", b"ELF\x7f".to_vec(), Some(neither)),
+        ("blank-first", b" #!/bin/sh\n".to_vec(), Some(neither)),
+        ("line-first", b"\n#!/bin/sh\n".to_vec(), Some(neither)),
+        ("words", b"echo ran\nexit 0\n".to_vec(), Some(neither)),
+    ];
+    for (name, head, refusal) in heads {
+        let file = scratch.file(&format!("{name}.head"), &head);
+        let expected = match refusal {
+            None => Ok(()),
+            Some(reason) => Err(format!("--fio {file:?}: {reason}")),
+        };
+        assert_eq!(kernel_form(Path::new(&file)), expected, "{name}");
+    }
+    let absent = dir.join("no-fio");
+    let refusal = kernel_form(&absent).expect_err("an absent file is refused");
+    assert!(refusal.contains("No such file or directory"), "{refusal}");
+    assert_eq!(
+        kernel_form(&dir),
+        Err(format!("--fio {dir:?}: the name is of no regular file")),
+        "a directory"
+    );
+    let pipe = super::fifo(&dir, "pipe-fio");
+    let (sent, taken) = std::sync::mpsc::channel();
+    let named = pipe.clone();
+    std::thread::spawn(move || sent.send(kernel_form(&named)));
+    let refusal = taken
+        .recv_timeout(std::time::Duration::from_secs(5))
+        .expect("a FIFO with no writer is refused within five seconds");
+    assert_eq!(
+        refusal,
+        Err(format!("--fio {pipe:?}: the name is of no regular file"))
+    );
+}
+
+#[test]
+fn fio_run_starts_a_fio_that_it_cannot_read_and_no_shell_runs_a_text_file_that_it_cannot_read() {
+    use kestrike_tools::tools::measure_judge::kernel_form;
+    let scratch = Scratch::new();
+    let dir = scratch.0.clone();
+    let device = scratch.sparse("a.img", SPAN);
+    let body = STAND_IN
+        .strip_prefix("#!/bin/sh\n")
+        .expect("the stand-in opens with its interpreter line");
+    let closed = |name: &str, bytes: &[u8]| {
+        let path = dir.join(name);
+        crate::stand_in::executable_mode(&path, bytes, 0o111);
+        let unread = fs::File::open(&path).map_err(|error| error.kind()).err();
+        (path.to_str().expect("UTF-8").to_owned(), unread)
+    };
+    let absent = Some(std::io::ErrorKind::NotFound);
+    let (elf, elf_unread) = closed("true", &read(Path::new("/usr/bin/true")));
+    let run = collected(&dir, &elf, &device, "elf");
+    let shown = stderr(&run);
+    assert_eq!(run.status.code(), Some(1), "a copy of true: {shown}");
+    assert!(run.stdout.is_empty(), "a copy of true");
+    assert!(
+        shown.contains("the output is empty"),
+        "a copy of true starts, exits 0 and leaves the output empty: {shown}"
+    );
+    assert_eq!(read(&dir.join("elf.fio")), read(&golden("job.fio")));
+    assert!(read(&dir.join("elf.json")).is_empty());
+    for end in ["receipt", "receipt.part"] {
+        let gone = lookup_error(&dir.join(format!("elf.{end}")));
+        assert_eq!(gone, absent, "elf.{end}");
+    }
+    assert_eq!(kernel_form(Path::new(&elf)), Ok(()), "a copy of true");
+    let (text, text_unread) = closed("text-fio", body.as_bytes());
+    let denied = Some(std::io::ErrorKind::PermissionDenied);
+    if elf_unread != denied || text_unread != denied {
+        println!("skip: this process opens a file of mode 0111 for reading");
+        return;
+    }
+    assert_eq!(kernel_form(Path::new(&text)), Ok(()), "a text file");
+    let report = named_output(&device);
+    scratch.file("text.json.report", report.as_bytes());
+    let run = collected(&dir, &text, &device, "text");
+    let shown = stderr(&run);
+    assert_eq!(run.status.code(), Some(1), "a text file: {shown}");
+    assert!(run.stdout.is_empty(), "a text file");
+    assert!(
+        shown.contains("fio ended with exit status: "),
+        "a text file is started and no shell reads it: {shown}"
+    );
+    for end in ["json.starts", "json.args", "receipt", "receipt.part"] {
+        let gone = lookup_error(&dir.join(format!("text.{end}")));
+        assert_eq!(gone, absent, "text.{end}");
+    }
+}
+
+#[test]
 fn fio_run_leaves_no_receipt_where_fio_fails_or_a_step_is_refused() {
     let scratch = Scratch::new();
     let dir = scratch.0.clone();
@@ -2179,8 +2600,19 @@ fn fio_run_leaves_no_receipt_where_fio_fails_or_a_step_is_refused() {
     no_receipt(
         "unstarted",
         &collected(&dir, &unstarted, &device, "unstarted"),
-        "does not start",
+        "No such file or directory",
     );
+    unmade(&dir, "unstarted");
+    let assigned = dir.join("a=b").to_str().expect("UTF-8").to_owned();
+    no_receipt(
+        "assigned",
+        &collected(&dir, &assigned, &device, "assigned"),
+        "is no absolute path with no '=', which /usr/bin/env takes as the program",
+    );
+    for made in ["assigned.fio", "assigned.json", "assigned.receipt.part"] {
+        let gone = lookup_error(&dir.join(made));
+        assert_eq!(gone, Some(std::io::ErrorKind::NotFound), "{made}");
+    }
     let run = collected(&dir, &fio, &device, "failed");
     no_receipt("failed", &run, "fio ended with exit status: 3");
     let report = named_output(&device);
@@ -2997,19 +3429,7 @@ fn a_directory_that_takes_no_sync_refuses_the_run_ahead_of_every_create() {
 fn a_receipt_binds_an_output_behind_the_notice_lines_of_an_unaligned_split() {
     let scratch = Scratch::new();
     let made = String::from_utf8(read(&golden("workload.json"))).expect("UTF-8");
-    let mut flushed = made.clone();
-    for (from, to) in [
-        (
-            "\"large_object_bytes\": 1048576",
-            "\"large_object_bytes\": 12288",
-        ),
-        ("[4096, 1048576]", "[8192, 12288]"),
-        ("[0, 1]", "[1, 1]"),
-        ("\"raw_flush\": false", "\"raw_flush\": true"),
-    ] {
-        assert_eq!(flushed.matches(from).count(), 1, "{from}");
-        flushed = flushed.replacen(from, to, 1);
-    }
+    let flushed = flushed_mixed_text();
     let workload = scratch.file("flush-mixed.json", flushed.as_bytes());
     let job = tool(&["fio-job", "--workload", &workload]);
     assert_eq!(job.status.code(), Some(0), "{}", stderr(&job));
