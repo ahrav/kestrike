@@ -10,7 +10,7 @@ use super::super::cell::samples::{FILE_LIMIT, Samples};
 use super::pass::{Flight, GAP_S};
 use super::relay::{
     CAPTURED, Copied, Copies, NONE, SUFFIX, Saturated, Windowed, amended, capture_withheld, copies,
-    copy_of, none_withheld, record, renamed,
+    copy_of, line_value, none_withheld, record, renamed,
 };
 use super::tenure::{Captured, Counted, SHARE_PERCENT, Spanned};
 
@@ -582,6 +582,113 @@ fn the_record_states_the_recovery_figures_of_the_arm_none_s_lines_and_its_satura
         Some(&Value::Null),
         "another kind's line"
     );
+}
+
+/// The two recovery figures of a record whose arm "none" printed `first` and `refill` as the values of its two recovery lines, with what [`line_value`] gave for each.
+fn recovery(first: &str, refill: &str) -> [(Value, Result<Value, String>); 2] {
+    let line = |name: &str, value: &str| {
+        format!(
+            "MEASURE {{\"target\": \"io2.{name}\", \"value\": {value}, \"low\": 0, \"high\": 9, \"members\": {{\"warm_install_run\": 16}}}}"
+        )
+    };
+    let lines = [
+        line("first-recovered-hit", first),
+        line("refill-time", refill),
+    ];
+    let given: Vec<&str> = lines.iter().map(String::as_str).collect();
+    let record = amended(ended(0, &given), None, None, (None, 1200, 16)).record;
+    let read = |measure: &str, member: &str| {
+        let stated = record.get(member).cloned().expect("the member is stated");
+        (stated, line_value(&lines, "io2", (measure, member)))
+    };
+    [
+        read("first-recovered-hit", "first_recovered_hit"),
+        read("refill-time", "refill_time"),
+    ]
+}
+
+/// A recovery figure is stated as the number it is where that number restates the judge's token: `60.000000` is the number 60, its trailing zeros and its bare point dropped, a decimal of six places is the number of the same six places, and an integer is that integer, to the last of 64 bits.
+#[test]
+fn a_recovery_figure_whose_number_restates_the_judge_s_token_is_stated_as_that_number() {
+    let stated = |first: &str, refill: &str| {
+        let [first, refill] = recovery(first, refill);
+        assert_eq!(
+            first.1.as_ref(),
+            Ok(&first.0),
+            "the record states the figure"
+        );
+        assert_eq!(
+            refill.1.as_ref(),
+            Ok(&refill.0),
+            "the record states the figure"
+        );
+        (first.0, refill.0)
+    };
+    let (first, refill) = stated("60.000000", "412.500000");
+    assert_eq!((first.as_f64(), refill.as_f64()), (Some(60.0), Some(412.5)));
+    assert_eq!(first.to_string(), "60.0", "the number 60, as a decimal");
+    let (first, refill) = stated("60.250001", "0.000001");
+    assert_eq!(first.to_string(), "60.250001", "six places");
+    assert_eq!(refill.as_f64(), Some(0.000_001), "six places");
+    let (first, refill) = stated("123456789012345.250000", "0.000000");
+    assert_eq!(
+        first.to_string(),
+        "123456789012345.25",
+        "seventeen digits a double holds"
+    );
+    assert_eq!(refill.as_f64(), Some(0.0));
+    let (first, refill) = stated("3", "18446744073709551615");
+    assert_eq!(
+        (first, refill),
+        (json!(3), json!(u64::MAX)),
+        "an integer by its digits"
+    );
+}
+
+/// A recovery figure of twenty significant digits, which a double rounds, is refused by its member's name: the record states null for it and no rounded figure, and the other member's figure stands.
+#[test]
+fn a_recovery_figure_of_twenty_significant_digits_is_refused_by_its_member_s_name() {
+    for long in ["60.123456789012345678", "12345678901234567890.5"] {
+        let [first, refill] = recovery(long, "412.5");
+        assert_eq!(first.0, Value::Null, "no rounded figure of {long}");
+        let refusal = first.1.expect_err("a figure a double rounds");
+        assert!(
+            refusal.starts_with("first_recovered_hit: ") && refusal.contains(long),
+            "{refusal}"
+        );
+        assert_eq!(refill, (json!(412.5), Ok(json!(412.5))), "the other member");
+    }
+    let [first, refill] = recovery("60.25", "0.1000000000000000055511151231257827");
+    assert_eq!(first, (json!(60.25), Ok(json!(60.25))));
+    assert_eq!(refill.0, Value::Null, "the digits of a double's own value");
+    let refusal = refill.1.expect_err("more digits than the shortest decimal");
+    assert!(refusal.starts_with("refill_time: "), "{refusal}");
+}
+
+/// A recovery figure with an exponent or a sign is refused by its member's name, also where a double holds its value exactly, and so is a figure that is no number: the record states null for each.
+#[test]
+fn a_recovery_figure_with_an_exponent_is_refused_by_its_member_s_name() {
+    for token in [
+        "4.125e2",
+        "4125E-1",
+        "6e1",
+        "-412.5",
+        "\"412.5\"",
+        "[412.5]",
+    ] {
+        let [first, refill] = recovery("60.25", token);
+        assert_eq!(first, (json!(60.25), Ok(json!(60.25))), "the other member");
+        assert_eq!(refill.0, Value::Null, "no figure of {token}");
+        let refusal = refill.1.expect_err("no plain decimal");
+        assert!(refusal.starts_with("refill_time: "), "{token}: {refusal}");
+    }
+    let [first, refill] = recovery("null", "412.5");
+    assert_eq!(
+        first,
+        (Value::Null, Ok(Value::Null)),
+        "a line with no figure"
+    );
+    assert_eq!(refill, (json!(412.5), Ok(json!(412.5))));
 }
 
 /// A capture span's member of `RECORD` states every row the span sampled as `completed` and, of them, the gets answered with a hit, refused and failed as `hits`, `refused` and `failed`. The span here holds a hit, a miss with the fill it queues, two gets that were refused and one that failed, counted as the tenure's timed loop counts each row it hands over: `completed` counts all six and `hits` one. In a run the tenure cuts a capture span at its first miss, so the miss and its fill stand here for the count's rule and for no row of a span that closed.
