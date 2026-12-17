@@ -2,26 +2,36 @@
 
 use std::cell::{Cell, RefCell};
 use std::io::Write;
+use std::num::NonZeroUsize;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
 use super::super::cell::binding::{self, OwnerLock};
 use super::super::cell::device::Sessions;
-use super::super::cell::ops::{Class, Op, Outcome, Request, content};
-use super::super::cell::owner::{Cut, OpenRecord, Opened, OwnerFile, Shape, admit_store};
+use super::super::cell::ops::{Class, Local, Op, Outcome, Request, content};
+use super::super::cell::owner::{
+    CellRig, Cut, OpenRecord, Opened, OwnerFile, Refused, Shape, Storages, admit_store, clean_stop,
+    open,
+};
 use super::super::cell::pattern::Pattern;
 use super::super::cell::phases::{Plan, five_phases};
 use super::super::cell::samples::FILE_LIMIT;
+use super::super::cell::shape::Planner;
 use super::super::cell::sim::Sim;
 use super::super::cell::state;
 use super::super::cell::tape::Tape;
-use super::super::cell::timed::Sample;
+use super::super::cell::timed::{self, Bounds, Ends, Mode, Sample};
+pub(super) use super::super::io2::tenure_tests::{Entry, entries};
+use super::super::io2::tenure_tests::{furnished, names};
 use super::requests::{Batch, REFUSED, Row, fills, hits};
 use super::run::{Bench, Ran, Runner, Stretch, held_form, refused, sent, served};
 use super::sums::Room;
 use crate::storage::device::sim::{Captured, Media, SimControl};
 use crate::storage::owner_fixture::TestPlatform;
-use crate::storage::{BufferArena, Crc32c, DeviceRange, Operation};
+use crate::storage::warm_cycle::{Patience, Rig, RigVolume};
+use crate::storage::{
+    BufferArena, Crc32c, DeviceRange, Operation, ReadEvent, ServingAuthority, Storage,
+};
 
 /// A state directory of the case's own, removed with its entries when the case ends. Its path is absolute whatever the temporary directory's is, as the owner's zeroing and open ask of a state directory.
 pub(super) struct Scratch(PathBuf);
@@ -119,7 +129,6 @@ pub(super) fn batch(row: Row, seed: u64, (fills, hits): (u64, u64), concurrency:
     Batch {
         row,
         pattern,
-        fills,
         hits,
         shape,
         limit_us: u64::MAX,
@@ -158,10 +167,12 @@ fn work_of(row: Row, seed: u64, counts: (u64, u64), concurrency: u32) -> String 
 fn expected(batch: &Batch) -> String {
     let crc = Crc32c::detect();
     let keys: Vec<u64> = match batch.row {
-        Row::Fill => (0..batch.fills).collect(),
+        Row::Fill => (0..batch.pattern.keys).collect(),
         Row::Hit => {
             let mut draws = crate::storage::seeded::SplitMix64::new(batch.pattern.seed);
-            (0..batch.hits).map(|_| draws.below(batch.fills)).collect()
+            (0..batch.hits)
+                .map(|_| draws.below(batch.pattern.keys))
+                .collect()
         }
     };
     let mut digest = crc.start();
@@ -221,8 +232,8 @@ fn a_work_digest_whose_first_digit_is_0_is_printed_in_eight_digits() {
 #[test]
 fn the_fills_are_the_keys_in_order_and_the_hits_are_the_seed_s_draws_of_filled_keys() {
     let batch = batch(Row::Hit, 11, (24, 500), 8);
-    let filled = fills(&batch.pattern, batch.fills).unwrap();
-    let read = hits(&batch.pattern, batch.fills, batch.hits).unwrap();
+    let filled = fills(&batch.pattern, batch.pattern.keys).unwrap();
+    let read = hits(&batch.pattern, batch.pattern.keys, batch.hits).unwrap();
     let mut draws = crate::storage::seeded::SplitMix64::new(11);
     let drawn: Vec<u64> = (0..500).map(|_| draws.below(24)).collect();
     for (rows, op, keys) in [
@@ -268,12 +279,12 @@ fn in_flight(control: &SimControl) -> impl Iterator<Item = usize> {
     })
 }
 
-/// The sessions of the drivers a rig has taken back, in order, with the most commands each held undelivered at once, and the control of the driver that stands.
+/// The sessions of the drivers a rig has taken back, in order, with each one's captured events, and the control of the driver that stands.
 #[derive(Clone, Default)]
 struct Watch {
     live: Rc<RefCell<Option<SimControl>>>,
     ended: Rc<RefCell<Vec<Session>>>,
-    peaks: Rc<RefCell<Vec<usize>>>,
+    captures: Rc<RefCell<Vec<Vec<Captured>>>>,
 }
 
 impl Watch {
@@ -284,10 +295,8 @@ impl Watch {
             let ended = seen.live.replace(control.cloned());
             let session = ended.as_ref().map(accepted);
             seen.ended.borrow_mut().extend(session);
-            let peak = ended
-                .as_ref()
-                .map(|control| in_flight(control).max().unwrap_or(0));
-            seen.peaks.borrow_mut().extend(peak);
+            let events = ended.as_ref().map(|control| control.capture().events);
+            seen.captures.borrow_mut().extend(events);
         }));
         watch
     }
@@ -306,13 +315,13 @@ impl Watch {
     }
 }
 
-/// An output that notes, at each line it takes and at each flush, where the watched rig stands, and at each line how many commands the standing driver holds undelivered.
+/// An output that notes, at each line it takes and at each flush, where the watched rig stands, at each line how many commands the standing driver holds undelivered, and at each flush how many lines it has taken by then.
 struct Marked<'w> {
     watch: &'w Watch,
     text: Vec<u8>,
     places: Vec<(usize, usize)>,
     undelivered: Vec<usize>,
-    flushed: Vec<(usize, usize)>,
+    flushed: Vec<(usize, (usize, usize))>,
 }
 
 impl Write for Marked<'_> {
@@ -324,20 +333,20 @@ impl Write for Marked<'_> {
     }
 
     fn flush(&mut self) -> std::io::Result<()> {
-        self.flushed.push(self.watch.place());
+        self.flushed.push((self.places.len(), self.watch.place()));
         Ok(())
     }
 }
 
-/// What a watched run leaves: the run, the text it printed, the rig's place at each printed line and at each flush, the commands undelivered at each line, the sessions of its drivers with the most commands each held undelivered at once, and each draw's count of opens with the rig's place at the draw.
+/// What a watched run leaves: the run, the text it printed, the rig's place at each printed line and at each flush, the commands undelivered at each line, the sessions of its drivers with each one's captured events, and each draw's count of opens with the rig's place at the draw.
 struct Watched {
     ran: Ran,
     text: String,
     places: Vec<(usize, usize)>,
     undelivered: Vec<usize>,
-    flushed: Vec<(usize, usize)>,
+    flushed: Vec<(usize, (usize, usize))>,
     sessions: Vec<Session>,
-    peaks: Vec<usize>,
+    captures: Vec<Vec<Captured>>,
     draws: Vec<(usize, (usize, usize))>,
 }
 
@@ -392,7 +401,7 @@ fn acted(batch: &Batch, dir: &Path, acts: Acts<'_>) -> Watched {
         undelivered: out.undelivered,
         flushed: out.flushed,
         sessions: watch.ended.take(),
-        peaks: watch.peaks.take(),
+        captures: watch.captures.take(),
         draws: rig.draws,
     }
 }
@@ -437,7 +446,11 @@ fn batch_stands_ahead_of_the_first_counted_request_and_work_behind_the_last() {
             panic!("{row:?}: two printed lines: {places:?}");
         };
         assert_eq!((at_batch, at_work), (last, last), "{row:?}");
-        assert_eq!(flushed, places, "{row:?}: each line is flushed in place");
+        let behind_its_line = [(1, places[0]), (2, places[1])];
+        assert_eq!(
+            flushed, behind_its_line,
+            "{row:?}: each line is flushed in place, behind its own write"
+        );
         assert_eq!(undelivered[1], 0, "{row:?}: every command ended at WORK");
         let session = &sessions[last];
         let inside = |(_, range): &(Operation, DeviceRange)| range.end() <= prefix;
@@ -463,7 +476,7 @@ fn batch_stands_ahead_of_the_first_counted_request_and_work_behind_the_last() {
 /// The tape of a standing run whose load is `batch`'s fills: each key in the pattern's class under the batch's seed, with one open row and the saturation's rows of filled keys.
 fn tape_of(batch: &Batch) -> Tape {
     let class = |key: u64| batch.pattern.class(key);
-    let (seed, keys, digest) = (batch.pattern.seed, batch.fills, "0".repeat(64));
+    let (seed, keys, digest) = (batch.pattern.seed, batch.pattern.keys, "0".repeat(64));
     let mut text = format!(
         "{{\"form\":1,\"kind\":\"made\",\"seed\":{seed},\"workload_sha256\":\"{digest}\"}}\n"
     );
@@ -502,7 +515,7 @@ fn standing(batch: &Batch, dir: &Path) -> FirstTenure {
     let plan = Plan {
         shape: batch.shape.clone(),
         run: "made".to_owned(),
-        population: batch.fills,
+        population: batch.pattern.keys,
         rate: 1,
         steady_s: 0,
         saturation_s: 0,
@@ -534,7 +547,7 @@ fn standing(batch: &Batch, dir: &Path) -> FirstTenure {
     }
 }
 
-/// The device acts of a run ahead of its first counted request are those of the standing measure, the cell's five-phase run. Under one load, a row `hit`'s zeroing, cold open, fills and clean stop are, command for command, those of the five-phase run through its first tenure, with the same open record and, in the owner file behind the clean stop, the same serial, session and checkpoint; the file's nonce is each run's own draw. A row `fill`'s zeroing and open record are the same, and its tenure is the standing tenure's commands up to the end of the load: behind `WORK` its stop submits none. The custody mark of a tenure is written by the cell's `custody_begun` in the state directory of a bound volume, outside any rig, so over the simulated rig the case compares the commands, the open record and the owner file.
+/// The device acts of a run ahead of its first counted request are those of the standing measure, the cell's five-phase run. Under one load, a row `hit`'s zeroing, cold open, fills and clean stop are, command for command, those of the five-phase run through its first tenure, with the same open record and, in the owner file behind the clean stop, the same serial, session and checkpoint; the file's nonce is each run's own draw. A row `fill`'s zeroing and open record are the same, and its tenure is the standing tenure's commands up to the end of the load, whole: behind `WORK` its stop submits none, and the commands the standing tenure holds behind them, the clean stop's, hold none on the payload, so no command of the load is missing. The custody mark of a tenure is written by the cell's `custody_begun` in the state directory of a bound volume, outside any rig, so over the simulated rig the case compares the commands, the open record and the owner file.
 #[test]
 fn the_device_acts_of_a_run_are_those_of_the_standing_measure_s_first_tenure() {
     let hit = batch(Row::Hit, 7, (24, 64), 8);
@@ -578,9 +591,12 @@ fn the_device_acts_of_a_run_are_those_of_the_standing_measure_s_first_tenure() {
         standing.tenure.starts_with(&tenure),
         "row fill: the open and the load"
     );
+    let prefix = fill.shape.prefix().unwrap();
+    let rest = &standing.tenure[tenure.len()..];
+    assert!(!rest.is_empty(), "the clean stop's commands");
     assert!(
-        standing.tenure.len() > tenure.len(),
-        "the clean stop's commands"
+        rest.iter().all(|(_, range)| range.end() <= prefix),
+        "row fill: the whole load: the standing tenure holds no payload command behind it"
     );
 }
 
@@ -621,27 +637,36 @@ fn the_runner_draws_once_behind_the_zeroing_and_works_in_the_admitted_directory(
     }
 }
 
-/// The zeroing runs through the path the bench holds, and in the admitted directory where the bench holds none. The bench admits a link to a private directory, which the owner's `zero` refuses and `zero_held` follows. With the link held as well, the zeroing runs to its end, so the draw behind it is asked. With no path held, the zeroing refuses the admitted link ahead of any driver.
+/// The zeroing runs through the path the bench holds, and in the admitted directory where the bench holds none. The bench admits one private directory and holds a link to another, each furnished as a cell's: `zero_held` follows the held link, so the zeroing runs to its end in the directory the link leads to, whose owner file and soak store it removes, the draw behind it is asked, and the admitted directory keeps every entry. A zeroing given the admitted directory in the held path's place would leave the held directory as it stood and empty the admitted one. With no path held, the bench admits the link itself, which the owner's `zero` refuses ahead of any driver.
 #[test]
 fn the_zeroing_runs_through_the_path_the_bench_holds() {
     let batch = batch(Row::Fill, 7, (24, 8), 8);
-    let (scratch, links) = (Scratch::new(), Scratch::new());
+    let (admitted, held, links) = (Scratch::new(), Scratch::new(), Scratch::new());
+    furnished(admitted.path(), "the admitted cell");
+    furnished(held.path(), "the held cell");
     let link = links.path().join("state");
-    std::os::unix::fs::symlink(scratch.path(), &link).unwrap();
+    std::os::unix::fs::symlink(held.path(), &link).unwrap();
     let drawn = Cut::new("the draw ends the run");
-    let acts = |held: Option<&Path>| Acts {
-        admitted: Some(link.clone()),
+    let acts = |admits: &Path, held: Option<&Path>| Acts {
+        admitted: Some(admits.to_owned()),
         held: held.map(Path::to_owned),
         undrawn: Some(drawn.clone()),
         ..Acts::default()
     };
-    let held = acted(&batch, scratch.path(), acts(Some(&link)));
-    assert_eq!(held.ran.cut, Some(drawn.clone()));
-    assert_eq!(held.draws, [(1, (1, 0))], "the zeroing ran to its end");
-    let named = acted(&batch, scratch.path(), acts(None));
+    let stood = entries(admitted.path());
+    let furnishings = [state::OWNER, crate::soak::STORE_DIR];
+    assert_eq!(names(held.path()), furnishings, "premise: as furnished");
+    let through = acted(&batch, admitted.path(), acts(admitted.path(), Some(&link)));
+    assert_eq!(through.ran.cut, Some(drawn.clone()));
+    assert_eq!(through.draws, [(1, (1, 0))], "the zeroing ran to its end");
+    assert_eq!(entries(admitted.path()), stood, "the admitted directory");
+    let left = names(held.path());
+    assert!(left.is_empty(), "the held directory is zeroed: {left:?}");
+    let named = acted(&batch, admitted.path(), acts(&link, None));
     let refused = Cut::new("the state directory is no private directory");
     assert_eq!(named.ran.cut, Some(refused));
     assert!(named.sessions.is_empty() && named.draws.is_empty());
+    assert_eq!(entries(admitted.path()), stood, "the admitted directory");
 }
 
 /// The held form's last component is the directory itself. A link to a private directory stands in for the path of a descriptor: the owner's check of a state directory's entry refuses the link and takes the link's held form, which resolves to the directory the link names.
@@ -718,9 +743,10 @@ impl<F: FnMut(&[u8]) -> std::io::Result<()>> Write for Hooked<F> {
     }
 }
 
-/// A fill that is not acknowledged fails the run. A volume with room for a few records refuses a fill of the batch, and the run is cut at that fill with `BATCH` printed and no `WORK`.
+/// A fill that is not acknowledged fails the run. A volume with room for a few records refuses a fill of the batch, and the run is cut at that fill with `BATCH` printed and no `WORK`. For row `hit` the fills stand ahead of the counted gets: the same refusal cuts the run at that fill with no line printed and no warm open, so no get is sent behind fills that were cut.
 #[test]
 fn a_fill_that_is_not_acknowledged_cuts_the_run_with_no_work_line() {
+    let ran_over = ran;
     let mut small = batch(Row::Fill, 7, (40, 8), 8);
     small.shape.bytes = small.shape.prefix().unwrap() + (512 << 10);
     let (ran, out) = ran(&small);
@@ -734,6 +760,17 @@ fn a_fill_that_is_not_acknowledged_cuts_the_run_with_no_work_line() {
         out.starts_with("\nBATCH ") && !out.contains("WORK"),
         "{out}"
     );
+    let mut small = batch(Row::Hit, 7, (40, 8), 8);
+    small.shape.bytes = small.shape.prefix().unwrap() + (512 << 10);
+    assert!(matches!(small.shape.guard(), Ok(Some(_))), "a warm guard");
+    let (ran, out) = ran_over(&small);
+    let cut = ran.cut.expect("a cut").what;
+    assert!(
+        cut.starts_with("fill: fill of key ") && cut.ends_with(" refused"),
+        "row hit: {cut}"
+    );
+    assert!(ran.lines.is_empty() && out.is_empty(), "row hit: {out}");
+    assert_eq!(ran.opens.len(), 1, "row hit: the cold open alone");
 }
 
 /// A get that is no hit fails the run. The payload's bytes are flipped as `BATCH` is printed, behind the warm open, so the counted gets fail, and the first get that ends in error cuts the run with its tenure stopped, `BATCH` printed and no `WORK`. The comparison of a hit's bytes with the pattern is the cell's operations' own, which this module calls; their cases hold it.
@@ -771,6 +808,71 @@ fn a_get_that_is_no_hit_cuts_the_run_with_no_work_line() {
         text.starts_with("\nBATCH ") && !text.contains("WORK"),
         "{text}"
     );
+}
+
+/// A hit that ends with no sum fails the run in words that name its cause. Ahead of the hit stretch the case removes the owner file, and a cold tenure of its own fills key 0, the one filled key, at version 2 and ends with a clean stop, so the device holds another version than the row's gets ask. The first counted get ends hit by the cell's operations, whose comparison goes by the read's own version, and its read left no sum at version 1: the runner cuts the run there with the get's key and that cause, where the loop's own cut reads an error alone, with the tenure stopped, `BATCH` printed and no `WORK`. The same run with no such tenure is whole.
+#[test]
+fn a_hit_that_ends_with_no_sum_cuts_the_run_in_words_that_name_its_cause() {
+    let batch = batch(Row::Hit, 7, (1, 4), 1);
+    let classes = batch.shape.classes.as_slice();
+    let scratch = Scratch::new();
+    let dir = scratch.path();
+    let mut newer = |sim: &mut Sim<'_>| {
+        std::fs::remove_file(dir.join(state::OWNER)).unwrap();
+        let storages = Storages::default();
+        let mut admit = || Ok(());
+        let (record, tenure) = open(sim, dir, &batch.shape, &storages, &mut admit);
+        assert_eq!(record.open, Opened::Cold, "premise: no owner file");
+        let mut tenure = tenure.expect("premise: a tenure");
+        let request = Request {
+            op: Op::Fill,
+            key: 0,
+            version: 2,
+            class: batch.pattern.class(0),
+        };
+        let rows = [timed::Row {
+            offset_us: None,
+            request,
+        }];
+        let bounds = Bounds {
+            concurrency: NonZeroUsize::MIN,
+            cut_us: u64::MAX,
+            cut: "limit",
+            phase: "newer",
+            filling: true,
+            ends: Ends::AtPoll,
+        };
+        let mut ops = Local::new(sim, &mut tenure, batch.pattern.seed, classes).unwrap();
+        let mut take = |sample: Sample| served("newer", &sample);
+        let rows = (rows.as_slice(), classes);
+        let filled = timed::run(
+            &mut ops,
+            &mut ticking(),
+            rows,
+            Mode::Closed,
+            bounds,
+            &mut take,
+        );
+        assert!(filled.is_ok(), "premise: the fill at version 2: {filled:?}");
+        drop(ops);
+        let mut admit = || Ok(());
+        clean_stop(sim, tenure, &mut admit).expect("premise: a clean stop");
+    };
+    let Watched { ran, text, .. } = watched(&batch, dir, &mut newer);
+    let unsummed = "hit: get of key 0 hit with no sum of a complete read at its version";
+    assert_eq!(ran.cut, Some(Cut::new(unsummed)));
+    let words: Vec<Opened> = ran.opens.iter().map(|open| open.open).collect();
+    assert_eq!(words, [Opened::Cold, Opened::Warm]);
+    assert_eq!(ran.lines.len(), 1, "{text}");
+    assert!(
+        text.starts_with("\nBATCH ") && !text.contains("WORK"),
+        "{text}"
+    );
+
+    let scratch = Scratch::new();
+    let Watched { ran, text, .. } = watched(&batch, scratch.path(), &mut |_| {});
+    assert_eq!(ran.cut, None, "{text}");
+    assert_eq!(ran.lines.len(), 2, "{text}");
 }
 
 /// Each sample of a batch ends acknowledged, for a fill, or hit, for a get; every other end is a cut that names the phase, the operation, the key and the outcome.
@@ -925,7 +1027,80 @@ fn the_cut_of_a_refused_open_holds_its_reason_its_teardown_step_and_what_is_unpr
     }
 }
 
-/// A run whose limit passes is cut. Ahead of the zeroing's first write, it is cut with no driver started and no line. At the cold open's admission, behind the zeroing and the draw, it is cut with a refused open and no line. With counted fills in flight, behind the tenure's first write on the payload, it is cut with the tenure stopped, `BATCH` printed and no `WORK`.
+/// Whether the driver holds a write on the payload, past `prefix`, that it accepted and has not delivered.
+fn outstanding(control: &SimControl, prefix: u64) -> bool {
+    let mut held = Vec::new();
+    for event in control.capture().events {
+        match event {
+            Captured::Submitted {
+                token,
+                operation,
+                device,
+                ..
+            } => {
+                if operation == Operation::Write && device.end() > prefix {
+                    held.push(token);
+                }
+            }
+            Captured::Delivered { token, .. } => held.retain(|held| *held != token),
+        }
+    }
+    !held.is_empty()
+}
+
+/// Where a run's limit passes: at no reading, at the first reading behind the zeroing's driver, at the first reading behind a printed line, or at the first reading at which the standing driver holds a payload write outstanding.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Late {
+    Never,
+    Admission,
+    Printed,
+    Flight,
+}
+
+/// What a run of `row` left whose limit passes at `late`: the run, its text, and the sessions of its drivers with the count of each one's commands of `operation` on the payload.
+fn limited(row: Row, late: Late, operation: Operation) -> (Ran, String, Vec<usize>) {
+    let batch = Batch {
+        limit_us: 1 << 40,
+        ..batch(row, 7, (24, 8), 8)
+    };
+    let prefix = batch.shape.prefix().unwrap();
+    let scratch = Scratch::new();
+    let arena = batch.shape.arena(TestPlatform::heap(4096));
+    let mut rig = Sim::shaped(&arena, &batch.shape);
+    let watch = Watch::over(&mut rig);
+    let seen = watch.clone();
+    let printed = Cell::new(false);
+    let clock = || {
+        let passed = match late {
+            Late::Never => false,
+            Late::Admission => !seen.ended.borrow().is_empty(),
+            Late::Printed => printed.get(),
+            Late::Flight => {
+                (seen.live.borrow().as_ref()).is_some_and(|control| outstanding(control, prefix))
+            }
+        };
+        Some(if passed { 1 << 40 } else { 1 })
+    };
+    let mut out = Hooked {
+        text: Vec::new(),
+        at: |_: &[u8]| {
+            printed.set(true);
+            Ok(())
+        },
+    };
+    let ran = sent(&mut rig, scratch.path(), &batch, clock, &mut out);
+    assert!(!rig.attached(), "{late:?}: the run left a driver standing");
+    let on_payload = |session: &Session| {
+        let counted = |(asked, range): &&(Operation, DeviceRange)| {
+            *asked == operation && range.end() > prefix
+        };
+        session.iter().filter(counted).count()
+    };
+    let sessions = watch.ended.take().iter().map(on_payload).collect();
+    (ran, String::from_utf8(out.text).unwrap(), sessions)
+}
+
+/// A run whose limit passes is cut where it passes. Ahead of the zeroing's first write, it is cut with no driver started and no line. At the cold open's admission, behind the zeroing and the draw, it is cut with a refused open and no line. Between `BATCH` and the first counted start of a row `hit`, it is cut with `BATCH` printed, no `WORK` and no read on the payload in that tenure, where the uncut run reads there: the limit is read ahead of the first counted request and not behind the last. With a counted fill's write outstanding at the driver, it is cut with the tenure stopped, `BATCH` printed and no `WORK`, behind fewer payload writes than the uncut run makes: the limit is read among the counted fills, with work in flight, and a run that read it behind them would have made every write.
 #[test]
 fn a_limit_that_passes_cuts_the_run() {
     let mut late = batch(Row::Fill, 7, (24, 8), 8);
@@ -936,55 +1111,156 @@ fn a_limit_that_passes_cuts_the_run() {
     assert!(ran.ran.opens.is_empty() && ran.ran.lines.is_empty() && ran.text.is_empty());
     assert!(ran.sessions.is_empty() && ran.draws.is_empty(), "no driver");
 
-    let batch = Batch {
-        limit_us: 1 << 40,
-        ..batch(Row::Fill, 7, (24, 8), 8)
+    let limit = Some(Cut::new("limit"));
+    let words = |ran: &Ran| -> Vec<Opened> { ran.opens.iter().map(|open| open.open).collect() };
+    let batch_alone = |ran: &Ran, text: &str| {
+        ran.lines.len() == 1 && text.starts_with("\nBATCH ") && !text.contains("WORK")
     };
-    let prefix = batch.shape.prefix().unwrap();
-    let on_payload = move |control: &SimControl| {
-        let commands = accepted(control);
-        commands.iter().any(|(_, range)| range.end() > prefix)
-    };
-    for in_flight in [false, true] {
-        let scratch = Scratch::new();
-        let arena = batch.shape.arena(TestPlatform::heap(4096));
-        let mut rig = Sim::shaped(&arena, &batch.shape);
-        let watch = Watch::over(&mut rig);
-        let seen = watch.clone();
-        let clock = move || {
-            let passed = match in_flight {
-                false => !seen.ended.borrow().is_empty(),
-                true => seen.live.borrow().as_ref().is_some_and(on_payload),
-            };
-            Some(if passed { 1 << 40 } else { 1 })
-        };
-        let mut out = Vec::new();
-        let ran = sent(&mut rig, scratch.path(), &batch, clock, &mut out);
-        assert!(!rig.attached(), "the cut tenure is stopped");
-        assert_eq!(ran.cut, Some(Cut::new("limit")), "{in_flight}");
-        let words: Vec<Opened> = ran.opens.iter().map(|open| open.open).collect();
-        let text = String::from_utf8(out).unwrap();
-        let sessions = watch.ended.take();
-        if !in_flight {
-            assert_eq!(words, [Opened::Refused], "the open's admission");
-            assert_eq!(sessions.len(), 1, "the zeroing's driver alone");
-            assert!(ran.lines.is_empty() && text.is_empty(), "{text}");
-            continue;
-        }
-        assert_eq!(words, [Opened::Cold]);
-        assert_eq!(ran.lines.len(), 1);
-        assert!(
-            text.starts_with("\nBATCH ") && !text.contains("WORK"),
-            "{text}"
-        );
-        let fills = sessions[1].iter();
-        let writes = fills
-            .filter(|(operation, range)| *operation == Operation::Write && range.end() > prefix);
-        assert!(writes.count() > 0, "a counted fill was in flight");
+
+    let (ran, text, sessions) = limited(Row::Fill, Late::Admission, Operation::Write);
+    assert_eq!(ran.cut, limit);
+    assert_eq!(words(&ran), [Opened::Refused], "the open's admission");
+    assert_eq!(sessions.len(), 1, "the zeroing's driver alone");
+    assert!(ran.lines.is_empty() && text.is_empty(), "{text}");
+
+    let (whole, text, read) = limited(Row::Hit, Late::Never, Operation::Read);
+    assert_eq!((whole.cut, whole.lines.len()), (None, 2), "{text}");
+    assert!(read[2] > 0, "premise: the counted gets read the payload");
+    let (ran, text, read) = limited(Row::Hit, Late::Printed, Operation::Read);
+    assert_eq!(ran.cut, limit, "behind BATCH");
+    assert_eq!(words(&ran), [Opened::Cold, Opened::Warm]);
+    assert!(batch_alone(&ran, &text), "{text}");
+    assert_eq!(read[2], 0, "no counted get started behind the limit");
+
+    let (whole, text, written) = limited(Row::Fill, Late::Never, Operation::Write);
+    assert_eq!((whole.cut, whole.lines.len()), (None, 2), "{text}");
+    let (ran, text, cut) = limited(Row::Fill, Late::Flight, Operation::Write);
+    assert_eq!(ran.cut, limit, "with a write outstanding");
+    assert_eq!(words(&ran), [Opened::Cold]);
+    assert!(batch_alone(&ran, &text), "{text}");
+    assert!(
+        0 < cut[1] && cut[1] < written[1],
+        "a counted fill was in flight and the fills were cut short: {} of {}",
+        cut[1],
+        written[1]
+    );
+}
+
+/// The simulated rig with one driver stop that ends unproven: the rig stops each driver, and the stop of count `at`, counted from 1, is then answered with an unproven cut, as the stop of a driver that may still reach the arena is. Every other call goes on to the rig, which is its own bench.
+struct Unproven<'a> {
+    sim: Sim<'a>,
+    stops: u32,
+    at: u32,
+}
+
+impl<'a> Rig<'a> for Unproven<'a> {
+    type Disk = <Sim<'a> as Rig<'a>>::Disk;
+
+    const PATIENCE: Patience = <Sim<'a> as Rig<'a>>::PATIENCE;
+
+    fn attach<'s>(
+        &mut self,
+        storage: &'s Storage<TestPlatform>,
+        authority: ServingAuthority,
+    ) -> RigVolume<'s, 'a, Self::Disk> {
+        self.sim.attach(storage, authority)
+    }
+
+    fn step(&mut self, volume: &mut RigVolume<'_, 'a, Self::Disk>, out: &mut Vec<ReadEvent<'a>>) {
+        self.sim.step(volume, out);
+    }
+
+    fn read_failure(&self) -> Option<String> {
+        self.sim.read_failure()
+    }
+
+    fn fault(
+        &mut self,
+        volume: RigVolume<'_, 'a, Self::Disk>,
+        captured: crate::storage::warm_cycle::Captured,
+    ) {
+        self.sim.fault(volume, captured);
+    }
+
+    fn close(&mut self, volume: RigVolume<'_, 'a, Self::Disk>) {
+        self.sim.close(volume);
     }
 }
 
-/// A stop that fails cuts the run. Where the owner's stop behind `WORK` ends its driver with a refusal, both lines stand beside the cut, for each row. Where the clean stop of a row `hit` ends its driver with a refusal, the run is cut ahead of the hit stretch, with one open and no line. A cut request holds the stop that failed behind it.
+impl<'a> CellRig<'a> for Unproven<'a> {
+    fn arena(&self) -> &'a BufferArena<TestPlatform> {
+        self.sim.arena()
+    }
+
+    fn serial(&self) -> &str {
+        self.sim.serial()
+    }
+
+    fn cap(&self) -> u64 {
+        self.sim.cap()
+    }
+
+    fn scope(&self) -> (&str, u64) {
+        self.sim.scope()
+    }
+
+    fn planner(&self) -> Planner {
+        self.sim.planner()
+    }
+
+    fn authority(&mut self) -> Result<ServingAuthority, Refused> {
+        self.sim.authority()
+    }
+
+    fn records(&mut self) -> Option<&mut binding::Records> {
+        self.sim.records()
+    }
+
+    fn try_attach<'s>(
+        &mut self,
+        storage: &'s Storage<TestPlatform>,
+        authority: ServingAuthority,
+    ) -> Result<RigVolume<'s, 'a, Self::Disk>, Refused> {
+        self.sim.try_attach(storage, authority)
+    }
+
+    fn driver(&mut self) -> Result<Self::Disk, Refused> {
+        self.sim.driver()
+    }
+
+    fn device_dir(&self) -> Result<&Path, Refused> {
+        self.sim.device_dir()
+    }
+
+    fn service(&mut self) {
+        self.sim.service();
+    }
+
+    fn stop_driver(&mut self, disk: Self::Disk) -> Result<(), Cut> {
+        self.stops += 1;
+        let stopped = self.sim.stop_driver(disk);
+        match self.stops == self.at {
+            true => Err(Cut::unproven("stop-driver")),
+            false => stopped,
+        }
+    }
+}
+
+impl<'a> Bench<'a> for Unproven<'a> {
+    fn over<C: FnMut() -> Option<u64>>(
+        &mut self,
+        run: &mut Runner<'_, C>,
+        stretch: Stretch,
+    ) -> Result<(), Cut> {
+        run.stretch(self, stretch)
+    }
+
+    fn draw(&mut self, _: usize) -> Result<(), Cut> {
+        Ok(())
+    }
+}
+
+/// A stop that fails cuts the run. Where the owner's stop behind `WORK` ends its driver with a refusal, both lines stand beside the cut, for each row. Where the clean stop of a row `hit` ends its driver with a refusal, the run is cut ahead of the hit stretch, with one open and no line. A cut request holds the stop that failed behind it, and the lines received beside that cut are `BATCH` alone, for a cut fill of row `fill` and for a cut get of row `hit`. A stop that ends unproven keeps that in the run's cut: where the stop behind `WORK` ends so, the cut is the unproven one beside both lines, and where it ends so behind a cut fill, the joined cut is unproven. A stop that the rig refuses outright is no unproven one.
 #[test]
 fn a_stop_that_fails_cuts_the_run() {
     let unstopped = |batch: &Batch, stop| {
@@ -1011,10 +1287,41 @@ fn a_stop_that_fails_cuts_the_run() {
 
     let mut small = batch(Row::Fill, 7, (40, 8), 8);
     small.shape.bytes = small.shape.prefix().unwrap() + (512 << 10);
-    let cut = unstopped(&small, 2).ran.cut.expect("a cut").what;
+    let unfilled = unstopped(&small, 2);
+    let cut = unfilled.ran.cut.expect("a cut").what;
     assert!(
         cut.starts_with("fill: fill of key ") && cut.ends_with(" refused; stop stop-driver"),
         "{cut}"
+    );
+    let batch_alone = |lines: &[String], text: &str| {
+        lines.len() == 1 && text.starts_with("\nBATCH ") && !text.contains("WORK")
+    };
+    let unproven = |batch: &Batch| {
+        let scratch = Scratch::new();
+        let arena = batch.shape.arena(TestPlatform::heap(4096));
+        let mut bench = Unproven {
+            sim: Sim::shaped(&arena, &batch.shape),
+            stops: 0,
+            at: 2,
+        };
+        let mut out = Vec::new();
+        let ran = sent(&mut bench, scratch.path(), batch, ticking(), &mut out);
+        assert!(!bench.sim.attached(), "the run left a driver standing");
+        ran
+    };
+    let ran = unproven(&fill);
+    let kept = Some(Cut::unproven("stop-driver"));
+    assert_eq!(ran.cut, kept, "a stop that ends unproven behind WORK");
+    assert_eq!(ran.lines.len(), 2, "both lines beside it");
+    let joined = unproven(&small).cut.expect("a cut");
+    assert!(
+        joined.unproven && joined.what.ends_with(" refused; stop stop-driver"),
+        "an unproven stop behind a cut fill: {joined:?}"
+    );
+    assert!(
+        batch_alone(&unfilled.ran.lines, &unfilled.text),
+        "the lines received beside a cut fill and a failed stop: {}",
+        unfilled.text
     );
     let scratch = Scratch::new();
     let arena = hit.shape.arena(TestPlatform::heap(4096));
@@ -1031,6 +1338,11 @@ fn a_stop_that_fails_cuts_the_run() {
         },
     };
     let ran = sent(&mut rig, scratch.path(), &hit, ticking(), &mut out);
+    let text = String::from_utf8(out.text).unwrap();
+    assert!(
+        batch_alone(&ran.lines, &text),
+        "the lines received beside a cut get and a failed stop: {text}"
+    );
     let cut = ran.cut.expect("a cut").what;
     assert!(
         cut.starts_with("hit: get of key ") && cut.ends_with(" error; stop stop-driver"),
@@ -1038,7 +1350,7 @@ fn a_stop_that_fails_cuts_the_run() {
     );
 }
 
-/// A line that the output refuses cuts the run with its tenure stopped, and `lines` holds the lines that were printed alone: none where `BATCH` is refused, ahead of the counted requests, and `BATCH` alone where `WORK` is refused behind requests that all ended as the row asks.
+/// A line that the output refuses cuts the run with its tenure stopped, and `lines` holds the lines that were printed alone: none where `BATCH` is refused, ahead of the counted requests, and `BATCH` alone where `WORK` is refused behind requests that all ended as the row asks. The output refuses that one line and would take every later one, so a run that went on behind a refused `BATCH` would leave its `WORK` line in the output and no cut.
 #[test]
 fn a_line_that_the_output_refuses_cuts_the_run() {
     for (row, printed) in [(Row::Fill, 0), (Row::Fill, 1), (Row::Hit, 0), (Row::Hit, 1)] {
@@ -1051,7 +1363,7 @@ fn a_line_that_the_output_refuses_cuts_the_run() {
             text: Vec::new(),
             at: |_: &[u8]| {
                 taken += 1;
-                match taken > printed {
+                match taken == printed + 1 {
                     true => Err(std::io::ErrorKind::BrokenPipe.into()),
                     false => Ok(()),
                 }
@@ -1069,23 +1381,51 @@ fn a_line_that_the_output_refuses_cuts_the_run() {
     }
 }
 
-/// A batch holds its concurrency in flight. Over one load of fills, the driver of a row `hit`'s counted tenure holds more reads accepted and undelivered at once at concurrency 8 than at concurrency 1, and both runs print one digest. A get submits its reads at its start, so the reads in flight follow the gets in flight; a fill's writes wait for the loop's settle, and the cases of the slots hold the fills in flight through the timed loop.
+/// The most reads on the payload, past `prefix`, that a driver held accepted and undelivered at once among the commands it accepted behind its first `ahead`.
+fn counted_peak(events: &[Captured], ahead: usize, prefix: u64) -> usize {
+    let (mut accepted, mut peak, mut held) = (0usize, 0usize, Vec::new());
+    for event in events {
+        match event {
+            Captured::Submitted {
+                token,
+                operation,
+                device,
+                ..
+            } => {
+                accepted += 1;
+                if accepted > ahead && *operation == Operation::Read && device.end() > prefix {
+                    held.push(*token);
+                    peak = peak.max(held.len());
+                }
+            }
+            Captured::Delivered { token, .. } => held.retain(|held| held != token),
+        }
+    }
+    peak
+}
+
+/// A batch holds its concurrency in flight among its counted requests. Over one load of fills, the driver of a row `hit`'s counted tenure holds more payload reads accepted and undelivered at once at concurrency 8 than at concurrency 1, counted behind the commands it had accepted at `BATCH`, so the open's own commands, which stand ahead of that line, add to neither figure; and both runs print one digest. A get submits its reads at its start, so the reads in flight follow the gets in flight; a fill's writes wait for the loop's settle, and the cases of the slots hold the fills in flight through the timed loop.
 #[test]
 fn a_row_of_hits_at_concurrency_8_holds_more_reads_in_flight_than_at_concurrency_1() {
     let most = |concurrency| {
         let batch = batch(Row::Hit, 7, (24, 64), concurrency);
+        let prefix = batch.shape.prefix().unwrap();
         let scratch = Scratch::new();
         let ran = acted(&batch, scratch.path(), Acts::default());
         assert_eq!(ran.ran.cut, None, "concurrency {concurrency}");
-        let peak = *ran.peaks.last().expect("the counted tenure's driver");
+        let (driver, ahead) = ran.places[0];
+        let events = ran.captures.last().expect("the counted tenure's driver");
+        assert_eq!(driver + 1, ran.captures.len(), "BATCH in the last tenure");
+        let peak = counted_peak(events, ahead, prefix);
         (peak, ran.ran.lines[1].clone())
     };
     let ((alone, first), (together, second)) = (most(1), most(8));
+    assert!(alone > 0, "premise: a counted get reads the payload");
     assert!(together > alone, "{together} at 8, {alone} at 1");
     assert_eq!(first, second);
 }
 
-/// A batch that does not fit is cut ahead of its first stretch, with no driver started, no open and no line: a batch of no concurrency; one of 5362 fills in flight, the least count at which fills of the largest class, each with its metadata and its body, would stage past the cell's bound of 1 GiB; one whose shape holds another length in a class than its pattern does, at an index both hold; a row `hit` of no fills, whose first draw would be below 0; one whose count of fills is past its pattern's keys; and a row `hit` of no hits. A row `fill` counts its fills alone, so it runs whole with a count of hits of 0.
+/// A batch that does not fit is cut ahead of its first stretch, over a bench that notes every call and is called by none, with no open and no line: a batch of no concurrency; one of 5362 fills in flight, the least count at which fills of the largest class, each with its metadata and its body, would stage past the cell's bound of 1 GiB; one whose shape and pattern hold a class with a body of 0 bytes, the first class or the second, cut in the words of the cell's five-phase runner with the class's index; one whose shape holds another length in a class than its pattern does, at an index both hold; a row `hit` of no fills, whose first draw would be below 0; and a row `hit` of no hits. The batch holds its fills once, as its pattern's keys, so no batch holds two counts of them that differ. A row `fill` counts its fills alone, so it runs whole with a count of hits of 0.
 #[test]
 fn a_batch_that_does_not_fit_starts_no_stretch() {
     let fill = || batch(Row::Fill, 7, (24, 8), 8);
@@ -1093,37 +1433,106 @@ fn a_batch_that_does_not_fit_starts_no_stretch() {
     none.shape.concurrency = 0;
     let mut wide = fill();
     wide.shape.concurrency = 5362;
+    let bodiless = |class: usize| {
+        let mut unfit = fill();
+        unfit.shape.classes[class].body = 0;
+        let classes = unfit.shape.classes.clone();
+        unfit.pattern = Pattern::new(7, 24, classes, &WEIGHTS).unwrap();
+        unfit
+    };
     let mut resized = fill();
     resized.shape.classes[0].body += 1;
     let mut unfilled = batch(Row::Hit, 7, (24, 8), 8);
-    unfilled.fills = 0;
-    let mut more = fill();
-    more.fills = 25;
+    unfilled.pattern.keys = 0;
     let unread = batch(Row::Hit, 7, (24, 0), 8);
     let cases = [
         (none, "concurrency"),
         (wide, "staged: 5362 fills of 200256 bytes pass 1073741824"),
+        (bodiless(0), "class 0: a body of 0 bytes"),
+        (bodiless(1), "class 1: a body of 0 bytes"),
         (resized, "classes"),
         (unfilled, "counts"),
-        (more, "counts"),
         (unread, "counts"),
     ];
     for (unfit, cut) in cases {
         let scratch = Scratch::new();
-        let shape = shape(8);
-        let arena: BufferArena<TestPlatform> = shape.arena(TestPlatform::heap(4096));
-        let mut rig = Sim::shaped(&arena, &shape);
-        let watch = Watch::over(&mut rig);
-        let mut out = Vec::new();
-        let ran = sent(&mut rig, scratch.path(), &unfit, ticking(), &mut out);
+        let (mut bench, mut out) = (Noting::default(), Vec::new());
+        let ran = sent(&mut bench, scratch.path(), &unfit, ticking(), &mut out);
         assert_eq!(ran.cut, Some(Cut::new(cut)), "{:?}", unfit.row);
-        assert_eq!(watch.place(), (0, 0), "{cut}: no driver");
+        assert!(
+            bench.0.is_empty(),
+            "{cut}: a call on the bench: {:?}",
+            bench.0
+        );
         assert!(ran.opens.is_empty() && ran.lines.is_empty(), "{cut}");
         assert!(out.is_empty(), "{cut}: no line");
     }
     let (ran, out) = ran(&batch(Row::Fill, 7, (24, 0), 8));
     assert_eq!(ran.cut, None, "{out}");
     assert_eq!(ran.lines.len(), 2, "{out}");
+}
+
+/// A bench that notes every call the runner makes on it and runs none: each stretch and each draw answers with the cut `called`.
+#[derive(Default)]
+struct Noting(Vec<&'static str>);
+
+impl<'a> Bench<'a> for Noting {
+    fn admits(&mut self, dir: &Path) -> Result<PathBuf, Cut> {
+        self.0.push("admits");
+        Ok(dir.to_owned())
+    }
+
+    fn held(&mut self) -> Option<PathBuf> {
+        self.0.push("held");
+        None
+    }
+
+    fn over<C: FnMut() -> Option<u64>>(
+        &mut self,
+        _: &mut Runner<'_, C>,
+        _: Stretch,
+    ) -> Result<(), Cut> {
+        self.0.push("over");
+        Err(Cut::new("called"))
+    }
+
+    fn draw(&mut self, _: usize) -> Result<(), Cut> {
+        self.0.push("draw");
+        Err(Cut::new("called"))
+    }
+}
+
+/// A row `hit` that cannot run is cut by its fit, ahead of any call on the bench, whatever built the batch. A row of one hit whose pattern holds 0 keys, written behind the pattern's constructor, would draw its hit below no fill: it is the cut `counts`. A row whose shape has no warm guard, and one whose guard cannot be computed, would be zeroed and filled ahead of a second open that cannot read warm: each is the cut `guard`. The bench notes every call and is called by none of them. The same batch with its fills, and with a shape that has a warm guard, reaches the bench, and a row `fill` over the shape with no warm guard does as well, since it opens cold alone.
+#[test]
+fn a_row_hit_with_no_fill_or_no_warm_guard_is_cut_ahead_of_any_call_on_the_bench() {
+    let sent_over = |batch: &Batch| {
+        let scratch = Scratch::new();
+        let (mut bench, mut out) = (Noting::default(), Vec::new());
+        let ran = sent(&mut bench, scratch.path(), batch, ticking(), &mut out);
+        assert!(ran.opens.is_empty() && ran.lines.is_empty() && out.is_empty());
+        (ran.cut.map(|cut| cut.what), bench.0)
+    };
+    let cut = |what: &str| (Some(what.to_owned()), Vec::new());
+    let mut unfilled = batch(Row::Hit, 7, (24, 1), 8);
+    unfilled.pattern.keys = 0;
+    assert_eq!(unfilled.count(), 1, "one hit");
+    assert_eq!(sent_over(&unfilled), cut("counts"), "no fill");
+    let mut cold = batch(Row::Hit, 7, (24, 8), 8);
+    cold.shape.bytes = 3 << 40;
+    assert_eq!(cold.shape.guard(), Ok(None), "premise: no warm guard");
+    assert_eq!(sent_over(&cold), cut("guard"), "no warm guard");
+    let mut tiny = batch(Row::Hit, 7, (24, 8), 8);
+    tiny.shape.bytes = 4096;
+    assert!(tiny.shape.guard().is_err(), "premise: no guard computed");
+    assert_eq!(sent_over(&tiny), cut("guard"), "no guard computed");
+    let reached = |batch: &Batch| {
+        let (cut, calls) = sent_over(batch);
+        assert_eq!(cut.as_deref(), Some("called"), "{:?}", batch.row);
+        assert_eq!(calls.first(), Some(&"admits"), "{:?}", batch.row);
+    };
+    reached(&batch(Row::Hit, 7, (24, 1), 8));
+    cold.row = Row::Fill;
+    reached(&cold);
 }
 
 /// A count whose room passes the address space is refused with the cut `memory` ahead of the allocator: the rows of the fills, the rows of the hits, the slots of a room and the sums of its reads. A count that fits is given room for every row, slot and flight, and holds none yet.
@@ -1180,56 +1589,6 @@ fn a_refused_reservation_cuts_the_run_ahead_of_its_stretch_s_open() {
     }
 }
 
-/// One entry below a directory: its path from there, its inode number, its mode and, for a file, its bytes.
-pub(super) type Entry = (PathBuf, u64, u32, Option<Vec<u8>>);
-
-/// Every entry below `dir`, in path order.
-pub(super) fn entries(dir: &Path) -> Vec<Entry> {
-    use std::os::unix::fs::MetadataExt;
-    let (mut found, mut levels) = (Vec::new(), vec![dir.to_owned()]);
-    while let Some(level) = levels.pop() {
-        for entry in std::fs::read_dir(&level).unwrap() {
-            let path = entry.unwrap().path();
-            let meta = std::fs::symlink_metadata(&path).unwrap();
-            let bytes = meta.is_file().then(|| std::fs::read(&path).unwrap());
-            let below = path.strip_prefix(dir).unwrap().to_owned();
-            found.push((below, meta.ino(), meta.mode() & 0o7777, bytes));
-            if meta.is_dir() {
-                levels.push(path);
-            }
-        }
-    }
-    found.sort();
-    found
-}
-
-/// The names in `dir`, in order.
-fn names(dir: &Path) -> Vec<String> {
-    let listed = std::fs::read_dir(dir).unwrap();
-    let mut names: Vec<String> = listed
-        .map(|entry| entry.unwrap().file_name().into_string().unwrap())
-        .collect();
-    names.sort();
-    names
-}
-
-/// Gives `dir` what a cell's state directory holds between two runs: an owner file, which is no canonical one, and a soak store of one record, each with `word` in its bytes.
-pub(super) fn furnished(dir: &Path, word: &str) {
-    use std::os::unix::fs::PermissionsExt;
-    std::fs::write(dir.join(state::OWNER), format!("{word}: an owner file\n")).unwrap();
-    let store = dir.join(crate::soak::STORE_DIR);
-    std::fs::create_dir(&store).unwrap();
-    std::fs::write(store.join("watermark"), format!("{word}\n")).unwrap();
-    for (path, mode) in [(store.clone(), 0o700), (store.join("watermark"), 0o600)] {
-        std::fs::set_permissions(path, PermissionsExt::from_mode(mode)).unwrap();
-    }
-}
-
-/// Whether the cell's binding file stands in its start form, where the path a lock holds is its state path and every act goes by name.
-pub(super) fn start_form() -> bool {
-    include_str!("../cell/binding.rs") == include_str!("../cell/binding_start.rs")
-}
-
 /// Two private directories of a case, each furnished as a cell's state directory: `state`, whose owner lock the case takes, and another. [`Swapped::swap`] renames the state directory aside and the other one to its path. The drop puts both back under their own names, where each is removed.
 pub(super) struct Swapped {
     pub(super) state: Scratch,
@@ -1270,13 +1629,17 @@ impl Swapped {
         }
     }
 
-    /// The other directory's entries as the case made them, and as they stand now.
-    pub(super) fn other(&self) -> (&[Entry], Vec<Entry>) {
-        let stands = match self.swapped.get() {
+    /// Where the other directory stands now.
+    pub(super) fn another(&self) -> &Path {
+        match self.swapped.get() {
             true => self.state.path(),
             false => self.other.path(),
-        };
-        (&self.before, entries(stands))
+        }
+    }
+
+    /// The other directory's entries as the case made them, and as they stand now.
+    pub(super) fn other(&self) -> (&[Entry], Vec<Entry>) {
+        (&self.before, entries(self.another()))
     }
 }
 
@@ -1389,9 +1752,6 @@ fn moved(batch: &Batch, at: At) -> Moved {
 #[test]
 fn a_directory_that_takes_the_state_path_behind_the_draw_keeps_every_entry_and_the_run_stays_in_the_held_one()
  {
-    if start_form() {
-        return;
-    }
     let batch = batch(Row::Hit, 7, (6, 8), 2);
     let work = format!("WORK {}", expected(&batch));
     let whole = moved(&batch, At::Never);
