@@ -1,4 +1,4 @@
-//! The ignored case `judged` of the kind `io2`: the checker of one cycle's measure run. It reads the record that the case `measure` published in the state directory, `cell-record`, and prints one line, `RESULT` and one JSON object of the six members the cell's `check` prints: `ok`, `open`, `reason_code`, `format_version`, `first_hit_ms` and `refill_s`. It reads no samples, starts no tool and writes no file, and it reads no variable that names a device. In the state directory it opens one name, `cell-record`, with no link followed at that name, and it reads bytes only where the opened entry is a regular file. The open comes ahead of that check, so a directory, a FIFO or a device node at the name is opened and refused unread. The case compares no figure with a target: `ok` says that the record states exit 0, no cut and, for each arm, that one line or more of it was relayed. It does not say that an arm relayed a line of every row it owes, which the record does not state.
+//! The ignored case `judged` of the kind `io2`: the checker of one cycle's measure run. It reads the record that the case `measure` published in the state directory, `cell-record`, and prints one line, `RESULT` and one JSON object of the six members the cell's `check` prints: `ok`, `open`, `reason_code`, `format_version`, `first_hit_ms` and `refill_s`. It reads no samples, starts no tool and writes no file, and it reads no variable that names a device. In the state directory it opens one name, `cell-record`, with no link followed at that name, and it reads bytes only where the opened entry is a regular file. The open comes ahead of that check, so a directory, a FIFO or a device node at the name is opened and refused unread. The case compares no figure with a target: `ok` is true where the record states exit 0, no cut and, for each arm, a relayed line of every row it owes; the record states under `arms`, for each arm, the target ids it relayed and the ids it owes.
 
 use std::io::Write;
 use std::path::Component;
@@ -18,7 +18,7 @@ use super::admission::KIND;
 const CUT: &str = "judged:cut";
 /// The reason of a run whose capture lines were withheld under the 95 percent rule.
 const CAPTURE_WITHHELD: &str = "judged:capture-withheld";
-/// `judged:lines` applies when the record reports withheld arm lines and both higher-priority checks ([`CUT`] and [`CAPTURE_WITHHELD`]) fall through.
+/// `judged:lines` applies when the record reports withheld arm lines, or an arm that relayed no line of a row it owes, and both higher-priority checks ([`CUT`] and [`CAPTURE_WITHHELD`]) fall through.
 const LINES: &str = "judged:lines";
 /// For exit 0, the checker requires every failure mark in [`MARKS`] to be null; it treats a missing `unsynced` as null.
 const MARKS: [&str; 6] = [
@@ -40,11 +40,12 @@ Variables; every other variable of the measure case is left unread:
   KESTRIKE_CELL_CYCLE  the cycle, a whole number
   KESTRIKE_CELL_STATE  the state directory, an absolute path with no .. component; the case reads one file in
                        it and holds the path to no other rule of the measure case
-ok is true where the record states exit 0, no cut, and for each arm that one line or more of it was relayed. It
-does not say that an arm relayed a line of every row it owes: the record states a count of lines and no target.
+ok is true where the record states exit 0, no cut and, for each arm, a relayed line of every row it owes; the
+record states under arms, for each arm, the target ids it relayed and the ids it owes.
 Otherwise reason_code reads judged:cut where the record states a cut or an exit other than 0,
 judged:capture-withheld where the capture arm's lines were withheld with the word share, the 95 percent rule,
-and judged:lines where the record states an arm's lines as withheld for another cause. Where ok is true,
+and judged:lines where the record states an arm's lines as withheld for another cause, or an arm that relayed
+no line of a row it owes. Where ok is true,
 reason_code is the reason code of the open named next.
 open and format_version are the word and the format version of the record's second open, the restart's, which
 follows the run's clean stop: warm, cold or refused. Where the record holds no second open both are null, and
@@ -86,8 +87,18 @@ fn stated<'r>(object: &'r Value, name: &str) -> Result<&'r Value, String> {
     (object.get(name)).ok_or_else(|| format!("the record states no {name}"))
 }
 
-/// One arm's member of the record's `arms`: whether its lines were printed, and the word of why not. An arm stated as printed with a word, or as withheld with none, is refused, and the refusal of an arm's member names the arm.
-fn arm<'r>(arms: &'r Value, name: &str) -> Result<(bool, Option<&'r str>), String> {
+/// One arm's member of the record's `arms`, as the case reads it.
+struct Arm<'r> {
+    /// Whether the arm's lines were printed.
+    printed: bool,
+    /// The word of why its lines were withheld.
+    withheld: Option<&'r str>,
+    /// Whether the arm relayed a line of every row it owes: each id of its `owed` stands among its `targets`. False for an arm whose `owed` is null.
+    whole: bool,
+}
+
+/// One arm's member of the record's `arms`: whether its lines were printed, the word of why not, and whether each target id it owes stands among those it relayed. An arm stated as printed with a word, or as withheld with none, is refused, and so is an arm stated as printed with no relayed target or with an `owed` of null. A member that states no `targets` as a list of texts, or no `owed` as such a list or as null, lacks a member this case reads and is refused as well. The refusal of an arm's member names the arm.
+fn arm<'r>(arms: &'r Value, name: &str) -> Result<Arm<'r>, String> {
     let arm = stated(arms, name)?;
     let unread = || format!("the record's arms.{name} states no printed and withheld");
     let printed = (arm.get("printed").and_then(Value::as_bool)).ok_or_else(unread)?;
@@ -96,10 +107,30 @@ fn arm<'r>(arms: &'r Value, name: &str) -> Result<(bool, Option<&'r str>), Strin
         Some(Value::String(word)) => Some(word.as_str()),
         _ => return Err(unread()),
     };
-    match printed == withheld.is_none() {
-        true => Ok((printed, withheld)),
-        false => Err(unread()),
+    if printed != withheld.is_none() {
+        return Err(unread());
     }
+    let unlisted = || format!("the record's arms.{name} states no targets and owed");
+    let ids = |listed: &'r Value| -> Option<Vec<&'r str>> {
+        listed.as_array()?.iter().map(Value::as_str).collect()
+    };
+    let targets = arm.get("targets").and_then(ids).ok_or_else(unlisted)?;
+    let owed = match arm.get("owed") {
+        Some(Value::Null) => None,
+        Some(listed) => Some(ids(listed).ok_or_else(unlisted)?),
+        None => return Err(unlisted()),
+    };
+    if printed && (targets.is_empty() || owed.is_none()) {
+        return Err(format!(
+            "the record's arms.{name} is stated as printed with no relayed target or with no owed"
+        ));
+    }
+    let whole = owed.is_some_and(|owed| owed.iter().all(|id| targets.contains(id)));
+    Ok(Arm {
+        printed,
+        withheld,
+        whole,
+    })
 }
 
 /// For exit 0, `consistent` requires null failure marks in [`MARKS`] and an unsigned integer `measures` at least as large as the printed-arm count. When `printed > 0`, it also requires a null `verdict`. It requires a `kernel_read` that is not null and, under `gets_reported_from_draining`, a count of 0 hits for each of the five phases: the cell's merge refuses an exit of 0 beside each of these as well.
@@ -169,7 +200,7 @@ fn restart(record: &Value) -> Result<Option<(&str, &str, u16)>, String> {
     }
 }
 
-/// The `RESULT` object of the measure run whose record is `text`, where that record is of the cell's form and of `run`, `cycle` and `kind`; otherwise what kept the record from being read as that run's. `text` must match the measure case's serialized form, with an optional trailing line feed. Comparing the parsed value's serialization with `text` detects a member stated twice at any depth, because the parser keeps only the last value of each name. `ok` is true where the record states exit 0, no cut and, for each arm, that one line or more of it was relayed. It does not say that an arm relayed a line of every row it owes, which the record does not state. A record of exit 0 that [`consistent`] refuses is refused here. The reasons stand in this order: [`CUT`] where the record states a cut or an exit other than 0, [`CAPTURE_WITHHELD`] where the capture arm's word is `share`, and [`LINES`] for every other word of either arm. Where `ok` is true, `reason_code` is the restart open's own code. For a record with no second open, `open` and `format_version` are null, and so is `reason_code` where `ok` is true. `first_hit_ms` restates the record's `first_recovered_hit`, which reads the restart span where no hit was recovered inside it, and `refill_s` its `refill_time`, the refill phase's time from its cold-start command to its last acknowledged fill: a value equal to the span does not by itself show a recovered hit, and neither figure is the event that the cell's `check` prints under the same name. The object holds the six members of the cell's `check` and is built by one `json!` expression, as that command builds its own, so both print their members in one order.
+/// The `RESULT` object of the measure run whose record is `text`, where that record is of the cell's form and of `run`, `cycle` and `kind`; otherwise what kept the record from being read as that run's. `text` must match the measure case's serialized form, with an optional trailing line feed. Comparing the parsed value's serialization with `text` detects a member stated twice at any depth, because the parser keeps only the last value of each name. `ok` is true where the record states exit 0, no cut and, for each arm, a relayed line of every row it owes; the record states under `arms`, for each arm, the target ids it relayed and the ids it owes. A record of exit 0 that [`consistent`] refuses is refused here. The reasons stand in this order: [`CUT`] where the record states a cut or an exit other than 0, [`CAPTURE_WITHHELD`] where the capture arm's word is `share`, and [`LINES`] for every other word of either arm and for an arm that relayed no line of a row it owes. Where `ok` is true, `reason_code` is the restart open's own code. For a record with no second open, `open` and `format_version` are null, and so is `reason_code` where `ok` is true. `first_hit_ms` restates the record's `first_recovered_hit`, which reads the restart span where no hit was recovered inside it, and `refill_s` its `refill_time`, the refill phase's time from its cold-start command to its last acknowledged fill: a value equal to the span does not by itself show a recovered hit, and neither figure is the event that the cell's `check` prints under the same name. The object holds the six members of the cell's `check` and is built by one `json!` expression, as that command builds its own, so both print their members in one order.
 pub(super) fn resulted(text: &str, (run, cycle): (&str, u64), kind: &str) -> Result<Value, String> {
     let record: Value =
         serde_json::from_str(text).map_err(|_| "the record is no JSON text".to_owned())?;
@@ -191,12 +222,15 @@ pub(super) fn resulted(text: &str, (run, cycle): (&str, u64), kind: &str) -> Res
         _ => return Err("the record's cut is neither null nor a text".to_owned()),
     };
     let arms = stated(&record, "arms")?;
-    let (none, _) = arm(arms, "none")?;
-    let (capture, withheld) = arm(arms, "capture")?;
+    let (none, capture) = (arm(arms, "none")?, arm(arms, "capture")?);
     if exit == 0 {
-        consistent(&record, u64::from(none) + u64::from(capture))?;
+        consistent(
+            &record,
+            u64::from(none.printed) + u64::from(capture.printed),
+        )?;
     }
-    let reason = match (cut || exit != 0, withheld, none && capture) {
+    let whole = none.printed && capture.printed && none.whole && capture.whole;
+    let reason = match (cut || exit != 0, capture.withheld, whole) {
         (true, _, _) => Some(CUT),
         (false, Some("share"), _) => Some(CAPTURE_WITHHELD),
         (false, _, false) => Some(LINES),

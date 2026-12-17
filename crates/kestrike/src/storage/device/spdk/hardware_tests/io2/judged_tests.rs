@@ -17,21 +17,43 @@ use super::super::cell::rules::{Composition, Event, Opening};
 use super::characterize_tests::Refusing;
 use super::judged::{judged_as, resulted};
 use super::measure::finished_sealed;
-use super::measure_tests::{CAPTURE_LINES, Run, inputs, stand_in};
+use super::measure_tests::{
+    CAPTURE_LINES, OWED_CAPTURE, OWED_NONE, Run, arm_stated, inputs, stand_in,
+};
 use super::relay::{self, CAPTURED, SUFFIX};
 use super::tenure_tests::{Dir, FIRST_US};
 
-/// The arm "none"'s lines of a run with no targets file: one measure of the arm and the two recovery figures.
-const NONE: [&str; 3] = [
+/// The arm "none"'s lines of a run with no targets file: the five measures of the arm and the two recovery figures.
+const NONE: [&str; 7] = [
+    r#"MEASURE {"target": "made.hit-latency-p50", "value": 0.347, "low": 0.340, "high": 0.351}"#,
+    r#"MEASURE {"target": "made.hit-latency-p99", "value": 1.250, "low": 1.100, "high": 1.400}"#,
     r#"MEASURE {"target": "made.hit-throughput", "value": 9437184, "low": 0, "high": 20971520}"#,
+    r#"MEASURE {"target": "made.fill-latency-p99", "value": 4.500, "low": 4.100, "high": 4.900}"#,
+    r#"MEASURE {"target": "made.fill-throughput", "value": 7340032, "low": 0, "high": 8388608}"#,
     r#"MEASURE {"target": "made.first-recovered-hit", "value": 60.250999, "low": 60.250999, "high": 60.250999}"#,
     r#"MEASURE {"target": "made.refill-time", "value": 412.500000, "low": 412.500000, "high": 412.500000}"#,
 ];
 
+/// The ids of [`NONE`]'s lines, in their order.
+const NONE_IDS: [&str; 7] = [
+    "made.hit-latency-p50",
+    "made.hit-latency-p99",
+    "made.hit-throughput",
+    "made.fill-latency-p99",
+    "made.fill-throughput",
+    "made.first-recovered-hit",
+    "made.refill-time",
+];
+
 /// The stand-in for the tools of `measure_tests`, with [`NONE`] as the arm "none"'s lines.
 fn judge(inputs: &Inputs, status: i32) {
+    judge_with(inputs, &NONE, status);
+}
+
+/// The stand-in for the tools of `measure_tests`, with `none` as the arm "none"'s lines.
+fn judge_with(inputs: &Inputs, none: &[&str], status: i32) {
     stand_in(inputs, &CAPTURE_LINES, status);
-    let lines: String = NONE.iter().map(|line| format!("{line}\n")).collect();
+    let lines: String = none.iter().map(|line| format!("{line}\n")).collect();
     std::fs::write(inputs.state.join("none.out"), lines).unwrap();
 }
 
@@ -93,18 +115,18 @@ fn checked_under(var: &dyn Fn(&str) -> Option<OsString>) -> (i32, Option<Value>)
     (exit, Some(serde_json::from_str(object).unwrap()))
 }
 
-/// A run that ended with exit 0, no cut and one relayed line or more of each arm reads `ok`: the result states the word, the reason code and the format version of the record's second open, the restart's, the first recovered hit in whole milliseconds, rounded down, and the refill time in seconds. The simulated rig's restart opens cold behind a file it does not load, with another reason code than the load's and the refill's opens, so the code names which open the case read. The object holds the six members and no other.
+/// A run that ended with exit 0, no cut and a relayed line of every row each arm owes reads `ok`: the result states the word, the reason code and the format version of the record's second open, the restart's, the first recovered hit in whole milliseconds, rounded down, and the refill time in seconds. The record states for each arm the ids it relayed, the two recovery lines among the arm "none"'s, and the ids it owes. The simulated rig's restart opens cold behind a file it does not load, with another reason code than the load's and the refill's opens, so the code names which open the case read. The object holds the six members and no other.
 #[test]
 fn a_whole_run_reads_ok_with_its_restart_open_and_its_two_figures() {
     let run = Run::new(None);
     let inputs = inputs(run.state.path(), false);
     judge(&inputs, 0);
     let ended = run.ended(&inputs, Ok(&run.none), true);
-    assert_eq!((ended.exit, ended.measures.len()), (0, 6), "both arms");
+    assert_eq!((ended.exit, ended.measures.len()), (0, 10), "both arms");
     let record = published(&inputs, ended);
     let arms = json!({
-        "none": {"printed": true, "withheld": null},
-        "capture": {"printed": true, "withheld": null},
+        "none": arm_stated(None, &NONE_IDS, Some(&OWED_NONE)),
+        "capture": arm_stated(None, &OWED_CAPTURE, Some(&OWED_CAPTURE)),
     });
     assert_eq!(record["arms"], arms);
     let restart = &run.none.opens[1];
@@ -137,12 +159,15 @@ fn a_whole_run_reads_ok_with_its_restart_open_and_its_two_figures() {
     assert_eq!(members, six);
 }
 
-/// `ok` reads the two flags of the record's arms and no target id: the arm "none" of this record relayed one of its five rows, `hit-throughput`, beside its two recovery lines, and `ok` reads true. The case pins that limit, so a check that each arm relayed every row it owes has to change it.
+/// The arm "none"'s lines of a run that relayed one of its five rows, `hit-throughput`, beside its two recovery lines.
+const ONE_ROW: [&str; 3] = [NONE[2], NONE[5], NONE[6]];
+
+/// `ok` reads the ids each arm relayed against the ids it owes: the arm "none" of this record relayed one of its five rows, `hit-throughput`, beside its two recovery lines, and the capture arm all three of its own, so the run reads `judged:lines`, though it ended with exit 0, no cut and a line of each arm. The judge drops a percentile with too few counted samples and still exits 0, so such a run is one a count of lines cannot tell from a whole one.
 #[test]
-fn a_run_whose_arm_none_relayed_one_of_its_five_rows_reads_ok() {
+fn a_run_whose_arm_none_relayed_one_of_its_five_rows_reads_judged_lines() {
     let run = Run::new(None);
     let inputs = inputs(run.state.path(), false);
-    judge(&inputs, 0);
+    judge_with(&inputs, &ONE_ROW, 0);
     let ended = run.ended(&inputs, Ok(&run.none), true);
     let targets: Vec<String> = (ended.measures.iter())
         .map(|line| {
@@ -160,9 +185,93 @@ fn a_run_whose_arm_none_relayed_one_of_its_five_rows_reads_ok() {
     assert_eq!(relayed(&CAPTURED, SUFFIX).len(), CAPTURED.len());
     let record = published(&inputs, ended);
     assert_eq!(record["measures"], 6, "a count of lines");
+    assert_eq!((&record["exit"], &record["cut"]), (&json!(0), &Value::Null));
+    let relayed = [
+        "made.hit-throughput",
+        "made.first-recovered-hit",
+        "made.refill-time",
+    ];
+    let arms = json!({
+        "none": arm_stated(None, &relayed, Some(&OWED_NONE)),
+        "capture": arm_stated(None, &OWED_CAPTURE, Some(&OWED_CAPTURE)),
+    });
+    assert_eq!(record["arms"], arms);
     let (exit, result) = checked(run.state.path());
     let result = result.expect("a RESULT line");
-    assert_eq!((exit, &result["ok"]), (0, &json!(true)));
+    assert_eq!(
+        (exit, &result["ok"], &result["reason_code"]),
+        (0, &json!(false), &json!("judged:lines"))
+    );
+}
+
+/// A capture arm that relayed two of its three rows reads `judged:lines` beside an arm "none" that relayed all five of its own: the capture judge of this run printed no line of `hit-latency-p99`.
+#[test]
+fn a_run_whose_capture_arm_relayed_two_of_its_three_rows_reads_judged_lines() {
+    let run = Run::new(None);
+    let inputs = inputs(run.state.path(), false);
+    let two: Vec<&str> = (CAPTURE_LINES.iter().copied())
+        .filter(|line| !line.contains("made.hit-latency-p99\""))
+        .collect();
+    stand_in(&inputs, &two, 0);
+    let lines: String = NONE.iter().map(|line| format!("{line}\n")).collect();
+    std::fs::write(inputs.state.join("none.out"), lines).unwrap();
+    let ended = run.ended(&inputs, Ok(&run.none), true);
+    assert_eq!((ended.exit, ended.measures.len()), (0, 9), "both arms");
+    let record = published(&inputs, ended);
+    let relayed = [OWED_CAPTURE[0], OWED_CAPTURE[2]];
+    assert_eq!(
+        record["arms"]["capture"],
+        arm_stated(None, &relayed, Some(&OWED_CAPTURE))
+    );
+    let (exit, result) = checked(run.state.path());
+    let result = result.expect("a RESULT line");
+    assert_eq!(
+        (exit, &result["ok"], &result["reason_code"]),
+        (0, &json!(false), &json!("judged:lines"))
+    );
+}
+
+/// With a targets file an arm owes the ids of the rows its copy of the file holds. The arm "none"'s copy of this file holds two rows and the capture arm's two: a run whose arm "none" relayed both reads `ok`, though it relayed none of its three other measures, and a run whose arm "none" relayed one of the two reads `judged:lines`.
+#[test]
+fn a_run_with_a_targets_file_owes_the_rows_of_each_arm_s_copy() {
+    const ROWS: &str = r#"{"kind": "made", "targets": [
+ {"id": "made.hit-latency-p50", "value": 0.3},
+ {"id": "made.hit-throughput", "value": 9},
+ {"id": "made.hit-latency-p50-capture", "value": 0.4},
+ {"id": "made.hit-throughput-capture", "value": 8}
+]}"#;
+    let run = Run::new(None);
+    let inputs = inputs(run.state.path(), true);
+    std::fs::write(inputs.targets.as_ref().unwrap(), ROWS).unwrap();
+    let owed = (
+        [OWED_NONE[0], OWED_NONE[2]],
+        [OWED_CAPTURE[0], OWED_CAPTURE[2]],
+    );
+
+    judge_with(&inputs, &[NONE[0], NONE[2]], 0);
+    let record = published(&inputs, run.ended(&inputs, Ok(&run.none), true));
+    let arms = json!({
+        "none": arm_stated(None, &owed.0, Some(&owed.0)),
+        "capture": arm_stated(None, &OWED_CAPTURE, Some(&owed.1)),
+    });
+    assert_eq!(record["arms"], arms);
+    let (exit, result) = checked(run.state.path());
+    let result = result.expect("a RESULT line");
+    assert_eq!((exit, &result["ok"]), (0, &json!(true)), "both rows");
+
+    judge_with(&inputs, &[NONE[2]], 0);
+    let record = published(&inputs, run.ended(&inputs, Ok(&run.none), true));
+    assert_eq!(
+        record["arms"]["none"],
+        arm_stated(None, &owed.0[1..], Some(&owed.0))
+    );
+    let (exit, result) = checked(run.state.path());
+    let result = result.expect("a RESULT line");
+    assert_eq!(
+        (exit, &result["ok"], &result["reason_code"]),
+        (0, &json!(false), &json!("judged:lines")),
+        "one of the two rows"
+    );
 }
 
 /// A run whose record states a cut reads `judged:cut`, and so does one whose record states an exit other than 0 with no cut, here a refused judge of the arm "none", whose result still states the restart's open. A run cut ahead of its first open states no open.
@@ -213,7 +322,7 @@ fn a_run_whose_capture_lines_the_share_rule_withheld_reads_judged_capture_withhe
     assert_eq!((&record["exit"], &record["cut"]), (&json!(0), &Value::Null));
     assert_eq!(
         record["arms"]["capture"],
-        json!({"printed": false, "withheld": "share"})
+        arm_stated(Some("share"), &[], Some(&OWED_CAPTURE))
     );
     let (exit, result) = checked(run.state.path());
     let result = result.expect("a RESULT line");
@@ -329,11 +438,15 @@ fn a_second_open_whose_format_version_is_no_u16_is_refused() {
     }
 }
 
-/// The reasons stand in one order, read from records of a whole run with one member changed: a cut with exit 0 reads `judged:cut`, beside the word `share` as well, and so does an exit other than 0, alone with both arms printed or beside that word; the arm "none" withheld with exit 0 reads `judged:lines`, whatever its word, as the capture arm does; and the word `share` of the capture arm beside a withheld arm "none" reads `judged:capture-withheld`.
+/// The reasons stand in one order, read from records of a whole run with one member changed: a cut with exit 0 reads `judged:cut`, beside the word `share` as well, and so does an exit other than 0, alone with both arms printed or beside that word; the arm "none" withheld with exit 0 reads `judged:lines`, whatever its word, as the capture arm does; and the word `share` of the capture arm beside a withheld arm "none" reads `judged:capture-withheld`. An arm that relayed no line of a row it owes reads `judged:lines`, and a cut, an exit other than 0 and the word `share` each stand ahead of it.
 #[test]
 fn a_cut_or_an_exit_comes_ahead_of_the_share_rule_and_that_ahead_of_a_missing_line() {
     let whole = whole();
-    let withheld = |word: &str| json!({"printed": false, "withheld": word});
+    let withheld = |word: &str| arm_stated(Some(word), &[], Some(&OWED_CAPTURE));
+    let unrelayed = |word: &str| arm_stated(Some(word), &[], Some(&OWED_NONE));
+    // The arm "none" with one of its five rows, and the capture arm with two of its three.
+    let one_row = arm_stated(None, &NONE_IDS[2..], Some(&OWED_NONE));
+    let two_rows = arm_stated(None, &OWED_CAPTURE[1..], Some(&OWED_CAPTURE));
     let reason = |change: &dyn Fn(&mut Value)| {
         let mut record = whole.clone();
         change(&mut record);
@@ -355,15 +468,45 @@ fn a_cut_or_an_exit_comes_ahead_of_the_share_rule_and_that_ahead_of_a_missing_li
         record["arms"]["capture"] = withheld("share");
     });
     assert_eq!(cut_share, (json!(false), json!("judged:cut")));
-    let none = reason(&|record| record["arms"]["none"] = withheld("lines"));
+    let none = reason(&|record| record["arms"]["none"] = unrelayed("lines"));
     assert_eq!(none, (json!(false), json!("judged:lines")));
-    let none_share = reason(&|record| record["arms"]["none"] = withheld("share"));
+    let none_share = reason(&|record| record["arms"]["none"] = unrelayed("share"));
     assert_eq!(none_share, (json!(false), json!("judged:lines")));
     let both = reason(&|record| {
-        record["arms"]["none"] = withheld("lines");
+        record["arms"]["none"] = unrelayed("lines");
         record["arms"]["capture"] = withheld("share");
     });
     assert_eq!(both, (json!(false), json!("judged:capture-withheld")));
+
+    let missing = reason(&|record| record["arms"]["none"] = one_row.clone());
+    assert_eq!(missing, (json!(false), json!("judged:lines")));
+    let missing = reason(&|record| record["arms"]["capture"] = two_rows.clone());
+    assert_eq!(missing, (json!(false), json!("judged:lines")));
+    let cut_missing = reason(&|record| {
+        record["cut"] = "capture-end".into();
+        record["arms"]["none"] = one_row.clone();
+    });
+    assert_eq!(cut_missing, (json!(false), json!("judged:cut")));
+    let exit_missing = reason(&|record| {
+        record["exit"] = 1.into();
+        record["arms"]["capture"] = two_rows.clone();
+    });
+    assert_eq!(exit_missing, (json!(false), json!("judged:cut")));
+    let share_missing = reason(&|record| {
+        record["arms"]["none"] = one_row.clone();
+        record["arms"]["capture"] = withheld("share");
+    });
+    assert_eq!(
+        share_missing,
+        (json!(false), json!("judged:capture-withheld"))
+    );
+    // An id relayed beside the rows an arm owes takes nothing from it, and the order of the relayed ids does not count.
+    let more = reason(&|record| {
+        let mut ids: Vec<&str> = NONE_IDS.iter().rev().copied().collect();
+        ids.push("made.origin-load");
+        record["arms"]["none"] = arm_stated(None, &ids, Some(&OWED_NONE));
+    });
+    assert_eq!(more, (json!(true), json!("Unloadable")));
 }
 
 /// `changed` uses the published record's newline-terminated JSON format. It returns the checker's exit code and the `RESULT` line's `(ok, reason_code)` pair, or `None` for the pair if the checker emits no line.
@@ -382,10 +525,17 @@ fn a_record_of_exit_0_with_fewer_lines_than_its_printed_arms_is_refused() {
     let dir = holding();
     let state = dir.path();
     let whole = whole();
-    let printed = json!({"printed": true, "withheld": null});
-    let withheld = |word: &str| json!({"printed": false, "withheld": word});
-    assert_eq!((&whole["exit"], &whole["measures"]), (&json!(0), &json!(6)));
-    assert_eq!(whole["arms"], json!({"none": printed, "capture": printed}));
+    let withheld = |word: &str| arm_stated(Some(word), &[], Some(&OWED_CAPTURE));
+    let unrelayed = |word: &str| arm_stated(Some(word), &[], Some(&OWED_NONE));
+    assert_eq!(
+        (&whole["exit"], &whole["measures"]),
+        (&json!(0), &json!(10))
+    );
+    let arms = json!({
+        "none": arm_stated(None, &NONE_IDS, Some(&OWED_NONE)),
+        "capture": arm_stated(None, &OWED_CAPTURE, Some(&OWED_CAPTURE)),
+    });
+    assert_eq!(whole["arms"], arms);
     let ok = (0, Some((json!(true), json!("Unloadable"))));
     assert_eq!(changed(state, &|_| {}), ok, "the whole record");
     for lines in [0, 1] {
@@ -405,7 +555,7 @@ fn a_record_of_exit_0_with_fewer_lines_than_its_printed_arms_is_refused() {
     assert_eq!(one_arm(0), (1, None), "no line beside one printed arm");
     assert_eq!(one_arm(1), share, "one line beside one printed arm");
     let no_line = changed(state, &|record| {
-        record["arms"]["none"] = withheld("lines");
+        record["arms"]["none"] = unrelayed("lines");
         record["arms"]["capture"] = withheld("share");
         record["measures"] = 0.into();
         record["verdict"] = "none".into();
@@ -493,14 +643,14 @@ fn a_record_of_exit_0_with_a_failure_mark_is_refused() {
     assert_eq!(changed(state, &|_| {}), ok, "the whole record once more");
 }
 
-/// A failed seal preserves both arms' `printed` flags even though the record reports zero `measures`. The checker accepts the exit-1 record with `reason_code` `judged:cut` and rejects the same record with exit 0.
+/// A failed seal preserves both arms' members, the `printed` flags and the ids among them, even though the record reports zero `measures`. The checker accepts the exit-1 record with `reason_code` `judged:cut` and rejects the same record with exit 0.
 #[test]
 fn a_failed_seal_s_record_reads_judged_cut_and_is_refused_with_exit_0() {
     let run = Run::new(None);
     let inputs = inputs(run.state.path(), false);
     judge(&inputs, 0);
     let ended = run.ended(&inputs, Ok(&run.none), true);
-    assert_eq!((ended.exit, ended.measures.len()), (0, 6), "both arms");
+    assert_eq!((ended.exit, ended.measures.len()), (0, 10), "both arms");
     let mut printed = Vec::new();
     let exit = finished_sealed(&inputs, ended, false, &mut printed, || {});
     let name = run.state.path().join(RECORD);
@@ -511,8 +661,11 @@ fn a_failed_seal_s_record_reads_judged_cut_and_is_refused_with_exit_0() {
     let stated = ["exit", "measures", "cut"].map(|member| record[member].clone());
     assert_eq!(stated, [json!(1), json!(0), Value::Null]);
     assert!(record["unsynced"].is_string(), "{record}");
-    let arm = json!({"printed": true, "withheld": null});
-    assert_eq!(record["arms"], json!({"none": arm, "capture": arm}));
+    let arms = json!({
+        "none": arm_stated(None, &NONE_IDS, Some(&OWED_NONE)),
+        "capture": arm_stated(None, &OWED_CAPTURE, Some(&OWED_CAPTURE)),
+    });
+    assert_eq!(record["arms"], arms);
 
     std::fs::write(&name, text).unwrap();
     let (exit, result) = checked(run.state.path());
@@ -634,6 +787,30 @@ fn a_state_directory_with_no_record_of_this_cycle_ends_with_exit_1_and_no_line()
             ),
             ("no printed", json!({"withheld": null})),
             ("no withheld", json!({"printed": true})),
+            (
+                "printed with no relayed target",
+                arm_stated(None, &[], Some(&["made.hit-throughput"])),
+            ),
+            (
+                "printed with an owed of null",
+                arm_stated(None, &["made.hit-throughput"], None),
+            ),
+            (
+                "no targets",
+                json!({"printed": false, "withheld": "lines", "owed": []}),
+            ),
+            (
+                "no owed",
+                json!({"printed": false, "withheld": "lines", "targets": []}),
+            ),
+            (
+                "targets that are no list of texts",
+                json!({"printed": false, "withheld": "lines", "targets": [7], "owed": []}),
+            ),
+            (
+                "an owed that is a text",
+                json!({"printed": false, "withheld": "lines", "targets": [], "owed": "all"}),
+            ),
         ] {
             let mut wrong = record.clone();
             wrong["arms"][name] = arm;

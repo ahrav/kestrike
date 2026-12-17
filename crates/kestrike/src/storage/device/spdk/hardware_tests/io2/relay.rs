@@ -101,6 +101,53 @@ pub(crate) fn copy_of(targets: &[u8], arm: Copied) -> Result<Vec<u8>, String> {
     Ok(text.into_bytes())
 }
 
+/// The target ids each arm of a run owes a line of, which `RECORD` states under `arms` as each arm's `owed`. A run that was given no targets file owes the ids of [`Owed::plain`]. A run with a targets file owes, for each arm, the ids of the rows that the arm's copy of the file holds ([`owed_of`]), and an arm whose copy the run did not seal has `None`: its judge was asked for no row.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub(crate) struct Owed {
+    pub(crate) none: Option<Vec<String>>,
+    pub(crate) capture: Option<Vec<String>>,
+}
+
+impl Owed {
+    /// The ids both arms owe in a run of `kind` that was given no targets file: for the arm "none" the kind's word, a dot and each name of [`NONE`], and for the capture arm each name of [`CAPTURED`] so, with [`SUFFIX`] behind it.
+    pub(crate) fn plain(kind: &str) -> Self {
+        let ids = |names: &[&str], suffix: &str| -> Vec<String> {
+            let id = |name: &&str| format!("{kind}.{name}{suffix}");
+            names.iter().map(id).collect()
+        };
+        Self {
+            none: Some(ids(&NONE, "")),
+            capture: Some(ids(&CAPTURED, SUFFIX)),
+        }
+    }
+}
+
+/// The ids of the rows in `copy`, the copy of a targets file that [`copy_of`] wrote for `arm`, in the copy's order and as the targets file spells them: the arm "none"'s rows stand in its copy as the file holds them, and the capture arm's stand there with [`SUFFIX`] taken off, which is put back here. They are the ids under which the arm's lines are relayed, so an arm that relayed a line of each has a line of every row it owes. `None` for bytes that are no object with a list of rows that each state an id as a text, which no copy of [`copy_of`] is.
+pub(crate) fn owed_of(copy: &[u8], arm: Copied) -> Option<Vec<String>> {
+    use json::Value as Read;
+    let Ok(Read::Object(root)) = json::parse(copy) else {
+        return None;
+    };
+    let rows = root.into_iter().find_map(|(name, value)| match value {
+        Read::Array(rows) if name == "targets" => Some(rows),
+        _ => None,
+    })?;
+    let suffix = match arm {
+        Copied::None => "",
+        Copied::Capture => SUFFIX,
+    };
+    let id = |row: Read| {
+        let Read::Object(members) = row else {
+            return None;
+        };
+        members.into_iter().find_map(|(name, value)| match value {
+            Read::Text(id) if name == "id" => Some(format!("{id}{suffix}")),
+            _ => None,
+        })
+    };
+    rows.into_iter().map(id).collect()
+}
+
 /// Writes `value`, a tree of the cell's reader, behind `text` as JSON with no space between its tokens: an integer in its decimal digits and a decimal by the token the reader kept, each as its file spelled it, a text and a key with the escapes a JSON string needs, and an object's members in the tree's order. The reader bounds the tree's depth, which bounds this function's.
 fn written(value: &json::Value, text: &mut String) {
     use json::Value as Read;
@@ -331,14 +378,50 @@ fn restated(token: &str) -> Option<Value> {
     (number.to_string() == shortest).then(|| number.into())
 }
 
-/// `amended` adds to a run's end what the case states beside the cell's record. `capture` is the capture tenure with its samples' digest, where one ran, and `judged` what its judge run gave; its record goes under `capture`. A successful `judged` holds the capture judge's lines already kept and renamed for the capture arm, as [`renamed`] gives them for [`CAPTURED`] and [`SUFFIX`] and as `measure::relayed` returns them, with no `members` yet. Of the lines it is handed `amended` takes those of the arm's measures under the suffix alone and adds the member to each: a judge's output handed as the judge printed it holds none, so it prints no line under the arm "none"'s names and none of a measure the capture arm did not run, and the arm reads as one whose judge printed none. Where the run ended with exit 0, the capture lines follow the arm "none"'s lines with the same member, and the record's count states the lines of both arms; a run that ended otherwise prints no line of either arm. The cell's record reads the verdict `none` only for a run that ended with exit 0 and no line, so a record that gains capture lines reads no verdict, as the cell's own reads with a line. `arms` states for each arm whether its lines were printed and, where they were withheld, one word of why. It states what the run's end selected ahead of the final seal: a record whose `unsynced` is not null or whose `exit` is not 0 printed no line, whatever `arms` reads. `first_recovered_hit` and `refill_time` hold the values of the lines of those names in `ended.measures`, the lines the run took from the arm "none"'s judge, in seconds as the judge wrote them, or null where `ended.measures` holds no line of the name or holds one whose figure [`line_value`] refuses: an end that took no line of that judge states null for both, whatever the judge wrote. A value is the judge's own figure. A figure with a point is stated only below 2^33 seconds, and the record states none at or above it: from there on two figures of six places can read as one double, and the record's writer can state another last digit than the judge wrote, where no run's clock reaches. The judge's line of the first recovered hit reads the restart span's seconds where that span holds no recovered hit, so a value stated does not by itself show a recovered hit. A run with a targets file states null for both: the arm "none"'s copy of that file holds the rows of its five measures and no row of either of these, so its judge prints no line of them. `saturation` holds the arm "none"'s saturation span, or null.
+/// The target ids of `lines`, a judge's lines as a run relays them, in the lines' order: the text each line states under `target`, read by the cell's reader as [`line_value`] reads a line. A line that the reader does not take, or that states no text there, gives no id.
+fn targets_of(lines: &[String]) -> Vec<String> {
+    use json::Value as Read;
+    let target = |line: &String| {
+        let line = line.strip_prefix("MEASURE ")?;
+        let Ok(Read::Object(members)) = json::parse(line.as_bytes()) else {
+            return None;
+        };
+        members.into_iter().find_map(|(name, value)| match value {
+            Read::Text(id) if name == "target" => Some(id),
+            _ => None,
+        })
+    };
+    lines.iter().filter_map(target).collect()
+}
+
+/// What a run's driver hands [`amended`] beside the run's end, its capture tenure and the capture judge's result.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Driven {
+    /// The arm "none"'s saturation span, or `None` where its samples closed none.
+    pub(crate) saturation: Option<Saturated>,
+    /// The ids each arm owes a line of: those of the targets copies the run sealed, or of a run with no targets file.
+    pub(crate) owed: Owed,
+    /// The workload's open-loop rate.
+    pub(crate) rate: u64,
+    /// The install tick of the run's executable, which each relayed line carries as its member.
+    pub(crate) install_run: usize,
+}
+
+/// `amended` adds to a run's end what the case states beside the cell's record. `capture` is the capture tenure with its samples' digest, where one ran, and `judged` what its judge run gave; its record goes under `capture`. A successful `judged` holds the capture judge's lines already kept and renamed for the capture arm, as [`renamed`] gives them for [`CAPTURED`] and [`SUFFIX`] and as `measure::relayed` returns them, with no `members` yet. Of the lines it is handed `amended` takes those of the arm's measures under the suffix alone and adds the member to each: a judge's output handed as the judge printed it holds none, so it prints no line under the arm "none"'s names and none of a measure the capture arm did not run, and the arm reads as one whose judge printed none. Where the run ended with exit 0, the capture lines follow the arm "none"'s lines with the same member, and the record's count states the lines of both arms; a run that ended otherwise prints no line of either arm. The cell's record reads the verdict `none` only for a run that ended with exit 0 and no line, so a record that gains capture lines reads no verdict, as the cell's own reads with a line. `arms` states for each arm whether its lines were printed and, where they were withheld, one word of why. Beside them it states under `targets` the target ids of the lines the arm relayed, in their order, and under `owed` the ids of the rows it owes, as `driven.owed` holds them, or null. For the arm "none" the relayed ids are those of the lines in `ended.measures` as the cell's end took them, the lines of a run with no targets file that are no row of the arm among them; for the capture arm they are those of the lines added here, under the suffix; an arm that relayed no line states an empty list. `arms` states what the run's end selected ahead of the final seal: a record whose `unsynced` is not null or whose `exit` is not 0 printed no line, whatever `arms` reads. `first_recovered_hit` and `refill_time` hold the values of the lines of those names in `ended.measures`, the lines the run took from the arm "none"'s judge, in seconds as the judge wrote them, or null where `ended.measures` holds no line of the name or holds one whose figure [`line_value`] refuses: an end that took no line of that judge states null for both, whatever the judge wrote. A value is the judge's own figure. A figure with a point is stated only below 2^33 seconds, and the record states none at or above it: from there on two figures of six places can read as one double, and the record's writer can state another last digit than the judge wrote, where no run's clock reaches. The judge's line of the first recovered hit reads the restart span's seconds where that span holds no recovered hit, so a value stated does not by itself show a recovered hit. A run with a targets file states null for both: the arm "none"'s copy of that file holds the rows of its five measures and no row of either of these, so its judge prints no line of them. `saturation` holds the arm "none"'s saturation span, or null.
 pub(crate) fn amended(
     mut ended: Ended,
     capture: Option<(&Captured, Option<&str>)>,
     judged: Option<&Result<Vec<String>, String>>,
-    (saturation, rate, install_run): (Option<Saturated>, u64, usize),
+    driven: Driven,
 ) -> Ended {
+    let Driven {
+        saturation,
+        owed,
+        rate,
+        install_run,
+    } = driven;
     let none = none_withheld(&ended);
+    let relayed = targets_of(&ended.measures);
     let kind = ended.record["kind"].as_str().unwrap_or_default().to_owned();
     let own = |line: &&String| {
         let named = |name: &&str| {
@@ -360,7 +443,9 @@ pub(crate) fn amended(
         ("first-recovered-hit", "first_recovered_hit"),
     );
     let refill = line_value(&ended.measures, &kind, ("refill-time", "refill_time"));
+    let mut added = Vec::new();
     if let (None, Some(Ok(lines))) = (withheld, judged) {
+        added = targets_of(lines);
         let lines = lines.iter().map(|line| membered(line, install_run));
         ended.measures.extend(lines);
         ended.record["measures"] = ended.measures.len().into();
@@ -370,8 +455,14 @@ pub(crate) fn amended(
         ended.record["capture"] = record(captured, digest, judged, rate);
     }
     ended.record["arms"] = json!({
-        "none": {"printed": none.is_none(), "withheld": none},
-        "capture": {"printed": withheld.is_none(), "withheld": withheld},
+        "none": {
+            "printed": none.is_none(), "withheld": none,
+            "targets": relayed, "owed": owed.none,
+        },
+        "capture": {
+            "printed": withheld.is_none(), "withheld": withheld,
+            "targets": added, "owed": owed.capture,
+        },
     });
     // A figure that was refused is stated as null, as the figure of a line that cannot be read is.
     ended.record["first_recovered_hit"] = first.unwrap_or(Value::Null);

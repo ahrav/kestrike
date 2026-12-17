@@ -28,7 +28,9 @@ use super::super::cell::tools::{
 };
 use super::admission::{Io2, admitted};
 use super::cell_form::{guarded, tenures};
-use super::relay::{CAPTURED, Copied, SUFFIX, Saturated, Windowed, amended, copy_of, renamed};
+use super::relay::{
+    CAPTURED, Copied, Driven, Owed, SUFFIX, Saturated, Windowed, amended, copy_of, owed_of, renamed,
+};
 use super::stand::{Volume, tenured};
 use super::tenure::{Captured, Counted, captured, identity, thread_cpu_us};
 use crate::storage::warm_cycle;
@@ -79,7 +81,13 @@ encoded the pass's cut and the first one behind it, and what kept the lines back
 cut and the capture judge's refusal, each null where there was none. A pass that ended early at its unit N
 over a volume that admits no unit command again, one that is lost or closed or whose metadata work ended,
 states as its cut capture-unit N: the volume admits no unit command.
-RECORD's arms states for each arm whether its lines were printed and, where not, one word of why. It states
+RECORD's arms states for each arm whether its lines were printed and, where not, one word of why. Beside them
+it states under targets the target ids of the lines the arm relayed, in their order, and under owed the ids of
+the rows the arm owes: with no targets file the kind's word, a dot and each of the five names of the arm none,
+and each of the three names of the arm capture with -capture behind it; with a targets file the ids of the
+rows that the arm's sealed copy of the file holds, as the file spells them, and null where the run sealed no
+copy of the arm. The lines that the arm none relays beside its rows in a run with no targets file stand among
+its targets. arms states
 what the run's end selected ahead of the final seal: a record whose unsynced is not null or whose exit is not 0
 printed no line, whatever arms reads.
 first_recovered_hit and refill_time are the values of the lines of those names among the lines the run took
@@ -161,6 +169,10 @@ pub(crate) struct Judging {
     targets: Option<Vec<u8>>,
     /// The kind the targets file states at its root, which each arm's copy carries as the file spelled it; `None` in a run with no targets file.
     kind: Option<String>,
+    /// The ids of the rows in the arm "none"'s sealed copy, as the targets file spells them; `None` in a run with no targets file.
+    owed: Option<Vec<String>>,
+    /// The ids of the rows in the capture arm's copy, as the targets file spells them, once [`capture_by`](Self::capture_by) has sealed that copy; empty until then, and in a run with no targets file.
+    capture_owed: std::cell::OnceCell<Vec<String>>,
     _none: Option<Pinned>,
 }
 
@@ -194,6 +206,8 @@ impl Judging {
                 given: inputs.clone(),
                 targets: None,
                 kind: None,
+                owed: None,
+                capture_owed: std::cell::OnceCell::new(),
                 _none: None,
             });
         };
@@ -207,6 +221,8 @@ impl Judging {
             texts.next()?.ok()
         });
         let kind = kind.ok_or_else(|| "the targets file: a copy that states no kind".to_owned())?;
+        let owed = owed_of(&copy, Copied::None);
+        let owed = owed.ok_or_else(|| "the targets file: a copy that states no ids".to_owned())?;
         let none = sealed(&copy, seal)?;
         Ok(Self {
             none: Inputs {
@@ -216,6 +232,8 @@ impl Judging {
             given: inputs.clone(),
             targets: Some(bytes),
             kind: Some(kind),
+            owed: Some(owed),
+            capture_owed: std::cell::OnceCell::new(),
             _none: Some(none),
         })
     }
@@ -230,7 +248,7 @@ impl Judging {
         }
     }
 
-    /// The capture arm's inputs, with that arm's copy made of the targets file's bytes and sealed by `seal`: the run's inputs as they were given where the run has no targets file, and the refusal of a copy above the bound or of a failed seal ([`sealed`]) otherwise, which refuses the capture judge alone.
+    /// The capture arm's inputs, with that arm's copy made of the targets file's bytes and sealed by `seal`: the run's inputs as they were given where the run has no targets file, and the refusal of a copy above the bound or of a failed seal ([`sealed`]) otherwise, which refuses the capture judge alone. Behind a seal this value holds the ids of the copy's rows, which [`owed`](Self::owed) states for the capture arm.
     pub(crate) fn capture_by(&self, seal: Seal<'_>) -> Result<CaptureInputs, String> {
         let Some(bytes) = &self.targets else {
             return Ok(CaptureInputs {
@@ -238,7 +256,12 @@ impl Judging {
                 _copy: None,
             });
         };
-        let copy = sealed(&copy_of(bytes, Copied::Capture)?, seal)?;
+        let copy = copy_of(bytes, Copied::Capture)?;
+        let owed = owed_of(&copy, Copied::Capture);
+        let owed = owed.ok_or_else(|| "the targets file: a copy that states no ids".to_owned())?;
+        let copy = sealed(&copy, seal)?;
+        // A second seal of the same bytes states the same ids.
+        let _ = self.capture_owed.set(owed);
         Ok(CaptureInputs {
             inputs: Inputs {
                 targets: Some(copy.path()),
@@ -246,6 +269,17 @@ impl Judging {
             },
             _copy: Some(copy),
         })
+    }
+
+    /// The ids each arm owes a line of, for a run of the workload kind `kind`. With no targets file they are the ids of [`Owed::plain`]. With one they are the ids of the rows in each arm's sealed copy, as the file spells them: the arm "none"'s, whose copy this value was made with, and the capture arm's where [`capture_by`](Self::capture_by) sealed its copy, and `None` for that arm where it did not.
+    pub(crate) fn owed(&self, kind: &str) -> Owed {
+        match &self.owed {
+            None => Owed::plain(kind),
+            Some(none) => Owed {
+                none: Some(none.clone()),
+                capture: self.capture_owed.get().cloned(),
+            },
+        }
     }
 }
 
@@ -918,7 +952,7 @@ impl End<'_> {
         self.capture_amended(ended, judging.as_ref(), capture, install_run)
     }
 
-    /// The first half of [`judged`](Self::judged): the cell's own end over the arm "none", with its judge run and that run's checks, and the judge inputs that run made. The judge reads the sealed copy of the arm "none"'s samples, and the record's `samples_sha256` is that copy's own digest, or null where there is none. Of the targets file it seals the arm "none"'s copy alone, ahead of the judge's run. No step of the capture arm stands in it, so a run can publish the capture samples behind it: what that publication and the seal of the capture arm's copy take of the run's time, and a failure of either, are then the capture arm's alone.
+    /// The first half of [`judged`](Self::judged): the cell's own end over the arm "none", with its judge run and that run's checks, and the judge inputs that run made. The inputs are returned wherever that run sealed the arm's copy, also where the judge or a check behind the seal then refused the arm: an end with exit 0 is one whose judge run and checks passed. The judge reads the sealed copy of the arm "none"'s samples, and the record's `samples_sha256` is that copy's own digest, or null where there is none. Of the targets file it seals the arm "none"'s copy alone, ahead of the judge's run. No step of the capture arm stands in it, so a run can publish the capture samples behind it: what that publication and the seal of the capture arm's copy take of the run's time, and a failure of either, are then the capture arm's alone.
     pub(super) fn none_judged(
         &self,
         ran: Result<&Ran, String>,
@@ -939,13 +973,13 @@ impl End<'_> {
                 // The guard runs no judge where no copy was kept.
                 let copy = copy.ok_or_else(|| "no sealed copy of the samples".to_owned())?;
                 let tools = self.tools.as_ref().map_err(Clone::clone)?;
-                let of = Judging::sealed_by(inputs, self.seal)?;
+                // The inputs stand from the seal on, so the record states the ids of a copy that was sealed also where the judge's run or a check behind it refuses the arm.
+                let of = judging.insert(Judging::sealed_by(inputs, self.seal)?);
                 binding::state_held(self.sealing, &inputs.state)?;
                 let clock: Clock<'_> = (&mut now, limit_us);
                 let lines = judged((&of.none, tools), self.kind, &copy.path(), clock)?;
                 binding::state_held(self.sealing, &inputs.state)?;
                 tools.unchanged((&mut now, limit_us))?;
-                judging = Some(of);
                 Ok(lines)
             };
             guarded(copy.is_some(), judge, &mut after, limit_us)
@@ -954,7 +988,7 @@ impl End<'_> {
         (ended, judging, install_run)
     }
 
-    /// The second half of [`judged`](Self::judged): the capture judge's run behind an arm "none" that ended with exit 0 and sealed `judging`, and the capture arm's member of `RECORD`.
+    /// The second half of [`judged`](Self::judged): the capture judge's run behind an arm "none" that ended with exit 0 and sealed `judging`, and what the case adds to `RECORD`: the capture arm's member and, under `arms`, the ids each arm relayed and the ids it owes, which are those of the copies `judging` sealed or, with no targets file, the kind's own rows.
     pub(super) fn capture_amended(
         &self,
         ended: Ended,
@@ -968,12 +1002,19 @@ impl End<'_> {
         };
         // The record states the digest of the sealed copy that the capture judge reads.
         let stated = capture.map(|(captured, copy)| (captured, copy.map(Pinned::sha256)));
-        amended(
-            ended,
-            stated,
-            judged.as_ref(),
-            (self.saturation, self.rate, install_run),
-        )
+        // The ids each arm owes: those of the copies this end sealed, behind the capture judge's run, which seals that arm's copy. An end that sealed no copy of a targets file owes none it can state, and a run with no targets file owes the kind's own rows.
+        let owed = match (judging, &self.inputs.targets) {
+            (Some(judging), _) => judging.owed(self.kind),
+            (None, None) => Owed::plain(self.kind),
+            (None, Some(_)) => Owed::default(),
+        };
+        let driven = Driven {
+            saturation: self.saturation,
+            owed,
+            rate: self.rate,
+            install_run,
+        };
+        amended(ended, stated, judged.as_ref(), driven)
     }
 
     /// The capture arm's judge run, behind an arm "none" whose own judge run and checks have ended: the lines of [`capture_lines`], which checks the state directory's name and seals the arm's targets copy ahead of the judge's run, where behind that run the state directory is still the held one, the tools are unchanged and the run's limit has not passed, and what refused them otherwise. The arm "none"'s verdict stands whatever this returns.

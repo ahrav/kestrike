@@ -30,7 +30,7 @@ use super::measure::{
     relayed, reread, resealed, reserved, reserved_input, retired_earlier, saturated, sealed,
     shed_capture, stale, standing_of, stepped, targets_read,
 };
-use super::relay::{CAPTURED, SUFFIX, Saturated, Windowed, amended, copies};
+use super::relay::{CAPTURED, Driven, Owed, SUFFIX, Saturated, Windowed, amended, copies};
 use super::tenure::{Captured, Counted, identity};
 use super::tenure_tests::{
     Dir, Entry, FIRST_US, Restored, STEP_US, TAPE, clocked, entries, hooked, plan, played,
@@ -65,6 +65,27 @@ pub(super) const CAPTURE_LINES: [&str; 6] = [
 
 fn unset(_: &str) -> Option<std::ffi::OsString> {
     None
+}
+
+/// The five ids the arm "none" of a run of the kind `made` owes, in the order of that arm's measures, which is the order of their rows in [`TARGETS`].
+pub(super) const OWED_NONE: [&str; 5] = [
+    "made.hit-latency-p50",
+    "made.hit-latency-p99",
+    "made.hit-throughput",
+    "made.fill-latency-p99",
+    "made.fill-throughput",
+];
+
+/// The three ids the capture arm of a run of the kind `made` owes, which are the ids its lines are relayed under.
+pub(super) const OWED_CAPTURE: [&str; 3] = [
+    "made.hit-latency-p50-capture",
+    "made.hit-latency-p99-capture",
+    "made.hit-throughput-capture",
+];
+
+/// One arm's member of a record's `arms`: printed where `withheld` is `None`, with the ids it relayed and the ids it owes, null where `owed` is `None`.
+pub(super) fn arm_stated(withheld: Option<&str>, targets: &[&str], owed: Option<&[&str]>) -> Value {
+    json!({"printed": withheld.is_none(), "withheld": withheld, "targets": targets, "owed": owed})
 }
 
 pub(super) fn inputs(state: &Path, targets: bool) -> Inputs {
@@ -315,8 +336,14 @@ fn a_run_whose_pass_held_both_spans_prints_both_arms_and_judges_each_on_its_targ
     let working =
         json!({"in_flight_share_percent": 95, "pace_gap_s": 30, "requests_per_second": 3});
     assert_eq!(arm["working"], working);
-    let printed = json!({"printed": true, "withheld": null});
-    assert_eq!(record["arms"], json!({"none": printed, "capture": printed}));
+    // With a targets file each arm owes the ids of the rows in its sealed copy, as the file spells them, and the arm "none" relayed its judge's two lines.
+    let none = arm_stated(
+        None,
+        &["made.hit-throughput", "made.origin-load"],
+        Some(&OWED_NONE),
+    );
+    let capture = arm_stated(None, &OWED_CAPTURE, Some(&OWED_CAPTURE));
+    assert_eq!(record["arms"], json!({"none": none, "capture": capture}));
 
     let words = run.words();
     let [first, second] = words.as_slice() else {
@@ -658,7 +685,8 @@ fn a_pass_that_ended_early_prints_the_arm_none_alone_and_records_why() {
     assert_eq!(run.words().len(), 1, "the arm none's judge run alone");
     let arm = &ended.record["capture"];
     assert_eq!(arm["cut"], "capture-unit 0: Abandoned");
-    let withheld = json!({"printed": false, "withheld": "cut"});
+    // The capture arm does not stand, so the run sealed no copy of its rows and states no id it owes.
+    let withheld = arm_stated(Some("cut"), &[], None);
     assert_eq!(ended.record["arms"]["capture"], withheld);
     assert_eq!(ended.record["arms"]["none"]["printed"], true);
     assert_eq!(
@@ -704,7 +732,7 @@ fn a_span_under_its_share_or_released_prints_the_arm_none_alone_with_no_cut() {
         );
         let arm = &ended.record["capture"];
         assert_eq!((&arm["cut"], &arm["judge"]), (&Value::Null, &Value::Null));
-        let withheld = json!({"printed": false, "withheld": "share"});
+        let withheld = arm_stated(Some("share"), &[], Some(&OWED_CAPTURE));
         assert_eq!(ended.record["arms"]["capture"], withheld, "{why}");
         let stated = &arm["spans"];
         let figures = (
@@ -2349,7 +2377,13 @@ fn recorded(span: Option<Saturated>) -> Value {
         measures: Vec::new(),
         record: json!({"kind": "made"}),
     };
-    amended(ended, None, None, (span, 3, 16)).record["saturation"].clone()
+    let driven = Driven {
+        saturation: span,
+        owed: Owed::plain("made"),
+        rate: 3,
+        install_run: 16,
+    };
+    amended(ended, None, None, driven).record["saturation"].clone()
 }
 
 /// The member `saturation` of a run whose five phases read their clock at each of `readings` and whose saturation span ran from `begin_us` to `end_us`. The serving thread's processor clock gains 4,000 microseconds between two reads of it.
@@ -2490,7 +2524,7 @@ fn a_refused_capture_judge_keeps_the_capture_lines_back_and_the_arm_none_s_stand
     assert_eq!((ended.exit, &ended.measures), (0, &none));
     let arm = &ended.record["capture"];
     assert_eq!(arm["judge"], "measure-judge exited 3");
-    let withheld = json!({"printed": false, "withheld": "judge"});
+    let withheld = arm_stated(Some("judge"), &[], Some(&OWED_CAPTURE));
     assert_eq!(ended.record["arms"]["capture"], withheld);
     assert_eq!(ended.record["arms"]["none"]["printed"], true);
 
@@ -2983,7 +3017,9 @@ fn a_capture_seal_that_fails_and_a_late_capture_arm_leave_the_arm_none_s_verdict
         let half = end(far).none_judged(Ok(&run.none), released, provenance());
         (half, seals.get())
     };
-    let withheld = json!({"printed": false, "withheld": "judge"});
+    // A capture arm whose copy's seal failed states no id it owes; one whose copy was sealed states that copy's ids.
+    let withheld = arm_stated(Some("judge"), &[], None);
+    let judged_late = arm_stated(Some("judge"), &[], Some(&OWED_CAPTURE));
     let reason = "the targets file: OutOfMemory";
 
     let ((ended, judging, _), sealed) = first(1);
@@ -3026,7 +3062,7 @@ fn a_capture_seal_that_fails_and_a_late_capture_arm_leave_the_arm_none_s_verdict
     );
     let late = "cell-measures: the limit passed ahead of its start";
     assert_eq!(ended.record["capture"]["judge"], late);
-    assert_eq!(ended.record["arms"]["capture"], withheld);
+    assert_eq!(ended.record["arms"]["capture"], judged_late);
 
     let ((ended, judging, install_run), _) = first(0);
     let ended = end(0).capture_amended(ended, judging.as_ref(), arm, install_run);
@@ -3037,7 +3073,7 @@ fn a_capture_seal_that_fails_and_a_late_capture_arm_leave_the_arm_none_s_verdict
         ended.record
     );
     assert_eq!(ended.record["capture"]["judge"], late);
-    assert_eq!(ended.record["arms"]["capture"], withheld);
+    assert_eq!(ended.record["arms"]["capture"], judged_late);
     let digest = sha256_of(run.capture.samples.text().as_bytes());
     assert_eq!(ended.record["capture"]["samples_sha256"], digest.as_str());
 }

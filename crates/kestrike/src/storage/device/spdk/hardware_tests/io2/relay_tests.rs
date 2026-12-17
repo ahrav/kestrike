@@ -9,8 +9,8 @@ use super::super::cell::record::Ended;
 use super::super::cell::samples::{FILE_LIMIT, Samples};
 use super::pass::{Flight, GAP_S};
 use super::relay::{
-    CAPTURED, Copied, Copies, NONE, SUFFIX, Saturated, Windowed, amended, capture_withheld, copies,
-    copy_of, line_value, none_withheld, record, renamed,
+    CAPTURED, Copied, Copies, Driven, NONE, Owed, SUFFIX, Saturated, Windowed, amended,
+    capture_withheld, copies, copy_of, line_value, none_withheld, owed_of, record, renamed,
 };
 use super::tenure::{Captured, Counted, SHARE_PERCENT, Spanned};
 
@@ -350,6 +350,28 @@ fn ended(exit: i32, measures: &[&str]) -> Ended {
     }
 }
 
+/// What a driver hands `amended` for a run of the kind `io2` with no targets file at a rate of 1,200: `saturation` as its saturation span and `install_run` as its executable's tick.
+fn driven(saturation: Option<Saturated>, install_run: usize) -> Driven {
+    Driven {
+        saturation,
+        owed: Owed::plain("io2"),
+        rate: 1200,
+        install_run,
+    }
+}
+
+/// One arm's member of a record's `arms`: printed where `withheld` is `None`, with the ids it relayed and the ids it owes.
+fn arm_stated(withheld: Option<&str>, targets: &[&str], owed: &Option<Vec<String>>) -> Value {
+    json!({"printed": withheld.is_none(), "withheld": withheld, "targets": targets, "owed": owed})
+}
+
+/// The three ids under which a capture arm of the kind `io2` relays its lines.
+const SUFFIXED: [&str; 3] = [
+    "io2.hit-latency-p50-capture",
+    "io2.hit-latency-p99-capture",
+    "io2.hit-throughput-capture",
+];
+
 /// The capture arm's record states the samples digest, the open, each span's length with the microseconds in flight and released, the rows it sampled with the gets among them answered with a hit, refused and failed, and the serving thread's processor microseconds, the pass's units, pace and the microseconds of the poll that encoded its cut, the working values and what kept the lines back.
 #[test]
 fn the_capture_record_states_the_spans_the_pass_and_the_working_values() {
@@ -392,7 +414,7 @@ fn the_capture_record_states_the_spans_the_pass_and_the_working_values() {
     assert_eq!(judged.get("judge"), Some(&Value::Null));
 }
 
-/// A run that ended with exit 0 prints the capture lines behind the arm "none"'s, each with the member, and the record's count states the lines of both arms. A run that ended otherwise prints no line. The capture arm's record stands in `RECORD` wherever a capture tenure ran, and `arms` states for each arm whether its lines were printed and one word of why not.
+/// A run that ended with exit 0 prints the capture lines behind the arm "none"'s, each with the member, and the record's count states the lines of both arms. A run that ended otherwise prints no line. The capture arm's record stands in `RECORD` wherever a capture tenure ran, and `arms` states for each arm whether its lines were printed and one word of why not, with the ids it relayed, none for an arm that relayed no line, and the ids it owes.
 #[test]
 fn the_capture_lines_follow_the_arm_none_s_only_in_a_run_that_ended_with_exit_0() {
     let member = ", \"members\": {\"warm_install_run\": 1048576}}";
@@ -401,10 +423,20 @@ fn the_capture_lines_follow_the_arm_none_s_only_in_a_run_that_ended_with_exit_0(
     let (whole, judged_lines) = (held(), Ok(lines.clone()));
     let arm = Some((&whole, Some("5a")));
     let stated = record(&whole, Some("5a"), Some(&judged_lines), 1200);
+    let owed = Owed::plain("io2");
+    // The arm "none" of these runs relayed its one line or none, and the capture arm its three or none.
     let arms = |none: Option<&str>, capture: Option<&str>| {
+        let relayed: &[&str] = match none {
+            None => &["io2.hit-throughput"],
+            Some(_) => &[],
+        };
+        let added: &[&str] = match capture {
+            None => &SUFFIXED,
+            Some(_) => &[],
+        };
         json!({
-            "none": {"printed": none.is_none(), "withheld": none},
-            "capture": {"printed": capture.is_none(), "withheld": capture},
+            "none": arm_stated(none, relayed, &owed.none),
+            "capture": arm_stated(capture, added, &owed.capture),
         })
     };
 
@@ -412,7 +444,7 @@ fn the_capture_lines_follow_the_arm_none_s_only_in_a_run_that_ended_with_exit_0(
         ended(0, &[&none]),
         arm,
         Some(&judged_lines),
-        (None, 1200, 1 << 20),
+        driven(None, 1 << 20),
     );
     let membered: Vec<String> = (lines.iter())
         .map(|line| format!("{}{member}", line.strip_suffix('}').unwrap()))
@@ -423,7 +455,7 @@ fn the_capture_lines_follow_the_arm_none_s_only_in_a_run_that_ended_with_exit_0(
     assert_eq!(both.record["capture"], stated);
     assert_eq!(both.record["arms"], arms(None, None));
 
-    let alone = amended(ended(0, &[]), arm, Some(&judged_lines), (None, 1200, 16));
+    let alone = amended(ended(0, &[]), arm, Some(&judged_lines), driven(None, 16));
     assert_eq!(
         alone.measures.len(),
         3,
@@ -441,7 +473,7 @@ fn the_capture_lines_follow_the_arm_none_s_only_in_a_run_that_ended_with_exit_0(
         ended(0, &[&none]),
         Some((&under, Some("5a"))),
         None,
-        (None, 1200, 16),
+        driven(None, 16),
     );
     assert_eq!(
         (down.measures, &down.record["measures"]),
@@ -454,11 +486,11 @@ fn the_capture_lines_follow_the_arm_none_s_only_in_a_run_that_ended_with_exit_0(
     assert_eq!(down.record["arms"], arms(None, Some("share")));
 
     let refused = Err("measure-judge exited 3".to_owned());
-    let unjudged = amended(ended(0, &[]), arm, Some(&refused), (None, 1200, 16));
+    let unjudged = amended(ended(0, &[]), arm, Some(&refused), driven(None, 16));
     assert_eq!(unjudged.record["verdict"], "none");
     assert_eq!(unjudged.record["arms"], arms(Some("lines"), Some("judge")));
 
-    let cut = amended(ended(1, &[]), arm, Some(&judged_lines), (None, 1200, 16));
+    let cut = amended(ended(1, &[]), arm, Some(&judged_lines), driven(None, 16));
     assert_eq!(
         (cut.exit, cut.measures.len(), &cut.record["measures"]),
         (1, 0, &json!(0))
@@ -467,7 +499,7 @@ fn the_capture_lines_follow_the_arm_none_s_only_in_a_run_that_ended_with_exit_0(
     assert_eq!(cut.record["arms"], arms(Some("exit"), Some("run")));
     assert_eq!(cut.record["kind"], "io2", "the cell's members stay");
 
-    let unrun = amended(ended(0, &[&none]), None, None, (None, 1200, 16));
+    let unrun = amended(ended(0, &[&none]), None, None, driven(None, 16));
     assert_eq!(unrun.record.get("capture"), None);
     assert_eq!(unrun.record["arms"], arms(None, Some("unrun")));
     assert_eq!(unrun.measures, vec![none]);
@@ -480,21 +512,22 @@ fn the_capture_arm_prints_no_line_that_is_not_of_its_measures_under_its_suffix()
     let whole = held();
     let arm = Some((&whole, Some("5a")));
     let raw = Ok(judged("io2"));
-    let unkept = amended(ended(0, &[none]), arm, Some(&raw), (None, 1200, 16));
+    let unkept = amended(ended(0, &[none]), arm, Some(&raw), driven(None, 16));
     assert_eq!(
         unkept.measures,
         vec![none.to_owned()],
         "the arm none's line"
     );
     assert_eq!(unkept.record["measures"], json!(1));
-    let withheld = json!({"printed": false, "withheld": "lines"});
+    let owed = Owed::plain("io2").capture;
+    let withheld = arm_stated(Some("lines"), &[], &owed);
     assert_eq!(unkept.record["arms"]["capture"], withheld);
 
     let mut mixed = renamed(&judged("io2"), "io2", (&CAPTURED[..], SUFFIX));
     assert_eq!(mixed.len(), 3, "premise: the three renamed lines");
     mixed.push(judged("io2")[1].clone());
     let mixed = Ok(mixed);
-    let kept = amended(ended(0, &[none]), arm, Some(&mixed), (None, 1200, 16));
+    let kept = amended(ended(0, &[none]), arm, Some(&mixed), driven(None, 16));
     assert_eq!(kept.measures.len(), 4, "the arm none's line and the three");
     let suffixed = |line: &String| line.contains("-capture\", \"value\": ");
     assert!(
@@ -502,8 +535,112 @@ fn the_capture_arm_prints_no_line_that_is_not_of_its_measures_under_its_suffix()
         "{:?}",
         kept.measures
     );
-    let printed = json!({"printed": true, "withheld": null});
+    let printed = arm_stated(None, &SUFFIXED, &owed);
     assert_eq!(kept.record["arms"]["capture"], printed);
+}
+
+/// `arms` states for each arm the target ids of the lines it relayed, in the lines' order, and the ids of the rows it owes. The arm "none" of a run with no targets file relays its judge's lines as they stand, so the lines that are no row of the arm stand among its ids, in their place; the capture arm's ids are those of the lines the case adds, under the suffix; and an arm that relayed no line states an empty list. The ids an arm owes are the ones its driver hands over: the kind's own rows for a run with no targets file, the ids of the arm's sealed copy for a run with one, and null for an arm whose copy the run did not seal.
+#[test]
+fn each_arm_states_the_ids_it_relayed_in_their_order_and_the_ids_it_owes() {
+    let member = ", \"members\": {\"warm_install_run\": 16}}";
+    let line = |name: &str| format!("MEASURE {{\"target\": \"io2.{name}\", \"value\": 9{member}");
+    let names = [
+        "hit-latency-p50",
+        "first-recovered-hit",
+        "hit-throughput",
+        "origin-load",
+        "refill-time",
+    ];
+    let lines: Vec<String> = names.iter().map(|name| line(name)).collect();
+    let given: Vec<&str> = lines.iter().map(String::as_str).collect();
+    let (whole, capture) = (
+        held(),
+        renamed(&judged("io2"), "io2", (&CAPTURED[..], SUFFIX)),
+    );
+    let arm = Some((&whole, Some("5a")));
+    let judged_lines = Ok(capture);
+
+    let plain = amended(ended(0, &given), arm, Some(&judged_lines), driven(None, 16));
+    let relayed: Vec<String> = names.iter().map(|name| format!("io2.{name}")).collect();
+    let five = [
+        "io2.hit-latency-p50",
+        "io2.hit-latency-p99",
+        "io2.hit-throughput",
+        "io2.fill-latency-p99",
+        "io2.fill-throughput",
+    ];
+    let arms = &plain.record["arms"];
+    assert_eq!(
+        (&arms["none"]["targets"], &arms["none"]["owed"]),
+        (&json!(relayed), &json!(five)),
+        "the diagnostic lines among the arm none's, and the five rows it owes"
+    );
+    assert_eq!(
+        (&arms["capture"]["targets"], &arms["capture"]["owed"]),
+        (&json!(SUFFIXED), &json!(SUFFIXED)),
+        "the three lines the case added, and the three rows the arm owes"
+    );
+    assert_eq!(
+        Owed::plain("io2").none,
+        Some(five.map(str::to_owned).to_vec())
+    );
+
+    // A run with a targets file owes the ids of the copies it sealed, and an arm whose lines were withheld relayed none.
+    let sealed = Owed {
+        none: Some(vec![
+            "io2.hit-latency-p50".to_owned(),
+            "io2.fill-throughput".to_owned(),
+        ]),
+        capture: None,
+    };
+    let handed = Driven {
+        owed: sealed.clone(),
+        ..driven(None, 16)
+    };
+    let under = captured(None);
+    let withheld = amended(
+        ended(0, &given[..1]),
+        Some((&under, Some("5a"))),
+        None,
+        handed,
+    );
+    let stated = json!({
+        "none": arm_stated(None, &["io2.hit-latency-p50"], &sealed.none),
+        "capture": arm_stated(Some("share"), &[], &None),
+    });
+    assert_eq!(withheld.record["arms"], stated);
+    let cut = amended(ended(1, &[]), arm, Some(&judged_lines), driven(None, 16));
+    let arms = &cut.record["arms"];
+    assert_eq!(
+        (&arms["none"]["targets"], &arms["capture"]["targets"]),
+        (&json!([]), &json!([])),
+        "a run that ended with another exit relayed no line of either arm"
+    );
+}
+
+/// The ids an arm owes with a targets file are those of the rows its copy holds, in the copy's order and as the file spells them: the arm "none"'s as they stand in its copy, and the capture arm's with the suffix its copy takes off put back. Bytes that are no copy give none.
+#[test]
+fn the_ids_of_a_copy_are_its_rows_ids_as_the_targets_file_spells_them() {
+    let split = copies(TARGETS.as_bytes()).unwrap();
+    let ids = |ids: &[&str]| Some(ids.iter().map(|id| (*id).to_owned()).collect::<Vec<_>>());
+    assert_eq!(
+        owed_of(&split.none, Copied::None),
+        ids(&["io2.hit-latency-p50", "io2.fill-throughput"])
+    );
+    assert_eq!(
+        owed_of(&split.capture, Copied::Capture),
+        ids(&["io2.hit-latency-p50-capture", "io2.hit-throughput-capture"])
+    );
+    let empty = copy_of(br#"{"kind": "io2", "targets": []}"#, Copied::Capture).unwrap();
+    assert_eq!(owed_of(&empty, Copied::Capture), Some(Vec::new()));
+    for unread in [
+        &b"not json"[..],
+        br#"{"kind":"io2"}"#,
+        br#"{"kind":"io2","targets":[{"id":7}]}"#,
+        br#"{"kind":"io2","targets":["io2.hit-throughput"]}"#,
+    ] {
+        assert_eq!(owed_of(unread, Copied::None), None, "{unread:?}");
+    }
 }
 
 /// Each arm's withheld word names the first cause that kept its lines back: for the arm "none" the cell's own members of the record in the order the cell's end takes them, and for the capture arm the tenure's cut, the pass, the samples file, the share rule, the judge, its lines and the run.
@@ -615,7 +752,7 @@ fn the_record_states_the_recovery_figures_of_the_arm_none_s_lines_and_its_satura
         }),
         cpu_grain_us: 10_000,
     };
-    let stated = amended(ended(0, &lines), None, None, (Some(saturation), 1200, 16));
+    let stated = amended(ended(0, &lines), None, None, driven(Some(saturation), 16));
     assert_eq!(stated.record["first_recovered_hit"], json!(60.25));
     assert_eq!(stated.record["refill_time"], json!(412.5));
     let span = json!({
@@ -628,7 +765,7 @@ fn the_record_states_the_recovery_figures_of_the_arm_none_s_lines_and_its_satura
         cpu: None,
         ..saturation
     };
-    let stated = amended(ended(0, &lines), None, None, (Some(unread), 1200, 16));
+    let stated = amended(ended(0, &lines), None, None, driven(Some(unread), 16));
     let span = &stated.record["saturation"];
     assert_eq!(
         (span.get("cpu_us"), span.get("cpu_window_us")),
@@ -641,7 +778,7 @@ fn the_record_states_the_recovery_figures_of_the_arm_none_s_lines_and_its_satura
         "and its grain and its rows"
     );
 
-    let other = amended(ended(0, &lines[..1]), None, None, (None, 1200, 16));
+    let other = amended(ended(0, &lines[..1]), None, None, driven(None, 16));
     let nulls = (
         other.record.get("first_recovered_hit"),
         other.record.get("refill_time"),
@@ -650,7 +787,7 @@ fn the_record_states_the_recovery_figures_of_the_arm_none_s_lines_and_its_satura
     let null = Some(&Value::Null);
     assert_eq!(nulls, (null, null, null), "each member stated as null");
     let ebs = "MEASURE {\"target\": \"ebs.first-recovered-hit\", \"value\": 3}";
-    let foreign = amended(ended(0, &[ebs]), None, None, (None, 1200, 16));
+    let foreign = amended(ended(0, &[ebs]), None, None, driven(None, 16));
     assert_eq!(
         foreign.record.get("first_recovered_hit"),
         Some(&Value::Null),
@@ -670,7 +807,7 @@ fn recovery(first: &str, refill: &str) -> [(Value, Result<Value, String>); 2] {
         line("refill-time", refill),
     ];
     let given: Vec<&str> = lines.iter().map(String::as_str).collect();
-    let record = amended(ended(0, &given), None, None, (None, 1200, 16)).record;
+    let record = amended(ended(0, &given), None, None, driven(None, 16)).record;
     let read = |measure: &str, member: &str| {
         let stated = record.get(member).cloned().expect("the member is stated");
         (stated, line_value(&lines, "io2", (measure, member)))
