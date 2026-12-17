@@ -40,6 +40,22 @@ fn a_new_lock_file_reads_mode_0600() {
     assert_eq!(second.unwrap(), 0o600, "the lock file as found");
 }
 
+/// A lock file reads mode `0o600` as `acquire` makes it: the call here is refused for the file's owner, which it
+/// reads on the descriptor it opened, ahead of the lock's attempt and of the mode's change. Under a umask that
+/// clears the group's and the others' bits a file made with `0o666` reads `0o600` as well, and the case does
+/// not tell the two.
+#[test]
+fn a_lock_file_reads_mode_0600_as_made_ahead_of_the_lock() {
+    let dir = scratch("made");
+    let _live = Live::enter();
+    let made = OwnerLock::acquire_expecting_owner(&dir, euid().wrapping_add(1)).map(drop);
+    let as_made = fs::metadata(dir.join("bind.lock")).map(|found| found.mode() & 0o7777);
+    let _ = fs::remove_dir_all(&dir);
+    let refusal = made.as_ref().err().and_then(LockOwnerRefusal::of);
+    assert!(refusal.is_some(), "the refusal precedes the lock: {made:?}");
+    assert_eq!(as_made.ok(), Some(0o600), "the lock file as made");
+}
+
 /// A lock file whose owner is another user than the one it is held to is refused with `LockOwnerRefusal`,
 /// which names both users, and the refused call takes no lock: the file's lock is free behind it. The lock
 /// file here is this user's, held to the next user ID. Where this user may give the file to that user, as
