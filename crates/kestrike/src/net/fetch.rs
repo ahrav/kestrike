@@ -11,7 +11,7 @@
 //! - Success requires START, every DATA fragment and COMPLETE. An ERROR, a deadline, a cancel or exhausted retries after any fragment was handed out ends the request `Incomplete`; before that, the status decides between miss, pressure and failure. A failed request returns its untaken fragments to their pool when it ends.
 //! - A fragment held above the base means the base's fragment is missing, and the request is in a gap. A gap that outlasts [`GAP_WAIT_US`] queues a gap ACK carrying the receipt mask of the fragments held above the base, and one more after each further [`GAP_ACK_US`], outside the retry count; every other ACK carries an empty mask. Fragments the network reorders within the wait fill their gap before any ACK names it, a lost fragment is named within the wait and filled a round trip later, and the deadline and the retry count bound a gap the owner never fills.
 //! - GET retries before START and ACK retries after it run on an interval that starts at `retry_us` and doubles with each retry the count holds, up to [`RETRY_DOUBLINGS`](super::RETRY_DOUBLINGS) times, from a clock that restarts on each retry, on START, on a grant advance and on each DATA fragment the window holds, and a finite count, each GET carrying the request's immutable fingerprint and the remaining duration; the count restarts when START binds the manifest or the receipt base or the grant advances, and pauses while every granted fragment has arrived and awaits the application's release, and a resent fragment below the base queues the ACK again.
-//! - A request ends `OwnerUnavailable`, decided by its own wait, when a retry falls due after `attempts` retries in a row drew no answer: the wait behind the last of them is part of the ladder. Progress is an answer. Before START the owner's PARKED frame is one too: a PARKED frame that names an undecided request with no manifest bound, by its session, wire ID and key, restarts the count of retries without an answer and changes nothing else. The retry interval keeps the length the request's retries doubled it to, so from its fourth resend on a parked request sends one GET at most in each `retry_us × 2^RETRY_DOUBLINGS`, and the deadline stands. A request whose owner answers each GET frame therefore waits up to its deadline, and one whose owner stops answering ends `attempts` resends and one wait behind the last answered frame, at most `retry_us × 2^RETRY_DOUBLINGS × (attempts + 1)`. A PARKED frame that names another request, key or session, or a decided or started request, changes nothing. [`parked`](super::parked) states how a parked request ends on the owner.
+//! - A request ends `OwnerUnavailable`, decided by its own wait, when a retry falls due after `attempts` retries in a row drew no answer: the wait behind the last of them is part of the ladder. The count is of retries that fell due, whether or not the transport took each one's frame. Progress is an answer. Before START the owner's PARKED frame is one too: a PARKED frame that names an undecided request with no manifest bound, by its session, wire ID and key, restarts the count of retries without an answer and changes nothing else. The retry interval keeps the length the request's retries doubled it to, so from its fourth retry on a parked request's retry falls due once at most in each `retry_us × 2^RETRY_DOUBLINGS`, and the deadline stands. A request whose owner answers each GET frame therefore waits up to its deadline. One whose owner stops answering ends `attempts` retries and one wait behind the last retry that fell due before its last answer arrived, a sum of scheduled waits of at most `retry_us × 2^RETRY_DOUBLINGS × (attempts + 1)`. That sum and the ladder's hold where each due retry is polled at its time: a late poll adds its lateness to every wait behind it. A PARKED frame that names another request, key or session, or a decided or started request, changes nothing. [`parked`](super::parked) states how a parked request ends on the owner.
 //! - Application releases raise the grant the next ACK carries. The request tracks the owner's burst, the most fragments received beyond the last acknowledged base; a grant-only ACK becomes due when the grant exceeds the advertised one, fragments remain owed and the advertised grant admits at most a burst beyond the highest fragment received, whether the release or the fragment that ran the credit low came last, so an owner at its credit limit learns of released credit at once, while one held by its own buffers reads the grant from its next receipt ACK.
 //! - Each table slot carries its request's timer: the deadline while every granted fragment awaits the application's release, otherwise the earlier of the deadline and the retry; a free slot or a decided request carries none. Every change to a request's progress, retry count, grant, base, manifest or outcome rewrites its timer, so `deadline`, the earliest timer `tick` acts on, is the least timer, and `tick` visits only the slots whose timer has come. `due` holds exactly when the next `poll` sends a frame; a request with a frame to send is marked by the core, or by the release board when the frame carries released credit, so `due` reads only the marked slots. `cancel_all` and `end_session` end every undecided request they cover, and `unsend` puts back a frame the transport refused so it stays due.
 //! - A fragment's window entry follows from the base's entry by one offset and one conditional subtraction. `tick` returns at once before the timers' floor, which is at most the least timer: a lower timer becomes the floor, raising the timer at the floor recomputes the bounds on its path, at once for the first raise after a read and at the next `deadline` otherwise, and a scan folds once after its retries. `poll` goes round robin from its cursor, visiting only the slots the core marks as having a frame to send and the slots the release board marks as having a release to fold. It hands the GET frames of one poll to `send` with no other frame between them: the slot of an ACK or CANCEL it selects after a GET waits until the scan ends, and its frame, of the kind selected, is built then. A lease that `send` releases for a waiting request marks its slot on the release board, and the scan folds that release when it reaches the slot again, so a waiting ACK carries the raised grant. Each visit clears the core's mark of its slot, so a slot that reaches a visit with that mark clear and with a CANCEL or an ACK already due is a waiting one, and it keeps its one place. A request's GET is selected ahead of its ACK and never after its CANCEL, so each request's frames reach `send` in the order of their selection.
@@ -39,7 +39,7 @@ pub const GAP_ACK_US: u64 = 1_000;
 
 /// Timing of the client's retries and its window.
 ///
-/// `retry_us` and `attempts` are the fetch ladder: an unanswered request resends after waits of `retry_us × 2^min(i, RETRY_DOUBLINGS)` for `i` from 0, `attempts` times, and ends once the wait behind its last resend passed, `retry_us × Σ(i = 0..attempts) 2^min(i, RETRY_DOUBLINGS)` after its admission. [`new`](FetchCore::new) takes any two values; a product start holds them to their low ends with [`check_ladder`](Self::check_ladder).
+/// `retry_us` and `attempts` are the fetch ladder: an unanswered request resends after waits of `retry_us × 2^min(i, RETRY_DOUBLINGS)` for `i` from 0, `attempts` times, and ends once the wait behind its last resend passed, `retry_us × Σ(i = 0..attempts) 2^min(i, RETRY_DOUBLINGS)` after its admission where each due retry is polled at its time. [`new`](FetchCore::new) takes any two values; a product start holds them to their low ends with [`check_ladder`](Self::check_ladder).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct FetchConfig {
     /// Microseconds before the first GET retry before START, or ACK retry after it; each retry since the last progress doubles the wait, up to [`RETRY_DOUBLINGS`](super::RETRY_DOUBLINGS) times.
@@ -59,7 +59,7 @@ impl FetchConfig {
     /// The resend count a product ships. With [`DEFAULT_RETRY_US`](Self::DEFAULT_RETRY_US) the ladder lasts 693 ms.
     pub const DEFAULT_ATTEMPTS: u32 = 30;
 
-    /// The least retry time [`check_ladder`](Self::check_ladder) admits: twice [`GAP_WAIT_US`], which keeps a gap's wait short against the retry interval.
+    /// The least retry time [`check_ladder`](Self::check_ladder) admits: twice the 500 microseconds a gap waits ahead of its first gap ACK, which keeps a gap's wait short against the retry interval.
     pub const MIN_RETRY_US: u64 = 2 * GAP_WAIT_US;
 
     /// The least resend count [`check_ladder`](Self::check_ladder) admits: [`RETRY_DOUBLINGS`](super::RETRY_DOUBLINGS), the count at which the retry wait reaches its cap, so a ladder ends only after a wait of the capped length.
@@ -443,10 +443,10 @@ pub struct Fetch {
     ack_due: bool,
     cancel_due: Option<Status>,
     progress_us: u64,
-    /// Retries since the request's last progress, which double its retry wait.
+    /// Retries since the request's last progress, which double its retry wait. An answered request's count has no bound of its own, so it stops at the field's end.
     attempts: u32,
-    /// `attempts` as it stood at the request's latest PARKED answer, and zero while none came since its last progress. It is nonzero only while no manifest is bound: [`FetchCore::parked`] writes it there alone, binding the manifest zeroes it with `attempts`, and each later reset of `attempts` therefore finds it zero. So it never exceeds `attempts`, and [`unanswered`](Self::unanswered) is their difference.
-    answered_at: u32,
+    /// Retries since the request's latest PARKED answer, or since its admission while none came. Progress leaves it as it is: [`unanswered`](Self::unanswered) takes the lesser of the two counts, so no reset of one relies on the other.
+    silent: u32,
     /// When the current gap opened, or when its last gap ACK was queued; `None` outside a gap.
     gap_us: Option<u64>,
     /// A gap ACK went out for the current gap, so the next one waits [`GAP_ACK_US`] rather than [`GAP_WAIT_US`].
@@ -560,13 +560,9 @@ impl Fetch {
             .saturating_add(retry_wait(retry_us, self.attempts))
     }
 
-    /// Retries in a row that drew no answer: those since the request's latest PARKED answer, or since its last progress where none came behind it. The request ends when a further retry falls due with this count at the configured `attempts`.
+    /// Retries in a row that drew no answer: those since the request's last progress or its latest PARKED answer, whichever came later. The request ends when a further retry falls due with this count at the configured `attempts`, which the count reaches at any value of that limit: a retry adds one to both counts, and an answer zeroes `silent` alone.
     fn unanswered(&self) -> u32 {
-        debug_assert!(
-            self.answered_at <= self.attempts,
-            "a PARKED answer is recorded at the retry count it found"
-        );
-        self.attempts.saturating_sub(self.answered_at)
+        self.attempts.min(self.silent)
     }
 
     /// Whether DATA `header`, naming `manifest`, lies in this request's window: the request is undecided, the index lies at or above the base, below the grant and the manifest's count, and the manifest matches the bound one, or none is bound yet.
@@ -846,7 +842,7 @@ impl<'p> FetchCore<'p> {
     ) {
         if let Some(fetch) = requests.fetch_mut(id) {
             fetch.attempts = attempts;
-            fetch.answered_at = 0;
+            fetch.silent = attempts;
             self.retime(id.slot(), fetch);
         }
     }
@@ -908,7 +904,7 @@ impl<'p> FetchCore<'p> {
                     cancel_due: None,
                     progress_us: now_us,
                     attempts: 0,
-                    answered_at: 0,
+                    silent: 0,
                     gap_us: None,
                     gap_reported: false,
                     gap_ack_due: false,
@@ -966,7 +962,6 @@ impl<'p> FetchCore<'p> {
         self.marked.set(id.slot());
         fetch.progress_us = now_us;
         fetch.attempts = 0;
-        fetch.answered_at = 0;
         // Fragments held before binding may name another manifest; `data` holds a later fragment only when it matches.
         let window = &mut self.held[entries(id, self.config.window)];
         let filled = fetch.filled;
@@ -1150,7 +1145,7 @@ impl<'p> FetchCore<'p> {
             return;
         };
         if fetch.outcome.is_none() && fetch.manifest.is_none() {
-            fetch.answered_at = fetch.attempts;
+            fetch.silent = 0;
             self.report.parked_answers += 1;
         }
     }
@@ -1352,8 +1347,8 @@ impl<'p> FetchCore<'p> {
                 self.finish(requests, id, Status::OwnerUnavailable, Decider::Wait);
                 continue;
             }
-            // An answered request's count has no bound of its own, so it stops at the field's end.
             fetch.attempts = fetch.attempts.saturating_add(1);
+            fetch.silent = fetch.silent.saturating_add(1);
             fetch.progress_us = now_us;
             self.marked.set(id.slot());
             if fetch.manifest.is_none() {
@@ -1620,7 +1615,7 @@ impl<'p> FetchCore<'p> {
 
 #[cfg(test)]
 impl FetchCore<'_> {
-    /// Asserts the core's timer indexes against a walk over its requests: the tick bound is at most the least timer and equal to it when exact; each undecided GET carries the timer its fetch names and every other slot none; each undecided GET records a PARKED answer at or below its retry count, and none once its manifest is bound; and the wake matches the walk.
+    /// Asserts the core's timer indexes against a walk over its requests: the tick bound is at most the least timer and equal to it when exact; each undecided GET carries the timer its fetch names and every other slot none; and the wake matches the walk.
     pub(super) fn check_timers(&self, requests: &ClientRequests<'_>) {
         self.check_pair(requests);
         let retry_us = self.config.retry_us;
@@ -1658,11 +1653,6 @@ impl FetchCore<'_> {
             }
             let at = fetch.timer(retry_us);
             assert_eq!(timer, Some(at), "slot {slot}'s timer");
-            assert!(
-                fetch.answered_at <= fetch.attempts
-                    && (fetch.manifest.is_none() || fetch.answered_at == 0),
-                "slot {slot} records a PARKED answer at or below its retry count, and none once its manifest is bound"
-            );
             due |= fetch.get_due
                 || fetch.ack_due
                 || (fetch.owed()
@@ -1725,7 +1715,7 @@ fn answer_all(requests: &mut ClientRequests<'_>, session: Admitted) {
             && fetch.outcome.is_none()
             && fetch.manifest.is_none()
         {
-            fetch.answered_at = fetch.attempts;
+            fetch.silent = 0;
         }
     }
 }

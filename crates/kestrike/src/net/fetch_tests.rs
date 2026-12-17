@@ -3378,7 +3378,7 @@ fn cross_every_call<'p>(
     });
     let ask = ask.expect("the GET");
     let start = start_for(&ask.header, 4 * 8192);
-    let calls: [(&str, CrossedCall<'p, '_>); 16] = [
+    let calls: [(&str, CrossedCall<'p, '_>); 17] = [
         (
             "fetch",
             Box::new(|core, requests| {
@@ -3414,6 +3414,10 @@ fn cross_every_call<'p>(
         (
             "error",
             Box::new(|core, requests| core.error(requests, SESSION, &start)),
+        ),
+        (
+            "parked",
+            Box::new(|core, requests| core.parked(requests, SESSION, &ask.header)),
         ),
         (
             "cancel",
@@ -4375,7 +4379,7 @@ crate::sim::round::generated_corpus!(generated_orders_keep_every_listed_outcome:
 );
 
 /// A fetch core over a 4-slot, one-peer table that retries every `retry_us`, at most `attempts` times.
-fn limited<'p>(releases: &'p Releases, retry_us: u64, attempts: u32) -> Fetcher<'p> {
+pub(super) fn limited<'p>(releases: &'p Releases, retry_us: u64, attempts: u32) -> Fetcher<'p> {
     let config = FetchConfig {
         retry_us,
         attempts,

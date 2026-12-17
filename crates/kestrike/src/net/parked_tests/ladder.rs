@@ -8,16 +8,17 @@
 //! resends, the low ends, so the ladder is the waits 1,000, 2,000, 4,000 and
 //! 8,000: the GET is resent at 1,000, 3,000 and 7,000 and, unanswered, ends
 //! at 15,000. The clock moves in steps of 250 microseconds. At every step
-//! the run hands the core the frames of that time, then calls `tick` and
-//! `poll`, as the client's turn receives before it ticks. A run reads the
+//! the run calls `expire`, hands the core the frames of that time, then
+//! calls `tick` and `poll`, as the client's turn expires before it receives
+//! and receives before it ticks. A run reads the
 //! times at which the core sent the watched GET's frame again, the time and
-//! the terminal of its end, and the answers the core counted. Every
+//! the terminal of its end, which it reads again at every later step, and
+//! the answers the core counted. Every
 //! expected time is stated from those four waits.
 
 use crate::net::fetch::{Decider, FetchConfig, FetchLadderError, GAP_WAIT_US, Outcome, Releases};
-use crate::net::fetch_tests::{Fetcher, SESSION};
+use crate::net::fetch_tests::{SESSION, limited};
 use crate::net::frame::{Header, Kind, Status};
-use crate::net::requests::RequestTable;
 use crate::net::serve::{Manifest, header, manifest_header};
 use crate::net::session::Admitted;
 use crate::storage::EngineBudget;
@@ -77,19 +78,7 @@ fn start(wire: u64) -> Header {
 fn run(wait_us: u64, until_us: u64, frames: Frames, watch_second: bool) -> Run {
     let releases =
         Releases::new(4, &mut EngineBudget::new(1 << 20)).expect("the releases fit their budget");
-    let config = FetchConfig {
-        retry_us: R,
-        attempts: ATTEMPTS,
-        window: 8,
-        boxes: 64,
-    };
-    let mut client = Fetcher::new(
-        config,
-        RequestTable::new(4, 1, 4),
-        &releases,
-        &mut EngineBudget::new(1 << 24),
-    )
-    .expect("the client core fits its budget");
+    let mut client = limited(&releases, R, ATTEMPTS);
     let id = client
         .fetch(SESSION, KEY, 0, 1 << 20, 0, wait_us)
         .expect("premise: an idle client admits the fetch");
@@ -107,6 +96,7 @@ fn run(wait_us: u64, until_us: u64, frames: Frames, watch_second: bool) -> Run {
     let mut ended = None;
     let mut now = 0;
     while now <= until_us {
+        client.core.expire(&mut client.requests, now);
         for (_, session, header) in frames.iter().filter(|(at, _, _)| *at == now) {
             match header.kind {
                 Kind::Start => client.start(*session, header, now),
@@ -124,10 +114,13 @@ fn run(wait_us: u64, until_us: u64, frames: Frames, watch_second: bool) -> Run {
             }
             true
         });
-        if ended.is_none()
-            && let Some(terminal) = client.core.terminal(&client.requests, watched)
-        {
-            ended = Some((now, terminal.outcome, terminal.decided_by));
+        if let Some(terminal) = client.core.terminal(&client.requests, watched) {
+            let seen = (terminal.decided_us, terminal.outcome, terminal.decided_by);
+            let first = *ended.get_or_insert((now, seen.1, seen.2));
+            assert_eq!(
+                seen, first,
+                "at {now} the GET's terminal stands as the step of its end read it"
+            );
         }
         now += STEP;
     }
@@ -238,6 +231,9 @@ fn an_answered_get_outlasts_its_ladder_at_one_resend_a_wait() {
 /// its own wait at 20,000, its last resend at 15,000. Under a wait of
 /// 23,000 the deadline falls in the step its next resend is due: the core
 /// tests the deadline first, so the GET ends there with no further resend.
+/// A PARKED frame in the step of the deadline counts as no answer, since
+/// the turn expires the GET ahead of its frames: the frame at 20,000
+/// answers the GET that waits to 23,000 alone, and the one at 23,000 none.
 #[test]
 fn an_answered_get_ends_at_its_deadline() {
     for wait_us in [20_000, 23_000] {
@@ -245,7 +241,7 @@ fn an_answered_get_ends_at_its_deadline() {
             wait_us,
             30_000,
             |wire, _| {
-                [1_500, 3_500, 7_500, 15_500]
+                [1_500, 3_500, 7_500, 15_500, 20_000, 23_000]
                     .map(|at| (at, SESSION, parked(wire, KEY)))
                     .to_vec()
             },
@@ -256,10 +252,50 @@ fn an_answered_get_ends_at_its_deadline() {
             Run {
                 sent: vec![1_000, 3_000, 7_000, 15_000],
                 ended: Some((wait_us, Outcome::Failed(Status::TimedOut), Decider::Wait)),
-                parked_answers: 4,
+                parked_answers: 4 + u64::from(wait_us > 20_000),
             }
         );
     }
+}
+
+/// The count of retries without an answer reaches its limit at any lifetime
+/// count of retries: a GET whose retries since its last progress stand at
+/// the field's end, `u32::MAX`, draws one answer and then resends three
+/// times with none, and the retry behind the third ends it by its own wait.
+#[test]
+fn a_get_at_the_retry_counts_end_ends_three_resends_behind_its_last_answer() {
+    let releases =
+        Releases::new(4, &mut EngineBudget::new(1 << 20)).expect("the releases fit their budget");
+    let mut client = limited(&releases, R, ATTEMPTS);
+    let id = client
+        .fetch(SESSION, KEY, 0, 1 << 20, 0, u64::MAX)
+        .expect("premise: an idle client admits the fetch");
+    let wire = client.wire(id).expect("a live request");
+    client.poll(0, 8, |_| true);
+    client
+        .core
+        .seed_attempts(&mut client.requests, id, u32::MAX);
+    client.parked(SESSION, &parked(wire, KEY));
+    let mut resends = 0;
+    while client.outcome(id).is_none() {
+        assert!(
+            resends <= ATTEMPTS,
+            "a GET at the retry count's end resends {resends} times behind its last answer and waits on"
+        );
+        let due = client.deadline().expect("an undecided GET has a timer");
+        client.tick(due);
+        client.check_timers();
+        resends += client.poll(due, 8, |_| true) as u32;
+    }
+    assert_eq!(
+        (client.outcome(id), resends, client.report().parked_answers),
+        (
+            Some(Outcome::Failed(Status::OwnerUnavailable)),
+            ATTEMPTS + 1,
+            1
+        ),
+        "the GET's end, its frames behind the answer (three resends and its CANCEL) and the answers counted"
+    );
 }
 
 /// PARKED frames at 7,500 that name another request, the watched request
