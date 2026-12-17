@@ -20,8 +20,10 @@
 //! one hold of the lock. An expiry is published under the lock before the
 //! supervisor runs, so containment entry always sees the watchdog expired.
 //! A drop that follows no checkpoint ends the deadline with no clock
-//! reading. The loop's time source and timed wait are one [`Timer`] bound
-//! when the worker starts.
+//! reading, so an owner makes the final checkpoint at every exit of the
+//! work its deadline bounds, an error's among them, as the bring-up's
+//! release does behind each watched stage that refuses. The loop's time
+//! source and timed wait are one [`Timer`] bound when the worker starts.
 //!
 //! In-place recovery reuses one worker across its episodes through
 //! [`Rearmable`]: the worker starts idle, each episode's arm stamps its start

@@ -103,7 +103,7 @@ pub struct DeviceState {
 /// Why a bind or release refused or failed.
 #[derive(Debug)]
 pub enum BindError {
-    /// An [`OwnerLock::acquire`] error, which is `WouldBlock` while a bind, release, or state-directory owner holds the owner lock; another bind, release, or driver holds a requested device's lock; or the device lock directory is a link, grants group or other users access, or has an owner other than the caller's effective user, read as the owner of `/proc/thread-self`; or another [`DeviceLock::acquire`] error, such as a failed read of `/proc/thread-self` or `AlreadyExists` for an existing non-directory entry at the lock directory path.
+    /// An [`OwnerLock::acquire`] error, which is `WouldBlock` while a bind, release, or state-directory owner holds the owner lock, and carries [`LockOwnerRefusal`](super::LockOwnerRefusal) where the owner lock's file has another owner than the state directory; another bind, release, or driver holds a requested device's lock; or the device lock directory is a link, grants group or other users access, or has an owner other than the caller's effective user, read as the owner of `/proc/thread-self`; or another [`DeviceLock::acquire`] error, such as a failed read of `/proc/thread-self` or `AlreadyExists` for an existing non-directory entry at the lock directory path.
     Lock(io::Error),
     /// Another owner's state directory records the device at this address.
     OtherOwner {
@@ -280,33 +280,44 @@ pub(crate) fn private_canonical_outside_proc(
     proc_mounts: &[PathBuf],
 ) -> Result<PathBuf, PathBuf> {
     let trusted = Trusted::read(owner).map_err(|_| state_dir.to_owned())?;
-    canonical_where(state_dir, |component| {
-        if component.starts_with("/proc")
-            || proc_mounts.iter().any(|mount| component.starts_with(mount))
-        {
-            return Err(component.to_owned());
-        }
-        trusted.private(component)
-    })
+    trusted.canonical_outside_proc(state_dir, proc_mounts)
 }
 
 /// The owners the state-directory rule trusts: root and `owner`, each only
 /// where it differs from the kernel's overflow user ID.
 #[derive(Clone, Copy)]
-pub(super) struct Trusted {
+pub(crate) struct Trusted {
     owner: u32,
     overflow: u32,
 }
 
 impl Trusted {
-    pub(super) fn read(owner: u32) -> io::Result<Self> {
+    pub(crate) fn read(owner: u32) -> io::Result<Self> {
         let overflow = super::lock::overflow_uid()?;
         Ok(Self { owner, overflow })
     }
 
     /// Each walk reuses the overflow UID that `Trusted::read` captured.
-    pub(super) fn canonical(self, state_dir: &Path) -> Result<PathBuf, PathBuf> {
+    pub(crate) fn canonical(self, state_dir: &Path) -> Result<PathBuf, PathBuf> {
         canonical_where(state_dir, |component| self.private(component))
+    }
+
+    /// [`canonical`](Self::canonical), refusing each path the walk reads at
+    /// or below `/proc` or a mount point in `proc_mounts`, naming that
+    /// path, ahead of its owner and mode check.
+    pub(crate) fn canonical_outside_proc(
+        self,
+        state_dir: &Path,
+        proc_mounts: &[PathBuf],
+    ) -> Result<PathBuf, PathBuf> {
+        canonical_where(state_dir, |component| {
+            if component.starts_with("/proc")
+                || proc_mounts.iter().any(|mount| component.starts_with(mount))
+            {
+                return Err(component.to_owned());
+            }
+            self.private(component)
+        })
     }
 
     /// The descriptor pins the final component, including a symlink, so the
@@ -328,7 +339,7 @@ impl Trusted {
             .ok_or_else(|| component.to_owned())
     }
 
-    pub(super) fn admits(self, uid: u32) -> bool {
+    pub(crate) fn admits(self, uid: u32) -> bool {
         uid != self.overflow && (uid == 0 || uid == self.owner)
     }
 }
