@@ -7,13 +7,13 @@ use std::path::{Path, PathBuf};
 use serde_json::{Value, json};
 
 use super::super::cell::binding::OwnerLock;
-use super::super::cell::inputs::{CLASSES, Inputs};
+use super::super::cell::inputs::{CLASSES, Inputs, Workload};
 use super::super::cell::measure::clock_us;
 use super::super::cell::record::{Binding, Ended};
 use super::super::cell::tools::{Tools, sha256_of};
 use super::characterize::{
     Collected, JOB, OUTPUT, RAW, RAW_BLOCK, RECEIPT, Raw, Stated, Stopped, Sums, class_admitted,
-    fio_of, limit_admitted, printed, unbound, under_targets,
+    executable_sha256, fio_of, limit_admitted, printed, unbound, under_targets,
 };
 use super::measure_tests::{inputs, quoted};
 use super::relay::{CAPTURED, NONE};
@@ -39,6 +39,23 @@ const EIGHT: [&str; 8] = [
 
 /// The digest a case states for the workload file, which the stand-in's receipt names.
 const WORKLOAD_SHA256: &str = "5555555555555555555555555555555555555555555555555555555555555555";
+
+/// The tools' golden workload file, whose recorded fio output [`OUTPUT_RECORDED`] is.
+const WORKLOAD_GOLDEN: &str =
+    include_str!("../../../../../../../kestrike-tools/tests/measure/workload.json");
+
+/// A standard output that refuses every write.
+pub(super) struct Refusing;
+
+impl std::io::Write for Refusing {
+    fn write(&mut self, _: &[u8]) -> std::io::Result<usize> {
+        Err(std::io::ErrorKind::BrokenPipe.into())
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
 
 fn raw_lines() -> Vec<String> {
     RAW_LINES.lines().map(str::to_owned).collect()
@@ -128,9 +145,10 @@ fn stated() -> Stated<'static> {
     }
 }
 
-/// The sums of the tools' golden workload, whose one weighted class is a body of whole blocks: the bodies equal the blocks, so a raw rate of the recorded output is printed as it stands.
+/// The sums of the tools' golden workload, read from its file as the driver reads the kind's: its one weighted class is a body of whole blocks, so the bodies equal the blocks and a raw rate of the recorded output is printed as it stands.
 fn golden() -> Sums {
-    Sums::of(&[(4096, 0), (1_048_576, 1)]).unwrap()
+    let workload = Workload::parse(WORKLOAD_GOLDEN.as_bytes()).expect("the golden workload");
+    Sums::of_workload(&workload).expect("its sums")
 }
 
 /// The class table of the kind's workload file: four bodies at equal weights.
@@ -147,7 +165,8 @@ fn raw<'r>(
         inputs,
         kind: "made",
         tools,
-        fio,
+        fio: fio.0,
+        fio_sha256: fio.1,
         workload_sha256: WORKLOAD_SHA256,
         sealing: None,
         limit_us,
@@ -218,7 +237,7 @@ fn the_raw_lines_of_a_recorded_output_stand_under_the_eight_target_ids_with_the_
 #[test]
 fn a_raw_rate_is_printed_in_bodies_and_a_raw_latency_as_the_judge_printed_it() {
     let kind = Sums::of(&KIND_CLASSES).unwrap();
-    assert_eq!((kind.bodies, kind.blocks), (273_022, 274_432));
+    assert_eq!(kind.both(), (273_022, 274_432));
     let commands = 16_000_u64;
     let (blocks_rate, bodies_rate) = (commands * 274_432 / 4, commands * 273_022 / 4);
     assert_eq!((blocks_rate, bodies_rate), (1_097_728_000, 1_092_088_000));
@@ -275,7 +294,7 @@ fn a_raw_rate_is_printed_in_bodies_and_a_raw_latency_as_the_judge_printed_it() {
     let mut other = KIND_CLASSES;
     other[3] = (4096, 1);
     let moved = Sums::of(&other).unwrap();
-    assert_eq!((moved.bodies, moved.blocks), (269_042, 270_336));
+    assert_eq!(moved.both(), (269_042, 270_336));
     let (lines, rates) = under_targets(&raw, "made", moved, 1 << 20).unwrap();
     let value = 1_092_473_575_u64;
     assert_ne!(value, bodies_rate);
@@ -285,7 +304,44 @@ fn a_raw_rate_is_printed_in_bodies_and_a_raw_latency_as_the_judge_printed_it() {
         "{}",
         lines[3]
     );
+}
 
+/// The sums are taken over the workload's class table as the tools read it for the raw jobs: each class's body, with no metadata, at its weight, and the body's length in whole blocks. A weight above 1 counts its class that many times in both sums.
+#[test]
+fn the_sums_are_the_workload_s_bodies_and_their_whole_block_lengths_at_its_weights() {
+    assert_eq!(golden().both(), (1_048_576, 1_048_576));
+    let unequal = WORKLOAD_GOLDEN
+        .replace("\"object_bytes\": [4096, ", "\"object_bytes\": [4000, ")
+        .replace("\"weights\": [0, 1]", "\"weights\": [1, 1]");
+    assert_ne!(unequal, WORKLOAD_GOLDEN);
+    let workload = Workload::parse(unequal.as_bytes()).expect("the changed workload");
+    let sums = Sums::of_workload(&workload).expect("its sums");
+    assert_eq!(sums.both(), (4000 + 1_048_576, 4096 + 1_048_576));
+    assert_eq!(
+        Sums::of(&[(1, 3), (4096, 1)]).map(|sums| sums.both()),
+        Some((4099, 16_384))
+    );
+}
+
+/// A class table that gives no conversion gives no sums: no class, no class with a weight, a weighted body of no byte, a sum past the type, and weights at which the classes of one whole-block length hold no whole percent of the weights, since the tools hand fio whole percents and the raw jobs would draw another mix than the cache's requests. Classes that share a length share its percent. A raw rate line that is no three whole numbers refuses every line.
+#[test]
+fn a_class_table_or_a_rate_line_that_gives_no_conversion_is_refused() {
+    assert_eq!(Sums::of(&[]), None, "no class");
+    assert_eq!(Sums::of(&[(8192, 0)]), None, "no class with a weight");
+    assert_eq!(Sums::of(&[(0, 1)]), None, "a body of no byte");
+    assert_eq!(Sums::of(&[(u64::MAX, 2)]), None, "a sum past the type");
+    assert_eq!(Sums::of(&[(4096, 1), (8192, 2)]), None, "a third");
+    let thirds = [(100, 1), (200, 1), (5000, 1)];
+    assert_eq!(Sums::of(&thirds), None, "two thirds of one length");
+    let halves = [(1, 1), (2, 1), (5000, 1), (6000, 1)];
+    assert_eq!(
+        Sums::of(&halves).map(|sums| sums.both()),
+        Some((11_003, 24_576)),
+        "two classes of a length share its half"
+    );
+    assert!(Sums::of(&KIND_CLASSES).is_some(), "the kind's quarters");
+
+    let kind = Sums::of(&KIND_CLASSES).unwrap();
     let decimal = raw_lines()
         .into_iter()
         .map(|line| match line.contains("raw-write-rate") {
@@ -298,9 +354,6 @@ fn a_raw_rate_is_printed_in_bodies_and_a_raw_latency_as_the_judge_printed_it() {
         refused,
         "measure-judge printed raw-write-rate in another form"
     );
-    assert_eq!(Sums::of(&[(8192, 0)]), None, "no class with a weight");
-    assert_eq!(Sums::of(&[]), None, "no class");
-    assert_eq!(Sums::of(&[(u64::MAX, 2)]), None, "a sum past the type");
 }
 
 /// The block this case rounds a body up to is the tools' own: the raw mode's source states one block length and rounds each class's bytes up to whole blocks of it.
@@ -409,7 +462,7 @@ fn a_run_over_a_recorded_fio_output_prints_the_eight_lines_and_its_record() {
     assert_eq!(String::from_utf8(out).unwrap(), text);
 }
 
-/// A run that a tool or a check behind it ends prints `RECORD` and no line, with exit 1 and what ended it under `cut`: a `fio-run` that exits otherwise than 0, behind which no judge starts; a judge that exits otherwise than 0, that prints a line the cell refuses, or that prints no line of a row's counterpart; a `fio-run` that left no receipt; a receipt of another workload file; fio's file changed behind its digest, ahead of the judge; tools whose image was refused; and a name of the run that stands, which `fio-run` refuses with nothing removed. None of them states a fio left running or the limit.
+/// A run that a tool or a check behind it ends prints `RECORD` and no line, with exit 1 and what ended it under `cut`: a `fio-run` that exits otherwise than 0, behind which no judge starts; a judge that exits otherwise than 0, that prints a line the cell refuses, or that prints no line of a row's counterpart; a `fio-run` that left no receipt; a receipt of another workload file, and one of another output; fio's file changed behind its digest, ahead of the judge; tools whose image was refused; and a name of the run that stands, which `fio-run` refuses with nothing removed. None of them states a fio left running or the limit.
 #[test]
 fn a_run_that_a_tool_ends_prints_its_record_and_no_line_with_exit_1() {
     let lacking: String = (RAW_LINES.lines())
@@ -418,11 +471,15 @@ fn a_run_that_a_tool_ends_prints_its_record_and_no_line_with_exit_1() {
         .collect();
     let unformed = RAW_LINES.replace("\"low\"", "\"least\"");
     let other = "6".repeat(64);
-    let foreign = StandIn::whole()
-        .receipt
-        .map(|receipt| receipt.replace(WORKLOAD_SHA256, &other));
+    let receipt_of = |stood: &str| {
+        let receipt = StandIn::whole().receipt.expect("a receipt");
+        assert!(receipt.contains(stood));
+        Some(receipt.replace(stood, &other))
+    };
+    let foreign = receipt_of(WORKLOAD_SHA256);
+    let unread = receipt_of(&sha256_of(OUTPUT_RECORDED.as_bytes()));
     let whole = StandIn::whole;
-    let cases: [(StandIn<'_>, &str, usize); 6] = [
+    let cases: [(StandIn<'_>, &str, usize); 7] = [
         (
             StandIn {
                 statuses: (1, 0),
@@ -471,6 +528,14 @@ fn a_run_that_a_tool_ends_prints_its_record_and_no_line_with_exit_1() {
             "the receipt names another workload file or another output than the run's",
             2,
         ),
+        (
+            StandIn {
+                receipt: unread,
+                ..whole()
+            },
+            "the receipt names another workload file or another output than the run's",
+            2,
+        ),
     ];
     let unprinted = |ended: &Ended, why: &str| {
         assert_eq!((ended.exit, ended.measures.len()), (1, 0), "{why}");
@@ -483,6 +548,13 @@ fn a_run_that_a_tool_ends_prints_its_record_and_no_line_with_exit_1() {
             [&json!(1), &json!(0), &Value::Null, &Value::Null],
             "{why}"
         );
+        let raw = ["output_sha256", "receipt_sha256", "lines"].map(|member| &record["raw"][member]);
+        let collected = why.starts_with("measure-judge printed no line of ");
+        assert!(
+            raw.iter().all(|member| member.is_null() != collected),
+            "{why}: the digests and the lines stand where both runs and their checks held"
+        );
+        assert_eq!(record["raw"]["rates"], Value::Null, "{why}");
         let mut out = Vec::new();
         assert_eq!(printed(ended, &mut out), 1);
         let text = String::from_utf8(out).unwrap();
@@ -523,8 +595,6 @@ fn a_run_that_a_tool_ends_prints_its_record_and_no_line_with_exit_1() {
     std::fs::write(&earlier, "an earlier run's").unwrap();
     let again = ended_as(&tools(), &fio_sha256());
     unprinted(&again, "measure-judge fio-run exited 1");
-    assert_eq!(again.record["raw"]["lines"], Value::Null);
-    assert_eq!(again.record["raw"]["rates"], Value::Null);
     assert_eq!(std::fs::read(&earlier).unwrap(), b"an earlier run's");
 }
 
@@ -548,12 +618,18 @@ fn a_run_at_or_past_its_limit_prints_no_line_and_states_the_limit() {
         output_sha256: "0".repeat(64),
         receipt_sha256: "1".repeat(64),
     };
-    let inside = run.concluded(&stated(), Ok(collected()), (false, None));
+    let inside = run.concluded(
+        &stated(),
+        Ok(collected()),
+        (false, Some("0.40 0.50 0.60".to_owned())),
+    );
     assert_eq!(
         (inside.exit, &inside.measures[..]),
         (0, &EIGHT.map(str::to_owned)[..])
     );
     assert_eq!(inside.record["limit"], Value::Null, "the control");
+    assert_eq!(inside.record["load_end"], "0.40 0.50 0.60");
+    assert!(inside.record["raw"]["rates"].is_object(), "the control");
     let late = run.concluded(&stated(), Ok(collected()), (true, None));
     assert_eq!((late.exit, late.measures.len()), (1, 0));
     assert_eq!(
@@ -561,23 +637,34 @@ fn a_run_at_or_past_its_limit_prints_no_line_and_states_the_limit() {
         "the limit passed behind the judge's run"
     );
     assert_eq!(late.record["raw"]["lines"], json!(raw_lines()));
+    assert_eq!(late.record["raw"]["rates"], Value::Null);
+    assert_eq!(late.record["load_end"], Value::Null);
     assert!(late.record["limit"].is_string(), "{}", late.record);
     assert_eq!(late.record["fio_left"], Value::Null);
 }
 
-/// Where the runner ends its capture of `fio-run` in an error, here at a limit that passes while the tool still runs, the run ends with exit 1 and `RECORD` states that the fio it started can still write the volume. An exit of `fio-run` other than 0 is no such error: the tool ended by itself.
+/// The run's end over a stand-in that stalls in `arm`, where the tools program itself then sleeps, with a limit ten minutes ahead and a clock that reads the real time until the stand-in's run number `starts` has added its words and a time past every limit from then on, so that the runner ends the stalled tool at the limit.
+fn ended_stalled(inputs: &Inputs, (arm, starts): (&str, usize)) -> Ended {
+    let fio = StandIn::whole().written(inputs);
+    let script = std::fs::read_to_string(&inputs.top).unwrap();
+    let stalled = script.replacen(arm, &format!("{arm} exec sleep 30;"), 1);
+    assert_ne!(stalled, script, "{arm}");
+    std::fs::write(&inputs.top, stalled).unwrap();
+    let (tools, digest) = (tools(), fio_sha256());
+    let limit_us = clock_us().unwrap() + 600_000_000;
+    let mut clock = || match words(&inputs.state).len() >= starts {
+        true => Some(u64::MAX),
+        false => clock_us(),
+    };
+    raw(inputs, &tools, (&fio, &digest), limit_us).ended(&stated(), &mut clock)
+}
+
+/// Where the runner ends its capture of `fio-run` in an error, here at a limit that passes while the tool still runs, the run ends with exit 1 and `RECORD` states that the fio it started can still write the volume. The runner's error in the judge's run states no fio left running, since `fio-run` ended by itself ahead of it, and neither does an exit of `fio-run` other than 0.
 #[test]
 fn a_runner_s_error_in_fio_run_states_that_fio_may_be_left_running() {
     let state = Dir::new();
     let inputs = characterizing(state.path());
-    let fio = StandIn::whole().written(&inputs);
-    let stalled = std::fs::read_to_string(&inputs.top).unwrap();
-    let stalled = stalled.replacen("  fio-run)\n", "  fio-run)\n    exec sleep 30\n", 1);
-    assert!(stalled.contains("exec sleep 30"));
-    std::fs::write(&inputs.top, stalled).unwrap();
-    let (tools, digest) = (tools(), fio_sha256());
-    let limit_us = clock_us().unwrap() + 2_000_000;
-    let ended = raw(&inputs, &tools, (&fio, &digest), limit_us).ended(&stated(), &mut clock_us);
+    let ended = ended_stalled(&inputs, ("  fio-run)", 1));
     assert_eq!((ended.exit, ended.measures.len()), (1, 0));
     let record = &ended.record;
     let cut = record["cut"].as_str().unwrap();
@@ -585,20 +672,33 @@ fn a_runner_s_error_in_fio_run_states_that_fio_may_be_left_running() {
         cut.starts_with("cell-raw: ") && cut.contains("limit"),
         "{cut}"
     );
-    let left = record["fio_left"]
-        .as_str()
-        .expect("the note of a fio left running");
-    assert!(left.contains("can still write the volume"), "{left}");
+    let left = "the runner ended its capture of fio-run in an error: where it ended the tools program, the fio that program started can still write the volume; confirm that no fio uses the node ahead of the next command";
+    assert_eq!(record["fio_left"], left);
     assert!(record["limit"].is_string(), "{record}");
     assert_eq!(words(state.path()).len(), 1, "no judge behind it");
+
+    let state = Dir::new();
+    let inputs = characterizing(state.path());
+    let ended = ended_stalled(&inputs, ("  fio)", 2));
+    assert_eq!((ended.exit, ended.measures.len()), (1, 0));
+    let record = &ended.record;
+    let cut = record["cut"].as_str().unwrap();
+    assert!(
+        cut.starts_with("cell-measures: ") && cut.contains("limit"),
+        "{cut}"
+    );
+    assert_eq!(record["fio_left"], Value::Null, "fio-run ended by itself");
+    assert!(record["limit"].is_string(), "{record}");
+    assert_eq!(words(state.path()).len(), 2);
 
     let stopped = Stopped::from("measure-judge fio-run exited 1".to_owned());
     assert!(!stopped.fio_left);
 }
 
-/// A run holds its two tools and its reads to the directory its owner lock holds. Under the lock a whole run prints its eight lines. With the state directory parked and another directory at its name ahead of the run, the run starts no tool, ends with exit 1 and the cell's words for a name that leads elsewhere, and leaves the directory at the name empty.
+/// A run holds its two tools and its reads to the directory its owner lock holds. Under the lock a whole run prints its eight lines. With the state directory parked and another directory at its name ahead of the run, the run starts no tool, ends with exit 1 and the cell's words for a name that leads elsewhere, and leaves the directory at the name empty. The name is read again behind each tool: a tool that parks the directory and makes another at its name ends the run with those words, behind `fio-run` with no judge started.
 #[test]
 fn a_run_under_its_owner_lock_refuses_a_state_name_that_leads_elsewhere() {
+    let elsewhere = "the state directory's path names another directory than the locked one";
     let state = Dir::new();
     let inputs = characterizing(state.path());
     let fio = StandIn::whole().written(&inputs);
@@ -629,24 +729,56 @@ fn a_run_under_its_owner_lock_refuses_a_state_name_that_leads_elsewhere() {
     std::fs::remove_dir(state.path()).unwrap();
     std::fs::rename(&parked, state.path()).unwrap();
     assert_eq!((ended.exit, ended.measures.len()), (1, 0));
-    let elsewhere = "the state directory's path names another directory than the locked one";
     assert_eq!(ended.record["cut"], elsewhere);
     assert!(empty, "nothing was written at the name");
     assert_eq!(started, 2, "no tool started behind the swap");
+    drop(lock);
+
+    for (arm, starts) in [("    exit 0;;", 1), (" exit 0;;\n  *)", 2)] {
+        let state = Dir::new();
+        let inputs = characterizing(state.path());
+        let fio = StandIn::whole().written(&inputs);
+        let parked = state.path().with_extension("parked");
+        let (here, there) = (quoted(state.path()), quoted(&parked));
+        let script = std::fs::read_to_string(&inputs.top).unwrap();
+        let swap = format!(" mv {here} {there}; mkdir {here};{arm}");
+        let swapping = script.replacen(arm, &swap, 1);
+        assert_ne!(swapping, script, "{arm}");
+        std::fs::write(&inputs.top, swapping).unwrap();
+        let lock = OwnerLock::acquire(state.path()).expect("the owner lock");
+        let run = Raw {
+            sealing: Some(&lock),
+            ..raw(
+                &inputs,
+                &tools,
+                (&fio, &digest),
+                clock_us().unwrap() + 600_000_000,
+            )
+        };
+        let ended = run.ended(&stated(), &mut clock_us);
+        let started = words(&parked).len();
+        std::fs::remove_dir(state.path()).unwrap();
+        std::fs::rename(&parked, state.path()).unwrap();
+        assert_eq!((ended.exit, ended.measures.len()), (1, 0), "{starts}");
+        assert_eq!(ended.record["cut"], elsewhere, "{starts}");
+        assert_eq!(ended.record["raw"]["lines"], Value::Null, "{starts}");
+        assert_eq!(started, starts, "the tools started ahead of the swap");
+    }
+}
+
+/// fio's file is read no further than the length it had when it was opened and only while its reader is timely: a reader that refuses the first block gives no digest, where the same file gives its digest to a reader that does not.
+#[test]
+fn fio_s_file_is_read_under_its_reader_s_clock() {
+    let state = Dir::new();
+    let inputs = characterizing(state.path());
+    let fio = StandIn::whole().written(&inputs);
+    assert_eq!(executable_sha256(&fio, &mut || true), Some(fio_sha256()));
+    assert_eq!(executable_sha256(&fio, &mut || false), None);
 }
 
 /// A standard output that refuses a line ends the print with exit 1, whatever the run's own exit.
 #[test]
 fn a_refused_write_of_a_line_ends_the_print_with_exit_1() {
-    struct Refusing;
-    impl std::io::Write for Refusing {
-        fn write(&mut self, _: &[u8]) -> std::io::Result<usize> {
-            Err(std::io::ErrorKind::BrokenPipe.into())
-        }
-        fn flush(&mut self) -> std::io::Result<()> {
-            Ok(())
-        }
-    }
     let state = Dir::new();
     let inputs = characterizing(state.path());
     let ended = ended(&inputs, &StandIn::whole());

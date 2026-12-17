@@ -8,7 +8,7 @@ use std::path::{Path, PathBuf};
 use serde_json::{Value, json};
 
 use super::super::cell::binding::{self, Host, OwnerLock};
-use super::super::cell::inputs::{Inputs, Reader, USAGE};
+use super::super::cell::inputs::{Inputs, Reader, USAGE, Workload};
 use super::super::cell::measure::{
     Checked, checked, clock_us, collides, device, inside, queued, regular, settled, tagged,
 };
@@ -17,8 +17,8 @@ use super::super::cell::record::{Binding, Ended, LOAD_SOURCE, membered};
 use super::super::cell::said;
 use super::super::cell::state;
 use super::super::cell::tools::{
-    Clock, MEASURES, MEASURES_BYTES, Printed, Tools, children_awaited, limits_as_errors, relayed,
-    sha256_of, sha256_through, tool,
+    Clock, Hashed, MEASURES, MEASURES_BYTES, Printed, Tools, children_awaited, limits_as_errors,
+    relayed, sha256_of, sha256_within, tool,
 };
 use super::admission::admitted;
 use super::measure::{AdmittedDir, GUARDED_ELSEWHERE, load, reread, stepped};
@@ -78,13 +78,16 @@ the run's name, a dot and the cycle behind it. fio-run takes new names, and stag
 .part behind it: where one of the four stands, the run ends with exit 1 and removes nothing, so a second run
 of one run and cycle needs the first one's files moved away, a .part file that an ended fio-run left among
 them. J, O and R stay in the state directory behind the run.
-Behind fio-run the file at KESTRIKE_CELL_FIO is read again and held to the digest of the input check, and
+Behind fio-run the file at KESTRIKE_CELL_FIO is read again, no further than its length and under the limit,
+and held to the digest of the input check, and
 behind the judge the receipt is held to the digest of the workload file the input check read and to the
 digest of the output as this entry read it.
 The runner ends a tool at the command's limit, or where it cannot capture the tool's output, by ending the
 tools program alone. The fio that fio-run started is not ended with it and can still write the volume while
 this entry returns and releases its lock: RECORD's fio_left says where that can be, and whoever starts the
-next command first confirms that no fio uses the node.
+next command first confirms that no fio uses the node. fio_left stays null behind an exit of fio-run other
+than 0, which is the tool's own end: fio-run ends so where it cannot read fio's exit, with its own words on
+its error stream that fio may have written the device.
 The run prints eight MEASURE lines, each under the id of the target row its raw line bounds, with
 members.warm_install_run: raw-read-p50 as hit-latency-p50 and hit-latency-p50-capture, raw-read-p99 as
 hit-latency-p99 and hit-latency-p99-capture, raw-write-p99 as fill-latency-p99, raw-read-rate as
@@ -92,18 +95,21 @@ hit-throughput and hit-throughput-capture, and raw-write-rate as fill-throughput
 raw line's value, low and high as measure-judge fio printed them. The raw jobs move whole blocks of 4096
 bytes and a rate row counts bodies, so a rate line carries the raw rate in bodies a second: fio's bytes a
 second times the sum of the classes' bodies over the sum of their whole-block lengths, at the workload's
-weights, rounded down. The conversion is the same for every run and adjusts no figure to a check.
+weights, rounded down. The conversion is the same for every run and adjusts no figure to a check. The tools
+hand fio each whole-block length's share of the jobs in whole percents, so a workload whose weights give a
+length no whole percent is refused by the workload's variable: its raw jobs would draw another mix.
 RECORD states form, the run, the cycle, the kind, the seed, the class, the commit, the digests of the test
 executable, of the sealed tools and of the workload file, rustc, the load averages with their source at the
 start and the end, under working the open-loop rate the tools pace the rated jobs from, the device's node
 and serial, fio's path and the digest of its file, warm.install_run, and under raw the three files' names,
 the digests of the output and of the receipt as they stand behind the judge's run, the seven lines the
-judge printed, and under rates the two sums, bodies and blocks, with fio's own figures and the printed ones
-for each of the two rate lines. The digests and the lines are null where the two tools did not both run to
-their end, and rates is null in a run that printed no line. measures is the count of the lines printed,
-cut states what ended a run early, limit that the run passed its limit, fio_left that the runner ended its
-capture of fio-run in an error, and exit the run's status. The record is printed and not published in the
-state directory.
+judge printed, and under raw.rates the two sums, bodies and blocks, with fio's own figures and the printed
+ones for each of the two rate lines. The digests and the lines are null unless both tools ended with exit 0
+and each check this entry makes around their runs held; they stand in a run that the limit ended behind the
+judge or whose raw lines lack a row's counterpart. rates is null in a run that printed no line. measures is
+the count of the lines printed, cut states what ended a run early, limit that the run passed its limit,
+fio_left that the runner ended its capture of fio-run in an error, and exit the run's status. The record is
+printed and not published in the state directory.
 Exit 0 with the eight lines and RECORD; exit 1 with RECORD and no MEASURE line for a run that a tool, a
 check or the limit ended, and where standard output refuses a line; exit 2 with this text for a refused
 variable, class, kind, state or device, and for a caller that is not root in the host's PID namespace.";
@@ -124,17 +130,21 @@ pub(super) fn class_admitted(class: &str) -> Result<(), String> {
     }
 }
 
-/// The SHA-256 of the regular file with an execute bit at `path`, read once through one descriptor; `None` for another entry and for a file that cannot be read.
-fn executable_sha256(path: &Path) -> Option<String> {
+/// The SHA-256 of the regular file with an execute bit at `path`, read once through one descriptor, no further than the length the file had when it was opened and with `timely` asked ahead of each block; `None` for another entry, for a file that cannot be read or that grew under the read, and where `timely` refused a block.
+pub(super) fn executable_sha256(path: &Path, timely: &mut dyn FnMut() -> bool) -> Option<String> {
     let opened = std::fs::OpenOptions::new()
         .read(true)
         .custom_flags(libc::O_NONBLOCK)
         .open(path);
     let file = opened.ok()?;
     let meta = file.metadata().ok()?;
-    (meta.is_file() && meta.mode() & 0o111 != 0)
-        .then(|| sha256_through(&file).ok())
-        .flatten()
+    if !meta.is_file() || meta.mode() & 0o111 == 0 {
+        return None;
+    }
+    match sha256_within(&file, meta.len(), timely).ok()? {
+        Hashed::Whole(digest) => Some(digest),
+        Hashed::Longer | Hashed::Late => None,
+    }
 }
 
 /// fio's program: the absolute path `KESTRIKE_CELL_FIO` names and the SHA-256 of the file there. The variable is refused by its name where it is unset or no absolute path in UTF-8, where the path stands at or below a name the cell's run writes in the state directory `state` or that check cannot read, and where the entry is no regular file with an execute bit or cannot be read.
@@ -148,7 +158,7 @@ pub(super) fn fio_of(
     if collides(&state, &path).unwrap_or(true) {
         return Err(refused());
     }
-    let sha256 = executable_sha256(&path).ok_or_else(refused)?;
+    let sha256 = executable_sha256(&path, &mut || true).ok_or_else(refused)?;
     Ok((path, sha256))
 }
 
@@ -188,21 +198,45 @@ const RATES: [&str; 2] = ["raw-read-rate", "raw-write-rate"];
 /// The two sums a raw rate is brought to a rate row's unit with, over the kind's classes at their weights: the classes' bodies, which a rate row of the cache counts, and the bodies' lengths in whole blocks of [`RAW_BLOCK`], which the raw jobs move.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) struct Sums {
-    pub(super) bodies: u64,
-    pub(super) blocks: u64,
+    bodies: u64,
+    /// Above 0, so that a rate divides by it.
+    blocks: u64,
 }
 
 impl Sums {
-    /// The sums over `classes`, each a body's bytes with its weight; `None` where a sum passes `u64` or no class has a weight, so that no rate could be converted.
+    /// The sums over `classes`, each a body's bytes with its weight. `None` where no rate could be converted by them: a sum passes `u64`, no class of a body above 0 bytes has a weight, or the weights of the classes of one whole-block length are no whole percent of all the weights. The tools hand fio each length's share in whole percents, so only at such weights do the raw jobs draw their lengths as the cache's requests draw their classes.
     pub(super) fn of(classes: &[(u64, u64)]) -> Option<Self> {
-        let sum = |length: &dyn Fn(u64) -> Option<u64>| {
-            classes.iter().try_fold(0u64, |sum, &(body, weight)| {
-                sum.checked_add(length(body)?.checked_mul(weight)?)
-            })
-        };
-        let bodies = sum(&Some)?;
-        let blocks = sum(&|body| body.div_ceil(RAW_BLOCK).checked_mul(RAW_BLOCK))?;
-        (blocks > 0).then_some(Self { bodies, blocks })
+        let (mut bodies, mut blocks, mut weights) = (0u64, 0u64, 0u64);
+        let mut lengths: Vec<(u64, u64)> = Vec::new();
+        for &(body, weight) in classes {
+            let whole = body.div_ceil(RAW_BLOCK).checked_mul(RAW_BLOCK)?;
+            bodies = bodies.checked_add(body.checked_mul(weight)?)?;
+            blocks = blocks.checked_add(whole.checked_mul(weight)?)?;
+            weights = weights.checked_add(weight)?;
+            match lengths.iter_mut().find(|(length, _)| *length == whole) {
+                Some((_, shared)) => *shared += weight,
+                None => lengths.push((whole, weight)),
+            }
+        }
+        if blocks == 0 {
+            return None;
+        }
+        let whole_percents = (lengths.iter())
+            .all(|&(_, shared)| u128::from(shared) * 100 % u128::from(weights) == 0);
+        whole_percents.then_some(Self { bodies, blocks })
+    }
+
+    /// The sums over the class table of `workload`: each class's body with its weight, as the tools read them for the raw jobs.
+    pub(super) fn of_workload(workload: &Workload) -> Option<Self> {
+        let classes: Vec<(u64, u64)> = (workload.classes().iter().zip(workload.weights()))
+            .map(|(class, &weight)| (class.body as u64, weight))
+            .collect();
+        Self::of(&classes)
+    }
+
+    /// The two sums: the bodies and then the blocks.
+    pub(super) fn both(&self) -> (u64, u64) {
+        (self.bodies, self.blocks)
     }
 
     /// `rate`, whole-block bytes a second, in bodies a second: the rate times the bodies over the blocks, rounded down.
@@ -275,7 +309,9 @@ pub(super) struct Raw<'r> {
     pub(super) kind: &'r str,
     /// `Err` names the step of the sealed image that was refused.
     pub(super) tools: &'r Result<Tools, String>,
-    pub(super) fio: (&'r Path, &'r str),
+    pub(super) fio: &'r Path,
+    /// The SHA-256 of fio's file as the input check read it, which the file is held to behind `fio-run`.
+    pub(super) fio_sha256: &'r str,
     /// The SHA-256 of the workload file as the input check read it, which the run's receipt is held to.
     pub(super) workload_sha256: &'r str,
     /// The owner lock of the state directory, which the run holds to its end; `None` in a case that takes none.
@@ -304,9 +340,8 @@ pub(super) struct Collected {
 }
 
 /// What ended the two tool runs early. `fio_left` says that the runner ended its capture of `fio-run` in an error: where it ended the tools program, the fio that program started was not ended with it.
-#[derive(Debug, PartialEq, Eq)]
 pub(super) struct Stopped {
-    pub(super) why: String,
+    why: String,
     pub(super) fio_left: bool,
 }
 
@@ -319,7 +354,7 @@ impl From<String> for Stopped {
 
 impl Raw<'_> {
     /// The names of the run's three files in the state directory: [`JOB`], [`OUTPUT`] and [`RECEIPT`], each with the run's name and the cycle behind it.
-    pub(super) fn names(&self) -> [String; 3] {
+    fn names(&self) -> [String; 3] {
         let (run, cycle) = (&self.inputs.run, self.inputs.cycle);
         [JOB, OUTPUT, RECEIPT].map(|name| format!("{name}.{run}.{cycle}"))
     }
@@ -353,7 +388,7 @@ impl Raw<'_> {
         if !inside(clock(), limit_us) {
             return Err("the limit passed ahead of fio-run".to_owned().into());
         }
-        let (fio, fio_sha256) = self.fio;
+        let (fio, fio_sha256) = (self.fio, self.fio_sha256);
         let words: [&OsStr; 14] = [
             "measure-judge".as_ref(),
             "fio-run".as_ref(),
@@ -380,7 +415,17 @@ impl Raw<'_> {
             return Err(format!("measure-judge fio-run exited {code}").into());
         }
         held(&mut *clock)?;
-        if executable_sha256(fio).as_deref() != Some(fio_sha256) {
+        let mut late = false;
+        let read = executable_sha256(fio, &mut || {
+            late = !inside(clock(), limit_us);
+            !late
+        });
+        if late {
+            return Err("fio's program: its recheck reached the limit"
+                .to_owned()
+                .into());
+        }
+        if read.as_deref() != Some(fio_sha256) {
             return Err("fio's program changed behind its digest".to_owned().into());
         }
         let words: [&OsStr; 8] = [
@@ -410,10 +455,9 @@ impl Raw<'_> {
         })
     }
 
-    /// The members of `RECORD` that stand whatever the two tool runs give: the run, its inputs' digests, the device, fio's program, the names of the run's three files, and what `stated` holds.
+    /// The members of `RECORD` that stand whatever the two tool runs give: the run, its inputs' digests, the device, fio's program and what `stated` holds.
     fn record(&self, stated: &Stated<'_>) -> Value {
         let inputs = self.inputs;
-        let [job, output, receipt] = self.names();
         json!({
             "form": FORM,
             "run": inputs.run,
@@ -430,9 +474,8 @@ impl Raw<'_> {
             "workload_sha256": self.workload_sha256,
             "working": {"requests_per_second": stated.rate},
             "device": {"node": inputs.device, "serial": stated.serial},
-            "fio": {"path": self.fio.0, "sha256": self.fio.1},
+            "fio": {"path": self.fio, "sha256": self.fio_sha256},
             "warm": {"install_run": self.install_run},
-            "raw": {"job": job, "output": output, "receipt": receipt},
         })
     }
 
@@ -447,7 +490,7 @@ impl Raw<'_> {
         self.concluded(stated, collected, (late, load()))
     }
 
-    /// The run's end from `collected`, what the two tool runs left or what ended them, `late`, whether the reading behind them lies at or past the limit, and `load_end`, the host's load behind them. The run prints the eight lines where both tools ended with exit 0, the judge's lines hold a counterpart of every row, and the run is not late. `RECORD` holds the members of [`record`](Self::record), under `raw` the digests and the judge's lines where the judge ran and null otherwise, and `measures`, `cut`, `limit`, `fio_left`, `load_end` and `exit`. A run that prints no line ends with exit 1 and states in `cut` what ended it.
+    /// The run's end from `collected`, what the two tool runs left or what ended them, `late`, whether the reading behind them lies at or past the limit, and `load_end`, the host's load behind them. The run prints the eight lines where both tools ended with exit 0, the judge's lines hold a counterpart of every row, and the run is not late. `RECORD` holds the members of [`record`](Self::record), under `raw` the names of the run's three files, the digests and the judge's lines where the two tool runs and the checks behind them held and null otherwise, and `rates` where the run printed its lines and null otherwise, and `measures`, `cut`, `limit`, `fio_left`, `load_end` and `exit`. A run that prints no line ends with exit 1 and states in `cut` what ended it.
     pub(super) fn concluded(
         &self,
         stated: &Stated<'_>,
@@ -468,10 +511,16 @@ impl Raw<'_> {
             Err(why) => (Vec::new(), None, Some(why)),
         };
         let raw = collected.as_ref().ok();
-        record["raw"]["output_sha256"] = json!(raw.map(|raw| &raw.output_sha256));
-        record["raw"]["receipt_sha256"] = json!(raw.map(|raw| &raw.receipt_sha256));
-        record["raw"]["lines"] = json!(raw.map(|raw| &raw.lines));
-        record["raw"]["rates"] = json!(rates);
+        let [job, output, receipt] = self.names();
+        record["raw"] = json!({
+            "job": job,
+            "output": output,
+            "receipt": receipt,
+            "output_sha256": raw.map(|raw| &raw.output_sha256),
+            "receipt_sha256": raw.map(|raw| &raw.receipt_sha256),
+            "lines": raw.map(|raw| &raw.lines),
+            "rates": rates,
+        });
         record["measures"] = measures.len().into();
         record["cut"] = json!(cut.as_deref().map(clipped));
         record["limit"] = json!(late.then_some(LIMIT_NOTE));
@@ -543,6 +592,11 @@ fn characterized(var: &dyn Fn(&str) -> Option<OsString>) -> i32 {
     if let Err(reason) = limit_admitted(inputs.limit_s, (plan.steady_s, plan.saturation_s)) {
         return usage(&reason);
     }
+    let Some(sums) = Sums::of_workload(&workload) else {
+        return usage(
+            "KESTRIKE_CELL_WORKLOAD: its classes give no conversion of a raw rate to bodies: no class has a weight, or the classes of one whole-block length hold no whole percent of the weights",
+        );
+    };
     let bytes = match reread(&inputs, &workload, first.as_deref()) {
         Ok(bytes) => bytes,
         Err(reason) => return usage(&reason),
@@ -589,13 +643,6 @@ fn characterized(var: &dyn Fn(&str) -> Option<OsString>) -> i32 {
         Err(reason) => return usage(&reason),
     };
     let workload_sha256 = sha256_of(&bytes);
-    // The kind's class table: each class's body with its weight, as the tools read them for the raw jobs.
-    let classes: Vec<(u64, u64)> = (workload.classes().iter().zip(workload.weights()))
-        .map(|(class, &weight)| (class.body as u64, weight))
-        .collect();
-    let Some(sums) = Sums::of(&classes) else {
-        return usage("KESTRIKE_CELL_WORKLOAD: its classes give no sum of bodies");
-    };
     let stated = Stated {
         executable_sha256: &executable_sha256,
         serial: &device.serial,
@@ -606,7 +653,8 @@ fn characterized(var: &dyn Fn(&str) -> Option<OsString>) -> i32 {
         inputs: &inputs,
         kind: &workload.kind,
         tools: &tools,
-        fio: (&fio, &fio_sha256),
+        fio: &fio,
+        fio_sha256: &fio_sha256,
         workload_sha256: &workload_sha256,
         sealing: Some(&lock),
         limit_us: plan.limit_us,

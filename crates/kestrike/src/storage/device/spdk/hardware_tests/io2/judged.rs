@@ -42,7 +42,8 @@ each null where the record states null, as it does for a run with a targets file
 target.
 Exit 0 where the line was printed, whether ok reads true or false. Exit 1 with no RESULT line where the state
 directory holds no cell-record, where the record cannot be read or lacks a member this case reads, or where it
-is of another form, run, cycle or kind. Exit 2 with this text for a variable that is refused.";
+is of another form, run, cycle or kind; and exit 1 where standard output refuses the line. Exit 2 with this
+text for a variable that is refused.";
 
 fn usage(why: &str) -> i32 {
     said::said(format_args!("judged: {why}\n{USAGE}"));

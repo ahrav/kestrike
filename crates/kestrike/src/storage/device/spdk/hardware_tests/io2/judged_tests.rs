@@ -8,6 +8,7 @@ use serde_json::{Value, json};
 use super::super::cell::inputs::Inputs;
 use super::super::cell::owner::Opened;
 use super::super::cell::record::{Ended, RECORD};
+use super::characterize_tests::Refusing;
 use super::judged::{judged_as, resulted};
 use super::measure::finished_sealed;
 use super::measure_tests::{CAPTURE_LINES, Run, inputs, stand_in};
@@ -236,7 +237,7 @@ fn the_result_states_the_word_of_the_record_s_second_open_or_null() {
     assert_eq!(resulted(&versioned).unwrap()["format_version"], 7);
 }
 
-/// The reasons stand in one order, read from records of a whole run with one member changed: a cut with exit 0 reads `judged:cut`, and so does an exit other than 0 beside the word `share`; the arm "none" withheld with exit 0 reads `judged:lines`, as the capture arm does; and the word `share` beside a withheld arm "none" reads `judged:capture-withheld`.
+/// The reasons stand in one order, read from records of a whole run with one member changed: a cut with exit 0 reads `judged:cut`, beside the word `share` as well, and so does an exit other than 0 beside that word; the arm "none" withheld with exit 0 reads `judged:lines`, whatever its word, as the capture arm does; and the word `share` of the capture arm beside a withheld arm "none" reads `judged:capture-withheld`.
 #[test]
 fn a_cut_or_an_exit_comes_ahead_of_the_share_rule_and_that_ahead_of_a_missing_line() {
     let run = Run::new(None);
@@ -258,8 +259,15 @@ fn a_cut_or_an_exit_comes_ahead_of_the_share_rule_and_that_ahead_of_a_missing_li
         record["arms"]["capture"] = withheld("share");
     });
     assert_eq!(exit, (json!(false), json!("judged:cut")));
+    let cut_share = reason(&|record| {
+        record["cut"] = "capture-end".into();
+        record["arms"]["capture"] = withheld("share");
+    });
+    assert_eq!(cut_share, (json!(false), json!("judged:cut")));
     let none = reason(&|record| record["arms"]["none"] = withheld("lines"));
     assert_eq!(none, (json!(false), json!("judged:lines")));
+    let none_share = reason(&|record| record["arms"]["none"] = withheld("share"));
+    assert_eq!(none_share, (json!(false), json!("judged:lines")));
     let both = reason(&|record| {
         record["arms"]["none"] = withheld("lines");
         record["arms"]["capture"] = withheld("share");
@@ -294,15 +302,6 @@ fn the_figures_are_the_record_s_seconds_as_whole_milliseconds_and_as_seconds() {
 /// A standard output that refuses the line ends the case with exit 1.
 #[test]
 fn a_refused_write_of_the_line_ends_with_exit_1() {
-    struct Refusing;
-    impl std::io::Write for Refusing {
-        fn write(&mut self, _: &[u8]) -> std::io::Result<usize> {
-            Err(std::io::ErrorKind::BrokenPipe.into())
-        }
-        fn flush(&mut self) -> std::io::Result<()> {
-            Ok(())
-        }
-    }
     let run = Run::new(None);
     let inputs = inputs(run.state.path(), false);
     judge(&inputs, 0);
