@@ -438,6 +438,7 @@ pub(crate) fn carried(
     exercise: &Exercise,
     workload_sha256: &str,
     crash: &Given,
+    cpus: Option<Cpus>,
 ) -> Result<Pattern, String> {
     exercise.supported_under(Composition::Cache { named: None })?;
     let workload = commands::admitted_workload(exercise)?;
@@ -447,7 +448,7 @@ pub(crate) fn carried(
             super::super::cell::inputs::Reader::name("WORKLOAD")
         ));
     }
-    let (acts, shape) = exercise.shaped(&workload)?;
+    let (acts, shape) = exercise.shaped(&workload, cpus)?;
     if let Some(short) = (shape.classes.iter()).find(|class| class.staged() < VERSION_BYTES) {
         return Err(format!(
             "the sizing: a class of {} bytes; a gated class holds at least {VERSION_BYTES}",
@@ -580,7 +581,7 @@ pub(crate) fn served(
     (records, crash): (&Records<'_>, &Given),
     armed: hold::Armed,
 ) -> i32 {
-    let pattern = match carried(exercise, loaded.1, crash) {
+    let pattern = match carried(exercise, loaded.1, crash, shape.cpus) {
         Ok(pattern) => pattern,
         Err(why) => return usage(&why),
     };
@@ -1087,7 +1088,7 @@ pub(super) fn ahead_of_launch(
     workload_sha256: &str,
     crash: &Given,
 ) -> Result<(), String> {
-    carried(exercise, workload_sha256, crash)?;
+    carried(exercise, workload_sha256, crash, None)?;
     instants::same_stream(&exercise.base.state, &exercise.base, crash)
 }
 
