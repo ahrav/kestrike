@@ -16,7 +16,7 @@ use std::path::Path;
 use super::admit::CATALOG;
 use super::checker::QUINT;
 use super::fault::Fault;
-use super::pointer_frozen::frozen;
+use super::pointer_frozen::{frozen, project_beside};
 use super::pointer_items::{Registered, differing, listed_case, property_items};
 use super::pointer_ledgers::{Kind, Ledger, entries, entry, read, refused, shaped};
 use super::pointer_links::{
@@ -533,8 +533,9 @@ fn head<'a>(head: &mut Head<'a>, ledger: &'a Ledger, pointed: &mut Pointed) -> R
             None => (),
         }
     }
+    let project = project_beside(ledger);
     if ledger.kind == Kind::Verification
-        && let (project, Err(reason)) = frozen(&head.tree.side, ledger, "tree")?
+        && let Err(reason) = frozen(&head.tree.side, &project, "tree")?
     {
         let reason = format!("{project}: {reason}");
         pointed

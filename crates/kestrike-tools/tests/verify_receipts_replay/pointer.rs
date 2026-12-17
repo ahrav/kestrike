@@ -739,6 +739,21 @@ const J_TESTS_TWICE: &str = r#""scripts/tool.sh verify-receipts row --ledger ver
 const J_PROJECT: &str = r#""scripts/tool.sh verify-receipts row --ledger verification/e/ledger.json --project verification/e/project.yaml --row e-unit-one-holds --job workspace --record unit-one""#;
 const J_PROJECT_GONE: &str = r#""scripts/tool.sh verify-receipts row --ledger verification/e/ledger.json --project verification/e/other.yaml --row e-unit-one-holds --job workspace --record unit-one""#;
 const J_RENAMED: &str = r#""scripts/tool.sh verify-receipts row --ledger verification/e/ledger.json --row e-renamed --job workspace --record unit-one""#;
+/// A project file that stands apart from the one beside the fixture's ledger, the one file
+/// under the directory it freezes, which that other project file does not freeze, and the
+/// judge of the fixture's second row with this project file named.
+const NAMED: &str = "verification/e/named.yaml";
+const NAMED_FROZEN: &str = "verification/e/kept/one.md";
+const J_NAMED: &str = r#""scripts/tool.sh verify-receipts row --ledger verification/e/ledger.json --project verification/e/named.yaml --row e-unit-one-holds --job workspace --record unit-one""#;
+/// A base whose second row reads credited under [`J_NAMED`], with the project file and the
+/// file it freezes, and a change of that file.
+const NAMED_BASE: &[Edit] = &[
+    Write(NAMED, "frozen_paths:\n  - verification/e/kept/\n"),
+    Write(NAMED_FROZEN, "kept\n"),
+    Set(E, JUDGE, J_NAMED),
+    Set(E, "rows/1/status", CREDITED),
+];
+const NAMED_EDIT: &[Edit] = &[Append(NAMED_FROZEN, "changed\n")];
 
 /// The table: each falsifier of PT1 to PT4 and of the readings beside them (what a named file
 /// is, the list of ledgers, the entries the rule cannot read as a link), refused by name.
@@ -1364,6 +1379,31 @@ const CASES: &[Case] = &[
         base: &[ROW_CREDITED, &[Write(E_PROJECT, "frozen_paths:\n  - verification/e/statements/\n  - verification/e/project.yaml\n")]],
         head: &[&[Write(E_PROJECT, "frozen_paths:\n  - verification/e/statements/\n  - verification/e/project.yaml\n  - verification/e/other/\n")]],
         refused: &[("ledger-change", E, "\"verification/e/project.yaml\", under the base's frozen_paths, differs from the base")], ..BASE_E },
+    Case { name: "a file that only the project file a credited row's judge names freezes differs",
+        falsifier: "PT4: a row reads credited where a file differs that the project file its judge names freezes and the one beside its ledger does not",
+        base: &[NAMED_BASE], head: &[NAMED_EDIT],
+        refused: &[("ledger-change", E, "\"verification/e/kept/one.md\", under the base's frozen_paths of verification/e/named.yaml, differs from the base, and these rows, whose judges name that project file, read credited: e-unit-one-holds$")], ..BASE_E },
+    Case { name: "a file frozen by a named project file differs and its row reads open",
+        falsifier: "PT4: a freeze by a named project file that resets its row is refused",
+        base: &[NAMED_BASE], head: &[NAMED_EDIT, ROW_OPEN], ..BASE_E },
+    Case { name: "the head's list of a named project file lacks a path of the base's",
+        falsifier: "PT4: a path leaves the list of a project file that a credited row's judge names, and its file changes in the next change",
+        base: &[NAMED_BASE], head: &[&[Write(NAMED, "frozen_paths:\n  - verification/e/other/\n")]],
+        refused: &[("ledger-change", E, "the head's frozen_paths of verification/e/named.yaml lack verification/e/kept/, which the base's list holds, and these rows, whose judges name that project file, read credited: e-unit-one-holds$")], ..BASE_E },
+    Case { name: "a row comes to read credited under a project file that its judge names and the base lacks",
+        falsifier: "PT4: a row reads credited over a named project file whose frozen paths no base held",
+        base: &[&[Set(E, JUDGE, J_NAMED)]], head: &[&[Write(NAMED, "frozen_paths:\n  - verification/e/kept/\n")], ROW_CREDITED],
+        refused: &[("ledger-change", E, "the base's verification/e/named.yaml gives no frozen_paths to compare: the base holds no such file, and these rows, whose judges name that project file, read credited: e-unit-one-holds$")], ..BASE_E },
+    Case { name: "a credited row's judge names the project file beside its ledger, and a frozen file differs",
+        falsifier: "PT4: the project file beside the ledger is compared a second time for a judge that names it",
+        base: &[ROW_CREDITED, &[Set(E, JUDGE, J_PROJECT)]], head: &[FROZEN_EDIT],
+        refused: &[("ledger-change", E, FROZEN)], ..BASE_E },
+    Case { name: "a file differs that the project file beside the ledger and a named one both freeze",
+        falsifier: "PT4: a named project file is passed over where the one beside the ledger refuses, or names a credited row whose judge does not name it",
+        base: &[NAMED_BASE, &[Write(NAMED, "frozen_paths:\n  - verification/e/statements/one.md\n"), Set(E, "rows/0/status", CREDITED)]],
+        head: &[FROZEN_EDIT],
+        refused: &[("ledger-change", E, "\"verification/e/statements/one.md\", under the base's frozen_paths, differs from the base, and these rows read credited: e-release-keeps-the-record, e-unit-one-holds$"),
+            ("ledger-change", E, "\"verification/e/statements/one.md\", under the base's frozen_paths of verification/e/named.yaml, differs from the base, and these rows, whose judges name that project file, read credited: e-unit-one-holds$")], ..BASE_E },
     Case { name: "a linked property of another status than held-bounded rises beside another edit",
         falsifier: "PT4: a base status that is no credit counts as one, and a first credit passes beside another edit",
         base: &[&[Set(F, STATUS, r#""undecided""#)]], head: &[CREDIT, &[Set(F, "hypotheses", r#"["h"]"#)]],

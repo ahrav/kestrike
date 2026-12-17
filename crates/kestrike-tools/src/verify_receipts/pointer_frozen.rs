@@ -143,18 +143,23 @@ pub(super) fn frozen_paths(text: &str) -> Result<Vec<String>, String> {
     items.iter().map(path).collect()
 }
 
-/// `frozen` reads the frozen paths of the project file beside `ledger` on `side`, which a
-/// reason names as `whose`: the project file's path, with the list or why the file gives none.
+/// `project_beside` is the project file that stands beside `ledger`, which a judge that names
+/// no project file reads.
+pub(super) fn project_beside(ledger: &Ledger) -> String {
+    ledger.beside(PROJECT)
+}
+
+/// `frozen` reads the frozen paths of the project file at `project` on `side`, which a reason
+/// names as `whose`: the list, or why the file gives none. `project` is the file
+/// [`project_beside`] a ledger or one that a row's judge names.
 pub(super) fn frozen(
     side: &Side,
-    ledger: &Ledger,
+    project: &str,
     whose: &str,
-) -> Result<(String, Result<Vec<String>, String>), Fault> {
-    let project = ledger.beside(PROJECT);
-    let listed = match side.file(&project)?.as_deref().map(str::from_utf8) {
+) -> Result<Result<Vec<String>, String>, Fault> {
+    Ok(match side.file(project)?.as_deref().map(str::from_utf8) {
         Some(Ok(text)) => frozen_paths(text),
         Some(Err(error)) => Err(format!("it is no UTF-8: {error}")),
         None => Err(format!("the {whose} holds no such file")),
-    };
-    Ok((project, listed))
+    })
 }

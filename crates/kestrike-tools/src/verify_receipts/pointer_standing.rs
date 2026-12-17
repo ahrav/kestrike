@@ -6,17 +6,18 @@
 //! record, the expected outcomes and the blocks the base holds, a status rises beside no other
 //! edit of an entry of a ledger the run reads, and no row reads `credited` where a file under the
 //! base's `frozen_paths` is not held as the base holds it or the head's list lacks one of its
-//! entries. Each of the five is one function, called in that order; the rise is judged over the
-//! ledgers of one run together.
+//! entries: the list of the project file beside the ledger, and the list of each project file
+//! that the judge of a `credited` row names. Each of the five is one function, called in that
+//! order; the rise is judged over the ledgers of one run together.
 
 use super::fault::Fault;
 use super::pointer::shown;
-use super::pointer_frozen::frozen;
+use super::pointer_frozen::{frozen, project_beside};
 use super::pointer_items::{
     Items, Registered, differing, member_item, property_items, rest_items, row_items,
 };
 use super::pointer_ledgers::{Kind, Ledger, entries, entry, olds, refused, shaped};
-use super::pointer_links::{HELD_BOUNDED, KEPT, UNCHECKED, check, linked, text};
+use super::pointer_links::{HELD_BOUNDED, KEPT, UNCHECKED, check, judge, linked, text};
 use super::pointer_sides::Tree;
 use super::report::Refusal;
 use super::shared::same_json;
@@ -281,34 +282,31 @@ pub(super) fn beside(rises: &[(&Ledger, Rise)], refusals: &mut Vec<Refusal>) {
     }
 }
 
-/// `thawed` refuses a verification ledger whose rows read `credited` where a file under the
-/// `frozen_paths` of the base's project file is not held as the base holds it (a tracked file
-/// that differs, a file Git does not track, a file the index holds as unchanged or skipped),
-/// where that list gives nothing to compare, or where the head's list lacks an entry of the
+/// `thaw` says how the frozen paths of the project file at `project` are not held between the
+/// base and the working tree: a file under the base's list is not held as the base holds it (a
+/// tracked file that differs, a file Git does not track, a file the index holds as unchanged or
+/// skipped), that list gives nothing to compare, or the head's list lacks an entry of the
 /// base's. Containment is read by the written entry, the `/` behind a directory with it, so a
 /// head whose list cannot be read, or that holds a narrower entry, a wider one or the other
 /// form of a name in an entry's place, lacks that entry. A list that only gains entries lacks
-/// none.
-fn thawed(
+/// none. `of` stands behind the list's name in the reason: nothing for the project file beside
+/// the ledger, and the words that name any other project file.
+fn thaw(
     sides: (&Registered, &Registered),
-    ledger: &Ledger,
-    refusals: &mut Vec<Refusal>,
-) -> Result<(), Fault> {
+    project: &str,
+    of: &str,
+) -> Result<Option<String>, Fault> {
     let (tree, base) = sides;
-    let credited = standing(&ledger.doc, Kind::Verification);
-    if credited.is_empty() {
-        return Ok(());
-    }
-    let (project, listed) = frozen(&base.side, ledger, "base")?;
-    let now = frozen(&tree.side, ledger, "tree")?.1.unwrap_or_default();
-    let gap = match listed {
+    let listed = frozen(&base.side, project, "base")?;
+    let now = frozen(&tree.side, project, "tree")?.unwrap_or_default();
+    Ok(match listed {
         Ok(entries) => match entries.iter().find(|entry| !now.contains(entry)) {
             Some(entry) => Some(format!(
-                "the head's frozen_paths lack {entry}, which the base's list holds"
+                "the head's frozen_paths{of} lack {entry}, which the base's list holds"
             )),
             None => {
                 let named = |(file, how): (String, &str)| {
-                    format!("{file}, under the base's frozen_paths, {how}")
+                    format!("{file}, under the base's frozen_paths{of}, {how}")
                 };
                 base.side.changed(&entries)?.map(named)
             }
@@ -316,13 +314,60 @@ fn thawed(
         Err(reason) => Some(format!(
             "the base's {project} gives no frozen_paths to compare: {reason}"
         )),
-    };
-    if let Some(gap) = gap {
+    })
+}
+
+/// `named_projects` lists each project file that the judge of a `credited` row of `ledger`
+/// names, other than the one beside the ledger, once and in the rows' order, with the ids of
+/// the `credited` rows whose judges name it. The command `row` reads the frozen paths of a
+/// row's mutant from the project file its judge names, so a credit of such a row rests on that
+/// file's list.
+fn named_projects(ledger: &Ledger) -> Vec<(&str, Vec<&str>)> {
+    let (kind, beside) = (Kind::Verification, project_beside(ledger));
+    let mut named: Vec<(&str, Vec<&str>)> = Vec::new();
+    for (id, row) in entries(&ledger.doc, kind.member()) {
+        let project = judge(row).and_then(|judge| judge.project);
+        let Some(project) = project.filter(|project| stands(kind, row) && *project != beside)
+        else {
+            continue;
+        };
+        match named.iter_mut().find(|(held, _)| *held == project) {
+            Some((_, rows)) => rows.push(id),
+            None => named.push((project, vec![id])),
+        }
+    }
+    named
+}
+
+/// `thawed` refuses a verification ledger whose rows read `credited` where the frozen paths of
+/// a project file are not held, by [`thaw`]: of the project file beside the ledger, for every
+/// such row, and of each project file that the judge of such a row names, by
+/// [`named_projects`], for the rows that name it. Each project file whose paths are not held is
+/// one refusal.
+fn thawed(
+    sides: (&Registered, &Registered),
+    ledger: &Ledger,
+    refusals: &mut Vec<Refusal>,
+) -> Result<(), Fault> {
+    let credited = standing(&ledger.doc, Kind::Verification);
+    if credited.is_empty() {
+        return Ok(());
+    }
+    if let Some(gap) = thaw(sides, &project_beside(ledger), "")? {
         let reason = format!(
             "{gap}, and these rows read credited: {}",
             credited.join(", ")
         );
         refusals.push(refused(CHANGE, &ledger.path, &reason));
+    }
+    for (project, rows) in named_projects(ledger) {
+        if let Some(gap) = thaw(sides, project, &format!(" of {project}"))? {
+            let reason = format!(
+                "{gap}, and these rows, whose judges name that project file, read credited: {}",
+                rows.join(", ")
+            );
+            refusals.push(refused(CHANGE, &ledger.path, &reason));
+        }
     }
     Ok(())
 }
