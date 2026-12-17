@@ -5,44 +5,16 @@ use std::cell::Cell;
 use std::fs::{self, DirBuilder, File, Permissions};
 use std::io::{self, Read};
 use std::os::unix::fs::{DirBuilderExt, MetadataExt, PermissionsExt, symlink};
-use std::path::PathBuf;
-use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
 use super::{executable, executable_private, install, install_with, sampled};
+use crate::paths::tests::Scratch;
 
 const SCRIPT: &str = "#!/bin/sh\nexit 7\n";
 
-struct Scratch(PathBuf);
-
-impl Scratch {
-    fn new() -> Self {
-        static NEXT: AtomicUsize = AtomicUsize::new(0);
-        for _ in 0..128 {
-            let index = NEXT.fetch_add(1, Ordering::Relaxed);
-            let path = std::env::temp_dir().join(format!(
-                "kestrike-stand-in-case-{}-{index}",
-                std::process::id()
-            ));
-            match DirBuilder::new().mode(0o700).create(&path) {
-                Ok(()) => return Self(path),
-                Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {}
-                Err(error) => panic!("the case directory could not be made: {error}"),
-            }
-        }
-        panic!("the case names are occupied");
-    }
-}
-
-impl Drop for Scratch {
-    fn drop(&mut self) {
-        let _ = fs::remove_dir_all(&self.0);
-    }
-}
-
 #[test]
 fn replacing_a_leaf_link_keeps_the_target_and_installs_a_regular_executable() {
-    let scratch = Scratch::new();
+    let scratch = Scratch::new("stand-in-case");
     let target = scratch.0.join("target");
     let leaf = scratch.0.join("executable");
     fs::write(&target, b"held bytes").unwrap();
@@ -64,7 +36,7 @@ fn replacing_a_leaf_link_keeps_the_target_and_installs_a_regular_executable() {
 
 #[test]
 fn an_open_file_keeps_its_bytes_and_mode_when_the_same_name_is_written_again() {
-    let scratch = Scratch::new();
+    let scratch = Scratch::new("stand-in-case");
     let leaf = scratch.0.join("executable");
     executable(&leaf, SCRIPT);
     let mut first = File::open(&leaf).unwrap();
@@ -84,7 +56,7 @@ fn an_open_file_keeps_its_bytes_and_mode_when_the_same_name_is_written_again() {
 
 #[test]
 fn a_moved_stage_keeps_its_output_and_cleanup_keeps_the_directory_at_its_old_name() {
-    let scratch = Scratch::new();
+    let scratch = Scratch::new("stand-in-case");
     let leaf = scratch.0.join("published");
     let moved = scratch.0.join("moved");
     let mut old_name = None;
@@ -104,7 +76,7 @@ fn a_moved_stage_keeps_its_output_and_cleanup_keeps_the_directory_at_its_old_nam
 
 #[test]
 fn directory_form_suffixes_refuse_before_staging() {
-    let scratch = Scratch::new();
+    let scratch = Scratch::new("stand-in-case");
     let leaf = scratch.0.join("executable");
     executable(&leaf, SCRIPT);
     let before = fs::metadata(&leaf).unwrap();
@@ -120,7 +92,7 @@ fn directory_form_suffixes_refuse_before_staging() {
 
 #[test]
 fn a_slow_writer_times_out_without_replacing_the_leaf() {
-    let scratch = Scratch::new();
+    let scratch = Scratch::new("stand-in-case");
     let leaf = scratch.0.join("executable");
     executable(&leaf, SCRIPT);
     let before = fs::metadata(&leaf).unwrap();
@@ -155,7 +127,7 @@ fn a_slow_writer_times_out_without_replacing_the_leaf() {
 /// return, which load on the host cannot break.
 #[test]
 fn a_timeout_comes_no_sooner_than_the_limit_behind_the_callback_s_return() {
-    let scratch = Scratch::new();
+    let scratch = Scratch::new("stand-in-case");
     let leaf = scratch.0.join("executable");
     let limit = Duration::from_millis(500);
     let mut returned = None;

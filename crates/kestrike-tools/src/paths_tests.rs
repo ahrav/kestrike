@@ -10,7 +10,6 @@ use std::io::{self, Write};
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::{DirBuilderExt, MetadataExt, PermissionsExt, symlink};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicUsize, Ordering};
 
 use crate::ownership::{SHARED, real_uid, shared_directories_for};
 use crate::paths::{
@@ -41,9 +40,15 @@ pub(crate) fn on_stack(bytes: usize, body: impl FnOnce() + Send + 'static) {
         .unwrap_or_else(|panic| std::panic::resume_unwind(panic));
 }
 
-/// `Scratch` is a directory the test process created itself, with mode 0700, and removes on drop. A name
-/// that already exists is left as it is and the next name is tried.
-pub(crate) struct Scratch(pub(crate) PathBuf);
+/// The checked scratch helper is the text of `tests/paths/scratch.rs`, which the `tools` test
+/// executable compiles too. The text takes `SHARED` and `shared_directories_for` from this module by
+/// `super::`, and the re-export keeps `crate::paths::tests::Scratch` and `private_dir` as the names
+/// the library's test files import.
+#[path = "../tests/paths/scratch.rs"]
+mod scratch;
+
+pub(crate) use scratch::{Scratch, private_dir};
+use scratch::{exposed, made_private, root_id};
 
 /// `held_beneath` counts this process's descriptors whose target lies at or under `root`, skipping a
 /// descriptor that closes between the listing and its lookup and one whose `read_link` fails with
@@ -65,93 +70,6 @@ pub(crate) fn held_beneath(root: &Path) -> usize {
         .count()
 }
 
-/// `root_id` returns the id under which this process reads the initial user namespace's root: the
-/// owner of the kernel's overflow file, which that root owns, or 0 where the file gives no status.
-/// In a user namespace that maps this user alone, the directories of root read as the overflow id,
-/// and directories owned by other unmapped accounts report the same ID. `exposed` trusts that owner
-/// ID but still flags group- or other-writable members that lack the sticky bit.
-fn root_id() -> u32 {
-    fs::metadata("/proc/sys/kernel/overflowuid").map_or(0, |status| status.uid())
-}
-
-/// `exposed` returns the first member of `parent`'s lineage that [`shared_directories_for`] returns
-/// for `uid` and that an account other than `uid`, `root` and 0 owns, or that group or others can
-/// write with no sticky bit. Both functions trust UID 0. In a sticky directory of a trusted owner,
-/// group and others rename their own entries alone.
-fn exposed(parent: &Path, uid: u32, root: u32) -> Option<PathBuf> {
-    let shared =
-        shared_directories_for(parent, uid).expect("the lineage of the temporary directory reads");
-    shared.into_iter().find(|member| {
-        let status = fs::metadata(member).expect("a member of the lineage reads");
-        let open = status.mode() & SHARED != 0 && status.mode() & 0o1000 == 0;
-        ![uid, root, 0].contains(&status.uid()) || open
-    })
-}
-
-impl Scratch {
-    /// `new` makes the directory in the canonical temporary directory.
-    ///
-    /// # Panics
-    ///
-    /// `new` panics where [`exposed`] returns a member of the temporary directory's lineage: an
-    /// account that renames the scratch directory's entry, or one above it, chooses what a case then
-    /// writes and reads by name. `new` panics if the canonical temporary directory path contains `:`,
-    /// which splits a `PATH` entry.
-    pub(crate) fn new(label: &str) -> Self {
-        let parent = std::env::temp_dir()
-            .canonicalize()
-            .expect("the temporary directory resolves");
-        if let Some(member) = exposed(&parent, real_uid(), root_id()) {
-            panic!(
-                "the temporary directory {} lies in {}, which another account owns or which group or \
-                 others can write without the sticky bit; set TMPDIR to a private directory, one \
-                 that you own and only you can write",
-                parent.display(),
-                member.display()
-            );
-        }
-        if std::env::join_paths([&parent]).is_err() {
-            panic!(
-                "the temporary directory {} holds ':', which splits a PATH value into two entries; \
-                 set TMPDIR to a directory whose path holds no ':'",
-                parent.display()
-            );
-        }
-        Self::under(&parent, label)
-    }
-
-    /// `under` makes the directory in `parent` by [`private_dir`] and trusts `parent`: the caller
-    /// passes a directory in which only this user and root rename entries.
-    pub(crate) fn under(parent: &Path, label: &str) -> Self {
-        static NEXT: AtomicUsize = AtomicUsize::new(0);
-        loop {
-            let at = NEXT.fetch_add(1, Ordering::Relaxed);
-            let path = parent.join(format!(
-                "kestrike-tools-{label}-{}-{at}",
-                std::process::id()
-            ));
-            match private_dir(&path) {
-                Ok(()) => return Self(path),
-                Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {}
-                Err(error) => panic!("{}: {error}", path.display()),
-            }
-        }
-    }
-}
-
-impl Drop for Scratch {
-    fn drop(&mut self) {
-        let _ = fs::remove_dir_all(&self.0);
-    }
-}
-
-/// `private_dir` creates the directory `path` and then sets its mode to 0700 by `fchmodat` with
-/// `AT_SYMLINK_NOFOLLOW`, so `fchmodat` rejects a symlink at `path`. The second step restores owner
-/// bits that the umask cleared from the mode `mkdir` took.
-pub(crate) fn private_dir(path: &Path) -> io::Result<()> {
-    made_private(path, owner_only)
-}
-
 /// A directory's default ACL filters each new entry's requested mode in place of the umask.
 /// With the list removed from `path`, the umask filters the mode of each entry made there.
 ///
@@ -167,34 +85,6 @@ pub(crate) fn clear_default_list(path: &Path) {
     let error = io::Error::last_os_error();
     let absent = matches!(error.raw_os_error(), Some(libc::ENODATA | libc::ENOTSUP));
     assert!(removed == 0 || absent, "{}: {error}", path.display());
-}
-
-/// If `restrict` fails, `made_private` attempts cleanup with `fs::remove_dir`,
-/// which removes an empty directory only.
-fn made_private(path: &Path, restrict: impl FnOnce(&Path) -> io::Result<()>) -> io::Result<()> {
-    DirBuilder::new().mode(0o700).create(path)?;
-    restrict(path).inspect_err(|_| {
-        let _ = fs::remove_dir(path);
-    })
-}
-
-fn owner_only(path: &Path) -> io::Result<()> {
-    let name = std::ffi::CString::new(path.as_os_str().as_bytes())
-        .map_err(|error| io::Error::new(io::ErrorKind::InvalidInput, error))?;
-    // SAFETY: `name` keeps the NUL-terminated pathname valid until `fchmodat` returns.
-    let changed = unsafe {
-        libc::fchmodat(
-            libc::AT_FDCWD,
-            name.as_ptr(),
-            0o700,
-            libc::AT_SYMLINK_NOFOLLOW,
-        )
-    };
-    if changed == 0 {
-        Ok(())
-    } else {
-        Err(io::Error::last_os_error())
-    }
 }
 
 pub(crate) fn names_in(directory: &Path) -> Vec<String> {
@@ -1126,6 +1016,44 @@ fn a_temporary_directory_whose_path_holds_the_path_separator_is_refused_before_m
     );
     assert!(!output.status.success(), "{printed}");
     assert!(printed.contains(&sentence), "{printed}");
+    assert_eq!(names_in(&parent), Vec::<String>::new());
+}
+
+/// A parent the caller names gets the check of the temporary directory. In a private parent
+/// `within` resolves the parent's links and makes a directory of mode 0700 with the helper's name,
+/// which the drop removes. A parent that group and others can write with no sticky bit is refused
+/// before `mkdir`, by the sentence that names it as the scratch parent.
+#[test]
+fn a_parent_the_caller_names_is_checked_as_the_temporary_directory_is() {
+    let scratch = Scratch::new("paths-named");
+    let parent = scratch.0.join("parent");
+    DirBuilder::new()
+        .mode(0o700)
+        .create(&parent)
+        .expect("the directory is made");
+    symlink("parent", scratch.0.join("link")).expect("the link is made");
+    let made = Scratch::within(&scratch.0.join("link"), "paths-within");
+    assert_eq!(made.0.parent(), Some(parent.as_path()));
+    let name = made.0.file_name().expect("a scratch has a name");
+    let name = name.to_str().expect("the name is UTF-8");
+    assert!(name.starts_with("kestrike-tools-paths-within-"), "{name}");
+    let mode = fs::metadata(&made.0).expect("the directory reads").mode();
+    assert_eq!(mode & 0o7777, 0o700);
+    drop(made);
+    assert_eq!(names_in(&parent), Vec::<String>::new());
+    fs::set_permissions(&parent, fs::Permissions::from_mode(0o777)).expect("the mode is set");
+    let refused = std::panic::catch_unwind(|| Scratch::within(&parent, "paths-within"));
+    fs::set_permissions(&parent, fs::Permissions::from_mode(0o700)).expect("set to 0700");
+    let panic = refused
+        .err()
+        .expect("a parent that others can write is refused");
+    let sentence = format!(
+        "the scratch parent {0} lies in {0}, which another account owns or which group or others \
+         can write without the sticky bit; use a private directory, one that you own and only you \
+         can write",
+        parent.display()
+    );
+    assert_eq!(panic.downcast_ref::<String>(), Some(&sentence));
     assert_eq!(names_in(&parent), Vec::<String>::new());
 }
 

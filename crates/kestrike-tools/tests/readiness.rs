@@ -14,8 +14,8 @@ use std::time::Duration;
 use kestrike_tools::json::Text;
 use kestrike_tools::paths::DEPTH;
 use kestrike_tools::readiness::{PINS, RECORD};
-use kestrike_tools::temp_dir::make_temp_dir;
 
+use crate::paths::tests::Scratch;
 use crate::restart::bounded;
 use crate::scratch_support::scratch_root;
 
@@ -51,24 +51,6 @@ fn tree() -> PathBuf {
         .expect("the checkout's top resolves")
 }
 
-/// `Scratch` owns a directory made under the scratch root and removes its tree on drop.
-struct Scratch(PathBuf);
-
-impl Scratch {
-    fn new() -> Self {
-        let root = scratch_root()
-            .canonicalize()
-            .expect("the scratch root resolves");
-        Self(make_temp_dir("readiness-", &root).expect("the scratch directory is made"))
-    }
-}
-
-impl Drop for Scratch {
-    fn drop(&mut self) {
-        let _ = fs::remove_dir_all(&self.0);
-    }
-}
-
 fn text(bytes: Vec<u8>) -> String {
     String::from_utf8(bytes).expect("UTF-8")
 }
@@ -84,7 +66,7 @@ fn started(words: &[&OsStr]) -> Command {
 /// `kestrike-tools <checkout> readiness -h` exits 0 with an empty standard error.
 #[test]
 fn the_script_run_as_a_command_exits_with_the_status_of_its_check() {
-    let scratch = Scratch::new();
+    let scratch = Scratch::within(scratch_root(), "readiness");
     let absent = scratch.0.join("absent.json");
     let refused: Output = bounded(
         started(&["check".as_ref(), "--record".as_ref(), absent.as_os_str()]),
@@ -116,7 +98,7 @@ fn the_script_run_as_a_command_exits_with_the_status_of_its_check() {
 /// starts under an empty environment, so standard error holds the tool's line alone.
 #[test]
 fn help_past_the_file_size_limit_exits_120_with_the_write_s_line() {
-    let scratch = Scratch::new();
+    let scratch = Scratch::within(scratch_root(), "readiness");
     let out = scratch.0.join("out");
     File::create_new(&out)
         .and_then(|mut full| full.write_all(&[b'x'; LIMIT]))
@@ -162,7 +144,7 @@ fn pinned(record: &Path) -> Output {
 /// copy itself.
 #[test]
 fn pin_repairs_a_record_behind_the_deepest_chain_of_links_under_a_stack_limit_of_256_kib() {
-    let scratch = Scratch::new();
+    let scratch = Scratch::within(scratch_root(), "readiness");
     let committed = text(fs::read(tree().join(RECORD)).expect("the committed record reads"));
     let (key, file, _) = PINS[0];
     let opening = format!("\"{key}\": \"");
