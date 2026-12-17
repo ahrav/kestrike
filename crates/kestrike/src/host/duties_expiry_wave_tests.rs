@@ -1,9 +1,6 @@
 //! An expiry wave on a serving journaled tenure. The storage runs under headroom watermarks. The tenure fills
 //! `doomed` residents with deadline [`DEADLINE_NS`], waits for that deadline, and then offers fills through the
-//! turns in which the expiry sweep removes them. Two controls run beside it on the same pool. The first control
-//! publishes the same residents with deadline `u64::MAX`, and headroom eviction removes one resident per offered
-//! fill. The second control publishes fewer such residents, so every offered fill finds free units. A case prints
-//! its rows when `OUTSIDE_FLOOD` is set.
+//! turns in which the expiry sweep removes them.
 
 use std::cell::{Cell, RefCell};
 use std::collections::{BTreeMap, VecDeque};
@@ -56,10 +53,7 @@ struct Wave {
     doomed: u64,
     /// When true, the offered fills name the doomed keys, newest first. When false, they name fresh keys.
     refill: bool,
-    /// The tenure stops `window` turns after the clock reaches the deadline.
     window: u64,
-    /// A GET of the next doomed key starts `get_gap` turns after the last one started, or when that one ends if it
-    /// runs longer. The value zero disables these GETs.
     get_gap: u64,
     /// Resident `serial` carries the deadline `DEADLINE_NS + serial * spread_ns` in `Mode::Expiry`.
     spread_ns: u64,
@@ -130,7 +124,6 @@ struct Seen {
     loaded_at: Option<u64>,
     load_refused: BTreeMap<String, u64>,
     blocks_loaded: u64,
-    /// `wave_at` is the first turn whose clock reached [`DEADLINE_NS`].
     wave_at: Option<u64>,
     blocks_at_wave: u64,
     removed: u64,
@@ -139,7 +132,6 @@ struct Seen {
     evicted: u64,
     offered: u64,
     acked: u64,
-    /// `acked_in_wave` counts fill acknowledgments from `wave_at` through `last_removal_at`, inclusive.
     acked_in_wave: u64,
     first_ack_at: Option<u64>,
     last_ack_at: Option<u64>,
@@ -154,13 +146,9 @@ struct Seen {
     blocks: u64,
     due_at: Option<u64>,
     rolling_at: Option<u64>,
-    /// `gets[0]` counts outcomes for doomed-key GETs started before `wave_at`; `gets[1]` counts those started at or
-    /// after it.
     gets: [BTreeMap<String, u64>; 2],
     members_end: usize,
     free_end: u64,
-    /// `trace` holds one mark per turn from `wave_at`: `A` acknowledged, `p` `RetiredPressure`, `h` `History`, `c`
-    /// `Closed`, `x` another refusal, `.` fill in progress, `-` idle.
     trace: String,
     dry: u64,
     invalidated: u64,
@@ -215,8 +203,6 @@ fn fill_key<'w>(
     )
 }
 
-/// `Lives` maps each filled key's serial to its last acknowledged bytes, a flag indicating whether that fill
-/// used `Mode::Expiry`, and the turn of that acknowledgment.
 type Lives = BTreeMap<u64, (Vec<u8>, bool, u64)>;
 
 struct Wired {
