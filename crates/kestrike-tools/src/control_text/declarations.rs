@@ -243,6 +243,33 @@ pub(super) fn outermost(groups: &[Range<usize>], offset: usize) -> bool {
     groups.get(at).is_none_or(|group| offset < group.start)
 }
 
+/// The offset of the brace that opens each inline module of `code`, a text's masked code, in
+/// source order: the brace that ends a header [`inline_spans`] reads.
+pub(super) fn module_braces(code: &str) -> Vec<usize> {
+    let headers = INLINE.find_iter(code);
+    headers.map(|header| header.end() - 1).collect()
+}
+
+/// How many inline modules `offset` of masked `code` stands directly inside, where `braces`
+/// are its [`module_braces`]: 0 at the text's outer depth, and the count of the delimiters
+/// open at `offset` where each is the brace of an inline module. `None` where another
+/// delimiter is open there: a parenthesis, a bracket, or a brace that opens no inline module,
+/// such as a function's body, a macro's input or a macro's definition.
+pub(super) fn module_depth(code: &str, braces: &[usize], offset: usize) -> Option<usize> {
+    let mut opened = Vec::new();
+    for (at, byte) in code.bytes().enumerate().take(offset) {
+        match byte {
+            b'{' => opened.push(braces.binary_search(&at).is_ok()),
+            b'(' | b'[' => opened.push(false),
+            b'}' | b')' | b']' => {
+                opened.pop();
+            }
+            _ => (),
+        }
+    }
+    opened.iter().all(|&module| module).then_some(opened.len())
+}
+
 /// The masked code of one scope text with the spans of its closed inline modules and its
 /// outermost delimiter groups, which every name's lookup in that text shares. The first lookup
 /// that needs the groups computes them.

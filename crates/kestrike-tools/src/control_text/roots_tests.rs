@@ -541,3 +541,84 @@ fn a_placed_root_leaves_an_include_whose_literal_holds_a_backslash_as_written() 
         [("lib.rs", opened.to_owned())]
     );
 }
+
+/// A strict read imports a sibling where the build puts its items in a module the reader
+/// follows: at the root's own scope, or directly inside inline modules. The braces of a macro's
+/// input and a function's body, at the root or inside an inline module, are token trees it
+/// leaves opaque: `placed_root` opens no file for an include there, so the sibling with a lone
+/// carriage return is no fault, and splices the include inside two inline modules and the one
+/// at the root's own scope. `crate_roots` splices an include inside any brace.
+#[test]
+fn a_placed_root_imports_a_sibling_at_the_scope_of_a_module_alone() {
+    let scratch = Scratch::new("sibling-scope");
+    let package = scratch.0.join("package");
+    let source = package.join("src");
+    fs::create_dir_all(&source).unwrap();
+    fs::write(source.join("body.rs"), "#[test]\nfn t() {}\n").unwrap();
+    fs::write(source.join("returned.rs"), "// note\rfn hidden() {}\n").unwrap();
+    let opaque = concat!(
+        "keep! {\ninclude!(\"returned.rs\");\n}\n",
+        "fn outer() {\ninclude!(\"returned.rs\");\n}\n",
+        "mod held {\nfn inner() {\ninclude!(\"returned.rs\");\n}\n}\n",
+    );
+    let modules = |body: &str| format!("mod first {{\nmod second {{\n{body}}}\n}}\n{body}");
+    let root = format!("{opaque}{}", modules("include!(\"body.rs\");\n"));
+    fs::write(source.join("lib.rs"), root).unwrap();
+    let read = format!("{opaque}{}", modules("#[test]\nfn t() {}\n\n"));
+    assert_eq!(
+        placed_root(&package, false).unwrap(),
+        Some(("lib.rs", read))
+    );
+    let roots = crate_roots(&package).unwrap();
+    let [(_, text)] = &roots[..] else {
+        panic!("one root, not {roots:?}");
+    };
+    assert_eq!(text.matches("fn hidden()").count(), 3, "{text}");
+}
+
+/// Text spliced into an inline module has no file of its own, so a module the sibling declares
+/// would be resolved under the inline module's directory and not beside the sibling. A strict
+/// read leaves such an include as written: the module below it names no test, and the file
+/// under the inline module's directory does not answer for it. A sibling that declares no
+/// module is spliced into an inline module, and a sibling's module list at the root's own
+/// scope is read.
+#[test]
+fn a_placed_root_leaves_a_sibling_that_declares_a_module_out_of_an_inline_module() {
+    use std::ffi::OsStr;
+
+    use super::{Reader, Start};
+
+    let scratch = Scratch::new("sibling-modules");
+    let package = scratch.0.join("crates/k");
+    let source = package.join("src");
+    fs::create_dir_all(source.join("held")).unwrap();
+    let listed = "include!(\"listing.rs\");\n";
+    let root =
+        format!("mod held {{\n{listed}}}\nmod plain {{\ninclude!(\"body.rs\");\n}}\n{listed}");
+    fs::write(source.join("lib.rs"), root).unwrap();
+    fs::write(source.join("listing.rs"), "mod child;\n").unwrap();
+    fs::write(source.join("body.rs"), "#[test]\nfn t() {}\n").unwrap();
+    let under = "#[test]\nfn t() {\n    under()\n}\n";
+    fs::write(source.join("held/child.rs"), under).unwrap();
+    let beside = "#[test]\nfn t() {\n    beside()\n}\n";
+    fs::write(source.join("child.rs"), beside).unwrap();
+    let read = format!(
+        "mod held {{\n{listed}}}\nmod plain {{\n#[test]\nfn t() {{}}\n\n}}\nmod child;\n\n"
+    );
+    assert_eq!(
+        placed_root(&package, false).unwrap(),
+        Some(("lib.rs", read))
+    );
+    let k = OsStr::new("k");
+    let mut reader = Reader::new(&scratch.0);
+    let library = Start::Library;
+    assert!(
+        !reader
+            .declares_test_from("held::child::t", k, library)
+            .unwrap()
+    );
+    assert!(reader.declares_test_from("plain::t", k, library).unwrap());
+    assert!(reader.declares_test_from("child::t", k, library).unwrap());
+    let text = reader.control_text_from("child::t", k, library).unwrap();
+    assert!(text.contains("beside()"), "{text}");
+}

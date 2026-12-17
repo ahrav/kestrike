@@ -23,7 +23,7 @@ use crate::text::{LONE_RETURN, lone_return, newlines};
 #[cfg(target_os = "linux")]
 use crate::verify_receipts::{DESCRIPTORS, open_followed, reopened};
 
-use super::declarations::{enclosed, outermost};
+use super::declarations::{enclosed, module_braces, module_depth, outermost};
 use super::generated;
 use super::walk::Walk;
 
@@ -32,6 +32,8 @@ pub(super) const LIMIT: u64 = 8 << 20;
 const MARK: char = '\u{feff}';
 static INCLUDE: LazyLock<regex::Regex> =
     LazyLock::new(|| compiled(r#"(?m)^[ \t]*(?:::)?(?:core::|std::)?include!\("([^"/]+)"\);"#));
+/// The token `mod` in masked code.
+static MODULE: LazyLock<regex::Regex> = LazyLock::new(|| compiled(r"\bmod\b"));
 
 /// `held` follows symbolic links and opens `path` with `O_PATH`, so a caller reads the entry's type
 /// before any data open.
@@ -290,13 +292,25 @@ pub(crate) fn placed_root(
 }
 
 /// `text`, the root at `root`, with each sibling include that stands in code and names a readable
-/// file of `source` replaced by that file's text, within [`LIMIT`] bytes in all. A strict `walk`
-/// preserves includes inside the groups identified by [`enclosed`], the parentheses and brackets
-/// of a macro's input and the braces of a `macro_rules!` definition, and
-/// an include whose literal holds a backslash: Rust decodes the escape, so the written spelling
-/// can name another file. On every walk an include that carries an outer attribute inside such
-/// a group stays as written. No other brace counts toward a group, so an include in a macro
-/// call's braces is spliced as one in an inline module's is.
+/// file of `source` replaced by that file's text, within [`LIMIT`] bytes in all.
+///
+/// A strict `walk` imports a sibling where the build puts its items in a module the reader
+/// follows: at the root's own scope, or directly inside a chain of inline modules, where every
+/// delimiter open at the include is the brace of an inline module ([`module_depth`]). Every
+/// other token tree stays opaque, and no file is opened for an include inside it: the
+/// parentheses, brackets or braces of a macro's input, the braces of a macro's definition, and
+/// a function's body. Inside an inline module a strict walk leaves an include as written where
+/// the sibling's masked text holds the token `mod`: spliced text has no file of its own, so a
+/// module it declares would be resolved under the inline module's directory and not beside
+/// the sibling. At the root's own scope a sibling's module declarations are read, as the
+/// shared module tree of a crate's roots needs. A strict walk also leaves an include whose
+/// literal holds a backslash as written: Rust decodes the escape, so the written spelling can
+/// name another file.
+///
+/// The walk over a package's roots splices an include inside any brace, and on every walk an
+/// include that carries an outer attribute inside a group of [`enclosed`], the parentheses and
+/// brackets of a macro's input and the braces of a `macro_rules!` definition, stays as
+/// written.
 ///
 /// An include stays as written where its file is absent or no regular file, resolves outside
 /// `package`, fails to open or to read, holds more than [`LIMIT`] bytes or bytes outside
@@ -320,6 +334,7 @@ fn spliced(
 ) -> Result<String, PathError> {
     let masked = code(text);
     let groups = LazyCell::new(|| enclosed(&masked));
+    let modules = LazyCell::new(|| module_braces(&masked));
     let mut whole = String::new();
     let mut copied = 0;
     let mut bytes = text.len() as u64;
@@ -328,9 +343,17 @@ fn spliced(
         if masked.as_bytes()[call.end() - 1] != b';' {
             continue;
         }
-        if walk.strict() && (found[1].contains('\\') || !outermost(&groups, call.start())) {
-            continue;
-        }
+        let inline = if walk.strict() {
+            if found[1].contains('\\') {
+                continue;
+            }
+            let Some(depth) = module_depth(&masked, &modules, call.start()) else {
+                continue;
+            };
+            depth > 0
+        } else {
+            false
+        };
         let file = source.join(&found[1]);
         let Some(body) = sibling(&file, package) else {
             continue;
@@ -343,6 +366,9 @@ fn spliced(
         let Some(body) = closed(&body) else {
             continue;
         };
+        if inline && MODULE.is_match(&code(&body)) {
+            continue;
+        }
         if generated::attributed(&masked[..call.start()]) {
             if !outermost(&groups, call.start()) {
                 continue;
