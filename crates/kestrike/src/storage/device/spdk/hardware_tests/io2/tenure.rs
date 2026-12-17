@@ -97,6 +97,13 @@ pub(crate) fn identity(lock: &OwnerLock) -> Option<(u64, u64)> {
     Some((held.dev(), held.ino()))
 }
 
+/// The device and inode numbers of the directory behind the open descriptor `dir`, read from that descriptor and by no name: none where the read fails or the descriptor is of no directory. While `dir` stands open its directory's inode passes to no other directory, so for as long as a caller holds or borrows `dir` the numbers name that directory and no other.
+pub(super) fn numbers_of(dir: &std::fs::File) -> Option<(u64, u64)> {
+    use std::os::unix::fs::MetadataExt;
+    let held = dir.metadata().ok()?;
+    held.is_dir().then(|| (held.dev(), held.ino()))
+}
+
 /// The path of [`held_form`] with no admission of a name: the lock's own descriptor of its directory, closed by `.`. A caller that admits the name by another check of the cell, as a bench of the cell does, takes the directory by this.
 pub(crate) fn held_path(lock: &OwnerLock) -> PathBuf {
     binding::held_state(lock).join(".")
@@ -111,11 +118,9 @@ pub(crate) fn admitted<'a, S: Stand<'a>>(stand: &S, dir: &Path) -> Result<PathBu
 struct Pin(std::fs::File);
 
 impl Pin {
-    /// The device and inode numbers of the pinned directory, read from the descriptor.
+    /// The device and inode numbers of the pinned directory, read from the descriptor ([`numbers_of`]).
     fn numbers(&self) -> Option<(u64, u64)> {
-        use std::os::unix::fs::MetadataExt;
-        let held = self.0.metadata().ok()?;
-        held.is_dir().then(|| (held.dev(), held.ino()))
+        numbers_of(&self.0)
     }
 }
 

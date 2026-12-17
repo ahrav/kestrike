@@ -19,7 +19,7 @@ use super::super::cell::measure::{
 use super::super::cell::owner::{Cut, Refused, recover_store, state_admitted};
 use super::super::cell::phases::{Bench, Runner, Stretch as Phase};
 use super::cell_form;
-use super::tenure::{Arm, Stand, Stretch, held_form, held_path, identity};
+use super::tenure::{Arm, Stand, Stretch, held_form, held_path, identity, numbers_of};
 use crate::native::{DmaReport, Environment};
 use crate::storage::BufferArena;
 use crate::storage::owner_fixture::TestPlatform;
@@ -195,7 +195,7 @@ impl<'a> Stand<'a> for Volume<'a, '_> {
 pub(super) const ELSEWHERE: &str =
     "the tenure's owner lock holds another directory than the one the run was admitted in";
 
-/// The refusal of a tenure whose run did not read the directory it was admitted in: nothing is bound for it.
+/// The refusal of a tenure that is lent no descriptor of the directory its run was admitted in, or one that gives no numbers of a directory: the directory was not read, and nothing is bound for it.
 pub(super) const UNREAD: &str =
     "the directory the run was admitted in was not read: no tenure is bound for it";
 
@@ -207,12 +207,12 @@ pub(super) const ELSEWHERE_NAMED: &str =
 pub(super) const TWO_ADMITTED: &str =
     "the tenure's values state another admitted directory than the one it is asked for";
 
-/// `tenured` runs `run` over the volume's stand in one tenure of the device's environment, with the cell's custody of the stop mark around it: the owner lock and the environment from the kind's steps, the cell's custody check ahead of the run, which lodges the stop mark early only where a run with no IOMMU is allowed, and the mark settled behind the run, where one is lodged late for an unproven stop in either mode. The tenure runs only in the directory the run was admitted in, `admitted` by its device and inode. A run whose admitted directory was not read is refused with [`UNREAD`] ahead of the bind, so the kind's steps take no lock and make no entry for it. The kind's steps take the tenure's lock by the state directory's name, and a lock that holds another directory is refused with [`ELSEWHERE`] directly behind the bind, ahead of the stop mark, the store's recovery and the zeroing. A lock that the tenure hands back or moves into `custody` therefore holds the admitted directory. The numbers name that directory only while the caller holds a descriptor of it open, from the read of the numbers until this call has compared the tenure's lock with them: nothing here keeps the directory alive, and the numbers of a directory that was removed can pass to another. The cell's values `of` can state the admitted directory as well, in the form of the cell that holds a member for it: values that state another directory than `admitted` are refused with [`TWO_ADMITTED`] ahead of the bind, so the directory the cell's steps are told of and the one the tenure is held to are one. The stop mark's custody and the store's recovery take the held form of the lock's directory, which leads to that directory while the lock lives: `closed` settles the mark ahead of its drop of the lock it is handed, and a lock that `driven` moved into `custody` outlives this call.
+/// `tenured` runs `run` over the volume's stand in one tenure of the device's environment, with the cell's custody of the stop mark around it: the owner lock and the environment from the kind's steps, the cell's custody check ahead of the run, which lodges the stop mark early only where a run with no IOMMU is allowed, and the mark settled behind the run, where one is lodged late for an unproven stop in either mode. The tenure runs only in the directory the run was admitted in, which `admitted` lends an open descriptor of: the call reads that directory's device and inode numbers from the descriptor ([`numbers_of`]) and holds the tenure to them. A run that lends no descriptor, or one whose descriptor gives no numbers of a directory, is refused with [`UNREAD`] ahead of the bind, so the kind's steps take no lock and make no entry for it. The kind's steps take the tenure's lock by the state directory's name, and a lock that holds another directory is refused with [`ELSEWHERE`] directly behind the bind, ahead of the stop mark, the store's recovery and the zeroing. A lock that the tenure hands back or moves into `custody` therefore holds the admitted directory. The borrow holds the descriptor open from the read of the numbers through both comparisons, the one with the cell's values and the one with the tenure's lock: the directory stands for that long, so the numbers compared are its own and pass to no other directory in between, and a lock that holds a directory of those numbers holds that directory. Behind the second comparison the tenure's lock holds the directory by its own descriptor, and nothing rests on the borrow. The cell's values `of` can state the admitted directory as well, in the form of the cell that holds a member for it: values that state other numbers than the ones read from the descriptor are refused with [`TWO_ADMITTED`] ahead of the bind, so the directory the cell's steps are told of and the one the tenure is held to are one. The stop mark's custody and the store's recovery take the held form of the lock's directory, which leads to that directory while the lock lives: `closed` settles the mark ahead of its drop of the lock it is handed, and a lock that `driven` moved into `custody` outlives this call.
 pub(crate) fn tenured<T>(
     of: &Tenures<'_>,
     io: &mut Option<Value>,
     custody: &mut Option<OwnerLock>,
-    admitted: Option<(u64, u64)>,
+    admitted: Option<&std::fs::File>,
     run: impl FnOnce(&mut Volume<'_, '_>) -> T,
     last: impl FnOnce(&T) -> Option<u64>,
 ) -> Result<(T, Stopped), Untenured> {
@@ -220,7 +220,7 @@ pub(crate) fn tenured<T>(
         let late = "the limit passed ahead of the first tenure".to_owned();
         return Err(Untenured::refused(late));
     }
-    let Some(numbers) = admitted else {
+    let Some(numbers) = admitted.and_then(numbers_of) else {
         return Err(Untenured::refused(UNREAD.to_owned()));
     };
     if !cell_form::agreed(of, numbers) {
