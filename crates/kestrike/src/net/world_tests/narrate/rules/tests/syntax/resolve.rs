@@ -990,8 +990,7 @@ impl<'a> Solver<'a> {
                         || local
                             && block
                                 .is_some_and(|(start, end)| (start..=end).contains(&site.place));
-                    // A qualified read looks in its target module alone. A
-                    // bare read sees its own module, each glob import's
+                    // A bare read sees its own module, each glob import's
                     // module and, for a header, every module the remote
                     // fallback reaches.
                     let opaque_group = self.corpus.group(other, &at.inline);
@@ -1001,8 +1000,14 @@ impl<'a> Solver<'a> {
                         // item.
                         _ if shadows => (true, true),
                         Some(target) => {
+                            // A macro whose tokens write a `mod` can declare
+                            // the target module and its body when the macro
+                            // appears in the target or an ancestor of it, and
+                            // a definition can expand in any module.
                             let here = &opaque_group == target;
-                            (here, here)
+                            let writes = words.contains("mod")
+                                && (*definition || target.starts_with(opaque_group.as_str()));
+                            (here || writes, here)
                         }
                         None => (
                             true,

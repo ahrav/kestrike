@@ -6565,6 +6565,53 @@ fn an_included_file_that_includes_or_declares_a_module_fails_the_scan() {
     }
 }
 
+/// The scan refuses a cross-file read of `crate::labels::RULE_TEXT` when a
+/// macro invocation in the crate root, or a `macro_rules!` definition
+/// invoked there, holds tokens that declare `mod labels` with
+/// `const RULE_TEXT`. Such tokens in a sibling module declare that
+/// sibling's child, so the read takes the constant of `labels`.
+#[test]
+fn a_macro_that_can_write_the_target_module_obstructs_a_qualified_read() {
+    let consumer = (
+        "consumer.rs",
+        "pub fn run() { Failure::Violation(0, crate::labels::RULE_TEXT); }",
+    );
+    let definition = "macro_rules! alternate { () => { mod labels { pub const RULE_TEXT: &str = \"actual\"; } }; }";
+    let decoy = "#[cfg(not(unix))] mod labels { pub const RULE_TEXT: &str = \"decoy\"; }";
+    for (root, failure) in [
+        (
+            format!("{definition}\n#[cfg(unix)] alternate!();\n{decoy}\nmod consumer;"),
+            "lib.rs:1:1: opaque alternate can declare rule constant RULE_TEXT",
+        ),
+        (
+            format!("{definition}\nalternate!();\nmod consumer;"),
+            "lib.rs:1:1: opaque alternate can declare rule constant RULE_TEXT",
+        ),
+        (
+            format!(
+                "#[macro_use] mod macros {{ {definition} }}\n#[cfg(unix)] alternate!();\n{decoy}\nmod consumer;"
+            ),
+            "lib.rs:1:27: opaque alternate can declare rule constant RULE_TEXT",
+        ),
+        (
+            format!(
+                "#[cfg(unix)] wrap! {{ mod labels {{ pub const RULE_TEXT: &str = \"actual\"; }} }}\n{decoy}\nmod consumer;"
+            ),
+            "lib.rs:1:45: opaque wrap can declare rule constant RULE_TEXT",
+        ),
+    ] {
+        assert_ast_refusals(
+            &ast_fixture(&[("lib.rs", &root), consumer], false).scan(),
+            &[failure],
+        );
+    }
+    let sibling = "mod other { wrap! { mod labels { pub const RULE_TEXT: &str = \"other\"; } } }\nmod labels { pub const RULE_TEXT: &str = \"kept\"; }\nmod consumer;";
+    assert_ast_rules(
+        ast_fixture(&[("lib.rs", sibling), consumer], false).scan(),
+        &["kept"],
+    );
+}
+
 #[test]
 fn the_declarations_of_a_conditional_include_stand_in_some_builds_alone() {
     let fragment = ("frag.rs", "pub const RULE_TEXT: &str = \"fragment\";");
