@@ -741,9 +741,10 @@ impl<'l, N: Native> SpdkDisk<'l, N> {
     /// `Checked::Mapped`, the caller supplies the mapped device entry its admission checked. If the device entry of
     /// this second read differs from that entry in any field, `connect_locked` returns
     /// `SpdkAttachError::Authority(AdmissionError::Binding)` before taking the device lock or connecting, so the
-    /// check and the connect use one device entry. That comparison stands behind the `Stale` check of the next
-    /// paragraph: with `Checked::Mapped`, a file that names another instance or boot, and a host that shows no
-    /// pair, return `Stale` whatever the device entry holds.
+    /// check and the connect use one device entry. Between the file's read and that comparison stand two refusals,
+    /// in this order: `Stale`, as the next paragraph states it, for a file that names another instance or boot and
+    /// for a host that shows no pair, and `SpdkAttachError::Identity(IdentityPart::Record)` for a file that holds
+    /// no device entry.
     ///
     /// `connect_locked` holds the file to the running host by the instance and boot the binder stamps
     /// (`Host::shown_instance_and_boot`). Ahead of the device lock it takes and of the connect, it returns `Stale`
