@@ -686,3 +686,17 @@ the case prints `ok` false with that fact as `reason_code`:
 The facts are judged in that order, except that a piece that failed is stated ahead of a piece that stayed
 unread. Where the cell's `ok` is false, the cell's `reason_code` stands. Under `control`, and with no instant,
 the case reads no report and prints the cell's verdict, whatever `cell-reading` holds.
+
+## The crash exercise's cases
+
+A crash exercise has four cases of its own, in `storage::device::spdk::hardware_tests::gated::crash`, each
+started as the gated cases above are. `fill` is started behind the first `start` to send the cycle's pattern
+to the instant that start was armed with, and prints `HELD` and `INSTANT` once the owner's record stands.
+`kill` is started to end the owner's unit by SIGKILL and to release the device as the cell's stop does.
+`reuse` is started behind the next `start` to read each filled key and refill the ones that kept their
+bytes, until the ranges that the interrupted start's hold recorded are covered. `check` is started behind
+`reuse`: `gated::crash::check` judges a crash exercise's cycle, and not the case `check` above. It runs the
+cell's check, judges the records of the cycle's interrupted starts and the reuse record, and writes
+`cell-check.<ordinal>` anew with more members under the same name and form. The crash exercise's `fill`
+calls the crash exercise's reader by itself, so it refuses a word of the nine with that reader's line, as
+"The two words" states for such a command.
