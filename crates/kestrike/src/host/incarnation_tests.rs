@@ -245,7 +245,11 @@ struct Drive<'d> {
 enum Refusing {
     /// Answers `BrokenPipe`.
     Errs,
+    /// Answers `Interrupted` to its first call, and takes the line at a later one.
+    Interrupted,
     Unwinds,
+    /// Takes the line's first byte and answers that it took one.
+    Part,
 }
 
 impl Drive<'_> {
@@ -344,7 +348,8 @@ impl Drop for Planted {
 
 /// The open writer of the harness. It keeps the bytes the incarnation offered it and, for each `write` call,
 /// how many events stood at the call, so a case holds an offer to the point its caller was told at. With
-/// `refuses` every call takes nothing and answers `BrokenPipe` or unwinds. The driver calls no flush.
+/// `refuses` it answers `BrokenPipe`, answers `Interrupted` once, unwinds or takes one byte. The driver calls
+/// no flush: a flush is recorded as an offer at no event, which [`one_line`] refuses.
 struct Opens {
     bytes: Vec<u8>,
     offered: Vec<usize>,
@@ -357,15 +362,23 @@ impl std::io::Write for Opens {
         self.offered.push(self.events.borrow().len());
         match self.refuses {
             Some(Refusing::Errs) => return Err(std::io::ErrorKind::BrokenPipe.into()),
+            Some(Refusing::Interrupted) if self.offered.len() == 1 => {
+                return Err(std::io::ErrorKind::Interrupted.into());
+            }
             Some(Refusing::Unwinds) => std::panic::resume_unwind(Box::new("the writer unwound")),
-            None => {}
+            Some(Refusing::Part) => {
+                self.bytes.extend_from_slice(&line[..1]);
+                return Ok(1);
+            }
+            Some(Refusing::Interrupted) | None => {}
         }
         self.bytes.extend_from_slice(line);
         Ok(line.len())
     }
 
     fn flush(&mut self) -> std::io::Result<()> {
-        panic!("the driver flushed its open writer");
+        self.offered.push(usize::MAX);
+        Ok(())
     }
 }
 
@@ -2479,12 +2492,17 @@ fn each_open_writes_exactly_one_open_line() {
         closed: true,
         ..Drive::plain()
     };
-    let rows: [(&str, World, Drive<'_>); 6] = [
+    let unstarted = Drive {
+        start: Start::Fails,
+        ..Drive::plain()
+    };
+    let rows: [(&str, World, Drive<'_>); 7] = [
         ("warm", World::warm(false), Drive::plain()),
         ("fresh", World::fresh(), Drive::plain()),
         ("a refused restart", unheld(), Drive::plain()),
         ("a refused driver attach", World::warm(false), refused),
         ("a refused volume attach", World::warm(false), closed),
+        ("a lane that does not start", World::warm(false), unstarted),
         ("a retired role", World::retired(), Drive::plain()),
     ];
     let (fixed, numbered) = (inputs(), run(2).1);
@@ -2504,26 +2522,26 @@ fn each_open_writes_exactly_one_open_line() {
     }
 }
 
-/// A writer that refuses the open's line, by an error or by an unwind, is offered it once. The tenure serves as
-/// it does over a writer that takes the line, and its caller is still told of the open; so is the caller of a
-/// refused open.
+/// A writer that refuses the open's line, by an error, by `Interrupted`, by an unwind or by taking a part of
+/// it, is offered it once, in one `write` call. The tenure serves as it does over a writer that takes the line,
+/// and its caller is still told of the open; so is the caller of a refused open.
 #[test]
 fn a_writer_that_refuses_the_open_line_is_offered_it_once_and_the_tenure_serves() {
-    for refusing in [Refusing::Errs, Refusing::Unwinds] {
+    let ways = [
+        Refusing::Errs,
+        Refusing::Interrupted,
+        Refusing::Unwinds,
+        Refusing::Part,
+    ];
+    for refusing in ways {
+        let taken = usize::from(refusing == Refusing::Part);
         let drive = Drive {
             opens_refuse: Some(refusing),
             ..Drive::plain()
         };
         let ran = incarnation(&World::warm(false), &Link::default(), drive);
-        let ending = ran
-            .ending
-            .as_ref()
-            .expect("a restart role runs its sequence");
-        assert!(
-            matches!(ending.open, Opening::Warm(..)),
-            "{:?}",
-            ending.open
-        );
+        let ending = ran.ending.as_ref().expect("a restart role runs");
+        assert!(matches!(ending.open, Opening::Warm(..)), "{refusing:?}");
         assert_eq!(ran.opened.as_ref(), Some(&ending.open), "{refusing:?}");
         assert_eq!(
             (&ran.events[..], &ending.exit),
@@ -2532,20 +2550,22 @@ fn a_writer_that_refuses_the_open_line_is_offered_it_once_and_the_tenure_serves(
         );
         assert_eq!(
             (&ran.offered[..], ran.opens.len()),
-            (&[0][..], 0),
-            "{refusing:?}: one offer, ahead of the report, and no byte taken"
+            (&[0][..], taken),
+            "{refusing:?}: one offer, ahead of the report, and no second call for the rest"
         );
         let drive = Drive {
             opens_refuse: Some(refusing),
             ..Drive::plain()
         };
         let ran = incarnation(&unheld(), &Link::default(), drive);
-        let ending = ran
-            .ending
-            .as_ref()
-            .expect("a restart role runs its sequence");
+        let ending = ran.ending.as_ref().expect("a restart role runs");
+        assert!(matches!(ending.open, Opening::Refused(_)), "{refusing:?}");
         assert_eq!(ran.opened.as_ref(), Some(&ending.open), "{refusing:?}");
-        assert_eq!((&ran.offered[..], ran.events[0]), (&[0][..], "told"));
+        assert_eq!(
+            (&ran.offered[..], ran.opens.len(), ran.events[0]),
+            (&[0][..], taken, "told"),
+            "{refusing:?}"
+        );
     }
 }
 

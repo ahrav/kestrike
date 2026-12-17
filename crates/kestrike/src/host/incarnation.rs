@@ -732,7 +732,8 @@ pub struct Composition<'r, 's, 'a, 'm, 'l, P: Platform, C, T, S: Store, L: Water
     /// The line is offered once and the driver calls no flush: a writer that answers an error or `Interrupted`,
     /// that takes a part of the line or that unwinds is offered it no second time, the incarnation goes on,
     /// `opened` is still told, and the result carries the open. A part the writer took stands without its line
-    /// feed, so a reader takes only a line that ends in one. The write runs on the owner's thread, for an
+    /// feed, and the next write to the same writer joins it, so the caller passes a writer that takes a line
+    /// whole or takes nothing. The write runs on the owner's thread, for an
     /// accepted open with the owner `Live` ahead of its first serving turn: the caller passes a writer that
     /// never blocks, a pipe its reader drains or a bounded buffer, since a writer that blocks holds the first
     /// serving turn, the stop read and the caller's stop back for that write.
