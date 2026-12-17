@@ -210,7 +210,9 @@ impl Read {
 /// it: a record whose header states another instant than `instant`, the one the check's words name, or whose
 /// writer left no start record or no tenure record; one that is not, by the digest of its bytes, the record
 /// the report states it replayed; one that does not replay to what the report states of it beside the count
-/// of its pieces ([`reading::Report::states`]); and a report that does not state the digest of the start
+/// of its pieces ([`reading::Report::states`]), unless the report is one cut to its readers' bound with a
+/// failed piece that the replay has the reading read ([`reading::Report::cut_of`]), which states no list;
+/// and a report that does not state the digest of the start
 /// record that stands for its start, which another start of the same ordinal would have left.
 fn read(held: &Held, instant: Instant, result: &Value) -> Read {
     if !tied(held, result) {
@@ -237,7 +239,7 @@ fn read(held: &Held, instant: Instant, result: &Value) -> Read {
             replay.header.instant == instant
                 && written(writer, &base).is_ok()
                 && report.writes.as_ref() == Some(&replay.sha256)
-                && report.states(replay)
+                && (report.states(replay) || report.cut_of(replay))
                 && launch.is_some()
                 && report.started == *launch
         })

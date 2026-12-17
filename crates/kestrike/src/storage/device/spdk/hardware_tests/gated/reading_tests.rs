@@ -2022,7 +2022,10 @@ fn a_removal_whose_directory_sync_fails_is_a_failed_removal_whatever_its_error()
 /// through the cell's reader of a record's text, which takes 1 MiB; the report repeats each attach's profile,
 /// so a record of many attaches gives a longer line. The reading publishes no such report: its error names the
 /// two counts, the name is taken away, an earlier report with it, and the check reads `check:reading`. The
-/// same record with fewer attaches publishes its report.
+/// same record with fewer attaches publishes its report. A report past the bound that holds a failed piece is
+/// published cut to the bound, its lists left out and the piece kept, and the check reads
+/// `check:completed-write` from it: a piece that read with other bytes is not told as a reading left unmade.
+/// A cut report whose failed piece is none the check's replay has the reading read reads `check:reading`.
 #[test]
 fn a_report_past_the_bytes_its_readers_take_is_not_published() {
     let scratch = Scratch::new();
@@ -2057,6 +2060,47 @@ fn a_report_past_the_bytes_its_readers_take_is_not_published() {
     let (result, tags) = checked(dir, None, &passing_cell());
     assert_eq!(verdict(&result), (false, UNREAD));
     assert_eq!(tags, ["RESULT", "CLOCK"]);
+    // The same record over a medium that holds other bytes at the piece. The reading observed a failed
+    // piece, and its report passes the bound as before: it is published cut to the bound, with its lists
+    // left out and the piece kept, and the check reads the piece's failure, not a reading left unmade.
+    let other = piece(0x77);
+    let wrong = |settled: &[Judged]| observed(&mut Stored::of(&other), settled);
+    let cut = taken(dir, &start(2), Road::Kernel, wrong);
+    let (result, tags) = checked(dir, None, &passing_cell());
+    assert_eq!(
+        verdict(&result),
+        (false, UNSTORED),
+        "a piece that read with other bytes, in a report past the bound: {cut:?}"
+    );
+    assert_eq!(tags, ["RESULT", "CLOCK", READING_TAG]);
+    let cut = cut.expect("the report cut to the bound");
+    assert_eq!(standing(dir), Ok(Some(cut.clone())), "as it was published");
+    assert!(cut.line().len() < 2048, "inside the bound: {}", cut.line());
+    let lists = (&cut.whole, &cut.by_piece, &cut.same, cut.profiles.len());
+    assert_eq!(lists, (&Vec::new(), &Vec::new(), &Vec::new(), 0));
+    let counts = (cut.writer, cut.settled, cut.observed.read);
+    assert_eq!(counts, (Some(1), 1, 1), "the counts stay");
+    let failed = cut.observed.failed.clone().expect("the failed piece stays");
+    assert_eq!((failed.write, failed.start, failed.given), (0, 0, 4096));
+    let why = cut.observed.unread.as_deref().expect("the cut is stated");
+    assert!(
+        why.starts_with("the report's lists of compared writes and of profiles are cut"),
+        "{why}"
+    );
+    // A cut report whose failed piece is none the replay has the reading read is no report of that record.
+    let elsewhere = Report {
+        observed: Observed {
+            failed: Some(Failed {
+                start: UNIT,
+                ..failed
+            }),
+            ..cut.observed.clone()
+        },
+        ..cut
+    };
+    state::publish(dir, READING, elsewhere.line().as_bytes()).unwrap();
+    let (result, _) = checked(dir, None, &passing_cell());
+    assert_eq!(verdict(&result), (false, UNREAD), "a piece of no plan");
 }
 
 /// The replay retains a digest for each piece of each write line and each attach's profile, and holds both to

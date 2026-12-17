@@ -18,7 +18,9 @@
 //!   the removal's own sync returned. Where the cut and the removal both fail, an entry may stand that no
 //!   publish proved: the reading tells the three failures and the start goes no further, by its bind step's
 //!   refusal on the kernel's road and by the end of the owner's process on the attached one. A report
-//!   whose line passes the bytes its readers take is not published.
+//!   whose line passes the bytes its readers take is not published where it holds no failed piece; one that
+//!   holds a failed piece is published cut to those bytes, with its lists left out, and the check reads the
+//!   piece's failure from it.
 //! - ONE-READ: The kernel's node, the attached driver and the simulated medium are each a [`Medium`], and one
 //!   function reads the record's pieces through it: [`observed`], which the kernel's road runs as [`watched`]
 //!   so that the start's wait keeps what the reads had observed.
@@ -31,7 +33,9 @@
 //!   The gated check
 //!   hands it a record only where that record is, by the digest of its bytes, the one the report states the
 //!   reading replayed, of the instant the check's words name, and replays to the counts, the lists of
-//!   compared writes and the profiles the report states ([`Report::states`]). A report of
+//!   compared writes and the profiles the report states ([`Report::states`]), or is the record of a report
+//!   cut to its readers' bound, which states no list and one failed piece that the replay has the reading
+//!   read ([`Report::cut_of`]). A report of
 //!   another start, one that states another record, a piece neither road read and a record that did not
 //!   replay read `check:reading`, as the gated `check` reads a report that is missing or does not parse. A
 //!   piece that read short or as no admitted image reads `check:completed-write`. A record replays for a
@@ -925,6 +929,50 @@ impl Report {
             || self.observed.read != self.settled
     }
 
+    /// `cut` is this report cut to the bound its readers take, for a report whose own line of `len` bytes
+    /// passes it: the four lists, which grow with the record, are left out, and `unread` states the cut,
+    /// ahead of the reason the reads ended where they gave one. The counts, the record and the failed piece
+    /// stay, so the check tells a piece that read with other bytes from a reading that could not be made.
+    fn cut(&self, len: usize) -> Self {
+        let limit = state::TEXT_LIMIT;
+        let ended = (self.observed.unread.as_deref()).map_or_else(String::new, |why| {
+            let why: String = why.chars().take(REASON_CHARS).collect();
+            format!("; the reads ended: {why}")
+        });
+        let unread = format!(
+            "{CUT}: the report's line of {len} bytes passes the {limit} its readers take{ended}"
+        );
+        Self {
+            whole: Vec::new(),
+            by_piece: Vec::new(),
+            same: Vec::new(),
+            profiles: Vec::new(),
+            observed: Observed {
+                unread: Some(unread),
+                ..self.observed.clone()
+            },
+            ..self.clone()
+        }
+    }
+
+    /// Whether this is a report cut to its readers' bound over the record `replay` is of ([`Report::cut`]):
+    /// its lists are empty, its `unread` states the cut, and it holds a failed piece that the replay has the
+    /// reading read, by its write, its place and its extent. The check takes such a report in the place of
+    /// one that states the record's lists ([`Report::states`]): the only verdict it can give is that piece's
+    /// failure.
+    pub(crate) fn cut_of(&self, replay: &Replay) -> bool {
+        let listless = self.whole.is_empty()
+            && self.by_piece.is_empty()
+            && self.same.is_empty()
+            && self.profiles.is_empty();
+        let stated = (self.observed.unread.as_deref()).is_some_and(|why| why.starts_with(CUT));
+        let read = (self.observed.failed.as_ref()).is_some_and(|failed| {
+            let given = failed.given as usize;
+            (replay.judged.iter()).any(|piece| piece.failed(given).as_ref() == Some(failed))
+        });
+        listless && stated && read
+    }
+
     /// Whether the report states of the record what `replay`, the check's own replay of it, gives: the count
     /// of the pieces under two unresolved writes, the writes compared whole, those of them over one image and
     /// those compared by piece, each
@@ -986,6 +1034,10 @@ pub(crate) fn standing(dir: &Path) -> Result<Option<Report>, String> {
 
 /// The most starts that may stand between a record's start and the start that reads it.
 const STARTS_BEHIND: u64 = 64;
+/// The words a report that was cut to its readers' bound opens its `unread` with.
+const CUT: &str = "the report's lists of compared writes and of profiles are cut";
+/// The most characters of the reads' own reason that a cut report keeps behind those words.
+const REASON_CHARS: usize = 256;
 
 /// `compared` lists the unresolved writes that the pieces of `judged` are compared with, by the rule that
 /// judges each, in the writes' order: first those compared whole, as one unit that the profile of the attach
@@ -1180,8 +1232,11 @@ pub(crate) struct Under<'u> {
 ///
 /// # Errors
 ///
-/// [`Unpublished`], with the publish's error, and for a report whose line passes the bytes its readers take
-/// ([`state::TEXT_LIMIT`]), which is not published: a report that no reader can read back is none. Behind
+/// [`Unpublished`], with the publish's error, and for a report with no failed piece whose line passes the
+/// bytes its readers take
+/// ([`state::TEXT_LIMIT`]), which is not published: a report that no reader can read back is none. A report
+/// past that bound that holds a failed piece is published cut to it ([`Report::cut`]), and returned as it
+/// was published. Behind
 /// either the reading cuts the entry at the report's name to no byte and removes the name, so neither the new
 /// report, whose entry may be unsynced, nor the report of an earlier reading stands, and the check reads no
 /// report. The error holds what the cut and the removal gave; where both failed an entry may stand that no
@@ -1241,17 +1296,31 @@ pub(crate) fn taken(
     };
     let line = report.line();
     // The start's owner and the check read the report through the cell's reader of a record's text, which
-    // takes no more than its limit: a longer line would publish and read back to neither.
-    let published = match line.len() > state::TEXT_LIMIT {
-        true => Err(io::Error::new(
-            io::ErrorKind::InvalidData,
-            format!(
-                "the report's line of {} bytes passes the {} its readers take",
-                line.len(),
-                state::TEXT_LIMIT
-            ),
-        )),
-        false => state::publish(dir, READING, line.as_bytes()),
+    // takes no more than its limit: a longer line would publish and read back to neither. A report that holds
+    // a failed piece is published cut to that limit, so that a piece read with other bytes is not told as a
+    // reading that could not be made; one with no failed piece is not published.
+    let over = line.len() > state::TEXT_LIMIT;
+    let (report, published) = match (over, report.observed.failed.is_some()) {
+        (false, _) => {
+            let published = state::publish(dir, READING, line.as_bytes());
+            (report, published)
+        }
+        (true, true) => {
+            let cut = report.cut(line.len());
+            let published = state::publish(dir, READING, cut.line().as_bytes());
+            (cut, published)
+        }
+        (true, false) => {
+            let over = io::Error::new(
+                io::ErrorKind::InvalidData,
+                format!(
+                    "the report's line of {} bytes passes the {} its readers take",
+                    line.len(),
+                    state::TEXT_LIMIT
+                ),
+            );
+            (report, Err(over))
+        }
     };
     if let Err(publish) = published {
         // A report passes the check only where it was synced ahead of the cache's open, so behind a publish that
