@@ -11,13 +11,14 @@
 //!   absolute paths that read no entry of a proc file system, so the unit
 //!   and the steps run beside it name the same files: a path through
 //!   `/proc/self` is absolute and names another directory to each
-//!   process. Both directories are private: only root and the process's user
+//!   process. Both directories are private: only root and the step's user,
+//!   the effective user of the thread that runs the step,
 //!   own and can write the state directory, the mappings' directory and
 //!   every directory above them, the rule `kestrike-bind` holds its own
 //!   directory to, so no other user can plant a lock, a mappings file or a
 //!   record. An owner that reads as the kernel's overflow user ID is one
 //!   an unmapped user may be, and is trusted for no directory and no file,
-//!   root and the process's user included: a step reads that ID once,
+//!   root and the step's user included: a step reads that ID once,
 //!   holds its directories, its records and the mappings file to the one
 //!   rule, and is refused where it cannot read it. Each step opens the
 //!   state directory once and reaches its
@@ -88,7 +89,7 @@
 //!   and renamed, so the state directory holds `ready`, `end`, their
 //!   staging names `ready.tmp` and `end.tmp`, and the lock's `bind.lock`. A
 //!   reader takes only a record the writer can have made: a regular file
-//!   that root or the process's user owns and no other user can write,
+//!   that root or the step's user owns and no other user can write,
 //!   each key once, each count as the writer spells it, each pair ended
 //!   by the writer's line feed, the last among them, and a verdict
 //!   that agrees with the record's own facts, its page size and backing
@@ -1383,15 +1384,20 @@ pub(crate) fn guarded<P: Platform, S: Stages<P>>(
 }
 
 /// The rule of trust one step holds its directories, its records and the
-/// mappings file to: root and this process's user, each only where it
-/// differs from the kernel's overflow user ID. A step reads it once.
+/// mappings file to: root and the step's user, each only where it differs
+/// from the kernel's overflow user ID. The step's user is the calling
+/// thread's effective user, which procfs reports as the owner of
+/// `/proc/thread-self`, as the device lock and the host's file rules read
+/// it: `/proc/self` names the thread group's leader, whose credentials
+/// can differ from the thread's that opens and makes the step's files. A
+/// step reads the rule once.
 ///
 /// # Errors
 ///
 /// The line of a user or an overflow user ID that cannot be read.
 fn trust() -> Result<Trusted, String> {
-    let own = std::fs::metadata("/proc/self");
-    let own = own.map_err(|error| format!("this process's user: {error}"))?;
+    let own = std::fs::metadata("/proc/thread-self");
+    let own = own.map_err(|error| format!("this thread's user: {error}"))?;
     Trusted::read(own.uid()).map_err(|error| format!("the rule of owner: {error}"))
 }
 
