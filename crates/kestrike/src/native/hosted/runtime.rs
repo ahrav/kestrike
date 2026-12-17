@@ -7,7 +7,7 @@
 //! - NO LOCK ACROSS A TURN OR A STOP: a turn takes the table's lock for its first section and its last, and calls the driver between them; the stop ends the requests behind the thread's join.
 //! - THE TRANSPORT IS ON LOAN: the driver gets the transport by a mutable borrow, [`OnLoan`], so the port returns to the bring-up's ordered release whatever the driver's construction answers and whatever the driver holds when the runtime stops. The driver has no closing call and needs none: it is dropped, and the body hands the port back.
 //! - A START AWAITS NO SESSION: [`start`] returns once the bring-up lent the transport and the driver stands over it. A stage that refuses returns behind the thread's join, with the release's outcome.
-//! - ONE START IN A PROCESS: a second start returns [`StartError::Started`] from the bring-up's own reservation of the process's one environment, on a thread it joins, and takes no native step; this module keeps no latch of its own.
+//! - ONE START IN A PROCESS: a second start whose configuration passes returns [`StartError::Started`] from the bring-up's own reservation of the process's one environment, on a thread it joins, and takes no native step; this module keeps no latch of its own.
 //! - THE TABLE'S BUFFERS ARE CHARGED FIRST: the budget the bring-up's stages charge is the one the configuration's checks built and charged the completion table's buffers to, ahead of the table's allocation, the thread's spawn and every stage.
 //! - A STOP ENDS EVERY REQUEST ONCE ITS OUTCOME IS KNOWN: [`Runtime::stop`] closes admission, joins the thread behind the bring-up's ordered release, and ends each request that has no terminal `Stopped` only where that release shows the port's stop proven. An unproven stop is the supervisor's: the port asks it to contain, and the parking supervisor holds the polling thread and with it the stop.
 //! - THE THREAD'S SLEEP HAS A PERIOD OF ITS OWN: between two turns the thread waits no later than the driver's returned time, and never to that time alone: while it holds a request it turns again within [`OUTSTANDING_PERIOD_US`], and while it holds none within the configuration's `idle_sleep_us`, the period at which an idle runtime services its device. A submit, a cancel and the stop wake it at once. The periods bound what the thread asks of its timed wait; the system's scheduling is not this module's to promise.
@@ -75,7 +75,7 @@ pub enum Failure {
 pub enum StartError {
     /// The configuration was refused ahead of any native step: by its own checks, by the lock or the read of its mappings, or because the mappings record another host's or another boot's devices. The start may be corrected and tried again in this process.
     Config(ConfigError),
-    /// The process already started a runtime, running or stopped, or a start is under way; the call took no step.
+    /// The process already started a runtime, running or stopped, or a start is under way; the call took no native step. The configuration's checks run first, so a second start whose configuration is refused reads `Config`.
     Started,
     /// A stage refused. The polling thread is joined and the bring-up's release ran.
     Stage(Box<StageRefusal>),
@@ -139,7 +139,7 @@ impl Runtime {
         &self.times
     }
 
-    /// Stops the runtime: closes admission, so every later call is refused `Stopped`; lets the polling thread leave the bring-up call, whose ordered release runs with the port handed back; joins the thread; and ends each request that has no terminal `Stopped` where the port's stop was proven. Completions stay readable through every handle, and a loan held across the stop stays valid, its put refused.
+    /// Stops the runtime: closes admission, so every later `lend`, `get`, `invalidate` and `put` is refused `Stopped`; lets the polling thread leave the bring-up call, whose ordered release runs with the port handed back; joins the thread; and ends each request that has no terminal `Stopped` where the port's stop was proven. Completions stay readable through every handle, and a loan held across the stop stays valid, its put refused.
     ///
     /// The call returns behind the release. Where the port's stop stays unproven the port asks the supervisor to contain, and under the parking supervisor the polling thread is held for the life of the process: this call then does not return.
     ///
@@ -743,7 +743,7 @@ impl Polling {
         shell.lock.publish(&mut self.reports);
     }
 
-    /// The planted start's wait: turns the driver until its first session is active, and gives up behind 2,000 turns.
+    /// The planted start's wait: turns the driver until its first session is active, and gives up behind 2,000 turns. It reads the driver's count of activations, which rests on the premise that the engine takes no CHALLENGE that echoes a CONFIRM; the control runs it with every owner dark, where no activation exists to miss.
     #[cfg(test)]
     fn await_ready<'m, D: Datagrams<'m>>(
         &mut self,
