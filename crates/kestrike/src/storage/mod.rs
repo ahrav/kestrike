@@ -717,6 +717,8 @@ pub(crate) mod store_tests;
 mod store_transfer_tests;
 #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
 pub(crate) use extent::work_bound;
+#[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
+pub(crate) use extent::{SPAN_FIT, SPAN_FUND, SPAN_LOG};
 #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
 mod capture;
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
