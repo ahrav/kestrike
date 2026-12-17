@@ -3351,9 +3351,10 @@ fn a_second_copy_of_a_live_request_starts_no_run_again_behind_ended_pingers_late
 /// datagrams takes the slot behind them: the slot keeps the three and has no free entry. Part-way through
 /// that hit a fifth pinger's request arrives. The responder drops it and the slot is as it was: the hit goes
 /// on to its last place and ends `ok`, over its one run of 30 datagrams. The fifth pinger's own exchange on
-/// the slot gets no answer and ends as a row `lost` a second behind its send: a row with no figure. A newer
-/// request of a pinger the slot keeps is still taken, the slot's pinger goes where that one stood, and a copy
-/// of its request moves nothing.
+/// the slot gets no answer and ends as a row `lost` a second behind its send: a row with no figure. A request
+/// of a pinger the slot keeps, at that pinger's kept sequence or below it, is dropped with the slot as it
+/// was. A newer request of a kept pinger is still taken, the slot's pinger goes where that one stood, and a
+/// copy of its request moves nothing.
 #[test]
 fn a_slot_takes_the_requests_of_four_pingers_and_drops_a_fifth_pinger_s() {
     const KEPT: [u64; 3] = [0x61, 0x62, 0x0000_0002_a1b2_c3d4];
@@ -3361,7 +3362,7 @@ fn a_slot_takes_the_requests_of_four_pingers_and_drops_a_fifth_pinger_s() {
     const FIFTH: u64 = 0x65;
     let ((mut near, mut far), probes) = ends_over(4);
     for word in KEPT {
-        worded(&mut near, word, 1);
+        worded(&mut near, word, 3);
         far.answer();
         let answered = taken(&mut near);
         let answered: Vec<_> = answered
@@ -3417,14 +3418,23 @@ fn a_slot_takes_the_requests_of_four_pingers_and_drops_a_fifth_pinger_s() {
     now.set(700 + LOST_US);
     fifth.expire(700 + LOST_US);
     assert_eq!((fifth.live, fifth.rows[0].lost), (0, true));
-    // A pinger the slot keeps: its newer request is taken, and the slot's pinger is kept in its place.
-    worded(&mut *fifth.end, KEPT[0], 2);
+    // A pinger the slot keeps at the sequence 3: its request at that sequence and one below it move nothing.
+    worded(&mut *fifth.end, KEPT[1], 3);
+    worded(&mut *fifth.end, KEPT[1], 2);
     far.answer();
-    assert_eq!(served(&far), (KEPT[0], 2, 0));
+    assert_eq!(
+        (served(&far), probes[1].sent.borrow().len()),
+        ((LIVE, 1, 0), answers),
+        "a kept pinger's request at or below its kept sequence is dropped"
+    );
+    // Its newer request is taken, and the slot's pinger is kept in its place.
+    worded(&mut *fifth.end, KEPT[0], 4);
+    far.answer();
+    assert_eq!(served(&far), (KEPT[0], 4, 0));
     worded(&mut *fifth.end, LIVE, 1);
     worded(&mut *fifth.end, FIFTH, 2);
     far.answer();
-    assert_eq!(served(&far), (KEPT[0], 2, 0));
+    assert_eq!(served(&far), (KEPT[0], 4, 0));
     assert_eq!(probes[1].sent.borrow().len(), answers + 2);
 }
 

@@ -717,10 +717,10 @@ impl<R: BufRead> Opened<R> {
     ) -> Result<(Vec<Sample>, u64, u64), Refused> {
         let (mut samples, mut last_us, mut started_us) = (Vec::new(), begin_us, begin_us);
         let mut lag_us = 0;
+        let queued = depth == 0 && self.which == Which::Volume;
         // The rows in flight at the most: a rate part's depth. The open part has the depth 0: on the wire its
         // rows take the pinger's slots, and on the volume a command or more each of the queue the raw volume
         // case asks for.
-        let queued = depth == 0 && self.which == Which::Volume;
         let ceiling = match (depth, self.which) {
             (0, Which::Wire) => SLOTS,
             (0, Which::Volume) => queue(self.concurrency),
