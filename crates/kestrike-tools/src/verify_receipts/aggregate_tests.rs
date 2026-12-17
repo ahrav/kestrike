@@ -1016,6 +1016,33 @@ fn a_second_read_shares_the_aggregates_time_and_a_scan_it_answers_is_no_document
 /// join's artifact.
 const SHARD_RUNS: [&str; 2] = ["quint-shard-0-77-2", "quint-shard-1-77-2"];
 
+/// Plants in `directory` of `lanes` the five files a Quint join saves, its receipt for the
+/// names of `NAMES`.
+fn plant_join(lanes: &Path, directory: &str) {
+    plant(
+        lanes,
+        directory,
+        &[
+            ("report.json", "{}"),
+            ("receipt.json", &receipt("quint", None, NAMES, 2)),
+            ("credit.json", "{}"),
+            ("pins.txt", "quint 0.0.0\n"),
+            ("quint-shards.json", "{}"),
+        ],
+    );
+}
+
+/// Plants under `shards` of `lanes` the two raw shard runs, each listing its one of `cases`.
+/// The artifact store keeps a shard run's files, the empty ones among them, and no empty
+/// directory.
+fn plant_shard_runs(lanes: &Path, shards: &str, cases: [&str; 2]) {
+    for (shard, case) in SHARD_RUNS.iter().zip(cases) {
+        let run = format!("{shards}/{shard}");
+        plant(lanes, &run, &[("cases.txt", &format!("{case}\n"))]);
+        plant(lanes, &format!("{run}/logs"), &[("stderr.txt", "")]);
+    }
+}
+
 /// Judges that stand in for the Quint judge and for credit. `derive` reads the cases each of
 /// the two shard runs lists in its `cases.txt` and returns the receipt of both lists, which is
 /// the saved receipt only where the runs list the cases the join saved. `credit` refuses
@@ -1115,17 +1142,7 @@ fn the_quint_lane_is_credited_only_where_the_shard_runs_its_artifact_carries_der
     let scratch = Scratch::new("aggregate");
     let lanes = scratch.0.join("lanes");
     let artifact = "evidence-quint-77-2";
-    plant(
-        &lanes,
-        artifact,
-        &[
-            ("report.json", "{}"),
-            ("receipt.json", &receipt("quint", None, NAMES, 2)),
-            ("credit.json", "{}"),
-            ("pins.txt", "quint 0.0.0\n"),
-            ("quint-shards.json", "{}"),
-        ],
-    );
+    plant_join(&lanes, artifact);
     let domains = domains(&[("quint", None, Some(NAMES), None)]);
     let judges = ShardJudges {
         derived: Cell::new(0),
@@ -1140,13 +1157,9 @@ fn the_quint_lane_is_credited_only_where_the_shard_runs_its_artifact_carries_der
         "credit refused: ['saved-join-only']"
     );
     assert_eq!(judges.derived.get(), 0);
-    // The artifact store keeps a shard run's files, the empty ones among them, and no empty
-    // directory. The second run lists another case than the join saved.
-    for (shard, case) in SHARD_RUNS.iter().zip(["a::one", "a::other"]) {
-        let run = format!("{artifact}/shards/{shard}");
-        plant(&lanes, &run, &[("cases.txt", &format!("{case}\n"))]);
-        plant(&lanes, &format!("{run}/logs"), &[("stderr.txt", "")]);
-    }
+    // The second run lists another case than the join saved.
+    let shards = format!("{artifact}/shards");
+    plant_shard_runs(&lanes, &shards, ["a::one", "a::other"]);
     let verdict = judged(&lanes, &domains, &mut children).unwrap();
     assert_eq!(
         reason(&verdict, "quint"),
@@ -1162,4 +1175,33 @@ fn the_quint_lane_is_credited_only_where_the_shard_runs_its_artifact_carries_der
         r#"{"lane": "quint", "complete": true, "reason": null, "blocked": {}, "executions": 2, "executed": 2, "artifact": "evidence-quint-77-2"}"#
     );
     assert_eq!(judges.derived.get(), 2);
+}
+
+/// Where one evidence artifact alone matches the attempt, the gate's download leaves its files
+/// directly in the lane collection: the join's saved files beside `shards/`, under no
+/// directory named for the artifact. The aggregate reads the directories of the collection
+/// alone, so it reads `shards/` as an artifact that holds no receipt. No judge derives a
+/// receipt and the Quint lane is not credited, although its shard runs derive the saved one.
+#[test]
+fn the_quint_lane_is_not_credited_from_a_lone_artifact_that_the_download_leaves_under_no_directory_of_its_name()
+ {
+    let scratch = Scratch::new("aggregate");
+    plant_join(&scratch.0, "lanes");
+    let lanes = scratch.0.join("lanes");
+    plant_shard_runs(&lanes, "shards", ["a::one", "a::two"]);
+    let domains = domains(&[("quint", None, Some(NAMES), None)]);
+    let judges = ShardJudges {
+        derived: Cell::new(0),
+    };
+    let mut children = InProcess {
+        top: &scratch.0,
+        judges: &judges,
+    };
+    let verdict = judged(&lanes, &domains, &mut children).unwrap();
+    assert!(!verdict.complete);
+    assert_eq!(
+        reason(&verdict, "quint"),
+        "no receipt: the lane did not run (an unavailable runner, a skipped prerequisite or a missing artifact)"
+    );
+    assert_eq!(judges.derived.get(), 0);
 }
