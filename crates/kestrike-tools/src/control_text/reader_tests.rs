@@ -126,12 +126,10 @@ fn planted(name: &str, files: &[(&str, &str)]) -> crate::paths::tests::Scratch {
     top
 }
 
-/// A lookup from a package's first root reads its library alone: a test that only the binary's
-/// root reaches is no test there, and a bare name that both roots hold reads the library's
-/// function, where the lookup over both roots finds two definitions and so no text. A package
-/// with no library starts at its binary. Such a lookup reads one literal package.
+/// When both roots define `bare`, `Start::Library` selects the library definition; a lookup
+/// across both roots returns no text because the name is ambiguous.
 #[test]
-fn a_lookup_from_the_first_root_reads_the_library_and_no_binary() {
+fn a_lookup_from_the_library_root_reads_the_library_and_no_binary() {
     use std::ffi::OsStr;
 
     use super::{Reader, Start};
@@ -164,10 +162,14 @@ fn a_lookup_from_the_first_root_reads_the_library_and_no_binary() {
     assert_eq!(reader.control_text("bare", duo).unwrap(), "");
     let solo = OsStr::new("solo");
     assert!(
-        reader
+        !reader
             .declares_test_from("bench::t", solo, library)
             .unwrap()
     );
+    let binary = Start::Binary;
+    assert!(reader.declares_test_from("bench::t", solo, binary).unwrap());
+    assert!(reader.declares_test_from("bench::t", duo, binary).unwrap());
+    assert!(!reader.declares_test_from("shelf::t", duo, binary).unwrap());
     let absent = OsStr::new("absent");
     assert!(
         !reader

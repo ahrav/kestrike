@@ -202,7 +202,10 @@ fn a_declaration_the_sources_contradict_is_refused_by_the_listing_they_compile()
     let fault = judge
         .compiled_listing(&agreed.0, "bare", "bare", Arch::X86_64)
         .unwrap_err();
-    assert_eq!(fault.class(), "IndexError", "{fault}");
+    assert_eq!(fault.class(), "ValueError", "{fault}");
+    let words = "the manifest of bare leaves bare to src/lib.rs or src/main.rs, where no regular \
+                 file stands";
+    assert_eq!(fault.reason().to_str(), Some(words));
 }
 
 /// With a required list on the tools crate's library and on its test executable `tools`, the

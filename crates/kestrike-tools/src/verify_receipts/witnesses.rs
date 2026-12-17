@@ -158,11 +158,11 @@ impl LibtestRoot {
 }
 
 /// Every target is rooted by [`rooting`], the classifier the admission uses. The library target,
-/// the crate's name with `_` for each `-`, reads the crate's first root, `lib.rs` ahead of
+/// the crate's name with `_` for each `-`, reads `lib.rs`, or for a [`Rooting::Binary`] answer
 /// `main.rs`; a manifest that names or roots the library otherwise is refused with
 /// [`super::rooting::Rooting::refusal`]'s message before any source is read. A target of the
 /// library's sources at
-/// `src/lib.rs` or at another file of `src` reads the crate's first root, which holds the
+/// `src/lib.rs` or at another file of `src` reads `src/lib.rs`, which holds the
 /// library's module tree, and a target at `src/main.rs` reads that root alone; each is read
 /// with its sibling `include!` spliced and resolves its modules under `crates/<crate>/src`. Any other target is
 /// `crates/<crate>/tests/<target>.rs` and resolves its modules under `crates/<crate>/tests`,
@@ -207,9 +207,9 @@ pub fn libtest_root(top: &Path, krate: &str, target: &str) -> Result<LibtestRoot
                 .ok_or_else(|| Fault::new("IndexError", "list index out of range"))?;
             let directory = package.join("src");
             let listed = match &rooted {
+                Rooting::Binary => "src/main.rs".to_owned(),
                 _ if library => "unittests src/lib.rs".to_owned(),
                 Rooting::Source(path) => path.clone(),
-                Rooting::Binary => "src/main.rs".to_owned(),
                 _ => "src/lib.rs".to_owned(),
             };
             (text, directory.clone(), directory.join(name), listed)

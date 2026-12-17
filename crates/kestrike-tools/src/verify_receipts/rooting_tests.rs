@@ -146,9 +146,14 @@ fn a_target_one_table_declares_is_rooted_by_that_table() {
             Rooting::Binary,
         ),
     ];
+    let sources: &[&str] = &["tests/probe.rs", "src/lib.rs"];
     for (manifest, expected) in rows {
-        assert_eq!(rooted(&manifest, FLAT), Ok(expected), "{manifest}");
+        assert_eq!(rooted(&manifest, sources), Ok(expected), "{manifest}");
     }
+    let named = format!("{OPEN}{}", table("test", "\"./src//lib.rs\""));
+    let clause = "roots probe at ./src//lib.rs, where no regular file stands";
+    assert_eq!(rooted(&named, FLAT), Ok(unread(clause)));
+    assert_eq!(rooted(&named, &["src/main.rs"]), Ok(unread(clause)));
 }
 
 #[test]
@@ -550,11 +555,122 @@ fn a_path_of_another_test_table_that_is_not_comparable_refuses_discovery() {
     }
 }
 
-fn library(krate: &str, manifest: &str) -> Result<Rooting, Fault> {
+fn sourced(krate: &str, manifest: &str, files: &[&str]) -> Result<Rooting, Fault> {
     let scratch = Scratch::new("rooting-library");
     let name = format!("crates/{krate}/Cargo.toml");
     written(&scratch.0, &[(name.as_str(), manifest.as_bytes())]);
+    for file in files {
+        let name = format!("crates/{krate}/{file}");
+        written(&scratch.0, &[(name.as_str(), b"#[test]\nfn runs() {}\n")]);
+    }
     rooting(&scratch.0, krate, &krate.replace('-', "_"))
+}
+
+fn library(krate: &str, manifest: &str) -> Result<Rooting, Fault> {
+    sourced(krate, manifest, &["src/lib.rs"])
+}
+
+#[test]
+fn a_library_is_rooted_at_src_lib_rs_where_it_stands_and_a_plain_package_at_its_main() {
+    let main: &[&str] = &["src/main.rs"];
+    assert_eq!(sourced("far", OPEN, main), Ok(Rooting::Binary));
+    let kit = "[package]\nname = \"far-kit\"\nautobins = true\n";
+    assert_eq!(sourced("far-kit", kit, main), Ok(Rooting::Binary));
+    assert_eq!(sourced("far", OPEN, &["src/lib.rs"]), Ok(Rooting::First));
+    let other = "\n[[test]]\nname = \"other\"\npath = \"tests/other.rs\"\n";
+    let tested = format!("{OPEN}{other}");
+    let files: &[&str] = &["src/main.rs", "src/bin/tool.rs", "src/helper.rs"];
+    assert_eq!(sourced("far", &tested, files), Ok(Rooting::Binary));
+    let binary = "leaves far to the binary at src/main.rs";
+    let rows = [
+        (
+            OPEN.to_owned(),
+            &[][..],
+            "leaves far to src/lib.rs or src/main.rs, where no regular file stands".to_owned(),
+        ),
+        (
+            OPEN.to_owned(),
+            &["src/main.rs/mod.rs", "src/lib.rs/mod.rs"][..],
+            "leaves far to src/lib.rs or src/main.rs, where no regular file stands".to_owned(),
+        ),
+        (
+            format!("{OPEN}\n[lib]\ndoctest = false\n"),
+            main,
+            "roots its library at src/lib.rs, where no regular file stands".to_owned(),
+        ),
+        (
+            format!("{OPEN}\n[lib]\npath = \"src/lib.rs\"\n"),
+            &[][..],
+            "roots its library at src/lib.rs, where no regular file stands".to_owned(),
+        ),
+        (
+            format!("{OPEN}autobins = false\n"),
+            main,
+            format!("{binary} and turns the discovery of its binaries off"),
+        ),
+        (
+            format!("{OPEN}\n[[bin]]\nname = \"other\"\npath = \"src/other.rs\"\n"),
+            main,
+            format!("{binary} beside a [[bin]] table"),
+        ),
+        (
+            "[package]\n".to_owned(),
+            main,
+            format!("{binary} and names no package"),
+        ),
+        (
+            OPEN.to_owned(),
+            &["src/main.rs", "src/bin/far.rs"][..],
+            format!("{binary} beside src/bin/far.rs"),
+        ),
+    ];
+    for (manifest, files, clause) in rows {
+        let found = sourced("far", &manifest, files);
+        assert_eq!(found, Ok(unread(&clause)), "{manifest} {files:?}");
+    }
+    let spelled: &[&str] = &["src/main.rs", "src/bin/far-kit/main.rs"];
+    let clause = format!(
+        "leaves far_kit to the binary at src/main.rs beside {}",
+        spelled[1]
+    );
+    assert_eq!(sourced("far-kit", kit, spelled), Ok(unread(&clause)));
+}
+
+#[test]
+fn the_targets_of_this_checkout_keep_their_roots() {
+    let top = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let source = |path: &str| Rooting::Source(path.to_owned());
+    let rows = [
+        ("source-anchors", "source_anchors", Rooting::Binary),
+        ("kestrike-reconciler", "kestrike_reconciler", Rooting::First),
+        ("kestrike-reconciler", "service", Rooting::Tests),
+        ("kestrike-tools", "kestrike_tools", Rooting::First),
+        ("kestrike-tools", "tools", Rooting::Tests),
+        (
+            "campaign-supervisor",
+            "custody",
+            elsewhere("tests/custody/main.rs"),
+        ),
+        (
+            "campaign-supervisor",
+            "sim_launch",
+            elsewhere("tests/sim_launch/main.rs"),
+        ),
+        ("sim-host", "host", elsewhere("tests/host/main.rs")),
+        ("kestrike", "kestrike", Rooting::First),
+        ("kestrike", "sim_worker", source("src/worker.rs")),
+        ("kestrike", "net_unit", source("src/net_unit.rs")),
+        ("kestrike", "failover_unit", source("src/failover_unit.rs")),
+        ("kestrike", "storage_unit", source("src/storage_unit.rs")),
+        ("kestrike", "kernel_tools", Rooting::Tests),
+        ("kestrike-aws", "kestrike_aws", Rooting::First),
+        ("kestrike-aws", "owner_cli", Rooting::Tests),
+        ("spdk-sys", "spdk_sys", Rooting::First),
+    ];
+    for (krate, target, expected) in rows {
+        let found = rooting(&top, krate, target);
+        assert_eq!(found, Ok(expected), "{krate} {target}");
+    }
 }
 
 #[test]

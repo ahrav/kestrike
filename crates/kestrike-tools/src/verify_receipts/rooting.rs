@@ -19,10 +19,11 @@ use crate::text::text;
 /// Where a crate's manifest roots one required target.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) enum Rooting {
-    /// The crate's first root, `lib.rs` ahead of `main.rs`: the library target, and a target
-    /// whose one table names a file directly in `src`, with `Binary` taking `src/main.rs`.
+    /// Both the library target and a target whose sole table names `src/lib.rs` resolve to
+    /// that file when it is a regular file.
     First,
-    /// The crate's binary root: the target's one table names `src/main.rs`.
+    /// The crate's binary root, `src/main.rs`: the target's one table names that file, or
+    /// [`plain_binary`] resolves the library's name to it.
     Binary,
     /// The target's one table names the file held here, a file directly in `src` that is
     /// neither `lib.rs` nor `main.rs`. A holder and the listing reader read the crate's roots
@@ -87,6 +88,7 @@ enum Table {
 struct Library {
     name: Option<String>,
     path: Written,
+    table: bool,
 }
 
 /// The `path` member of a `[[test]]` table whose name differs from the target's.
@@ -105,6 +107,8 @@ struct Declared {
     tables: Vec<Table>,
     /// Whether a `[[bin]]` table of the target's name writes no path.
     binary: bool,
+    autobins: bool,
+    bin_tables: bool,
     /// The paths that `[[test]]` tables of other names write.
     claimed: Vec<Claim>,
     /// The first clause [`featured`] returns for a `[[test]]` or `[[bin]]` table whose name,
@@ -164,14 +168,17 @@ fn declared(text: &str, target: &str) -> Result<Declared, String> {
     };
     let automatic = discovery(package, "autotests")?;
     let discovered = discovery(package, "autolib")?;
+    let autobins = discovery(package, "autobins")?;
     let library = match member(tables, "lib") {
         None => discovered.then_some(Library {
             name: None,
             path: Written::Absent,
+            table: false,
         }),
         Some(DeValue::Table(library)) => Some(Library {
             name: string(library, "name", "lib.name")?,
             path: written(library),
+            table: true,
         }),
         Some(_) => return Err("lib is no table".to_owned()),
     };
@@ -179,6 +186,7 @@ fn declared(text: &str, target: &str) -> Result<Declared, String> {
     let mut binary = false;
     let mut claimed = Vec::new();
     let mut gated = None;
+    let mut bin_tables = false;
     for kind in ["test", "bin"] {
         let unread = || format!("{kind} is no array of tables");
         let items = match member(tables, kind) {
@@ -193,6 +201,7 @@ fn declared(text: &str, target: &str) -> Result<Declared, String> {
             let Some(DeValue::String(name)) = member(table, "name") else {
                 return Err(format!("a [[{kind}]] table holds no name that is a string"));
             };
+            bin_tables |= kind == "bin";
             if gated.is_none() && name.replace('-', "_") == target {
                 gated = featured(table, kind, name);
             }
@@ -222,6 +231,8 @@ fn declared(text: &str, target: &str) -> Result<Declared, String> {
         library,
         tables: found,
         binary,
+        autobins,
+        bin_tables,
         claimed,
         gated,
     })
@@ -324,13 +335,8 @@ enum Entry {
 }
 
 impl Entry {
-    fn at(path: &Path) -> Result<Self, PathError> {
-        let kind = match fs::symlink_metadata(path) {
-            Ok(found) => found.file_type(),
-            Err(error) if ownership::ignored(&error) => return Ok(Self::Absent),
-            Err(error) => return Err(PathError::new(path, error)),
-        };
-        Ok(if kind.is_file() {
+    fn of(kind: fs::FileType) -> Self {
+        if kind.is_file() {
             Self::File
         } else if kind.is_dir() {
             Self::Directory
@@ -338,7 +344,15 @@ impl Entry {
             Self::Link
         } else {
             Self::Other
-        })
+        }
+    }
+
+    fn at(path: &Path) -> Result<Self, PathError> {
+        match fs::symlink_metadata(path) {
+            Ok(found) => Ok(Self::of(found.file_type())),
+            Err(error) if ownership::ignored(&error) => Ok(Self::Absent),
+            Err(error) => Err(PathError::new(path, error)),
+        }
     }
 
     /// `shown` supplies the entry description in a [`Rooting::Unread`] diagnostic.
@@ -396,6 +410,82 @@ fn inferred(package: &Path, target: &str) -> Result<Rooting, PathError> {
     })
 }
 
+/// `keyed_roots` lists `directory` of `package` and returns the package-relative paths of the
+/// roots that discovery infers there for `key`, in path order. Discovery matches `key` against
+/// the file stem or directory name after replacing each `-` in that stem or name with `_`.
+/// `keyed_roots` skips each name that starts with `.` or holds bytes outside UTF-8.
+///
+/// # Errors
+///
+/// `keyed_roots` returns an empty list when `ownership::ignored` accepts a `read_dir` error
+/// and propagates other `read_dir` errors as `PathError`. It propagates the errors of an
+/// entry's type lookup and of [`Entry::at`] for a directory's `main.rs`.
+fn keyed_roots(package: &Path, directory: &str, key: &str) -> Result<Vec<String>, PathError> {
+    let listed = package.join(directory);
+    let entries = match fs::read_dir(&listed) {
+        Ok(entries) => entries,
+        Err(error) if ownership::ignored(&error) => return Ok(Vec::new()),
+        Err(error) => return Err(PathError::new(&listed, error)),
+    };
+    let mut found = Vec::new();
+    for entry in entries {
+        let entry = entry.map_err(|error| PathError::new(&listed, error))?;
+        let name = entry.file_name();
+        let Some(name) = name.to_str().filter(|name| !name.starts_with('.')) else {
+            continue;
+        };
+        let at = entry.path();
+        let kind = entry
+            .file_type()
+            .map_err(|error| PathError::new(&at, error))?;
+        let stem = if kind.is_dir() {
+            Some(name)
+        } else {
+            name.strip_suffix(".rs")
+        };
+        if stem.is_none_or(|stem| stem.replace('-', "_") != key) {
+            continue;
+        }
+        if !kind.is_dir() {
+            found.push(format!("{directory}/{name}"));
+        } else if !matches!(Entry::at(&at.join("main.rs"))?, Entry::Absent) {
+            found.push(format!("{directory}/{name}/main.rs"));
+        }
+    }
+    found.sort();
+    Ok(found)
+}
+
+/// `plain_binary` decides the library's lookup for a package with no regular `src/lib.rs`.
+/// `plain_binary` returns [`Rooting::Binary`] when it resolves `target` to the auto-discovered
+/// `src/main.rs`: that regular file, a package name, `package.autobins` on, zero `[lib]` and
+/// `[[bin]]` tables, and zero roots of [`keyed_roots`] for `target` in `src/bin`.
+/// `plain_binary` returns [`Rooting::Unread`] for the first unmet condition and propagates
+/// filesystem lookup errors as `PathError`.
+fn plain_binary(declared: &Declared, package: &Path, target: &str) -> Result<Rooting, PathError> {
+    let binary = format!("leaves {target} to the binary at src/main.rs");
+    let clause = if declared
+        .library
+        .as_ref()
+        .is_some_and(|library| library.table)
+    {
+        "roots its library at src/lib.rs, where no regular file stands".to_owned()
+    } else if !ownership::is_file(&package.join("src/main.rs"))? {
+        format!("leaves {target} to src/lib.rs or src/main.rs, where no regular file stands")
+    } else if !declared.autobins {
+        format!("{binary} and turns the discovery of its binaries off")
+    } else if declared.bin_tables {
+        format!("{binary} beside a [[bin]] table")
+    } else if declared.package.is_none() {
+        format!("{binary} and names no package")
+    } else if let Some(other) = keyed_roots(package, "src/bin", target)?.first() {
+        format!("{binary} beside {other}")
+    } else {
+        return Ok(Rooting::Binary);
+    };
+    Ok(Rooting::Unread(clause))
+}
+
 fn library(declared: &Declared, target: &str) -> Rooting {
     let Some(library) = &declared.library else {
         let clause = "turns the discovery of its library off and holds no [lib] table";
@@ -429,6 +519,9 @@ fn library(declared: &Declared, target: &str) -> Rooting {
 /// and `[lib]` tables; a caller that reads the library with no manifest tests
 /// [`names_library`] ahead of the call. With `package.autolib = false`, `rooting` requires an
 /// explicit `[lib]` table to recognize the library; otherwise it returns [`Rooting::Unread`].
+/// [`Rooting::First`] requires a regular `src/lib.rs`. Without that file the library's lookup
+/// delegates to [`plain_binary`], and a table that names `src/lib.rs` yields
+/// [`Rooting::Unread`].
 /// `rooting` uses `package.autotests` alone to determine automatic test discovery, including
 /// for 2015-edition crates with explicit `[[test]]` tables. For a target
 /// no table names, a file that a `[[test]]` table of another name writes as its path gives
@@ -466,8 +559,12 @@ pub(super) fn rooting(top: &Path, krate: &str, target: &str) -> Result<Rooting, 
     if let Some(clause) = &declared.gated {
         return Ok(Rooting::Unread(clause.clone()));
     }
+    let rooted = || ownership::is_file(&package.join("src/lib.rs"));
     if names_library(krate, target) {
-        return Ok(library(&declared, target));
+        return Ok(match library(&declared, target) {
+            Rooting::First if !rooted()? => plain_binary(&declared, &package, target)?,
+            found => found,
+        });
     }
     let inferred = || inferred(&package, target);
     // Cargo discovers no target at a file that a `[[test]]` table of another name roots.
@@ -493,7 +590,12 @@ pub(super) fn rooting(top: &Path, krate: &str, target: &str) -> Result<Rooting, 
             None => discovered(inferred()?),
         },
         [Table::Inferred] => inferred()?,
-        [Table::At(path, test)] => rooted_at(path, *test, target),
+        [Table::At(path, test)] => match rooted_at(path, *test, target) {
+            Rooting::First if !rooted()? => Rooting::Unread(format!(
+                "roots {target} at {path}, where no regular file stands"
+            )),
+            found => found,
+        },
         [Table::Untyped] => Rooting::Unread(format!(
             "gives the target {target} a path that is no string"
         )),

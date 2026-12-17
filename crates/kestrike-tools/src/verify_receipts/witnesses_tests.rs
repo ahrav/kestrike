@@ -71,6 +71,11 @@ fn a_libtest_target_roots_in_the_library_or_under_tests() {
             ),
             ("crates/rootless/Cargo.toml", b"[package]\n"),
             ("crates/rootless/src/other.rs", b""),
+            (
+                "crates/mainless/Cargo.toml",
+                b"[package]\nname = \"mainless\"\n\n[[test]]\nname = \"x\"\npath = \"src/main.rs\"\n",
+            ),
+            ("crates/mainless/src/other.rs", b""),
             ("crates/returned/Cargo.toml", b"[package]\n"),
             ("crates/returned/src/lib.rs", b"mod a;\n// a\rmod b;\n"),
         ],
@@ -122,7 +127,8 @@ fn a_libtest_target_roots_in_the_library_or_under_tests() {
         ("demo-crate", "absent", "FileNotFoundError"),
         ("absent", "service", "FileNotFoundError"),
         ("binary", "x", "UnicodeDecodeError"),
-        ("rootless", "rootless", "IndexError"),
+        ("rootless", "rootless", "ValueError"),
+        ("mainless", "x", "IndexError"),
         ("demo-crate", "returned", "ValueError"),
         ("returned", "returned", "OSError"),
     ] {
@@ -141,6 +147,39 @@ fn a_libtest_target_roots_in_the_library_or_under_tests() {
     let fault = libtest_root(top, "returned", "returned").err().unwrap();
     let words = fault.to_string();
     assert!(words.contains("line 2: a carriage return"), "{words}");
+    let fault = libtest_root(top, "rootless", "rootless").err().unwrap();
+    let words = "the manifest of rootless leaves rootless to src/lib.rs or src/main.rs, where no \
+                 regular file stands";
+    assert_eq!(told(&fault), ("ValueError", words));
+}
+
+#[test]
+fn a_package_with_main_rs_alone_lists_its_library_s_name_under_that_binary_root() {
+    let scratch = Scratch::new("witness-binary");
+    let top = &scratch.0;
+    written(
+        top,
+        &[
+            (
+                "crates/solo-kit/Cargo.toml",
+                b"[package]\nname = \"solo-kit\"\n",
+            ),
+            ("crates/solo-kit/src/main.rs", b"mod a;\nfn main() {}\n"),
+            ("crates/duo/Cargo.toml", b"[package]\nname = \"duo\"\n"),
+            ("crates/duo/src/lib.rs", b"mod b;\n"),
+        ],
+    );
+    let root = libtest_root(top, "solo-kit", "solo_kit").unwrap();
+    assert_eq!(root.text(), "mod a;\nfn main() {}\n");
+    assert_eq!(root.directory(), top.join("crates/solo-kit/src"));
+    let (all, _) = root.listings(&[], &[]);
+    let header = "     Running src/main.rs (target/debug/deps/solo_kit-0123abcd)\n";
+    assert!(all.starts_with(header), "{all}");
+    let root = libtest_root(top, "duo", "duo").unwrap();
+    assert_eq!(root.text(), "mod b;\n");
+    let (all, _) = root.listings(&[], &[]);
+    let header = "     Running unittests src/lib.rs (target/debug/deps/duo-0123abcd)\n";
+    assert!(all.starts_with(header), "{all}");
 }
 
 /// The listing reader takes `tests/<target>.rs` for a target's root only where the crate's

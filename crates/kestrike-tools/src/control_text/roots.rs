@@ -266,29 +266,19 @@ pub(crate) fn crate_roots(package: &Path) -> Result<Vec<(&'static str, String)>,
     Ok(roots)
 }
 
-/// The one root of `package` that a placed test of its library, or with `binary` of a target at
-/// its binary's root, is read from: `lib.rs` ahead of `main.rs`, or `main.rs` alone, as
-/// [`crate_roots`] gives it with its sibling includes. It is read as a placed test's source: the
-/// root, or a sibling file it includes, that holds a carriage return with no line feed behind it
-/// is refused. The crate's other root is not read.
+/// A placed test uses the selected root with its sibling includes spliced into the source.
 pub(crate) fn placed_root(
     package: &Path,
     binary: bool,
 ) -> Result<Option<(&'static str, String)>, PathError> {
     let source = package.join("src");
-    let names: &[&'static str] = if binary {
-        &["main.rs"]
-    } else {
-        &["lib.rs", "main.rs"]
+    let name = if binary { "main.rs" } else { "lib.rs" };
+    let root = source.join(name);
+    let Some(text) = read_with(&root, Walk::Placed)? else {
+        return Ok(None);
     };
-    for &name in names {
-        let root = source.join(name);
-        if let Some(text) = read_with(&root, Walk::Placed)? {
-            let text = spliced(&text, &source, package, &root, Walk::Placed)?;
-            return Ok(Some((name, text)));
-        }
-    }
-    Ok(None)
+    let text = spliced(&text, &source, package, &root, Walk::Placed)?;
+    Ok(Some((name, text)))
 }
 
 /// The root of a target of `package` whose manifest path is the file `name` directly in `src`,
