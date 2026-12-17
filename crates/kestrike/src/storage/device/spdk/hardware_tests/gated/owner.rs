@@ -815,7 +815,8 @@ fn open_code(open: Opened, fresh: bool) -> String {
     reason.to_string()
 }
 
-/// The ending of an incarnation whose open was refused. A connect the tenure barred names the ending itself. A
+/// The ending of an incarnation whose open was refused. A connect the tenure barred, and records its vetting step
+/// refused, name the ending themselves. A
 /// bring-up that ended short of `Live` with no fault is coded by its open reason, and every other end by its exit,
 /// with the class of the sequence's refusal as its reason where the exit carries no text. `taken` is what the
 /// tenure took from its link's cell behind a completed hand-over: a status counts as published, and goes to
@@ -995,7 +996,7 @@ fn prepared(
         return Err(Ending::named("sizing-pages")(why));
     }
     if ours {
-        pages_hold(&mut client, &record).map_err(Unsized::ending)?;
+        pages_hold(&mut client, &record)?;
     }
     let storage = match (built, ours) {
         (Some(storage), _) => Ok(storage),
@@ -1019,75 +1020,30 @@ fn prepared(
     })
 }
 
-/// What a bar found where the records do not stand as the owner-only sizing checks of `prepared` read them.
-enum Unsized {
-    /// The bar read the role or the records otherwise than the sizing did; a coverage page the store answers as
-    /// absent, as regressed or as bytes that do not decode is such a record. The listing and the connect refuse.
-    Otherwise(Ending),
-    /// The bar could not read the store. The connect alone refuses.
-    Unread(Ending),
-}
-
-impl Unsized {
-    fn ending(self) -> Ending {
-        match self {
-            Self::Otherwise(ending) | Self::Unread(ending) => ending,
-        }
-    }
-}
-
-/// Whether the records stand as the owner-only sizing checks of `prepared` read them: the shard record's reach,
-/// page count and page cap, the volume record's layout, and coverage pages inside their cap.
-fn sized_still(
-    lock: &crate::bind::OwnerLock,
-    holder: &Holder,
+/// Whether the records the incarnation's role read returned stand as the owner-only sizing checks of `prepared`
+/// read them: the shard record's reach, page count and page cap, the volume record's layout, and coverage pages
+/// inside their cap. The pages are read through `client`, the client the incarnation's sequence goes on through.
+fn sized_still<S: Store, L: WatermarkLog>(
+    client: &mut Client<S, L>,
+    (volume, record): (&VolumeRecord, &ShardRecord),
     (sized, layout): &(ShardRecord, Layout),
-) -> Result<(), Unsized> {
-    let (mut client, (shard, ..)) = crate::soak::gated_client(lock)
-        .map_err(|error| Unsized::Unread(Ending::named("store")(error)))?;
-    let (_, recorded, record) = crate::host::survey(&mut client, shard, holder)
-        .map_err(|error| Unsized::Unread(Ending::clean(store_code(&error))))?;
+) -> Result<(), Ending> {
     let read = (record.reach, record.pages, record.page_cap);
-    if read != (sized.reach, sized.pages, sized.page_cap) || recorded.layout != *layout {
+    if read != (sized.reach, sized.pages, sized.page_cap) || volume.layout != *layout {
         let why = "the records the sizing read stand otherwise".to_owned();
-        return Err(Unsized::Otherwise(Ending::named("sizing")(why)));
+        return Err(Ending::named("sizing")(why));
     }
-    pages_hold(&mut client, &record)
-}
-
-/// The gated owner's control plane. It answers a listing from `listed` while `passes` holds and answers none
-/// where it does not. A fresh sequence reads the listing ahead of its first write, so a listing left unanswered
-/// ends it with nothing persisted, enrolled or bumped.
-struct Vetted<F> {
-    listed: crate::failover::sim::Plane,
-    passes: F,
-}
-
-impl<F: FnMut() -> bool> ControlPlane for Vetted<F> {
-    fn attachments(&mut self, volume: &VolumeId) -> Result<Vec<String>, Unlisted> {
-        match (self.passes)() {
-            true => self.listed.attachments(volume),
-            false => Err(Unlisted),
-        }
-    }
+    pages_hold(client, record)
 }
 
 fn pages_hold<S: Store, L: WatermarkLog>(
     client: &mut Client<S, L>,
     record: &ShardRecord,
-) -> Result<(), Unsized> {
+) -> Result<(), Ending> {
     let cap = record.page_cap.get() as usize;
     for page in 0..record.pages.get() {
-        let read =
-            (client.read::<CoveragePage>(Key::Page(record.shard, page))).map_err(|error| {
-                let ending = Ending::clean(store_code(&error));
-                match error {
-                    StoreError::Absent | StoreError::Codec(_) | StoreError::Regression(_) => {
-                        Unsized::Otherwise(ending)
-                    }
-                    _ => Unsized::Unread(ending),
-                }
-            })?;
+        let read = (client.read::<CoveragePage>(Key::Page(record.shard, page)))
+            .map_err(|error| Ending::clean(store_code(&error)))?;
         let held = read.value();
         if held.saturated || held.encoded_len() > cap {
             let why = format!(
@@ -1095,7 +1051,7 @@ fn pages_hold<S: Store, L: WatermarkLog>(
                 held.encoded_len(),
                 held.saturated
             );
-            return Err(Unsized::Otherwise(Ending::named("sizing-pages")(why)));
+            return Err(Ending::named("sizing-pages")(why));
         }
     }
     Ok(())
@@ -1327,31 +1283,38 @@ where
     let barred: RefCell<Option<Ending>> = RefCell::new(None);
     let (pair, lock) = (gated.pair, gated.local.lock);
     // `prepared` runs its owner-only sizing checks for the role it reads, on the records it reads. The
-    // incarnation reads the role and the records again, so a sequence is barred where the first read sized no
-    // owner (code `role`), and where the records the sizing read stand otherwise (code `sizing`, or the page
-    // check's own): a record that changed under an unchanged owner role serves no tenure on checks of another
-    // record. The bar stands in two places. The plane answers no listing under it, so a fresh sequence, which
-    // reads the listing ahead of its first write, ends with nothing persisted, enrolled or bumped. The connect
-    // refuses under it, which ends a restart sequence, whose first device call is the connect, ahead of its
-    // bump. The bar's limit: behind a fresh sequence's listing it reads the records next at the connect, which
-    // that sequence reaches behind its persist, its enrollment and its bump. A bar that could not read the store
-    // refuses the connect alone: at the listing the sequence goes on as it does with no bar there, and the
-    // connect refuses it where that read still fails. A coverage page that the store answers as absent, as
-    // regressed or as bytes that do not decode was read, and stands otherwise than the sizing read it.
+    // incarnation reads the role and the records again and hands them to the vetting step below, with the store
+    // client its sequence goes on through, ahead of every write of the sequence and of its connect. The step
+    // refuses where the first read sized no owner (code `role`), and where the records the sizing read stand
+    // otherwise at the incarnation's read (code `sizing`, the page check's own, or the store's code for a
+    // coverage page it could not read): a record that changed under an unchanged owner role serves no tenure on
+    // checks of another record. The step reads through the incarnation's one client, so the check opens no store
+    // and the tenure's watermark has one writer. A record that changes behind the incarnation's read is the
+    // sequence's own checks'.
     let sized_as_owner = matches!(role, Role::Fresh | Role::Restart);
-    let outdated = || match sized_as_owner {
-        false => {
-            let why = "the role read ahead of the sizing named no owner".to_owned();
-            Some(Unsized::Otherwise(Ending::named("role")(why)))
+    let vet = |client: &mut Client<_, _>, _: Role, volume: &VolumeRecord, record: &ShardRecord| {
+        let outdated = match sized_as_owner {
+            false => {
+                let why = "the role read ahead of the sizing named no owner".to_owned();
+                Some(Ending::named("role")(why))
+            }
+            true => sized_still(client, (volume, record), &sized_on).err(),
+        };
+        match outdated {
+            Some(barring) => {
+                let code = barring.code.clone();
+                *barred.borrow_mut() = Some(barring);
+                Err(code)
+            }
+            None => Ok(()),
         }
-        true => sized_still(lock, &holder, &sized_on).err(),
     };
     let connect = || {
         let issued = inside.borrow().issued(&**rig.borrow(), pair);
         let barring = match LocalSource::local(lock).map(|record| record.pair()) {
             Err(error) => Some(Ending::named("local")(format!("{error:?}"))),
             Ok(held) if held != pair || issued != pair => Some(Ending::clean("pair")),
-            Ok(_) => outdated().map(Unsized::ending),
+            Ok(_) => None,
         };
         if let Some(barring) = barring {
             *barred.borrow_mut() = Some(barring);
@@ -1380,18 +1343,9 @@ where
             }
         }
     };
-    let mut plane = Vetted {
-        listed: crate::failover::sim::Plane {
-            listed: BTreeMap::from([(holder.volume, vec![holder.instance.as_str().to_owned()])]),
-            down: 0,
-        },
-        passes: || match outdated() {
-            Some(Unsized::Otherwise(barring)) => {
-                *barred.borrow_mut() = Some(barring);
-                false
-            }
-            _ => true,
-        },
+    let mut plane = crate::failover::sim::Plane {
+        listed: BTreeMap::from([(holder.volume, vec![holder.instance.as_str().to_owned()])]),
+        down: 0,
     };
     let mut status = RecoveryStatus::NO_ATTEMPT;
     let Some(started) = turns.read() else {
@@ -1697,7 +1651,7 @@ where
             started
         };
         let gates = (&gate, StandbyGate::qualified());
-        let starts = (lane, opened);
+        let starts = (vet, lane, opened);
         let published = |name: &str, bytes: &[u8]| scope.written(name, bytes, Put::Replacing);
         let incarnated = incarnate(
             gates,

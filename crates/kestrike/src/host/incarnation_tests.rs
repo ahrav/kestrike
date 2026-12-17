@@ -6,7 +6,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 use super::{
     Announce, Begun, Composition, Device, Ending, Fell, Held, Incarnated, Opening, Point, Serving,
-    Stopped, UNANNOUNCED, UNWINDOWED, begin, dutied, incarnate, settle,
+    Stopped, UNANNOUNCED, UNVETTED, UNWINDOWED, begin, dutied, incarnate, settle,
 };
 use crate::failover::arbiter::Partition;
 use crate::failover::detect::tests::{bounds as watch_bounds, clock};
@@ -176,6 +176,26 @@ impl Drop for Bursting {
 
 type Reading = Box<dyn FnMut(u32, &SimControl, &AtomicBool)>;
 
+/// A case's vetting step: what the caller's closure answers the records of the role read with.
+type Vet = Box<
+    dyn FnMut(
+        &mut Client<Recorder, MemLog>,
+        Role,
+        &VolumeRecord,
+        &ShardRecord,
+    ) -> Result<(), String>,
+>;
+
+/// The vetting step of a caller with nothing to vet.
+fn admitted<S, L>(
+    _: &mut Client<S, L>,
+    _: Role,
+    _: &VolumeRecord,
+    _: &ShardRecord,
+) -> Result<(), String> {
+    Ok(())
+}
+
 /// What a case runs at a reading of the turn clock behind a bring-up that ended short: it takes the device's
 /// control and the reading's count.
 type Draining = Box<dyn FnMut(&SimControl, u32)>;
@@ -251,6 +271,8 @@ struct Drive<'d> {
     /// Gives the attachment a physical clock whose one reading is untrusted, so the bring-up holds on a clock
     /// refusal.
     untrusted: bool,
+    /// The caller's vetting step.
+    vet: Vet,
 }
 
 impl Drive<'_> {
@@ -288,6 +310,7 @@ impl Drive<'_> {
             tries: 1,
             stops_in_park: None,
             untrusted: false,
+            vet: Box::new(admitted),
         }
     }
 }
@@ -387,6 +410,7 @@ fn incarnation(world: &World, link: &Link, drive: Drive<'_>) -> Ran {
         tries,
         stops_in_park,
         untrusted,
+        vet,
     } = drive;
     let (disk, control) = world.driver();
     let pair = world.pair();
@@ -637,7 +661,7 @@ fn incarnation(world: &World, link: &Link, drive: Drive<'_>) -> Ran {
             gates,
             incarnation,
             now,
-            (lane, told),
+            (vet, lane, told),
             hook,
             stopped,
             parking,
@@ -936,7 +960,12 @@ fn begun(
     let begun = begin(
         &HostGate::qualified(),
         &announce,
-        (&inputs(), &unbound, Execution::new([0; EXECUTION])),
+        (
+            &inputs(),
+            &unbound,
+            Execution::new([0; EXECUTION]),
+            admitted,
+        ),
         Sources {
             client: &mut client,
             local: &mut local,
@@ -1107,7 +1136,12 @@ fn the_wait_for_the_agent_s_take_ends_at_the_take_or_after_one_status_period() {
         let begun = begin(
             &HostGate::qualified(),
             &announce,
-            (&inputs(), &unbound, Execution::new([0; EXECUTION])),
+            (
+                &inputs(),
+                &unbound,
+                Execution::new([0; EXECUTION]),
+                admitted,
+            ),
             Sources {
                 client: &mut client,
                 local: &mut local,
@@ -1667,7 +1701,7 @@ fn the_phases_stepped_one_turn_a_call_settle_a_held_load_as_the_blocking_driver_
         let begun = begin(
             &gate,
             &announce,
-            (&inputs, &unbound, Execution::new([0; EXECUTION])),
+            (&inputs, &unbound, Execution::new([0; EXECUTION]), admitted),
             Sources {
                 client: &mut client,
                 local: &mut local,
@@ -3456,7 +3490,12 @@ fn started<R: HoldSource + HoldRecords>(
     let begun = begin(
         &HostGate::qualified(),
         &announce,
-        (&inputs(), &unbound, Execution::new([0; EXECUTION])),
+        (
+            &inputs(),
+            &unbound,
+            Execution::new([0; EXECUTION]),
+            admitted,
+        ),
         Sources {
             client: &mut client,
             local,
@@ -3598,7 +3637,12 @@ fn a_clock_reading_or_an_instance_lookup_that_unwinds_ahead_of_the_sequence_ends
         let begun = begin(
             &HostGate::qualified(),
             &announce,
-            (&inputs(), &instance, Execution::new([0; EXECUTION])),
+            (
+                &inputs(),
+                &instance,
+                Execution::new([0; EXECUTION]),
+                admitted,
+            ),
             Sources {
                 client: &mut client,
                 local: &mut local,
@@ -3701,6 +3745,167 @@ fn an_unwind_ahead_of_the_sequence_is_a_refused_open_that_returns_the_client_and
         assert!(ending.client.is_some(), "{ahead:?}");
         assert!(commands(&world.registry).is_empty(), "{ahead:?}");
     }
+}
+
+/// The caller's vetting step stands between the role read and the sequence. For a restart role and for a fresh
+/// one it is called once, with the role, the volume record and the shard record that the role read returned and
+/// with the client the sequence would go on through, which answers the step's own read. A step that returns a
+/// reason ends the incarnation [`Exit::Fault`] with [`UNVETTED`] and that reason, and one that unwinds ends it
+/// [`Rerun::Unwound`], each with no write to the store, no operation of the local record, no connect and
+/// nothing released.
+#[test]
+fn a_vetting_step_that_refuses_or_unwinds_ends_the_incarnation_ahead_of_every_write_and_of_the_connect()
+ {
+    use crate::storage::device::connect::Connected;
+    for (fresh, unwinds) in [(false, false), (true, false), (false, true), (true, true)] {
+        let world = match fresh {
+            true => World::fresh(),
+            false => World::warm(false),
+        };
+        let recorder = Recorder::new(&world.store);
+        let log = fresh_tests::Log::default();
+        let mut local = match fresh {
+            true => fresh_tests::records(&log),
+            false => fresh_tests::holding(&log, crate::failover::assignment_tests::record()),
+        };
+        let (arena, steps) = (arena_with(16, 9), Ticking::default());
+        let mut plane = fresh_tests::plane();
+        let (mut refusals, mut status) = (Refusals::default(), RecoveryStatus::NO_ATTEMPT);
+        let link = Link::default();
+        let announce = Announce {
+            link: &link,
+            run: run(2),
+            tries: NonZeroU32::MIN,
+            taken_us: 0,
+        };
+        let fixed = inputs();
+        let mut other = Client::open(world.store.clone(), MemLog::default()).unwrap();
+        let (_, volume, record) = survey(&mut other, fixed.shard(), fixed.holder()).unwrap();
+        let unbound = |_| None;
+        let connects = Cell::new(0_u32);
+        let connect = || -> Connected<Reserving> {
+            connects.set(connects.get() + 1);
+            Err(ConnectError::Attach(SpdkAttachError::Connect))
+        };
+        let seen = RefCell::new(Vec::new());
+        let vet = |client: &mut Client<Recorder, MemLog>,
+                   role: Role,
+                   volume: &VolumeRecord,
+                   record: &ShardRecord| {
+            let again = client.read::<ShardRecord>(Key::Shard(record.shard));
+            let again = again.map(|read| *read.value()).ok();
+            seen.borrow_mut()
+                .push((role, volume.clone(), *record, again));
+            if unwinds {
+                std::panic::resume_unwind(Box::new("the vetting step unwound"));
+            }
+            Err("the records read otherwise".to_owned())
+        };
+        let mut client = Client::open(recorder.clone(), MemLog::default()).unwrap();
+        let begun = begin(
+            &HostGate::qualified(),
+            &announce,
+            (&fixed, &unbound, Execution::new([0; EXECUTION]), vet),
+            Sources {
+                client: &mut client,
+                local: &mut local,
+                plane: &mut plane,
+                refusals: &mut refusals,
+            },
+            Device {
+                connect,
+                arena: &arena,
+                clock: &steps,
+            },
+            Box::new(ZeroClock),
+            (&mut status, || 0),
+        );
+        let Begun::Ended(ended) = begun else {
+            panic!("fresh {fresh}, unwinds {unwinds}: the incarnation acquired a tenure or waits");
+        };
+        let row = format!("fresh {fresh}, unwinds {unwinds}");
+        let role = match fresh {
+            true => Role::Fresh,
+            false => Role::Restart,
+        };
+        let (exit, named) = match unwinds {
+            true => (Exit::Rerun(Rerun::Unwound), None),
+            false => {
+                let fault = format!("{UNVETTED}: the records read otherwise");
+                (Exit::Fault(fault), Some(role))
+            }
+        };
+        assert!(!exit.parks(), "{row}");
+        assert_eq!(ended.cause, Cause::Exit(exit.clone()), "{row}");
+        assert_eq!(ended.exit, exit, "{row}");
+        assert_eq!(ended.role, named, "{row}");
+        assert!(
+            matches!(ended.device, crate::host::fencer::Release::Unconnected),
+            "{row}"
+        );
+        assert!(
+            ended.refusal.is_none() && ended.unpublished.is_none(),
+            "{row}"
+        );
+        assert_eq!(connects.get(), 0, "{row}");
+        assert_eq!(
+            seen.take(),
+            [(role, volume, record, Some(record))],
+            "{row}: one call, with the records of the role read and a client that reads"
+        );
+        let requests = recorder.take();
+        let reads = requests
+            .iter()
+            .all(|request| matches!(request, Request::Read(_)));
+        assert!(reads && !requests.is_empty(), "{row}: {requests:?}");
+        assert!(
+            log.borrow().is_empty(),
+            "{row}: the local record took no operation: {:?}",
+            log.borrow()
+        );
+    }
+}
+
+/// Through the driver, records the caller's vetting step refused are a refused open: the caller is told of it
+/// once, with the fault as its cause; no custody was taken and the fault does not park, so no stop runs and the
+/// transport returns in the result; the store client returns; and no device command was issued. A role that
+/// runs no sequence is not vetted: a retired role ends as it does with a step that would refuse.
+#[test]
+fn records_the_vetting_step_refuses_are_a_refused_open_and_a_role_with_no_sequence_is_not_vetted() {
+    let refusing =
+        || -> Vet { Box::new(|_, _, _, _| Err("the records read otherwise".to_owned())) };
+    for world in [World::warm(false), World::fresh()] {
+        let link = Link::default();
+        let drive = Drive {
+            vet: refusing(),
+            ..Drive::plain()
+        };
+        let ran = incarnation(&world, &link, drive);
+        let ending = ran
+            .ending
+            .expect("the incarnation ends ahead of its sequence");
+        let fault = Exit::Fault(format!("{UNVETTED}: the records read otherwise"));
+        assert_eq!(ending.exit, fault);
+        let refused = Opening::Refused(Cause::Exit(fault));
+        assert_eq!(ending.open, refused);
+        assert_eq!(ran.opened, Some(refused));
+        assert_eq!(ran.events, ["told"], "one report and no stop");
+        assert_eq!(
+            (ending.stopped, ending.left, ran.custody),
+            (Stopped::Nothing(()), None, None)
+        );
+        assert!(ending.client.is_some());
+        assert!(commands(&world.registry).is_empty());
+    }
+
+    let (world, link) = (World::retired(), Link::default());
+    let drive = Drive {
+        vet: refusing(),
+        ..Drive::plain()
+    };
+    let ran = incarnation(&world, &link, drive);
+    let ending = ran.ending.expect("a retired role ends its incarnation");
+    assert_eq!(ending.exit, Exit::Retired);
 }
 
 /// A restart role over a record of another reach than `Shared` is refused ahead of its sequence: the reserving

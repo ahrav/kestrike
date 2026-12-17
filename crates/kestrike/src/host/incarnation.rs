@@ -37,8 +37,9 @@
 //!   typed value ([`cause`](super::cause) lists them); a record of another reach is refused with the check
 //!   [`begin`] builds for it. The other ends ahead of a tenure and of serving carry no value of their own, and
 //!   their cause is the exit: a fault that holds the refusal's text for a `Starting` status the cell refused,
-//!   serving periods that pass their window, a lane that failed to start and a capture policy that was
-//!   refused; and a rerun, which holds no text, for a role read that failed and for an unwind of the role read,
+//!   records the caller's vetting step refused, serving periods that pass their window, a lane that failed to
+//!   start and a capture policy that was refused; and a rerun, which holds no text, for a role read that failed
+//!   and for an unwind of the role read,
 //!   of the caller's code ahead of the sequence, of a bring-up's own turn, of the lane's start, of the reading
 //!   behind it or of the duties' build.
 //!
@@ -76,7 +77,7 @@ use crate::failover::attachments::{ControlPlane, InstanceId};
 use crate::failover::fresh::Refusals;
 use crate::failover::planned::{Deadline, RequestKey};
 use crate::failover::reconcile::StandbyGate;
-use crate::failover::records::{Execution, Host, Reach};
+use crate::failover::records::{Execution, Host, Reach, ShardRecord, VolumeRecord};
 use crate::failover::report::{Phase, RecoveryRefusal, RecoveryStatus};
 use crate::failover::single_reach::{HoldRecords, HoldSource, SingleReachCheck};
 use crate::net::ownership::{ActivatedEpoch, ShardGeneration};
@@ -96,6 +97,10 @@ pub const UNANNOUNCED: &str = "incarnation: the status cell refused the Starting
 /// record that names another key than the one read, so this is [`begin`]'s own check behind the client's: no
 /// store reply is known to reach it.
 pub const MISREAD: &str = "incarnation: the volume read returned another volume's record";
+/// The fault of an incarnation whose caller's vetting step refused the records of its role read; the step's
+/// reason follows it.
+pub const UNVETTED: &str =
+    "incarnation: the caller's vetting step refused the records of the role read";
 /// The fault of an incarnation whose serving periods do not keep their window under the bounds of its inputs.
 pub const UNWINDOWED: &str =
     "incarnation: the serving periods pass the window of the inputs' bounds";
@@ -220,11 +225,24 @@ pub struct Unbegun<'a, D: Disk> {
 /// A role read that fails ends [`Rerun::Records`], and one that unwinds ends [`Rerun::Unwound`], each with
 /// no device touched. So does an unwind of the caller's own code ahead of the sequence: the reading of `now_us`
 /// that dates the start, ahead of the `Starting` status, and behind that status a reading of the wait for the
-/// take and the lookup of `instance`.
+/// take, the lookup of `instance` and the vetting step.
+///
+/// `vet` is the caller's vetting step. For a restart or fresh role whose record passed the reach check it is
+/// called once, with the store client the sequence then reads and writes through and with the role, the volume
+/// record and the shard record the role read returned, ahead of every write of the sequence and of its connect.
+/// Where it returns a reason the incarnation ends [`Exit::Fault`] with [`UNVETTED`] and that reason, with no
+/// write to the store, to the local record or to the hold and no device touched. Its reads go through the
+/// sequence's own client, so they open no second store and raise the one watermark. A caller with nothing to
+/// vet passes a closure that returns `Ok(())`.
 pub fn begin<'a, P, D, C, S, L, R, K>(
     gate: &HostGate,
     announce: &Announce<'_>,
-    (inputs, instance, execution): (&Inputs, &dyn Fn(Host) -> Option<InstanceId>, Execution),
+    (inputs, instance, execution, vet): (
+        &Inputs,
+        &dyn Fn(Host) -> Option<InstanceId>,
+        Execution,
+        impl FnOnce(&mut Client<S, L>, Role, &VolumeRecord, &ShardRecord) -> Result<(), String>,
+    ),
     sources: Sources<'_, S, L, R, K>,
     device: Device<'a, P, C>,
     clock: Box<dyn ServingClock>,
@@ -298,6 +316,27 @@ where
             parking: Parking::behind(role, false),
             unpublished: None,
         }));
+    }
+    // The caller's vetting step stands behind the role read and the reach check and ahead of the sequence: it
+    // reads through the client the sequence holds from here on, so a refusal is ahead of every write and of
+    // the connect, and an unwind of it ends as an unwind of the lookup does.
+    if matches!(role, Role::Restart | Role::Fresh) {
+        match contain(|| vet(&mut *sources.client, role, &volume, &record)) {
+            Ok(Ok(())) => {}
+            Ok(Err(reason)) => {
+                let exit = Exit::Fault(format!("{UNVETTED}: {reason}"));
+                return Begun::Ended(Box::new(Unbegun {
+                    cause: Cause::Exit(exit.clone()),
+                    exit,
+                    refusal: None,
+                    device: Release::Unconnected,
+                    role: Some(role),
+                    parking: Parking::behind(role, false),
+                    unpublished: None,
+                }));
+            }
+            Err(_) => return unwound(),
+        }
     }
     let Device {
         connect,
@@ -799,7 +838,9 @@ pub enum Incarnated<S, L, Z, T> {
 /// lane's end; and for an exit that parks, the wait, with no second recovery, behind the parked status where the
 /// park publishes one (ONE-EXIT states which parks do).
 ///
-/// `now_us` is the owner's turn clock, the one timeline of every phase. `lane` starts the store lane over the
+/// `now_us` is the owner's turn clock, the one timeline of every phase. `vet` is the caller's vetting step, which
+/// [`begin`] calls as it states: once, for a restart or fresh role, with the store client and the records of the
+/// role read, ahead of every write of the sequence. `lane` starts the store lane over the
 /// client, which it takes from the place it is given, so a thread scope stays with the caller; a start that
 /// fails ends the tenure with [`Exit::Fault`] before it serves, as duties that refuse their capture policy do,
 /// whose started lane ends behind the caller's stop and returns its client; and a start, a reading of the turn
@@ -868,7 +909,8 @@ pub fn incarnate<'s, 'a, 'm, 'l, P, D, C, T, S, L, R, K, Z>(
     (gate, standby): (&HostGate, StandbyGate),
     incarnation: Composition<'_, 's, 'a, 'm, 'l, P, C, T, S, L, R, K>,
     mut now_us: impl FnMut() -> u64,
-    (lane, opened): (
+    (vet, lane, opened): (
+        impl FnOnce(&mut Client<S, L>, Role, &VolumeRecord, &ShardRecord) -> Result<(), String>,
         impl FnOnce(&mut Option<Client<S, L>>) -> std::io::Result<Lane<'l, S, L, P>>,
         impl FnOnce(&Opening),
     ),
@@ -939,7 +981,7 @@ where
             plane,
             refusals,
         };
-        let selecting = (inputs, instance, execution);
+        let selecting = (inputs, instance, execution, vet);
         let dated = (&mut *recovery, &mut now_us);
         let begun = begin(gate, &announce, selecting, sources, device, clock, dated);
         let (tenure, role) = match begun {
