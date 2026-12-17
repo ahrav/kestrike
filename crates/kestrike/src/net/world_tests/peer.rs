@@ -18,7 +18,7 @@ use std::cell::RefCell;
 use std::rc::Rc;
 
 use crate::sim::choice::{Candidate, Domain};
-use crate::storage::owner_fixture::{Device, publish, set_clock};
+use crate::storage::owner_fixture::{publish, set_clock};
 
 use super::super::audit::{Reason, Verdict};
 use super::super::link::Net;
@@ -57,7 +57,7 @@ impl<'s, 'm> Peer<'s, 'm> {
         plan: &Plan,
         start: u64,
     ) -> Self {
-        let mut device = Device::new(fresh.storage, fresh.buffers);
+        let mut device = fresh.buffers.device(fresh.storage);
         publish(fresh.storage, &mut device, &key(1), 0, &payload(1000, 1));
         let scene = super::relaunch::started(device, fresh, config, start, super::ticks(start));
         super::wire(plan, &scene.nets);

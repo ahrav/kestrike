@@ -3,4 +3,4 @@
 mod pass;
 mod pass_tests;
 mod tenure;
-mod tenure_tests;
+pub(super) mod tenure_tests;
