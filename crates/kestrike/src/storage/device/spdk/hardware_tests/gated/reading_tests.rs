@@ -2107,6 +2107,69 @@ fn a_completed_write_shorter_than_the_unresolved_piece_it_replaces_refuses_the_r
     );
 }
 
+/// A piece under two unresolved writes that each state the image the piece stood as is the record's to say:
+/// whichever of them the device took, and in whatever order, the piece holds that image. The record is a
+/// completed write of one piece, a qualified write of the same bytes whose completion states a failure, and
+/// a qualified retry of them cut ahead of its terminal. The reading reads the piece and holds it to the one
+/// image: a device that holds other bytes there reads `check:completed-write`, and one that holds the image
+/// passes with the piece read and none counted apart. Where one of the unresolved writes states another
+/// image, the piece leaves the pieces a reading reads, as every other piece under two unresolved writes does.
+#[test]
+fn a_piece_under_two_unresolved_writes_of_the_image_it_stood_as_is_read_and_held_to_it() {
+    let stood = piece(0x5a);
+    assert!(qualified(0, UNIT), "a write the profile qualifies");
+    let lines = [
+        write(0, 0, &stood),
+        completed(0, true),
+        write(1, 0, &stood),
+        completed(1, false),
+        write(2, 0, &stood),
+    ];
+    let laid = |lines: &[Value]| {
+        let scratch = Scratch::new();
+        tenured(scratch.path(), 1);
+        started(scratch.path(), 2);
+        std::fs::write(scratch.path().join(WRITES), record(lines)).unwrap();
+        scratch
+    };
+    let scratch = laid(&lines);
+    let (report, (ok, reason)) = read_back(scratch.path(), (0, &piece(0x77)), None);
+    assert_eq!(
+        (ok, reason.as_str()),
+        (false, UNSTORED),
+        "other bytes than the one image the record admits: {report:?}"
+    );
+    let failed = (report.observed.failed.as_ref()).map(|piece| (piece.write, piece.start));
+    assert_eq!(failed, Some((0, 0)));
+    let scratch = laid(&lines);
+    let (report, (ok, reason)) = read_back(scratch.path(), (0, &stood), None);
+    assert_eq!((ok, reason.as_str()), (true, "Warm"), "the one image");
+    let counts = (report.settled, report.observed.read, report.unjudged);
+    assert_eq!(
+        (counts, report.overlapped),
+        ((1, 1, 0), 0),
+        "read, and not counted apart"
+    );
+    assert_eq!((report.whole, report.by_piece), (Vec::new(), vec![1, 2]));
+    let stated = replay(&record(&lines)).unwrap();
+    let held = Judged {
+        later: vec![stated_as(1, 0, &stood), stated_as(2, 0, &stood)],
+        ..settled_as(0, 0, &stood)
+    };
+    assert_eq!(
+        (stated.judged, stated.unjudged, stated.overlapped),
+        (vec![held], 0, 0)
+    );
+    // One unresolved write of another image, and the piece is no trial again.
+    let differing = [&lines[..4], &[write(2, 0, &piece(0x5b))]].concat();
+    let stated = replay(&record(&differing)).unwrap();
+    let counts = (stated.judged.len(), stated.unjudged, stated.overlapped);
+    assert_eq!(counts, (0, 0, 1), "another image leaves the plan");
+    let scratch = laid(&differing);
+    let (report, (ok, _)) = read_back(scratch.path(), (0, &piece(0x77)), None);
+    assert_eq!((ok, report.overlapped), (true, 1), "no trial");
+}
+
 /// One row of a write with no recorded terminal over a completed write of the same range: what it shows, the
 /// range's start, the completed write's bytes, the later write's and the image the medium holds, the first
 /// piece that fails, by its write and its place, or none, and the count of the pieces that read as neither

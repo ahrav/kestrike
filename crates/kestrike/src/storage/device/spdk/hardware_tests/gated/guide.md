@@ -290,7 +290,11 @@ it may hold is not the record's to say. The reading does not read such a piece, 
 write stands under it; the piece leaves `settled`, the count of the pieces the reading judges, and the report
 counts it apart, in `overlapped`, as the reading's told line does. The pieces of either write that lie under
 no other unresolved write are judged one by one, since a write that shares a piece is no unit, and that
-write stands in `by_piece`; a write all of whose pieces lie under another stands in neither list.
+write stands in `by_piece`; a write all of whose pieces lie under another stands in neither list. One such
+piece is the record's to say: where a completed write stands under it and each of the unresolved writes over
+it states that write's image, by its length and its digest, no order of landing changes what the piece holds.
+The reading reads that piece and holds it to the one image, `overlapped` does not count it, and its writes
+stand in `by_piece`.
 
 A record replays for a reading only where the device can hold no later tenure's writes: its header states an
 earlier start than the reading's, at most 64 starts back, and no start between the two entered a tenure. A
@@ -374,7 +378,7 @@ published: the reading tells the two counts and removes `cell-reading`, and `che
 | `writes` | the SHA-256 of the bytes of `cell-writes` as the reading read them, a torn last line among them; null where the record did not replay |
 | `settled` | the count of the pieces the reading must read: the settled pieces, and the pieces of a judged unit that no completed write stands under |
 | `unjudged` | the count of the pieces that the reading does not judge: the pieces a failed write opened, the pieces under one unresolved write that no completed write stands under, outside a judged unit, and the pieces `neither` counts |
-| `overlapped` | the count of the pieces under two or more unresolved writes. The reading does not read them: they are no trial, and are counted apart from `settled` and from `unjudged` |
+| `overlapped` | the count of the pieces under two or more unresolved writes that the reading does not read: they are no trial, and are counted apart from `settled` and from `unjudged`. A piece whose unresolved writes all state the image the completed write under it settled is read, held to that image and counted in `settled` |
 | `whole` | the numbers of the unresolved writes that the reading compared as one unit, each qualified by the profile of its attach; their count is the count of trials of a write unit, less the writes `same` lists, where the reading read every piece (`read` equals `settled`): the lists state the rule the replay gives each write, and `read`, `failed` and `unread` state what the road read |
 | `same` | of the writes in `whole`, the numbers of those whose old and new image are equal: under each of the write's pieces a completed write's piece of the same length and digest stands, as where the capture of a checkpoint writes a unit again with the bytes it holds. Such a comparison checks integrity, that the unit's bytes stand, and is no trial of the atomic unit |
 | `by_piece` | the numbers of the unresolved writes that the reading compared at each settled piece alone: a write the profile does not qualify, and one that shares a piece with another unresolved write, for its pieces under no other. Such a range is the application's verdict on its bytes and no trial of a write unit |

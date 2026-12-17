@@ -24,7 +24,8 @@
 //!   states the start and the count of pieces the writes record states when the check replays it, and in
 //!   which every one of those pieces was read, and read back as an image the record admits or, under a
 //!   write the profile does not qualify, whole as neither image, which the report counts. A piece under two
-//!   or more unresolved writes is none of those pieces: no reading reads it, and the report counts it apart.
+//!   or more unresolved writes that do not all state the image it stood as is none of those pieces: no
+//!   reading reads it, and the report counts it apart.
 //!   The gated check
 //!   hands it a record only where that record is, by the digest of its bytes, the one the report states the
 //!   reading replayed, of the instant the check's words name, and replays to the counts, the lists of
@@ -44,7 +45,8 @@
 //!   and as that write's, and bytes that are neither are no failure: the cache's landing rule lets such a
 //!   write leave arbitrary bytes in its range until a successful completion, so the reading counts the piece
 //!   as unjudged. No piece under one such write passes unread; a piece under two or more of them is no trial
-//!   of anything, is not read and is counted apart. A record in which a shorter piece of
+//!   of anything, is not read and is counted apart, unless each of them states the image the piece stood as:
+//!   that piece is read and held to the one image. A record in which a shorter piece of
 //!   a write of any fate but a refusal lies over a longer settled one at its end does not replay. The report
 //!   lists the writes compared
 //!   whole and those compared by piece apart, and counts each piece under a write of the record that the
@@ -112,7 +114,8 @@ pub(crate) struct Judged {
     pub(crate) settled: Option<Settled>,
     /// The piece of the unresolved write that covers this piece behind `settled`, where one does: a
     /// write with no recorded terminal, or a qualified one whose completion states a failure.
-    /// The device may hold it in the settled bytes' place. A piece under two such writes is not read.
+    /// The device may hold it in the settled bytes' place. A piece under two such writes is not read, unless
+    /// each of them states the settled image: the piece is then read and held to that image.
     pub(crate) later: Vec<Settled>,
     /// Whether the piece is judged with the other pieces of its one later write as one unit: all of them read
     /// as that write's, or all as they stood under it. Only a write that the profile of its attach qualifies,
@@ -328,7 +331,7 @@ impl Stood {
 /// `settled` is the replay of `writes` in their order over pieces of [`PIECE`] bytes: the pieces a reading
 /// reads back, in the device's order, each with the images the record admits for it, the count of the
 /// pieces under a write of the record that it leaves unjudged, and, apart from those, the count of the
-/// pieces under two or more unresolved writes.
+/// pieces under two or more unresolved writes that it leaves unread.
 ///
 /// A write the device refused changes no piece. A write whose completion states a whole transfer settles the
 /// pieces it covers with its digests. A write with no recorded terminal leaves the pieces under it as they
@@ -348,7 +351,10 @@ impl Stood {
 /// A piece under two or more unresolved writes is no trial of anything: the record states the order in which
 /// the wrapper stated the writes and no order in which the device took them, so what the piece may hold is
 /// not the record's to say. Such a piece leaves the pieces a reading reads, whether or not a completed write
-/// stands under it, and is counted apart from the unjudged ones.
+/// stands under it, and is counted apart from the unjudged ones. One input is the record's to say: where
+/// each of those writes states the image the completed write under the piece settled, by its length and its
+/// digest, no order of landing changes what the piece holds. That piece stays among the pieces a reading
+/// reads, is held to that one image, and is not counted apart; its writes are still no unit.
 ///
 /// `None` where, at the record's end, the shorter last piece of a write that the device took, may have taken
 /// or failed lies over a longer settled piece, whose remaining bytes no digest holds: opened, the piece would
@@ -420,12 +426,21 @@ fn settled(writes: &[Stated]) -> Option<(Vec<Judged>, u64, u64)> {
         _ => false,
     };
     let touched = pieces.len();
-    let overlapped = pieces.values().filter(|stood| stood.later.len() > 1);
-    let overlapped = overlapped.count();
+    // Every unresolved write over the piece states the image the piece stood as: whichever of them the
+    // device took, and in whatever order, the piece holds that one image, so the record does say what it
+    // must read as.
+    let one = |stood: &Stood| {
+        (stood.settled.as_ref()).is_some_and(|settled| {
+            (stood.later.iter())
+                .all(|later| (later.len, &later.sha256) == (settled.len, &settled.sha256))
+        })
+    };
+    let apart = |stood: &Stood| stood.later.len() > 1 && !one(stood);
+    let overlapped = pieces.values().filter(|stood| apart(stood)).count();
     let judged = pieces.into_iter().filter_map(|(start, stood)| {
         let whole = unit(&stood.later);
         let unqualified = (stood.numbers()).any(|write| !writes[write as usize].qualified);
-        let read = stood.later.len() <= 1 && (stood.settled.is_some() || whole);
+        let read = !apart(&stood) && (stood.settled.is_some() || whole);
         read.then_some(Judged {
             start,
             settled: stood.settled,
@@ -692,7 +707,7 @@ pub(crate) struct Start {
 /// unit that no completed write stands under), the count of the pieces that the reading does not judge
 /// (`unjudged`: those under a write of the record that the replay leaves out, and those the reads found to
 /// hold neither image under a write the profile does not qualify, which `neither` counts by themselves), the
-/// count of the pieces under two or more unresolved writes, which the reading does not read and counts apart
+/// count of the pieces under two or more unresolved writes that the reading does not read and counts apart
 /// (`overlapped`), the
 /// unresolved writes those pieces are compared with, by the rule that
 /// judges each (`whole`: as one unit, by the profile of the attach that passed the write on; `by_piece`: at
@@ -932,8 +947,9 @@ pub(crate) struct Replay {
     pub(crate) judged: Vec<Judged>,
     /// The count of the pieces under a write of the record that no reading judges.
     pub(crate) unjudged: u64,
-    /// The count of the pieces under two or more unresolved writes, which no reading reads: they are no
-    /// trial, and are counted apart from the unjudged ones.
+    /// The count of the pieces under two or more unresolved writes that no reading reads: they are no
+    /// trial, and are counted apart from the unjudged ones. A piece whose unresolved writes all state the
+    /// image it stood as is read, and is none of them.
     pub(crate) overlapped: u64,
     /// What each attach's line states of the persistence profile the cache derived for that attach, in the
     /// record's order; null for an attach with none. A reading repeats them and judges nothing by them.
