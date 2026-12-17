@@ -1034,9 +1034,11 @@ fn plant_join(lanes: &Path, directory: &str) {
     );
 }
 
-/// Plants under `shards` of `lanes` the two raw shard runs, each listing its one of `cases`.
-/// The artifact store keeps a shard run's files, the empty ones among them, and no empty
-/// directory.
+/// Plants under `shards` of `lanes` the two raw shard runs, each listing its one of `cases`,
+/// in the shape the upload action's defaults leave of a run: its files, the empty ones among
+/// them, and neither an empty directory nor an entry named with a leading dot, which the
+/// action drops with everything below it. The runs are planted by hand and pass through no
+/// artifact store.
 fn plant_shard_runs(lanes: &Path, shards: &str, cases: [&str; 2]) {
     for (shard, case) in SHARD_RUNS.iter().zip(cases) {
         let run = format!("{shards}/{shard}");
