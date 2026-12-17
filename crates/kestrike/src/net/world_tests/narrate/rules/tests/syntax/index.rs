@@ -1109,26 +1109,21 @@ impl Index {
             .unwrap_or_else(|| self.register(attrs, sig, visible, associated));
         let previous = self.function.replace(id);
         let saved_return = std::mem::replace(&mut self.observing_return, false);
-        let items = self
+        // A nested function sees each enclosing block's items, modules and
+        // module qualifiers in that block's own scope, nearest last, and
+        // binds its parameters in a scope of its own.
+        let mut visible: Vec<Scope> = self
             .scopes
             .iter()
-            .flat_map(|scope| &scope.items)
-            .map(|(name, binding)| (name.clone(), binding.clone()))
-            .collect();
-        let modules = self
-            .scopes
-            .iter()
-            .flat_map(|scope| &scope.modules)
-            .map(|(name, identity)| (name.clone(), identity.clone()))
-            .collect();
-        let scopes = std::mem::replace(
-            &mut self.scopes,
-            vec![Scope {
-                items,
-                modules,
+            .map(|scope| Scope {
+                items: scope.items.clone(),
+                modules: scope.modules.clone(),
+                qualifiers: scope.qualifiers.clone(),
                 ..Scope::default()
-            }],
-        );
+            })
+            .collect();
+        visible.push(Scope::default());
+        let scopes = std::mem::replace(&mut self.scopes, visible);
         self.visit_signature(sig);
         let inputs = self.active_params(sig);
         for (arg, input) in inputs.values.iter().enumerate() {

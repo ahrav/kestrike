@@ -6228,6 +6228,38 @@ fn a_qualified_read_takes_the_nearest_binding_of_its_first_segment() {
     assert_ast_rules(ast_scan(block), &["cataloged"]);
 }
 
+/// The scanner refuses a rule in `inner` when an enclosing block's glob
+/// import can rebind the module, constant or function that identifies the
+/// rule.
+#[test]
+fn a_nested_function_reads_a_block_glob_nearer_than_an_outer_block_item() {
+    let provider = (
+        "provider.rs",
+        "pub mod m { pub const RULE_TEXT: &str = \"actual\"; }",
+    );
+    for (source, ending) in [
+        (
+            "pub fn run() { mod m { pub const RULE_TEXT: &str = \"decoy\"; } { use crate::provider::*; fn inner() { Failure::Violation(0, m::RULE_TEXT); } } }",
+            "no string constant RULE_TEXT",
+        ),
+        (
+            "mod other { pub const RULE_TEXT: &str = \"actual\"; }\npub fn run() { const RULE_TEXT: &str = \"decoy\"; { use other::*; fn inner() { Failure::Violation(0, RULE_TEXT); } } }",
+            "a block glob import can rebind the rule",
+        ),
+        (
+            "fn send(rule: &'static str) { Failure::Violation(0, rule); }\npub fn run() { fn send(_: &'static str) {} { use crate::*; fn inner() { send(\"actual\"); } } }",
+            "send may name a block import",
+        ),
+    ] {
+        assert_ast_refusal(
+            &ast_fixture(&[("fixture.rs", source), provider], false).scan(),
+            ending,
+        );
+    }
+    let outer = "pub fn run() { const RULE_TEXT: &str = \"outer\"; { fn inner() { Failure::Violation(0, RULE_TEXT); } } }";
+    assert_ast_rules(ast_scan(outer), &["outer"]);
+}
+
 /// A statement macro can declare a rule-named constant or a module in its
 /// block, and a block glob can shadow an enclosing scope's binding or
 /// import a re-exported `RULE_TEXT`. The scan rejects references that may
