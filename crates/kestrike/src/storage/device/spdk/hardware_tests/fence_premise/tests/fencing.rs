@@ -128,9 +128,9 @@ fn a_kept_write_that_lands_between_two_scans_behind_a_completed_preempt_reads_la
         said.contains("\nTRIAL other-keys 1 landing scans="),
         "{said}"
     );
-    assert!(
-        said.contains("\nRESULT other-keys counted=0 apart=0 landing=1 failure=0 record-sha256=")
-    );
+    assert!(said.contains(
+        "\nRESULT other-keys counted=0 apart=0 landing=1 failure=0 unclosed=0 record-sha256="
+    ));
 }
 
 /// The holder's trial where the one write kept across the issuer's fence then ends with `refusal`, scripted as
@@ -195,9 +195,9 @@ fn a_kept_write_the_preempt_aborts_reads_counted() {
     assert_eq!(writer.writes.last().unwrap().class(), Class::InFlight);
     assert_eq!(words, [Word::Counted, Word::Counted]);
     assert!(said.starts_with("READY other-keys 0\n"), "{said}");
-    assert!(
-        said.contains("\nRESULT other-keys counted=1 apart=0 landing=0 failure=0 record-sha256=")
-    );
+    assert!(said.contains(
+        "\nRESULT other-keys counted=1 apart=0 landing=0 failure=0 unclosed=0 record-sha256="
+    ));
 }
 
 /// Every completion of the holder was seen ahead of the fence, and the write behind it is refused with a
@@ -514,9 +514,9 @@ fn a_failed_scan_reads_failure_and_the_side_still_closes_its_record() {
         said.contains("TRIAL other-keys 0 failure scans=2 missed=0\n"),
         "{said}"
     );
-    assert!(
-        said.contains("\nRESULT other-keys counted=0 apart=0 landing=0 failure=1 record-sha256=")
-    );
+    assert!(said.contains(
+        "\nRESULT other-keys counted=0 apart=0 landing=0 failure=1 unclosed=0 record-sha256="
+    ));
     // Trial 8's region starts past the volume's last byte, so the device refuses the first scan's first read.
     let (rig, [holder, issuer]) = Rig::new();
     let (mut holding, mut issuing) = (rig.side(1, 7, PLAN), rig.side(2, 7, PLAN));
@@ -634,9 +634,9 @@ fn a_write_that_lands_behind_the_window_is_found_by_the_closing_scan() {
         line.contains(" scans=scan-8@") && line.contains(",closing@"),
         "{line}"
     );
-    assert!(
-        said.contains("\nRESULT other-keys counted=0 apart=0 landing=1 failure=0 record-sha256=")
-    );
+    assert!(said.contains(
+        "\nRESULT other-keys counted=0 apart=0 landing=1 failure=0 unclosed=0 record-sha256="
+    ));
 }
 
 /// A waiting Report that shows two holding pairs ends the issuer's wait: the trial reads `failure` with that
@@ -834,6 +834,71 @@ fn a_last_image_that_does_not_read_back_leaves_the_later_trials_their_closing_sc
         end["counts"],
         json!(["counted=1", "apart=0", "landing=0", "failure=1"])
     );
+}
+
+/// A trial whose closing scan the case did not take is counted apart, as unclosed, and under no word, with its
+/// word and its line as they were. A close that is never run leaves a counted trial out of `counted`. A close
+/// that a failed read stops early leaves the trial behind the failed one out as well: trial 0's closing scan
+/// fails and reads `failure`, and trial 1, still `counted` in its line, is the one unclosed trial.
+#[test]
+fn a_trial_with_no_closing_scan_is_counted_as_unclosed_and_under_no_word() {
+    let issued = issued_after(PLAN, |_| {});
+    assert_eq!((issued.trial.word(), issued.clean), (Word::Counted, true));
+    let result =
+        "\nRESULT other-keys counted=0 apart=0 landing=0 failure=0 unclosed=1 record-sha256=";
+    assert!(issued.said.contains(result), "{}", issued.said);
+    let [_, line, end] = issued.record.as_slice() else {
+        panic!("a header, a trial and an end");
+    };
+    assert_eq!(line["word"], json!("counted"));
+    assert_eq!(
+        (&end["end"]["unclosed"], &end["end"]["closing_scans"]),
+        (&json!([0]), &json!(0))
+    );
+    let none = json!(["counted=0", "apart=0", "landing=0", "failure=0"]);
+    assert_eq!(end["counts"], none);
+
+    let (rig, doubles) = Rig::new();
+    let (mut holding, mut issuing, mut table, disk, mut first) = counted(&rig, doubles);
+    let mut second = Trial::new(1, holding.inputs.region_of(1));
+    take(&mut holding, &mut table, &mut second, pair(2)).unwrap();
+    let (driver, mut second) = fenced(&rig, &mut issuing, disk, 1);
+    assert_eq!(issuing.record.trial(&second), Word::Counted);
+    let mut disk = driver.expect("the issuer's idle table released its driver");
+    // Every read behind the windows ends with an internal error, so trial 0's closing scan halts the close.
+    let device = rig.pace.devices[1].clone();
+    *rig.pace.script.borrow_mut() = Box::new(move |_| {
+        for token in device.ready(Stage::Execute) {
+            device.fault(token, Fault::Status(status(0x06)));
+        }
+    });
+    let scans = [
+        (0, first.scans.take().unwrap()),
+        (1, second.scans.take().unwrap()),
+    ];
+    // SAFETY: as for `fenced`; no case calls the double or the rig's controls behind the failed read.
+    unsafe { close(&mut issuing, &mut disk, &rig.arenas[1], &scans) };
+    assert!(!issuing.end(), "a closing failure ends the side unclean");
+    let (text, lines) = rig.record("issuer");
+    let [_, _, later, closing, end] = lines.as_slice() else {
+        panic!("a header, two trials, one closing line and an end: {text}");
+    };
+    assert_eq!(
+        (&closing["closing_scan"], &closing["word"]),
+        (&json!(0), &json!("failure"))
+    );
+    assert_eq!(
+        (&later["trial"], &later["word"]),
+        (&json!(1), &json!("counted"))
+    );
+    assert_eq!(end["end"]["unclosed"], json!([1]));
+    assert_eq!(
+        end["counts"],
+        json!(["counted=0", "apart=0", "landing=0", "failure=1"])
+    );
+    let result =
+        "\nRESULT other-keys counted=0 apart=0 landing=0 failure=1 unclosed=1 record-sha256=";
+    assert!(rig.said().contains(result), "{}", rig.said());
 }
 
 /// An image is saved only as a new file. A symbolic link that stands at the name of the window's last image is

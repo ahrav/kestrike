@@ -49,7 +49,10 @@
 //! A line that the record's file or the side's output refuses ends the side at a status other than 0 behind its
 //! proven stop, with no line behind the refused one. The issuer takes its closing scans only while it holds the
 //! reservation, behind a last trial that took its scans, and the restart's form only through a successor's
-//! driver; a record's end line counts the closing scans its side took. A closing scan compares the region with
+//! driver; a record's end line counts the closing scans its side took and names the trials left unclosed. A
+//! trial that read `counted` or `apart` and had no closing scan keeps its word and its line, and `RESULT` counts
+//! it under no word but in a count of its own, `unclosed`, which a side that scans says behind the four words'
+//! counts. A closing scan compares the region with
 //! the trial's last image as its file holds it, and takes the file only where its SHA-256 is the last scan's:
 //! the record directory is the side's own, and an image that changed in it during a run reads as a closing
 //! failure and never as a landing. The record's header states what a run does not show; `session` holds those

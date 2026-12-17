@@ -8,6 +8,12 @@
 //! signal on its thread, so a record past the file size limit is such a refusal and no signal. The SHA-256 of
 //! `RESULT` is taken over the bytes the file took, as it took them: the record reads no file back, so the digest
 //! names what this side wrote whatever stands at the record's name.
+//!
+//! A trial whose line holds scans owes the case's closing scan. Where the case took none of it, by a close that
+//! stopped early or was never run, and the trial read `counted` or `apart`, the trial keeps its word and its
+//! line and is unclosed: `RESULT` and the end line count it under no word but as `unclosed`, a count of its own,
+//! so no count of `RESULT` credits a trial whose final comparison was not taken. A landing and a failure keep
+//! their counts. A side that took no scans says no such count.
 
 use std::fs::File;
 use std::io::{BufWriter, Write};
@@ -33,6 +39,10 @@ pub(super) struct Record {
     words: Vec<(u32, Word)>,
     /// The closing scans taken so far.
     closings: usize,
+    /// The trials whose line holds scans and that have no closing line yet: each owes the case's closing scan.
+    owed: Vec<u32>,
+    /// Whether a trial's line held scans: the side is one that scans, and says its `unclosed` count.
+    scans: bool,
     /// The SHA-256 over every line the file took, each with its newline.
     digest: Sha256,
     /// The first line the file or the output refused, in words.
@@ -96,6 +106,8 @@ impl Record {
             form,
             words: Vec::new(),
             closings: 0,
+            owed: Vec::new(),
+            scans: false,
             digest,
             refused: None,
         })
@@ -170,6 +182,10 @@ impl Record {
         let (word, form) = (trial.word(), self.form.name());
         self.append(trial);
         self.words.push((trial.number, word));
+        if trial.scans.is_some() {
+            self.owed.push(trial.number);
+            self.scans = true;
+        }
         let (number, counts) = (trial.number, trial.counts());
         self.say(&format!("TRIAL {form} {number} {}{counts}", word.name()));
         for landing in trial.landings() {
@@ -184,6 +200,7 @@ impl Record {
         let recorded = self.words.iter_mut().find(|(number, _)| *number == trial);
         let (_, word) = recorded.expect("a closing scan follows its trial's line");
         *word = word.closed(closing);
+        self.owed.retain(|owed| *owed != trial);
         let line = json!({"closing_scan": trial, "word": word.name(), "scans": closing.json()});
         self.append(&line);
         self.closings += closing.scans.len();
@@ -192,19 +209,28 @@ impl Record {
         }
     }
 
-    /// Writes the record's end line, synced, with `clocks`, the count of closing scans taken and the four
-    /// words' counts, and says `RESULT` with those counts and the record's SHA-256. Returns whether the side
-    /// ends at status 0: a trial recorded, no landing, no failure, and no line refused.
+    /// Writes the record's end line, synced, with `clocks`, the count of closing scans taken, the unclosed trials
+    /// and the four words' counts, and says `RESULT` with those counts, the count of unclosed trials where the
+    /// side took scans, and the record's SHA-256. An unclosed trial, one that owes its closing scan and read
+    /// `counted` or `apart`, stands in no word's count. Returns whether the side ends at status 0: a trial
+    /// recorded, no landing, no failure, and no line refused.
     pub(super) fn close(&mut self, clocks: &Value) -> bool {
-        let count = |word: Word| self.words.iter().filter(|(_, read)| *read == word).count();
+        let unclosed = |(number, word): &(u32, Word)| !word.stops() && self.owed.contains(number);
+        let count = |word: Word| {
+            let closed = self.words.iter().filter(|read| !unclosed(read));
+            closed.filter(|(_, read)| *read == word).count()
+        };
         let counts = Word::ALL.map(|word| format!("{}={}", word.name(), count(word)));
-        let end = json!({"clocks": clocks, "closing_scans": self.closings});
+        let apart = self.words.iter().filter(|read| unclosed(read));
+        let apart: Vec<u32> = apart.map(|(number, _)| *number).collect();
+        let said = match self.scans {
+            true => format!("{} unclosed={}", counts.join(" "), apart.len()),
+            false => counts.join(" "),
+        };
+        let end = json!({"clocks": clocks, "closing_scans": self.closings, "unclosed": apart});
         self.append(&json!({"end": end, "counts": counts}));
         let (form, digest) = (self.form.name(), hex(&self.digest.clone().finalize()));
-        self.say(&format!(
-            "RESULT {form} {} record-sha256={digest}",
-            counts.join(" ")
-        ));
+        self.say(&format!("RESULT {form} {said} record-sha256={digest}"));
         let stopped = self.words.iter().any(|(_, word)| word.stops());
         self.refused.is_none() && !self.words.is_empty() && !stopped
     }
