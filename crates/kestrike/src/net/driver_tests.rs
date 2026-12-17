@@ -1757,7 +1757,7 @@ fn an_operation_still_waiting_at_its_deadline_never_starts_and_ends_expired() {
     });
 }
 
-/// The session generation counts the activating READYs the engine accepted, where the engine takes no CHALLENGE that echoes a CONFIRM, and the simulated owner sends none: none before the first session is active, one while it stands, none for an opening a silent owner leaves to fail, and one more for each session that replaces the one before it. An invalidate under the last session is acknowledged.
+/// The session generation counts the activating READYs the engine accepted: none before the first session is active, one while it stands, none for an opening a silent owner leaves to fail, and one more for each session that replaces the one before it. An invalidate under the last session is acknowledged.
 #[test]
 fn the_session_generation_counts_each_activation_across_a_session_that_ends_and_a_new_one() {
     scene(0x6E, |mut scene| {
