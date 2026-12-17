@@ -1,7 +1,7 @@
 use super::{Line, MEASURES, Refusal, Unit, Verdict, acknowledged, judge, judge_within};
 use crate::heap::asked;
 use crate::measure::bounds::COUNT_MAX;
-use crate::measure::samples::{PhaseName, Samples};
+use crate::measure::samples::{PHASES, PhaseName, Samples};
 use crate::measure::targets::Targets;
 use crate::measure::workload::Workload;
 
@@ -676,10 +676,14 @@ fn a_verdict_writes_its_lines_under_the_kind_it_judged() {
     let verdict = judge(&other, &samples).expect("judged");
     assert_eq!(verdict.kind(), "other");
     let text = verdict.text();
-    assert_eq!(text.lines().count(), MEASURES.len());
+    assert_eq!(text.lines().count(), MEASURES.len() + PHASES.len());
     for (written, name) in text.lines().zip(MEASURES) {
         let target = format!(r#"MEASURE {{"target": "other.{name}", "value": "#);
         assert!(written.starts_with(&target), "{written}");
+    }
+    for (written, phase) in text.lines().skip(MEASURES.len()).zip(PHASES) {
+        let phase = format!(r#"GETS {{"phase": "{}", "gets": "#, phase.word());
+        assert!(written.starts_with(&phase), "{written}");
     }
 }
 
@@ -1042,4 +1046,182 @@ fn a_p99_stratum_of_367_rows_prints_no_line_and_one_of_368_prints_it() {
         assert!(text.contains(&printed), "{text}");
         assert!(!noted(&at, &format!("{name}:")), "{:?}", at.notes());
     }
+}
+
+/// The `GETS` lines that a count over the made file's text gives: for each phase, the rows whose
+/// op is `get`, and those of them whose outcome is `refused` and `error`.
+fn counted_gets(made: &Made) -> String {
+    let mut phases: Vec<(String, [usize; 3])> = Vec::new();
+    for line in made.text().lines() {
+        if let Some(opened) = line.strip_prefix("{\"phase\":\"") {
+            if line.contains("\"begin_us\"") {
+                let name = opened.split('"').next().unwrap_or_default();
+                phases.push((name.to_owned(), [0; 3]));
+            }
+        } else if line.contains(",\"get\",") {
+            let (_, counts) = phases.last_mut().expect("a row stands in a phase");
+            counts[0] += 1;
+            counts[1] += usize::from(line.ends_with("\"refused\"]"));
+            counts[2] += usize::from(line.ends_with("\"error\"]"));
+        }
+    }
+    let lines = phases.iter().map(|(name, [gets, refused, error])| {
+        format!(
+            "GETS {{\"phase\": \"{name}\", \"gets\": {gets}, \"refused\": {refused}, \"error\": {error}}}\n"
+        )
+    });
+    lines.collect()
+}
+
+/// The lines of `text` that open with `word`, each with its line feed.
+fn opening_with(text: &str, word: &str) -> String {
+    let lines = text.lines().filter(|line| line.starts_with(word));
+    lines.map(|line| format!("{line}\n")).collect()
+}
+
+fn counts(verdict: &Verdict) -> Vec<(PhaseName, usize, usize, usize)> {
+    let gets = verdict.gets().iter();
+    gets.map(|gets| (gets.phase(), gets.gets(), gets.refused(), gets.error()))
+        .collect()
+}
+
+fn copy(made: &Made) -> Made {
+    Made {
+        header: made.header.clone(),
+        phases: made.phases.clone(),
+    }
+}
+
+/// A get that ended `mismatched` refuses the file, with the first phase that holds one and that
+/// phase's count, ahead of the refusal of a phase the file lacks. The same row written `error`
+/// is judged, with the `MEASURE` lines of the file without it.
+#[test]
+fn a_get_that_ended_mismatched_refuses_the_file_with_its_phase_and_its_count() {
+    let base = made();
+    let lines = rendered(&base.verdict().expect("judged"));
+    let steady = |outcome: &str| row(3_600_000, 3_600_100, "get", 1, LARGE, outcome);
+    let mismatched = |phase, count| Err(Refusal::Mismatched { phase, count });
+    let mut one = copy(&base);
+    one.rows(1).push(steady("mismatched"));
+    assert_eq!(one.verdict(), mismatched(PhaseName::Steady, 1));
+    let said = one.verdict().expect_err("refused").to_string();
+    assert!(
+        said.starts_with("1 of the gets of phase steady ended mismatched: "),
+        "{said}"
+    );
+    assert_eq!(one.within(0), mismatched(PhaseName::Steady, 1));
+    let mut failed = copy(&base);
+    failed.rows(1).push(steady("error"));
+    assert_eq!(rendered(&failed.verdict().expect("judged")), lines);
+    let mut later = copy(&base);
+    for end in [5_000_200, 5_000_300] {
+        let get = row(5_000_000, end, "get", 0, 1000, "mismatched");
+        later.rows(2).push(get);
+    }
+    let restart = row(7_000_100, 7_500_000, "get", 3, LARGE, "mismatched");
+    later.rows(3).push(restart);
+    assert_eq!(later.verdict(), mismatched(PhaseName::Saturation, 2));
+    let said = later.verdict().expect_err("refused").to_string();
+    assert!(
+        said.starts_with("2 of the gets of phase saturation ended mismatched: "),
+        "{said}"
+    );
+    let mut short = copy(&one);
+    short.phases.truncate(2);
+    assert_eq!(short.verdict(), mismatched(PhaseName::Steady, 1));
+    short.rows(1).pop();
+    assert_eq!(short.verdict(), Err(Refusal::Absent(PhaseName::Saturation)));
+}
+
+/// Refused and error gets in `steady` and in `saturation` stand in their phases' `GETS` lines,
+/// and the `MEASURE` lines are those of the file without them.
+#[test]
+fn refused_and_error_gets_are_counted_by_phase_and_change_no_measure_line() {
+    let base = made();
+    let before = base.verdict().expect("judged");
+    let mut failed = copy(&base);
+    for (at, outcome) in ["refused", "refused", "error"].into_iter().enumerate() {
+        let intended = 3_700_000 + at as u64;
+        let get = row(intended, 3_700_100, "get", 2, LARGE, outcome);
+        failed.rows(1).push(get);
+    }
+    for outcome in ["refused", "error", "error"] {
+        let get = row(5_000_000, 5_300_000, "get", 0, 1000, outcome);
+        failed.rows(2).push(get);
+    }
+    let after = failed.verdict().expect("judged");
+    assert_eq!(after.lines(), before.lines());
+    let (was, is) = (before.text(), after.text());
+    assert_eq!(
+        opening_with(&is, "MEASURE "),
+        opening_with(&was, "MEASURE ")
+    );
+    assert_eq!(opening_with(&was, "MEASURE ").lines().count(), 10);
+    use PhaseName::{Load, Refill, Restart, Saturation, Steady};
+    let unmoved = [(Load, 0, 0, 0), (Restart, 8, 0, 0), (Refill, 0, 0, 0)];
+    let held = |steady, saturation| {
+        let [load, restart, refill] = unmoved;
+        vec![load, steady, saturation, restart, refill]
+    };
+    assert_eq!(
+        counts(&before),
+        held((Steady, 802, 1, 0), (Saturation, 12, 0, 0))
+    );
+    assert_eq!(
+        counts(&after),
+        held((Steady, 805, 3, 1), (Saturation, 15, 1, 2))
+    );
+    assert_eq!(opening_with(&was, "GETS "), counted_gets(&base));
+    assert_eq!(opening_with(&is, "GETS "), counted_gets(&failed));
+    let saturation =
+        "GETS {\"phase\": \"saturation\", \"gets\": 15, \"refused\": 1, \"error\": 2}\n";
+    assert!(is.contains(saturation), "{is}");
+    for gets in after.gets() {
+        assert!(gets.refused() + gets.error() <= gets.gets(), "{gets:?}");
+    }
+}
+
+/// A file with no refused and no error get prints a count of 0 for both in each of its five
+/// lines, which stand behind the `MEASURE` lines of the file with its one refused get.
+#[test]
+fn a_file_with_no_refused_or_error_get_prints_five_lines_of_0_behind_its_measure_lines() {
+    let base = made();
+    let mut clean = copy(&base);
+    clean
+        .rows(1)
+        .retain(|row| !(row.contains("\"get\"") && row.contains("\"refused\"")));
+    assert_eq!(clean.rows(1).len() + 1, made().rows(1).len());
+    let verdict = clean.verdict().expect("judged");
+    let lines: String = rendered(&base.verdict().expect("judged"))
+        .iter()
+        .map(|line| format!("{line}\n"))
+        .collect();
+    let gets = "GETS {\"phase\": \"load\", \"gets\": 0, \"refused\": 0, \"error\": 0}\n\
+                GETS {\"phase\": \"steady\", \"gets\": 801, \"refused\": 0, \"error\": 0}\n\
+                GETS {\"phase\": \"saturation\", \"gets\": 12, \"refused\": 0, \"error\": 0}\n\
+                GETS {\"phase\": \"restart\", \"gets\": 8, \"refused\": 0, \"error\": 0}\n\
+                GETS {\"phase\": \"refill\", \"gets\": 0, \"refused\": 0, \"error\": 0}\n";
+    assert_eq!(verdict.text(), format!("{lines}{gets}"));
+    assert_eq!(gets, counted_gets(&clean));
+}
+
+/// A targets file selects `MEASURE` lines alone: the five `GETS` lines stand with a targets file
+/// of no row. A verdict made of `MEASURE` lines alone, as a judged fio output's is, holds no
+/// `GETS` line.
+#[test]
+fn a_targets_file_keeps_the_five_gets_lines_and_a_verdict_of_measure_lines_alone_holds_none() {
+    let base = made();
+    let judged = base.verdict().expect("judged");
+    let empty = Targets::read(br#"{"kind":"made","targets":[]}"#, "made").expect("reads");
+    let selected = copy(&base)
+        .verdict()
+        .expect("judged")
+        .select(&empty)
+        .expect("kinds match");
+    assert_eq!(selected.gets(), judged.gets());
+    assert_eq!(selected.text(), counted_gets(&base));
+    assert_eq!(selected.text().lines().count(), PHASES.len());
+    let raw = Verdict::new("made", &MEASURES, judged.lines().to_vec(), Vec::new());
+    assert!(raw.gets().is_empty());
+    assert_eq!(raw.text(), opening_with(&judged.text(), "MEASURE "));
 }

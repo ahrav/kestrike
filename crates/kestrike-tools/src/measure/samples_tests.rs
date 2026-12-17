@@ -173,6 +173,7 @@ fn words(op: Op, outcome: Outcome) -> (&'static str, &'static str) {
         Outcome::Acked => "acked",
         Outcome::Refused => "refused",
         Outcome::Error => "error",
+        Outcome::Mismatched => "mismatched",
     };
     (op, outcome)
 }
@@ -475,6 +476,7 @@ fn a_row_of_another_length_or_with_an_unknown_word_is_refused_with_its_number() 
         format!(r#"[{times},"fill",{key},{bytes},"miss"]"#),
         format!(r#"[{times},"get",{key},{bytes},"acked"]"#),
         format!(r#"[{times},"fill",{key},{bytes},"done"]"#),
+        format!(r#"[{times},"fill",{key},{bytes},"mismatched"]"#),
         format!(r#"[{times},"fill","{key}",{bytes},"acked"]"#),
         format!(r#"[{times},"fill",-1,{bytes},"acked"]"#),
         format!(r#"[{times},"fill",{key},1.5,"acked"]"#),
@@ -491,6 +493,40 @@ fn a_row_of_another_length_or_with_an_unknown_word_is_refused_with_its_number() 
             (number, Problem::Row),
             "{text}"
         );
+    }
+}
+
+/// A get reads `mismatched` as an outcome of its own in each phase that holds gets, and the same
+/// row written `error` reads `Error`. Every other row of the file reads as it does in the golden
+/// file.
+#[test]
+fn a_get_that_ended_mismatched_reads_as_its_own_outcome_beside_error() {
+    let golden = Samples::read(GOLDEN.as_bytes()).expect("the golden file reads");
+    for phase in [1, 2, 3] {
+        let (number, hit) = first(phase, "get", "hit");
+        for (word, outcome) in [
+            ("mismatched", Outcome::Mismatched),
+            ("error", Outcome::Error),
+        ] {
+            let row = Fields {
+                outcome: word.to_owned(),
+                ..hit.clone()
+            };
+            let text = replaced(number, &row.line());
+            let samples = Samples::read(text.as_bytes()).expect("the file reads");
+            let at = number - opens()[phase] - 1;
+            let read = samples.phases()[phase].rows()[at];
+            assert_eq!((read.op(), read.outcome()), (Op::Get, outcome), "{word}");
+            for (name, held) in ORDER.into_iter().zip(golden.phases()) {
+                let rows = samples.phase(name).expect("the phase reads").rows();
+                let others = |rows: &[Row]| -> Vec<Row> {
+                    let kept = |(index, _): &(usize, &Row)| name != ORDER[phase] || *index != at;
+                    let rows = rows.iter().enumerate().filter(kept);
+                    rows.map(|(_, row)| *row).collect()
+                };
+                assert_eq!(others(rows), others(held.rows()), "{name:?}");
+            }
+        }
     }
 }
 

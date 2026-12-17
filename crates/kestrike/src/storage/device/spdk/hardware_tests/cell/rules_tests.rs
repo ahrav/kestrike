@@ -2920,6 +2920,7 @@ fn a_boundary_refuses_a_reply_no_operation_produces_and_counts_a_formers_hit_or_
         (Op::Get, Outcome::Miss),
         (Op::Get, Outcome::Refused),
         (Op::Get, Outcome::Error),
+        (Op::Get, Outcome::Mismatched),
         (Op::Fill, Outcome::Refused),
         (Op::Fill, Outcome::Error),
         (Op::Invalidate, Outcome::Refused),
@@ -2941,6 +2942,8 @@ fn a_boundary_refuses_a_reply_no_operation_produces_and_counts_a_formers_hit_or_
         (Op::Invalidate, Outcome::Hit),
         (Op::Fill, Outcome::Miss),
         (Op::Invalidate, Outcome::Miss),
+        (Op::Fill, Outcome::Mismatched),
+        (Op::Invalidate, Outcome::Mismatched),
         (Op::Get, Outcome::Acked),
     ];
     let refused: Vec<_> = (read(&unproduced).into_iter())

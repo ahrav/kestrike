@@ -1249,7 +1249,7 @@ fn the_pattern_matches_its_bytes_in_pieces_of_any_size() {
     assert!(!Pattern::new(6, 3, 2).matches(&bytes));
 }
 
-/// The request passed to `start` determines the stored key and pattern. After `prepare` for key 1 and `start` for key 2, key 2 yields `Outcome::Hit` and key 1 yields `Outcome::Miss`. Reading key 0 with class 1 yields `Outcome::Error`.
+/// The request passed to `start` determines the stored key and pattern. After `prepare` for key 1 and `start` for key 2, key 2 yields `Outcome::Hit` and key 1 yields `Outcome::Miss`. Reading key 0 with class 1 yields `Outcome::Mismatched`.
 #[test]
 fn a_prepared_fill_writes_the_pattern_of_the_request_that_starts() {
     let scratch = Scratch::new();
@@ -1288,13 +1288,13 @@ fn a_prepared_fill_writes_the_pattern_of_the_request_that_starts() {
         class: 1,
         ..request(Op::Get, 0)
     };
-    assert_eq!(run(None, longer), Outcome::Error);
+    assert_eq!(run(None, longer), Outcome::Mismatched);
     drop(run);
     drop(ops);
     stop(&mut rig, tenure).unwrap();
 }
 
-/// Each overlapping get completes under its own id: a key filled under `SEED` yields `Outcome::Hit`, and a key filled under `SEED ^ 1` yields `Outcome::Error`, in either request order.
+/// Each overlapping get completes under its own id: a key filled under `SEED` yields `Outcome::Hit`, and a key filled under `SEED ^ 1` yields `Outcome::Mismatched`, in either request order.
 #[test]
 fn operations_in_flight_together_each_end_once_under_their_own_id() {
     let scratch = Scratch::new();
@@ -1309,8 +1309,8 @@ fn operations_in_flight_together_each_end_once_under_their_own_id() {
     let acked = drive_under(&mut rig, scratch.path(), &mut tenure, (SEED ^ 1, &foreign));
     assert_eq!(acked, [Outcome::Acked]);
     for (gets, outcomes) in [
-        ([2, 1], [Outcome::Error, Outcome::Hit]),
-        ([0, 2], [Outcome::Hit, Outcome::Error]),
+        ([2, 1], [Outcome::Mismatched, Outcome::Hit]),
+        ([0, 2], [Outcome::Hit, Outcome::Mismatched]),
     ] {
         let gets = gets.map(|key| request(Op::Get, key));
         let read = overlapped(&mut rig, scratch.path(), &mut tenure, &gets);
@@ -1750,7 +1750,7 @@ fn a_publish_refused_for_another_file_at_the_staging_name_leaves_that_file() {
 }
 
 #[test]
-fn a_get_under_a_class_of_another_split_reads_error() {
+fn a_get_under_a_class_of_another_split_reads_mismatched() {
     let split = Shape {
         classes: vec![
             Class {
@@ -1782,7 +1782,7 @@ fn a_get_under_a_class_of_another_split_reads_error() {
     let run = (SEED, &split.classes[..]);
     let requests = [fill, get(1), get(0)];
     let read = drive_with(&mut rig, scratch.path(), &mut tenure, run, &requests);
-    assert_eq!(read, [Outcome::Acked, Outcome::Error, Outcome::Hit]);
+    assert_eq!(read, [Outcome::Acked, Outcome::Mismatched, Outcome::Hit]);
     stop(&mut rig, tenure).unwrap();
 }
 
@@ -2071,9 +2071,9 @@ fn a_warm_open_starts_its_replay_in_the_turn_whose_poll_saw_the_load_complete() 
     stop(&mut rig, tenure.unwrap()).unwrap();
 }
 
-/// A get counts as a hit only with the pattern's bytes: the same records read under another seed each read `error`, and so does each get once every payload byte on the medium is flipped.
+/// A get counts as a hit only with the pattern's bytes. The same records read under another seed complete with other bytes than that seed's pattern, and each reads `mismatched`. Once every payload byte on the medium is flipped no read completes, and each get reads `error`.
 #[test]
-fn a_get_of_other_bytes_or_of_a_damaged_record_reads_error() {
+fn a_get_of_other_bytes_reads_mismatched_and_one_of_a_damaged_record_reads_error() {
     let scratch = Scratch::new();
     let arena = shape().arena(TestPlatform::heap(4096));
     let mut rig = Sim::new(&arena, shape().bytes);
@@ -2096,7 +2096,7 @@ fn a_get_of_other_bytes_or_of_a_damaged_record_reads_error() {
     assert_eq!(replaced, [Outcome::Acked, Outcome::Hit]);
     let other = drive_under(&mut rig, scratch.path(), &mut tenure, (SEED ^ 1, &gets));
     assert!(
-        other.iter().all(|&outcome| outcome == Outcome::Error),
+        other.iter().all(|&outcome| outcome == Outcome::Mismatched),
         "{other:?}"
     );
     let prefix = shape().layout().unwrap().units as usize * crate::storage::IO_UNIT;
@@ -2108,6 +2108,77 @@ fn a_get_of_other_bytes_or_of_a_damaged_record_reads_error() {
         damaged.iter().all(|&outcome| outcome == Outcome::Error),
         "{damaged:?}"
     );
+    stop(&mut rig, tenure).unwrap();
+}
+
+/// The rows that the samples writer holds for gets of keys 0, 1 and 2, issued one at a time by the timed loop over a reader of `seed`.
+fn sampled_gets<'a>(
+    rig: &mut Sim<'a>,
+    tenure: &mut Tenure<'_, 'a, Capped<SimDisk>>,
+    seed: u64,
+) -> Vec<String> {
+    use super::samples::{FILE_LIMIT, Samples};
+    use super::timed::{Bounds, Ends, Mode, Row, run};
+    let classes = shape().classes;
+    let gets = [0, 1, 2].map(|key| Row {
+        offset_us: None,
+        request: request(Op::Get, key),
+    });
+    let header = super::tape::Header {
+        kind: "made".to_owned(),
+        seed,
+        workload_sha256: "ab".to_owned(),
+    };
+    let mut ops = Local::new(rig, tenure, seed, &classes).expect("a reader");
+    let mut samples = Samples::bounded(FILE_LIMIT);
+    samples.header(&header, "r").unwrap();
+    samples.begin("steady", 0, None).unwrap();
+    let mut ticks = 0;
+    let mut clock = || {
+        ticks += 1;
+        Some(ticks)
+    };
+    let bounds = Bounds {
+        concurrency: std::num::NonZeroUsize::new(1).unwrap(),
+        cut_us: u64::MAX,
+        cut: "limit",
+        phase: "steady",
+        filling: false,
+        ends: Ends::AtPoll,
+    };
+    let rows = (&gets[..], &classes[..]);
+    let mut take = |sample| samples.take(sample);
+    let end_us = run(&mut ops, &mut clock, rows, Mode::Closed, bounds, &mut take).unwrap();
+    samples.end(end_us).unwrap();
+    let rows = samples.text().lines().filter(|line| line.starts_with('['));
+    rows.map(str::to_owned).collect()
+}
+
+/// The samples file marks the two ends of a get apart. Each get of the timed loop over records filled under another seed completes with other bytes than the pattern's and is written `mismatched`; each get over a medium whose payload bytes are flipped fails and is written `error`; each get under the fills' seed is written `hit`.
+#[test]
+fn a_read_of_other_bytes_is_written_mismatched_and_a_failed_read_error() {
+    let scratch = Scratch::new();
+    let arena = shape().arena(TestPlatform::heap(4096));
+    let mut rig = Sim::new(&arena, shape().bytes);
+    let storages = Storages::default();
+    let (_, mut tenure) = opened(&mut rig, scratch.path(), &storages);
+    drive(&mut rig, scratch.path(), &mut tenure, &all(Op::Fill));
+    let ends = |rows: &[String], word: &str| {
+        let bodies = [4096, 200_000, 4096];
+        assert_eq!(rows.len(), bodies.len(), "{rows:?}");
+        for (key, (row, body)) in rows.iter().zip(bodies).enumerate() {
+            let end = format!(",\"get\",{key},{body},\"{word}\"]");
+            assert!(row.ends_with(&end), "{row}");
+        }
+    };
+    ends(&sampled_gets(&mut rig, &mut tenure, SEED), "hit");
+    ends(&sampled_gets(&mut rig, &mut tenure, SEED ^ 1), "mismatched");
+    let prefix = shape().layout().unwrap().units as usize * crate::storage::IO_UNIT;
+    for byte in &mut rig.media.borrow_mut()[prefix..shape().bytes as usize] {
+        *byte ^= 0xFF;
+    }
+    ends(&sampled_gets(&mut rig, &mut tenure, SEED), "error");
+    ends(&sampled_gets(&mut rig, &mut tenure, SEED ^ 1), "error");
     stop(&mut rig, tenure).unwrap();
 }
 
@@ -4339,7 +4410,7 @@ fn a_store_cleanup_keeps_a_directory_that_takes_the_staging_name_ahead_of_its_re
 }
 
 #[test]
-fn a_get_whose_first_chunk_differs_reads_error_though_every_later_chunk_matches() {
+fn a_get_whose_first_chunk_differs_reads_mismatched_though_every_later_chunk_matches() {
     let scratch = Scratch::new();
     let arena = shape().arena(TestPlatform::heap(4096));
     let mut rig = Sim::new(&arena, shape().bytes);
@@ -4370,7 +4441,8 @@ fn a_get_whose_first_chunk_differs_reads_error_though_every_later_chunk_matches(
     );
     assert_eq!(ops.start(3, other), None);
     assert_eq!(drained(&mut ops, || {}), [(3, Outcome::Acked)]);
-    let outcomes = [Outcome::Error, Outcome::Hit, Outcome::Error, Outcome::Error];
+    let other = Outcome::Mismatched;
+    let outcomes = [other, Outcome::Hit, other, other];
     for (id, key) in [(4, 1), (5, 3), (6, 5), (7, 7)] {
         assert_eq!(ops.start(id, request(Op::Get, key)), None);
         let read = drained(&mut ops, || {});

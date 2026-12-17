@@ -3149,12 +3149,13 @@ fn an_owner_keeping_hits_answers_a_read_of_other_bytes_with_the_bytes_it_read() 
     let mut tenure = tenure.unwrap();
     let mut ops = Local::new(&mut rig, &mut tenure, SEED + 1, &shape.classes).unwrap();
     let (outcome, _) = read(&mut ops, key, pattern.class(key));
-    assert_eq!((outcome, ops.verified.is_none()), (Outcome::Error, true));
+    let mismatched = (Outcome::Mismatched, true);
+    assert_eq!((outcome, ops.verified.is_none()), mismatched);
     ops.keep_hits = true;
     let (outcome, _) = read(&mut ops, key, pattern.class(key));
     assert_eq!(
         outcome,
-        Outcome::Error,
+        Outcome::Mismatched,
         "the owner's own judgment is unchanged"
     );
     let kept = ops.verified.take().unwrap();
@@ -3301,7 +3302,7 @@ fn a_read_past_the_requested_class_keeps_no_bytes() {
     let mut ops = Local::new(&mut rig, &mut tenure, SEED, &shape.classes).unwrap();
     ops.keep_hits = true;
     let (outcome, _) = read(&mut ops, key, 0);
-    assert_eq!(outcome, Outcome::Error);
+    assert_eq!(outcome, Outcome::Mismatched);
     let kept = ops.verified.take().unwrap();
     assert!(kept.bytes.is_empty(), "{} bytes kept", kept.bytes.len());
     assert!(!pattern.intact(key, kept.version, &kept.bytes));
@@ -3705,7 +3706,7 @@ fn a_record_of_another_split_and_the_same_total_keeps_no_bytes_and_is_no_intact_
     let mut ops = Local::new(&mut rig, &mut tenure, SEED, &classes).unwrap();
     ops.keep_hits = true;
     let (outcome, _) = read(&mut ops, key, 0);
-    assert_eq!(outcome, Outcome::Error);
+    assert_eq!(outcome, Outcome::Mismatched);
     let kept = ops.verified.take().unwrap();
     assert_eq!(kept.version, pattern.issued(key));
     assert!(kept.bytes.is_empty(), "{} bytes kept", kept.bytes.len());

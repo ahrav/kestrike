@@ -1460,6 +1460,7 @@ fn the_samples_writer_counts_each_row_as_written_and_holds_a_line_to_its_bound()
         (99_999, Op::Fill, Outcome::Refused),
         (100_000, Op::Get, Outcome::Error),
         (u64::MAX, Op::Fill, Outcome::Refused),
+        (u64::MAX, Op::Get, Outcome::Mismatched),
     ] {
         let mut samples = Samples::bounded(FILE_LIMIT);
         samples.header(&header, "r").unwrap();
@@ -1507,6 +1508,7 @@ fn the_samples_writer_counts_each_row_as_written_and_holds_a_line_to_its_bound()
         ("get", "miss"),
         ("get", "refused"),
         ("get", "error"),
+        ("get", "mismatched"),
         ("fill", "acked"),
         ("fill", "refused"),
         ("fill", "error"),
@@ -1522,6 +1524,7 @@ fn the_samples_writer_counts_each_row_as_written_and_holds_a_line_to_its_bound()
         (Outcome::Acked, "acked"),
         (Outcome::Refused, "refused"),
         (Outcome::Error, "error"),
+        (Outcome::Mismatched, "mismatched"),
     ];
     let (mut rows, mut cuts) = (0, 0);
     for phase in PHASES.map(Some).into_iter().chain([None]) {
@@ -1553,7 +1556,7 @@ fn the_samples_writer_counts_each_row_as_written_and_holds_a_line_to_its_bound()
             }
         }
     }
-    assert_eq!((rows, cuts), (3 * 7 + 2 * 3, 3 * 8 + 2 * 12 + 15));
+    assert_eq!((rows, cuts), (3 * 8 + 2 * 3, 3 * 10 + 2 * 15 + 18));
 }
 
 fn reading_of(watch: &Watch, at_us: u64) -> u64 {

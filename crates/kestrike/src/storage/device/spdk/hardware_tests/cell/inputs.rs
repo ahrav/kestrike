@@ -277,8 +277,13 @@ line as `<phase>: <count> of its hits reported from the draining state`: exit 1 
 that ended in error that way counts under other and cuts nothing.
 Exit 0: every phase ran, generator is of the probe's form, the samples file was published, and the judge
 exited 0 inside the limit with standard output the command takes, where none of the ends of exit 1 below stands.
-Where no end of exit 1 stands, a judge that exits 0 with empty standard output ends the command with exit 0, no
+Where no end of exit 1 stands, a judge that exits 0 and prints no MEASURE line ends the command with exit 0, no
 MEASURE line and a RECORD whose measures is 0 and whose verdict is none.
+Behind its MEASURE lines the judge prints one GETS line for each phase, the phase's gets and those of them that
+ended refused and error. The command holds each to the judge's form and prints none of them: a reader takes them
+from the judge's own run over the published samples file. A samples file in which a get ended mismatched, a read
+that completed with other bytes than its key's, is one the judge refuses: it exits 1 and the command ends with
+exit 1 and no MEASURE line.
 Exit 1: the identity record stood linked and unsynced, or
 linked with the entry at its name unread, or the claim's mark cell-identity.tmp, which stands beside the
 identity from the claim's link until the claim's verdict removes it, held this command's line under a second

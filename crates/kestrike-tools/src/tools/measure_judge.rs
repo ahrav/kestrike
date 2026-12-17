@@ -433,6 +433,16 @@ timed job outside the run-time bounds of measure-judge fio. It takes no --target
 measure-judge fio does, reads the shape and devices files up to 1 MiB, and exits 1 for what
 measure-tape fio-shape-job refuses, a table_depth - read_commands below 1, and a workload whose
 raw_flush is true among them.
+measure-judge samples prints, behind its MEASURE lines, one line for each of the five phases, in
+the phases' order:
+  GETS {\"phase\": \"PHASE\", \"gets\": N, \"refused\": N, \"error\": N}
+gets counts the GET rows of the phase, of every outcome, and refused and error count those of them
+that ended refused and error. No MEASURE line reads a refused or an error GET, so their share of a
+phase's GETs is read from these lines. load and refill hold fills alone and read 0 three times. The
+five lines are printed with or without --targets, which selects MEASURE lines alone. A samples file
+in which a GET ended mismatched, a read that completed with a key, a version, a split or bytes
+other than its key's, is refused with exit 1 and no line: the refusal names the first phase that
+holds such a GET and the count of them in it.
 A samples file is read up to 8 GiB, each of its lines up to 4,096 bytes, an fio output up to 16 MiB
 and a workload or targets file up to 1 MiB; a larger file or line is refused with exit 1. So is a
 file that yields more bytes than the length it reported, whether it grew or its file system reports

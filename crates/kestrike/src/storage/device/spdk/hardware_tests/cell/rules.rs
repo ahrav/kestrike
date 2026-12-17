@@ -364,7 +364,7 @@ impl Boundary<'_> {
 
     fn produced(&self) -> bool {
         (self.replies.iter()).all(|(op, outcome)| match outcome {
-            Outcome::Hit | Outcome::Miss => *op == Op::Get,
+            Outcome::Hit | Outcome::Miss | Outcome::Mismatched => *op == Op::Get,
             Outcome::Acked => *op != Op::Get,
             Outcome::Refused | Outcome::Error => true,
         })

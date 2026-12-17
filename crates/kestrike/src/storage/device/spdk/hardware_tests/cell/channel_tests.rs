@@ -132,7 +132,7 @@ fn a_client_thread_fills_reads_and_invalidates_over_the_socket() {
 }
 
 #[test]
-fn a_remote_read_the_owner_judged_an_error_settles_as_an_error_and_keeps_its_bytes_for_a_call() {
+fn a_remote_read_the_owner_judged_no_hit_settles_mismatched_and_keeps_its_bytes_for_a_call() {
     let scratch = Scratch::new();
     let dir = scratch.path().to_owned();
     let base = base(&dir);
@@ -141,7 +141,7 @@ fn a_remote_read_the_owner_judged_an_error_settles_as_an_error_and_keeps_its_byt
     let key = 5;
     let content = pattern().content(key, 1);
     assert!(!content.is_empty());
-    for (seed, settled) in [(SEED, Outcome::Hit), (SEED ^ 1, Outcome::Error)] {
+    for (seed, settled) in [(SEED, Outcome::Hit), (SEED ^ 1, Outcome::Mismatched)] {
         let storages = Storages::default();
         let (record, tenure) = open(&mut rig, &dir, &shape(), &storages, &mut || Ok(()));
         let session = record.session.unwrap();
@@ -1305,6 +1305,37 @@ fn the_session_check_s_request_and_answer_keep_their_bytes() {
     assert!(adopted.is_ok(), "{:?}", adopted.err());
 }
 
+/// A get that ended `Mismatched` is told as one that ended `Error` is, byte for byte: with the version and bytes where the owner kept them, and with neither otherwise.
+#[test]
+fn a_get_that_ended_mismatched_is_told_as_error_with_the_bytes_the_owner_kept() {
+    let read = request_line(3, "run", 4, asked(Op::Get, 1, 0));
+    let told = |outcome: Outcome, kept: bool| {
+        let mut desk = Desk::new("run", 4, 9);
+        let mut held = Held(None, Vec::new());
+        assert_eq!(desk.request(read.trim_end(), &mut held), Ok(None));
+        let verified = kept.then(|| Verified {
+            version: 2,
+            bytes: vec![1, 2],
+        });
+        desk.ended(outcome, verified, Some(STAMP))
+    };
+    for kept in [false, true] {
+        let mismatched = told(Outcome::Mismatched, kept);
+        assert_eq!(mismatched, told(Outcome::Error, kept), "kept {kept}");
+        let replied = parse_reply(mismatched.trim_end(), 3).unwrap().replied;
+        let expected = match kept {
+            true => Replied::Hit {
+                version: 2,
+                bytes: vec![1, 2],
+                at_us: Some(7),
+                judged_error: true,
+            },
+            false => Replied::Error,
+        };
+        assert_eq!(replied, expected, "kept {kept}");
+    }
+}
+
 #[test]
 fn a_read_that_ended_complete_under_its_key_answers_hit_and_any_other_answers_error() {
     let mut desk = Desk::new("run", 4, 9);
@@ -1709,7 +1740,7 @@ fn a_failed_receive_ends_the_remote_and_a_later_operation_writes_nothing() {
 }
 
 #[test]
-fn a_hit_with_no_bytes_reads_error_through_ops_and_one_with_bytes_reads_hit() {
+fn a_hit_with_no_bytes_reads_error_through_ops_one_with_bytes_hit_and_a_judged_error_mismatched() {
     let scratch = Scratch::new();
     let read = |outcome: &str, bytes: &str| {
         let line = told(0, 9, outcome).replace('}', "");
@@ -1729,9 +1760,10 @@ fn a_hit_with_no_bytes_reads_error_through_ops_and_one_with_bytes_reads_hit() {
         assert_eq!(read.start(0, asked(Op::Get, 1, 0)), None);
         read.step(&mut ended);
     }
+    let mismatched = (0, Outcome::Mismatched);
     assert_eq!(
         ended,
-        [(0, Outcome::Error), (0, Outcome::Hit), (0, Outcome::Error)],
+        [(0, Outcome::Error), (0, Outcome::Hit), mismatched],
         "a hit with no bytes, a hit with one byte, an error with that byte"
     );
     let completed = remote(scratch.path()).call(asked(Op::Get, 1, 0));

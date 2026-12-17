@@ -1,5 +1,7 @@
 //! [`judge`] computes the `MEASURE` lines of a measured run from its workload file and samples
-//! file.
+//! file, and beside them one `GETS` line for each phase: the phase's GET rows of every outcome
+//! and those of them that ended `refused` and `error`, which no `MEASURE` line reads. A file in
+//! which a GET ended `mismatched` is refused and gives no line.
 
 use std::collections::HashMap;
 use std::fmt;
@@ -59,16 +61,56 @@ impl Line {
     }
 }
 
+/// The GET rows of one phase: `gets` counts those of every outcome, and `refused` and `error`
+/// those of them that ended so. `refused + error <= gets`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Gets {
+    phase: PhaseName,
+    gets: usize,
+    refused: usize,
+    error: usize,
+}
+
+impl Gets {
+    accessors! {
+        copied { phase: PhaseName, gets: usize, refused: usize, error: usize }
+        borrowed {}
+    }
+
+    fn of(phase: &Phase) -> Gets {
+        let ended = |outcome| gets(phase).filter(|row| row.outcome() == outcome).count();
+        Gets {
+            phase: phase.name(),
+            gets: gets(phase).count(),
+            refused: ended(Outcome::Refused),
+            error: ended(Outcome::Error),
+        }
+    }
+
+    fn render(&self) -> String {
+        format!(
+            "GETS {{\"phase\": {}, \"gets\": {}, \"refused\": {}, \"error\": {}}}",
+            quoted(self.phase.word()),
+            self.gets,
+            self.refused,
+            self.error
+        )
+    }
+}
+
+/// `gets` holds one entry for each phase of a judged samples file, in the order of [`PHASES`],
+/// and none for a judged fio output.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Verdict {
     kind: String,
     measures: &'static [&'static str],
     lines: Vec<Line>,
+    gets: Vec<Gets>,
     notes: Vec<String>,
 }
 
 impl Verdict {
-    accessors!(copied {} borrowed { kind: str, lines: [Line], notes: [String] });
+    accessors!(copied {} borrowed { kind: str, lines: [Line], gets: [Gets], notes: [String] });
 
     pub(crate) fn new(
         kind: &str,
@@ -80,14 +122,18 @@ impl Verdict {
             kind: kind.to_owned(),
             measures,
             lines,
+            gets: Vec::new(),
             notes,
         }
     }
 
+    /// The text of standard output: the `MEASURE` lines, then the `GETS` lines.
     pub fn text(&self) -> String {
-        let lines = self.lines.iter();
-        lines
-            .map(|line| format!("{}\n", line.render(&self.kind)))
+        let measures = self.lines.iter().map(|line| line.render(&self.kind));
+        let gets = self.gets.iter().map(Gets::render);
+        measures
+            .chain(gets)
+            .map(|line| format!("{line}\n"))
             .collect()
     }
 
@@ -121,6 +167,7 @@ pub enum Refusal {
     Seed,
     Absent(PhaseName),
     Rows { measure: &'static str, count: usize },
+    Mismatched { phase: PhaseName, count: usize },
 }
 
 impl fmt::Display for Refusal {
@@ -135,6 +182,14 @@ impl fmt::Display for Refusal {
                 write!(
                     f,
                     "{measure} counts {count} rows, above the limit of one measure"
+                )
+            }
+            Refusal::Mismatched { phase, count } => {
+                write!(
+                    f,
+                    "{count} of the gets of phase {} ended mismatched: a read that completed \
+                     with a key, a version, a split or bytes other than its key's",
+                    phase.word()
                 )
             }
         }
@@ -157,6 +212,14 @@ fn judge_within(workload: &Workload, samples: &Samples, cap: u64) -> Result<Verd
     }
     if !workload.seeds().contains(&header.seed()) {
         return Err(Refusal::Seed);
+    }
+    for phase in samples.phases() {
+        let mismatched = |row: &&Row| row.outcome() == Outcome::Mismatched;
+        let count = gets(phase).filter(mismatched).count();
+        if count > 0 {
+            let phase = phase.name();
+            return Err(Refusal::Mismatched { phase, count });
+        }
     }
     let phases = PHASES
         .iter()
@@ -224,6 +287,7 @@ fn judge_within(workload: &Workload, samples: &Samples, cap: u64) -> Result<Verd
         kind: workload.kind().to_owned(),
         measures: &MEASURES,
         lines: tally.lines,
+        gets: phases.iter().map(|phase| Gets::of(phase)).collect(),
         notes: tally.notes,
     })
 }
@@ -238,9 +302,12 @@ fn acknowledged(restart: &Phase, span_end: u128, population: u64) -> HashMap<u64
     filled
 }
 
+fn gets(phase: &Phase) -> impl Iterator<Item = &Row> {
+    phase.rows().iter().filter(|row| row.op() == Op::Get)
+}
+
 fn hits(phase: &Phase) -> impl Iterator<Item = &Row> {
-    let hit = |row: &&Row| row.op() == Op::Get && row.outcome() == Outcome::Hit;
-    phase.rows().iter().filter(hit)
+    gets(phase).filter(|row| row.outcome() == Outcome::Hit)
 }
 
 fn acked(phase: &Phase) -> impl Iterator<Item = &Row> {
