@@ -403,9 +403,9 @@ where
             // message names the role read.
             let unwound = exit == Exit::Rerun(host::Rerun::Unwound);
             let Some(role) = role else {
-                assert!(!unwound, "the role read unwound");
                 // An end ahead of the role is a role read that failed: the cell is the incarnation's own and
-                // takes its `Starting` status, and the volume read returns the holder's own volume record.
+                // takes its `Starting` status, and the volume read returns the holder's own volume record. An
+                // unwind ahead of the role ends `Rerun(Unwound)` and fails here with its exit.
                 assert_eq!(
                     exit,
                     Exit::Rerun(host::Rerun::Records),
