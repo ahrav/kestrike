@@ -337,7 +337,7 @@ fn a_tenure_whose_admitted_directory_was_not_read_is_refused_ahead_of_every_step
     );
 }
 
-/// The tenure is held to one admitted directory. The cell's values of a tenure can state the admitted directory beside the descriptor the tenure is lent, and the two could differ: values built for one directory, and a tenure asked for at another directory's path with a descriptor of that directory, which the lock taken by the path would match. Where the cell's values hold the numbers, such a tenure is refused ahead of its bind, by its own words: the kind's steps are asked for no lock, `run` is not called, no lock goes into custody, and both directories keep every entry and byte. The form for a cell whose values hold no numbers agrees with every numbers, and there the tenure is held to the numbers it reads from the descriptor alone.
+/// The tenure is held to one admitted directory. The cell's values of a tenure can state the admitted directory beside the descriptor the tenure is lent, and the two could differ: values built for one directory, and a tenure asked for at another directory's path with a descriptor of that directory, which the lock taken by the path would match. Where the cell's values hold the numbers, such a tenure is refused ahead of its bind, by its own words: the kind's steps are asked for no lock, `run` is not called, no lock goes into custody, and both directories keep every entry and byte. The form for a cell whose values hold no numbers agrees with every numbers, and there the tenure is held to the numbers it reads from the descriptor alone. That form is told by its bytes, which are the start form's where the module is laid over the start commit's tree, and by nothing the compiled form lacks: a form for this tree's cell that lost the comparison of the numbers fails the case here, at the values that are not told apart, and does not pass as the other form.
 #[test]
 fn a_tenure_whose_values_state_another_admitted_directory_is_refused_ahead_of_its_bind() {
     const BOOT: &str = "01234567-89ab-cdef-0123-456789abcdef";
@@ -354,16 +354,14 @@ fn a_tenure_whose_values_state_another_admitted_directory_is_refused_ahead_of_it
     let held = (other.path(), stated);
     let of = tenures(held, &binding, &plan.shape, scope, u64::MAX, BOOT, &Locking);
     let told_apart = asked.is_some_and(|asked| !agreed(&of, asked));
-    let numbered = include_str!("cell_form.rs").contains("\n    of.admitted == admitted\n");
+    let start_form = include_str!("cell_form.rs") == include_str!("cell_form.start.rs");
     assert!(stated.is_some() && asked.is_some() && stated != asked);
-    assert_eq!(
-        told_apart, numbered,
-        "the form whose values hold the numbers"
-    );
-    if !numbered {
+    if start_form {
+        assert!(!told_apart, "the form whose values hold no numbers");
         assert!(stated.is_some_and(|stated| agreed(&of, stated)));
         return;
     }
+    assert!(told_apart, "the form whose values hold the numbers");
     let (mut io, mut custody, mut ran) = (None, None, 0);
     let ended = tenured(
         &of,
@@ -410,6 +408,35 @@ fn the_two_forms_of_the_cell_s_calls_hold_the_same_functions_with_the_same_signa
         let items = form.matches("\nfn ").count() + form.matches("\npub(crate) fn ").count();
         assert_eq!(items, 0, "each function is the module's own");
     }
+}
+
+/// Both forms hold the one macro of the file, the forward of `located` that the kind's `Reads` impl expands once, as its last item. The form for the start commit's cell, whose `Reads` holds no such method, expands it to no item; the form this build compiles forwards to the binder's `located`, or is the start commit's form where the module is laid over that tree. A form that lost the macro would stop its own tree's build alone, and a build of this tree compiles one of the two.
+#[test]
+fn both_forms_of_the_cell_s_calls_hold_the_forward_that_the_kind_s_reads_impl_expands() {
+    let (compiled, start) = (
+        include_str!("cell_form.rs"),
+        include_str!("cell_form.start.rs"),
+    );
+    for form in [compiled, start] {
+        assert_eq!(form.matches("macro_rules! ").count(), 1);
+        let defined = form.matches("\nmacro_rules! forward_located {\n").count();
+        let exported = form
+            .matches("\n}\npub(super) use forward_located;\n")
+            .count();
+        assert_eq!((defined, exported), (1, 1));
+    }
+    let empty = "\nmacro_rules! forward_located {\n    () => {};\n}\n";
+    assert!(
+        start.contains(empty),
+        "the start commit's form expands to no item"
+    );
+    let forward = "super::super::cell::measure::Reads::located(&self.0, serial)";
+    assert!(compiled.contains(forward) || compiled == start);
+    let kind = include_str!("admission.rs");
+    let reads = &kind[kind.find("\nimpl Reads for Io2 {\n").expect("the impl")..];
+    let reads = &reads[..reads.find("\n}\n").unwrap()];
+    assert!(reads.ends_with("\n\n    super::cell_form::forward_located!();"));
+    assert_eq!(kind.matches("forward_located!").count(), 1);
 }
 
 /// The steps of the tenure's setup and end that take a directory act in the one the stand's owner lock holds, given the directory the stand admits. Behind a swap the store's recovery puts the held directory's kept store back at its name, the stop mark is lodged there, taken off there behind a clean end and left there behind an unproven one, and the directory at the path, which holds a kept store of its own, keeps every entry and byte.
@@ -720,6 +747,27 @@ fn no_member_of_the_stand_is_open_beyond_the_module() {
     assert_eq!(body.lines().count(), 12, "{body}");
     let own = |member: &str| member.starts_with("    pub(super) ");
     assert!(body.lines().all(own), "{body}");
+}
+
+/// The frame that runs the stand holds one abort guard, with a deferral scope of the cell's lines directly behind it that is dropped between the stand and the guard, so a panic inside the run reaches the scope's drop ahead of the guard's abort: where the cell's scope writes its queue as it drops in an unwind, the lines a caller's scope queued reach standard error ahead of the abort. The case holds the frame by the stand's source, since the frame runs behind a tenure's bind and its arena, where no case of the module reaches it.
+#[test]
+fn the_frame_that_runs_the_stand_holds_a_deferral_scope_directly_behind_its_abort_guard() {
+    let source = include_str!("stand.rs");
+    assert_eq!(source.matches(" = AbortOnUnwind;").count(), 1, "one frame");
+    let body = &source[source.find("\nfn driven<T>(").expect("the frame")..];
+    let body = &body[..body.find("\n}\n").unwrap()];
+    let guarded = concat!(
+        "\n    let guard = AbortOnUnwind;\n",
+        "    let unwound = super::super::cell::said::Deferred::begin();\n",
+    );
+    assert_eq!(body.matches(guarded).count(), 1, "{body}");
+    assert_eq!(body.matches("Deferred::begin()").count(), 1, "{body}");
+    let ends = "\n    drop(volume);\n    drop(unwound);\n    drop(guard);\n";
+    assert_eq!(body.matches(ends).count(), 1, "{body}");
+    let run = body
+        .find("\n    let ran = run(&mut volume);\n")
+        .expect("the run");
+    assert!(body.find(guarded).unwrap() < run && run < body.find(ends).unwrap());
 }
 
 /// What the cell's bench leaves of its drivers stands in the stand behind it: a bench that left an unproven stop and its I/O figures hands both back, and the stand then refuses its next draw.

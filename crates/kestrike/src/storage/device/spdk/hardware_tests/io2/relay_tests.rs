@@ -9,8 +9,9 @@ use super::super::cell::record::Ended;
 use super::super::cell::samples::{FILE_LIMIT, Samples};
 use super::pass::{Flight, GAP_S};
 use super::relay::{
-    CAPTURED, Copied, Copies, Driven, NONE, Owed, SUFFIX, Saturated, Windowed, amended,
-    capture_withheld, copies, copy_of, line_value, none_withheld, owed_of, record, renamed,
+    CAPTURED, Copied, Copies, Driven, NONE, Owed, REPEATED, RETIRED, SUFFIX, Saturated, Windowed,
+    amended, capture_withheld, copies, copy_of, line_value, none_withheld, owed_of, record,
+    renamed,
 };
 use super::tenure::{Captured, Counted, SHARE_PERCENT, Spanned};
 
@@ -201,6 +202,90 @@ fn a_row_that_is_no_row_of_the_file_s_kind_refuses_the_file_for_both_arms() {
             }
         }
     }
+}
+
+/// The case's eight rows, the arm "none"'s five and the capture arm's three, each with one value.
+fn eight() -> Vec<Value> {
+    let row = |id: String| json!({"id": id, "value": 1});
+    let none = NONE.iter().map(|name| row(format!("io2.{name}")));
+    let capture = (CAPTURED.iter()).map(|name| row(format!("io2.{name}-capture")));
+    none.chain(capture).collect()
+}
+
+/// A targets file of the kind `io2` that holds `rows`.
+fn filed(rows: &[Value]) -> Vec<u8> {
+    json!({"kind": "io2", "targets": rows})
+        .to_string()
+        .into_bytes()
+}
+
+/// A row that holds the retired member `target` refuses the file for both arms, by the split's words for it with the row's place in the file, through the pair and through each arm's copy: a row of a measure that neither arm lists, which the split leaves out of both copies where it is well formed, with the member as a text, as null and as a number, a row with the member and no `id`, and a row of each arm. Each stands beside the case's other rows and by itself. The judge refuses the whole file for such a row, so a split that left the row out would hand its two runs copies of a file the judge refuses. A row of a measure that neither arm lists, with no such member, is left out as before.
+#[test]
+fn a_retired_member_refuses_the_file_for_both_arms_also_on_a_row_that_neither_arm_keeps() {
+    let eight = eight();
+    let plain = copies(&filed(&eight)).expect("premise: the eight rows");
+    let mut beside = eight.clone();
+    beside.insert(4, json!({"id": "io2.origin-load", "value": 1}));
+    assert_eq!(copies(&filed(&beside)), Ok(plain), "a row of neither arm");
+    for retired in [
+        json!({"id": "io2.origin-load", "target": "io2.origin-load", "value": 1}),
+        json!({"id": "io2.origin-load", "target": null}),
+        json!({"id": "io2.hit-throughput-journal", "value": 1, "target": 7}),
+        json!({"target": "io2.origin-load", "value": 1}),
+        json!({"id": "io2.fill-throughput", "target": "io2.fill-throughput"}),
+        json!({"id": "io2.hit-throughput-capture", "target": "io2.hit-throughput"}),
+    ] {
+        let others = eight.iter().filter(|row| row["id"] != retired["id"]);
+        let mut beside: Vec<Value> = others.cloned().collect();
+        beside.insert(4, retired.clone());
+        for (rows, at) in [(beside, 4), (vec![retired.clone()], 0)] {
+            let file = filed(&rows);
+            let refusal = Some(format!("{RETIRED}: targets[{at}]"));
+            assert_eq!(copies(&file).err(), refusal, "{retired}");
+            for arm in [Copied::None, Copied::Capture] {
+                assert_eq!(copy_of(&file, arm).err(), refusal, "{retired}: {arm:?}");
+            }
+        }
+    }
+}
+
+/// A row whose `id` repeats the `id` of an earlier row refuses the file for both arms, by the split's words for it with the later row's place in the file, through the pair and through each arm's copy: two rows of a measure that neither arm lists, which the split leaves out of both copies where the row stands once, two of a journal twin, and two of one arm's measure, which would stand twice in that arm's copy alone. Each pair stands apart among the case's other rows and by itself. The judge refuses the whole file for such a row. The ids are compared whole: the case's eight rows hold three measures and their twins under `-capture`, and a row beside one whose id it opens, or whose id it ends, stands as well.
+#[test]
+fn a_repeated_id_refuses_the_file_for_both_arms_also_on_a_row_that_neither_arm_keeps() {
+    let eight = eight();
+    let plain = copies(&filed(&eight)).expect("premise: the eight rows");
+    let row = |id: &str, value: u64| json!({"id": id, "value": value});
+    for id in [
+        "io2.origin-load",
+        "io2.hit-latency-p50-journal",
+        "io2.fill-throughput",
+        "io2.hit-throughput-capture",
+    ] {
+        let others = eight.iter().filter(|row| row["id"] != id);
+        let mut apart: Vec<Value> = others.cloned().collect();
+        apart.insert(2, row(id, 1));
+        apart.push(row(id, 2));
+        let last = apart.len() - 1;
+        for (rows, at) in [(apart, last), (vec![row(id, 1), row(id, 1)], 1)] {
+            let file = filed(&rows);
+            let refusal = Some(format!("{REPEATED}: targets[{at}]"));
+            assert_eq!(copies(&file).err(), refusal, "{id}");
+            for arm in [Copied::None, Copied::Capture] {
+                assert_eq!(copy_of(&file, arm).err(), refusal, "{id}: {arm:?}");
+            }
+        }
+    }
+    let mut unique = eight.clone();
+    for id in [
+        "io2.origin-load",
+        "io2.origin-load-capture",
+        "io2.origin-loa",
+        "io2.load",
+        "io2.hit-throughput-capture-capture",
+    ] {
+        unique.push(row(id, 1));
+    }
+    assert_eq!(copies(&filed(&unique)), Ok(plain), "ids that differ");
 }
 
 /// A number of a targets file stands in a copy as the file spelled it, and no number or key of a row refuses a file the judge's grammar takes. A value of more digits than a binary float holds and an integer past the floats' exact range stand in the arm "none"'s copy digit for digit. A decimal past every float's range, in a capture row and in a row that neither arm measures, and a member under a key that a JSON library keeps for its own raw values, refuse nothing: the capture row stands in its copy with both, and the arm "none"'s copy is the same bytes with those rows in the file and without them.
@@ -987,6 +1072,57 @@ fn a_recovery_figure_at_or_above_the_bound_of_a_tie_is_not_stated() {
     assert_eq!(first.0.to_string(), "8589934591.999999");
     assert_eq!(refill.1.as_ref(), Ok(&refill.0), "just below the bound");
     assert_eq!(refill.0.to_string(), "8589934591.007812");
+}
+
+/// A recovery figure of more than six places behind its point is not stated, also below the bound of a tie, where two figures of seven places can read as one double. `536870912.0039062` and `536870912.0039063` read as one double, 2^29 + 2^-8, and the record's writer states that double by the first spelling whichever the judge wrote. The text the record is written with is held against the judge's token: for each figure here it states the member as that token, its trailing zeros dropped, or as null. Each figure of seven places is refused by its member's name and written as null. A figure of six places below the bound is stated with its own digits as before, and a figure whose seventh place is a zero is one of six places.
+#[test]
+fn a_recovery_figure_of_more_than_six_places_is_not_stated_below_the_bound_either() {
+    let [low, high] = ["536870912.0039062", "536870912.0039063"]
+        .map(|token| token.parse::<f64>().expect("a decimal"));
+    let tie = 536_870_912.0 + 1.0 / 256.0;
+    assert!(low == high && low == tie, "premise: one double");
+    let spelled = (tie.to_string(), json!(tie).to_string());
+    let parted = (
+        "536870912.0039063".to_owned(),
+        "536870912.0039062".to_owned(),
+    );
+    assert_eq!(
+        spelled, parted,
+        "premise: the check's formatter, the writer"
+    );
+    for seven in [
+        "536870912.0039063",
+        "536870912.0039062",
+        "60.2500001",
+        "0.0000001",
+    ] {
+        let [first, refill] = recovery(seven, seven);
+        let members = [("first_recovered_hit", first), ("refill_time", refill)];
+        for (member, (stated, read)) in members {
+            let written = stated.to_string();
+            assert!(
+                written == "null" || written == seven,
+                "{member}: the record writes {written} for the judge's {seven}"
+            );
+            assert_eq!(stated, Value::Null, "{member}: no figure of {seven}");
+            let refusal = read.expect_err("a figure of seven places");
+            let named = refusal.starts_with(&format!("{member}: ")) && refusal.contains(seven);
+            assert!(named, "{refusal}");
+        }
+    }
+    for six in [
+        "536870912.003906",
+        "536870912.0039060",
+        "60.250001",
+        "8589934591.999999",
+    ] {
+        let [first, refill] = recovery(six, six);
+        for (stated, read) in [first, refill] {
+            assert_eq!(read.as_ref(), Ok(&stated), "the record states {six}");
+            let digits = six.trim_end_matches('0');
+            assert_eq!(stated.to_string(), digits, "the record's text for {six}");
+        }
+    }
 }
 
 /// A recovery figure of twenty significant digits, which a double rounds, is refused by its member's name: the record states null for it and no rounded figure, and the other member's figure stands.

@@ -23,6 +23,12 @@ pub(crate) const NONE: [&str; 5] = [
 
 pub(crate) const TEXT_LIMIT: usize = 256;
 
+/// The refusal of a targets file with a row that holds the retired member `target`; the row's place in the file follows it.
+pub(crate) const RETIRED: &str = "the targets file: a row holds the retired member target";
+
+/// The refusal of a targets file with a row whose `id` repeats the `id` of an earlier row; the later row's place in the file follows it.
+pub(crate) const REPEATED: &str = "the targets file: a row repeats the id of an earlier row";
+
 /// The targets files of the two judge runs.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Copies {
@@ -31,6 +37,8 @@ pub(crate) struct Copies {
 }
 
 /// `copies` gives each judge run the rows of a targets file that its arm measures, by their `id`: a row of a measure in [`NONE`] goes to the arm "none"'s copy as it stands, and a row of a measure in [`CAPTURED`] with `-capture` behind it goes to the capture arm's copy under the id without the suffix, its other members as they stand. Every other row of the file's kind is another case's and stands in neither copy, whatever its id ends in. A row whose id does not open with the file's kind and a dot, or whose name behind the dot is empty or holds a byte outside the cell's alphabet of a measure's name (lower-case ASCII letters, digits and hyphens), names no measure and is no row of that kind: it refuses the file for both arms, as the judge refuses a file with such a row. A name of that alphabet that neither arm lists, a misspelt one among them, is taken as another case's row. Both copies hold the two root keys `kind` and `targets` alone, so a file whose root holds another key is refused here, as the judge refuses it.
+///
+/// The judge refuses a whole file for two more faults of a row, and the split holds every row to both ahead of its routing, the rows that stand in neither copy among them: a row that holds the retired member `target`, with or without an `id`, and a row whose `id` repeats the `id` of an earlier row. Either refuses the file for both arms, by its own words with the row's place in the file. A split that left such a row out would turn a file the judge refuses whole into two copies its runs take. The ids are compared whole, so a row and its twin under `-capture` both stand.
 ///
 /// The file is read by the cell's reader, once for each copy, whose grammar is the judge's: a file with a key twice in one object, at the root or in any row, or with an integer past 64 bits, is refused here as the judge refuses it, and a row of a file that reader takes is refused for no number in it and for no key beside its `id`. Each copy is written from the reader's tree by [`written`]: a row's members stand in the file's order, and an integer and a decimal stand as the file spelled them, in a row of either arm, so no figure of a row passes through a binary float.
 pub(crate) fn copies(targets: &[u8]) -> Result<Copies, String> {
@@ -47,7 +55,7 @@ pub(crate) enum Copied {
     Capture,
 }
 
-/// One arm's copy of a targets file, by the rule of [`copies`], which is this for each arm. The whole file is read and held to the same grammar for either arm, so a file is refused for both or for neither; of the rows, only the arm's own are taken up and written. A run makes the arm "none"'s copy ahead of that arm's judge run and the capture arm's behind its verdict, so no row of the capture arm is written inside the arm "none"'s window.
+/// One arm's copy of a targets file, by the rule of [`copies`], which is this for each arm. The whole file is read and held to the same grammar for either arm, and every row to the judge's two refusals over a whole file ([`RETIRED`], [`REPEATED`]), so a file is refused for both or for neither; of the rows, only the arm's own are taken up and written. A run makes the arm "none"'s copy ahead of that arm's judge run and the capture arm's behind its verdict, so no row of the capture arm is written inside the arm "none"'s window.
 pub(crate) fn copy_of(targets: &[u8], arm: Copied) -> Result<Vec<u8>, String> {
     use json::Value as Read;
     let unread =
@@ -62,10 +70,14 @@ pub(crate) fn copy_of(targets: &[u8], arm: Copied) -> Result<Vec<u8>, String> {
         return Err(unread());
     };
     let mut own = Vec::new();
-    for row in rows {
+    let mut seen = std::collections::HashSet::new();
+    for (at, row) in rows.iter().enumerate() {
         let Read::Object(members) = row else {
             return Err(unread());
         };
+        if members.iter().any(|(name, _)| name == "target") {
+            return Err(format!("{RETIRED}: targets[{at}]"));
+        }
         let id = members.iter().find_map(|(name, value)| match value {
             Read::Text(id) if name == "id" => Some(id),
             _ => None,
@@ -79,6 +91,10 @@ pub(crate) fn copy_of(targets: &[u8], arm: Copied) -> Result<Vec<u8>, String> {
         else {
             return Err(unread());
         };
+        // The whole id, so a row and its twin under the suffix are two rows.
+        if !id.is_some_and(|id| seen.insert(id.as_str())) {
+            return Err(format!("{REPEATED}: targets[{at}]"));
+        }
         match (arm, name.strip_suffix(SUFFIX)) {
             (Copied::Capture, Some(twin)) if CAPTURED.contains(&twin) => {
                 let twin = Read::Text(format!("{kind}.{twin}"));
@@ -350,7 +366,7 @@ pub(crate) fn capture_withheld(
     })
 }
 
-/// The figure of the judge's line for `measure` among `lines`, for the member `member` of `RECORD`: null where the judge printed no such line or the line holds no figure. The line is read by the cell's reader, which keeps a decimal by its token, and the figure is stated as the number it is only where that number restates the token: an integer of the reader, or a plain decimal (digits with one point, no sign and no exponent) that the shortest decimal of its parsed double equals once the token's trailing zeros, and a point left bare, are dropped, and whose double lies below [`TIED_FROM`]; every other figure is refused by the member's name, so the record states no figure that a float rounded.
+/// The figure of the judge's line for `measure` among `lines`, for the member `member` of `RECORD`: null where the judge printed no such line or the line holds no figure. The line is read by the cell's reader, which keeps a decimal by its token, and the figure is stated as the number it is only where that number restates the token: an integer of the reader, or a plain decimal (digits with one point, no sign and no exponent) of at most six places behind the point, its trailing zeros dropped, that the shortest decimal of its parsed double equals once those zeros, and a point left bare, are dropped, and whose double lies below [`TIED_FROM`]; every other figure is refused by the member's name, so the record states no figure that a float rounded.
 pub(super) fn line_value(
     lines: &[String],
     kind: &str,
@@ -381,18 +397,22 @@ pub(super) fn line_value(
 /// The bound of [`restated`]: 2^33. From it on two decimals of six places can read as one double that lies exactly between them, and on such a tie the shortest decimal this check states and the one the record's writer states differ in their last digit: of `8589934592.007812` and `8589934592.007813` the check's formatter states the second and the writer the first.
 const TIED_FROM: f64 = 8_589_934_592.0;
 
-/// The double of `token`, a decimal as the cell's reader kept it, where that double restates the token: the token holds digits and one point alone, and the shortest decimal that reads back as the double is the token with its trailing zeros, and a point left bare, dropped. `None` for every other token: one with a sign or an exponent, and one whose digits a double rounds. `None` as well for a token whose double lies at or above [`TIED_FROM`], where the record's writer can state another last digit than this check read: a stated value is the judge's own figure for every figure below that bound, and the record states none at or above it.
+/// The most digits behind the point of a figure that [`restated`] states, its trailing zeros dropped: the places the judge writes a figure of seconds in. Two decimals of more places can read as one double below [`TIED_FROM`] as well: `536870912.0039062` and `536870912.0039063` both read as 2^29 + 2^-8, the check's formatter states the second and the record's writer the first.
+const PLACES: usize = 6;
+
+/// The double of `token`, a decimal as the cell's reader kept it, where that double restates the token: the token holds digits and one point alone, its fraction holds at most [`PLACES`] digits once its trailing zeros are dropped, its double lies below [`TIED_FROM`], and the shortest decimal that reads back as the double is the token with its trailing zeros, and a point left bare, dropped. `None` for every other token: one with a sign or an exponent, one whose digits a double rounds, one of more places, and one whose double lies at or above the bound, so the record states no figure outside either bound.
 fn restated(token: &str) -> Option<Value> {
     let (whole, fraction) = token.split_once('.')?;
     let digits = |part: &str| !part.is_empty() && part.bytes().all(|byte| byte.is_ascii_digit());
     if !digits(whole) || !digits(fraction) {
         return None;
     }
+    let kept = fraction.trim_end_matches('0');
     let number: f64 = token.parse().ok()?;
-    if number >= TIED_FROM {
+    if kept.len() > PLACES || number >= TIED_FROM {
         return None;
     }
-    let shortest = match fraction.trim_end_matches('0') {
+    let shortest = match kept {
         "" => whole.to_owned(),
         kept => format!("{whole}.{kept}"),
     };
@@ -464,7 +484,7 @@ fn seen(
     json!({"first_recovered_hit": hit, "refill_time": refill})
 }
 
-/// `amended` adds to a run's end what the case states beside the cell's record. `capture` is the capture tenure with its samples' digest, where one ran, and `judged` what its judge run gave; its record goes under `capture`. A successful `judged` holds the capture judge's lines already kept and renamed for the capture arm, as [`renamed`] gives them for [`CAPTURED`] and [`SUFFIX`] and as `measure::relayed` returns them, with no `members` yet. Of the lines it is handed `amended` takes those of the arm's measures under the suffix alone and adds the member to each: a judge's output handed as the judge printed it holds none, so it prints no line under the arm "none"'s names and none of a measure the capture arm did not run, and the arm reads as one whose judge printed none. Where the run ended with exit 0, the capture lines follow the arm "none"'s lines with the same member, and the record's count states the lines of both arms; a run that ended otherwise prints no line of either arm. The cell's record reads the verdict `none` only for a run that ended with exit 0 and no line, so a record that gains capture lines reads no verdict, as the cell's own reads with a line. `arms` states for each arm whether its lines were printed and, where they were withheld, one word of why. Beside them it states under `targets` the target ids of the lines the arm relayed, in their order, and under `owed` the ids of the rows it owes, as `driven.owed` holds them, or null. For the arm "none" the relayed ids are those of the lines in `ended.measures` as the cell's end took them, the lines of a run with no targets file that are no row of the arm among them; for the capture arm they are those of the lines added here, under the suffix; an arm that relayed no line states an empty list. `arms` states what the run's end selected ahead of the final seal: a record whose `unsynced` or `undelivered` is not null, or whose `exit` is not 0, delivered no whole output, whatever `arms` reads. `first_recovered_hit` and `refill_time` hold the values of the lines of those names in `ended.measures`, the lines the run took from the arm "none"'s judge, in seconds as the judge wrote them, or null where `ended.measures` holds no line of the name or holds one whose figure [`line_value`] refuses: an end that took no line of that judge states null for both, whatever the judge wrote. A value is the judge's own figure. A figure with a point is stated only below 2^33 seconds, and the record states none at or above it: from there on two figures of six places can read as one double, and the record's writer can state another last digit than the judge wrote, where no run's clock reaches. The judge's line of the first recovered hit reads the restart span's seconds where that span holds no recovered hit, so a value stated does not by itself show a recovered hit: `seen` states for each of the two figures whether its event was seen, as [`seen`] reads the lines against `driven.restart_span_s`. Each of its two members, `first_recovered_hit` and `refill_time`, is true where the event was seen, false where the lines show that it was not, and null where the run took no line that can show it: a run with a targets file, which the record states by a `targets_sha256` that is not null, an end that took no line of that judge, and a figure that the record does not restate. A hit that ends exactly at the restart span's end reads as not seen, and a first figure above the span is no figure of that judge and reads null. A run with a targets file states null for both figures: the arm "none"'s copy of that file holds the rows of its five measures and no row of either of these, so its judge prints no line of them. `saturation` holds the arm "none"'s saturation span, or null. `spans` holds one object for each closed span of the arm "none", in the phases' order, as `driven.spans` gives them: `phase`, `length_us` and the four counts as `saturation` states them, with `fills_refused` and `fills_failed`, the span's fills that the cache refused and that ended in an error; a run whose samples closed no span states an empty list. `capture`'s spans state no count of fills: a capture span carries none.
+/// `amended` adds to a run's end what the case states beside the cell's record. `capture` is the capture tenure with its samples' digest, where one ran, and `judged` what its judge run gave; its record goes under `capture`. A successful `judged` holds the capture judge's lines already kept and renamed for the capture arm, as [`renamed`] gives them for [`CAPTURED`] and [`SUFFIX`] and as `measure::relayed` returns them, with no `members` yet. Of the lines it is handed `amended` takes those of the arm's measures under the suffix alone and adds the member to each: a judge's output handed as the judge printed it holds none, so it prints no line under the arm "none"'s names and none of a measure the capture arm did not run, and the arm reads as one whose judge printed none. Where the run ended with exit 0, the capture lines follow the arm "none"'s lines with the same member, and the record's count states the lines of both arms; a run that ended otherwise prints no line of either arm. The cell's record reads the verdict `none` only for a run that ended with exit 0 and no line, so a record that gains capture lines reads no verdict, as the cell's own reads with a line. `arms` states for each arm whether its lines were printed and, where they were withheld, one word of why. Beside them it states under `targets` the target ids of the lines the arm relayed, in their order, and under `owed` the ids of the rows it owes, as `driven.owed` holds them, or null. For the arm "none" the relayed ids are those of the lines in `ended.measures` as the cell's end took them, the lines of a run with no targets file that are no row of the arm among them; for the capture arm they are those of the lines added here, under the suffix; an arm that relayed no line states an empty list. `arms` states what the run's end selected ahead of the final seal: a record whose `unsynced` or `undelivered` is not null, or whose `exit` is not 0, delivered no whole output, whatever `arms` reads. `first_recovered_hit` and `refill_time` hold the values of the lines of those names in `ended.measures`, the lines the run took from the arm "none"'s judge, in seconds as the judge wrote them, or null where `ended.measures` holds no line of the name or holds one whose figure [`line_value`] refuses: an end that took no line of that judge states null for both, whatever the judge wrote. A value is the judge's own figure. A figure with a point is stated only below 2^33 seconds and with at most six places behind its point, and the record states none at or above that bound and none of more places: from the bound on two figures of six places can read as one double, below it two figures of more places can, and on such a double the record's writer can state another last digit than the judge wrote. The judge's line of the first recovered hit reads the restart span's seconds where that span holds no recovered hit, so a value stated does not by itself show a recovered hit: `seen` states for each of the two figures whether its event was seen, as [`seen`] reads the lines against `driven.restart_span_s`. Each of its two members, `first_recovered_hit` and `refill_time`, is true where the event was seen, false where the lines show that it was not, and null where the run took no line that can show it: a run with a targets file, which the record states by a `targets_sha256` that is not null, an end that took no line of that judge, and a figure that the record does not restate. A hit that ends exactly at the restart span's end reads as not seen, and a first figure above the span is no figure of that judge and reads null. A run with a targets file states null for both figures: the arm "none"'s copy of that file holds the rows of its five measures and no row of either of these, so its judge prints no line of them. `saturation` holds the arm "none"'s saturation span, or null. `spans` holds one object for each closed span of the arm "none", in the phases' order, as `driven.spans` gives them: `phase`, `length_us` and the four counts as `saturation` states them, with `fills_refused` and `fills_failed`, the span's fills that the cache refused and that ended in an error; a run whose samples closed no span states an empty list. `capture`'s spans state no count of fills: a capture span carries none.
 pub(crate) fn amended(
     mut ended: Ended,
     capture: Option<(&Captured, Option<&str>)>,

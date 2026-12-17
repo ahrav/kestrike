@@ -266,7 +266,9 @@ fn driven<T>(
         Ok(arena) => arena,
         Err(refused) => return (Some(lock), unset(refused.code, env)),
     };
+    // A panic inside `run` unwinds to `guard`, which aborts. `unwound` stands directly behind the guard and so drops ahead of it: where the cell's scope writes its queue as it drops in an unwind, the lines queued on this thread, a caller's among them, are written ahead of the abort.
     let guard = AbortOnUnwind;
+    let unwound = super::super::cell::said::Deferred::begin();
     let mut volume = Volume {
         lock: &mut lock,
         env: &env,
@@ -286,6 +288,7 @@ fn driven<T>(
     *io = volume.io.take();
     let idle = !volume.unstopped;
     drop(volume);
+    drop(unwound);
     drop(guard);
     if !idle {
         // A driver whose stop is unproven may still reach the arena, so the environment stays unfinished and the arena mapped until the process ends.
