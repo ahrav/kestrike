@@ -125,6 +125,9 @@ thread_local! {
     pub(super) static LANE_REFUSED: Cell<bool> = const { Cell::new(false) };
     /// The store lanes that started on this thread.
     pub(super) static LANE_STARTS: Cell<u32> = const { Cell::new(0) };
+    /// The readings the clock closure took on this thread while a bring-up ran over its issued storage. The last
+    /// of a bring-up that reached `Live` is the reading of the turn that took the owner there.
+    pub(super) static BRINGING: Cell<u32> = const { Cell::new(0) };
     /// Makes the next accepted tenure lose the store client its incarnation returned, which is what a store lane
     /// whose end unwound leaves.
     pub(super) static LANE_END_UNWOUND: Cell<bool> = const { Cell::new(false) };
@@ -1498,11 +1501,16 @@ where
                 net.release_tx();
             }
         } else if !short.get() && storage.is_issued() {
+            // The reading comes first and the stop flags behind it, so a request that the reading itself raises
+            // withdraws the bring-up at that reading's turn.
+            BRINGING.set(BRINGING.get() + 1);
+            let read = turns.now();
             let stopping =
                 gated.stop.load(Ordering::Acquire) || gated.requested.load(Ordering::Acquire);
             if stopping && !withdrawn.replace(true) {
                 storage.withdraw();
             }
+            return read;
         }
         turns.now()
     };

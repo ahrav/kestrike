@@ -567,6 +567,57 @@ fn a_tenure_on_a_thread_whose_affinity_read_fails_opens_fresh_on_its_storage_s_r
     assert_eq!(include_str!("owner.rs").matches(placed).count(), 1);
 }
 
+/// A stop request that a reading of the bring-up raises withdraws the bring-up at that reading's turn: the
+/// clock closure reads the clock first and its stop flags behind it. A first tenure with no request counts the
+/// bring-up's readings over its issued storage, the last of which is the reading of the turn that takes the owner
+/// `Live`. A second tenure raises the request inside that reading: the bring-up ends short there, no store lane
+/// starts, and the open is refused. With the flags read ahead of the clock that reading misses the request, and
+/// the tenure starts its lane.
+#[test]
+fn a_stop_request_raised_inside_the_bring_up_s_last_reading_starts_no_store_lane() {
+    use super::owner::{BRINGING, LANE_STARTS};
+    let arena = shape().arena(TestPlatform::heap(4096));
+    let setup = owner_setup();
+    let (mut rig, _) = rig(&arena);
+    BRINGING.set(0);
+    LANE_STARTS.set(0);
+    let tenured = tenure_of(&mut rig, &mut Doubled::new(), &setup, 1);
+    let last = BRINGING.get();
+    assert!(
+        last > 0 && LANE_STARTS.get() == 1 && tenured.open != Opened::Refused,
+        "premise: a tenure with no request reaches `Live` behind {last} readings: {tenured:?}"
+    );
+
+    let setup = owner_setup();
+    let (mut rig, drivers) = self::rig(&arena);
+    let requested = AtomicBool::new(false);
+    let ticks = || {
+        if BRINGING.get() == last {
+            requested.store(true, Ordering::Release);
+        }
+        boot_ticks()
+    };
+    let run = Run {
+        ticks_ns: &ticks,
+        requested: Some(&requested),
+        ..Run::of(1)
+    };
+    BRINGING.set(0);
+    LANE_STARTS.set(0);
+    let tenured = tenured_by(&mut rig, &mut Doubled::new(), &setup, run);
+    assert_eq!(
+        BRINGING.get(),
+        last,
+        "premise: the request was raised inside the bring-up's last reading: {tenured:?}"
+    );
+    assert_eq!(
+        (LANE_STARTS.get(), tenured.open),
+        (0, Opened::Refused),
+        "{tenured:?}"
+    );
+    assert_eq!((drivers.get(), rig.stops), (1, 1), "{tenured:?}");
+}
+
 #[test]
 fn a_stop_request_ahead_of_the_first_publish_refuses_the_open_and_stops_the_driver_once() {
     let setup = owner_setup();
