@@ -1513,9 +1513,15 @@ fn a_cleanup_keeps_the_child_that_stands_behind_a_kill_answered_with_no_such_pro
     });
 }
 
-/// The first 0.2-second sleep gives cleanup time to run before the shell
-/// writes `late`. The second gives a reader that ends at that line time to
-/// close its pipe before the shell runs `exec "$@"`.
+/// The refused-sleep cleanup case waits for each held child's entry report
+/// before starting cleanup, and the child writes that report after both
+/// sleeps. When cleanup begins before an entry report, the first sleep
+/// widens the window for cleanup to drop the supervisor before the shell
+/// writes `late`, and the second widens the window for the reader that
+/// ends at `late` to close its pipe before the shell runs `exec "$@"`. The
+/// test program then starts with the read end of its standard output
+/// closed. The harness's first write fails, and the child exits before
+/// release.
 const LATE: &str = "sleep 0.2; echo late; sleep 0.2; exec \"$@\"";
 
 #[test]
