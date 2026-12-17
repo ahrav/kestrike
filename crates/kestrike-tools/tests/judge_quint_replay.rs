@@ -1364,36 +1364,68 @@ fn swapped(text: &str, was: &str, now: &str) -> String {
     format!("{}{now}{}", &text[..at], &text[at + was.len()..])
 }
 
-/// `closed` reads the JSON object or array whose opening bracket is the byte at `open` of `text`,
-/// and returns the place of its closing bracket with its value.
-fn closed(text: &str, open: usize) -> (usize, Value) {
-    let (opening, closing) = match text.as_bytes()[open] {
-        b'{' => ('{', '}'),
-        b'[' => ('[', ']'),
-        other => panic!("{} opens no object and no array", char::from(other)),
-    };
-    let mut depth = 0usize;
-    let close = text[open..].find(|c| {
-        depth += usize::from(c == opening);
-        depth -= usize::from(c == closing);
-        depth == 0
-    });
-    let close = open + close.expect("the bracket closes");
-    let value = json::parse(&text[open..=close])
-        .unwrap_or_else(|error| panic!("{:?} is no JSON: {error:?}", shown(&text[open..=close])));
-    (close, value)
-}
-
-/// `parted` widens the item at `from..to` of a JSON object or array by one separator: the comma
-/// behind it with the white space that follows, or else the comma ahead of it with the white
-/// space between, so that the text without the range lists the other items as before.
-fn parted(text: &str, from: usize, to: usize) -> (usize, usize) {
-    if let Some(behind) = text[to..].strip_prefix(',') {
-        return (from, text.len() - behind.trim_start().len());
+/// `items` returns the items of the JSON array whose `[` is the byte at `open` of `text`, in
+/// their order, each as the value it decodes to with the range of its own text in `text`, which
+/// starts and ends on a byte that is no white space. `open` is a character boundary of `text`,
+/// at its end or ahead of it; for such an `open`, `items` returns `None` where no such array
+/// stands there.
+///
+/// `items` parts the array's text at each comma that stands in no string and in no deeper
+/// bracket, and holds what it parts to the reader of the tools crate: [`json::parse`] reads the
+/// whole array, and the text of each range decodes by itself to the item at its place.
+///
+/// # Panics
+///
+/// `items` panics where `open` is no character boundary of `text` or lies behind its end. For an
+/// array that [`json::parse`] reads, it panics unless the ranges, each decoded alone, give as
+/// many values as the whole array decodes to, each equal to the item at its place by the
+/// equality of [`Value`]. Under that equality a float that is not a number equals no value,
+/// itself included, so `items` also panics for an array that holds one, however its ranges
+/// part it.
+fn items(text: &str, open: usize) -> Option<Vec<(Value, Range<usize>)>> {
+    if !text[open..].starts_with('[') {
+        return None;
     }
-    let ahead = text[..from].trim_end();
-    assert!(ahead.ends_with(','), "the item stands alone in its list");
-    (ahead.len() - 1, to)
+    let (mut depth, mut quoted, mut escaped) = (0usize, false, false);
+    let (mut ranges, mut from, mut close) = (Vec::new(), open + 1, None);
+    for (at, byte) in text.bytes().enumerate().skip(from) {
+        if quoted {
+            (quoted, escaped) = (escaped || byte != b'"', !escaped && byte == b'\\');
+            continue;
+        }
+        match byte {
+            b'"' => quoted = true,
+            b'[' | b'{' => depth += 1,
+            b',' | b']' if depth == 0 => {
+                let held = &text[from..at];
+                let start = from + held.len() - held.trim_start().len();
+                ranges.push(start..start + held.trim().len());
+                from = at + 1;
+                if byte == b']' {
+                    close = Some(at);
+                    break;
+                }
+            }
+            b']' | b'}' if depth > 0 => depth -= 1,
+            _ => {}
+        }
+    }
+    let whole = &text[open..=close?];
+    let Ok(Value::Array(decoded)) = json::parse(whole) else {
+        return None;
+    };
+    // An array of no item parts into one empty range, which is no item.
+    ranges.retain(|at| !at.is_empty());
+    let alone: Option<Vec<Value>> = ranges
+        .iter()
+        .map(|at| json::parse(&text[at.clone()]).ok())
+        .collect();
+    assert!(
+        alone.as_ref() == Some(&decoded),
+        "the texts between the commas of {:?} decode to other items than the list holds",
+        shown(whole)
+    );
+    Some(decoded.into_iter().zip(ranges).collect())
 }
 
 /// A range of a text with the text that takes its place.
@@ -1977,22 +2009,28 @@ impl Completed<'_> {
     /// manifest's entry of a completed shard, by [`Completed::shard`]. `layout` is the layout of
     /// a list of cases that the object holds.
     ///
-    /// By value, `places` asserts a made case's place in `executed`. By text, it asserts every
-    /// byte it cuts there: the name with the one separator that parts it from its neighbor equals
-    /// the text that the tool's writer of `layout` gives them, and the receipt's `executions`
-    /// are the list's length in decimal digits before they are lowered.
+    /// By value, `places` asserts of a made case in `executed` that exactly one item of the list
+    /// is its name, counting every item as [`items`] decodes it, in whatever spelling, and that
+    /// this one item stands in its place by name between the items beside it. The cut is taken
+    /// from the ranges of the decoded items and from no search of the text: it runs from that
+    /// item's first byte up to the first byte of the item behind it, or else, for the last
+    /// item, from the end of the item ahead of it through that item's last byte. By text,
+    /// `places` asserts every byte of the cut: it equals the text that the tool's writer of
+    /// `layout` gives the name with the one separator that parts it from that neighbor. The
+    /// receipt's `executions` are the list's length in decimal digits before they are lowered.
     ///
     /// # Panics
     ///
     /// `places` reads an `executed` member in an object that holds `executions` as well, and no
     /// other. It panics where that member is no list, and where the list holds a made case
-    /// without its like case or holds a like case and lacks its made case. For the made case it
-    /// reads the first item that decodes to the name and the neighbors that item has, the one
-    /// ahead of it and the one behind it where each stands, and panics unless the name orders
-    /// behind the first and ahead of the second. It panics unless the list's text holds the name
-    /// once in the writer's spelling, and unless that item with its separator is the writer's
-    /// text. It checks no other spelling of the name, and it does not check that the whole list
-    /// is sorted.
+    /// without its like case. For a list that holds the like case it panics, naming the row and
+    /// the made case: unless exactly one decoded item of the list is the made case's name;
+    /// unless that item orders by name behind the item ahead of it and ahead of the item behind
+    /// it, where each stands; and unless the cut's text is the writer's. In such a list a name
+    /// that stands once in another spelling than the writer's is therefore not cut: the replay
+    /// stops at that item's place by name where the item stands out of it, and otherwise at the
+    /// text. `places` does not check that the whole list is sorted, and it does not check the
+    /// spelling of an item that stays.
     /// Where it takes a made case out of the list, it panics unless the `executions` state the
     /// list's length.
     fn places(&self, text: &str, open: usize, layout: Layout, cuts: &mut Vec<Cut>) {
@@ -2018,52 +2056,68 @@ impl Completed<'_> {
         let (Some((_, list)), Some((_, count))) = (range("executed"), range("executions")) else {
             return;
         };
-        let (_, Value::Array(executed)) = closed(text, list.start) else {
+        let Some(executed) = items(text, list.start) else {
             panic!("the executed cases are no list");
         };
-        let at = |name: &str| {
-            executed
-                .iter()
-                .position(|item| *item == Value::String(name.into()))
+        let row = &self.row.name;
+        let held = |name: &str| -> Vec<usize> {
+            let name = Value::String(name.into());
+            (0..executed.len())
+                .filter(|at| executed[*at].0 == name)
+                .collect()
         };
-        let before = |one: usize, other: usize| match (&executed[one], &executed[other]) {
+        let before = |one: usize, other: usize| match (&executed[one].0, &executed[other].0) {
             (Value::String(one), Value::String(other)) => one < other,
             _ => false,
         };
         let mut taken = 0;
         for made in &self.made {
             let name = made.name.as_str();
-            let Some(_) = at(&made.like) else {
-                assert!(at(name).is_none(), "{name} ran without {}", made.like);
+            let runs = held(name);
+            if held(&made.like).is_empty() {
+                assert!(runs.is_empty(), "{name} ran without {}", made.like);
                 continue;
+            }
+            let [at] = runs[..] else {
+                panic!(
+                    "the row {row} lists the completed case {name} {} times among the {} items \
+                     of its executed cases, and the replay takes out a name that stands once",
+                    runs.len(),
+                    executed.len()
+                );
             };
-            let at = at(name).unwrap_or_else(|| panic!("the receipt lists no run of {name}"));
             assert!(
                 (at == 0 || before(at - 1, at)) && (at + 1 == executed.len() || before(at, at + 1)),
-                "{name} stands out of its place by name among the executed cases"
+                "the row {row} lists the completed case {name} out of its place by name among \
+                 the executed cases"
             );
-            let own = Value::String(name.into());
-            let item = json::line(&own);
-            let from = list.start + sole(&text[list.clone()], &item);
-            let follows = text[from + item.len()..].starts_with(',');
+            let (own, range) = &executed[at];
+            let follows = at + 1 < executed.len();
             let beside = if follows {
                 executed.get(at + 1)
             } else {
                 at.checked_sub(1).map(|ahead| &executed[ahead])
             };
-            let beside = beside.unwrap_or_else(|| panic!("{name} ran alone"));
-            let both = if follows {
-                vec![own, beside.clone()]
+            let Some((beside, stays)) = beside else {
+                panic!("{name} ran alone");
+            };
+            let (from, to) = if follows {
+                (range.start, stays.start)
             } else {
-                vec![beside.clone(), own]
+                (stays.end, range.end)
+            };
+            let both = if follows {
+                vec![own.clone(), beside.clone()]
+            } else {
+                vec![beside.clone(), own.clone()]
             };
             let frame = Value::Array(vec![beside.clone()]);
-            let own = layout.apart(Value::Array(both), frame, beside, follows);
-            let (from, to) = parted(text, from, from + item.len());
+            let written = layout.apart(Value::Array(both), frame, beside, follows);
             assert_eq!(
                 &text[from..to],
-                own,
-                "the receipt lists the run of {name} in another text than its writer gives it"
+                written,
+                "the row {row} lists the run of the completed case {name} in another text than \
+                 its writer gives it"
             );
             cuts.push((from, to, String::new()));
             taken += 1;
@@ -2095,8 +2149,9 @@ impl Completed<'_> {
     ///   entry alone, and the separator that stays in the listing gives the removed one's.
     /// - A made case's name in the `executed` of a receipt that holds its `executions` as well,
     ///   with one separator, and that many from the `executions`. [`Completed::places`] asserts
-    ///   the name's place by value, the cut by text against the writer's, and the count by text
-    ///   before it lowers it.
+    ///   by value that exactly one decoded item of the list is the name and that it stands in
+    ///   its place, takes the cut from that item's own range, asserts the cut by text against
+    ///   the writer's, and asserts the count by text before it lowers it.
     /// - In a shard manifest's entry that holds the digest of the completed shard's logs, the
     ///   digest and the count, in whose place it puts those of the shard as given.
     ///   [`Completed::shard`] asserts both by text before it changes them.
