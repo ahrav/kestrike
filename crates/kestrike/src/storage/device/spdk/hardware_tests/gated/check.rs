@@ -29,7 +29,7 @@ use super::super::cell::inputs::{Base, Reader};
 use super::super::cell::measure::{clock_us, tagged};
 use super::super::cell::state;
 use super::super::cell::tools::Printed;
-use super::commands::{named, usage, written};
+use super::commands::{judging, usage, written};
 use super::hold::Armed;
 use super::instant::Instant;
 use super::reading::{self, Start, UNREAD};
@@ -45,9 +45,11 @@ pub(crate) fn check_command(var: Var<'_>) -> i32 {
 }
 
 /// `check_by` runs the cell's check `cell` with a buffer as its writer and prints the gated result to `out`.
-/// It returns 2, with `cell` not run, for a word the writes record's reader refuses for this kind ([`named`]):
+/// It returns 2, with `cell` not run, for a word the check's reader of the instant refuses for this kind
+/// ([`judging`]):
 /// an arm's word that is neither of the two and, under the event arm, an instant's word that neither reader
-/// takes or that names no point of the kind. Under the control arm that reader reads no instant's word, so a
+/// takes, one that names no point of the kind, and a word of a crash's instant, which names no state for an
+/// event check to judge by. Under the control arm that reader reads no instant's word, so a
 /// word that ends a gated start there, by the crash's reader, ends no check. It returns the status of
 /// `cell` where that is not 0, with nothing printed; and behind a status of 0 what [`judged`] returns. Under an
 /// instant it holds the state directory of `owner` from ahead of `cell` to the end of its judgment
@@ -58,7 +60,7 @@ pub(crate) fn check_by(
     cell: impl FnOnce(&mut Vec<u8>) -> i32,
     out: &mut impl Write,
 ) -> i32 {
-    let instant = match named(var) {
+    let instant = match judging(var) {
         Ok(instant) => instant,
         Err(why) => return usage(&why),
     };

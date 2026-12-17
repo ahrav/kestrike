@@ -132,6 +132,49 @@ fn the_case_prints_one_result_the_cell_s_clock_and_the_report_s_line_or_nothing(
     assert_eq!(refused, "standard output: BrokenPipe");
 }
 
+/// A gated check reads no crash. Under the event arm, set or by default, it judges the reading of a cycle
+/// that holds a state of the write path, and a word of a crash's instant names none: the check exits 2 with
+/// the cell's check not run and nothing printed. Read as no instant, the word would leave the check with no
+/// hold and no reading, and the cell's passing result would stand as an event check's verdict. Under the
+/// control arm the case reads no instant's word: it runs the cell's check and prints the cell's verdict.
+#[test]
+fn an_event_check_refuses_a_word_of_a_crash_s_instant_and_a_control_check_reads_none() {
+    let whole = printed_by(&[&cell(true, "Warm").to_string()], &["{}"]);
+    let crashes = [
+        "payload-write-outstanding",
+        "suffix-write-outstanding",
+        "streaming",
+    ];
+    for word in crashes {
+        let crash = super::instants::Instant::parse(word);
+        assert!(crash.is_some(), "{word}: a crash's instant");
+        for (arm, exit, ran) in [(None, 2, 0), (Some("event"), 2, 0), (Some("control"), 0, 1)] {
+            let var = |name: &str| match name {
+                "KESTRIKE_CELL_INSTANT" => Some(OsString::from(word)),
+                "KESTRIKE_CELL_ARM" => arm.map(OsString::from),
+                _ => None,
+            };
+            let runs = Cell::new(0);
+            let cell = |printed: &mut Vec<u8>| {
+                runs.set(runs.get() + 1);
+                printed.extend_from_slice(&whole);
+                0
+            };
+            let mut out = Vec::new();
+            let ended = check_by(&var, own_euid(), cell, &mut out);
+            assert_eq!(
+                (ended, runs.get()),
+                (exit, ran),
+                "{word} under the arm {arm:?}: the exit and the runs of the cell's check"
+            );
+            let text = String::from_utf8(out).unwrap();
+            let passed = text.contains("\"ok\":true") && text.contains("\"reason_code\":\"Warm\"");
+            assert_eq!(passed, exit == 0, "{word} under {arm:?}: {text}");
+            assert_eq!(text.is_empty(), exit == 2, "{word} under {arm:?}: {text}");
+        }
+    }
+}
+
 /// The case runs the cell's check once, behind its own reading of the two words, and prints only behind a
 /// status of 0. An arm's or an instant's word the gated start refuses exits 2 with the cell's check not run. A
 /// status other than 0 passes through and prints no line, whatever the cell's check wrote. Behind a status of 0

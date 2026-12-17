@@ -132,7 +132,7 @@ the cache's own owner.
 | Variable | Value |
 | --- | --- |
 | `KESTRIKE_CELL_ARM` | `event`, or unset: the gated `start` and its owner read `KESTRIKE_CELL_INSTANT` for a state of the write path. `control`: they read no such state, whatever that word holds, and the tenure runs unrecorded. The arm is the writes record's alone: the crash exercise's reader knows none, so a crash's instant arms its hold under either arm, and a word of neither list exits 2 under either. |
-| `KESTRIKE_CELL_INSTANT` | unset, or one of the nine names below. An empty word and a word of a crash's instant (`payload-write-outstanding`, `suffix-write-outstanding`, `streaming`; the crash exercise's reader in `instants.rs` takes them) name no state of the write path. Of the near pair, `suffix-write` is a state of the write path, read under the event arm alone, and `suffix-write-outstanding` is a crash's instant, read under either arm. Another word exits 2 through one refusal: at the `start` and the owner under either arm, with the crash reader's line, `KESTRIKE_CELL_INSTANT: it admits one of payload-write-outstanding, suffix-write-outstanding, streaming`, and the gated module's text of the two words beside it, which lists the nine; at the `check`, which calls the reader of the nine alone, under `event`, with that text. |
+| `KESTRIKE_CELL_INSTANT` | unset, or one of the nine names below. An empty word and a word of a crash's instant (`payload-write-outstanding`, `suffix-write-outstanding`, `streaming`; the crash exercise's reader in `instants.rs` takes them) name no state of the write path. Of the near pair, `suffix-write` is a state of the write path, read under the event arm alone, and `suffix-write-outstanding` is a crash's instant, read under either arm. Another word exits 2 through one refusal: at the `start` and the owner under either arm, with the crash reader's line, `KESTRIKE_CELL_INSTANT: it admits one of payload-write-outstanding, suffix-write-outstanding, streaming`, and the gated module's text of the two words beside it, which lists the nine; at the `check`, which calls the reader of the nine alone, under `event`, with that text. The `check` reads no crash: under `event` it also exits 2, with that text, for a word of a crash's instant, which names no state for it to judge by; a crash exercise's `check` runs with the word unset, or under `control`. |
 
 The nine names are `activation-write`, `root-slot-write`, `root-slot-landed`, `segment-write`, `segment-landed`,
 `header-write`, `header-landed`, `suffix-write` and `suffix-landed`. `root-slot-landed` names the completion of a
@@ -474,8 +474,11 @@ The case runs the cell's own check and prints:
 
 A status other than 0 of the cell's check passes through, and the case then prints no line. The case reads
 the two words as the writes record's reader does: an arm's word that is neither `event` nor `control` exits 2
-ahead of the cell's check, and so does, under the event arm, an instant's word that neither reader takes and
-`root-slot-landed`. Under `control` the case reads no instant's word, so a word that ends a gated `start`
+ahead of the cell's check, and so does, under the event arm, an instant's word that neither reader takes,
+`root-slot-landed`, and a word of a crash's instant. The check under `event` judges the reading of a cycle
+that holds a state of the write path; a crash's instant names none, and read as no instant it would leave
+the check with no hold and no reading, the cell's pass standing as an event check's verdict. Under `control`
+the case reads no instant's word, so a word that ends a gated `start`
 there, by the crash's reader, which knows no arm, ends no `check`. A `cell-writes` of another instant
 than the check's word, which a `start` under that word refuses with 2, is judged here: it reads
 `check:reading`. Behind a status of 0 of the cell's check the case itself exits 1, with the reason told:

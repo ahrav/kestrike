@@ -13,6 +13,10 @@
 //!   one of the two readers and hands its unit that reader's settings alone, and a word that neither takes is
 //!   refused once, by the crash's reader, which both commands call first, with this module's text beside its
 //!   line ([`beside`]).
+//! - NO-CRASH-AT-CHECK: A gated check reads the instant's word through this module's reader alone, and reads
+//!   no crash. Under the event arm it judges the reading of a cycle that holds a state of the write path, so
+//!   it refuses a word of a crash's instant ([`Word::Crash`]): read as no instant, the word would leave the
+//!   check with no hold and no reading, and the cell's pass would stand as an event check's verdict.
 
 use std::ffi::OsString;
 
@@ -35,7 +39,10 @@ The gated start and its owner also read:
                              exits 2, and so does root-slot-landed on the network-disk kind; an empty word and a
                              word of a crash's instant (payload-write-outstanding, suffix-write-outstanding,
                              streaming) name no state here. suffix-write is a state of the write path, read under
-                             the event arm alone; suffix-write-outstanding is a crash's instant, read under either
+                             the event arm alone; suffix-write-outstanding is a crash's instant, read under either.
+                             The gated check reads the same two words and no crash: under event it exits 2 for a
+                             word of a crash's instant, since it then judges a state's reading and takes no pass
+                             on such a word; a crash exercise's check runs with the word unset, or under control
 With an instant, the cycle's first tenure writes cell-writes in the state directory: a header line, then a
 line behind each driver's attach that states the persistence profile the cache derived for it, a
 synced line ahead of each write it passes to the device and of each write completion it hands to the cache, a
@@ -114,27 +121,55 @@ pub(crate) fn refused(rule: &str) -> String {
     format!("{}: {rule}\n{WORDS}", Reader::name(INSTANT))
 }
 
+/// What the instant's word names to the writes record's reader.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Word {
+    /// No state: the control arm, an unset word or an empty one.
+    Unset,
+    /// A word of a crash's instant ([`super::instants::Instant`]), under the event arm: no state either. A
+    /// start and an owner route it to the crash's reader; a check, which reads no crash, refuses it.
+    Crash,
+    /// One of the nine named states.
+    State(Instant),
+}
+
 /// `named` reads the instant the command's words name: `None` under the control arm, where the instant's word is
 /// unset or empty, and where it is a word of a crash's instant ([`super::instants::Instant`]).
 ///
 /// # Errors
 ///
+/// As [`worded`].
+pub(crate) fn named(var: Var<'_>) -> Result<Option<Instant>, String> {
+    worded(var).map(|word| match word {
+        Word::State(instant) => Some(instant),
+        Word::Unset | Word::Crash => None,
+    })
+}
+
+/// `worded` reads what the instant's word names to the writes record's reader, with one read of each of the
+/// two variables.
+///
+/// # Errors
+///
 /// The arm's name for a word that is neither `event` nor `control`, and [`refused`] for an instant's word outside
 /// the nine names and a crash's three, or one that is not UTF-8.
-pub(crate) fn named(var: Var<'_>) -> Result<Option<Instant>, String> {
+pub(crate) fn worded(var: Var<'_>) -> Result<Word, String> {
     let reader = Reader(var);
     let arm = Arm::parse(reader.set(ARM)?.as_deref()).ok_or_else(|| Reader::name(ARM))?;
     if arm == Arm::Control {
-        return Ok(None);
+        return Ok(Word::Unset);
     }
     let rule = "one of the nine named states";
     let Some(word) = reader.set(INSTANT).map_err(|_| refused(rule))? else {
-        return Ok(None);
+        return Ok(Word::Unset);
     };
-    if word.is_empty() || super::instants::Instant::parse(&word).is_some() {
-        return Ok(None);
+    if word.is_empty() {
+        return Ok(Word::Unset);
     }
-    Instant::parse(&word).map(Some).ok_or_else(|| refused(rule))
+    if super::instants::Instant::parse(&word).is_some() {
+        return Ok(Word::Crash);
+    }
+    (Instant::parse(&word).map(Word::State)).ok_or_else(|| refused(rule))
 }
 
 /// `crash_words` is `var` as the crash's reader takes it ([`super::instants::Given::read`]): the instant's
