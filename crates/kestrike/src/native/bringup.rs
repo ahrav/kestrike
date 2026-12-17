@@ -839,7 +839,10 @@ impl<P: Platform> Stages<P> for Native {
 /// stays started, so a later start in the process then returns
 /// [`StartError::Second`]. An unwind ahead of the environment's stage
 /// keeps the start's reservation, so a later start returns that error
-/// behind it as well. A caller's
+/// behind it as well. So does a return that keeps a mapping with the
+/// reservation unspent: a failed arena stage whose rollback's unmap the
+/// kernel refused, and a refused environment configuration behind which
+/// the arena's release held. A caller's
 /// stop or detach that unwinds ends the release there: the stages ahead of
 /// it ran, and no later stage runs. A caller that outlives an unwind keeps
 /// the lock, which it owns outside the frames the unwind drops, for the
@@ -906,24 +909,31 @@ where
     if let Err(error) = stages.current(mappings) {
         return unstarted(StartError::Inventory(error));
     }
-    // The slot gives the process's one start back where it drops unspent: at each return ahead of the environment's stage, and behind the arena's release where that stage refused its configuration.
+    // The slot keeps the process's one start, and gives it back only where this start returns with nothing mapped: at each return ahead of the arena's stage, at a failed arena stage whose rollback unmapped, and behind an arena's release that ran to its end where the environment's stage refused its configuration.
     let Some(reservation) = stages.reserve() else {
         return unstarted(StartError::Second);
     };
     let mut reservation = Slot(Some(reservation));
     let Some(core) = stages.core() else {
+        reservation.give_back();
         return unstarted(StartError::Core);
     };
     let validated = match config.arena.validate() {
         Ok(validated) => validated,
-        Err(error) => return unstarted(StartError::Config(error)),
+        Err(error) => {
+            reservation.give_back();
+            return unstarted(StartError::Config(error));
+        }
     };
     let arena = match stages.arena(&validated, platform, budget) {
         Ok(arena) => arena,
         Err(failure) => {
-            // A rollback whose unmap the kernel refused keeps its mapping, which nothing retries.
+            // A rollback whose unmap the kernel refused keeps its mapping, which nothing retries, and the start keeps its reservation beside it.
             let release = match failure.retained {
-                None => Ok(ReleaseReport::default()),
+                None => {
+                    reservation.give_back();
+                    Ok(ReleaseReport::default())
+                }
                 Some(mapping) => Err(Held {
                     stage: ReleaseStage::ArenaRelease,
                     cause: Cause::Mapping(mapping),
@@ -971,8 +981,10 @@ where
             ran: start.ran,
         }),
     };
-    // A reservation the environment's stage left unspent clears the process's latch here, behind the arena's release.
-    drop(reservation);
+    // A reservation the environment's stage left unspent clears the process's latch here, behind an arena's release that ran to its end. Behind a held release the arena can stay mapped, and the reservation stays with it.
+    if release.is_ok() {
+        reservation.give_back();
+    }
     Ended { body, release }
 }
 
@@ -980,20 +992,26 @@ where
 type Refused<E> = (ReleaseStage, Cause<E>);
 
 /// The start's reservation of the process's one environment, in the slot
-/// the environment's stage takes it out of. Dropped by a return, a
-/// reservation still in the slot clears the process's latch. Dropped by an
-/// unwind, it is kept, wherever the unwind began, so the process stays
-/// latched: an unwind behind the arena's stage leaks the start's arena
-/// mapped, and no later start is admitted beside that mapping; an unwind
-/// ahead of it leaves nothing mapped and the process latched all the same.
+/// the environment's stage takes it out of. A reservation still in the
+/// slot is kept wherever the slot drops, by a return or by an unwind, so
+/// the process stays latched: a start that ends with its arena mapped, or
+/// with a mapping its rollback kept, admits no later start beside that
+/// mapping. [`Slot::give_back`] alone clears the latch, and the start
+/// calls it only on a return that left nothing mapped.
 struct Slot(Option<Reservation<'static>>);
+
+impl Slot {
+    /// Gives a reservation still in the slot back, which clears the
+    /// process's latch.
+    fn give_back(mut self) {
+        drop(self.0.take());
+    }
+}
 
 impl Drop for Slot {
     fn drop(&mut self) {
-        if std::thread::panicking() {
-            // A forgotten reservation never clears the latch.
-            std::mem::forget(self.0.take());
-        }
+        // A forgotten reservation never clears the latch.
+        std::mem::forget(self.0.take());
     }
 }
 

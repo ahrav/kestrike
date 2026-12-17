@@ -151,6 +151,8 @@ pub(super) enum Plant {
     KeptAttach,
     /// The environment stage refuses its configuration, which leaves the start's reservation unspent.
     Unconfigured,
+    /// The environment stage refuses its configuration, and the kernel then refuses the unmap of the arena's release.
+    UnconfiguredUnmappable,
     /// The caller's hook behind the arena's stage unwinds.
     HookUnwinds,
 }
@@ -355,7 +357,9 @@ impl Stages<TestPlatform> for Scripted {
             }
             return BufferArena::initialize(config, platform, budget);
         }
-        if self.script.plants(Plant::Unmappable) {
+        if self.script.plants(Plant::Unmappable)
+            || self.script.plants(Plant::UnconfiguredUnmappable)
+        {
             platform.fail_at(Fail {
                 op: Op::Unmap,
                 ordinal: 1,
@@ -377,7 +381,12 @@ impl Stages<TestPlatform> for Scripted {
         assert_eq!(config.hugepage_dir, self::config().hugepage_dir);
         assert_eq!(config.allowed, allowed_devices(&mappings(false)));
         let refused = self.script.up(Stage::Environment);
-        if refused && self.script.plants(Plant::Unconfigured) {
+        let unconfigured = [Plant::Unconfigured, Plant::UnconfiguredUnmappable];
+        if refused
+            && unconfigured
+                .into_iter()
+                .any(|plant| self.script.plants(plant))
+        {
             // A refused configuration leaves the reservation in the start's slot.
             return Err(EnvError::Config);
         }
@@ -1756,7 +1765,12 @@ fn a_failed_start_whose_release_is_refused_returns_its_error_and_the_held_outcom
 
 /// A mapping the kernel keeps holds the release at the arena, whose stage
 /// it is: on a stop, behind every other stage; on a start whose arena stage
-/// failed and whose rollback the kernel refused, with nothing run.
+/// failed and whose rollback the kernel refused, with nothing run; and on a
+/// start whose environment stage refused its configuration and whose arena
+/// the kernel then would not unmap. A start that returns beside a mapping
+/// it kept and holds its reservation still keeps the reservation: the
+/// process stays latched, and a later start is refused as a second one
+/// and calls no stage.
 #[cfg_attr(
     miri,
     ignore = "the packet layout comes from a native size computation"
@@ -1792,25 +1806,50 @@ fn a_mapping_the_kernel_keeps_holds_the_release_at_the_arena() {
 
     let mut process = Process::new();
     let (ended, log) = process.served(Some(Stage::Arena), Some(Plant::KeptMapping));
-    let kept = kept(&process);
+    let rolled = kept(&process);
     let failure = ArenaFailure {
         error: InitError::Os {
             phase: InitPhase::Populate,
             region: Region::Buffers,
             code: OsCode(libc::EIO),
         },
-        retained: Some(kept),
+        retained: Some(rolled),
     };
     assert_eq!(ended.body, Err(StartError::Arena(failure)));
     let held = Held {
         stage: arena,
-        cause: Cause::Mapping(kept),
+        cause: Cause::Mapping(rolled),
         ran: Vec::new(),
     };
     assert_eq!(ended.release, Err(held));
     assert_eq!(log, [Step::Up(Stage::Arena)]);
-    assert!(!process.latched(), "the environment stays unspent");
     assert_eq!(process.supervisor.requests(), 0);
+    let second = |process: &Process, what: &str| {
+        assert!(process.latched(), "{what}: the reservation stays");
+        let (later, log) = process.beside().served(None, None);
+        assert_eq!(later.body, Err(StartError::Second), "{what}");
+        assert_eq!(log, [], "{what}: a start beside the mapping calls no stage");
+    };
+    second(&process, "a rollback that kept its mapping");
+
+    // The environment's stage refuses its configuration, which leaves the reservation in the start's slot, and the arena's release then keeps its mapping.
+    let mut process = Process::new();
+    let plant = Some(Plant::UnconfiguredUnmappable);
+    let (ended, log) = process.served(Some(Stage::Environment), plant);
+    let refused = StartError::Environment(EnvError::Config);
+    assert_eq!(ended.body, Err(refused));
+    let held = Held {
+        stage: arena,
+        cause: Cause::Mapping(kept(&process)),
+        ran: Vec::new(),
+    };
+    assert_eq!(ended.release, Err(held));
+    assert_eq!(ups(&log), UP[..2]);
+    assert_eq!(downs(&log), [arena]);
+    second(
+        &process,
+        "a refused configuration whose arena stayed mapped",
+    );
 }
 
 /// A body that unwinds runs no release stage: the caller's stage gets
