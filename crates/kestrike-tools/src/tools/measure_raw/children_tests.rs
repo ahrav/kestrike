@@ -63,15 +63,34 @@ fn later() -> Instant {
 
 const HANG: Duration = Duration::from_secs(60);
 const STILL_OUT: &str = "the thread of a start the command left still runs ";
+const CUT: &str = "the start of the supervisor of own did not return ahead of signal 15";
+
+fn far() -> Instant {
+    Instant::now() + HANG * 3
+}
 
 fn released(gate: &mpsc::Receiver<()>) -> io::Result<()> {
     match gate.recv_timeout(HANG) {
-        Err(mpsc::RecvTimeoutError::Disconnected) => Ok(()),
-        Ok(()) | Err(mpsc::RecvTimeoutError::Timeout) => Err(io::Error::new(
+        Ok(()) => Ok(()),
+        Err(mpsc::RecvTimeoutError::Disconnected) => Err(io::Error::new(
+            io::ErrorKind::ConnectionAborted,
+            "the case ended ahead of the start's release",
+        )),
+        Err(mpsc::RecvTimeoutError::Timeout) => Err(io::Error::new(
             io::ErrorKind::TimedOut,
             "the case did not release the start",
         )),
     }
+}
+
+#[test]
+fn a_gate_opens_at_its_message_and_refuses_a_start_whose_case_dropped_it() {
+    let (release, gate) = mpsc::channel::<()>();
+    release.send(()).expect("the gate stands");
+    assert!(released(&gate).is_ok());
+    drop(release);
+    let refused = released(&gate).expect_err("no case holds the gate");
+    assert_eq!(refused.kind(), io::ErrorKind::ConnectionAborted);
 }
 
 #[test]
@@ -254,7 +273,7 @@ fn a_start_that_passes_its_bound_is_left_on_its_thread_which_stops_the_child_it_
          still hands back"
     );
     assert!(starts.out(), "the left start runs on its thread");
-    drop(release);
+    let _ = release.send(());
     let reaped = || {
         let id = made.load(Ordering::Acquire);
         let gone = id != 0 && process::held(id).expect("the kernel answers") == Held::Gone;
@@ -321,7 +340,7 @@ fn a_left_start_s_thread_stops_by_its_id_a_supervisor_with_no_process_descriptor
             panic!("{row}: a start behind its bound is refused");
         };
         assert!(starts.out(), "{row}: {reason}");
-        drop(release);
+        let _ = release.send(());
         settled(&starts);
         let id = made.load(Ordering::Acquire);
         assert_ne!(id, 0, "{row}: the start handed back a child");
@@ -383,7 +402,7 @@ fn the_reason_of_a_late_stop_that_fails_is_read_once_behind_the_end_of_its_threa
         Vec::<String>::new(),
         "a thread that still runs gives no reason"
     );
-    drop(release);
+    let _ = release.send(());
     settled(&starts);
     assert_eq!(
         starts.unstopped(),
@@ -441,15 +460,12 @@ fn a_start_is_cut_by_a_recorded_signal_and_one_inside_its_bound_hands_its_child_
         Err(io::Error::from_raw_os_error(libc::ENOENT))
     };
     let starts = Starts::default();
-    let Err(reason) = launched(slow, "own", later(), &interrupt, &PATIENT, &starts) else {
+    let Err(reason) = launched(slow, "own", far(), &interrupt, &PATIENT, &starts) else {
         panic!("a start behind a recorded signal is refused");
     };
-    assert!(
-        reason.starts_with("the start of the supervisor of own did not return ahead of signal 15"),
-        "{reason}"
-    );
+    assert!(reason.starts_with(CUT), "{reason}");
     assert!(starts.out(), "the thread of the cut start still runs");
-    drop(release);
+    let _ = release.send(());
     let ended = || Ok((!starts.out()).then_some(()));
     let ended = process::polled(Duration::from_secs(60), POLL, &|| false, ended);
     assert_eq!(
@@ -493,9 +509,10 @@ fn the_last_wait_calls_no_wait_while_a_left_start_s_thread_runs_and_refuses_one_
         released(&gate)?;
         Err(io::Error::from_raw_os_error(libc::ENOENT))
     };
-    let Err(_) = launched(start, "own", later(), &interrupt, &PATIENT, &starts) else {
+    let Err(reason) = launched(start, "own", far(), &interrupt, &PATIENT, &starts) else {
         panic!("a start behind a recorded signal is refused");
     };
+    assert!(reason.starts_with(CUT), "{reason}");
     let calls = std::cell::Cell::new(0_u32);
     let mut waits = [Wait::Running, Wait::Reaped, Wait::Childless].into_iter();
     let mut wait = || {
@@ -524,7 +541,7 @@ fn the_last_wait_calls_no_wait_while_a_left_start_s_thread_runs_and_refuses_one_
     );
     assert!(begun.elapsed() >= grace, "{:?}", begun.elapsed());
 
-    drop(release);
+    let _ = release.send(());
     let alone = reaped_to(
         later(),
         &Interrupt::new(),
@@ -557,13 +574,10 @@ fn the_last_wait_runs_no_wait_until_a_left_start_s_thread_has_stopped_the_child_
         seen.store(child.id(), Ordering::Release);
         Ok(child)
     };
-    let Err(reason) = launched(start, "own", later(), &interrupt, &PATIENT, &starts) else {
+    let Err(reason) = launched(start, "own", far(), &interrupt, &PATIENT, &starts) else {
         panic!("a start behind a recorded signal is refused");
     };
-    assert!(
-        reason.starts_with("the start of the supervisor of own did not return ahead of signal 15"),
-        "{reason}"
-    );
+    assert!(reason.starts_with(CUT), "{reason}");
     let mut wait = || {
         let id = made.load(Ordering::Acquire);
         assert_ne!(
@@ -587,7 +601,7 @@ fn the_last_wait_runs_no_wait_until_a_left_start_s_thread_has_stopped_the_child_
     )
     .expect_err("the start is out at the bound");
     assert!(out.starts_with(STILL_OUT), "{out}");
-    drop(release);
+    let _ = release.send(());
     let alone = reaped_to(
         later(),
         &Interrupt::new(),
@@ -605,18 +619,35 @@ fn the_thread_of_a_left_start_is_the_one_waiter_of_the_child_it_hands_back() {
     let seen = Arc::clone(&made);
     let (release, gate) = mpsc::channel::<()>();
     let start = move || {
-        let child = Command::new("true").stdin(Stdio::null()).spawn()?;
+        let mut child = Command::new("true").stdin(Stdio::null()).spawn()?;
         seen.store(child.id(), Ordering::Release);
         let ended = || Ok(matches!(process::held(child.id())?, Held::Ended(_)).then_some(()));
-        process::polled(Duration::from_secs(30), POLL, &|| false, ended)?;
-        released(&gate)?;
+        let ended = process::polled(Duration::from_secs(30), POLL, &|| false, ended);
+        if let Err(error) = ended.and_then(|_| released(&gate)) {
+            let _ = child.kill();
+            let _ = child.wait();
+            return Err(error);
+        }
         Ok(child)
     };
     let Err(reason) = launched(start, "own", soon(), &Interrupt::new(), &PATIENT, &starts) else {
         panic!("a start behind its bound is refused");
     };
     assert!(starts.out(), "{reason}");
+    let zombie = || {
+        let id = made.load(Ordering::Acquire);
+        let ended = id != 0 && matches!(process::held(id)?, Held::Ended(_));
+        Ok(ended.then_some(()))
+    };
+    let zombie = process::polled(Duration::from_secs(60), POLL, &|| false, zombie);
+    assert_eq!(
+        zombie.expect("the poll runs"),
+        Some(()),
+        "the child of the held start ended and stays unreaped"
+    );
+    let calls = std::cell::Cell::new(0_u32);
     let mut wait = || {
+        calls.set(calls.get() + 1);
         let id = libc::pid_t::try_from(made.load(Ordering::Acquire)).expect("an id");
         let mut status: libc::c_int = 0;
         // SAFETY: `status` is a live `c_int` that `waitpid` writes for the child it reaps.
@@ -635,7 +666,8 @@ fn the_thread_of_a_left_start_is_the_one_waiter_of_the_child_it_hands_back() {
     )
     .expect_err("the start is out at the bound");
     assert!(out.starts_with(STILL_OUT), "{out}");
-    drop(release);
+    assert_eq!(calls.get(), 0, "a wait ran with the start out");
+    let _ = release.send(());
     let alone = reaped_to(
         later(),
         &Interrupt::new(),
