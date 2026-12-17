@@ -1802,6 +1802,106 @@ fn a_suffix_hold_waits_while_the_sealed_block_is_queued_beside_another_metadata_
     );
 }
 
+/// The two held instants at their bounds. A payload write that failed has ended: the hold counts it among the
+/// writes that are done. A metadata command outstanding below a journal whose persisted prefix stands at its
+/// head is no write of a journal block: the suffix's hold waits for a block above the prefix.
+#[test]
+fn a_failed_payload_write_is_none_outstanding_and_a_suffix_hold_waits_for_a_block_above_the_persisted_prefix()
+ {
+    use crate::storage::recovery::delta::Record as Change;
+    use crate::storage::recovery::delta_tests::wide;
+    use crate::storage::recovery::suffix_tests::take;
+    let armed = Counts {
+        taken: 1,
+        acked: 1,
+        flight: None,
+    };
+    let run = |instant: Instant, reports: [VolumeReport; 2], written: bool| {
+        let setup = owner_setup();
+        let (dir, base) = (setup.state.clone(), based(&setup.state));
+        let storage = crate::storage::owner_fixture::storage(8);
+        let words = storage.with_suffix(|log| {
+            let opened = opened(log);
+            (opened, log.durable(), log.head(), log.pending())
+        });
+        assert_eq!(
+            words.ok(),
+            Some((true, 0, 0, false)),
+            "the journal holds no block: its persisted prefix stands at its head"
+        );
+        let parks = Rc::new(Cell::new(0));
+        let parking = Rc::clone(&parks);
+        let park = Box::new(move || parking.set(parking.get() + 1));
+        let watch = Watch::of(&dir, &base, (1, 2), Some(instant), park).unwrap();
+        let _watching = watching(watch);
+        let tenure = Handed {
+            storage: &storage,
+            dir: &dir,
+            of: (1, (7 << 32) + 1),
+            published: Cell::new(0),
+        };
+        let [ended, outstanding] = reports;
+        tenure.turn(ASK_PERIOD_US, armed, ended);
+        let waited = (parks.get(), tenure.published.get(), tenure.record());
+        if written {
+            let taken = storage.with_suffix(|log| {
+                log.append(1, &Change::Insert(wide(0, 0, 1))).unwrap();
+                log.seal_cut();
+                (take(log).map(|(lsn, _)| lsn), log.durable(), log.head())
+            });
+            assert_eq!(
+                taken.ok(),
+                Some((Some(0), 0, 1)),
+                "a block above the persisted prefix, with its write issued"
+            );
+        }
+        tenure.turn(ASK_PERIOD_US + 1, armed, outstanding);
+        (waited, parks.get(), tenure.record())
+    };
+    let failed = VolumeReport {
+        writes_submitted: 1,
+        writes_failed: 1,
+        ..VolumeReport::default()
+    };
+    let pending = VolumeReport {
+        writes_submitted: 2,
+        writes_failed: 1,
+        ..VolumeReport::default()
+    };
+    let (waited, parks, hold) = run(Instant::PayloadWrite, [failed, pending], false);
+    assert_eq!(
+        waited,
+        (0, 0, None),
+        "one payload write submitted and failed: none is outstanding, and the owner serves on"
+    );
+    let hold = hold.expect("the record of the hold behind the second write");
+    assert_eq!(
+        (
+            parks,
+            hold.instant.as_str(),
+            hold.outstanding.payload_writes
+        ),
+        (1, Instant::PayloadWrite.word(), 1),
+        "a second write neither done nor failed parks the owner, and the record counts it alone"
+    );
+    let command = VolumeReport {
+        metadata_submitted: 1,
+        ..VolumeReport::default()
+    };
+    let (waited, parks, hold) = run(Instant::SuffixWrite, [command, command], true);
+    assert_eq!(
+        waited,
+        (0, 0, None),
+        "a metadata command outstanding while the persisted prefix stands at the head parks no owner"
+    );
+    let hold = hold.expect("the record of the hold behind the block's write");
+    assert_eq!(
+        (parks, hold.journal.persisted, hold.journal.head),
+        (1, 0, 1),
+        "the same count of metadata commands parks once a block stands above the prefix: {hold:?}"
+    );
+}
+
 #[test]
 fn a_tenure_behind_an_earlier_start_counts_the_recorded_ranges_under_its_own_resident_slots() {
     use crate::storage::owner_fixture::{Device, arena, invalidate, publish, storage_filling};

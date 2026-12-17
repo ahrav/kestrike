@@ -5268,6 +5268,223 @@ fn a_streaming_fill_publishes_no_ask_behind_an_acknowledgment_under_another_sess
     }
 }
 
+/// Beside `streaming` the fill relays the record that answers its own ask. The owner here has answered three
+/// asks of an earlier command, and the record that stands answers the first of them under the open's session.
+/// In the stale arm that command's ask is gone, so the fill's ask takes number 2, which the owner has passed and
+/// does not answer: the record that stands answers another ask, and the fill relays nothing.
+#[test]
+fn a_streaming_fill_relays_the_answer_to_its_own_ask_and_no_record_that_answers_another() {
+    for stale in [true, false] {
+        let given = Given {
+            instant: Some(Instant::Streaming),
+            rounds: 1,
+            pace_ms: 1,
+        };
+        let cycle = Cycle::new();
+        let (exercise, dir) = (&cycle.exercise, cycle.dir());
+        let arena = shape().arena(TestPlatform::heap(4096));
+        let (mut rig, _) = rig(&arena);
+        let mut doubled = Doubled::new();
+        let (_, (exit, out, asked), _) =
+            tenure(&cycle, (&mut rig, &mut doubled), (1, &given), |kill| {
+                let answered = |number: u64| {
+                    let begun = Reading::now();
+                    loop {
+                        match Record::read(dir, &exercise.base, 1).unwrap() {
+                            Some(record) if record.ask == Some(number) => return record,
+                            _ => assert!(begun.elapsed() < SPAN, "ask {number} has no answer"),
+                        }
+                        std::thread::sleep(Duration::from_millis(1));
+                    }
+                };
+                let mut first = None;
+                for number in 1..=3 {
+                    assert_eq!(super::instants::ask(dir, &exercise.base, 1), Ok(number));
+                    let record = answered(number);
+                    first.get_or_insert(record);
+                }
+                let first = first.expect("the answer to the first ask");
+                assert_eq!(first.session, connected(exercise));
+                if stale {
+                    let name = record_name("instant", 1);
+                    state::publish(dir, &name, line(&first).as_bytes()).unwrap();
+                    std::fs::remove_file(dir.join(record_name("ask", 1))).unwrap();
+                }
+                let mut now = 0;
+                let mut stepped = || {
+                    now += 200_000_000;
+                    Some(now)
+                };
+                let clock: &mut dyn FnMut() -> Option<u64> = match stale {
+                    true => &mut stepped,
+                    false => &mut clock_us,
+                };
+                let mut out = Vec::new();
+                let timing: Timing<'_> = (clock, &mut |pace| std::thread::sleep(pace));
+                let exit = filling(
+                    exercise,
+                    own_euid(),
+                    &given,
+                    commands::remote,
+                    timing,
+                    &mut out,
+                );
+                let asked = state::read(dir, &record_name("ask", 1)).unwrap();
+                kill.store(true, Ordering::Release);
+                (exit, String::from_utf8(out).unwrap(), asked)
+            });
+        let sent = cycle.acts.steps().count() as u64 + refilled(&cycle.acts);
+        assert_eq!(
+            cycle.ledger().lines.len() as u64,
+            sent,
+            "stale {stale}: the fill published its ask and sent its pattern and its stream whole"
+        );
+        let asked = asked.expect("the fill's ask");
+        if stale {
+            assert!(asked.contains("\"ask\":2"), "the fill's own ask: {asked}");
+            assert_eq!(
+                (exit, out.as_str()),
+                (1, ""),
+                "the record that stands answers ask 1 and the fill asked as ask 2: nothing is relayed, and \
+                 the fill that sent every act with no record of its instant exits 1"
+            );
+            continue;
+        }
+        assert!(asked.contains("\"ask\":4"), "the fill's own ask: {asked}");
+        let relayed = tagged(&out, "HELD").expect("the relayed record");
+        assert_eq!(
+            (
+                exit,
+                &relayed["ask"],
+                out.ends_with("\nINSTANT streaming\n")
+            ),
+            (0, &json!(4), true),
+            "the owner answers the fill's ask 4, and that answer is the record relayed: {out}"
+        );
+    }
+}
+
+/// A connection that passes each call through and notes, ahead of each call, whether the ask's entry stands.
+struct Asking<'a, C> {
+    call: C,
+    ask: &'a Path,
+    stood: &'a RefCell<Vec<bool>>,
+}
+
+impl<C: Call> Call for Asking<'_, C> {
+    fn call(&mut self, request: Request) -> Result<Reply, String> {
+        self.stood.borrow_mut().push(self.ask.exists());
+        self.call.call(request)
+    }
+}
+
+#[test]
+fn a_streaming_fill_publishes_its_ask_behind_the_acknowledgment_of_half_of_the_first_fills_and_not_ahead_of_it()
+ {
+    let half = usize::try_from(KEYS / 2).unwrap();
+    let given = Given {
+        instant: Some(Instant::Streaming),
+        rounds: 1,
+        pace_ms: 1,
+    };
+    let cycle = Cycle::new();
+    let (exercise, dir) = (&cycle.exercise, cycle.dir());
+    let first: Vec<_> = cycle.acts.steps().take(2 * half).collect();
+    let keys: BTreeSet<u64> = first.iter().map(|act| act.key).collect();
+    assert!(
+        first.iter().all(|act| act.op == Op::Fill) && keys.len() == 2 * half,
+        "the pattern's first acts are the first fill of each key: {first:?}"
+    );
+    let arena = shape().arena(TestPlatform::heap(4096));
+    let (mut rig, _) = rig(&arena);
+    let mut doubled = Doubled::new();
+    let (_, (exit, out, stood), _) =
+        tenure(&cycle, (&mut rig, &mut doubled), (1, &given), |kill| {
+            let (stood, ask) = (RefCell::new(Vec::new()), dir.join(record_name("ask", 1)));
+            let connect = |exercise: &Exercise, acts: &Acts, opening: &Opening| {
+                let call = commands::remote(exercise, acts, opening)?;
+                Ok(Asking {
+                    call,
+                    ask: &ask,
+                    stood: &stood,
+                })
+            };
+            let mut out = Vec::new();
+            let timing: Timing<'_> = (&mut clock_us, &mut |pace| std::thread::sleep(pace));
+            let exit = filling(exercise, own_euid(), &given, connect, timing, &mut out);
+            kill.store(true, Ordering::Release);
+            (exit, String::from_utf8(out).unwrap(), stood.into_inner())
+        });
+    assert_eq!(exit, 0, "{out}");
+    let mut expected = vec![false; half];
+    expected.push(true);
+    assert_eq!(
+        stood[..=half],
+        expected,
+        "no ask stands ahead of each of the first {half} requests, and the ask stands ahead of the next: it \
+         is published behind the acknowledgment of half of the first fills"
+    );
+}
+
+/// A start behind an earlier start of its cycle arms no hold, so a fill that is given a held instant there has
+/// no instant to reach. The earlier start here opened and was killed ahead of any fill, so no pattern record
+/// stands and the refusal is the one of the start's place in the cycle.
+#[test]
+fn a_fill_given_a_held_instant_behind_an_earlier_start_of_its_cycle_exits_2_ahead_of_its_connection()
+ {
+    let given = Given {
+        instant: Some(Instant::PayloadWrite),
+        ..Given::default()
+    };
+    let cycle = Cycle::new();
+    let (exercise, dir) = (&cycle.exercise, cycle.dir());
+    let arena = shape().arena(TestPlatform::heap(4096));
+    let (mut rig, _) = rig(&arena);
+    let mut doubled = Doubled::new();
+    let (first, (), _) = tenure(&cycle, (&mut rig, &mut doubled), (1, &given), |kill| {
+        kill.store(true, Ordering::Release);
+    });
+    assert_eq!(first.open, Opened::Cold, "{first:?}");
+    let second = shape().arena(TestPlatform::heap(4096));
+    let mut rig = rebooted(&rig, &second);
+    let (second, (exit, out, connected), parks) =
+        tenure(&cycle, (&mut rig, &mut doubled), (2, &given), |kill| {
+            let connected = Cell::new(false);
+            let connect = |exercise: &Exercise, acts: &Acts, opening: &Opening| {
+                connected.set(true);
+                commands::remote(exercise, acts, opening)
+            };
+            let mut now = 0;
+            let mut stepped = || {
+                now += 200_000_000;
+                Some(now)
+            };
+            let mut out = Vec::new();
+            let timing: Timing<'_> = (&mut stepped, &mut |pace| std::thread::sleep(pace));
+            let exit = filling(exercise, own_euid(), &given, connect, timing, &mut out);
+            kill.store(true, Ordering::Release);
+            (exit, String::from_utf8(out).unwrap(), connected.get())
+        });
+    assert!(
+        second.open != Opened::Refused && parks == 0,
+        "the owner of start 2 served and held at no instant: {second:?}"
+    );
+    assert_eq!(
+        Armed::read(dir, cycle.base(), 2)
+            .unwrap()
+            .map(|armed| armed.instant),
+        given.instant,
+        "start 2 was given the instant of its cycle"
+    );
+    assert_eq!(
+        (exit, out.as_str(), connected),
+        (2, "", false),
+        "start 2 stands behind start 1 and arms no hold: the fill is refused ahead of its connection"
+    );
+    let ledger = Book::open(dir, &exercise.header()).unwrap();
+    assert!(ledger.is_none(), "the refused fill wrote no ledger");
+}
+
 #[test]
 fn a_stream_sends_no_further_refill_once_the_fill_s_watcher_ended_with_an_error() {
     let given = Given {
@@ -5815,6 +6032,70 @@ fn kill_exits_0_behind_a_signalled_unit_and_a_released_device_and_1_behind_no_re
         (unidentified, asked.get(), out.is_empty()),
         (2, false, true),
         "no identity record and no live unit: the standing stop's exit 2, with no release and no line"
+    );
+}
+
+/// Units whose signal fails: `kill` returns the error of `systemctl kill`, and the unit leaves the listing all the
+/// same, as one that ended by itself beside the signal does.
+struct Unsignalled(Signalled);
+
+impl Units for Unsignalled {
+    fn active(&mut self, prefix: &str, limit_us: u64) -> Result<Vec<Live>, String> {
+        self.0.active(prefix, limit_us)
+    }
+
+    fn stop(
+        &mut self,
+        unit: &str,
+        limit_us: u64,
+    ) -> Result<super::super::cell::units::Stopped, String> {
+        self.0.stop(unit, limit_us)
+    }
+
+    fn launched_over(
+        &mut self,
+        unit: &str,
+        state: (u64, u64),
+        limit_us: u64,
+    ) -> Result<(), String> {
+        self.0.launched_over(unit, state, limit_us)
+    }
+}
+
+impl Signals for Unsignalled {
+    fn kill(&mut self, unit: &str, limit_us: u64) -> Result<(), String> {
+        self.0.kill(unit, limit_us)?;
+        Err(format!("systemctl kill {unit}: exit status: 1"))
+    }
+}
+
+#[test]
+fn kill_names_no_unit_whose_signal_failed_and_exits_1_though_the_unit_left_the_listing() {
+    let cycle = Cycle::new();
+    let (base, dir) = (cycle.base(), cycle.dir());
+    let start = start_record(base, 1, FIRST_BOOT, (1_000_000, None, None), true);
+    state::publish(dir, &record_name("start", 1), start.as_bytes()).unwrap();
+    let unit = super::super::cell::units::unit_name(base, 1);
+    let (held, launched) = opened(dir);
+    let custody = (Some(FIRST_BOOT), false);
+    let released = |_: &str, _: u64, _: &mut Vec<u8>| Ok(());
+    let live = || Signalled(vec![unit.clone()], true, launched.clone());
+    let killed = |out: Vec<u8>| tagged(&String::from_utf8(out).unwrap(), "KILL");
+    let mut out = Vec::new();
+    let own = || Ok(released);
+    let exit = kill_run(base, &held, live(), &mut clock_us, own, custody, &mut out);
+    assert_eq!(
+        (exit, killed(out)),
+        (0, Some(json!({"unit": unit, "signal": "SIGKILL"}))),
+        "a unit that took the signal and ended is named, and the kill passes"
+    );
+    let (units, mut out) = (Unsignalled(live()), Vec::new());
+    let exit = kill_run(base, &held, units, &mut clock_us, own, custody, &mut out);
+    assert_eq!(
+        (exit, killed(out)),
+        (1, None),
+        "a unit whose signal failed took no signal: no KILL line names it, and the kill is a cut though \
+         the unit left the listing and the device was released"
     );
 }
 
