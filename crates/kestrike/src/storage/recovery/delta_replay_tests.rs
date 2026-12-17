@@ -2229,7 +2229,7 @@ fn pins_that_the_replay_today_applies_a_removal_that_names_a_later_tenures_ident
 /// identities are still excluded, and the judge fails by its reading of the damage cause. That load's damage cause is
 /// `Saved` and the load reads not installable; the arm asserts both through `damage_cause` and `installable`, the
 /// methods behind the judge's third and fourth readings, which give no cause and an installable load for every other
-/// load of this test.
+/// load the replay returns in this test.
 #[test]
 fn pins_that_the_replay_today_names_no_damage_under_a_replace_with_a_malformed_pair_that_is_then_removed()
  {
