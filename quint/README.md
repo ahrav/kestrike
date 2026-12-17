@@ -9820,19 +9820,39 @@ publication is `StatusCell::publish` with `Event::status`. A `take` is
 `StatusCell::take` and one agent turn over the taken status. An end goes to
 the core through `Unpublished::end` with the incarnation of the stand-in
 that ended. A publish try publishes the status the keeper hands out for the
-incarnation the core's `Publish` named, while a held cell refuses it where
-the model's try is refused, and answers with `Event::Published`. After every
-step the replay compares the core's answer with the model's outcome, and the
-core's state, its last incarnation and its exit label, the count of
-incarnations that run, the cell's untaken status, the agent's row, the
-three history flags and the two history incarnations with the model's
-state. Together the traces reach every
-action of `step` and every outcome the model reaches.
+incarnation the core's `Publish` named, and answers with `Event::Published`.
+Where the model's try is refused, the replay holds the cell's lock across
+the try: an injected refusal that stands for no take of the agent. The
+model refuses a try wherever its scheduler chooses to, so in
+`abandoned_hand_over` both tries are refused while the predecessor's
+`Starting` status stays untaken, which a take in progress would not leave.
+After every step the replay compares the core's answer with the model's
+outcome, and the answer's payload with the model's state: a start's
+incarnation and exit label, a publish try's incarnation and a wake's time.
+It compares the core's state with the fields the model holds for it, its
+last incarnation, its exit label, the clock, the count of incarnations that
+run, the running incarnation's number and whether it published `Starting`,
+the publish try with the caller, the cell's untaken status, the agent's
+row, the three history flags and the two history incarnations with the
+model's state. It reads no `turn`, tells no `kill` from `none` in `behind`,
+and reads `served`, `triesLeft` and `until` only in the states that hold
+them; `early` and `late` are its own bookkeeping of what the stand-ins
+published and of what the agent's turn kept. Together the traces reach
+every action of `step` and every outcome the model reaches.
 
-The control plants a core that answers a due tick during a hand-over with a
-start: the replay of `abandoned_hand_over` fails at that tick, its fourth
-step, with `tick at 4: Start, recorded None`. A trace with a changed field,
-a trace off its recipe and a trace of another model text fail at that place.
+The first control plants a driver that answers a due tick during a
+hand-over with a start and steps no core: the replay of
+`abandoned_hand_over` fails at that tick, its fourth step, with
+`tick at 4: Start, recorded None`, ahead of the state comparison. A second
+planted driver steps the core and changes one payload on its way to the
+caller, and the replay fails at the step that gives it, a wake one
+microsecond late with `wake at 3 at 5`. A third control drives the recipes
+of the model's two early-start mutants on the planted start with no trace
+beside them: the cell takes the predecessor's accepted final status over the
+successor's untaken `Starting` status, and the agent, whose row holds the
+successor, drops a final status taken later. A trace with a changed
+compared field, a trace that lacks or mistypes a field the replay reads, a
+trace off its recipe and a trace of another model text fail at that place.
 The replay covers these traces with stand-in incarnations on one thread; it
 is evidence for them and for no other schedule, and it runs no process and
 no device.
