@@ -257,8 +257,15 @@
 //! guard ends the process by the signal, with no `end` record written, and
 //! one inside the wait for the state directory's lock finds the records as
 //! the start found them. A start sets SIGTERM to its default action and
-//! unblocks it ahead of its first lock, so a start that was given SIGTERM
-//! ignored or blocked is stopped ahead of the guard as any other.
+//! unblocks it ahead of its first lock, behind the read of its words, so
+//! from there on a start that was given SIGTERM ignored or blocked is
+//! stopped ahead of the guard as any other. Two stops ahead of the guard
+//! are lost and end nothing: one that reaches a start given SIGTERM
+//! ignored while it still reads its words, and every one that reaches a
+//! start that is the first process of its PID namespace, as the first
+//! process of a container is, since the kernel sends such a process no
+//! signal whose action is the default. Either start goes on to its guard,
+//! and a stop sent behind `READY` reaches it.
 //! A start ignores SIGXFSZ from ahead of its output streams and its locks:
 //! a write of a line or of a record that meets the process's file size
 //! limit fails as a write, and the start ends by its exit status. A
