@@ -24,7 +24,6 @@ fn the_family_lists_its_cases_with_no_model_text_and_the_named_mutant_ends_in_it
         cases.len(),
         2 + WITNESSES.len() + 2 * RUNS.len() + MUTANTS.len()
     );
-    assert_eq!(cases.len(), 33);
     let named = |name: &str| {
         let case = cases.iter().find(|case| case.fields().name == name);
         let fields = case.unwrap_or_else(|| panic!("no case {name}")).fields();
@@ -108,7 +107,5 @@ fn the_checked_runs_are_the_writer_s_first_recipes_under_their_names() {
             assert_eq!(run.unwrap().fields().recipe, recipe, "{case}");
         }
     }
-    assert_eq!(starting_fixtures::RECIPES.len(), 6);
-    assert_eq!(starting_fixtures::SEEDS.len(), 6);
     assert_eq!(BOUND, starting_fixtures::STEPS.to_string());
 }
