@@ -6,9 +6,11 @@
 //! drops without quiesce and recovers while the other shards serve the GETs drawn for the [`DOWN_ROUNDS`] rounds
 //! the shard stays down. Each recovered tenure reads every object in its shard during the retained-set sweep.
 //! The reconciler stand-ins survey after each recovery. Every fresh activation and every restart, the one that
-//! follows a standby's refused takeover included, is an incarnation of the production owner process (`owners`): its
-//! role read, `host::recover` through a fencer over the host's device double, and the production bring-up, one
-//! `host::serve::turn_up` per owner turn of the round loop. A standby's takeover in a host scenario (`hosts`) runs
+//! follows a standby's refused takeover included, is an incarnation of the production owner process (`owners`): one
+//! `host::incarnation::begin`, its `Starting` status, its role read and its sequence through a fencer over the
+//! host's device double, and the production bring-up, one `host::serve::turn_up` per owner turn of the round loop;
+//! a bring-up that ends short of `Live` goes through `host::incarnation::settle`, its one cold fallback and its
+//! release. A standby's takeover in a host scenario (`hosts`) runs
 //! one `host::stand_by` view period (`owners::stand_by`) through a fencer over the standby's device double, and its
 //! tenure starts through the same production bring-up (`Fleet::rise`). The `actors` module holds the owner turn and
 //! the reconciler tick.
@@ -52,8 +54,9 @@
 //! read and write counts and the wait exits, the host log, and the volume, zone, degraded and reconciler logs.
 //!
 //! Once `Live`, every tenure runs the production serving duties, built as a deployed owner's are, with a capture
-//! policy and a roll cap (`Fleet::duties_of`): `host::Duties::turn` after each owner poll of a
-//! fleet round over an inline store lane (`host::Lane::inline`) whose client reaches the store through the cell's own
+//! policy and a roll cap (`Fleet::duties_of`): each owner turn of a fleet round is one `host::incarnation::turn`,
+//! the owner's poll and then `host::Duties::turn`,
+//! over an inline store lane (`host::Lane::inline`) whose client reaches the store through the cell's own
 //! fault actor (`duty_actor`) inside its holder host's outages (`HostOut`), and whose control plane lists the attachments
 //! the fleet publishes each round (`plane`): a record view every `DUTY_VIEW_US`, an attachment listing every five views,
 //! the owner's drop of the ended pairs its reclaim returns, the
@@ -110,8 +113,8 @@ use super::super::fetch::Outcome as Fetched;
 use super::super::requests::RequestId;
 use super::cycles::{Plant as CyclePlant, Verdict, hex};
 use super::{
-    FleetDuties, Grounds, Inline, Pools, ROUND_US, Serving, Source, WINDOW, World, activate,
-    closed, collect, content, first, honest, tenure_of,
+    FleetDuties, Grounds, Inline, Pools, ROUND_US, Serving, Source, WINDOW, World, accepted_by,
+    activate, closed, collect, content, device_round, first, honest, tenure_of,
 };
 
 pub(crate) mod actors;
@@ -139,6 +142,7 @@ pub(crate) mod plane;
 pub(crate) mod reconcile;
 pub(crate) mod restarting;
 pub(crate) mod successive;
+pub(crate) mod supervised;
 pub(crate) mod topology;
 pub(crate) mod volumes;
 pub(crate) mod waves;
@@ -2899,6 +2903,9 @@ struct Cell {
     published: std::cell::RefCell<Vec<(Host, crate::host::link::Status)>>,
     /// Whether the last `owners::stand_by` period of the cell published a status to its period's status cell.
     period_published: std::cell::Cell<bool>,
+    /// What the cell's supervisors and the incarnations of its owner processes did, in order
+    /// ([`supervised::Supervised`]).
+    supervised: std::cell::RefCell<Vec<supervised::Supervised>>,
     /// Whether the cell runs a replacement volume, which retains nothing.
     cold: bool,
     dropped: bool,
@@ -3145,6 +3152,7 @@ impl Cell {
             keeps: std::cell::Cell::new(false),
             published: std::cell::RefCell::default(),
             period_published: std::cell::Cell::new(false),
+            supervised: std::cell::RefCell::default(),
             cold: false,
             dropped: false,
             cold_start_due: false,
@@ -3618,20 +3626,19 @@ struct Due {
 /// `Client::drop_checkpoint` for `session` on the checkpoint that read names. The result is `Dropped` on success,
 /// `Refused` on a store error and `Kept` for a record that names no checkpoint. Every other input returns `fallback`
 /// unchanged.
+/// The clear the clock-clear script plants behind a cold fallback that holds on its load's cause: a read of
+/// `shard`'s record through `client` and a drop of the checkpoint it names, conditioned on that read and on
+/// `session`, the refusing tenure's.
 fn clear_behind_hold<S, L>(
-    fallback: crate::host::fallback::Fallback,
     client: &mut crate::storage::store::Client<S, L>,
-    planted: Option<crate::net::ownership::Shard>,
+    shard: crate::net::ownership::Shard,
     session: &crate::storage::Session,
 ) -> crate::host::fallback::Fallback
 where
     S: Store,
     L: crate::storage::store::WatermarkLog,
 {
-    use crate::host::fallback::{Fallback, Held};
-    let (Fallback::Held(Held::Cause), Some(shard)) = (&fallback, planted) else {
-        return fallback;
-    };
+    use crate::host::fallback::Fallback;
     let read = match client.read::<ShardRecord>(Key::Shard(shard)) {
         Ok(read) => read,
         Err(error) => return Fallback::Refused(error),
@@ -3642,6 +3649,119 @@ where
     match client.drop_checkpoint(&read, session, named) {
         Ok(dropped) => Fallback::Dropped(Box::new(dropped)),
         Err(error) => Fallback::Refused(error),
+    }
+}
+
+/// What [`settle_short`] settles a bring-up with beside its tenure: the exit its last turn ended short of `Live`
+/// with, the holder and the run its final status names, and the shard the clock-clear script selects, if it
+/// selects this bring-up's.
+struct Short {
+    exit: crate::host::Exit,
+    holder: crate::failover::poll::Holder,
+    run: crate::host::link::Run,
+    planted: Option<crate::net::ownership::Shard>,
+}
+
+/// Settles the bring-up of `serving`, which ended short of `Live`, as the incarnation's driver settles it:
+/// `serve::ended_short` builds the bring-up's value from the owner its last turn left and that turn's exit, and
+/// [`host::incarnation::settle`](crate::host::incarnation::settle) runs its one cold fallback through `client`,
+/// hands its final status over to a status cell of its own and releases the owner down to its driver inside
+/// [`TEARDOWN_ROUNDS`]. Each clock read of the release is one further round of the tenure's true-time cell and
+/// device alone, as in `Serving::tear_down`. Returns what the fallback came to.
+///
+/// Where the clock-clear script selects the bring-up's shard and the bring-up's verdict holds on its load's cause,
+/// the planted clear ([`clear_behind_hold`]) runs ahead of the fallback, while the custody holds the owner whose
+/// session conditions it, and its result stands for the fallback's: a fallback that holds issues no store
+/// request, so the clear's read and write are the bring-up's only ones in either order.
+///
+/// # Panics
+///
+/// When the fallback unwinds, when the release issues a medium command, which no ownership step would sample,
+/// and when the fallback under a planted clear came to another result than its hold.
+fn settle_short<S, L>(
+    serving: Serving<'_>,
+    short: Short,
+    (client, recovery): (
+        &mut crate::storage::store::Client<S, L>,
+        &mut crate::failover::report::RecoveryStatus,
+    ),
+) -> crate::host::fallback::Fallback
+where
+    S: Store,
+    L: crate::storage::store::WatermarkLog,
+{
+    use crate::host::fallback::{Fallback, Held, Verdict as Decision};
+    use crate::host::incarnation::{Fell, settle};
+    use crate::host::serve::{Custody, Handover, ended_short};
+    let Short {
+        exit,
+        holder,
+        run,
+        planted,
+    } = short;
+    let fenced = serving.deposed() && serving.scripts_conflict;
+    let shard = serving.shard;
+    let Serving {
+        owner,
+        control,
+        mut conflicted,
+        now,
+        mut turn,
+        ..
+    } = serving;
+    let gate = crate::host::HostGate::qualified();
+    let status = crate::host::link::StatusCell::default();
+    let tries = supervised::HAND_OVER_TRIES;
+    let mut sink = std::io::sink();
+    let handover = Handover {
+        holder,
+        shard,
+        run,
+        status: &status,
+        recovery: *recovery,
+        tries: tries.get(),
+        sink: &mut sink,
+    };
+    let unbrought = ended_short(owner, exit, handover, now.get());
+    let holds = unbrought.verdict() == Some(Decision::Hold(Held::Cause));
+    let cleared = match (&unbrought.custody, planted) {
+        (Custody::Owner(owner), Some(shard)) if holds => {
+            Some(clear_behind_hold(client, shard, owner.tenure()))
+        }
+        _ => None,
+    };
+    let accepted = accepted_by(&control);
+    let clock = || {
+        let at = turn * ROUND_US;
+        now.set(at);
+        device_round(&control, &mut conflicted, fenced);
+        turn += 1;
+        at
+    };
+    let bounded = (clock, TEARDOWN_ROUNDS * ROUND_US);
+    let settled = settle(
+        &gate,
+        unbrought,
+        client,
+        recovery,
+        (&status, tries),
+        bounded,
+    );
+    assert_eq!(
+        accepted_by(&control),
+        accepted,
+        "the release of a bring-up short of `Live` issued a medium command"
+    );
+    let fallback = match settled.fallback {
+        Fell::Back(fallback) => fallback,
+        Fell::Unwound => panic!("the cold fallback unwound"),
+    };
+    match cleared {
+        Some(cleared) => {
+            assert_eq!(fallback, Fallback::Held(Held::Cause));
+            cleared
+        }
+        None => fallback,
     }
 }
 
@@ -4837,8 +4957,9 @@ impl<'c> Fleet<'c> {
     /// rounds run and end with one more sample of the device (`Serving::tear_down`). Lists the tenure in
     /// [`DutyLog::torn`] and returns whether the owner shut down with its parts returned. The close counts no
     /// withdrawal, whichever caller ends the tenure: `hosts::unscripted_exit` judges its exit. A host crash, an
-    /// injected volume loss, a bring-up that ends short of serving and a fresh activation over an ended tenure
-    /// whose host is paused end a tenure with the cell's close alone.
+    /// injected volume loss, a load that did not open under a bring-up that reads `Live` and a fresh activation
+    /// over an ended tenure whose host is paused end a tenure with the cell's close alone; a bring-up that ends
+    /// short of `Live` ends with the cell's close and its release in [`settle_short`].
     fn tear_down(&mut self, at: usize, serving: Serving<'_>) -> bool {
         self.cells[at].close(&serving, false);
         let tenure = serving.tenure;
@@ -5188,7 +5309,8 @@ impl<'c> Fleet<'c> {
         let sources = (&mut local, &mut plane, &mut refusals);
         let of = self.topology.members[member];
         let cell = (&self.cells[at], of, pair);
-        match owners::incarnate(cell, self.round, ground.0, &mut client, sources) {
+        let started = (self.round, hosts::run(member, at));
+        match owners::incarnate(cell, started, ground.0, &mut client, sources) {
             owners::Incarnation::Tenure(tenure, control, now) => {
                 match self.rise(live, ground, (at, pair), (*tenure, control, now)) {
                     Some(_) => self.serve_opened(live, at),
@@ -5254,20 +5376,17 @@ impl<'c> Fleet<'c> {
             _ => None,
         };
         if outcome != MetadataOutcome::Open || short.is_some() {
-            if let Some(exit) = &short {
-                self.fall_back(live, at, exit);
-            }
+            let serving = live[at].take().expect("the recovered tenure");
             let cell = &mut self.cells[at];
-            let serving = live[at].as_mut().expect("the recovered tenure");
             let charge = Charge {
                 host,
                 share: share_of(serving.storage),
-                load: (serving.owner.recovery_report().io_peak_bytes).max(device_reads(serving)),
+                load: (serving.owner.recovery_report().io_peak_bytes).max(device_reads(&serving)),
             };
             // The close counts the flip request the authority carries. A bring-up that parks `Retire` with no such
             // request, over a volume of another build's format, is the shard's request as well.
             let withdrawn = serving.owner.authority_report().flip.is_some();
-            cell.close(serving, false);
+            cell.close(&serving, false);
             let blocker = match (outcome, &short) {
                 (MetadataOutcome::Open, Some(exit)) => format!("{exit:?}"),
                 _ => format!("{outcome:?}"),
@@ -5276,8 +5395,12 @@ impl<'c> Fleet<'c> {
             cell.flip_requests += usize::from(requested);
             cell.blockers.push(blocker);
             cell.blocked = true;
-            live[at] = None;
-            self.cells[at].charges.push(charge);
+            cell.charges.push(charge);
+            // The bring-up that ended short of `Live` goes to its one cold fallback and its release with the
+            // owner its last turn left; a load that did not open under a bring-up that reads `Live` drops.
+            if let Some(exit) = short {
+                self.fall_back(at, serving, exit);
+            }
             if self.recovering == Some(at) {
                 self.recovering = None;
             }
@@ -5294,30 +5417,31 @@ impl<'c> Fleet<'c> {
         true
     }
 
-    /// The holder's owner process supplies the store client for a bring-up that ends with `Rising::Short(exit)`.
-    /// The store's committed history decides whether the drop happened. A committed drop is the version directly
-    /// after the record the shard held at the call: it clears that record's checkpoint, cut and ancestry, keeps
-    /// every other field and names the refusing tenure. A `Dropped` reply leaves that version, and so does a
-    /// `Refused` reply whose write committed.
-    fn fall_back(&mut self, live: &mut Live<'_>, at: usize, exit: &crate::host::Exit) {
-        use crate::host::fallback::{Fallback, fall_back_owner};
+    /// The cold fallback and the release of cell `at`'s bring-up that ended with `Rising::Short(exit)`, through
+    /// [`settle_short`] over the store client the holder's owner process supplies. The store's committed history
+    /// decides whether the drop happened. A committed drop is the version directly after the record the shard held
+    /// at the call: it clears that record's checkpoint, cut and ancestry, keeps every other field and names the
+    /// refusing tenure. A `Dropped` reply leaves that version, and so does a `Refused` reply whose write committed.
+    fn fall_back(&mut self, at: usize, serving: Serving<'_>, exit: crate::host::Exit) {
+        use crate::host::fallback::Fallback;
         let member = self.cells[at].holder;
-        let gate = crate::host::HostGate::qualified();
-        let serving = live[at].as_mut().expect("the recovered tenure");
         let cause = serving.owner.recovery_report().warm.cause;
-        let owner = &mut serving.owner;
+        let (tenure, restores) = (serving.tenure, serving.restores);
         let before = self.cells[at].history(&self.store);
         let planted = (self.clock_clear == Some(at)).then_some(self.cells[at].placement.shard);
-        let decided = crate::host::fallback::decided(owner, exit);
-        let host = self.topology.members[member].host;
-        let mut recovery = self.cells[at].marked(host);
+        let of = self.topology.members[member];
+        let short = Short {
+            exit,
+            holder: holder_on(self.cells[at].placement.volume, of.host, of.instance),
+            run: hosts::run(member, at),
+            planted,
+        };
+        let mut recovery = self.cells[at].marked(of.host);
         let first = self.store.0.borrow().received() + 1;
         let fallback = match self.hosts.is_empty() {
             true => {
                 let mut client = crate::storage::store_tests::client(&self.store);
-                let fallen = (&mut client, &mut recovery);
-                let fallback = fall_back_owner(&gate, owner, exit, decided, fallen);
-                clear_behind_hold(fallback, &mut client, planted, owner.tenure())
+                settle_short(serving, short, (&mut client, &mut recovery))
             }
             false => {
                 let arm = self.faults.restart_arms.remove(&member);
@@ -5325,12 +5449,10 @@ impl<'c> Fleet<'c> {
                 self.faults
                     .restart_arms
                     .extend(arm.map(|arm| (member, arm)));
-                let fallen = (&mut client, &mut recovery);
-                let fallback = fall_back_owner(&gate, owner, exit, decided, fallen);
-                clear_behind_hold(fallback, &mut client, planted, owner.tenure())
+                settle_short(serving, short, (&mut client, &mut recovery))
             }
         };
-        self.cells[at].mark(host, recovery);
+        self.cells[at].mark(of.host, recovery);
         let sent = first..=self.store.0.borrow().received();
         if !matches!(fallback, Fallback::Dropped(_) | Fallback::Refused(_)) {
             return;
@@ -5347,8 +5469,8 @@ impl<'c> Fleet<'c> {
             member,
             base: before.len(),
             named,
-            tenure: serving.tenure,
-            restores: serving.restores,
+            tenure,
+            restores,
             cause,
             sent,
         };

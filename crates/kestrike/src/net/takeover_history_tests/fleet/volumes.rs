@@ -481,8 +481,9 @@ impl Fleet<'_> {
         let sources = (&mut local, &mut plane, &mut refusals);
         let of = self.topology.members[member];
         let cell = (&self.cells[at], of, pair);
+        let started = (self.round, super::hosts::run(member, at));
         let (ended, role, _) =
-            super::owners::incarnate_read(cell, self.round, ground.0, &mut client, sources);
+            super::owners::incarnate_read(cell, started, ground.0, &mut client, sources);
         slots.put_back(member, ground.0);
         // A restart over a device that completes no reservation command acquires no tenure. A failed role read, or
         // a role that names another owner, is the shard's blocker; an incarnation that ended `Exit::Held` holds with
@@ -992,8 +993,9 @@ impl Fleet<'_> {
         let mut refusals = Refusals::default();
         let sources = (&mut local, &mut plane, &mut refusals);
         let cell = (&self.cells[at], of, pair);
+        let started = (self.round, super::hosts::run(member, at));
         let (incarnation, role, named) =
-            super::owners::incarnate_read(cell, self.round, ground.0, &mut client, sources);
+            super::owners::incarnate_read(cell, started, ground.0, &mut client, sources);
         drop(client);
         // The mutant logs an activation at the tenure the role read named for this host as owner, the tenure the
         // record held ahead of this restart's bump. It appends that one entry to the log once the incarnation
@@ -1433,7 +1435,8 @@ impl Fleet<'_> {
             let double = double.expect("a repairing fleet's zone double");
             let sources = (&mut records, double, &mut refusals);
             let cell = (&self.cells[at], of, local.pair());
-            super::owners::incarnate_read(cell, self.round, ground.0, &mut client, sources)
+            let started = (self.round, super::hosts::run(member, at));
+            super::owners::incarnate_read(cell, started, ground.0, &mut client, sources)
         };
         drop(client);
         let (tenure, control, now) = match incarnation {

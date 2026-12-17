@@ -2599,7 +2599,8 @@ fn hosted_drop(arm: Arm, then: Then, passes: u32) -> Report {
             let kept = crate::host::Exit::Rerun(crate::host::Rerun::Withdrawn);
             let key = Key::Shard(fleet.cells[FAULTED].placement.shard);
             let requests = fleet.store.0.borrow().requests(&key);
-            fleet.fall_back(live, FAULTED, &kept);
+            let serving = live[FAULTED].take().expect("the cold tenure");
+            fleet.fall_back(FAULTED, serving, kept);
             assert_eq!(fleet.store.0.borrow().requests(&key), requests);
             let pending = fleet.faults.restart_arms.remove(&member);
             assert!(pending.is_some(), "the next incarnation's restart arm");
