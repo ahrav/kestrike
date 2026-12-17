@@ -591,6 +591,28 @@ pub(crate) fn assert_covered(setup: &Setup, table: &str) {
     );
 }
 
+/// Removes the mount table of a setup's host and asserts the premise of a case on such a host: both identifier
+/// files read the values the mappings file records, so `instance_and_boot` gives the recorded pair, and the
+/// binder's read, which reads no table, gives none.
+pub(crate) fn remove_mount_table(setup: &Setup) {
+    fs::remove_file(setup.host().proc.join("thread-self/mountinfo")).unwrap();
+    let recorded = setup.lock.mappings().unwrap();
+    assert_eq!(
+        setup.host().instance_and_boot(),
+        Some((recorded.instance, recorded.boot)),
+        "premise: both identifier files read the recorded values"
+    );
+    assert!(
+        setup.host().mount_table().is_err(),
+        "premise: the host's mount table cannot be read"
+    );
+    assert_eq!(
+        setup.host().shown_instance_and_boot(),
+        None,
+        "premise: the binder's read gives no pair without the table"
+    );
+}
+
 /// A mount over the board asset tag's file or the boot ID's refuses the restart's authority `Instance`, though the
 /// covered file reads the value the mappings file records: a restart pairs no record with a file it cannot hold to
 /// the running host.
@@ -758,6 +780,113 @@ fn each_drawing_path_refuses_instance_ahead_of_its_host_id_draw_where_a_mount_co
         paths.map(|path| observed(None, path)),
         paths.map(admitted),
         "control: each path on a host with no cover draws once and writes the drawn record"
+    );
+}
+
+/// On a host whose mount table cannot be read the restart's authority, the admission on its public read and on
+/// its prepare, fresh and standby paths, and the fresh records' persist each refuse `Instance` with no record step
+/// reached, no compare-and-swap run and the local record's bytes and file unchanged, though both identifier files
+/// read the values the mappings file records.
+#[test]
+fn each_owner_lock_check_refuses_instance_before_any_write_where_the_host_s_mount_table_cannot_be_read()
+ {
+    use crate::failover::fresh::LocalRecords;
+    use crate::failover::fresh::tests::holder;
+    /// A check's name, its run and whether the local record's bytes and file stand as they stood.
+    type Row = (&'static str, Fresh, bool);
+    type Run = (&'static str, fn(&mut Setup) -> Fresh);
+    let checks: [Run; 6] = [
+        ("restart", |setup| {
+            let host = &setup.host.host;
+            stepped(|| (setup.lock).restart_authority(host, record()).unwrap())
+        }),
+        ("read", |setup| {
+            stepped(|| (setup.lock).admitted_binding(&setup.host.host, &Placement))
+        }),
+        ("prepare", |setup| stepped(|| setup.prepare())),
+        ("fresh", |setup| setup.fresh(0)),
+        ("standby", |setup| {
+            let key = record().pair().key;
+            stepped(|| (setup.lock).persist_standby(&setup.host.host, &Placement, key))
+        }),
+        ("persist", |setup| {
+            let key = record().pair().key;
+            stepped(|| fresh_records(setup).persist(&holder(), 0, key))
+        }),
+    ];
+    let rows = checks.map(|(check, run)| -> Row {
+        let mut setup = Setup::new();
+        remove_mount_table(&setup);
+        let before = snapshot(&setup);
+        let ran = run(&mut setup);
+        (check, ran, snapshot(&setup) == before)
+    });
+    let refused = |(check, _): Run| -> Row {
+        let refusal = Err(FreshError::Admission(AdmissionError::Instance));
+        (check, (refusal, vec![], vec![]), true)
+    };
+    assert_eq!(rows, checks.map(refused));
+}
+
+/// Under the same covers each check keeps its place among the checks beside it. The restart's authority refuses
+/// `Instance` ahead of its read of the mappings file, which is gone. The admission's binding, through the public
+/// read, and the fresh records' persist refuse `Instance` ahead of the instance metadata, which panics when a run
+/// reaches it. The fresh records' persist refuses `StateDirectory` for a state directory of mode 0750, ahead of
+/// its identity read.
+#[test]
+fn each_owner_lock_check_keeps_its_place_among_its_checks_where_a_mount_covers_the_host_s_instance_or_boot()
+ {
+    use crate::failover::fresh::LocalRecords;
+    use crate::failover::fresh::tests::holder;
+    /// A check's refusal, or the words for a mappings file that the check read first.
+    type Ran = Result<Result<(), AdmissionError>, &'static str>;
+    /// A check's name, the refusal it owes and its run.
+    type Check = (&'static str, AdmissionError, fn(&Setup) -> Ran);
+    let instance = AdmissionError::Instance;
+    let checks: [Check; 4] = [
+        ("the restart, with no mappings file", instance, |setup| {
+            fs::remove_file(setup.state.join("mappings")).unwrap();
+            let authority = (setup.lock).restart_authority(setup.host(), record());
+            match authority {
+                Ok(authority) => Ok(authority.map(drop)),
+                Err(_) => Err("the mappings file was read ahead of the host's pair"),
+            }
+        }),
+        ("the admission's read", instance, |setup| {
+            let read = (setup.lock).admitted_binding(setup.host(), &Unreached);
+            Ok(read.map(drop))
+        }),
+        ("the fresh records' persist", instance, |setup| {
+            let mut records = super::authority::FreshRecords {
+                metadata: &Unreached,
+                ..fresh_records(setup)
+            };
+            Ok(records.persist(&holder(), 0, record().pair().key).map(drop))
+        }),
+        (
+            "the fresh records' persist, in a state directory of mode 0750",
+            AdmissionError::StateDirectory,
+            |setup| {
+                fs::set_permissions(&setup.state, fs::Permissions::from_mode(0o750)).unwrap();
+                let persisted = fresh_records(setup).persist(&holder(), 0, record().pair().key);
+                Ok(persisted.map(drop))
+            },
+        ),
+    ];
+    let mut rows: Vec<(&str, Ran)> = Vec::new();
+    for table in covering_tables() {
+        for (check, _, run) in checks {
+            let setup = Setup::new();
+            setup.host.mounts(&table);
+            assert_covered(&setup, &table);
+            rows.push((check, run(&setup)));
+        }
+    }
+    let owed = |(check, refusal, _): Check| (check, Ok(Err(refusal)));
+    let expected: Vec<(&str, Ran)> = checks.into_iter().chain(checks).map(owed).collect();
+    assert_eq!(
+        rows, expected,
+        "each check under the board asset tag's cover, then under the boot ID's"
     );
 }
 

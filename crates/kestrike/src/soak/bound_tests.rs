@@ -1449,6 +1449,67 @@ fn the_bound_read_refuses_instance_and_boot_where_a_mount_covers_the_host_s_inst
     );
 }
 
+/// On a host whose mount table cannot be read the bound read refuses with `instance and boot`, though both
+/// identifier files read the values the mappings file records.
+#[test]
+fn the_bound_read_refuses_instance_and_boot_where_the_host_s_mount_table_cannot_be_read() {
+    use crate::bind::authority_tests::{Setup, remove_mount_table};
+    let setup = Setup::new();
+    remove_mount_table(&setup);
+    let read = super::bound::recorded(setup.host(), &setup.lock).map(drop);
+    assert_eq!(read, Err("instance and boot".to_owned()));
+}
+
+/// Under each cover, and on a host whose mount table cannot be read, the bound run's read of a shared mapping
+/// refuses with `instance and boot` behind its receipt and makes no soak store: the refusal stands ahead of the
+/// store's open. The control runs the same read on a host with no cover, where it opens the store.
+#[test]
+fn the_bound_run_refuses_instance_and_boot_ahead_of_its_soak_store_where_a_mount_covers_the_host_s_instance_or_boot()
+ {
+    use super::bound::receipted;
+    use super::policy::tests::mapped;
+    use crate::bind::authority_tests::{
+        Setup, assert_covered, covering_tables, remove_mount_table,
+    };
+    /// The read's result, whether it reached the receipt and whether a soak store stands behind it.
+    type Row = (Result<(), String>, bool, bool);
+    let run = |world: &dyn Fn(&Setup)| -> Row {
+        let mut setup = Setup::new();
+        mapped(&setup, DeviceKind::Ebs, (0x1d0f, 0x8061));
+        world(&setup);
+        let host = setup.host().clone();
+        let called = Cell::new(false);
+        let ended = receipted(&host, &mut setup.lock, |_| {
+            called.set(true);
+            Ok(())
+        });
+        let stored = store_files(&setup.state).is_some();
+        (ended.map(drop), called.get(), stored)
+    };
+    let cover = |setup: &Setup, table: &str| {
+        let shown = setup.host().proc.join("thread-self/mountinfo");
+        fs::write(shown, crate::bind::fixture::mountinfo(table, "/")).unwrap();
+        assert_covered(setup, table);
+    };
+    let [tag, boot] = covering_tables();
+    let rows = [
+        run(&|setup| cover(setup, &tag)),
+        run(&|setup| cover(setup, &boot)),
+        run(&remove_mount_table),
+    ];
+    let refused: Row = (Err("instance and boot".to_owned()), true, false);
+    assert_eq!(
+        rows,
+        [refused.clone(), refused.clone(), refused],
+        "under the board asset tag's cover, under the boot ID's, then with no mount table"
+    );
+    assert_eq!(
+        run(&|_| {}),
+        (Ok(()), true, true),
+        "control: on a host with no cover the read opens the soak store"
+    );
+}
+
 #[test]
 fn a_mappings_file_changed_inside_the_receipt_s_callback_leaves_the_store_on_the_entry_read_ahead_and_the_attach_refuses()
  {
