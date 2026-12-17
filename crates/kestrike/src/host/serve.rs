@@ -1195,6 +1195,9 @@ pub fn wait_with<S: Store, L: WatermarkLog, X>(
 #[path = "serve_clock_line_tests.rs"]
 mod clock_line_tests;
 #[cfg(test)]
+#[path = "serve_deadline_tests.rs"]
+mod deadline_tests;
+#[cfg(test)]
 #[path = "serve_loop_tests.rs"]
 pub(super) mod loop_tests;
 #[cfg(test)]
