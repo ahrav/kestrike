@@ -98,7 +98,8 @@ static MASKED_PATH: LazyLock<Regex> =
 
 /// `attributes_hold` evaluates each `cfg` attribute of `attributes` on a host of `arch`; another
 /// attribute that names `target_arch` or applies a `cfg`, as a `cfg_attr` can, is a fault, since its
-/// condition falls outside direct `cfg` evaluation. The search for such an attribute reads each
+/// condition falls outside direct `cfg` evaluation. The search for a `cfg` attribute's opening and
+/// the search for such an attribute both read each
 /// direct `path` attribute, `#[path = "<file>"]`, as blank, since its literal names a file; the
 /// search includes the same text inside another attribute's literal.
 fn attributes_hold(attributes: &str, arch: &str) -> Result<bool, Fault> {
@@ -110,7 +111,7 @@ fn attributes_hold(attributes: &str, arch: &str) -> Result<bool, Fault> {
         searched.replace_range(found.range(), &blank);
     }
     let (mut held, mut rest, mut at) = (true, String::new(), 0);
-    for opened in CFG_ATTRIBUTE.find_iter(attributes) {
+    for opened in CFG_ATTRIBUTE.find_iter(&searched) {
         let bytes = attributes.as_bytes();
         let (mut depth, mut end) = (1, opened.end());
         while depth > 0 && end < bytes.len() {
@@ -1336,6 +1337,11 @@ fn a_direct_path_attribute_whose_file_name_holds_target_arch_weighs_nothing() {
             (true, false),
         ),
         ("#[ path\n = r#\"cfg(any()).rs\"# ]", (true, true)),
+        ("#[path = \"#[cfg(any())].rs\"]\n", (true, true)),
+        (
+            "#[path = \"#[cfg(any())].rs\"]\n#[cfg(target_arch = \"x86_64\")]\n",
+            (true, false),
+        ),
     ] {
         let held = (
             attributes_hold(text, "x86_64"),

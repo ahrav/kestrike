@@ -155,8 +155,10 @@ static MASKED_PATH: LazyLock<Regex> =
 /// The first fault of [`cfg_holds`]. Then an [`unweighed`] fault where the text outside those
 /// attributes holds `target_arch` (`an attribute that is no cfg names target_arch: <text>`) or
 /// applies a `cfg(` (`an attribute that is no cfg applies one: <text>`), with `<text>` the words
-/// of `attributes` joined by one space. That search reads each direct `path` attribute,
-/// `#[path = "<file>"]`, as blank, since its literal names a file. The attribute counts where it
+/// of `attributes` joined by one space. Both searches, the one for a `cfg` attribute's opening
+/// and the one of the text outside those attributes, read each direct `path` attribute,
+/// `#[path = "<file>"]`, as blank, since its literal names a file and gates nothing; a
+/// predicate is weighed on the text as written. The attribute counts where it
 /// stands in the masked code of `attributes`, so the same text inside another attribute's
 /// literal is searched.
 pub fn attributes_hold(attributes: &str, arch: Arch) -> Result<bool, Fault> {
@@ -176,7 +178,7 @@ pub fn attributes_hold(attributes: &str, arch: Arch) -> Result<bool, Fault> {
     }
     // Both patterns hold the word `cfg`, so a text without it is read by neither.
     let named = attributes.contains("cfg");
-    let found = named.then(|| CFG_ATTRIBUTE.find_iter(attributes));
+    let found = named.then(|| CFG_ATTRIBUTE.find_iter(&searched));
     for opened in found.into_iter().flatten() {
         let mut depth = 1_usize;
         let (mut last, mut end) = (opened.end(), opened.end());

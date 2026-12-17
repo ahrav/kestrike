@@ -663,3 +663,31 @@ fn a_function_leaf_counts_where_the_declaration_that_holds_carries_the_test_attr
     assert_eq!(listed.0, ["tests::marked"]);
     assert_eq!(listed.1, ["tests::twice", "tests::marked"]);
 }
+
+/// A file's name gates nothing. The text of a `cfg` attribute inside a direct `path` literal
+/// opens no predicate, so the module stays in both builds, and a `cfg` beside the attribute is
+/// weighed on its own text. A module whose file is so named compiles its test on each
+/// architecture.
+#[test]
+fn a_path_literal_that_spells_a_cfg_attribute_opens_no_predicate() {
+    let holds = |text: &str| both(|arch| attributes_hold(text, arch));
+    assert_eq!(holds("#[path = \"#[cfg(any())].rs\"]\n"), (true, true));
+    let raw = "#[path = r#\"#![cfg(target_arch = \"mips\")]\"#]\n";
+    assert_eq!(holds(raw), (true, true));
+    let beside = "#[path = \"#[cfg(any())].rs\"]\n#[cfg(target_arch = \"x86_64\")]\n";
+    assert_eq!(holds(beside), (true, false));
+    assert_eq!(
+        holds("#[cfg(any())]\n#[path = \"plain.rs\"]\n"),
+        (false, false)
+    );
+    let scratch = Scratch::new("lane-path-cfg");
+    written(
+        &scratch,
+        &[("#[cfg(any())].rs", b"#[test]\nfn held() {}\n")],
+    );
+    let source = scratch.0.join("lib.rs");
+    let text = "#[path = \"#[cfg(any())].rs\"]\nmod named;\n";
+    let root = LaneRoot::new(text, &scratch.0, &source);
+    let compiled = both(|arch| root.lane_compiles("named::held", arch, false));
+    assert_eq!(compiled, (true, true));
+}
