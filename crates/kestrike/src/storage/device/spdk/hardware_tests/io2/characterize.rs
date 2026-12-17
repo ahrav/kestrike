@@ -17,8 +17,8 @@ use super::super::cell::record::{Binding, Ended, LOAD_SOURCE, membered};
 use super::super::cell::said;
 use super::super::cell::state;
 use super::super::cell::tools::{
-    Clock, Hashed, MEASURES, MEASURES_BYTES, Printed, Tools, children_awaited, limits_as_errors,
-    relayed, sha256_of, sha256_within, tool,
+    Clock, Hashed, MEASURES, MEASURES_BYTES, Pinned, Printed, Tools, children_awaited,
+    limits_as_errors, relayed, sha256_within, tool,
 };
 use super::admission::admitted;
 use super::measure::{
@@ -77,16 +77,24 @@ namespace.
 The run writes the volume: fio's first job fills the first sizes.volume_gib GiB, and two more write there.
 It starts two commands of the sealed tools, each under the command's limit:
   measure-judge fio-run --workload W --device D --fio F --job J --output O --receipt R
-  measure-judge fio --workload W --output O --receipt R
+  measure-judge fio --workload W --output P --receipt Q
+W is a sealed copy of the workload file's bytes as the input check read them. Both commands are handed it,
+so the span that fio-run writes comes from the bytes the input check admitted, whatever stands at the
+file's name by then.
 J, O and R are cell-raw-job, cell-raw-output and cell-raw-receipt in the state directory, each with a dot,
 the run's name, a dot and the cycle behind it. fio-run takes new names, and stages the receipt under R with
 .part behind it: where one of the four stands, the run ends with exit 1 and removes nothing, so a second run
 of one run and cycle needs the first one's files moved away, a .part file that an ended fio-run left among
 them. J, O and R stay in the state directory behind the run.
-Behind fio-run the file at KESTRIKE_CELL_FIO is read again, no further than its length and under the limit,
-and held to the digest of the input check, and
-behind the judge the receipt is held to the digest of the workload file the input check read and to the
-digest of the output as this entry read it.
+fio-run starts fio by the path of KESTRIKE_CELL_FIO. Behind fio-run the file at that path is read again, no
+further than its length and under the limit, and held to the digest of the input check. The two reads stand
+around the run of fio-run and do not pin the image that ran: a file replaced and put back between them is
+not seen. The operator keeps fio's path and its bytes unchanged from the input check until the run ends,
+and RECORD's digest of fio is of the file as the two reads found it.
+Behind fio-run this entry reads O and R once, through the directory its lock holds, and seals what it
+read: P and Q are those sealed copies. The receipt is held to the digests of W and of P ahead of the judge,
+the judge is handed P and Q, and RECORD states their digests, so the lines are of the bytes the digests
+name. A change of O or R behind that read reaches neither the judge nor RECORD.
 The runner ends a tool at the command's limit, or where it cannot capture the tool's output, by ending the
 tools program alone. The fio that fio-run started is not ended with it and can still write the volume while
 this entry returns and releases its lock: RECORD's fio_left says where that can be, and whoever starts the
@@ -107,9 +115,9 @@ RECORD states form, the run, the cycle, the kind, the seed, the class, the commi
 executable, of the sealed tools and of the workload file, rustc, the load averages with their source at the
 start and the end, under working the open-loop rate the tools pace the rated jobs from, the device's node
 and serial, fio's path and the digest of its file, warm.install_run, and under raw the three files' names,
-the digests of the output and of the receipt as they stand behind the judge's run, the seven lines the
-judge printed, and under raw.rates the two sums, bodies and blocks, with fio's own figures and the printed
-ones for each of the two rate lines. The digests and the lines are null unless both tools ended with exit 0
+the digests of the output and of the receipt as this entry read and sealed them behind fio-run, the seven
+lines the judge printed, and under raw.rates the two sums, bodies and blocks, with fio's own figures and the
+printed ones for each of the two rate lines. The digests and the lines are null unless both tools ended with exit 0
 and each check this entry makes around their runs held; they stand in a run that the limit ended behind the
 judge or whose raw lines lack a row's counterpart. rates is null in a run that printed no line. measures is
 the count of the lines printed, cut states what ended a run early, limit that the run passed its limit,
@@ -324,10 +332,10 @@ pub(super) struct Raw<'r> {
     /// `Err` names the step of the sealed image that was refused.
     pub(super) tools: &'r Result<Tools, String>,
     pub(super) fio: &'r Path,
-    /// The SHA-256 of fio's file as the input check read it, which the file is held to behind `fio-run`.
+    /// The SHA-256 of fio's file as the input check read it, which the file is held to behind `fio-run`. The two reads stand around the run of `fio-run`, which starts fio by its path: they show the file equal at both reads and do not pin the image that ran.
     pub(super) fio_sha256: &'r str,
-    /// The SHA-256 of the workload file as the input check read it, which the run's receipt is held to.
-    pub(super) workload_sha256: &'r str,
+    /// The sealed copy of the workload file's bytes as the input check read them. Both tools are handed its path, so the span `fio-run` writes and the rows the judge reads come from the bytes the input check admitted, whatever stands at the file's name by then, and the run's receipt is held to its digest.
+    pub(super) workload: &'r Pinned,
     /// The owner lock of the state directory, which the run holds to its end; `None` in a case that takes none.
     pub(super) sealing: Option<&'r OwnerLock>,
     pub(super) limit_us: u64,
@@ -346,7 +354,7 @@ pub(super) struct Stated<'s> {
     pub(super) load_start: Option<String>,
 }
 
-/// What the two tool runs left: the judge's raw lines and the digests of fio's output and of the receipt.
+/// What the two tool runs left: the judge's raw lines and the digests of fio's output and of the receipt, each of the sealed copy the judge was handed.
 pub(super) struct Collected {
     pub(super) lines: Vec<String>,
     pub(super) output_sha256: String,
@@ -383,16 +391,17 @@ impl Raw<'_> {
         match read.map_err(|error| format!("{name}: {:?}", error.kind()))? {
             Some(bytes) if bytes.len() <= RAW_BYTES => Ok(bytes),
             Some(_) => Err(format!("{name}: above {RAW_BYTES} bytes")),
-            None => Err(format!("{name}: no such file behind the judge's run")),
+            None => Err(format!("{name}: no such file behind fio-run")),
         }
     }
 
-    /// The two tool runs: `fio-run` on the device's kernel node, which writes the job text, fio's output and the receipt under the run's three names, and then `fio` over that output with the receipt, whose lines are held to the judge's form of a line of the run's kind. Each run starts only where the state directory's name leads to the directory the lock holds, and behind each the name is read again and the tools are held to their sealed image. Behind `fio-run` the file at fio's path is held to the digest it had at the input check, so the figures are of the program `RECORD` names. The three names go to the tools by the state directory's name, since `fio-run` refuses a path through a descriptor's link.
+    /// The two tool runs: `fio-run` on the device's kernel node, which writes the job text, fio's output and the receipt under the run's three names, and then `fio` over that output with the receipt, whose lines are held to the judge's form of a line of the run's kind. Both tools are handed the sealed copy of the workload's bytes, so neither reads the workload file's name again behind the input check. Each run starts only where the state directory's name leads to the directory the lock holds, and behind each the name is read again and the tools are held to their sealed image. Behind `fio-run` the file at fio's path is held to the digest it had at the input check; the two reads stand around the run of `fio-run` and do not pin the image that ran. Then the output and the receipt are read once, through the directory the lock holds, and sealed: the receipt is held to the two digests, the judge is handed the two sealed copies, and `RECORD` states their digests, so the lines the judge prints are of the bytes those digests name. The three names go to `fio-run` by the state directory's name, since it refuses a path through a descriptor's link.
     fn collected(&self, clock: &mut dyn FnMut() -> Option<u64>) -> Result<Collected, Stopped> {
         let (inputs, limit_us) = (self.inputs, self.limit_us);
         let tools = self.tools.as_ref().map_err(Clone::clone)?;
         let names = self.names();
         let [job, output, receipt] = names.each_ref().map(|name| inputs.state.join(name));
+        let workload = self.workload.path();
         let held = |clock: &mut dyn FnMut() -> Option<u64>| {
             binding::state_held(self.sealing, &inputs.state)?;
             tools.unchanged((clock, limit_us))
@@ -407,7 +416,7 @@ impl Raw<'_> {
             "measure-judge".as_ref(),
             "fio-run".as_ref(),
             "--workload".as_ref(),
-            inputs.workload.as_os_str(),
+            workload.as_os_str(),
             "--device".as_ref(),
             inputs.device.as_os_str(),
             "--fio".as_ref(),
@@ -442,15 +451,25 @@ impl Raw<'_> {
         if read.as_deref() != Some(fio_sha256) {
             return Err("fio's program changed behind its digest".to_owned().into());
         }
+        // One read of each file is sealed, held to the receipt, handed to the judge and named in `RECORD`: a file changed at its name behind this read is not read again.
+        let sealed = |name: &str| {
+            let failed = |error: std::io::Error| format!("{name}: {:?}", error.kind());
+            Pinned::of(&self.read(name)?).map_err(failed)
+        };
+        let (ran, receipt_read) = (sealed(&names[1])?, self.read(&names[2])?);
+        receipt_bound(&receipt_read, (self.workload.sha256(), ran.sha256()))?;
+        let stated = Pinned::of(&receipt_read)
+            .map_err(|error| format!("{}: {:?}", names[2], error.kind()))?;
+        let (ran_at, stated_at) = (ran.path(), stated.path());
         let words: [&OsStr; 8] = [
             "measure-judge".as_ref(),
             "fio".as_ref(),
             "--workload".as_ref(),
-            inputs.workload.as_os_str(),
+            workload.as_os_str(),
             "--output".as_ref(),
-            output.as_os_str(),
+            ran_at.as_os_str(),
             "--receipt".as_ref(),
-            receipt.as_os_str(),
+            stated_at.as_os_str(),
         ];
         let judge: Clock<'_> = (&mut *clock, limit_us);
         let (code, text) = tool((inputs, tools), &words, (MEASURES, MEASURES_BYTES), judge)?;
@@ -459,13 +478,10 @@ impl Raw<'_> {
         }
         let lines = relayed(&text, self.kind)?;
         held(&mut *clock)?;
-        let output_sha256 = sha256_of(&self.read(&names[1])?);
-        let receipt = self.read(&names[2])?;
-        receipt_bound(&receipt, (self.workload_sha256, &output_sha256))?;
         Ok(Collected {
             lines,
-            output_sha256,
-            receipt_sha256: sha256_of(&receipt),
+            output_sha256: ran.sha256().to_owned(),
+            receipt_sha256: stated.sha256().to_owned(),
         })
     }
 
@@ -485,7 +501,7 @@ impl Raw<'_> {
             "rustc": env!("KESTRIKE_RUSTC_VERSION"),
             "load_source": LOAD_SOURCE,
             "load_start": stated.load_start,
-            "workload_sha256": self.workload_sha256,
+            "workload_sha256": self.workload.sha256(),
             "working": {"requests_per_second": stated.rate},
             "device": {"node": inputs.device, "serial": stated.serial},
             "fio": {"path": self.fio, "sha256": self.fio_sha256},
@@ -550,10 +566,10 @@ impl Raw<'_> {
     }
 }
 
-/// Holds a receipt of `fio-run` to the run: its `workload_sha256` is the digest of the workload file the input check read, and its `output_sha256` is the digest of fio's output as this case read it. The judge binds the receipt to the workload file and the output it reads itself, by their names; this holds the two to the bytes whose digests `RECORD` states.
+/// Holds a receipt of `fio-run` to the run: its `workload_sha256` is the digest of the sealed copy of the workload file's bytes, which `fio-run` was handed, and its `output_sha256` is the digest of fio's output as this case read and sealed it. The judge binds the receipt to the workload and the output it is handed, the same sealed copies; this holds the two to the bytes whose digests `RECORD` states, ahead of the judge's run.
 fn receipt_bound(receipt: &[u8], (workload, output): (&str, &str)) -> Result<(), String> {
     let stated: Value = serde_json::from_slice(receipt)
-        .map_err(|_| "the receipt is no JSON text behind the judge's run".to_owned())?;
+        .map_err(|_| "the receipt is no JSON text behind fio-run".to_owned())?;
     match stated["workload_sha256"] == workload && stated["output_sha256"] == output {
         true => Ok(()),
         false => Err(
@@ -619,6 +635,16 @@ fn characterized(var: &dyn Fn(&str) -> Option<OsString>) -> i32 {
         Ok(bytes) => bytes,
         Err(reason) => return usage(&reason),
     };
+    // The bytes the input check admitted are sealed here and handed to both tools, so the span that `fio-run` writes is derived from them and from no later read of the file's name.
+    let admitted_workload = match Pinned::of(&bytes) {
+        Ok(copy) => copy,
+        Err(error) => {
+            return usage(&format!(
+                "KESTRIKE_CELL_WORKLOAD: its sealed copy: {:?}",
+                error.kind()
+            ));
+        }
+    };
     let host = Host::system();
     // SAFETY: The `geteuid` contract permits an unconditional call.
     if unsafe { libc::geteuid() } != 0 || !host.in_initial_pid_namespace().is_ok_and(|own| own) {
@@ -662,7 +688,6 @@ fn characterized(var: &dyn Fn(&str) -> Option<OsString>) -> i32 {
         Ok(device) => device,
         Err(reason) => return usage(&reason),
     };
-    let workload_sha256 = sha256_of(&bytes);
     let stated = Stated {
         executable_sha256: &executable_sha256,
         serial: &device.serial,
@@ -675,7 +700,7 @@ fn characterized(var: &dyn Fn(&str) -> Option<OsString>) -> i32 {
         tools: &tools,
         fio: &fio,
         fio_sha256: &fio_sha256,
-        workload_sha256: &workload_sha256,
+        workload: &admitted_workload,
         sealing: Some(&lock),
         limit_us: plan.limit_us,
         sums,

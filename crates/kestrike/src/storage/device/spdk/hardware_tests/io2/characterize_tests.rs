@@ -3,6 +3,7 @@
 use std::ffi::OsString;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
+use std::sync::LazyLock;
 
 use serde_json::{Value, json};
 
@@ -10,7 +11,7 @@ use super::super::cell::binding::OwnerLock;
 use super::super::cell::inputs::{CLASSES, Inputs, Workload};
 use super::super::cell::measure::clock_us;
 use super::super::cell::record::{Binding, Ended};
-use super::super::cell::tools::{Tools, sha256_of};
+use super::super::cell::tools::{Pinned, Tools, sha256_of};
 use super::characterize::{
     Collected, JOB, OUTPUT, RAW, RAW_BLOCK, RECEIPT, Raw, Stated, Stopped, Sums, class_admitted,
     executable_sha256, fio_of, limit_admitted, printed, unbound, under_targets, volume_admitted,
@@ -38,8 +39,17 @@ const EIGHT: [&str; 8] = [
     r#"MEASURE {"target": "made.hit-throughput-capture", "value": 1046485120, "low": 524288000, "high": 1258291200, "members": {"warm_install_run": 1048576}}"#,
 ];
 
-/// The digest a case states for the workload file, which the stand-in's receipt names.
-const WORKLOAD_SHA256: &str = "5555555555555555555555555555555555555555555555555555555555555555";
+/// The bytes a case seals as the workload file's, as the input check read them. No file of a case holds them: the cases' workload path names no file, so a tool that is handed that path reads nothing.
+const WORKLOAD_BYTES: &[u8] = b"the workload file's bytes as the input check read them\n";
+
+/// The sealed copy of [`WORKLOAD_BYTES`] that every run of these cases hands its tools.
+static WORKLOAD: LazyLock<Pinned> =
+    LazyLock::new(|| Pinned::of(WORKLOAD_BYTES).expect("a sealed copy"));
+
+/// The digest of [`WORKLOAD_BYTES`], which the stand-in's receipt names.
+fn workload_sha256() -> String {
+    sha256_of(WORKLOAD_BYTES)
+}
 
 /// The tools' golden workload file, whose recorded fio output [`OUTPUT_RECORDED`] is.
 const WORKLOAD_GOLDEN: &str =
@@ -81,8 +91,9 @@ impl StandIn<'_> {
     /// A stand-in whose two tools end with exit 0 and whose receipt names the case's workload digest and the digest of the recorded output.
     fn whole() -> Self {
         let output = sha256_of(OUTPUT_RECORDED.as_bytes());
+        let workload = workload_sha256();
         let receipt = format!(
-            r#"{{"form": 1, "workload_sha256": "{WORKLOAD_SHA256}", "output_sha256": "{output}"}}"#
+            r#"{{"form": 1, "workload_sha256": "{workload}", "output_sha256": "{output}"}}"#
         );
         Self {
             lines: RAW_LINES,
@@ -91,13 +102,14 @@ impl StandIn<'_> {
         }
     }
 
-    /// Writes the stand-in at `inputs.top` and a stand-in for fio beside it, and returns fio's path. Each run of the tools adds its words to `words`, a line a run. As `fio-run` it refuses a name that stands, as the tool does, and otherwise writes a job text, the recorded output and its receipt under the three names it was handed, and exits `statuses.0`. As `fio` it prints `lines` and exits `statuses.1`.
+    /// Writes the stand-in at `inputs.top` and a stand-in for fio beside it, and returns fio's path. Each run of the tools adds its words to `words`, a line a run, and the digest of each file it was handed to `handed`, a line a file: as `fio-run` the workload's, and as `fio` the workload's, the output's and the receipt's. As `fio-run` it refuses a name that stands, the receipt's staging name among them and a link that leads nowhere, as the tool does, and otherwise writes a job text, the recorded output and its receipt under the three names it was handed, and exits `statuses.0`. As `fio` it prints `lines` and exits `statuses.1`.
     fn written(&self, inputs: &Inputs) -> PathBuf {
         let state = &inputs.state;
         std::fs::write(state.join("recorded.json"), OUTPUT_RECORDED).unwrap();
         std::fs::write(state.join("judge.out"), self.lines).unwrap();
         let named = |name: &str| quoted(&state.join(name));
         let (words, recorded, judge) = (named("words"), named("recorded.json"), named("judge.out"));
+        let handed = named("handed");
         let receipt = match &self.receipt {
             Some(receipt) => {
                 std::fs::write(state.join("receipt.json"), receipt).unwrap();
@@ -107,11 +119,13 @@ impl StandIn<'_> {
         };
         let (run, judged) = self.statuses;
         let script = format!(
-            "#!/bin/sh\necho \"$*\" >> {words}\nword=\"$2\"\njob=; output=; receipt=\n\
-             while [ $# -gt 1 ]; do\n  case \"$1\" in --job) job=\"$2\";; --output) output=\"$2\";; --receipt) receipt=\"$2\";; esac\n  shift\ndone\n\
-             case \"$word\" in\n  fio-run)\n    for name in \"$job\" \"$output\" \"$receipt\"; do [ -e \"$name\" ] && exit 1; done\n    \
+            "#!/bin/sh\necho \"$*\" >> {words}\nword=\"$2\"\nworkload=; job=; output=; receipt=\n\
+             while [ $# -gt 1 ]; do\n  case \"$1\" in --workload) workload=\"$2\";; --job) job=\"$2\";; --output) output=\"$2\";; --receipt) receipt=\"$2\";; esac\n  shift\ndone\n\
+             digest() {{ sha256sum < \"$1\" | cut -d' ' -f1 >> {handed}; }}\n\
+             case \"$word\" in\n  fio-run)\n    digest \"$workload\"\n    \
+             for name in \"$job\" \"$output\" \"$receipt\" \"$receipt.part\"; do {{ [ -e \"$name\" ] || [ -L \"$name\" ]; }} && exit 1; done\n    \
              echo '[prefill]' > \"$job\"; cat {recorded} > \"$output\"; {receipt}\n    exit {run};;\n  \
-             fio) cat {judge}; exit {judged};;\n  *) exit 2;;\nesac\n"
+             fio) digest \"$workload\"; digest \"$output\"; digest \"$receipt\"; cat {judge}; exit {judged};;\n  *) exit 2;;\nesac\n"
         );
         std::fs::write(&inputs.top, script).unwrap();
         let fio = state.join("fio");
@@ -130,6 +144,14 @@ fn words(state: &Path) -> Vec<String> {
     let words = std::fs::read_to_string(state.join("words"));
     words.map_or(Vec::new(), |words| {
         words.lines().map(str::to_owned).collect()
+    })
+}
+
+/// The digests of the files the stand-in's runs were handed, in the order [`StandIn::written`] states.
+fn handed(state: &Path) -> Vec<String> {
+    let handed = std::fs::read_to_string(state.join("handed"));
+    handed.map_or(Vec::new(), |handed| {
+        handed.lines().map(str::to_owned).collect()
     })
 }
 
@@ -168,7 +190,7 @@ fn raw<'r>(
         tools,
         fio: fio.0,
         fio_sha256: fio.1,
-        workload_sha256: WORKLOAD_SHA256,
+        workload: &WORKLOAD,
         sealing: None,
         limit_us,
         sums: golden(),
@@ -384,7 +406,7 @@ fn the_characterization_s_rows_are_the_rows_of_the_measure_case_s_two_arms() {
     }
 }
 
-/// A run over a recorded fio output prints the eight lines and `RECORD`. `fio-run` is handed the workload, the device's node, fio's path and the run's three names in the state directory, and `fio` the workload, the output and the receipt, with no targets file. The record holds every member the usage text names: what the driver states, the run's inputs, the three names, the digests of the output and the receipt as they stand, the judge's seven lines, the count of the lines and exit 0.
+/// A run over a recorded fio output prints the eight lines and `RECORD`. `fio-run` is handed the sealed copy of the workload's bytes, the device's node, fio's path and the run's three names in the state directory, and `fio` the same sealed copy with sealed copies of the output and of the receipt, with no targets file: neither tool is handed the workload file's name, and the judge is handed neither of the two names. The record holds every member the usage text names: what the driver states, the run's inputs, the three names, the digests of the output and the receipt as the judge was handed them, the judge's seven lines, the count of the lines and exit 0.
 #[test]
 fn a_run_over_a_recorded_fio_output_prints_the_eight_lines_and_its_record() {
     let state = Dir::new();
@@ -394,7 +416,8 @@ fn a_run_over_a_recorded_fio_output_prints_the_eight_lines_and_its_record() {
 
     let named = |name: &str| format!("{name}.made-run-1.1");
     let at = |name: &str| state.path().join(named(name));
-    let (workload, device) = (inputs.workload.display(), inputs.device.display());
+    let (workload, device) = (WORKLOAD.path(), inputs.device.display());
+    let workload = workload.display();
     let (job, output, receipt) = (at(JOB), at(OUTPUT), at(RECEIPT));
     let (job, output, receipt) = (job.display(), output.display(), receipt.display());
     let fio = state.path().join("fio");
@@ -402,12 +425,33 @@ fn a_run_over_a_recorded_fio_output_prints_the_eight_lines_and_its_record() {
         "measure-judge fio-run --workload {workload} --device {device} --fio {} --job {job} --output {output} --receipt {receipt}",
         fio.display()
     );
-    let judge =
-        format!("measure-judge fio --workload {workload} --output {output} --receipt {receipt}");
-    assert_eq!(words(state.path()), [run, judge]);
+    let sealed = format!("/proc/{}/fd/", std::process::id());
+    let judge = format!("measure-judge fio --workload {workload} --output {sealed}");
+    let ran = words(state.path());
+    assert_eq!(ran.len(), 2, "{ran:?}");
+    assert_eq!(ran[0], run);
+    let copies = ran[1].strip_prefix(&judge).expect(&ran[1]);
+    let (_, receipt_copy) = copies.split_once(" --receipt ").expect(&ran[1]);
+    assert!(receipt_copy.starts_with(&sealed), "{}", ran[1]);
+    let named_at = state.path().display().to_string();
+    assert!(!ran[1].contains(&named_at), "the judge is handed no name");
+    let named_workload = inputs.workload.display().to_string();
+    assert!(!ran.iter().any(|words| words.contains(&named_workload)));
 
     let digest = |name: &str| sha256_of(&std::fs::read(at(name)).unwrap());
     assert_eq!(digest(OUTPUT), sha256_of(OUTPUT_RECORDED.as_bytes()));
+    let sealed_workload = workload_sha256();
+    let handed_to = [
+        &sealed_workload,
+        &sealed_workload,
+        &digest(OUTPUT),
+        &digest(RECEIPT),
+    ];
+    assert_eq!(
+        handed(state.path()).iter().collect::<Vec<_>>(),
+        handed_to,
+        "each tool read the sealed bytes"
+    );
     let mut record = json!({
         "form": 1,
         "run": "made-run-1",
@@ -421,7 +465,7 @@ fn a_run_over_a_recorded_fio_output_prints_the_eight_lines_and_its_record() {
         "rustc": env!("KESTRIKE_RUSTC_VERSION"),
         "load_source": "/proc/loadavg",
         "load_start": "0.10 0.20 0.30",
-        "workload_sha256": WORKLOAD_SHA256,
+        "workload_sha256": workload_sha256(),
         "working": {"requests_per_second": 1200},
         "device": {"node": "/dev/nvme1n1", "serial": "vol0123456789abcde"},
         "fio": {"path": fio, "sha256": fio_sha256()},
@@ -463,7 +507,7 @@ fn a_run_over_a_recorded_fio_output_prints_the_eight_lines_and_its_record() {
     assert_eq!(String::from_utf8(out).unwrap(), text);
 }
 
-/// A run that a tool or a check behind it ends prints `RECORD` and no line, with exit 1 and what ended it under `cut`: a `fio-run` that exits otherwise than 0, behind which no judge starts; a judge that exits otherwise than 0, that prints a line the cell refuses, or that prints no line of a row's counterpart; a `fio-run` that left no receipt; a receipt of another workload file, and one of another output; fio's file changed behind its digest, ahead of the judge; tools whose image was refused; and a name of the run that stands, which `fio-run` refuses with nothing removed. None of them states a fio left running or the limit.
+/// A run that a tool or a check behind it ends prints `RECORD` and no line, with exit 1 and what ended it under `cut`: a `fio-run` that exits otherwise than 0, behind which no judge starts; a judge that exits otherwise than 0, that prints a line the cell refuses, or that prints no line of a row's counterpart; a `fio-run` that left no receipt, a receipt of another workload file and one of another output, each read behind `fio-run` with no judge started; fio's file changed behind its digest, ahead of the judge; tools whose image was refused; and a name of the run that stands, which `fio-run` refuses with nothing removed. None of them states a fio left running or the limit.
 #[test]
 fn a_run_that_a_tool_ends_prints_its_record_and_no_line_with_exit_1() {
     let lacking: String = (RAW_LINES.lines())
@@ -477,7 +521,7 @@ fn a_run_that_a_tool_ends_prints_its_record_and_no_line_with_exit_1() {
         assert!(receipt.contains(stood));
         Some(receipt.replace(stood, &other))
     };
-    let foreign = receipt_of(WORKLOAD_SHA256);
+    let foreign = receipt_of(&workload_sha256());
     let unread = receipt_of(&sha256_of(OUTPUT_RECORDED.as_bytes()));
     let whole = StandIn::whole;
     let cases: [(StandIn<'_>, &str, usize); 7] = [
@@ -518,8 +562,8 @@ fn a_run_that_a_tool_ends_prints_its_record_and_no_line_with_exit_1() {
                 receipt: None,
                 ..whole()
             },
-            "cell-raw-receipt.made-run-1.1: no such file behind the judge's run",
-            2,
+            "cell-raw-receipt.made-run-1.1: no such file behind fio-run",
+            1,
         ),
         (
             StandIn {
@@ -527,7 +571,7 @@ fn a_run_that_a_tool_ends_prints_its_record_and_no_line_with_exit_1() {
                 ..whole()
             },
             "the receipt names another workload file or another output than the run's",
-            2,
+            1,
         ),
         (
             StandIn {
@@ -535,7 +579,7 @@ fn a_run_that_a_tool_ends_prints_its_record_and_no_line_with_exit_1() {
                 ..whole()
             },
             "the receipt names another workload file or another output than the run's",
-            2,
+            1,
         ),
     ];
     let unprinted = |ended: &Ended, why: &str| {
@@ -886,4 +930,67 @@ fn a_volume_with_no_block_behind_the_span_is_refused_by_the_bytes_variable() {
     );
     let bound = volume_admitted((Binding::Reuse, bytes), bytes).unwrap_err();
     assert!(bound.starts_with("KESTRIKE_CELL_DEVICE: "), "{bound}");
+}
+
+/// The span `fio-run` writes comes from the bytes the input check admitted: with other bytes at the workload file's name by the time the tools start, both tools read the sealed copy, and `RECORD` states its digest.
+#[test]
+fn a_workload_file_changed_behind_the_input_check_reaches_neither_tool() {
+    let state = Dir::new();
+    let inputs = characterizing(state.path());
+    let other = b"another workload, of a longer span\n";
+    std::fs::write(&inputs.workload, other).unwrap();
+    let ended = ended(&inputs, &StandIn::whole());
+    assert_eq!((ended.exit, ended.measures.len()), (0, 8));
+    let (read, sealed) = (handed(state.path()), workload_sha256());
+    assert_ne!(sealed, sha256_of(other));
+    assert_eq!((&read[0], &read[1]), (&sealed, &sealed));
+    assert_eq!(ended.record["workload_sha256"], json!(sealed));
+}
+
+/// A run's lines and its two digests are of one read of the output and the receipt. A judge's run under which another output stands at the output's name, with a receipt at the receipt's name that names that output, so that the two names agree with each other, reads the copies this entry sealed behind `fio-run`, and `RECORD` states the digests of those copies.
+#[test]
+fn an_output_and_a_receipt_swapped_under_the_judge_reach_neither_the_judge_nor_the_record() {
+    let state = Dir::new();
+    let inputs = characterizing(state.path());
+    let fio = StandIn::whole().written(&inputs);
+    let first = sha256_of(OUTPUT_RECORDED.as_bytes());
+    let other = format!("{OUTPUT_RECORDED}\n");
+    let whole = StandIn::whole().receipt.expect("a receipt");
+    let other_receipt = whole.replace(&first, &sha256_of(other.as_bytes()));
+    assert_ne!(other_receipt, whole);
+    let at = |name: &str| state.path().join(format!("{name}.made-run-1.1"));
+    let (others, receipts) = (
+        state.path().join("other"),
+        state.path().join("other-receipt"),
+    );
+    std::fs::write(&others, &other).unwrap();
+    std::fs::write(&receipts, &other_receipt).unwrap();
+    let swap = format!(
+        "  fio) cat {} > {}; cat {} > {};",
+        quoted(&others),
+        quoted(&at(OUTPUT)),
+        quoted(&receipts),
+        quoted(&at(RECEIPT))
+    );
+    let script = std::fs::read_to_string(&inputs.top).unwrap();
+    let swapping = script.replacen("  fio)", &swap, 1);
+    assert_ne!(swapping, script);
+    std::fs::write(&inputs.top, swapping).unwrap();
+    let limit_us = clock_us().unwrap() + 600_000_000;
+    let (tools, digest) = (tools(), fio_sha256());
+    let ended = raw(&inputs, &tools, (&fio, &digest), limit_us).ended(&stated(), &mut clock_us);
+    assert_eq!((ended.exit, ended.measures.len()), (0, 8));
+    assert_eq!(std::fs::read(at(OUTPUT)).unwrap(), other.as_bytes());
+    assert_eq!(
+        std::fs::read(at(RECEIPT)).unwrap(),
+        other_receipt.as_bytes()
+    );
+    let read = handed(state.path());
+    assert_eq!(
+        read[2], first,
+        "the judge read the output this entry sealed"
+    );
+    assert_eq!(read[3], sha256_of(whole.as_bytes()), "and its receipt");
+    assert_eq!(ended.record["raw"]["output_sha256"], json!(read[2]));
+    assert_eq!(ended.record["raw"]["receipt_sha256"], json!(read[3]));
 }
