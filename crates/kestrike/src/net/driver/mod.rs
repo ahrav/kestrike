@@ -87,8 +87,8 @@ pub struct Driver<'m, D> {
     bounds: Bounds,
     /// The session policy's record of the one peer, which holds the session generation.
     record: Record,
-    /// The count of datagrams the client's polls received so far, whatever their sender: the policy reads no datagram since a request's admission where the count stands as it stood at that admission.
-    received: u64,
+    /// The count of the peer's datagrams so far: the datagrams the client's polls accepted, `PollReport::accepted` summed, each from the owner, authenticated and taken by the engine. A datagram the client dropped is not among them, whoever sent it. The policy reads no datagram of the peer since a request's admission where the count stands as it stood at that admission.
+    accepted: u64,
     late_results: u64,
     failed_polls: u64,
     last_failure: Option<Option<i32>>,
@@ -152,7 +152,7 @@ impl<'m, D: Datagrams<'m>> Driver<'m, D> {
             waiting: VecDeque::with_capacity(entries),
             bounds,
             record: Record::START,
-            received: 0,
+            accepted: 0,
             late_results: 0,
             failed_polls: 0,
             last_failure: None,
@@ -216,10 +216,11 @@ impl<'m, D: Datagrams<'m>> Driver<'m, D> {
             self.failed_polls += 1;
             self.last_failure = report.failed;
         }
-        self.received += u64::from(report.received);
+        self.accepted += u64::from(report.accepted);
         // Whether a decision of this turn opened a session, whose HELLO then waits for the next turn's poll.
         let mut opened = false;
-        if report.received > 0 {
+        // The peer was heard where the poll accepted a datagram: one the client dropped, whoever sent it, is no word of the owner's.
+        if report.accepted > 0 {
             opened |= self.signal(Signal::Heard, now_us);
         }
         let activated =
@@ -236,7 +237,7 @@ impl<'m, D: Datagrams<'m>> Driver<'m, D> {
         let turn = Turn {
             now_us,
             generation: self.record.generation,
-            received: self.received,
+            accepted: self.accepted,
         };
         // Every entry at or above the table's high-water mark has always been free.
         let high = self.operations.high_water();
@@ -304,7 +305,7 @@ impl<'m, D: Datagrams<'m>> Driver<'m, D> {
         let wakes = self
             .each()
             .filter_map(|operation| operation.wake_us(now_us));
-        // One poll makes one receive call, and a transport promises no empty queue behind a call that returned datagrams. One that returned none proves no empty queue either, and that wait is the caller's to bound.
+        // One poll makes one receive call, and a transport promises no empty queue behind a call that returned datagrams, whether or not the client accepted any of them. One that returned none proves no empty queue either, and that wait is the caller's to bound.
         let more = (report.received > 0).then_some(now_us);
         self.client
             .next_deadline_us()

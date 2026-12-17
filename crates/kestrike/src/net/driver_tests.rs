@@ -157,6 +157,8 @@ struct Scene<'s, 'm> {
     held: bool,
     /// The link loses every datagram: what the driver sent before the owner receives, and what the owner sent before the driver's next turn.
     lost: bool,
+    /// Datagrams the link delivers toward the driver ahead of each of its turns, each as it stands: traffic a case keeps arriving in every round.
+    strays: Vec<Vec<u8>>,
     /// Each distinct request field a PUT BEGIN toward the owner carried.
     begins: BTreeSet<u64>,
     /// The time of each round whose driver turn sent a HELLO toward the owner, and the bootstrap sequence of the last one, by which a HELLO that waits at a silent owner's address counts once.
@@ -341,6 +343,7 @@ fn scene_of(
         silent: false,
         held: false,
         lost: false,
+        strays: Vec::new(),
         begins: BTreeSet::new(),
         hellos: Vec::new(),
         last_hello: 0,
@@ -372,7 +375,7 @@ impl<'m> Scene<'_, 'm> {
         self.turn * ROUND_US
     }
 
-    /// One round as one controller round: the link's advance, the driver's turn, and, unless the owner is silent or killed, the device's tick and the owner's poll with its coverage of the INVALIDATEs it holds. What the driver sends toward a killed owner vanishes. Returns the driver's next deadline.
+    /// One round as one controller round: the link's advance, which queues the scene's stray datagrams toward the driver, the driver's turn, and, unless the owner is silent or killed, the device's tick and the owner's poll with its coverage of the INVALIDATEs it holds. What the driver sends toward a killed owner vanishes. Returns the driver's next deadline.
     fn round(&mut self) -> Option<u64> {
         let (turn, now) = (self.turn, self.now());
         let Self {
@@ -384,6 +387,7 @@ impl<'m> Scene<'_, 'm> {
             silent,
             held,
             lost,
+            strays,
             begins,
             hellos,
             last_hello,
@@ -393,7 +397,13 @@ impl<'m> Scene<'_, 'm> {
         } = self;
         let mut next = None;
         let dark = owner.is_none();
-        let mut advance = || net.borrow_mut().advance(turn);
+        let mut advance = || {
+            let mut net = net.borrow_mut();
+            net.advance(turn);
+            for stray in strays.iter() {
+                net.inject(0, stray);
+            }
+        };
         let mut drive = || {
             if *held {
                 return;
@@ -1217,7 +1227,7 @@ fn expected(asked: Asked, ending: Ending) -> (Outcome, Option<Status>) {
     }
 }
 
-/// The endings table: a get, a put and an invalidate, each under a silent owner, link loss, a replaced session, a withdrawn route, a cancel and a retire, write exactly one terminal by the first turn at or after the deadline, and the drained driver holds no entry, no engine request and no lease ([`row`]). Each terminal is the row's own: only a retired request names the endpoint, only a complete get names an object, the engine admitted every row, one BEGIN left for a put and none for another operation, and no result was dropped. Three rows also show what a request's ending tells the session policy. A get the withdrawn route ended is a request ended by its session under the standing generation, and the policy opens in that turn. A get the replacing READY ended was admitted under the generation before, and opens nothing. A put the withdrawn route ended `Unknown` in the poll that read the owner's reply heard a datagram since its admission, and sets no silence deadline.
+/// The endings table: a get, a put and an invalidate, each under a silent owner, link loss, a replaced session, a withdrawn route, a cancel and a retire, write exactly one terminal by the first turn at or after the deadline, and the drained driver holds no entry, no engine request and no lease ([`row`]). Each terminal is the row's own: only a retired request names the endpoint, only a complete get names an object, the engine admitted every row, one BEGIN left for a put and none for another operation, and no result was dropped. Three rows also show what a request's ending tells the session policy. A get the withdrawn route ended is a request ended by its session under the standing generation, and the policy opens in that turn. A get the replacing READY ended was admitted under the generation before, and opens nothing. A put the withdrawn route ended `Unknown` shows silence: the one datagram its last poll received is the owner's reply, which the route refused and the client dropped, so the client accepted no datagram since the put's admission, and the deadline stands one floor past that admission.
 #[test]
 fn every_operation_under_every_ending_writes_one_terminal_by_its_deadline() {
     for ending in ENDINGS {
@@ -1229,8 +1239,15 @@ fn every_operation_under_every_ending_writes_one_terminal_by_its_deadline() {
                     began_us: terminal.decided_us,
                 }),
                 // A get the caller cancelled shows the policy no silence; behind a replacing READY the record reads up under the next generation.
-                (Ending::ReplacedSession | Ending::Cancel, Asked::Get)
-                | (Ending::WithdrawnRoute, Asked::Put) => Some(Standing::Up { silence_us: None }),
+                (Ending::ReplacedSession | Ending::Cancel, Asked::Get) => {
+                    Some(Standing::Up { silence_us: None })
+                }
+                // The one datagram the put's last poll received is the owner's reply, which the withdrawn route refused and the client dropped: the client accepted no datagram since the put's admission, so the `Unknown` put shows silence.
+                (Ending::WithdrawnRoute, Asked::Put) => Some(Standing::Up {
+                    silence_us: terminal
+                        .admitted_us
+                        .map(|admitted_us| admitted_us + POLICY.silence_floor_us),
+                }),
                 _ => None,
             };
             if let Some(shown) = shown {

@@ -219,8 +219,8 @@ pub(super) struct Turn {
     pub(super) now_us: u64,
     /// The session generation the turn stands under, after its poll.
     pub(super) generation: u64,
-    /// The datagrams the client had received by the end of the turn's poll.
-    pub(super) received: u64,
+    /// The datagrams the client had accepted by the end of the turn's poll: the driver's count of the peer's datagrams.
+    pub(super) accepted: u64,
 }
 
 /// How a pending operation ends: the terminal's outcome, status and object, and whether a reply of the owner decided it.
@@ -466,7 +466,7 @@ impl Operation {
         {
             return None;
         }
-        (silent && admission.received == turn.received).then_some(Signal::Silent {
+        (silent && admission.accepted == turn.accepted).then_some(Signal::Silent {
             admitted_us: admission.now_us,
         })
     }
