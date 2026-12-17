@@ -2097,6 +2097,9 @@ impl<'ast> Visit<'ast> for Index {
             if words.contains("let") {
                 for word in words {
                     if matches!(self.lookup(&word), Some(Binding::Rule(..))) {
+                        // A macro-generated `let` can shadow a rule while
+                        // its name remains a possible module qualifier.
+                        let module = self.rebound(&word);
                         self.bind(
                             &Ident::new(&word, node.mac.path.span()),
                             Binding::rule(
@@ -2104,6 +2107,9 @@ impl<'ast> Visit<'ast> for Index {
                                 false,
                             ),
                         );
+                        if module && let Some(scope) = self.scopes.last_mut() {
+                            scope.qualifiers.insert(word);
+                        }
                     }
                 }
             }
@@ -3068,8 +3074,12 @@ impl Index {
                 let unknown = Binding::item(macro_constant(constant));
                 if gated.contains(constant) {
                     scope.items.insert(constant.clone(), unknown);
+                } else if scope.items.contains_key(constant) {
+                    // The block's earlier binding keeps the name, and the
+                    // expansion can still declare a module of that name.
+                    scope.qualifiers.insert(constant.clone());
                 } else {
-                    scope.items.entry(constant.clone()).or_insert(unknown);
+                    scope.items.insert(constant.clone(), unknown);
                 }
             }
             for constant in &defined {

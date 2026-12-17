@@ -1241,6 +1241,42 @@ fn a_block_binding_beside_a_conditional_function_can_rebind_a_module_path() {
     }
 }
 
+/// The scanner rejects `RULES::TEXT` when a statement macro's input names
+/// `RULES`: the macro can rebind the module. A parameter named `RULES`
+/// alone preserves the path to the outer module.
+#[test]
+fn a_block_macro_rebinds_a_module_path_beside_an_earlier_binding_of_its_name() {
+    let module = "mod RULES { pub const TEXT: &str = \"decoy\"; }";
+    for (run, place) in [
+        (
+            "pub fn run(RULES: u8) { declare!(RULES); Failure::Violation(0, RULES::TEXT); }",
+            "2:42",
+        ),
+        (
+            "pub fn run() { declare!(let RULES); Failure::Violation(0, RULES::TEXT); }",
+            "2:37",
+        ),
+        (
+            "pub fn run() { let RULES = 0; { declare!(RULES); Failure::Violation(0, RULES::TEXT); } }",
+            "2:50",
+        ),
+        (
+            "pub fn run() { declare!(RULES); Failure::Violation(0, RULES::TEXT); }",
+            "2:33",
+        ),
+    ] {
+        assert_ast_refusals(
+            &ast_scan(&format!("{module}\n{run}")),
+            &[&format!(
+                "fixture.rs:{place}: a block item can rebind the module of the rule path"
+            )],
+        );
+    }
+    let plain =
+        format!("{module}\npub fn run(RULES: u8) {{ Failure::Violation(0, RULES::TEXT); }}");
+    assert_ast_rules(ast_scan(&plain), &["decoy"]);
+}
+
 /// The scanner reports a failure when a block macro can declare a constant named `send` and the
 /// block references `send`. The scanner attributes `send("kept")` outside the block to the
 /// module helper. When a block's `macro_rules!` definition holds `const send` and the block
