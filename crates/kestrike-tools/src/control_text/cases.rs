@@ -189,7 +189,8 @@ pub(crate) fn table_place(text: &str) -> Result<Vec<String>, String> {
 
 /// `table_cases` returns the names of the cases of the one table `const CASES` that `text`
 /// declares, the root of a target that runs its own harness, in the table's order. The table
-/// is an array whose entries are tuples, and a case's name is its tuple's first part: a string
+/// is an array literal that is the complete initializer of `CASES`, with tuples as its
+/// entries, and a case's name is its tuple's first part: a string
 /// literal, cooked with no escape or raw, or the name of a string constant,
 /// `const <name>: &str = "<text>";`, that stands in the table's own scope with no attribute
 /// of its own and is the one `const` or `static` of that name in `text`. An entry behind an
@@ -228,6 +229,10 @@ pub(crate) fn table_cases(text: &str) -> Result<Vec<String>, String> {
         return Err(unread());
     }
     let end = group_end(&masked, open).ok_or_else(unread)?;
+    // Indexing, slicing, or calling a method can change which entries `CASES` contains.
+    if !masked[end..].trim_start().starts_with(';') {
+        return Err(unread());
+    }
     let mut cases = Vec::new();
     for (from, to) in parts(&masked, open + 1, end - 1) {
         let entry = masked[from..to].trim_start();
@@ -324,6 +329,26 @@ mod tests {
         }
         assert_eq!(table_cases(&table("")), Ok(Vec::new()));
         assert_eq!(table_cases(&table("(\"a::b\", f),")).unwrap(), ["a::b"]);
+    }
+
+    #[test]
+    fn an_array_is_the_table_where_the_declaration_s_semicolon_follows_its_bracket() {
+        let entries = "(\"a::b\", f), (\"c::d\", g)";
+        for behind in [
+            "[..1]",
+            "[1]",
+            " [0..1]",
+            ".first_half()",
+            "\n    .reversed()",
+            " as Cases",
+        ] {
+            let text = format!("const CASES: Cases = [{entries}]{behind};\n");
+            assert!(table_cases(&text).is_err(), "{behind:?}");
+        }
+        for behind in ["", " ", "\n", " // whole\n", " /* whole */ "] {
+            let text = format!("const CASES: [Case; 2] = [{entries}]{behind};\n");
+            assert_eq!(table_cases(&text).unwrap(), ["a::b", "c::d"], "{behind:?}");
+        }
     }
 
     /// A constant names a case where the build can bind the name to nothing else: the one
