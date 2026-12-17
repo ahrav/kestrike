@@ -715,7 +715,7 @@ fn a_log_that_closes_behind_a_fills_publication_ends_the_fill_and_the_frame() {
     );
 }
 
-/// A fill that stands published when the volume's metadata ends reads `Error`. The fill is published in the first half of a settle and its record's block is sealed; each write of the block's unit fails at the device, through the volume's retries, with no settle between them; the second half of a settle then reads the fill `Error`, where a settle that does not read the metadata would acknowledge it over a live volume and an open log. The frame ends with the cut of the ended metadata.
+/// A fill that stands published when the volume's metadata ends reads `Error`. The fill is published in the first half of a settle and its record's block is sealed; each write of the block's unit fails at the device, through the volume's retries, with no settle between them. The metadata's end leaves the log open and withholds the volume's readiness, and the second half of a settle reads the fill `Error`. The frame ends with the cut of the ended metadata.
 #[test]
 fn a_fill_published_ahead_of_the_metadatas_end_reads_error() {
     let (dir, plan) = (Dir::new(), &plan(RECORDS));
