@@ -517,6 +517,13 @@ the two family CLI recordings, `over.properties` names the models whose property
 `registry_recorded.json` took again. `over.registry` of `judge_quint_replay_recorded.json` names the
 registry that recording laid over the tree beside the paths.
 
+A header that holds a `note` on the loss family beside `over` was taken with that family's files
+laid over the same tree, as the note states them: `quint/loss.qnt` and the traces of
+`crates/kestrike/src/failover/loss_replay_fixtures` as the commit that holds the recording holds
+them, and a copy of the first commit's loss check program with the declarations of
+`crates/kestrike-tools/src/quint_check/loss.rs` entered by hand. The note names the model's blob,
+the copy's blob where a row depends on the copy, and the rows that hold that family's change.
+
 `judge_quint_replay_recorded.json` and `quint_replay_report/watermark_run_recorded.json` hold the
 programs that recorded their rows, and neither program prints `over`. Each of the two headers
 states its invocation over the overlay in `command`, as numbered steps: a checkout of the base that
@@ -526,11 +533,15 @@ that lays `over` into the head the recorder printed, which `over.step` names. Th
 starts on a commit of the overlay tree, where its own check of a clean checkout passes, and the last
 step sets `commit` back to the base. The judge's program starts on the overlay as changes in the
 base's worktree, with its one assertion of a clean worktree replaced by `pass`: the step before it
-checks that `git status` lists the overlay's paths alone, each path's blob and the registry's
-SHA-256. The case
+checks that `git status` lists the overlay's paths, the registry and the loss family's files alone,
+each path's blob and the registry's SHA-256. The loss family's files stand in that tree beside the
+overlay, as the header's `note` states them: `quint/loss.qnt` and its 118 traces as the commit that
+holds the rows holds them, and the loss check program as the base's text with the declarations of
+`crates/kestrike-tools/src/quint_check/loss.rs` entered by hand. The case
 `a_head_whose_over_or_command_disagrees_with_its_base_blobs_or_registry_is_refused` of
 `tests/judge_quint_replay.rs` builds its `command` from the header's own commit, `over`, registry
-path and registry digest. The case
+path and registry digest, and from `LOSS_MODEL`, `LOSS_CHECK` and `LOSS_TRACES` of its module, which
+name those files with the blob of the model and of the check program. The case
 `a_head_whose_over_or_command_disagrees_with_its_base_or_blobs_is_refused` of
 `tests/quint_replay_report/controls.rs` builds its `command` from the header's own commit and
 `over`, and compares `over.blobs` with the header's own `blobs`, a member the judge's header does

@@ -72,13 +72,26 @@ pub(crate) fn volume_record() -> VolumeRecord {
     }
 }
 
+/// A store that holds `shard`, `volume` and the record of the spare [`shard_of`] names: fresh, attached to `SPARE`
+/// and naming `shard`'s shard, as a create under that shard's replacement receipt leaves it, so a flip of the shard
+/// activates it (NAME-UNDER-NAMED-SHARD in `failover::reconcile`).
 pub(crate) fn store(shard: ShardRecord, volume: VolumeRecord) -> Shared {
+    store_naming(shard, volume, Some(shard.shard))
+}
+
+/// [`store`] with the spare's record naming `named`: another shard, or none.
+pub(crate) fn store_naming(
+    shard: ShardRecord,
+    volume: VolumeRecord,
+    named: Option<crate::net::ownership::Shard>,
+) -> Shared {
     let store = Shared::new();
     crate::storage::store_tests::seed_shard(&store, shard);
     let mut seed = client(&store);
     seed.create(Key::Volume(volume.volume), volume).unwrap();
     let spare = VolumeRecord {
         volume: spare_id(),
+        shard: named,
         ..volume_of(VolumeState::Fresh, Host::new(SPARE).unwrap())
     };
     seed.create(Key::Volume(spare.volume), spare).unwrap();

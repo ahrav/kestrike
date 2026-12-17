@@ -289,7 +289,7 @@ default build opens the gate, and step 13 decides it.
 - **Action:** confirm that the proof of the pairing of volume and shard holds for each of the four steps
   the Target proof names: each refuses, before its first write, a volume that the store's records do not show to
   be the given shard's. On this tree `retire`, `retire_spare` and `add_spare` each do, and the flip refuses a
-  volume whose record names another shard and passes one whose record names none. Each step of
+  spare whose record names another shard or none and a displaced volume whose record names another shard. Each step of
   `Reconciler` takes the shard and the volume it
   acts on as separate inputs and judges the volume against that shard's record, so the caller supplies a volume
   the shard owns (the doc of `Reconciler`). A volume record names its shard where a replacement's create or a
@@ -306,16 +306,15 @@ default build opens the gate, and step 13 decides it.
   that another shard's record holds over it is no proof of the pairing (ACTIVE-NOT-RETIRED in
   `failover/reconcile.rs`). For a named spare whose record reads provisioning it refuses `Conflict`, before any
   write, while the shard's receipt reads issued. A named spare that already reads retired it clears from the
-  slot whatever the volume record names, by the settling shard write alone. The flip is the limit of this
-  proof. It names its shard on a spare whose record names none, in its first write, and that name stands when
-  the flip then fails. So where a spare slot that a writer other than `add_spare` wrote names another shard's
-  first volume, under the host of that volume's one attach event, a flip of the slot's shard that fails after
-  that write leaves a record that passes the removal's check, and `retire_spare` under the slot's shard then
-  retires a volume that the other shard still names active. A flip that commits names the volume active under
-  the slot's shard as well, and a retirement under the name the flip wrote retires it once a further flip
-  displaces it. The test
-  `a_failed_flip_s_name_lets_the_removal_retire_another_shard_s_first_volume` holds that path as it stands on
-  this tree. Confirm that `add_spare` is the one writer of a spare slot in the change's tree, or name the other
+  slot whatever the volume record names, by the settling shard write alone. The flip gives no spare its name.
+  It activates a spare only where the spare's record names its shard, and its write of that record stores the
+  record as it read it, so a flip that fails leaves no name on a record that held none. So where a spare slot
+  that a writer other than `add_spare` wrote names another shard's first volume, under the host of that
+  volume's one attach event, a flip of the slot's shard refuses `ForeignVolume` before any write, and
+  `retire_spare` under the slot's shard refuses the volume as well, whose record still names no shard. The test
+  `a_flip_leaves_no_name_on_another_shard_s_first_volume_and_the_removal_refuses_it` holds that on this tree.
+  Such a slot stands until an operator repairs it: the loop neither flips to that spare nor retires it.
+  Confirm that `add_spare` is the one writer of a spare slot in the change's tree, or name the other
   writer and the check that holds its slot to the volume record's name. `retire_spare` makes its reads and
   every pairing refusal in `judge_spare`, before any write, and its writes in
   `retire_judged`, which takes only the reads `judge_spare` returned; a write of `retire_judged` can still fail
@@ -333,11 +332,13 @@ default build opens the gate, and step 13 decides it.
   `ForeignVolume`, before its receipt read and any write, for a record that names another shard or none, and it
   returns a shard record that already names the spare as it is, with no write. The flip reads the record of the
   spare it activates and the record of the active volume it displaces before its first write, and refuses
-  `ForeignVolume` where either names another shard than the shard record it read; it names its shard on a
-  record that names none, which its own shard read names spare or active. The tests
+  `ForeignVolume` where the spare's record names another shard than the shard record it read, or none, and where
+  the displaced volume's record names another shard; it names its shard on the displaced volume's record where
+  that record names none, and on no spare. The tests
   `add_spare_refuses_a_volume_whose_record_names_another_shard`,
   `add_spare_refuses_a_volume_whose_record_names_no_shard`,
-  `a_flip_refuses_a_spare_whose_record_names_another_shard_before_any_write` and
+  `a_flip_refuses_a_spare_whose_record_names_another_shard_before_any_write`,
+  `a_flip_refuses_a_spare_whose_record_names_no_shard_before_any_write` and
   `a_flip_refuses_a_displaced_volume_whose_record_names_another_shard_before_any_write` hold these refusals, and
   `two_shards_cannot_both_name_and_activate_one_volume` holds the two steps together. So those two name and
   activate no volume that the records show under another shard, and the removal of a spare that `add_spare`
@@ -357,10 +358,10 @@ default build opens the gate, and step 13 decides it.
   state of a volume under a shard that the volume's record does not name, and write nothing for it; the one
   write `retire_spare` makes under any name is the settling shard write that clears a named spare already
   retired or deleted from the given shard's slot; `add_spare` and the flip refuse a volume that the
-  records show under another shard; a test that fails without its refusal holds each of those four refusals; no
-  test holds a retirement under another shard as its expected outcome, but
-  `a_failed_flip_s_name_lets_the_removal_retire_another_shard_s_first_volume`, which holds the flip's open path;
-  and a caller of `create_shard` that the change adds names active only a volume that its own flow provisioned.
+  records show under another shard, and the flip a spare whose record names no shard; a test that fails without
+  its refusal holds each of those four refusals; no test holds a retirement under another shard as its expected
+  outcome; and a caller of `create_shard` that the change adds names active only a volume that its own flow
+  provisioned.
 - **Timeout:** none.
 - **Deviation:** `retire`, `retire_spare`, `add_spare` or the flip still takes its caller's word for the shard,
   or a caller of `create_shard` names a volume that its flow did not provision: the gate stays closed, and no
