@@ -10,6 +10,7 @@ use super::{
     QUEUE_PER_OBJECT, Raw, Refused, SLOTS, SPAN_GIB_MAX, SPAN_MAX_US, STRIPE_DATAGRAMS, Sample,
     UNIT_BYTES, Which, queue,
 };
+use crate::heap::{asked, limited};
 use crate::measure::bounds::COUNT_MAX;
 use crate::measure::reader::{Value, parse};
 use crate::measure::sha256;
@@ -964,6 +965,51 @@ fn a_rate_part_that_drains_behind_its_span_is_read() {
         (401, 1_250_000)
     );
     assert_eq!(part.samples[400].end_us - part.begin_us, 1_200_000);
+}
+
+/// The room of the open part's rows is reserved once, behind the part's first row, by a reservation that can
+/// fail. The fixture's open part holds 3,000 rows, 72,000 bytes of samples. A file whose header and opening
+/// line state that part and that holds no row, ended there or closed there, is refused at line 3 with fewer
+/// bytes asked of the allocator than those rows take: nothing is reserved for rows the file does not hold.
+/// The whole file asks for those bytes and is read. Under an allocator that refuses a request of those bytes,
+/// the whole file is refused at its first row with the reader's sentence, where a reservation that cannot
+/// fail would end the process.
+#[test]
+fn the_open_part_s_rows_are_reserved_behind_its_first_row_and_refused_without_memory() {
+    let workload = workload();
+    let text = samples(Which::Volume, 3);
+    let stated = 3000 * size_of::<Sample>();
+    assert_eq!(stated, 72_000);
+    let read_under = |text: &str, limit: usize| {
+        let opened = Opened::open(Which::Volume, text.as_bytes(), &workload).unwrap();
+        let schedule = Schedule::of(&workload, opened.seed()).unwrap();
+        assert_eq!(schedule.open().len(), 3000);
+        let (read, bytes) = asked(|| limited(limit, || opened.read(&schedule)));
+        (
+            read.map_err(|refused| (refused.line, refused.reason)),
+            bytes,
+        )
+    };
+    let opening: String = text
+        .lines()
+        .take(2)
+        .map(|line| format!("{line}\n"))
+        .collect();
+    let closed = format!("{opening}{}\n", line(&text, 3003));
+    let short = "the part open holds another count of rows than the open section's steady span";
+    for (rowless, reason) in [(&opening, "the part open is not closed"), (&closed, short)] {
+        let (read, bytes) = read_under(rowless, usize::MAX);
+        assert_eq!(read.map(|_| ()), Err((3, reason.to_owned())));
+        assert!(
+            bytes < stated,
+            "{bytes} bytes asked for a part of no row, whose stated rows take {stated}"
+        );
+    }
+    let (read, bytes) = read_under(&text, usize::MAX);
+    assert!(read.is_ok() && bytes >= stated, "{bytes} bytes asked");
+    let (read, _) = read_under(&text, stated - 1);
+    let reason = "the part open finds no memory for its 3000 rows";
+    assert_eq!(read.map(|_| ()), Err((3, reason.to_owned())));
 }
 
 /// A rate part spans the workload's `saturation_s` or longer: with two seconds, the fixture of two seconds is

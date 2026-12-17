@@ -911,4 +911,42 @@ mod on_files {
             "than the commands of that queue on the volume, where a row takes a command or more";
         assert!(usage().contains(count), "the usage states the count");
     }
+
+    /// `lines` ends at status 1 at a volume's file whose header and opening line state the open part and that
+    /// holds no row of it, with the file's path, line 3 and the sentence on standard error, standard output
+    /// unwritten and no record made: the file that ends behind the opening line, and the one that closes the
+    /// part there. The reader reserves the part's rows behind its first row, so neither run asks for the
+    /// stated rows' memory, which the reader's own case counts.
+    #[test]
+    fn lines_ends_at_a_volume_s_file_whose_open_part_holds_no_row() {
+        let (scratch, paths) = planted("raw-pair-rowless");
+        let record = scratch.0.join("record.json");
+        let text = samples(Which::Volume, 3);
+        let opening: String = text
+            .lines()
+            .take(2)
+            .map(|line| format!("{line}\n"))
+            .collect();
+        let closing = text
+            .lines()
+            .nth(3002)
+            .expect("the open part's closing line");
+        assert!(closing.starts_with("{\"part\":\"open\",\"end_us\":"));
+        let short = "the part open holds another count of rows than the open section's steady span";
+        for (name, held, reason) in [
+            ("ended", opening.clone(), "the part open is not closed"),
+            ("closed", format!("{opening}{closing}\n"), short),
+        ] {
+            let mut rowless = paths.clone();
+            rowless[1] = scratch.0.join(format!("{name}-volume.samples"));
+            fs::write(&rowless[1], held).unwrap();
+            let (status, out, err) = recorded_run(&rowless, &record);
+            assert_eq!((status, out.as_str()), (1, ""), "{name}");
+            assert_eq!(
+                err,
+                format!("measure-raw-pair: {:?}: line 3: {reason}\n", rowless[1])
+            );
+            assert!(absent(&record), "no record for a refused file");
+        }
+    }
 }

@@ -677,7 +677,13 @@ impl<R: BufRead> Opened<R> {
     /// rows in flight, and a part holds at most
     /// `cap` rows. A row of the volume's open part starts only where the commands of its class, at the header's
     /// block and transfer, and one command for each row in flight are no more than [`queue`] of the workload's
-    /// `concurrency`.
+    /// `concurrency`. The room of the open part's rows, the schedule's count, is reserved once, behind the
+    /// part's first row.
+    ///
+    /// # Errors
+    ///
+    /// The first line that is no row of the part as these rules hold it and no closing line of the part, a
+    /// file that ends ahead of the closing line, and an open part whose rows find no memory, at its first row.
     fn rows(
         &mut self,
         name: &str,
@@ -708,10 +714,6 @@ impl<R: BufRead> Opened<R> {
             late: 0,
             earliest_us: u64::MAX,
         };
-        if follows == Follows::Open {
-            // The open part holds the schedule's count of rows, so their room is taken once.
-            samples.reserve_exact(schedule.open().len());
-        }
         loop {
             let value = self.lines.value()?;
             let value = value
@@ -754,6 +756,16 @@ impl<R: BufRead> Opened<R> {
             last_us = last_us.max(sample.end_us);
             // A row's intended send is its end less its latency, at or ahead of its start.
             lag_us = lag_us.max(start_us - (sample.end_us - sample.latency_us));
+            if follows == Follows::Open && samples.is_empty() {
+                // The open part holds the schedule's count of rows, so their room is taken once, behind the
+                // part's first row: a file whose open part holds no row reserves nothing, and a reservation
+                // that finds no memory refuses the file.
+                let rows = schedule.open().len();
+                if samples.try_reserve_exact(rows).is_err() {
+                    let fault = format!("the part {name} finds no memory for its {rows} rows");
+                    return Err(self.lines.refused(fault));
+                }
+            }
             samples.push(sample);
         }
     }
