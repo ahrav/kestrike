@@ -222,7 +222,7 @@ impl Default for Admission {
 }
 
 /// A bounded list of recently refused keys. Eviction removes a key only when the queue entry's stamp matches the key's current stamp.
-struct Listed {
+pub(super) struct Listed {
     most: usize,
     stamps: HashMap<u64, u64>,
     order: VecDeque<(u64, u64)>,
@@ -230,7 +230,7 @@ struct Listed {
 }
 
 impl Listed {
-    fn new(most: usize) -> Self {
+    pub(super) fn new(most: usize) -> Self {
         Self {
             most: most.max(1),
             stamps: HashMap::new(),
@@ -239,11 +239,11 @@ impl Listed {
         }
     }
 
-    fn take(&mut self, key: u64) -> bool {
+    pub(super) fn take(&mut self, key: u64) -> bool {
         self.stamps.remove(&key).is_some()
     }
 
-    fn list(&mut self, key: u64) {
+    pub(super) fn list(&mut self, key: u64) {
         self.stamp += 1;
         self.stamps.insert(key, self.stamp);
         self.order.push_back((key, self.stamp));
@@ -257,7 +257,7 @@ impl Listed {
 }
 
 /// An in-memory FIFO of missed objects bounded by `most` charged bytes. `again` records whether each queued key was requested while queued.
-struct Front {
+pub(super) struct Front {
     most: u64,
     held: u64,
     again: HashMap<u64, bool>,
@@ -265,7 +265,7 @@ struct Front {
 }
 
 impl Front {
-    fn new(most: u64) -> Self {
+    pub(super) fn new(most: u64) -> Self {
         Self {
             most,
             held: 0,
@@ -275,7 +275,7 @@ impl Front {
     }
 
     /// Returns whether `key` is queued, and marks a queued key as requested.
-    fn asked(&mut self, key: u64) -> bool {
+    pub(super) fn asked(&mut self, key: u64) -> bool {
         self.again
             .get_mut(&key)
             .map(|again| *again = true)
@@ -283,7 +283,13 @@ impl Front {
     }
 
     /// `missed` evicts in FIFO order to keep queued objects within `most` charged bytes. For each eviction, it appends the key to `leave` after a repeat request while queued, or to `gone` otherwise.
-    fn missed(&mut self, key: u64, bytes: u64, leave: &mut Vec<u64>, gone: &mut Vec<u64>) {
+    pub(super) fn missed(
+        &mut self,
+        key: u64,
+        bytes: u64,
+        leave: &mut Vec<u64>,
+        gone: &mut Vec<u64>,
+    ) {
         self.again.insert(key, false);
         self.order.push_back((key, bytes));
         self.held += bytes;

@@ -1,4 +1,4 @@
-//! Probe cases for an object above one extent. Each run pairs a set count of the workload's small objects with large objects of one size, held either as one key whose record spans several extents or as one key for each extent.
+//! Probe cases for an object above one extent, and a replay of a recorded request stream. Each large-object run pairs a set count of the workload's small objects with large objects of one size, held either as one key whose record spans several extents or as one key for each extent. A replay takes each request's key and response size from a file, in the file's order.
 
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
@@ -6,16 +6,18 @@ use std::collections::{HashMap, HashSet};
 use super::ops::{
     Class, EXPIRES_AT, FILLED, Local, Op, Ops, Outcome, REFUSAL, Request, TURN_EXTENTS, TURN_WAITS,
 };
+use super::outside_full_pool_tests::{Front, Listed};
 use super::outside_probe_tests::{SEED, asked, classes};
-use super::owner::{BUDGET, GUARD, HEADROOM, Opened, Shape, Storages, open};
+use super::owner::{BUDGET, CHUNK_LEN, GUARD, HEADROOM, Opened, Shape, Storages, open};
 use super::owner_tests::Scratch;
 use super::shape::Record;
 use super::sim::Sim;
 use crate::storage::device::sim::{Captured, SimControl};
 use crate::storage::outside_deadline;
-use crate::storage::outside_reuse::{Read, Sketch};
+use crate::storage::outside_reuse::{BUCKETS, Read, Sketch};
 use crate::storage::outside_small::Small;
 use crate::storage::owner_fixture::TestPlatform;
+use crate::storage::record::header_bytes;
 use crate::storage::seeded::SplitMix64;
 use crate::storage::{
     EXTENT_PAYLOAD, IO_UNIT, MaintainStage, Maintained, Operation, PoolLedger, Storage,
@@ -1621,4 +1623,666 @@ fn outside_probe_half_of_the_keys_reads_a_recency_orders_hits_and_the_present_or
     assert!((present - all[0].2).abs() <= 0.05, "{present} {all:?}");
     let (split, _) = run(3, &[]);
     assert!((split - own).abs() <= 0.10, "{split} {own}");
+}
+
+/// The pool sizes in MiB that the sketches of a replay count against.
+const REPLAY_POOLS: [u64; 10] = [
+    256, 512, 1024, 2048, 4096, 8192, 16384, 32768, 65536, 131_072,
+];
+/// The upper bounds of the unit groups of [`Law::sized`].
+const SIZED: [u64; 7] = [1, 2, 4, 8, 16, 32, 64];
+
+/// Counts of one span of a recorded stream. A key takes the size of its first response in the span, and a key whose record passes one extent is counted in `above` alone.
+#[derive(Debug, Clone, Default, PartialEq)]
+struct Law {
+    lines: u64,
+    bytes: u64,
+    /// The keys above one extent, their requests and those requests' bytes.
+    above: (u64, u64, u64),
+    /// The requests whose response differs in size from their key's first.
+    resized: u64,
+    keys: u64,
+    key_units: u64,
+    request_units: u64,
+    /// The keys by their requests in the span (1, 2, 3 to 4, and on by doubling to 65 or more), and the requests of the keys of each group.
+    asked: [(u64, u64); BUCKETS],
+    /// The requests by the units their key charges, grouped by [`SIZED`].
+    sized: [u64; 7],
+}
+
+/// The requests of one span of a recorded stream in file order, each a key and its class index, with the span's counts.
+struct Recorded {
+    requests: Vec<(u64, u8)>,
+    law: Law,
+}
+
+/// The units one extent charges for `payload` bytes of metadata and body: the record's header and the payload in whole units.
+fn extent_units(payload: u64) -> u64 {
+    (header_bytes(payload, u64::from(CHUNK_LEN)) + payload).div_ceil(IO_UNIT as u64)
+}
+
+/// The units a response of `bytes` charges as one record with the workload's metadata, or `None` for a record above one extent.
+fn units_of(bytes: u64) -> Option<u64> {
+    let payload = bytes.saturating_add(METADATA as u64);
+    (payload <= EXTENT_PAYLOAD).then(|| extent_units(payload))
+}
+
+/// Reads `count` lines of the file at `path` behind its first `skip` lines. Each line holds a key as a signed decimal and a response size in bytes, with one space between them.
+fn recorded(path: &std::path::Path, skip: u64, count: u64) -> Recorded {
+    use std::io::BufRead;
+    let file = std::fs::File::open(path).unwrap_or_else(|error| panic!("{path:?}: {error}"));
+    let lines = std::io::BufReader::with_capacity(1 << 20, file).lines();
+    let mut law = Law::default();
+    let mut first: HashMap<u64, (u64, u64)> = HashMap::new();
+    let mut requests = Vec::new();
+    for (at, line) in lines.enumerate().skip(skip as usize).take(count as usize) {
+        let line = line.unwrap_or_else(|error| panic!("line {}: {error}", at + 1));
+        let mut words = line.split(' ');
+        let (Some(key), Some(bytes), None) = (words.next(), words.next(), words.next()) else {
+            panic!("line {}: {line:?}", at + 1);
+        };
+        let (Ok(key), Ok(bytes)) = (key.parse::<i64>(), bytes.parse::<u64>()) else {
+            panic!("line {}: {line:?}", at + 1);
+        };
+        let key = key as u64;
+        law.lines += 1;
+        law.bytes = law.bytes.saturating_add(bytes);
+        let entry = first.entry(key).or_insert((bytes, 0));
+        entry.1 += 1;
+        law.resized += u64::from(entry.0 != bytes);
+        let Some(units) = units_of(entry.0) else {
+            law.above.1 += 1;
+            law.above.2 = law.above.2.saturating_add(bytes);
+            continue;
+        };
+        requests.push((key, (units - 1) as u8));
+        law.request_units += units;
+        law.sized[SIZED.partition_point(|&bound| bound < units)] += 1;
+    }
+    assert_eq!(law.lines, count, "{path:?} behind {skip} lines");
+    for &(bytes, asked) in first.values() {
+        let Some(units) = units_of(bytes) else {
+            law.above.0 += 1;
+            continue;
+        };
+        law.keys += 1;
+        law.key_units += units;
+        let group = asked.saturating_sub(1).checked_ilog2();
+        let group = group.map_or(0, |bits| bits as usize + 1).min(BUCKETS - 1);
+        law.asked[group].0 += 1;
+        law.asked[group].1 += asked;
+    }
+    Recorded { requests, law }
+}
+
+impl Law {
+    fn print(&self, name: &str) {
+        let requests = self.lines - self.above.1;
+        let share = |part: u64, whole: u64| part as f64 / whole.max(1) as f64;
+        println!(
+            "RS {name} law lines={} bytes={} above_keys={} above_requests={} above_bytes={} above_request_share={:.5} above_byte_share={:.5} resized={} requests={requests} keys={} key_units={} request_units={} units_a_key={:.3} units_a_request={:.3} requests_a_key={:.3}",
+            self.lines,
+            self.bytes,
+            self.above.0,
+            self.above.1,
+            self.above.2,
+            share(self.above.1, self.lines),
+            share(self.above.2, self.bytes),
+            self.resized,
+            self.keys,
+            self.key_units,
+            self.request_units,
+            share(self.key_units, self.keys),
+            share(self.request_units, requests),
+            share(requests, self.keys),
+        );
+        println!(
+            "RS {name} law asked_keys={} asked_requests={} key_shares={} request_shares={} sized={} sized_shares={}",
+            joined(self.asked.iter().map(|group| group.0)),
+            joined(self.asked.iter().map(|group| group.1)),
+            joined((self.asked.iter()).map(|group| format!("{:.5}", share(group.0, self.keys)))),
+            joined((self.asked.iter()).map(|group| format!("{:.5}", share(group.1, requests)))),
+            joined(self.sized.iter()),
+            joined((self.sized.iter()).map(|&sized| format!("{:.5}", share(sized, requests)))),
+        );
+    }
+}
+
+/// The settings of one replay of a recorded stream.
+#[derive(Debug, Clone)]
+struct Replay {
+    path: std::path::PathBuf,
+    skip: u64,
+    requests: u64,
+    /// The pool in MiB; 0 runs no storage.
+    mib: u64,
+    /// The eviction order of `crate::storage::outside_order` and its probation share in hundredths.
+    order: (u8, u64),
+    /// An in-memory queue ahead of the device in thousandths of the payload, and a list of refused keys as a multiple of the keys the payload holds at the stream's mean charge. With neither, every miss is filled; with the list alone, a miss is filled at its key's second miss while listed.
+    admit: (u64, f64),
+    /// The rates of the sketches fed with the stream, and the sketches at each rate below 1.
+    rates: Vec<f64>,
+    salts: u64,
+    /// The idle turns a refused fill is tried again behind, one a refusal; the refusal behind the last gives the fill up.
+    waits: u32,
+}
+
+/// One half of a replay: the requests, the hits (those served from the queue among them), the units asked for and hit, the fills that were placed and their units, the payload bytes written to the device, the refusals the fills took, the fills given up and their units, the placed and the given-up fills above 32 units, the objects that left the queue for the device and those it dropped, and the eviction's victims.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+struct Tally {
+    requests: u64,
+    hits: u64,
+    front_hits: u64,
+    asked_units: u64,
+    hit_units: u64,
+    fills: u64,
+    fill_units: u64,
+    written: u64,
+    refused: u64,
+    unfilled: u64,
+    unfilled_units: u64,
+    large: (u64, u64),
+    promoted: u64,
+    dropped: u64,
+    evicted: u64,
+}
+
+impl Tally {
+    fn print(&self, name: &str, part: &str) {
+        let of = |part: u64, whole: u64| part as f64 / whole.max(1) as f64;
+        println!(
+            "RS {name} {part} requests={} hits={} front_hits={} hit_share={:.5} unit_hit_share={:.5} fills={} fills_a_request={:.5} fill_units={} written={} written_a_request={:.1} refused={} unfilled={} unfilled_units={} large_fills={} large_unfilled={} promoted={} dropped={} evicted={}",
+            self.requests,
+            self.hits,
+            self.front_hits,
+            of(self.hits, self.requests),
+            of(self.hit_units, self.asked_units),
+            self.fills,
+            of(self.fills, self.requests),
+            self.fill_units,
+            self.written,
+            of(self.written, self.requests),
+            self.refused,
+            self.unfilled,
+            self.unfilled_units,
+            self.large.0,
+            self.large.1,
+            self.promoted,
+            self.dropped,
+            self.evicted,
+        );
+    }
+}
+
+/// The classes of a replay, one for each count of units an extent can charge, and the shape of a pool of `bytes` that holds them at one command an object. The class of `units` units holds the longest body whose record charges that many.
+fn replay_shape(bytes: u64) -> (Vec<Class>, Shape) {
+    let unit = IO_UNIT as u64;
+    let set: Vec<Class> = (1..=extent_units(EXTENT_PAYLOAD))
+        .map(|units| {
+            let mut payload = (units * unit).min(EXTENT_PAYLOAD);
+            while extent_units(payload) > units {
+                payload -= 1;
+            }
+            Class {
+                metadata: METADATA,
+                body: payload as usize - METADATA,
+            }
+        })
+        .collect();
+    let shape = Shape {
+        bytes,
+        keys: bytes / unit / 2 + 256,
+        classes: set.clone(),
+        concurrency: 8,
+        record: Some(Record::parse(ST1.as_bytes()).expect("a shape record")),
+        cpus: None,
+    };
+    (set, shape)
+}
+
+/// Feeds every request to a recency sketch and a set of miniature caches at each of `rates`, counted over the later half, and prints each pair's reading against the pools of [`REPLAY_POOLS`].
+fn sketched(name: &str, requests: &[(u64, u8)], rates: &[f64], salts: u64) -> Vec<Pair> {
+    BUDGET.with(|budget| budget.set(Some(RAISED)));
+    GUARD.with(|guard| guard.set(Some(RAISED)));
+    let pools: Vec<u64> = (REPLAY_POOLS.iter())
+        .map(|&mib| {
+            let (_, shape) = replay_shape(mib << 20);
+            let layout = shape.admitted().expect("an admitted layout");
+            shape.payload(&layout).expect("a payload") as u64 / IO_UNIT as u64
+        })
+        .collect();
+    let mut sketches: Vec<Fed> = Vec::new();
+    for &rate in rates {
+        let salts = match rate < 1.0 {
+            true => salts.max(1),
+            false => 1,
+        };
+        sketches.extend((0..salts).map(|salt| Fed {
+            rate,
+            salt,
+            sketch: Sketch::new(rate, salt + 1, &pools),
+            small: Small::new(rate, salt + 1, &pools),
+            nanos: (0, 0),
+        }));
+    }
+    let mut batch: Vec<(u64, u64)> = Vec::with_capacity(1 << 12);
+    for (at, &(key, class)) in requests.iter().enumerate() {
+        if at == requests.len() / 2 {
+            offer(&mut sketches, &mut batch);
+            for fed in &mut sketches {
+                fed.sketch.count();
+                fed.small.count();
+            }
+        }
+        batch.push((key, u64::from(class) + 1));
+        if batch.len() == batch.capacity() {
+            offer(&mut sketches, &mut batch);
+        }
+    }
+    offer(&mut sketches, &mut batch);
+    let draws = requests.len().max(1) as f64;
+    let mut reads = Vec::new();
+    for fed in &sketches {
+        let (read, small) = (fed.sketch.read(), fed.small.read());
+        println!(
+            "RS {name} reuse rate={} salt={} offered={} sampled={} most_keys={} nanos_a_draw={:.2} sieve_nanos_a_draw={:.2} pools_mib={} units={} raw={} adjusted={} sieve_raw={} sieve_adjusted={} left={}",
+            fed.rate,
+            fed.salt,
+            read.requests.0,
+            read.requests.1,
+            read.most,
+            fed.nanos.0 as f64 / draws,
+            fed.nanos.1 as f64 / draws,
+            joined(REPLAY_POOLS.iter()),
+            joined(read.shares.iter().map(|share| share.0)),
+            joined(read.shares.iter().map(|share| format!("{:.5}", share.1))),
+            joined(read.shares.iter().map(|share| format!("{:.5}", share.2))),
+            joined(small.iter().map(|share| format!("{:.5}", share.1))),
+            joined(small.iter().map(|share| format!("{:.5}", share.2))),
+            joined(read.left.iter()),
+        );
+        reads.push((fed.rate, read, small));
+    }
+    reads
+}
+
+/// Replays `requests` on an empty pool of `replay.mib` MiB, one request at a time, a get and a fill behind a miss, and returns the tallies of the two halves. A refused fill takes one idle turn and is tried again, `replay.waits` times, and is then given up: its key stays a miss. Under a list, a miss whose key the list holds is filled at once. Any other miss is queued under a queue, and an object that leaves the queue is filled where it was asked for while queued and listed otherwise; with a list and no queue such a miss lists its key and is not filled.
+fn stored(name: &str, replay: &Replay, requests: &[(u64, u8)], law: &Law) -> [Tally; 2] {
+    let unit = IO_UNIT as u64;
+    let (set, shape) = replay_shape(replay.mib << 20);
+    BUDGET.with(|budget| budget.set(Some(RAISED)));
+    GUARD.with(|guard| guard.set(Some(RAISED)));
+    HEADROOM.with(|marks| marks.set(Some((1, 1))));
+    crate::storage::outside_order::set(replay.order.0, replay.order.1);
+    crate::storage::extent::SPAN_FIT.with(|setting| setting.set(0));
+    crate::storage::extent::SPAN_FUND.with(|setting| setting.set(false));
+    TURN_EXTENTS.with(|setting| setting.set(0));
+    FILLED.with(|filled| filled.borrow_mut().clear());
+    crate::storage::extent::SPAN_LOG.with(|log| std::mem::take(&mut *log.borrow_mut()));
+    outside_deadline::set(0, 0, 0);
+    EXPIRES_AT.with(|at| at.set(u64::MAX));
+    let layout = shape.admitted().expect("an admitted layout");
+    let payload = shape.payload(&layout).expect("a payload") as u64;
+    let scratch = Scratch::new();
+    let arena = shape.arena(TestPlatform::heap(4096));
+    let mut rig = Sim::shaped(&arena, &shape);
+    rig.budget = RAISED;
+    super::owner::zero(&mut rig, scratch.path(), &shape, &mut || Ok(())).expect("a zeroed device");
+    let storages = Storages::default();
+    let (record, tenure) = open(&mut rig, scratch.path(), &shape, &storages, &mut || Ok(()));
+    let mut tenure = tenure.unwrap_or_else(|| panic!("{record:?}"));
+    assert_eq!(record.open, Opened::Cold, "{record:?}");
+    let control = rig.control().cloned().expect("an attached disk");
+    control.clear_capture();
+    let storage = tenure.volume().storage();
+    let mut ops = Local::new(&mut rig, &mut tenure, SEED, &set).expect("a reader");
+    let mut run = Run {
+        storage,
+        control,
+        prefix: layout.units * unit,
+        waits: replay.waits,
+        id: 0,
+        reads: Vec::new(),
+        writes: Vec::new(),
+        tokens: HashSet::new(),
+        outstanding: 0,
+        peak: 0,
+        published: 0,
+        window: Window::default(),
+        others: Vec::new(),
+        dump: (0, 0),
+        digest: 0,
+        last_end: None,
+        now: 0,
+        work: 1 << 20,
+    };
+    let fit = payload / unit * law.keys.max(1) / law.key_units.max(1);
+    let mut front = (replay.admit.0 > 0).then(|| Front::new(payload / 1000 * replay.admit.0));
+    let mut listed =
+        (replay.admit.1 > 0.0).then(|| Listed::new((fit as f64 * replay.admit.1) as usize));
+    println!(
+        "RS {name} pool payload_bytes={payload} slots={} prefix_units={} fit_keys={fit} queue_bytes={} list_keys={}",
+        shape.keys + 1,
+        { layout.units },
+        payload / 1000 * replay.admit.0,
+        (fit as f64 * replay.admit.1) as usize,
+    );
+    let classes: HashMap<u64, u8> = requests.iter().copied().collect();
+    let mut versions = HashMap::new();
+    let mut tallies = [Tally::default(); 2];
+    let (mut leave, mut gone) = (Vec::new(), Vec::new());
+    let (half, tenth) = (requests.len() / 2, (requests.len() / 10).max(1));
+    let (mut base, mut last) = (0u64, Tally::default());
+    let started = std::time::Instant::now();
+    for (at, &(key, class)) in requests.iter().enumerate() {
+        if at == half {
+            tallies[0].written = run.published;
+            base = run.published;
+            tallies[0].evicted = run.print(name, payload).left.1;
+        }
+        let part = usize::from(at >= half);
+        let tally = &mut tallies[part];
+        let units = u64::from(class) + 1;
+        tally.requests += 1;
+        tally.asked_units += units;
+        leave.clear();
+        if front.as_mut().is_some_and(|front| front.asked(key)) {
+            tally.hits += 1;
+            tally.front_hits += 1;
+            tally.hit_units += units;
+        } else {
+            let get = Request {
+                op: Op::Get,
+                key,
+                version: 1,
+                class: usize::from(class),
+            };
+            match run.one(&mut ops, get) {
+                Outcome::Hit => {
+                    tally.hits += 1;
+                    tally.hit_units += units;
+                }
+                Outcome::Miss => {
+                    let known = listed.as_mut().is_some_and(|list| list.take(key));
+                    match (front.as_mut(), listed.as_mut()) {
+                        _ if known => leave.push(key),
+                        (Some(queue), list) => {
+                            gone.clear();
+                            queue.missed(key, units * unit, &mut leave, &mut gone);
+                            tally.promoted += leave.len() as u64;
+                            tally.dropped += gone.len() as u64;
+                            if let Some(list) = list {
+                                gone.iter().for_each(|&key| list.list(key));
+                            }
+                        }
+                        (None, Some(list)) => {
+                            list.list(key);
+                            tally.dropped += 1;
+                        }
+                        (None, None) => leave.push(key),
+                    }
+                }
+                other => panic!("get {key}: {other:?}"),
+            }
+            run.take();
+        }
+        for &key in &leave {
+            let class = classes[&key];
+            let fill = Request {
+                op: Op::Fill,
+                key,
+                version: version(&mut versions, key),
+                class: usize::from(class),
+            };
+            let units = u64::from(class) + 1;
+            let mut tries = 0u32;
+            let placed = loop {
+                match run.one(&mut ops, fill) {
+                    Outcome::Acked => break true,
+                    Outcome::Refused if tries == replay.waits => break false,
+                    Outcome::Refused => {
+                        tries += 1;
+                        run.idle(&mut ops);
+                    }
+                    other => panic!("fill {fill:?}: {other:?}"),
+                }
+            };
+            tally.refused += u64::from(tries) + u64::from(!placed);
+            match placed {
+                true => {
+                    tally.fills += 1;
+                    tally.fill_units += units;
+                    tally.large.0 += u64::from(units > 32);
+                }
+                false => {
+                    tally.unfilled += 1;
+                    tally.unfilled_units += units;
+                    tally.large.1 += u64::from(units > 32);
+                }
+            }
+            run.take();
+        }
+        if (at + 1) % tenth == 0 {
+            let mut now = tallies[0];
+            for (sum, add) in [
+                (&mut now.requests, tallies[1].requests),
+                (&mut now.hits, tallies[1].hits),
+                (&mut now.fills, tallies[1].fills),
+            ] {
+                *sum += add;
+            }
+            now.written = run.published;
+            println!(
+                "RS {name} tenth={} requests={} hits={} hit_share={:.5} fills={} written={} published_payloads={:.3} seconds={:.1}",
+                (at + 1) / tenth,
+                now.requests - last.requests,
+                now.hits - last.hits,
+                (now.hits - last.hits) as f64 / (now.requests - last.requests).max(1) as f64,
+                now.fills - last.fills,
+                now.written - last.written,
+                run.published as f64 / payload as f64,
+                started.elapsed().as_secs_f64(),
+            );
+            last = now;
+        }
+    }
+    tallies[1].written = run.published - base;
+    tallies[1].evicted = run.print(name, payload).left.1;
+    crate::storage::outside_order::set(0, 20);
+    tallies
+}
+
+/// Reads the span `replay` names, prints its law, feeds the sketches and replays the span on the pool, each where `replay` asks for it.
+fn replayed(replay: &Replay) -> (Law, [Tally; 2], Vec<Pair>) {
+    let Recorded { requests, law } = recorded(&replay.path, replay.skip, replay.requests);
+    let name = format!(
+        "skip={} lines={} mib={} order={} share={} queue={} list={} waits={}",
+        replay.skip,
+        replay.requests,
+        replay.mib,
+        replay.order.0,
+        replay.order.1,
+        replay.admit.0,
+        replay.admit.1,
+        replay.waits,
+    );
+    law.print(&name);
+    let reads = match replay.rates.is_empty() {
+        true => Vec::new(),
+        false => sketched(&name, &requests, &replay.rates, replay.salts),
+    };
+    let tallies = match replay.mib {
+        0 => [Tally::default(); 2],
+        _ => stored(&name, replay, &requests, &law),
+    };
+    if replay.mib > 0 {
+        tallies[0].print(&name, "first");
+        tallies[1].print(&name, "later");
+    }
+    (law, tallies, reads)
+}
+
+/// Replays the recorded stream the environment names; each other setting has a default.
+#[test]
+fn outside_probe_replays_a_recorded_stream() {
+    let path: String = setting("OUTSIDE_RS_PATH", String::new());
+    if !asked() || path.is_empty() {
+        return;
+    }
+    let rates = setting("OUTSIDE_RS_REUSE", String::new());
+    replayed(&Replay {
+        path: path.into(),
+        skip: setting("OUTSIDE_RS_SKIP", 0),
+        requests: setting("OUTSIDE_RS_REQUESTS", 1_000_000),
+        mib: setting("OUTSIDE_RS_MIB", 0),
+        order: (
+            setting("OUTSIDE_RS_ORDER", 0),
+            setting("OUTSIDE_RS_SHARE", 20),
+        ),
+        admit: (
+            setting("OUTSIDE_RS_QUEUE", 0),
+            setting("OUTSIDE_RS_LIST", 0.0),
+        ),
+        rates: (rates.split(',').filter(|rate| !rate.is_empty()))
+            .map(|rate| rate.parse().expect("a rate"))
+            .collect(),
+        salts: setting("OUTSIDE_RS_REUSE_SALTS", 3),
+        waits: setting("OUTSIDE_RS_WAITS", 8),
+    });
+}
+
+/// A stream of 40 rounds over 300 keys of 1 to 60 units and one key above one extent, on a pool that holds every key: the key above one extent is counted and left out, each other key is filled once at its first request under its first response's size and hit at every later one, and the count at a rate of 1 reads the later half as hits at every pool size.
+#[test]
+fn outside_probe_a_recorded_stream_that_fits_its_pool_fills_each_key_once_and_hits_after() {
+    use std::io::Write;
+    let scratch = Scratch::new();
+    let path = scratch.path().join("stream");
+    let mut file = (std::fs::OpenOptions::new().write(true).create_new(true))
+        .open(&path)
+        .expect("a new stream file");
+    let (keys, rounds) = (300u64, 40u64);
+    for round in 0..rounds {
+        for key in 0..keys {
+            let bytes = match (round + 1 == rounds, key) {
+                (true, 0) => 200_000,
+                _ => (key % 60) * 4096 + 100,
+            };
+            writeln!(file, "{} {bytes}", key as i64 - 150).expect("a line");
+        }
+        writeln!(file, "7000 300000").expect("a line");
+    }
+    drop(file);
+    let lines = rounds * (keys + 1);
+    let (law, [first, later], reads) = replayed(&Replay {
+        path,
+        skip: 0,
+        requests: lines,
+        mib: 256,
+        order: (0, 20),
+        admit: (0, 0.0),
+        rates: vec![1.0],
+        salts: 1,
+        waits: 8,
+    });
+    assert_eq!(law.above, (1, rounds, rounds * 300_000), "{law:?}");
+    assert_eq!((law.keys, law.resized), (keys, 1), "{law:?}");
+    let units = (0..keys).map(|key| key % 60 + 1).sum::<u64>();
+    assert_eq!((law.key_units, law.request_units), (units, rounds * units));
+    let half = rounds * keys / 2;
+    assert_eq!((first.requests, later.requests), (half, half));
+    assert_eq!((first.fills, first.hits), (keys, half - keys), "{first:?}");
+    assert_eq!(first.fill_units, units, "{first:?}");
+    assert_eq!(first.written, units * IO_UNIT as u64, "{first:?}");
+    assert_eq!(
+        (later.hits, later.fills, later.written, later.evicted),
+        (half, 0, 0, 0),
+        "{later:?}"
+    );
+    assert_eq!(later.hit_units, later.asked_units, "{later:?}");
+    let [(_, read, _)] = &reads[..] else {
+        panic!("{reads:?}");
+    };
+    assert_eq!(read.requests, (half, half), "{read:?}");
+    assert!(read.shares.iter().all(|share| share.2 == 1.0), "{read:?}");
+}
+
+/// A stream of 20 rounds, each 200 keys that every round asks for and 200 keys of its own, on a pool that holds them all. Filling every miss writes each key once. Under the queue with its list the device takes each returning key once and no key asked for once, and every request for a returning key behind its first is a hit. Under the list alone the device takes the same keys, each at its second request, so one more request of each returning key misses.
+#[test]
+fn outside_probe_the_queue_writes_a_recorded_streams_returning_keys_once_and_no_key_asked_for_once()
+{
+    use std::io::Write;
+    let scratch = Scratch::new();
+    let path = scratch.path().join("stream");
+    let mut file = (std::fs::OpenOptions::new().write(true).create_new(true))
+        .open(&path)
+        .expect("a new stream file");
+    let (keys, rounds) = (200u64, 20u64);
+    for round in 0..rounds {
+        for key in 0..keys {
+            writeln!(file, "{key} 100").expect("a line");
+            writeln!(file, "{} 100", 1000 + round * keys + key).expect("a line");
+        }
+    }
+    drop(file);
+    let run = |admit: (u64, f64)| {
+        let (_, halves, _) = replayed(&Replay {
+            path: path.clone(),
+            skip: 0,
+            requests: rounds * keys * 2,
+            mib: 256,
+            order: (0, 20),
+            admit,
+            rates: Vec::new(),
+            salts: 1,
+            waits: 8,
+        });
+        let sum = |of: fn(&Tally) -> u64| halves.iter().map(of).sum::<u64>();
+        (
+            sum(|half| half.fills),
+            sum(|half| half.written),
+            sum(|half| half.hits),
+            sum(|half| half.front_hits),
+            sum(|half| half.dropped),
+        )
+    };
+    let unit = IO_UNIT as u64;
+    let returning = (rounds - 1) * keys;
+    let all = run((0, 0.0));
+    assert_eq!(
+        all,
+        (
+            (rounds + 1) * keys,
+            (rounds + 1) * keys * unit,
+            returning,
+            0,
+            0
+        )
+    );
+    let (fills, written, hits, front, dropped) = run((10, 1.0));
+    assert_eq!((fills, written, hits), (keys, keys * unit, returning));
+    assert!(front >= keys && front < returning, "{front}");
+    assert!(dropped > 0 && dropped <= rounds * keys, "{dropped}");
+    let second = run((0, 1.0));
+    let unfilled = (rounds + 1) * keys;
+    assert_eq!(second, (keys, keys * unit, returning - keys, 0, unfilled));
+}
+
+/// A response charges the units of its record's header and payload, a payload of one extent is the longest a replay holds, and each class of a replay holds the longest body that charges its units.
+#[test]
+fn outside_probe_a_replays_classes_charge_the_units_of_the_records_header_and_payload() {
+    let metadata = METADATA as u64;
+    assert_eq!(units_of(0), Some(1));
+    assert_eq!(units_of(3 * 4096 - 120 - metadata), Some(3));
+    assert_eq!(units_of(3 * 4096 - 120 - metadata + 1), Some(4));
+    assert_eq!(units_of(EXTENT_PAYLOAD - metadata), Some(63));
+    assert_eq!(units_of(EXTENT_PAYLOAD - metadata + 1), None);
+    let (set, shape) = replay_shape(256 << 20);
+    assert_eq!((set.len(), shape.classes.len()), (63, 63));
+    for (at, class) in set.iter().enumerate() {
+        let units = at as u64 + 1;
+        let body = class.body as u64;
+        assert_eq!(class.metadata, METADATA);
+        assert_eq!(units_of(body), Some(units), "{class:?}");
+        assert_ne!(units_of(body + 1), Some(units), "{class:?}");
+    }
 }
