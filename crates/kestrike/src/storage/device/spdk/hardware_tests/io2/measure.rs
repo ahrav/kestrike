@@ -483,7 +483,7 @@ pub(super) fn held_input(
     reserved_input(var, &held).or_else(|| colliding_input(var, &held))
 }
 
-/// `probe`, the read of a run's device, with the run's inputs held against the directory the admission's owner lock holds ahead of it ([`held_input`]). The cell's admission runs its probe under the owner lock and ahead of every change it makes in the directory: the stale claim mark it removes and the identity it claims. So an input at one of the run's names in the locked directory refuses the run here, with the device unread and the directory as it stood, where a check behind the admission would find a claim mark's name already removed. The refused input's variable is kept in `refused`, since the cell's admission words a probe's refusal as the device's.
+/// `probe`, the read of a run's device, with the run's inputs held against the directory the admission's owner lock holds ahead of it ([`held_input`]). The cell's admission runs its probe under the owner lock and ahead of every change it makes in the directory: the stale claim mark it removes and the identity it claims. So an input at one of the run's names in the locked directory refuses the run here, with the device unread and the directory as it stood but for the lock file that the admission's acquisition of its owner lock, by the directory's name and ahead of the probe, can have made there, where a check behind the admission would find a claim mark's name already removed. The refused input's variable is kept in `refused`, since the cell's admission words a probe's refusal as the device's.
 pub(super) fn probing<'p>(
     var: &'p dyn Fn(&str) -> Option<std::ffi::OsString>,
     inputs: &'p Inputs,
