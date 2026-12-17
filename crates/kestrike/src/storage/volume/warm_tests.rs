@@ -3705,8 +3705,8 @@ fn published() -> [([u8; 32], Vec<u8>); 2] {
 
 /// Runs a warm load of the two entries [`written`] captured, under the coverage of `pages`, the values of pages 0 and
 /// 1, to `Live`. Asserts as premises that keys 1 and 2 lie on pages 1 and 0 and that each captured entry stands at
-/// version 0, then that the load ends open and that its recovery report holds the counts the standing omission cases
-/// read from the attempt. Returns what the load counted and what a read of each captured key showed, in key order.
+/// version 0, then that the load ends open and that its recovery report holds the warm attempt's own installed and
+/// omitted counts. Returns what the load counted and what a read of each captured key showed, in key order.
 fn loaded_under(pages: &[CoveragePage; 2]) -> (Counts, Vec<Shown>) {
     use super::super::super::cache::coverage::{Coverage, page_of};
     assert_eq!([1, 2].map(|n| page_of(&key(n), PAGES)), [1, 0]);
