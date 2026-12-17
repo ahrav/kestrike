@@ -5814,7 +5814,7 @@ impl<'c> Fleet<'c> {
                 // read that withdrew the ending incarnation's client withdraws none of the next one's.
                 let mut client = self.owner_client(member, at);
                 let cell = (&self.cells[at], of, pair);
-                let started = (self.round, self.start_run(member, at));
+                let started = self.start(member, at);
                 let (incarnation, role, _) =
                     super::owners::incarnate_read(cell, started, ground.0, &mut client, sources);
                 self.note_ended(member, at, &incarnation);

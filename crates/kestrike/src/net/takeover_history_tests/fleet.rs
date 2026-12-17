@@ -5338,7 +5338,7 @@ impl<'c> Fleet<'c> {
         let sources = (&mut local, &mut plane, &mut refusals);
         let of = self.topology.members[member];
         let cell = (&self.cells[at], of, pair);
-        let started = (self.round, self.start_run(member, at));
+        let started = self.start(member, at);
         let incarnation = owners::incarnate(cell, started, ground.0, &mut client, sources);
         self.note_ended(member, at, &incarnation);
         match incarnation {

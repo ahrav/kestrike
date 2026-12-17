@@ -53,6 +53,7 @@ fn a_killed_owner_restarts_with_the_next_incarnation_behind_the_hand_over_of_its
             Supervised::Starting {
                 run: announced,
                 phase: Phase::Starting,
+                ended: None,
                 requests: 0,
                 commands: 0,
                 ..
@@ -81,6 +82,7 @@ fn a_killed_owner_restarts_with_the_next_incarnation_behind_the_hand_over_of_its
             Supervised::Starting {
                 run: rerun,
                 phase: Phase::Starting,
+                ended: None,
                 requests: 0,
                 commands: 0,
                 ..
@@ -256,13 +258,17 @@ fn the_starting_order_oracle_fails_a_log_that_breaks_one_of_its_three_rules() {
     ] {
         let late = edited(&report, |log| {
             let at = place(log, 1, starting);
-            let Supervised::Starting { host, run, .. } = log[at] else {
+            let Supervised::Starting {
+                host, run, ended, ..
+            } = log[at]
+            else {
                 unreachable!("a Starting entry");
             };
             log[at] = Supervised::Starting {
                 host,
                 run,
                 phase: behind.2,
+                ended,
                 requests: behind.0,
                 commands: behind.1,
             };

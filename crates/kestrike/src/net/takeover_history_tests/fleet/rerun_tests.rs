@@ -159,8 +159,9 @@ fn sealed_labels(report: &Report) -> Vec<crate::failover::report::Ended> {
 
 /// The reruns of `report` that started behind an end under the label `Rerun`, and the hand-overs that published.
 /// In each shard's log, host by host, a start behind an end carries a greater incarnation than the ended run and
-/// the exit label that end carried, no start stands inside an open hand-over, and a hand-over closes the end that
-/// left its status.
+/// the exit label that end carried, no start stands inside an open hand-over, a hand-over closes the end that
+/// left its status, and the `Starting` status behind a start carries that start's label, but `Held`, which the
+/// fleet does not carry.
 fn reruns(report: &Report) -> (u32, u32) {
     use super::supervised::Supervised;
     use crate::failover::report::Ended;
@@ -173,10 +174,18 @@ fn reruns(report: &Report) -> (u32, u32) {
             })
             .collect();
         for host in hosts {
-            // The end no start has followed yet, and whether its hand-over is open.
-            let (mut ended, mut open) = (None, false);
+            // The end no start has followed yet, whether its hand-over is open, and the label of the last start.
+            let (mut ended, mut open, mut started) = (None, false, None);
             for entry in &shard.supervised {
                 match *entry {
+                    Supervised::Starting {
+                        host: of,
+                        ended: carried,
+                        ..
+                    } if of.get() == host => {
+                        let label: Option<Ended> = started;
+                        assert_eq!(carried, label.filter(|label| *label != Ended::Held));
+                    }
                     Supervised::End {
                         host: of,
                         incarnation,
@@ -200,6 +209,7 @@ fn reruns(report: &Report) -> (u32, u32) {
                         incarnation,
                         ended: behind,
                     } if of.get() == host => {
+                        started = behind;
                         let Some((last, label)) = ended.take() else {
                             continue;
                         };

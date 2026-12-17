@@ -172,7 +172,10 @@ pub enum Done {
     /// wrote nothing, and whether this call opened the suffix log. `false` follows a record that names no checkpoint,
     /// an unsettled floor, a busy or poisoned capture mutex, closed storage, invalid bounds, or a log already open or
     /// used. Where the returned read holds a suffix of the tenure's session, an Open over that read and set with no
-    /// `ends` reuses it with no store request; where the read holds none, that Open sends the reservation's write.
+    /// `ends` reuses that suffix with no store request. Where the read holds none, that Open sends the reservation's
+    /// write when `SuffixLog::place` returns `Ok(true)` under the storage's capture mutex; if the placement returns
+    /// `Ok(false)` or the capture mutex try fails, that Open returns the read with `false` ahead of every store
+    /// request.
     /// An error can follow writes that committed. `false` also follows a storage that returns `None` for its
     /// block-write verdict.
     Open {

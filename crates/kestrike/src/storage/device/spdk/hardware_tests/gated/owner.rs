@@ -49,7 +49,7 @@ use super::relay::Relayed;
 use super::sizing::{self, INTERVALS, Pattern, Sized};
 use crate::bind::FreshRecords;
 use crate::failover::admission::AdmissionError;
-use crate::failover::attachments::{ControlPlane, InstanceId, Unlisted};
+use crate::failover::attachments::InstanceId;
 use crate::failover::bounds::Bounds;
 use crate::failover::evidence::Pair;
 use crate::failover::fresh::Refusals;
@@ -125,6 +125,9 @@ thread_local! {
     pub(super) static LANE_REFUSED: Cell<bool> = const { Cell::new(false) };
     /// The store lanes that started on this thread.
     pub(super) static LANE_STARTS: Cell<u32> = const { Cell::new(0) };
+    /// The readings the clock closure took on this thread while a bring-up ran over its issued storage. The last
+    /// of a bring-up that reached `Live` is the reading of the turn that took the owner there.
+    pub(super) static BRINGING: Cell<u32> = const { Cell::new(0) };
     /// Makes the next accepted tenure lose the store client its incarnation returned, which is what a store lane
     /// whose end unwound leaves.
     pub(super) static LANE_END_UNWOUND: Cell<bool> = const { Cell::new(false) };
@@ -815,7 +818,8 @@ fn open_code(open: Opened, fresh: bool) -> String {
     reason.to_string()
 }
 
-/// The ending of an incarnation whose open was refused. A connect the tenure barred names the ending itself. A
+/// The ending of an incarnation whose open was refused. A connect the tenure barred, and records its vetting step
+/// refused, name the ending themselves. A
 /// bring-up that ended short of `Live` with no fault is coded by its open reason, and every other end by its exit,
 /// with the class of the sequence's refusal as its reason where the exit carries no text. `taken` is what the
 /// tenure took from its link's cell behind a completed hand-over: a status counts as published, and goes to
@@ -1019,44 +1023,20 @@ fn prepared(
     })
 }
 
-/// Whether the records stand as the owner-only sizing checks of `prepared` read them: the shard record's reach,
-/// page count and page cap, the volume record's layout, and coverage pages inside their cap.
-fn sized_still(
-    lock: &crate::bind::OwnerLock,
-    holder: &Holder,
+/// Whether the records the incarnation's role read returned stand as the owner-only sizing checks of `prepared`
+/// read them: the shard record's reach, page count and page cap, the volume record's layout, and coverage pages
+/// inside their cap. The pages are read through `client`, the client the incarnation's sequence goes on through.
+fn sized_still<S: Store, L: WatermarkLog>(
+    client: &mut Client<S, L>,
+    (volume, record): (&VolumeRecord, &ShardRecord),
     (sized, layout): &(ShardRecord, Layout),
 ) -> Result<(), Ending> {
-    let (mut client, (shard, ..)) =
-        crate::soak::gated_client(lock).map_err(Ending::named("store"))?;
-    let (_, recorded, record) = crate::host::survey(&mut client, shard, holder)
-        .map_err(|error| Ending::clean(store_code(&error)))?;
     let read = (record.reach, record.pages, record.page_cap);
-    if read != (sized.reach, sized.pages, sized.page_cap) || recorded.layout != *layout {
+    if read != (sized.reach, sized.pages, sized.page_cap) || volume.layout != *layout {
         let why = "the records the sizing read stand otherwise".to_owned();
         return Err(Ending::named("sizing")(why));
     }
-    pages_hold(&mut client, &record)
-}
-
-/// The codes of a bar that read the role and the records and found them otherwise than the sizing did. A bar of
-/// another code could not read the store.
-const OUTDATED: [&str; 3] = ["role", "sizing", "sizing-pages"];
-
-/// The gated owner's control plane. It answers a listing from `listed` while `passes` holds and answers none
-/// where it does not. A fresh sequence reads the listing ahead of its first write, so a listing left unanswered
-/// ends it with nothing persisted, enrolled or bumped.
-struct Vetted<F> {
-    listed: crate::failover::sim::Plane,
-    passes: F,
-}
-
-impl<F: FnMut() -> bool> ControlPlane for Vetted<F> {
-    fn attachments(&mut self, volume: &VolumeId) -> Result<Vec<String>, Unlisted> {
-        match (self.passes)() {
-            true => self.listed.attachments(volume),
-            false => Err(Unlisted),
-        }
-    }
+    pages_hold(client, record)
 }
 
 fn pages_hold<S: Store, L: WatermarkLog>(
@@ -1306,30 +1286,38 @@ where
     let barred: RefCell<Option<Ending>> = RefCell::new(None);
     let (pair, lock) = (gated.pair, gated.local.lock);
     // `prepared` runs its owner-only sizing checks for the role it reads, on the records it reads. The
-    // incarnation reads the role and the records again, so a sequence is barred where the first read sized no
-    // owner (code `role`), and where the records the sizing read stand otherwise (code `sizing`, or the page
-    // check's own): a record that changed under an unchanged owner role serves no tenure on checks of another
-    // record. The bar stands in two places. The plane answers no listing under it, so a fresh sequence, which
-    // reads the listing ahead of its first write, ends with nothing persisted, enrolled or bumped. The connect
-    // refuses under it, which ends a restart sequence, whose first device call is the connect, ahead of its
-    // bump. The bar's limit: behind a fresh sequence's listing it reads the records next at the connect, which
-    // that sequence reaches behind its persist, its enrollment and its bump. A bar that could not read the store
-    // refuses the connect alone: at the listing the sequence goes on as it does with no bar there, and the
-    // connect refuses it where that read still fails.
+    // incarnation reads the role and the records again and hands them to the vetting step below, with the store
+    // client its sequence goes on through, ahead of every write of the sequence and of its connect. The step
+    // refuses where the first read sized no owner (code `role`), and where the records the sizing read stand
+    // otherwise at the incarnation's read (code `sizing`, the page check's own, or the store's code for a
+    // coverage page it could not read): a record that changed under an unchanged owner role serves no tenure on
+    // checks of another record. The step reads through the incarnation's one client, so the check opens no store
+    // and the tenure's watermark has one writer. A record that changes behind the incarnation's read is the
+    // sequence's own checks'.
     let sized_as_owner = matches!(role, Role::Fresh | Role::Restart);
-    let outdated = || match sized_as_owner {
-        false => {
-            let why = "the role read ahead of the sizing named no owner".to_owned();
-            Some(Ending::named("role")(why))
+    let vet = |client: &mut Client<_, _>, _: Role, volume: &VolumeRecord, record: &ShardRecord| {
+        let outdated = match sized_as_owner {
+            false => {
+                let why = "the role read ahead of the sizing named no owner".to_owned();
+                Some(Ending::named("role")(why))
+            }
+            true => sized_still(client, (volume, record), &sized_on).err(),
+        };
+        match outdated {
+            Some(barring) => {
+                let code = barring.code.clone();
+                *barred.borrow_mut() = Some(barring);
+                Err(code)
+            }
+            None => Ok(()),
         }
-        true => sized_still(lock, &holder, &sized_on).err(),
     };
     let connect = || {
         let issued = inside.borrow().issued(&**rig.borrow(), pair);
         let barring = match LocalSource::local(lock).map(|record| record.pair()) {
             Err(error) => Some(Ending::named("local")(format!("{error:?}"))),
             Ok(held) if held != pair || issued != pair => Some(Ending::clean("pair")),
-            Ok(_) => outdated(),
+            Ok(_) => None,
         };
         if let Some(barring) = barring {
             *barred.borrow_mut() = Some(barring);
@@ -1358,18 +1346,9 @@ where
             }
         }
     };
-    let mut plane = Vetted {
-        listed: crate::failover::sim::Plane {
-            listed: BTreeMap::from([(holder.volume, vec![holder.instance.as_str().to_owned()])]),
-            down: 0,
-        },
-        passes: || match outdated() {
-            Some(barring) if OUTDATED.contains(&barring.code.as_str()) => {
-                *barred.borrow_mut() = Some(barring);
-                false
-            }
-            _ => true,
-        },
+    let mut plane = crate::failover::sim::Plane {
+        listed: BTreeMap::from([(holder.volume, vec![holder.instance.as_str().to_owned()])]),
+        down: 0,
     };
     let mut status = RecoveryStatus::NO_ATTEMPT;
     let Some(started) = turns.read() else {
@@ -1428,6 +1407,7 @@ where
         announce: Announce {
             link: &link,
             run: crate::host::link::tests::run(std::process::id()),
+            ended: None,
             tries: std::num::NonZeroU32::MIN,
             taken_us: 0,
         },
@@ -1521,11 +1501,16 @@ where
                 net.release_tx();
             }
         } else if !short.get() && storage.is_issued() {
+            // The reading comes first and the stop flags behind it, so a request that the reading itself raises
+            // withdraws the bring-up at that reading's turn.
+            BRINGING.set(BRINGING.get() + 1);
+            let read = turns.now();
             let stopping =
                 gated.stop.load(Ordering::Acquire) || gated.requested.load(Ordering::Acquire);
             if stopping && !withdrawn.replace(true) {
                 storage.withdraw();
             }
+            return read;
         }
         turns.now()
     };
@@ -1573,18 +1558,22 @@ where
             // stop of it is proven, whatever the transport that is left.
             Held::Unwound(_) => Err(Cut::unproven("release unwound")),
             // An end that parks with no disk hands over its transport alone. The gated transport is the
-            // in-memory link, which holds no device. This stop answers from every source the tenure's result
-            // reads: where the connect left a driver's start with its stop unproven or unfinished, or the rig
-            // records a stop it could not prove, that verdict stands for this stop too, so no park and no
-            // parked status follow it.
+            // in-memory link, which holds no device. This stop answers where the connect left a driver's start
+            // with its stop unproven or unfinished: that verdict stands for this stop too.
             Held::Transport(_) => match barred.borrow().as_ref().map(|barred| &barred.stopped) {
                 Some(Stopped::Unproven(what)) => Err(Cut::unproven(what.clone())),
                 Some(Stopped::Unfinished(what)) => Err(Cut::new(what.clone())),
-                _ if inside.borrow().unproven(&**rig.borrow()) => {
-                    Err(Cut::unproven("rig-unstopped"))
-                }
                 _ => Ok(()),
             },
+        };
+        // The tenure's result reads the rig's own record of a stop it could not prove. This stop answers from
+        // it too, for every custody: a release that returned clean over such a rig is no proven stop, so no
+        // park and no parked status follow it.
+        let released = match released {
+            Ok(()) if inside.borrow().unproven(&**rig.borrow()) => {
+                Err(Cut::unproven("rig-unstopped"))
+            }
+            released => released,
         };
         match serving.and_then(|serving| serving.closed(closed)) {
             Some(cut) => Err(Cut::new(cut).behind(released)),
@@ -1671,7 +1660,7 @@ where
             started
         };
         let gates = (&gate, StandbyGate::qualified());
-        let starts = (lane, opened);
+        let starts = (vet, lane, opened);
         let published = |name: &str, bytes: &[u8]| scope.written(name, bytes, Put::Replacing);
         let incarnated = incarnate(
             gates,
@@ -1892,7 +1881,8 @@ enum Write {
 struct Serving<'m, 'c> {
     wire: Wire<'m, 'c>,
     /// `Server` stores the socket's path under `Scope::dir` and, on drop, retires the entry at that path where it
-    /// is still the socket this server bound, ignoring the result; an entry another process put there stays.
+    /// is still the entry the server opened right behind its bind, ignoring the result; an entry put there later
+    /// stays.
     server: Option<Server>,
     ended: Vec<(u64, Outcome)>,
     drain: Option<Drain>,
