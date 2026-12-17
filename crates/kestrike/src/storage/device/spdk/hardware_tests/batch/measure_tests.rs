@@ -1,0 +1,803 @@
+//! `measure` without a device: the refusals ahead of any act, the kind's gate, the record of a run that ran whole and of no other, the command's status, the command's text beside the cell's, and the cell's frame over the batch's bench.
+
+use std::cell::Cell;
+use std::collections::VecDeque;
+use std::path::Path;
+use std::time::{Duration, Instant};
+
+use serde_json::Value;
+
+use super::super::cell::binding::{
+    self, Binder, Check, Host, Manifest, OwnerLock, Record, Recorded, Resolved, Unbound, attached,
+};
+use super::super::cell::device::{Bound, Sessions, no_iommu_allowed};
+use super::super::cell::measure::{
+    Left, Reads, Steps, Stopped, Tenures, Untenured, ebs, kind_gate, tenure_dir, tenures,
+};
+use super::super::cell::owner::{Cpus, Cut, Opened, Refused};
+use super::super::cell::sim::Sim;
+use super::super::cell::state;
+use super::super::cell::tools::children_awaited;
+use super::given::given;
+use super::given_tests::{Inputs, on_a_thread, on_low_cpus, pair, unread_affinity};
+use super::judged_tests::{self, opened};
+use super::measure::{Admission, Closing, REFUSAL, bound, measured, recorded, sealed, sealed_dir};
+use super::record;
+use super::requests::Row;
+use super::run::{self, Bench};
+use super::run_tests::{Entry, Scratch, Swapped, batch, entries};
+use crate::bind::fixture::Live;
+use crate::exact_child::{self, ExactChild};
+use crate::native::Environment;
+use crate::oracle::guard_tests::tokens;
+use crate::storage::owner_fixture::TestPlatform;
+
+/// The standing admission behind a count of its calls: the gate asks it once for each run that reaches the binder.
+fn counted(made: &Cell<u32>) -> impl Fn(Binder) -> Result<Box<dyn Steps>, String> + '_ {
+    move |binder| {
+        made.set(made.get() + 1);
+        ebs(binder)
+    }
+}
+
+/// A missing variable, an unknown row and a refused count exit 2 ahead of any act: `given` refuses each, the binder is never asked and the state directory is not made. An input that is the entry at a kept name of a state directory that stands exits 2 the same way, with that directory's one entry as it stood. Each row holds the refusal the command returned with its exit 2, by the reason the command said its usage text under: the name of the row's own variable. A command that took the row's inputs would be refused further on, as one that is not root, in other words. The case runs in a child of its own, since `measured` sets the process's dispositions of two signals. The parent sets the disposition of a child's end to the default ahead of the child, as the cell's cases with a child do, so a test executable that was started with that signal ignored still collects the child. The child runs the command on a thread of two low CPUs: the command reads its thread's CPUs ahead of its first variable, and returns a variable's refusal only behind a pair that the driver's lcore bound admits.
+#[test]
+fn a_missing_variable_and_an_unknown_row_exit_2_ahead_of_any_device_act() {
+    let id = concat!(
+        "storage::device::spdk::hardware_tests::batch::measure_tests::",
+        "a_missing_variable_and_an_unknown_row_exit_2_ahead_of_any_device_act",
+    );
+    assert_eq!(children_awaited(), Ok(()));
+    let refusals = || {
+        let named = |short: &str| Some(format!("KESTRIKE_CELL_{short}"));
+        let refused = [
+            (Inputs::new("ebs").without("ROW"), "ROW"),
+            (Inputs::new("ebs").without("SEED"), "SEED"),
+            (Inputs::new("ebs").without("FILLS"), "FILLS"),
+            (Inputs::new("ebs").without("HITS"), "HITS"),
+            (Inputs::new("ebs").without("WORKLOAD"), "WORKLOAD"),
+            (Inputs::new("ebs").without("STATE"), "STATE"),
+            (Inputs::new("ebs").with("ROW", "load"), "ROW"),
+            (Inputs::new("ebs").with("FILLS", "0"), "FILLS"),
+        ];
+        for (inputs, short) in refused {
+            assert!(given(&inputs.var(), pair()).is_err(), "the inputs' refusal");
+            let made = Cell::new(0);
+            REFUSAL.set(None);
+            assert_eq!(measured(&inputs.var(), &counted(&made)), 2);
+            assert_eq!(REFUSAL.take(), named(short), "the refusal returned");
+            assert_eq!(made.get(), 0, "the binder is not asked");
+            assert!(!inputs.state().exists(), "the state directory is not made");
+        }
+        for short in ["WORKLOAD", "WC_MANIFEST"] {
+            let inputs = Inputs::new("ebs");
+            let file = inputs.dir().join("workload.json");
+            std::fs::create_dir(inputs.state()).unwrap();
+            let kept = inputs.state().join("cell-record");
+            std::fs::hard_link(&file, &kept).unwrap();
+            let inputs = inputs.with(short, &file);
+            let made = Cell::new(0);
+            REFUSAL.set(None);
+            assert_eq!(measured(&inputs.var(), &counted(&made)), 2, "{short}");
+            assert_eq!(
+                REFUSAL.take(),
+                named(short),
+                "{short}: the refusal returned"
+            );
+            assert_eq!(made.get(), 0, "{short}: the binder is not asked");
+            let left: Vec<_> = std::fs::read_dir(inputs.state()).unwrap().collect();
+            assert!(kept.exists() && left.len() == 1, "{short}: the entry stays");
+        }
+    };
+    crate::exact_child::run(id, Duration::from_secs(60), || on_low_cpus(refusals));
+}
+
+/// A refused read of the thread's CPUs exits 2 ahead of the first variable. The case runs in a child of its own, as the case of a variable's refusal does. The child runs the command on a thread whose every read of its permitted CPUs fails, over variables that `given` takes whole: the command returns 2 under the read's own reason, asks for no variable and no binder, and the state directory is not made. A refusal of `startable` leaves by the same arm, whose place ahead of `given` the text case of the command holds.
+#[test]
+fn a_refused_read_of_the_thread_s_cpus_exits_2_ahead_of_the_first_variable() {
+    let id = concat!(
+        "storage::device::spdk::hardware_tests::batch::measure_tests::",
+        "a_refused_read_of_the_thread_s_cpus_exits_2_ahead_of_the_first_variable",
+    );
+    assert_eq!(children_awaited(), Ok(()));
+    let unread = || {
+        let inputs = Inputs::new("ebs");
+        let whole = given(&inputs.var(), pair()).map(drop);
+        assert_eq!(whole, Ok(()), "premise: the inputs are whole");
+        let answer = unread_affinity();
+        assert_eq!(answer, Some(libc::EINVAL), "premise: the filter's answer");
+        let (made, asked) = (Cell::new(0), Cell::new(0));
+        let var = inputs.var();
+        let counting = |name: &str| {
+            asked.set(asked.get() + 1);
+            var(name)
+        };
+        REFUSAL.set(None);
+        assert_eq!(measured(&counting, &counted(&made)), 2);
+        let reason = "recovery-cpus: the read of the thread's permitted CPUs: InvalidInput";
+        assert_eq!(REFUSAL.take().as_deref(), Some(reason));
+        assert_eq!(asked.get(), 0, "no variable is read");
+        assert_eq!(made.get(), 0, "the binder is not asked");
+        assert!(!inputs.state().exists(), "the state directory is not made");
+    };
+    crate::exact_child::run(id, Duration::from_secs(60), || on_a_thread(unread));
+}
+
+/// A workload file whose kind is not `ebs` is refused by the cell's gate under the cell's admission, with the gate's words and exit 2, and so is an ENI. The gate refuses the kind word that `given` read of each such file behind one call of the admission, admits `ebs`, and refuses an ENI with the admission unasked; `bound` returns the gate's status with nothing written.
+#[test]
+fn a_workload_of_another_kind_is_refused_by_the_standing_gate_with_nothing_written() {
+    let gate = |inputs: &Inputs| {
+        let given = given(&inputs.var(), pair()).unwrap();
+        let (state, made) = (&given.base.state, Cell::new(0));
+        let var = inputs.var();
+        let gated = kind_gate(&var, Host::system(), state, &given.kind, &counted(&made));
+        (given, gated.err(), made.get())
+    };
+    for word in ["nvme", "io2", "made"] {
+        let inputs = Inputs::new(word);
+        let (given, gated, asked) = gate(&inputs);
+        assert_eq!((given.kind.as_str(), gated, asked), (word, Some(2), 1));
+        let made = Cell::new(0);
+        let status = bound(&inputs.var(), Host::system(), &given, &counted(&made));
+        assert_eq!((status, made.get()), (2, 1), "{word}");
+        assert!(
+            !inputs.state().exists(),
+            "{word}: the state directory is not made"
+        );
+        let words = format!("kind {word}: the measure command attaches ebs alone");
+        assert_eq!(attached(word), Err(words));
+    }
+    assert_eq!(attached("ebs"), Ok(()));
+    let (given, gated, asked) = gate(&Inputs::new("ebs"));
+    assert_eq!((given.kind.as_str(), gated, asked), ("ebs", None, 1));
+    let inputs = Inputs::new("ebs").with("ENI", "eni-0");
+    let (given, gated, asked) = gate(&inputs);
+    assert_eq!((gated, asked), (Some(2), 0), "an ENI");
+    let made = Cell::new(0);
+    let status = bound(&inputs.var(), Host::system(), &given, &counted(&made));
+    assert_eq!((status, made.get()), (2, 0), "an ENI");
+    assert!(!inputs.state().exists());
+}
+
+const LINES: [&str; 2] = [
+    "BATCH {\"row\": \"hit\", \"seed\": 7, \"count\": 64, \"concurrency\": 8}",
+    "WORK 0a1b2c3d",
+];
+
+/// The record of a run that ran whole holds the row, the seed, the two counts, the concurrency, the word, the reason code and the format version of the open ahead of the counted work, the two lines as printed, the shipped tick, and the kind word and the SHA-256 of the workload file, and no other member.
+#[test]
+fn the_record_of_a_whole_run_holds_the_stated_members() {
+    let state = std::path::Path::new("/var/lib/kestrike/batch");
+    for (row, open) in [(Row::Hit, Opened::Warm), (Row::Fill, Opened::Cold)] {
+        let (batch, work) = judged_tests::lines(row);
+        // The printed line is spelled as no rebuild from the batch's members spells it, so the record holds the line as printed.
+        let printed = batch.replace(": ", ":").replace(", ", ",");
+        assert_ne!(printed, batch, "premise: another spelling");
+        let lines = [printed, work.to_owned()];
+        let given = judged_tests::given(row, state);
+        let open = opened(open);
+        let closing = Closing {
+            cut: None,
+            open: Some(&open),
+            lines: &lines,
+            teardown: None,
+            unreleased: None,
+            late: false,
+        };
+        for shipped_tick in [false, true] {
+            let line = sealed(&given, &closing, shipped_tick).unwrap();
+            let record: Value = serde_json::from_str(line.strip_suffix('\n').unwrap()).unwrap();
+            let expected = serde_json::json!({
+                "row": row.word(),
+                "seed": 7,
+                "fills": 24,
+                "hits": 64,
+                "concurrency": 8,
+                "open": open.open.word(),
+                "reason_code": "Open",
+                "format_version": crate::storage::recovery::BLOCK_VERSION,
+                "batch": lines[0],
+                "work": lines[1],
+                "shipped_tick": shipped_tick,
+                "workload": {"kind": "ebs", "sha256": "5".repeat(64)},
+            });
+            assert_eq!(record, expected, "{row:?}");
+        }
+    }
+}
+
+/// A run that did not run whole has no record: a refusal ahead of the frame or a cut, an unprinted line, an open that gave no record, a failed teardown step, a refused release and a passed limit each leave the run's flaws in place of the record's line.
+#[test]
+fn a_run_that_did_not_run_whole_has_no_record() {
+    let given = judged_tests::given(Row::Hit, std::path::Path::new("/var/lib/kestrike/batch"));
+    let both = LINES.map(str::to_owned);
+    let warm = opened(Opened::Warm);
+    let sound = Closing {
+        cut: None,
+        open: Some(&warm),
+        lines: &both,
+        teardown: None,
+        unreleased: None,
+        late: false,
+    };
+    assert!(sealed(&given, &sound, false).is_ok());
+    let unreleased = Some("no release behind an unproven driver stop");
+    let flawed = [
+        (
+            Closing {
+                cut: Some("the limit passed ahead of the bind"),
+                open: None,
+                lines: &[],
+                ..sound
+            },
+            vec!["cut: the limit passed ahead of the bind"],
+        ),
+        (
+            Closing {
+                cut: Some("hit: get of key 3 miss"),
+                lines: &both[..1],
+                ..sound
+            },
+            vec!["cut: hit: get of key 3 miss"],
+        ),
+        (
+            Closing {
+                lines: &both[..1],
+                ..sound
+            },
+            vec!["cut: a line is unprinted"],
+        ),
+        (
+            Closing {
+                open: None,
+                ..sound
+            },
+            vec!["cut: no open ahead of the counted work"],
+        ),
+        (
+            Closing {
+                teardown: Some("the arena stayed held"),
+                ..sound
+            },
+            vec!["teardown: the arena stayed held"],
+        ),
+        (
+            Closing {
+                unreleased,
+                ..sound
+            },
+            vec!["release: no release behind an unproven driver stop"],
+        ),
+        (
+            Closing {
+                late: true,
+                ..sound
+            },
+            vec!["the command passed its limit"],
+        ),
+        (
+            Closing {
+                cut: Some("hit: get of key 3 miss"),
+                teardown: Some("a driver's stop is unproven"),
+                unreleased,
+                late: true,
+                ..sound
+            },
+            vec![
+                "cut: hit: get of key 3 miss",
+                "teardown: a driver's stop is unproven",
+                "release: no release behind an unproven driver stop",
+                "the command passed its limit",
+            ],
+        ),
+    ];
+    for (closing, flaws) in flawed {
+        let flaws: Vec<String> = flaws.into_iter().map(str::to_owned).collect();
+        assert_eq!(sealed(&given, &closing, true), Err(flaws));
+    }
+}
+
+/// The command's status is 0 exactly where the record is published: the line of a whole run is published at the record's name in the held state directory with status 0, and a flawed run, a state directory that is not held and a refused publication each give status 1 and publish nothing.
+#[test]
+fn the_status_is_0_exactly_where_the_record_is_published() {
+    let scratch = Scratch::new();
+    let (dir, name) = (scratch.path(), record::name("batch-7", 4));
+    let line = "{\"row\": \"hit\"}\n".to_owned();
+    let flawed = Err(vec!["cut: limit".to_owned()]);
+    assert_eq!(recorded(Some(dir), &name, flawed), 1, "a flawed run");
+    assert_eq!(recorded(None, &name, Ok(line.clone())), 1, "no held lock");
+    assert_eq!(state::read(dir, &name).unwrap(), None, "nothing published");
+    assert_eq!(recorded(Some(dir), &name, Ok(line.clone())), 0);
+    assert_eq!(state::read(dir, &name).unwrap(), Some(line.clone()));
+    let other = record::name("batch-7", 5);
+    std::fs::create_dir(dir.join(&other)).unwrap();
+    assert_eq!(recorded(Some(dir), &other, Ok(line)), 1, "a refused name");
+    assert!(state::read(dir, &other).ok().flatten().is_none());
+}
+
+const STANDING: &str = include_str!("../cell/measure.rs");
+const STANDING_BENCH: &str = include_str!("../cell/device.rs");
+const OWN: &str = include_str!("measure.rs");
+
+/// The text of one item of `source` from `from` to the line `end`, which closes its body, with space and comments dropped.
+fn body(source: &str, from: &str, end: &str) -> String {
+    let at = source.find(from).unwrap_or_else(|| panic!("{from}"));
+    let text = &source[at..];
+    tokens(&text[..text.find(end).expect("the body's end")]).concat()
+}
+
+/// The places of `calls` in `text`, each of which stands there, in rising order.
+fn ordered(text: &str, calls: &[&str]) {
+    let places: Vec<usize> = (calls.iter())
+        .map(|call| text.find(call).unwrap_or_else(|| panic!("{call}")))
+        .collect();
+    assert!(
+        places.windows(2).all(|pair| pair[0] < pair[1]),
+        "{places:?}"
+    );
+}
+
+/// Each stretch's rig is the rig the cell's bench gives the five phases: the body of the batch's `over` for the cell's bench is, token for token, the body of the cell's own `over`, from the guard of an unproven stop to the members the bench takes back, and the two differ in the runner they hand the rig to alone. The guard is the cell's own function, and it opens the draw as it opens the stretch; the draw, the admitted directory and the held path are the cell's sessions' own. The module holds no frame of its own: the command calls the cell's `tenures`.
+#[test]
+fn each_stretch_runs_over_the_rig_of_the_cell_s_bench() {
+    let end = "\n    }\n";
+    let over = "    fn over<C: FnMut() -> Option<u64>>(";
+    let standing = body(STANDING_BENCH, over, end);
+    assert!(standing.contains("(self.sessions.drawn,self.started)=(authorities,started);ended"));
+    assert!(standing.contains("lock:&*self.sessions.lock,"));
+    assert!(standing.contains("->Result<(),Cut>{self.stopped()?;letmutrig=Spdk{"));
+    assert_eq!(body(OWN, over, end), standing);
+    assert_eq!(OWN.matches(over).count(), 1, "one bench of the module");
+    let guard = "    pub(crate) fn stopped(&self) -> Result<(), Cut> {";
+    assert_eq!(STANDING_BENCH.matches(guard).count(), 1, "the cell's guard");
+    assert!(!OWN.contains("fn stopped("), "no guard of the module's own");
+    let draw = "    fn draw(&mut self, opens: usize)";
+    let drawn = body(OWN, draw, end);
+    let cell =
+        "fndraw(&mutself,opens:usize)->Result<(),Cut>{self.stopped()?;self.sessions.draw(opens)";
+    assert_eq!(
+        (drawn.as_str(), body(STANDING_BENCH, draw, end).as_str()),
+        (cell, cell)
+    );
+    let admits = body(OWN, "    fn admits(&mut self, dir: &Path)", end);
+    assert!(admits.ends_with("{self.sessions.admits(dir)"), "{admits}");
+    let held = body(OWN, "    fn held(&mut self)", end);
+    assert!(held.ends_with("{self.sessions.held()"), "{held}");
+    assert!(OWN.contains("impl<'a> Bench<'a> for Bound<'a, '_> {"));
+    for frame in ["fn tenures", "fn driven", "AbortOnUnwind", "Deferred"] {
+        assert!(!OWN.contains(frame), "{frame}: the frame is the cell's");
+    }
+}
+
+/// Behind a stretch that left a driver's stop unproven the cell's bench makes no further act for the batch: a run over it is cut by the guard ahead of its zeroing, with no open and no line, and a draw is refused with the queue as it stood. A draw that is refused for its count leaves no session of an earlier draw queued, as the cell's sessions leave none. The bench stands over an environment that makes no native call, a heap arena and the owner lock of a scratch directory. The batch's limit has passed: a stretch that the guard let through would be cut at its limit ahead of any call on its rig, so the case makes no native call where the guard fails, and reads that cut in the unproven one's place.
+#[test]
+fn the_cell_s_bench_behind_an_unproven_stop_refuses_every_stretch_and_draw() {
+    let scratch = Scratch::new();
+    let mut lock = OwnerLock::acquire(scratch.path()).unwrap();
+    let mut batch = batch(Row::Hit, 7, (24, 64), 8);
+    batch.limit_us = 0;
+    let arena = batch.shape.arena(TestPlatform::heap(4096));
+    let env = crate::native::Environment::detached();
+    let mut bench = Bound {
+        sessions: Sessions::new(&mut lock),
+        env: &env,
+        arena: &arena,
+        serial: String::new(),
+        run: "batch-7".to_owned(),
+        cycle: 4,
+        bytes: batch.shape.bytes,
+        depth: batch.shape.values().table_depth,
+        unstopped: true,
+        io: None,
+        started: Vec::new(),
+    };
+    bench.sessions.drawn = VecDeque::from([Err(Refused::new("an earlier draw's"))]);
+    let unproven = Cut::unproven("a driver's stop is unproven");
+    let mut out = Vec::new();
+    let ran = run::sent(&mut bench, scratch.path(), &batch, || Some(0), &mut out);
+    assert_eq!(ran.cut.as_ref(), Some(&unproven));
+    assert!(ran.opens.is_empty() && ran.lines.is_empty() && out.is_empty());
+    assert_eq!(bench.draw(1), Err(unproven));
+    let queued = bench.sessions.drawn.len();
+    assert_eq!(queued, 1, "the guard stands ahead of the queue");
+    bench.unstopped = false;
+    assert_eq!(bench.draw(usize::MAX), Err(Cut::new("sessions")));
+    assert!(
+        bench.sessions.drawn.is_empty(),
+        "no session of the earlier draw"
+    );
+}
+
+/// The case holds the callback of SPDK's log ahead of every other act of `command`: `command` is the hold, the queued run, the hold's drop and the status, under one safety note, and the case alone calls it. `measured` reads the CPUs of its thread, and holds them to the driver's lcore bound, ahead of the inputs' check, which takes the pair into the shape, and ahead of `bound`, which hands the shape to the environment's start. Directly ahead of `bound` stands the gate of the cell's measure command: a caller that is not root, or that is not in the host's PID namespace, gets the usage text.
+#[test]
+fn the_command_holds_the_log_ahead_of_the_run() {
+    let command = body(OWN, "\nfn command(", "\n}\n");
+    let code =
+        "{letheld=unsafe{HeldLog::begin()};letexit=queued(||measured(var,kind));drop(held);exit";
+    assert!(command.ends_with(code), "{command}");
+    let at = OWN.find("\nfn command(").unwrap();
+    let lines: Vec<&str> = OWN[at..].lines().skip(2).take(2).collect();
+    assert!(lines[0].starts_with("    // SAFETY: "), "{}", lines[0]);
+    assert_eq!(lines[1], "    let held = unsafe { HeldLog::begin() };");
+    assert_eq!(OWN.matches("unsafe").count(), 1);
+    assert_eq!(
+        OWN.matches("command(").count(),
+        2,
+        "the item and its one call"
+    );
+    let case = body(OWN, "\nfn measure() {", "\n}\n");
+    let ended = "{entered();std::process::exit(command(&|name|std::env::var_os(name),&ebs));";
+    assert!(case.ends_with(ended), "{case}");
+    let measured = body(OWN, "\npub(super) fn measured(", "\n}\n");
+    ordered(
+        &measured,
+        &[
+            "limits_as_errors().and_then(|()|children_awaited())",
+            "letpair=matchcpus().and_then(|pair|startable(&pair).map(|()|pair)){",
+            "Ok(pair)=>pair,Err(reason)=>returnusage(&reason),};",
+            "letgiven=matchgiven(var,pair){Ok(given)=>given,Err(reason)=>returnusage(&reason),};",
+            concat!(
+                "lethost=Host::system();ifown_euid()!=0||!host.in_initial_pid_namespace()",
+                ".is_ok_and(|own|own){returnusage(\"\");}bound(var,host,&given,kind)",
+            ),
+        ],
+    );
+    let root = "usage(\"measure runs as root in the host's PID namespace\")";
+    assert_eq!(OWN.matches(root).count(), 1, "{root}");
+    assert!(
+        measured.ends_with("bound(var,host,&given,kind)"),
+        "{measured}"
+    );
+    assert_eq!(OWN.matches("bound(var, host, ").count(), 1, "one call");
+}
+
+/// The command binds as the cell's measure command does and ends as it does: the gate under the kind word of the workload file, the manifest's read, the state directory, the admission under the state directory's lifecycle lock, the checks ahead of the bind, the bind, the cell's frame over the standing frame's inputs, the release behind the close, the unwinding of a refused bind, the hold behind an unproven stop and the parting stand in both commands in one order. Both keep the lifecycle lock until the tenure's run holds the owner lock, where the run's first act drops it, and drop it behind the conclusion where no tenure ran; both hand the frame the device and inode of the admitted directory, and both advance the store past the last session an open took, which the frame does for them. The record is published once, behind the release, from the line that `sealed` gives a whole run alone, and the command's status is the publication's. The command starts neither the tape, the tools image nor the judge.
+#[test]
+fn the_command_binds_and_releases_in_the_standing_command_s_order() {
+    let end = "\n}\n";
+    let standing = body(STANDING, "\nfn measured(", end);
+    let own = body(OWN, "\npub(super) fn bound(", end);
+    let calls = [
+        "kind_gate(var,host,",
+        "Manifest::read(",
+        "settled(",
+        "admitted_alone(",
+        "begun(&binding::held_state(&lock),&device,left)",
+        ".and_then(|()|timely(&mutnow,limit_us,&device,lock))",
+        "approved(&manifest,device.step)?",
+        "bind(&device,manifest,&*binder,lock,clock,",
+        "letof=Tenures{",
+        "|{drop(cycle.take());letran=",
+        "ran.opens.iter().filter_map(|open|open.session).max();",
+        "tenures(&of,",
+        "concluded(ran,",
+        "release(&device.serial,Some(&binding),&*binder,||limit_us)",
+        "};drop(cycle);",
+        "mark_written(",
+        "parted(sealing",
+    ];
+    ordered(&standing, &calls);
+    ordered(&own, &calls);
+    let frame = "use super::super::cell::measure::{";
+    let imported = body(OWN, frame, "\n};\n");
+    assert!(
+        imported.contains(",tenures,"),
+        "the cell's frame: {imported}"
+    );
+    assert!(standing.contains("kind_gate(var,host,&inputs.state,&workload.kind,kind)"));
+    assert!(own.contains("kind_gate(var,host,&given.base.state,&given.kind,kind)"));
+    let of = "letof=Tenures{state:&base.state,admitted:admitted.numbers,binding:&binding,shape:&batch.shape,scope:(&base.run,base.cycle),limit_us,boot:&device.boot,binder:&*binder,};";
+    assert!(own.contains(of), "{own}");
+    let stated = of
+        .replace("&base.state", "&inputs.state")
+        .replace("admitted.numbers", "claim.dir()")
+        .replace("&batch.shape", "&plan.shape")
+        .replace("(&base.run,base.cycle)", "(&inputs.run,inputs.cycle)")
+        .replace("limit_us,boot", "limit_us:plan.limit_us,boot");
+    assert!(standing.contains(&stated), "{stated}");
+    assert!(own.contains("tenures(&of,&mutio,&mutcustody,run,last)"));
+    assert!(standing.contains("tenures(&of,&mutprovenance.io,&mutcustody,run,last)"));
+    for text in [&standing, &own] {
+        for kept in [
+            "letmutcycle=Some(cycle);",
+            "drop(cycle.take());",
+            "drop(cycle);",
+        ] {
+            assert_eq!(text.matches(kept).count(), 1, "{kept}");
+        }
+    }
+    let unwound = "unwound(&device,standing,&*binder,limit_us)";
+    assert_eq!(
+        (
+            standing.matches(unwound).count(),
+            own.matches(unwound).count()
+        ),
+        (1, 1)
+    );
+    ordered(
+        &own,
+        &[
+            "admitted_alone(",
+            "letadmitted=matchAdmission::of(&lock){Ok(admitted)=>admitted,Err(reason)=>returnusage(&reason),};",
+            "ifletErr(reason)=held_inputs(given,&binding::held_state(&lock)){returnusage(&reason);}",
+            "ifletErr(reason)=record::retired(&binding::held_state(&lock),&name){returnusage(",
+            "begun(",
+            "lines=ran.lines;",
+            "opens:ran.opens,",
+            "cut:ran.cut,",
+            "concluded(ran,",
+            "};drop(cycle);letsealing=custody.or_else(||OwnerLock::acquire(&base.state).ok());",
+            "letheld=sealed_dir(sealing.as_ref(),admitted.numbers);",
+            "cut:match&ran{Ok(ran)=>ran.cut.as_ref().map(|cut|cut.what.as_str()),Err(refused)=>Some(refused),},",
+            "open:ran.as_ref().ok().and_then(|ran|ran.opens.last()),",
+            "lines:&lines,",
+            "teardown:teardown.as_deref(),",
+            "unreleased:released.as_ref().err().map(String::as_str),",
+            "late:!inside(clock_us(),limit_us),",
+            "letshipped_tick=warm_cycle::install_run()==SHIPPED_INSTALL_RUN;",
+            "letexit=recorded(held.as_deref(),&name,sealed(given,&closing,shipped_tick),);",
+            "ifunproven{",
+            "mark_written(",
+            "parted(sealing,unstopped);exit",
+        ],
+    );
+    assert_eq!(OWN.matches("install_run()").count(), 1);
+    assert!(own.ends_with("parted(sealing,unstopped);exit"), "{own}");
+    let recorded = body(OWN, "\npub(super) fn recorded(", end);
+    ordered(
+        &recorded,
+        &[
+            "sealed.and_then(|line|",
+            "Some(dir)=>record::published(dir,name,&line),",
+            "None=>Err(",
+            "i32::from(written.is_err())",
+        ],
+    );
+    assert!(recorded.ends_with("i32::from(written.is_err())"));
+    assert_eq!(OWN.matches("record::published(").count(), 1);
+    assert_eq!(OWN.matches("recorded(").count(), 2, "the item and its call");
+    assert_eq!(OWN.matches("state::publish(").count(), 0);
+    for absent in ["taped(", "Tools", "judged(", "runnable("] {
+        assert!(!own.contains(absent), "{absent}");
+    }
+}
+
+/// Where the case's other directory takes the state directory's path: at no point, ahead of the binder's lock, which then holds the other directory, or behind it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Taken {
+    Never,
+    Ahead,
+    Behind,
+}
+
+/// A binder for a case of the cell's frame over the batch's bench. Its `bound` takes the owner lock at the state directory's path, as the cell's binder takes the tenure's lock by that name, and lets the case's other directory take the path at `taken`: ahead of the lock, as a move between the command's admission and its tenure, or behind it, as a move behind the binder's own check of that path would. The environment it returns makes no native call and holds one registration, so the frame's end of it makes none either and reads as unfinished.
+struct Moving<'d> {
+    host: Host,
+    dirs: &'d Swapped,
+    taken: Taken,
+}
+
+impl Reads for Moving<'_> {
+    fn host(&self) -> &Host {
+        &self.host
+    }
+
+    fn held(&self, _: &OwnerLock, _: (&str, &str)) -> Result<Option<(Recorded, bool)>, String> {
+        Ok(None)
+    }
+
+    fn resolved(&self, _: &str) -> Result<Resolved, String> {
+        Err("the case resolves no device".to_owned())
+    }
+}
+
+impl Steps for Moving<'_> {
+    fn attached(&self, _: &str) -> Result<(), String> {
+        Ok(())
+    }
+
+    fn state_dir(&self) -> &Path {
+        self.dirs.state.path()
+    }
+
+    fn bind(&self, _: &str, _: &Manifest, _: bool) -> Result<Option<Recorded>, Unbound> {
+        unreachable!("the frame binds nothing")
+    }
+
+    fn bound(
+        &self,
+        state: &Path,
+        _: &Recorded,
+        _: &str,
+        _: Option<Cpus>,
+    ) -> Result<(OwnerLock, Environment), Untenured> {
+        if self.taken == Taken::Ahead {
+            self.dirs.swap();
+        }
+        let lock = OwnerLock::acquire(state).unwrap();
+        if self.taken == Taken::Behind {
+            self.dirs.swap();
+        }
+        let env = Environment::detached();
+        env.registered();
+        Ok((lock, env))
+    }
+
+    fn release(&self, _: &str, _: Option<&Recorded>, _: Left<'_>) -> Result<Recorded, String> {
+        unreachable!("the frame releases nothing")
+    }
+}
+
+/// The id of a boot, of this case's tenure, and of another boot, whose mark is a stale one.
+const BOOT: &str = "0a1b2c3d-4e5f-4a6b-8c7d-9e0f1a2b3c4d";
+const EARLIER_BOOT: &str = "1b2c3d4e-5f6a-4b7c-8d9e-0f1a2b3c4d5e";
+const MARK: &str = "cell-unstopped";
+
+/// What the frame left of a tenure whose state directory's path another directory took by the binder's lock: the frame's answer, whether it reached its run, the entries of the admitted directory and of the other one, each as it stood behind the admission and as it stands behind the frame, and the mark in the admitted directory.
+struct Tenured {
+    ended: Result<((), Stopped), Untenured>,
+    ran: bool,
+    admitted: (Vec<Entry>, Vec<Entry>),
+    other: (Vec<Entry>, Vec<Entry>),
+    mark: Option<String>,
+}
+
+/// The refusal of a shape whose buffer pools cannot be sized, in the words of the cell's shape.
+const UNSIZED: &str = "concurrency: the buffer pools";
+
+/// Runs the cell's frame, as the command calls it, over a [`Moving`] binder with the mark `held` in the state directory and the mark `other` in the directory that takes its path at `taken`. Each directory holds the lock file of an earlier run. Ahead of the frame the case takes the admission's lock on the state directory, reads that directory as the command's [`Admission`] does and drops the lock, as the cell's bind does; the frame takes the numbers the command hands it, the admission's. The shape asks more requests in flight than the buffer pools can be sized for, so the shape's own sizing refuses it on every host, ahead of the arena's first mapping. A frame of this helper so ends at one of three places, each ahead of its run: at the frame's refusal of a tenure whose lock holds another directory than the admission's, where the other directory took the path ahead of the binder's lock; at the custody mark's refusal, where the admitted directory holds the mark of an unproven stop of this boot and the tenure is not an early one; and else at the arena's refusal of the shape's sizing, behind the custody mark.
+fn tenured(held: Option<&str>, other: Option<&str>, taken: Taken) -> Tenured {
+    // The case takes the lock of one directory more than once: no child of this process starts meanwhile and keeps a lock's descriptor past its drop.
+    let _live = Live::enter();
+    let dirs = Swapped::new();
+    for (dir, mark) in [(dirs.state.path(), held), (dirs.another(), other)] {
+        if let Some(mark) = mark {
+            std::fs::write(dir.join(MARK), mark).unwrap();
+        }
+        drop(OwnerLock::acquire(dir).unwrap());
+    }
+    let admission = OwnerLock::acquire(dirs.state.path()).unwrap();
+    let admitted = Admission::of(&admission).unwrap();
+    drop(admission);
+    let (stood, made) = (entries(dirs.held()), entries(dirs.another()));
+    let (recorded, _) = Record::sample().standing(Check::Current).unwrap();
+    let mut shape = batch(Row::Hit, 7, (24, 64), 8).shape;
+    shape.concurrency = u32::MAX;
+    let unsized_pools = Err(UNSIZED.to_owned());
+    assert_eq!(shape.pools().map(drop), unsized_pools, "premise: no sizing");
+    let binder = Moving {
+        host: Host::system(),
+        dirs: &dirs,
+        taken,
+    };
+    let of = Tenures {
+        state: dirs.state.path(),
+        admitted: admitted.numbers,
+        binding: &recorded,
+        shape: &shape,
+        scope: ("batch-7", 4),
+        limit_us: u64::MAX,
+        boot: BOOT,
+        binder: &binder,
+    };
+    let ran = Cell::new(false);
+    let (mut io, mut custody) = (None, None);
+    let run = |_: &mut Bound<'_, '_>| ran.set(true);
+    let ended = tenures(&of, &mut io, &mut custody, run, |_: &()| None);
+    assert!(custody.is_none(), "no driver started");
+    Tenured {
+        ended,
+        ran: ran.get(),
+        admitted: (stood, entries(dirs.held())),
+        other: (made, entries(dirs.another())),
+        mark: state::read(dirs.held(), MARK).unwrap(),
+    }
+}
+
+/// The frame's custody mark stands in the directory the tenure's owner lock holds. Another private directory, furnished as a cell's, takes the state directory's path behind the binder's lock and ahead of the frame's admission, which passes it by its name. An early tenure then unlinks the stale mark of the held directory, installs its own there and removes it at its close, and the other directory keeps every entry and byte, its own stale mark among them. A tenure that is not early reads the mark of an unproven stop of this boot in the held directory and is refused under it, with the other directory unread. The case runs each tenure in a child of its own, which is given the variable that makes a tenure an early one: the frame reads it of the process.
+#[test]
+fn the_custody_mark_goes_by_the_held_directory_where_another_took_the_state_path() {
+    let id = concat!(
+        "storage::device::spdk::hardware_tests::batch::measure_tests::",
+        "the_custody_mark_goes_by_the_held_directory_where_another_took_the_state_path",
+    );
+    if !exact_child::is_child(id) {
+        for early in ["1", "0"] {
+            let child = ExactChild::spawn(id, &[("KESTRIKE_ALLOW_NO_IOMMU", early)]);
+            let outcome = child
+                .unwrap()
+                .finish(Instant::now() + Duration::from_secs(60));
+            assert!(exact_child::credited(id, &outcome), "{early}: {outcome:?}");
+        }
+        return;
+    }
+    exact_child::report(&exact_child::entered(id));
+    let unfinished = Err("the environment stayed unfinished".to_owned());
+    let early = std::env::var("KESTRIKE_ALLOW_NO_IOMMU").as_deref() == Ok("1");
+    assert_eq!(no_iommu_allowed(), early, "the mode the parent gave");
+    if early {
+        let found = tenured(Some(EARLIER_BOOT), Some(EARLIER_BOOT), Taken::Behind);
+        assert_eq!(found.other.1, found.other.0, "the directory at the path");
+        assert_eq!(found.mark, None, "the stale mark and the tenure's own");
+        let refused = found.ended.unwrap_err();
+        assert_eq!(refused.why(), format!("arena {UNSIZED}"), "{refused:?}");
+        assert!(!refused.is_marked() && !found.ran, "{refused:?}");
+    } else {
+        let found = tenured(Some(BOOT), None, Taken::Behind);
+        assert_eq!(found.other.1, found.other.0, "the directory at the path");
+        assert_eq!(found.mark.as_deref(), Some(BOOT), "the mark stays");
+        let unproven =
+            "a driver's stop was unproven in this boot: reboot the host before the next bind";
+        let marked = Untenured::marked(unproven.to_owned()).behind(unfinished);
+        assert_eq!(found.ended, Err(marked));
+        assert!(!found.ran, "no run behind a mark");
+    }
+}
+
+/// The frame's refusal of a tenure whose lock holds another directory than the admission's, in the cell's words.
+fn frame_refusal() -> String {
+    "state-directory: the tenure's owner lock holds another directory than the admitted one"
+        .to_owned()
+}
+
+/// The frame holds the directory of its tenure's lock to the one the command's admission lock held, whose numbers the command hands it. Another private directory, furnished as a cell's, takes the state directory's path between the admission, whose lock the cell's bind drops, and the binder's lock, which is taken by that path's name and so holds the other directory. The frame refuses the tenure in the cell's words, behind the environment's end and ahead of the custody mark: it reaches no custody mark and no run, and every entry of both directories stands as it stood behind the admission. With no such move the frame passes the check and ends at its shape's sizing, ahead of its run.
+#[test]
+fn a_tenure_whose_lock_holds_another_directory_than_the_admission_s_is_refused_ahead_of_any_act() {
+    let unfinished = Err("the environment stayed unfinished".to_owned());
+    let found = tenured(None, None, Taken::Ahead);
+    let taken = Untenured::refused(frame_refusal()).behind(unfinished);
+    assert_eq!(found.ended, Err(taken));
+    assert!(!found.ran, "no run in the other directory");
+    assert_eq!(found.other.1, found.other.0, "the directory at the path");
+    assert_eq!(found.admitted.1, found.admitted.0, "the admitted directory");
+    let found = tenured(None, None, Taken::Never);
+    let refused = found.ended.unwrap_err();
+    assert_eq!(refused.why(), format!("arena {UNSIZED}"), "{refused:?}");
+    assert_eq!(found.other.1, found.other.0, "the other directory");
+}
+
+/// A run behind the admission, over the simulated rig, by the steps the command takes: the admission's lock, the [`Admission`] read through it, the lock's drop, the tenure's lock by the state path's name, and the two checks made of a later lock against the admission's numbers, the frame's, which is the cell's `tenure_dir`, and the publication's. Where the other directory took the state path between the two locks, the frame's check refuses in the cell's words, the publication has no directory, no run is sent and every entry of both directories stands as it stood. With no move both checks pass, the frame's state path and the publication's directory are the one the lock holds, and the run over the simulated rig in that directory is whole. No lock gives the publication no directory.
+#[test]
+fn a_run_behind_the_admission_is_whole_in_the_admitted_directory_and_cut_where_another_took_its_path()
+ {
+    let batch = batch(Row::Hit, 7, (6, 8), 2);
+    // The case takes the lock of one directory more than once: no child of this process starts meanwhile and keeps a lock's descriptor past its drop.
+    let _live = Live::enter();
+    for swapped in [false, true] {
+        let dirs = Swapped::new();
+        for dir in [dirs.state.path(), dirs.another()] {
+            drop(OwnerLock::acquire(dir).unwrap());
+        }
+        let admission = OwnerLock::acquire(dirs.state.path()).unwrap();
+        let admitted = Admission::of(&admission).unwrap();
+        drop(admission);
+        let stood = (entries(dirs.held()), entries(dirs.another()));
+        if swapped {
+            dirs.swap();
+        }
+        let lock = OwnerLock::acquire(dirs.state.path()).unwrap();
+        let held = tenure_dir(&lock, dirs.state.path(), admitted.numbers);
+        let sealing = sealed_dir(Some(&lock), admitted.numbers);
+        if swapped {
+            assert_eq!(held, Err(frame_refusal()));
+            assert_eq!(sealing, None, "no record in the other directory");
+            let stands = (entries(dirs.held()), entries(dirs.another()));
+            assert_eq!(stands, stood, "every entry of both directories");
+            continue;
+        }
+        assert_eq!(held, Ok(binding::held_state(&lock)));
+        assert_eq!(sealing, Some(binding::held_state(&lock)));
+        let arena = batch.shape.arena(TestPlatform::heap(4096));
+        let mut sim = Sim::shaped(&arena, &batch.shape);
+        let mut now = 0u64;
+        let clock = move || {
+            now += 1;
+            Some(now)
+        };
+        let mut out = Vec::new();
+        let ran = run::sent(&mut sim, dirs.state.path(), &batch, clock, &mut out);
+        assert_eq!(ran.cut, None, "the run in the admitted directory");
+        assert_eq!(ran.lines.len(), 2, "{:?}", ran.lines);
+    }
+    assert_eq!(sealed_dir(None, (0, 0)), None, "no lock, no record");
+}
