@@ -89,7 +89,7 @@ fn the_fleet_scenario_lines_close_with_the_count_the_situations_and_the_digests(
     );
     assert_eq!(
         tail[2],
-        "fleet: 124 scenario digests of root 1 reported alike by two fresh processes"
+        "fleet: 125 scenario digests of root 1 reported alike by two fresh processes"
     );
     let judged =
         crate::selector::judge_fleet_scenarios(row, &lines).expect("the judge reads the row");

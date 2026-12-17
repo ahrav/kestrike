@@ -386,7 +386,7 @@ fn scenario_lines(row: &Value) -> Result<Vec<Text>, Error> {
         Text::join(", ", &counts)
     ));
     lines.push(Text::from(
-        "fleet: 124 scenario digests of root 1 reported alike by two fresh processes",
+        "fleet: 125 scenario digests of root 1 reported alike by two fresh processes",
     ));
     Ok(lines)
 }

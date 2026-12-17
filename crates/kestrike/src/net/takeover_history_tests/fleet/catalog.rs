@@ -171,6 +171,7 @@ pub(crate) fn catalog() -> Vec<Entry> {
         Entry::new("racing", Config::racing(1)),
         Entry::new("impaired", Config::impaired(1)),
         Entry::new("impaired-brief", Config::impaired_brief(1)),
+        Entry::new("impaired-reread", Config::impaired_reread(1)),
         Entry::new("stall", Config::stall(1)),
         Entry::new("lost-alone", Config::lost_alone(1)),
         Entry::new("correlated", Config::correlated(1)),
