@@ -413,6 +413,21 @@ fn the_expected_text_is_read_from_the_attributes_of_the_selected_fn() {
             NoText,
         ),
         (
+            "in an inner attribute of the function behind a declaration that a macro's brace ends",
+            "decl! {\n    #[test]\n    fn t()\n}\nfn other() {\n    #![should_panic]\n}\n",
+            NoText,
+        ),
+        (
+            "in an inner attribute of a block behind a declaration that a parenthesis ends",
+            "decl! {\n    (\n        #[test]\n        fn t()\n    ) other {\n        #![should_panic]\n    }\n}\n",
+            NoText,
+        ),
+        (
+            "in an inner attribute of a block behind a declaration that a bracket ends",
+            "decl! {\n    [\n        #[test]\n        fn t()\n    ] other {\n        #![should_panic]\n    }\n}\n",
+            NoText,
+        ),
+        (
             "in an inner attribute of a body behind a const argument of the return type",
             "#[test]\nfn t() -> Result<(), Fault<{ 1 }>> {\n    #![should_panic]\n}\n",
             Unreadable,

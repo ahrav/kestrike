@@ -122,8 +122,9 @@ pub(super) fn expected_panic(source: &str, code: &str, item: Range<usize>) -> Ex
 /// behind no macro's name. A `{` inside one of those groups, as the block of an array's length
 /// or of a const argument, and the input of a macro call are passed over with what they hold.
 /// The item's span ends with the first block of all, so the body can open behind its end. `None`
-/// where a `;` outside those groups ends a declaration with no body, and where the text ends
-/// first.
+/// where a `;` outside those groups ends a declaration with no body, where a `)`, a `]` or a
+/// `}` that the header did not open closes what holds the declaration, as the input of a macro
+/// call, and where the text ends first.
 fn body_open(code: &str, from: usize) -> Option<usize> {
     let bytes = code.as_bytes();
     let (mut groups, mut angles) = (0_usize, 0_usize);
@@ -131,7 +132,10 @@ fn body_open(code: &str, from: usize) -> Option<usize> {
     loop {
         match *bytes.get(at)? {
             b'(' | b'[' => groups += 1,
-            b')' | b']' => groups = groups.saturating_sub(1),
+            b')' | b']' if groups == 0 => return None,
+            b')' | b']' => groups -= 1,
+            // Each `{` of the header is passed over with its block, so this one closes another.
+            b'}' => return None,
             b';' if groups == 0 => return None,
             b'<' if groups == 0 => angles += 1,
             // The `>` of the arrow ahead of a return type closes no `<`.
