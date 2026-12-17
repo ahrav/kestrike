@@ -4553,7 +4553,6 @@ fn a_start_s_kind_reads_at_its_bind_step_only_beside_its_cycle_s_writes_record()
     );
 }
 
-/// A tenure of the simulated rig through the helper the gated owner's cases run.
 /// The start reads the count of the device's bytes once, and every later reader of the variable in the
 /// command gets that value: the cell's admission of the count and the cap of the reading at the bind step
 /// are one. The provider here answers the count the cycle's words state at its first call and one piece
@@ -4642,6 +4641,7 @@ fn the_start_reads_its_bytes_once_and_bounds_its_reading_by_the_count_it_admitte
     assert_eq!(asked.get(), 1, "the provider is asked for the count once");
 }
 
+/// A tenure of the simulated rig through the helper the gated owner's cases run.
 pub(super) struct By<'s>(pub(super) &'s Setup, pub(super) Run<'s>);
 
 impl<'a> Tenure<'a, Sim<'a>> for By<'_> {
