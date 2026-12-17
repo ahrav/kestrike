@@ -943,11 +943,36 @@ fn a_run_at_or_past_its_limit_prints_no_line_and_states_the_limit() {
     assert_eq!(late.record["fio_left"], Value::Null);
 }
 
-/// The run's end over a stand-in that stalls in `arm`, where the tools program itself then sleeps, with a limit ten minutes ahead and a clock that reads the real time until the stand-in's run number `starts` has added its words and a time past every limit from then on, so that the runner ends the stalled tool at the limit.
+/// The read-write open succeeds before a reader connects. If the returned file holds the last write end, dropping it on return or unwind gives blocked readers EOF.
+fn held_fifo(at: &Path) -> std::fs::File {
+    use std::os::unix::ffi::OsStrExt;
+    let name = std::ffi::CString::new(at.as_os_str().as_bytes()).expect("a path with no NUL");
+    // SAFETY: `name` is a NUL-terminated path that outlives the call.
+    let made = unsafe { libc::mkfifo(name.as_ptr(), 0o600) };
+    assert_eq!(made, 0, "premise: a FIFO at {}", at.display());
+    let both = std::fs::OpenOptions::new().read(true).write(true).open(at);
+    both.expect("premise: the FIFO's two ends")
+}
+
+/// Descriptor 3 supplies a writer so descriptor 4 can open `at` regardless of whether the case holds a writer. After the shell closes descriptor 3, a read from an empty FIFO on descriptor 4 blocks while a writer remains and returns EOF when the last writer closes. If an open fails, the shell exits with status 1.
+fn reading(at: &Path) -> String {
+    let at = quoted(at);
+    format!("exec 3<> {at} 4< {at} 3>&- || exit 1")
+}
+
+/// If the FIFO `at` is empty, `read` blocks while a writer remains. The shell exits with status 1 when `read` finishes, whether it reads a line or reaches EOF.
+fn stalled_on(at: &Path) -> String {
+    format!("{}; read -r word <&4; exit 1;", reading(at))
+}
+
+/// The fixture holds the empty FIFO's writer open so the stand-in stays blocked in `arm` until the runner stops it at the limit. The clock reads the real time until the stand-in has recorded `starts` runs in `words`, and a time past every limit from then on.
 fn ended_stalled(inputs: &Inputs, (arm, starts): (&str, usize)) -> Ended {
     let fio = StandIn::whole().written(inputs);
+    let gates = Dir::new();
+    let stall = gates.path().join("stall");
+    let _stalled = held_fifo(&stall);
     let script = std::fs::read_to_string(&inputs.top).unwrap();
-    let stalled = script.replacen(arm, &format!("{arm} exec sleep 30;"), 1);
+    let stalled = script.replacen(arm, &format!("{arm} {}", stalled_on(&stall)), 1);
     assert_ne!(stalled, script, "{arm}");
     std::fs::write(&inputs.top, stalled).unwrap();
     let (tools, digest) = (tools(), fio_sha256());
@@ -980,9 +1005,9 @@ fn a_runner_s_error_in_fio_run_states_that_fio_may_be_left_running() {
     assert_eq!((ended.exit, ended.measures.len()), (1, 0));
     let record = &ended.record;
     let cut = record["cut"].as_str().unwrap();
-    assert!(
-        cut.starts_with("cell-raw: ") && cut.contains("limit"),
-        "{cut}"
+    assert_eq!(
+        cut, "cell-raw: unfinished at the limit",
+        "the runner stopped a tool that still ran"
     );
     let mark = "the entry cell-unstopped stands in the state directory, and under it every command of the kind and of the cell that is given this state directory and binds the volume is refused in this boot, in the cell's words on an unproven stop, though no driver was stopped; a command given another state directory, another host the volume is attached to, and the cell's fill and check read no mark, so the operator keeps them off the volume by hand; a reboot of the host lifts the mark, or the operator's removal of the entry once fio-run and every fio process it started have exited and no process holds the node";
     assert_eq!(record["fio_left"], json!(LEFT));
@@ -1000,9 +1025,9 @@ fn a_runner_s_error_in_fio_run_states_that_fio_may_be_left_running() {
     assert_eq!((ended.exit, ended.measures.len()), (1, 0));
     let record = &ended.record;
     let cut = record["cut"].as_str().unwrap();
-    assert!(
-        cut.starts_with("cell-measures: ") && cut.contains("limit"),
-        "{cut}"
+    assert_eq!(
+        cut, "cell-measures: unfinished at the limit",
+        "the runner stopped a judge that still ran"
     );
     assert_eq!(record["fio_left"], Value::Null, "fio-run ended by itself");
     assert_eq!(record["unstopped"], Value::Null, "fio-run ended by itself");
@@ -2048,33 +2073,71 @@ fn a_node_that_shows_another_volume_behind_fio_run_ends_the_run_ahead_of_the_jud
 /// A writer that outlives `fio-run` meets a refused probe. A stand-in `fio-run` starts a child that lives on and then stalls; the runner ends the tools program at the limit, the child still lives behind the run, and the next run of the same state directory is refused by the mark, in the cell's words on an unproven stop, with no tool started.
 #[test]
 fn a_writer_that_outlives_fio_run_leaves_the_next_run_refused_by_the_mark() {
-    let state = Dir::new();
+    use std::io::{BufRead, Write};
+    let (state, gates) = (Dir::new(), Dir::new());
     let inputs = characterizing(state.path());
     let fio = StandIn::whole().written(&inputs);
     let child = state.path().join("child");
+    let at = |name: &str| gates.path().join(name);
+    // The case keeps `stall`'s writer open so the tools program blocks on the empty FIFO. The child reads probes from `gate` and gets EOF when the case drops the writer on return or unwind.
+    let (mut gate, _stalled) = (held_fifo(&at("gate")), held_fifo(&at("stall")));
+    // The child holds the sole writer for `answers`, so the case reads EOF after the child exits and the case consumes any buffered answers.
+    let answers = {
+        let _both = held_fifo(&at("answers"));
+        std::fs::File::open(at("answers")).expect("the reading end of the answers")
+    };
+    let mut answers = std::io::BufReader::new(answers);
+    let answering = quoted(&at("answers"));
     let living = format!(
-        "  fio-run) sleep 60 & echo $! > {}; exec sleep 30;",
-        quoted(&child)
+        "  fio-run) ( {}; exec 3<> {answering} 5> {answering} 3>&- || exit 1; echo ready > {}; while read -r word <&4; do echo \"$word\" >&5; done ) & {}",
+        reading(&at("gate")),
+        quoted(&child),
+        stalled_on(&at("stall"))
     );
     let script = std::fs::read_to_string(&inputs.top).unwrap();
     let stalled = script.replacen("  fio-run)", &living, 1);
     assert_ne!(stalled, script);
     std::fs::write(&inputs.top, stalled).unwrap();
     let (tools, digest) = (tools(), fio_sha256());
-    let limit_us = clock_us().unwrap() + 600_000_000;
-    let run = raw(&inputs, &tools, (&fio, &digest), limit_us);
+    let first = clock_us().unwrap();
+    let run = raw(&inputs, &tools, (&fio, &digest), first + 600_000_000);
+    let asked = std::time::Instant::now();
+    let overran = std::cell::Cell::new(false);
+    // The clock gives one reading inside the limit until the child has written `child`, and a reading past the limit from then on. Without `child` after 120 seconds it also passes the limit and sets `overran`, which fails the case.
     let mut clock = || match std::fs::read_to_string(&child) {
-        Ok(pid) if pid.ends_with('\n') => Some(u64::MAX),
-        _ => clock_us(),
+        Ok(ready) if ready.ends_with('\n') => Some(u64::MAX),
+        _ if asked.elapsed() >= std::time::Duration::from_secs(120) => {
+            overran.set(true);
+            Some(u64::MAX)
+        }
+        _ => Some(first),
     };
     let ended = run
         .marked(&stated(), &mut clock, &loaded)
         .expect("the mark");
+    assert!(!overran.get(), "the child of fio-run wrote no `child`");
     assert_eq!((ended.exit, ended.measures.len()), (1, 0));
+    assert_eq!(
+        ended.record["cut"], "cell-raw: unfinished at the limit",
+        "the runner stopped a tool that still ran"
+    );
     assert!(ended.record["unstopped"].is_string(), "{}", ended.record);
-    let pid = std::fs::read_to_string(&child).unwrap();
-    let alive = Path::new("/proc").join(pid.trim()).exists();
-    assert!(alive, "the child of fio-run outlived the runner's kill");
+    let kept = || std::fs::read_to_string(state.path().join(MARK)).ok();
+    assert_eq!(kept().as_deref(), Some(BOOT), "the mark stays");
+    // The child echoes each line of the gate to the answers, so an echo shows that the child still runs.
+    let mut answered = |word: &str| {
+        let asked = gate.write_all(format!("{word}\n").as_bytes());
+        asked.expect("a line to the gate");
+        let mut answer = String::new();
+        let read = answers.read_line(&mut answer);
+        read.expect("a read of the answers");
+        answer
+    };
+    assert_eq!(
+        answered("behind the kill"),
+        "behind the kill\n",
+        "the child of fio-run outlived the runner's kill"
+    );
     let again = run.marked(&stated(), &mut clock_us, &loaded);
     let Err(refused) = again else {
         panic!("the mark admitted a run beside a living writer");
@@ -2084,8 +2147,10 @@ fn a_writer_that_outlives_fio_run_leaves_the_next_run_refused_by_the_mark() {
         "KESTRIKE_CELL_DEVICE: a driver's stop was unproven in this boot: reboot the host before the next bind"
     );
     assert_eq!(words(state.path()).len(), 1, "no tool started");
-    // The child would live for a minute behind the case; it has shown what the case reads of it.
-    let pid: libc::pid_t = pid.trim().parse().expect("the child's id");
-    // SAFETY: `kill` takes a process id and a signal's number and reads no memory of this process.
-    unsafe { libc::kill(pid, libc::SIGKILL) };
+    assert_eq!(kept().as_deref(), Some(BOOT), "the mark stays");
+    assert_eq!(
+        answered("behind the refusal"),
+        "behind the refusal\n",
+        "the child of fio-run lived through the refused run"
+    );
 }
