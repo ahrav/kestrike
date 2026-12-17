@@ -104,9 +104,21 @@ pub(crate) fn held_path(lock: &OwnerLock) -> PathBuf {
 
 /// The directory the tenure zeroes and opens in over `stand`, for the state directory `dir`: [`held_form`] of the stand's owner lock where it holds one, so that no stand with a lock goes by the name, and what the stand admits where it holds none.
 pub(crate) fn admitted<'a, S: Stand<'a>>(stand: &S, dir: &Path) -> Result<PathBuf, Cut> {
+    admitted_numbered(stand, dir).map(|(dir, _)| dir)
+}
+
+/// [`admitted`] with the numbers of the directory the stand's owner lock holds, where it holds one. The directory and the numbers are read from one lock, at one ask of the stand: a stand that stated another lock at a second ask would have its tenure hold itself to a directory that passed no admission. A lock whose directory gives no numbers is cut with [`UNHELD`].
+fn admitted_numbered<'a, S: Stand<'a>>(
+    stand: &S,
+    dir: &Path,
+) -> Result<(PathBuf, Option<(u64, u64)>), Cut> {
     match stand.lock() {
-        Some(lock) => held_form(lock, dir),
-        None => stand.admits(dir),
+        Some(lock) => {
+            let dir = held_form(lock, dir)?;
+            let numbers = identity(lock).ok_or_else(|| Cut::new(UNHELD))?;
+            Ok((dir, Some(numbers)))
+        }
+        None => Ok((stand.admits(dir)?, None)),
     }
 }
 
@@ -442,7 +454,7 @@ impl<C: FnMut() -> Option<u64>> Arm<'_, C> {
         pass.borrow_mut().start(begin_us)?;
         // The pass is in flight from its start, which lies behind the span's opening reading: the span counts from the clock's first reading behind the start's return, and the time up to that reading is credited to no word.
         let live_us = self.now()?;
-        pass.borrow_mut().live(live_us);
+        pass.borrow_mut().live(live_us)?;
         let replay = Mode::Open {
             begin_us,
             until_us: None,
@@ -615,21 +627,19 @@ fn ordered<'a, S: Stand<'a>, C: FnMut() -> Option<u64>>(
     staged(arm.plan, arm.slots)?;
     within_clock(arm.plan)?;
     outlast_us(arm.plan)?;
-    arm.dir = admitted(stand, &arm.dir)?;
-    let held = match stand.lock() {
-        Some(lock) => Some(identity(lock).ok_or_else(|| Cut::new(UNHELD))?),
-        None => None,
+    // The directory the tenure admits and the numbers it holds its stand's lock to are read from one lock, at one ask of the stand.
+    let (dir, held) = admitted_numbered(stand, &arm.dir)?;
+    arm.dir = dir;
+    let holding = |stand: &S, arm: &mut Arm<'_, C>| match held {
+        Some(held) => still_held(stand, held).map(|dir| arm.dir = dir),
+        None => Ok(()),
     };
-    for stretch in [Stretch::Zero, Stretch::Serve] {
-        if stretch == Stretch::Serve {
-            stand.draw()?;
-        }
-        if let Some(held) = held {
-            arm.dir = still_held(stand, held)?;
-        }
-        stand.over(arm, stretch)?;
-    }
-    Ok(())
+    holding(stand, arm)?;
+    stand.over(arm, Stretch::Zero)?;
+    holding(stand, arm)?;
+    stand.draw()?;
+    holding(stand, arm)?;
+    stand.over(arm, Stretch::Serve)
 }
 
 /// The held path of the owner lock `stand` states now, where that lock holds the directory of the numbers `held`, which the tenure read through the stand's lock at its admission. A stand that states no lock, or a lock whose directory reads other numbers, is cut with [`UNHELD`]: its lock was released behind the admission, and the path taken there can lead to another directory by now.
@@ -640,7 +650,7 @@ fn still_held<'a, S: Stand<'a>>(stand: &S, held: (u64, u64)) -> Result<PathBuf, 
     }
 }
 
-/// `captured` runs the capture tenure over `stand` in the state directory `dir`: the zeroing, the draw, then the open, the load, the two capture spans, the pass's end and the stop. `plan` and `tape` are of one workload, by the rule the five phases hold the pair to: a tape with another rate, a load of another count than the plan's population, an open section of another length than the plan's rate over the longer of its steady and its restart span, a row of a class the plan lacks, a get of another class than its key was loaded with, or new keys out of their order cuts the tenure with `tape`. A plan whose concurrent fills pass the staging limit, or with a class of no body, cuts it with the five phases' words for that, and spans whose sum passes the clock cut it with `a span past the clock`. Each of these cuts falls ahead of the stand's admission and the zeroing. `Captured.cut` names the step that ended the tenure early, or what ended the pass early where the tenure itself ran to its stop.
+/// `captured` runs the capture tenure over `stand` in the state directory `dir`: the zeroing, the draw, then the open, the load, the two capture spans, the pass's end and the stop. `plan` and `tape` are of one workload, by the rule the five phases hold the pair to: a tape with another rate, a load of another count than the plan's population, an open section of another length than the plan's rate over the longer of its steady and its restart span, a row of a class the plan lacks, a get of another class than its key was loaded with, or new keys out of their order cuts the tenure with `tape`. A plan whose concurrent fills pass the staging limit, or with a class of no body, cuts it with the five phases' words for that, a saturation, a restart span or a refill cap that does not fit the clock by itself cuts it with that span's name and `a span past the clock`, and spans whose sum passes the clock cut it with `a span past the clock`. Each of these cuts falls ahead of the stand's admission and the zeroing. `Captured.cut` names the step that ended the tenure early, or what ended the pass early where the tenure itself ran to its stop.
 pub(crate) fn captured<'a, S: Stand<'a>>(
     stand: &mut S,
     dir: &Path,

@@ -21,7 +21,7 @@ pub(super) fn guarded(
     measure::guarded(kept, judge, clock, limit_us)
 }
 
-/// The cell's values of a tenure in the state directory `state`. `admitted` holds the device and inode numbers of the directory the run was admitted in, or `None` where they could not be read. This tree's cell has a member for them, which its own tenure holds its lock to, and the start commit's cell has none. Where the numbers were not read the member holds zeros, and no step reads them: `stand::tenured` takes the same numbers as its own argument and refuses a tenure without them directly behind its bind, ahead of every step that takes these values. Over the start commit's cell that hold of `stand::tenured` is the only one.
+/// The cell's values of a tenure in the state directory `state`. `admitted` holds the device and inode numbers of the directory the run was admitted in, or `None` where they could not be read. This tree's cell has a member for them, which its own tenure holds its lock to, and the start commit's cell has none. Where the numbers were not read the member holds zeros, and no step reads them: `stand::tenured` takes the same numbers as its own argument and refuses a tenure without them ahead of its bind, ahead of every step that takes these values. Over the start commit's cell that hold of `stand::tenured` is the only one. The numbers name the admitted directory only while their reader holds a descriptor of that directory open, from the read to the tenure's comparison of its lock with them: the numbers of a directory that was removed can pass to another.
 pub(super) fn tenures<'t>(
     (state, admitted): (&'t Path, Option<(u64, u64)>),
     binding: &'t Recorded,
@@ -41,4 +41,9 @@ pub(super) fn tenures<'t>(
         boot,
         binder,
     }
+}
+
+/// Whether `of`, the cell's values of a tenure, state the admitted directory by the numbers `admitted`. This tree's cell holds the numbers in a member, so values that were built for one directory are told from a tenure that is asked for in another; the start commit's cell holds none, and its form agrees with every numbers.
+pub(super) fn agreed(of: &Tenures<'_>, admitted: (u64, u64)) -> bool {
+    of.admitted == admitted
 }

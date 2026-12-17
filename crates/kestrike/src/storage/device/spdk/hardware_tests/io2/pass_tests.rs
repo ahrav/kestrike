@@ -1055,3 +1055,69 @@ fn a_unit_command_the_volume_refuses_for_a_time_is_waited_out() {
     drop(pass);
     stop(&mut sim, tenure).unwrap();
 }
+
+/// The clock's first reading behind the start is taken only ahead of the first span read behind the start. A pass that has not started takes no reading, and a started pass takes none that lies ahead of the one it holds. Handed ahead of every span read behind the start, a later reading is taken and an open span counts from it: started at one reading, handed a reading 40 microseconds behind it and closed 100 behind it, the span holds 60 microseconds in flight. That close read the span behind the start, so a reading handed to the pass behind it is refused and moves nothing: a span opened at the close and closed 100 microseconds later holds all 100, though the refused reading lay 50 into it.
+#[test]
+fn a_reading_behind_the_start_is_refused_once_a_span_was_read_behind_the_start() {
+    let (plan, dir, tape) = (plan(), Dir::new(), Tape::parse(TAPE).unwrap());
+    let arena = plan.shape.arena(TestPlatform::heap(4096));
+    let mut sim = Sim::shaped(&arena, &plan.shape);
+    let (storages, now) = (Storages::default(), Cell::new(FIRST_US));
+    let mut tenure = loaded(&mut sim, dir.path(), (&plan, &tape), &storages, &now);
+    let layout = plan.shape.admitted().unwrap();
+    let flown = |in_flight_us: u64| Flight {
+        in_flight_us,
+        released_us: 0,
+    };
+    let mut pass = Pass::new(tenure.volume(), layout, u64::MAX / 2).unwrap();
+    let start_us = now.get() + 10;
+    pass.open(start_us - 10);
+    assert_eq!(
+        pass.live(start_us + 90),
+        Ok(()),
+        "a pass that has not started"
+    );
+    pass.start(start_us).unwrap();
+    assert_eq!(
+        pass.live(start_us - 5),
+        Ok(()),
+        "a reading ahead of the start's"
+    );
+    assert_eq!(pass.live(start_us + 40), Ok(()), "ahead of every span read");
+    assert_eq!(pass.close(start_us + 100), flown(60), "from the reading");
+    pass.open(start_us + 100);
+    let late = pass.live(start_us + 150);
+    assert!(late.is_err(), "behind a span read: {late:?}");
+    assert_eq!(
+        pass.close(start_us + 200),
+        flown(100),
+        "a refused reading moves nothing"
+    );
+    pass.unpace();
+    let pass = RefCell::new(pass);
+    now.set(start_us + 200);
+    stepped(&mut sim, &mut tenure, (&pass, &now), |pass| pass.ended());
+    stop(&mut sim, tenure).unwrap();
+}
+
+/// The pass's type is this module's own, by its file's text: the file is open to the sibling modules of the hardware tests, which take the shared items from it, and the type is declared for this module alone, so no sibling makes a pass over a tenure that this module's capture tenure did not open cold. The shared items stay open to the crate.
+#[test]
+fn the_pass_s_type_is_the_module_s_own_and_the_shared_items_are_open_to_the_crate() {
+    let source = include_str!("pass.rs");
+    assert_eq!(source.matches("\npub(super) struct Pass<'s> {").count(), 1);
+    assert_eq!(source.matches("struct Pass<").count(), 1, "one declaration");
+    let shared = [
+        "pub(crate) const GAP_S: u64",
+        "pub(crate) enum Word {",
+        "pub(crate) enum Turn {",
+        "pub(crate) enum Unit {",
+        "pub(crate) struct Flight {",
+        "pub(crate) fn pace_us(",
+    ];
+    for item in shared {
+        let at_start = format!("\n{item}");
+        assert_eq!(source.matches(&at_start).count(), 1, "{item}");
+    }
+    let module = include_str!("mod.rs");
+    assert_eq!(module.matches("\npub(super) mod pass;\n").count(), 1);
+}

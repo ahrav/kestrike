@@ -124,7 +124,7 @@ fn the_targets_copies_hold_each_arm_s_rows_and_take_the_capture_suffix_off() {
     }
 }
 
-/// Each copy holds the rows its arm measures and no other row of the file: a file of the case's eight rows with rows of another case's endings, of a measure neither arm measures, of a capture twin the capture arm does not measure and of another kind gives the copies of the eight rows alone. A file that lacks one of the case's rows gives a copy that lacks it.
+/// Each copy holds the rows its arm measures and no other row of the file: a file of the case's eight rows with rows of the file's kind that are another case's, by their endings, of a measure neither arm measures and of a capture twin the capture arm does not measure, two rows of the journal tenure's endings among them, gives the copies of the eight rows alone. A file that lacks one of the case's rows gives a copy that lacks it.
 #[test]
 fn the_targets_copies_hold_the_rows_each_arm_measures_and_no_other_row() {
     let row = |id: String| json!({"id": id, "value": 1});
@@ -150,7 +150,7 @@ fn the_targets_copies_hold_the_rows_each_arm_measures_and_no_other_row() {
         "io2.hit-latency-p50-journal-capture",
         "io2.hit-latency-p90",
         "io2.fill-throughput-capture",
-        "ebs.hit-throughput",
+        "io2.hit-throughput-journal",
         "io2.hit-throughput-capture-capture",
     ] {
         more.push(row(other.to_owned()));
@@ -162,12 +162,47 @@ fn the_targets_copies_hold_the_rows_each_arm_measures_and_no_other_row() {
     assert_eq!(lacking.capture, own.capture);
 }
 
-/// A number of a targets file stands in a copy as the file spelled it, and no number or key of a row refuses a file the judge's grammar takes. A value of more digits than a binary float holds and an integer past the floats' exact range stand in the arm "none"'s copy digit for digit. A decimal past every float's range, in a capture row and in a row of another kind, and a member under a key that a JSON library keeps for its own raw values, refuse nothing: the capture row stands in its copy with both, and the arm "none"'s copy is the same bytes with those rows in the file and without them.
+/// A row that is no row of the file's kind refuses the file for both arms, by the words of a refused targets file, and leaves no copy: a row of another kind, a row with no dot behind the kind and a row that ends at the dot, each beside the case's eight rows and each by itself. The judge refuses a file with such a row, so a split that left the row out would pass a file the judge would not.
+#[test]
+fn a_row_that_is_no_row_of_the_file_s_kind_refuses_the_file_for_both_arms() {
+    let row = |id: &str| json!({"id": id, "value": 1});
+    let none = NONE.iter().map(|name| row(&format!("io2.{name}")));
+    let capture = (CAPTURED.iter()).map(|name| row(&format!("io2.{name}-capture")));
+    let eight: Vec<Value> = none.chain(capture).collect();
+    let file = |rows: &[Value]| {
+        json!({"kind": "io2", "targets": rows})
+            .to_string()
+            .into_bytes()
+    };
+    assert!(copies(&file(&eight)).is_ok(), "premise: the eight rows");
+    let unread = "the targets file: no object of a kind and of rows that each hold an id";
+    let wrong = [
+        "ebs.hit-throughput",
+        "io2hit-throughput",
+        "io2",
+        "io2.",
+        "hit-throughput",
+        "",
+    ];
+    for id in wrong {
+        let mut beside = eight.clone();
+        beside.insert(4, row(id));
+        for rows in [beside, vec![row(id)]] {
+            let file = file(&rows);
+            assert_eq!(copies(&file), Err(unread.to_owned()), "{id:?}");
+            for arm in [Copied::None, Copied::Capture] {
+                assert_eq!(copy_of(&file, arm), Err(unread.to_owned()), "{id:?}");
+            }
+        }
+    }
+}
+
+/// A number of a targets file stands in a copy as the file spelled it, and no number or key of a row refuses a file the judge's grammar takes. A value of more digits than a binary float holds and an integer past the floats' exact range stand in the arm "none"'s copy digit for digit. A decimal past every float's range, in a capture row and in a row that neither arm measures, and a member under a key that a JSON library keeps for its own raw values, refuse nothing: the capture row stands in its copy with both, and the arm "none"'s copy is the same bytes with those rows in the file and without them.
 #[test]
 fn the_targets_copies_keep_each_number_as_the_file_spelled_it() {
     let none = r#"{"id":"io2.hit-throughput","value":0.1000000000000000055511151231257827,"floor":9007199254740993}"#;
     let capture = r#"{"id":"io2.hit-latency-p50-capture","value":1e400,"$serde_json::private::RawValue":"{}"}"#;
-    let other = r#"{"id":"ebs.hit-throughput","note":1e400,"$serde_json::private::Number":"7"}"#;
+    let other = r#"{"id":"io2.hit-latency-p90","note":1e400,"$serde_json::private::Number":"7"}"#;
     let file = |rows: &[&str]| format!(r#"{{"kind":"io2","targets":[{}]}}"#, rows.join(","));
     let all = copies(file(&[none, capture, other]).as_bytes()).unwrap();
     assert_eq!(String::from_utf8(all.none.clone()).unwrap(), file(&[none]));
@@ -430,6 +465,39 @@ fn the_capture_lines_follow_the_arm_none_s_only_in_a_run_that_ended_with_exit_0(
     assert_eq!(unrun.record.get("capture"), None);
     assert_eq!(unrun.record["arms"], arms(None, Some("unrun")));
     assert_eq!(unrun.measures, vec![none]);
+}
+
+/// Of what it is handed as the capture judge's lines the case prints the capture arm's alone. Handed that judge's output as the judge printed it, with no line kept or renamed, it prints none of it: no line under the arm "none"'s names and none of a measure the capture arm did not run, and the arm reads as one whose judge printed none of its measures. Handed the kept and renamed lines with a raw line among them, it prints the three and not the raw one.
+#[test]
+fn the_capture_arm_prints_no_line_that_is_not_of_its_measures_under_its_suffix() {
+    let none = "MEASURE {\"target\": \"io2.hit-throughput\", \"value\": 9}";
+    let whole = held();
+    let arm = Some((&whole, Some("5a")));
+    let raw = Ok(judged("io2"));
+    let unkept = amended(ended(0, &[none]), arm, Some(&raw), (None, 1200, 16));
+    assert_eq!(
+        unkept.measures,
+        vec![none.to_owned()],
+        "the arm none's line"
+    );
+    assert_eq!(unkept.record["measures"], json!(1));
+    let withheld = json!({"printed": false, "withheld": "lines"});
+    assert_eq!(unkept.record["arms"]["capture"], withheld);
+
+    let mut mixed = renamed(&judged("io2"), "io2", (&CAPTURED[..], SUFFIX));
+    assert_eq!(mixed.len(), 3, "premise: the three renamed lines");
+    mixed.push(judged("io2")[1].clone());
+    let mixed = Ok(mixed);
+    let kept = amended(ended(0, &[none]), arm, Some(&mixed), (None, 1200, 16));
+    assert_eq!(kept.measures.len(), 4, "the arm none's line and the three");
+    let suffixed = |line: &String| line.contains("-capture\", \"value\": ");
+    assert!(
+        kept.measures[1..].iter().all(suffixed),
+        "{:?}",
+        kept.measures
+    );
+    let printed = json!({"printed": true, "withheld": null});
+    assert_eq!(kept.record["arms"]["capture"], printed);
 }
 
 /// Each arm's withheld word names the first cause that kept its lines back: for the arm "none" the cell's own members of the record in the order the cell's end takes them, and for the capture arm the tenure's cut, the pass, the samples file, the share rule, the judge, its lines and the run.
