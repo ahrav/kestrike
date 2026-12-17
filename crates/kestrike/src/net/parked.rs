@@ -464,8 +464,13 @@ impl<'s, P: Platform> Parked<'s, P> {
     }
 
     /// Owes a visit to every parked entry whose request ended, as `ended`
-    /// marks them, one bit per request slot.
+    /// marks them, one bit per request slot. With no GET parked no word of
+    /// `bits` holds a bit, so the call owes nothing and returns at the
+    /// count: its cost is then independent of the slot count.
     pub(super) fn owe_ended(&mut self, ended: &[u64]) {
+        if self.is_empty() {
+            return;
+        }
         Self::owe_set(&mut self.due, &mut self.owed, &self.bits, ended);
     }
 
