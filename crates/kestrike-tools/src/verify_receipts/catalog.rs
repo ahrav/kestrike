@@ -476,7 +476,7 @@ impl<'a> Catalog<'a> {
         let mut texts = Vec::new();
         let mut refused = None;
         for build in builds.each() {
-            let gate = &mut |attributes: &str| build.compiles(attributes);
+            let gate = &mut |attributes: &str| build.compiles(&key.1, attributes);
             let name = build.name();
             match self
                 .reader
@@ -603,7 +603,7 @@ impl<'a> Catalog<'a> {
             let mut found: Option<Vec<String>> = None;
             let (mut unread, mut refused) = (None, None);
             for build in builds.each() {
-                let gate = &mut |attributes: &str| build.compiles(attributes);
+                let gate = &mut |attributes: &str| build.compiles(krate, attributes);
                 let start = key.1.start();
                 match self
                     .reader
@@ -706,7 +706,7 @@ impl<'a> Catalog<'a> {
         let mut refused = None;
         let mut declared = false;
         for build in builds.each() {
-            let gate = &mut |attributes: &str| build.compiles(attributes);
+            let gate = &mut |attributes: &str| build.compiles(&key.1, attributes);
             let name = build.name();
             match self
                 .reader

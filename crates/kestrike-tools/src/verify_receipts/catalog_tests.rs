@@ -2489,9 +2489,11 @@ fn by_a_lane(
 /// A citation that no holder answers for and no committed list holds is read from the target
 /// that the entry of its own lane names, under that lane's build, or it is refused: no
 /// function is left unasked and no text is searched among the crates. A test of the `loom`
-/// module's target under `cfg(all(test, loom))`, a test of the `asan` target under the
-/// sanitizer's `cfg`, the `qemu` entry's test and the qualified lane's test in its own target
-/// are admitted with their controls. A name that the lane's entry lists and its target does
+/// module's target under `cfg(all(test, loom))`, the `qemu` entry's test and the qualified
+/// lane's test in its own target
+/// are admitted with their controls. A test of the `asan` target under the kernel's sanitizer
+/// flag is refused in the crate `k`, whose build sets no such flag. A name that the lane's
+/// entry lists and its target does
 /// not declare is refused with the target and the crate, and a control on it has no text,
 /// though the library of a crate that no entry names holds a test of that path with the
 /// control's violation. A lane whose entry names no crate and no target has no source to
@@ -2518,7 +2520,6 @@ fn a_citation_that_no_list_places_is_read_from_the_target_its_lane_s_entry_names
     }
     let held = [
         ("loom", "m::model::holds", "assert!(model())"),
-        ("asan", "m::sanitized", "assert!(report())"),
         ("qemu", "m::t", "assert!(library())"),
         ("nightly", "m::nightly", "assert!(unit())"),
     ];
@@ -2526,6 +2527,14 @@ fn a_citation_that_no_list_places_is_read_from_the_target_its_lane_s_entry_names
         let found = by_its_lane(job, &[test], &[control(test, violation)]);
         assert_eq!(found, [], "{job}");
     }
+    let sanitized = by_its_lane(
+        "asan",
+        &["m::sanitized"],
+        &[control("m::sanitized", "assert!(report())")],
+    );
+    let codes: Vec<&str> = sanitized.iter().map(|(code, _)| &**code).collect();
+    let refused = ["nonexistent-test", "nonexistent-test", "missing-violation"];
+    assert_eq!(codes, refused);
     let unplaced = "m::t is placed by no required target and by no entry of the lane that cites \
                     it, so no source answers for it";
     let expected = [
@@ -2544,27 +2553,30 @@ fn a_citation_that_no_list_places_is_read_from_the_target_its_lane_s_entry_names
 /// Miri, the `loom` module, the `asan` entry, a qualified lane whose entry names no `arch`,
 /// one that names `aarch64` and one that names an architecture no lane host has.
 const ARCHED: &str = r#"{"baseline": "b1",
-  "miri": {"crate": "k", "tests": ["m::arm", "m::intel"], "ignored": []},
+  "miri": {"crate": "kestrike", "tests": ["m::arm", "m::intel"], "ignored": []},
   "miri_sweep": {"tests": ["m::arm", "m::intel"]},
-  "loom": {"model": {"target": "k", "ignored": [], "tests": ["m::arm", "m::intel"]}},
-  "asan": {"targets": ["k"], "ignored": {},
-           "required": {"k": {"modules": ["m"],
+  "loom": {"model": {"target": "kestrike", "ignored": [], "tests": ["m::arm", "m::intel"]}},
+  "asan": {"targets": ["kestrike"], "ignored": {},
+           "required": {"kestrike": {"modules": ["m"],
                               "tests": ["m::arm_sanitized", "m::intel_sanitized"]}}},
   "qualified": {
-    "nightly": {"crate": "k", "target": "k", "rows": [{"tests": ["m::arm", "m::intel"]}]},
-    "pinned": {"crate": "k", "target": "k", "arch": "aarch64",
+    "nightly": {"crate": "kestrike", "target": "kestrike", "rows": [{"tests": ["m::arm", "m::intel"]}]},
+    "pinned": {"crate": "kestrike", "target": "kestrike", "arch": "aarch64",
                "rows": [{"tests": ["m::arm", "m::intel"]}]},
-    "foreign": {"crate": "k", "target": "k", "arch": "riscv64",
+    "foreign": {"crate": "kestrike", "target": "kestrike", "arch": "riscv64",
                 "rows": [{"tests": ["m::intel"]}]},
-    "hosted": {"crate": "k", "target": "k", "rows": [{"tests": ["m::intel"]}]}},
-  "ordinary": {"k": {"targets": ["k"], "ignored": {}}}}"#;
+    "hosted": {"crate": "kestrike", "target": "kestrike", "rows": [{"tests": ["m::intel"]}]}},
+  "ordinary": {"kestrike": {"targets": ["kestrike"], "ignored": {}}}}"#;
 
 /// The sources of [`ARCHED`]: a test and a Kani harness that the build for each architecture
 /// holds alone, and under the sanitizer's `cfg` a test for each architecture.
 const ARCHED_SOURCES: [(&str, &str); 3] = [
-    ("crates/k/Cargo.toml", "[package]\nname = \"k\"\n"),
     (
-        "crates/k/src/lib.rs",
+        "crates/kestrike/Cargo.toml",
+        "[package]\nname = \"kestrike\"\n",
+    ),
+    (
+        "crates/kestrike/src/lib.rs",
         concat!(
             "mod m {\n",
             "    #[cfg(target_arch = \"aarch64\")]\n    #[test]\n    fn arm() {\n",
@@ -2581,7 +2593,10 @@ const ARCHED_SOURCES: [(&str, &str); 3] = [
             "    fn intel_harness() {\n        assert!(intel_proof())\n    }\n}\n",
         ),
     ),
-    ("verification/kani/expected.json", r#"{"package": "k"}"#),
+    (
+        "verification/kani/expected.json",
+        r#"{"package": "kestrike"}"#,
+    ),
 ];
 
 /// A lane whose command compiles one build is read for that build on the architecture of its
@@ -2604,7 +2619,7 @@ fn a_lane_s_record_is_read_for_the_one_build_its_command_compiles() {
     };
     let absent = |test: &str, violation: &str, target: &str| {
         let place = "is no #[test] fn under its module path in the";
-        let name = format!("{test} {place} {target} of the k sources");
+        let name = format!("{test} {place} {target} of the kestrike sources");
         let name = ("nonexistent-test".to_owned(), name);
         let text = format!("'{violation}' is absent from the attributes and body of {test}");
         vec![name.clone(), name, ("missing-violation".to_owned(), text)]
@@ -2623,7 +2638,7 @@ fn a_lane_s_record_is_read_for_the_one_build_its_command_compiles() {
         );
     }
     for job in ["loom", "nightly"] {
-        let refused = absent("m::arm", "assert!(arm_only())", "target k");
+        let refused = absent("m::arm", "assert!(arm_only())", "target kestrike");
         assert_eq!(
             judged(job, "m::arm", "assert!(arm_only())"),
             refused,
@@ -2635,14 +2650,18 @@ fn a_lane_s_record_is_read_for_the_one_build_its_command_compiles() {
             "{job}"
         );
     }
-    let refused = absent("m::arm_sanitized", "assert!(arm_report())", "target k");
+    let refused = absent(
+        "m::arm_sanitized",
+        "assert!(arm_report())",
+        "target kestrike",
+    );
     let found = judged("asan", "m::arm_sanitized", "assert!(arm_report())");
     assert_eq!(found, refused);
     let found = judged("asan", "m::intel_sanitized", "assert!(intel_report())");
     assert_eq!(found, []);
     // The entry's architecture is the lane's: the aarch64 lane holds the aarch64 test alone.
     assert_eq!(judged("pinned", "m::arm", "assert!(arm_only())"), []);
-    let refused = absent("m::intel", "assert!(intel_only())", "target k");
+    let refused = absent("m::intel", "assert!(intel_only())", "target kestrike");
     assert_eq!(
         judged("pinned", "m::intel", "assert!(intel_only())"),
         refused
@@ -2684,6 +2703,93 @@ fn a_lane_s_record_is_read_for_the_one_build_its_command_compiles() {
     assert!(text("m::intel_harness").contains("assert!(intel_proof())"));
     for lane in ["miri", "sweep", "loom", "asan", "kani"] {
         assert_eq!(judge.builds_of(lane, None), Builds::Unread, "{lane}");
+    }
+}
+
+/// An inventory whose `asan` entry lists tests for the library of each package that sets a
+/// sanitizer flag of its own: the shim's and the kernel's.
+const SANITIZERS: &str = r#"{"baseline": "b1", "loom": {}, "qualified": {},
+  "asan": {"targets": ["spdk_sys", "kestrike"], "ignored": {},
+           "required": {
+             "spdk_sys": {"modules": ["shim_tests"],
+                          "tests": ["shim_tests::own", "shim_tests::kernel_s"]},
+             "kestrike": {"modules": ["m"], "tests": ["m::own", "m::shim_s"]}}},
+  "ordinary": {"spdk-sys": {"targets": ["spdk_sys"], "ignored": {}},
+               "kestrike": {"targets": ["kestrike"], "ignored": {}}}}"#;
+
+/// The sources of [`SANITIZERS`]: each library holds a test under its own package's flag and
+/// a test under the other package's.
+const SANITIZERS_SOURCES: [(&str, &str); 4] = [
+    (
+        "crates/spdk-sys/Cargo.toml",
+        "[package]\nname = \"spdk-sys\"\n",
+    ),
+    (
+        "crates/spdk-sys/src/lib.rs",
+        concat!(
+            "mod shim_tests {\n    #[cfg(spdk_sys_asan)]\n    #[test]\n    fn own() {\n",
+            "        assert!(shim_report())\n    }\n\n",
+            "    #[cfg(kestrike_asan)]\n    #[test]\n    fn kernel_s() {\n",
+            "        assert!(kernel_report())\n    }\n}\n",
+        ),
+    ),
+    (
+        "crates/kestrike/Cargo.toml",
+        "[package]\nname = \"kestrike\"\n",
+    ),
+    (
+        "crates/kestrike/src/lib.rs",
+        concat!(
+            "mod m {\n    #[cfg(kestrike_asan)]\n    #[test]\n    fn own() {\n",
+            "        assert!(kernel_report())\n    }\n\n",
+            "    #[cfg(spdk_sys_asan)]\n    #[test]\n    fn shim_s() {\n",
+            "        assert!(shim_report())\n    }\n}\n",
+        ),
+    ),
+];
+
+/// The `asan` lane's build of a package sets the sanitizer flag of that package's own build
+/// script. A test of the shim's library under the shim's flag and a test of the kernel's
+/// library under the kernel's are admitted with their controls. A test under the other
+/// package's flag stands behind a condition the build gives no answer for: it is refused,
+/// and its control has no text.
+#[test]
+fn a_sanitizer_s_test_is_weighed_by_the_flag_of_the_package_it_is_placed_in() {
+    let judged = |test: &str, violation: &str| {
+        let controls = [control(test, violation)];
+        by_a_lane(
+            SANITIZERS,
+            &SANITIZERS_SOURCES,
+            &[],
+            "asan",
+            &[test],
+            &controls,
+        )
+    };
+    for (test, violation) in [
+        ("shim_tests::own", "assert!(shim_report())"),
+        ("m::own", "assert!(kernel_report())"),
+    ] {
+        assert_eq!(judged(test, violation), [], "{test}");
+    }
+    for (test, violation, place) in [
+        (
+            "shim_tests::kernel_s",
+            "assert!(kernel_report())",
+            "spdk_sys of the spdk-sys",
+        ),
+        (
+            "m::shim_s",
+            "assert!(shim_report())",
+            "kestrike of the kestrike",
+        ),
+    ] {
+        let name = "is no #[test] fn under its module path in the target";
+        let name = format!("{test} {name} {place} sources");
+        let name = ("nonexistent-test".to_owned(), name);
+        let text = format!("'{violation}' is absent from the attributes and body of {test}");
+        let expected = [name.clone(), name, ("missing-violation".to_owned(), text)];
+        assert_eq!(judged(test, violation), expected, "{test}");
     }
 }
 

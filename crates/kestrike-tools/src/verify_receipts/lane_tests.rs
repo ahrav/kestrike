@@ -809,7 +809,7 @@ fn the_loom_lane_s_build_holds_no_debug_assertions() {
     use super::lane::{Build, Mode};
 
     let compiles = |mode: Mode, attributes: &str| {
-        Arch::LANE.map(|arch| Build { arch, mode }.compiles(attributes))
+        Arch::LANE.map(|arch| Build { arch, mode }.compiles("kestrike", attributes))
     };
     let off = "#[cfg(not(debug_assertions))]\n";
     let on = "#[cfg(all(test, debug_assertions))]\n";
@@ -819,4 +819,35 @@ fn the_loom_lane_s_build_holds_no_debug_assertions() {
         assert_eq!(compiles(mode, off), [Some(false); 2], "{mode:?}");
         assert_eq!(compiles(mode, on), [Some(true); 2], "{mode:?}");
     }
+}
+
+/// A package's build script sets that package's sanitizer flag for a build under address
+/// sanitizer, and the build of another package sets none of it. The `asan` lane's build of a
+/// package holds the package's own flag; the other package's flag is a condition its tables
+/// give no answer for, which is no answer of `true`. Each flag of the table is the one its
+/// package's build script in this checkout writes.
+#[test]
+fn a_sanitizer_flag_is_held_by_the_build_of_the_package_that_sets_it() {
+    use super::lane::{Build, Mode, SANITIZED};
+
+    let asan = Build {
+        arch: Arch::X86_64,
+        mode: Mode::Asan,
+    };
+    let top = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    for (package, flag) in SANITIZED {
+        let own = format!("#[cfg({flag})]\n");
+        assert_eq!(asan.compiles(package, &own), Some(true), "{package}");
+        for (other, foreign) in SANITIZED {
+            if other != package {
+                let gate = format!("#[cfg({foreign})]\n");
+                assert_eq!(asan.compiles(package, &gate), None, "{package}: {foreign}");
+            }
+        }
+        let script = top.join("crates").join(package).join("build.rs");
+        let script = std::fs::read_to_string(script).expect(package);
+        let written = format!("println!(\"cargo::rustc-cfg={flag}\")");
+        assert!(script.contains(&written), "{package}: {written}");
+    }
+    assert_eq!(asan.compiles("another", "#[cfg(kestrike_asan)]\n"), None);
 }

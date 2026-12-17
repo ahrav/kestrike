@@ -356,8 +356,8 @@ pub(super) enum Mode {
     /// The build of the `kani` lane's harnesses: `kani` is set and `test` is not, since the
     /// lane compiles the package's library and no test target.
     Kani,
-    /// The test build of the `asan` lane, under address sanitizer: the kernel's build script
-    /// sets `kestrike_asan` for such a build.
+    /// The test build of the `asan` lane, under address sanitizer: the build script of a
+    /// package of [`SANITIZED`] sets that package's flag for such a build.
     Asan,
 }
 
@@ -372,6 +372,12 @@ static GATE_CFG: LazyLock<Regex> =
 
 /// The tail of a direct `cfg` attribute behind its predicate.
 static GATE_CLOSE: LazyLock<Regex> = LazyLock::new(|| compiled(&format!(r"\A\){SPACE}*\]\z")));
+
+/// The `cfg` that the build script of a package sets for a build under address sanitizer,
+/// by the package's directory: each flag is its own package's, and the build of another
+/// package declares none of it.
+pub(super) const SANITIZED: [(&str, &str); 2] =
+    [("kestrike", "kestrike_asan"), ("spdk-sys", "spdk_sys_asan")];
 
 impl Build {
     /// The name a reader keeps this build's scopes under.
@@ -390,18 +396,24 @@ impl Build {
         }
     }
 
-    /// What this build holds for one option: the lane's tables, with `miri`, `loom`, `kani`,
-    /// `kestrike_asan`, `test` and `debug_assertions` as the build's mode has them, and `None`
-    /// for an option the
-    /// tables declare no value for. `kani` and `kestrike_asan` have a value under the build
-    /// of their own lane alone: every other build leaves a predicate on them undecided,
-    /// since the tables of those builds declare neither.
-    fn held(self, name: &str, value: Option<&str>) -> Option<bool> {
+    /// What this build of the package `krate` holds for one option: the lane's tables, with
+    /// `miri`, `loom`, `kani`, the package's sanitizer flag of [`SANITIZED`], `test` and
+    /// `debug_assertions` as the build's mode has them, and `None` for an option the
+    /// tables declare no value for. `kani` and a package's sanitizer flag have a value under
+    /// the build of their own lane alone: every other build leaves a predicate on them
+    /// undecided, since the tables of those builds declare neither. A sanitizer flag of
+    /// another package is undecided in every build of `krate`, whose build script sets none
+    /// of it.
+    fn held(self, krate: &str, name: &str, value: Option<&str>) -> Option<bool> {
+        let sanitized = || {
+            let own = SANITIZED.iter().find(|(_, flag)| *flag == name)?;
+            (own.0 == krate && self.mode == Mode::Asan).then_some(true)
+        };
         match value {
             None if name == "miri" => Some(self.mode == Mode::Miri),
             None if name == "loom" => Some(self.mode == Mode::Loom),
             None if name == "kani" => (self.mode == Mode::Kani).then_some(true),
-            None if name == "kestrike_asan" => (self.mode == Mode::Asan).then_some(true),
+            None if SANITIZED.iter().any(|(_, flag)| *flag == name) => sanitized(),
             None if name == "test" => Some(self.mode != Mode::Kani),
             None if name == "debug_assertions" => Some(self.mode != Mode::Loom),
             None => {
@@ -413,7 +425,8 @@ impl Build {
         }
     }
 
-    /// Whether this build compiles what stands below `attributes`, a run of outer attributes
+    /// Whether this build of the package `krate` compiles what stands below `attributes`, a
+    /// run of outer attributes
     /// or the inner attributes of a scope as the source writes them, or `None` where the run
     /// holds a condition the build's tables give no answer for. Each direct attribute is
     /// weighed alone. A direct `cfg` attribute holds where its predicate does: an option the
@@ -423,7 +436,7 @@ impl Build {
     /// none. Every other attribute gates nothing. A run with one attribute that does not hold
     /// is not compiled, whatever else it holds; otherwise one undecided attribute leaves the
     /// run undecided, which is no answer of `true`.
-    pub(super) fn compiles(self, attributes: &str) -> Option<bool> {
+    pub(super) fn compiles(self, krate: &str, attributes: &str) -> Option<bool> {
         if !attributes.contains("cfg") {
             return Some(true);
         }
@@ -451,7 +464,7 @@ impl Build {
                 &attributes[start..start + close]
             });
             let formula = predicate.and_then(|predicate| cfg_formula(predicate).ok());
-            match formula.and_then(|formula| cfg_weigh(&formula, |n, v| self.held(n, v))) {
+            match formula.and_then(|formula| cfg_weigh(&formula, |n, v| self.held(krate, n, v))) {
                 Some(true) => {}
                 Some(false) => return Some(false),
                 None => undecided = true,
