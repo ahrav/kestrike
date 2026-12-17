@@ -2,6 +2,7 @@
 
 use std::net::Ipv4Addr;
 use std::num::NonZeroU32;
+use std::os::unix::fs::MetadataExt;
 
 use super::dataplane::{
     DataplaneError, SOURCE_PORTS, StartupReport, allowed_devices, current_eni, stations,
@@ -208,9 +209,10 @@ fn the_startup_report_records_every_setting() {
     );
 }
 
-/// A scratch host whose instance and boot IDs are `i-0123456789abcdef0` and `boot`.
-fn host() -> (Host, std::path::PathBuf) {
-    let root = crate::scratch::own_dir(&std::env::temp_dir(), "dataplane-host", 0o777);
+/// A scratch host whose instance and boot IDs are `i-0123456789abcdef0` and `boot`, in a directory of the test user's own under the crate's checked scratch base.
+pub(super) fn host() -> (Host, std::path::PathBuf) {
+    let base = crate::bind::fixture::temp_base();
+    let root = crate::scratch::own_dir(&base, "dataplane-host", 0o700);
     for (file, text) in [
         (
             "sys/devices/virtual/dmi/id/board_asset_tag",
@@ -236,6 +238,11 @@ fn host() -> (Host, std::path::PathBuf) {
 #[test]
 fn only_a_current_inventory_with_an_eni_attaches() {
     let (host, root) = host();
+    // The scratch host is the test user's own: its root grants group and others nothing, and it is an entry of the checked scratch base, so no other user can rename the root or a directory on the path to it. No other user can replace the identity files a start is checked against.
+    let mode = std::fs::metadata(&root).unwrap().mode();
+    assert_eq!(mode & 0o077, 0, "the fixture's root: {mode:o}");
+    let base = crate::bind::fixture::temp_base();
+    assert_eq!(root.parent(), Some(base.as_path()), "the fixture's base");
     let current = mappings(false);
     assert_eq!(
         current_eni(&host, &current).unwrap().eni.bdf,

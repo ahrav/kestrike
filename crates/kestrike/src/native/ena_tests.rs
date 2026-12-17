@@ -275,6 +275,63 @@ fn a_successful_driver_stop_grants_one_proof_that_takes_the_lease() {
     assert_eq!(stop_twice(0, 0), expected(0));
 }
 
+/// A proven stop is not repeated: behind it, `stop_once` makes no access to
+/// the function, so a command register that no longer reads back leaves the
+/// proof with the port and asks for no containment, and the same holds once
+/// the proof was taken. The `repeat` row is the premise: over the same
+/// function a second [`Port::stop`] is unproven, loses the proof and asks
+/// for containment.
+#[test]
+fn a_proven_stop_is_not_repeated_over_a_function_that_stopped_reading_back() {
+    for repeat in [false, true] {
+        let (env, arena) = (Environment::detached(), new_arena());
+        let mut registration = ready(&env, &arena);
+        let dir = Dir::new(0x0406, None);
+        let supervisor = Arc::new(Recorder::new());
+        let lease = registration.device_attached();
+        let mut port = EnaPort::detached(
+            Function::open(&dir.0).unwrap(),
+            None,
+            registration.id(),
+            false,
+            supervisor.clone(),
+        )
+        .leased(lease);
+        port.stop_once().expect("the first stop is proven");
+        assert_eq!(dir.command(), 0x0402, "the stop cleared bus mastering");
+        // An all-zero command register is a read the function refuses.
+        std::fs::write(dir.0.join("config"), [0u8; 256]).unwrap();
+        let second = if repeat {
+            Port::stop(&mut port)
+        } else {
+            port.stop_once()
+        };
+        assert_eq!(second.is_ok(), !repeat, "a repeated stop: {repeat}");
+        assert_eq!(
+            supervisor.requests(),
+            u32::from(repeat),
+            "a repeated stop: {repeat}"
+        );
+        match port.stop_proof() {
+            Some(proof) => {
+                assert!(!repeat, "a repeated stop kept the proof");
+                registration.device_stopped(proof).unwrap();
+                port.stop_once()
+                    .expect("a stopped port whose proof was taken stays as it is");
+                assert_eq!(supervisor.requests(), 0, "behind the taken proof");
+                let _undone = undone(registration);
+            }
+            None => {
+                assert!(repeat, "the proven stop lost its proof");
+                assert!(
+                    registration.unregister(&watchdog()).is_err(),
+                    "the held lease keeps the registration held"
+                );
+            }
+        }
+    }
+}
+
 /// The placement comes from the probe's one low-latency report and its entry size, the push prefix two descriptors shorter; a regular placement, a missing size, two probes or a descriptor fallback prove nothing.
 #[test]
 fn llq_placement_is_read_from_one_probe_report() {

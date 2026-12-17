@@ -1915,20 +1915,36 @@ fn watermark_round_trips_through_its_file_log() {
     );
 
     let directory = fresh_directory("watermark");
-    for path in [
-        directory.join("mark.tmp"),
-        directory.join(".tmp"),
-        PathBuf::new(),
-        directory.join(".."),
-    ] {
-        assert_eq!(
-            FileLog::new(path.clone())
-                .map(|_| ())
-                .map_err(|error| error.kind()),
-            Err(std::io::ErrorKind::InvalidInput),
-            "{path:?}: a log never takes another log's staging name"
-        );
-    }
+    let refused = [
+        ("mark.tmp", true),
+        ("mark.TMP", true),
+        ("mark.Tmp", true),
+        (".tmp", true),
+        ("mark.t\u{ad}mp", true),
+        ("mark.tmp\u{200b}", true),
+        ("mark.tmp.", true),
+        ("", false),
+        ("..", false),
+        ("mark/", false),
+        ("mark/.", false),
+    ];
+    let seen = refused.map(|(name, _)| {
+        let path = match name {
+            "" => PathBuf::new(),
+            name => directory.join(name),
+        };
+        let log = FileLog::new(path).map(|_| ()).map_err(|error| {
+            let text = error.to_string();
+            let named = text.contains(&format!("{name:?}")) && text.contains("\".tmp\"");
+            (error.kind(), named)
+        });
+        (name, log)
+    });
+    assert_eq!(
+        seen,
+        refused.map(|(name, staging)| (name, Err((std::io::ErrorKind::InvalidInput, staging)))),
+        "(the path's last name, (the refusal, the error names the staging name and the suffix))"
+    );
     for name in ["mark", "mark.next"] {
         let mut log = FileLog::new(directory.join(name)).unwrap();
         assert_eq!(
@@ -1952,6 +1968,54 @@ fn watermark_round_trips_through_its_file_log() {
         Err(std::io::ErrorKind::InvalidData)
     );
     std::fs::remove_dir_all(&directory).unwrap();
+}
+
+#[test]
+fn file_log_refuses_a_path_that_an_open_by_path_cannot_take() {
+    use super::store::{FileLog, Watermark, WatermarkLog};
+
+    let directory = fresh_directory("watermark-long");
+    let limit = libc::PATH_MAX as usize;
+    let room = |parent: &std::path::Path| limit.saturating_sub(parent.as_os_str().len() + 1);
+    let mut parent = directory.clone();
+    while room(&parent) > 250 {
+        parent.push("d".repeat(200));
+    }
+    std::fs::create_dir_all(&parent).unwrap();
+    let of = |bytes: usize| parent.join("w".repeat(bytes - (limit - room(&parent))));
+    let (longest, past) = (of(limit - 1), of(limit));
+    let mark = Watermark::default();
+
+    let mut log = FileLog::new(longest.clone()).unwrap();
+    let recorded = log.record(&mark).map_err(|error| error.kind());
+    let loaded = log.load().map_err(|error| error.kind());
+    let reloaded = log.reload().map_err(|error| error.kind());
+    let refused = FileLog::new(past.clone())
+        .map(drop)
+        .map_err(|error| error.kind());
+    let written = crate::bind::Mappings::write_kept(&past, &mark.encode())
+        .map(drop)
+        .map_err(|error| error.kind());
+    let opened = std::fs::File::open(&past)
+        .map(drop)
+        .map_err(|error| error.raw_os_error());
+    std::fs::remove_dir_all(&directory).unwrap();
+
+    assert_eq!(
+        (longest.as_os_str().len(), recorded, loaded, reloaded),
+        (limit - 1, Ok(()), Ok(mark.clone()), Ok(mark)),
+        "(the bytes of the longest path, its record, its load, its reload)"
+    );
+    assert_eq!(
+        (past.as_os_str().len(), refused, written, opened),
+        (
+            limit,
+            Err(std::io::ErrorKind::InvalidInput),
+            Ok(()),
+            Err(Some(libc::ENAMETOOLONG))
+        ),
+        "(the bytes of the path one byte longer, a log at it, the record writer at it, an open of it)"
+    );
 }
 
 /// The file log raises a mark by rewriting its slot in place: across a fence of every page and repeated proofs the
@@ -4171,6 +4235,7 @@ fn file_log_raise_into_a_file_the_path_no_longer_names_reports_not_found() {
                 Ok(Watermark::default())
             }
         };
+        let displaced = std::fs::read(&aside).unwrap();
         let raised = owner.bump(&read).map(|_| ());
         if raised != Err(StoreError::Log) {
             unreported.push((case, raised, load()));
@@ -4180,6 +4245,11 @@ fn file_log_raise_into_a_file_the_path_no_longer_names_reports_not_found() {
         }
         withdrawn(&mut owner);
         assert_eq!(load(), survivor, "{case}: the path holds none of the raise");
+        assert_eq!(
+            std::fs::read(&aside).unwrap(),
+            displaced,
+            "{case}: the file under the other name holds none of the raise"
+        );
         std::fs::remove_file(&path).ok();
         std::fs::remove_file(&aside).unwrap();
     }
@@ -5121,8 +5191,8 @@ fn no_client_writer_names_a_second_host_for_a_single_reach_shard() {
 /// The unused `Arm::Unavailable` shows that both create paths return `CodecError::Version` for format 4 before the
 /// first store request.
 #[test]
-fn a_create_commits_only_a_format_inside_the_declared_write_range() {
-    use crate::failover::records::Reach;
+fn a_create_commits_only_a_format_at_or_below_the_create_ceiling() {
+    use crate::failover::records::{Reach, SHARD_CREATE_MAX};
     use crate::failover::rollout::{Family, FormatSet};
     type Create =
         fn(&mut Client<Shared, MemLog>, ShardRecord) -> Result<Read<ShardRecord>, StoreError>;
@@ -5144,11 +5214,19 @@ fn a_create_commits_only_a_format_inside_the_declared_write_range() {
     for (version, record) in records {
         let encoded = record.encode();
         assert_eq!(u16::from_be_bytes([encoded[4], encoded[5]]), version);
-        let declared = (lowest..=highest).contains(&u32::from(version));
-        assert_eq!(declared, version < 4, "the declared range is 2 to 3");
+        assert!(
+            (lowest..=highest).contains(&u32::from(version)),
+            "the declared range holds format {version}"
+        );
+        let creatable = version <= SHARD_CREATE_MAX;
+        assert_eq!(
+            creatable,
+            version < 4,
+            "a create introduces formats 2 and 3"
+        );
         for (at, create) in creates.into_iter().enumerate() {
             let store = Shared::new();
-            if !declared {
+            if !creatable {
                 store.schedule(Arm::Unavailable);
             }
             let created = create(&mut client(&store), record);
@@ -5156,7 +5234,7 @@ fn a_create_commits_only_a_format_inside_the_declared_write_range() {
                 let held = store.0.borrow();
                 held.keys().map(|key| held.commit_count(key)).sum::<usize>()
             };
-            if declared {
+            if creatable {
                 assert_eq!(created.map(Read::into_value), Ok(record), "{version} {at}");
                 let stored = store.0.borrow().current(&key).cloned().unwrap();
                 assert_eq!(stored.value, encoded, "{version} {at}");
@@ -5175,19 +5253,18 @@ fn a_create_commits_only_a_format_inside_the_declared_write_range() {
 }
 
 #[test]
-fn a_format_4_create_is_refused_under_the_declared_write_range() {
-    use crate::failover::records::Reach;
+fn a_format_4_create_is_refused_below_the_end_of_the_declared_write_range() {
+    use crate::failover::records::{Reach, SHARD_CREATE_MAX, SHARD_SUCCESSOR_MAX};
     use crate::failover::rollout::{Family, FormatSet};
     let declared = FormatSet::current().versions(Family::ShardRecord).writes;
     assert_eq!(
         declared,
-        (2, 3),
-        "premise: the rollout gate declares shard writes 2 to 3"
+        (2, u32::from(SHARD_SUCCESSOR_MAX)),
+        "premise: the rollout gate declares shard writes up to the successor's format"
     );
-    assert_eq!(
-        declared.1,
-        u32::from(crate::failover::records::SHARD_CREATE_MAX),
-        "the client's create ceiling is the one the rollout gate declares"
+    assert!(
+        u32::from(SHARD_CREATE_MAX) < declared.1,
+        "the client's create ceiling lies below the end of the declared range"
     );
     let store = Shared::new();
     store.schedule(Arm::Unavailable);
@@ -5196,7 +5273,7 @@ fn a_format_4_create_is_refused_under_the_declared_write_range() {
             .create_shard(single_reach(Reach::Instance))
             .map(drop),
         Err(StoreError::Codec(CodecError::Version)),
-        "a format-4 create is refused under the range 2 to 3"
+        "a format-4 create is refused above the create ceiling"
     );
     unused_arm(&store);
     assert_eq!(store.0.borrow().commit_count(&Key::Shard(shard())), 0);

@@ -8,6 +8,10 @@
 //! - GENERATIONS: a [`Ticket`] names an entry and the entry's generation at the submit. An entry takes another request only once its buffer is home, no [`Lent`] or [`Done`] of it is out and the polling side reported its request retired; where a ticket named its generation, the generation then rises by one, and an entry whose last generation a ticket named takes no further request. So no ticket reads the terminal of another request than its own.
 //!
 //! The handle's side calls [`Table::lend`], [`Table::put`], [`Table::submit`], [`Table::take`], [`Table::cancel`], [`Table::unlend`] and [`Table::release`]; the polling side calls [`Table::next`], [`Table::admitted`], [`Table::publish`] and [`Table::retired`]; a stop calls [`Table::close`] and then [`Table::stop`].
+//!
+//! # What the late count rests on
+//!
+//! [`Counters::late_results`] counts a dropped publication that reads `Failed` and none that reads `Expired` or `Cancelled`, so for a sent invalidate it tells the first ending from the other two. Which of the three the request driver publishes rests on CONFIRM UNCHALLENGED, the premise of the driver's invariants: the engine takes no CHALLENGE that echoes a CONFIRM, which rests on an owner that answers a CONFIRM with a READY alone and on a client boot nonce that no earlier client bore. Where the engine takes one, the driver can miss an activation, and an invalidate sent before it then ends `Failed` one activation late, or `Expired`, or `Cancelled`, and this count moves with that. None of the three endings says whether the invalidate applied, and neither does the count.
 
 use std::mem::replace;
 
@@ -97,7 +101,7 @@ pub struct Counters {
     pub entries_in_use: u32,
     /// Calls refused `Busy`.
     pub busy: u64,
-    /// Results the polling side published behind a terminal or a cancel, which were dropped. One that reads `Expired`, `Cancelled`, `NotStarted` or `OwnerUnavailable` is not counted: it is the same ending, or the ending of a request the engine never sent.
+    /// Results the polling side published behind a terminal or a cancel, which were dropped. One that reads `Expired`, `Cancelled`, `NotStarted` or `OwnerUnavailable` is not counted: it is the same ending, or an ending the driver wrote with no send call that reported a frame of the request taken. For a sent invalidate the count tells a `Failed` publication from an `Expired` or a `Cancelled` one under the premise the module states, and says of none whether the invalidate applied.
     pub late_results: u64,
 }
 
@@ -510,12 +514,12 @@ impl Table {
             entry.terminal = Some(terminal);
             return true;
         }
-        // The result is dropped. It counts as late unless it carries no result of a request that ran: the same deadline or cancel, or a request the engine never sent.
-        let unsent = matches!(
+        // The result is dropped. It counts as late unless it carries no result of the owner: the same deadline or cancel, or an ending the driver wrote with no send call that reported a frame of the request taken.
+        let resultless = matches!(
             terminal.outcome,
             Outcome::Expired | Outcome::Cancelled | Outcome::NotStarted | Outcome::OwnerUnavailable
         );
-        self.late_results += u64::from(!unsent);
+        self.late_results += u64::from(!resultless);
         entry.buffer = Some(terminal.into_buffer());
         false
     }
