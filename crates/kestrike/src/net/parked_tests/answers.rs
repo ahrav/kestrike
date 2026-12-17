@@ -101,7 +101,8 @@ fn negative_control_an_owner_that_queues_no_answer_fails_the_slow_fill() {
     a_slow_fill();
 }
 
-/// What a case reads off client 1's link.
+/// What a case reads off client 1's link, with the helper's cursor over
+/// the owner's sequences (`seen`) and one fault a case may set (`twice`).
 #[derive(Default)]
 struct Wire {
     /// CANCEL frames client 1 sent.
@@ -629,61 +630,28 @@ fn a_parked_frame_the_link_carries_twice_counts_once() {
 /// The owner's turns allocate nothing while it answers: two GETs of one
 /// peer park, and over their first frames and three rounds of resends the
 /// owner takes eight GET frames with the parked table occupied, finds each
-/// frame's request there and queues and sends its answer.
+/// frame's request there and queues and sends its answer, which the reader
+/// counts. The bracket around the owner's poll is the parked history's.
 #[test]
 fn the_owners_turns_allocate_nothing_while_it_answers_parked_gets() {
-    use crate::sim::round::{Act, round};
     scene(&PRINCIPALS, |mut scene| {
         let _open = open_upload(&mut scene);
         settle(&mut scene);
+        let before = scene.clients[1].fetch_report().parked_answers;
         let _gets = [get(&mut scene, 1, WAIT_US), get(&mut scene, 1, WAIT_US)];
-        let mut allocations = 0;
-        for _ in 0..8 * client_config(1).fetch.retry_us / TURN_US {
-            let turn = scene.turn;
-            let now = turn * TURN_US;
-            {
-                let Scene {
-                    owner,
-                    nets,
-                    clients,
-                    control,
-                    ..
-                } = &mut scene;
-                let [first, second] = clients;
-                let mut links: Vec<_> = nets
-                    .iter()
-                    .map(|net| move || net.borrow_mut().advance(turn))
-                    .collect();
-                let mut client0 = || {
-                    let _ = first.poll(now);
-                };
-                let mut client1 = || {
-                    let _ = second.poll(now);
-                };
-                let mut tick = || control.tick(64);
-                let mut poll = || {
-                    let before = crate::instrument::allocations();
-                    owner.poll(now);
-                    allocations += crate::instrument::allocations() - before;
-                };
-                let mut acts = Vec::new();
-                for link in &mut links {
-                    acts.push(Act::new(Actor::Link(0), link));
-                }
-                acts.push(Act::new(Actor::Client(0), &mut client0));
-                acts.push(Act::new(Actor::Client(1), &mut client1));
-                acts.push(Act::new(Actor::Disk(0), &mut tick));
-                acts.push(Act::new(Actor::Owner(0), &mut poll));
-                round(&mut acts);
-            }
-            scene.turn += 1;
-        }
+        let turns = 8 * client_config(1).fetch.retry_us / TURN_US;
+        let allocations = super::counted_turns(&mut scene, turns, false, false);
         let report = scene.owner.report().parked;
         assert_eq!(parked(&scene), 2, "premise: both GETs stay parked");
         assert_eq!(
-            (allocations, report.answers, report.answers_dropped),
-            (0, 8, 0),
-            "the allocations of the owner's turns, and the answers it queued and dropped in them"
+            (
+                allocations,
+                report.answers,
+                report.answers_dropped,
+                scene.clients[1].fetch_report().parked_answers - before,
+            ),
+            (0, 8, 0, 8),
+            "the allocations of the owner's turns, the answers it queued and dropped in them, and those the reader counted"
         );
     });
 }
@@ -734,10 +702,15 @@ fn a_ring_narrower_than_one_peers_parked_gets_drops_the_same_gets_answers_each_r
             ),
             "the second GET's ending, the answers the ring dropped, one for each of its frames, and whether every answer sent names the first GET"
         );
+        let taken = report.answers - before.answers;
         assert_eq!(
-            (scene.clients[1].outcome(first), wire.lost),
-            (None, 0),
-            "the first GET, each of its frames answered, waits on"
+            (
+                scene.clients[1].outcome(first),
+                wire.answers.len() as u64 == taken,
+                taken > u64::from(fetch.attempts) + 1,
+            ),
+            (None, true, true),
+            "the first GET waits on, the link carried each answer the ring took, and they outnumber a ladder's frames"
         );
     });
 }

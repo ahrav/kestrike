@@ -733,6 +733,62 @@ fn a_parked_get_wakes_and_reads_with_every_lease_credit_held() {
     });
 }
 
+/// `count` turns of the scene, each with a bracket around the owner's poll
+/// alone, and the allocations counted inside those brackets. With `held`,
+/// the device and both links stand still: no command completes and no
+/// datagram moves while the owner turns. With `plant`, each turn makes one
+/// allocation of the test's own inside its bracket.
+fn counted_turns(scene: &mut Scene<'_, '_>, count: u64, held: bool, plant: bool) -> usize {
+    use crate::sim::round::{Act, round};
+    let mut allocations = 0;
+    for _ in 0..count {
+        let turn = scene.turn;
+        let now = turn * 100;
+        {
+            let Scene {
+                owner,
+                nets,
+                clients,
+                control,
+                ..
+            } = &mut *scene;
+            let [first, second] = clients;
+            let mut links: Vec<_> = nets
+                .iter()
+                .map(|net| move || net.borrow_mut().advance(turn))
+                .collect();
+            let mut client0 = || {
+                let _ = first.poll(now);
+            };
+            let mut client1 = || {
+                let _ = second.poll(now);
+            };
+            let mut tick = || control.tick(64);
+            let mut poll = || {
+                let before = crate::instrument::allocations();
+                owner.poll(now);
+                if plant {
+                    drop(std::hint::black_box(Box::new(0u64)));
+                }
+                allocations += crate::instrument::allocations() - before;
+            };
+            let mut acts = Vec::new();
+            if !held {
+                for link in &mut links {
+                    acts.push(Act::new(Actor::Link(0), link));
+                }
+                acts.push(Act::new(Actor::Client(0), &mut client0));
+                acts.push(Act::new(Actor::Client(1), &mut client1));
+                acts.push(Act::new(Actor::Disk(0), &mut tick));
+            }
+            acts.push(Act::new(Actor::Owner(0), &mut poll));
+            round(&mut acts);
+        }
+        scene.turn += 1;
+    }
+    allocations
+}
+
 /// The owner's allocation calls in each phase of one history at its caps.
 /// Every `Owner::poll` is bracketed by two readings of
 /// `crate::instrument::allocations()`, which counts the calling thread's
@@ -756,7 +812,6 @@ fn a_parked_get_wakes_and_reads_with_every_lease_credit_held() {
 /// With `plant`, the first publication turn makes one allocation of the
 /// test's own inside its bracket.
 fn caps_history(parked_readers: bool, plant: bool) -> [usize; 4] {
-    use crate::sim::round::{Act, round};
     let config = OwnerConfig {
         follow: FollowConfig {
             fill_followers: 3,
@@ -777,55 +832,9 @@ fn caps_history(parked_readers: bool, plant: bool) -> [usize; 4] {
         let parked_gets = parked_readers.then(|| open(&mut scene));
         let woken = if parked_readers { 3 } else { 0 };
         let mut allocations = [0; 4];
-        // With `held`, the device and both links stand still: no command
-        // completes and no datagram moves while the owner turns.
         let mut turns =
             |scene: &mut Scene<'_, '_>, phase: usize, count: u64, held: bool, plant: bool| {
-                for _ in 0..count {
-                    let turn = scene.turn;
-                    let now = turn * 100;
-                    {
-                        let Scene {
-                            owner,
-                            nets,
-                            clients,
-                            control,
-                            ..
-                        } = &mut *scene;
-                        let [first, second] = clients;
-                        let mut links: Vec<_> = nets
-                            .iter()
-                            .map(|net| move || net.borrow_mut().advance(turn))
-                            .collect();
-                        let mut client0 = || {
-                            let _ = first.poll(now);
-                        };
-                        let mut client1 = || {
-                            let _ = second.poll(now);
-                        };
-                        let mut tick = || control.tick(64);
-                        let mut poll = || {
-                            let before = crate::instrument::allocations();
-                            owner.poll(now);
-                            if plant {
-                                drop(std::hint::black_box(Box::new(0u64)));
-                            }
-                            allocations[phase] += crate::instrument::allocations() - before;
-                        };
-                        let mut acts = Vec::new();
-                        if !held {
-                            for link in &mut links {
-                                acts.push(Act::new(Actor::Link(0), link));
-                            }
-                            acts.push(Act::new(Actor::Client(0), &mut client0));
-                            acts.push(Act::new(Actor::Client(1), &mut client1));
-                            acts.push(Act::new(Actor::Disk(0), &mut tick));
-                        }
-                        acts.push(Act::new(Actor::Owner(0), &mut poll));
-                        round(&mut acts);
-                    }
-                    scene.turn += 1;
-                }
+                allocations[phase] += counted_turns(scene, count, held, plant);
             };
         turns(&mut scene, 0, 20, false, false);
         assert_eq!(parked(&scene), woken, "the GETs behind the upload parked");

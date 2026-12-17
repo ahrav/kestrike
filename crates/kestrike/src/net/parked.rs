@@ -72,13 +72,16 @@
 //!   the count; a send and a drop alike change neither the request, its
 //!   deadline nor its follower. A GET frame of a request that is bound to a
 //!   read, ended or refused draws none. A peer's parked GETs that were
-//!   admitted in one turn resend in one turn, in the same order, and the
-//!   owner takes those frames in one receive step. The peer's reply ring
-//!   therefore holds at least as many entries as one peer may park
-//!   (`ServeConfig::replies` against `peer_followers`), which start does
-//!   not check. With a narrower ring the same requests' answers drop in
-//!   every round, those GETs end `OwnerUnavailable` by their reader's wait
-//!   on a healthy owner, one ladder behind their last answer, and
+//!   admitted in one turn resend in one turn. While the reader's poll and
+//!   the owner's receive step cover them and the reader sends no other
+//!   request's frame from a slot between theirs, they resend in the same
+//!   order and the owner takes their frames in one receive step. The
+//!   peer's reply ring therefore holds at least as many entries as one
+//!   peer may park (`ServeConfig::replies` against `peer_followers`),
+//!   which start does not check. With a narrower ring the same requests'
+//!   answers then drop in every round, and those GETs end
+//!   `OwnerUnavailable` by their reader's wait on a healthy owner, at
+//!   their ladder's end or one ladder behind the last answer they drew.
 //!   [`ParkedReport::answers_dropped`] counts each drop.
 //!
 //! What a parked GET holds, and how it ends:

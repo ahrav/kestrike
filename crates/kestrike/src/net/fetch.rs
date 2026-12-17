@@ -1620,6 +1620,7 @@ impl<'p> FetchCore<'p> {
 
 #[cfg(test)]
 impl FetchCore<'_> {
+    /// Asserts the core's timer indexes against a walk over its requests: the tick bound is at most the least timer and equal to it when exact; each undecided GET carries the timer its fetch names and every other slot none; each undecided GET records a PARKED answer at or below its retry count, and none once its manifest is bound; and the wake matches the walk.
     pub(super) fn check_timers(&self, requests: &ClientRequests<'_>) {
         self.check_pair(requests);
         let retry_us = self.config.retry_us;

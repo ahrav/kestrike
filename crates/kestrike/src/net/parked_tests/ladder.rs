@@ -47,7 +47,7 @@ struct Run {
     /// When the GET ended, with its outcome and its decider.
     ended: Option<(u64, Outcome, Decider)>,
     /// PARKED frames the core counted as restarting a count.
-    answered: u64,
+    parked_answers: u64,
 }
 
 /// The frames the owner sends in a run, each with its time and the session
@@ -110,7 +110,8 @@ fn run(wait_us: u64, until_us: u64, frames: Frames, watch_second: bool) -> Run {
         for (_, session, header) in frames.iter().filter(|(at, _, _)| *at == now) {
             match header.kind {
                 Kind::Start => client.start(*session, header, now),
-                _ => client.parked(*session, header),
+                Kind::Parked => client.parked(*session, header),
+                kind => panic!("a run hands START and PARKED frames alone: {kind:?}"),
             }
         }
         client.tick(now);
@@ -133,7 +134,7 @@ fn run(wait_us: u64, until_us: u64, frames: Frames, watch_second: bool) -> Run {
     Run {
         sent,
         ended,
-        answered: client.report().parked_answers,
+        parked_answers: client.report().parked_answers,
     }
 }
 
@@ -153,7 +154,7 @@ fn an_unanswered_get_ends_at_its_ladders_end() {
         Run {
             sent: vec![1_000, 3_000, 7_000],
             ended: spent(15_000),
-            answered: 0,
+            parked_answers: 0,
         }
     );
 }
@@ -178,7 +179,7 @@ fn a_parked_frame_restarts_the_count_and_keeps_the_doubled_wait() {
             Run {
                 sent: vec![1_000, 3_000, 7_000, 15_000, 23_000, 31_000],
                 ended: spent(39_000),
-                answered: 1,
+                parked_answers: 1,
             }
         );
     }
@@ -203,7 +204,7 @@ fn a_parked_frame_below_the_capped_wait_leaves_the_waits_doubling() {
         Run {
             sent: vec![1_000, 3_000, 7_000, 15_000],
             ended: spent(23_000),
-            answered: 1,
+            parked_answers: 1,
         }
     );
 }
@@ -227,34 +228,38 @@ fn an_answered_get_outlasts_its_ladder_at_one_resend_a_wait() {
         Run {
             sent: vec![1_000, 3_000, 7_000, 15_000, 23_000, 31_000, 39_000],
             ended: None,
-            answered: 5,
+            parked_answers: 5,
         }
     );
 }
 
 /// The reader's deadline stands under answers: a GET that names a wait of
 /// 20,000 and draws an answer behind each of its resends ends `TimedOut` by
-/// its own wait at 20,000, its last resend at 15,000.
+/// its own wait at 20,000, its last resend at 15,000. Under a wait of
+/// 23,000 the deadline falls in the step its next resend is due: the core
+/// tests the deadline first, so the GET ends there with no further resend.
 #[test]
 fn an_answered_get_ends_at_its_deadline() {
-    let answered = run(
-        20_000,
-        30_000,
-        |wire, _| {
-            [1_500, 3_500, 7_500, 15_500]
-                .map(|at| (at, SESSION, parked(wire, KEY)))
-                .to_vec()
-        },
-        false,
-    );
-    assert_eq!(
-        answered,
-        Run {
-            sent: vec![1_000, 3_000, 7_000, 15_000],
-            ended: Some((20_000, Outcome::Failed(Status::TimedOut), Decider::Wait)),
-            answered: 4,
-        }
-    );
+    for wait_us in [20_000, 23_000] {
+        let answered = run(
+            wait_us,
+            30_000,
+            |wire, _| {
+                [1_500, 3_500, 7_500, 15_500]
+                    .map(|at| (at, SESSION, parked(wire, KEY)))
+                    .to_vec()
+            },
+            false,
+        );
+        assert_eq!(
+            answered,
+            Run {
+                sent: vec![1_000, 3_000, 7_000, 15_000],
+                ended: Some((wait_us, Outcome::Failed(Status::TimedOut), Decider::Wait)),
+                parked_answers: 4,
+            }
+        );
+    }
 }
 
 /// PARKED frames at 7,500 that name another request, the watched request
@@ -281,7 +286,7 @@ fn a_parked_frame_of_another_request_key_or_session_changes_nothing() {
         Run {
             sent: vec![1_000, 3_000, 7_000],
             ended: spent(15_000),
-            answered: 1,
+            parked_answers: 1,
         },
         "the watched GET keeps its ladder"
     );
@@ -291,7 +296,7 @@ fn a_parked_frame_of_another_request_key_or_session_changes_nothing() {
         Run {
             sent: vec![1_000, 3_000, 7_000, 15_000, 23_000, 31_000],
             ended: spent(39_000),
-            answered: 1,
+            parked_answers: 1,
         },
         "the GET the first frame names is answered"
     );
@@ -313,7 +318,7 @@ fn a_parked_frame_of_a_decided_get_changes_nothing() {
         Run {
             sent: vec![1_000, 3_000, 7_000],
             ended: spent(15_000),
-            answered: 0,
+            parked_answers: 0,
         }
     );
 }
@@ -341,7 +346,7 @@ fn a_parked_frame_of_a_started_get_changes_nothing() {
             Run {
                 sent: vec![1_000, 1_500, 2_500, 4_500, 8_500],
                 ended: spent(16_500),
-                answered: 0,
+                parked_answers: 0,
             }
         );
     }
@@ -370,7 +375,7 @@ fn a_start_behind_a_parked_frame_restarts_the_count() {
         Run {
             sent: vec![1_000, 3_000, 7_000, 8_000, 9_000, 11_000, 15_000],
             ended: spent(23_000),
-            answered: 1,
+            parked_answers: 1,
         }
     );
 }
