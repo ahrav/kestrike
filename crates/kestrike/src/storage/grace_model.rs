@@ -545,17 +545,21 @@ fn release_once(slot: &Slot, sighted: u64, fault: Fault) -> (usize, bool) {
     (left, retried)
 }
 
-/// Which release left the count a reuse read at zero.
+/// Which release left the count a service visit read at zero.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Last {
     /// The anchor's exchange, with every right already released.
     Anchor,
-    /// The last right's release, after the anchor's exchange.
+    /// The last right's release, after the anchor's exchange. A visit names
+    /// it for any zero count its sighting read, also one an earlier visit's
+    /// exchange left where a control defers or skips the anchor-last reuse.
     Right,
 }
 
-/// How a service visit ended: the release that let it reuse the slot, if
-/// it did, and whether the anchor's exchange retried.
+/// How a service visit ended: the return it reports, by the release `Last`
+/// names, if it reports one, and whether the anchor's exchange retried. A
+/// visit that reports a return reuses the slot, except the anchor-last
+/// visit of the return-without-reuse control.
 #[derive(Default, Clone, Copy)]
 struct Reclaimed {
     reused: Option<Last>,
@@ -1049,7 +1053,7 @@ fn certifier<P: Strength>(handoff: &Handoff<impl GateWord>) {
 }
 
 /// What one reclaimer's gate attempt did: found the gate held, or held it
-/// and reused the slot through the release `Last` names, if it did.
+/// with the return its service visit reported, if it reported one.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Attempt {
     Contended,
@@ -1059,8 +1063,8 @@ enum Attempt {
 /// A reclaimer: one attempt at the production pool gate. Holding it, the
 /// reclaimer acquires the certificate at `acquire`, reads the certifier's
 /// report, releases the anchor and reuses the slot as one service visit
-/// allows, and counts the return in the gate-held table every holder
-/// reads.
+/// allows, and counts the return that visit reports in the gate-held
+/// table every holder reads.
 fn reclaimer<W: GateWord>(handoff: &Handoff<W>, acquire: Ordering, fault: Fault) -> Attempt {
     let Ok(guard) = handoff.gate.try_lock() else {
         return Attempt::Contended;
@@ -1091,7 +1095,8 @@ fn reclaimer<W: GateWord>(handoff: &Handoff<W>, acquire: Ordering, fault: Fault)
 /// Executions of the handoff kernel, counted outside the model: a
 /// reclaimer found the gate held, both reclaimers held it in turn, and a
 /// reclaimer reused with the anchor last and with the last right's release
-/// last.
+/// last. The kernel asserts them with no fault alone, where each reported
+/// return is a reuse by the release `Last` names.
 #[derive(Default)]
 struct HandoffWitnesses {
     contended: StdUsize,
