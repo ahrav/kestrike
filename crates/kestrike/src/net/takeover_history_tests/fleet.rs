@@ -5045,7 +5045,8 @@ impl<'c> Fleet<'c> {
     /// and the shard record still names the tenure's host owner, the process's next incarnation is queued
     /// (`Fleet::reruns`): its role read and `host::recover`, which the host loop runs once every open loss has sent
     /// its drawn GETs and its host is not paused (`Fleet::rerun`, `Fleet::rerun_due`). A `Deposed` exit queues none:
-    /// a later tenure owns the shard. Each open loss drops its watch of the shard, which serves through no loss once
+    /// a later tenure owns the shard. A `Rerun` exit under a record that names another owner queues none either.
+    /// Behind both the process is over, and its supervisor reads the end at once ([`Fleet::end_process`]). Each open loss drops its watch of the shard, which serves through no loss once
     /// its tenure ended. A tenure whose host is paused waits for the resume, as its process runs nothing until then;
     /// the run's end closes one still waiting uncounted. The cell's close counts no withdrawal for the tenure
     /// (`Settle::withdrawals`): its exit is in
@@ -5064,7 +5065,8 @@ impl<'c> Fleet<'c> {
                 continue;
             }
             let serving = live[at].take().expect("the ended tenure");
-            let reruns = matches!(serving.duty_exit, Some(crate::host::Exit::Rerun(_)));
+            let rerun = (serving.duty_exit.clone())
+                .filter(|exit| matches!(exit, crate::host::Exit::Rerun(_)));
             let retire = (serving.duty_exit.clone())
                 .filter(|exit| matches!(exit, crate::host::Exit::Retire(_)));
             // The process's last status is the one its owner holds at the exit, flip flag included.
@@ -5076,8 +5078,8 @@ impl<'c> Fleet<'c> {
                 .then(|| self.serving_status(&serving, (at, member), t, flat));
             let tenure = serving.tenure;
             // The supervisor reads the end of the tenure's process under the label of the exit its turn named:
-            // at once behind a `Deposed` exit, which no next incarnation follows, and at the process's next
-            // start otherwise.
+            // at once behind a `Deposed` exit, which no next incarnation follows, and behind every other exit
+            // at the process's next start, or below where a `Rerun` exit queues none.
             self.note_torn(member, at, serving.duty_exit.as_ref());
             let shut = self.tear_down(at, serving);
             self.release_watches(at);
@@ -5086,9 +5088,16 @@ impl<'c> Fleet<'c> {
             if let Some(exit) = retire.filter(|_| shut) {
                 self.park_retired((at, member), &exit, last);
             }
-            if reruns && shut && self.record_now(at).owner == self.topology.members[member].host {
-                let displaced = self.reruns.insert(at, (member, tenure, self.round));
-                self.log.rerun_displaced += u32::from(displaced.is_some());
+            let owns = self.record_now(at).owner == self.topology.members[member].host;
+            match rerun.filter(|_| shut) {
+                Some(_) if owns => {
+                    let displaced = self.reruns.insert(at, (member, tenure, self.round));
+                    self.log.rerun_displaced += u32::from(displaced.is_some());
+                }
+                // A rerun under a record that names another owner queues no next incarnation: the process is
+                // over, and its supervisor reads the end at once.
+                Some(exit) => self.end_process(member, at, &exit),
+                None => {}
             }
         }
     }
