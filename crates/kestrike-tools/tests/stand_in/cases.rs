@@ -1,5 +1,5 @@
 //! Replacing `leaf` preserves the bytes and mode of the symlink target or previously open file.
-//! A timeout preserves `leaf`'s inode, bytes, and mode.
+//! On a timeout, `install_with` stops and reaps the writer and preserves `leaf`'s inode, bytes, and mode.
 
 use std::cell::Cell;
 use std::fs::{self, DirBuilder, File, Permissions};
@@ -126,10 +126,22 @@ fn a_slow_writer_times_out_without_replacing_the_leaf() {
     let before = fs::metadata(&leaf).unwrap();
     let began = Instant::now();
     let limit = Duration::from_millis(100);
-    let error = install_with(&leaf, b"", 0o711, "exec /bin/sleep 3", limit, |_| Ok(()))
-        .expect_err("the slow writer needs to be killed");
+    let writer = std::cell::Cell::new(0);
+    let error = install_with(&leaf, b"", 0o711, "exec /bin/sleep 3", limit, |child| {
+        writer.set(child.id());
+        Ok(())
+    })
+    .expect_err("the slow writer needs to be killed");
     assert!(began.elapsed() >= limit);
     assert_eq!(error.kind(), io::ErrorKind::TimedOut, "{error}");
+    let pid = libc::pid_t::try_from(writer.get()).expect("a process id fits pid_t");
+    // SAFETY: `kill` takes two integers and touches no memory of the caller.
+    let signalled = unsafe { libc::kill(pid, 0) };
+    assert_eq!(
+        (signalled, io::Error::last_os_error().raw_os_error()),
+        (-1, Some(libc::ESRCH)),
+        "the writer {pid} is stopped and reaped: {error}"
+    );
     let after = fs::metadata(&leaf).unwrap();
     assert_eq!((after.ino(), after.mode()), (before.ino(), before.mode()));
     assert_eq!(fs::read(&leaf).unwrap(), SCRIPT.as_bytes());
