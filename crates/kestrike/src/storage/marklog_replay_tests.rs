@@ -382,7 +382,7 @@ fn a_perturbed_marklog_trace_fails_at_the_changed_state() {
         change(&mut trace["states"][at][member]);
         failure(move || drop(replay(name, &trace, Plant::None)))
     };
-    let cases: [Perturbation; 13] = [
+    let cases: [Perturbation; 14] = [
         (1, "ev", |ev| ev["how"] = "whole".into(), "record at 1"),
         (5, "file", |file| file[0]["ver"] = 2.into(), "file at 5"),
         (2, "file", |file| file[1]["key"] = 3.into(), "file at 2"),
@@ -400,11 +400,19 @@ fn a_perturbed_marklog_trace_fails_at_the_changed_state() {
         (0, "call", |call| *call = vec!["write"].into(), "call at 0"),
         (0, "ev", |ev| ev["act"] = "restart".into(), "init at 0"),
         (2, "ev", |ev| ev["act"] = "init".into(), "init at 2"),
+        // State 6 records the call `read(Set(1, 2))` and state 5 the call `crash(Set(1, 2), Set(2))`; the batch is
+        // each call's second member.
         (
             6,
             "call",
             |call| call[1] = Vec::<u64>::new().into(),
             "an empty batch at 6",
+        ),
+        (
+            5,
+            "call",
+            |call| call[1] = Vec::<u64>::new().into(),
+            "an empty batch at 5",
         ),
         // Narrowed to a `u16`, page 65,537 is page 1. State 5 is a crash, whose third member lists the landed
         // pages, and state 3 a write, whose second member is its page.

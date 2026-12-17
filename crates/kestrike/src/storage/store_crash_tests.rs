@@ -17,7 +17,7 @@ use super::store_tests::{
     withdrawn,
 };
 use crate::failover::flip::FlipRefusal;
-use crate::failover::records::ShardRecord;
+use crate::failover::records::{CoveragePage, ShardRecord};
 
 #[path = "marklog_replay_tests.rs"]
 mod marklog_replay;
@@ -302,11 +302,12 @@ fn flip_ledger_counts_a_double_won_flip() {
 /// mark of the writer's log is the mark of the record the store held at the writer's read, or absent where the store
 /// held none, and the writer's own watermark is its log's. Here a flip times out in the arm that commits, and the
 /// comparison holds. It fails on the log's shard mark where the mark it is given differs from the log's in its
-/// version, its generation or its attempts alone, and where it is given none. Two plants at the log then fail it,
-/// each by one comparison's text, and each is made through the log's own `record`. The writer reads the flipped
-/// record, which raises its watermark and its log's, and the log is set back to the watermark it held ahead of that
-/// read: the writer's watermark stands above its log's, as a writer that adopted in memory alone would hold it, and
-/// the comparison fails on the writer's watermark. The log is then made to hold the writer's watermark, and with it
+/// version, its generation or its attempts alone, and where it is given none. Three plants at the log then fail it,
+/// each by one comparison's text, and each is made through the log's own `record`. The writer reads a page and then
+/// the flipped record; each read raises its watermark and its log's, and behind each the log is set back to the
+/// watermark it held ahead of both: the writer's watermark stands above its log's, first in a page's mark alone and
+/// then in the shard's mark as well, as a writer that adopted in memory alone would hold it, and the comparison
+/// fails on the writer's watermark both times. The log is then made to hold the writer's watermark, and with it
 /// the mark of the flip, as a writer that adopted from the flip and recorded would leave it, and the comparison
 /// fails on the log's shard mark.
 #[test]
@@ -345,6 +346,18 @@ fn an_adoption_in_memory_or_in_the_log_fails_nothing_adopted() {
     }
 
     let saved = log.held();
+    writer.read::<CoveragePage>(Key::Page(shard(), 0)).unwrap();
+    log.clone().record(&saved).unwrap();
+    assert_eq!(log.held(), saved);
+    assert_eq!(
+        writer.watermark().shard_mark(shard()),
+        saved.shard_mark(shard())
+    );
+    let paged = AssertUnwindSafe(|| nothing_adopted("paged", &writer, &log, behind));
+    let message = marklog_replay::failure(paged);
+    let expected = "paged: nothing adopted: the writer's watermark and its log's";
+    assert!(message.contains(expected), "{message}");
+
     writer.read::<ShardRecord>(key).unwrap();
     assert!(!writer.withdrawn());
     log.clone().record(&saved).unwrap();
