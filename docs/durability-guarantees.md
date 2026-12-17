@@ -899,7 +899,8 @@ object's absence is accounted to it.
   can commit with its reply lost and stay unsettled (`publish`:
   "write whose outcome is unknown stays unsettled when this call returns."). After a Publish's store error
   the owner's duties settle the set before the next capture start: where the Publish was over a record that
-  already named a checkpoint, no capture starts until a Confirm over a later view's read succeeds, and where
+  already named a checkpoint and no log reopen was owed at completion, no capture starts until a Confirm over
+  a later view's read succeeds, and where
   it was a first Publish, over a record that named no checkpoint, or a Publish for which the log reopen was
   still owed, none starts until the open has run again from a later view and confirmed the
   shard record (`crates/kestrike/src/host/duties.rs`, the module's documentation:

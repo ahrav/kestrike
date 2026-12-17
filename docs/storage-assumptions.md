@@ -16,8 +16,9 @@ set is named in the section on END, and a claim cites it by those words. The cli
 UNRECORDED-INVALIDATE is stated in `docs/durability-guarantees.md`, and a claim cites it by the boundary's
 name. A claim takes each as an `external assumption`. Three more premises have no row of their own and stand
 inside the row EXPIRY-CLOCK, in its cell on who establishes it: that the contract's rate-error bound covers the
-writing and the recovering hosts, that the declared error and drift hold, and that a suspend is detected. The
-repository checks none of the three, and a claim that rests on EXPIRY-CLOCK rests on them.
+writing and the recovering hosts, that the declared error and drift hold, and that each suspend lasts longer
+than twice the reader's configured suspend-bracket limit. The repository establishes none of the three, and a
+claim that rests on EXPIRY-CLOCK rests on them.
 
 ## How to read a row
 
