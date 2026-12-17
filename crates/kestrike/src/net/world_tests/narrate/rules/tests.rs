@@ -1490,6 +1490,22 @@ fn a_block_macro_rebinds_a_module_path_beside_an_earlier_binding_of_its_name() {
             "pub fn run() { declare!(RULES); Failure::Violation(0, RULES::TEXT); }",
             "2:33",
         ),
+        (
+            "pub fn run() { declare!(RULES); let RULES = 0; Failure::Violation(0, RULES::TEXT); }",
+            "2:48",
+        ),
+        (
+            "pub fn run() { declare!(RULES); { let RULES = 0; Failure::Violation(0, RULES::TEXT); } }",
+            "2:50",
+        ),
+        (
+            "pub fn run() { declare!(RULES); let f = |RULES: u8| { Failure::Violation(0, RULES::TEXT); }; }",
+            "2:55",
+        ),
+        (
+            "pub fn run() { declare!(RULES); for RULES in 0..1 { Failure::Violation(0, RULES::TEXT); } }",
+            "2:53",
+        ),
     ] {
         assert_ast_refusals(
             &ast_scan(&format!("{module}\n{run}")),

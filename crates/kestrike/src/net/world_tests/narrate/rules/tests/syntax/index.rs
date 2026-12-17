@@ -2693,20 +2693,18 @@ impl Index {
     }
 
     /// Whether a binding can change the module that a path's first segment
-    /// names: the nearest binding of the segment can stand for a module, or
-    /// that binding's scope holds the segment in `Scope::qualifiers`.
+    /// names: a binding of the segment in an enclosing scope that can stand
+    /// for a module, or a scope that holds the segment in
+    /// `Scope::qualifiers`. A value local or a parameter binds the value
+    /// namespace alone, so the search continues past it to outer scopes.
     fn rebound(&self, segment: &str) -> bool {
-        self.scopes
-            .iter()
-            .rev()
-            .find_map(|scope| {
-                let binding = scope
-                    .locals
-                    .get(segment)
-                    .or_else(|| scope.items.get(segment))?;
-                Some(binding.rebinds_module() || scope.qualifiers.contains(segment))
-            })
-            .unwrap_or(false)
+        self.scopes.iter().rev().any(|scope| {
+            scope.qualifiers.contains(segment)
+                || [scope.locals.get(segment), scope.items.get(segment)]
+                    .into_iter()
+                    .flatten()
+                    .any(Binding::rebinds_module)
+        })
     }
 
     fn rebound_path(&self, path: &syn::Path) -> bool {
