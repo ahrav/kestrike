@@ -1215,6 +1215,55 @@ fn an_input_that_is_the_claim_mark_s_entry_by_device_and_inode_is_refused_inside
     assert_eq!(wrapped.matches("probe(lock)").count(), 1, "one read");
 }
 
+/// For `Unsynced::Elsewhere`, `retired_input` returns `None` even on a path or device-and-inode match, so the `identity-unsynced` cut ends the run.
+#[test]
+fn the_input_checks_behind_the_admission_leave_a_run_cut_as_identity_unsynced_to_its_cut() {
+    use super::super::cell::record::SAMPLES;
+    use super::measure::{held_input, retired_input};
+    let (state, outside) = (Dir::new(), Dir::new());
+    let input = outside.path().join("workload.json");
+    std::fs::write(&input, "an operator's input\n").unwrap();
+    let free = inputs(state.path(), false);
+    let at_name = Inputs {
+        workload: state.path().join(CAPTURE_SAMPLES),
+        ..free.clone()
+    };
+    let linked = Inputs {
+        workload: input.clone(),
+        ..free.clone()
+    };
+    let entry = state.path().join(SAMPLES);
+    std::fs::hard_link(&input, &entry).unwrap();
+    let lock = OwnerLock::acquire(state.path()).unwrap();
+    let before = entries(state.path());
+    assert_eq!(
+        held_input(&unset, &linked, &lock),
+        None,
+        "premise: the link passes the check by path"
+    );
+    let lefts = || {
+        [
+            Unsynced::Nothing,
+            Unsynced::Own("the directory's sync".to_owned()),
+            Unsynced::Elsewhere("the cell's reason".to_owned()),
+        ]
+    };
+    for (given, how) in [(&at_name, "by path"), (&linked, "by device and inode")] {
+        let refused = Some("KESTRIKE_CELL_WORKLOAD");
+        let [nothing, own, elsewhere] =
+            lefts().map(|left| retired_input(&unset, given, &lock, &left));
+        assert_eq!((nothing, own), (refused, refused), "{how}");
+        assert_eq!(elsewhere, None, "{how}: the cut stays the run's end");
+    }
+    for left in lefts() {
+        let free = retired_input(&unset, &free, &lock, &left);
+        assert_eq!(free, None, "{left:?}");
+    }
+    assert_eq!(entries(state.path()), before, "every entry as it stood");
+    let kept = std::fs::read_to_string(&entry).unwrap();
+    assert_eq!(kept, "an operator's input\n", "the link");
+}
+
 /// An admitted run removes the capture samples an earlier run left, and leaves an entry at the name that is no regular file where it stands, refusing the run by the name.
 #[test]
 fn an_earlier_run_s_capture_samples_are_removed_and_another_entry_at_the_name_refuses() {
@@ -2364,24 +2413,35 @@ fn the_driver_reaches_the_cell_s_admission_through_the_guard_and_the_holds_alone
     );
 }
 
-/// The driver holds its inputs against the admitted directory inside the admission's probe and once more ahead of the retirement of an earlier run's files, by its source: the probe handed to the one admission is [`probing`] over the run's inputs, a refusal it kept ends the run by the input's variable, and the check of the inputs through the admission's lock stands once behind the admission, with the comparison of the inputs' numbers behind it, each ahead of the one call of the retirement. No device-free case can run the driver, so its text is held.
+/// The driver holds its inputs against the admitted directory inside the admission's probe and once more ahead of the retirement of an earlier run's files, by its source: the probe handed to the one admission is [`probing`] over the run's inputs, a refusal it kept ends the run by the input's variable, and the one call of `retired_input` with the admission's `left` stands between the admission and the one call of the retirement. By its source `retired_input` decides on `Unsynced::Elsewhere` first and then checks by path ahead of the comparison by device and inode. No device-free case can run the driver, so its text is held.
 #[test]
 fn the_driver_checks_its_inputs_in_the_admitted_directory_ahead_of_the_retirement() {
     let source = include_str!("measure.rs");
     let driver = source.split("\nfn measured(").nth(1).expect("the driver");
     let driver = driver.split("\n}\n").next().unwrap();
     let probed = "let probe = probing(var, &inputs, &held_refused, |lock| {\n        device(&inputs.base(), &binder, lock)\n    });\n    let entry = entered(&inputs.base(), 0, probe);\n    if let Some(name) = held_refused.get() {\n        return usage(name);\n    }";
-    let check =
-        "if let Some(name) = held_input(var, &inputs, &lock) {\n        return usage(name);\n    }";
-    let numbers = "if let Some(name) = aliased_input(var, &inputs, &binding::held_state(&lock)) {\n        return usage(name);\n    }";
+    let admission = "let (admitted, Admission { device, lock, left }) = match entry {";
+    let check = "if let Some(name) = retired_input(var, &inputs, &lock, &left) {\n        return usage(name);\n    }";
     let retirement = "= retired_earlier(&held, ";
-    for text in [probed, check, numbers, retirement] {
+    for text in [probed, admission, check, retirement] {
         assert_eq!(driver.matches(text).count(), 1, "{text}");
+    }
+    for direct in ["held_input(", "aliased_input("] {
+        assert_eq!(driver.matches(direct).count(), 0, "{direct}");
     }
     assert_eq!(driver.matches("retired_earlier(").count(), 1);
     assert_eq!(driver.matches("entered(").count(), 1, "one admission");
     let at = |text: &str| driver.find(text).expect("counted above");
-    assert!(at(probed) < at(check) && at(check) < at(numbers) && at(numbers) < at(retirement));
+    assert!(at(probed) < at(admission) && at(admission) < at(check) && at(check) < at(retirement));
+    let checks = source.split("\npub(super) fn retired_input(").nth(1);
+    let checks = checks.expect("the checks").split("\n}\n").next().unwrap();
+    let steps = [
+        "Unsynced::Elsewhere(_) => None,",
+        "Unsynced::Nothing | Unsynced::Own(_) => held_input(var, inputs, lock)",
+        ".or_else(|| aliased_input(var, inputs, &binding::held_state(lock))),",
+    ];
+    let places = steps.map(|step| checks.find(step).expect(step));
+    assert!(places.is_sorted(), "{places:?}");
 }
 
 /// The run's inputs are held against the directory the admission's owner lock holds inside the admission's probe, ahead of every change the admission makes there. An input at the name of the cell's claim mark in the locked directory, which the cell's admission removes as a stale mark, refuses the run by its variable's name: the device is not read, the cell's admission is refused at its probe, and the input keeps its bytes, with every other entry of the directory. With no such input the probe reads the device and the run is admitted.

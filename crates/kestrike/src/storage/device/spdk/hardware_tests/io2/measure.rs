@@ -388,6 +388,8 @@ pub(super) fn stale(held: &Path) -> Result<(), String> {
 /// Retires what an earlier run left in the held state directory `held`, as the cell's `begun` does for its record and samples, with that run's capture samples beside them. The entry at the capture samples' name is held to a regular file or to nothing ahead of every removal, so a run refused for that entry has removed nothing. The cell's retirement runs next, and the capture samples go only behind it: a retirement that the cell refuses leaves the earlier run's capture samples with its record and samples. `left` is what the admission left unsynced of the identity record ([`Unsynced`]), and two of its states reach the retirement: `Nothing`, and `Own`, an identity left unsynced in a directory whose record is the run's own, which refuses the run behind the retirement as it does in `begun`. The third, `Elsewhere`, an identity left unsynced in a directory that states no record of the run, reaches no removal: that directory is not the run's to retire in, so every entry in `held` stays, the sweep reads as one that did not run, and the run is refused with the same `identity-unsynced` cut ahead of the admission's reason. `standing` is what the refusal leaves standing of the bind. Beside the run's refusal it returns whether the sweep itself ran whole: a run that the unsynced identity refuses behind a whole sweep has retired the earlier run's files all the same, and reads as one that did.
 ///
 /// For `Elsewhere`, `retired_earlier` preserves the existing binding during hand-back.
+///
+/// For `Elsewhere`, [`retired_input`] returns `None`, so the `identity-unsynced` cut ends the run with exit 1.
 pub(super) fn retired_earlier(
     held: &Path,
     boot: &str,
@@ -574,6 +576,20 @@ pub(super) fn held_input(
     reserved_input(var, &held).or_else(|| colliding_input(var, &held))
 }
 
+/// For `Unsynced::Nothing` and `Unsynced::Own`, `retired_input` protects retirement and staging in the locked directory by returning the variable for the first input that matches by path ([`held_input`]) or by device and inode ([`aliased_input`]), in that order. For `Unsynced::Elsewhere`, returning `None` preserves the admission's `identity-unsynced` cut. The checks inside the admission's probe ([`probing`]) cover every admission.
+pub(super) fn retired_input(
+    var: &dyn Fn(&str) -> Option<std::ffi::OsString>,
+    inputs: &Inputs,
+    lock: &OwnerLock,
+    left: &Unsynced,
+) -> Option<&'static str> {
+    match left {
+        Unsynced::Elsewhere(_) => None,
+        Unsynced::Nothing | Unsynced::Own(_) => held_input(var, inputs, lock)
+            .or_else(|| aliased_input(var, inputs, &binding::held_state(lock))),
+    }
+}
+
 /// `probing` wraps `probe`, the read of a run's device, in the checks of the run's inputs against the locked directory: by path ([`held_input`]) and then by device and inode ([`aliased_input`]). The cell's admission runs its probe under the owner lock before it removes a stale claim mark or claims the identity, so both checks read the directory while a claim mark still stands, and an input they refuse ends the run with the device unread. Lock acquisition itself can create the lock file. `refused` keeps the input's variable because the cell's admission attributes a probe's failure to the device.
 pub(super) fn probing<'p>(
     var: &'p dyn Fn(&str) -> Option<std::ffi::OsString>,
@@ -633,6 +649,8 @@ pub(super) struct Admission {
 /// The cell's admission of a run with `probe` as the read of its device, held to the directory the admission's owner lock holds, with three outcomes. Where that directory's identity record is the run's own ([`identified`]), it returns what the cell admitted, with what the admission left unsynced. Where the record is not the run's and the admission left nothing unsynced, it returns the refusal [`IDENTITY_ELSEWHERE`], as it returns the cell's own refusal. Where the record is not the run's and the cell returned the identity as left unsynced, which it does with no record in place behind a claim that failed or was rolled back, it returns the admission as [`Unsynced::Elsewhere`], with the cell's reason ahead of that refusal: the driver cuts such a run as `identity-unsynced`, with exit 1 and a `RECORD`, where a refusal here would end it with exit 2 and drop the admission's reason. A run calls it ahead of the retirement of an earlier run's files, which acts through the lock's descriptor, so no file is retired in a directory whose record is not the run's: for the third outcome the retirement removes nothing ([`retired_earlier`]).
 ///
 /// Admission reads the identity record once. For an unsynced admission, a read error or identity mismatch fixes the outcome as `Elsewhere` for the rest of the run. [`retired_earlier`] preserves the binding and [`Unsynced::claim`] returns `None` even if a later read matches.
+///
+/// For `Elsewhere`, [`retired_input`] returns `None`, so the `identity-unsynced` cut ends the run with exit 1.
 pub(super) fn admitted_held(
     base: &Base,
     owner: u32,
@@ -1349,12 +1367,8 @@ fn measured(var: &dyn Fn(&str) -> Option<std::ffi::OsString>) -> i32 {
         Ok(entered) => entered,
         Err(reason) => return usage(&reason),
     };
-    // The inputs are held against the admitted directory once more behind the admission, ahead of the retirement of an earlier run's files.
-    if let Some(name) = held_input(var, &inputs, &lock) {
-        return usage(name);
-    }
-    // Those checks compare paths. Still under the admission's lock, each input is held by its numbers against the entries at the names the run retires or stages in the admitted directory.
-    if let Some(name) = aliased_input(var, &inputs, &binding::held_state(&lock)) {
+    // Before retirement, `retired_input` checks for path and device/inode matches in the admitted directory. For `Unsynced::Elsewhere`, the driver preserves the `identity-unsynced` cut.
+    if let Some(name) = retired_input(var, &inputs, &lock, &left) {
         return usage(name);
     }
     // The run's identity line, which the admission read the locked directory's record against; the final lock is held to it again, so a run whose directory does not state it publishes nothing.
