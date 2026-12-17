@@ -64,7 +64,7 @@ pub(crate) fn new_arena() -> BufferArena<TestPlatform> {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Call {
+pub(super) enum Call {
     ExtmemRegister { pages: usize },
     ExtmemUnregister,
     SpdkRegister,
@@ -190,7 +190,7 @@ impl Fake {
         fake
     }
 
-    fn fail(&self, call: Call, code: i32) -> &Self {
+    pub(super) fn fail(&self, call: Call, code: i32) -> &Self {
         self.0.borrow_mut().fail.push((call, code));
         self
     }
