@@ -13540,6 +13540,105 @@ fn admitted(candidate: Scratch) -> Result<Scratch, String> {
     }
 }
 
+/// `NARROWEST` is the byte length of the shortest root name `Scratch::under` makes: `cell-`, a process ID of one
+/// digit, `-` and a suffix of 16 bytes.
+const NARROWEST: usize = "cell-".len() + 1 + 1 + 16;
+
+/// `WIDEST` is the byte length of the longest root name `Scratch::under` makes, with a process ID of seven digits.
+const WIDEST: usize = "cell-".len() + 7 + 1 + 16;
+
+/// Under `deep(Path::new("/"))`, a root with a `NARROWEST`-byte name has a 108-byte state socket path, one byte over
+/// the limit.
+const LONG: usize = 107 - (1 + NARROWEST) - "/state/".len() - SOCKET.len();
+
+/// `rooted` stands for a root with a `width`-byte name below `base` where a check reads the path's length alone.
+fn rooted(base: &Path, width: usize) -> std::path::PathBuf {
+    base.join("r".repeat(width))
+}
+
+/// For an absolute `base`, every root name at least `NARROWEST` bytes long under `deep(base)` puts the state socket
+/// path over the 107-byte limit.
+fn deep(base: &Path) -> std::path::PathBuf {
+    base.join("t".repeat(LONG))
+}
+
+/// `root_widths` returns the shortest and the longest root name length that `Scratch::under` makes in this build.
+/// The head form pads the process ID to seven digits, so every name is `WIDEST` bytes long. The start form writes
+/// the ID unpadded, so a child's root name can be longer or shorter than the name of a root its parent made.
+fn root_widths() -> (usize, usize) {
+    match include_str!("binding.rs") == include_str!("binding_start.rs") {
+        true => (NARROWEST, WIDEST),
+        false => (WIDEST, WIDEST),
+    }
+}
+
+/// `ByWidth` classifies a base by the child root widths it admits across the range from `root_widths`.
+#[derive(Debug, PartialEq, Eq)]
+enum ByWidth {
+    Every,
+    None(String),
+    Some(String),
+}
+
+impl std::fmt::Display for ByWidth {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Every => f.write_str("admits a root of every width"),
+            Self::None(why) => write!(f, "refuses a root of every width: {why}"),
+            Self::Some(why) => write!(f, "admits the roots of some widths alone: {why}"),
+        }
+    }
+}
+
+/// `by_width` applies the parent's probe result to every child root width.
+fn by_width(_base: &Path, probe: Result<(), String>, _widths: (usize, usize)) -> ByWidth {
+    match probe {
+        Ok(()) => ByWidth::Every,
+        Err(why) => ByWidth::None(why),
+    }
+}
+
+/// A 53-byte base holds the longest owner socket under a 27-byte root name and puts it one byte over the limit under
+/// a 28-byte one. When a start-form parent's probe root is 27 bytes wide, a child whose process ID has one more digit
+/// makes a 28-byte root, so the parent's probe holds for part of the start form's widths. In the head form every root
+/// name is 29 bytes long, so the parent's verdict holds for every child.
+#[test]
+fn a_probe_root_with_room_stands_for_every_width_only_where_the_widest_root_has_room() {
+    let edge = Path::new("/").join("b".repeat(52));
+    assert_eq!(matrix_socket_room(&rooted(&edge, 27)), Ok(()), "premise");
+    assert!(matrix_socket_room(&rooted(&edge, 28)).is_err(), "premise");
+    let refused = || Err::<(), _>("refused".to_owned());
+    let start = (NARROWEST, WIDEST);
+    for probe in [Ok(()), refused()] {
+        let read = by_width(&edge, probe.clone(), start);
+        assert!(matches!(read, ByWidth::Some(_)), "{probe:?}: {read:?}");
+    }
+    let head = (WIDEST, WIDEST);
+    let refusal = ByWidth::None("refused".to_owned());
+    assert_eq!(by_width(&edge, refused(), head), refusal);
+    let roomy = Path::new("/").join("b".repeat(50));
+    assert_eq!(
+        matrix_socket_room(&rooted(&roomy, WIDEST)),
+        Ok(()),
+        "premise"
+    );
+    let roomless = Path::new("/").join("b".repeat(57));
+    assert!(
+        matrix_socket_room(&rooted(&roomless, NARROWEST)).is_err(),
+        "premise"
+    );
+    for widths in [start, head] {
+        assert_eq!(
+            by_width(&roomy, Ok(()), widths),
+            ByWidth::Every,
+            "{widths:?}"
+        );
+        for base in [&roomy, &roomless] {
+            assert_eq!(by_width(base, refused(), widths), refusal, "{widths:?}");
+        }
+    }
+}
+
 #[test]
 fn home_base_takes_a_private_tmp_below_an_absolute_home_directory_and_refuses_each_other_home() {
     use std::os::unix::fs::MetadataExt;
@@ -15833,9 +15932,6 @@ fn each_full_out_case_passes_under_a_long_temporary_directory_and_leaves_no_root
     const THIS: &str =
         "each_full_out_case_passes_under_a_long_temporary_directory_and_leaves_no_root_under_home";
     const STOP_SKIPPED: &str = "skipped: stop's release needs a caller the guard admits";
-    const NARROWEST: usize = "cell-".len() + 1 + 1 + 16;
-    const WIDEST: usize = "cell-".len() + 7 + 1 + 16;
-    const LONG: usize = 107 - (1 + NARROWEST) - "/state/".len() - SOCKET.len();
     if std::env::var_os(PANICKED).is_some() {
         let scratch = private_scratch();
         let root = scratch.path().to_str().unwrap();
@@ -15849,10 +15945,8 @@ fn each_full_out_case_passes_under_a_long_temporary_directory_and_leaves_no_root
         Unset,
     }
     assert_eq!(super::tools::children_awaited(), Ok(()));
-    let rooted = |base: &Path, width: usize| base.join("r".repeat(width));
     let roomless = |base: &Path| matrix_socket_room(&rooted(base, NARROWEST)).is_err();
     let stateless = |base: &Path| state_socket_room(&rooted(base, NARROWEST)).is_err();
-    let deep = |base: &Path| base.join("t".repeat(LONG));
     let shortest = deep(Path::new("/"));
     assert!(
         roomless(&shortest) && stateless(&shortest),
@@ -15872,21 +15966,29 @@ fn each_full_out_case_passes_under_a_long_temporary_directory_and_leaves_no_root
     super::owner_tests::private(&away);
     let executable = std::env::current_exe().unwrap();
     let beside = executable.parent().unwrap();
+    let widths = root_widths();
+    let probed = |base: &Path| by_width(base, admitted(Scratch::under(base)).map(drop), widths);
     let real = home_base(std::env::var_os("HOME").map(std::path::PathBuf::from));
-    let probed = |base: &Path| admitted(Scratch::under(base)).map(drop);
-    let real = real.and_then(|base| probed(&base).map(|()| base));
-    let first = match (probed(beside), &real) {
-        (Ok(()), _) => Some(beside.to_owned()),
-        (Err(_), Ok(base)) => Some(base.clone()),
-        (Err(why), Err(home)) => {
-            eprintln!("skipped: the long TMPDIR row: beside executable {why}; under home {home}");
-            None
-        }
+    let real = real.map(|base| {
+        let read = probed(&base);
+        (base, read)
+    });
+    let home = match &real {
+        Ok((base, ByWidth::Every)) => Ok(base),
+        Ok((_, read)) => Err(read.to_string()),
+        Err(why) => Err(why.clone()),
     };
     let mut rows = Vec::new();
-    if let Some(first) = first {
-        let row = ("the executable", executable.as_path(), long.as_path());
-        rows.push((row, Home::Inherited, first));
+    let row = ("the executable", executable.as_path(), long.as_path());
+    match (probed(beside), &home) {
+        (ByWidth::Every, _) => rows.push((row, Home::Inherited, beside.to_owned())),
+        (ByWidth::None(_), Ok(base)) => rows.push((row, Home::Inherited, base.to_path_buf())),
+        (read, home) => {
+            let home = home
+                .as_ref()
+                .map_or_else(Clone::clone, |_| ByWidth::Every.to_string());
+            eprintln!("skipped: the long TMPDIR row: beside executable {read}; under home {home}");
+        }
     }
     let staged = Scratch::under(beside);
     let staging = deep(staged.path());
@@ -15894,24 +15996,21 @@ fn each_full_out_case_passes_under_a_long_temporary_directory_and_leaves_no_root
     assert!(roomless(&staging), "premise: {}", staging.display());
     let linked = staging.join("kestrike");
     let linked = std::fs::hard_link(&executable, &linked).map(|()| linked);
-    let own = match (&linked, &real) {
-        (Ok(_), Ok(base)) => Some(super::device_tests::BuildScratch::made(base, "h")),
-        _ => None,
-    };
-    match (&linked, &real, &own) {
-        (Err(why), _, _) => eprintln!("skipped: the rows of a linked executable: {why}"),
-        (Ok(_), Err(why), _) => eprintln!("skipped: the rows under HOME: {why}"),
-        (Ok(linked), Ok(base), Some(own)) => {
+    let own;
+    match (&linked, &home) {
+        (Err(why), _) => eprintln!("skipped: the rows of a linked executable: {why}"),
+        (Ok(_), Err(why)) => eprintln!("skipped: the rows under HOME: {why}"),
+        (Ok(linked), Ok(base)) => {
             let row = (
                 "a linked executable, the caller's HOME",
                 linked.as_path(),
                 long.as_path(),
             );
-            rows.push((row, Home::Inherited, base.clone()));
+            rows.push((row, Home::Inherited, base.to_path_buf()));
+            own = super::device_tests::BuildScratch::made(base, "h");
             let probe = home_base(Some(own.path().to_owned()));
-            match probe.and_then(|base| probed(&base)) {
-                Err(why) => eprintln!("skipped: the row under the case's own HOME: {why}"),
-                Ok(()) => {
+            match probe.map(|base| probed(&base)) {
+                Ok(ByWidth::Every) => {
                     let row = (
                         "a linked executable, the case's HOME",
                         linked.as_path(),
@@ -15919,16 +16018,17 @@ fn each_full_out_case_passes_under_a_long_temporary_directory_and_leaves_no_root
                     );
                     rows.push((row, Home::Set(own.path()), own.path().join(".tmp")));
                 }
+                Ok(read) => eprintln!("skipped: the row under the case's own HOME: {read}"),
+                Err(why) => eprintln!("skipped: the row under the case's own HOME: {why}"),
             }
         }
-        (Ok(_), Ok(_), None) => unreachable!("own stands wherever the link and the base do"),
     }
     if let Ok(linked) = &linked {
         let one = scratch.path();
         let two = rooted(one, NARROWEST);
         let fits = matrix_socket_room(&rooted(one, WIDEST)).is_ok();
         match (fits, roomless(&two), probed(one)) {
-            (true, true, Ok(())) => {
+            (true, true, ByWidth::Every) => {
                 let row = (
                     "a linked executable, TMPDIR one level",
                     linked.as_path(),
@@ -15936,8 +16036,8 @@ fn each_full_out_case_passes_under_a_long_temporary_directory_and_leaves_no_root
                 );
                 rows.push((row, Home::Set(&away), one.to_owned()));
             }
-            (fits, nested, probe) => eprintln!(
-                "skipped: the row one level under TMPDIR: room {fits}, none two levels down {nested}: {probe:?}"
+            (fits, nested, read) => eprintln!(
+                "skipped: the row one level under TMPDIR: room {fits}, none two levels down {nested}: {read}"
             ),
         }
     }
@@ -16025,7 +16125,7 @@ fn each_full_out_case_passes_under_a_long_temporary_directory_and_leaves_no_root
                 let held = scratch.held_at(&shared);
                 super::owner_tests::private(&held);
                 std::fs::set_permissions(&held, Permissions::from_mode(0o1777)).unwrap();
-                let refused = probed(&shared).is_err();
+                let refused = matches!(probed(&shared), ByWidth::None(_));
                 let state = state_socket_room(&rooted(&shared, WIDEST)).is_ok();
                 let matrix = matrix_socket_room(&rooted(&shared, NARROWEST)).is_err();
                 let premise = format!("premise: {refused} {state} {matrix}");
