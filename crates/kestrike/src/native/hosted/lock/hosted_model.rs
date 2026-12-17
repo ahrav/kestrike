@@ -253,24 +253,30 @@ impl Actor {
             return closed;
         }
         for next in self.work.drain(..) {
-            let Work::Start { entry, submit } = next else {
+            let Work::Start { started, submit } = next else {
                 panic!("the model cancels no request, yet a turn's work held {next:?}");
             };
             self.answered.push(submit.intended_us);
             let terminal = Terminal::of(submit, Outcome::Complete, now_us);
-            self.reports.push(Report::Ended { entry, terminal });
+            self.reports.push(Report::Ended { started, terminal });
             let after = match self.polling {
                 Polling::RetiresApart => &mut self.retirements,
                 _ => &mut self.reports,
             };
-            after.push(Report::Retired { entry });
+            after.push(Report::Retired { started });
         }
-        match self.polling {
-            Polling::WithoutWake => publish_without_wake(shared, &mut self.reports),
+        // The table takes each report of a polling actor that answers each start once.
+        let refused = match self.polling {
+            Polling::WithoutWake => {
+                publish_without_wake(shared, &mut self.reports);
+                0
+            }
             _ => shared.publish(&mut self.reports),
-        }
+        };
+        assert_eq!(refused, 0, "the table refused a terminal of the turn");
         if !self.retirements.is_empty() {
-            shared.publish(&mut self.retirements);
+            let refused = shared.publish(&mut self.retirements);
+            assert_eq!(refused, 0, "the table refused a retirement of the turn");
             shared.timer.retired.store(true, Relaxed);
         }
         closed
@@ -290,11 +296,16 @@ fn publish_without_wake(shared: &Shared<Clock>, reports: &mut Vec<Report>) {
     let end_us = shared.timer.now_us();
     for report in reports.drain(..) {
         match report {
-            Report::Admitted { entry, admitted_us } => table.admitted(entry, admitted_us),
-            Report::Ended { entry, terminal } => {
-                table.publish(entry, terminal, end_us);
+            Report::Admitted {
+                started,
+                admitted_us,
+            } => table.admitted(started, admitted_us),
+            Report::Ended { started, terminal } => {
+                let _ = table.publish(started, terminal, end_us);
             }
-            Report::Retired { entry } => table.retired(entry),
+            Report::Retired { started } => {
+                table.retired(started);
+            }
         }
     }
 }

@@ -4,6 +4,7 @@
 //!
 //! - ONE OWNER THREAD: the polling thread builds, turns and drops every value that is not `Send`, inside the bring-up call that lends it the transport and the receive view: the release board, the source slots, the driver with its engine client, and the engine's leases, none of which leaves it. The starter and the handles share with it the completion table under its lock, the engine's last counters, and nothing else.
 //! - THE SHELL HOLDS NO REQUEST LOGIC: [`Polling::turn`] moves requests from the table to the driver and terminals back, and the driver decides every outcome. It is generic over the driver's transport, so the cases turn it over the simulated link.
+//! - ONE ANSWER A START, UNDER THE START'S KEY: the table hands each start out with its key, the entry and the entry's generation, and the polling side reports the admission, the terminal and the retirement of that start under that key, each once. The table refuses a report under any other key and a second one, and hands a refused terminal back; the turn adds the count of what the table refused to the shell's, which reads zero while this invariant holds. A cancel reaches the driver only for the start whose key it carries.
 //! - NO LOCK ACROSS A TURN OR A STOP: a turn takes the table's lock for its first section and its last, and calls the driver between them; the stop ends the requests behind the thread's join.
 //! - THE TRANSPORT IS ON LOAN: the driver gets the transport by a mutable borrow, [`OnLoan`], so the port returns to the bring-up's ordered release whatever the driver's construction answers and whatever the driver holds when the runtime stops. The driver has no closing call and needs none: it is dropped, and the body hands the port back.
 //! - A START AWAITS NO SESSION: [`start`] returns once the bring-up lent the transport and the driver stands over it. A stage that refuses returns behind the thread's join, with the release's outcome.
@@ -27,7 +28,7 @@ use super::config::{Config, ConfigError, Valid};
 use super::handle::{Handle, Shell};
 use super::lock::Report;
 use crate::bind::{Mappings, OwnerLock};
-use crate::net::driver::table::Work;
+use crate::net::driver::table::{Started, Work};
 use crate::net::driver::{self, Driver, DriverConfig, DriverError, DriverMemory, OperationId};
 use crate::net::{
     DatagramError, Datagrams, EntropyError, KeyEntry, Outgoing, PacketLease, PacketPool, Received,
@@ -137,6 +138,12 @@ impl Runtime {
     /// The microseconds each stage of the bring-up took, in the start's order.
     pub fn stages(&self) -> &[(bringup::Stage, u64)] {
         &self.times
+    }
+
+    /// The reports the table refused over the polling thread's finished turns.
+    #[cfg(test)]
+    pub(crate) fn refused_reports(&self) -> u64 {
+        self.shell.refused_reports()
     }
 
     /// Stops the runtime: closes admission, so every later `lend`, `get`, `invalidate` and `put` is refused `Stopped`; lets the polling thread leave the bring-up call, whose ordered release runs with the port handed back; joins the thread; and ends each request that has no terminal `Stopped` where the port's stop was proven. Completions stay readable through every handle, and a loan held across the stop stays valid, its put refused.
@@ -578,6 +585,8 @@ pub(crate) enum Plant {
     DeadlineStamped,
     /// The stop ends each put the driver holds `NotStarted`.
     StopNotStarted,
+    /// The polling side reports each terminal and each retirement under the key of an earlier request of its entry.
+    StaleKey,
 }
 
 #[cfg(test)]
@@ -601,8 +610,19 @@ fn stamped(mut terminal: driver::Terminal, deadline_us: u64) -> driver::Terminal
     terminal
 }
 
+/// `started` as its start carried it, or, under the planted defect, the key of the request its entry held before.
+#[cfg(test)]
+fn stale(mut started: Started) -> Started {
+    if planted(Plant::StaleKey) {
+        started.generation -= 1;
+    }
+    started
+}
+
 /// What the polling side holds for one entry of the table: the driver's operation behind the entry's request.
 struct Driven {
+    /// The key the request's start carried, under which this side reports.
+    started: Started,
     id: OperationId,
     /// Whether the admission was published.
     admitted: bool,
@@ -633,7 +653,7 @@ impl Polling {
         }
     }
 
-    /// One turn: takes the table's work under the lock, submits each started request to `driver` and passes each cancel on, turns the driver at the turn's time with the lock released, publishes under the lock what the turn decided, each admission, each terminal and each retirement, and then records the driver's counters. Returns the time the thread waits to at the latest, or `None` once admission is closed.
+    /// One turn: takes the table's work under the lock, submits each started request to `driver` and passes each cancel on, turns the driver at the turn's time with the lock released, publishes under the lock what the turn decided, each admission, each terminal and each retirement under its start's key, and then records the driver's counters with the count of the reports the table refused. Returns the time the thread waits to at the latest, or `None` once admission is closed.
     ///
     /// THE THREAD'S SLEEP HAS A PERIOD OF ITS OWN: the returned time is the earlier of the driver's own returned time and this turn's time plus the thread's period, [`OUTSTANDING_PERIOD_US`] while the driver holds an operation and the idle period while it holds none. The driver's time alone is no bound: it sees no datagram behind a receive that returned none and no buffer the device returned.
     pub(crate) fn turn<'m, D: Datagrams<'m>>(
@@ -651,20 +671,21 @@ impl Polling {
         }
         for work in self.work.drain(..) {
             match work {
-                Work::Start { entry, submit } => {
+                Work::Start { started, submit } => {
                     #[cfg(test)]
                     let asked = (
                         submit.deadline_us,
                         matches!(submit.request, driver::Request::Put { .. }),
                     );
-                    // The table judged the request by the driver's own limits, hands on none at or past its deadline at this turn's time, and frees an entry only behind the retirement this side reports once the driver's operation is gone, so the driver's table of as many entries has room.
+                    // The table judged the request by the driver's own limits, hands on none at or past its deadline at this turn's time, and frees an entry only behind the retirement this side reports once the driver's operation is gone, so the driver's table of as many entries has room. The table takes back a start its driver did not take, and the lock gives this side no call that reaches that return, so a refusal here stays this side's broken invariant.
                     let id = (driver.submit(submit, now_us)).unwrap_or_else(|refused| {
                         panic!(
                             "the driver takes what the table started: {:?}",
                             refused.cause
                         )
                     });
-                    self.driven[entry as usize] = Some(Driven {
+                    self.driven[started.entry as usize] = Some(Driven {
+                        started,
                         id,
                         admitted: false,
                         ended: false,
@@ -672,8 +693,11 @@ impl Polling {
                         asked,
                     });
                 }
-                Work::Cancel { entry } => {
-                    if let Some(driven) = &self.driven[entry as usize] {
+                Work::Cancel { started } => {
+                    // ONE ANSWER A START, UNDER THE START'S KEY: a cancel names the start whose key it carries, and no later request of its entry.
+                    if let Some(driven) = &self.driven[started.entry as usize]
+                        && driven.started == started
+                    {
                         driver.cancel(driven.id);
                     }
                 }
@@ -683,32 +707,38 @@ impl Polling {
         }
         let due_us = driver.turn(now_us);
         let mut outstanding = false;
-        for (entry, slot) in self.driven.iter_mut().enumerate() {
+        for slot in &mut self.driven {
             let Some(driven) = slot else { continue };
-            let entry = entry as u32;
+            let started = driven.started;
+            #[cfg(test)]
+            let started = stale(started);
             if !driven.ended {
                 if !driven.admitted
                     && let Some(admitted_us) = driver.admitted_us(driven.id)
                 {
                     driven.admitted = true;
-                    self.reports.push(Report::Admitted { entry, admitted_us });
+                    self.reports.push(Report::Admitted {
+                        started: driven.started,
+                        admitted_us,
+                    });
                 }
                 if let driver::Taken::Done(terminal) = driver.take(driven.id) {
                     #[cfg(test)]
                     let terminal = stamped(terminal, driven.asked.0);
                     driven.ended = true;
-                    self.reports.push(Report::Ended { entry, terminal });
+                    self.reports.push(Report::Ended { started, terminal });
                 }
             }
             if driven.ended && driver.retired(driven.id) {
-                self.reports.push(Report::Retired { entry });
+                self.reports.push(Report::Retired { started });
                 *slot = None;
             } else {
                 outstanding = true;
             }
         }
-        shell.lock.publish(&mut self.reports);
-        shell.report(driver.counters());
+        // ONE ANSWER A START, UNDER THE START'S KEY: the table refuses none of a turn that reports each start once.
+        let refused = shell.lock.publish(&mut self.reports);
+        shell.report(driver.counters(), refused);
         let period = if outstanding {
             OUTSTANDING_PERIOD_US.min(self.idle_sleep_us)
         } else {
@@ -721,7 +751,7 @@ impl Polling {
     /// The planted stop: publishes `NotStarted` for each put the driver holds with no terminal.
     #[cfg(test)]
     fn end_puts_not_started(&mut self, shell: &Shell, now_us: u64) {
-        for (entry, slot) in self.driven.iter().enumerate() {
+        for slot in &self.driven {
             let Some(driven) = slot else { continue };
             if driven.ended || !driven.asked.1 {
                 continue;
@@ -735,12 +765,11 @@ impl Polling {
                 buffer: Box::default(),
             };
             let terminal = driver::Terminal::of(unasked, driver::Outcome::NotStarted, now_us);
-            self.reports.push(Report::Ended {
-                entry: entry as u32,
-                terminal,
-            });
+            let started = driven.started;
+            self.reports.push(Report::Ended { started, terminal });
         }
-        shell.lock.publish(&mut self.reports);
+        let refused = shell.lock.publish(&mut self.reports);
+        assert_eq!(refused, 0, "the planted stop ends the puts this side holds");
     }
 
     /// The planted start's wait: turns the driver until its first session is active, and gives up behind 2,000 turns. It reads the driver's count of activations, which rests on the premise that the engine takes no CHALLENGE that echoes a CONFIRM; the control runs it with every owner dark, where no activation exists to miss.

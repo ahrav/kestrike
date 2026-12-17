@@ -19,7 +19,7 @@ use super::fault::Fault;
 use super::shared::{
     NUMBER_BYTES, READ_DEPTH, bounded_read, depth, longest_number, spelled, system,
 };
-use crate::json::{self, Object, StrictError, Text, Unnumber, Value};
+use crate::json::{self, Object, StrictError, Text, Unfit, Unnumber, Value};
 use crate::python;
 use crate::text::text;
 
@@ -31,7 +31,7 @@ const STRANGER: &str = "is no row or exclusion of the register";
 const UNLISTED: &str = "the register directory cannot be listed: ";
 
 /// `strict_json` reads `text` as one JSON value whose objects hold each member name once and whose
-/// numbers are finite.
+/// numbers are finite, through [`try_strict_json`].
 ///
 /// # Errors
 ///
@@ -42,12 +42,24 @@ const UNLISTED: &str = "the register directory cannot be listed: ";
 /// reader's own sentence for any other fault and for a reservation the allocator refuses; then a
 /// text that reads and nests deeper than [`READ_DEPTH`] levels.
 pub(super) fn strict_json(text: &str) -> Result<Value, String> {
+    try_strict_json(text).unwrap_or_else(|unfit| Err(unfit.to_string()))
+}
+
+/// `try_strict_json` reads what [`strict_json`] reads, in one parse, and reports a reservation
+/// that the reader's allocator refuses to its caller, apart from a text that is no strict JSON.
+/// The inner result is [`strict_json`]'s for every text whose read finds room.
+///
+/// # Errors
+///
+/// The outer error is the reader's refused reservation, which says nothing of what the text
+/// holds: a caller that reads a failed read as an absent document must pass it on as a fault.
+pub(super) fn try_strict_json(text: &str) -> Result<Result<Value, String>, Unfit> {
     if longest_number(text) > NUMBER_BYTES {
-        return Err(format!(
+        return Ok(Err(format!(
             "it holds a number of more than {NUMBER_BYTES} bytes"
-        ));
+        )));
     }
-    let read = json::try_parse_finite(text).map_err(|unfit| unfit.to_string())?;
+    let read = json::try_parse_finite(text)?;
     let value = read.map_err(|refused| match refused {
         StrictError::Repeated(name, _) => format!(
             "repeats the member {}",
@@ -60,11 +72,13 @@ pub(super) fn strict_json(text: &str) -> Result<Value, String> {
             format!("holds {token}, which is no finite number")
         }
         other => other.to_string(),
-    })?;
-    if depth(text) > READ_DEPTH {
-        return Err(format!("it nests deeper than {READ_DEPTH} levels"));
-    }
-    Ok(value)
+    });
+    Ok(value.and_then(|value| {
+        if depth(text) > READ_DEPTH {
+            return Err(format!("it nests deeper than {READ_DEPTH} levels"));
+        }
+        Ok(value)
+    }))
 }
 
 /// `Files` stores one register directory's JSON objects by file stem. Iteration follows the order
