@@ -310,7 +310,16 @@ fn piece(pipe: &PipeReader, printed: &mut Vec<u8>, wait: Duration) -> Piece {
     match Read::read(&mut &*pipe, &mut block) {
         Ok(0) => Piece::Closed,
         Ok(read) => {
-            printed.extend_from_slice(block.get(..read).expect("a read returns at most its room"));
+            let read = block.get(..read).expect("a read returns at most its room");
+            let wanted = printed.len().saturating_add(read.len());
+            if wanted > printed.capacity() {
+                let grown = printed
+                    .capacity()
+                    .saturating_mul(2)
+                    .clamp(wanted, TRANSCRIPT_BYTES + 1);
+                printed.reserve_exact(grown - printed.len());
+            }
+            printed.extend_from_slice(read);
             Piece::Read
         }
         Err(error)
@@ -1406,6 +1415,11 @@ fn a_transcript_of_exactly_its_bound_is_kept_whole_and_one_byte_more_is_cut() {
             (ran.cut, ran.printed.len()),
             (cut, TRANSCRIPT_BYTES),
             "a command that prints {printed} bytes"
+        );
+        assert!(
+            ran.printed.capacity() <= TRANSCRIPT_BYTES + 1,
+            "a command that prints {printed} bytes leaves a capacity of {}",
+            ran.printed.capacity()
         );
     }
 }
