@@ -634,7 +634,7 @@ pub(crate) fn reusable(lock: &OwnerLock, host: &Host, manifest: &Manifest) -> Re
     if mappings.wc != manifest.wc {
         return Err("the standing binding records another manifest".to_owned());
     }
-    (host.0.check_wc(&manifest.wc)).map_err(|error| format!("{error:?}"))
+    (host.0.check_wc(&manifest.wc)).map_err(|error| format!("{error}"))
 }
 
 pub(crate) fn stale_step(requested_on_kernel: bool, same_volume: bool) -> Binding {
@@ -925,7 +925,7 @@ impl Manifest {
             .map_err(|error| format!("{:?}", error.kind()))?;
         let sha256 = sha256_of(&bytes);
         let text = String::from_utf8(bytes).map_err(|_| "not UTF-8")?;
-        let wc = WcManifest::parse(&text).map_err(|error| format!("{error:?}"))?;
+        let wc = WcManifest::parse(&text).map_err(|error| format!("{error}"))?;
         Ok(Self { wc, sha256 })
     }
 

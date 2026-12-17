@@ -363,8 +363,9 @@ pub(crate) use authority::{
     UNCONFIRMED_PREFIX, authority_directory, named_volatile,
 };
 pub use binder::{
-    BindError, BindRequest, Binder, DeviceState, EniRequest, RELEASE_SCOPE, VfioPosture,
-    mappings_path, prepare_state_dir, private_state_dir,
+    BindError, BindRequest, Binder, DeviceState, EniRequest, PathFault, RELEASE_SCOPE,
+    StateDirFault, StateDirRefusal, VfioPosture, mappings_path, prepare_state_dir,
+    private_state_dir,
 };
 pub(crate) use binder::{Trusted, VFIO, private_canonical_outside_proc};
 pub use eni::{Eni, EniError, NetState, is_eni_id};
@@ -390,4 +391,4 @@ pub(crate) use mappings::{MAPPINGS_NAME, STAGING_SUFFIX, check_record_name, stag
 pub(crate) use mappings::{Unconfirmed, Unsynced};
 pub use metadata::{ENDPOINT, Imds, LIMITS, Limits, Metadata};
 pub(crate) use tool::{Word, raw};
-pub use wc::{WcError, WcManifest, WcModule};
+pub use wc::{KernelMismatch, ModuleLine, WcError, WcManifest, WcModule};

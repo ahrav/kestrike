@@ -14,7 +14,7 @@ use std::fs;
 
 use super::fixture::{CONFIG, Fixture, RELEASE};
 use super::host::Host;
-use super::wc::{WcError, WcManifest, sha256};
+use super::wc::{KernelMismatch, WcError, WcManifest, sha256};
 
 /// The mount table the fixture writes: one line, the root file system, which
 /// covers nothing under `proc`.
@@ -103,7 +103,10 @@ fn a_manifest_that_differs_only_in_kernel_is_refused_kernel() {
         for (name, checked) in checks(&fixture.host, &manifest) {
             assert_eq!(
                 checked,
-                Err(WcError::Kernel),
+                Err(WcError::Kernel(KernelMismatch::Release {
+                    running: RELEASE.into(),
+                    approved: other.into(),
+                })),
                 "{name}: the host runs {RELEASE:?} and the manifest names {other:?}"
             );
         }
@@ -139,7 +142,10 @@ fn a_manifest_naming_an_installed_release_that_is_not_running_is_refused_kernel(
     for (name, checked) in checks(&fixture.host, &manifest) {
         assert_eq!(
             checked,
-            Err(WcError::Kernel),
+            Err(WcError::Kernel(KernelMismatch::Release {
+                running: RELEASE.into(),
+                approved: installed.into(),
+            })),
             "{name}: the host runs {RELEASE:?} and the manifest names the installed {installed:?}"
         );
     }
@@ -163,7 +169,10 @@ fn a_host_that_runs_another_release_is_refused_kernel_for_the_approved_manifest(
     for (name, checked) in checks(&fixture.host, &approved) {
         assert_eq!(
             checked,
-            Err(WcError::Kernel),
+            Err(WcError::Kernel(KernelMismatch::Release {
+                running: running.into(),
+                approved: RELEASE.into(),
+            })),
             "{name}: the host runs {running:?} and the manifest names {RELEASE:?}"
         );
     }
@@ -210,7 +219,10 @@ fn an_unreadable_or_covered_release_is_refused_kernel() {
         }
         stage(&fixture);
         for (name, checked) in checks(&fixture.host, &manifest) {
-            assert_eq!(checked, Err(WcError::Kernel), "{name}: {case}");
+            let unread = KernelMismatch::ReleaseUnread {
+                approved: RELEASE.into(),
+            };
+            assert_eq!(checked, Err(WcError::Kernel(unread)), "{name}: {case}");
         }
     }
 }

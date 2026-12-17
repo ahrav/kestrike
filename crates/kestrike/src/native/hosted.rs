@@ -1425,7 +1425,8 @@ fn private(host: &Host, directory: &Path, trusted: Trusted) -> Result<PathBuf, S
     let mounts = host.proc_mounts();
     let mounts = mounts.map_err(|error| format!("the mount table: {error}"))?;
     let admitted = trusted.canonical_outside_proc(directory, &mounts);
-    admitted.map_err(|entry| {
+    admitted.map_err(|refused| {
+        let entry = refused.path;
         if in_proc(&mounts, &entry) {
             return format!(
                 "{entry:?} is an entry of a proc file system, which names another directory to another process"

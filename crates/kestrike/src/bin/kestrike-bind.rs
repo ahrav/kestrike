@@ -231,7 +231,7 @@ fn main() -> ExitCode {
                 Ok(manifest) => manifest,
                 Err(error) => {
                     eprintln!(
-                        "kestrike-bind: write-combining manifest {}: {error:?}",
+                        "kestrike-bind: write-combining manifest {}: {error}",
                         manifest_path.display()
                     );
                     return ExitCode::FAILURE;

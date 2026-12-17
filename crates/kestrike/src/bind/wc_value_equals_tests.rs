@@ -7,7 +7,7 @@
 
 use std::path::PathBuf;
 
-use super::wc::{WcError, WcManifest, WcModule};
+use super::wc::{ModuleLine, WcError, WcManifest, WcModule};
 
 const KERNEL: &str = "6.8.0-1021-aws";
 const CONFIG: &str = "9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08";
@@ -100,7 +100,7 @@ fn an_equals_sign_in_kernel_config_sha256_or_patch_is_refused_naming_the_field()
 #[test]
 fn an_equals_sign_in_a_module_line_is_refused_as_module() {
     let seen: Vec<_> = (3..6).map(refusals).collect();
-    let want = vec![vec![Err(WcError::Manifest("module")); 3]; 3];
+    let want = vec![vec![Err(WcError::ManifestModule(ModuleLine::Equals)); 3]; 3];
     assert_eq!(seen, want, "a module value containing `=` is refused");
 }
 

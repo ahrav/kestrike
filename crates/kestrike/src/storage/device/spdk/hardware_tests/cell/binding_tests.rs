@@ -763,7 +763,7 @@ const FIXTURE_START: &str = concat!(
 );
 
 /// Each `(category, head_text, start_text)` entry replaces one or more complete lines of `binding.rs` with `start_text` to produce `binding_start.rs`. Entries follow file order. `adapter` covers `bind` API differences; `attach` covers driver attachment and detachment; `verdict` covers block-write verdicts in checkpoint seals, metadata areas, and their tests; `forward` covers the capped driver's single-reach forward and its test; `install` covers the install of a thread's seccomp filter; `fixture` covers the fixture volume built on a given CPU set, whose fixture entry the start commit lacks; `soak` covers the soak items the start commit lacks and the head form's macro; `refusal` covers the macro around the cases that arm the test allocator's refusal; `held` covers the hold on the lines SPDK and DPDK log, which the start form declares as a type with no value, and the owner's SIGTERM guard and banner, which the start form takes from `Serving::start`.
-const REPLACEMENTS: [(&str, &str, &str); 53] = [
+const REPLACEMENTS: [(&str, &str, &str); 55] = [
     (
         ADAPTER,
         "//! Cell commands check the recorded EBS volume against the admitted serial through the owner lock, and name an EBS volume in each resolution and bind request.\n",
@@ -1062,6 +1062,11 @@ const REPLACEMENTS: [(&str, &str, &str); 53] = [
     ),
     (
         ADAPTER,
+        "    (host.0.check_wc(&manifest.wc)).map_err(|error| format!(\"{error}\"))\n",
+        "    (host.0.check_wc(&manifest.wc)).map_err(|error| format!(\"{error:?}\"))\n",
+    ),
+    (
+        ADAPTER,
         "/// format 4 record that `standing` admits or a valid format 3 record. It returns `Err` for every other record.\n",
         "/// format 3 record that `standing` admits. It returns `Err` for every other record.\n",
     ),
@@ -1314,6 +1319,11 @@ const REPLACEMENTS: [(&str, &str, &str); 53] = [
         ADAPTER,
         "/// The measure command's kinds accept a stated serial or a volume ID as a device serial.\npub(crate) fn serial_admitted(serial: &str) -> bool {\n    bind::is_serial(serial) || bind::is_volume_id(serial)\n",
         "/// `serial_admitted` is the volume ID rule: the start form's measure command has the EBS kind alone.\npub(crate) fn serial_admitted(serial: &str) -> bool {\n    bind::is_volume_id(serial)\n",
+    ),
+    (
+        ADAPTER,
+        "        let wc = WcManifest::parse(&text).map_err(|error| format!(\"{error}\"))?;\n",
+        "        let wc = WcManifest::parse(&text).map_err(|error| format!(\"{error:?}\"))?;\n",
     ),
     (
         ADAPTER,

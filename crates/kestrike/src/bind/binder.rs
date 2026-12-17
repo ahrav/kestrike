@@ -187,7 +187,27 @@ impl fmt::Display for BindError {
                  partitions that the check's readings did not show"
             ),
             Self::Identity(error) => write!(f, "identity: {error}"),
-            other => write!(f, "{other:?}"),
+            Self::Lock(error) => write!(f, "Lock({error:?})"),
+            Self::OtherOwner { bdf, state_dir } => {
+                write!(f, "OtherOwner {{ bdf: {bdf:?}, state_dir: {state_dir:?} }}")
+            }
+            Self::RecordChanged { state_dir } => {
+                write!(f, "RecordChanged {{ state_dir: {state_dir:?} }}")
+            }
+            Self::AlreadyBound => f.write_str("AlreadyBound"),
+            Self::Request => f.write_str("Request"),
+            Self::Wc(error) => write!(f, "Wc({error})"),
+            Self::Eni(error) => write!(f, "Eni({error:?})"),
+            Self::Changed => f.write_str("Changed"),
+            Self::Posture => f.write_str("Posture"),
+            Self::Group => f.write_str("Group"),
+            Self::Host => f.write_str("Host"),
+            Self::Mappings(error) => write!(f, "Mappings({error:?})"),
+            Self::NotRecorded(state) => write!(f, "NotRecorded({state:?})"),
+            Self::Network(state) => write!(f, "Network({state:?})"),
+            Self::Unrestored(pair) => write!(f, "Unrestored(({:?}, {:?}))", pair.0, pair.1),
+            Self::VfioInUse => f.write_str("VfioInUse"),
+            Self::VfioGroup(step) => write!(f, "VfioGroup({step:?})"),
         }
     }
 }
@@ -267,7 +287,7 @@ pub fn private_state_dir(state_dir: &Path, owner: u32) -> Result<(), PathBuf> {
 /// as given.
 pub(crate) fn private_canonical(state_dir: &Path, owner: u32) -> Result<PathBuf, PathBuf> {
     let trusted = Trusted::read(owner).map_err(|_| state_dir.to_owned())?;
-    trusted.canonical(state_dir)
+    trusted.canonical(state_dir).map_err(|refused| refused.path)
 }
 
 /// Checks `state_dir` as [`private_canonical`] does and returns its
@@ -280,7 +300,7 @@ pub(crate) fn private_canonical_outside_proc(
     proc_mounts: &[PathBuf],
 ) -> Result<PathBuf, PathBuf> {
     let trusted = Trusted::read(owner).map_err(|_| state_dir.to_owned())?;
-    trusted.canonical_outside_proc(state_dir, proc_mounts)
+    (trusted.canonical_outside_proc(state_dir, proc_mounts)).map_err(|refused| refused.path)
 }
 
 /// The owners the state-directory rule trusts: root and `owner`, each only
@@ -298,7 +318,7 @@ impl Trusted {
     }
 
     /// Each walk reuses the overflow UID that `Trusted::read` captured.
-    pub(crate) fn canonical(self, state_dir: &Path) -> Result<PathBuf, PathBuf> {
+    pub(crate) fn canonical(self, state_dir: &Path) -> Result<PathBuf, Untrusted> {
         canonical_where(state_dir, |component| self.private(component))
     }
 
@@ -309,12 +329,12 @@ impl Trusted {
         self,
         state_dir: &Path,
         proc_mounts: &[PathBuf],
-    ) -> Result<PathBuf, PathBuf> {
+    ) -> Result<PathBuf, Untrusted> {
         canonical_where(state_dir, |component| {
             if component.starts_with("/proc")
                 || proc_mounts.iter().any(|mount| component.starts_with(mount))
             {
-                return Err(component.to_owned());
+                return Err(Untrusted::at(component, PathFault::Proc));
             }
             self.private(component)
         })
@@ -324,25 +344,126 @@ impl Trusted {
     /// file system and metadata checks examine the same object even if the
     /// path changes. `fstatfs` on a symlink's `O_PATH` descriptor reports the
     /// file system of the directory that holds the link.
-    fn private(self, component: &Path) -> Result<fs::Metadata, PathBuf> {
-        fs::OpenOptions::new()
+    fn private(self, component: &Path) -> Result<fs::Metadata, Untrusted> {
+        let refused = |fault| Untrusted::at(component, fault);
+        let held = fs::OpenOptions::new()
             .read(true)
             .custom_flags(libc::O_PATH | libc::O_NOFOLLOW)
             .open(component)
-            .ok()
-            .filter(|held| file_system_type(held.as_fd()).is_ok_and(local_fs::local))
-            .and_then(|held| held.metadata().ok())
-            .filter(|meta| {
-                self.admits(meta.uid())
-                    && (meta.file_type().is_symlink() || meta.mode() & 0o022 == 0)
-            })
-            .ok_or_else(|| component.to_owned())
+            .map_err(|_| refused(PathFault::Unread))?;
+        match file_system_type(held.as_fd()) {
+            Ok(kind) if local_fs::local(kind) => {}
+            Ok(_) => return Err(refused(PathFault::Remote)),
+            Err(_) => return Err(refused(PathFault::Unread)),
+        }
+        let meta = held.metadata().map_err(|_| refused(PathFault::Unread))?;
+        if !self.admits(meta.uid()) {
+            return Err(refused(PathFault::Owner(meta.uid())));
+        }
+        if !meta.file_type().is_symlink() && meta.mode() & 0o022 != 0 {
+            return Err(refused(PathFault::Writable(meta.mode() & 0o7777)));
+        }
+        Ok(meta)
     }
 
     pub(crate) fn admits(self, uid: u32) -> bool {
         uid != self.overflow && (uid == 0 || uid == self.owner)
     }
 }
+
+/// `PathFault` names the check an entry on the way to a state directory
+/// failed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PathFault {
+    /// The walk failed to open the entry, determine its file system type, or
+    /// read its metadata.
+    Unread,
+    /// The entry stands on a remote file system type; the walk requires a
+    /// local one.
+    Remote,
+    /// Carries the entry's UID. The walk rejects the overflow UID and
+    /// otherwise accepts UID 0 or the configured owner UID.
+    Owner(u32),
+    /// The permission bits of an entry that grants its group or others write
+    /// permission.
+    Writable(u32),
+    /// The walk failed to resolve the path's canonical form, the current
+    /// directory or a link's target, or passed more links than the kernel
+    /// follows.
+    Unresolved,
+    /// The entry lies at or below `/proc` or a `proc` mount.
+    Proc,
+}
+
+/// The entry a state-directory walk refused, with the check it failed.
+pub(crate) struct Untrusted {
+    pub(crate) path: PathBuf,
+    pub(crate) fault: PathFault,
+}
+
+impl Untrusted {
+    fn at(path: &Path, fault: PathFault) -> Self {
+        Self {
+            path: path.to_owned(),
+            fault,
+        }
+    }
+}
+
+/// `StateDirFault` says why [`prepare_state_dir`] refused a path.
+#[derive(Debug)]
+pub enum StateDirFault {
+    Untrusted(PathFault),
+    Create(io::Error),
+}
+
+/// The payload of each `io::Error` that [`prepare_state_dir`] returns for a
+/// path it refused. For `Untrusted`, `Display` prints the path and a fixed
+/// ownership, write-permission, and file-system requirement. For `Create`,
+/// it displays the underlying error.
+#[derive(Debug)]
+pub struct StateDirRefusal {
+    path: PathBuf,
+    fault: StateDirFault,
+}
+
+impl StateDirRefusal {
+    pub fn new(path: PathBuf, fault: StateDirFault) -> Self {
+        Self { path, fault }
+    }
+
+    fn error(path: PathBuf, fault: StateDirFault, kind: io::ErrorKind) -> io::Error {
+        io::Error::new(kind, Self::new(path, fault))
+    }
+
+    /// Returns the refusal when `error` directly wraps a `StateDirRefusal`.
+    pub fn of(error: &io::Error) -> Option<&Self> {
+        error.get_ref()?.downcast_ref()
+    }
+
+    pub fn path(&self) -> &Path {
+        &self.path
+    }
+
+    pub fn fault(&self) -> &StateDirFault {
+        &self.fault
+    }
+}
+
+impl fmt::Display for StateDirRefusal {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match &self.fault {
+            StateDirFault::Untrusted(_) => write!(
+                f,
+                "{} must be root's or the owner's, writable by them alone, on a local file system type",
+                self.path.display()
+            ),
+            StateDirFault::Create(error) => write!(f, "{error}"),
+        }
+    }
+}
+
+impl std::error::Error for StateDirRefusal {}
 
 #[cfg(test)]
 thread_local! {
@@ -365,8 +486,9 @@ pub(super) fn file_system_type(held: BorrowedFd<'_>) -> io::Result<local_fs::Mag
 
 fn canonical_where(
     state_dir: &Path,
-    check: impl Fn(&Path) -> Result<fs::Metadata, PathBuf>,
-) -> Result<PathBuf, PathBuf> {
+    check: impl Fn(&Path) -> Result<fs::Metadata, Untrusted>,
+) -> Result<PathBuf, Untrusted> {
+    let unresolved = |path: &Path| Untrusted::at(path, PathFault::Unresolved);
     // In such a path every entry it names is one of its ancestors, each
     // spelled without a trailing separator, so the `O_PATH | O_NOFOLLOW`
     // descriptor that `Trusted::private` opens holds the entry itself,
@@ -386,7 +508,7 @@ fn canonical_where(
     if !linked {
         return Ok(state_dir.to_owned());
     }
-    let canonical = fs::canonicalize(state_dir).map_err(|_| state_dir.to_owned())?;
+    let canonical = fs::canonicalize(state_dir).map_err(|_| unresolved(state_dir))?;
     for component in canonical.ancestors() {
         check(component)?;
     }
@@ -399,7 +521,7 @@ fn canonical_where(
     let mut pending = Vec::new();
     follow(&mut pending, state_dir);
     if state_dir.is_relative() {
-        let start = std::env::current_dir().map_err(|_| state_dir.to_owned())?;
+        let start = std::env::current_dir().map_err(|_| unresolved(state_dir))?;
         follow(&mut pending, &start);
     }
     let mut resolved = PathBuf::from("/");
@@ -417,9 +539,9 @@ fn canonical_where(
                 links += 1;
                 // The kernel follows at most this many links in one resolution.
                 if links > LINKS_FOLLOWED {
-                    return Err(entry);
+                    return Err(unresolved(&entry));
                 }
-                let target = fs::read_link(&entry).map_err(|_| entry.clone())?;
+                let target = fs::read_link(&entry).map_err(|_| unresolved(&entry))?;
                 follow(&mut pending, &target);
             }
             _ => {}
@@ -449,14 +571,13 @@ fn canonical_where(
 pub fn prepare_state_dir(state_dir: &Path, owner: u32) -> io::Result<()> {
     use std::os::unix::fs::DirBuilderExt;
     let trusted = Trusted::read(owner)?;
-    let shared = |component: PathBuf| {
-        io::Error::new(
-            io::ErrorKind::PermissionDenied,
-            format!(
-                "{} must be root's or the owner's, writable by them alone, on a local file system type",
-                component.display()
-            ),
-        )
+    let shared = |refused: Untrusted| {
+        let fault = StateDirFault::Untrusted(refused.fault);
+        StateDirRefusal::error(refused.path, fault, io::ErrorKind::PermissionDenied)
+    };
+    let unmade = |path: &Path, error: io::Error| {
+        let kind = error.kind();
+        StateDirRefusal::error(path.to_owned(), StateDirFault::Create(error), kind)
     };
     let private = |path: &Path| trusted.canonical(path).map(drop).map_err(shared);
     let levels: Vec<&Path> = state_dir
@@ -481,7 +602,8 @@ pub fn prepare_state_dir(state_dir: &Path, owner: u32) -> io::Result<()> {
         fs::DirBuilder::new()
             .recursive(true)
             .mode(0o700)
-            .create(state_dir)?;
+            .create(state_dir)
+            .map_err(|error| unmade(state_dir, error))?;
     }
     for depth in (0..missing).rev() {
         if depth + 1 < missing {
@@ -490,7 +612,7 @@ pub fn prepare_state_dir(state_dir: &Path, owner: u32) -> io::Result<()> {
         match fs::DirBuilder::new().mode(0o700).create(levels[depth]) {
             Ok(()) => {}
             Err(_) if levels[depth].is_dir() => {}
-            Err(error) => return Err(error),
+            Err(error) => return Err(unmade(levels[depth], error)),
         }
     }
     private(state_dir)

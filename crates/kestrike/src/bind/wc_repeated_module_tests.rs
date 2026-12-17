@@ -1,4 +1,5 @@
-//! A manifest that names one module on two `module=` lines is refused with `WcError::Manifest("module")`.
+//! `WcManifest::parse` returns `Err(WcError::ManifestModule(ModuleLine::Repeated(name)))` when two
+//! `module=` lines specify the same `name`.
 //!
 //! Every manifest here starts from one well-formed text of the three kernel fields and one module line. The
 //! refused manifests add a second line for the module name the text already holds; the sibling manifests add a
@@ -6,7 +7,7 @@
 
 use std::path::PathBuf;
 
-use super::wc::{WcError, WcManifest, WcModule};
+use super::wc::{ModuleLine, WcError, WcManifest, WcModule};
 
 /// The three kernel fields and one approved module, `vfio_pci`.
 const GOOD: &str = "kernel=6.8.0-wc\nconfig_sha256=c0ffee\npatch=wc-1\nmodule=vfio_pci:/lib/modules/vfio-pci.ko:aa11:S1\n";
@@ -45,7 +46,12 @@ fn the_manifest_of_one_module_line_parses_to_that_module() {
 #[test]
 fn a_second_line_that_repeats_the_first_is_refused_as_module() {
     let text = format!("{GOOD}module=vfio_pci:/lib/modules/vfio-pci.ko:aa11:S1\n");
-    assert_eq!(WcManifest::parse(&text), Err(WcError::Manifest("module")));
+    assert_eq!(
+        WcManifest::parse(&text),
+        Err(WcError::ManifestModule(ModuleLine::Repeated(
+            "vfio_pci".into()
+        )))
+    );
 }
 
 /// A second line for the same name is refused whatever file, digest and srcversion it gives.
@@ -62,7 +68,12 @@ fn a_second_line_for_the_same_name_with_other_fields_is_refused_as_module() {
     .collect();
     let wrong: Vec<_> = verdicts
         .iter()
-        .filter(|(_, verdict)| *verdict != Err(WcError::Manifest("module")))
+        .filter(|(_, verdict)| {
+            *verdict
+                != Err(WcError::ManifestModule(ModuleLine::Repeated(
+                    "vfio_pci".into(),
+                )))
+        })
         .collect();
     assert!(
         wrong.is_empty(),
@@ -76,11 +87,21 @@ fn a_repeat_is_refused_wherever_its_line_stands() {
     let apart = format!(
         "{GOOD}module=vfio:/lib/modules/vfio.ko:cc33:S3\nmodule=vfio_pci:/opt/other/vfio-pci.ko:bb22:S2\n"
     );
-    assert_eq!(WcManifest::parse(&apart), Err(WcError::Manifest("module")));
+    assert_eq!(
+        WcManifest::parse(&apart),
+        Err(WcError::ManifestModule(ModuleLine::Repeated(
+            "vfio_pci".into()
+        )))
+    );
 
     let ahead = "module=vfio_pci:/lib/modules/vfio-pci.ko:aa11:S1\nmodule=vfio_pci:/opt/other/vfio-pci.ko:bb22:S2\n\
                  kernel=6.8.0-wc\nconfig_sha256=c0ffee\npatch=wc-1\n";
-    assert_eq!(WcManifest::parse(ahead), Err(WcError::Manifest("module")));
+    assert_eq!(
+        WcManifest::parse(ahead),
+        Err(WcError::ManifestModule(ModuleLine::Repeated(
+            "vfio_pci".into()
+        )))
+    );
 
     // The same lines with the second module under its own name parse.
     let named = ahead.replacen("module=vfio_pci:/opt", "module=vfio:/opt", 1);

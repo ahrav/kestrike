@@ -24,7 +24,7 @@ use super::kind::{DeviceKind, DeviceRequest};
 use super::lock::{DeviceLock, OwnerLock};
 use super::mappings::{MAPPINGS_BYTES, Mappings, MappingsError};
 use super::record_step::{RecordStep, SCRIPT, Script};
-use super::wc::WcError;
+use super::wc::{KernelMismatch, WcError};
 
 pub(super) const ALLOWLISTED: VfioPosture = VfioPosture {
     allow_no_iommu: true,
@@ -460,7 +460,12 @@ fn contradictory_postures_groups_used_devices_and_unreadable_state_refuse_before
             // Without a mount table the kernel's release is no evidence,
             // and the write-combining check outranks the in-use check.
             |f| fs::remove_file(f.host.proc.join("thread-self/mountinfo")).unwrap(),
-            |e| matches!(e, BindError::Wc(WcError::Kernel)),
+            |e| {
+                matches!(
+                    e,
+                    BindError::Wc(WcError::Kernel(KernelMismatch::ReleaseUnread { .. }))
+                )
+            },
         ),
         (
             |f| fs::remove_file(f.host.proc.join("swaps")).unwrap(),
@@ -3492,12 +3497,18 @@ fn release_refuses_a_running_kernel_the_record_does_not_approve() {
     let writes = binder.kernel.writes.borrow().len();
     let config = fixture.root.join(format!("boot/config-{RELEASE}"));
     let approved = fs::read_to_string(&config).unwrap();
-    type Edit = (fn(&Fixture), fn(&Fixture), WcError);
+    let digest = super::wc::sha256(approved.as_bytes());
+    type Edit = (fn(&Fixture), fn(&Fixture), fn(&str) -> WcError);
     let edits: [Edit; 5] = [
         (
             |f| fs::remove_file(f.root.join(format!("boot/config-{RELEASE}"))).unwrap(),
             |_| {},
-            WcError::Kernel,
+            |digest| {
+                WcError::Kernel(KernelMismatch::ConfigUnread {
+                    release: RELEASE.into(),
+                    approved: digest.into(),
+                })
+            },
         ),
         (
             |f| {
@@ -3510,27 +3521,39 @@ fn release_refuses_a_running_kernel_the_record_does_not_approve() {
                 fs::remove_file(&class).unwrap();
                 fs::create_dir(&class).unwrap();
             },
-            WcError::Interface("iommu"),
+            |_| WcError::Interface("iommu"),
         ),
         (
             |f| f.file("proc/sys/kernel/osrelease", "6.1.0-other\n"),
             |f| f.file("proc/sys/kernel/osrelease", &format!("{RELEASE}\n")),
-            WcError::Kernel,
+            |_| {
+                WcError::Kernel(KernelMismatch::Release {
+                    running: "6.1.0-other".into(),
+                    approved: RELEASE.into(),
+                })
+            },
         ),
         (
             |f| f.file(&format!("boot/config-{RELEASE}"), "CONFIG_IOMMUFD=y\n"),
             |_| {},
-            WcError::Kernel,
+            |digest| {
+                WcError::Kernel(KernelMismatch::Digest {
+                    release: RELEASE.into(),
+                    computed: super::wc::sha256(b"CONFIG_IOMMUFD=y\n"),
+                    approved: digest.into(),
+                })
+            },
         ),
         (
             |f| f.file("sys/module/vfio_pci/srcversion", "0000\n"),
             |f| f.file("sys/module/vfio_pci/srcversion", &format!("{SRCVERSION}\n")),
-            WcError::Loaded("vfio_pci".into()),
+            |_| WcError::Loaded("vfio_pci".into()),
         ),
     ];
     for (edit, undo, expected) in edits {
         edit(&fixture);
         let refused = binder.release(&[]);
+        let expected = expected(&digest);
         assert!(
             matches!(&refused, Err(BindError::Wc(error)) if *error == expected),
             "{refused:?}"
@@ -6367,4 +6390,88 @@ fn release_refuses_a_guarded_eni_its_restore_finds_on_a_third_driver() {
         mappings_path(&fixture.state_dir()).exists(),
         "the record stays for a retry"
     );
+}
+
+#[test]
+fn each_refusal_prints_its_first_line_from_its_name() {
+    let state = DeviceState {
+        bdf: BDF.to_owned(),
+        driver: Some("nvme".to_owned()),
+        driver_override: None,
+    };
+    let kernel = KernelMismatch::Release {
+        running: "6.1.0-other".to_owned(),
+        approved: RELEASE.to_owned(),
+    };
+    let state_line =
+        format!("DeviceState {{ bdf: \"{BDF}\", driver: Some(\"nvme\"), driver_override: None }}");
+    let cases: Vec<(BindError, String)> = vec![
+        (
+            BindError::Lock(io::ErrorKind::WouldBlock.into()),
+            "Lock(Kind(WouldBlock))".to_owned(),
+        ),
+        (
+            BindError::OtherOwner {
+                bdf: BDF.to_owned(),
+                state_dir: "/run/other".into(),
+            },
+            format!("OtherOwner {{ bdf: \"{BDF}\", state_dir: \"/run/other\" }}"),
+        ),
+        (
+            BindError::RecordChanged {
+                state_dir: "/run/other".into(),
+            },
+            "RecordChanged { state_dir: \"/run/other\" }".to_owned(),
+        ),
+        (BindError::AlreadyBound, "AlreadyBound".to_owned()),
+        (BindError::Request, "Request".to_owned()),
+        (
+            BindError::Wc(WcError::Kernel(kernel)),
+            "Wc(Kernel)".to_owned(),
+        ),
+        (
+            BindError::Wc(WcError::Loaded("vfio_pci".to_owned())),
+            "Wc(Loaded(\"vfio_pci\"))".to_owned(),
+        ),
+        (
+            BindError::Identity(IdentityError::NotFound),
+            "identity: not-found".to_owned(),
+        ),
+        (
+            BindError::Eni(EniError::NextHop(Ipv4Addr::new(10, 0, 0, 1))),
+            "Eni(NextHop(10.0.0.1))".to_owned(),
+        ),
+        (BindError::Changed, "Changed".to_owned()),
+        (BindError::Posture, "Posture".to_owned()),
+        (BindError::Group, "Group".to_owned()),
+        (BindError::Host, "Host".to_owned()),
+        (
+            BindError::Mappings(MappingsError::Io(io::ErrorKind::NotFound.into())),
+            "Mappings(Io(Kind(NotFound)))".to_owned(),
+        ),
+        (
+            BindError::Mappings(MappingsError::Format("state directory")),
+            "Mappings(Format(\"state directory\"))".to_owned(),
+        ),
+        (
+            BindError::NotRecorded(state.clone()),
+            format!("NotRecorded({state_line})"),
+        ),
+        (
+            BindError::Network(state.clone()),
+            format!("Network({state_line})"),
+        ),
+        (
+            BindError::Unrestored(Box::new((BindError::Changed, BindError::Host))),
+            "Unrestored((Changed, Host))".to_owned(),
+        ),
+        (BindError::VfioInUse, "VfioInUse".to_owned()),
+        (
+            BindError::VfioGroup("node"),
+            "VfioGroup(\"node\")".to_owned(),
+        ),
+    ];
+    for (error, line) in cases {
+        assert_eq!(error.to_string(), line, "{error:?}");
+    }
 }

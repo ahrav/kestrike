@@ -2,7 +2,8 @@
 //!
 //! The manifest at `path` is read and parsed through one descriptor opened with `O_NOFOLLOW`, so the bytes
 //! parsed are the bytes of the file whose owner and mode were checked. A path whose final component is a
-//! symbolic link is therefore refused as `Manifest("file")`, whatever the link names.
+//! symbolic link makes `WcManifest::read` return `WcError::ManifestFile` at open time regardless of the
+//! link's target.
 //!
 //! Each test writes the well-formed manifest of a fixture host to a regular file, gives the file a
 //! mode, and names it three ways: by its own path, by a symbolic link with an absolute target and by a
@@ -99,7 +100,10 @@ fn answers_at(mode: u32) -> Answers {
 
 /// The refusal of a path whose final component is a symbolic link.
 fn refused_as_a_link() -> Result<WcManifest, WcError> {
-    Err(WcError::Manifest("file"))
+    Err(WcError::ManifestFile {
+        step: "open",
+        kind: std::io::Error::from_raw_os_error(libc::ELOOP).kind(),
+    })
 }
 
 /// A manifest of mode 0o644 answers by its own path for its owner: refused as `owner` when the test's
