@@ -1852,6 +1852,105 @@ fn a_held_directory_of_another_mode_or_with_an_owner_file_is_refused_by_the_stat
     assert_eq!(held_admitted(state.path(), owner), Ok(()));
 }
 
+/// An external hard link can pass path checks while sharing a device and inode with `CAPTURE_SAMPLES` or its `.tmp` entry. `aliased` reports the matching input or fio variable and preserves the directory entries and file contents.
+#[test]
+fn an_input_or_fio_that_is_a_capture_samples_entry_by_device_and_inode_is_refused() {
+    use super::characterize::aliased;
+    use super::measure::colliding_input;
+    let (state, outside) = (Dir::new(), Dir::new());
+    let own = |name: &str| {
+        let path = outside.path().join(name);
+        std::fs::write(&path, format!("the operator's {name}\n")).unwrap();
+        path
+    };
+    let given = Inputs {
+        state: state.path().to_owned(),
+        wc_manifest: own("wc-manifest"),
+        workload: own("workload.json"),
+        tools: own("tools"),
+        top: own("top"),
+        ..characterizing(outside.path())
+    };
+    let fio = own("fio");
+    std::fs::set_permissions(&fio, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let unset = |_: &str| None;
+    let held = state.path();
+    let by_path = || {
+        let held_inputs = Inputs {
+            state: held.join("."),
+            ..given.clone()
+        };
+        let name =
+            reserved_input(&unset, &held_inputs).or_else(|| colliding_input(&unset, &held_inputs));
+        match name {
+            Some(name) => Err(name.to_owned()),
+            None => fio_placed(&held_inputs.state, &fio),
+        }
+    };
+    assert_eq!(aliased(&unset, &given, held, &fio), Ok(()), "no entry");
+    let names = [CAPTURE_SAMPLES.to_owned(), format!("{CAPTURE_SAMPLES}.tmp")];
+    for name in &names {
+        std::fs::write(held.join(name), "an earlier run's\n").unwrap();
+    }
+    assert_eq!(
+        aliased(&unset, &given, held, &fio),
+        Ok(()),
+        "other files at both names"
+    );
+    let rows: [(&str, &Path); 3] = [
+        ("KESTRIKE_CELL_WORKLOAD", &given.workload),
+        ("KESTRIKE_CELL_TOP", &given.top),
+        ("KESTRIKE_CELL_FIO", &fio),
+    ];
+    let mut refusals = 0;
+    for name in &names {
+        let entry = held.join(name);
+        for (variable, input) in rows {
+            let bytes = std::fs::read(input).unwrap();
+            std::fs::remove_file(&entry).unwrap();
+            std::fs::hard_link(input, &entry).unwrap();
+            let before = entries(held);
+            assert_eq!(by_path(), Ok(()), "premise: the checks by path: {name}");
+            assert_eq!(
+                aliased(&unset, &given, held, &fio),
+                Err(variable.to_owned()),
+                "{name}"
+            );
+            assert_eq!(entries(held), before, "the entries stay: {name}");
+            assert_eq!(std::fs::read(&entry).unwrap(), bytes, "the entry: {name}");
+            assert_eq!(std::fs::read(input).unwrap(), bytes, "the input: {name}");
+            refusals += 1;
+        }
+        std::fs::remove_file(&entry).unwrap();
+        std::fs::write(&entry, "an earlier run's\n").unwrap();
+    }
+    assert_eq!(refusals, 6, "both names, and each variable by its own");
+
+    let missing = Inputs {
+        workload: outside.path().join("no-file"),
+        ..given.clone()
+    };
+    let no_fio = outside.path().join("no-fio");
+    assert_eq!(
+        aliased(&unset, &missing, held, &no_fio),
+        Ok(()),
+        "nothing at the paths"
+    );
+    let looped = outside.path().join("looped");
+    std::os::unix::fs::symlink("looped", &looped).unwrap();
+    assert_eq!(
+        aliased(&unset, &given, held, &looped),
+        Err("KESTRIKE_CELL_FIO".to_owned()),
+        "a program that cannot be read"
+    );
+    let unread = given.workload.join("below-a-file");
+    assert_eq!(
+        aliased(&unset, &given, &unread, &fio),
+        Err("KESTRIKE_CELL_STATE".to_owned()),
+        "a name that cannot be read"
+    );
+}
+
 /// The directory a run holds carries no claim of a run of the cell: with an identity record in it, and neither a mappings record nor an owner file, which is what a measure or a start of the cell leaves between its probe and its bind, the directory is refused by the state's variable, and the record stands as it stood. A link that leads nowhere at the record's name is refused as well, and a directory with no entry there is admitted.
 #[test]
 fn a_held_directory_that_a_run_of_the_cell_claimed_is_refused_by_the_state_s_variable() {
@@ -2066,7 +2165,7 @@ fn a_guarded_directory_that_the_rule_refuses_gets_no_lock_file() {
     assert_eq!(named(state.path()), [PathBuf::from("bind.lock")]);
 }
 
-/// The driver's admission holds each of its refusals once and in this order, ahead of the run: the signals, the step gate, the shared input check, the class, the names of the measure case's capture samples, the form of fio's variable, the limit's floor, the sums, the second read of the workload and its sealed copy, the caller, the kind, the state directory's creation, the read of fio's file under the limit, the guard, the owner lock and their one directory, the held directory's rule, the shared inputs and fio's program against the held directory, the cell's probe, the volume's span and the node. The driver gives the usage text for a refusal of the admission and of the mark, and hands the run the lock, the timed jobs' length and the host's load.
+/// The driver's admission holds each of its refusals once and in this order, ahead of the run: the signals, the step gate, the shared input check, the class, the names of the measure case's capture samples, the form of fio's variable, the limit's floor, the sums, the second read of the workload and its sealed copy, the caller, the kind, the state directory's creation, the read of fio's file under the limit, the guard, the owner lock and their one directory, the held directory's rule, the shared inputs and fio's program against the held directory by their paths and then by device and inode, the cell's probe, the volume's span and the node. The driver gives the usage text for a refusal of the admission and of the mark, and hands the run the lock, the timed jobs' length and the host's load.
 #[test]
 fn the_admission_holds_each_refusal_once_and_in_its_order() {
     let source = include_str!("characterize.rs");
@@ -2094,6 +2193,7 @@ fn the_admission_holds_each_refusal_once_and_in_its_order() {
         "held_admitted(&binding::held_state(&lock), 0)?;",
         "reserved_input(var, &held_inputs).or_else(|| colliding_input(var, &held_inputs));",
         "fio_placed(&held_inputs.state, &fio)?;",
+        "aliased(var, &inputs, &binding::held_state(&lock), &fio)?;",
         "device(&inputs.base(), &binder, &lock)",
         "volume_admitted((device.step, device.size), inputs.bytes)?;",
         "node_of(&host, (&device.serial, &device.namespace), &node_opened)?;",

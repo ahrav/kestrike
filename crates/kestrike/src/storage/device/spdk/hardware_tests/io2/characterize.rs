@@ -25,8 +25,8 @@ use super::super::cell::tools::{
 };
 use super::admission::admitted;
 use super::measure::{
-    AdmittedDir, GUARDED_ELSEWHERE, colliding_input, load, reread, reserved, reserved_input,
-    stepped,
+    AdmittedDir, GUARDED_ELSEWHERE, aliased_input, colliding_input, load, reread, reserved,
+    reserved_input, stepped,
 };
 use super::relay::{CAPTURED, SUFFIX, clipped, renamed};
 use super::tenure::identity;
@@ -321,6 +321,27 @@ pub(super) fn fio_placed(state: &Path, path: &Path) -> Result<(), String> {
     match collides(&named, path).unwrap_or(true) || reserved(state, path) {
         true => Err(Reader::name("FIO")),
         false => Ok(()),
+    }
+}
+
+/// `aliased` checks shared inputs first, then `fio`, against reserved entries present in `held` at lookup time. [`aliased_input`] compares both the input path and its resolved target by device and inode. The reserved names include the capture samples and their staging file, which a later measure run removes. A missing input passes; on a match or other input lookup error, `aliased` returns the input's variable (`FIO` for `fio`).
+pub(super) fn aliased(
+    var: &dyn Fn(&str) -> Option<OsString>,
+    inputs: &Inputs,
+    held: &Path,
+    fio: &Path,
+) -> Result<(), String> {
+    if let Some(name) = aliased_input(var, inputs, held) {
+        return Err(name.to_owned());
+    }
+    let placed = Inputs {
+        workload: fio.to_owned(),
+        ..inputs.clone()
+    };
+    match aliased_input(var, &placed, held) {
+        None => Ok(()),
+        Some("KESTRIKE_CELL_WORKLOAD") => Err(Reader::name("FIO")),
+        Some(name) => Err(name.to_owned()),
     }
 }
 
@@ -1124,6 +1145,8 @@ fn admission(var: &dyn Fn(&str) -> Option<OsString>) -> Result<Admission, String
         return Err(name.to_owned());
     }
     fio_placed(&held_inputs.state, &fio)?;
+    // After the checks by path, `aliased` compares the shared inputs and fio's program by device and inode under the owner lock, which catches a hard link of a reserved entry in the held directory.
+    aliased(var, &inputs, &binding::held_state(&lock), &fio)?;
     // The cell's own probe reads the volume under the lock: its node, its serial and what the state directory records of a binding.
     let device = device(&inputs.base(), &binder, &lock)
         .map_err(|why| format!("KESTRIKE_CELL_DEVICE: {why}"))?;

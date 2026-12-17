@@ -523,7 +523,7 @@ pub(super) fn colliding_input(
     given(targets.as_ref(), inputs).iter().find_map(taken)
 }
 
-/// The variable of the first input that is, by its device and inode numbers, the entry at a name the run retires or stages in `held`, the held form of the admitted directory: the record's, the samples' and the capture samples' names, each also with the suffix `.tmp` of its staging file. The two checks by path ([`reserved_input`], [`colliding_input`]) compare spellings, so an input that reaches such an entry by another spelling passes both, and the retirement would then remove it as an earlier run's output. Here an input is read where its path leads and at the path itself, and each entry at its name with no link followed, so an input reached through a second mount of the state directory or by a name the directory folds onto the entry's is refused, and so is a hard link of the entry, which is a safe refusal. A run makes the comparison under the admission's lock, ahead of the retirement, so it reads the entries the retirement is about to remove; an entry that takes a name behind the comparison is not seen by it. An input with nothing at its path has no numbers and passes, as another file does; an input that cannot be read for another reason is held as taken, and a name that cannot be read refuses the run by the state's variable. The targets path is read from `var`, as [`reserved_input`] reads it.
+/// `aliased_input` returns the variable of the first input whose path entry or resolved target matches a reserved directory entry in `held` by device and inode. The reserved names are `record::RECORD`, `SAMPLES`, `CAPTURE_SAMPLES` and `record::IDENTITY`, each also with the suffix `.tmp`. The comparison uses the reserved entry's own metadata, so it catches hard links, alternate mounts, and case-folded names that the checks by path ([`reserved_input`], [`colliding_input`]) pass. The `.tmp` entries stage outputs, except that `record::IDENTITY`'s `.tmp` entry is the cell's claim mark. The run reads the entries under the owner lock twice: inside the admission's probe ([`probing`]), before the cell's admission removes a claim mark, and again before the retirement. A missing input passes; other input lookup errors return the input variable. An error other than absence in reading a reserved entry returns the state variable. The targets path is read from `var`, as [`reserved_input`] reads it.
 pub(super) fn aliased_input(
     var: &dyn Fn(&str) -> Option<std::ffi::OsString>,
     inputs: &Inputs,
@@ -533,7 +533,7 @@ pub(super) fn aliased_input(
     use std::os::unix::fs::MetadataExt;
     let numbers = |entry: &std::fs::Metadata| (entry.dev(), entry.ino());
     let mut named = Vec::new();
-    for name in [record::RECORD, SAMPLES, CAPTURE_SAMPLES] {
+    for name in [record::RECORD, SAMPLES, CAPTURE_SAMPLES, record::IDENTITY] {
         for entry in [held.join(name), held.join(format!("{name}.tmp"))] {
             match std::fs::symlink_metadata(entry) {
                 Ok(entry) => named.push(numbers(&entry)),
@@ -571,19 +571,22 @@ pub(super) fn held_input(
     reserved_input(var, &held).or_else(|| colliding_input(var, &held))
 }
 
-/// `probe`, the read of a run's device, with the run's inputs held against the directory the admission's owner lock holds ahead of it ([`held_input`]). The cell's admission runs its probe under the owner lock and ahead of every change it makes in the directory: the stale claim mark it removes and the identity it claims. So an input at one of the run's names in the locked directory refuses the run here, with the device unread and the directory as it stood but for the lock file that the admission's acquisition of its owner lock, by the directory's name and ahead of the probe, can have made there, where a check behind the admission would find a claim mark's name already removed. The refused input's variable is kept in `refused`, since the cell's admission words a probe's refusal as the device's.
+/// `probing` wraps `probe`, the read of a run's device, in the checks of the run's inputs against the locked directory: by path ([`held_input`]) and then by device and inode ([`aliased_input`]). The cell's admission runs its probe under the owner lock before it removes a stale claim mark or claims the identity, so both checks read the directory while a claim mark still stands, and an input they refuse ends the run with the device unread. Lock acquisition itself can create the lock file. `refused` keeps the input's variable because the cell's admission attributes a probe's failure to the device.
 pub(super) fn probing<'p>(
     var: &'p dyn Fn(&str) -> Option<std::ffi::OsString>,
     inputs: &'p Inputs,
     refused: &'p std::cell::Cell<Option<&'static str>>,
     probe: impl FnOnce(&OwnerLock) -> Result<Device, String> + 'p,
 ) -> impl FnOnce(&OwnerLock) -> Result<Device, String> + 'p {
-    move |lock| match held_input(var, inputs, lock) {
-        Some(name) => {
-            refused.set(Some(name));
-            Err(name.to_owned())
+    move |lock| {
+        let by_numbers = || aliased_input(var, inputs, &binding::held_state(lock));
+        match held_input(var, inputs, lock).or_else(by_numbers) {
+            Some(name) => {
+                refused.set(Some(name));
+                Err(name.to_owned())
+            }
+            None => probe(lock),
         }
-        None => probe(lock),
     }
 }
 

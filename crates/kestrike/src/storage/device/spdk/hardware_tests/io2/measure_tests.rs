@@ -1125,6 +1125,96 @@ fn an_input_that_is_the_entry_at_a_name_the_run_retires_or_stages_is_refused_by_
     );
 }
 
+/// An external hard link can pass path checks while sharing a device and inode with the claim mark or identity record. Under the owner lock, `probing` uses `aliased_input` to identify the input variable and reject admission before the device read, preserving the mark entry and input bytes.
+#[test]
+fn an_input_that_is_the_claim_mark_s_entry_by_device_and_inode_is_refused_inside_the_probe() {
+    use super::super::cell::record::IDENTITY;
+    use super::measure::aliased_input;
+    let (state, clear, outside) = (Dir::new(), Dir::new(), Dir::new());
+    let input = outside.path().join("workload.json");
+    std::fs::write(&input, "an operator's input\n").unwrap();
+    let free = inputs(state.path(), false);
+    let given = Inputs {
+        workload: input.clone(),
+        ..free.clone()
+    };
+    let by_path = || reserved_input(&unset, &given).or_else(|| colliding_input(&unset, &given));
+    let held = state.path();
+    let read = Cell::new(0u32);
+    let device = |_: &OwnerLock| {
+        read.set(read.get() + 1);
+        Ok(probed(&free))
+    };
+
+    let unreserved = Inputs {
+        state: clear.path().to_owned(),
+        ..given.clone()
+    };
+    let refused = Cell::new(None);
+    let probe = probing(&unset, &unreserved, &refused, device);
+    let entry = admitted_held(&unreserved.base(), owner(clear.path()), probe);
+    assert!(entry.is_ok(), "{:?}", entry.err());
+    assert_eq!(
+        (refused.get(), read.get()),
+        (None, 1),
+        "an unreserved input"
+    );
+    drop(entry);
+
+    let mark = format!("{IDENTITY}.tmp");
+    for name in [IDENTITY, mark.as_str()] {
+        let entry = held.join(name);
+        std::fs::write(&entry, "a cut claim's\n").unwrap();
+        assert_eq!(aliased_input(&unset, &given, held), None, "a file: {name}");
+        std::fs::remove_file(&entry).unwrap();
+        std::fs::hard_link(&input, &entry).unwrap();
+        assert_eq!(by_path(), None, "premise: both checks by path pass: {name}");
+        assert_eq!(
+            aliased_input(&unset, &given, held),
+            Some("KESTRIKE_CELL_WORKLOAD"),
+            "{name}"
+        );
+        std::fs::remove_file(&entry).unwrap();
+    }
+
+    let marked = held.join(&mark);
+    std::fs::hard_link(&input, &marked).unwrap();
+    let before = entries(held);
+    let refused = Cell::new(None);
+    let probe = probing(&unset, &given, &refused, device);
+    let entry = admitted_held(&given.base(), owner(held), probe);
+    assert!(entry.is_err(), "the admission is refused at its probe");
+    assert_eq!(refused.get(), Some("KESTRIKE_CELL_WORKLOAD"));
+    assert_eq!(read.get(), 1, "the device is not read again");
+    for kept in [&marked, &input] {
+        let bytes = std::fs::read_to_string(kept).unwrap();
+        assert_eq!(bytes, "an operator's input\n", "{}", kept.display());
+    }
+    let names = |all: &[Entry]| -> Vec<PathBuf> {
+        all.iter()
+            .map(|(name, ..)| name.clone())
+            .filter(|name| !name.to_string_lossy().contains("lock"))
+            .collect()
+    };
+    let after = entries(held);
+    assert_eq!(names(&after), names(&before), "no entry made or removed");
+
+    let source = include_str!("measure.rs");
+    let wrapped = source.split("\npub(super) fn probing<").nth(1);
+    let wrapped = wrapped.expect("the probe").split("\n}\n").next().unwrap();
+    let steps = [
+        "let by_numbers = || aliased_input(var, inputs, &binding::held_state(lock));",
+        "match held_input(var, inputs, lock).or_else(by_numbers) {",
+        "None => probe(lock),",
+    ];
+    for step in steps {
+        assert_eq!(wrapped.matches(step).count(), 1, "{step}");
+    }
+    let places = steps.map(|step| wrapped.find(step).expect(step));
+    assert!(places.is_sorted(), "{places:?}");
+    assert_eq!(wrapped.matches("probe(lock)").count(), 1, "one read");
+}
+
 /// An admitted run removes the capture samples an earlier run left, and leaves an entry at the name that is no regular file where it stands, refusing the run by the name.
 #[test]
 fn an_earlier_run_s_capture_samples_are_removed_and_another_entry_at_the_name_refuses() {
