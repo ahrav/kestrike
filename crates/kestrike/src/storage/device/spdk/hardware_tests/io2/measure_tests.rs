@@ -1548,6 +1548,22 @@ fn pinned_now(admitted: &AdmittedDir) -> Option<super::measure::Outputs> {
     super::measure::Outputs::under(&lock)
 }
 
+fn lifecycle_once_free(dir: &Path) -> std::io::Result<std::fs::File> {
+    use super::super::cell::commands::lifecycle;
+    let asked = std::time::Instant::now();
+    loop {
+        match lifecycle(dir) {
+            Err(error)
+                if error.kind() == std::io::ErrorKind::WouldBlock
+                    && asked.elapsed() < std::time::Duration::from_secs(10) =>
+            {
+                std::thread::sleep(std::time::Duration::from_millis(1));
+            }
+            taken => return taken,
+        }
+    }
+}
+
 /// Behind a tenure that released its lock, the run takes the owner lock again through the open descriptor of the directory it was admitted in, and keeps it only where the state directory's name still leads to that directory: another private directory at the name, which a lock by the name would take, gets no lock taken and no entry made in it, and the run is handed no lock. A directory made at the name behind the removal of the admitted one is refused the same way: the open directory keeps the admitted one's numbers from passing to it.
 #[test]
 fn the_sealing_lock_is_taken_again_only_in_the_admitted_directory() {
@@ -1872,6 +1888,126 @@ fn the_driver_pins_its_three_names_behind_the_retirement_and_holds_each_final_lo
     assert_eq!(seal.matches(".then_some(lock)").count(), 1);
 }
 
+#[test]
+fn a_start_between_the_tenure_s_close_and_the_release_is_refused_as_busy() {
+    use super::super::cell::commands::lifecycle;
+    use super::measure::{released_in, unwound};
+    let state = Dir::new();
+    let inputs = inputs(state.path(), false);
+    let (base, user) = (inputs.base(), owner(state.path()));
+    let entry = entered(&base, user, |_| Ok(probed(&inputs)));
+    let (guard, Admission { device, lock, .. }) = entry.expect("the run's entry");
+    let (binding, _) = Record::sample().standing(Check::Current).unwrap();
+    let reused = Device {
+        step: Binding::Reuse,
+        bound: Some(binding.clone()),
+        ..probed(&inputs)
+    };
+    // At tenure close, the guard still holds the lifecycle lock through release and hand-back.
+    drop(lock);
+    let adopted = Cell::new(0u32);
+    let start = |cycle: fn(&Path) -> std::io::Result<std::fs::File>| {
+        let cycle = cycle(state.path()).map_err(|error| error.kind())?;
+        let lock = acquired_once_free(state.path()).map_err(|error| error.kind())?;
+        adopted.set(adopted.get() + 1);
+        Ok::<_, std::io::ErrorKind>((cycle, lock))
+    };
+    let binder = Releasing {
+        state: state.path().to_owned(),
+        asked: Cell::new(0),
+    };
+    let held = (&binder as &dyn Steps, guard.identity());
+    let asked = Err("the binder's release was asked".to_owned());
+    let busy = Err(std::io::ErrorKind::WouldBlock);
+
+    let ahead = start(lifecycle).map(drop);
+    let released = released_in(&device.serial, Some(&binding), held, u64::MAX);
+    let between = start(lifecycle).map(drop);
+    let handed = unwound(&reused, Standing::Unrestored, held, u64::MAX);
+    let under = (adopted.get(), binder.asked.get());
+    guard.cycle_freed();
+    let behind = start(lifecycle_once_free).map(drop);
+    assert_eq!(ahead, busy, "between the tenure's close and the release");
+    assert_eq!(between, busy, "ahead of the hand-back");
+    assert_eq!(under, (0, 2), "both ran with no binding adopted");
+    assert_eq!((released, handed), (asked.clone(), asked));
+    assert_eq!(behind, Ok(()), "behind the release and the hand-back");
+    assert_eq!(adopted.get(), 1);
+}
+
+#[test]
+fn a_run_is_refused_as_busy_where_another_command_holds_the_lifecycle_lock_first() {
+    use super::super::cell::commands::lifecycle;
+    use super::measure::BUSY;
+    let state = Dir::new();
+    let inputs = inputs(state.path(), false);
+    let (base, user) = (inputs.base(), owner(state.path()));
+    let probes = Cell::new(0);
+    let probe = |_: &OwnerLock| {
+        probes.set(probes.get() + 1);
+        Ok(probed(&inputs))
+    };
+    let taken = || {
+        lifecycle(state.path())
+            .map(drop)
+            .map_err(|error| error.kind())
+    };
+    let busy = Err(std::io::ErrorKind::WouldBlock);
+    let refusal = format!("KESTRIKE_CELL_STATE: {BUSY}");
+
+    let other = lifecycle(state.path()).expect("another command's lifecycle lock");
+    let before = entries(state.path());
+    let refused = entered(&base, user, probe).map(|_| ());
+    assert_eq!(refused, Err(refusal.clone()));
+    assert_eq!(probes.get(), 0, "no owner lock taken and no device read");
+    assert_eq!(entries(state.path()), before, "no owner lock file is made");
+    drop(other);
+
+    let asked = std::time::Instant::now();
+    let mut entry = entered(&base, user, probe);
+    while entry.as_ref().is_err_and(|held| *held == refusal)
+        && asked.elapsed() < std::time::Duration::from_secs(10)
+    {
+        entry = entered(&base, user, probe);
+    }
+    let (guard, Admission { lock, .. }) = entry.expect("behind the other command's end");
+    assert_eq!(probes.get(), 1, "premise: the admission calls its probe");
+    assert_eq!(taken(), busy, "under the admission's owner lock");
+    drop(lock);
+    assert_eq!(taken(), busy, "with no owner lock held");
+    guard.cycle_freed();
+    let freed = lifecycle_once_free(state.path()).map(drop);
+    assert!(freed.is_ok(), "freed with the guard still held");
+}
+
+#[test]
+fn the_driver_holds_the_lifecycle_lock_from_ahead_of_its_admission_to_its_release_or_hand_back() {
+    let source = include_str!("measure.rs");
+    let entry = "AdmittedDir::at(&base.state)?\n        .alone()?\n        .admitting(base, owner, probe)\n}";
+    assert_eq!(source.matches(entry).count(), 1, "ahead of the admission");
+    let through = "let cycle = lifecycle(&self.held()).map_err(";
+    assert_eq!(source.matches(through).count(), 1, "the guarded directory");
+    assert_eq!(source.matches(".alone()").count(), 1);
+
+    let driver = source.split("\nfn measured(").nth(1).expect("the driver");
+    let driver = driver.split("\n}\n").next().unwrap();
+    let freed =
+        "Err((why, standing)) => unbound(why, standing),\n    };\n    admitted.cycle_freed();";
+    assert_eq!(driver.matches(freed).count(), 1, "behind both arms");
+    assert_eq!(driver.matches("cycle_freed(").count(), 1);
+    let at = |text: &str| driver.find(text).expect("a step of the driver");
+    let steps = [
+        at("= entered("),
+        at("bind(&device, "),
+        at("tenured("),
+        at("released_in(&device.serial, "),
+        at("=> unbound(why, standing),"),
+        at("admitted.cycle_freed();"),
+        at("resealed(&inputs.state, "),
+    ];
+    assert!(steps.is_sorted(), "{steps:?}");
+}
+
 /// Under the lock taken again, the seal is refused where another run wrote in the admitted directory while this run held no owner lock. A run that retired an earlier run's files has published under none of their names, so an entry at the record's, the samples' or the capture samples' name, or a mappings record, is another's. For each of the four the lock is not handed over, the entry stays as it stands, and the lock is free behind the refusal: a reseal of a run whose retirement was refused, with the three names pinned behind the other's write as the case's helper pins them at its call, is held to the entries as pinned and not to the names' absence, and takes the lock at once. In the driver such a run's pin is the one of its admission, so an entry written since refuses its seal as well, which the cases of the pin hold. The clean directory seals as before.
 #[test]
 fn the_seal_is_refused_where_another_run_s_files_stand_under_the_lock_taken_again() {
@@ -1919,7 +2055,11 @@ fn a_second_run_is_refused_by_the_guard_with_no_owner_lock_taken() {
     };
     // An attempt that another case's child process holds off for a moment, by its copy of a descriptor this case released, is made again.
     let free = |entry: &Result<(AdmittedDir, Admission), String>| match entry {
-        Err(held) => held != HELD_BY_A_RUN && !held.contains("the owner lock"),
+        Err(held) => {
+            held != HELD_BY_A_RUN
+                && !held.contains("the owner lock")
+                && !held.ends_with(super::measure::BUSY)
+        }
         Ok(_) => true,
     };
     let first = entered(&base, user, probe);
@@ -2180,7 +2320,9 @@ fn an_unsynced_admission_with_no_identity_record_of_the_run_ends_with_exit_1_and
     let before = entries(state.path());
     let kept = || {
         let mut kept = entries(state.path());
-        kept.retain(|(name, ..)| name != Path::new("bind.lock"));
+        kept.retain(|(name, ..)| {
+            name != Path::new("bind.lock") && name != Path::new("cell-lifecycle.lock")
+        });
         kept
     };
 
@@ -2401,7 +2543,9 @@ fn the_driver_reaches_the_cell_s_admission_through_the_guard_and_the_holds_alone
     );
     assert_eq!(calls(".admitting("), 1);
     assert_eq!(
-        calls("AdmittedDir::at(&base.state)?.admitting(base, owner, probe)\n}"),
+        calls(
+            "AdmittedDir::at(&base.state)?\n        .alone()?\n        .admitting(base, owner, probe)\n}"
+        ),
         1
     );
     let driver = source.split("\nfn measured(").nth(1).expect("the driver");

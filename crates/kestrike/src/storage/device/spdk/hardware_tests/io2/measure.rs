@@ -686,8 +686,12 @@ pub(super) fn admitted_held_by(
 pub(crate) const HELD_BY_A_RUN: &str =
     "KESTRIKE_CELL_STATE: another run of this entry holds the state directory";
 
-/// The directory a run was admitted in, held open from ahead of its admission to its end. While it lives, the directory's device and inode numbers cannot pass to another directory, so the numbers it reads hold the locks the run compares with them to that directory: the admission's lock, the tenure's lock and the sealing lock taken again behind a tenure, a directory removed and made again at the name among the others. The bind takes the binder's lock by the path the admission's lock resolved, which the cell's bind checks under that lock, and is not compared. The release and the hand-back of an unfinished bind go by that path as well, and are started only where it still leads to this directory ([`released_in`]). It also holds the run's guard, an exclusive lock on the open directory that no owner lock of the bind takes. A run takes the guard ahead of its admission, so a second run of this entry in that directory is refused while the first lives with no owner lock taken by it: the first run's own attempts at the owner lock never find it held by a run the guard refuses, and no run of this entry seals over the files of another run of this entry admitted behind it. The guard excludes runs of this entry alone: the cell's own measure and its other commands take the owner lock by the state directory's name and never the guard, so one of them that runs where this run holds no owner lock writes the names this run seals. A run that retired those names at its admission then publishes nothing under the lock it ends with ([`publishing`]), and the seal behind a lock taken again is refused for a mappings record as well ([`resealed`]). Every run pins the entries at those names under its admission's lock, also where its retirement failed or was refused, and seals only where each still stands as pinned ([`Outputs`]).
-pub(crate) struct AdmittedDir(std::fs::File);
+/// A run reports `BUSY` when another command holds the state directory's lifecycle lock.
+pub(crate) const BUSY: &str =
+    "another start, fill, check, stop or measure of this state directory runs";
+
+/// The directory a run was admitted in, held open from ahead of its admission to its end. While it lives, the directory's device and inode numbers cannot pass to another directory, so the numbers it reads hold the locks the run compares with them to that directory: the admission's lock, the tenure's lock and the sealing lock taken again behind a tenure, a directory removed and made again at the name among the others. The bind takes the binder's lock by the path the admission's lock resolved, which the cell's bind checks under that lock, and is not compared. The release and the hand-back of an unfinished bind go by that path as well, and are started only where it still leads to this directory ([`released_in`]). It also holds the run's guard, an exclusive lock on the open directory that no owner lock of the bind takes. A run takes the guard ahead of its admission, so a second run of this entry in that directory is refused while the first lives with no owner lock taken by it: the first run's own attempts at the owner lock never find it held by a run the guard refuses, and no run of this entry seals over the files of another run of this entry admitted behind it. The guard excludes runs of this entry alone: the cell's own measure and its other commands take the owner lock by the state directory's name and never the guard, so one of them that runs where this run holds no owner lock writes the names this run seals. A run that retired those names at its admission then publishes nothing under the lock it ends with ([`publishing`]), and the seal behind a lock taken again is refused for a mappings record as well ([`resealed`]). Every run pins the entries at those names under its admission's lock, also where its retirement failed or was refused, and seals only where each still stands as pinned ([`Outputs`]). Beside the guard this value holds the cell's lifecycle lock, taken through the open directory ahead of the admission ([`alone`](Self::alone)): a start, fill, check or measure of the cell in this directory ends as busy, and a stop waits for the lock up to its own limit, until the run frees the lock behind its release or its hand-back ([`cycle_freed`](Self::cycle_freed)), so the binding a run can still release is adopted by no such command.
+pub(crate) struct AdmittedDir(std::fs::File, std::cell::Cell<Option<std::fs::File>>);
 
 impl AdmittedDir {
     /// Opens the directory at `state` by its name, as a directory and with no link followed at the name, and takes the run's guard on it. The directory is the one the name leads to at this call: [`admitting`](Self::admitting) holds the admission's lock to it.
@@ -700,7 +704,7 @@ impl AdmittedDir {
             .open(state);
         let held = opened.map_err(unread)?;
         match held.try_lock() {
-            Ok(()) => Ok(Self(held)),
+            Ok(()) => Ok(Self(held, std::cell::Cell::new(None))),
             Err(std::fs::TryLockError::WouldBlock) => Err(HELD_BY_A_RUN.to_owned()),
             Err(std::fs::TryLockError::Error(error)) => Err(unread(error)),
         }
@@ -722,6 +726,24 @@ impl AdmittedDir {
     /// The open descriptor of the directory, lent for a read of the directory's numbers from the descriptor itself: `stand::tenured` takes it so and holds the tenure's lock to those numbers, with the borrow keeping the descriptor open through its comparisons. The run's guard is a lock on this descriptor, so a borrower reads through it and does nothing else with it.
     fn descriptor(&self) -> &std::fs::File {
         &self.0
+    }
+
+    /// `alone` acquires the cell's lifecycle lock before the admission's owner lock and holds the lifecycle lock until [`cycle_freed`](Self::cycle_freed). If another command holds the lifecycle lock, `alone` returns [`BUSY`] as an error.
+    pub(super) fn alone(self) -> Result<Self, String> {
+        use super::super::cell::commands::lifecycle;
+        use std::io::ErrorKind::WouldBlock;
+        let stated = |why: String| format!("KESTRIKE_CELL_STATE: {why}");
+        let cycle = lifecycle(&self.held()).map_err(|error| match error.kind() {
+            WouldBlock => stated(BUSY.to_owned()),
+            kind => stated(format!("the lifecycle lock: {kind:?}")),
+        })?;
+        self.1.set(Some(cycle));
+        Ok(self)
+    }
+
+    /// `cycle_freed` releases the lifecycle lock that [`alone`](Self::alone) took; the run's guard stays held. A run calls it once its release or its hand-back has returned.
+    pub(super) fn cycle_freed(&self) {
+        drop(self.1.take());
     }
 
     /// The cell's admission under this guard, held to the directory its lock holds ([`admitted_held`]) and to the guarded directory: the run is refused with [`GUARDED_ELSEWHERE`] unless the admission's lock holds the directory the guard was taken on, by that directory's numbers. The guard was taken by the state directory's name and the lock is taken by the name again, and the two can differ. The lock is compared inside the admission's probe, ahead of `probe` itself: the cell's admission runs its probe under the owner lock and ahead of every change it makes in the directory, so under a lock on another directory the device is not read, no input is checked and no identity is claimed there. Where another directory took the name between the guard and the admission, only the lock file `bind.lock`, which the cell's acquisition of its lock by the name creates, can still stay in that directory. The lock is compared once more behind the admission, so an admission that returned without a call of its probe is refused as well.
@@ -759,13 +781,15 @@ impl AdmittedDir {
 pub(crate) const GUARDED_ELSEWHERE: &str =
     "KESTRIKE_CELL_STATE: the owner lock holds another directory than the run's guard";
 
-/// A run's entry into its state directory: the run's guard on the directory at the state path of `base`, taken ahead of the admission, and then the cell's admission under that guard ([`AdmittedDir::admitting`]). A run the guard refuses takes no owner lock, probes no device and writes nothing, so it leaves each attempt of the run that holds the guard at the owner lock as it would be with no second run.
+/// A run's entry into its state directory: the run's guard on the directory at the state path of `base`, taken ahead of the admission, then the cell's lifecycle lock through the guarded directory ([`AdmittedDir::alone`]), and then the cell's admission under both ([`AdmittedDir::admitting`]). A run the guard refuses takes no owner lock, probes no device and writes nothing, so it leaves each attempt of the run that holds the guard at the owner lock as it would be with no second run. A run that finds the lifecycle lock held ends with [`BUSY`], with no owner lock taken and no device probed.
 pub(super) fn entered(
     base: &Base,
     owner: u32,
     probe: impl FnOnce(&OwnerLock) -> Result<Device, String>,
 ) -> Result<(AdmittedDir, Admission), String> {
-    AdmittedDir::at(&base.state)?.admitting(base, owner, probe)
+    AdmittedDir::at(&base.state)?
+        .alone()?
+        .admitting(base, owner, probe)
 }
 
 /// The owner lock of the directory the run was admitted in, taken again behind a tenure that released its own. The lock is taken through the admitted directory's own descriptor, by the held form of `admitted` ([`AdmittedDir::held`]), and not by the state directory's name: the lock file is made and the lock taken in the admitted directory, whatever stands at the name, so no other directory has a lock taken or a lock file made in it. The name `state` is then held to that directory by its numbers before the lock is returned, with no link followed at the name, and so is the lock's own directory: where the name leads to another directory or to none, or the numbers of `admitted` cannot be read, the lock is released and the run seals nothing, as a run that cannot take the lock does.
@@ -1506,6 +1530,7 @@ fn measured(var: &dyn Fn(&str) -> Option<std::ffi::OsString>) -> i32 {
         }
         Err((why, standing)) => unbound(why, standing),
     };
+    admitted.cycle_freed();
     (provenance.teardown, provenance.unstopped) = (teardown, unstopped);
     // The run seals only in the directory it was admitted in. A lock in custody is the tenure's own, which the tenure held to that directory at its bind; a tenure with every stop proven released its lock, so the lock is taken again through the admitted directory's descriptor, where the name still leads there and no other run wrote a retired name or a mappings record in between.
     let custody =
