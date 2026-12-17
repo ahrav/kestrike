@@ -383,6 +383,16 @@ impl Fleet<'_> {
         }
     }
 
+    /// Forgets the exit noted for the child of `member`'s supervisor for cell `at`: the end of a process a kill
+    /// drops carries no label.
+    fn unlabel(&self, member: usize, at: usize) {
+        let mut supervisors = self.supervisors.borrow_mut();
+        let child = supervisors.get_mut(&(member, at));
+        if let Some(child) = child.and_then(|of| of.child.as_mut()) {
+            child.exit = None;
+        }
+    }
+
     /// Notes the exit of the incarnation of `member`'s process for cell `at` that returned `incarnation`
     /// ([`Fleet::note_exit`]): the exit of one that ended, and `Rerun::Records` for one whose role read failed. An
     /// incarnation that acquired a tenure or that waits runs on.
@@ -594,12 +604,17 @@ impl Fleet<'_> {
         };
         assert!(!self.rising_at(at), "a kill inside cell {at}'s bring-up");
         let t = self.detector_now() + self.agent_phase(member);
-        let last = self.serving_status(&serving, (at, member), t, false);
+        let mut last = self.serving_status(&serving, (at, member), t, false);
+        // The final status is an ordinary status of its run and carries the exit label that run's start
+        // carried; the label pass of the agent's turn does not read it.
+        last.ended = self.behind(member, at, last.incarnation);
         self.cells[at].close(&serving, true);
         drop(serving);
         self.cells[at].lost_at = Some(self.round);
         // The kill is a crash episode of the run, as a host's crash is one for the volume and settle judgments.
         self.crashes += 1;
+        // A kill's end carries no label, whatever exit an earlier period of the process noted.
+        self.unlabel(member, at);
         self.end_child(member, at, Some(Box::new(last)));
         self.open_loss(live, vec![at], super::hosts::Ends::Hosts)?;
         self.restarts.push_back(at);
