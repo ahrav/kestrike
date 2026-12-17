@@ -639,6 +639,7 @@ impl Fresh {
             recorded: volume.recorded_pairs(),
             ended: volume.ended_attach_pairs().copied().collect(),
             attach: volume.pinned_attach(self.holder.host, own),
+            layout: volume.layout,
         };
         Ok((Acquired::new(activated), confirmed))
     }

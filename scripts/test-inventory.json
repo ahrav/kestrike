@@ -273,8 +273,10 @@
   "miri_sweep": {
     "seeds": 64,
     "tests": [
+      "storage::weak_memory_tests::miri_weak_memory_attach_verdict_carries_the_bound_layout",
       "storage::weak_memory_tests::miri_weak_memory_attachment_verdict_carries_the_pair",
       "storage::weak_memory_tests::miri_weak_memory_credit_return_and_scan_keep_credit_visible",
+      "storage::weak_memory_tests::miri_weak_memory_one_of_two_racing_publications_binds_every_word",
       "storage::weak_memory_tests::miri_weak_memory_publication_keeps_visible_candidate_initialized",
       "storage::weak_memory_tests::miri_weak_memory_seqlock_accepts_only_coherent_copies"
     ]

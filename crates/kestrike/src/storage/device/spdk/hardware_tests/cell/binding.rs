@@ -221,6 +221,21 @@ pub(crate) fn area(
     Area::new(profile, units, facts.block_write)
 }
 
+/// The authority a cold open attaches under, which carries `layout` to the attach in a tree whose attach binds a layout.
+pub(crate) fn cold_authority(
+    authority: crate::storage::ServingAuthority,
+    layout: crate::failover::records::Layout,
+) -> crate::storage::ServingAuthority {
+    authority.laid_out(layout)
+}
+
+/// One try at the capture mutex for a membership change, with a poisoned mutex settled.
+pub(crate) fn membership(
+    storage: &Storage<TestPlatform>,
+) -> Result<MutexGuard<'_, crate::storage::recovery::Capture>, crate::storage::GateError> {
+    storage.pool().capture_membership_guard()
+}
+
 mod verdict_tests {
     use super::super::ops::{Op, Outcome};
     use super::super::owner::{CellRig, Opened, Storages, stop};

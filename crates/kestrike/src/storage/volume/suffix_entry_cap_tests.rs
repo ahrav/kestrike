@@ -290,9 +290,16 @@ fn invalidated(storage: &Storage<TestPlatform>, n: u8) -> bool {
 }
 
 fn fresh_records() -> Shared {
+    records_naming(None)
+}
+
+/// A store whose shard record is of the first tenure's session and names `named`, beside a volume record under
+/// [`layout`].
+pub(super) fn records_naming(named: Option<NamedCheckpoint>) -> Shared {
     restart_tests::store(
         ShardRecord {
             standby: Some(c_host()),
+            checkpoint: named,
             ..restart_tests::shard_record(4)
         },
         VolumeRecord {
@@ -319,15 +326,34 @@ pub(super) struct First {
     second: u8,
 }
 
-/// The returned keys are every key whose fill the tenure acknowledged and that no invalidation removed.
-pub(super) fn first_tenure(before: u8, plan: First) -> (Shared, Media, Vec<u8>) {
-    let storage = storage(1);
-    let buffers = arena_with(4, 9);
-    let medium = media(MEDIA);
+/// A cold first tenure after its first Publish, with its volume attached: the tenure's device, its store, the
+/// client and the set its Publish went through, the committed record, which names the checkpoint, the tenure's
+/// target and session, and the keys it acknowledged.
+pub(super) struct Published<'s, 'a> {
+    pub(super) dev: Device<'s, 'a>,
+    pub(super) records: Shared,
+    pub(super) host: Client<Shared, crate::storage::store::sim::MemLog>,
+    pub(super) possible: PossiblyNamed,
+    pub(super) committed: Read<ShardRecord>,
+    pub(super) own: Own,
+    pub(super) session: u64,
+    pub(super) kept: Vec<u8>,
+}
+
+/// The cold first tenure of session `(3, 3)` on `storage` over `medium`, attached under an authority that carries
+/// [`layout`], which the attach binds. It acknowledges fills of keys `1..=before`, starts a capture pass,
+/// acknowledges `unrecorded` more fills while the pass is in flight, whose unrecorded insertions release the pass,
+/// and publishes the pass, or its replacement, as its first checkpoint under [`layout`].
+pub(super) fn first_publish<'s, 'a>(
+    storage: &'s Storage<TestPlatform>,
+    buffers: &'a crate::storage::device::BufferArena<TestPlatform>,
+    medium: &Media,
+    (before, unrecorded): (u8, u8),
+) -> Published<'s, 'a> {
     let session = session_at(3, 3).get();
-    let authority = ServingAuthority::fixture_under(session_at(3, 3));
+    let authority = ServingAuthority::fixture_under(session_at(3, 3)).laid_out(layout());
     let (mut volume, control) =
-        attach_under(&storage, &buffers, &medium, authority).expect("premise: the cold attach");
+        attach_under(storage, buffers, medium, authority).expect("premise: the cold attach");
     bootstrap(&mut volume, &control);
     let mut dev = Device { volume, control };
     assert_eq!(
@@ -351,22 +377,22 @@ pub(super) fn first_tenure(before: u8, plan: First) -> (Shared, Media, Vec<u8>) 
     let mut kept = Vec::new();
     for n in 1..=before {
         assert!(
-            acknowledged(&storage, &mut dev, n),
+            acknowledged(storage, &mut dev, n),
             "premise: the fill of key {n} before the checkpoint is acknowledged"
         );
         kept.push(n);
     }
-    let counter = start_pass(&storage);
-    for n in before + 1..=before + plan.unrecorded {
+    let counter = start_pass(storage);
+    for n in before + 1..=before + unrecorded {
         assert!(
-            acknowledged(&storage, &mut dev, n),
+            acknowledged(storage, &mut dev, n),
             "premise: the fill of key {n} while the capture pass is in flight is acknowledged"
         );
         kept.push(n);
     }
-    let counter = replaced(&storage, counter);
+    let counter = replaced(storage, counter);
     let committed = publish_pass(
-        &storage,
+        storage,
         &mut dev,
         (&mut host, &mut possible),
         (&read, own, None),
@@ -376,6 +402,33 @@ pub(super) fn first_tenure(before: u8, plan: First) -> (Shared, Media, Vec<u8>) 
         committed.value().checkpoint.is_some(),
         "premise: the record names the checkpoint"
     );
+    Published {
+        dev,
+        records,
+        host,
+        possible,
+        committed,
+        own,
+        session,
+        kept,
+    }
+}
+
+/// The returned keys are every key whose fill the tenure acknowledged and that no invalidation removed.
+pub(super) fn first_tenure(before: u8, plan: First) -> (Shared, Media, Vec<u8>) {
+    let storage = storage(1);
+    let buffers = arena_with(4, 9);
+    let medium = media(MEDIA);
+    let Published {
+        mut dev,
+        records,
+        mut host,
+        mut possible,
+        committed,
+        own,
+        session,
+        mut kept,
+    } = first_publish(&storage, &buffers, &medium, (before, plan.unrecorded));
     let (read, opened) = open_suffix(
         &mut host,
         &mut possible,
@@ -851,7 +904,7 @@ fn a_fill_past_the_entry_cap_during_the_first_pass_leaves_no_pass_that_omits_it(
     let storage = storage(1);
     let buffers = arena_with(4, 9);
     let medium = media(MEDIA);
-    let authority = ServingAuthority::fixture_under(session_at(3, 3));
+    let authority = ServingAuthority::fixture_under(session_at(3, 3)).laid_out(layout());
     let (mut volume, control) =
         attach_under(&storage, &buffers, &medium, authority).expect("premise: the cold attach");
     bootstrap(&mut volume, &control);
@@ -890,7 +943,7 @@ fn a_replacement_pass_refuses_fills_until_the_suffix_opens_and_publishes() {
     let buffers = arena_with(4, 9);
     let medium = media(MEDIA);
     let session = session_at(3, 3).get();
-    let authority = ServingAuthority::fixture_under(session_at(3, 3));
+    let authority = ServingAuthority::fixture_under(session_at(3, 3)).laid_out(layout());
     let (mut volume, control) =
         attach_under(&storage, &buffers, &medium, authority).expect("premise: the cold attach");
     bootstrap(&mut volume, &control);
@@ -1269,7 +1322,7 @@ fn wide_first_tenure(keys: &Keys, tail: Tail) -> (Shared, Media, usize) {
     let buffers = arena_with(4, 9);
     let medium = media(MEDIA);
     let session = session_at(3, 3).get();
-    let authority = ServingAuthority::fixture_under(session_at(3, 3));
+    let authority = ServingAuthority::fixture_under(session_at(3, 3)).laid_out(layout());
     let (mut volume, control) =
         attach_under(&storage, &buffers, &medium, authority).expect("premise: the cold attach");
     bootstrap(&mut volume, &control);
@@ -1486,7 +1539,7 @@ fn two_extent_tenure() -> Rows {
     let buffers = arena_with(4, 9);
     let medium = media(MEDIA);
     let session = session_at(3, 3).get();
-    let authority = ServingAuthority::fixture_under(session_at(3, 3));
+    let authority = ServingAuthority::fixture_under(session_at(3, 3)).laid_out(layout());
     let (mut volume, control) =
         attach_under(&storage, &buffers, &medium, authority).expect("premise: the cold attach");
     bootstrap(&mut volume, &control);
@@ -1682,7 +1735,7 @@ fn placement_behind_a_close(plant: bool) -> Placement {
     use std::sync::atomic::Ordering;
     let storage = super::super::sim_tests::sequence_storage();
     let buffers = arena_with(4, 9);
-    let mut dev = super::super::sim_tests::cold(&storage, &buffers);
+    let mut dev = super::super::sim_tests::cold_under(&storage, &buffers, layout());
     let medium = dev.control.shared_media();
     let session = dev.volume.tenure_session();
     let records = fresh_records();

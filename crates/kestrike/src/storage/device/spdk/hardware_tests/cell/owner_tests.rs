@@ -5380,7 +5380,7 @@ fn a_pending_operation_reads_error_on_a_tenure_whose_suffix_log_is_open() {
     );
     let layout = shape().layout().unwrap();
     let opened_log = {
-        let mut capture = storage.pool().capture_membership_lock().unwrap();
+        let mut capture = super::binding::membership(storage).unwrap();
         capture.suffix.open(identity, (limits, &layout), suffix, 0)
     };
     assert!(opened_log, "the suffix log opened");
@@ -5668,7 +5668,7 @@ fn a_settling_under_a_busy_capture_lock_leaves_its_operations_pending() {
     let classes = shape().classes;
     let mut ops = Local::new(&mut rig, &mut tenure, SEED, &classes).unwrap();
     assert_eq!(ops.start(0, request(Op::Invalidate, KEYS + 1)), None);
-    let held = storage.pool().capture_membership_lock().unwrap();
+    let held = super::binding::membership(storage).unwrap();
     let mut ended = Vec::new();
     for _ in 0..4 {
         ops.step(&mut ended);
