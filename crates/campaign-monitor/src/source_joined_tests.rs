@@ -180,7 +180,7 @@ struct Transcript {
 /// and returns the transcript cut at the bound. The parent kills and reaps
 /// a command still running at `deadline`. The parent's read end is
 /// nonblocking, so a read after a poll that reports the pipe readable
-/// returns at once. After the command exits, the
+/// returns without waiting for data. After the command exits, the
 /// parent reads the bytes the pipe already holds and stops at the first
 /// poll that finds none, so a process the command started that keeps the
 /// pipe open adds no wait.
