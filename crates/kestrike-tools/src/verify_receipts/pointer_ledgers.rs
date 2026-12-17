@@ -62,6 +62,11 @@ pub(super) struct Ledger {
     pub path: String,
     pub kind: Kind,
     pub doc: Value,
+    /// Whether the path enters the list of ledgers with this change: the run reads the list,
+    /// a base stands, and the base's list does not name the path. No run that reads the list
+    /// read the file the base holds there, so the comparison against the base takes none of
+    /// that file's entries as standing and each entry of the ledger enters.
+    pub enters: bool,
 }
 
 /// `refusal` is a refusal whose record is `record` and whose reason opens with `ledger`: in its
@@ -255,12 +260,14 @@ fn named(bytes: &[u8]) -> impl Iterator<Item = &str> {
 /// It refuses a list that is no regular file or that [`lines`] cannot read, and reads no ledger
 /// from it. With a base it refuses each path the base's list names that the head's list lacks,
 /// so that a listed ledger leaves the list by no change the admission passes; the base's list is
-/// held by each path that [`named`] reads of it, whatever the form of its other lines.
+/// held by each path that [`named`] reads of it, whatever the form of its other lines. Beside
+/// each path it tells whether the path enters the list, as [`Ledger::enters`] reads it: a base
+/// stands, and its list does not name the path.
 fn listed(
     tree: &Tree,
     base: Option<&Side>,
     refusals: &mut Vec<Refusal>,
-) -> Result<Vec<String>, Fault> {
+) -> Result<Vec<(String, bool)>, Fault> {
     let read = match tree.side.file(LIST)? {
         Some(bytes) => lines(&bytes),
         None if tree.holds(LIST) => Err("it is no regular file of the tree".into()),
@@ -278,13 +285,17 @@ fn listed(
         None => None,
     };
     let listed: HashSet<&str> = head.iter().map(String::as_str).collect();
+    let mut stood = HashSet::new();
     for path in named(before.as_deref().unwrap_or_default()) {
+        stood.insert(path);
         if !listed.contains(path) {
             let reason = format!("the base's list names {path} and the head's does not");
             refusals.push(refused(LISTED, LIST, &reason));
         }
     }
-    Ok(head)
+    let enters = |path: &String| base.is_some() && !stood.contains(path.as_str());
+    let entering: Vec<bool> = head.iter().map(enters).collect();
+    Ok(head.into_iter().zip(entering).collect())
 }
 
 /// `read` decides the set of ledgers and reads each at the head: the paths of `named`, the
@@ -292,7 +303,8 @@ fn listed(
 /// lacks is refused as a deleted ledger where `base` holds a ledger there by its kind, whatever
 /// the form of its entries, as a listed path that
 /// is missing where the list names it, and as an argument otherwise, as is a value that is no
-/// UTF-8. It returns the ledgers read and adds the refusals of reading them to `refusals`.
+/// UTF-8. It returns the ledgers read and adds the refusals of reading them to `refusals`. A
+/// ledger the command names enters no list, so the base's file at its path is its baseline.
 ///
 /// # Errors
 ///
@@ -312,7 +324,7 @@ pub(super) fn read(
     };
     for path in named {
         match path.to_str() {
-            Some(path) if plain(path) => paths.push(path.to_owned()),
+            Some(path) if plain(path) => paths.push((path.to_owned(), false)),
             Some(path) => {
                 let reason = format!("--ledger names it, and it {NO_PATH}");
                 refusals.push(refused(ARGUMENT, path, &reason));
@@ -321,9 +333,9 @@ pub(super) fn read(
         }
     }
     let mut taken = HashSet::new();
-    paths.retain(|path| taken.insert(path.clone()));
+    paths.retain(|(path, _)| taken.insert(path.clone()));
     let mut ledgers = Vec::new();
-    for path in paths {
+    for (path, enters) in paths {
         let found = tree.side.file(&path)?;
         let deleted = match base {
             Some(base) if found.is_none() => shaped(base, &path)?.is_some(),
@@ -335,7 +347,13 @@ pub(super) fn read(
         };
         let (code, reason) = match read {
             Some(Ok((kind, doc))) => {
-                ledgers.push(Ledger { path, kind, doc });
+                let ledger = Ledger {
+                    path,
+                    kind,
+                    doc,
+                    enters,
+                };
+                ledgers.push(ledger);
                 continue;
             }
             Some(Err(reason)) => (FILE, reason),

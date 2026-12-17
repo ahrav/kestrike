@@ -158,18 +158,19 @@ fn kept(
 
 /// `entered` refuses each row, and each lane-backed property, that the base lacks and the head
 /// holds under another status than the low one. A property with no link is the formal
-/// validator's.
+/// validator's. Of a ledger that enters the list, the refusal says that the base's list does
+/// not name it, where the base may hold the entry in a file no run read.
 fn entered(then: &Value, ledger: &Ledger, refusals: &mut Vec<Refusal>) {
     let (kind, word) = (ledger.kind, ledger.kind.word());
+    let lead = match ledger.enters {
+        true => format!("the base's list does not name this ledger, so the {word} enters with it"),
+        false => format!("the base holds no such {word}"),
+    };
     for (id, new) in entries(&ledger.doc, kind.member()) {
         let judged = kind == Kind::Verification || linked(new).is_some();
         let enters = olds(then, kind.member(), id).next().is_none();
         if judged && enters && status(new) != Some(low(kind)) {
-            let reason = format!(
-                "the base holds no such {word}, and it enters as {}, not {}",
-                read(new),
-                low(kind)
-            );
+            let reason = format!("{lead}, and it enters as {}, not {}", read(new), low(kind));
             refusals.push(ledger.refused(CHANGE, id, &reason));
         }
     }
@@ -332,14 +333,21 @@ fn thawed(
 /// base that holds no ledger at the ledger's path holds no entry, so each entry enters. A base
 /// that holds a ledger of the other kind there is refused where an entry of it stands under a
 /// credit, since the head's file holds no entry of that kind; the refusal names each such id
-/// once, and one with a control character in its escaped form.
+/// once, and one with a control character in its escaped form. A ledger that enters the list
+/// ([`Ledger::enters`]) is held to no file of the base: the base's list did not name it, so no
+/// run that reads the list held its entries to this rule, and a credit that such a file holds
+/// is none the head keeps. Each of its entries enters, as into a ledger the base lacks.
 pub(super) fn judgment(
     tree: &Registered,
     base: &Registered,
     ledger: &Ledger,
     refusals: &mut Vec<Refusal>,
 ) -> Result<Rise, Fault> {
-    let then = match shaped(&base.side, &ledger.path)? {
+    let stood = match ledger.enters {
+        true => None,
+        false => shaped(&base.side, &ledger.path)?,
+    };
+    let then = match stood {
         Some((kind, then)) if kind == ledger.kind => Some(then),
         Some((kind, then)) => {
             let mut named: Vec<String> = Vec::new();

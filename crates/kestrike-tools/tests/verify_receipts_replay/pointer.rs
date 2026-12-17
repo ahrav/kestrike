@@ -1927,6 +1927,23 @@ const CASES: &[Case] = &[
     Case { name: "an open row over a record that names a case the lane declares and the Quint runner does not list",
         falsifier: "a row under no credit is refused for a case of its record that the Quint runner does not list",
         head: &[UNLISTED_CASE], ..ON_E },
+    Case { name: "a list that comes to name a ledger whose file the base holds with a credited row",
+        falsifier: "PT4: a ledger lands outside the list with a credited row, a later change lists it, and the credit stands as one the base holds",
+        base: &[ROW_CREDITED], head: &[&[Write(LIST, "verification/e/ledger.json\n")]], args: BASE, read: &[E],
+        refused: &[("ledger-change", ROW, "the base's list does not name this ledger, so the row enters with it, and it enters as credited, not open$")], ..GOOD },
+    Case { name: "a list that comes to name a formal ledger whose file the base holds with a held property",
+        falsifier: "PT4: a formal ledger lands outside the list with a held property, a later change lists it, and the status stands as one the base holds",
+        base: &[CREDIT], head: &[&[Write(LIST, "formal/ledger.json\n")]], args: BASE, read: &[F],
+        refused: &[("ledger-change", P, "the base's list does not name this ledger, so the property enters with it, and it enters as held-bounded, not unchecked$")], ..GOOD },
+    Case { name: "a list that comes to name a ledger whose file the base holds with open rows",
+        falsifier: "a ledger that stood outside the list is refused when a change lists it, whatever its rows read",
+        head: &[&[Write(LIST, "verification/e/ledger.json\n")]], args: BASE, read: &[E], ..GOOD },
+    Case { name: "a list of the base that names a ledger with a credited row, which the head keeps",
+        falsifier: "a credit that stands in a ledger the base's list names is refused as one that enters",
+        base: &[ROW_CREDITED, &[Write(LIST, "verification/e/ledger.json\n")]], args: BASE, read: &[E], ..GOOD },
+    Case { name: "a ledger the command names, whose file the base holds with a credited row and whose path no list names",
+        falsifier: "a run that names its ledgers holds a ledger outside the list to no file of the base, and refuses its standing credit as one that enters",
+        base: &[ROW_CREDITED], ..BASE_E },
 ];
 
 #[test]
