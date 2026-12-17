@@ -1630,16 +1630,19 @@ impl<'ast> Visit<'ast> for Index {
 
     fn visit_item_type(&mut self, item: &'ast syn::ItemType) {
         self.type_alias(&item.ty);
-        if let syn::Type::Path(ty) = &*item.ty
-            && ty.qself.is_none()
+        let mut ty = &*item.ty;
+        while let syn::Type::Paren(syn::TypeParen { elem, .. })
+        | syn::Type::Group(syn::TypeGroup { elem, .. }) = ty
         {
-            self.path_import(
-                item.ident.span(),
-                name(&item.ident),
-                self.block_path(fact_path(&ty.path)),
-                true,
-            );
+            ty = elem;
         }
+        let source = match ty {
+            syn::Type::Path(ty) if ty.qself.is_none() => self.block_path(fact_path(&ty.path)),
+            // A single empty source segment marks the alias target as opaque
+            // to path resolution.
+            _ => vec![String::new()],
+        };
+        self.path_import(item.ident.span(), name(&item.ident), source, true);
         visit::visit_item_type(self, item);
     }
 

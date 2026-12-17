@@ -1072,6 +1072,41 @@ fn a_rebound_qualifier_in_the_helpers_own_group_fails_the_scan() {
 }
 
 #[test]
+fn a_type_alias_of_a_projection_or_a_reference_leaves_a_helper_path_through_it_unresolved() {
+    let owner = "struct Checker;\ntrait Identity { type Output; }\nimpl Identity for Checker { type Output = Checker; }\nimpl Checker { fn check(&self, rule: &'static str) { Failure::Violation(0, rule); } fn make(rule: &'static str) { Failure::Violation(0, rule); } }";
+    for (alias, body, failure) in [
+        (
+            "<Checker as Identity>::Output",
+            "Alias::check(&Checker, \"uncataloged\");",
+            "fixture.rs:6:16: cannot resolve helper path Alias::check",
+        ),
+        (
+            "(<Checker as Identity>::Output)",
+            "Alias::check(&Checker, \"uncataloged\");",
+            "fixture.rs:6:16: cannot resolve helper path Alias::check",
+        ),
+        (
+            "<Checker as Identity>::Output",
+            "Alias::make(\"uncataloged\");",
+            "fixture.rs:6:16: cannot resolve helper path Alias::make",
+        ),
+        (
+            "<Checker as Identity>::Output",
+            "let f = Alias::check;",
+            "fixture.rs:6:24: cannot resolve helper path Alias::check",
+        ),
+        (
+            "&'static Checker",
+            "Alias::check(&Checker, \"uncataloged\");",
+            "fixture.rs:6:16: cannot resolve helper path Alias::check",
+        ),
+    ] {
+        let source = format!("{owner}\ntype Alias = {alias};\npub fn run() {{ {body} }}");
+        assert_ast_refusals(&ast_scan(&source), &[failure]);
+    }
+}
+
+#[test]
 fn a_block_import_named_for_a_module_helper_fails_the_scan() {
     let send = "fn send(rule: &str) { Failure::Violation(0, rule); } macro_rules! wrap { ($($t:tt)*) => {}; } mod provider { pub type other = u32; }";
     let fixture =
