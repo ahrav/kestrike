@@ -1301,9 +1301,15 @@ fn the_workspace_step_budget_holds_the_lints_the_builds_the_listings_the_suite_t
         r"\n  deadline (\d+)m bash scripts/tool\.sh classify-atomics --help ",
         lane,
     );
+    let lab_line = find_all(r"\n  deadline (\d+)m env -i ", lane);
     assert_eq!(
-        (listing.len(), judgment.len(), tool_build.len()),
-        (1, 1, 1),
+        (
+            listing.len(),
+            judgment.len(),
+            tool_build.len(),
+            lab_line.len()
+        ),
+        (1, 1, 1, 1),
         "{lane}"
     );
     assert_eq!(
@@ -1327,6 +1333,7 @@ fn the_workspace_step_budget_holds_the_lints_the_builds_the_listings_the_suite_t
             "contract",
             "lab-clippy",
             "lab-test",
+            "lab-owner",
         ]
     );
     let recorded = |name| {
@@ -1383,8 +1390,22 @@ fn the_workspace_step_budget_holds_the_lints_the_builds_the_listings_the_suite_t
     assert!(bounded(&compiled(r"deadline \d+s "), lane).is_empty());
     assert_eq!(
         bounded(&compiled(r"deadline \d+m "), lane).len(),
-        named.len() + 2,
-        "workspace minute deadlines belong to a named step, the listing template or the census tool's build"
+        named.len() + 3,
+        "workspace minute deadlines belong to a named step, the listing template, the census tool's build or the start of the lab-built owner binary"
+    );
+    // `lab_refused` runs one build under its one deadline, and the lane calls it for each build the lab guard
+    // must refuse.
+    let refused = function(&script, "lab_refused");
+    let refusal = bounded(&compiled(r"deadline (\d+)m "), refused);
+    assert_eq!(refusal.len(), 1, "lab_refused sets one deadline in minutes");
+    assert!(
+        bounded(&compiled(r"deadline \d+s "), refused).is_empty(),
+        "lab_refused sets no deadline in seconds"
+    );
+    let refusals = lane.matches("\n  lab_refused ").count();
+    assert_eq!(
+        refusals, 3,
+        "the lane runs a refused build for the marker unset under each spelling of the flags and for the empty marker"
     );
     let mut seconds = Vec::new();
     for name in ["unheld_case", "suite_hold"] {
@@ -1447,7 +1468,9 @@ fn the_workspace_step_budget_holds_the_lints_the_builds_the_listings_the_suite_t
             int(listing[0]),
             int(judgment[0]),
             int(tool_build[0]),
+            int(lab_line[0]),
         ])
+        .chain(std::iter::repeat_n(int(&refusal[0][1]), refusals))
         .collect();
     let spent = times(total(&nested), 60)
         .checked_add(total(&seconds))
@@ -1507,14 +1530,42 @@ fn each_build_step_s_deadline_holds_two_to_three_times_its_recorded_build_and_th
     }
 }
 
-/// The lab step is the lane's last and sets the lab cfg in the flags of its two commands alone. Each command
-/// stands behind `env` with `CARGO_ENCODED_RUSTFLAGS` unset, the step's `RUSTFLAGS` and the step's own
-/// directory as Cargo's target directory and as its build directory, and names the owner binary's package with
-/// `-p`; the flags deny warnings and carry `lse` on
-/// aarch64; the test command selects the binaries, so the step runs no doctest. The lane prints the step's flags
-/// ahead of it and requires the passing line of each case of `LAB_CASES`, which are the `#[test]` functions of
-/// the binary's lab cases in their file's order. The script's text holds the cfg's name once, in the flags of
-/// that step; the case reads the script's text and no value the shell could assemble.
+/// The suite's watchdog and the lab step's build of the owner binary each hold twice the run the lane's comment
+/// records for them and at most three times it, as a build step's deadline holds its build.
+#[test]
+fn the_suite_s_watchdog_and_the_owner_binary_s_lab_build_hold_two_to_three_times_their_recorded_runs()
+ {
+    let script = read(LANE_SCRIPT);
+    let lane = function(&script, "workspace");
+    let comment = lane.replace("\n  # ", " ");
+    let suite = matched(r"the suite took (\d+),(\d+) s:", &comment);
+    let suite = int(&format!("{}{}", &suite[1], &suite[2]));
+    let watchdog = int(&matched(r"\n  judge (\d+)m --cfg ordinary\n", lane)[1]);
+    let build = int(&matched(r"`lab-owner` took (\d+) s,", &comment)[1]);
+    let owner = int(&matched(r"\n  step lab-owner deadline (\d+)m ", lane)[1]);
+    for (name, took, minutes) in [
+        ("the suite's watchdog", suite, watchdog),
+        ("lab-owner", build, owner),
+    ] {
+        let limit = times(minutes, 60);
+        assert!(
+            times(took, 2) <= limit && limit <= times(took, 3),
+            "{name} has {limit} s for a run of {took} s"
+        );
+    }
+}
+
+/// The lab step sets the lab cfg in one flags variable and the lab guard's marker in one more. Each of its two
+/// commands stands behind `env` with `CARGO_ENCODED_RUSTFLAGS` unset, the marker, the step's `RUSTFLAGS`, color
+/// off and the
+/// step's own directory as Cargo's target directory and as its build directory, and names the owner binary's
+/// package with `-p`; the flags deny warnings and carry `lse` on
+/// aarch64; the test command selects the binaries, so the step runs no doctest. The lane prints the step's marker
+/// and flags ahead of it and requires the passing line of each case of `LAB_CASES`, which are the `#[test]`
+/// functions of the binary's lab cases in their file's order. The script's text holds the cfg's name once, in
+/// the flags of that step, and the marker's name once, where the step assigns it; the case reads the script's
+/// text and no value the shell could assemble. The lane case of the lab guard stands behind the step, and
+/// `the_lane_case_of_the_lab_guard_starts_the_lab_built_binary_and_requires_three_refused_builds` holds it.
 #[test]
 fn the_lab_step_sets_the_lab_cfg_in_two_commands_of_one_package_and_requires_each_lab_case() {
     let script = read(LANE_SCRIPT);
@@ -1522,25 +1573,30 @@ fn the_lab_step_sets_the_lab_cfg_in_two_commands_of_one_package_and_requires_eac
     let (_, lab) = lane
         .split_once("  lab_flags=")
         .expect("workspace runs the lab step");
+    let (lab, _) = lab
+        .split_once("  step lab-owner ")
+        .expect("the lane case of the lab guard stands behind the lab step");
     let step = concat!(
         "\"--cfg kestrike_lab -D warnings\"\n",
         "  [ \"$(uname -m)\" != aarch64 ] || lab_flags+=\" -C target-feature=+lse\"\n",
-        "  lab=(env -u CARGO_ENCODED_RUSTFLAGS RUSTFLAGS=\"$lab_flags\" CARGO_TARGET_DIR=\"$CARGO_TARGET_DIR-lab\"\n",
-        "    CARGO_BUILD_BUILD_DIR=\"$CARGO_TARGET_DIR-lab\" \"${STABLE_CARGO[@]}\")\n",
-        "  echo \"lab: RUSTFLAGS=\\\"$lab_flags\\\" with CARGO_ENCODED_RUSTFLAGS unset, package kestrike-aws, target and build directory $CARGO_TARGET_DIR-lab\"\n",
+        "  lab_marker=\"KESTRIKE_LAB_SETTER=workspace-lane\"\n",
+        "  lab_cargo=(CARGO_TERM_COLOR=never CARGO_TARGET_DIR=\"$CARGO_TARGET_DIR-lab\" CARGO_BUILD_BUILD_DIR=\"$CARGO_TARGET_DIR-lab\"\n",
+        "    \"${STABLE_CARGO[@]}\")\n",
+        "  lab=(env -u CARGO_ENCODED_RUSTFLAGS \"$lab_marker\" RUSTFLAGS=\"$lab_flags\" \"${lab_cargo[@]}\")\n",
+        "  echo \"lab: $lab_marker and RUSTFLAGS=\\\"$lab_flags\\\" with CARGO_ENCODED_RUSTFLAGS unset, package kestrike-aws, target and build directory $CARGO_TARGET_DIR-lab\"\n",
         "  step lab-clippy deadline Nm \"${lab[@]}\" clippy --locked -p kestrike-aws --all-targets\n",
         "  step lab-test deadline Nm \"${lab[@]}\" test --locked -p kestrike-aws --bins\n",
         "  for lab_case in \"${LAB_CASES[@]}\"; do\n",
         "    grep -qxF \"test $lab_case ... ok\" \"$EVIDENCE/lab-test.txt\" \\\n",
         "      || fail \"the lab case $lab_case did not run and pass; see lab-test.txt in the evidence\"\n",
         "  done\n",
-        "  unheld_kept",
     );
     assert_eq!(
         compiled(r"deadline \d+m").replace_all(lab, "deadline Nm"),
         step
     );
     assert_eq!(script.matches("kestrike_lab").count(), 1);
+    assert_eq!(script.matches("KESTRIKE_LAB_SETTER").count(), 1);
     let listed = matched(r"(?m)^LAB_CASES=\(([^()]+)\)$", &script);
     let listed: Vec<&str> = listed
         .get(1)
@@ -1559,6 +1615,92 @@ fn the_lab_step_sets_the_lab_cfg_in_two_commands_of_one_package_and_requires_eac
     assert!(
         main.contains("#[cfg(all(test, kestrike_lab))]\nmod lab_tests;\n"),
         "{main}"
+    );
+}
+
+/// The lane case of the lab guard stands behind the lab step and ends the lane's commands. It builds the owner
+/// binary under the step's environment, starts it with an empty environment and no argument, and requires exit
+/// status 2 and the lab line as the first line of its standard error. It then runs three builds of the owner
+/// binary's package through `lab_refused`: with the marker unset and the step's flags in `RUSTFLAGS`, with the
+/// marker unset and those flags in `CARGO_ENCODED_RUSTFLAGS`, and with the marker empty. `lab_refused` requires
+/// Cargo's status for a failed build and an error line that ends with the guard's message of each. Every Cargo
+/// command names the one package and
+/// the step's directory, and each `took` line states the deadline its command ran under. The lab line and the
+/// guard's message the lane expects are the ones the sources hold: the lane takes the cfg's name from the
+/// step's flags and the marker's name from the step's marker, and with those names its two texts are the owner
+/// binary's lab line and the message the gate's file holds for `env!` and for the assertion. The write of the
+/// lab line is the first statement of the owner binary's `main`, by its text.
+#[test]
+fn the_lane_case_of_the_lab_guard_starts_the_lab_built_binary_and_requires_three_refused_builds() {
+    let script = read(LANE_SCRIPT);
+    let lane = function(&script, "workspace");
+    let (_, case) = lane
+        .split_once("  step lab-owner ")
+        .expect("the lane case of the lab guard stands behind the lab step");
+    let commands = concat!(
+        "deadline Nm \"${lab[@]}\" build --locked -p kestrike-aws --bin kestrike-owner\n",
+        "  lab_cfg=${lab_flags#--cfg }\n",
+        "  lab_cfg=${lab_cfg%% *}\n",
+        "  lab_line=\"kestrike-owner: lab build: this binary was compiled under the cfg $lab_cfg; it stays on the lab host that built it and is no release artifact\"\n",
+        "  lab_guard=\"kestrike lab guard: the cfg $lab_cfg reached this build with no setter named in ${lab_marker%%=*}\"\n",
+        "  lab_encoded=${lab_flags// /$'\\037'}\n",
+        "  began=$SECONDS status=0\n",
+        "  deadline Nm env -i \"$CARGO_TARGET_DIR-lab/debug/kestrike-owner\" > /dev/null 2> \"$EVIDENCE/lab-line.txt\" || status=$?\n",
+        "  echo \"lab-line took $((SECONDS - began)) s of its Nm deadline\"\n",
+        "  [ \"$status\" -eq 2 ] && [ \"$(head -n 1 \"$EVIDENCE/lab-line.txt\")\" = \"$lab_line\" ] \\\n",
+        "    || fail \"the lab-built owner binary exited $status, where it exits 2, or its standard error does not open with the lab line; see lab-line.txt in the evidence\"\n",
+        "  lab_refused flags \"$lab_guard\" env -u \"${lab_marker%%=*}\" -u CARGO_ENCODED_RUSTFLAGS RUSTFLAGS=\"$lab_flags\" \"${lab_cargo[@]}\"\n",
+        "  lab_refused encoded \"$lab_guard\" env -u \"${lab_marker%%=*}\" -u RUSTFLAGS CARGO_ENCODED_RUSTFLAGS=\"$lab_encoded\" \"${lab_cargo[@]}\"\n",
+        "  lab_refused empty \"$lab_guard\" env -u CARGO_ENCODED_RUSTFLAGS \"${lab_marker%%=*}=\" RUSTFLAGS=\"$lab_flags\" \"${lab_cargo[@]}\"\n",
+        "  unheld_kept",
+    );
+    let unlimited = |text: &str| {
+        let text = compiled(r"deadline \d+m").replace_all(text, "deadline Nm");
+        compiled(r"its \d+m deadline")
+            .replace_all(&text, "its Nm deadline")
+            .into_owned()
+    };
+    assert_eq!(unlimited(case), commands);
+    let refused = concat!(
+        "\n  local name=lab-refused-$1 message=$2 code=0 began=$SECONDS\n",
+        "  shift 2\n",
+        "  deadline Nm \"$@\" build --locked -p kestrike-aws > \"$EVIDENCE/$name.txt\" 2>&1 || code=$?\n",
+        "  echo \"$name took $((SECONDS - began)) s of its Nm deadline\"\n",
+        "  [ \"$code\" -eq 101 ] && grep -q -- \"^error.*: $message\\$\" \"$EVIDENCE/$name.txt\" || {\n",
+        "    tail -n 40 \"$EVIDENCE/$name.txt\" || echo \"$name: the lane could not read the build's output\"\n",
+        "    fail \"$name exited $code, where the lab guard fails the build with 101, or stated no error that ends with the guard's message; see $name.txt in the evidence\"\n",
+        "  }",
+    );
+    assert_eq!(unlimited(function(&script, "lab_refused")), refused);
+    for text in [case, function(&script, "lab_refused")] {
+        let ran = find_all(r"\n  deadline (\d+m) ", text);
+        let stated = find_all(r" s of its (\d+m) deadline", text);
+        assert_eq!((ran.len(), &ran), (1, &stated), "{text}");
+    }
+    let named = |text: &str| {
+        text.replace("$lab_cfg", "kestrike_lab")
+            .replace("${lab_marker%%=*}", "KESTRIKE_LAB_SETTER")
+    };
+    let line = named(&matched(r#"\n  lab_line="([^"\n]+)"\n"#, case)[1]);
+    let main = read("crates/kestrike-aws/src/bin/kestrike-owner/main.rs");
+    assert!(
+        main.contains(&format!(
+            "#[cfg(kestrike_lab)]\nconst LAB: &str = \"{line}\";\n"
+        )),
+        "{line}"
+    );
+    let first = concat!(
+        "fn main() -> ExitCode {\n",
+        "    #[cfg(kestrike_lab)]\n",
+        "    let _ = writeln!(std::io::stderr().lock(), \"{LAB}\");\n",
+    );
+    assert!(main.contains(first), "{main}");
+    let message = named(&matched(r#"\n  lab_guard="([^"\n]+)"\n"#, case)[1]);
+    let gate = read("crates/kestrike/src/host/gate.rs");
+    assert_eq!(
+        gate.matches(&format!("\"{message}\"")).count(),
+        2,
+        "{message}"
     );
 }
 

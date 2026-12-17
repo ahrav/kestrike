@@ -10,10 +10,30 @@
 //! ```compile_fail,E0599
 //! let _ = kestrike::host::HostGate::lab;
 //! ```
+//!
+//! LAB-GUARD: a build that compiles this module under the lab cfg fails at the guard below unless its environment
+//! names the cfg's setter in `KESTRIKE_LAB_SETTER`, the guard's marker. A setter gives the marker to its build's
+//! environment and to no flags: the tree holds it in no flags variable, no encoded flags and no `rustflags` key,
+//! and no second `--cfg` stands in for it. So a build that inherits the cfg alone, by whatever route its compiler
+//! received the flags, ends at the guard and produces no library. The guard authenticates no setter: a build
+//! whose environment carries both the cfg and the marker compiles the lab items, and so does one whose flags set
+//! the marker for `env!` through the compiler's unstable option `--env-set`.
 
 #[cfg(kestrike_lab)]
 use crate::failover::assignment::AuthenticatedAssignment;
 use crate::storage::{AttachShape, BufferArena, Disk, Platform, ShapeRefusal, Storage};
+
+// `env!` refuses an unset marker when the macro expands, and the assertion refuses an empty one when the constant
+// is evaluated, each with the guard's one message.
+#[cfg(kestrike_lab)]
+const _: () = assert!(
+    !env!(
+        "KESTRIKE_LAB_SETTER",
+        "kestrike lab guard: the cfg kestrike_lab reached this build with no setter named in KESTRIKE_LAB_SETTER"
+    )
+    .is_empty(),
+    "kestrike lab guard: the cfg kestrike_lab reached this build with no setter named in KESTRIKE_LAB_SETTER"
+);
 
 /// A lab build's qualification for the host gate and the standby gate: the instance and the volume named by an
 /// assignment whose tag `failover::assignment::verify` accepted under the key its caller passed. The type

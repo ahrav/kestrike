@@ -893,8 +893,29 @@ same_features() {
   done
 }
 
+# Runs one build of the owner binary's package that the kernel crate's lab guard must refuse, for the lane case
+# behind the workspace lane's lab step: `$1` names the build, `$2` is the guard's message, and the words behind
+# them are the build's `env` command up to its Cargo. The build's output stands in lab-refused-<name>.txt in the
+# evidence, and the function prints the line `step` prints behind a command. The lane fails unless the build ended
+# with 101, Cargo's status for a build that failed, and one of its error lines ends with the guard's message: the
+# compiler also quotes the guard's source, which holds the message, under any error it reports at the item, so the
+# lane reads the line that states the error. A build that passed compiled the lab items with no setter named, a
+# build that reached its deadline ended with 124, and a build that failed without that line failed on another
+# error.
+lab_refused() {
+  local name=lab-refused-$1 message=$2 code=0 began=$SECONDS
+  shift 2
+  deadline 1m "$@" build --locked -p kestrike-aws > "$EVIDENCE/$name.txt" 2>&1 || code=$?
+  echo "$name took $((SECONDS - began)) s of its 1m deadline"
+  [ "$code" -eq 101 ] && grep -q -- "^error.*: $message\$" "$EVIDENCE/$name.txt" || {
+    tail -n 40 "$EVIDENCE/$name.txt" || echo "$name: the lane could not read the build's output"
+    fail "$name exited $code, where the lab guard fails the build with 101, or stated no error that ends with the guard's message; see $name.txt in the evidence"
+  }
+}
+
 workspace() {
-  local built library tools_library record began status=0 lab lab_flags lab_case
+  local built library tools_library record began status=0 lab lab_flags lab_marker lab_cargo lab_cfg lab_line lab_guard lab_encoded
+  local lab_case
   # Debug assertions and overflow checks keep their dev-profile defaults. The build override gives the units
   # that build scripts and procedural macros depend on the debug level of the ordinary units. At Cargo's default
   # such a unit takes the ordinary level only where the selection also holds it as an ordinary dependency, as
@@ -963,7 +984,7 @@ workspace() {
   # and in such a cgroup on 2026-12-11, on four test threads and from built test binaries, the suite took
   # 3,990 s: the `tools` test executable 1,595 s of them, the tools crate's library tests 676 s, the kernel
   # library's 382 s, the supervisor library's 376 s and `net_unit` 339 s. The `tools` executable alone took
-  # 1,595 s, 1,607 s and 1,633 s in three runs. The suite's watchdog of 140 minutes holds twice the suite's
+  # 1,595 s, 1,607 s and 1,633 s in three runs. The suite's watchdog of 134 minutes holds twice the suite's
   # 3,990 s and at most three times it, as a build step's deadline holds its build. The lane's
   # deadlines, the 60 s of the run of the cases that mount, the 30 s of the probe of the suite's hold and the 30 s of
   # those listings among them, sum to 298 minutes, leaving 5 minutes in the workflow's 303-minute step.
@@ -1023,7 +1044,7 @@ workspace() {
   RUN=(env "$RUNNER=$BUILT . peak-rss run" PEAK_RSS_RECORD="$EVIDENCE/peak-rss.txt" WEAKEN_BUILD_RECORD="$record" "${HELD[@]}"
     "${STABLE_CARGO[@]}" test --locked --workspace --no-fail-fast)
   rm -f "$EVIDENCE/peak-rss.txt"
-  judge 140m --cfg ordinary
+  judge 134m --cfg ordinary
   # The census check runs after judge writes the suite's evidence, so a census break fails the lane
   # with the Rust evidence in place.
   step census deadline 1m bash scripts/tool.sh classify-atomics check
@@ -1043,14 +1064,17 @@ workspace() {
   grep -qxF "test $CONTRACT_CASE ... ok" "$EVIDENCE/contract.txt" \
     || fail "the protocol contract case $CONTRACT_CASE did not run and pass; see contract.txt in the evidence"
   # The lab step lints and tests the owner binary's package under the lab cfg, the build cfg under which the lab
-  # constructors of the host gate and the standby gate compile. Each of its two commands sets the cfg in its own
-  # RUSTFLAGS with CARGO_ENCODED_RUSTFLAGS unset, names the one package with `-p`, and builds into a target
+  # constructors of the host gate and the standby gate compile. Each command of the step and of the lane case
+  # behind it that builds takes the cfg from the step's one flags variable, in its own RUSTFLAGS with
+  # CARGO_ENCODED_RUSTFLAGS unset or, for one refused build of the lane case, in its own CARGO_ENCODED_RUSTFLAGS;
+  # each names the one package with `-p` and builds into a target
   # directory of the step's own, which CARGO_BUILD_BUILD_DIR names as well: Cargo writes a build's intermediate
   # units and its build lock into its build directory, which an inherited variable or a `build.build-dir` of a
   # configuration file would otherwise place elsewhere. So the step hands the cfg to no other command of the
   # lane, and no artifact a later
-  # lane reuses holds it; a cfg that the lane's own environment carried would reach every command, and nothing
-  # in the lane refuses one. `-D warnings` stands in the same flags: Cargo gives them to every workspace unit of the
+  # lane reuses holds it; a cfg that the lane's own environment carried would reach every command, and a command
+  # that compiles the kernel crate then fails at that crate's lab guard unless the environment carries the guard's
+  # marker as well. `-D warnings` stands in the same flags: Cargo gives them to every workspace unit of the
   # build, so a compiler warning in a lab item of the kernel crate fails the step. Clippy lints the package's
   # targets and the library of each workspace crate the package depends on, the kernel crate's among them, with
   # the lab items compiled; the kernel crate's test targets stand outside the build. A set RUSTFLAGS replaces the
@@ -1067,17 +1091,53 @@ workspace() {
   # runner class of the lane is measured. The `took` lines of the first `workspace` job on each class are the
   # figures these five deadlines are judged by: a step whose run there stands under the multiple its deadline
   # is stated to hold is rebalanced inside the lane's sum.
+  # The step's commands also carry the lab guard's marker, the one variable `lab_marker` assigns, in their `env`
+  # prefix. The kernel crate's lab guard fails a build that received the lab cfg unless the build's environment
+  # names the cfg's setter in that variable, and this step is the tree's one setter of both. The marker stands in
+  # no flags variable, so a command that only inherits the step's flags carries none. The line ahead of the step
+  # states the marker beside the flags. Each command's Cargo runs with CARGO_TERM_COLOR=never, so `lab_refused`
+  # reads an error line as the compiler states it, whatever the lane's own environment says of color.
+  # The lane case of the guard stands behind the step's two commands, in the step's directory. `lab-owner` builds
+  # the owner binary under the step's environment, as a setter's lab build makes it: without the package's
+  # dev-dependencies, which give `lab-test`'s build other features of units the kernel library depends on, so the
+  # step compiles that library again.
+  # `lab-line` starts the binary with an empty environment and no argument, and the lane requires exit status 2
+  # and the lab line, which names the cfg, as the first line of the program's standard error. Three builds of the
+  # owner binary's package follow, each of which the guard must refuse (`lab_refused`): with the marker unset and
+  # the step's flags in RUSTFLAGS, with the marker unset and the same flags in CARGO_ENCODED_RUSTFLAGS, whose
+  # separator is the unit separator, and with the marker set to the empty string. The binary is built first: a
+  # refused build leaves the kernel library to build again.
+  # Behind `lab-test` in the step's directory, at two Cargo jobs on four CPUs of an aarch64 host (Neoverse V2, 16
+  # CPUs) with no memory maximum, `lab-owner` took 50 s, `lab-line` under a second and each refused build at most
+  # 3 s. The deadline of `lab-owner` holds twice its build and at most three times it, as a build step's does,
+  # and each of the other four is one minute, the least whole minute that holds twice its command's run.
   lab_flags="--cfg kestrike_lab -D warnings"
   [ "$(uname -m)" != aarch64 ] || lab_flags+=" -C target-feature=+lse"
-  lab=(env -u CARGO_ENCODED_RUSTFLAGS RUSTFLAGS="$lab_flags" CARGO_TARGET_DIR="$CARGO_TARGET_DIR-lab"
-    CARGO_BUILD_BUILD_DIR="$CARGO_TARGET_DIR-lab" "${STABLE_CARGO[@]}")
-  echo "lab: RUSTFLAGS=\"$lab_flags\" with CARGO_ENCODED_RUSTFLAGS unset, package kestrike-aws, target and build directory $CARGO_TARGET_DIR-lab"
+  lab_marker="KESTRIKE_LAB_SETTER=workspace-lane"
+  lab_cargo=(CARGO_TERM_COLOR=never CARGO_TARGET_DIR="$CARGO_TARGET_DIR-lab" CARGO_BUILD_BUILD_DIR="$CARGO_TARGET_DIR-lab"
+    "${STABLE_CARGO[@]}")
+  lab=(env -u CARGO_ENCODED_RUSTFLAGS "$lab_marker" RUSTFLAGS="$lab_flags" "${lab_cargo[@]}")
+  echo "lab: $lab_marker and RUSTFLAGS=\"$lab_flags\" with CARGO_ENCODED_RUSTFLAGS unset, package kestrike-aws, target and build directory $CARGO_TARGET_DIR-lab"
   step lab-clippy deadline 2m "${lab[@]}" clippy --locked -p kestrike-aws --all-targets
   step lab-test deadline 3m "${lab[@]}" test --locked -p kestrike-aws --bins
   for lab_case in "${LAB_CASES[@]}"; do
     grep -qxF "test $lab_case ... ok" "$EVIDENCE/lab-test.txt" \
       || fail "the lab case $lab_case did not run and pass; see lab-test.txt in the evidence"
   done
+  step lab-owner deadline 2m "${lab[@]}" build --locked -p kestrike-aws --bin kestrike-owner
+  lab_cfg=${lab_flags#--cfg }
+  lab_cfg=${lab_cfg%% *}
+  lab_line="kestrike-owner: lab build: this binary was compiled under the cfg $lab_cfg; it stays on the lab host that built it and is no release artifact"
+  lab_guard="kestrike lab guard: the cfg $lab_cfg reached this build with no setter named in ${lab_marker%%=*}"
+  lab_encoded=${lab_flags// /$'\037'}
+  began=$SECONDS status=0
+  deadline 1m env -i "$CARGO_TARGET_DIR-lab/debug/kestrike-owner" > /dev/null 2> "$EVIDENCE/lab-line.txt" || status=$?
+  echo "lab-line took $((SECONDS - began)) s of its 1m deadline"
+  [ "$status" -eq 2 ] && [ "$(head -n 1 "$EVIDENCE/lab-line.txt")" = "$lab_line" ] \
+    || fail "the lab-built owner binary exited $status, where it exits 2, or its standard error does not open with the lab line; see lab-line.txt in the evidence"
+  lab_refused flags "$lab_guard" env -u "${lab_marker%%=*}" -u CARGO_ENCODED_RUSTFLAGS RUSTFLAGS="$lab_flags" "${lab_cargo[@]}"
+  lab_refused encoded "$lab_guard" env -u "${lab_marker%%=*}" -u RUSTFLAGS CARGO_ENCODED_RUSTFLAGS="$lab_encoded" "${lab_cargo[@]}"
+  lab_refused empty "$lab_guard" env -u CARGO_ENCODED_RUSTFLAGS "${lab_marker%%=*}=" RUSTFLAGS="$lab_flags" "${lab_cargo[@]}"
   unheld_kept
 }
 
