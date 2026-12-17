@@ -404,6 +404,13 @@ const REQUESTS: [(&str, &str, &str); 52] = [
 ];
 const SHARDS: [u64; 2] = [1, 2];
 
+fn listed() -> crate::failover::loss::ListedLayout {
+    crate::failover::loss::ListedLayout {
+        units: crate::failover::zone_loop::tests::world::UNITS,
+        layout: Some(layout()),
+    }
+}
+
 fn shard_of(s: u64) -> Result<Shard, String> {
     u32::try_from(s)
         .ok()
@@ -863,7 +870,7 @@ impl Replay {
                 let owner = host(s);
                 let reads = self.driver == Driver::AttachReadsOnly;
                 Op::start(move |proxy| {
-                    let mut provider = proxy.clone();
+                    let mut provider = proxy.clone().listing(listed());
                     let mut reconciler = Reconciler::new(open(proxy));
                     match reconciler.create_replacement(&gate(), shard, others, &mut provider) {
                         Ok(created) if reads => {

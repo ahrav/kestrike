@@ -4981,7 +4981,8 @@ fn the_delay_row_draws_the_drawn_kinds_with_a_link_delay_on_roots_1_to_4() {
         };
         let mut draws = Draws::record(root);
         let topology = Topology::draw(&config.shape, &mut draws).expect("a placement");
-        let of = (&topology, config.shape.reconcilers);
+        let roster = super::roster::Roster::of(&config);
+        let of = (&topology, &roster);
         let (_, rounds) =
             super::cycles::draw(of, &mut draws, config.drawn).expect("a drawn script");
         let drew = |kind: Kind| rounds.iter().any(|(of, _)| *of == kind);
