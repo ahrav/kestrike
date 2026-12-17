@@ -64,15 +64,17 @@ source as test builds compose it, since the owner composition runs behind gates 
   plane's evidence that the shard's active volume is lost), which is supply S4 of
   `docs/storage-assumptions.md`. That evidence is the condition of the automatic decision to provision and
   performs no flip: the flip is a later gated step. The gate's documentation states a duty of the flip's
-  caller: the gate authorizes the call and does not establish the loss, and `Reconciler::flip` takes the gate,
-  the shard and a target, and no receipt (`crates/kestrike/src/failover/reconcile.rs`, the documentation of
-  `StandbyGate`:
+  caller: the caller invokes the flip only under the replacement receipt started on that loss. The gate
+  authorizes the call and does not establish the loss, and the flip itself checks the tenure, the spare and
+  the hold (`crates/kestrike/src/failover/reconcile.rs`, the documentation of `StandbyGate`:
   "[`Reconciler::flip`] activates a replacement after actual volume loss. Its caller invokes it only under the"
   "replacement receipt started on that loss: the gate authorizes the step, and the receipt records the loss"
-  decision; the body of `Reconciler::flip`: "self.flip_of(shard, target, None)"). The automatic caller of the
-  loss route checks more than that duty names. On each tick the zone loop takes its flip only where the
-  current survey still admits the loss, and its `flip_to` follows a receipt read of the same step that equals
-  the survey's receipt (`crates/kestrike/src/failover/zone_loop/replace.rs`, LOSS-NEEDS-EVIDENCE:
+  decision; `Reconciler::flip`:
+  "hold the replacement receipt started on that loss; this step checks the tenure, the spare and the hold.").
+  The automatic caller of the loss route, the zone loop, checks more than that duty names. On each tick it
+  takes its flip only where the current survey still admits the loss, and its call of `Reconciler::flip_to`
+  follows the step's own read of the receipt, which equals the survey's receipt
+  (`crates/kestrike/src/failover/zone_loop/replace.rs`, LOSS-NEEDS-EVIDENCE:
   "naming and the flip each require `plan::complete_loss` to admit the survey's `VolumeJudgement`; the hold's start"
   "needs the loss `confirmed`. The check runs on every tick, so a receipt that opened on earlier evidence advances"
   "only while the loss still reads. A lost replacement is retired only on a complete view that ends a run of";
@@ -114,12 +116,14 @@ source as test builds compose it, since the owner composition runs behind gates 
   "So `Done` alone does not mean an entry was acknowledged: the entries appended to `acknowledged` are the acknowledgment.";
   `NoAckBeforeAuthoritative`:
   "queues an INVALIDATE's INVALIDATED only once it applies the acknowledged success of a page write that carried the INVALIDATE's entry").
-  The places differ on where the acknowledgment point lies. The coverage layer names its own point, the
+  The coverage layer and the owner differ on where the acknowledgment point lies. The coverage layer names
+  its own point, the
   `Done` of a page write (`crates/kestrike/src/storage/cache/coverage.rs`, the module's invariants:
   "ACK-ON-COMMIT: [`Fencing::cover_page`] returns [`Progress::Done`], the INVALIDATE's acknowledgment point, only on"
   "the acknowledged success of its own compare-and-swap with the page's fence equal to the tenure's session."),
-  and the owner says of that `Done` that it alone acknowledges no entry, in the words of `Owner::cover_end`
-  above. This record uses the owner's meaning, in the grid's row of an acknowledged invalidation as well.
+  and the owner says of that `Done` that by itself it acknowledges no entry, in the words of
+  `Owner::cover_end` above. This record uses the owner's point, in the grid's row of an acknowledged
+  invalidation as well.
   The store's acknowledged commit of the page write is needed and is not enough: the reply of a write that a
   drain of the mutations ended, or that a later `Owner::cover_pending` abandoned, acknowledges nothing
   (`crates/kestrike/src/net/owner.rs`, `Owner::drain`:
@@ -251,7 +255,7 @@ The losses under a row stand in the section on losses, each with its recorded ca
 | --- | --- | --- | --- |
 | A completed write | The write is on the volume. `crates/kestrike/src/storage/recovery/mod.rs`, the premise under NO-REISSUE: "a `Written` terminal stands for persistence under the profile's completion-without-volatile-cache assumption". `crates/kestrike/src/storage/device/profile.rs`, the landing rule: a write whose range qualifies "leaves all old or all new" "bytes in its range after a crash, a reset or an error status". A write of the earlier incarnation that lands late changes no served byte (`crates/kestrike/src/failover/restart.rs`, NoPredecessorEffectAfterFB: a landing that passes the read's checks "carries that entry's own identity and checksummed bytes"). The first two statements rest on DURABLE, END-self and S2. The statement on a late landing rests on the read's check of an entry's identity, whose session comes from the tenure's own acknowledged write of the shard record (`crates/kestrike/src/failover/restart.rs`, NoEpochReuse: "the session comes only from the acknowledged success of this attempt's own bump"), so it rests on STORE-CONTRACT as well. | `quint/README.md`, the premise DURABLE of the preservation model: a completed write and a landed attempt "is on the volume, and host loss reverts none of them"; and `AttemptsAgree`: "Every pending attempt targets a quarantined unit or the unit its own write owns." Rests on DURABLE, END-self, END-foreign, NEW-EXCLUSION, SAME-VOLUME and S2. | "not stated" as a statement of its own for a handoff. Its ground is stated by places that speak of no one event: a completed write's persistence (`crates/kestrike/src/storage/recovery/mod.rs`, the premise under NO-REISSUE: "a `Written` terminal stands for persistence under the profile's completion-without-volatile-cache assumption"), and the target's attach of the volume that its predecessor wrote (SAME-VOLUME in `docs/storage-assumptions.md`). The planned exit machine states what its withdrawal does not wait for (`crates/kestrike/src/failover/planned/machine.rs`, the module's documentation: "No [`Input`] counts outstanding device commands, so no withdrawal waits on an unrelated device completion."); the sentence speaks of the machine's inputs and states nothing of what a completed write keeps. The suffix model runs one recovery after a transfer (`quint/README.md`, the suffix model: "the recovery after the transfer, the target's or the" "outgoing owner's same-host restart after a refused or unknown transfer, is" "`recover`, which then records `handoffRecover`."). No cited place carries this row's cells across a crash and across a host loss over to a handoff. |
 | An acknowledged mutation | A whole record that stands before its suffix's first hole replays at the restart's recovery, whether or not its writer saw the completion of its block. The suffix model states its properties for a successor (`quint/README.md`, the suffix model: the successor's fence ends the "attempts, and its recovery replays the checkpoint and then every suffix of" the chain from the cut); this cell applies them to the restart because the restart stages the same warm bootstrap (`crates/kestrike/src/storage/volume/warm.rs`, SOURCE-LICENSES: the source names what "a restart's or takeover's acknowledged write committed"). The properties, in `quint/README.md`, are `ReplayReflectsCut` ("A recovery loads only acknowledged entries, and every checkpoint entry it does not load is excluded by a whole tombstone or superseded by a later level") and `Retained` ("Every entry live at the last durable block recovers unless a whole tombstone excludes it, a later level superseded it after its removal, a block of its suffix before its insert is not intact on the medium, or a block of its own insert is not intact"). `crates/kestrike/src/storage/recovery/delta_replay.rs`, the module's documentation: "FRONTIER: every REMOVE, and the REMOVE half of every REPLACE, in a whole record of any suffix excludes its" identity, and "NO-SKIP: an INSERT applies only before its suffix's first hole; the inserts behind it are named as dropped." An acknowledged record behind a hole that the replay classes as the tail is lost as the unflushed tail, which the section on losses states; the suffix bounds how many records that can be (`crates/kestrike/src/storage/recovery/suffix.rs`, REFUSE-BEFORE-ACK: "`uncertified` blocks past the certified end, so the records a replay could count as unflushed tail stay bounded"). These properties and that bound speak of the entries a replay computes and of the records it could count as tail, and not of what a load installs (`quint/README.md`, the suffix model: "damage hole, so `Retained` and the `RecoveredIntact` exception describe the" "entries a replay computes."). A warm load installs the replay's entries only where the attempt does not refuse, and its conversion omits an entry that the fenced coverage covers, an expired pair and a binding published live-only (`crates/kestrike/src/storage/volume/warm.rs`, RETAINED-OR-REFUSED: "RETAINED-OR-REFUSED: each admitted entry is retained, omitted as expired or live-only, or refused. An entry is", and "The omission applies alike to a checkpoint entry and to a" "certified suffix's insert."). The section on losses holds both, in the loss of an entry that the load's conversion omits and in the loss of a refused warm load. Rests on DURABLE, END-self, EXPIRY-CLOCK, STORE-CONTRACT, ONE-SLOT-COUNT, PUBLISH-INTERVAL and S2. | The successor's recovery replays the suffix chain. `quint/README.md`, the suffix model: host loss keeps the open block and every unlanded attempt from the successor, and the successor's fence ends the "attempts, and its recovery replays the checkpoint and then every suffix of" the chain from the cut; `Retained`, `ReplayReflectsCut` and `UncertifiedBounded` ("The head runs at most `UNCERTIFIED` blocks past the certified end, so the acknowledged records a replay could count as an unflushed tail stay bounded") state what the replay computes and bound what it could count as tail. What the successor's warm load installs of those entries can be less, as the cell across a crash says. Rests on DURABLE, END-self, END-foreign, NEW-EXCLUSION, EXPIRY-CLOCK, STORE-CONTRACT, SAME-VOLUME, ONE-SLOT-COUNT, PUBLISH-INTERVAL and S2. | `quint/README.md`, the suffix model's `HandoffCutIsExact`: "The recovery after a planned transfer loads exactly the membership at the withdrawal, the drain's checkpoint and its sealed suffix certified through the head", "unless a fault damaged a block from the cut to the head and the replay reports damage"; and `TransferAtCertifiedHead`: "The planned transfer follows a certify through the head, the durable end of the sealed suffix, with no record in the open block". `crates/kestrike/src/failover/planned/machine.rs`, THE CUT RULE: "W3: the newest suffix position is settled at the certified end, and the record's own-session suffix is" certified at that end or, where the record holds no suffix, the record's cut is at that end. The section on the membership at the withdrawal names what the target's load omits beside the model's property. Rests on DURABLE, END-self, END-foreign, NEW-EXCLUSION, EXPIRY-CLOCK, STORE-CONTRACT, SAME-VOLUME, ONE-SLOT-COUNT, PUBLISH-INTERVAL and S2. |
-| An acknowledged invalidation | The versions that the INVALIDATE names stay out. `crates/kestrike/src/storage/cache/coverage.rs`, the module's invariants: "ACK-ON-COMMIT: [`Fencing::cover_page`] returns [`Progress::Done`], the INVALIDATE's acknowledgment point, only on" the acknowledged success of its own compare-and-swap of the coverage page. That place names the acknowledgment point of the coverage layer, and the owner says that `Done` alone acknowledges no entry (`crates/kestrike/src/net/owner.rs`, `Owner::cover_end`: "So `Done` alone does not mean an entry was acknowledged: the entries appended to `acknowledged` are the acknowledgment."). This row uses the owner's meaning, which the section on words defines, and cites ACK-ON-COMMIT for the committed page write that the owner's acknowledgment follows. `crates/kestrike/src/failover/restart.rs`, step 9: "Fence every coverage page under the new session (`Fencing::fenced`), so the acknowledged invalidations" "precede the tenure's service". `crates/kestrike/src/storage/volume/warm.rs`, RETAINED-OR-REFUSED: the load omits a "`(key, version)` the tenure's fenced coverage covers". The owner's removal reaches further than the versions that the INVALIDATE names (`crates/kestrike/src/net/owner.rs`, `Owner::invalidate_interval`: "Removal ends every version of `key`, treating versions outside `interval` as hidden evictions"); a version outside them is a removed entry, under the row of an acknowledged mutation. Rests on STORE-CONTRACT. | `crates/kestrike/src/storage/cache/coverage.rs`, CARRY-FORWARD: every INVALIDATE an "earlier tenure acknowledged is in a successor's coverage once the successor fenced every page". `crates/kestrike/src/failover/takeover.rs`, step 9: the takeover fences every coverage page under the new session, "so the acknowledged invalidations precede the tenure's service". `quint/README.md`, the coverage model's `FencedCoverageComplete`: "A tenure that fenced every page covers every INVALIDATE an earlier tenure acknowledged." Rests on STORE-CONTRACT. | `crates/kestrike/src/failover/planned/machine.rs`, THE CUT RULE: "W4: the newest coverage reading, fed after mutations stopped, shows no write that can still be acknowledged". The drain acknowledges nothing it still holds (`crates/kestrike/src/net/owner.rs`, `Owner::drain`: "Entering `DrainStage::Mutations` drops the held INVALIDATEs unacknowledged"), and the target fences every coverage page in its own restart, as across a crash. Rests on STORE-CONTRACT. |
+| An acknowledged invalidation | The versions that the INVALIDATE names stay out. `crates/kestrike/src/storage/cache/coverage.rs`, the module's invariants: "ACK-ON-COMMIT: [`Fencing::cover_page`] returns [`Progress::Done`], the INVALIDATE's acknowledgment point, only on" the acknowledged success of its own compare-and-swap of the coverage page. That place names the acknowledgment point of the coverage layer, and the owner says that `Done` alone acknowledges no entry (`crates/kestrike/src/net/owner.rs`, `Owner::cover_end`: "So `Done` alone does not mean an entry was acknowledged: the entries appended to `acknowledged` are the acknowledgment."). This row uses the owner's point, which the section on words defines, and cites ACK-ON-COMMIT for the committed page write that the owner's acknowledgment follows. `crates/kestrike/src/failover/restart.rs`, step 9: "Fence every coverage page under the new session (`Fencing::fenced`), so the acknowledged invalidations" "precede the tenure's service". `crates/kestrike/src/storage/volume/warm.rs`, RETAINED-OR-REFUSED: the load omits a "`(key, version)` the tenure's fenced coverage covers". The owner's removal reaches further than the versions that the INVALIDATE names (`crates/kestrike/src/net/owner.rs`, `Owner::invalidate_interval`: "Removal ends every version of `key`, treating versions outside `interval` as hidden evictions"); a version outside them is a removed entry, under the row of an acknowledged mutation. Rests on STORE-CONTRACT. | `crates/kestrike/src/storage/cache/coverage.rs`, CARRY-FORWARD: every INVALIDATE an "earlier tenure acknowledged is in a successor's coverage once the successor fenced every page". `crates/kestrike/src/failover/takeover.rs`, step 9: the takeover fences every coverage page under the new session, "so the acknowledged invalidations precede the tenure's service". `quint/README.md`, the coverage model's `FencedCoverageComplete`: "A tenure that fenced every page covers every INVALIDATE an earlier tenure acknowledged." Rests on STORE-CONTRACT. | `crates/kestrike/src/failover/planned/machine.rs`, THE CUT RULE: "W4: the newest coverage reading, fed after mutations stopped, shows no write that can still be acknowledged". The drain acknowledges nothing it still holds (`crates/kestrike/src/net/owner.rs`, `Owner::drain`: "Entering `DrainStage::Mutations` drops the held INVALIDATEs unacknowledged"), and the target fences every coverage page in its own restart, as across a crash. Rests on STORE-CONTRACT. |
 | A published checkpoint | The recovery reads the slot that the store names, and that slot holds the published capture. `crates/kestrike/src/storage/checkpoint.rs`, the module's invariants: "`RootNamedByStore`: [`SlotReader`] reads only the slot `ck` names and the delta blocks of the record's ancestry"; `ReservedBeforeWrite`: "so no unit of a slot the store may name is written (`SlotNotOverwrittenWhileNamed`)"; `VerifiedBeforePublish`: "so a published slot names the whole cut". `quint/README.md`, the prefix model: `NamedSlotHoldsItsCapture` ("The slot the store names holds the units of the capture its Publish published.") and `NoStaleLoad` ("A warm recovery loads the named capture's own units."). Rests on DURABLE, END-self, EXPIRY-CLOCK, STORE-CONTRACT, ONE-SLOT-COUNT, PUBLISH-INTERVAL and S2. | `quint/README.md`, the preservation model: `Retained` ("Every possibly named cut's rows and eligible payloads, and outside a store restoration the named cut's, are on the media or on a damaged unit (retention across host loss)."), `LossIsFaultLocal` ("Recovery loads every eligible entry of the cut whose row unit and payload unit are undamaged."), `NoResurrection` ("Recovery loads only entries eligible at the cut, and no entry a later fill of its key superseded.") and `RecoveredInstalled` ("Recovery installs exactly the entries it reports recovered."). The model's index states the condition: "BGR is qualified at the stated bounds, conditional on `END`, NEW-EXCLUSION," "DURABLE and EXPIRY-CLOCK, on RESTORE for the rollback cases, and on the durable" "lineage registrant set the fence reads from tenure arithmetic". The model's recovery checks each payload unit, and the warm load reads none. The model's journal holds tombstones alone, and the code's replay also applies each whole INSERT that stands before its suffix's first hole, an entry that the rows of the cut do not name. The section on the eligible membership names these differences. The preservation model's `NoResurrection` rules out the earlier entry after a later fill of its key; the model refuses a refill while the evicted entry's tombstone is pending (`quint/README.md`, Definitions: "a replacement follows its" "predecessor's frontier tombstone, invalidation or expiry."). In the code, if the later fill's REPLACE never lands and its block reads as the unflushed tail, neither half applies, so a successful takeover can restore the earlier checkpoint entry if the rest of the replay keeps it and the warm load does not omit it (`crates/kestrike/src/storage/recovery/delta_replay.rs`, CHECK-BEFORE-APPLY: "and a record" "only when whole"; `crates/kestrike/src/storage/volume/warm.rs`, RETAINED-OR-REFUSED: "Every other admitted entry restores"). Rests on DURABLE, END-self, END-foreign, NEW-EXCLUSION, EXPIRY-CLOCK, STORE-CONTRACT, SAME-VOLUME, ONE-SLOT-COUNT, PUBLISH-INTERVAL and S2. | `crates/kestrike/src/failover/planned/machine.rs`, THE CUT RULE: "W1: the tenure's possibly named set settled to the record's checkpoint" and "W2: the record names the checkpoint of this drain's acknowledged Publish". `quint/README.md`, the suffix model's `TransferFollowsPublish`: "At the planned transfer the exit has published its checkpoint after fills stopped". The transfer write keeps what the recovery reads: `quint/README.md`, the tenure model's handoff schedule, says that it keeps the shard record's "checkpoint, cut and suffix chain, which the suffix model's recovery reads" "unchanged; no Quint case checks that premise, which the transfer writer's Rust" tests carry. Rests on DURABLE, END-self, END-foreign, NEW-EXCLUSION, EXPIRY-CLOCK, STORE-CONTRACT, SAME-VOLUME, ONE-SLOT-COUNT, PUBLISH-INTERVAL and S2. |
 
 Three notes on the grid, each from a cited place.
@@ -634,11 +638,11 @@ loss.
     "(self.withdrawn.is_none() && self.complete()).then_some(&self.coverage)"; `Withdraw`:
     "Why a tenure withdraws from its shard's coverage pages. The [`Fencing`] latches every cause [`Fencing::fence`],"
     "[`Fencing::fence_all`], [`Fencing::cover_page`] and [`Fencing::cover_end`] return after a request or a read.").
-    That latch is the coverage's own. It is not the planned withdrawal of serving authority, which is an event
+    That latch is the fencing's own. It is not the planned withdrawal of serving authority, which is an event
     of the owner's authority (`crates/kestrike/src/host/duties_roll.rs`, `withdraw_planned`:
-    "owner.authority_event(Event::Withdraw(Cause::Planned), now);"). The PUT core applies the coverage check
-    at a BEGIN and again ahead of the index insert, and it keeps its own checks apart from that one, its caps
-    among them (`crates/kestrike/src/net/put.rs`, the module's documentation:
+    "owner.authority_event(Event::Withdraw(Cause::Planned), now);"). With a fencing installed, the PUT core
+    applies the coverage check at a BEGIN and again ahead of the index insert, and it has checks of its own
+    besides, its caps among them (`crates/kestrike/src/net/put.rs`, the module's documentation:
     "The owner's PUT core bounds concurrent uploads by a global PUT cap and a per-peer PUT cap." and
     "Coverage: with a fencing installed, a BEGIN starts an attempt only while [`Fencing::admits`] its key and version, and a ready FILL reaches the index insert only when the same check passes again just before it.").
     How a decision reads the case at a planned transfer is
@@ -748,46 +752,56 @@ assumptions are that row's lists, with what the grid's rules give beside every l
 
 A tenure publishes at most as many captures as the volume's recorded layout has checkpoint slots. The limit
 is a refusal ahead of an acknowledgment and no loss: the section on losses holds no row for it, and no
-object's absence is accounted to it. This section restates what its cited places say and decides nothing.
+object's absence is accounted to it.
 
 - **The limit.** K is the count of checkpoint slots of the volume's recorded layout
   (`crates/kestrike/src/failover/records.rs`, `Layout`:
   "The volume's prefix layout: `M` metadata units, `K` checkpoint slots of `S` units, and the entry cap `N_max`."),
   and a tenure of K slots publishes at most K captures (`crates/kestrike/src/storage/checkpoint.rs`, the
   module's invariants, `QuarantineUntilBarrier`: "a tenure of `K` slots publishes at most `K` captures").
-  It is an upper limit. A stage is one capture's staged checkpoint, and a stage abandoned after a unit write
-  leaves its slot quarantined and publishes nothing (the same rule: "and the slot of a staged checkpoint"
-  "abandoned after a unit write, is quarantined for the rest of the tenure"). A Publish settles on the
-  acknowledged success of an own write of the shard record. Until then the possibly named set holds the slot
-  of the Publish beside the slot that the store named before it, and a capture can reserve neither
+  A tenure can publish fewer. A stage is one capture's staged checkpoint. It reserves a slot outside the
+  possibly named set and outside the quarantine (`ReservedBeforeWrite`:
+  "reserves one slot outside the set and the quarantine for one"), and a stage abandoned after a unit write
+  leaves its slot quarantined and publishes nothing (`QuarantineUntilBarrier`:
+  "and the slot of a staged checkpoint" "abandoned after a unit write, is quarantined for the rest of the tenure").
+  A Publish settles only on the acknowledged success of one of the tenure's own writes of the shard record,
+  at a version at least the last settled one and with no own write submitted after it still unsucceeded.
+  Until then the set holds the slot of the Publish beside the slot that the store named before it
   (`PossNamedCoversStore`:
   "`PossNamedCoversStore`: [`PossiblyNamed`] holds every slot the store names or an own shard-record write whose"
-  "outcome is unknown may name. Submitting a Publish adds its slot. The set shrinks only on the acknowledged success").
-  The settling success leaves in the set the one slot that the committed record names, and quarantines each
-  slot of the tenure's own that it drops (`PossiblyNamed::succeeded`:
+  "outcome is unknown may name. Submitting a Publish adds its slot. The set shrinks only on the acknowledged success"
+  "of an own exact-version write at a version at least the last one a success settled, with no own write submitted"
+  "after it still unsucceeded, and then holds only the slot that write committed over."). The settling success
+  leaves in the set the one slot that the committed record names and quarantines each dropped slot that the
+  tenure wrote (`PossiblyNamed::succeeded`:
   "`write`, the set becomes `named` alone and every slot it dropped is quarantined; otherwise `write` is marked").
+  A Publish that the client refuses before sending leaves the set at once, with its slot quarantined
+  (`PossiblyNamed::abandon`:
+  "Removes `write`, which the client refused before sending any request, so it can never commit, and quarantines").
   So K is reached only where every capture's Publish settles: each stage that wrote a unit must reach its
-  Publish, and that Publish must settle with its own slot named.
+  Publish, and the record that settles that Publish must name its slot. The tenure's last Publish is the one
+  exception, since it can commit with its reply lost and stay unsettled (`publish`:
+  "write whose outcome is unknown stays unsettled when this call returns.").
 - **The reason.** A slot that the tenure wrote and that leaves the possibly named set is quarantined for the
   rest of the tenure, because an earlier attempt may still land on it
   (`crates/kestrike/src/storage/checkpoint.rs`, `QuarantineUntilBarrier`:
   "a slot this tenure wrote that leaves the set" and "an earlier attempt may still land on it,"). The slot
-  named at the tenure's start goes free when it leaves the set, since no attempt of the tenure reached it. For
-  the attempts of earlier tenures that release rests on the END premise (the same rule:
-  "and the slot named at the tenure's" "start, which no attempt of this tenure reached, leaves the set free.";
+  named at the tenure's start goes free when it leaves the set, since no attempt of the tenure reached it (the
+  same rule: "and the slot named at the tenure's" "start, which no attempt of this tenure reached, leaves the set free.";
   `PossiblyNamed::quarantine_left`:
   "Quarantines each slot of `before` that the set no longer holds, except the slot named at the tenure's start,"
-  "which goes free."; `quint/README.md`, the prefix model:
+  "which goes free."). Against the attempts of earlier tenures, its going free rests on the END premise
+  (`quint/README.md`, the prefix model:
   "shrink drops; this model adds that exception for the start's slot, which rests"
-  "on the END premise that the tenure's fence ended every earlier attempt. With no"). The start's slot goes
-  free once. The set holds it as the start's slot only while it stays in the set, and a capture that then
-  reserves it makes it a slot that the tenure wrote (`crates/kestrike/src/storage/checkpoint.rs`,
+  "on the END premise that the tenure's fence ended every earlier attempt."). The start's slot goes free once.
+  The set holds it as the start's slot only while it stays in the set, and once it has left, a capture that
+  writes a unit to it makes it a slot that the tenure wrote (`crates/kestrike/src/storage/checkpoint.rs`,
   `PossiblyNamed`, the field `fenced`: "The slot named at the tenure's start while it stays in the set."). Each
-  slot takes at most one reservation that a unit write exposed, so the start's slot counts among the K
+  slot takes at most one reservation whose stage wrote a unit, so the start's slot counts among the K
   (`QuarantineUntilBarrier`: "Each slot therefore takes at most one" "exposed reservation per tenure";
   `PossiblyNamed::release_stage`: "quarantining its slot when a unit write exposed it.").
 - **At the limit.** A capture start with no free slot is refused before its pass starts, and so before any
-  unit is submitted: the start takes the set's answer and refuses on it
+  unit is submitted: the capture start asks the set for a free slot and refuses when it has none
   (`crates/kestrike/src/storage/checkpoint.rs`, `PossiblyNamed::free_slot`:
   "A capture start takes `free_slot().is_some()`"
   "as its `checkpoint_slot_free` and refuses `CaptureError::NoFreeCheckpointSlot` on `false`";
@@ -799,60 +813,59 @@ object's absence is accounted to it. This section restates what its cited places
   One refusal covers three causes, and the limit is the third
   (`crates/kestrike/src/storage/recovery/capture.rs`, `CaptureError::NoFreeCheckpointSlot`:
   "a stage holds the reservation, the layout fails its" "floor, or every slot is possibly named or quarantined.").
-  The duties count the refused start and report it to the roll (`crates/kestrike/src/host/duties_capture.rs`,
-  `Duties::captures`: "`refused` counts refused starts"; `bound_refused`:
+  The duties count the refused start and report it to the roll, the owner-raised same-host restart at a
+  tenure bound (`crates/kestrike/src/host/duties_capture.rs`, `Duties::captures`:
+  "`refused` counts refused starts"; `bound_refused`:
   "Reports a refused start or stage to the roll. `bound`, a start with no free checkpoint slot or a stage refused"
   "for placement, sets [`Duties::roll_due`] and leaves the roll unpublished."). Duties built through both the
   capture and the roll builders then roll the tenure once a record read names a standby and the duties' read
   names that record's checkpoint and cut (`crates/kestrike/src/host/duties.rs`, the module's documentation:
   "Duties built through both [`Duties::capturing`] and [`Duties::rolling`] then roll the tenure"
   "once a record read names a standby and the duties' read names that record's checkpoint and cut").
-  ROLL-START gives every condition of that start, room for the restart's bump among them, and a tenure whose
-  log stayed closed rolls under CLOSED-LOG ROLL (`crates/kestrike/src/host/duties_roll.rs`, the module's
-  invariants:
-  "ROLL-START: a roll starts only for a serving tenure with a capture policy and an idle capture pass, at `Opened`",
-  "standby and room in `E` and `g` for the restart's bump, and the duties' read names that view's checkpoint and"
+  ROLL-START gives further conditions of the roll's start, room for the restart's bump among them
+  (`crates/kestrike/src/host/duties_roll.rs`, the module's invariants:
+  "ROLL-START: a roll starts only for a serving tenure with a capture policy and an idle capture pass, at `Opened`"
+  and "standby and room in `E` and `g` for the restart's bump, and the duties' read names that view's checkpoint and").
+  A tenure whose log stayed closed rolls under a rule of its own, and each such roll follows one exhaustion
+  of the tenure's checkpoint slots (the same invariants:
+  "CLOSED-LOG ROLL: a tenure whose log stayed closed since its open, with the reopen still owed, rolls when the view"
   and "roll follows one exhaustion of the tenure's checkpoint slots, a refused pass waiting one view period, and").
   The roll publishes nothing (`crates/kestrike/src/host/duties.rs`, the module's documentation:
-  "Either placement condition suppresses the roll's Publish for the" "rest of the tenure.";
+  "Either placement condition suppresses the roll's Publish for the";
   `crates/kestrike/src/failover/planned/machine.rs`, `ExitKind::Roll`:
-  "`publish` is false for a roll raised because no"
+  "The owner-raised same-host restart at a tenure bound. `publish` is false for a roll raised because no"
   "checkpoint slot is free: that roll skips the capture and the Publish."). Until a roll starts the tenure
-  serves hits, and its log refuses mutations at the suffix bound (`crates/kestrike/src/host/duties.rs`, the
-  module's documentation:
+  serves hits, and its log refuses mutations at its suffix's bound, which the next point cites
+  (`crates/kestrike/src/host/duties.rs`, the module's documentation:
   "Until a roll starts, the tenure keeps serving hits and its log refuses mutations at the bound."). Duties
   with either builder missing start no such roll (the same documentation:
   "With either builder missing no bound roll starts").
 - **What it costs.** Once every slot but the one that the store names is quarantined, the tenure publishes no
-  later capture: a quarantined slot stays so for the rest of the tenure, in the rule's words above. A capture's
-  Publish is what writes a cut into the shard record (`crates/kestrike/src/storage/checkpoint.rs`,
-  `VerifiedBeforePublish`: "It writes the proof's suffix cut"), so no later capture of the tenure moves the
-  cut, while the tenure's suffix grows toward its bound (`crates/kestrike/src/storage/recovery/suffix.rs`,
-  BARRIER-GATED-REUSE: "the tenure's LSNs lie below `min(floor, start) + J`"). Every refusal of the suffix
-  stands ahead of any change (the same file, REFUSE-BEFORE-ACK:
-  "REFUSE-BEFORE-ACK: every refusal precedes any change."), and a refused reservation changes nothing
-  (`crates/kestrike/src/storage/checkpoint.rs`, `ReserveRefusal`: "A refusal changes nothing."). The refusals
-  stand ahead of any acknowledgment, so the limit drops no acknowledged object. It is no loss, by the rule
-  that opens the section on losses.
+  later capture: a quarantined slot stays so for the rest of the tenure, in the words of
+  `QuarantineUntilBarrier` that the point on the limit quotes. A capture's Publish writes its cut into the
+  shard record (`crates/kestrike/src/storage/checkpoint.rs`, `VerifiedBeforePublish`:
+  "It writes the proof's suffix cut"), so no later capture of the tenure moves the cut, while the tenure's
+  suffix grows toward its bound (`crates/kestrike/src/storage/recovery/suffix.rs`, BARRIER-GATED-REUSE:
+  "the tenure's LSNs lie below `min(floor, start) + J`"). Both refusals precede any change, and so any
+  acknowledgment: the suffix's refusal of a mutation at that bound, and the refusal of a reservation (the same
+  file, REFUSE-BEFORE-ACK: "REFUSE-BEFORE-ACK: every refusal precedes any change.";
+  `crates/kestrike/src/storage/checkpoint.rs`, `ReserveRefusal`: "A refusal changes nothing."). So the limit
+  drops no acknowledged object. It is no loss, by the rule that opens the section on losses.
 - **What would lift it.** An in-tenure barrier that ends the tenure's earlier attempts on a slot
   (`crates/kestrike/src/storage/checkpoint.rs`, `QuarantineUntilBarrier`: "a longer tenure needs"
   "an in-tenure barrier that frees the quarantine."). Production runs no such barrier (the same rule:
-  "and no in-tenure barrier ends such attempts."). Under the END premise the next tenure's fence is that
-  barrier, so a tenure's set starts with no slot quarantined (the same rule:
+  "and no in-tenure barrier ends such attempts."). Under the END premise the next tenure's fence ends those
+  attempts, so a tenure's set starts with no slot quarantined (the same rule:
   "Under the preservation model's END premise the next tenure's fence"
-  "is that barrier, so [`PossiblyNamed::new`] starts with an empty quarantine"). The premise is two premises
-  together, each at its own preempt (`quint/README.md`, the preservation model's premises:
-  "`END` in the model is END-self and END-foreign together."; `docs/storage-assumptions.md`, the rows END-self
-  and END-foreign: "At a restart's preempt of its own key" and
-  "At a preempt of another host's key, by a takeover or by a restart's lineage arm"). END-self is the premise
-  where the next tenure is a same-host restart that preempts its own key, and END-foreign where the next
-  tenure preempts another host's key, by a takeover or by a restart's lineage arm. The rules of the grid on
-  the END premises say where one of the two holds beside the other. In the model, the in-tenure barrier uses
-  END-self and the successor's fence uses END-foreign (`quint/README.md`, the preservation model's premises:
-  "guest-invisible attempts included. The in-tenure barrier uses it." and
-  "those registrations submitted before it. The successor's fence uses it."). Both stay external assumptions,
-  and the quarantine stays as the code holds it (`docs/DECISIONS.md`, the decision that opens
-  "END-self, END-foreign and NEW-EXCLUSION stay external assumptions":
+  "is that barrier, so [`PossiblyNamed::new`] starts with an empty quarantine"). END is END-self, where the
+  next tenure is a same-host restart that preempts its own key, together with END-foreign, where the next
+  tenure preempts another host's key, by a takeover or by a restart's lineage arm (`quint/README.md`, the
+  preservation model's premises: "`END` in the model is END-self and END-foreign together.";
+  `docs/storage-assumptions.md`, the rows END-self and END-foreign: "At a restart's preempt of its own key"
+  and "At a preempt of another host's key, by a takeover or by a restart's lineage arm"). The rules of the
+  grid on the END premises say where one of the two holds beside the other. END-self and END-foreign stay
+  external assumptions, and the quarantine stays as the code holds it (`docs/DECISIONS.md`, the decision that
+  opens "END-self, END-foreign and NEW-EXCLUSION stay external assumptions":
   "The quarantine rule of `crates/kestrike/src/storage/checkpoint.rs` and the fence gate of `crates/kestrike/src/storage/volume/fence.rs` stay as they are").
 - **The standing checks.** A test checks the refusal ahead of any unit in a layout of three slots
   (`crates/kestrike/src/storage/checkpoint_tests.rs`, `a_capture_with_no_free_slot_refuses_before_any_unit`:
@@ -861,9 +874,9 @@ object's absence is accounted to it. This section restates what its cited places
   "refuses, and neither the record nor any slot changes."). A test checks the roll of a tenure with no free
   slot (`crates/kestrike/src/host/duties_roll_tests.rs`,
   `a_roll_with_no_free_slot_restarts_on_the_named_checkpoint_and_the_certified_suffix`:
-  "assert_rolled(Trigger::Slot);"), and its record says that such a roll skips the Publish
-  (`verification/obligations.json`, the record
+  "assert_rolled(Trigger::Slot);"), and the obligation record that lists the test says that such a roll skips
+  the Publish (`verification/obligations.json`, the record
   `tenure-roll-restarts-at-e-plus-one-and-resumes-before-the-withdrawal`:
   "a suffix-bound roll publishes and a roll for no free slot or a placement refusal skips the Publish"). The
-  prefix model's index states the same limit for its slots (`quint/README.md`, the prefix model: "With no"
+  prefix model's section states the same limit for its slots (`quint/README.md`, the prefix model: "With no"
   "in-tenure barrier, a tenure of `SLOTS` slots publishes at most `SLOTS` captures.").
