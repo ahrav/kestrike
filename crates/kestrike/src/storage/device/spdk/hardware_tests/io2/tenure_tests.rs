@@ -31,11 +31,11 @@ pub(super) const TAPE: &str =
 pub(super) const FIRST_US: u64 = 5_000_000;
 pub(super) const STEP_US: u64 = 250;
 
-/// A state directory of the calling case alone, in a root of the case's own. The root is a directory that this value makes under a base that `cell_form::scratch_checked` takes: only root and the cases' own user can rename an entry on the way to such a base. The fixture holds the root by a descriptor it opens on it, following no link, and takes the root only where its owner, read through that descriptor, is the user the check trusts: mode 0700 admits whoever owns the root, and the owner of an entry can rename it in a sticky parent, so a root that a file system hands to another account is that account's to enter and to move. Under a base the check takes, a root that the trusted user owns keeps its name and never moves. The state directory is the root's one child at first, made through the root's descriptor: a case that renames the state directory away vacates a name inside that root, which no other user can take. Both directories are set to mode 0700 behind their making, each through a descriptor on it and neither by its name, whatever a base that hands its group down adds to it. The drop removes what stands in the root, through the root's descriptor, and then the root at its name where that name still holds the directory behind the descriptor.
+/// A state directory of the calling case alone, in a root of the case's own. The root is a directory that this value makes under a base that `cell_form::scratch_checked` takes: only root and the cases' own user can rename an entry on the way to such a base. The fixture holds the root by a descriptor that names it and reads nothing of it, opened with no following of a link: that open takes none of the root's permission bits, so the fixture rests on no bit that the caller's umask leaves or takes. It takes the root only where its owner, read through that descriptor, is the user the check trusts: mode 0700 admits whoever owns the root, and the owner of an entry can rename it in a sticky parent, so a root that a file system hands to another account is that account's to enter and to move. Under a base the check takes, a root that the trusted user owns keeps its name and never moves. The state directory is the root's one child at first, made through the root's descriptor: a case that renames the state directory away vacates a name inside that root, which no other user can take. Both directories are set to mode 0700 behind their making, each through a descriptor on it and neither by its name, ahead of every open that reads or enters them, whatever a base that hands its group down adds to the mode and whatever the caller's umask takes from it. The drop removes what stands in the root, through the root's descriptor, and then the root at its name where that name still holds the directory behind the descriptor.
 pub(super) struct Dir {
     root: PathBuf,
     dir: PathBuf,
-    /// The descriptor on the root, opened as a directory with no following of a link.
+    /// The descriptor that names the root, opened as a directory with no following of a link; it reads nothing of the root.
     held: std::fs::File,
 }
 
@@ -55,20 +55,22 @@ impl Dir {
 
     /// A state directory in a root made under `base`, or the path that `cell_form::scratch_checked` refuses `base` with, with nothing made under it, or the path of a root that is not `owner`'s. `owner` is the user the root is trusted to, taken as `scratch::checked` takes its user, so a case hands another user than its own.
     ///
-    /// The root is made by one exclusive `mkdir` and opened as a directory with no following of a link, and its owner and its mode are read through that descriptor and by no name. A root that cannot be opened so, whose owner is not `owner`, or that does not read mode 0700 behind the fixture's setting of it through the descriptor is refused with the root's path: the fixture removes the root where its name still holds the directory it opened, which is empty and its own making, and leaves every other entry as it stands. A root whose state directory cannot be made is removed again by the drop.
+    /// The root is made by one exclusive `mkdir` and named by a descriptor that follows no link and reads nothing of it ([`directory`](Self::directory)), and its owner and its mode are read through that descriptor and by no name. The mode is set through the descriptor ahead of every open that reads the root or enters it, so the fixture does not rest on what the caller's umask left of the mode the `mkdir` asked for. A root that cannot be named so, whose owner is not `owner`, or that does not read mode 0700 behind the fixture's setting of it through the descriptor is refused with the root's path and removed. A root that was named is removed where its name still holds the directory behind the descriptor, which is empty and the fixture's own making, and every other entry stays as it stands. A root that could not be named is removed at its name, which takes an empty directory there and leaves any other entry. A root whose state directory cannot be made is removed again by the drop.
     fn rooted_for(base: &Path, owner: u32) -> Result<Self, PathBuf> {
         use std::os::unix::fs::{DirBuilderExt, MetadataExt, PermissionsExt};
-        // Whether the directory behind `held` is `owner`'s and reads mode 0700 once it is set through `held`.
+        // Whether the directory behind `held` is `owner`'s and reads mode 0700 once it is set through `held`, by that descriptor's path: a descriptor that reads nothing of its directory sets no mode itself.
         let private = |held: &std::fs::File| -> std::io::Result<bool> {
             if held.metadata()?.uid() != owner {
                 return Ok(false);
             }
-            held.set_permissions(std::fs::Permissions::from_mode(0o700))?;
+            std::fs::set_permissions(within(held), std::fs::Permissions::from_mode(0o700))?;
             Ok(held.metadata()?.mode() & 0o7777 == 0o700)
         };
         let base = cell_form::scratch_checked(base)?;
         let root = crate::scratch::own_dir(&base, "io2", 0o700);
         let Ok(held) = Self::directory(&root) else {
+            // Nothing tells a root that could not be named from another entry at its name: an empty directory there is removed, and any other entry stays.
+            let _ = std::fs::remove_dir(&root);
             return Err(root);
         };
         if !private(&held).unwrap_or(false) {
@@ -89,10 +91,10 @@ impl Dir {
         Ok(own)
     }
 
-    /// Opens `path` as a directory, following no link at its last name.
+    /// Names the directory at `path` by a descriptor that reads nothing of it (`O_PATH`), following no link at its last name. The open takes none of the directory's permission bits, so it stands whatever mode the directory has; what stands in the directory is reached through the descriptor's path, behind the fixture's setting of the mode.
     fn directory(path: &Path) -> std::io::Result<std::fs::File> {
         use std::os::unix::fs::OpenOptionsExt;
-        let flags = libc::O_DIRECTORY | libc::O_NOFOLLOW;
+        let flags = libc::O_PATH | libc::O_DIRECTORY | libc::O_NOFOLLOW;
         let mut options = std::fs::OpenOptions::new();
         options.read(true).custom_flags(flags).open(path)
     }
@@ -185,7 +187,7 @@ impl<'a> Stand<'a> for Sim<'a> {
     }
 }
 
-/// A simulated rig that runs `hook` on the open volume's storage once, in its first step at or behind `at_us` on the case's clock, and that closes the open volume in its first step at or behind `close_us`. It is its own stand.
+/// A simulated rig that runs `hook` on the open volume's storage once, in its first step at or behind `at_us` on the case's clock that is no earlier than the step a case holds it back to ([`HOOK_FROM`]), and that closes the open volume in its first step at or behind `close_us`. It is its own stand.
 pub(super) struct Hooked<'a, 'h> {
     pub(super) sim: Sim<'a>,
     pub(super) now: &'h Cell<u64>,
@@ -211,6 +213,7 @@ impl<'a> Rig<'a> for Hooked<'a, '_> {
         STEPS.set(STEPS.get() + 1);
         self.sim.step(volume, out);
         if self.now.get() >= self.at_us
+            && STEPS.get() >= HOOK_FROM.get()
             && let Some(hook) = self.hook.take()
         {
             hook(volume.storage());
@@ -777,7 +780,7 @@ fn a_pair_the_five_phases_refuse_cuts_the_capture_tenure_ahead_of_its_zeroing() 
     }
 }
 
-/// A plan that could not load, or whose spans do not fit the clock, starts no capture tenure, by the five phases' checks ahead of their zeroing and their words: a class of no body, though no row of the tape is of it, concurrent fills that pass the staging limit by one byte, and a refill cap or a saturation of more seconds than the clock holds in microseconds, are each cut ahead of the stand's admission and the zeroing. The stand here holds the owner lock of another directory than the one the tenure is asked to run in, so its admission refuses the plan that fits: under each plan at fault the cut is the plan's, the stand is asked for no stretch and no draw, and the directory keeps its owner file and every other entry as it stood.
+/// A plan that could not load, or whose spans do not fit the clock, starts no capture tenure, by the five phases' checks ahead of their zeroing and their words: a class of no body, though no row of the tape is of it, concurrent fills that pass the staging limit by one byte, and a refill cap, a restart span or a saturation of more seconds than the clock holds in microseconds, are each cut ahead of the stand's admission and the zeroing. The stand here holds the owner lock of another directory than the one the tenure is asked to run in, so its admission refuses the plan that fits: under each plan at fault the cut is the plan's, the stand is asked for no stretch and no draw, and the directory keeps its owner file and every other entry as it stood.
 #[test]
 fn a_plan_that_could_not_load_cuts_the_capture_tenure_ahead_of_its_admission_and_its_zeroing() {
     let mut bodiless = plan();
@@ -797,6 +800,10 @@ fn a_plan_that_could_not_load_cuts_the_capture_tenure_ahead_of_its_admission_and
         refill_cap_s: unclocked,
         ..plan()
     };
+    let unrestarted = Plan {
+        restart_span_s: unclocked,
+        ..plan()
+    };
     let unsaturated = Plan {
         saturation_s: unclocked,
         ..plan()
@@ -808,6 +815,10 @@ fn a_plan_that_could_not_load_cuts_the_capture_tenure_ahead_of_its_admission_and
             format!("staged: 2 fills of {past} bytes pass {STAGED_LIMIT}"),
         ),
         (uncapped, "refill_cap_s: a span past the clock".to_owned()),
+        (
+            unrestarted,
+            "restart_span_s: a span past the clock".to_owned(),
+        ),
         (
             unsaturated,
             "saturation_s: a span past the clock".to_owned(),
@@ -906,6 +917,8 @@ thread_local! {
     static SLOT: Cell<Option<Result<(), CaptureError>>> = const { Cell::new(None) };
     /// The count of the steps that the hooked rigs of the calling case have taken.
     static STEPS: Cell<u64> = const { Cell::new(0) };
+    /// The count of [`STEPS`] that a hooked rig's hook is held back to, whatever the case's clock reads: 0 where a case sets none.
+    static HOOK_FROM: Cell<u64> = const { Cell::new(0) };
 }
 
 /// A cut at the clock's reading behind the storage's start of the pass leaves no pass in flight for the tenure's stop. The clock gives no reading there, so the pass's start returns the cut with the pass started, and the tenure ends that pass ahead of the cut's handing on: the rig's first step behind the cut, which stands ahead of the stop and its teardown of the driver, reads the storage's capture slot idle. The clock is asked for no reading behind the cut. The tenure is cut with `clock` and stopped, and leaves no span and no unit.
@@ -952,40 +965,61 @@ fn a_cut_at_the_clock_s_reading_behind_the_pass_s_start_ends_the_pass_ahead_of_t
     );
 }
 
-/// A pass whose end finds the capture mutex busy is left after one step behind the cut, and the cut is handed on. The rig holds the capture mutex for good from a step inside the capture `steady`, behind the pass's start, so the pass stays at the turn it stood at. The clock then gives no reading, which cuts the span: the tenure cuts its pass off, which puts the pass at its end's turn, and steps the owner's loop. That step's try at the pass's end finds the mutex busy, as every later step's would, so the tenure takes one step of the rig behind the cut and no second, where the rig's patience allows 2^20 of them. The tenure is cut with `clock` and stopped, and its pass is not intact. The same tenure with the mutex free ends its pass at that one step.
+/// A pass whose end finds the capture mutex busy is left after one step behind the cut, and the cut is handed on. The rig holds the capture mutex for good from a step inside the capture `steady`, behind the pass's start, so the pass stays at the turn it stood at. The clock then gives no reading, which cuts the span: the tenure cuts its pass off, which puts the pass at its end's turn, and steps the owner's loop. That step's try at the pass's end finds the mutex busy, as every later step's would, so the tenure takes one step of the rig behind the cut and no second, where the rig's patience allows 2^20 of them. The tenure is cut with `clock` and stopped, and its pass is not intact. The same tenure with the mutex free ends its pass at that one step: the capture slot reads idle in the rig's first step behind the cut. A cut that finds a unit's command outstanding, with the mutex free, takes two steps behind it: the first takes the command's result, which puts the pass at its end's turn, and only the second ends the pass, so the slot reads idle in the rig's second step. A loop that left the pass wherever a step put it at its end's turn, or behind its first step whatever that step did, would take one step there and leave the pass started. For that row the clock gives no third reading behind the capture `saturation`'s close: the pass's unpaced end staged its first unit's write at its first step, and the poll of its second step completed that write, so the cut finds the pass waiting on a result the volume holds.
 #[test]
 fn a_pass_whose_end_finds_the_capture_busy_is_left_after_one_step_behind_the_cut() {
     let (plan, tape) = (plan(), Tape::parse(TAPE).unwrap());
-    let opened_us = phases(played(&plan, &Dir::new()).0.samples.text())[1].begin_us;
+    let plain = phases(played(&plan, &Dir::new()).0.samples.text());
+    let (opened_us, closed_us) = (plain[1].begin_us, plain[2].end_us);
     let hold: fn(&Storage<TestPlatform>) = |storage| {
         std::mem::forget(storage.pool().capture_membership_lock().unwrap());
     };
-    let free: fn(&Storage<TestPlatform>) = |_| {};
-    // The hook runs in a step a few readings behind the pass's start, and the clock gives no reading a few readings behind that step.
+    let read: fn(&Storage<TestPlatform>) = |storage| {
+        let capture = storage.pool().capture_membership_lock().unwrap();
+        SLOT.set(Some(capture.submission_allowed()));
+    };
+    // The hold runs in a step a few readings behind the pass's start, and the clock gives no reading a few readings behind that step.
     let (held_us, cut_us) = (opened_us + 4 * STEP_US, opened_us + 12 * STEP_US);
-    for (hook, word) in [(hold, "held"), (free, "free")] {
+    // Two readings behind the saturation's close the pass waits on its first unit's write.
+    let waits_us = closed_us + 2 * STEP_US;
+    let idle = Some(Err(CaptureError::Idle));
+    let rows = [
+        (hold, held_us, cut_us, 1, None, "held"),
+        (read, cut_us + STEP_US, cut_us, 1, idle, "free"),
+        (read, waits_us + STEP_US, waits_us, 2, idle, "outstanding"),
+    ];
+    for (hook, at_us, cut_us, steps, slot, word) in rows {
         let (dir, now, at_cut) = (Dir::new(), Cell::new(FIRST_US), Cell::new(None));
+        SLOT.set(None);
+        HOOK_FROM.set(0);
         let arena = plan.shape.arena(TestPlatform::heap(4096));
         let mut rig = Hooked {
             sim: Sim::shaped(&arena, &plan.shape),
             now: &now,
-            at_us: held_us,
+            at_us,
             hook: Some(hook),
             close_us: None,
         };
+        // At its cut the clock moves one step on, which a slot's read waits for, and holds that read back to the row's last step behind the cut.
         let ran = captured(&mut rig, dir.path(), &plan, &tape, || {
             if now.get() >= cut_us {
-                at_cut.set(at_cut.get().or(Some(STEPS.get())));
+                if at_cut.get().is_none() {
+                    at_cut.set(Some(STEPS.get()));
+                    HOOK_FROM.set(STEPS.get() + steps);
+                    now.set(cut_us + STEP_US);
+                }
                 return None;
             }
             now.set(now.get() + STEP_US);
             Some(now.get())
         });
-        assert!(rig.hook.is_none(), "premise: the hook ran: {word}");
         let cut = ran.cut.as_ref().map(|cut| cut.what.as_str());
         assert_eq!(cut, Some("clock"), "the cut is handed on: {word}");
         let at_cut = at_cut.get().expect("premise: the clock cut the span");
-        assert_eq!(STEPS.get() - at_cut, 1, "the steps behind the cut: {word}");
+        let behind = STEPS.get() - at_cut;
+        assert_eq!(behind, steps, "the steps behind the cut: {word}");
+        assert!(rig.hook.is_none(), "premise: the hook ran: {word}");
+        assert_eq!(SLOT.get(), slot, "the slot at the last step: {word}");
         assert_eq!((ran.intact, rig.sim.stops), (false, 2), "{word}");
     }
 }
