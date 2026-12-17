@@ -118,7 +118,7 @@ impl BuildScratch {
         within(&self.root)
     }
 
-    /// `renewed` removes the tree at `path`. It creates a directory at `path` when `made` is true and removal reports no errors. It returns one diagnostic per blocked path, including the fixture root, mount points and device boundaries, and paths where removal or creation fails.
+    /// `renewed` creates a directory at `path` when `made` is true, removal succeeds, and `path` lies at most `Walk::LEVELS` names below the fixture root.
     pub(crate) fn renewed(&self, path: &Path, made: bool) -> Vec<String> {
         self.renewed_under(path, made, &super::owner::mount_root)
     }
