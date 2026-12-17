@@ -1794,10 +1794,11 @@ impl<'ast> Visit<'ast> for Index {
             _ => Some(None),
         };
         if rebound {
-            self.push(expr.span(), Event::Reference(parts.clone(), None));
+            self.push(expr.span(), Event::Reference(parts.clone(), None, None));
         }
+        let module = self.rebound_path(&expr.path).then_some(Hiding::Rebound);
         if let Some(local) = local {
-            self.push(expr.span(), Event::Reference(parts, local));
+            self.push(expr.span(), Event::Reference(parts, local, module));
         }
         visit::visit_expr_path(self, expr);
     }
@@ -2723,7 +2724,7 @@ impl Index {
                     );
                 }
                 if !path.is_empty() && !uses_recorded {
-                    self.push(alias.span(), Event::Reference(path, local));
+                    self.push(alias.span(), Event::Reference(path, local, None));
                 }
                 matches!(original.as_str(), "Failure" | "Violation")
             }
@@ -2740,7 +2741,7 @@ impl Index {
                 if !self.scopes.is_empty() && self.lookup(&name).is_some() {
                     let mut path = prefix.clone();
                     path.push(name.clone());
-                    self.push(leaf.span(), Event::Reference(path, None));
+                    self.push(leaf.span(), Event::Reference(path, None, None));
                 }
                 let mut source = prefix.clone();
                 source.push(name.clone());

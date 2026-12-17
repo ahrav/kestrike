@@ -1020,6 +1020,28 @@ fn a_macro_import_named_for_a_block_module_fails_a_path_through_it() {
 }
 
 #[test]
+fn a_qualified_helper_use_through_a_block_import_of_its_module_name_fails_the_scan() {
+    let modules = "mod provider { fn send(rule: &'static str) { Failure::Violation(0, rule); } }\nmod real { pub fn send(_: &'static str) {} }";
+    for (body, place) in [
+        ("provider::send(\"hidden\");", "7:1"),
+        ("let f = provider::send;", "7:9"),
+    ] {
+        let source = format!(
+            "{modules}\npub fn run() {{\nprovider::send(\"kept\");\n{{\nuse crate::real as provider;\n{body}\n}}\n}}"
+        );
+        let report = ast_scan(&source);
+        assert_eq!(report.rules, [String::from("kept")].into(), "{body}");
+        assert_eq!(
+            report.failures,
+            [format!(
+                "fixture.rs:{place}: send may name a helper of a rebound module"
+            )],
+            "{body}"
+        );
+    }
+}
+
+#[test]
 fn a_block_import_named_for_a_module_helper_fails_the_scan() {
     let send = "fn send(rule: &str) { Failure::Violation(0, rule); } macro_rules! wrap { ($($t:tt)*) => {}; } mod provider { pub type other = u32; }";
     let fixture =

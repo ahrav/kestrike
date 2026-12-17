@@ -1226,9 +1226,11 @@ impl<'a> Solver<'a> {
                     || group
                         .strip_prefix(base)
                         .is_some_and(|suffix| site.inline.starts_with(suffix)));
-            let (path, local, call) = match event {
-                Event::Call(call) if !call.shadowed => (&call.path, call.local, Some(call)),
-                Event::Reference(path, local) => (path, *local, None),
+            let (path, local, call, module) = match event {
+                Event::Call(call) if !call.shadowed => {
+                    (&call.path, call.local, Some(call), call.undetermined)
+                }
+                Event::Reference(path, local, module) => (path, *local, None, *module),
                 // A possible declaration of macro input can import a
                 // function of the helper's name.
                 Event::Opaque {
@@ -1469,6 +1471,16 @@ impl<'a> Solver<'a> {
                                 site,
                                 &format!("cannot resolve helper path {}", path.join("::")),
                             );
+                        } else if let Some(hiding @ Hiding::Rebound) = module
+                            && path_group_matches(
+                                &self.corpus.group(file, &site.inline),
+                                path,
+                                &group,
+                            )
+                        {
+                            // A path matching the helper's group may still
+                            // name the helper when the module is rebound.
+                            self.error(file, site, &format!("{last} may name {hiding}"));
                         }
                         false
                     }

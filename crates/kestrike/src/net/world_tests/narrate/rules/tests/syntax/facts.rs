@@ -148,7 +148,7 @@ pub(super) enum Event {
     Call(Call),
     /// A multi-segment path, an unbound name, a local callable or a `use` rename; the id names the
     /// local callable where the reference names one.
-    Reference(Vec<String>, Option<usize>),
+    Reference(Vec<String>, Option<usize>, Option<Hiding>),
     /// A `use` binding: the name it binds, the path it names from the
     /// import's module, a leading empty segment for a rooted path, and the
     /// block it stands in, if any.
