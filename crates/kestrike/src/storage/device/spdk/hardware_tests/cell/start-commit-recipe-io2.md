@@ -175,7 +175,10 @@ printf '%q sha256 %s codegen-units=1 %s\n' "$copy" "$digest" "$(rustc --version)
 - The block copies the executable once, to a fresh name in `into` that opens with `.measure-io2.`, and sets
   that staged file's mode to 0755 itself, whatever the caller's mask. It lists the cases, runs the probe
   and takes the digest on the staged file, and publishes it as a hard link under the copy's name. The link
-  replaces nothing: where the name stands by then, the link fails and the block ends.
+  replaces nothing: where the name stands by then, or `into` takes no hard link, the link fails and the
+  block ends. Behind a link that was made the block reads the copy's name once and ends where the name is a
+  link or is not the staged file. That read sees the name at one moment: another writer of `into` can
+  change the name behind it, and the block holds `into` against no other writer.
 - Each build takes an `into` of its own. The copy's name holds the two commits and nothing else of a build,
   so a second build of the same two commits is made into another directory: the rule file's noise runs take
   two builds of the start commit's source made in two directories, and each directory keeps its copy.
@@ -195,13 +198,16 @@ printf '%q sha256 %s codegen-units=1 %s\n' "$copy" "$digest" "$(rustc --version)
   stands in `into`, a link included, where the checkout is not clean, where the start tree stands at
   another commit or holds another change than the overlay, where a file of the module is not `head`'s blob,
   where the build fails or does not show one compiler line that sets one codegen unit once, where the build
-  names no one executable, where no file can be staged in `into`, where the staged file holds no measure
-  case of the kind, where the probe fails, where the copy holds other bytes than the executable, and where
-  the copy's name stands when the block publishes or `into` takes no hard link. Where the copy's name stands, nothing there is written:
+  names no one executable, where no file can be staged in `into`, where the staged file's list of its cases
+  fails or holds no measure case of the kind, where the probe fails or its output shows no one case passed,
+  where the copy holds other bytes than the executable, where the copy's name stands when the block
+  publishes or `into` takes no hard link, and where the link was made and the copy's name is then a link or
+  is not the staged file. Where the copy's name stands when the block publishes, nothing there is written:
   the entry keeps its bytes and its mode, and so does a link's target. The block names its build variables
   one by one, and no finite list holds every variable that can change a build: the command line's `env -i`
-  is what keeps the others out. A block that ends leaves no staged file in `into`. It leaves the start tree
-  where it stands, and the next run takes a new `tree`; `git worktree remove --force` removes one.
+  is what keeps the others out. A block that ends leaves no staged file in `into`; one that ends behind the
+  link leaves the entry under the copy's name as it stands and prints no line for it. It leaves the start
+  tree where it stands, and the next run takes a new `tree`; `git worktree remove --force` removes one.
 - The build's and the probe's output stand in the start tree's `target` directory, `measure-build.log` and
   `measure-probe.log`, which the start commit's ignore rules cover with the build's own output.
 - What the block does not hold: it reads the start tree once, ahead of the build, so a change made in it

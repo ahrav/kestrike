@@ -55,7 +55,7 @@
   },
   {
    "path": "crates/kestrike/src/storage/device/spdk/hardware_tests/cell/start-commit-recipe-io2.md",
-   "sha256": "9a54513df0ad7bdbf26e5f07feb0e233760f32e31e0f0c2bbc1496fd8449c52b"
+   "sha256": "1e0cb49135cd4f08cfb6bd4f3c17fee4ae1fdc16d30ab86c23e6a9b0ff4fa337"
   },
   {
    "path": "crates/kestrike/src/storage/device/spdk/hardware_tests/io2/admission.rs",
