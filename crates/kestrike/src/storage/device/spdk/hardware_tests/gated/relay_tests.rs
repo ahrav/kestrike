@@ -62,6 +62,33 @@ fn pick(disk: &mut Relayed<SimDisk>) {
 }
 
 #[test]
+fn the_relay_returns_its_driver_s_drained_answer_and_samples_the_loss_at_the_read() {
+    for unwinds in [false, true] {
+        let (mut disk, control) = relayed();
+        assert!(
+            !disk.drained(),
+            "unwinds {unwinds}: ahead of any pick the relay reads the driver's false answer"
+        );
+        pick(&mut disk);
+        let queries = control.loss_queries();
+        if unwinds {
+            control.unwind_next(Some(Unwind::LossQuery));
+        }
+        let read = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| disk.drained()));
+        assert_eq!(
+            (read.ok(), control.loss_queries() - queries, control.gone()),
+            (Some(true), 1, false),
+            "unwinds {unwinds}: behind an empty pick of an idle device the relay reads the driver's true answer, and the read samples the loss once"
+        );
+        assert_eq!(
+            disk.lost(),
+            unwinds,
+            "unwinds {unwinds}: the relay keeps the loss that the read's sample recorded"
+        );
+    }
+}
+
+#[test]
 fn the_relay_reads_a_loss_the_inner_driver_latched_between_its_calls() {
     for gone in [true, false] {
         let (disk, control) = relayed();
@@ -151,8 +178,8 @@ fn a_table_over_the_relay_records_a_sample_s_unwound_query_behind_a_later_sample
         table.poll(&mut out);
         assert_eq!(
             (control.loss_queries() - queries, control.gone()),
-            (2, false),
-            "premise: unwinds {unwinds}: the pick's sample and the table's own query each asked a live device"
+            (3, false),
+            "premise: unwinds {unwinds}: the pick's sample, the drain read's sample and the table's own query each asked a live device"
         );
         assert_eq!(
             table.recorded_loss(),

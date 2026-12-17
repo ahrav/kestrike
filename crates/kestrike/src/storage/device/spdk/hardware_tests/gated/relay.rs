@@ -10,7 +10,7 @@ use crate::storage::{
     SubmitRefusal,
 };
 
-/// `Sampled` updates its loss cell after each `&mut self` call to the inner driver returns, and at each `geometry` call.
+/// `Sampled` updates its loss cell after each `&mut self` call to the inner driver returns, and at each `geometry` and `drained` call.
 pub(crate) struct Sampled<D> {
     disk: D,
     lost: Rc<Cell<bool>>,
@@ -90,6 +90,11 @@ unsafe impl<D: Disk> Disk for Sampled<D> {
     fn pick_completions(&mut self, sink: &mut CompletionSink<'_>) {
         self.disk.pick_completions(sink);
         self.sample();
+    }
+
+    fn drained(&self) -> bool {
+        self.sample();
+        self.disk.drained()
     }
 
     fn admit_medium(&mut self, gate: &Fenced) {
@@ -195,6 +200,11 @@ unsafe impl<D: Disk> Disk for Relayed<D> {
 
     fn pick_completions(&mut self, sink: &mut CompletionSink<'_>) {
         self.disk.pick_completions(sink);
+    }
+
+    /// The cap forwards `drained` to `Sampled`, which samples the loss before it calls the inner driver's `drained`.
+    fn drained(&self) -> bool {
+        self.disk.drained()
     }
 
     fn admit_medium(&mut self, gate: &Fenced) {
