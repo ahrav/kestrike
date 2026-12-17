@@ -52,7 +52,10 @@ behind it. A steady GET first tried ahead of the steady GET before it is refused
 driver's open loop offers its calls in the tape's order; a fill's first attempt and a steady
 row's start are held to no such order. A steady GET behind a fill is refused where it is first
 tried behind the end of the fill's miss and ahead of the fill's first attempt, since that loop
-queues a fill, once its miss is read, ahead of every later GET. A steady GET first tried behind
+queues a fill, once its miss is read, ahead of every later GET. A steady GET is refused where
+it was due at the first attempt of an earlier steady row that started behind that attempt and
+is first tried behind that row's end, since the turn that admits a call answered busy offers
+every GET whose time has come. A steady GET first tried behind
 two ends of earlier steady rows that differ and stand at or behind its intended send is
 refused, since a turn of that loop gives one end to every request it decides and stands behind
 the offer of every call whose time has come. Beside a

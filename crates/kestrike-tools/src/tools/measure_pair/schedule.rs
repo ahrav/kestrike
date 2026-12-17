@@ -26,7 +26,11 @@
 //! of every later GET in the tape's order, and each turn behind it offers the waiting calls
 //! in that order, so a later GET is first offered ahead of the reading of the miss or behind
 //! the first offer of the fill; the fills' first attempts are held to no order among
-//! themselves. No two earlier steady rows end at different instants at or behind a steady
+//! themselves. No steady GET that was due at the first attempt of an earlier steady row
+//! started behind that attempt is first tried behind that row's end: such a row, a GET or a
+//! fill, was answered `busy` and admitted in a later turn of the loop, and that turn read its
+//! clock at or behind the row's first attempt and offered every GET whose time had come
+//! ahead of its client turn, behind which the row ends. No two earlier steady rows end at different instants at or behind a steady
 //! GET's intended send and ahead of its first attempt: each turn of the open loop gives its
 //! one end to every request it decides, a GET or a fill, and stands behind the offer of every
 //! call whose time has come, so the later of two ends that differ stands behind the first
@@ -112,6 +116,18 @@ const REVERSED: &str = "is a GET first tried ahead of the steady GET before it";
 const PASSED_OVER: &str =
     "is a GET first tried behind the end of an earlier miss and ahead of its fill's first attempt";
 
+/// The refusal of a steady GET that was due at the first attempt of an earlier steady row
+/// started behind that attempt, and is first tried behind that row's end. A row whose
+/// `start_us` is behind its `attempted_us`, a GET or a fill, was answered `busy` at its
+/// first offer and admitted in a later turn of the open loop. That turn reads the driver's
+/// clock at or behind the row's first attempt and offers every GET whose time has come by
+/// that reading, ahead of its client turn; the row ends behind that client turn or a later
+/// one. So every GET that was due at the row's first attempt is first tried at or ahead of
+/// the row's end. The record's `lag_us` reads a first attempt, and a file with such a GET
+/// first tried behind that end holds an offer that a turn of the run left out.
+const LEFT_OUT: &str = "is a GET due at the first attempt of an earlier row that started \
+                        behind that attempt, and first tried behind that row's end";
+
 /// The refusal of a steady GET first tried behind two ends of earlier steady rows that differ
 /// and stand at or behind its intended send. Each turn of the steady phase's open loop reads
 /// the driver's clock, offers every call whose time has come, runs one client turn and gives
@@ -128,7 +144,8 @@ const TURNED: &str =
 /// GET rows; the saturation phase's span and the start of each of its rows; the closing line's counts; each steady fill against
 /// the miss directly ahead of it and each steady miss against the row directly behind it; the
 /// first attempts of the steady GETs in the rows' order; each steady fill's first attempt
-/// against the first attempts of the GETs behind it; the
+/// against the first attempts of the GETs behind it; each steady row started behind its
+/// first attempt against the GETs first tried behind its end; the
 /// starts of the two closed loops' rows in the rows' order;
 /// the requests in flight of the two closed loops; and each steady GET's first attempt
 /// against the ends of the steady rows ahead of it, behind the sweeps, since it asks the
@@ -146,7 +163,9 @@ const TURNED: &str =
 /// the steady rows in the file's order, a fill that answers no miss or a miss with no fill; the
 /// first steady GET first tried ahead of the steady GET before it; the first steady fill,
 /// in the file's order, with a GET behind it that is first tried behind the end of the
-/// fill's miss and ahead of the fill's first attempt, at that GET's line; the
+/// fill's miss and ahead of the fill's first attempt, at that GET's line; the first steady
+/// row started behind its first attempt, in the file's order, with a GET that was due at
+/// that attempt and is first tried behind the row's end, at that GET's line; the
 /// first load row started ahead of the row before it, then the first such saturation row; the
 /// requests in flight of the load phase, then of the saturation phase; the first steady GET
 /// first tried behind two ends of earlier steady rows that differ and stand at or behind its
@@ -249,6 +268,14 @@ pub(super) fn held(workload: &Workload, driven: &Driven) -> Result<(), String> {
             && row.attempted_us < fill.attempted_us
         {
             return Err(refuse(steady, get, PASSED_OVER));
+        }
+    }
+    let retried = |(_, row): &(usize, &Entry)| row.attempted_us < row.start_us;
+    for (at, row) in (0..).zip(&steady.entries).filter(retried) {
+        if let Some((get, due)) = tried_behind(&steady.entries, at, row.end_us)
+            && due.intended_us <= row.attempted_us
+        {
+            return Err(refuse(steady, get, LEFT_OUT));
         }
     }
 
