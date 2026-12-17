@@ -213,11 +213,19 @@ fn a_provision_under_another_directory_s_lock_writes_nothing() {
     let (provision, _) = rig.provision();
     let lock = other.lock();
     let before = [rig.entries(), other.entries()];
-    assert_eq!(
-        provision.written(&lock, INSTANCE, draws()),
-        Err(Unprovisioned::Lock)
-    );
+    let ended = provision.written(&lock, INSTANCE, draws());
+    assert_eq!(ended, Err(Unprovisioned::Lock));
     assert_eq!([rig.entries(), other.entries()], before);
+    // The line reads no file's name: the two files of the state directory are read through the lock.
+    let unread = || panic!("the lock is another directory's");
+    assert_eq!(
+        line(ended, unread),
+        Err(
+            "the owner lock is of another directory than the configuration's state directory, or that \
+             directory cannot be read"
+                .to_owned()
+        )
+    );
 }
 
 /// ONE-WRITER: each file is staged under its name with the staging suffix, a regular file closed to group and
@@ -294,9 +302,16 @@ fn a_write_that_failed_is_reported_by_what_its_name_links_and_stops_the_provisio
     }
     let unconfirmed = Unprovisioned::Unconfirmed(File::Keys, eio.clone());
     let stands = [Some(true), Some(false), Some(false)];
-    // The sync behind the rename fails, and then the sync of the kept file's directory.
-    for publication in ["written", "kept"] {
-        let (ended, _) = run(&[(RecordStep::DirectorySync, Scripted::Errno(libc::EIO))]);
+    let files = fs::metadata(rig.files.path("")).unwrap();
+    let on_files = Scripted::ErrnoOn {
+        errno: libc::EIO,
+        device: files.dev(),
+        inode: files.ino(),
+    };
+    // The sync behind the rename fails, and then the sync of the kept file's directory, which is the key
+    // file's own and not the state directory.
+    for (publication, failed) in [("written", Scripted::Errno(libc::EIO)), ("kept", on_files)] {
+        let (ended, _) = run(&[(RecordStep::DirectorySync, failed)]);
         assert_eq!(ended, Err(unconfirmed.clone()), "{publication}");
         assert_eq!(provision.stand(&lock), stands, "{publication}");
         assert_eq!(
@@ -339,7 +354,13 @@ fn a_write_that_failed_is_reported_by_what_its_name_links_and_stops_the_provisio
     let (pass, refuse) = (Scripted::Pass, Scripted::Errno(libc::EACCES));
     let (create, sync) = (RecordStep::Create, RecordStep::DirectorySync);
     let two = [Some(true), Some(true), Some(false)];
-    let rows: [(&[(RecordStep, Scripted)], Unprovisioned, [Option<bool>; 3]); 4] = [
+    // Each row: the outcomes scripted for one run, how that run ends and what stands behind it.
+    type Row<'r> = (
+        &'r [(RecordStep, Scripted)],
+        Unprovisioned,
+        [Option<bool>; 3],
+    );
+    let rows: [Row<'_>; 4] = [
         (
             &[(create, pass), (create, refuse)],
             Unprovisioned::Unwritten(File::HostKey, denied.clone()),
@@ -432,16 +453,22 @@ fn a_key_file_whose_name_cannot_be_read_is_reported_as_unread_and_never_as_absen
     let written = || provision.written(&lock, INSTANCE, draws());
     let (ended, _) = scripted_run(&outcomes, observe, written);
     let denied = io::Error::from_raw_os_error(libc::EACCES).to_string();
+    let below_a_file = io::Error::from_raw_os_error(libc::ENOTDIR).to_string();
     assert_eq!(
         ended,
-        Err(Unprovisioned::Unread(File::Keys, denied.clone()))
+        Err(Unprovisioned::Unread(
+            File::Keys,
+            denied.clone(),
+            below_a_file.clone()
+        ))
     );
     assert_eq!(
         line(ended, || provision.stand(&lock)),
         Err(format!(
-            "the write of the principal key file failed and its name cannot be read behind it, so whether \
-             it stands is unknown: {denied}; it is not reported as absent; none of the three files is read \
-             as standing; the names of these cannot be read: the principal key file"
+            "the write or the sync of the principal key file failed ({denied}) and its name cannot be read \
+             behind it ({below_a_file}), so whether it stands is unknown; it is not reported as absent; \
+             none of the three files is read as standing; the names of these cannot be read: the principal \
+             key file"
         ))
     );
 }
@@ -575,13 +602,24 @@ fn a_configuration_whose_path_or_key_file_is_misplaced_is_refused_ahead_of_the_l
     );
     fs::remove_file(&alias).unwrap();
     assert_eq!(with_keys(rig.files.path("mappings")), None);
-    // A file at or below the store directory, which a reset empties.
+    // A file at or below the store directory, which a reset empties; a directory beside it whose name the
+    // store directory's opens is another directory.
     let store = state.join("soak-store");
-    fs::DirBuilder::new().mode(0o700).create(&store).unwrap();
-    assert_eq!(
-        with_keys(store.join("principals.1")),
-        Some(Unplaced::Store(Place::Keys))
-    );
+    let (below, beside) = (store.join("below"), state.join("soak-store-2"));
+    for dir in [&store, &below, &beside] {
+        fs::DirBuilder::new().mode(0o700).create(dir).unwrap();
+    }
+    for dir in [&store, &below] {
+        assert_eq!(
+            with_keys(dir.join("principals.1")),
+            Some(Unplaced::Store(Place::Keys)),
+            "{dir:?}"
+        );
+    }
+    assert_eq!(with_keys(beside.join("principals.1")), None);
+    for dir in [&below, &beside] {
+        fs::remove_dir(dir).unwrap();
+    }
     // A directory another user can write.
     let open = rig.files.path("open");
     fs::create_dir(&open).unwrap();

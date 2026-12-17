@@ -135,7 +135,7 @@ fn taken(outcome: Scripted, directory: Option<&File>) -> Scripted {
 /// A scripted `Errno` makes `step` return the errno before `call` runs, and
 /// a scripted `Short` or `ErrnoOn` panics.
 #[inline(always)]
-pub(super) fn step<T>(at: RecordStep, call: impl FnOnce() -> io::Result<T>) -> io::Result<T> {
+pub(crate) fn step<T>(at: RecordStep, call: impl FnOnce() -> io::Result<T>) -> io::Result<T> {
     admitted(at, None)?;
     call()
 }

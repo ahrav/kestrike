@@ -62,8 +62,8 @@
 //!    [`FIXTURE`] and one provider, the lab clock's: the lab clock is the one provider of that module a lab
 //!    build has, and a default build has none. The assignment's signer ([`SIGNER`]), which the provision
 //!    calls, is left out of what a build with neither `test` nor the lab cfg compiles of its file, so no
-//!    default build signs an assignment, and it is declared `pub fn` nowhere in that file, so a lab build's
-//!    binary signs through the provision alone.
+//!    default build signs an assignment, and each `fn sign` of that file is declared `pub(crate) fn sign`, with
+//!    no word between, so a lab build's binary signs through the provision alone.
 //!
 //! The rule reads [`tree`]: the manifests and `src/` trees the closed-clients guard reads, and beside them the
 //! build scripts of the two packages and the Rust files under their `tests`, `examples` and `benches`
@@ -275,15 +275,15 @@ const PORTABLE: &str = "crates/kestrike/src/storage/portable/mod.rs";
 const SCRIPTED: &str = "crates/kestrike/src/storage/portable/scripted.rs";
 
 /// The lab items the owner binary reaches beside the gates' lab constructors, each by its name and the library
-/// file that declares it under the lab cfg: the file store's client and the reset of its records, the
-/// configured listing, the provision with the value it admits, the guard of the process's SIGTERM, and the lab
+/// file that declares it under the lab cfg: the file store's client, the
+/// configured listing, the provision with the value it admits, whose methods are the provision's writes and
+/// the reset of a cycle's start, the guard of the process's SIGTERM, and the lab
 /// clock with its provider. A file's items stand in the order the clause reports them: the first one a build
 /// without the cfg compiles. The lab clock stands ahead of its provider because its body names the provider,
 /// and the provision ahead of the value it returns for the same reason, so an opened `lab_clock` or
 /// `lab_provision` is reported as itself and the planted rows keep one finding each.
-const LAB_ITEMS: [(&str, &str); 8] = [
+const LAB_ITEMS: [(&str, &str); 7] = [
     ("lab_client", STORE),
-    ("lab_reset", STORE),
     ("LabListing", CONFIG),
     ("lab_provision", PROVISION),
     ("LabProvision", PROVISION),
@@ -297,13 +297,12 @@ const LAB_ITEMS: [(&str, &str); 8] = [
 /// the value the provision returns, which the binary holds and never names.
 const DOOR: &str = "crates/kestrike/src/host/lab.rs";
 const DOOR_DECLARED: &str = "#[cfg(kestrike_lab)]\npub mod lab;\n";
-const DOOR_EXPORTS: [&str; 6] = [
+const DOOR_EXPORTS: [&str; 5] = [
     "LabListing",
     "LabStop",
     "lab_client",
     "lab_clock",
     "lab_provision",
-    "lab_reset",
 ];
 
 /// The assignment's signer, which the provision calls: its attribute in [`ASSIGNMENT`], under which a build
@@ -1557,7 +1556,7 @@ fn without(source: &str, strips: fn(&[&str]) -> bool) -> Vec<&str> {
 /// [`FIXTURE`] in what a build without `test` compiles of the fixture's file, the first such name; and an
 /// implementation of the clock trait there, by any path or bound, for another type than the lab clock's
 /// provider; and the assignment's signer in what a build with neither `test` nor the lab cfg compiles of its
-/// file, or declared `pub fn` anywhere in it.
+/// file, or declared otherwise than `pub(crate) fn sign` anywhere in it.
 fn item_findings(files: &Files) -> Vec<String> {
     let mut found = Vec::new();
     let mut compiled = Vec::new();
@@ -1642,12 +1641,11 @@ fn item_findings(files: &Files) -> Vec<String> {
         ));
     }
     let signer = tokens(&files[ASSIGNMENT]);
-    if signer
-        .windows(3)
-        .any(|window| window == ["pub", "fn", "sign"])
-    {
+    let crate_s_own = |at: usize| at >= 4 && signer[at - 4..at] == ["pub", "(", "crate", ")"];
+    let mut signs = (0..signer.len()).filter(|at| signer[*at..].starts_with(&["fn", "sign"]));
+    if !signs.all(crate_s_own) {
         found.push(format!(
-            "clause 6: {ASSIGNMENT}: the assignment's signer is public, beyond the kernel crate"
+            "clause 6: {ASSIGNMENT}: the assignment's signer is declared otherwise than pub(crate) fn sign"
         ));
     }
     found
@@ -1836,13 +1834,7 @@ fn each_planted_opening_fails_its_own_clause() {
     const DECLARED: &str = "#[cfg(kestrike_lab)]\n#[derive(Debug, Clone, PartialEq, Eq)]\npub struct LabQualification {\n    instance: String,";
     const DECLARATION: &str =
         "unexpected_cfgs = { level = \"warn\", check-cfg = [\"cfg(kestrike_lab)\"] }";
-    let plants: [(&str, &str, &str, &str); 105] = [
-        (
-            STORE,
-            "#[cfg(kestrike_lab)]\npub fn lab_reset(",
-            "pub fn lab_reset(",
-            "clause 6: crates/kestrike/src/soak/store.rs: a build without kestrike_lab compiles lab_reset",
-        ),
+    let plants: [(&str, &str, &str, &str); 104] = [
         (
             PROVISION,
             "#[cfg(kestrike_lab)]\npub fn lab_provision(",
@@ -1877,7 +1869,7 @@ fn each_planted_opening_fails_its_own_clause() {
             ASSIGNMENT,
             "pub(crate) fn sign(",
             "pub fn sign(",
-            "clause 6: crates/kestrike/src/failover/assignment.rs: the assignment's signer is public, beyond the kernel crate",
+            "clause 6: crates/kestrike/src/failover/assignment.rs: the assignment's signer is declared otherwise than pub(crate) fn sign",
         ),
         (
             STORE,

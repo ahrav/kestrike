@@ -14,8 +14,10 @@
 //! Every other invocation is left to the binary's refusal, as a default build answers it: no serving word
 //! stands in this module.
 //!
-//! The statuses, one table: [`DONE`] for a command that ran to its end, [`REFUSED`] for a refused configuration
-//! or a command line that is not one of the two forms above, and [`FAILED`] for every other end, a held owner
+//! The statuses, one table: [`DONE`] for a command that ran to its end, [`REFUSED`] for a command line that is
+//! not one of the two forms above and for a configuration that the loader refuses or whose places are not
+//! admitted, a host whose user or mount table the admission cannot read among them, and [`FAILED`] for every
+//! other end, a held owner
 //! lock among them. A refused configuration ends ahead of the owner lock: the loader's refusal and the
 //! provision's refusal of the two files' places both stand before it, for `init` and for `reset` alike.
 
@@ -26,7 +28,7 @@ use std::process::ExitCode;
 
 use kestrike::bind::{Host, OwnerLock};
 use kestrike::host::config::Config;
-use kestrike::host::lab::{lab_provision, lab_reset};
+use kestrike::host::lab::lab_provision;
 
 /// The command ran to its end.
 pub(crate) const DONE: u8 = 0;
@@ -143,16 +145,19 @@ impl Lab<'_> {
             Err(status) => return status,
         };
         // The places `init` admits: a reset removes every regular file of the store directory, and neither the
-        // configuration nor its key file stands there.
-        if let Err(refusal) = lab_provision(path, &config, self.host) {
-            let line = format!("reset: the configuration is refused: {refusal}");
-            return self.ended(REFUSED, line);
-        }
+        // configuration nor its key file stands there. The admitted value is what resets.
+        let provision = match lab_provision(path, &config, self.host) {
+            Ok(provision) => provision,
+            Err(refusal) => {
+                let line = format!("reset: the configuration is refused: {refusal}");
+                return self.ended(REFUSED, line);
+            }
+        };
         let mut lock = match self.locked("reset", &config) {
             Ok(lock) => lock,
             Err(status) => return status,
         };
-        match lab_reset(&mut lock) {
+        match provision.reset(&mut lock) {
             Ok(removed) => self.ended(DONE, format!("reset: {removed} entries removed")),
             Err(ended) => self.ended(FAILED, format!("reset: {ended}")),
         }

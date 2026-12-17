@@ -1,5 +1,7 @@
 //! A lab host's provision: the principal key file, the host key and an assignment the host signs itself, which
-//! the lab build's `init` writes once a host for the configuration it is given. The module compiles for tests
+//! the lab build's `init` writes once a host for the configuration it is given, and the admission of that
+//! configuration's places, behind which the lab build's `reset` empties the volume's records. The module
+//! compiles for tests
 //! and under the lab cfg alone, and [`lab_provision`], under the lab cfg alone, is the one way a binary reaches
 //! it. The provision reads the configuration and never writes it.
 //!
@@ -60,6 +62,8 @@ use crate::failover::assignment::{Assignment, AssignmentError, Content};
 use crate::failover::identity::{Generation, Incarnation};
 use crate::net::KEY_LEN;
 use crate::soak::store::STORE_DIR;
+#[cfg(kestrike_lab)]
+use crate::soak::store::emptied;
 
 /// The label [`lab_key`] hashes ahead of the principal.
 const KEY_LABEL: &[u8] = b"kestrike-lab-principal-key-v1";
@@ -141,7 +145,7 @@ impl fmt::Display for Unplaced {
             Self::Store(place) => {
                 write!(
                     f,
-                    "{place} stands at or below the store directory, whose files a reset removes"
+                    "the path of {place} is at or below the store directory, whose files a reset removes"
                 )
             }
             Self::Keys(refusal) => write!(f, "the clients' keys are refused: {refusal:?}"),
@@ -170,7 +174,16 @@ fn entry(name: &OsStr) -> bool {
         || [REFUSAL_PREFIX, UNCONFIRMED_PREFIX].iter().any(opens)
 }
 
-/// PLACES-BEFORE-LOCK for one of the two paths, against the state directory's canonical form `state`.
+/// Whether `dir` and `other` are one directory, by device and inode, whatever spelling reached each; false
+/// where either cannot be read.
+fn same(dir: &Path, other: &Path) -> bool {
+    let identity = |path: &Path| std::fs::metadata(path).map(|meta| (meta.dev(), meta.ino()));
+    matches!((identity(dir), identity(other)), (Ok(dir), Ok(other)) if dir == other)
+}
+
+/// PLACES-BEFORE-LOCK for one of the two paths, against the state directory's canonical form `state`. The
+/// file's directory is held to the state directory and to the store directory by identity, so another mount
+/// or another case of either is the same directory.
 fn placed(
     place: Place,
     path: &Path,
@@ -187,10 +200,11 @@ fn placed(
     }
     let above = private_canonical_outside_proc(above, user, procs)
         .map_err(|refused| Unplaced::Above(place, refused))?;
-    if above == state && entry(name) {
+    if same(&above, state) && entry(name) {
         return Err(Unplaced::Entry(place));
     }
-    if above.starts_with(state.join(STORE_DIR)) {
+    let store = state.join(STORE_DIR);
+    if above.ancestors().any(|dir| same(dir, &store)) {
         return Err(Unplaced::Store(place));
     }
     Ok(())
@@ -218,10 +232,12 @@ impl fmt::Display for File {
 }
 
 /// Why a provision under the owner lock ended short. Every variant but the last three stands ahead of the
-/// first write; each of the last three carries the text of the error its write or its sync returned.
+/// first write; each of the last three carries the text of the error its write or its sync returned, and the
+/// last the text of the look's error behind it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum Unprovisioned {
-    /// The lock is of another directory than the state directory whose places were admitted.
+    /// The lock is of another directory than the state directory whose places were admitted, or that
+    /// directory cannot be read.
     Lock,
     /// The owner lock's check of its state directory refused.
     Directory(AdmissionError),
@@ -245,14 +261,14 @@ enum Unprovisioned {
     /// unconfirmed.
     Unconfirmed(File, String),
     /// WHAT-STANDS: the write or the sync failed, and so did the look at the file's name behind it.
-    Unread(File, String),
+    Unread(File, String, String),
 }
 
 impl fmt::Display for Unprovisioned {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Lock => f.write_str(
-                "the owner lock is of another directory than the configuration's state directory",
+                "the owner lock is of another directory than the configuration's state directory, or that directory cannot be read",
             ),
             Self::Directory(refusal) => write!(f, "the state directory is refused: {refusal:?}"),
             Self::Mappings => f.write_str("the mappings cannot be read or record no volume"),
@@ -269,9 +285,9 @@ impl fmt::Display for Unprovisioned {
                 f,
                 "{file} stands in its place and its publication is unconfirmed: {error}; it is not reported as absent, and the next run syncs its directory"
             ),
-            Self::Unread(file, error) => write!(
+            Self::Unread(file, error, look) => write!(
                 f,
-                "the write of {file} failed and its name cannot be read behind it, so whether it stands is unknown: {error}; it is not reported as absent"
+                "the write or the sync of {file} failed ({error}) and its name cannot be read behind it ({look}), so whether it stands is unknown; it is not reported as absent"
             ),
         }
     }
@@ -302,10 +318,12 @@ fn settled(
         return Ok(absent);
     };
     let error = error.to_string();
-    Err(match linked(look()) {
+    let looked = look();
+    let unread = looked.as_ref().err().map(io::Error::to_string);
+    Err(match linked(looked) {
         Some(true) => Unprovisioned::Unconfirmed(file, error),
         Some(false) => Unprovisioned::Unwritten(file, error),
-        None => Unprovisioned::Unread(file, error),
+        None => Unprovisioned::Unread(file, error, unread.unwrap_or_default()),
     })
 }
 
@@ -383,6 +401,19 @@ impl Provision {
         }
     }
 
+    /// Whether `lock` is the owner lock of the state directory whose places were admitted.
+    ///
+    /// # Errors
+    ///
+    /// `Lock` for another directory's lock and for an admitted directory that cannot be read.
+    fn locked(&self, lock: &OwnerLock) -> Result<(), Unprovisioned> {
+        let admitted = std::fs::symlink_metadata(&self.state);
+        match admitted.and_then(|state| lock.directory().is(&state)) {
+            Ok(true) => Ok(()),
+            Ok(false) | Err(_) => Err(Unprovisioned::Lock),
+        }
+    }
+
     /// ONLY-WHEN-ABSENT, ONE-WRITER and WHAT-STANDS under `lock`, the owner lock of the configuration's state
     /// directory, with `entropy` as the source of a new host key's 32 bytes, two draws of 16. Returns whether
     /// it wrote each of [`FILES`], in their order. The assignment names `instance`, the host's own, and the
@@ -400,11 +431,7 @@ impl Provision {
         instance: &str,
         mut entropy: impl FnMut(&mut [u8; 16]) -> Result<(), EntropyError>,
     ) -> Result<[bool; 3], Unprovisioned> {
-        let admitted = std::fs::symlink_metadata(&self.state);
-        let locked = admitted.and_then(|state| lock.directory().is(&state));
-        if !matches!(locked, Ok(true)) {
-            return Err(Unprovisioned::Lock);
-        }
+        self.locked(lock)?;
         let owner = lock
             .check_authority_directory()
             .map_err(Unprovisioned::Directory)?;
@@ -421,14 +448,14 @@ impl Provision {
             let links = linked(self.look(lock, file)).ok_or(Unprovisioned::Look(file))?;
             Ok(!links)
         };
-        let [keys_absent, key_absent, unassigned] =
+        let [keys_absent, host_key_absent, unassigned] =
             [absent(FILES[0])?, absent(FILES[1])?, absent(FILES[2])?];
-        if key_absent && !unassigned {
+        if host_key_absent && !unassigned {
             return Err(Unprovisioned::Orphaned);
         }
         // Every byte the writes need is made ahead of the first write, so a refusal leaves no file written.
         let mut key = [0; 32];
-        if key_absent {
+        if host_key_absent {
             for half in key.as_chunks_mut::<16>().0 {
                 entropy(half).map_err(Unprovisioned::Entropy)?;
             }
@@ -457,7 +484,7 @@ impl Provision {
             )?,
             settled(
                 File::HostKey,
-                key_absent,
+                host_key_absent,
                 || Mappings::write_bytes_in(directory, host_key, &key),
                 kept,
                 look(File::HostKey),
@@ -501,7 +528,8 @@ fn standing(stand: [Option<bool>; 3]) -> String {
 
 /// The line of a provision's end for its operator. For one that ran to its end: each of [`FILES`], in their
 /// order, with whether it was written or kept. For one that ended short: why, and behind it which of the three
-/// files stand by `stand`, which is read only then (WHAT-STANDS).
+/// files stand by `stand`, which is read only then (WHAT-STANDS). Under another directory's lock the line
+/// says so and nothing of what stands: the two files of the state directory are read through the lock.
 fn line(
     ended: Result<[bool; 3], Unprovisioned>,
     stand: impl FnOnce() -> [Option<bool>; 3],
@@ -515,11 +543,13 @@ fn line(
             let files: Vec<String> = FILES.iter().zip(wrote).map(each).collect();
             Ok(files.join(", "))
         }
+        Err(Unprovisioned::Lock) => Err(Unprovisioned::Lock.to_string()),
         Err(ended) => Err(format!("{ended}; {}", standing(stand()))),
     }
 }
 
-/// A provision that [`lab_provision`] admitted, for a lab build's `init` to write under the owner lock.
+/// A provision that [`lab_provision`] admitted, for a lab build's `init` to write under the owner lock and for
+/// its `reset` to empty the volume's records under it.
 #[cfg(kestrike_lab)]
 #[derive(Debug)]
 pub struct LabProvision(Provision);
@@ -556,6 +586,22 @@ impl LabProvision {
     pub fn write(self, lock: &OwnerLock, instance: &str) -> Result<String, String> {
         let ended = self.0.written(lock, instance, crate::entropy::os_entropy);
         line(ended, || self.0.stand(lock))
+    }
+
+    /// A lab cycle's reset under `lock`, the owner lock of the state directory whose places were admitted:
+    /// the store's records, their watermark and the volume's local records go, the host's identity stays, and
+    /// nothing is seeded, as [`emptied`] states it. The admitted places stand outside the store directory, so
+    /// the reset removes neither the configuration nor its key file (PLACES-BEFORE-LOCK). The caller holds
+    /// the owner lock, so no owner process runs over the directory meanwhile. Returns the count of entries
+    /// removed.
+    ///
+    /// # Errors
+    ///
+    /// As the text its caller prints to its operator: another directory's lock, with nothing removed; then
+    /// the failures of [`emptied`].
+    pub fn reset(self, lock: &mut OwnerLock) -> Result<usize, String> {
+        self.0.locked(lock).map_err(|other| other.to_string())?;
+        emptied(lock)
     }
 }
 

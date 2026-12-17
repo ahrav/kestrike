@@ -869,15 +869,20 @@ fn local_record(name: &std::ffi::OsStr) -> bool {
         || retained(UNCONFIRMED_PREFIX)
 }
 
-/// The order a reset removes the store directory's entries in: each shard record first, then every other
-/// record, and the watermark last. A shard's record goes ahead of everything else, so a reset that stopped
-/// behind its first removal leaves a watermark that holds a mark for an absent shard record, which [`held`]
-/// refuses until a reset completes; one that stopped ahead of it removed nothing.
+/// The order a reset removes the store directory's entries in. Where a watermark stands: the store's shard
+/// record first, then every other record, and the watermark last, so a reset that stopped behind its first
+/// removal leaves a watermark that holds the mark of an absent shard record, which [`held`] refuses until a
+/// reset completes. Where no watermark stands the shard record goes last, so that no cut leaves the other
+/// records with neither the shard record nor a watermark, a state a next open would take for a first run. A
+/// reset that stopped ahead of its first removal removed nothing.
 #[cfg(any(test, kestrike_lab))]
 fn reset_order(names: &mut [String]) {
+    let shard = format!("shard-{SHARD}");
+    let marked = names.iter().any(|name| name == "watermark");
     names.sort_by_key(|name| match name.as_str() {
         "watermark" => 2,
-        name if name.starts_with("shard-") => 0,
+        name if name == shard && marked => 0,
+        name if name == shard => 2,
         _ => 1,
     });
 }
@@ -886,21 +891,28 @@ fn reset_order(names: &mut [String]) {
 /// of the store directory and then its watermark ([`reset_order`]), and then the volume's local records in the
 /// state directory itself ([`local_record`]). It keeps the host key, the assignment, the mappings and every
 /// other entry, and it seeds nothing: the store directory stands empty behind it, created where it was absent
-/// as every open of the store creates it. Returns the count of entries removed.
+/// as every open of the store creates it. The store directory is synced behind the first removal, so the
+/// order holds on the medium, and behind the last. Returns the count of entries removed.
 ///
 /// # Errors
 ///
-/// As text for the caller's operator: the failures of [`store_dir`]; with nothing removed, the listing's error
-/// and an entry of the store directory that is no regular file; then the first error of a removal or of a
-/// directory's sync, with the entry's name and with the entries behind it in place, which a further reset
-/// removes.
+/// As text for the caller's operator, each with what stands behind it: the failures of [`store_dir`]; with
+/// nothing removed, the listing's error and an entry of the store directory that cannot be read or is no
+/// regular file; then the first error of a removal or of a directory's sync, with the entry's name and with
+/// the entries behind it in place, which a further reset removes.
 #[cfg(any(test, kestrike_lab))]
-fn emptied(lock: &mut OwnerLock) -> Result<usize, String> {
-    let failed = |error: io::Error| format!("soak store: {error}");
+pub(crate) fn emptied(lock: &mut OwnerLock) -> Result<usize, String> {
+    use crate::bind::record_step::{RecordStep, step};
     let (dir, _) = store_dir(lock)?;
-    let mut names = dir.names().map_err(failed)?;
+    let mut names = dir.names().map_err(|error| {
+        format!("soak store: the store directory cannot be listed, and nothing is removed: {error}")
+    })?;
     for name in &names {
-        let entry = std::fs::symlink_metadata(dir.at(name)).map_err(failed)?;
+        let entry = std::fs::symlink_metadata(dir.at(name)).map_err(|error| {
+            format!(
+                "soak store: the entry {name:?} cannot be read, and nothing is removed: {error}"
+            )
+        })?;
         if !entry.file_type().is_file() {
             return Err(format!(
                 "soak store: the entry {name:?} of the store directory is no regular file, and a reset removes records alone"
@@ -908,35 +920,38 @@ fn emptied(lock: &mut OwnerLock) -> Result<usize, String> {
         }
     }
     reset_order(&mut names);
-    for name in &names {
-        std::fs::remove_file(dir.at(name)).map_err(|error| {
-            format!("soak store: the entry {name:?} is not removed, and a further reset removes the rest: {error}")
-        })?;
-    }
     // The sync of the store directory, named through an entry of it.
-    Mappings::sync_directory_of(&dir.at("watermark")).map_err(failed)?;
+    let synced = || Mappings::sync_directory_of(&dir.at("watermark"));
+    let unsynced = |error: io::Error| {
+        format!(
+            "soak store: the store directory's sync failed behind a removal, and a further reset completes it: {error}"
+        )
+    };
+    for (at, name) in names.iter().enumerate() {
+        step(RecordStep::Unlink, || std::fs::remove_file(dir.at(name))).map_err(|error| {
+            format!(
+                "soak store: the entry {name:?} is not removed, and a further reset removes it and the entries behind it: {error}"
+            )
+        })?;
+        if at == 0 {
+            synced().map_err(unsynced)?;
+        }
+    }
+    synced().map_err(unsynced)?;
     let mut removed = names.len();
     let state = lock.directory();
-    let listed = state
-        .names()
-        .map_err(|error| format!("local records: {error}"))?;
+    let listed = state.names().map_err(|error| {
+        format!("local records: the state directory cannot be listed behind the store's removal: {error}")
+    })?;
     for name in listed.iter().filter(|name| local_record(name)) {
-        Mappings::remove_in(state, name).map_err(|error| format!("local records: {error}"))?;
+        Mappings::remove_in(state, name).map_err(|error| {
+            format!(
+                "local records: the entry {name:?} is not removed, with the store directory empty, and a further reset removes it: {error}"
+            )
+        })?;
         removed += 1;
     }
     Ok(removed)
-}
-
-/// A lab cycle's reset of the locked state directory, as [`emptied`] states it: the store's records, its
-/// watermark and the volume's local records go, the host's identity stays, and nothing is seeded. The caller
-/// holds the owner lock, so no owner process runs over the directory meanwhile.
-///
-/// # Errors
-///
-/// The failures of [`emptied`], as the text its caller prints to its operator.
-#[cfg(kestrike_lab)]
-pub fn lab_reset(lock: &mut OwnerLock) -> Result<usize, String> {
-    emptied(lock)
 }
 
 /// A fixture authority under the next session of the soak store in the locked state directory, so attaches of the

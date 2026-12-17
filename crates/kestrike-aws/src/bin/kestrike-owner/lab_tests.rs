@@ -405,6 +405,7 @@ fn invoked(words: &[&str], instance: Option<&str>) -> (Option<u8>, String, Strin
 /// mappings. A second `init` keeps all three and changes no byte of either directory.
 #[test]
 fn init_writes_files_the_loaders_accept_and_a_second_init_changes_no_byte() {
+    assert_eq!((DONE, FAILED, REFUSED), (0, 1, 2), "the statuses' table");
     let (files, state, config) = lab_host("init", None);
     let words = ["init", "--config", config.to_str().expect("a path of text")];
     let first = invoked(&words, Some(INSTANCE));
