@@ -13438,16 +13438,20 @@ pub(super) fn private_scratch() -> Scratch {
 fn home_base(home: Option<std::path::PathBuf>) -> Result<std::path::PathBuf, String> {
     let home = home.filter(|home| home.is_absolute());
     let home = home.ok_or("HOME names no absolute directory")?;
-    let directory = |path: &Path| match std::fs::metadata(path) {
+    let directory = |read: std::io::Result<std::fs::Metadata>, path: &Path| match read {
         Ok(meta) if meta.is_dir() => Ok(()),
         Ok(_) => Err(format!("{} is no directory", path.display())),
         Err(error) => Err(format!("{}: {error}", path.display())),
     };
-    directory(&home)?;
+    directory(std::fs::metadata(&home), &home)?;
     let base = home.join(".tmp");
+    match std::fs::symlink_metadata(&base) {
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+        read => directory(read, &base)?,
+    }
     let prepared = super::binding::prepare_state_dir(&base, euid());
     prepared.map_err(|error| format!("{}: {error}", base.display()))?;
-    directory(&base)?;
+    directory(std::fs::symlink_metadata(&base), &base)?;
     Ok(base)
 }
 
@@ -13515,6 +13519,15 @@ fn home_base_takes_a_private_tmp_below_an_absolute_home_directory_and_refuses_ea
         "{why}"
     );
     assert_eq!(listed(&shared), Vec::<std::ffi::OsString>::new(), "{why}");
+    let linked = root.join("linked");
+    super::owner_tests::private(&linked);
+    std::os::unix::fs::symlink(".", linked.join(".tmp")).unwrap();
+    let why = home_base(Some(linked.clone())).unwrap_err();
+    assert!(
+        why.starts_with(linked.join(".tmp").to_str().unwrap()),
+        "{why}"
+    );
+    assert_eq!(listed(&linked), [".tmp"], "{why}");
 }
 
 #[test]
