@@ -12,6 +12,9 @@ use crate::failover::planned::{Binding, Kind, PlannedRequest, RequestKey, Sequen
 use crate::failover::records::ShardRecord;
 use crate::failover::report::ExitOperation;
 
+#[path = "duties_transfer_target_tests.rs"]
+mod target_tests;
+
 /// A driver defect a control plants.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum Plant {
