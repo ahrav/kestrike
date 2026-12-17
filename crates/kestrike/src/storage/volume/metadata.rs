@@ -41,9 +41,7 @@ pub(super) const JOURNAL: usize = 1;
 pub(super) const READS: usize = 2;
 
 /// An outstanding bootstrap metadata command expires when a monotonic clock sample exceeds its stamp by more than 30 seconds.
-/// The bootstrap assumes this 30-second working bound, and the value of 30,000,000 microseconds is unmeasured. The
-/// count runs on [`Platform::now_ticks`], which counts awake time, and advances only while that clock returns samples
-/// and the owner ticks the volume.
+/// The bootstrap assumes this 30-second working bound, and the value of 30,000,000 microseconds is unmeasured.
 pub(super) const BOOTSTRAP_COMMAND_BOUND_US: u64 = 30_000_000;
 
 /// [`BOOTSTRAP_COMMAND_BOUND_US`] in the nanoseconds [`Platform::now_ticks`] counts.
