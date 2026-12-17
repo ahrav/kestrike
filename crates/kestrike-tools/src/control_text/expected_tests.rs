@@ -273,6 +273,16 @@ fn the_expected_text_is_read_from_the_attributes_of_the_selected_fn() {
             text("a text"),
         ),
         (
+            "below a comment that ends a literal of the interpreter line and spells another attribute",
+            "#!/usr/bin/env tool \"\n// \" #[x]\n#[should_panic(expected = \"real\")]\n#[test]\nfn t() {}\n",
+            text("real"),
+        ),
+        (
+            "below a comment that ends a literal of the interpreter line and spells another text",
+            "#!/usr/bin/env tool \"\n// \" #[should_panic(expected = \"fake\")]\n#[should_panic(expected = \"real\")]\n#[test]\nfn t() {}\n",
+            text("real"),
+        ),
+        (
             "an attribute that a macro reads",
             "#[panics_with(\"a text\")]\n#[test]\nfn t() {}\n",
             NoText,

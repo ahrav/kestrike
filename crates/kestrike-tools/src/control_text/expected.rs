@@ -92,12 +92,15 @@ static SHAPE: LazyLock<Regex> = LazyLock::new(|| {
 /// outer attribute that names `should_panic` says, [`ExpectedPanic::NoText`] where none names
 /// it, and [`ExpectedPanic::Unreadable`] where two name it or an inner attribute does.
 pub(super) fn expected_panic(source: &str, code: &str, item: Range<usize>) -> ExpectedPanic {
+    // The reader's mask made the item's span, so the item's run of one-line attributes is
+    // counted in that mask. Behind an interpreter line the second mask can show a line of that
+    // run blank, as the end of a comment, and the attributes are read there from the header up.
+    let header = item.start + attribute_run(&code[item.clone()]);
     let line = shebang_end(source);
     let behind = source[..line]
         .contains('#')
         .then(|| " ".repeat(line) + &rust_text::code(&source[line..]));
     let code = behind.as_deref().unwrap_or(code);
-    let header = item.start + attribute_run(&code[item.clone()]);
     if body_open(code, header).is_some_and(|open| inner_names(code, open + 1)) {
         return ExpectedPanic::Unreadable;
     }
