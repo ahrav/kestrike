@@ -823,7 +823,7 @@ pub(crate) fn gated_client(
 /// The block is compiled where this item is, under the lab cfg alone, so a run of the documentation's cases
 /// without that cfg holds none of it:
 ///
-/// ```compile_fail
+/// ```compile_fail,E0505
 /// fn outlives(lock: kestrike::bind::OwnerLock, nvme: &kestrike::bind::NvmeBinding) {
 ///     let client = kestrike::host::lab::lab_client(&lock, nvme);
 ///     drop(lock);
