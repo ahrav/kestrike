@@ -4303,6 +4303,8 @@
             "storage::recovery::delta_replay_tests::control_inserts_dropped_behind_a_hole_and_not_named_fail_the_replay_table_s_dropped_inserts",
             "storage::recovery::delta_replay_tests::entries_of_one_level_sharing_a_unit_or_slot_are_both_withheld_and_adjacent_spans_are_kept",
             "storage::recovery::delta_replay_tests::keys_of_one_wordwise_xor_are_searched_in_a_logarithmic_count_of_comparisons",
+            "storage::recovery::delta_replay_tests::pins_what_the_replay_does_today_with_a_removal_that_names_a_later_tenures_identity",
+            "storage::recovery::delta_replay_tests::pins_what_the_replay_does_today_with_a_replace_of_a_malformed_pair_that_is_then_removed",
             "storage::recovery::delta_replay_tests::the_patch_fate_of_a_base_entry_equals_its_batch_resolve_fate",
             "storage::recovery::delta_replay_tests::the_patch_supersedes_a_partial_or_second_block_overlap_and_keeps_an_adjacent_extent",
             "storage::recovery::delta_tests::a_block_of_another_lsn_session_or_shard_fails_identity_before_its_payload",
