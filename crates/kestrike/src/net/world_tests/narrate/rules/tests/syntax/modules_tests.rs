@@ -134,3 +134,41 @@ fn a_file_every_route_reaches_through_a_false_cfg_holds_no_rule_evidence() {
     }
     assert!(corpus.writes(|found| found == "shared.rs", "shared", &[]));
 }
+
+#[test]
+fn a_known_false_declaration_leaves_a_crate_root_in_the_scan() {
+    let raise = |rule: &str| format!("pub fn raise() {{ Failure::Violation(0, \"{rule}\"); }}");
+    for (path, kept) in [
+        ("main.rs", true),
+        ("bin/tool.rs", true),
+        ("bin/tool/main.rs", true),
+        ("tool.rs", false),
+        ("bin/tool/part.rs", false),
+    ] {
+        let library = format!(
+            "#[cfg(any())] #[path = \"{path}\"] mod unused;\n{}",
+            raise("library")
+        );
+        let corpus = ast_fixture(&[("lib.rs", &library), (path, &raise("other"))], false);
+        let report = corpus.scan();
+        assert!(report.failures.is_empty(), "{path}: {report:?}");
+        assert_eq!(report.rules.contains("other"), kept, "{path}: {report:?}");
+        assert!(report.rules.contains("library"), "{path}: {report:?}");
+        assert_eq!(corpus.modules.contains_key(path), kept, "{path}");
+    }
+    let binary = format!(
+        "#[cfg(any())] #[path = \"lib.rs\"] mod unused;\n{}",
+        raise("binary")
+    );
+    let report = ast_fixture(
+        &[("main.rs", &binary), ("lib.rs", &raise("library"))],
+        false,
+    )
+    .scan();
+    assert!(report.failures.is_empty(), "{report:?}");
+    assert_eq!(
+        report.rules,
+        ["binary", "library"].map(String::from).into(),
+        "{report:?}"
+    );
+}

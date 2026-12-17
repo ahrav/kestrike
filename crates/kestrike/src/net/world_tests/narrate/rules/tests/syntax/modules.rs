@@ -26,8 +26,9 @@ pub(super) struct Declaration {
     pub(super) external: Part,
     pub(super) is_inline: bool,
     pub(super) active: bool,
-    /// Whether the item, an enclosing inline module or the file stands
-    /// under a `cfg` list that holds the word `test`.
+    /// `test_gated` is true when attributes on the item, an enclosing
+    /// inline module or the file exclude the item from every build with
+    /// `test` set to false.
     pub(super) test_gated: bool,
     /// The segments this declaration adds to its file's module label: the
     /// identity of each enclosing inline module, then the declared name, or
@@ -56,6 +57,18 @@ fn root(path: &str) -> bool {
     matches!(path, "lib.rs" | "main.rs" | "mod.rs")
 }
 
+/// Cargo's target discovery reads `lib.rs`, `main.rs`, `bin/NAME.rs` and
+/// `bin/NAME/main.rs` as crate roots.
+fn target_root(path: &str) -> bool {
+    matches!(path, "lib.rs" | "main.rs")
+        || path.strip_prefix("bin/").is_some_and(|rest| {
+            let name = rest
+                .strip_suffix("/main.rs")
+                .or_else(|| rest.strip_suffix(".rs"));
+            name.is_some_and(|name| !name.contains('/'))
+        })
+}
+
 fn fallback(path: &str) -> String {
     if root(path) {
         return String::new();
@@ -79,28 +92,64 @@ pub(super) fn joined(dir: &Path, path: &str) -> Option<PathBuf> {
     Some(result)
 }
 
+/// `child_dir` returns the directory from which the inline module chain
+/// `inline` of `source` loads its out-of-line children.
+fn child_dir(source: &str, inline: &[Part], loaded_by_path: bool) -> Option<PathBuf> {
+    let top_path = inline.first().is_some_and(|part| part.path.is_some());
+    let mut dir = if loaded_by_path || root(source) || source.ends_with("/mod.rs") || top_path {
+        parent(source).to_path_buf()
+    } else {
+        Path::new(source).with_extension("")
+    };
+    for part in inline {
+        dir = joined(&dir, part.path.as_deref().unwrap_or(&part.name))?;
+    }
+    Some(dir)
+}
+
+/// `child_dirs` returns the `child_dir` of `inline` for each lookup mode
+/// of `source`.
+fn child_dirs(source: &str, inline: &[Part], mode: Modes) -> Vec<PathBuf> {
+    let mut dirs: Vec<_> = child_dir(source, inline, mode.explicit)
+        .into_iter()
+        .collect();
+    if mode.explicit && mode.plain {
+        dirs.extend(child_dir(source, inline, false));
+    }
+    dirs
+}
+
+/// `inline_parts` uses the active inline declaration matching `label`;
+/// otherwise it returns one pathless `Part` per slash-separated name in
+/// `label`.
+fn inline_parts(declarations: &[Declaration], label: &str) -> Vec<Part> {
+    let found = declarations
+        .iter()
+        .find(|found| found.is_inline && found.active && found.label == label);
+    if let Some(found) = found {
+        let mut parts = found.inline.clone();
+        parts.push(found.external.clone());
+        return parts;
+    }
+    label
+        .split_terminator('/')
+        .map(|name| Part {
+            name: name.to_owned(),
+            path: None,
+        })
+        .collect()
+}
+
 fn candidates(
     source: &str,
     declaration: &Declaration,
     loaded_by_path: bool,
 ) -> Option<Vec<PathBuf>> {
-    let containing = parent(source);
-    let top_path = declaration
-        .inline
-        .first()
-        .is_some_and(|part| part.path.is_some());
-    let mut dir = if loaded_by_path || root(source) || source.ends_with("/mod.rs") || top_path {
-        containing.to_path_buf()
-    } else {
-        Path::new(source).with_extension("")
-    };
-    for part in &declaration.inline {
-        dir = joined(&dir, part.path.as_deref().unwrap_or(&part.name))?;
-    }
+    let dir = child_dir(source, &declaration.inline, loaded_by_path)?;
     let part = &declaration.external;
     if let Some(path) = &part.path {
         let base = if declaration.inline.is_empty() {
-            containing
+            parent(source)
         } else {
             &dir
         };
@@ -290,13 +339,47 @@ pub(super) fn map<'a>(
             failures.push("module path ownership did not stabilize".into());
         }
     }
-    // A file that an active declaration owns takes its owner's route. A
-    // file that no active declaration owns is a root of its own, as the
-    // crate's `include!` root is, unless a known-false declaration names it
-    // and no `include!` does.
-    // A dead file's own declarations are routes the build never takes
-    // either, read with the lookup mode its dead route implies. A name a
-    // macro of the source can declare is a possible live route.
+    // A macro of a live file can declare a module by name alone. `named`
+    // holds the files that the live files' possible declarations name.
+    // `holders` pairs each live item macro with the directories that hold
+    // the children of its module.
+    let mut named: BTreeSet<&str> = BTreeSet::new();
+    let mut holders: Vec<(PathBuf, &str)> = Vec::new();
+    for (&source, &declarations) in files.iter().filter(|(source, _)| !dead.contains(*source)) {
+        let mode = owners.get(source).copied().unwrap_or_default();
+        for label in possible
+            .get(source)
+            .into_iter()
+            .flat_map(|labels| labels.iter())
+        {
+            let stem = label.strip_suffix('/').unwrap_or(label);
+            let (holder, name) = stem.split_at(stem.rfind('/').map_or(0, |at| at + 1));
+            for dir in child_dirs(source, &inline_parts(declarations, holder), mode) {
+                let paths = [
+                    dir.join(format!("{name}.rs")),
+                    dir.join(name).join("mod.rs"),
+                ];
+                named.extend(
+                    paths
+                        .iter()
+                        .filter_map(|path| files.get_key_value(path.to_str()?))
+                        .map(|(&path, _)| path),
+                );
+            }
+        }
+        for (holder, name) in item_macros
+            .get(source)
+            .into_iter()
+            .flat_map(|macros| macros.iter())
+        {
+            for dir in child_dirs(source, &inline_parts(declarations, holder), mode) {
+                holders.push((dir, name.as_str()));
+            }
+        }
+    }
+    // A known-false out-of-line declaration, or an out-of-line declaration
+    // in a dead file, supplies its route's lookup mode for targets the scan
+    // classifies as inactive.
     let mut inactive_modes: BTreeMap<&str, Modes> = BTreeMap::new();
     let mut work: Vec<(&str, Modes, bool)> = files
         .keys()
@@ -310,32 +393,24 @@ pub(super) fn map<'a>(
             .iter()
             .filter(|declaration| !declaration.is_inline && (dead_source || !declaration.active))
         {
-            // A dead source holds no live macro, and a pathless macro route
-            // names no `#[path]` target.
-            let pathless = !dead_source && declaration.external.path.is_none();
-            let reachable = pathless
-                && possible
-                    .get(source)
-                    .is_some_and(|labels| labels.contains(&declaration.label));
-            // An item macro of the declaration's module, or of a module
-            // that encloses it, can expand to a pathless declaration of the
-            // same file.
-            let module = format!("{}/", declaration.external.name);
-            let item_macro = declaration
-                .label
-                .strip_suffix(&module)
-                .filter(|_| pathless)
-                .and_then(|inline| {
-                    item_macros
-                        .get(source)?
-                        .iter()
-                        .find(|(holder, _)| inline.starts_with(holder.as_str()))
-                });
             for target in inactive_target(&files, source, declaration, mode) {
-                if edges.contains_key(target) || included.contains(target) || reachable {
+                // A file stays in the scan when an active declaration owns
+                // it, an `include!` names it, `target_root` recognizes its
+                // path as a possible crate root, or a macro can declare it.
+                if edges.contains_key(target)
+                    || included.contains(target)
+                    || target_root(target)
+                    || named.contains(target)
+                {
                     continue;
                 }
-                if let Some((_, name)) = item_macro {
+                // An item macro can expand to `mod name;`, which resolves
+                // the module file under the enclosing module's child
+                // directory.
+                let holder = holders
+                    .iter()
+                    .find(|(dir, _)| Path::new(target).starts_with(dir));
+                if let Some((_, name)) = holder {
                     failures.push(format!(
                         "{source}:{}: opaque {name} can hide a module declaration",
                         declaration.place

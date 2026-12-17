@@ -175,19 +175,6 @@ fn conditional(attrs: &[Attribute]) -> bool {
     Attributes::read(attrs).is_ok_and(|attrs| attrs.conditional)
 }
 
-/// `names_test` treats any `test` word in a `cfg` or `cfg_attr` list as a
-/// match.
-fn names_test(attrs: &[Attribute]) -> bool {
-    attrs.iter().any(|attr| {
-        (config::key(attr.path(), "cfg") || config::key(attr.path(), "cfg_attr"))
-            && attr.meta.require_list().is_ok_and(|list| {
-                let mut words = BTreeSet::new();
-                collect_words(&list.tokens, &mut words);
-                words.contains("test")
-            })
-    })
-}
-
 fn type_ends(ty: &syn::Type, expected: &str) -> bool {
     match ty {
         syn::Type::Paren(ty) => type_ends(&ty.elem, expected),
@@ -870,7 +857,7 @@ impl Index {
             label,
             is_inline,
             active,
-            test_gated: self.test_gated || names_test(&item.attrs),
+            test_gated: self.test_gated || Attributes::test_only(&item.attrs),
         }
     }
 
@@ -1382,7 +1369,7 @@ impl Index {
 
 impl<'ast> Visit<'ast> for Index {
     fn visit_file(&mut self, file: &'ast syn::File) {
-        self.test_gated = names_test(&file.attrs);
+        self.test_gated = Attributes::test_only(&file.attrs);
         for attr in &file.attrs {
             self.visit_attribute(attr);
         }
@@ -1460,7 +1447,7 @@ impl<'ast> Visit<'ast> for Index {
             let scopes = std::mem::take(&mut self.scopes);
             let trait_impl = std::mem::replace(&mut self.is_trait_impl, false);
             let test_gated = self.test_gated;
-            self.test_gated |= names_test(&item.attrs);
+            self.test_gated |= Attributes::test_only(&item.attrs);
             for item in items {
                 self.visit_owned_item(item);
             }

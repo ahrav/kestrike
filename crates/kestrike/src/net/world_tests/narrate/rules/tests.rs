@@ -5103,13 +5103,6 @@ fn a_dead_route_contributes_no_owner_and_drops_its_children() {
         ),
         (
             vec![
-                ("lib.rs", "#[cfg(any())] #[path = \"other.rs\"] mod imp;\nwrap! { mod imp; }".into()),
-                ("other.rs", raise("other")),
-            ],
-            &[],
-        ),
-        (
-            vec![
                 ("lib.rs", "include!(\"./tree.rs\");\n#[cfg(any())] #[path = \"tree.rs\"] mod tree;".into()),
                 ("tree.rs", raise("tree")),
             ],
@@ -5182,6 +5175,79 @@ fn an_item_macro_beside_a_dead_module_fails_the_scan() {
     let root = "declare!();\n#[cfg(any())] mod outer { mod hidden; }";
     let report = ast_fixture(&[("lib.rs", root), nested], false).scan();
     assert_ast_refusal(&report, "opaque declare can hide a module declaration");
+}
+
+/// The scan keeps `hidden.rs` when a macro body of a live file contains
+/// `mod hidden;`, and fails when an item macro stands in a module whose
+/// directory holds `hidden.rs`. Both hold for a file that a known-false
+/// `#[path]` declaration names, in whichever file that declaration stands.
+#[test]
+fn a_macro_route_to_a_known_false_path_target_stays_in_the_scan() {
+    let hidden = (
+        "hidden.rs",
+        "pub fn raise() { Failure::Violation(0, \"hidden\"); }",
+    );
+    let macros = (
+        "macros.rs",
+        "#[macro_export] macro_rules! declare { () => { mod hidden; }; }",
+    );
+    let alias = "#[cfg(any())] #[path = \"hidden.rs\"] mod unused;";
+    let local =
+        format!("macro_rules! declare {{ () => {{ mod hidden; }}; }}\ndeclare!();\n{alias}");
+    assert_ast_rules(
+        ast_fixture(&[("lib.rs", &local), hidden], false).scan(),
+        &["hidden"],
+    );
+    for (root, refused) in [
+        (
+            format!("#[macro_use] mod macros;\ndeclare!();\n{alias}"),
+            true,
+        ),
+        (
+            format!("#[macro_use] mod macros;\nmod inner {{ declare!(); }}\n{alias}"),
+            false,
+        ),
+        (
+            format!("#[macro_use] mod macros;\n#[cfg(any())] declare!();\n{alias}"),
+            false,
+        ),
+        (format!("#[macro_use] mod macros;\n{alias}"), false),
+    ] {
+        let report = ast_fixture(&[("lib.rs", &root), macros, hidden], false).scan();
+        if refused {
+            assert_ast_refusal(&report, "opaque declare can hide a module declaration");
+        } else {
+            assert_ast_rules(report, &[]);
+        }
+    }
+    let root = "#[macro_use] mod macros;\ndeclare!();\nmod other;";
+    let other = ("other.rs", alias);
+    let report = ast_fixture(&[("lib.rs", root), macros, other, hidden], false).scan();
+    assert_ast_refusal(&report, "opaque declare can hide a module declaration");
+    let nested = ("inner/hidden.rs", hidden.1);
+    let root = "#[macro_use] mod macros;\nmod inner { declare!(); }\n#[cfg(any())] #[path = \"inner/hidden.rs\"] mod unused;";
+    let report = ast_fixture(&[("lib.rs", root), macros, nested], false).scan();
+    assert_ast_refusal(&report, "opaque declare can hide a module declaration");
+    let root = "#[cfg(any())] #[path = \"other.rs\"] mod imp;\nwrap! { mod imp; }";
+    let report = ast_fixture(&[("lib.rs", root), ("other.rs", hidden.1)], false).scan();
+    assert_ast_refusal(&report, "opaque wrap can hide a module declaration");
+    let moved = ("elsewhere/hidden.rs", hidden.1);
+    let root = "#[macro_use] mod macros;\n#[path = \"elsewhere\"] mod inner { declare!(); }\n#[cfg(any())] #[path = \"elsewhere/hidden.rs\"] mod unused;";
+    let report = ast_fixture(&[("lib.rs", root), macros, moved], false).scan();
+    assert_ast_refusal(&report, "opaque declare can hide a module declaration");
+    let beside = ("sub/hidden.rs", hidden.1);
+    let owner = ("sub/owner.rs", "declare!();");
+    for (declared, refused) in [("#[path = \"sub/owner.rs\"] mod owner;", true), ("", false)] {
+        let root = format!(
+            "#[macro_use] mod macros;\n{declared}\n#[cfg(any())] #[path = \"sub/hidden.rs\"] mod unused;"
+        );
+        let report = ast_fixture(&[("lib.rs", &root), macros, owner, beside], false).scan();
+        if refused {
+            assert_ast_refusal(&report, "opaque declare can hide a module declaration");
+        } else {
+            assert_ast_rules(report, &[]);
+        }
+    }
 }
 
 /// A block's glob import adds names beside the module's and outer globs:
@@ -6729,34 +6795,42 @@ fn an_include_of_an_unscanned_path_fails_the_scan() {
     );
 }
 
-/// A declaration's explicit path into a file the corpus filter omits
-/// fails the scan unless a `cfg` naming `test` gates the declaration, an
-/// enclosing module or the file.
+/// The scan fails on a declaration whose explicit path names a file the
+/// corpus filter omits. It passes where the declaration, an enclosing
+/// module or the file stands under a `cfg` that is false in every build
+/// without `test`.
 #[test]
 fn an_ungated_path_into_an_omitted_file_fails_the_scan() {
     let omitted = (
         "helper/tests.rs",
         "pub fn raise() { Failure::Violation(0, \"omitted\"); }",
     );
-    let report = ast_fixture(
-        &[
-            ("lib.rs", "#[path = \"helper/tests.rs\"] mod helper;"),
-            omitted,
-        ],
-        true,
-    )
-    .scan();
-    assert!(
-        report
-            .failures
-            .iter()
-            .any(|failure| failure.ends_with("module path helper/tests.rs has no scanned source")),
-        "{report:?}"
-    );
+    for ungated in [
+        "#[path = \"helper/tests.rs\"] mod helper;",
+        "#[cfg(not(test))] #[path = \"helper/tests.rs\"] mod helper;",
+        "#[cfg(any(test, unix))] #[path = \"helper/tests.rs\"] mod helper;",
+        "#[cfg(all(unix, not(test)))] mod outer { #[path = \"../helper/tests.rs\"] mod helper; }",
+        "#![cfg(not(test))]\n#[path = \"helper/tests.rs\"] mod helper;",
+        "#[cfg_attr(test, allow(dead_code))] #[path = \"helper/tests.rs\"] mod helper;",
+        "#[cfg_attr(test, cfg(all()))] #[path = \"helper/tests.rs\"] mod helper;",
+    ] {
+        let report = ast_fixture(&[("lib.rs", ungated), omitted], true).scan();
+        assert!(
+            report
+                .failures
+                .iter()
+                .any(|failure| failure
+                    .ends_with("module path helper/tests.rs has no scanned source")),
+            "{ungated}: {report:?}"
+        );
+    }
     for gated in [
         "#[cfg(test)] #[path = \"helper/tests.rs\"] mod helper;",
         "#[cfg(all(test, unix))] mod outer { #[path = \"../helper/tests.rs\"] mod helper; }",
         "#![cfg(test)]\n#[path = \"helper/tests.rs\"] mod helper;",
+        "#[cfg(not(not(test)))] #[path = \"helper/tests.rs\"] mod helper;",
+        "#[cfg(unix)] #[cfg(test)] #[path = \"helper/tests.rs\"] mod helper;",
+        "#[cfg_attr(not(test), cfg(any()))] #[path = \"helper/tests.rs\"] mod helper;",
     ] {
         let report = ast_fixture(&[("lib.rs", gated), omitted], true).scan();
         assert!(report.failures.is_empty(), "{gated}: {report:?}");
