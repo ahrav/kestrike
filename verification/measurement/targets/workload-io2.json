@@ -91,7 +91,7 @@
   },
   {
    "path": "crates/kestrike/src/storage/device/spdk/hardware_tests/io2/relay.rs",
-   "sha256": "b90258512f70e3091dfed6f4f49b2a928e0019ca4667672ad80e2f4b22ac9c00"
+   "sha256": "743d5f65eedca5a2eda9c59f3272d811325a0909c221cf7430acaa300067fb08"
   },
   {
    "path": "crates/kestrike/src/storage/device/spdk/hardware_tests/io2/stand.rs",

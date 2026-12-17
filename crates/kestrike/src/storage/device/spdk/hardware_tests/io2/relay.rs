@@ -373,7 +373,7 @@ pub(crate) fn capture_withheld(
     })
 }
 
-/// The figure of the judge's line for `measure` among `lines`, for the member `member` of `RECORD`: null where the judge printed no such line or the line holds no figure. The line is read by the cell's reader, which keeps a decimal by its token, and the figure is stated as the number it is only where that number restates the token: an integer of the reader, or a plain decimal (digits with one point, no sign and no exponent) of at most six places behind the point, its trailing zeros dropped, that the shortest decimal of its parsed double equals once those zeros, and a point left bare, are dropped, and whose double lies below [`TIED_FROM`]; every other figure is refused by the member's name, so the record states no figure that a float rounded.
+/// The figure of the judge's line for `measure` among `lines`, for the member `member` of `RECORD`: null where the judge printed no such line or the line holds no figure. Of the line with the head `MEASURE {"target": "<kind>.<measure>", ` the cell's reader, which keeps a decimal by its token, reads the one token behind `"value": ` directly after that head: a text to its closing quote, an object or a list to its closing bracket, any other token to the next `,` or `}`. A token the reader refuses reads as a line with no figure. The figure is stated as the number it is only where that number restates the token: an integer of the reader, or a plain decimal (digits with one point, no sign and no exponent) of at most six places behind the point, its trailing zeros dropped, that the shortest decimal of its parsed double equals once those zeros, and a point left bare, are dropped, and whose double lies below [`TIED_FROM`]; every other figure is refused by the member's name, so the record states no figure that a float rounded.
 pub(super) fn line_value(
     lines: &[String],
     kind: &str,
@@ -382,13 +382,34 @@ pub(super) fn line_value(
     use json::Value as Read;
     let target = format!("{kind}.{measure}");
     let figure = |line: &String| {
-        let line = line.strip_prefix("MEASURE ")?;
-        let Ok(Read::Object(members)) = json::parse(line.as_bytes()) else {
-            return None;
+        let rest = line.strip_prefix("MEASURE {\"target\": \"")?;
+        let rest = rest.strip_prefix(target.as_str())?.strip_prefix("\", ")?;
+        let Some(rest) = rest.strip_prefix("\"value\": ") else {
+            return Some(None);
         };
-        let of = |key: &str| members.iter().find(|(name, _)| name == key);
-        let named = matches!(of("target"), Some((_, Read::Text(named))) if *named == target);
-        named.then(|| of("value").map(|(_, figure)| figure.clone()))
+        let (mut depth, mut quoted, mut escaped) = (0_usize, false, false);
+        let ends = |(at, byte): (usize, u8)| {
+            if quoted {
+                let closes = byte == b'"' && !escaped;
+                escaped = byte == b'\\' && !escaped;
+                quoted = !closes;
+                return (closes && depth == 0).then_some(at + 1);
+            }
+            match byte {
+                b'"' => quoted = true,
+                b'{' | b'[' => depth += 1,
+                b',' | b'}' if depth == 0 => return Some(at),
+                b'}' | b']' if depth > 0 => {
+                    depth -= 1;
+                    return (depth == 0).then_some(at + 1);
+                }
+                _ => {}
+            }
+            None
+        };
+        let end = rest.bytes().enumerate().find_map(ends);
+        let token = &rest[..end.unwrap_or(rest.len())];
+        json::parse(token.as_bytes()).ok().map(Some)
     };
     let refused = |token: &str| {
         format!("{member}: the judge's figure {token} is restated by no number of the record")

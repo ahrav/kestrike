@@ -829,6 +829,132 @@ fn each_arm_states_the_id_of_a_printed_line_whose_bound_lies_past_64_bits() {
     );
 }
 
+fn bound_line(name: &str, value: &str, high: &str) -> String {
+    format!(
+        "MEASURE {{\"target\": \"io2.{name}\", \"value\": {value}, \"low\": 0, \"high\": {high}}}\n"
+    )
+}
+
+/// For the `none` arm of a run without a targets file whose judge printed `text`, the tuple contains `first_recovered_hit`, `refill_time`, and `seen`, in that order.
+fn recovery_stated(text: &str) -> (Value, Value, Value) {
+    let none = taken(text);
+    let given: Vec<&str> = none.iter().map(String::as_str).collect();
+    let record = amended(ended(0, &given), None, None, driven(None, 16)).record;
+    let stated = |member: &str| record.get(member).cloned().expect("the member is stated");
+    (
+        stated("first_recovered_hit"),
+        stated("refill_time"),
+        stated("seen"),
+    )
+}
+
+/// With `high` at `u64::MAX` or `u64::MAX + 1`, the record preserves the exact `refill_time` value and sets `seen.refill_time` to `true`, even for a value of `u64::MAX` under the larger bound.
+#[test]
+fn a_refill_line_whose_bound_lies_past_64_bits_keeps_its_figure_and_reads_as_seen() {
+    let (most, past) = (u64::MAX.to_string(), "18446744073709551616");
+    let shown = json!({"first_recovered_hit": null, "refill_time": true});
+    for (value, high) in [("412", most.as_str()), ("412", past), (most.as_str(), past)] {
+        let text = [
+            bound_line("hit-throughput", "9", "9"),
+            bound_line("refill-time", value, high),
+        ]
+        .concat();
+        let figure: u64 = value.parse().expect("an integer of 64 bits");
+        assert_eq!(
+            recovery_stated(&text),
+            (Value::Null, json!(figure), shown.clone()),
+            "the figure {value} under the bound {high}"
+        );
+        assert_eq!(
+            line_value(&taken(&text), "io2", ("refill-time", "refill_time")),
+            Ok(json!(figure)),
+            "the figure {value} under the bound {high}"
+        );
+    }
+}
+
+/// With `high` at `u64::MAX + 1`, the record preserves the `first_recovered_hit` value, and `seen.first_recovered_hit` is `true` below the 120 s restart span, `false` at it and null above it.
+#[test]
+fn a_first_hit_line_whose_bound_lies_past_64_bits_keeps_its_figure_and_seen_follows_it() {
+    let past = "18446744073709551616";
+    assert_eq!(driven(None, 16).restart_span_s, 120, "the span of the run");
+    let read = [
+        ("60", json!(true)),
+        ("119", json!(true)),
+        ("120", json!(false)),
+        ("121", Value::Null),
+    ];
+    for (value, hit) in read {
+        let text = [
+            bound_line("hit-throughput", "9", "9"),
+            bound_line("first-recovered-hit", value, past),
+        ]
+        .concat();
+        let figure: u64 = value.parse().expect("an integer of 64 bits");
+        let shown = json!({"first_recovered_hit": hit, "refill_time": false});
+        assert_eq!(
+            recovery_stated(&text),
+            (json!(figure), Value::Null, shown),
+            "the figure {value} under a bound past 64 bits"
+        );
+    }
+}
+
+/// When `first-recovered-hit` and `refill-time` both have `value` equal to `u64::MAX + 1`, the record contains null for both recovery values and their corresponding `seen` flags.
+#[test]
+fn a_recovery_line_whose_own_value_lies_past_64_bits_states_no_figure() {
+    let past = "18446744073709551616";
+    let text = [
+        bound_line("hit-throughput", "9", "9"),
+        bound_line("first-recovered-hit", past, past),
+        bound_line("refill-time", past, past),
+    ]
+    .concat();
+    let unknown = json!({"first_recovered_hit": null, "refill_time": null});
+    assert_eq!(
+        recovery_stated(&text),
+        (Value::Null, Value::Null, unknown),
+        "two figures past 64 bits"
+    );
+    let lines = taken(&text);
+    for (measure, member) in [
+        ("first-recovered-hit", "first_recovered_hit"),
+        ("refill-time", "refill_time"),
+    ] {
+        assert_eq!(
+            line_value(&lines, "io2", (measure, member)),
+            Ok(Value::Null),
+            "{member}: no figure of the line"
+        );
+    }
+}
+
+/// Recovery records null for both cases. A valid JSON string, array, object, or boolean yields a member-specific numeric error; malformed JSON yields `Ok(Value::Null)`. The other member retains its value.
+#[test]
+fn a_recovery_line_whose_value_is_no_number_is_refused_whatever_its_token_holds() {
+    let texts = [
+        r#""412""#,
+        r#""4, 12""#,
+        r#""4}12""#,
+        r#""4\"12, ""#,
+        r#""412\\""#,
+        r#"[412, "]", [7]]"#,
+        r#"{"seconds": 412, "of": "}"}"#,
+        "true",
+    ];
+    for token in texts {
+        let [first, refill] = recovery("60", token);
+        assert_eq!(first, (json!(60), Ok(json!(60))), "the other member");
+        let refusal = Err("refill_time: the judge's figure is no number".to_owned());
+        assert_eq!(refill, (Value::Null, refusal), "{token}");
+    }
+    for token in [r#""4\q12""#, "4 12", "0412", "nul", "[412"] {
+        let [first, refill] = recovery(token, "412");
+        assert_eq!(first, (Value::Null, Ok(Value::Null)), "{token}");
+        assert_eq!(refill, (json!(412), Ok(json!(412))), "the other member");
+    }
+}
+
 /// A printed `refill-time` line whose figure exceeds `u64::MAX` reads as unknown under `seen`; judge lines with such a figure and without a `refill-time` line read false.
 #[test]
 fn a_refill_line_whose_figure_lies_past_64_bits_reads_as_unknown_under_seen() {
