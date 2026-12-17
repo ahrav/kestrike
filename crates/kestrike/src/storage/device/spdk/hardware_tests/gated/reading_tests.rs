@@ -25,23 +25,25 @@ use super::super::cell::sim::{CYCLE, RUN, Sim};
 use super::super::cell::state;
 use super::super::cell::tools::sha256_of;
 use super::check::{READING_TAG, check_by};
-use super::commands::{Cased, Worded, recorded, start_under, worded};
+use super::commands::{Cased, Worded, counted, recorded, start_under, worded};
 use super::commands_tests::custody::Cycle;
 use super::commands_tests::{Lingering, SECOND_BOOT, acts, judge, killed, rebooted, served};
 use super::hold::{self, Armed, Arming, Header, PIECE, Recording, Tenure, WRITES, Writes};
 use super::instant::Instant;
 use super::instants::Given;
-use super::owner::{Inside, Tenured};
-use super::owner_tests::{Doubled, Run, rig, shape, tenured_by};
+use super::owner::{BOUNDS, Inside, Tenured};
+use super::owner_tests::{Doubled, Run, rig, shape, shard_record, tenured_by};
 use super::reading::{
     Driven, Failed, Found, Judged, Medium, Observed, Open, Owed, Prebind, READING, Report, Road,
     Settled, Start, UNREAD, UNSTORED, Wait, compared, direct, launched, observed, refusal, replay,
     replayed, standing, taken, timed,
 };
+use super::sizing;
 use crate::bind::authority_tests::{Setup, owner_setup};
-use crate::failover::records::ROOT_UNITS;
+use crate::failover::records::{FIRST_SLOT_UNIT, Layout, ROOT_UNITS, VolumeRecord};
 use crate::storage::device::sim::{Fault as DeviceFault, QuiesceMode, SimControl};
 use crate::storage::owner_fixture::TestPlatform;
+use crate::storage::store::Key;
 use crate::storage::volume_fixture::{arena_with, attached, config_for};
 use crate::storage::{
     BufferArena, CommandToken, DeviceRange, DeviceStatus, Disk, Operation, PoolKind, QuiesceStatus,
@@ -2271,17 +2273,59 @@ fn a_longer_write_and_two_writes_with_no_seen_terminal_are_judged_at_each_settle
     assert_eq!((judged, unjudged), (Vec::new(), 8), "a longer failed write");
 }
 
-/// The first byte outside the metadata prefix: the root slots' eight units and the activation record's one.
-const PAYLOAD: usize = 9 * PIECE;
-/// The byte the medium holds outside the metadata prefix ahead of the cycle's first tenure.
+/// The byte the medium holds in the payload area ahead of the cycle's first tenure.
 const OLD: u8 = 0xa5;
 
+/// The layout that the record of the fixture's volume states. The payload follows the layout's units, the
+/// metadata prefix, which holds the root area, the activation record, the checkpoint slots and, behind the
+/// slots, the delta region, where a mutation suffix goes.
+fn recorded_layout(setup: &Setup) -> Layout {
+    let shard = shard_record(setup);
+    let (mut client, _) = crate::soak::gated_client(&setup.lock).unwrap();
+    let volume = client
+        .read::<VolumeRecord>(Key::Volume(shard.active))
+        .unwrap();
+    volume.value().layout
+}
+
+/// Where a piece lies by a volume's layout.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Region {
+    /// The root slots and the activation record.
+    Root,
+    /// A checkpoint slot.
+    Checkpoint,
+    /// The delta region behind the slots, where a mutation suffix goes.
+    Suffix,
+    /// Behind the metadata prefix.
+    Payload,
+}
+
+/// `region` is where the piece at byte `start` lies by `layout`.
+fn region(layout: &Layout, start: u64) -> Region {
+    let (units, slots) = ({ layout.units }, u64::from({ layout.slots }));
+    let slotted = FIRST_SLOT_UNIT + slots * u64::from({ layout.slot_units });
+    match start / UNIT {
+        unit if unit < FIRST_SLOT_UNIT => Region::Root,
+        unit if unit < slotted => Region::Checkpoint,
+        unit if unit < units => Region::Suffix,
+        _ => Region::Payload,
+    }
+}
+
 /// `interrupted` runs one cycle over the simulated disk as far as its interruption: a medium that reads other
-/// than zero outside the metadata prefix, the cycle's first tenure recorded under an instant, filled and cut by
+/// than zero in the payload area, the cycle's first tenure recorded under an instant, filled and cut by
 /// a kill, and the custody mark and the start record of a second start in a second boot. It returns the pieces
 /// the tenure's record settles, with the tenure's adapter, whose reservations the next tenure finds standing.
+///
+/// The payload's first byte is the layout's: the owner sizes the layout from the rig's shape and the fill's
+/// pattern ahead of its first write, the medium is seeded from the byte behind that layout's units, and the
+/// layout the volume's record states behind the tenure is held to it. The fixture's witness counts the
+/// payload pieces by the recorded layout; a piece of a checkpoint slot or of the delta region is none.
 fn interrupted<'a>(setup: &Setup, rig: &mut Sim<'a>) -> (Vec<Judged>, Doubled) {
-    rig.media.borrow_mut()[PAYLOAD..].fill(OLD);
+    let sized = sizing::sized(&shape(), counted(&acts()), &BOUNDS).unwrap();
+    let payload = { sized.layout.units } * UNIT;
+    rig.media.borrow_mut()[payload as usize..].fill(OLD);
     tenured(&setup.state, 1);
     let writes = Writes::begin(&setup.state, &header(1)).unwrap();
     let mut recording = Recording::new(Doubled::new(), writes);
@@ -2291,14 +2335,75 @@ fn interrupted<'a>(setup: &Setup, rig: &mut Sim<'a>) -> (Vec<Judged>, Doubled) {
     marked(&setup.state, SECOND_BOOT).unwrap();
     custody_taken(&setup.state, 2, SECOND_BOOT, true).unwrap();
     started(&setup.state, 2);
+    let layout = recorded_layout(setup);
+    assert_eq!(layout, sized.layout, "the layout the medium was seeded by");
     let record = std::fs::read(setup.state.join(WRITES)).unwrap();
     let (_, settled, _) = replayed(&record).unwrap();
-    let payload = settled.iter().filter(|piece| piece.start >= PAYLOAD as u64);
+    let payload = (settled.iter()).filter(|piece| region(&layout, piece.start) == Region::Payload);
     assert!(
         payload.count() > 8,
         "the fill's writes settle payload pieces"
     );
     (settled, recording.into_inner())
+}
+
+/// The interrupted fixture's witness is of payload pieces alone, by the layout the volume's record states. The
+/// tenure's first publish names a checkpoint whose header unit lies in a slot of the metadata prefix and is
+/// settled, and the record settles pieces of the slots and of the delta region beside the payload's: a bound
+/// taken behind the root area and the activation record would count all three as payload. The three are
+/// counted apart here, and the payload's count is the count of the pieces behind the layout's units.
+#[test]
+fn the_fill_witness_counts_only_pieces_beyond_the_recorded_metadata_prefix() {
+    let setup = owner_setup();
+    let arena = shape().arena(TestPlatform::heap(4096));
+    let (mut rig, _) = rig(&arena);
+    let (pieces, _) = interrupted(&setup, &mut rig);
+    let layout = recorded_layout(&setup);
+    let behind_prefix = { layout.units } * UNIT;
+    let named = shard_record(&setup)
+        .checkpoint
+        .expect("the fixture reached its first publish");
+    let header = layout.prefix_unit(named.slot, 0).unwrap() * UNIT;
+    assert!(
+        header < behind_prefix,
+        "the named header lies in the prefix"
+    );
+    let settled_at =
+        |start: u64| (pieces.iter()).any(|piece| piece.start == start && piece.settled.is_some());
+    assert!(
+        settled_at(header),
+        "the named checkpoint's header is settled"
+    );
+    assert_eq!(region(&layout, header), Region::Checkpoint);
+    let placed = |place: Region| {
+        let there = (pieces.iter()).filter(|piece| region(&layout, piece.start) == place);
+        there.count()
+    };
+    let (checkpoint, suffix, payload) = (
+        placed(Region::Checkpoint),
+        placed(Region::Suffix),
+        placed(Region::Payload),
+    );
+    assert!(
+        checkpoint > 0 && payload > 8,
+        "{checkpoint} {suffix} {payload}"
+    );
+    let behind_activation = (pieces.iter()).filter(|piece| piece.start >= FIRST_SLOT_UNIT * UNIT);
+    assert_eq!(
+        behind_activation.count(),
+        checkpoint + suffix + payload,
+        "the pieces behind the activation record are the slots', the delta region's and the payload's"
+    );
+    let beyond = (pieces.iter()).filter(|piece| piece.start >= behind_prefix);
+    assert_eq!(
+        beyond.count(),
+        payload,
+        "the payload's pieces lie behind the prefix"
+    );
+    assert_eq!(
+        placed(Region::Root) + checkpoint + suffix + payload,
+        pieces.len()
+    );
 }
 
 /// What the double of the kernel's node is, and what it does with its reads.
@@ -2567,7 +2672,9 @@ fn a_planted_lost_completed_write_and_a_short_read_each_read_check_completed_wri
         .filter(|piece| piece.write == last)
         .collect();
     let first = lost[0];
-    assert!(first.start >= PAYLOAD as u64, "a payload write: {first:?}");
+    let layout = recorded_layout(&setup);
+    let payload = (lost.iter()).all(|piece| region(&layout, piece.start) == Region::Payload);
+    assert!(payload, "a payload write, by the recorded layout: {lost:?}");
     let held = rig.media.borrow().clone();
     let mut planted = held.clone();
     for piece in &lost {
