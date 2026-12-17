@@ -2762,6 +2762,51 @@ fn a_submodule_s_entry_under_a_frozen_path_is_refused_beside_a_credited_row() {
     assert!(code == 1 && named, "exit {code}, report {stdout}");
 }
 
+/// A submodule's entry stands in a directory's place, so a frozen entry written for a directory
+/// holds it at the directory's own name, where a file or a link of that name is no file under
+/// the directory. The base freezes `verification/e/sub/` and holds a submodule's entry at
+/// `verification/e/sub`. A head whose index keeps the entry while a file comes to stand under
+/// it is refused by the entry's name, and so is a head whose index drops the entry, which the
+/// base's tree still lists: Git's comparison names the path in both, and by its name alone it
+/// is no file under the directory. A file at that name, changed at the head, stays outside the
+/// entry and passes.
+#[test]
+fn a_submodule_s_entry_at_a_frozen_directory_s_own_name_is_refused_beside_a_credited_row() {
+    const SUB: &str = "verification/e/sub";
+    let entry = format!("160000,0123456789012345678901234567890123456789,{SUB}");
+    let staged = ["update-index", "--add", "--cacheinfo", entry.as_str()];
+    let frozen = |top: &Path| {
+        let listed = "frozen_paths:\n  - verification/e/statements/\n  - verification/e/sub/\n";
+        write(top, E_PROJECT, listed);
+    };
+    let named = |stdout: &str| {
+        stdout.contains(
+            r#"\"verification/e/sub\", under the base's frozen_paths, is a submodule's entry"#,
+        )
+    };
+    let left = |top: &Path| write(top, "verification/e/sub/inner.md", "inner\n");
+    let (code, stdout) = based_on(frozen, &staged, left, |_| ());
+    assert!(
+        code == 1 && named(&stdout),
+        "the index keeps the entry: exit {code}, report {stdout}"
+    );
+    let left = |top: &Path| {
+        git(top, &["update-index", "--force-remove", SUB]).expect("the index drops the entry");
+    };
+    let (code, stdout) = based_on(frozen, &staged, left, |_| ());
+    assert!(
+        code == 1 && named(&stdout),
+        "the base's tree alone lists the entry: exit {code}, report {stdout}"
+    );
+    let filed = |top: &Path| {
+        frozen(top);
+        write(top, SUB, "a file\n");
+    };
+    let left = |top: &Path| write(top, SUB, "a changed file\n");
+    let (code, stdout) = based_on(filed, &[], left, |_| ());
+    assert_eq!(code, 0, "a file at the directory's own name: {stdout}");
+}
+
 /// A listing of Git that ends well and warns of a directory it could not read is no whole
 /// listing: a frozen directory with a directory inside it that the run may search and not list
 /// ends the run with a crash, where the listing's silence would pass the file that stands there.

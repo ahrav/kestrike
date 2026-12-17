@@ -159,6 +159,8 @@ const UNTRACKED: [&str; 3] = ["ls-files", "-z", "--others"];
 const MARKED: [&str; 4] = ["ls-files", "-z", "-v", "-s"];
 /// The mode of a submodule's entry, whose files no listing and no comparison of Git reads.
 const SUBMODULE: &[u8] = b"160000";
+/// How a submodule's entry at or under a frozen path is refused.
+const MODULE: &str = "is a submodule's entry, whose files no comparison reads";
 
 #[derive(Clone, Copy)]
 pub(super) struct Side<'a> {
@@ -310,7 +312,9 @@ impl Side<'_> {
     /// Git lists and compares nowhere; and a tracked file that the index marks as unchanged,
     /// skipped or unmerged, whose bytes that comparison does not read, by the repository's own
     /// index. An entry that ends in `/` holds the files under its directory alone, and any other
-    /// entry the file of its name and the files under it. Behind those answers each regular file
+    /// entry the file of its name and the files under it; a submodule's entry, which stands in
+    /// a directory's place, is held by an entry that ends in `/` at the directory's own name as
+    /// well, in the index and in the commit's tree. Behind those answers each regular file
     /// that the commit's tree lists there is held to its bytes and its execute bit: the id its
     /// entry lists, which is the digest of the blob as Git stores it, against the digest of the
     /// working file's bytes by [`stored_as`], through no index, no filter and no conversion of
@@ -326,8 +330,9 @@ impl Side<'_> {
     /// commit lists there under a name the rule reads as no path, one that is no UTF-8 or is
     /// not [`below`], is named as one the rule cannot compare: the rule opens no file by
     /// another spelling of such a name and leaves none to Git's comparison, which the index
-    /// can blind. A submodule's entry, which is refused under a frozen path, stays with Git's
-    /// comparison. The working tree's own side names none. An entry that is no
+    /// can blind. A submodule's entry that the commit's tree lists at or under a frozen path is
+    /// named as one, whether or not the index still holds it. The working tree's own side names
+    /// none. An entry that is no
     /// file and no directory, which Git lists nowhere, is none it names.
     ///
     /// # Errors
@@ -369,20 +374,29 @@ impl Side<'_> {
                 rest.is_some_and(|rest| entry.ends_with('/') || matches!(rest, [] | [b'/', ..]))
             })
         };
+        // A submodule's entry stands in a directory's place, so an entry written for a
+        // directory covers it at the directory's own name as well, where a file or a link of
+        // that name is no file under the directory.
+        let module_covered = |name: &[u8]| {
+            let at = |entry: &String| entry.strip_suffix('/').map(str::as_bytes) == Some(name);
+            covered(name) || entries.iter().any(at)
+        };
         type Judged<'e> = Option<(&'e [u8], &'static str)>;
         let first = |printed: &[u8], judged: &dyn Fn(&[u8]) -> Judged| {
             let entries = printed.split(|&byte| byte == 0);
-            let mut named = entries.filter_map(judged).filter(|(name, _)| covered(name));
+            let mut named = entries.filter_map(judged);
             let found = named.find(|(name, _)| !name.is_empty());
             found.map(|(name, how)| (spelled(name), how))
         };
         let differing = asked(&[&COMPARING[..], &[commit]].concat())?;
-        if let Some(found) = first(&differing, &|file| Some((file, "differs from the base"))) {
+        if let Some(found) = first(&differing, &|file| {
+            covered(file).then_some((file, "differs from the base"))
+        }) {
             return Ok(Some(found));
         }
         let untracked = asked(&UNTRACKED)?;
         if let Some(found) = first(&untracked, &|file| {
-            Some((file, "is a file Git does not track"))
+            covered(file).then_some((file, "is a file Git does not track"))
         }) {
             return Ok(Some(found));
         }
@@ -393,13 +407,10 @@ impl Side<'_> {
                 .get(2..)
                 .is_some_and(|mode| mode.starts_with(SUBMODULE))
             {
-                return Some((
-                    file,
-                    "is a submodule's entry, whose files no comparison reads",
-                ));
+                return module_covered(file).then_some((file, MODULE));
             }
             let how = "stands in the index as unchanged, skipped or unmerged, so its bytes are not compared";
-            (!stated.starts_with(b"H ")).then_some((file, how))
+            (covered(file) && !stated.starts_with(b"H ")).then_some((file, how))
         });
         if marked.is_some() {
             return Ok(marked);
@@ -428,7 +439,12 @@ impl Side<'_> {
         };
         for (record, entry) in records.zip(&tree_entries(&printed)) {
             // The coverage is read of the entry's bytes as the tree lists them, ahead of any
-            // reading of the name as a path.
+            // reading of the name as a path, and by the entry's kind: a submodule's entry of the
+            // base is refused at a directory entry's own name as well, whatever the index holds
+            // there now.
+            if record.starts_with(SUBMODULE) && module_covered(&entry.path) {
+                return Ok(Some((spelled(&entry.path), MODULE)));
+            }
             let link = record.starts_with(b"120000");
             if !(entry.regular || link) || !covered(&entry.path) {
                 continue;
