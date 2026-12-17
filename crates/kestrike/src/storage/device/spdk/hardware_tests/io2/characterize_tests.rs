@@ -44,7 +44,7 @@ const EIGHT: [&str; 8] = [
     r#"MEASURE {"target": "made.hit-throughput-capture", "value": 1046485120, "low": 524288000, "high": 1258291200, "members": {"warm_install_run": 1048576}}"#,
 ];
 
-/// The bytes a case seals as the workload file's, as the input check read them. No file of a case holds them: the cases' workload path names no file, so a tool that is handed that path reads nothing.
+/// The bytes a case seals as the workload file's, in the place of the bytes a run's input check reads: the cases run no input check. No file of a case holds them: the cases' workload path names no file, so a tool that is handed that path reads nothing.
 const WORKLOAD_BYTES: &[u8] = b"the workload file's bytes as the input check read them\n";
 
 /// The sealed copy of [`WORKLOAD_BYTES`] that every run of these cases hands its tools.
@@ -1235,7 +1235,7 @@ fn a_run_under_its_owner_lock_refuses_a_state_name_that_leads_elsewhere() {
     }
 }
 
-/// fio's file is read under its reader's clock, and its digest takes the bytes it held when it was opened: a reader that refuses the first block gives the read as late, where the same file gives its digest to a reader that does not; a file that grows under the read, here by one byte inside the reader's first call, gives it as longer; and a file above the bound of fio's program gives nothing, from its length alone.
+/// fio's file is read under its reader's clock, and its digest is of the bytes its reads return up to the file's end, at most the length the file had at its opening, with one byte more read as a probe of growth that enters no digest: a reader that refuses the first block gives the read as late, where the same file gives its digest to a reader that does not; a file that grows under the read, here by one byte inside the reader's first call, gives it as longer; and a file above the bound of fio's program gives nothing, from its length alone.
 #[test]
 fn fio_s_file_is_read_under_its_reader_s_clock() {
     let state = Dir::new();
@@ -1397,7 +1397,7 @@ fn a_volume_with_no_block_behind_the_span_is_refused_by_the_bytes_variable() {
     assert!(bound.starts_with("KESTRIKE_CELL_DEVICE: "), "{bound}");
 }
 
-/// The span `fio-run` writes comes from the bytes the input check admitted: with other bytes at the workload file's name by the time the tools start, both tools read the sealed copy, and `RECORD` states its digest.
+/// Both tools read the sealed copy the run is handed, not the workload file's name: with other bytes at that name by the time the tools start, each tool is handed the sealed copy's bytes, and `RECORD` states its digest. The case starts from a sealed copy it made itself and does not run the input check.
 #[test]
 fn a_workload_file_changed_behind_the_input_check_reaches_neither_tool() {
     let state = Dir::new();
