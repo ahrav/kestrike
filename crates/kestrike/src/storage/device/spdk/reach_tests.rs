@@ -3551,11 +3551,17 @@ fn warm_overdue<R>(
     copy_into_fake(&media);
     let copied = SCRIPT.with_borrow(|script| script.media.clone());
     let storage = storage(1);
+    let mut format = [0; 16];
+    crate::storage::volume_fixture::fixture_format(&mut format)
+        .expect("premise: the writer's fixture draws its format ID");
+    let label =
+        crate::storage::recovery::Labeled::Committed(crate::storage::recovery::FormatId(format));
     let authority = ServingAuthority::fixture_pair_under(
         crate::storage::gate_fixture::limits(),
         crate::storage::session_at(3, 4),
         admitted().pair(),
-    );
+    )
+    .labeled(label);
     let source = crate::storage::volume::WarmSource::new(
         &record,
         layout(),
@@ -3575,6 +3581,11 @@ fn warm_overdue<R>(
     )
     .map_err(|(error, _)| error)
     .expect("attach");
+    assert_eq!(
+        volume.label(),
+        label,
+        "premise: the attempt decides its root pair under the committed label"
+    );
     let seen = inline(|| {
         let mut out = Vec::with_capacity(16);
         for _ in 0..32 {
@@ -3700,6 +3711,14 @@ fn an_overdue_slot_read_behind_a_native_poll_that_spends_its_budget_waits_and_th
             (volume.metadata_outcome(), storage.is_closed()),
             (MetadataOutcome::Open, false),
             "the sealed warm attempt opens"
+        );
+        let crate::storage::recovery::Labeled::Committed(committed) = volume.label() else {
+            panic!("premise: the attempt opens under a committed label");
+        };
+        assert_eq!(
+            volume.format_id(),
+            Some(committed),
+            "the root gate opens on roots that carry the committed label's format ID"
         );
         let warm = volume.recovery_report().warm;
         assert_eq!(

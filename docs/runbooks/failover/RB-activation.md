@@ -471,7 +471,8 @@ default build opens the gate, and step 13 decides it.
   stages nothing, applies the read at the next pick and opens warm with the gate's two root reads, writing nothing to
   the medium, and its index finds each checkpoint object but the one the suffix removes; its medium is a tenure's
   checkpoint and suffix block copied into the fake's sector map, its attach carries the sealed verdict of an `nvme`
-  record, and the gate opens on the driver's single-reach statement
+  record under a committed label that names the format ID of the tenure's roots, and the gate opens on the driver's
+  single-reach statement
   (`storage::device::spdk::reach_tests::an_overdue_slot_read_behind_a_native_poll_that_spends_its_budget_waits_and_the_sealed_attempt_opens_warm`).
   Three cases stand beside it: over the native fake the SPDK driver
   reads `drained` false behind a poll that returns its whole effective budget and stages nothing, and true behind
