@@ -774,12 +774,14 @@ fn a_report_passes_only_its_own_start_with_every_settled_piece_read_back() {
     }
 }
 
-/// A directory of the case's own under the temporary directory, removed with its entries at the drop.
+/// A directory of the case's own under the temporary base that no user but root and the case's own can rename
+/// an entry of, removed with its entries at the drop.
 struct Scratch(std::path::PathBuf);
 
 impl Scratch {
     fn new() -> Self {
-        let dir = crate::scratch::own_dir(&std::env::temp_dir(), "gated-reading", 0o700);
+        let dir =
+            crate::scratch::own_dir(&crate::bind::fixture::temp_base(), "gated-reading", 0o700);
         Self(dir)
     }
 
@@ -792,6 +794,18 @@ impl Drop for Scratch {
     fn drop(&mut self) {
         let _ = std::fs::remove_dir_all(&self.0);
     }
+}
+
+/// The cases write and read their fixtures by name under their scratch directory. Its mode keeps other users
+/// out of its entries, and nothing keeps them from renaming the directory itself unless its base does: the
+/// scratch stands under a base that the check of a scratch base admits for the case's user, whatever the
+/// temporary directory of the environment is.
+#[test]
+fn the_cases_scratch_stands_under_a_base_no_other_user_can_rename_in() {
+    let scratch = Scratch::new();
+    let base = scratch.path().parent().expect("the scratch's base");
+    let checked = crate::scratch::checked(base, own_euid());
+    assert!(checked.is_ok(), "{base:?}: {checked:?}");
 }
 
 fn base(state: &Path) -> Base {

@@ -36,13 +36,14 @@ use crate::storage::{
 
 const UNIT: u64 = IO_UNIT as u64;
 
-/// A directory of the test's own under the temporary directory, removed with its entries at the drop.
+/// A directory of the test's own under the temporary base that no user but root and the test's own can rename
+/// an entry of, removed with its entries at the drop.
 struct Scratch(std::path::PathBuf);
 
 impl Scratch {
     fn new() -> Self {
         Self(crate::scratch::own_dir(
-            &std::env::temp_dir(),
+            &crate::bind::fixture::temp_base(),
             "gated-hold",
             0o700,
         ))
@@ -57,6 +58,17 @@ impl Drop for Scratch {
     fn drop(&mut self) {
         let _ = std::fs::remove_dir_all(&self.0);
     }
+}
+
+/// The cases lay their records by name under their scratch directory, which stands under a base that the
+/// check of a scratch base admits for the case's user, whatever the temporary directory of the environment
+/// is: no other user can rename the directory away.
+#[test]
+fn the_cases_scratch_stands_under_a_base_no_other_user_can_rename_in() {
+    let scratch = Scratch::new();
+    let base = scratch.path().parent().expect("the scratch's base");
+    let checked = crate::scratch::checked(base, crate::bind::fixture::euid());
+    assert!(checked.is_ok(), "{base:?}: {checked:?}");
 }
 
 fn header() -> Header {

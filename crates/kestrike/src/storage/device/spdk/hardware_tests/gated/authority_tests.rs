@@ -807,7 +807,10 @@ fn the_hold_syncs_behind_its_checks_the_holders_of_the_directory_it_opened() {
 /// does not hold it. A link to a directory at a holder's name is refused too: the sync follows none.
 #[test]
 fn the_sync_of_a_holder_refuses_a_fifo_at_its_name_and_waits_on_none() {
-    let dir = crate::scratch::own_dir(&std::env::temp_dir(), "gated-authority", 0o700);
+    let dir = crate::scratch::own_dir(&crate::bind::fixture::temp_base(), "gated-authority", 0o700);
+    // The entries below are laid and opened by name: the directory's base is one no other user can rename in.
+    let base = crate::scratch::checked(dir.parent().unwrap(), own_euid());
+    assert!(base.is_ok(), "the fixture's base: {base:?}");
     let (fifo, file) = (dir.join("fifo"), dir.join("file"));
     let name = std::ffi::CString::new(fifo.to_str().unwrap()).unwrap();
     // SAFETY: `name` is a NUL-terminated path that lives across the call, which keeps no pointer to it.
