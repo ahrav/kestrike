@@ -27,7 +27,7 @@ pub const SEEDS: [(&str, u64); 6] = [
 ];
 
 #[rustfmt::skip]
-pub const RECIPES: [(&str, &[&str]); 6] = [
+pub const RECIPES: [(&str, &[&str]); 8] = [
     ("kill_restart", &[
         "tick(1)", "announce", "take", "serve", "kill", "tick(0)", "tick(1)", "announce", "take",
     ]),
@@ -41,10 +41,12 @@ pub const RECIPES: [(&str, &[&str]); 6] = [
     ("stop_forwarded", &[
         "tick(0)", "tick(1)", "announce", "stop", "serve", "stop", "leave(false)", "tick(1)", "take",
     ]),
-    ("stop_in_hand_over", &["tick(1)", "announce", "serve", "take", "leave(false)", "stop", "tick(1)"]),
+    ("stop_in_hand_over", &["tick(1)", "announce", "serve", "leave(false)", "take", "stop", "tick(1)"]),
     ("published_leave", &[
         "tick(1)", "announce", "leave(true)", "take", "tick(0)", "tick(1)", "announce", "stop", "kill",
     ]),
+    ("stop_at_once", &["tick(0)", "stop", "tick(1)"]),
+    ("stop_published_leave", &["tick(1)", "announce", "stop", "leave(true)", "take"]),
 ];
 
 pub fn run(top: &Path, args: &[OsString]) -> u8 {

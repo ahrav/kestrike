@@ -14,8 +14,8 @@
 //! - KEEPER-PUBLISHES: a publish try carries the status [`Unpublished::status`] hands out for the incarnation
 //!   the core's last [`Output::Publish`] named.
 //! - PROJECTED-STATE: [`World::check`] compares the core's state, its last incarnation and its exit label, the
-//!   count of incarnations that run, the cell's untaken status, the agent's row of the volume and the three
-//!   history flags with the model's state.
+//!   count of incarnations that run, the cell's untaken status, the agent's row of the volume, the three
+//!   history flags and the two history incarnations (`handed`, `covered`) with the model's state.
 
 use std::collections::BTreeSet;
 
@@ -43,13 +43,15 @@ macro_rules! fixtures {
     };
 }
 
-const FIXTURES: [(&str, &str); 12] = fixtures![
+const FIXTURES: [(&str, &str); 14] = fixtures![
     "kill_restart",
     "hand_over_then_start",
     "abandoned_hand_over",
     "stop_forwarded",
     "stop_in_hand_over",
     "published_leave",
+    "stop_at_once",
+    "stop_published_leave",
     "step_a",
     "step_b",
     "step_c",
@@ -107,6 +109,11 @@ struct World {
     replaced: bool,
     early: bool,
     late: bool,
+    /// The incarnation whose final status the cell took from the last accepted publish try, 0 before any.
+    handed: u64,
+    /// The incarnation of the untaken status the cell held at the last `Starting` publication, 0 where it
+    /// held none.
+    covered: u64,
 }
 
 fn policy() -> Policy {
@@ -204,6 +211,8 @@ impl World {
             replaced: false,
             early: false,
             late: false,
+            handed: 0,
+            covered: 0,
         }
     }
 
@@ -243,7 +252,11 @@ impl World {
     fn published(&mut self, phase: Phase) -> Result<&'static str, String> {
         let child = self.children.last_mut().ok_or("no incarnation runs")?;
         match phase {
-            Phase::Starting => child.announced = true,
+            Phase::Starting => {
+                child.announced = true;
+                let untaken = self.cell.hold().map(|untaken| untaken.incarnation.get());
+                self.covered = untaken.unwrap_or(0);
+            }
             _ => self.early |= !child.announced,
         }
         let status = status(child.incarnation, phase);
@@ -293,7 +306,11 @@ impl World {
         let published = if accepted {
             let untaken = self.cell.hold().map(|untaken| untaken.incarnation);
             self.replaced |= untaken.is_some_and(|untaken| untaken > status.incarnation);
-            self.cell.publish(status)
+            let published = self.cell.publish(status);
+            if published {
+                self.handed = status.incarnation.get();
+            }
+            published
         } else {
             let _taking = self.cell.hold();
             self.cell.publish(status)
@@ -400,6 +417,10 @@ impl World {
         let history = [self.replaced, self.early, self.late];
         if ["replaced", "early", "late"].map(|flag| model[flag] == true) != history {
             return Err(format!("history {history:?}"));
+        }
+        let witnessed = [self.handed, self.covered];
+        if [n(model, "handed"), n(model, "covered")] != witnessed {
+            return Err(format!("history incarnations {witnessed:?}"));
         }
         Ok(())
     }

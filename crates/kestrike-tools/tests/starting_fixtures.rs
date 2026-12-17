@@ -59,7 +59,7 @@ fn events(trace: &Object) -> Vec<(String, String)> {
 }
 
 #[test]
-fn the_committed_traces_are_the_writer_s_twelve_under_the_model_s_digest() {
+fn the_committed_traces_are_the_writer_s_own_under_the_model_s_digest() {
     let model = fs::read(top().join("quint/starting.qnt")).expect("the model reads");
     let digest = kestrike_tools::python::hexdigest(&model);
     let directed = RECIPES
@@ -71,7 +71,7 @@ fn the_committed_traces_are_the_writer_s_twelve_under_the_model_s_digest() {
     let mut declared: Vec<_> = directed.chain(seeded).collect();
     declared.sort_by(|left, right| left.0.cmp(right.0));
     let traces = committed();
-    assert_eq!(traces.len(), 12);
+    assert_eq!(traces.len(), RECIPES.len() + SEEDS.len());
     let names: Vec<&str> = traces.iter().map(|(name, _)| name.as_str()).collect();
     assert_eq!(names, declared.iter().map(|row| row.0).collect::<Vec<_>>());
     for ((name, trace), (_, recipe, seed)) in traces.iter().zip(&declared) {

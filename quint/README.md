@@ -135,7 +135,7 @@ bash scripts/tool.sh quint-check --quint "$(command -v quint)" --workers 8
 ```
 
 The tool `quint-check` runs on Linux. `scripts/tool.sh` builds it with the
-pinned Rust toolchain. `quint-check cases` lists the 2,754 cases from all 46
+pinned Rust toolchain. `quint-check cases` lists the 2,755 cases from all 46
 families in declaration order, each with its input texts; `cases --fields`
 lists them without the texts, and `cases --case NAME` lists the named cases
 alone. A run records each completed case in
@@ -9752,46 +9752,60 @@ Abstractions:
   ends with nothing published, which `kill` covers.
 - The agent is its row of the volume. Its latch, its health bit and its
   reports are outside the model.
-- `replaced`, `early` and `late` are history the invariants read, and `ev`
-  records the last action with its outcome; production keeps none of them.
+- `replaced`, `early` and `late` are history the invariants read, `handed`
+  and `covered` are history two witnesses read, and `ev` records the last
+  action with its outcome; production keeps none of them.
 
 | Property | Guarantee |
 |---|---|
 | `finalNeverReplacesSuccessor` | No publish try the cell takes stores a final status over an untaken status of a later incarnation. |
 | `oneAtATime` | At most one incarnation runs. |
-| `startingFirst` | No incarnation publishes another status ahead of its `Starting` one. |
+| `startingFirst` | No incarnation publishes a `Serving` status, or leaves with a final status, ahead of its `Starting` one. |
 | `takenInOrder` | The agent takes no status of an incarnation below the one its row holds, so its order rule has nothing to drop. |
 
 The starting cases, which
 [the starting family](../crates/kestrike-tools/src/quint_check/starting.rs)
 declares, check `safety`, the conjunction of the four, with the free
-scheduler at `BOUND = 16` steps: 589,825 distinct states. Twenty-one
+scheduler at `BOUND = 16` steps: 1,552,604 distinct states. Twenty-one
 witnesses, each checked as the inverted invariant `not(witness)`, reach
 every outcome of every action but the agent's drop, which `takenInOrder`
 excludes, and four further states: a restart behind a kill whose `Starting`
-status the agent took (`witnessRestartBehindKill`), a `Starting` status
-behind a hand-over the agent took, a `Starting` status that replaces a
-predecessor's untaken status, and a tick that keeps during a hand-over.
+status the agent took (`witnessRestartBehindKill`); the `Starting` status of
+the direct successor of an incarnation whose final status an accepted
+publish try stored, published while the agent's row holds that final status
+(`witnessStartingBehindHandOver`, which reads `handed`, the incarnation of
+the last accepted publish try); a `Starting` status that replaces an earlier
+incarnation's untaken status in the cell (`witnessUntakenReplaced`, which
+reads `covered`, the incarnation of the untaken status the last `announce`
+replaced); and a tick that keeps during a hand-over.
 Three directed runs are checked with `BOUND` set to the recipe's length,
 each with its reachability case: `starting-run-kill-restart`,
 `starting-run-hand-over-then-start` and `starting-run-abandoned-hand-over`.
-Four mutations each break one property. A supervisor that starts on a due
+Five mutations each break one property. A supervisor that starts on a due
 tick while a publish try is with its caller breaks
 `finalNeverReplacesSuccessor` (`starting-mutant-hand-over-after-start`) and,
 on a longer recipe, `takenInOrder`
 (`starting-mutant-final-status-taken-late`); one that starts over a running
 incarnation breaks `oneAtATime`; an incarnation that serves ahead of its
-`Starting` status breaks `startingFirst`. These are finite checks at the
-stated bounds.
+`Starting` status breaks `startingFirst`
+(`starting-mutant-serve-before-starting`), and so does one that leaves with
+a published final status ahead of it
+(`starting-mutant-leave-before-starting`): `serve` and `leave` each record
+that history, so the property fails where either guard is gone. These are
+finite checks at the stated bounds.
 
 ### Replay against the supervisor core
 
 `bash scripts/tool.sh starting_fixtures --quint QUINT --output DIR` ([`DIR` and `QUINT`](#writing-replay-traces)) writes
-twelve traces with `quint run --mbt`: six directed recipes (`kill_restart`,
-`hand_over_then_start`, `abandoned_hand_over`, `stop_forwarded`,
-`stop_in_hand_over`, `published_leave`) and six traces of sixteen steps of
+fourteen traces with `quint run --mbt`: eight directed recipes
+(`kill_restart`, `hand_over_then_start`, `abandoned_hand_over`,
+`stop_forwarded`, `stop_in_hand_over`, `published_leave`, `stop_at_once`,
+`stop_published_leave`) and six traces of sixteen steps of
 the model's own `step` under pinned seeds, each of which starts an
-incarnation ahead of its first stop request. They are committed under
+incarnation ahead of its first stop request. `stop_at_once` stops an idle
+supervisor, `stop_published_leave` ends an incarnation behind a forwarded
+stop request with its final status published, and `stop_in_hand_over` takes
+the cell's status while a hand-over is pending. They are committed under
 `crates/kestrike/src/host/starting_replay_fixtures`, each naming the model's
 sha256, its recipe, its seed and its step count, and
 `each_committed_trace_is_written_byte_for_byte` of
@@ -9810,8 +9824,9 @@ incarnation the core's `Publish` named, while a held cell refuses it where
 the model's try is refused, and answers with `Event::Published`. After every
 step the replay compares the core's answer with the model's outcome, and the
 core's state, its last incarnation and its exit label, the count of
-incarnations that run, the cell's untaken status, the agent's row and the
-three history flags with the model's state. Together the traces reach every
+incarnations that run, the cell's untaken status, the agent's row, the
+three history flags and the two history incarnations with the model's
+state. Together the traces reach every
 action of `step` and every outcome the model reaches.
 
 The control plants a core that answers a due tick during a hand-over with a

@@ -17,11 +17,14 @@ module starting {
   /// the backoff's end and `last` the last incarnation started. `behind` is the kind of the last end that
   /// started a backoff, `running` the count of incarnations that run, and `announced` whether the running
   /// one published `Starting`. `cell` holds the untaken status and `agent` the agent's row of the volume.
-  /// `replaced`, `early` and `late` are history the invariants read.
+  /// `replaced`, `early` and `late` are history the invariants read. `handed` and `covered` are history the
+  /// witnesses read, each 0 where it names none: `handed` is the incarnation whose final status the last
+  /// accepted publish try stored, and `covered` the incarnation whose untaken status the last `announce`
+  /// replaced in the cell.
   type State = {
     now: int, sup: str, child: int, served: bool, handing: int, triesLeft: int, until: int, last: int,
     behind: str, running: int, announced: bool, cell: Status, agent: Status,
-    replaced: bool, early: bool, late: bool, ev: Event
+    replaced: bool, early: bool, late: bool, handed: int, covered: int, ev: Event
   }
   var st: State
   var turn: int
@@ -34,7 +37,7 @@ module starting {
   action init = all {
     st' = {now: 0, sup: "Idle", child: 0, served: false, handing: 0, triesLeft: 0, until: 0, last: 0,
       behind: "none", running: 0, announced: false, cell: NONE, agent: NONE,
-      replaced: false, early: false, late: false, ev: event("init", "")},
+      replaced: false, early: false, late: false, handed: 0, covered: 0, ev: event("init", "")},
     turn' = 0
   }
   action counted = all {turn < BOUND, turn' = turn + 1}
@@ -54,7 +57,8 @@ module starting {
   }
   /// The running incarnation publishes its `Starting` status, which replaces an untaken status in the cell.
   action announce = all {counted, alive, not(st.announced),
-    st' = {...st, announced: true, cell: {inc: st.child, phase: "Starting"}, ev: event("announce", "Published")}
+    st' = {...st, announced: true, cell: {inc: st.child, phase: "Starting"}, covered: st.cell.inc,
+      ev: event("announce", "Published")}
   }
   /// The running incarnation publishes a `Serving` status behind its `Starting` one.
   action serve = all {counted, alive, st.announced,
@@ -77,9 +81,10 @@ module starting {
   /// The running incarnation leaves by its own exit behind its `Starting` status, with its final status
   /// published by itself or returned unpublished, and the supervisor reads its end: an unpublished final
   /// status gets its first publish try, a published one starts the backoff, and behind a forwarded stop
-  /// request the supervisor exits with no try.
+  /// request the supervisor exits with no try. A final status of an incarnation that published no `Starting`
+  /// status is history `startingFirst` reads, whichever way it leaves.
   action leave(published: bool): bool = {
-    val left = {...st, child: 0, running: st.running - 1,
+    val left = {...st, child: 0, running: st.running - 1, early: st.early or not(st.announced),
       cell: if (published) {inc: st.child, phase: "Parked"} else st.cell}
     all {counted, alive, st.announced,
       st' = if (st.sup == "Stopping") {...left, sup: "Stopped", ev: {...event("leave", "Exit"), ok: published}}
@@ -99,6 +104,7 @@ module starting {
       st' = {...st,
         cell: if (accepted) {inc: st.handing, phase: "Parked"} else st.cell,
         replaced: st.replaced or (accepted and st.cell.inc > st.handing),
+        handed: if (accepted) st.handing else st.handed,
         sup: if (closed) "Backoff" else st.sup,
         handing: if (closed) 0 else st.handing,
         triesLeft: if (closed) 0 else st.triesLeft - 1,
@@ -115,7 +121,7 @@ module starting {
   /// No accepted hand-over stored a final status over an untaken status of a later incarnation.
   val finalNeverReplacesSuccessor = not(st.replaced)
   val oneAtATime = st.running <= 1
-  /// No incarnation published another status ahead of its `Starting` one.
+  /// No incarnation published a `Serving` status, or left with a final status, ahead of its `Starting` one.
   val startingFirst = not(st.early)
   /// The agent took no status of an incarnation below the one its row holds.
   val takenInOrder = not(st.late)
@@ -135,10 +141,13 @@ module starting {
   val witnessAbandoned = st.ev.res == "Abandoned"
   val witnessRestartBehindKill =
     st.sup == "Running" and st.behind == "kill" and st.agent == {inc: st.child, phase: "Starting"}
+  /// The direct successor of an incarnation whose final status an accepted publish try stored publishes
+  /// `Starting` while the agent's row holds that final status.
   val witnessStartingBehindHandOver =
-    st.ev.act == "announce" and st.behind == "leave" and st.agent == {inc: st.child - 1, phase: "Parked"}
+    st.ev.act == "announce" and st.handed == st.child - 1 and st.agent == {inc: st.handed, phase: "Parked"}
+  /// A `Starting` publication replaces an untaken status of an earlier incarnation in the cell.
   val witnessUntakenReplaced =
-    st.ev.act == "announce" and st.agent.inc == 0 and st.child > 1
+    st.ev.act == "announce" and st.covered != 0 and st.covered < st.child
   val witnessForwarded = st.ev.res == "Forward"
   val witnessStopKeeps = st.ev.act == "stop" and st.ev.res == "None"
   val witnessStoppedAtOnce = st.ev.act == "stop" and st.ev.res == "Exit"

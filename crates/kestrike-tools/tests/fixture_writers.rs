@@ -780,7 +780,7 @@ const WRITERS: [Writer; 24] = [
     Writer {
         tool: "starting_fixtures",
         style: Style::Record,
-        count: 12,
+        count: 14,
         recipes: &[
             "kill_restart",
             "hand_over_then_start",
@@ -788,6 +788,8 @@ const WRITERS: [Writer; 24] = [
             "stop_forwarded",
             "stop_in_hand_over",
             "published_leave",
+            "stop_at_once",
+            "stop_published_leave",
         ],
         model: "starting",
         fixtures: "crates/kestrike/src/host/starting_replay_fixtures",

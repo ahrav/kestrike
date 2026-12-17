@@ -6,7 +6,7 @@
 //! - ONE-TABLE: the directed runs are the first rows of the fixture tool's `RECIPES`, so the trace the
 //!   replay reads under a run's name follows the recipe the model checker ran under that name.
 //! - ONE-FAILING-FORM: each of the model's four safety properties has a mutant that ends in that property's
-//!   violation.
+//!   violation, and `startingFirst` has one for each action that records its history: `serve` and `leave`.
 
 use super::dispatch::Module;
 use super::{Case, Family, Refusal, Traces, forms};
@@ -42,10 +42,18 @@ const DUE: &str = "val due = st.sup == \"Idle\" or (st.sup == \"Backoff\" and no
 /// holds the publish try.
 const OVER_HAND_OVER: &str = "val due = st.sup == \"Idle\" or ((st.sup == \"Backoff\" or st.sup == \"HandingOver\") and now >= st.until)";
 
+/// The guard of the model's `leave` with the line that follows it: an incarnation leaves behind its `Starting`
+/// status alone.
+const LEAVE_BEHIND_STARTING: &str =
+    "    all {counted, alive, st.announced,\n      st' = if (st.sup == \"Stopping\") {...left,";
+/// A `leave` with no such guard, so a final status leaves ahead of the incarnation's `Starting` status.
+const LEAVE_AT_ANY_TIME: &str =
+    "    all {counted, alive,\n      st' = if (st.sup == \"Stopping\") {...left,";
+
 /// A row is a mutant's case name, the invariant that rejects it, the recipe that reaches the violation, the
 /// model text it replaces and the replacement.
 #[rustfmt::skip]
-const MUTANTS: [(&str, &str, &[&str], forms::Mutation); 4] = [
+const MUTANTS: [(&str, &str, &[&str], forms::Mutation); 5] = [
     (
         "starting-mutant-hand-over-after-start",
         "finalNeverReplacesSuccessor",
@@ -69,6 +77,12 @@ const MUTANTS: [(&str, &str, &[&str], forms::Mutation); 4] = [
         "startingFirst",
         &["tick(1)", "serve"],
         ("action serve = all {counted, alive, st.announced,", "action serve = all {counted, alive,"),
+    ),
+    (
+        "starting-mutant-leave-before-starting",
+        "startingFirst",
+        &["tick(1)", "leave(true)"],
+        (LEAVE_BEHIND_STARTING, LEAVE_AT_ANY_TIME),
     ),
 ];
 

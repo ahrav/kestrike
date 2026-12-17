@@ -183,7 +183,7 @@ fn the_family_s_mutant_checks_one_changed_line_of_the_model_under_its_invariant_
 /// `CASES` records each case's expected outcome in the family's declaration order. An `unreached`
 /// violation confirms that a witness is reachable. A `runWitness` violation in a `-reached` case
 /// confirms that the directed run reaches its end.
-const CASES: [(&str, &str); 33] = [
+const CASES: [(&str, &str); 34] = [
     ("starting-typecheck", "ok"),
     ("starting-safety", "ok safety"),
     ("starting-reach-witnessFirstStart", "violation unreached"),
@@ -253,6 +253,10 @@ const CASES: [(&str, &str); 33] = [
         "starting-mutant-serve-before-starting",
         "violation startingFirst",
     ),
+    (
+        "starting-mutant-leave-before-starting",
+        "violation startingFirst",
+    ),
 ];
 
 fn listing(operands: &[&str]) -> (Option<i32>, String, String) {
@@ -275,10 +279,10 @@ fn declared(case: &Object) -> String {
     }
 }
 
-/// The built tool lists the 33 cases of [`CASES`] in order, each with its outcome, and the registry pins
+/// The built tool lists the 34 cases of [`CASES`] in order, each with its outcome, and the registry pins
 /// that outcome. The registry's `starting-` names match the names in [`CASES`]. The registry pins state
 /// counts for the four passing model checks. In the full listing, the family and the `starting-` prefix
-/// select the same 33 cases.
+/// select the same 34 cases.
 #[test]
 fn the_tool_lists_each_case_of_the_family_with_the_outcome_its_design_and_the_registry_give() {
     let pairs: Vec<&str> = (CASES.iter())
