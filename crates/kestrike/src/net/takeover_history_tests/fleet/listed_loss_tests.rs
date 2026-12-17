@@ -48,6 +48,8 @@ struct Case {
     /// The rounds after which the listing reads `in-use` and `ok` again.
     flap: Option<u64>,
     arm: Option<u32>,
+    /// The host of the standby that the record names at the listing crashes at the listing.
+    lone: bool,
 }
 
 const BASE: Case = Case {
@@ -59,6 +61,7 @@ const BASE: Case = Case {
     rounds: 600,
     flap: None,
     arm: None,
+    lone: false,
 };
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -88,6 +91,8 @@ struct Run {
     /// The first round the zone double's listing of the volume omits the instance of the standby that the record
     /// named at the listing.
     unlisted: Option<u64>,
+    /// Each standby the record named from the listing on, by host number, with the round of the change.
+    standbys: Vec<(u64, Option<u64>)>,
 }
 
 fn run(case: Case) -> (Run, Report) {
@@ -117,7 +122,16 @@ fn run(case: Case) -> (Run, Report) {
         action: Action::Outage,
         heal: None,
     });
-    fleet.faults = Faults::new(episodes.into_iter().collect(), members);
+    let named = fleet.record_now(at).standby;
+    let named = named.and_then(|host| fleet.member_of(host));
+    let crash = named.filter(|_| case.lone).map(|standby| Episode {
+        trigger: Trigger::When(|_| LISTED.with(Cell::get)),
+        scope: vec![standby],
+        action: Action::Crash,
+        heal: None,
+    });
+    let episodes = episodes.into_iter().chain(crash).collect();
+    fleet.faults = Faults::new(episodes, members);
     fleet.alarms.scripted = true;
     let _inline = Inline::set();
     let mut out = Run::default();
@@ -182,6 +196,10 @@ fn run(case: Case) -> (Run, Report) {
             }
             if record.spare.is_some() {
                 out.named.get_or_insert(round);
+            }
+            let standby_now = record.standby.map(|host| host.get());
+            if out.standbys.last().map(|(_, named)| *named) != Some(standby_now) {
+                out.standbys.push((round, standby_now));
             }
             if !fleet.store.0.borrow().flips.is_empty() {
                 out.flip.get_or_insert(round);
@@ -260,6 +278,7 @@ struct Row {
     fenced: Option<i64>,
     unserving: Option<(i64, String)>,
     unlisted: Option<i64>,
+    standbys: Vec<(i64, Option<u64>)>,
 }
 
 fn row(case: Case) -> Row {
@@ -338,6 +357,9 @@ fn row(case: Case) -> Row {
         fenced: run.fenced.map(rel),
         unserving: run.unserving.map(|(round, cause)| (rel(round), cause)),
         unlisted: run.unlisted.map(rel),
+        standbys: (run.standbys.into_iter())
+            .map(|(round, named)| (rel(round), named))
+            .collect(),
     }
 }
 

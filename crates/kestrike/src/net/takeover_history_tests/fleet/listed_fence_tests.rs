@@ -90,3 +90,25 @@ fn an_armed_thread_leaves_a_flip_beside_an_answered_store_and_a_listing_that_rec
     assert!(outcomes.is_empty());
     assert_eq!(row, super::row(flap));
 }
+
+#[test]
+fn a_standby_host_lost_at_the_listing_leaves_the_armed_rows_as_the_present_ones() {
+    for idle in [0, 40] {
+        let case = Case {
+            lone: true,
+            idle,
+            ..OUT
+        };
+        let present = super::row(case);
+        let (row, outcomes) = armed(case);
+        println!("ROW armed {case:?} {row:?} {outcomes:?}");
+        // The record names the crashed host standby from the listing to the flip, which clears the name.
+        assert!(matches!(
+            present.standbys.as_slice(),
+            [(_, Some(_)), (0, None)]
+        ));
+        assert!(outcomes.is_empty(), "{outcomes:?}");
+        assert!(present.hits >= 140 && present.serving_at_end, "{case:?}");
+        assert_eq!(row, present);
+    }
+}
