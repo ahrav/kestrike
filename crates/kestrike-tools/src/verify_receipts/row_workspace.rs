@@ -13,6 +13,7 @@ use std::path::Path;
 
 use super::admit::{Checkout, INVENTORY};
 use super::command::judged;
+use super::evidence::read_once;
 use super::fault::Fault;
 use super::pointer::WORKSPACE;
 use super::pointer_links::{Selection, record, texts};
@@ -20,12 +21,12 @@ use super::row::{Arm, Run, Verdict};
 use super::row_copy::Scratch;
 use super::row_receipt::{Outcome, refusal};
 use crate::environ::{self, Environ};
-use crate::json::{Text, Value};
-use crate::process::INTERRUPT;
+use crate::json::{self, Text, Value};
+use crate::process::{self, INTERRUPT, Leader};
 use crate::red_green::evidence::STREAMS;
 use crate::red_green::expected::unframed;
 use crate::red_green::runner::{INTERRUPTED, NOT_REPRODUCED, REPRODUCED, WATCHDOG};
-use crate::test_run::{Stop, Supervised, supervise};
+use crate::test_run::{Stop, Supervised, supervised};
 
 #[cfg(test)]
 #[path = "row_workspace_tests.rs"]
@@ -61,15 +62,82 @@ const RUN_NAMES: [&str; 3] = ["GITHUB_RUN_ID", "GITHUB_RUN_ATTEMPT", "EVIDENCE"]
 /// The run id each rerun is given, so that the reproducer's run directory is one plain name
 /// under the artifacts directory beside the copy's worktree.
 const RUN_ID: &str = "row";
+/// The most bytes of one stream of a rerun that the arm reads. A failure's lines stand far
+/// below it.
+const STREAM_LIMIT: u64 = 16 << 20;
+/// The most lines of one stream that the arm hands to the reader of an expected failure text,
+/// which holds a text for each line, and the most bytes of the line that a detail takes from
+/// the stream.
+const LINE_BOUNDS: (usize, usize) = (200_000, 4_096);
+/// The target by which the reproducer takes a package's library, and the kinds of a Cargo
+/// target that is one.
+const LIBRARY: &str = "lib";
+const LIBRARY_KINDS: [&str; 6] = ["lib", "rlib", "dylib", "cdylib", "staticlib", "proc-macro"];
 
 /// The arm of the job `workspace`.
 pub(super) struct Workspace;
 
 /// How a child of the arm ended: its exit status, or the signal recorded for this process
 /// that stopped it.
+#[derive(Debug, PartialEq, Eq)]
 enum Ended {
     Exit(i32),
     Signal(i32),
+}
+
+/// What the arm makes of the supervisor's outcome for a child.
+#[derive(Debug, PartialEq, Eq)]
+enum Held {
+    /// The child ran and is gone: it exited, or a signal stopped it and its leader was seen to
+    /// be gone behind the stop.
+    Ended(Ended),
+    /// No child ran: the spawn failed, or the supervisor refused the run ahead of it.
+    Unstarted(String),
+    /// The child was not seen to stop: the supervisor ended in a fault, as where the stop of
+    /// the child's group failed, or it ended on a signal with the child's leader still
+    /// running behind the stop, or in a state that cannot be read.
+    Unconfirmed(String),
+}
+
+/// `held` reads the supervisor's outcome for a child, with `signal` as the signal recorded for
+/// this process and `leader` as the state of the child's leader read behind the supervisor's
+/// return, `None` where no child started. A spawn that failed and a refusal other than the
+/// interruption stand ahead of any child. The supervisor returns an interruption behind its
+/// stop of the child's group, and returns the same where that stop left the leader running:
+/// the interruption shows that the child is gone only where the leader's state reads as
+/// exited or reaped. A fault is every other end of the supervisor, a stop that failed among
+/// them, and none of them shows that the child is gone.
+fn held(
+    outcome: Result<Supervised, Stop>,
+    signal: Option<i32>,
+    leader: Option<std::io::Result<Leader>>,
+) -> Held {
+    match outcome {
+        Ok(Supervised::Exited(status)) => Held::Ended(Ended::Exit(status)),
+        Ok(Supervised::Unstarted(error)) => Held::Unstarted(error.to_string()),
+        Err(Stop::Refused { code, reason }) if code == INTERRUPTED => match leader {
+            Some(Ok(Leader::Running)) => Held::Unconfirmed(format!(
+                "{reason}, and its leader was still running behind the stop of its group"
+            )),
+            Some(Err(error)) => Held::Unconfirmed(format!(
+                "{reason}, and the state of its leader cannot be read: {error}"
+            )),
+            _ => Held::Ended(Ended::Signal(signal.unwrap_or_default())),
+        },
+        Err(refused @ Stop::Refused { .. }) => Held::Unstarted(refused.to_string()),
+        Err(fault @ Stop::Fault(_)) => Held::Unconfirmed(fault.to_string()),
+    }
+}
+
+/// `settled` is the end of a child named `name` in `copy` as [`held`] read it: how the child
+/// ended, a refusal for a child that did not run, and for a child that was not seen to stop a
+/// refusal that names the copy, which is kept through [`Scratch::kept`].
+fn settled(copy: &Scratch<'_>, name: &str, held: Held) -> Result<Ended, Fault> {
+    match held {
+        Held::Ended(ended) => Ok(ended),
+        Held::Unstarted(why) => Err(refusal(format!("{name} did not run: {why}"))),
+        Held::Unconfirmed(why) => Err(copy.kept(name, &why)),
+    }
 }
 
 /// `child` runs `argv` in the worktree of `copy` as the leader of a session of its own with
@@ -81,8 +149,9 @@ enum Ended {
 ///
 /// # Errors
 ///
-/// The temporary directory cannot be made, the child cannot start, or its group cannot be
-/// stopped.
+/// The temporary directory cannot be made or the child cannot start. Where the child was not
+/// seen to stop, as [`held`] reads the supervisor's outcome and the state of the child's
+/// leader behind it, the copy is kept, through [`Scratch::kept`], and the refusal names it.
 fn child(
     copy: &Scratch<'_>,
     name: &str,
@@ -92,19 +161,22 @@ fn child(
     let argv: Vec<OsString> = argv.iter().map(OsString::from).collect();
     let [stdout, stderr] =
         ["stdout", "stderr"].map(|stream| copy.beside(&format!("{name}.{stream}")));
-    let unstarted = |why: &dyn std::fmt::Display| refusal(format!("{name} did not run: {why}"));
     let (tree, tmp) = (copy.tree(), copy.beside("tmp"));
     fs::create_dir_all(&tmp).map_err(|error| Fault::system(&tmp, &error))?;
     let mut environ = environ.clone();
     environ::set(&mut environ, "TMPDIR", tmp.into());
-    match supervise(&INTERRUPT, &argv, &stdout, &stderr, Some(&tree), &environ) {
-        Ok(Supervised::Exited(status)) => Ok(Ended::Exit(status)),
-        Ok(Supervised::Unstarted(error)) => Err(unstarted(&error)),
-        Err(Stop::Refused { code, .. }) if code == INTERRUPTED => {
-            Ok(Ended::Signal(INTERRUPT.recorded().unwrap_or_default()))
-        }
-        Err(stop) => Err(unstarted(&stop)),
-    }
+    let mut started = None;
+    let outcome = supervised(
+        &INTERRUPT,
+        &argv,
+        &stdout,
+        &stderr,
+        Some(&tree),
+        &environ,
+        &mut |child| started = Some(child.id()),
+    );
+    let leader = started.map(process::leader);
+    settled(copy, name, held(outcome, INTERRUPT.recorded(), leader))
 }
 
 /// One test of a selection as the reproducer takes it.
@@ -214,7 +286,17 @@ fn selected<'a>(run: &Run<'a>) -> Result<Vec<Rerun<'a>>, Fault> {
 /// its ends. A line that holds the text only through what the detail leaves out is none, so a
 /// detail that names a rejection holds the row's text. `None` where no such line holds the
 /// text. Each stream of the attempt is read as the reproducer's own reader takes it, by the
-/// stream's name.
+/// stream's name, through the verifier's bounded reader, by its name below `artifacts` with no
+/// link followed, the run directory's own name among the names that are no link.
+///
+/// # Errors
+///
+/// `artifacts` is no directory, a link to one among what is none, or holds no single run
+/// directory; a stream is no regular file, stands behind a
+/// link, or holds more than [`STREAM_LIMIT`] bytes or more lines than the first of
+/// [`LINE_BOUNDS`]; or the line that holds the row's text is longer than the second: such a
+/// stream is no output the arm searches and such a line none a detail holds, and the run
+/// leaves no receipt.
 fn stored(
     artifacts: &Path,
     tree: &Path,
@@ -222,6 +304,13 @@ fn stored(
     expect: &str,
 ) -> Result<Option<String>, Fault> {
     let unread = |path: &Path, error: std::io::Error| Fault::system(path, &error);
+    let held = fs::symlink_metadata(artifacts).map_err(|error| unread(artifacts, error))?;
+    if !held.is_dir() {
+        let artifacts = artifacts.display();
+        return Err(refusal(format!(
+            "{artifacts} is no directory, so it holds no run of the reproducer"
+        )));
+    }
     let mut runs = fs::read_dir(artifacts).map_err(|error| unread(artifacts, error))?;
     let (Some(Ok(run)), None) = (runs.next(), runs.next()) else {
         let artifacts = artifacts.display();
@@ -229,9 +318,14 @@ fn stored(
             "{artifacts} holds no single run of the reproducer"
         )));
     };
+    let (most, longest) = LINE_BOUNDS;
     for stream in STREAMS {
-        let file = run.path().join(format!("attempt-1.{stream}"));
-        let output = fs::read(&file).map_err(|error| unread(&file, error))?;
+        let name = Path::new(&run.file_name()).join(format!("attempt-1.{stream}"));
+        let output = read_once(artifacts, &name, STREAM_LIMIT)?;
+        if output.iter().filter(|byte| **byte == b'\n').count() > most {
+            let name = name.display();
+            return Err(refusal(format!("{name}: it holds more than {most} lines")));
+        }
         let kept = unframed(&output, &Text::from(test), stream);
         let holds = |line: &&[u8]| {
             line.windows(expect.len())
@@ -243,11 +337,118 @@ fn stored(
             line.contains(expect).then(|| line.to_owned())
         };
         let lines = kept.as_bytes().split(|byte| *byte == b'\n');
-        if let Some(line) = lines.filter(holds).find_map(published) {
-            return Ok(Some(line));
+        match lines.filter(holds).find_map(published) {
+            Some(line) if line.len() > longest => {
+                return Err(refusal(format!(
+                    "the line of {test} that holds the row's expected text is longer than {longest} bytes, which no detail holds"
+                )));
+            }
+            Some(line) => return Ok(Some(line)),
+            None => {}
         }
     }
     Ok(None)
+}
+
+/// `children` is the environment of a mutant run's children in `copy`: the run's own, with a
+/// build directory beside the copy's worktree and without the caller's step files, run names
+/// and evidence.
+fn children(run: &Run<'_>, copy: &Scratch<'_>) -> Environ {
+    let mut environ = run.environ.clone();
+    environ::set(
+        &mut environ,
+        "CARGO_TARGET_DIR",
+        copy.beside("target").into(),
+    );
+    for name in STEP_FILES.iter().chain(&RUN_NAMES) {
+        environ::remove(&mut environ, name);
+    }
+    environ
+}
+
+/// `listing` asks Cargo, in the worktree of `copy`, for the packages of the judged commit
+/// with their targets, and returns Cargo's metadata of them, or how a signal interrupted the
+/// reading.
+///
+/// # Errors
+///
+/// Cargo does not start, exits other than 0 or prints no JSON, and the faults of the read of
+/// what it printed.
+fn listing(run: &Run<'_>, copy: &Scratch<'_>) -> Result<Result<Value, String>, Fault> {
+    let argv = ["cargo", "metadata", "--format-version", "1", "--no-deps"].map(OsStr::new);
+    let status = match child(copy, "metadata", &argv, &children(run, copy))? {
+        Ended::Signal(signal) => {
+            let reading = "the reading of the package's targets";
+            return Ok(Err(format!("signal {signal} stopped {reading}")));
+        }
+        Ended::Exit(status) => status,
+    };
+    let unlisted = |why: &dyn std::fmt::Display| {
+        refusal(format!(
+            "cargo metadata lists no packages of the judged commit: {why}"
+        ))
+    };
+    if status != 0 {
+        return Err(unlisted(&format!("exit {status}")));
+    }
+    let tree = copy.tree();
+    let beside = tree.parent().unwrap_or(&tree);
+    let printed = read_once(beside, "metadata.stdout", STREAM_LIMIT)?;
+    let parsed = json::parse(&String::from_utf8_lossy(&printed));
+    parsed.map(Ok).map_err(|error| unlisted(&error))
+}
+
+/// `unrerunnable` says why the reproducer cannot rerun a test of the target `target` of
+/// `package`, by `listing`, Cargo's metadata of the judged commit's packages, and `None` for a
+/// target it takes: [`LIBRARY`] where the package holds a library, and the name of an
+/// integration test of the package. The reproducer reads every other name as an integration
+/// test's, so the test target of a binary, an example or a bench is none it can rerun.
+fn unrerunnable(listing: &Value, package: &str, target: &str) -> Option<String> {
+    let held = |value: &Value, name: &str| match value {
+        Value::Object(members) => members.get(name).cloned(),
+        _ => None,
+    };
+    let named = |value: &Value| match held(value, "name") {
+        Some(Value::String(name)) => name.to_str().map(str::to_owned),
+        _ => None,
+    };
+    let listed = |value: Option<Value>| match value {
+        Some(Value::Array(items)) => items,
+        _ => Vec::new(),
+    };
+    let packages = listed(held(listing, "packages"));
+    let own = |listed: &&Value| named(listed).as_deref() == Some(package);
+    let Some(found) = packages.iter().find(own) else {
+        return Some(format!(
+            "cargo metadata lists no package {package} of the judged commit"
+        ));
+    };
+    let kinds = |target: &Value| {
+        let kinds = held(target, "kind");
+        let kinds = texts(kinds.as_ref()).unwrap_or_default();
+        kinds.into_iter().map(str::to_owned).collect::<Vec<_>>()
+    };
+    let targets = listed(held(found, "targets"));
+    let taken = "the mutant run reruns a test of a package's library, as the target lib, or of one of its integration tests";
+    if target == LIBRARY {
+        let library = |kind: &String| LIBRARY_KINDS.contains(&kind.as_str());
+        let held = targets
+            .iter()
+            .any(|target| kinds(target).iter().any(library));
+        return (!held).then(|| format!("the package {package} holds no library: {taken}"));
+    }
+    let same = |listed: &&Value| named(listed).as_deref() == Some(target);
+    let found: Vec<Vec<String>> = targets.iter().filter(same).map(kinds).collect();
+    if found.iter().flatten().any(|kind| kind == "test") {
+        return None;
+    }
+    Some(match found.first() {
+        Some(kinds) => format!(
+            "the target {target} of the package {package} is a {} target: {taken}",
+            kinds.join(", ")
+        ),
+        None => format!("the package {package} holds no integration test {target}: {taken}"),
+    })
 }
 
 /// How the rerun of one test ended.
@@ -308,8 +509,9 @@ fn step(
     argv.extend(words.map(OsStr::new));
     argv.push(artifacts.as_os_str());
     let ended = child(copy, &name, &argv, environ)?;
-    let said = fs::read_to_string(copy.beside(&format!("{name}.stdout")));
-    let said = said.unwrap_or_default();
+    let beside = tree.parent().unwrap_or(&tree);
+    let said = read_once(beside, format!("{name}.stdout"), STREAM_LIMIT)?;
+    let said = String::from_utf8_lossy(&said);
     let said = said.trim();
     let stopped = |code: &str, why: &str| {
         let reason = format!("the rerun of {test} stopped: {why}");
@@ -369,12 +571,7 @@ fn rerun(run: &Run<'_>, copy: &Scratch<'_>, tests: &[Rerun<'_>]) -> Result<Verdi
         ))),
     };
     alone()?;
-    let mut environ = run.environ.clone();
-    let built = copy.beside("target");
-    environ::set(&mut environ, "CARGO_TARGET_DIR", built.into());
-    for name in STEP_FILES.iter().chain(&RUN_NAMES) {
-        environ::remove(&mut environ, name);
-    }
+    let environ = children(run, copy);
     let (mut ended, mut unrelated) = (None, None);
     for (at, selected) in tests.iter().enumerate() {
         match step(run, copy, &environ, at, *selected)? {
@@ -468,9 +665,25 @@ impl Arm for Workspace {
 
     /// A record's test that no one required target of the declared inventory lists is
     /// refused: the reproducer takes a test by its package and target. So are a selection with
-    /// no test and an expected text that is part of a selected test's id.
-    fn planned(&self, run: &Run<'_>) -> Result<(), Fault> {
-        selected(run).map(drop)
+    /// no test and an expected text that is part of a selected test's id. For a selection of
+    /// exact tests the arm asks Cargo once, in a scratch copy of the judged commit, for the
+    /// package's targets, and refuses a target the reproducer does not take, by
+    /// [`unrerunnable`]: the judge's own words name the target, where a record's targets are
+    /// the inventory's.
+    fn planned(&self, run: &Run<'_>) -> Result<Option<String>, Fault> {
+        selected(run)?;
+        let Selection::Exact {
+            package, target, ..
+        } = &run.judge.selection
+        else {
+            return Ok(None);
+        };
+        let listed = Scratch::within(run.top, run.environ, run.commit, |copy| listing(run, copy))?;
+        match listed.map(|listing| unrerunnable(&listing, package, target)) {
+            Err(interrupted) => Ok(Some(interrupted)),
+            Ok(Some(reason)) => Err(refusal(reason)),
+            Ok(None) => Ok(None),
+        }
     }
 
     fn mutant(&self, run: &Run<'_>) -> Result<Verdict, Fault> {

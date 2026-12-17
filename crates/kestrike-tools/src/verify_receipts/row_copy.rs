@@ -5,7 +5,9 @@
 //! Invariants: a copy stands only where its `HEAD` is the judged commit and its files are the
 //! commit's. Its removal leaves neither the scratch directory nor an entry of the tree's
 //! worktree list behind, and a run that could not remove its copy ends as a refusal:
-//! [`Scratch::within`] is the one way to a copy, and it removes the copy behind the work. The
+//! [`Scratch::within`] is the one way to a copy, and it removes the copy behind the work, but
+//! for a copy in which a child of the run was not seen to stop: that copy stays, named by the
+//! run's refusal, since a process may still write there. The
 //! command installs the signal handlers ahead of its first copy, so SIGINT, SIGTERM and SIGHUP
 //! are recorded and the run ends through the removal.
 //!
@@ -18,6 +20,7 @@
 //! run stops: a grandchild still running ten seconds behind its SIGTERM loses its supervisor
 //! and can outlive the copy.
 
+use std::cell::Cell;
 use std::ffi::{OsStr, OsString};
 use std::fs;
 use std::os::unix::ffi::OsStringExt;
@@ -98,12 +101,16 @@ pub(super) struct Scratch<'a> {
     scratch: PathBuf,
     entries: Entries,
     open: bool,
+    /// Whether the copy stays behind the run: set by [`Scratch::kept`] alone.
+    keep: Cell<bool>,
 }
 
 impl<'a> Scratch<'a> {
     /// `within` makes a scratch copy of `commit`, runs `work` on it and removes the copy: the
     /// end of `work` where the removal passed, and a refusal where it failed, which names both
-    /// where both failed. A panic of `work` removes what it can.
+    /// where both failed. A panic of `work` removes what it can. A copy that `work` marked
+    /// through [`Scratch::kept`] is not removed, and the run ends with the error of `work`,
+    /// which names the copy.
     ///
     /// # Errors
     ///
@@ -158,6 +165,7 @@ impl<'a> Scratch<'a> {
             scratch,
             entries,
             open: true,
+            keep: Cell::new(false),
         };
         match copy.added(commit) {
             Ok(()) => Ok(copy),
@@ -203,6 +211,18 @@ impl<'a> Scratch<'a> {
         self.scratch.join(name)
     }
 
+    /// `kept` marks the copy as one that stays behind the run and returns the refusal that
+    /// ends the run: `child`, a child of the run in the copy, was not seen to stop, for `why`,
+    /// so a process may still write in the copy, and a removal under it would take the files
+    /// from a live writer. The refusal names the directory and how to clear it.
+    pub(super) fn kept(&self, child: &str, why: &dyn std::fmt::Display) -> Fault {
+        self.keep.set(true);
+        let scratch = self.scratch.display();
+        refusal(format!(
+            "{child} was not seen to stop: {why}; the scratch copy {scratch} is kept, since a process may still write there: once none is left, clear it with `git worktree remove --force --force {scratch}/tree` and the directory's removal"
+        ))
+    }
+
     /// `differs` is the first path at which the copy's worktree differs from the commit's
     /// entries, or `None`. With `changed`, a tree-relative path and bytes, the commit's regular
     /// file at that path is compared as those bytes, so `None` says that the copy differs from
@@ -227,13 +247,17 @@ impl<'a> Scratch<'a> {
     }
 
     /// `close` removes the worktree and the scratch directory, and ends the copy: a copy that
-    /// could not be removed is not removed again at its drop.
+    /// could not be removed is not removed again at its drop. A copy that [`Scratch::kept`]
+    /// marked stays as it stands.
     ///
     /// # Errors
     ///
     /// The worktree stays listed or the directory stays.
     fn close(mut self) -> Result<(), Fault> {
         self.open = false;
+        if self.keep.get() {
+            return Ok(());
+        }
         self.removed()
     }
 
@@ -272,7 +296,7 @@ impl<'a> Scratch<'a> {
 
 impl Drop for Scratch<'_> {
     fn drop(&mut self) {
-        if self.open {
+        if self.open && !self.keep.get() {
             let _ = self.removed();
         }
     }

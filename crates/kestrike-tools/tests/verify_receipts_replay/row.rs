@@ -79,6 +79,7 @@ const SLASHED: &str = "e-names-a-directory-of-its-target-s-name";
 const EXPECT_CONTROL: &str = "e-expects-a-control-character";
 const EXPECT_PLACE: &str = "e-expects-a-place-in-the-copy";
 const EXPECT_ID: &str = "e-expects-its-test-s-id";
+const OF_BINARY: &str = "e-selects-tests-of-a-binary";
 /// A statement file that the checkout holds behind its commit, in no commit.
 const LATER: &str = "verification/e/later.md";
 const ASSUMED: &str = r#"["one caller", "verification/obligations.json, record ledger-one"]"#;
@@ -114,7 +115,7 @@ const PROJECTS: [(&str, &str); 4] = [
 /// arm serves, one whose judge holds a word that is none of the form, one whose project file
 /// names a directory of the target's name, and three whose mutant expects a text that no
 /// rejection may rest on: one with a control character, one that the copy's own path completes
-/// and one that is part of its test's id.
+/// and one that is part of its test's id; and one that selects a test of the package's binary.
 fn ledger(mutant: [&str; 2]) -> String {
     let record = |id: &str, record: &str| format!("--row {id} --job workspace --record {record}");
     let tests = |id: &str, tests: &str| {
@@ -147,6 +148,8 @@ fn ledger(mutant: [&str; 2]) -> String {
         expects(EXPECT_CONTROL, r"moved\u0000by"),
         expects(EXPECT_PLACE, "moved by 2 in /"),
         expects(EXPECT_ID, "unit::one"),
+        plain(OF_BINARY, tests(OF_BINARY, "--test unit::one"))
+            .replace("--target lib", "--target replay-tool"),
         plain(NAMED, project(NAMED, PROJECTS[1].0)),
         plain(UNFROZEN, project(UNFROZEN, PROJECTS[2].0)),
         plain(UNTRACKED, record(UNTRACKED, "unit-one")).replace(STATEMENT, LATER),
@@ -206,15 +209,19 @@ esac
 exec "$git" "$@"
 "#;
 
-/// The stand-in Cargo: its version, the one package of the working directory's tree, and a
+/// The stand-in Cargo: its version, the one package of the working directory's tree with its
+/// three targets (a library, a binary and an integration test), and a
 /// build that requires the build directory beside that tree, fails where the target's line
-/// holds the step 7, and else puts the stand-in test executable there.
+/// holds the step 7, and else puts the stand-in test executable there; with
+/// `ROW_STANDIN=trace` a build leaves a file in the receipts' directory, so a case that holds
+/// that directory to its one receipt shows that no rerun was built.
 const CARGO: &str = r#"#!/bin/sh
 case "$1" in
   -V) echo "cargo 1.99.0 (stand-in)" ;;
   metadata)
-    printf '{"packages": [{"name": "replay", "version": "0.0.0", "manifest_path": "%s/crates/replay/Cargo.toml", "source": null}]}\n' "$PWD" ;;
+    printf '{"packages": [{"name": "replay", "version": "0.0.0", "manifest_path": "%s/crates/replay/Cargo.toml", "source": null, "targets": [{"kind": ["lib"], "name": "replay"}, {"kind": ["bin"], "name": "replay-tool"}, {"kind": ["test"], "name": "replay_it"}]}]}\n' "$PWD" ;;
   test)
+    [ "${ROW_STANDIN-}" != trace ] || : > "${PWD%/tmp/verify-receipts-row-*/tree}/out/a-rerun-built"
     [ "${CARGO_TARGET_DIR-}" = "${PWD%/tree}/target" ] || exit 9
     if grep -q 'fetch_add(7, Ordering::Relaxed)' crates/replay/src/lib.rs; then
       echo 'error: could not compile `replay` (lib test)' >&2
@@ -234,7 +241,8 @@ esac
 /// the target's absolute path; 5 sends SIGTERM to the reproducer and waits; 6 fails the first
 /// unit's test with the row's text and leaves a file in the tree; 8 fails it with the row's
 /// text beside a path outside the copy; 9 fails it with a tab in the row's line; 10 fails
-/// every test with the row's text. The stand-in Cargo keeps 7.
+/// every test with the row's text; 11 fails the first unit's test with the row's text behind
+/// more output than the command reads of one stream. The stand-in Cargo keeps 7.
 const TESTS: &str = r#"#!/bin/sh
 for id; do :; done
 if [ "$1" = --list ]; then
@@ -263,6 +271,7 @@ case "$step:$id" in
   8:unit::one) failed "the counter moved by 2 in /outside/the/copy.rs" ;;
   9:unit::one) failed "$(printf 'the counter moved by 2\tat step 9')" ;;
   10:*) failed "the counter moved by 2" ;;
+  11:unit::one) head -c 17000000 /dev/zero | tr '\0' 'x'; failed "the counter moved by 2" ;;
 esac
 printf '\nrunning 1 test\ntest %s ... ok\n\ntest result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 4 filtered out; finished in 0.00s\n\n' "$id"
 "#;
@@ -1082,6 +1091,20 @@ const SCRATCH: &[Case] = &[
     Case { name: "a record that holds no test to rerun",
         shows: "RW3: a surviving mutant where no test ran: a record of controls alone is refused ahead of any run",
         committed: NO_TESTS, said: "holds no test to rerun", ..UNJUDGED },
+    Case { name: "a failed test whose output passes the bound of a stream",
+        shows: "RW3: a rejection read from a stream past the bound of what the command searches; exit 2 through the copy's removal, with no receipt",
+        mutant: [OLD, "fetch_add(11, Ordering::Relaxed)"], said: "it holds more than 16777216 bytes", ..UNJUDGED },
+    Case { name: "exact tests of a binary under --mutant, over a cancelled lane run",
+        shows: "the mutant: the reproducer reruns a test of a library or of an integration test alone, so a binary's test target is refused by its kind ahead of the live judgment: exit 2 where the cancelled lane run alone is exit 3, and no receipt",
+        row: OF_BINARY, evidence: CANCELLED,
+        said: "the target replay-tool of the package replay is a bin target", ..UNJUDGED },
+    Case { name: "exact tests of a binary under --mutant, with no stored lane run",
+        shows: "the mutant: the target's kind is read ahead of the lane's run and of any rerun, each of which would leave its trace",
+        row: OF_BINARY, stored: false, standin: "trace",
+        said: "the target replay-tool of the package replay is a bin target", ..UNJUDGED },
+    Case { name: "exact tests of a binary with no mutant asked",
+        shows: "the selection: the live judgment reads the test ids in the lane's receipt, whatever the target's kind, and asks Cargo nothing",
+        row: OF_BINARY, said: "replay replay-tool: workspace credited at {head}; unit::one ... ok", ..GOOD },
     Case { name: "a checkout whose head moves during the lane's run",
         shows: "one full commit: the checkout's head is held to the judged commit behind the run as ahead of it; exit 2",
         stored: false, standin: "move-head", said: "HEAD names another commit than at the run's start", ..REFUSED },

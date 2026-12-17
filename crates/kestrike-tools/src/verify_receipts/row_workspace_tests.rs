@@ -1,5 +1,6 @@
 //! The workspace arm's unit cases: the reading of the reproducer's exit, a child of the arm in
-//! a scratch copy, and the arm's recipe against the hosted workflow: the steps the arm runs in
+//! a scratch copy, the reading of a failed attempt's streams, and the arm's recipe against the
+//! hosted workflow: the steps the arm runs in
 //! a scratch copy are the steps of the workflow's `workspace` job, under the job's count of
 //! Cargo's jobs.
 
@@ -8,13 +9,20 @@ use std::path::Path;
 
 use super::super::admit::WORKFLOW;
 use super::super::row_copy::Scratch;
-use super::{JOBS, RECIPE, THREADS, child, halt};
+use super::{
+    Ended, Held, JOBS, LINE_BOUNDS, RECIPE, STREAM_LIMIT, THREADS, child, halt, held, settled,
+    stored, unrerunnable,
+};
 use crate::environ;
 use crate::measurement_frame::tracked_tree::{self, commit, repository};
 use crate::ownership::foreign_toolchain_paths;
 use crate::paths::tests::Scratch as Directory;
-use crate::red_green::runner::{INTERRUPTED, NOT_REPRODUCED, REPRODUCED, WATCHDOG};
+use crate::process::Leader;
+use crate::red_green::evidence::STREAMS;
+use crate::red_green::runner::{INTERRUPTED, NOT_REPRODUCED, REJECTED, REPRODUCED, WATCHDOG};
 use crate::temp_dir::make_temp_dir;
+use crate::test_run::{Stop, Supervised};
+use crate::text::Text;
 
 /// The reproducer's interruption and its watchdog end a rerun as incomplete, each under its
 /// own code; a passed and a failed test are its verdicts, and every other exit is none.
@@ -118,4 +126,284 @@ fn the_recipe_is_the_workspace_job_s_steps_ahead_of_its_receipt_step() {
             .unwrap_or_else(|| panic!("the workspace job holds, in order: {step}"));
         rest = behind;
     }
+}
+
+/// `failure` is the output of the test harness for `test`, failed with `message`.
+fn failure(test: &str, message: &str) -> String {
+    format!(
+        "\nrunning 1 test\ntest {test} ... FAILED\n\nfailures:\n\n---- {test} stdout ----\n\nthread '{test}' (1) panicked at src/lib.rs:6:5:\n{message}\nnote: run with `RUST_BACKTRACE=1` environment variable to display a backtrace\n\n\nfailures:\n    {test}\n\ntest result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 4 filtered out; finished in 0.00s\n\n"
+    )
+}
+
+/// A failed attempt's streams are read through the verifier's bounded reader, by their names
+/// below the artifacts directory with no link followed. A line of the test's output that holds
+/// the row's text is found; a stream past the bound is refused unread; and a link in a
+/// stream's place is refused, where a read by path would follow it to a file outside the run
+/// and find the row's text there. A FIFO in a stream's place is refused with no wait for a
+/// writer, and so is a link in the run directory's place. A stream of more lines than the
+/// reader of an expected failure text is handed is refused, and so is a line with the row's
+/// text that is longer than a detail holds. A standard error past the bound is refused behind
+/// a standard output that holds no such line, and a link in the artifacts directory's own
+/// place is refused, where a listing by path would follow it to a run elsewhere.
+#[test]
+fn a_stream_past_the_bound_or_behind_a_link_is_no_output_the_arm_searches() {
+    let scratch = Directory::new("row-streams");
+    let [artifacts, tree] = ["artifacts", "tree"].map(|name| scratch.0.join(name));
+    let run = artifacts.join("row-1-row");
+    fs::create_dir_all(&run).expect("the run directory is made");
+    let [stdout, stderr] = STREAMS.map(|stream| run.join(format!("attempt-1.{stream}")));
+    let (test, expect) = ("unit::one", "moved by 2");
+    let rejection = failure(test, "the counter moved by 2, the statement has 1");
+    fs::write(&stdout, &rejection).expect("the standard output is written");
+    fs::write(&stderr, "").expect("the standard error is written");
+    let found = stored(&artifacts, &tree, test, expect).expect("both streams read");
+    let line = "the counter moved by 2, the statement has 1";
+    assert_eq!(found.as_deref(), Some(line));
+    let long = vec![b'x'; usize::try_from(STREAM_LIMIT).expect("the bound is a size") + 1];
+    fs::write(&stdout, long).expect("a long standard output is written");
+    let refused = stored(&artifacts, &tree, test, expect).expect_err("a stream past the bound");
+    let reason = refused.reason().to_string();
+    assert!(reason.contains("it holds more than "), "{reason}");
+    let planted = scratch.0.join("planted.txt");
+    fs::write(&planted, &rejection).expect("a file outside the run is written");
+    fs::write(&stdout, "").expect("the standard output is emptied");
+    fs::remove_file(&stderr).expect("the standard error is removed");
+    std::os::unix::fs::symlink(&planted, &stderr).expect("a link takes its place");
+    let refused = stored(&artifacts, &tree, test, expect).expect_err("a link in a stream's place");
+    let reason = refused.reason().to_string();
+    assert!(reason.contains("is a symbolic link"), "{reason}");
+    let refusal = |what: &str| {
+        let refused = stored(&artifacts, &tree, test, expect).expect_err(what);
+        refused.reason().to_string()
+    };
+    fs::remove_file(&stderr).expect("the link is removed");
+    let made = std::process::Command::new("mkfifo").arg(&stderr).status();
+    assert!(made.expect("mkfifo starts").success());
+    let reason = refusal("a FIFO in a stream's place, read with no wait for a writer");
+    assert!(reason.contains("it is no regular file"), "{reason}");
+    fs::remove_file(&stderr).expect("the FIFO is removed");
+    fs::write(&stderr, "").expect("the standard error is written");
+    fs::write(&stdout, &rejection).expect("the standard output is written");
+    let moved = scratch.0.join("moved");
+    fs::rename(&run, &moved).expect("the run directory moves");
+    std::os::unix::fs::symlink(&moved, &run).expect("a link takes the run directory's place");
+    let reason = refusal("a link in the run directory's place");
+    assert!(reason.contains("is a symbolic link"), "{reason}");
+    fs::remove_file(&run).expect("the link is removed");
+    fs::rename(&moved, &run).expect("the run directory moves back");
+    let (most, longest) = LINE_BOUNDS;
+    fs::write(&stdout, "\n".repeat(most + 1)).expect("many lines are written");
+    let reason = refusal("a stream past the bound of its lines");
+    assert!(
+        reason.ends_with(&format!("it holds more than {most} lines")),
+        "{reason}"
+    );
+    let line = format!("the counter moved by 2 {}", "x".repeat(longest));
+    fs::write(&stdout, failure(test, &line)).expect("a long line is written");
+    let reason = refusal("a line past the bound of a detail");
+    assert!(
+        reason.contains(&format!("is longer than {longest} bytes")),
+        "{reason}"
+    );
+    let summary = failure(test, "another text");
+    fs::write(&stdout, summary).expect("a short standard output is written");
+    let long = vec![b'x'; usize::try_from(STREAM_LIMIT).expect("the bound is a size") + 1];
+    fs::write(&stderr, long).expect("a long standard error is written");
+    let reason = refusal("a standard error past the bound behind a short standard output");
+    assert!(reason.contains("it holds more than "), "{reason}");
+    fs::write(&stderr, "").expect("the standard error is emptied");
+    fs::write(&stdout, &rejection).expect("the standard output is written");
+    let elsewhere = scratch.0.join("elsewhere");
+    fs::rename(&artifacts, &elsewhere).expect("the artifacts directory moves");
+    std::os::unix::fs::symlink(&elsewhere, &artifacts).expect("a link takes its place");
+    let reason = refusal("a link in the artifacts directory's place");
+    assert!(reason.contains("is no directory"), "{reason}");
+}
+
+/// The arm reads the supervisor's outcome for a child as one of three: the child ran and is
+/// gone (its exit, or a signal that stopped it where its leader reads as exited or reaped
+/// behind the stop), no child ran (a failed spawn, a refusal ahead of it), or the child was
+/// not seen to stop: every fault of the supervisor, a failed stop of the group among them,
+/// and an interruption behind which the leader still runs or its state cannot be read. The
+/// arm settles a child that never ran as a refusal behind which the copy is removed, and a
+/// child that was not seen to stop as a refusal that names the copy, which is kept: it holds
+/// its files and stays a worktree, and the refusal's own words clear it. Where the build's
+/// directory is one another user can write, no copy is made, and the case ends behind the
+/// outcomes.
+#[test]
+fn a_child_not_seen_to_stop_keeps_its_copy_and_one_that_never_ran_does_not() {
+    let gone = || Some(Ok(Leader::Reaped));
+    let ended = held(Ok(Supervised::Exited(3)), None, gone());
+    assert_eq!(ended, Held::Ended(Ended::Exit(3)));
+    let spawn = std::io::Error::from_raw_os_error(libc::ENOENT);
+    let unstarted = held(Ok(Supervised::Unstarted(spawn)), None, None);
+    assert!(matches!(unstarted, Held::Unstarted(_)), "{unstarted:?}");
+    let refused = |code: i32, reason: &str| Stop::Refused {
+        code,
+        reason: Text::from(reason),
+    };
+    let interrupted = || Err(refused(INTERRUPTED, "interrupted by signal 15"));
+    for leader in [gone(), Some(Ok(Leader::Exited)), None] {
+        let stopped = held(interrupted(), Some(15), leader);
+        assert_eq!(stopped, Held::Ended(Ended::Signal(15)));
+    }
+    let unread = std::io::Error::from_raw_os_error(libc::EACCES);
+    for leader in [Ok(Leader::Running), Err(unread)] {
+        let running = held(interrupted(), Some(15), Some(leader));
+        assert!(matches!(running, Held::Unconfirmed(_)), "{running:?}");
+    }
+    let ahead = held(
+        Err(refused(REJECTED, "the artifact directory refused a")),
+        None,
+        None,
+    );
+    assert!(matches!(ahead, Held::Unstarted(_)), "{ahead:?}");
+    let fault = Stop::Fault(Text::from("supervise: the group of 7 cannot be stopped"));
+    let unconfirmed = held(Err(fault), Some(15), Some(Ok(Leader::Running)));
+    assert!(
+        matches!(unconfirmed, Held::Unconfirmed(_)),
+        "a fault of the supervisor does not show that the child is gone: {unconfirmed:?}"
+    );
+
+    let repository = repository("row-kept", &[("a.txt", b"a\n")]);
+    let top = repository.0.as_path();
+    let head = commit(top, "a commit");
+    let beside = std::env::current_exe().expect("the test executable's path");
+    let beside = beside.parent().expect("the executable's directory");
+    let scratch = make_temp_dir("row-kept-tmp-", beside).expect("a directory beside it");
+    let scratch = Directory(scratch);
+    let mut environ = tracked_tree::environ();
+    environ::set(&mut environ, "TMPDIR", scratch.0.clone().into());
+    let shared = foreign_toolchain_paths(&scratch.0).expect("the directory's owners read");
+    if !shared.is_empty() {
+        return;
+    }
+    let copies = || {
+        fs::read_dir(&scratch.0)
+            .expect("the directory lists")
+            .count()
+    };
+    let never = Scratch::within(top, &environ, &head, |copy| {
+        settled(copy, "lane-0", Held::Unstarted("no such program".into()))
+    });
+    let reason = never.expect_err("a child that never ran");
+    assert_eq!(
+        reason.reason().to_string(),
+        "lane-0 did not run: no such program"
+    );
+    assert_eq!(copies(), 0, "the copy of a child that never ran is removed");
+    let mut made = None;
+    let ended = Scratch::within(top, &environ, &head, |copy| {
+        made = Some(copy.tree());
+        settled(copy, "lane-0", unconfirmed)
+    });
+    let tree = made.expect("the copy was made");
+    let reason = ended.expect_err("the run ends as a refusal");
+    let reason = reason.reason().to_string();
+    let directory = tree.parent().expect("the copy's directory");
+    assert!(
+        reason.starts_with("lane-0 was not seen to stop: ")
+            && reason.contains(&format!("the scratch copy {} is kept", directory.display())),
+        "{reason}"
+    );
+    assert!(
+        tree.join("a.txt").is_file(),
+        "the kept copy holds its files"
+    );
+    let listed = |top: &Path| {
+        let listed = tracked_tree::git(top, &["worktree", "list", "--porcelain"]).stdout;
+        String::from_utf8_lossy(&listed)
+            .matches("worktree ")
+            .count()
+    };
+    assert_eq!(listed(top), 2, "the kept copy stays a worktree");
+    let place = tree.to_str().expect("the copy's path is UTF-8");
+    tracked_tree::git(top, &["worktree", "remove", "--force", "--force", place]);
+    assert_eq!(listed(top), 1, "the refusal's own words clear the copy");
+}
+
+/// The reproducer takes `lib` as a package's library and every other target as an integration
+/// test of the package. Of a package's targets the mutant run therefore takes its library,
+/// whatever kind of library it is, and its integration tests by their names; a binary, an
+/// example, a bench, a build script, the library under its own name, a target the package
+/// lacks and a package Cargo does not list are each refused with the package, the target and
+/// the reason.
+#[test]
+fn the_mutant_run_takes_a_library_or_an_integration_test_and_no_other_kind_of_target() {
+    let listing = crate::json::parse(
+        r#"{"packages": [
+            {"name": "replay", "targets": [
+                {"kind": ["lib"], "name": "replay"},
+                {"kind": ["bin"], "name": "replay-tool"},
+                {"kind": ["test"], "name": "replay_it"},
+                {"kind": ["example"], "name": "shown"},
+                {"kind": ["bench"], "name": "timed"},
+                {"kind": ["custom-build"], "name": "build-script-build"}]},
+            {"name": "macros", "targets": [{"kind": ["proc-macro"], "name": "macros"}]},
+            {"name": "tool", "targets": [{"kind": ["bin"], "name": "tool"}]}]}"#,
+    )
+    .expect("the listing is JSON");
+    for (package, target) in [
+        ("replay", "lib"),
+        ("replay", "replay_it"),
+        ("macros", "lib"),
+    ] {
+        assert_eq!(
+            unrerunnable(&listing, package, target),
+            None,
+            "{package} {target}"
+        );
+    }
+    for (package, target, reason) in [
+        (
+            "replay",
+            "build-script-build",
+            "the target build-script-build of the package replay is a custom-build target: ",
+        ),
+        (
+            "replay",
+            "replay-tool",
+            "the target replay-tool of the package replay is a bin target: ",
+        ),
+        (
+            "replay",
+            "shown",
+            "the target shown of the package replay is a example target: ",
+        ),
+        (
+            "replay",
+            "timed",
+            "the target timed of the package replay is a bench target: ",
+        ),
+        (
+            "replay",
+            "replay",
+            "the target replay of the package replay is a lib target: ",
+        ),
+        (
+            "replay",
+            "absent",
+            "the package replay holds no integration test absent: ",
+        ),
+        ("tool", "lib", "the package tool holds no library: "),
+        (
+            "tool",
+            "tool",
+            "the target tool of the package tool is a bin target: ",
+        ),
+        (
+            "other",
+            "lib",
+            "cargo metadata lists no package other of the judged commit",
+        ),
+    ] {
+        let refused = unrerunnable(&listing, package, target).unwrap_or_default();
+        assert!(refused.starts_with(reason), "{package} {target}: {refused}");
+    }
+    let empty = crate::json::parse("{}").expect("an object");
+    let refused = unrerunnable(&empty, "replay", "lib").unwrap_or_default();
+    assert!(
+        refused.starts_with("cargo metadata lists no package replay"),
+        "{refused}"
+    );
 }

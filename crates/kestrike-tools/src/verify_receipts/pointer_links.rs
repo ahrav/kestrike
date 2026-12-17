@@ -16,7 +16,7 @@ use crate::classes::is_word;
 use crate::json::{Object, Text, Value};
 
 /// The forms of a row's judge.
-pub(super) const JUDGE_FORM: &str = "`scripts/tool.sh verify-receipts row --ledger <ledger path> [--project <project path>] --row <row id> --job <lane>` and a selection, `--record <record id>` or `--package <package> --target <target>` with `--test <test id>` once or more, each value a word of `[A-Za-z0-9_./:-]` that the command's reader takes as a value and each test an id of `[A-Za-z0-9_:]` named once";
+pub(super) const JUDGE_FORM: &str = "`scripts/tool.sh verify-receipts row --ledger <ledger path> [--project <project path>] --row <row id> --job <lane>` and a selection, `--record <record id>` or `--package <package> --target <target>` with `--test <test id>` once or more, each value a word of `[A-Za-z0-9_./:-]` that the command's reader takes as a value and each test an id of `[A-Za-z0-9_:]` named once; a mutant run takes the target `lib`, the package's library, or the name of one of its integration tests";
 /// The words every judge opens with.
 const OPENING: [&str; 3] = ["scripts/tool.sh", "verify-receipts", "row"];
 /// The opening of an `intent.ref` that links a property to a record.

@@ -162,7 +162,9 @@ block device.
   tracked change, and the ledger, the project file and the row's two files
   are read as that commit holds them. An exact test is held to an `ok`
   outcome in the lane's receipt, which names no target; the mutant run takes
-  it by its package and target. A run removes its scratch copies; a run the
+  it by its package and target, the library as `lib` or an integration test
+  of the package: a target of another kind, a binary's among them, is exit 2
+  ahead of the lane's judgment. A run removes its scratch copies; a run the
   system kills leaves `verify-receipts-row-*` under `TMPDIR`, which
   `git worktree remove --force --force <directory>/tree` and the directory's
   removal clear. `bash scripts/tool.sh verify-receipts -h` states the

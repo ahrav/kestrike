@@ -32,7 +32,8 @@ const HELP: &str = "usage: verify-receipts [options] {admit,receipt,credit,aggre
     row's files as HEAD holds them, and the lane run whose evidence directory EVIDENCE names,\n\
     with the receipt the lane's receipt step saved there; with no EVIDENCE it runs the lane's\n\
     own recipe in a clean scratch copy of HEAD. An exact test is held to an ok outcome in the\n\
-    lane's receipt, which names no target; the mutant run takes it by its package and target.\n\
+    lane's receipt, which names no target; the mutant run takes it by its package and target,\n\
+    the library as lib or an integration test of the package, and no other kind of target.\n\
     --receipt FILE names the row's receipt, outside the tree. --mutant applies the row's\n\
     one-line mutant in a scratch copy, where an item of frozen_paths of the project file covers\n\
     its target, and reruns the selection's tests through reproduce-test. Exit 0 is credited, or\n\
