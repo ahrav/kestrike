@@ -15826,7 +15826,7 @@ fn each_full_out_case_passes_under_a_long_temporary_directory_and_leaves_no_root
     let linked = staging.join("kestrike");
     let linked = std::fs::hard_link(&executable, &linked).map(|()| linked);
     let own = match (&linked, &real) {
-        (Ok(_), Ok(base)) => Some(Scratch::under(base)),
+        (Ok(_), Ok(base)) => Some(super::device_tests::BuildScratch::made(base, "h")),
         _ => None,
     };
     match (&linked, &real, &own) {
