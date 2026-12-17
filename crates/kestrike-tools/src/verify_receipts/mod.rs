@@ -52,6 +52,20 @@ mod models;
 mod module_walk;
 #[cfg(target_os = "linux")]
 mod peak;
+#[cfg(target_os = "linux")]
+mod pointer;
+#[cfg(target_os = "linux")]
+mod pointer_frozen;
+#[cfg(target_os = "linux")]
+mod pointer_items;
+#[cfg(target_os = "linux")]
+mod pointer_ledgers;
+#[cfg(target_os = "linux")]
+mod pointer_links;
+#[cfg(target_os = "linux")]
+mod pointer_sides;
+#[cfg(target_os = "linux")]
+mod pointer_standing;
 mod policy;
 #[cfg(target_os = "linux")]
 mod quint_cases;
@@ -208,6 +222,8 @@ mod models_tests;
 mod module_walk_tests;
 #[cfg(all(test, target_os = "linux"))]
 mod peak_tests;
+#[cfg(all(test, target_os = "linux"))]
+mod pointer_tests;
 #[cfg(test)]
 mod policy_tests;
 #[cfg(all(test, target_os = "linux"))]
