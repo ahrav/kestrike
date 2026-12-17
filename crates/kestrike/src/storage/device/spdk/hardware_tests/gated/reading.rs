@@ -12,8 +12,10 @@
 //!   report is written and synced under a staging name, renamed over the report's name, and the directory is
 //!   synced, each before the cache opens; a reading whose publish fails at any of those steps takes the
 //!   report's name away, so only a report that was synced ahead of the cache's open stands. Where that
-//!   removal fails too, an entry whose sync did not return can stand at the name: the reading tells both
-//!   failures, and the check judges the bytes that stand, which are what the reading observed. A report
+//!   removal fails too, an entry can stand at the name: this reading's report, renamed with its directory's
+//!   sync not returned, or an earlier reading's where the publish failed ahead of its rename. The reading
+//!   tells both failures, and the check judges the entry that stands by its own facts: the start it is of,
+//!   the record it states and the pieces it read. A report
 //!   whose line passes the bytes its readers take is not published.
 //! - ONE-READ: The kernel's node, the attached driver and the simulated medium are each a [`Medium`], and one
 //!   function reads the record's pieces through it: [`observed`], which the kernel's road runs as [`watched`]
@@ -450,7 +452,8 @@ pub(crate) fn replay(record: &[u8]) -> Result<Replay, String> {
     replay_within(record, (PIECES_LIMIT, ATTACHES_LIMIT))
 }
 
-/// The most pieces of writes whose digests a replay retains: the pieces of a mebibyte of lines.
+/// The most pieces of writes whose digests a replay retains: the pieces of four gibibytes of writes, far past
+/// what one tenure of the exercise writes.
 const PIECES_LIMIT: usize = 1 << 20;
 /// The most attach lines whose profiles a replay retains and a report repeats.
 const ATTACHES_LIMIT: usize = 1 << 16;
@@ -1107,8 +1110,9 @@ fn told_of(taken: &Result<Report, Unpublished>) {
             publish,
             removed: Err(removal),
         }) => told(format_args!(
-            "{READING} did not publish: {publish}; the removal of its name failed too: {:?}; an entry that \
-             was not synced may stand there, and check judges what stands",
+            "{READING} did not publish: {publish}; the removal of its name failed too: {:?}; an entry may \
+             stand there, this reading's with its directory unsynced or an earlier reading's, and check \
+             judges what stands",
             removal.kind()
         )),
     }
