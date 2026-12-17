@@ -27,7 +27,7 @@ use super::declarations::{enclosed, outermost};
 use super::generated;
 use super::walk::Walk;
 
-const LIMIT: u64 = 8 << 20;
+pub(super) const LIMIT: u64 = 8 << 20;
 /// The byte order mark, which Rust drops from the start of a source file.
 const MARK: char = '\u{feff}';
 static INCLUDE: LazyLock<regex::Regex> =

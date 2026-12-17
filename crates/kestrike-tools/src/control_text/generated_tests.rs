@@ -5,11 +5,12 @@
 
 use std::ffi::{OsStr, OsString};
 use std::fs;
+use std::io::ErrorKind;
 use std::os::unix::ffi::OsStringExt;
 use std::os::unix::fs::symlink;
 use std::path::Path;
 
-use super::{GENERATED, KEYWORDS, list, spliced, spliced_with};
+use super::{GENERATED, KEYWORDS, LIMIT, list, list_within, spliced, spliced_with};
 use crate::control_text::declarations::nested;
 use crate::control_text::roots::read_source;
 use crate::control_text::{Reader, Start};
@@ -121,7 +122,7 @@ fn the_restated_rule_declares_the_modules_the_build_script_wrote_for_the_checkou
         assert_eq!(script, declared_lines(wrote), "{file}");
         let includer = package.join(generated.includer);
         let directory = includer.parent().unwrap();
-        let declared = generated.declarations(package).unwrap();
+        let declared = generated.declarations(package, &includer, LIMIT).unwrap();
         let mut lines = declared.lines();
         for module in &modules {
             let path = lines.next().unwrap();
@@ -704,4 +705,40 @@ fn the_splice_reads_the_delimiter_groups_once_and_for_an_include_in_code_alone()
     let (reads, read) = counted(&format!("{passed}{CASES_INCLUDE}{passed}{CASES_INCLUDE}"));
     assert_eq!(reads, 1);
     assert_eq!(read.matches("\nmod single;\n").count(), 2, "{read}");
+}
+
+/// A file's includes of its generated list share one listing and one text of declarations, and
+/// the file's text with those declarations in place of each include stays within the bound of a
+/// root with its sibling includes. The splice charges the whole text ahead of appending an
+/// include's declarations and refuses the first include that passes the bound, with the
+/// including file's path; the list of entry names and the declarations are charged the same
+/// way. Two includes within the bound are both declared.
+#[test]
+fn the_generated_declarations_are_charged_against_a_root_s_bound() {
+    let top = planted("generated-bound");
+    let package = top.0.join("crates").join(TOOLS);
+    let includer = package.join("tests/tools.rs");
+    // A long module name makes an include's declarations longer than the include.
+    let long = format!("crates/kestrike-tools/tests/{}.rs", "a".repeat(200));
+    written(&top.0, &[(&long, "")]);
+    let one = spliced(CASES_INCLUDE.to_owned(), &includer).unwrap();
+    assert!(one.len() > CASES_INCLUDE.len(), "{one}");
+    let twice = spliced(CASES_INCLUDE.repeat(2), &includer).unwrap();
+    assert_eq!(twice, one.repeat(2));
+    let fits = usize::try_from(LIMIT).unwrap() / one.len();
+    let read = spliced(CASES_INCLUDE.repeat(fits), &includer).unwrap();
+    assert_eq!(read.len(), fits * one.len());
+    let too_large = |error: crate::ownership::PathError| {
+        assert_eq!(error.path(), includer);
+        assert_eq!(error.error().kind(), ErrorKind::FileTooLarge, "{error}");
+    };
+    too_large(spliced(CASES_INCLUDE.repeat(fits + 1), &includer).unwrap_err());
+    let cases = &GENERATED[1];
+    let listed = package.join(cases.directory);
+    let names = |ceiling| list_within(&listed, cases.skip, cases.taken, &includer, ceiling);
+    assert_eq!(names(LIMIT).unwrap().len(), 3);
+    too_large(names(64).unwrap_err());
+    let declared = |ceiling| cases.declarations(&package, &includer, ceiling);
+    assert_eq!(declared(LIMIT).unwrap(), one);
+    too_large(declared(64).unwrap_err());
 }

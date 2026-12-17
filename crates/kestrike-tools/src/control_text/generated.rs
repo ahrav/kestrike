@@ -20,6 +20,7 @@
 //! place of the checkout.
 
 use std::cell::LazyCell;
+use std::ffi::OsString;
 use std::fs;
 use std::io;
 use std::ops::Range;
@@ -33,6 +34,7 @@ use crate::ownership::PathError;
 use crate::rust_text::code;
 
 use super::declarations::{nested, outermost};
+use super::roots::LIMIT;
 
 /// One module of a listed directory: `id` is the module's name, `root` the path of its source
 /// file under the directory as the caller names it, and `relative` the same file's path from the
@@ -58,6 +60,10 @@ fn refused(path: &Path, reason: String) -> PathError {
     PathError::new(path, io::Error::new(io::ErrorKind::InvalidData, reason))
 }
 
+fn too_large(path: &Path, reason: String) -> PathError {
+    PathError::new(path, io::Error::new(io::ErrorKind::FileTooLarge, reason))
+}
+
 fn is_module_name(id: &str) -> bool {
     let mut bytes = id.bytes();
     bytes.next().is_some_and(|byte| byte.is_ascii_lowercase())
@@ -80,17 +86,39 @@ fn is_module_name(id: &str) -> bool {
 /// `mod.rs`, an entry that is neither a regular file nor a directory, a module name outside the
 /// pattern, a keyword or a name of `taken`, and a file beside the directory of the same module.
 /// A `directory` whose path is outside UTF-8 is refused the same way, since the script names each
-/// root as text.
+/// root as text. `FileTooLarge` with `directory` where the entry names held for sorting pass
+/// [`LIMIT`] bytes, as [`list_within`] charges them.
 pub(super) fn list(directory: &Path, skip: &str, taken: &[&str]) -> Result<Vec<Module>, PathError> {
+    list_within(directory, skip, taken, directory, LIMIT)
+}
+
+/// [`list`] with a ceiling on its scratch list of entry names: each name is charged its slot
+/// and its bytes ahead of being kept, and a listing that passes `ceiling` bytes is refused with
+/// `FileTooLarge` at `at`, the file a caller reads the list for.
+pub(super) fn list_within(
+    directory: &Path,
+    skip: &str,
+    taken: &[&str],
+    at: &Path,
+    ceiling: u64,
+) -> Result<Vec<Module>, PathError> {
     let Some(prefix) = directory.to_str() else {
         let reason = "the build script names each module's root as UTF-8 text";
         return Err(refused(directory, reason.to_owned()));
     };
     let failed = |error| PathError::new(directory, error);
     let mut names = Vec::new();
+    let mut held = 0_u64;
     for entry in fs::read_dir(directory).map_err(failed)? {
         let name = entry.map_err(failed)?.file_name();
         if name != skip {
+            let slot = size_of::<OsString>() + name.len();
+            held = held.saturating_add(slot as u64);
+            if held > ceiling {
+                let reason =
+                    format!("the entry names of {prefix} hold more than {ceiling} bytes as a list");
+                return Err(too_large(at, reason));
+            }
             names.push(name);
         }
     }
@@ -241,15 +269,30 @@ impl Generated {
     /// The declarations this file's include stands for in `package`: for each module of the
     /// listed directory, a `#[path]` line that names the module's root from that directory, where
     /// the including file stands, and a `mod` line. A root is a module's name with `.rs` or
-    /// `/mod.rs` behind it, so its text is its own string literal.
-    fn declarations(&self, package: &Path) -> Result<String, PathError> {
+    /// `/mod.rs` behind it, so its text is its own string literal. The text is charged against
+    /// `ceiling` bytes as each module's lines are written, and the list of entry names against
+    /// the same ceiling.
+    ///
+    /// # Errors
+    ///
+    /// The errors of [`list`], and `FileTooLarge` with `at`, the including file, for a list of
+    /// entry names or a text of declarations that passes `ceiling` bytes.
+    fn declarations(&self, package: &Path, at: &Path, ceiling: u64) -> Result<String, PathError> {
         let visibility = if self.public { "pub " } else { "" };
         let mut text = String::new();
-        for module in list(&package.join(self.directory), self.skip, self.taken)? {
+        let directory = package.join(self.directory);
+        for module in list_within(&directory, self.skip, self.taken, at, ceiling)? {
             text.push_str(&format!(
                 "#[path = \"{}\"]\n{visibility}mod {};\n",
                 module.relative, module.id
             ));
+            if text.len() as u64 > ceiling {
+                let reason = format!(
+                    "the declarations of {} hold more than {ceiling} bytes",
+                    self.directory
+                );
+                return Err(too_large(at, reason));
+            }
         }
         Ok(text)
     }
@@ -266,11 +309,17 @@ impl Generated {
 /// path; `spliced` names the same file from the including file's directory, where Rust resolves
 /// a `#[path]` of a module declared at the top level of a `mod.rs` or of a crate's root. The
 /// script's other generated lines, a constant assertion, the `tools!` call and the constant
-/// `CASES`, declare no module and are left out.
+/// `CASES`, declare no module and are left out. The directory is listed and its declarations
+/// are written once for a file, whatever the count of its includes, and the whole text with the
+/// declarations in place of each include stays within [`LIMIT`] bytes, the bound of a root with
+/// its sibling includes.
 ///
 /// # Errors
 ///
 /// `spliced` returns the error of [`list`] for the directory an include stands for.
+/// `FileTooLarge` with `path` where the list of the directory's entry names, the declarations,
+/// or the file's text with the declarations in place of its includes passes [`LIMIT`] bytes;
+/// the text is charged ahead of each include's declarations being appended.
 /// `spliced` returns `InvalidData` with `path` when an outer attribute immediately precedes an
 /// include of a generated list. A `cfg` or `cfg_attr` on the macro call gates the whole list,
 /// and Rust ignores any other attribute on a macro call.
@@ -301,6 +350,8 @@ fn spliced_with(
     let groups = LazyCell::new(|| groups(&masked));
     let mut spliced = String::new();
     let mut kept = 0;
+    let mut declared: Option<String> = None;
+    let mut bytes = text.len() as u64;
     for found in INCLUDE.captures_iter(&text) {
         let whole = found.get_match();
         let in_code = masked[whole.range()].trim_start().starts_with("include!")
@@ -314,9 +365,25 @@ fn spliced_with(
                           attribute on a macro call, and the reader can restate neither";
             return Err(refused(path, reason.to_owned()));
         }
+        let declarations = match &declared {
+            Some(declarations) => declarations,
+            None => {
+                let mut written = generated.declarations(package, path, LIMIT)?;
+                // The include's own line feed ends the last declaration.
+                written.truncate(written.trim_end_matches('\n').len());
+                declared.insert(written)
+            }
+        };
+        bytes = bytes
+            .saturating_sub(whole.len() as u64)
+            .saturating_add(declarations.len() as u64);
+        if bytes > LIMIT {
+            let reason =
+                format!("the file holds more than {LIMIT} bytes with its generated declarations");
+            return Err(too_large(path, reason));
+        }
         spliced.push_str(&text[kept..whole.start()]);
-        // The include's own line feed ends the last declaration.
-        spliced.push_str(generated.declarations(package)?.trim_end_matches('\n'));
+        spliced.push_str(declarations);
         kept = whole.end();
     }
     spliced.push_str(&text[kept..]);
