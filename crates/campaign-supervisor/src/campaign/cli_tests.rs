@@ -385,3 +385,54 @@ fn a_verdict_token_is_rejected_outside_a_scoped_sweep_or_malformed() {
     }
     assert!(!case.root.join("sweep").exists());
 }
+
+#[test]
+fn sweep_status_prints_the_summary_lines_under_its_flag_alone() {
+    let case = Case::new();
+    let upload = serde_json::json!({
+        "next": 5, "runs": 5, "pass": 5, "uncredited": {}, "suspects": 0,
+        "replays": 0, "turns": 0, "operations": 0, "decisions": 0,
+        "faults_delivered": 0, "active_us": 0, "skipped_s": 0, "skipped_us": 0,
+        "busy_us": 0, "history": false,
+    });
+    let progress = serde_json::json!({
+        "build": "b".repeat(64), "campaign": "host", "counts": {}, "archive": "kept",
+        "profiles": {"upload": upload}, "elapsed_ms": 7000,
+    });
+    let bytes = serde_json::to_vec(&progress).unwrap();
+    crate::store::replace_host(&case.root.join("sweep.json"), &bytes).unwrap();
+    let words = |root: &Path, rest: &[&str]| {
+        let mut words: Vec<OsString> = vec!["--root".into(), root.into()];
+        words.extend(rest.iter().map(OsString::from));
+        words
+    };
+    assert!(matches!(
+        execute("sweep-status", &words(&case.root, &[])),
+        Ok(Output::Value(status)) if status["runs"] == 5
+    ));
+    let Ok(Output::Lines(text)) = execute("sweep-status", &words(&case.root, &["--summary"]))
+    else {
+        panic!("the flag prints lines");
+    };
+    let lines: Vec<&str> = text.lines().collect();
+    assert_eq!(
+        lines[..3],
+        [
+            "root: campaign \"host\", counts none, 5 runs in 7 s, 0 replays",
+            "verdict keys: none",
+            "suspects: 0, 0 new, 0 under known rows",
+        ]
+    );
+    assert!(matches!(
+        execute("sweep-status", &words(&case.root, &["--summary", "--summary"])),
+        Err(Error::Rejected(reason)) if reason == "repeated --summary"
+    ));
+    assert!(matches!(
+        execute("sweep-status", &words(&case.state, &["--summary"])),
+        Err(Error::Rejected(reason)) if reason == "the root holds no sweep"
+    ));
+    assert!(matches!(
+        execute("sweep", &words(&case.root, &["--summary"])),
+        Err(Error::Rejected(_))
+    ));
+}

@@ -200,6 +200,7 @@ mod pen;
 #[cfg(test)]
 mod pen_tests;
 mod required;
+mod summary;
 
 use pen::{Limits, Pen};
 
@@ -2819,6 +2820,11 @@ pub(super) fn build(root: &Path) -> Result<Option<Text>, Error> {
 /// for inconsistent reach counts.
 pub(super) fn status(root: &Path) -> Result<Option<Value>, Error> {
     status_with(root, known::KNOWN)
+}
+
+/// [`summarized`] returns `None` for a root that holds no sweep.
+pub(super) fn summarized(root: &Path) -> Result<Option<String>, Error> {
+    status(root)?.as_ref().map(summary::lines).transpose()
 }
 
 fn status_with(root: &Path, table: &[known::Row]) -> Result<Option<Value>, Error> {
