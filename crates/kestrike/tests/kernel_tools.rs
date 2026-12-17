@@ -208,6 +208,71 @@ fn a_listing_run_that_prints_ip_s_interrupted_dump_sentence_fails_in_each_listin
     assert_eq!(children(), before, "each tool is reaped");
 }
 
+/// The listing form with a bound of its own and the listing form with an
+/// instant each keep what the form adds, through the real runner, and
+/// each is a listing run still. The form with a bound returns a listing
+/// of one byte more than the runner's 1 MiB under a bound of 2 MiB, where
+/// the plain form and the same form under 1 MiB are stopped, and under
+/// 2 MiB it fails on the sentence `ip` prints for a flagged listing behind
+/// that output. The form with an instant gives the tool its input no
+/// earlier than the instant, and fails on the sentence no earlier either.
+#[test]
+fn the_listing_form_with_a_bound_keeps_its_bound_and_the_form_with_an_instant_its_instant() {
+    const SENTENCE: &str = "Dump was interrupted and may be inconsistent.";
+    const PRINTED: usize = (1 << 20) + 1;
+    let kernel = SysfsKernel;
+    let before = children();
+    let length =
+        |run: io::Result<String>| run.map(|output| output.len()).map_err(|error| error.kind());
+    let args = ["-c", "1048577", "/dev/zero"];
+    let flagged = format!("head -c 1048577 /dev/zero; echo '{SENTENCE}' >&2");
+    assert_eq!(
+        [
+            length(kernel.list("head", &args, "")),
+            length(kernel.list_within("head", &args, "", 1 << 20)),
+            length(kernel.list_within("head", &args, "", 2 << 20)),
+            length(kernel.list_within("sh", &["-c", &flagged], "", 2 << 20)),
+        ],
+        [
+            Err(io::ErrorKind::FileTooLarge),
+            Err(io::ErrorKind::FileTooLarge),
+            Ok(PRINTED),
+            Err(io::ErrorKind::InvalidData),
+        ],
+        "a listing of one byte past the runner's bound in the plain form, under 1 MiB and under \
+         2 MiB, and the same listing flagged under 2 MiB"
+    );
+
+    let stamp_input = [
+        "-c",
+        "IFS= read -r line; date +%s%N; printf '%s\\n' \"$line\"",
+    ];
+    let wait = Duration::from_millis(200);
+    // The wall-clock sample precedes the monotonic baseline even if the
+    // thread pauses between the readings.
+    let system = SystemTime::now();
+    let instant = Instant::now();
+    let output = kernel
+        .list_at("sh", &stamp_input, "neigh show\n", instant + wait)
+        .unwrap();
+    let (received, line) = output.split_once('\n').unwrap();
+    let received = Duration::from_nanos(received.trim().parse().unwrap());
+    let earliest = (system + wait).duration_since(UNIX_EPOCH).unwrap();
+    assert!(received >= earliest, "{received:?} < {earliest:?}");
+    assert_eq!(line, "neigh show\n");
+
+    let flagged = format!("cat; echo '{SENTENCE}' >&2");
+    let started = Instant::now();
+    let refused = kernel.list_at("sh", &["-c", &flagged], "show\n", started + wait);
+    let took = started.elapsed();
+    assert_eq!(
+        refused.map_err(|error| error.kind()),
+        Err(io::ErrorKind::InvalidData)
+    );
+    assert!(took >= wait, "the flagged listing ended in {took:?}");
+    assert_eq!(children(), before, "each tool is reaped");
+}
+
 /// A listing's caller compares the words of its output, so a listing run
 /// whose standard output is no valid UTF-8 fails as `InvalidData`: a
 /// decode that put one character in the place of such bytes would make one
