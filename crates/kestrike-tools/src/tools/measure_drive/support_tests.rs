@@ -2,10 +2,11 @@
 //! around the stand-in that plants faults and records what the driver asked of the client, and a
 //! reader of the samples file the driver wrote.
 //!
-//! A case takes a request's key, its sizes and its tape time from the tape's rows, read through the
-//! repository's JSON reader, and a key's content from a second copy of the rule, so those expected
-//! values come from code apart from the driver's own files. The rows a stopped run leaves and some
-//! stamps of the schedule cases are compared with a run of the driver on a rig with no fault.
+//! A case takes a request's key and its sizes from the tape's rows, read through the repository's
+//! JSON reader, a steady request's tape time from its place among the steady requests and
+//! [`RATE`], and a key's content from a second copy of the rule, so those expected values come
+//! from code apart from the driver's own files. The rows a stopped run leaves and some stamps of
+//! the schedule cases are compared with a run of the driver on a rig with no fault.
 
 use std::cell::Cell;
 use std::collections::{BTreeMap, HashMap};
