@@ -30,7 +30,10 @@
 //!   creation: a record beside another start record at its writer's ordinal is a refused input, and no
 //!   reading replays it. The record's writer is the cycle's first tenure, and the cell's tenure records are
 //!   the evidence of which tenure that is: a command begins the record only where no earlier start of the
-//!   run and cycle entered a tenure ([`preceded`]). With no record behind an earlier entered tenure, that
+//!   run and cycle entered a tenure ([`preceded`]). The cell's owner writes its other records of a start, the
+//!   open, ready, took and end records, only behind that start's tenure record, so one of them that stands
+//!   with no tenure record is of a tenure whose record is gone, and counts as an entered tenure too
+//!   ([`ran`]). With no record behind an earlier entered tenure, that
 //!   tenure's record is lost or was never begun, and the two are not told apart: the command is refused, and
 //!   no reading replays a record whose writer stands behind an earlier entered tenure.
 
@@ -46,7 +49,7 @@ use serde_json::{Value, json};
 
 use super::super::cell::cap::Capped;
 use super::super::cell::commands::told;
-use super::super::cell::exercise::{entered, ordinals};
+use super::super::cell::exercise::{entered, ordinals, record_name};
 use super::super::cell::inputs::Base;
 use super::super::cell::ledger;
 use super::super::cell::owner::{CellRig, Refused};
@@ -190,26 +193,63 @@ impl Header {
 }
 
 /// `preceded` is the lowest start below `ordinal` that entered a tenure of `base`'s run and cycle, by the
-/// cell's tenure records in `dir`, or `None` where no start below it did. The cell's owner publishes its
-/// tenure record ahead of its first device step, so a start that left none passed no write to the device,
-/// and the lowest start that left one is the cycle's first tenure. The records are the cell's own: this
-/// reads them and writes no entry of its own.
+/// cell's owner records in `dir` ([`ran`]), or `None` where no start below it did. The cell's owner
+/// publishes its tenure record ahead of its first device step, so a start that left none of an owner's
+/// records passed no write to the device, and the lowest start that left one is the cycle's first tenure.
+/// The records are the cell's own: this reads them and writes no entry of its own.
 ///
 /// # Errors
 ///
-/// The reason, where the directory's tenure records do not list, and where a tenure record below `ordinal`
-/// does not read or is not the run's and cycle's: such an entry states a tenure this cycle cannot place.
+/// The reason, where the directory's owner records do not list, and as [`ran`] for a start below
+/// `ordinal`: such an entry states a tenure this cycle cannot place.
 pub(crate) fn preceded(dir: &Path, base: &Base, ordinal: u64) -> Result<Option<u64>, String> {
-    let listed = ordinals(dir, "tenure");
-    let mut tenures = listed.map_err(|error| format!("the tenure records: {:?}", error.kind()))?;
-    tenures.retain(|tenure| *tenure < ordinal);
-    tenures.sort_unstable();
-    for tenure in tenures {
-        if entered(dir, tenure, base)? {
-            return Ok(Some(tenure));
+    let mut below = Vec::new();
+    for kind in ["tenure"].into_iter().chain(OWNED) {
+        let listed = ordinals(dir, kind);
+        let listed = listed.map_err(|error| format!("the {kind} records: {:?}", error.kind()))?;
+        below.extend(listed.into_iter().filter(|start| *start < ordinal));
+    }
+    below.sort_unstable();
+    below.dedup();
+    for start in below {
+        if ran(dir, start, base)? {
+            return Ok(Some(start));
         }
     }
     Ok(None)
+}
+
+/// The kinds of the records that the cell's owner of a start writes behind that start's tenure record, and
+/// that no other command of the cell writes: the open record, accepted or refused; the ready record, behind
+/// an accepted open; the took record, once the owner holds the device; and the end record, behind the
+/// tenure's return.
+const OWNED: [&str; 4] = ["open", "ready", "took", "end"];
+
+/// `ran` is whether an owner of the start `ordinal` entered a tenure of `base`'s run and cycle, by the
+/// cell's records in `dir`: the start's tenure record stands, or, with no tenure record, an entry stands at
+/// the name of one of the records that only an owner that entered its tenure writes ([`OWNED`]). The cell's
+/// owner publishes its tenure record first, under the owner lock, and each of those records behind it, so
+/// such an entry with no tenure record is what stands of a tenure whose own record is gone: the device may
+/// hold that tenure's writes as it may behind a tenure record. An entry of any kind at such a name counts,
+/// as it does for the cell's own admission of an owner.
+///
+/// # Errors
+///
+/// The reason, where the tenure record does not read or is not the run's and cycle's, and where the lookup
+/// of one of the other names fails for another cause than that no entry stands.
+pub(crate) fn ran(dir: &Path, ordinal: u64, base: &Base) -> Result<bool, String> {
+    if entered(dir, ordinal, base)? {
+        return Ok(true);
+    }
+    for kind in OWNED {
+        let name = record_name(kind, ordinal);
+        match std::fs::symlink_metadata(dir.join(&name)) {
+            Ok(_) => return Ok(true),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+            Err(error) => return Err(format!("{name}: {:?}", error.kind())),
+        }
+    }
+    Ok(false)
 }
 
 /// `standing` returns the header of the writes record in `dir`, or `None` where no entry stands at its name. It

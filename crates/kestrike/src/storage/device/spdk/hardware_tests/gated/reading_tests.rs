@@ -6455,3 +6455,119 @@ fn a_first_line_past_the_bound_of_a_line_is_decoded_by_no_reader_of_the_record()
         assert_eq!(body.matches("Header::of(").count(), 1, "{reader}: {body}");
     }
 }
+
+/// The cell's owner writes its open, ready, took and end records of a start only behind that start's tenure
+/// record, and no other command writes them. So one of them that stands at an earlier start with no tenure
+/// record is what is left of a tenure whose own record is gone, and the first-tenure rule takes it as an
+/// entered tenure: the device may hold that tenure's writes. For each of the four, standing alone: a start
+/// and an owner that find no writes record begin none behind it; a record whose writer stands behind it is
+/// not replayed; and neither is a record with such a start between its writer and the reading. Each control
+/// is the same history with the entry away, which is admitted, replays and passes the check.
+#[test]
+fn an_owner_s_record_that_stands_with_no_tenure_record_is_an_entered_tenure() {
+    use super::super::cell::commands::{refusal as refused_open, took_record};
+    use super::super::cell::exercise::{Ended, end_record, open_record};
+    use super::super::cell::units::ready_record;
+    let left = |dir: &Path, ordinal: u64| {
+        let base = base(dir);
+        [
+            ("open", open_record(&base, ordinal, &refused_open("host"))),
+            ("ready", ready_record(&base, ordinal, &"ab".repeat(32))),
+            ("took", took_record(ordinal, SECOND_BOOT)),
+            ("end", end_record(&base, ordinal, Ended::Failed)),
+        ]
+    };
+    let stored: Vec<u8> = (0..9).flat_map(piece).collect();
+    let read = |dir: &Path| {
+        let reread = |settled: &[Judged]| observed(&mut Stored::of(&stored), settled);
+        taken(dir, &start(3), Road::Kernel, reread).unwrap()
+    };
+    let check = |dir: &Path| {
+        let (result, _) = checked(dir, None, &passing_cell());
+        (result["ok"].clone(), result["reason_code"].clone())
+    };
+    let (passed, unread) = ((json!(true), json!("Warm")), (json!(false), json!(UNREAD)));
+    let first = Armed::First(HELD);
+    for at in 0..4 {
+        // The start 1 left one record of its owner's and no tenure record; the start 2 finds no writes record.
+        let scratch = Scratch::new();
+        let dir = scratch.path();
+        started(dir, 1);
+        started(dir, 2);
+        let (kind, line) = left(dir, 1)[at].clone();
+        let entry = dir.join(record_name(kind, 1));
+        let by_owner = || super::commands::earlier(first, &base(dir), 2);
+        let by_start = || super::commands::written(first, &base(dir));
+        assert_eq!(
+            by_owner(),
+            Ok(first),
+            "{kind}: behind a start that left none"
+        );
+        assert_eq!(
+            by_start(),
+            Ok(first),
+            "{kind}: behind starts that left none"
+        );
+        state::publish(dir, &record_name(kind, 1), line.as_bytes()).unwrap();
+        let lost = "no cell-writes stands and the start 1 entered a tenure of this cycle";
+        for refused in [by_owner(), by_start()] {
+            let refused = refused.expect_err("behind an owner's record of an earlier start");
+            assert!(
+                refused.contains(lost) && refused.ends_with(super::instant::WORDS),
+                "{kind}: {refused}"
+            );
+        }
+        // The start 2 entered its tenure and left the writes record; the start 3 reads.
+        tenured(dir, 2);
+        started(dir, 3);
+        let lines = (0..9).flat_map(|number| {
+            [
+                write(number, number * UNIT, &piece(number as u8)),
+                completed(number, true),
+            ]
+        });
+        let lines = std::iter::once(attach()).chain(lines);
+        let lines: String = lines.map(|line| format!("{line}\n")).collect();
+        std::fs::write(dir.join(WRITES), format!("{}{lines}", header(2).line())).unwrap();
+        let report = read(dir);
+        let counts = (report.writer, report.settled, report.observed.read);
+        assert_eq!(counts, (None, 0, 0), "{kind}: no replay behind the start 1");
+        let why = report.observed.unread.expect("the reason");
+        let ahead = "the start 1 entered a tenure ahead of the start 2";
+        assert!(why.contains(ahead), "{kind}: {why}");
+        assert_eq!(check(dir), unread, "{kind}");
+        std::fs::remove_file(&entry).unwrap();
+        let report = read(dir);
+        assert_eq!(
+            (report.writer, report.observed.read),
+            (Some(2), 9),
+            "{kind}"
+        );
+        assert_eq!(check(dir), passed, "{kind}: with the entry away");
+        // The start 1 entered its tenure and left the writes record; the start 2 left one record of its
+        // owner's and no tenure record; the start 3 reads.
+        let scratch = Scratch::new();
+        let dir = scratch.path();
+        tenured(dir, 1);
+        started(dir, 2);
+        started(dir, 3);
+        std::fs::write(dir.join(WRITES), nine_pieces()).unwrap();
+        let (_, line) = left(dir, 2)[at].clone();
+        state::publish(dir, &record_name(kind, 2), line.as_bytes()).unwrap();
+        let report = read(dir);
+        let counts = (report.writer, report.settled, report.observed.read);
+        assert_eq!(counts, (None, 0, 0), "{kind}: no replay behind the start 2");
+        let why = report.observed.unread.expect("the reason");
+        let behind = "the start 2 entered a tenure behind the record";
+        assert!(why.contains(behind), "{kind}: {why}");
+        assert_eq!(check(dir), unread, "{kind}");
+        std::fs::remove_file(dir.join(record_name(kind, 2))).unwrap();
+        let report = read(dir);
+        assert_eq!(
+            (report.writer, report.observed.read),
+            (Some(1), 9),
+            "{kind}"
+        );
+        assert_eq!(check(dir), passed, "{kind}: with the entry away");
+    }
+}

@@ -97,7 +97,7 @@ use super::super::AbortOnUnwind;
 use super::super::cell::binding::Host;
 use super::super::cell::cap::Capped;
 use super::super::cell::commands::told;
-use super::super::cell::exercise::{entered, last_start, record_name};
+use super::super::cell::exercise::{last_start, record_name};
 use super::super::cell::inputs::Base;
 use super::super::cell::measure::{node_serial, read_label, shown_attribute, shown_identity};
 use super::super::cell::owner::{CellRig, Refused};
@@ -1542,9 +1542,10 @@ impl Replay {
 /// states ([`Header::created`]), and where the device may hold a later tenure's
 /// writes: the record states no earlier start than `by` or one more than [`STARTS_BEHIND`] starts back, or a
 /// start between the two entered its tenure or left a tenure record that is not the run's and cycle's. It
-/// refuses as well a record whose writer is not the cycle's first tenure, by the cell's tenure records
+/// refuses as well a record whose writer is not the cycle's first tenure, by the cell's owner records
 /// ([`Header::first`]): a start ahead of the writer entered a tenure, whose writes the device may hold and
-/// the record does not state.
+/// the record does not state. A start entered a tenure where its tenure record stands, and where another
+/// record that only its owner writes stands with no tenure record ([`super::hold::ran`]).
 pub(crate) fn record(dir: &Path, by: &Start, cap: u64) -> Result<Replay, String> {
     let bytes = state::read_bounded(dir, WRITES, RECORD_LIMIT)
         .map_err(|error| format!("{WRITES} does not read: {:?}", error.kind()))?
@@ -1580,7 +1581,7 @@ pub(crate) fn record(dir: &Path, by: &Start, cap: u64) -> Result<Replay, String>
         ..super::authority::based(dir.to_path_buf())
     };
     for between in writer + 1..by.ordinal {
-        if entered(dir, between, &base)? {
+        if super::hold::ran(dir, between, &base)? {
             return Err(format!(
                 "the start {between} entered a tenure behind the record: the device may hold its writes"
             ));

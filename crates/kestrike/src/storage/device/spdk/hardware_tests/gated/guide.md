@@ -166,7 +166,11 @@ which tenure is the cycle's first: a `start` and an owner that find no `cell-wri
 earlier start of the run and cycle entered a tenure. Where one did, the record that tenure began is lost, or
 that tenure ended ahead of its record or ran under no instant; the tenure records do not tell these apart, a
 record begun then would state the later tenure's writes alone, and `start` and the owner exit 2, as they do
-beside a tenure record there that does not read or is of another run or cycle. A wipe begins a cycle. The
+beside a tenure record there that does not read or is of another run or cycle. A start entered a tenure
+where its tenure record stands, and also where that record is gone and an entry still stands at its ordinal
+under the name of another record that only its owner writes, each behind the tenure record: `cell-open`,
+`cell-ready`, `cell-took` or `cell-end`. The reading holds a record's writer and the starts between the
+writer and itself by the same records. A wipe begins a cycle. The
 record is one more entry of the state
 directory, inside the reserve the start confirms. The record covers that tenure alone: its header states the
 start's ordinal and `started`, the SHA-256 of that start's own start record, which states the start's boot
