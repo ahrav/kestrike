@@ -89,15 +89,51 @@ fn ran(command: &mut Command) -> Output {
 /// returns at once. The caller runs inside [`alone`]: it holds a lock
 /// while the child runs.
 fn spawned(args: &[&OsStr]) -> Child {
+    spawned_as(args, Inherited::Default)
+}
+
+/// What a child is started with for SIGTERM.
+#[derive(Debug, Clone, Copy)]
+enum Inherited {
+    /// The default action, unblocked.
+    Default,
+    /// The signal ignored.
+    Ignored,
+    /// The signal blocked on the child's one thread.
+    Blocked,
+}
+
+/// [`spawned`] with `inherited` as the child's disposition and mask of
+/// SIGTERM, which stand across its `exec`.
+fn spawned_as(args: &[&OsStr], inherited: Inherited) -> Child {
+    use std::os::unix::process::CommandExt;
     assert!(ALONE.get(), "a child beside a held lock is spawned alone");
-    Command::new(env!("CARGO_BIN_EXE_kestrike-client"))
+    let mut command = Command::new(env!("CARGO_BIN_EXE_kestrike-client"));
+    command
         .env_clear()
         .args(args)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .unwrap()
+        .stderr(Stdio::piped());
+    let prepared = move || {
+        // SAFETY: `signal` changes the calling process's disposition of SIGTERM alone; the set is zeroed storage that `sigemptyset` initializes ahead of its use, and a null old mask is valid.
+        let done = unsafe {
+            match inherited {
+                Inherited::Default => true,
+                Inherited::Ignored => libc::signal(libc::SIGTERM, libc::SIG_IGN) != libc::SIG_ERR,
+                Inherited::Blocked => {
+                    let mut term: libc::sigset_t = std::mem::zeroed();
+                    libc::sigemptyset(&raw mut term);
+                    libc::sigaddset(&raw mut term, libc::SIGTERM);
+                    libc::sigprocmask(libc::SIG_BLOCK, &raw const term, std::ptr::null_mut()) == 0
+                }
+            }
+        };
+        done.then_some(()).ok_or_else(std::io::Error::last_os_error)
+    };
+    // SAFETY: between `fork` and `exec` the closure calls `signal` or `sigprocmask`, which change the child's disposition or mask of SIGTERM and nothing of this process.
+    unsafe { command.pre_exec(prepared) };
+    command.spawn().unwrap()
 }
 
 /// Pauses the calling case for `span`.
@@ -869,9 +905,14 @@ impl Locked {
     /// child then stands at the held lock. It is still running a moment
     /// later, with the records as they were.
     fn waiting(&self, step: &str) -> Child {
+        self.waiting_as(step, Inherited::Default)
+    }
+
+    /// [`waiting`](Self::waiting) for a child started with `inherited`.
+    fn waiting_as(&self, step: &str, inherited: Inherited) -> Child {
         let stood = files(&self.state);
         let mappings = self.bound.join("mappings");
-        let mut child = spawned(&start(step, &self.state, &mappings));
+        let mut child = spawned_as(&start(step, &self.state, &mappings), inherited);
         let entry = self.bound.join("bind.lock");
         until("the start takes its mappings' lock", || entry.exists());
         pause(Duration::from_millis(50));
@@ -927,16 +968,21 @@ fn a_start_waits_for_the_state_directory_s_lock_and_goes_on_once_its_holder_lets
 /// ends the process by the signal. The start has not reached the guard
 /// that holds SIGTERM, which stands behind its locks: it removes no
 /// record, writes no line on either stream, and the lock of its mappings'
-/// directory has no holder once it is gone.
+/// directory has no holder once it is gone. A start sets SIGTERM to its
+/// default action and opens it ahead of its first lock, so this holds for
+/// a start that was given SIGTERM at its default, ignored or blocked.
 #[test]
 fn a_stop_inside_the_wait_for_the_state_directory_s_lock_ends_the_start_by_the_signal() {
     let client = Locked::new("stopped");
-    for step in ["serve", "start-fail"] {
+    let given = [Inherited::Default, Inherited::Ignored, Inherited::Blocked];
+    let starts = ["serve", "start-fail"].map(|word| given.map(|given| (word, given)));
+    for (word, inherited) in starts.into_iter().flatten() {
+        let step = format!("{word} given SIGTERM {inherited:?}");
         client.plant();
         let (output, stood) = alone(|| {
             let _held = kestrike::bind::OwnerLock::acquire(&client.state).unwrap();
             let stood = files(&client.state);
-            let child = client.waiting(step);
+            let child = client.waiting_as(word, inherited);
             let id = libc::pid_t::try_from(child.id()).unwrap();
             // SAFETY: `kill` takes the id of a child this process has not reaped, so the id names that child, and a valid signal number, and reads no memory.
             assert_eq!(unsafe { libc::kill(id, libc::SIGTERM) }, 0);

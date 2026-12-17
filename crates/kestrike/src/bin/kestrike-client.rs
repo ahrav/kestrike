@@ -223,7 +223,9 @@
 //! ahead of its first count: a stop that reaches a start ahead of the
 //! guard ends the process by the signal, with no `end` record written, and
 //! one inside the wait for the state directory's lock finds the records as
-//! the start found them.
+//! the start found them. A start sets SIGTERM to its default action and
+//! unblocks it ahead of its first lock, so a start that was given SIGTERM
+//! ignored or blocked is stopped ahead of the guard as any other.
 //! A start ignores SIGXFSZ from ahead of its output streams and its locks:
 //! a write of a line or of a record that meets the process's file size
 //! limit fails as a write, and the start ends by its exit status. `stop`

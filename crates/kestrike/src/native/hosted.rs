@@ -104,6 +104,9 @@
 //!   the signal, with no count read and no record written, and the kernel
 //!   gives back a lock the process held; a stop inside the wait for the
 //!   state directory's lock finds the records as the start found them.
+//!   A start sets SIGTERM to its default action and opens it ahead of its
+//!   first lock, so this holds whatever disposition and mask of SIGTERM
+//!   the process was started with.
 //!   The thread that holds the port releases it and publishes the end
 //!   record inside a bound that no reader of the start's two output
 //!   streams can extend: each wait of that thread on a stream is bounded.
@@ -1382,6 +1385,29 @@ fn taken(directory: &Path, what: &str, wait: Duration) -> Result<OwnerLock, Stri
     }
 }
 
+/// Sets SIGTERM to its default action and opens it on the calling thread,
+/// which a start does ahead of its first lock: a process started with
+/// SIGTERM ignored would lose a stop that arrives ahead of the guard, and
+/// one started with it blocked would keep that stop pending past its
+/// locks and the removal of the records.
+///
+/// # Errors
+///
+/// The error of a disposition or a mask the kernel refused.
+fn stoppable() -> std::io::Result<()> {
+    // SAFETY: `SIG_DFL` selects the kernel's default action, and the call changes the disposition of SIGTERM alone.
+    if unsafe { libc::signal(libc::SIGTERM, libc::SIG_DFL) } == libc::SIG_ERR {
+        return Err(std::io::Error::last_os_error());
+    }
+    let term = crate::net::serving::only(libc::SIGTERM);
+    // SAFETY: `term` is an initialized set, and a null old mask is valid.
+    match unsafe { libc::pthread_sigmask(libc::SIG_UNBLOCK, &raw const term, std::ptr::null_mut()) }
+    {
+        0 => Ok(()),
+        refused => Err(std::io::Error::from_raw_os_error(refused)),
+    }
+}
+
 /// What stands ahead of a start over the process's native stages: the two
 /// directories admitted as private, their locks, RECORDS under the locks,
 /// the mappings and the start's identity. The state directory's lock is
@@ -1648,6 +1674,10 @@ pub fn run_client(args: impl IntoIterator<Item = OsString>, notify: Option<OsStr
             // SIGNAL: a write at the process's file size limit comes back to the start as that write's error, so the start ends by its record and status. Set ahead of the streams and of every lock.
             if let Err(error) = crate::soak::limits_as_errors() {
                 return failed(format_args!("the file size limit's signal: {error}"));
+            }
+            // SIGNAL: a stop ahead of the guard ends the process by the signal, whatever disposition and mask of SIGTERM the start was started with. Set ahead of the first lock.
+            if let Err(error) = stoppable() {
+                return failed(format_args!("SIGTERM: {error}"));
             }
             // SIGNAL: the start writes through duplicates of its own, taken here, ahead of every lock and stage.
             let streams = match Streams::standard() {
