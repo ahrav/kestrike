@@ -353,8 +353,9 @@ fn refill(
 /// version: `given.rounds` rounds with one `pause` of `given.pace_ms` between two refills and none behind the
 /// last, until a call ends with no reply. It holds the ledger from its first refill to its return, so it sleeps
 /// no pace with the ledger held behind a stream it sent whole. It sends no refill once [`Noted::lost`] is
-/// raised, which it reads ahead of the ledger and ahead of each refill, behind that refill's pause: behind a
-/// watcher that ended with an error no relay follows, so the stream's further refills would serve no instant.
+/// raised, which it reads ahead of the ledger, ahead of each pause and ahead of each refill, behind that
+/// refill's pause: behind a watcher that ended with an error no relay follows, so the stream's further refills
+/// would serve no instant, and a pace slept with the ledger held would serve none either.
 ///
 /// # Errors
 ///
@@ -398,6 +399,7 @@ pub(super) fn streamed<C: Call>(
     for _ in 0..given.rounds {
         for row in &keys {
             if std::mem::replace(&mut sent, true) {
+                relay()?;
                 pause(pace);
             }
             relay()?;

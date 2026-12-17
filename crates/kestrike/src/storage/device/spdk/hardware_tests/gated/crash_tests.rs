@@ -6338,6 +6338,60 @@ fn a_stream_sends_no_further_refill_once_the_fill_s_watcher_ended_with_an_error(
             "the stream sends no refill behind the watcher's error and keeps the row of each one ahead of it"
         );
     }
+    // The watcher's error is raised while the third refill is answered with an acknowledgment: the stream
+    // keeps that refill's row and ends ahead of the pause behind it.
+    let cycle = Cycle::new();
+    let (exercise, acts, dir) = (&cycle.exercise, &cycle.acts, cycle.dir());
+    let mut book = Book::create(dir, &exercise.header()).unwrap();
+    for act in acts.steps() {
+        book.append(act.op, act.key, act.version, SESSION).unwrap();
+    }
+    drop(book);
+    let before = cycle.ledger().lines.len() as u64;
+    let (sent, paused, raised) = (Cell::new(0), Cell::new(0), Cell::new(None));
+    let call = Raising {
+        counting: Counting(&sent, SESSION),
+        at: 3,
+        raised: &raised,
+    };
+    let noted = Noted::connected(call, acts.clone(), SESSION);
+    raised.set(Some(&noted.lost));
+    let mut pause = |_| paused.set(paused.get() + 1);
+    let streamed = streamed(exercise, &given, &noted, &mut pause);
+    let rows = cycle.ledger().lines.len() as u64 - before;
+    let refusal = streamed.expect_err("a stream whose watcher ended with an error during a refill");
+    assert!(
+        refusal.contains("the relay of the owner's record failed"),
+        "{refusal}"
+    );
+    assert_eq!(
+        (sent.get(), rows, paused.get()),
+        (3, 3, 2),
+        "the refill that was in flight keeps its row, and the stream sleeps no pace and sends no refill \
+         behind it: its two pauses are those ahead of the second refill and the third"
+    );
+}
+
+/// A connection that counts and acknowledges each call as its [`Counting`] does, and raises the flag that
+/// `raised` holds while it answers its `at`th call.
+struct Raising<'r> {
+    counting: Counting<'r>,
+    at: u64,
+    raised: &'r Cell<Option<&'r AtomicBool>>,
+}
+
+impl Call for Raising<'_> {
+    fn call(&mut self, request: Request) -> Result<Reply, String> {
+        let reply = self.counting.call(request);
+        if let Some(raised) = self
+            .raised
+            .get()
+            .filter(|_| self.counting.0.get() == self.at)
+        {
+            raised.store(true, Ordering::Release);
+        }
+        reply
+    }
 }
 
 /// A fill's output that refuses each write and lodges `refused` at the first with [`at_end`]: the flag is
