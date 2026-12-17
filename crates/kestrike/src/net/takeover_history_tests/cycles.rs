@@ -2565,27 +2565,13 @@ fn drain(
     Some(sampled(run, world, serving, pass, account))
 }
 
-/// Joins each of `fresh`, the FILLs the tenure acknowledged, to the retained set on its payload unit. A fill of a
-/// tenure that reached its boundary has its suffix record on the media, which a later load replays; a fill the
-/// tenure no longer holds resident has a removal record after it and joins nothing.
+/// Joins each of `fresh`, the FILLs the tenure acknowledged, to the retained set on its payload unit
+/// ([`World::join_fill`]); a fill the tenure no longer holds resident joins nothing.
 fn join_fills(run: &mut Run<'_>, world: &mut World, serving: &Serving<'_>, fresh: &[u8]) {
-    let resident = serving.resident();
     for &n in fresh {
-        let route = serving.storage.fingerprint_of(&object_key(n));
-        let fingerprint = route.expect("a route").2;
-        let Some(&(_, unit)) = resident.iter().find(|(of, _)| *of == fingerprint) else {
-            continue;
-        };
-        let unit = unit as u32;
-        let object = world.objects.iter_mut().find(|object| object.n == n);
-        object.expect("a published fill").units = Some((unit, unit));
-        world.events.push(Event::Captured {
-            n,
-            label: super::first(n),
-            units: (unit, unit),
-            cut: super::CUT,
-        });
-        run.uncovered.insert(n);
+        if world.join_fill(serving, n) {
+            run.uncovered.insert(n);
+        }
     }
 }
 

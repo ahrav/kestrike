@@ -5191,8 +5191,8 @@ fn no_client_writer_names_a_second_host_for_a_single_reach_shard() {
 /// The unused `Arm::Unavailable` shows that both create paths return `CodecError::Version` for format 4 before the
 /// first store request.
 #[test]
-fn a_create_commits_only_a_format_inside_the_declared_write_range() {
-    use crate::failover::records::Reach;
+fn a_create_commits_only_a_format_at_or_below_the_create_ceiling() {
+    use crate::failover::records::{Reach, SHARD_CREATE_MAX};
     use crate::failover::rollout::{Family, FormatSet};
     type Create =
         fn(&mut Client<Shared, MemLog>, ShardRecord) -> Result<Read<ShardRecord>, StoreError>;
@@ -5214,11 +5214,19 @@ fn a_create_commits_only_a_format_inside_the_declared_write_range() {
     for (version, record) in records {
         let encoded = record.encode();
         assert_eq!(u16::from_be_bytes([encoded[4], encoded[5]]), version);
-        let declared = (lowest..=highest).contains(&u32::from(version));
-        assert_eq!(declared, version < 4, "the declared range is 2 to 3");
+        assert!(
+            (lowest..=highest).contains(&u32::from(version)),
+            "the declared range holds format {version}"
+        );
+        let creatable = version <= SHARD_CREATE_MAX;
+        assert_eq!(
+            creatable,
+            version < 4,
+            "a create introduces formats 2 and 3"
+        );
         for (at, create) in creates.into_iter().enumerate() {
             let store = Shared::new();
-            if !declared {
+            if !creatable {
                 store.schedule(Arm::Unavailable);
             }
             let created = create(&mut client(&store), record);
@@ -5226,7 +5234,7 @@ fn a_create_commits_only_a_format_inside_the_declared_write_range() {
                 let held = store.0.borrow();
                 held.keys().map(|key| held.commit_count(key)).sum::<usize>()
             };
-            if declared {
+            if creatable {
                 assert_eq!(created.map(Read::into_value), Ok(record), "{version} {at}");
                 let stored = store.0.borrow().current(&key).cloned().unwrap();
                 assert_eq!(stored.value, encoded, "{version} {at}");
@@ -5245,19 +5253,18 @@ fn a_create_commits_only_a_format_inside_the_declared_write_range() {
 }
 
 #[test]
-fn a_format_4_create_is_refused_under_the_declared_write_range() {
-    use crate::failover::records::Reach;
+fn a_format_4_create_is_refused_below_the_end_of_the_declared_write_range() {
+    use crate::failover::records::{Reach, SHARD_CREATE_MAX, SHARD_SUCCESSOR_MAX};
     use crate::failover::rollout::{Family, FormatSet};
     let declared = FormatSet::current().versions(Family::ShardRecord).writes;
     assert_eq!(
         declared,
-        (2, 3),
-        "premise: the rollout gate declares shard writes 2 to 3"
+        (2, u32::from(SHARD_SUCCESSOR_MAX)),
+        "premise: the rollout gate declares shard writes up to the successor's format"
     );
-    assert_eq!(
-        declared.1,
-        u32::from(crate::failover::records::SHARD_CREATE_MAX),
-        "the client's create ceiling is the one the rollout gate declares"
+    assert!(
+        u32::from(SHARD_CREATE_MAX) < declared.1,
+        "the client's create ceiling lies below the end of the declared range"
     );
     let store = Shared::new();
     store.schedule(Arm::Unavailable);
@@ -5266,7 +5273,7 @@ fn a_format_4_create_is_refused_under_the_declared_write_range() {
             .create_shard(single_reach(Reach::Instance))
             .map(drop),
         Err(StoreError::Codec(CodecError::Version)),
-        "a format-4 create is refused under the range 2 to 3"
+        "a format-4 create is refused above the create ceiling"
     );
     unused_arm(&store);
     assert_eq!(store.0.borrow().commit_count(&Key::Shard(shard())), 0);

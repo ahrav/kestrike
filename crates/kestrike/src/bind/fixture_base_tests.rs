@@ -4,6 +4,7 @@
 use std::fs;
 use std::os::unix::fs::{MetadataExt, PermissionsExt, symlink};
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 
 use super::euid;
 use crate::bind::prepare_state_dir;
@@ -221,8 +222,37 @@ fn refused(_: &std::ffi::CStr) -> bool {
     false
 }
 
-#[test]
-fn the_tmpfs_probe_takes_a_directory_only_on_a_written_tmpfs_type_and_granted_access() {
+/// `asked` preserves the host's result for the same access check as `effective_access`. `Err`
+/// holds the error number, or `None` for a return other than `0` and `-1`.
+fn asked(path: &std::ffi::CStr) -> Result<(), Option<i32>> {
+    use crate::bind::tool::{Word, raw};
+    // SAFETY: the number selects `faccessat2(dirfd, pathname, mode, flags)`, which reads the
+    // NUL-terminated `path`, which outlives the call, writes no memory of the caller and keeps no
+    // pointer. `faccessat2` reads four arguments, and entry observers see zeros in slots five
+    // and six.
+    let answered = unsafe {
+        raw(
+            libc::SYS_faccessat2,
+            [
+                Word::from(libc::AT_FDCWD),
+                path.as_ptr().expose_provenance() as Word,
+                Word::from(libc::W_OK | libc::X_OK),
+                Word::from(libc::AT_EACCESS),
+                0,
+                0,
+            ],
+        )
+    };
+    match answered {
+        0 => Ok(()),
+        -1 => Err(std::io::Error::last_os_error().raw_os_error()),
+        _ => Err(None),
+    }
+}
+
+/// `effective_access` treats `ENOSYS` and `EPERM` as access denials. When [`asked`] returns
+/// `Ok(())`, `effective_access` grants access to the effective user's `0o700` directory.
+fn tmpfs_probe_rows() {
     let home = PathBuf::from(std::env::var_os("HOME").expect("premise: HOME is set"));
     let private = home.join(HOME_BASE);
     prepare_state_dir(&private, euid()).expect("premise: the home fallback is private");
@@ -247,9 +277,22 @@ fn the_tmpfs_probe_takes_a_directory_only_on_a_written_tmpfs_type_and_granted_ac
     );
 
     let name = std::ffi::CString::new(own.as_os_str().as_encoded_bytes()).unwrap();
+    let host = asked(&name);
+    if matches!(host, Err(Some(libc::ENOSYS | libc::EPERM))) {
+        assert!(
+            !super::effective_access(&name),
+            "the host answers faccessat2 with {host:?}, which effective_access reads as no access"
+        );
+        return;
+    }
+    assert_eq!(
+        host,
+        Ok(()),
+        "premise: the host's faccessat2 grants the owner's private directory"
+    );
     assert!(
         super::effective_access(&name),
-        "faccessat2 grants the owner's private directory"
+        "effective_access grants the directory the host's faccessat2 grants"
     );
     if euid() != 0 {
         for mode in [0o500, 0o600] {
@@ -259,4 +302,31 @@ fn the_tmpfs_probe_takes_a_directory_only_on_a_written_tmpfs_type_and_granted_ac
             assert!(!answer, "faccessat2 refuses the directory at mode {mode:o}");
         }
     }
+}
+
+#[test]
+fn the_tmpfs_probe_takes_a_directory_only_on_a_written_tmpfs_type_and_granted_access() {
+    tmpfs_probe_rows();
+}
+
+/// A filter answers `faccessat2` with `ENOSYS` on one thread and `EPERM` on another. A fresh
+/// child isolates the filters from the test runner.
+#[test]
+fn the_tmpfs_probe_rows_hold_where_faccessat2_answers_enosys_or_eperm() {
+    let id = "bind::fixture::base_tests::the_tmpfs_probe_rows_hold_where_faccessat2_answers_enosys_or_eperm";
+    crate::exact_child::run(id, Duration::from_secs(60), || {
+        for errno in [libc::ENOSYS, libc::EPERM] {
+            std::thread::scope(|scope| {
+                scope.spawn(|| {
+                    crate::bind::tool_tests::refuse(libc::SYS_faccessat2, errno);
+                    assert_eq!(
+                        asked(c"/"),
+                        Err(Some(errno)),
+                        "premise: the filter answers this thread's faccessat2"
+                    );
+                    tmpfs_probe_rows();
+                });
+            });
+        }
+    });
 }

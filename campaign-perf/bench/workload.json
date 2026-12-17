@@ -75,7 +75,7 @@
   },
   {
    "path": "crates/kestrike/src/storage/device/spdk/hardware_tests/cell/commands.rs",
-   "sha256": "c40423bc162df36729eafb27fd9ea04f37b64f098b017b6e9af5d92a215c1eda"
+   "sha256": "01e2ba643e0804e0ff6f10693cc7ad54f3af3d2b8f052d0faeb46a8259c348f7"
   },
   {
    "path": "crates/kestrike/src/storage/device/spdk/hardware_tests/cell/device.rs",
@@ -83,7 +83,7 @@
   },
   {
    "path": "crates/kestrike/src/storage/device/spdk/hardware_tests/cell/exercise.rs",
-   "sha256": "107942ea37c31a721b3f7002987ccce82e6d634adfb6b3b9b17f89a689ca3846"
+   "sha256": "0180fbe4ae0fe22d4ecc8f5ef61ec397b7e18041417a4a2699508f1fa4701120"
   },
   {
    "path": "crates/kestrike/src/storage/device/spdk/hardware_tests/cell/extend.rs",
@@ -91,7 +91,7 @@
   },
   {
    "path": "crates/kestrike/src/storage/device/spdk/hardware_tests/cell/inputs.rs",
-   "sha256": "ed87f635487253441529802cca20db38d3a2457fe17f07edfda12ceda677fcbe"
+   "sha256": "37f4729b0338121a7612b78856b16a6657d52ff60a0aa20f6343684e79272c9c"
   },
   {
    "path": "crates/kestrike/src/storage/device/spdk/hardware_tests/cell/json.rs",
@@ -103,7 +103,7 @@
   },
   {
    "path": "crates/kestrike/src/storage/device/spdk/hardware_tests/cell/measure.rs",
-   "sha256": "5b9d494573a8df9805a7d35e12facb4d4d8c362b5c476eef257212f1603af188"
+   "sha256": "f63366571a538f10777133d0e292bbb760191d7ac65598e18c936159d7af9138"
   },
   {
    "path": "crates/kestrike/src/storage/device/spdk/hardware_tests/cell/merge.rs",
@@ -175,11 +175,11 @@
   },
   {
    "path": "crates/kestrike/src/storage/device/spdk/hardware_tests/cell/tools.rs",
-   "sha256": "727736cd20aa262858d7ce3a84e0d383b9896910b077640cac7848ba283829a5"
+   "sha256": "24077c1d378e0b67732f1a5bd5435e071a8af038c830119949ceef08d70a2770"
   },
   {
    "path": "crates/kestrike/src/storage/device/spdk/hardware_tests/cell/units.rs",
-   "sha256": "da9d9ed3639b84e66fa9605997a283ca378255ec1a743c4651c189e2f6cc57d0"
+   "sha256": "e2f360b308cf4be6d5a847f4eb16785f8e638fb1d7a8fe43c08371b42655eacd"
   },
   {
    "path": "crates/kestrike/src/storage/device/spdk/hardware_tests/cell/warmed.patch",

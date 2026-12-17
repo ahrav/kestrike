@@ -62,6 +62,9 @@ option of the job file prevents that.
 An output that fio writes under that command run by hand has no receipt, so measure-judge fio calls
 its lines diagnostic and refuses it with --targets; measure-judge fio-run writes the job file,
 starts fio with that command and writes the receipt that measure-judge fio --targets requires.
+A run by hand starts that command with SIGUSR1 blocked, as behind env --block-signal=USR1, or sends
+fio no SIGUSR1 while it runs: the usage text of measure-judge states the rule, and measure-judge
+fio-run starts fio with SIGUSR1 blocked.
 fio-shape-job prints the job file of the raw mode at a shape, and exits as fio-job does. The shape
 file is one JSON object of exactly read_ops, read_commands, read_ahead, buffer_bytes, table_depth
 and metadata_commands, each an integer inside its type (u32, u32, u8, u32, u16, u32). The devices

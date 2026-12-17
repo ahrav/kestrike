@@ -518,7 +518,13 @@ impl Mappings {
         Self::read_opened(file, bound, accept)
     }
 
-    fn read_opened(
+    /// Reads the opened regular `file` in full when `accept` admits its metadata.
+    ///
+    /// # Errors
+    ///
+    /// The metadata and read errors, and `InvalidData` as [`read_bytes`](Self::read_bytes) returns it for the file
+    /// it opened.
+    pub(crate) fn read_opened(
         file: File,
         bound: u64,
         accept: impl FnOnce(&fs::Metadata) -> bool,
@@ -706,6 +712,13 @@ impl Mappings {
     pub(crate) fn read_regular(path: &Path) -> Result<Self, MappingsError> {
         let bytes = Self::read_bytes(path, MAPPINGS_BYTES, |_| true).map_err(MappingsError::Io)?;
         Self::decoded(bytes)
+    }
+
+    /// `parsed` applies the same parsing rules as [`read`](Self::read), including the conditions for `Version`
+    /// and `Format` errors.
+    #[cfg(test)]
+    pub(crate) fn parsed(text: &str) -> Result<Self, MappingsError> {
+        Self::parse(text)
     }
 
     /// `read_in` resolves `name` relative to the held directory even if its path now names a different

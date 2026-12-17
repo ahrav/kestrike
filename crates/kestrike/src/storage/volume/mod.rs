@@ -128,7 +128,7 @@ mod metadata_submit_clock_tests;
 #[cfg(test)]
 mod metadata_tests;
 #[cfg(test)]
-pub(crate) use metadata::{PLANT, Plant};
+pub(crate) use metadata::{Forwarded, PLANT, Plant};
 #[cfg(test)]
 mod no_room_order_tests;
 mod open;
@@ -259,7 +259,8 @@ pub use config::{
 };
 #[cfg(test)]
 pub(crate) use config::{
-    TEST_CLOCK, TEST_FEED, TEST_METADATA_UNITS, test_recovery, test_volume, test_volume_with,
+    TEST_CLOCK, TEST_FEED, TEST_METADATA_UNITS, test_recovery, test_volume, test_volume_on,
+    test_volume_with,
 };
 pub use cpus::{CpuSet, MAX_CPUS};
 pub use fence::{Basis, Fenced, GateRefusal, GateStep};
