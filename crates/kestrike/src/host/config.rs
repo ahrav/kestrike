@@ -577,9 +577,9 @@ impl Config {
     }
 
     /// The configured listing of `volume`: the listing a lab owner reads in place of a control plane's, which
-    /// names this configuration's `attachment` and no other record. It is the one constructor of the listing,
-    /// so no caller builds one from an instance of another source, the host's verified one among them, which
-    /// the listing's check compares it with.
+    /// names the `attachment` of the configuration it is called on and no other record. That this value is the
+    /// loaded configuration, and not one built around another instance, the host's verified one among them,
+    /// is the caller's to hold: the listing's check compares the two.
     #[cfg(kestrike_lab)]
     pub fn listing(&self, volume: VolumeId) -> LabListing {
         LabListing {

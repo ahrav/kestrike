@@ -191,8 +191,9 @@ fn mapping(kind: DeviceKind, device: u16) -> NvmeBinding {
 
 /// The file store's lab client serves a mapping of shared reach and no other. The mappings of an EBS volume
 /// yield a client, and the state directory gains its store with the watermark and no record. A local NVMe
-/// device, which one instance reaches, an EBS volume recorded as a disk one attachment reaches, and a record
-/// whose kind the controller's identity contradicts each yield no client, ahead of the store directory.
+/// device, which one instance reaches, an EBS volume recorded as a disk one attachment reaches, a record
+/// whose kind the controller's identity contradicts and one whose kind and identity state no ownership
+/// mechanism each yield no client, ahead of the store directory.
 #[test]
 fn the_lab_client_serves_a_shared_mapping_and_refuses_every_other_ahead_of_the_store_directory() {
     let rows = [
@@ -210,6 +211,11 @@ fn the_lab_client_serves_a_shared_mapping_and_refuses_every_other_ahead_of_the_s
         (
             "contradicted",
             mapping(DeviceKind::Ebs, 0xcd01),
+            Some("the driver"),
+        ),
+        (
+            "unowned",
+            mapping(DeviceKind::Nvme, 0x8061),
             Some("the driver"),
         ),
     ];
