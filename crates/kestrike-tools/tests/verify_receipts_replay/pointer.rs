@@ -2875,6 +2875,39 @@ fn git_s_tracing_in_the_environment_is_no_warning_of_an_unread_directory() {
     }
 }
 
+/// Git's listings pass over an entry named `.git` wherever it stands, so a new file of that
+/// name in a frozen directory is named by none of Git's answers, and it is no file of the
+/// base's tree. The rule's own walk of the frozen directories names it, by its path and
+/// unopened: directly in a frozen directory, and in a new directory there that holds nothing
+/// else, which Git's listing of untracked files leaves out as an empty one. The same file
+/// outside the frozen path changes nothing.
+#[test]
+fn an_entry_named_dot_git_under_a_frozen_path_is_refused_by_name() {
+    let placed = |top: &Path, path: &str| {
+        let place = top.join(path);
+        let above = place.parent().expect("the entry stands in a directory");
+        fs::create_dir_all(above).expect("the directory is made");
+        fs::write(&place, "no repository\n").expect("the entry is written");
+    };
+    let refused = |path: &str, (code, stdout): (u8, String)| {
+        let named = format!(
+            r#"\"{path}\", under the base's frozen_paths, is an entry named `.git`, which no listing of Git names"#
+        );
+        assert!(
+            code == 1 && stdout.contains(&named),
+            "{path}: exit {code}, report {stdout}"
+        );
+    };
+    for path in [
+        "verification/e/statements/.git",
+        "verification/e/statements/new/.git",
+    ] {
+        refused(path, based(&[], |top| placed(top, path), |_| ()));
+    }
+    let (code, stdout) = based(&[], |top| placed(top, "verification/e/.git"), |_| ());
+    assert_eq!(code, 0, "an entry outside the frozen path: {stdout}");
+}
+
 /// A frozen file rewritten with other bytes of the same count, behind the index's record of its
 /// size and times, is refused by its bytes: in a repository that is set to compare a file with
 /// the index by its size and the second of its last change alone, Git's comparison takes the

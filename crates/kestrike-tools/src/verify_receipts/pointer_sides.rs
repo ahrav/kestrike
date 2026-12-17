@@ -7,14 +7,19 @@
 //! reads that only a tree answers. Every Git child of the rule is asked of the checkout's own
 //! repository alone: `Side::own` ends Git's search at the checkout's top for each of them.
 
-use std::ffi::OsStr;
+use std::ffi::{CString, OsStr};
+use std::fs::OpenOptions;
+use std::io;
+use std::os::fd::{AsFd, AsRawFd, OwnedFd};
 use std::os::unix::ffi::OsStrExt;
+use std::os::unix::fs::OpenOptionsExt;
 use std::path::Path;
 
 use super::contract::{LISTED_TWICE, bound_blob, git_ended, git_read, try_held_json};
 use super::fault::Fault;
 use super::pointer::{SHOWN, shown};
 use super::shared::{Crash, READ_LIMIT, bounded_read};
+use crate::chaos_replay::opened_at;
 use crate::environ::{Environ, remove, set};
 use crate::git::{REPOSITORY_VARIABLES, without_pathspec_modes};
 use crate::hit_gate::Refusal;
@@ -41,6 +46,45 @@ pub(super) fn below(path: &str) -> bool {
 /// argument each name it in one spelling: it holds no white space.
 pub(super) fn plain(path: &str) -> bool {
     below(path) && !path.contains(char::is_whitespace)
+}
+
+/// `folder` opens the directory that `path`, parts joined by `/`, names below `top`: `top`
+/// itself, and each part on the descriptor of the directory above it with no link followed. No
+/// directory of the path is resolved a second time, and no joined path is handed to the system,
+/// whose limit on a path's length therefore binds no part of the walk.
+///
+/// # Errors
+///
+/// `folder` returns the error of the open that failed: `ENOENT` for a missing part, and
+/// `ENOTDIR` or `ELOOP` for a part that is a file or a link.
+fn folder(top: &Path, path: &[u8]) -> io::Result<OwnedFd> {
+    let mut opening = OpenOptions::new();
+    opening.read(true).custom_flags(libc::O_DIRECTORY);
+    let mut at: OwnedFd = opening.open(top)?.into();
+    for part in path.split(|&byte| byte == b'/') {
+        let name = CString::new(part).map_err(|_| io::ErrorKind::InvalidInput)?;
+        let flags = libc::O_RDONLY | libc::O_NOFOLLOW | libc::O_DIRECTORY;
+        at = opened_at(at.as_fd(), &name, flags)?;
+    }
+    Ok(at)
+}
+
+/// `through` is the path by which the system reaches `name` in the open directory `folder`
+/// with no walk from the root: the process's own record of the descriptor, and the name behind
+/// it.
+fn through(folder: &OwnedFd, name: &OsStr) -> std::path::PathBuf {
+    Path::new("/proc/self/fd")
+        .join(folder.as_raw_fd().to_string())
+        .join(name)
+}
+
+/// `absent` holds for the error of a [`folder`] that found no directory at its path: nothing,
+/// a file or a link.
+fn absent(error: &io::Error) -> bool {
+    let none = [libc::ENOENT, libc::ENOTDIR, libc::ELOOP];
+    error
+        .raw_os_error()
+        .is_some_and(|code| none.contains(&code))
 }
 
 /// `spelled` is a name of one of Git's listings as a refusal shows it: [`shown`] for a name that
@@ -161,6 +205,11 @@ const MARKED: [&str; 4] = ["ls-files", "-z", "-v", "-s"];
 const SUBMODULE: &[u8] = b"160000";
 /// How a submodule's entry at or under a frozen path is refused.
 const MODULE: &str = "is a submodule's entry, whose files no comparison reads";
+/// The name of a repository's own directory, an entry of which no listing of Git names
+/// wherever it stands, and how such an entry under a frozen path is refused.
+const DOT_GIT: &[u8] = b".git";
+const UNLISTED: &str =
+    "is an entry named `.git`, which no listing of Git names and no comparison reads";
 /// The opening of each variable by which the environment turns on a tracing of Git, and the
 /// three targets of its second tracing, which the configuration can set as well and which the
 /// value `0` turns off.
@@ -217,6 +266,49 @@ impl Side<'_> {
         Ok(reached.map_err(|refused: Refusal| {
             Crash::new(Text::from(format!("unreadable {path}: {refused}")))
         })?)
+    }
+
+    /// `unlisted` names the first entry named `.git` that stands in a directory of the working
+    /// tree at or under one of `paths`, by its path below the top. Git's listings pass over an
+    /// entry of that name wherever it stands, a file as a directory, so the untracked listing
+    /// names none. Each directory is opened by [`folder`], through no link, and asked for its
+    /// entries' names alone: the entry itself is not opened, and a link to a directory is no
+    /// directory of the walk.
+    ///
+    /// # Errors
+    ///
+    /// `unlisted` returns a crash for a directory it cannot open or list, and for one whose
+    /// path holds more than [`PATH_MOST`] bytes: a walk that stops short shows no entry.
+    fn unlisted(&self, paths: &[&str]) -> Result<Option<Vec<u8>>, Fault> {
+        let unread = |path: &[u8], error: &dyn std::fmt::Display| {
+            let sentence = format!("unreadable directory {}: {error}", spelled(path));
+            Fault::from(Crash::new(Text::from(sentence)))
+        };
+        let mut pending: Vec<Vec<u8>> = paths.iter().map(|path| path.as_bytes().into()).collect();
+        while let Some(path) = pending.pop() {
+            let opened = match folder(self.top, &path) {
+                Ok(opened) => opened,
+                Err(error) if absent(&error) => continue,
+                Err(error) => return Err(unread(&path, &error)),
+            };
+            let listed = std::fs::read_dir(through(&opened, OsStr::new(".")));
+            for entry in listed.map_err(|error| unread(&path, &error))? {
+                let entry = entry.map_err(|error| unread(&path, &error))?;
+                let name = entry.file_name();
+                let below = [&path[..], b"/", name.as_bytes()].concat();
+                if name.as_bytes() == DOT_GIT {
+                    return Ok(Some(below));
+                }
+                let kind = entry.file_type().map_err(|error| unread(&below, &error))?;
+                if kind.is_dir() {
+                    if below.len() > PATH_MOST {
+                        return Err(unread(&below, &"its path is longer than the rule reads"));
+                    }
+                    pending.push(below);
+                }
+            }
+        }
+        Ok(None)
     }
 
     /// `file` returns the bytes of the regular file at `path`, a [`below`] path: a commit's blob
@@ -313,7 +405,9 @@ impl Side<'_> {
     /// one of `entries`, the frozen paths as they are
     /// written, with how: a tracked file whose content or mode differs or that one of the two
     /// lacks, by Git's comparison of the commit with the working tree; a file of the working
-    /// tree that Git does not track, an ignored one among them; a submodule's entry, whose files
+    /// tree that Git does not track, an ignored one among them; an entry named `.git` in a
+    /// directory there, which Git's listings pass over, by the rule's own walk of the
+    /// directories ([`Side::unlisted`]); a submodule's entry, whose files
     /// Git lists and compares nowhere; and a tracked file that the index marks as unchanged,
     /// skipped or unmerged, whose bytes that comparison does not read, by the repository's own
     /// index. An entry that ends in `/` holds the files under its directory alone, and any other
@@ -416,6 +510,9 @@ impl Side<'_> {
             covered(file).then_some((file, "is a file Git does not track"))
         }) {
             return Ok(Some(found));
+        }
+        if let Some(found) = self.unlisted(&paths)? {
+            return Ok(Some((spelled(&found), UNLISTED)));
         }
         let marked = first(&asked(&MARKED)?, &|entry| {
             let at = entry.iter().position(|&byte| byte == b'\t')?;
