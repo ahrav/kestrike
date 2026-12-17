@@ -794,6 +794,52 @@ fn a_wait_for_a_tool_s_exit_ends_with_the_error_of_a_pause_that_fails() {
     );
 }
 
+/// The wait for a tool's exit reads its deadline behind a wait, so a
+/// status that arrives inside its last pause, with the deadline passing in
+/// that pause, is returned and the tool is not given up. The tool here
+/// writes past its standard-output bound and is stopped; the case's hooks
+/// answer the stop's first two waits behind its signal as a tool that
+/// still runs, and lengthen the pause behind them past the cleanup bound.
+/// The wait behind that pause finds the exit, and the stop records the
+/// tool as reaped.
+#[test]
+fn a_status_that_arrives_inside_the_last_pause_of_a_wait_for_an_exit_is_taken() {
+    exact_child::run(
+        "bind::tool_tests::a_status_that_arrives_inside_the_last_pause_of_a_wait_for_an_exit_is_taken",
+        CHILD_DEADLINE,
+        || {
+            let past = spawn_sh("head -c 1048577 /dev/zero; exec sleep 60");
+            let pid = past.id();
+            let mut stopping = Running::new(past);
+            assert_eq!(tool::acts(), [OPENED, RUNNING], "new");
+            stopping.feed("");
+            tool::hold_behind_signal(2);
+            let longer = LIMITS.cleanup + Duration::from_millis(200);
+            tool::lengthen_pauses_behind_signal(Some(longer));
+            let _counted = tool::pauses();
+            let error = stopping.run().expect_err("the run past its bound");
+            tool::lengthen_pauses_behind_signal(None);
+            let held = polled(By::Descriptor, Found::Running);
+            let exited = polled(By::Descriptor, Found::Exited);
+            assert_eq!(
+                (tool::acts(), tool::pauses()),
+                (vec![BY_DESCRIPTOR, held, held, exited], 1),
+                "(the stop's signal and waits, its pauses)"
+            );
+            assert_eq!(
+                stop_record(&error),
+                Some(Stopped {
+                    pid,
+                    bound: Bound::Stdout,
+                    reaped: true,
+                }),
+                "{error}"
+            );
+            assert!(!is_child(pid), "the stop left {pid} unreaped");
+        },
+    );
+}
+
 fn assert_unstopped(error: &std::io::Error, pid: u32, stream: &str, errno: libc::c_int) {
     let cause = std::io::Error::from_raw_os_error(errno);
     assert_eq!(error.kind(), cause.kind(), "{error}");

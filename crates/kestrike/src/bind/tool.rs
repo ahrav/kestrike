@@ -639,7 +639,9 @@ impl Tool {
     /// Waits for the tool's exit until `deadline`. With a confirmed
     /// descriptor, this thread sleeps in `poll` on the descriptor until a
     /// wait through the descriptor settles the tool or fails. If the
-    /// deadline comes first, `exit` returns `None`.
+    /// deadline comes first, `exit` returns `None`: it reads the deadline
+    /// behind a wait, so a status that arrives inside its last pause is
+    /// returned.
     /// A settled tool gets no wait and returns what settled it.
     /// For a [`Process::Refused`] tool, `exit` retries confirmation.
     /// The runner confirms the new descriptor when the retry succeeds and
@@ -676,8 +678,12 @@ impl Tool {
                 // tracer releases the status, and the descriptor stays
                 // readable until then. A pause that fails ends the wait
                 // with its error, as a failed `poll` on the descriptor
-                // does: the wait does not go on as a loop with no pause.
+                // does: the wait does not go on as a loop with no pause. One
+                // more wait follows the pause, ahead of the next read of the
+                // deadline: a status the tracer lets go inside the last
+                // pause is taken.
                 pause(left)?;
+                self.settle_if_exited();
             }
         }
     }
@@ -736,6 +742,10 @@ fn pause(left: Duration) -> io::Result<()> {
     #[cfg(test)]
     if let Some(errno) = paused() {
         return Err(io::Error::from_raw_os_error(errno));
+    }
+    #[cfg(test)]
+    if let Some(longer) = LENGTHENED.get().filter(|_| HELD.get().1) {
+        let _lengthened = idle(longer);
     }
     poll::<0>([], left.min(Duration::from_millis(1))).map(drop)
 }
@@ -1268,6 +1278,9 @@ thread_local! {
     static UNPAUSED: std::cell::Cell<Option<libc::c_int>> = const { std::cell::Cell::new(None) };
     /// How many pauses between two waits the runner began on the calling thread.
     static PAUSES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    /// The cases' hook on the calling thread: how much longer each pause between two waits
+    /// lasts, once the runner has recorded a signal.
+    static LENGTHENED: std::cell::Cell<Option<Duration>> = const { std::cell::Cell::new(None) };
 }
 
 #[cfg(test)]
@@ -1316,6 +1329,15 @@ pub(crate) fn refuse_pauses_behind_signal(errno: Option<libc::c_int>) {
 #[cfg(test)]
 pub(crate) fn pauses() -> usize {
     PAUSES.take()
+}
+
+/// Makes each pause between two of the runner's waits on the calling
+/// thread last `longer` than its own time, from the next signal
+/// [`hold_behind_signal`] counts from, so a case moves a wait's deadline
+/// into a pause. `None` leaves the pauses their own time again.
+#[cfg(test)]
+pub(crate) fn lengthen_pauses_behind_signal(longer: Option<Duration>) {
+    LENGTHENED.set(longer);
 }
 
 /// Counts this pause, and gives the error number the hook answers it with.
