@@ -1617,6 +1617,7 @@ fn a_handoff_scripts_its_target_s_role_change_only_on_evidence_that_its_transfer
         shard: 1,
         from: H0,
         to: H3,
+        target_state: None,
         handed: Some(0),
         stopped: None,
         recovered: None,
