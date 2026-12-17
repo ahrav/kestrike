@@ -11,6 +11,7 @@ use std::cell::OnceCell;
 use super::admit::{CATALOG, quint_gates};
 use super::checker::{Checker, QUINT};
 use super::fault::Fault;
+use super::pointer::shown as quoted;
 use super::pointer_ledgers::entry;
 use super::pointer_links::{judge, linked, record, reference, text, texts};
 use super::pointer_sides::Side;
@@ -176,10 +177,13 @@ impl<'a> Registered<'a> {
         Ok(gated.first().map(|first| (*first, gated.len())))
     }
 
-    /// `unpinned` says of the first case of the Quint record `record` whose entry in the side's
-    /// expected-outcome file is not the entry the lane pins for it, by [`pinned`] and the case
-    /// that `listed`, the Quint runner's listing, holds under its name. A case the listing
-    /// lacks is judged where the record's cases are resolved, and none here.
+    /// `unpinned` says of the first case of the Quint record `record` that the lane pins no
+    /// outcome for: a case that [`listed_case`] does not find in `listed`, the Quint runner's
+    /// listing, by that function's reason, and a case whose entry in the side's
+    /// expected-outcome file is not the entry the lane pins for its one listed case, by
+    /// [`pinned`]. The lane pins nothing for a case its runner does not list, so a credit
+    /// stands over none: a row's credit is held to the listing here, as a property's is where
+    /// its target's models are read.
     ///
     /// # Errors
     ///
@@ -190,10 +194,9 @@ impl<'a> Registered<'a> {
         listed: &[Listed],
     ) -> Result<Option<String>, Fault> {
         for case in cases(record) {
-            let name = case.to_str();
-            let found = name.and_then(|name| listed.iter().find(|listed| listed.name == name));
-            let Some(found) = found else {
-                continue;
+            let found = match listed_case(listed, case) {
+                Ok(found) => found,
+                Err(reason) => return Ok(Some(reason)),
             };
             if !self.outcome(case)?.is_some_and(|pin| pinned(pin, found)) {
                 let count = match found.counted {
@@ -207,6 +210,31 @@ impl<'a> Registered<'a> {
             }
         }
         Ok(None)
+    }
+}
+
+/// `listed_case` is the one case that `listed`, the Quint runner's listing, holds under `case`,
+/// a name a record gives one of its cases. Its error is why no case stands for the name: it is
+/// no text of the language, or the runner lists it not once. The models a record's cases read
+/// and the outcome the lane pins for a case are both read of this one case, so no second
+/// reading of a record's cases stands beside it at the head.
+pub(super) fn listed_case<'l>(listed: &'l [Listed], case: &Text) -> Result<&'l Listed, String> {
+    let Some(name) = case.to_str() else {
+        let case = quoted(&case.to_string());
+        return Err(format!(
+            "its record names the case {case}, which is no text of the language, so the Quint runner lists none under it"
+        ));
+    };
+    let mut named = listed.iter().filter(|listed| listed.name == name);
+    match (named.next(), named.next()) {
+        (Some(found), None) => Ok(found),
+        (found, _) => {
+            let how = found.map_or("does not list", |_| "lists more than once");
+            let case = quoted(name);
+            Err(format!(
+                "its record names the case {case}, which the Quint runner {how}"
+            ))
+        }
     }
 }
 

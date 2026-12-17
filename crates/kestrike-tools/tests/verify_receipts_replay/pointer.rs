@@ -180,7 +180,8 @@ fn member<'a>(value: &'a Value, name: &str) -> &'a Value {
 }
 
 /// `set` puts `new` at `path`, the names and indexes that lead to it joined by `/`; a name the
-/// object lacks and the index behind an array's last item are added.
+/// object lacks and the index behind an array's last item are added, and `-` in an index's
+/// place is that index, whatever the array's length.
 fn set(value: &mut Value, path: &str, new: Value) {
     let (part, rest) = path
         .split_once('/')
@@ -193,7 +194,10 @@ fn set(value: &mut Value, path: &str, new: Value) {
             members.get_mut(part).expect("the member stands")
         }
         Value::Array(items) => {
-            let index: usize = part.parse().expect("an array's part is an index");
+            let index: usize = match part {
+                "-" => items.len(),
+                part => part.parse().expect("an array's part is an index"),
+            };
             if index == items.len() {
                 items.push(Value::Null);
             }
@@ -612,6 +616,20 @@ const RECORD_EDIT: &[Edit] = &[Set(
 )];
 const FROZEN_EDIT: &[Edit] = &[Append(E_FROZEN, "changed\n")];
 const ROW_CREDITED: &[Edit] = &[Set(E, "rows/1/status", CREDITED)];
+/// A case that the binder's record names and the lane's expected-outcome file declares, with an
+/// outcome, and that the Quint runner does not list: the catalog's admission passes it, and the
+/// lane pins nothing for it.
+const UNLISTED_CASE: &[Edit] = &[
+    Set(CATALOG, "records/4/tests/-", r#""binder-no-such-case""#),
+    Set(EXPECTED, "tests/-", r#""binder-no-such-case""#),
+    Set(
+        EXPECTED,
+        "cases/binder-no-such-case",
+        r#"{"outcome": "ok"}"#,
+    ),
+];
+const UNLISTED: &str =
+    r#"its record names the case "binder-no-such-case", which the Quint runner does not list$"#;
 /// The fixture's first row alone, as the rows of its ledger.
 const ONE_ROW: &str = r#"[{"id": "e-release-keeps-the-record", "status": "open", "judge": "scripts/tool.sh verify-receipts row --ledger verification/e/ledger.json --row e-release-keeps-the-record --job quint --record binder-unlink-only-after-restores-model"}]"#;
 const ROW_OPEN: &[Edit] = &[Set(E, "rows/1/status", r#""open""#)];
@@ -1898,6 +1916,17 @@ const CASES: &[Case] = &[
         falsifier: "PT2: an unrelated entry with no id at the commit a check names makes the held property read as absent there",
         tip: &[&[Set(F, "properties/1", r#"{"status": "unchecked"}"#)]],
         head: &[&[Set(F, "properties", HELD_ALONE), Write(FILED, RECORD_TIP)]], ..ON_F },
+    Case { name: "a credited row over a record that names a case the lane declares and the Quint runner does not list",
+        falsifier: "PT1: a row reads credited over a case the Quint runner does not list, for which the lane pins no outcome",
+        head: &[&[Set(E, "rows/0/status", CREDITED)], UNLISTED_CASE],
+        refused: &[("ledger-link", QUINT_ROW, UNLISTED)], ..ON_E },
+    Case { name: "a row that comes to read credited, alone, over a case the base declares and the Quint runner does not list",
+        falsifier: "PT4: a case enters a record beside an open row, and the next change credits the row over it with nothing else changed",
+        base: &[UNLISTED_CASE], head: &[&[Set(E, "rows/0/status", CREDITED)]],
+        refused: &[("ledger-link", QUINT_ROW, UNLISTED)], ..BASE_E },
+    Case { name: "an open row over a record that names a case the lane declares and the Quint runner does not list",
+        falsifier: "a row under no credit is refused for a case of its record that the Quint runner does not list",
+        head: &[UNLISTED_CASE], ..ON_E },
 ];
 
 #[test]

@@ -16,7 +16,7 @@ use super::admit::CATALOG;
 use super::checker::QUINT;
 use super::fault::Fault;
 use super::pointer_frozen::frozen;
-use super::pointer_items::{Registered, differing, property_items};
+use super::pointer_items::{Registered, differing, listed_case, property_items};
 use super::pointer_ledgers::{Kind, Ledger, entries, entry, read, refused, shaped};
 use super::pointer_links::{
     HELD_BOUNDED, JUDGE_FORM, KEPT, REF_FORM, UNCHECKED, check, judge, linked, names_catalog,
@@ -128,8 +128,8 @@ fn withheld(tree: &Registered, linked: &str, record: &Object) -> Result<Option<S
 
 /// `row_gap` says why the link of the row `id` does not resolve in the working tree's catalog,
 /// or why a row that reads `credited` stands over a Quint record with a case the lane withholds
-/// from credit, whether or not that case's block changed against a base, or with a case whose
-/// expected outcome is not the entry the lane pins for it.
+/// from credit, whether or not that case's block changed against a base, or with a case the
+/// Quint runner lists not once or whose expected outcome is not the entry the lane pins for it.
 fn row_gap(head: &Head, ledger: &Ledger, id: &str, row: &Object) -> Result<Option<Gap>, Fault> {
     let tree = head.registered;
     let Some(named) = judge(row) else {
@@ -179,8 +179,8 @@ fn row_gap(head: &Head, ledger: &Ledger, id: &str, row: &Object) -> Result<Optio
 /// a name is no text of the language, or where the runner lists a name not once or gives no
 /// inputs for it, no model stands for it, and the error says which, by the case's name where
 /// it has one. Each
-/// name is resolved to its one listed case here, and no other reading of a record's cases
-/// stands beside this one at the head.
+/// name is resolved to its one listed case by [`listed_case`], and no other reading of a
+/// record's cases stands beside that one at the head.
 fn record_models(
     head: &Head,
     record: &Object,
@@ -202,22 +202,9 @@ fn record_models(
         let Some(Value::String(case)) = case else {
             return Ok(Err(UNREAD.into()));
         };
-        let Some(case) = case.to_str() else {
-            let case = shown(&case.to_string());
-            return Ok(Err(format!(
-                "its record names the case {case}, which is no text of the language, so the Quint runner lists none under it"
-            )));
-        };
-        let mut named = listed.iter().filter(|listed| listed.name == case);
-        let found = match (named.next(), named.next()) {
-            (Some(found), None) => found,
-            (found, _) => {
-                let how = found.map_or("does not list", |_| "lists more than once");
-                let case = shown(case);
-                return Ok(Err(format!(
-                    "its record names the case {case}, which the Quint runner {how}"
-                )));
-            }
+        let found = match listed_case(listed, case) {
+            Ok(found) => found,
+            Err(reason) => return Ok(Err(reason)),
         };
         exhaustive |= at < count && found.exhaustive;
         let stem = if found.family == JOIN {
@@ -229,7 +216,7 @@ fn record_models(
         if !models.contains(&model) {
             models.push(model);
         }
-        cited.push(case);
+        cited.push(found.name.as_str());
     }
     let inputs = head.quint.inputs(&cited)?;
     for case in cited {
