@@ -900,7 +900,9 @@ pub(crate) fn reuse_command(var: Var<'_>) -> i32 {
 /// Ahead of its connection it reads the reuse record that stands for the last start. Where that record is the
 /// interrupted start's own, as [`admitted`] reads it, and names a hit with other bytes, `reusing` leaves the
 /// record as it stands, sends nothing, appends no row and exits 0: the observation is made, and a second pass
-/// would replace the record that `check` fails the cycle on. It exits 2 where that record is refused.
+/// would replace the record that `check` fails the cycle on. It exits 2 where that record does not read as a
+/// reuse record of the last start. A record that reads and that [`admitted`] refuses is taken as absent: the
+/// pass runs, and its tally is published over that record.
 ///
 /// It asks the owner for the covered ranges only where the interrupted start's record names a range and that
 /// start was armed with a held instant; else it tries each key once. It exits 2 for a state directory it cannot
@@ -1021,8 +1023,9 @@ pub(crate) fn reusing<C: Call>(
     }
     let held = (interrupted.as_ref())
         .is_some_and(|interrupted| interrupted.instant().is_some_and(Instant::held));
-    // The last start is read again ahead of the dial and behind it: a later start, also one that opened under
-    // this open's session, takes no refill of a pass that selected the start before it.
+    // The last start is read again ahead of the dial and behind it: a later start that stands at one of the two
+    // reads ends the pass ahead of its first request; neither read tells a start that opens behind the second
+    // one.
     let another = || match last_start(dir) {
         Ok(stands) if stands == last => Ok(()),
         Ok(_) => Err(format!(
