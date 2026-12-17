@@ -2847,6 +2847,34 @@ fn a_listing_that_warns_of_a_directory_it_could_not_read_is_a_crash() {
     assert!(code == 2 && crashed, "exit {code}, report {stdout}");
 }
 
+/// Git's tracing writes to the error stream of each Git child, which the frozen comparison
+/// reads, for its two listings, as a warning of a directory a listing could not read. A trace
+/// is no such warning: a credited row over frozen files that stand as the base holds them
+/// passes under each of the environment's tracing variables as it passes with none, since the
+/// listings' children are started with Git's tracing off.
+#[test]
+fn git_s_tracing_in_the_environment_is_no_warning_of_an_unread_directory() {
+    let kept = Case {
+        name: "a credited row over frozen files that stand as the base holds them, under Git's tracing",
+        falsifier: "a trace of Git on a listing's error stream ends the run as a crash",
+        base: &[ROW_CREDITED],
+        ..BASE_E
+    };
+    let traced: [&[(&str, &str)]; 4] = [
+        &[],
+        &[("GIT_TRACE", "1")],
+        &[("GIT_TRACE2", "1")],
+        &[
+            ("GIT_TRACE_SETUP", "1"),
+            ("GIT_TRACE2_EVENT", "1"),
+            ("GIT_TRACE2_PERF", "1"),
+        ],
+    ];
+    for more in traced {
+        assert_eq!(difference(&kept, &ran_under(&kept, more)), None, "{more:?}");
+    }
+}
+
 /// A frozen file rewritten with other bytes of the same count, behind the index's record of its
 /// size and times, is refused by its bytes: in a repository that is set to compare a file with
 /// the index by its size and the second of its last change alone, Git's comparison takes the

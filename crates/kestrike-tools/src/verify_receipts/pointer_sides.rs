@@ -161,6 +161,11 @@ const MARKED: [&str; 4] = ["ls-files", "-z", "-v", "-s"];
 const SUBMODULE: &[u8] = b"160000";
 /// How a submodule's entry at or under a frozen path is refused.
 const MODULE: &str = "is a submodule's entry, whose files no comparison reads";
+/// The opening of each variable by which the environment turns on a tracing of Git, and the
+/// three targets of its second tracing, which the configuration can set as well and which the
+/// value `0` turns off.
+const TRACING: &str = "GIT_TRACE";
+const TRACING_TARGETS: [&str; 3] = ["GIT_TRACE2", "GIT_TRACE2_EVENT", "GIT_TRACE2_PERF"];
 
 #[derive(Clone, Copy)]
 pub(super) struct Side<'a> {
@@ -339,7 +344,9 @@ impl Side<'_> {
     ///
     /// `changed` returns a crash where Git cannot make the comparison or one of the listings,
     /// where a listing ends well and warns of an entry it could not read: such a listing is
-    /// no whole one, and its silence shows no file; a crash for a listed file or link whose
+    /// no whole one, and its silence shows no file; a trace of Git is no such warning, since
+    /// the listings' children are started with Git's tracing off; a crash for a listed file or
+    /// link whose
     /// record gives no id; and the fault of [`Side::working`] for a file whose bytes and
     /// execute bit are compared.
     pub(super) fn changed(
@@ -351,6 +358,15 @@ impl Side<'_> {
         };
         let mut own = self.own()?;
         crate::environ::remove(&mut own, "GIT_INDEX_FILE");
+        // The two listings read their own error stream as a warning of an entry they could not
+        // read, so their children write no trace of Git there: each variable of Git's tracing
+        // leaves their environment, and the three targets of its second tracing are set off,
+        // which a target of the configuration does not override.
+        let mut silent = own.clone();
+        silent.retain(|(name, _)| !name.as_bytes().starts_with(TRACING.as_bytes()));
+        for name in TRACING_TARGETS {
+            set(&mut silent, name, "0".into());
+        }
         let paths = entries
             .iter()
             .map(|entry| entry.strip_suffix('/').unwrap_or(entry));
@@ -358,8 +374,9 @@ impl Side<'_> {
         let asked = |command: &[&str]| -> Result<Vec<u8>, Fault> {
             let words = [&IN_TREE[..], command, &["--"], &paths].concat();
             let words: Vec<&OsStr> = words.iter().map(OsStr::new).collect();
-            let done = git_ended(self.top, &own, &words)?;
-            let warned = command[0] == UNTRACKED[0] && !done.stderr.is_empty();
+            let listing = command[0] == UNTRACKED[0];
+            let done = git_ended(self.top, if listing { &silent } else { &own }, &words)?;
+            let warned = listing && !done.stderr.is_empty();
             if !done.status.success() || warned {
                 let said = String::from_utf8_lossy(&done.stderr);
                 let said = said.lines().next().unwrap_or_default();
