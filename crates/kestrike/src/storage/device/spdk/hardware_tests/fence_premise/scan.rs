@@ -162,9 +162,11 @@ impl Scans {
     /// # Safety
     ///
     /// `disk` holds no outstanding command, and once a scan failed the caller submits nothing more through
-    /// `disk`. Where `disk` can access the arena's memory outside the program, the caller also aborts the process
-    /// on an unwind out of this call, and ends `disk` behind a failed scan through a proven stop before the arena
-    /// unmaps.
+    /// `disk`. The caller keeps the two duties of [`read_units`] for every driver, a simulated device's among
+    /// them. On an unwind out of this call it aborts the process, or lets no call of the driver or of a simulated
+    /// device's control run a command again before the arena is dropped. Behind a failed scan it ends `disk`
+    /// through a proven stop before the arena unmaps, or, for a simulated device, makes no further call of the
+    /// driver or of its control.
     ///
     /// # Panics
     ///

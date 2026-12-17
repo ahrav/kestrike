@@ -342,9 +342,9 @@ pub(crate) fn first_difference(first: &[Vec<u8>], second: &[Vec<u8>]) -> Option<
 /// Why [`read_units`] gave no bytes: the device byte the failed read starts at, and how the read failed.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum ReadFailure {
-    /// The device refused the read; the reads of its batch accepted ahead of it ended first.
+    /// The device refused the read; the reads of its batch accepted ahead of it ended first, each with success.
     Refused { start: u64, refusal: SubmitRefusal },
-    /// The read ended with a status other than success.
+    /// The read ended with a status other than success, and no read of its batch was left outstanding.
     Status { start: u64, status: DeviceStatus },
     /// The wait for the read's batch reached its bound of [`PICKS`] picks with the read outstanding.
     Late { start: u64 },
@@ -355,19 +355,29 @@ pub(crate) enum ReadFailure {
 ///
 /// # Errors
 ///
-/// The first [`ReadFailure`]. `Late` leaves reads outstanding at the device over buffers this call then keeps
-/// out of the arena for the rest of the process.
+/// The failure of the first batch that holds one. Within that batch `Late` comes first: it names the first read
+/// still outstanding at the bound, whatever the batch's other reads ended with. `Status` follows, for the first
+/// read in range order that ended with a status other than success, and `Refused` last, for the read the device
+/// refused. `Late` leaves reads outstanding at the device over buffers this call then keeps out of the arena's
+/// pools for the rest of the process; keeping them does not keep the arena mapped.
 ///
 /// # Safety
 ///
 /// `disk` holds no outstanding command, and each range's length is a multiple of its block size. After an `Err`
-/// the caller submits nothing more through `disk`. When `disk` can access `arena`'s memory outside the program,
-/// the caller also aborts the process on an unwind out of this call, which would hand a batch's buffers back
-/// under its accepted reads, and after an `Err` ends `disk` through a proven stop before the arena unmaps.
+/// the caller submits nothing more through `disk`.
+///
+/// A device may write an accepted read's memory until the read completes or a stop is proven, whatever driver
+/// `disk` is: a simulated device keeps the memory's address as a driver over hardware does, and a control of it
+/// runs a pending read. So the caller keeps two duties for every driver. On an unwind out of this call, which
+/// hands a batch's buffers back under its accepted reads, it aborts the process, or lets no call of the driver
+/// or of a simulated device's control run a command again before the arena is dropped. After an `Err`, which as
+/// `Late` leaves reads outstanding, it ends `disk` through a proven stop before the arena unmaps, or, for a
+/// simulated device, makes no further call of the driver or of its control.
 ///
 /// # Panics
 ///
-/// When the arena lacks three free read-response buffers of a range's length.
+/// When the arena lacks a free read-response buffer of a range's length for a read of a batch. The batch's
+/// reads accepted ahead of that read are then outstanding, which the unwind duty covers.
 pub(crate) unsafe fn read_units<P: Platform, D: Disk>(
     disk: &mut D,
     arena: &BufferArena<P>,
@@ -385,7 +395,7 @@ pub(crate) unsafe fn read_units<P: Platform, D: Disk>(
             let memory = buffer
                 .range(range.byte_len())
                 .expect("a buffer of the range's length");
-            // SAFETY: the buffer stays held, with no view of it formed, until the read's completion is picked below; a late wait keeps it for good, a refusal ends the obligation at once, and the caller's abort covers an unwind.
+            // SAFETY: the buffer stays held, with no view of it formed, until the read's completion is picked below; a late wait keeps it for good, a refusal ends the obligation at once, and the caller's unwind duty covers an unwind.
             match unsafe { disk.submit_read(at(k), *range, memory) } {
                 Ok(()) => buffers.push(buffer),
                 Err(refusal) => {

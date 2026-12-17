@@ -28,7 +28,7 @@ fn fenced(
     issuer: Reserving,
     number: u32,
 ) -> (Option<Reserving>, Trial) {
-    // SAFETY: the double holds no command at its start, reaches the arena inside the program alone and is dropped ahead of it, and no case submits through it behind a failed scan.
+    // SAFETY: the double holds no command at its start, and no case submits through it behind a failed scan. The simulated device writes a read's memory only inside a call of the double or of the rig's controls, and behind the drop of the rig's arenas, on an unwind too, nothing calls either: a case's doubles and the rig's controls are dropped with no call.
     let (released, trial) = unsafe { fence(issuing, issuer, &rig.arenas[1], number, pair(1)) };
     let driver = match released {
         Release::Driver(disk) => Some(disk),
