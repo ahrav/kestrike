@@ -960,15 +960,37 @@ fn a_start_waits_for_the_state_directory_s_lock_and_goes_on_once_its_holder_lets
     }
 }
 
+/// Whether a child of this process stays, as a zombie once it has exited,
+/// until this process waits for it: SIGCHLD is neither ignored nor set
+/// with `SA_NOCLDWAIT`. Under either the kernel reaps a child at its exit
+/// with no wait, and the child's id is then free for another process
+/// while a case still holds it as a number.
+fn children_stay_until_waited_for() -> bool {
+    // SAFETY: all-zero bytes are a valid `sigaction`; a null new action changes nothing, and `standing` is writable storage for the one action the call writes.
+    let standing = unsafe {
+        let mut standing: libc::sigaction = std::mem::zeroed();
+        let read = libc::sigaction(libc::SIGCHLD, std::ptr::null(), &raw mut standing);
+        assert_eq!(read, 0, "the action of SIGCHLD reads");
+        standing
+    };
+    standing.sa_sigaction != libc::SIG_IGN && standing.sa_flags & libc::SA_NOCLDWAIT == 0
+}
+
 /// A stop that arrives while a start waits for the state directory's lock
 /// ends the process by the signal. The start has not reached the guard
 /// that holds SIGTERM, which stands behind its locks: it removes no
 /// record, writes no line on either stream, and the lock of its mappings'
 /// directory has no holder once it is gone. A start sets SIGTERM to its
 /// default action and opens it ahead of its first lock, so this holds for
-/// a start that was given SIGTERM at its default, ignored or blocked.
+/// a start that was given SIGTERM at its default, ignored or blocked. The
+/// case signals its child by the child's id, so it runs only in a process
+/// whose children stay until it waits for them.
 #[test]
 fn a_stop_inside_the_wait_for_the_state_directory_s_lock_ends_the_start_by_the_signal() {
+    assert!(
+        children_stay_until_waited_for(),
+        "this process reaps its children with no wait (SIGCHLD is ignored or set with SA_NOCLDWAIT), so a child's id can name another process where the case signals it"
+    );
     let client = Locked::new("stopped");
     let given = [Inherited::Default, Inherited::Ignored, Inherited::Blocked];
     let starts = ["serve", "start-fail"].map(|word| given.map(|given| (word, given)));
@@ -980,7 +1002,7 @@ fn a_stop_inside_the_wait_for_the_state_directory_s_lock_ends_the_start_by_the_s
             let stood = files(&client.state);
             let child = client.waiting_as(word, inherited);
             let id = libc::pid_t::try_from(child.id()).unwrap();
-            // SAFETY: `kill` takes the id of a child this process has not reaped, so the id names that child, and a valid signal number, and reads no memory.
+            // SAFETY: `kill` takes a process id and a valid signal number, and reads no memory. The id names the child: this process reaps a child only by a wait of its own, as the case read at its start, and no wait has reaped this child, so the kernel keeps the id for it whether it runs or has exited.
             assert_eq!(unsafe { libc::kill(id, libc::SIGTERM) }, 0);
             let output = child.wait_with_output().unwrap();
             let back = kestrike::bind::OwnerLock::acquire(&client.bound).map(drop);
