@@ -4493,8 +4493,12 @@ fn a_node_that_is_not_the_volume_s_or_gives_no_read_leaves_the_reading_unread_an
         assert_eq!(past, read == 0, "{cap}: {why:?}");
         assert_eq!(report.writer.is_some(), read == 1, "{cap}");
     }
-    // The last row's report is the start 2's own, with its pieces unread. A start of the same ordinal whose
-    // record states another clock reading is another start: the report owes it nothing.
+    // The last row's report states no record: its own did not replay. It owes no second road, which would
+    // be held to no record.
+    assert!(!owes(), "a report that states no record");
+    // A refused read's report is the start 2's own, with its record stated and its pieces unread. A start of
+    // the same ordinal whose record states another clock reading is another start: the report owes it nothing.
+    prebind(&host, &bytes, Fault::Refused).read(&host, &state, SERIAL);
     let another = start_record(&base(&state), 2, SECOND_BOOT, (2, None, None), true);
     state::publish(&state, &record_name("start", 2), another.as_bytes()).unwrap();
     assert!(!owes(), "a report another start of the same ordinal left");
@@ -6656,5 +6660,91 @@ fn a_gated_command_reads_the_arm_once_for_the_cell_s_reader_and_its_own() {
         assert!(places.is_sorted(), "{command}: {places:?}");
         let observed = body.matches("Reader::name(instant::ARM)").count();
         assert_eq!(observed, 1, "{command}: one observation of the arm");
+    }
+}
+
+/// The attached road is owed only by a report that states the record its reading replayed. The kernel road
+/// here meets a record that ends in a whole line that is no line of its table: the record does not replay,
+/// and the report states the reason and no record. The record is then cut back to its header and its attach
+/// line, which replay and settle nothing, ahead of the owner's look at what it owes or behind it. Either way
+/// the owner owes no reading through its driver: its tenure publishes no report, the kernel road's refusal
+/// stands as it was, and the check reads `check:reading`. Owed with no record to be held to, the reading
+/// through the driver would replay the cut record, and its report of no piece to read would pass.
+#[test]
+fn a_record_cut_back_behind_a_kernel_replay_that_failed_leaves_the_refusal_and_no_passing_report() {
+    for behind in [false, true] {
+        let setup = owner_setup();
+        let arena = shape().arena(TestPlatform::heap(4096));
+        let fresh = shape().arena(TestPlatform::heap(4096));
+        let (mut rig, _) = rig(&arena);
+        let (_, doubled) = interrupted(&setup, &mut rig);
+        let dir = setup.state.as_path();
+        let whole = std::fs::read(dir.join(WRITES)).unwrap();
+        assert!(whole.ends_with(b"\n"), "the tenure's record ends whole");
+        let formless = format!("{}\n", json!({ "held": 0 }));
+        let unreplayed = [whole.as_slice(), formless.as_bytes()].concat();
+        std::fs::write(dir.join(WRITES), &unreplayed).unwrap();
+        let scratch = Scratch::new();
+        let host = hosted(&scratch);
+        let medium = rig.media.borrow().clone();
+        let refusing = prebind(&host, &medium, Fault::Refused);
+        bound(&setup, &scratch, &host, Some(refusing));
+        let kernel = standing(dir).unwrap().expect("the start's report");
+        let stated = (kernel.road, kernel.writer, kernel.writes.as_deref());
+        assert_eq!(stated, (Road::Kernel, None, None), "{kernel:?}");
+        let why = kernel.observed.unread.as_deref().expect("the refusal");
+        assert!(why.contains("is no line of the record"), "{why}");
+        let owes = |dir: &Path| recorded(&base(dir), 2, Armed::Later(HELD, 1)).unwrap();
+        let ahead = owes(dir);
+        // The record's first two lines: its header and the line of its one attach.
+        let kept: Vec<&[u8]> = (whole.split_inclusive(|byte| *byte == b'\n'))
+            .take(2)
+            .collect();
+        let cut = kept.concat();
+        let replays = replay(&cut).unwrap();
+        let counts = (replays.compared, replays.profiles.len());
+        assert_eq!(counts, (0, 1), "a header and an attach line settle nothing");
+        std::fs::write(dir.join(WRITES), &cut).unwrap();
+        let arming = match behind {
+            true => ahead,
+            false => owes(dir),
+        };
+        let owed = matches!(arming, Arming::Owed(_));
+        let mut rig = rebooted(&rig, &fresh);
+        let devices: Rc<RefCell<Vec<SimControl>>> = Rc::default();
+        let (attached, ticked) = (Rc::clone(&devices), Rc::clone(&devices));
+        rig.watch = Some(Box::new(move |control| {
+            attached.borrow_mut().extend(control.cloned());
+        }));
+        let arming = match arming {
+            Arming::Owed(mut owed) => {
+                owed.turn = Box::new(move || {
+                    for control in ticked.borrow().iter() {
+                        control.tick(u32::MAX);
+                    }
+                });
+                Arming::Owed(owed)
+            }
+            other => other,
+        };
+        let run = Run {
+            pattern: super::commands::counted(&acts()),
+            ..Run::of(2)
+        };
+        let (second, _) = hold::tenured(&mut rig, doubled, arming, By(&setup, run));
+        assert_ne!(second.open, Opened::Refused, "{second:?}");
+        let cut = match behind {
+            true => "behind the owner's look",
+            false => "ahead of it",
+        };
+        let stands = standing(dir).unwrap().expect("a report");
+        let (result, _) = checked(dir, None, &passing_cell());
+        assert_eq!(
+            verdict(&result),
+            (false, UNREAD),
+            "cut {cut}: no passing report stands in the place of the kernel road's refusal: {stands:?}"
+        );
+        assert_eq!(stands, kernel, "cut {cut}: the refusal stands as it was");
+        assert!(!owed, "cut {cut}: a report that states no record owes none");
     }
 }

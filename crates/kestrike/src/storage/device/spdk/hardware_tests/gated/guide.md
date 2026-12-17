@@ -466,11 +466,14 @@ behind its reading, by its bind's refusal, with the report stating the pieces un
 The owner of a start whose reading left something unread finds its own start's report with no piece failed,
 and takes the second road ahead of the cache's first command. The report is that start's own only where it
 states the digest of the start record that stands for the start; a report that another start of the same
-ordinal left owes nothing. Where the report states a writes record, the owner takes the second road only
+ordinal left owes nothing. The owner takes the second road only where the report states a writes record,
+the one its reading replayed, and only
 while that record stands, by the start its header states and the digest of its bytes, and the second road
 replays that record alone: no command of the cell writes the record between a start's bind step and its
 owner's adapter, so a record that changed between the two roads leaves the first road's report standing with
-what it left unread, or a report of the second road that states the record as not the first road's. On either
+what it left unread, or a report of the second road that states the record as not the first road's. A report
+whose record did not replay states none and owes no second road: the first road's refusal stands, whatever
+record stands by then, and `check` reads `check:reading`. On either
 road the report states the digest of the start record that was read once, ahead of the reads: by the start
 at its bind step, and by the owner when it finds the reading owed. Nothing reads the record again at the
 publish, so a start record put at the ordinal behind that is not the one the report names, and `check` holds

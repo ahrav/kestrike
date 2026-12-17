@@ -1673,8 +1673,10 @@ pub(crate) struct Under<'u> {
     /// capacity of the capped driver the owner attached on the other.
     pub(crate) cap: u64,
     /// The record the start's earlier reading stated, by its writer and the digest of its bytes, where this
-    /// is the second road behind one that stated a record: the reading replays that record alone, and a
-    /// record that stands in its place counts as one that did not replay.
+    /// is the second road: the reading replays that record alone, and a
+    /// record that stands in its place counts as one that did not replay. `None` on the kernel's road; the
+    /// owner's adapter makes a reading through its driver only behind a report that states a record
+    /// ([`owed`]).
     pub(crate) stated: Option<&'u (u64, String)>,
     /// The SHA-256 of the start record that was admitted for `by` ahead of the reads ([`launched`]), or
     /// `None` where it did not read. The report states this digest: the reading makes no second read of the
@@ -2204,15 +2206,16 @@ const UNPROVEN: &str = "the report did not publish, and the entry at its name co
 
 /// A reading owed through the driver a start's owner attaches: that start's report stands, made through the
 /// kernel's node by the start whose start record stands, with no piece failed and something unread, over
-/// the writes record that still stands. `turn`
+/// the writes record that it states it replayed and that still stands. `turn`
 /// runs between two looks for a read's completion, with that read outstanding.
 pub(crate) struct Owed {
     dir: PathBuf,
     by: Start,
     /// The record the report through the kernel's node states it replayed, by its writer and the digest of
-    /// its bytes: the reading through the driver replays that record alone. `None` where that report states
-    /// none, its record not having replayed.
-    stated: Option<(u64, String)>,
+    /// its bytes: the reading through the driver replays that record alone. A report that states none, its
+    /// record not having replayed, owes no reading ([`owed`]), so a reading through the driver is never
+    /// made with no record to be held to.
+    stated: (u64, String),
     /// The digest of the start record that stood for `by` when the reading was found owed, which the
     /// report through the kernel's node states: the report through the driver states the same.
     launch: Option<String>,
@@ -2242,18 +2245,24 @@ fn recorded_as(dir: &Path) -> Option<(u64, String)> {
 /// with the owed reading to its publish, so the report through the driver names the start record this look
 /// found and none put at the ordinal behind it.
 ///
-/// It returns `None` as well where the report states a writes record, by its writer and the digest of its
-/// bytes, and that is not the record that stands. No command of the cell writes the record between a
-/// start's bind step and its owner's adapter, so a record that changed between the two roads is none the
-/// second road may read in the first one's place: the report of the first road stands, with what it left
-/// unread, and no passing report replaces it.
+/// It returns `None` as well where the report states no writes record, and where the record it states, by
+/// its writer and the digest of its bytes, is not the record that stands. No command of the cell writes the
+/// record between a start's bind step and its owner's adapter, so a record that changed between the two
+/// roads is none the second road may read in the first one's place: the report of the first road stands,
+/// with what it left unread, and no passing report replaces it. A report states no record where its own did
+/// not replay, and that refusal stands. The second road is held to the record the first one states; a
+/// reading owed with no such record would replay whatever record stands by then, and a record cut back
+/// between the two roads to one that replays would put a second report in the place of the first road's
+/// refusal. On a cell the same bytes replay no better through the driver: it stands under the cap of the
+/// exercise's bytes that the node's reads stood under, and the replay reads the same start and tenure
+/// records.
 pub(crate) fn owed(dir: &Path, by: &Start) -> Option<Owed> {
     let report = standing(dir).ok().flatten()?;
     let kernel = report.by == *by && report.road == Road::Kernel;
     let launch = launched(dir, by.ordinal);
     let own = launch.is_some() && report.started == launch;
-    let stated = report.writer.zip(report.writes.clone());
-    let stands = stated.is_none() || recorded_as(dir) == stated;
+    let stated = report.writer.zip(report.writes.clone())?;
+    let stands = recorded_as(dir).as_ref() == Some(&stated);
     let unread = report.observed.failed.is_none() && report.unread();
     (kernel && own && stands && unread).then(|| Owed {
         dir: dir.to_path_buf(),
@@ -2435,7 +2444,7 @@ impl<'a, R: CellRig<'a>, W: Inside<'a, R>> Inside<'a, R> for Attached<'a, W> {
                 by: &owed.by,
                 road: Road::Attach,
                 cap,
-                stated: owed.stated.as_ref(),
+                stated: Some(&owed.stated),
                 launch: owed.launch.clone(),
             };
             let taken = taken(&owed.dir, &under, read);
