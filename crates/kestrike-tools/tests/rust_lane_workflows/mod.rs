@@ -958,15 +958,14 @@ fn the_quint_join_judges_the_evidence_of_every_shard_that_ran() {
     assert_in("path: ${{ steps.prepare.outputs.path }}/shards\n", step);
     assert_in("retention-days: 90\n", step);
     // The gate judges the lane a second time from the join's artifact, so the upload lists the
-    // join's five saved files and the directory of both raw shard runs.
+    // join's five saved files and the directory of both raw shard runs. The list is the run of
+    // lines at the literal block's indentation behind `path: |`, whichever key stands behind it.
     let upload = before(after(join, "      - name: Evidence\n"), "\n      - ");
-    let listed: Vec<&str> = before(
-        after(upload, "          path: |\n"),
-        "          retention-days: ",
-    )
-    .lines()
-    .map(str::trim)
-    .collect();
+    let listed: Vec<&str> = after(upload, "          path: |\n")
+        .lines()
+        .take_while(|line| line.starts_with("            "))
+        .map(str::trim)
+        .collect();
     let carried = [
         "report.json",
         "receipt.json",
