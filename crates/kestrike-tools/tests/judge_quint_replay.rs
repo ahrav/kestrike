@@ -2732,6 +2732,130 @@ fn the_registry_without_the_listed_cases_is_the_recorded_registry() {
 }
 
 #[test]
+fn the_mapping_to_the_recorded_form_refuses_each_planted_fault() {
+    let document = recorded();
+    let frozen = &document.fixture;
+    let added = Added {
+        frozen: frozen.cases.iter().map(|case| case.name.as_str()).collect(),
+        was: tally(frozen),
+        is: tally(&enlarged(frozen)),
+    };
+    let names: Vec<String> = born().cases.iter().map(|case| case.name.clone()).collect();
+    let Some(first) = names.first() else {
+        return;
+    };
+    let held = frozen.cases[0].name.as_str();
+
+    assert_ne!(added.was[0], added.is[0], "shard 0 holds a listed case");
+    let shards = |count: usize, logs: &str| {
+        let mut entry = Object::new();
+        entry.insert("cases", Value::Integer(count.into()));
+        entry.insert("case_logs_sha256", Value::String(logs.into()));
+        let mut shards = Object::new();
+        shards.insert("quint-shard-0-1", Value::Object(entry));
+        shards
+    };
+    let (was, is) = (&added.was[0], &added.is[0]);
+    for (count, logs) in [(was.0, was.1.as_str()), (is.0 + 1, &is.1), (is.0, "0")] {
+        let refusal = moved(&mut shards(count, logs), &added.is, &added.was)
+            .expect_err("another tally than the enlarged one is refused");
+        let of = "quint-shard-0-1 holds ";
+        assert!(
+            refusal.starts_with(of) && refusal.contains(", and its evidence "),
+            "{refusal}"
+        );
+    }
+    let mut whole = shards(is.0, &is.1);
+    assert_eq!(moved(&mut whole, &added.is, &added.was), Ok(()));
+    assert_eq!(whole, shards(was.0, &was.1));
+
+    let cases = |listed: &[String]| {
+        let mut cases = Object::new();
+        cases.insert(held, Value::Null);
+        for name in listed {
+            cases.insert(name.as_str(), Value::Null);
+        }
+        cases
+    };
+    let refusal = kept(&mut cases(&names[1..]), &added)
+        .expect_err("a credited set without one listed case is refused");
+    assert!(
+        refusal.starts_with("the cases beside the fixture's are "),
+        "{refusal}"
+    );
+    let mut whole = cases(&names);
+    assert_eq!(kept(&mut whole, &added), Ok(names.len()));
+    assert_eq!(whole, cases(&[]));
+
+    let plain: fn(&str) -> String = str::to_owned;
+    let pin: fn(&str) -> String = |name| format!("    \"{name}\": {{\"distinct\": 1}}");
+    for (mark, line) in [("\n", plain), (",\n", pin)] {
+        let gone: Vec<String> = names.iter().map(|name| line(name)).collect();
+        let recorded = frozen.cases[..3].iter().map(|case| line(&case.name));
+        let recorded: Vec<String> = recorded.collect();
+        let (head, tail) = recorded.split_at(1);
+        let listing = |parts: &[&[String]]| format!("{}\n", parts.concat().join(mark));
+        assert_eq!(
+            without(&listing(&[head, &gone, tail]), mark, &gone),
+            Ok(listing(&[&recorded]))
+        );
+        assert_eq!(
+            without(&listing(&[head, &gone[1..], tail]), mark, &gone),
+            Err(format!("the listing lacks the listed line {}", gone[0]))
+        );
+        let (twice, rest) = ([&gone[..1], &gone[..1]].concat(), &gone[1..]);
+        let short = &rest[..rest.len().saturating_sub(1)];
+        assert_eq!(
+            without(&listing(&[head, &twice, short, tail]), mark, &gone),
+            Err(format!("the listing repeats the listed line {}", gone[0]))
+        );
+    }
+
+    assert_eq!(
+        settled_text("{ \"credited\": false }\n", "stdout", false, &added),
+        Err("stdout parses to a document the tool's writers write otherwise".into())
+    );
+    let written = "{\"credited\": false}\n";
+    assert_eq!(
+        settled_text(written, "stdout", false, &added),
+        Ok(written.to_owned())
+    );
+
+    let row = document.rows.iter().find(|row| row.word == "judge");
+    let row = row.expect("the document holds a row of judge");
+    assert_eq!(
+        historical(row, "stderr", false, &format!("{first} failed\n"), &added),
+        Err(format!("stderr names the listed case {first}"))
+    );
+    let recorded = format!("{held} failed\n");
+    assert_eq!(
+        historical(row, "stderr", false, &recorded, &added),
+        Ok(recorded.clone())
+    );
+
+    let receipt = |listed: &[String], executions: usize| {
+        let executed = [held].into_iter().chain(listed.iter().map(String::as_str));
+        let executed = executed.map(|name| Value::String(name.into()));
+        let mut receipt = Object::new();
+        receipt.insert("executed", Value::Array(executed.collect()));
+        receipt.insert("executions", Value::Integer(executions.into()));
+        receipt
+    };
+    for executions in [0, names.len() - 1] {
+        assert_eq!(
+            settled_in(&mut receipt(&names, executions), &added),
+            Err(format!(
+                "the receipt's executions {executions} is below the {} listed cases removed",
+                names.len()
+            ))
+        );
+    }
+    let mut whole = receipt(&names, names.len() + 1);
+    assert_eq!(settled_in(&mut whole, &added), Ok(()));
+    assert_eq!(whole, receipt(&[], 1));
+}
+
+#[test]
 fn each_retired_row_stands_in_the_document() {
     let document = recorded();
     let words = |name: &str| -> Vec<String> {
