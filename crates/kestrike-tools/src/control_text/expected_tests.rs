@@ -623,14 +623,19 @@ fn lone_return(bytes: &[u8]) -> Option<usize> {
 }
 
 /// The path of each `#[path]` attribute of `source` that the reader follows: each match of its
-/// own pattern whose `#` stands in the code, outside every comment and literal.
+/// own pattern that starts at a `#` of the code, outside every comment and literal. The pattern
+/// is tried at each such `#`, so a match that opens in a comment or a literal takes no part of
+/// an attribute behind it.
 fn path_overrides(source: &str) -> Vec<&str> {
     if !PATH.is_match(source) {
         return Vec::new();
     }
     let code = rust_text::code(source);
-    let found = PATH.captures_iter(source);
-    let real = found.filter(|found| code.as_bytes()[found.get_match().start()] == b'#');
+    let signs = code.match_indices('#').map(|(at, _)| at);
+    let real = signs.filter_map(|at| {
+        let found = PATH.captures_at(source, at)?;
+        (found.get_match().start() == at).then_some(found)
+    });
     real.filter_map(|found| found.get(1))
         .map(|path| path.as_str())
         .collect()
@@ -742,7 +747,8 @@ fn no_rust_source_of_the_workspace_s_crates_holds_a_lone_carriage_return() {
 /// not read. A `#[path]` attribute is named where its path climbs out of the scanned directory,
 /// starts at the root or names no file of the extension `rs`, which a file named `.rs` alone is
 /// not, and where it holds an escape; one that names a `.rs` file of another crate below
-/// the directory is not, and neither is one spelled in a comment or in a string. A source that
+/// the directory is not, and neither is one spelled in a comment or in a string, which takes no
+/// part of an attribute that follows it. A source that
 /// opens with an interpreter line is named where it is no root of a crate, also one that bears
 /// a root's name in a directory `src` deeper below the crate; an inner attribute at
 /// a file's head is no such line. The root of a crate is named where its interpreter line opens
@@ -760,6 +766,7 @@ fn a_source_the_read_rests_on_the_absence_of_is_named_with_its_file() {
                      #[path = \"notes.txt\"]\nmod notes;\n\
                      #[path = \".rs\"]\nmod unnamed;\n\
                      #[path = \"c\\x61ses.rs\"]\nmod cases;\n\
+                     // #[path = \"\n#[path = \"]c\\x61ses.rs\"]\nmod behind;\n\
                      // #[path = \"../../../commented.rs\"]\n\
                      const QUOTED: &str = r#\"#[path = \"../../../quoted.rs\"]\"#;\n";
     for (name, text) in [
@@ -793,6 +800,7 @@ fn a_source_the_read_rests_on_the_absence_of_is_named_with_its_file() {
         "k/src/overrides.rs: #[path = \"../../../outside.rs\"]",
         "k/src/overrides.rs: #[path = \".rs\"]",
         "k/src/overrides.rs: #[path = \"/rooted.rs\"]",
+        "k/src/overrides.rs: #[path = \"]c\\\\x61ses.rs\"]",
         "k/src/overrides.rs: #[path = \"c\\\\x61ses.rs\"]",
         "k/src/overrides.rs: #[path = \"notes.txt\"]",
         "k/src/tool.rs: an interpreter line",
