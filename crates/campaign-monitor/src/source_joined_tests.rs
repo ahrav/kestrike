@@ -73,11 +73,6 @@ const MARKER: &str = "CAMPAIGN_MONITOR_TEST_CHILD";
 /// The line a child prints on entering its case's body.
 const ENTERED: &str = "the child entered the body of its case";
 
-/// Runs `body` as the case `id` in a fresh child of the test executable
-/// and panics unless the child entered `body`, passed that one case and
-/// exited with success before [`CHILD_DEADLINE`]. `id` is the calling
-/// case's own libtest name. A child still running at the deadline is
-/// killed and reaped before the panic.
 fn in_child(id: &str, body: impl FnOnce()) {
     let Some((status, printed)) = ran_in_child(id, body) else {
         return;
@@ -172,19 +167,6 @@ struct Transcript {
     cut: bool,
 }
 
-/// Runs `command` with its standard input on `/dev/null` and its standard
-/// output and error on one pipe, which the parent reads in pieces of at
-/// most [`PIECE`] bytes while it waits for the command's exit. Before
-/// truncation, `printed` contains at most [`TRANSCRIPT_BYTES`] plus one
-/// byte: at that byte the parent kills and reaps a command still running
-/// and returns the transcript cut at the bound. The parent kills and reaps
-/// a command still running at `deadline`. The parent's read end is
-/// nonblocking, so a read after a poll that reports the pipe readable
-/// returns without waiting for data. After the command exits, the
-/// parent reads the bytes the pipe already holds and stops at the first
-/// poll that finds none, so a process the command started that keeps the
-/// pipe open adds no wait.
-///
 /// # Panics
 ///
 /// Pipe setup, spawn, and child-wait errors panic. An interrupted pipe poll
@@ -929,9 +911,8 @@ impl Held {
         Ok(())
     }
 
-    /// The path of the held directory through this process's descriptor
-    /// table. Each name under it resolves in the held directory, whatever
-    /// entry `self.path` gives.
+    /// The path `/proc/self/fd/<n>`, where `n` is the held directory's
+    /// descriptor.
     fn within(&self) -> PathBuf {
         PathBuf::from(format!("/proc/self/fd/{}", self.directory.as_raw_fd()))
     }
@@ -992,8 +973,6 @@ impl Held {
             .map(|(_, made, _)| *made)
     }
 
-    /// `renameat2` renames the entry at `self.path`. If `to` already
-    /// exists, the call preserves it and returns `EEXIST`.
     fn moved_aside(&mut self, to: &Path) -> io::Result<()> {
         let from = CString::new(self.path.as_os_str().as_bytes())?;
         let named = CString::new(to.as_os_str().as_bytes())?;
