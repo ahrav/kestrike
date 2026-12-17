@@ -44,7 +44,7 @@ use std::sync::Arc;
 use sha2::{Digest, Sha256};
 
 #[cfg(any(test, kestrike_lab))]
-use crate::bind::{AUTHORITY_NAME, REFUSAL_PREFIX, STAGING_SUFFIX, UNCONFIRMED_PREFIX};
+use crate::bind::{AUTHORITY_NAME, REFUSAL_PREFIX, UNCONFIRMED_PREFIX, staged_record};
 use crate::bind::{Mappings, NvmeBinding, OwnerLock, Place};
 use crate::failover::records::{Ancestry, Host, Namespace, Reach, ShardRecord, VolumeId};
 use crate::failover::single_reach::SingleReachCheck;
@@ -859,53 +859,64 @@ pub fn lab_client(
     Ok((client, (shard, host, NAMESPACE)))
 }
 
-/// Whether `name` is one of the volume's local records in the state directory: the authority record, its
-/// staging entry, a retained refusal or a single-reach hold.
+/// Whether `name` is the authority record or its staging entry, in any ASCII case, as a directory that folds
+/// names resolves it.
+#[cfg(any(test, kestrike_lab))]
+fn authority(name: &[u8]) -> bool {
+    let record = staged_record(name).unwrap_or(name);
+    record.eq_ignore_ascii_case(AUTHORITY_NAME.as_bytes())
+}
+
+/// Whether `name` is one of the volume's local records in the state directory, in any ASCII case: the
+/// authority record, its staging entry, a retained refusal or a single-reach hold.
 #[cfg(any(test, kestrike_lab))]
 fn local_record(name: &std::ffi::OsStr) -> bool {
     use std::os::unix::ffi::OsStrExt;
     let name = name.as_bytes();
-    let staged = format!("{AUTHORITY_NAME}{STAGING_SUFFIX}");
-    let retained = |prefix: &str| name.starts_with(prefix.as_bytes());
-    name == AUTHORITY_NAME.as_bytes()
-        || name == staged.as_bytes()
-        || retained(REFUSAL_PREFIX)
-        || retained(UNCONFIRMED_PREFIX)
+    let retained = |prefix: &str| {
+        (name.get(..prefix.len())).is_some_and(|head| head.eq_ignore_ascii_case(prefix.as_bytes()))
+    };
+    authority(name) || retained(REFUSAL_PREFIX) || retained(UNCONFIRMED_PREFIX)
 }
 
-/// The order a reset removes the store directory's entries in. Where a watermark stands: the store's shard
-/// record first, then every other record, and the watermark last, so a reset that stopped behind its first
-/// removal leaves a watermark that holds the mark of an absent shard record, which [`held`] refuses until a
-/// reset completes. Where no watermark stands the shard record goes last, so that no cut leaves the other
-/// records with neither the shard record nor a watermark, a state a next open would take for a first run. A
-/// reset that stopped ahead of its first removal removed nothing.
+/// The order a reset removes the store directory's entries in, which leaves one entry as the guard of every
+/// cut: the last one. Where the store's shard record stands, in any ASCII case, the watermark goes first and
+/// the shard record last: a shard record with no watermark is a lost log, which the client refuses to open
+/// over whatever the watermark held. Where no shard record stands the watermark goes last. A reset that
+/// stopped ahead of its first removal removed nothing.
 #[cfg(any(test, kestrike_lab))]
 fn reset_order(names: &mut [String]) {
     let shard = format!("shard-{SHARD}");
-    let marked = names.iter().any(|name| name == "watermark");
-    names.sort_by_key(|name| match name.as_str() {
-        "watermark" => 2,
-        name if name == shard && marked => 0,
-        name if name == shard => 2,
-        _ => 1,
+    let is = |name: &str, own: &str| name.eq_ignore_ascii_case(own);
+    let stands = names.iter().any(|name| is(name, &shard));
+    names.sort_by_key(|name| match (is(name, "watermark"), is(name, &shard)) {
+        (true, _) if stands => 0,
+        (true, _) | (_, true) => 2,
+        (false, false) => 1,
     });
 }
 
-/// Empties the volume's records under the locked state directory, for the start of a lab cycle: every record
-/// of the store directory and then its watermark ([`reset_order`]), and then the volume's local records in the
-/// state directory itself ([`local_record`]). It keeps the host key, the assignment, the mappings and every
-/// other entry, and it seeds nothing: the store directory stands empty behind it, created where it was absent
-/// as every open of the store creates it. The store directory is synced behind the first removal, so the
-/// order holds on the medium, and behind the last. Returns the count of entries removed.
+/// Empties the volume's records under the locked state directory, for the start of a lab cycle: the records
+/// of the store directory but the last of [`reset_order`], then the volume's local records in the state
+/// directory itself ([`local_record`]), the authority record and its staging entry ahead of the refusals and
+/// holds that were retained for it, and then the store's last entry, which guards every cut ahead of it: a
+/// reset that stopped leaves a store the next open refuses, until a reset completes. It keeps the host key,
+/// the assignment, the mappings and every other entry, and it seeds nothing: the store directory stands empty
+/// behind it, created where it was absent as every open of the store creates it. The store directory is
+/// synced behind the first removal, ahead of the last and behind it, so the order holds on the medium.
+/// Returns the count of entries removed.
 ///
 /// # Errors
 ///
 /// As text for the caller's operator, each with what stands behind it: the failures of [`store_dir`]; with
 /// nothing removed, the listing's error and an entry of the store directory that cannot be read or is no
-/// regular file; then the first error of a removal or of a directory's sync, with the entry's name and with
-/// the entries behind it in place, which a further reset removes.
+/// regular file; then the first error of a removal or of a directory's sync, with the entries behind it in
+/// place, which a further reset removes; and an authority record that still resolves behind its removal, as a
+/// directory that folds names in another way than ASCII case could leave it.
 #[cfg(any(test, kestrike_lab))]
 pub(crate) fn emptied(lock: &mut OwnerLock) -> Result<usize, String> {
+    use std::os::unix::ffi::OsStrExt;
+
     use crate::bind::record_step::{RecordStep, step};
     let (dir, _) = store_dir(lock)?;
     let mut names = dir.names().map_err(|error| {
@@ -925,34 +936,60 @@ pub(crate) fn emptied(lock: &mut OwnerLock) -> Result<usize, String> {
     }
     reset_order(&mut names);
     // The sync of the store directory, named through an entry of it.
-    let synced = || Mappings::sync_directory_of(&dir.at("watermark"));
-    let unsynced = |error: io::Error| {
-        format!(
-            "soak store: the store directory's sync failed behind a removal, and a further reset completes it: {error}"
-        )
+    let synced = || {
+        Mappings::sync_directory_of(&dir.at("watermark")).map_err(|error| {
+            format!(
+                "soak store: the store directory's sync failed behind a removal, which is unconfirmed; a further reset removes what stands and proves nothing of what this one removed: {error}"
+            )
+        })
     };
-    for (at, name) in names.iter().enumerate() {
+    let unlinked = |name: &String| {
         step(RecordStep::Unlink, || std::fs::remove_file(dir.at(name))).map_err(|error| {
             format!(
                 "soak store: the entry {name:?} is not removed, and a further reset removes it and the entries behind it: {error}"
             )
-        })?;
+        })
+    };
+    let (guard, ahead) = match names.split_last() {
+        Some((guard, ahead)) => (Some(guard), ahead),
+        None => (None, &names[..]),
+    };
+    for (at, name) in ahead.iter().enumerate() {
+        unlinked(name)?;
         if at == 0 {
-            synced().map_err(unsynced)?;
+            synced()?;
         }
     }
-    synced().map_err(unsynced)?;
-    let mut removed = names.len();
+    let mut removed = ahead.len();
+    // The local records go while the store's guard stands, the authority record ahead of what was retained
+    // for it, so no cut leaves an authority record without its refusal or its hold.
     let state = lock.directory();
-    let listed = state.names().map_err(|error| {
-        format!("local records: the state directory cannot be listed behind the store's removal: {error}")
+    let mut local = state.names().map_err(|error| {
+        format!("local records: the state directory cannot be listed, and the store's last entry stands: {error}")
     })?;
-    for name in listed.iter().filter(|name| local_record(name)) {
+    local.retain(|name| local_record(name));
+    local.sort_by_key(|name| !authority(name.as_bytes()));
+    for name in &local {
         Mappings::remove_in(state, name).map_err(|error| {
             format!(
-                "local records: the entry {name:?} is not removed, with the store directory empty, and a further reset removes it: {error}"
+                "local records: the entry {name:?} is not removed or its removal is unconfirmed, and the store's last entry stands; a further reset removes what stands: {error}"
             )
         })?;
+        removed += 1;
+    }
+    if state
+        .link_metadata(std::ffi::OsStr::new(AUTHORITY_NAME))
+        .is_ok()
+    {
+        return Err(format!(
+            "local records: an entry still resolves as {AUTHORITY_NAME:?} behind the removal of the local records, and the store's last entry stands"
+        ));
+    }
+    if let Some(guard) = guard {
+        // Every removal ahead of the guard is on the medium before the guard goes.
+        synced()?;
+        unlinked(guard)?;
+        synced()?;
         removed += 1;
     }
     Ok(removed)

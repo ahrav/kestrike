@@ -66,7 +66,10 @@ names a staging name anywhere, stands at or below the store directory, whose fil
 removes, or reaches its file through a process's own view; `reset` refuses the same places ahead of the owner
 lock. Where a write or a sync fails and the file's name links a file, `init` stops and reports the file as
 standing with its publication unconfirmed; where the name cannot be read behind the failure it says so; it
-reports no earlier state as kept, and the next `init` syncs the directory of each file it keeps. A file that
+reports no earlier state as kept, and the next `init` syncs the directory of each file it keeps. That later
+sync covers a sync an earlier run did not reach; it proves no publication whose own sync failed, and such a
+file is proven by removing it, with an assignment signed under an unconfirmed host key, and running `init`
+again. A file that
 stands is kept only where a start accepts it: `init` loads a key file that stands and verifies an assignment
 that stands, and where either refuses it ends with status 1, names the file and writes nothing. A later change
 of the keys is no `init`'s. Its writer writes the whole new key file under a name no configuration has named,

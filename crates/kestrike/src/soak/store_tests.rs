@@ -2391,59 +2391,75 @@ fn a_reset_refuses_an_entry_of_the_store_directory_that_is_no_regular_file_and_r
     remove(&state);
 }
 
-/// A reset removes the store's shard record first and the watermark last, and where no watermark stands the
-/// shard record last. A reset whose second removal fails leaves the state behind its first: a watermark that
-/// holds the mark of an absent shard record beside the records not yet removed. The error names the entry it
-/// stopped at, the store's open refuses that state with the watermark's bytes kept, and a further reset
-/// completes it; the next run is then a first run.
+/// A reset leaves one entry of the store as the guard of every cut. Where the shard record stands, the
+/// watermark goes first and the shard record last, behind the local records, of which the authority record
+/// goes ahead of what was retained for it; where no shard record stands, the watermark goes last. A reset
+/// whose second removal fails leaves a shard record with no watermark, which the store's open refuses; one
+/// that fails at the authority record or at a retained refusal leaves the shard record standing; each error
+/// names the entry it stopped at, and a further reset completes it, behind which the next run is a first run.
 #[test]
-fn a_reset_cut_behind_its_first_removal_is_refused_by_the_open_until_a_reset_completes() {
+fn a_reset_cut_at_any_removal_leaves_a_store_the_open_refuses_until_a_reset_completes() {
     let listed = [
-        "watermark",
         "page-1-0",
-        "volume-vol-0a",
         "shard-1",
-        "page-2-0",
+        "volume-vol-0a",
+        "watermark",
         "shard-2",
     ];
-    let mut order: Vec<String> = listed.map(str::to_owned).into();
-    reset_order(&mut order);
-    assert_eq!(
-        (order.first(), order.last(), order.len()),
-        (
-            Some(&"shard-1".to_owned()),
-            Some(&"watermark".to_owned()),
-            6
-        ),
-        "{order:?}"
-    );
-    let mut unmarked: Vec<String> = listed[1..].iter().map(|name| (*name).to_owned()).collect();
-    reset_order(&mut unmarked);
-    assert_eq!(
-        (unmarked.last(), unmarked.len()),
-        (Some(&"shard-1".to_owned()), 5),
-        "{unmarked:?}"
-    );
+    let ends = |listed: &[&str]| {
+        let mut order: Vec<String> = listed.iter().map(|name| (*name).to_owned()).collect();
+        reset_order(&mut order);
+        assert_eq!(order.len(), listed.len());
+        (order[0].clone(), order[listed.len() - 1].clone())
+    };
+    let name = str::to_owned;
+    assert_eq!(ends(&listed), (name("watermark"), name("shard-1")));
+    let folded = ["page-1-0", "SHARD-1", "Watermark"];
+    assert_eq!(ends(&folded), (name("Watermark"), name("SHARD-1")));
+    let unmarked = ["shard-1", "page-1-0"];
+    assert_eq!(ends(&unmarked).1, "shard-1", "a shard record alone");
+    let shardless = ["watermark", "page-1-0", "shard-2"];
+    assert_eq!(ends(&shardless).1, "watermark", "no record of the shard");
+
     let state = state("reset-cut");
     let mut lock = lock(&state);
     volume_session(&mut lock, "vol-0a").unwrap();
     let store = state.join(STORE_DIR);
-    let watermark = fs::read(store.join("watermark")).unwrap();
-    let outcomes = [
-        (RecordStep::Unlink, Scripted::Pass),
-        (RecordStep::Unlink, Scripted::Errno(libc::EIO)),
+    let local = ["authority", "authority-refused-0a1b"];
+    for name in local {
+        fs::write(state.join(name), name).unwrap();
+    }
+    let (pass, fail) = (Scripted::Pass, Scripted::Errno(libc::EIO));
+    let unlink = RecordStep::Unlink;
+    // Each row: the removals that pass ahead of the one that fails, the entry the error names, and what
+    // stands behind the cut in the store directory and of the local records.
+    type Row<'r> = (usize, &'r str, &'r [&'r str], &'r [&'r str]);
+    let rows: [Row<'_>; 3] = [
+        (1, "page-1-0", &["page-1-0", "shard-1"], &local),
+        (1, "authority", &["shard-1"], &local),
+        (1, "authority-refused-0a1b", &["shard-1"], &local[1..]),
     ];
-    let (cut, _) = scripted_run(&outcomes, |_| {}, || emptied(&mut lock));
-    let cut = cut.unwrap_err();
-    assert!(
-        cut.starts_with("soak store: the entry \"page-1-0\" is not removed"),
-        "{cut}"
-    );
-    assert_eq!(names(&store), ["page-1-0", "watermark"]);
-    let error = volume_session(&mut lock, "vol-0a").unwrap_err();
-    assert!(error.contains("holds its mark"), "{error}");
-    assert_eq!(fs::read(store.join("watermark")).unwrap(), watermark);
-    assert_eq!(names(&store), ["page-1-0", "watermark"]);
+    for (passes, stopped, stored, kept) in rows {
+        let mut outcomes = vec![(unlink, pass); passes];
+        outcomes.push((unlink, fail));
+        let (cut, _) = scripted_run(&outcomes, |_| {}, || emptied(&mut lock));
+        let cut = cut.unwrap_err();
+        assert!(
+            cut.contains(&format!("the entry {stopped:?} is not removed")),
+            "{cut}"
+        );
+        assert_eq!(names(&store), stored, "{stopped}");
+        for name in local {
+            assert_eq!(
+                state.join(name).exists(),
+                kept.contains(&name),
+                "{stopped}: {name}"
+            );
+        }
+        let refused = volume_session(&mut lock, "vol-0a").unwrap_err();
+        assert!(refused.contains("watermark"), "{stopped}: {refused}");
+        assert_eq!(names(&store), stored, "{stopped}: the open writes nothing");
+    }
     assert_eq!(emptied(&mut lock), Ok(2), "the reset completes");
     assert_eq!(names(&store), [""; 0]);
     let first = volume_session(&mut lock, "vol-0a").unwrap();

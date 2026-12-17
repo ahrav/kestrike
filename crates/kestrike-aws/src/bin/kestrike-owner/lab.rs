@@ -45,11 +45,16 @@ pub(crate) const REFUSED: u8 = 2;
 const USAGE: &str =
     "usage: kestrike-owner init --config FILE\n       kestrike-owner reset --config FILE";
 
-/// What a subcommand reads and writes beside its files: the host, the source of the host's instance, and the
-/// two streams it prints to.
+/// The zone a lab host's assignment is signed for. It is a constant of the lab build and no zone a host's
+/// metadata reports, so admission refuses the assignment for its zone until the caller of `write` reads the
+/// host's zone; no word of this module runs admission.
+pub(crate) const ZONE: &str = "lab";
+
+/// What a subcommand reads and writes beside its files: the host, the source of the host's instance and boot,
+/// which one read of the host's identity gives, and the two streams it prints to.
 pub(crate) struct Lab<'a> {
     pub(crate) host: &'a Host,
-    pub(crate) instance: &'a dyn Fn() -> Option<String>,
+    pub(crate) identity: &'a dyn Fn() -> Option<(String, String)>,
     pub(crate) out: &'a mut dyn Write,
     pub(crate) err: &'a mut dyn Write,
 }
@@ -58,11 +63,11 @@ pub(crate) struct Lab<'a> {
 /// is neither, which the binary refuses.
 pub(crate) fn invoked() -> Option<ExitCode> {
     let host = Host::system();
-    let instance = || host.instance_and_boot().map(|(instance, _)| instance);
+    let identity = || host.instance_and_boot();
     let (mut out, mut err) = (io::stdout().lock(), io::stderr().lock());
     let mut lab = Lab {
         host: &host,
-        instance: &instance,
+        identity: &identity,
         out: &mut out,
         err: &mut err,
     };
@@ -97,10 +102,11 @@ impl Lab<'_> {
         status
     }
 
-    /// The configuration at `path`, or the status of its refusal.
-    fn configured(&mut self, command: &str, path: &Path) -> Result<Config, u8> {
-        Config::load(path).map_err(|refusal| {
-            let line = format!("{command}: the configuration is refused: {refusal:?}");
+    /// The configuration at `path`, as the loader reads it, with the provision that admitted its places, or
+    /// the status of the refusal of either: the lab door loads the file it checks.
+    fn admitted<P>(&mut self, command: &str, admitted: Result<P, String>) -> Result<P, u8> {
+        admitted.map_err(|refusal| {
+            let line = format!("{command}: the configuration is refused: {refusal}");
             self.ended(REFUSED, line)
         })
     }
@@ -119,26 +125,20 @@ impl Lab<'_> {
     }
 
     fn init(&mut self, path: &Path) -> u8 {
-        let config = match self.configured("init", path) {
-            Ok(config) => config,
+        let (provision, config) = match self.admitted("init", lab_provision(path, self.host)) {
+            Ok(admitted) => admitted,
             Err(status) => return status,
         };
-        let provision = match lab_provision(path, &config, self.host) {
-            Ok(provision) => provision,
-            Err(refusal) => {
-                let line = format!("init: the configuration is refused: {refusal}");
-                return self.ended(REFUSED, line);
-            }
-        };
-        let Some(instance) = (self.instance)() else {
+        let Some((instance, boot)) = (self.identity)() else {
             return self.ended(FAILED, "init: the host's instance cannot be read");
         };
         let lock = match self.locked("init", &config) {
             Ok(lock) => lock,
             Err(status) => return status,
         };
+        let host = (instance.as_str(), boot.as_str());
         // The lock is released ahead of the line, so a stream that blocks holds no owner out.
-        let ended = provision.write(&lock, &instance);
+        let ended = provision.write(&lock, host, ZONE);
         drop(lock);
         match ended {
             Ok(files) => self.ended(DONE, format!("init: {files}")),
@@ -147,18 +147,11 @@ impl Lab<'_> {
     }
 
     fn reset(&mut self, path: &Path) -> u8 {
-        let config = match self.configured("reset", path) {
-            Ok(config) => config,
-            Err(status) => return status,
-        };
         // The places `init` admits: a reset removes every regular file of the store directory, and neither the
         // configuration nor its key file stands there. The admitted value is what resets.
-        let provision = match lab_provision(path, &config, self.host) {
-            Ok(provision) => provision,
-            Err(refusal) => {
-                let line = format!("reset: the configuration is refused: {refusal}");
-                return self.ended(REFUSED, line);
-            }
+        let (provision, config) = match self.admitted("reset", lab_provision(path, self.host)) {
+            Ok(admitted) => admitted,
+            Err(status) => return status,
         };
         let mut lock = match self.locked("reset", &config) {
             Ok(lock) => lock,

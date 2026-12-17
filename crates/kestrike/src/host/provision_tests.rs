@@ -9,13 +9,14 @@ use std::os::unix::fs::{DirBuilderExt, MetadataExt, PermissionsExt, symlink};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
-use super::{File, Place, Provision, Unplaced, Unprovisioned, lab_key, line, standing};
+use super::{File, Place, Provision, Signs, Unplaced, Unprovisioned, lab_key, line, standing};
 use crate::bind::mappings_tests::sample;
 use crate::bind::record_step::{RecordStep, Scripted, scripted_run};
 use crate::bind::{Host, Mappings, OwnerLock};
 use crate::entropy::EntropyError;
-use crate::failover::admission::AdmissionError;
+use crate::failover::admission::{AdmissionError, admit};
 use crate::failover::assignment::AssignmentError;
+use crate::failover::records::Reach;
 use crate::host::config::Config;
 use crate::host::config::tests::{Scratch, VALID, edited};
 use crate::host::keys::{KeysError, PrincipalKeys};
@@ -24,6 +25,13 @@ use crate::net::KeyError;
 /// The instance and the volume of the sample mappings.
 const INSTANCE: &str = "i-0123456789abcdef0";
 const VOLUME: &str = "vol-0123456789abcdef0";
+
+/// What the cases' assignments are signed for: the sample mappings' instance and boot, and a zone.
+const HOST: Signs<'static> = Signs {
+    instance: INSTANCE,
+    boot: "6f2a9a1c-0000-4000-8000-000000000001",
+    az: "lab-1a",
+};
 
 /// One host's files: a directory that holds the configuration and, by the configuration's `keys` line, the key
 /// file, and a state directory of mode 0700 beside it.
@@ -131,7 +139,7 @@ fn a_provision_writes_three_files_the_loaders_accept_and_a_second_run_changes_no
     let rig = Rig::new();
     let (provision, config) = rig.provision();
     let lock = rig.lock();
-    assert_eq!(provision.written(&lock, INSTANCE, draws()), Ok([true; 3]));
+    assert_eq!(provision.written(&lock, HOST, draws()), Ok([true; 3]));
     let principals: Vec<u32> = config
         .clients
         .iter()
@@ -166,6 +174,13 @@ fn a_provision_writes_three_files_the_loaders_accept_and_a_second_run_changes_no
         (&*fields.instance, &*fields.volume, &*fields.owner),
         (INSTANCE, VOLUME, INSTANCE)
     );
+    // Admission takes the assignment for a shared volume where the zone it is given is the zone the
+    // assignment was signed for, and refuses it for another zone.
+    let zone = |az: &'static str| move || Ok(az.to_owned());
+    let shared = (VOLUME, Reach::Shared);
+    assert!(admit(&verified, INSTANCE, zone(HOST.az), shared).is_ok());
+    let elsewhere = admit(&verified, INSTANCE, zone("lab-1b"), shared);
+    assert_eq!(elsewhere.err(), Some(AdmissionError::Az));
     let host_key = fs::read(rig.state.path("host.key")).unwrap();
     assert_eq!(host_key, [[1; 16], [2; 16]].concat(), "the two draws");
     let written = [
@@ -179,7 +194,7 @@ fn a_provision_writes_three_files_the_loaders_accept_and_a_second_run_changes_no
     }
     let before = rig.entries();
     let (again, _) = rig.provision();
-    let (kept, reached) = scripted_run(&[], |_| {}, || again.written(&lock, INSTANCE, no_draw));
+    let (kept, reached) = scripted_run(&[], |_| {}, || again.written(&lock, HOST, no_draw));
     assert_eq!(kept, Ok([false; 3]));
     // A kept file is synced in its directory and neither staged nor renamed, which a replacement by the same
     // bytes would be.
@@ -191,7 +206,7 @@ fn a_provision_writes_three_files_the_loaders_accept_and_a_second_run_changes_no
     // A run that finds the host key standing and no assignment draws nothing, signs under the key it reads
     // and writes the assignment alone, which the owner lock verifies under that key.
     fs::remove_file(rig.state.path("assignment")).unwrap();
-    let wrote = again.written(&lock, INSTANCE, no_draw);
+    let wrote = again.written(&lock, HOST, no_draw);
     assert_eq!(wrote, Ok([false, false, true]));
     lock.verified_assignment()
         .expect("the kept host key verifies the assignment");
@@ -219,7 +234,7 @@ fn a_key_file_that_stands_is_kept_where_the_key_source_loads_it_and_ends_the_pro
     drop(rig.files.file("principals.1", other.as_bytes(), 0o600));
     let lock = rig.lock();
     assert_eq!(
-        provision.written(&lock, INSTANCE, draws()),
+        provision.written(&lock, HOST, draws()),
         Ok([false, true, true])
     );
     assert_eq!(fs::read(&config.keys).unwrap(), other.as_bytes());
@@ -229,7 +244,7 @@ fn a_key_file_that_stands_is_kept_where_the_key_source_loads_it_and_ends_the_pro
     drop(rig.files.file("principals.1", b"no key line\n", 0o600));
     let lock = rig.lock();
     let before = rig.entries();
-    let ended = provision.written(&lock, INSTANCE, draws());
+    let ended = provision.written(&lock, HOST, draws());
     assert_eq!(ended, Err(Unprovisioned::KeptKeys(KeysError::Line(1))));
     assert_eq!(rig.entries(), before, "nothing is written");
     assert_eq!(
@@ -244,20 +259,19 @@ fn a_key_file_that_stands_is_kept_where_the_key_source_loads_it_and_ends_the_pro
 
 /// KEPT-LOADS: an assignment that stands and does not verify under the host key that stands ends the
 /// provision ahead of its first write, with the three files as they stood, the key file's directory unsynced
-/// and no byte changed.
+/// and no byte changed. So does an assignment that verifies and names another volume than the mappings'.
 #[test]
 fn an_assignment_that_stands_and_does_not_verify_ends_the_provision_with_nothing_written() {
     let rig = Rig::new();
     let (provision, _) = rig.provision();
     let lock = rig.lock();
-    assert_eq!(provision.written(&lock, INSTANCE, draws()), Ok([true; 3]));
+    assert_eq!(provision.written(&lock, HOST, draws()), Ok([true; 3]));
     let signed = fs::read(rig.state.path("assignment")).unwrap();
     let mut other = signed.clone();
     *other.last_mut().expect("an assignment's last byte") ^= 1;
     fs::write(rig.state.path("assignment"), &other).unwrap();
     let before = rig.entries();
-    let (ended, reached) =
-        scripted_run(&[], |_| {}, || provision.written(&lock, INSTANCE, no_draw));
+    let (ended, reached) = scripted_run(&[], |_| {}, || provision.written(&lock, HOST, no_draw));
     assert!(
         matches!(
             ended,
@@ -271,8 +285,7 @@ fn an_assignment_that_stands_and_does_not_verify_ends_the_provision_with_nothing
     );
     assert_eq!(rig.entries(), before, "nothing is written");
     let text = line(ended, || provision.stand(&lock)).unwrap_err();
-    let opening =
-        "the assignment that stands does not verify under the host key that stands (Assignment(";
+    let opening = "the assignment that stands is one no start of this host accepts (Assignment(";
     let closing = "); it is kept as it stands and nothing is written; of the three files these stand: the \
                    principal key file, the host key, the assignment";
     assert!(
@@ -280,7 +293,40 @@ fn an_assignment_that_stands_and_does_not_verify_ends_the_provision_with_nothing
         "{text}"
     );
     fs::write(rig.state.path("assignment"), &signed).unwrap();
-    assert_eq!(provision.written(&lock, INSTANCE, no_draw), Ok([false; 3]));
+    assert_eq!(provision.written(&lock, HOST, no_draw), Ok([false; 3]));
+    // The mappings now record another volume than the assignment that stands was signed for.
+    let mut moved = sample(None);
+    let bound = moved.nvme.as_mut().expect("the sample's volume");
+    bound.volume = "vol-0fedcba9876543210".into();
+    moved.write(&rig.state.path("mappings")).unwrap();
+    let before = rig.entries();
+    let other = Unprovisioned::KeptAssignment(AdmissionError::Binding);
+    assert_eq!(provision.written(&lock, HOST, no_draw), Err(other));
+    assert_eq!(rig.entries(), before, "nothing is written");
+}
+
+/// ONLY-WHEN-ABSENT under the lock of the admitted directory, by its identity: a directory that took the
+/// admitted one's path behind the admission is another directory, and under its lock the provision writes
+/// nothing.
+#[test]
+fn a_directory_that_took_the_admitted_one_s_path_is_another_directory() {
+    let rig = Rig::new();
+    let (provision, _) = rig.provision();
+    let state = rig.state.path("");
+    let state = Path::new(state.to_str().unwrap().trim_end_matches('/'));
+    let aside = rig.files.path("aside");
+    fs::rename(state, &aside).unwrap();
+    fs::DirBuilder::new().mode(0o700).create(state).unwrap();
+    sample(None).write(&state.join("mappings")).unwrap();
+    let lock = rig.lock();
+    let before = rig.entries();
+    assert_eq!(
+        provision.written(&lock, HOST, draws()),
+        Err(Unprovisioned::Lock)
+    );
+    assert_eq!(rig.entries(), before, "nothing is written");
+    drop(lock);
+    fs::remove_dir_all(&aside).unwrap();
 }
 
 /// ONLY-WHEN-ABSENT under the lock of the admitted state directory alone: under another directory's owner
@@ -291,7 +337,7 @@ fn a_provision_under_another_directory_s_lock_writes_nothing() {
     let (provision, _) = rig.provision();
     let lock = other.lock();
     let before = [rig.entries(), other.entries()];
-    let ended = provision.written(&lock, INSTANCE, draws());
+    let ended = provision.written(&lock, HOST, draws());
     assert_eq!(ended, Err(Unprovisioned::Lock));
     assert_eq!([rig.entries(), other.entries()], before);
     // The line reads no file's name: the two files of the state directory are read through the lock.
@@ -299,8 +345,8 @@ fn a_provision_under_another_directory_s_lock_writes_nothing() {
     assert_eq!(
         line(ended, unread),
         Err(
-            "the owner lock is of another directory than the configuration's state directory, or that \
-             directory cannot be read"
+            "the owner lock is of another directory than the state directory whose places were admitted, \
+             or its directory cannot be read"
                 .to_owned()
         )
     );
@@ -329,7 +375,7 @@ fn each_file_is_staged_closed_and_empty_ahead_of_its_first_byte_the_key_file_fir
             }
         }
     };
-    let (wrote, _) = scripted_run(&[], observe, || provision.written(&lock, INSTANCE, draws()));
+    let (wrote, _) = scripted_run(&[], observe, || provision.written(&lock, HOST, draws()));
     assert_eq!(wrote, Ok([true; 3]));
     let regular = libc::S_IFREG | 0o600;
     let expected: Vec<(OsString, u32, Vec<u8>)> =
@@ -354,11 +400,7 @@ fn a_write_that_failed_is_reported_by_what_its_name_links_and_stops_the_provisio
     let (provision, _) = rig.provision();
     let lock = rig.lock();
     let run = |outcomes: &[(RecordStep, Scripted)]| {
-        scripted_run(
-            outcomes,
-            |_| {},
-            || provision.written(&lock, INSTANCE, draws()),
-        )
+        scripted_run(outcomes, |_| {}, || provision.written(&lock, HOST, draws()))
     };
     let text = |errno| io::Error::from_raw_os_error(errno).to_string();
     let (eio, denied) = (text(libc::EIO), text(libc::EACCES));
@@ -396,8 +438,9 @@ fn a_write_that_failed_is_reported_by_what_its_name_links_and_stops_the_provisio
             line(ended, || provision.stand(&lock)),
             Err(format!(
                 "the principal key file stands in its place and its publication is unconfirmed: {eio}; it \
-                 is not reported as absent, and the next run syncs its directory; of the three files these \
-                 stand: the principal key file"
+                 is not reported as absent, and a later run's sync of its directory does not prove it: to \
+                 have it proven, remove it, with an assignment signed under an unconfirmed host key, and \
+                 run init again; of the three files these stand: the principal key file"
             )),
             "{publication}"
         );
@@ -425,7 +468,7 @@ fn a_write_that_failed_is_reported_by_what_its_name_links_and_stops_the_provisio
         inode: state.ino(),
     };
     let run = |outcomes: &[(RecordStep, Scripted)]| {
-        let written = || provision.written(&lock, INSTANCE, draws());
+        let written = || provision.written(&lock, HOST, draws());
         let (ended, _) = scripted_run(outcomes, |_| {}, written);
         (ended, provision.stand(&lock))
     };
@@ -470,11 +513,12 @@ fn a_write_that_failed_is_reported_by_what_its_name_links_and_stops_the_provisio
         ),
         Err(format!(
             "the host key stands in its place and its publication is unconfirmed: {eio}; it is not \
-             reported as absent, and the next run syncs its directory; of the three files these stand: the \
-             principal key file, the host key"
+             reported as absent, and a later run's sync of its directory does not prove it: to have it \
+             proven, remove it, with an assignment signed under an unconfirmed host key, and run init \
+             again; of the three files these stand: the principal key file, the host key"
         ))
     );
-    assert_eq!(provision.written(&lock, INSTANCE, no_draw), Ok([false; 3]));
+    assert_eq!(provision.written(&lock, HOST, no_draw), Ok([false; 3]));
     lock.verified_assignment()
         .expect("the host key verifies the assignment signed behind the failures");
     assert_eq!(
@@ -513,7 +557,7 @@ fn a_key_file_whose_name_cannot_be_read_is_reported_as_unread_and_never_as_absen
     let lock = rig.lock();
     let before = rig.entries();
     assert_eq!(
-        provision.written(&lock, INSTANCE, draws()),
+        provision.written(&lock, HOST, draws()),
         Err(Unprovisioned::Look(File::Keys))
     );
     assert_eq!(rig.entries(), before);
@@ -528,7 +572,7 @@ fn a_key_file_whose_name_cannot_be_read_is_reported_as_unread_and_never_as_absen
         }
     };
     let outcomes = [(RecordStep::Create, Scripted::Errno(libc::EACCES))];
-    let written = || provision.written(&lock, INSTANCE, draws());
+    let written = || provision.written(&lock, HOST, draws());
     let (ended, _) = scripted_run(&outcomes, observe, written);
     let denied = io::Error::from_raw_os_error(libc::EACCES).to_string();
     let below_a_file = io::Error::from_raw_os_error(libc::ENOTDIR).to_string();
@@ -565,7 +609,7 @@ fn a_provision_refused_ahead_of_its_first_write_writes_nothing() {
         plant(&rig);
         let lock = rig.lock();
         let before = rig.entries();
-        let ended = provision.written(&lock, instance, entropy);
+        let ended = provision.written(&lock, Signs { instance, ..HOST }, entropy);
         assert_eq!(rig.entries(), before, "{ended:?}");
         ended
     };
@@ -590,6 +634,18 @@ fn a_provision_refused_ahead_of_its_first_write_writes_nothing() {
     );
     let other = "i-0fffffffffffffff0";
     assert_eq!(refused(none, other, drawn), Err(Unprovisioned::Instance));
+    // Mappings of an earlier boot than the host's: nothing is drawn, signed or written from them.
+    let earlier = |rig: &Rig| {
+        let mappings = Mappings {
+            boot: "6f2a9a1c-0000-4000-8000-000000000000".into(),
+            ..sample(None)
+        };
+        mappings.write(&rig.state.path("mappings")).unwrap();
+    };
+    assert_eq!(
+        refused(earlier, INSTANCE, no_draw),
+        Err(Unprovisioned::Boot)
+    );
     let orphan = |rig: &Rig| drop(rig.state.file("assignment", &[0; 658], 0o600));
     assert_eq!(
         refused(orphan, INSTANCE, drawn),
@@ -698,6 +754,26 @@ fn a_configuration_whose_path_or_key_file_is_misplaced_is_refused_ahead_of_the_l
     for dir in [&below, &beside] {
         fs::remove_dir(dir).unwrap();
     }
+    // A name of the state directory that is not plain ASCII, or that ends in a period or a space, which a
+    // directory that folds names could resolve to an entry of the owner's; the same name elsewhere is a name.
+    for spelled in ["ho\u{17f}t.key", "principals.1.", "principals.1 "] {
+        assert_eq!(
+            with_keys(state.join(spelled)),
+            Some(Unplaced::Spelling(Place::Keys)),
+            "{spelled:?}"
+        );
+    }
+    assert_eq!(with_keys(rig.files.path("ho\u{17f}t.key")), None);
+    // A store directory whose identity cannot be read refuses the configuration: it is not taken for no
+    // store, behind which a file inside it would be admitted.
+    fs::remove_dir(&store).unwrap();
+    symlink("soak-store", &store).unwrap();
+    assert!(
+        matches!(with_keys(own.clone()), Some(Unplaced::State(at)) if at.ends_with("soak-store")),
+        "a store directory that cannot be read"
+    );
+    fs::remove_file(&store).unwrap();
+    fs::DirBuilder::new().mode(0o700).create(&store).unwrap();
     // A directory another user can write.
     let open = rig.files.path("open");
     fs::create_dir(&open).unwrap();
@@ -772,7 +848,7 @@ fn an_earlier_configuration_keeps_its_key_file_across_a_later_publication() {
     let rig = Rig::new();
     let (provision, earlier) = rig.provision();
     let lock = rig.lock();
-    assert_eq!(provision.written(&lock, INSTANCE, draws()), Ok([true; 3]));
+    assert_eq!(provision.written(&lock, HOST, draws()), Ok([true; 3]));
     let principals = |config: &Config| -> Vec<u32> {
         config
             .clients

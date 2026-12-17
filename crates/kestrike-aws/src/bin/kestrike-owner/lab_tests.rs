@@ -382,15 +382,23 @@ fn snapshot(dirs: [&Path; 2]) -> Vec<(PathBuf, u32, Vec<u8>)> {
     entries
 }
 
+/// The boot the lab host of the `init` and `reset` cases reads as its own, which its mappings name.
+const BOOT: &str = "6f2a9a1c-0000-4000-8000-000000000001";
+
 /// The status and the text of the two streams of one invocation with `words`, on a host whose instance reads
-/// as `instance`.
+/// as `instance`, in the boot its mappings were written in.
 fn invoked(words: &[&str], instance: Option<&str>) -> (Option<u8>, String, String) {
+    invoked_in(words, instance.map(|instance| (instance, BOOT)))
+}
+
+/// As [`invoked`], on a host whose instance and boot read as `identity`.
+fn invoked_in(words: &[&str], identity: Option<(&str, &str)>) -> (Option<u8>, String, String) {
     let host = Host::system();
-    let instance = || instance.map(str::to_owned);
+    let identity = || identity.map(|(instance, boot)| (instance.to_owned(), boot.to_owned()));
     let (mut out, mut err) = (Vec::new(), Vec::new());
     let mut lab = Lab {
         host: &host,
-        instance: &instance,
+        identity: &identity,
         out: &mut out,
         err: &mut err,
     };
@@ -591,6 +599,14 @@ fn init_under_another_instance_or_a_held_lock_fails_with_status_1_and_writes_not
         invoked(&words, Some("i-0fffffffffffffff0")),
         (Some(FAILED), String::new(), carried.to_owned())
     );
+    // Mappings of an earlier boot: nothing is signed from them.
+    let earlier = "kestrike-owner: init: the mappings are of another boot than this one; none of the three \
+                   files stands\n";
+    let later = Some((INSTANCE, "6f2a9a1c-0000-4000-8000-000000000002"));
+    assert_eq!(
+        invoked_in(&words, later),
+        (Some(FAILED), String::new(), earlier.to_owned())
+    );
     let lock = OwnerLock::acquire(&state).expect("the owner lock");
     let locked = snapshot([&files, &state]);
     let written = [
@@ -645,8 +661,8 @@ fn init_over_a_kept_file_no_start_accepts_fails_with_status_1_and_writes_nothing
     let before = snapshot([&files, &state]);
     let (status, out, err) = invoked(&words, Some(INSTANCE));
     assert_eq!((status, out.as_str()), (Some(FAILED), ""), "{err}");
-    let opening = "kestrike-owner: init: the assignment that stands does not verify under the host key \
-                   that stands (Assignment(";
+    let opening = "kestrike-owner: init: the assignment that stands is one no start of this host accepts \
+                   (Assignment(";
     let closing = format!("); it is kept as it stands and nothing is written; {stand}\n");
     assert!(err.starts_with(opening) && err.ends_with(&closing), "{err}");
     assert_eq!(snapshot([&files, &state]), before);
