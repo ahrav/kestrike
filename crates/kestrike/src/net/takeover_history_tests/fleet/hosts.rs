@@ -3794,7 +3794,8 @@ impl<'c> Fleet<'c> {
     /// When `reread_due` returns `true`, `agent_turn` rereads `member`'s zone records before collecting statuses.
     fn reread_due(&self, member: usize) -> bool {
         let since = self.round - self.host_start;
-        let due = (self.config.scenario.reread()).is_some_and(|period| since % period == 0);
+        let due =
+            (self.config.scenario.reread()).is_some_and(|period| since.is_multiple_of(period));
         due && self.hosts[member].up == Up::Running
     }
 
