@@ -652,6 +652,14 @@ fn the_first_line_past_the_replay_s_budget_is_refused_with_nothing_grown() {
     let refused = replay_within(&record(&more), budget).err();
     let refused = refused.expect("a piece past the budget");
     assert!(refused.contains("more than 4 pieces"), "{refused}");
+    // The budget counts the digests the replay retains and not the distinct pieces they lie over: two
+    // outstanding writes of one piece at one place pass a budget of one piece.
+    let twice = [write(0, 0, &piece(1)), write(1, 0, &piece(2))];
+    let once = replay_within(&record(&twice[..1]), (1, 1)).unwrap();
+    assert_eq!(once.judged.len() + once.touched.len(), 1);
+    let refused = replay_within(&record(&twice), (1, 1)).err();
+    let refused = refused.expect("two digests over one piece");
+    assert!(refused.contains("more than 1 pieces"), "{refused}");
 }
 
 /// A write's line is the wrapper's only behind an attach's line, and a write's line that states `qualified`
