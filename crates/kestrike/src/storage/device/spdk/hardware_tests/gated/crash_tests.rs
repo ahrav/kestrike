@@ -2079,7 +2079,19 @@ fn a_check_whose_rewrite_of_the_report_fails_publishes_no_more_under_its_name_an
 }
 
 /// `later` simulates start `ordinal` opening while the check of start 2 is pending.
-fn later(exercise: &Exercise, (ordinal, session): (u64, u64), report: bool) -> Vec<String> {
+fn later(exercise: &Exercise, opened: (u64, u64), report: bool) -> Vec<String> {
+    opening_from(exercise, 2, opened, report)
+}
+
+/// `opening_from` plants the records of a start `ordinal` that opened under `session`: its start, tenure and ready
+/// records, and the open and gated records of start `from` under the new ordinal, with the report of start `from`
+/// where `report` is set. It returns the names of the records it planted.
+fn opening_from(
+    exercise: &Exercise,
+    from: u64,
+    (ordinal, session): (u64, u64),
+    report: bool,
+) -> Vec<String> {
     let (base, dir) = (&exercise.base, exercise.base.state.as_path());
     let start = start_record(base, ordinal, FIRST_BOOT, (1_000_000, None, None), true);
     let begun = [("start", start), ("tenure", tenure_record(base, ordinal))];
@@ -2093,8 +2105,8 @@ fn later(exercise: &Exercise, (ordinal, session): (u64, u64), report: bool) -> V
         .into_iter()
         .chain(report.then_some("check"))
     {
-        let text = state::read(dir, &record_name(kind, 2)).unwrap();
-        let text = text.expect("a record of start 2");
+        let text = state::read(dir, &record_name(kind, from)).unwrap();
+        let text = text.expect("a record of the start that opened ahead");
         let mut record: Value = serde_json::from_str(text.trim_end()).unwrap();
         record["ordinal"] = ordinal.into();
         if kind == "open" {
@@ -4794,6 +4806,122 @@ fn a_fill_refused_ahead_of_its_first_request_relays_no_record_and_an_admitted_fi
     }
 }
 
+/// A connection that stands for the owner of the opening it was made under: it counts each request and
+/// acknowledges it under that opening's session.
+struct Granting<'g> {
+    sent: &'g Cell<u64>,
+    session: u64,
+}
+
+impl Call for Granting<'_> {
+    fn call(&mut self, _: Request) -> Result<Reply, String> {
+        self.sent.set(self.sent.get() + 1);
+        Ok(Reply {
+            session: self.session,
+            replied: Replied::Acked,
+        })
+    }
+}
+
+/// The fill reads the armed record of the cycle's last start, and the standing fill behind it reads the last open
+/// on its own. A start that opens between the two is another start than the one the fill was armed for: the
+/// standing fill's connection is refused, so the pattern reaches no owner that the fill's instant was not given to.
+/// The connection here answers for whichever opening the standing fill hands it, as the later start's owner would.
+#[test]
+fn a_fill_exits_1_with_no_request_where_a_later_start_opens_between_its_read_of_the_armed_record_and_its_connection()
+ {
+    use super::instants::LISTED;
+    let instant = Instant::PayloadWrite;
+    for another in [true, false] {
+        let (held, unheld) = (
+            Given {
+                instant: Some(instant),
+                ..Given::default()
+            },
+            Given::default(),
+        );
+        let cycle = Cycle::new();
+        let (exercise, dir) = (&cycle.exercise, cycle.dir());
+        let arena = shape().arena(TestPlatform::heap(4096));
+        let (mut rig, _) = rig(&arena);
+        let mut doubled = Doubled::new();
+        let (first, filled, parks) =
+            tenure(&cycle, (&mut rig, &mut doubled), (1, &unheld), |kill| {
+                assert_eq!(super::commands::armed(exercise, &held), 0);
+                let session = connected(exercise);
+                let mut record = held_record(instant.word(), (1, 0), &[]);
+                record.session = session;
+                let name = record_name("instant", 1);
+                state::publish(dir, &name, line(&record).as_bytes()).unwrap();
+                // The fill's lookup of an earlier start stands behind its read of the armed record of start 1
+                // and ahead of the standing fill's read of the last open. In that lookup start 2 opens, under a
+                // session of its own and with no armed record.
+                let (ran, planted) = (Rc::new(Cell::new(0)), Rc::new(RefCell::new(Vec::new())));
+                let (counted, names, cycled) =
+                    (Rc::clone(&ran), Rc::clone(&planted), exercise.clone());
+                let hook = move |reader: &str| {
+                    counted.set(counted.get() + 1);
+                    if another && reader == "earlier" {
+                        let opened = (2, session + 2);
+                        *names.borrow_mut() = opening_from(&cycled, 1, opened, false);
+                    }
+                };
+                LISTED.with(|listed| *listed.borrow_mut() = Some(Box::new(hook)));
+                let (made, sent, mut out) = (Cell::new(false), Cell::new(0), Vec::new());
+                let counting = |_: &Exercise, _: &Acts, opening: &Opening| {
+                    made.set(true);
+                    let session = opening.session.ok_or("the open record names no session")?;
+                    let sent = &sent;
+                    Ok(Granting { sent, session })
+                };
+                let timing: Timing<'_> = (&mut clock_us, &mut |pace| std::thread::sleep(pace));
+                let exit = filling(exercise, own_euid(), &held, counting, timing, &mut out);
+                LISTED.with(|listed| listed.borrow_mut().take());
+                let (last, _) = last_open(exercise, WORKLOAD).unwrap();
+                for name in planted.borrow().iter() {
+                    std::fs::remove_file(dir.join(name)).unwrap();
+                }
+                let (_, stands) = commands::patterned(exercise, WORKLOAD).unwrap();
+                let rows = Book::open(dir, &exercise.header()).unwrap();
+                let rows = rows.map(|(ledger, _)| ledger.lines.len());
+                kill.store(true, Ordering::Release);
+                let out = String::from_utf8(out).unwrap();
+                (
+                    exit,
+                    made.get(),
+                    sent.get(),
+                    out,
+                    (ran.get(), last),
+                    (stands, rows),
+                )
+            });
+        assert_eq!((first.open, parks), (Opened::Cold, 0), "{first:?}");
+        let (exit, made, sent, out, (ran, last), written) = filled;
+        assert_eq!(ran, 1, "the fill looks an earlier start up once");
+        let acts = cycle.acts.steps().count();
+        if another {
+            assert_eq!(
+                last, 2,
+                "premise: start 2 was the cycle's last start when the fill returned"
+            );
+            assert_eq!(
+                (exit, made, sent, out.as_str(), written),
+                (1, false, 0, "", (false, None)),
+                "a start that opened behind the read of the armed record of start 1 is another start: the fill \
+                 asks for no connection, sends no request, prints no line and writes no pattern record and no \
+                 ledger"
+            );
+            continue;
+        }
+        assert_eq!(
+            (exit, made, sent, last, written),
+            (0, true, acts as u64, 1, (true, Some(acts))),
+            "behind no later start the same fill sends its pattern under the session of start 1 and relays \
+             the record of its instant: {out}"
+        );
+    }
+}
+
 struct Counting<'c>(&'c Cell<u64>);
 
 impl Call for Counting<'_> {
@@ -4857,6 +4985,63 @@ fn a_stream_sends_no_refill_behind_a_ledger_that_is_not_the_whole_pattern_under_
             "{row}: the stream sends no refill and appends no row"
         );
     }
+}
+
+#[test]
+fn a_stream_over_a_ledger_whose_every_key_ends_on_an_invalidation_returns_with_no_request_whatever_its_rounds()
+ {
+    // A walk over `u64::MAX` rounds that refills no key would not end inside the child's 120 seconds.
+    crate::exact_child::run(
+        "storage::device::spdk::hardware_tests::gated::crash_tests::a_stream_over_a_ledger_whose_every_key_ends_on_an_invalidation_returns_with_no_request_whatever_its_rounds",
+        Duration::from_secs(120),
+        || {
+            let cycle = Cycle::new();
+            let dir = cycle.dir();
+            // The first seed whose pattern fills each of its two keys once and then invalidates it.
+            let seeded = (0..).map(|seed| Exercise {
+                seed,
+                keys: 2,
+                ..cycle.exercise.clone()
+            });
+            let invalidated = |exercise: &Exercise| {
+                let (acts, _) = exercise.loaded().unwrap();
+                ((0..acts.keys).all(|key| acts.fate(key) == Fate::Invalidated)).then_some(acts)
+            };
+            let (exercise, acts) = seeded
+                .filter_map(|exercise| invalidated(&exercise).map(|acts| (exercise, acts)))
+                .next()
+                .expect("a seed whose two keys both end on an invalidation");
+            let mut book = Book::create(dir, &exercise.header()).unwrap();
+            for act in acts.steps() {
+                book.append(act.op, act.key, act.version, SESSION).unwrap();
+            }
+            drop(book);
+            let ledger = || {
+                let held = Book::open(dir, &exercise.header()).unwrap();
+                held.expect("the stream's ledger").0
+            };
+            let before = ledger();
+            assert!(
+                before.lines.len() == 4 && filled(&before).is_empty() && refilled(&acts) == 0,
+                "premise: the ledger holds the pattern's four acts, and no key's last row is a fill"
+            );
+            let given = Given {
+                instant: Some(Instant::Streaming),
+                rounds: u64::MAX,
+                pace_ms: 0,
+            };
+            let (sent, paused) = (Cell::new(0), Cell::new(0));
+            let noted = Noted::connected(Counting(&sent), acts.clone(), SESSION);
+            let mut pause = |_: Duration| paused.set(paused.get() + 1);
+            let streamed = streamed(&exercise, &given, &noted, &mut pause);
+            assert_eq!(
+                (streamed, sent.get(), paused.get(), ledger().lines.len()),
+                (Ok(()), 0, 0, 4),
+                "a stream with no key to refill returns ahead of its rounds: it sends no request, sleeps no \
+                 pace and appends no row"
+            );
+        },
+    );
 }
 
 /// With `lost` set, `Losing` simulates a lost acknowledgment: it returns an error in place of the owner's
