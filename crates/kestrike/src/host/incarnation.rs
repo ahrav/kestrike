@@ -309,10 +309,17 @@ where
         Ok(Err(_)) => return ended(Exit::Rerun(Rerun::Records)),
         Err(_) => return unwound(),
     };
-    let peers = match contain(|| inputs::peers(&holder, &volume, instance)) {
-        Ok(Some(peers)) => peers,
-        Ok(None) => return ended(Exit::Fault(MISREAD.to_owned())),
-        Err(_) => return unwound(),
+    // The peers are the restart sequence's: no other role's recovery reads them, so no other role asks the
+    // caller's lookup, and a lookup that unwinds ends a restart role alone. A volume read that returned another
+    // volume's record is refused for every role.
+    let peers = match role {
+        _ if volume.volume != holder.volume => return ended(Exit::Fault(MISREAD.to_owned())),
+        Role::Restart => match contain(|| inputs::peers(&holder, &volume, instance)) {
+            Ok(Some(peers)) => peers,
+            Ok(None) => return ended(Exit::Fault(MISREAD.to_owned())),
+            Err(_) => return unwound(),
+        },
+        Role::Fresh | Role::Retired | Role::Standby { .. } | Role::Unnamed => Vec::new(),
     };
     // The fencer below is the reserving one. A record of another reach selects a sequence of single reach, whose
     // fresh arm persists its local record and writes the volume's records ahead of the statement check that

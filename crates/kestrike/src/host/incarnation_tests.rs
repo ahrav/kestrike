@@ -3724,6 +3724,50 @@ fn a_clock_reading_or_an_instance_lookup_that_unwinds_ahead_of_the_sequence_ends
     }
 }
 
+/// The peers are the restart sequence's, so no other role asks the caller's lookup. Over a volume record that
+/// holds another host's attach, which a lookup would be asked for, a fresh role, a retired one and one that
+/// waits each end with a lookup that unwinds as they end with one that answers.
+#[test]
+fn a_role_whose_recovery_reads_no_peers_asks_no_lookup_of_an_instance() {
+    let world = |role: &str| {
+        let world = match role {
+            "fresh" => World::fresh(),
+            "retired" => World::retired(),
+            _ => World::warm(false),
+        };
+        if role == "unnamed" {
+            rewrite(&world.store, |record| ShardRecord {
+                owner: c_host(),
+                standby: None,
+                ..record
+            });
+        }
+        another_host_attaches(&world);
+        world
+    };
+    for role in ["fresh", "retired", "unnamed"] {
+        let [answers, unwinds] = [false, true].map(|lookup_unwinds| {
+            let (world, link) = (world(role), Link::default());
+            let drive = Drive {
+                lookup_unwinds,
+                ..Drive::plain()
+            };
+            let ran = incarnation(&world, &link, drive);
+            let ending = ran.ending.map(|ending| (ending.exit, ending.left));
+            (ending, ran.waits, ran.opened, ran.events)
+        });
+        match role {
+            "fresh" => assert!(answers.0.is_some() && answers.2.is_some(), "{answers:?}"),
+            "retired" => assert_eq!(
+                answers.0.as_ref().map(|ending| &ending.0),
+                Some(&Exit::Retired)
+            ),
+            _ => assert_eq!(answers.1, Some(Role::Unnamed)),
+        }
+        assert_eq!(unwinds, answers, "{role}");
+    }
+}
+
 /// Through the driver, an unwind of the caller's code ahead of the sequence is a refused open: the caller is
 /// told of it once, with the exit as its cause; no custody was taken and the exit does not park, so no stop runs
 /// and the transport returns in the result; the store client returns; and no device command was issued. The rows
