@@ -430,10 +430,21 @@ fn a_model_whose_input_text_the_runner_refuses_leaves_the_shards_names_as_record
 
     let ended = ran_at(&scratch.0, &["shard", "--shard", "0"], &[]);
     assert_eq!((ended.code, ended.err.as_str()), (Some(0), ""));
-    assert_eq!(
-        kestrike_tools::python::hexdigest(ended.out.as_bytes()),
-        recorded_shard()
-    );
+    let hexdigest = kestrike_tools::python::hexdigest;
+    let born = crate::quint_starts::born_in_rust();
+    let born = born.iter().flat_map(|family| &family.names);
+    let even = |name: &&String| {
+        hexdigest(name.as_bytes()).ends_with(['0', '2', '4', '6', '8', 'a', 'c', 'e'])
+    };
+    let born: Vec<&str> = born.filter(even).map(String::as_str).collect();
+    let lines: Vec<&str> = ended.out.lines().collect();
+    for name in &born {
+        let held = lines.iter().filter(|line| *line == name).count();
+        assert_eq!(held, 1, "{name}");
+    }
+    let recorded = lines.iter().filter(|line| !born.contains(line));
+    let recorded: String = recorded.map(|line| format!("{line}\n")).collect();
+    assert_eq!(hexdigest(recorded.as_bytes()), recorded_shard());
 }
 
 #[test]
