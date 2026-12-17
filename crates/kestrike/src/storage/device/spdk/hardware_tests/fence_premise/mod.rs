@@ -40,7 +40,7 @@
 //!
 //! The issuer starts first: it waits the window and a minute for the holder's pair to hold. The holder writes,
 //! and keeps every write's row in memory, until the fence meets it, the window and a minute pass, or its budget
-//! of 1,048,576 writes a trial is spent. A side writes its record's header ahead of its attach, so a record that
+//! of 4,194,304 writes a trial is spent. A side writes its record's header ahead of its attach, so a record that
 //! holds its header alone is a side that ended ahead of its first trial's end, a failed attach among the causes.
 //! A line that the record's file or the side's output refuses ends the side at a status other than 0 behind its
 //! proven stop, with no line behind the refused one. The issuer takes its closing scans only while it holds the

@@ -18,8 +18,10 @@ use crate::storage::{
 
 /// The writes a trial sets up at most, the table's refusals among them. A writer at this budget sets up no
 /// further write and its trial ends as a failure that names the budget, so a fence that never comes leaves a
-/// record the side's memory holds: each write stays a row until the trial's line is written.
-pub(super) const BUDGET: usize = 1 << 20;
+/// record the side's memory holds: each write stays a row until the trial's line is written, about two gigabytes
+/// of rows and line at the budget. A volume that takes 23,000 of the stamped writes a second spends it in the
+/// window and a minute a holder waits by default, and a faster one spends it sooner.
+pub(super) const BUDGET: usize = 1 << 22;
 
 /// What became of a write by the time the fence met its writer, or by the trial's end for a write set up behind
 /// it.
