@@ -88,7 +88,8 @@ const UNSTOPPED_NOTE: &str = concat!(
     mark_words!(
         ", though no driver was stopped",
         "a reboot of the host lifts the mark, or the operator's removal of the entry once they have exited and no \
-         process holds the node"
+         process holds the node, where no other command of the cell has run in this state directory since this \
+         record; where one has, a reboot alone lifts the mark"
     )
 );
 
@@ -205,7 +206,8 @@ host lifts the entry. The entry holds a boot's id and no word of its writer: one
 left behind a driver's stop that was not proven is lifted by a reboot alone. The operator removes it only
 where a characterization's RECORD offers its removal under unstopped, which it does where that run read the
 entry as the file it lodged, once fio-run and every fio process it started have exited and no process holds
-the node. An entry of this boot's id that the run does not read as the file it lodged, another writer's
+the node, and where no other command of the cell has run in that state directory since that RECORD; where
+one has, a reboot alone lifts the entry. An entry of this boot's id that the run does not read as the file it lodged, another writer's
 among them, is stated under unstopped as a mark whose writer is unknown, with no removal offered. The record
 reads the entry at its own moment and names no file: an entry that another writer puts at the name behind
 the record is not told from it. This entry is refused with exit 2 where the mark stands with this boot's id

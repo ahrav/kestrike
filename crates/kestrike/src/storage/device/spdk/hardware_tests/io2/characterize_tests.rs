@@ -76,7 +76,7 @@ const UNREAD: &str = "; a command given another state directory, another host th
 
 fn own_note() -> String {
     format!(
-        "{STANDS}, though no driver was stopped{UNREAD}a reboot of the host lifts the mark, or the operator's removal of the entry once they have exited and no process holds the node"
+        "{STANDS}, though no driver was stopped{UNREAD}a reboot of the host lifts the mark, or the operator's removal of the entry once they have exited and no process holds the node, where no other command of the cell has run in this state directory since this record; where one has, a reboot alone lifts the mark"
     )
 }
 
