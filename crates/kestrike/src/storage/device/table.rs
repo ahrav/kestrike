@@ -181,7 +181,7 @@ pub struct PollReport {
     /// Completions that matched no accepted or detached command in this poll.
     pub stale: usize,
     /// `poll` reports 0 when the table is stopped; otherwise the smaller of `out`'s spare capacity and the table's
-    /// record count.
+    /// depth.
     pub limit: usize,
     /// [`Disk::drained`] as the driver reports it when this poll's `pick_completions` returns; `false` when the poll skips `pick_completions`.
     pub drained: bool,
