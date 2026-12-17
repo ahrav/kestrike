@@ -2,6 +2,7 @@ use super::held_attach::{Land, STALL, Stall};
 use super::*;
 use crate::failover::zone_loop::status::Blocker;
 use crate::host::Exit;
+use crate::host::duties::tests::RELISTED_CONFIRMED;
 
 /// `CELL` and `SHARD` identify s3's cell and shard. `SECOND` identifies H2, s3's replacement standby.
 const CELL: usize = 2;
@@ -91,12 +92,14 @@ fn shown(root: u64, actor: usize, form: Form, row: &Row) -> String {
         .take(6)
         .collect();
     format!(
-        "row: root {root} loop {actor} {form:?} {:?} lingers {}: peer requests refused {}, ended {:?} gone {:?} \
+        "row: root {root} loop {actor} {form:?} {:?} lingers {} second listing rule {}: peer requests refused {}, \
+         ended {:?} gone {:?} \
          landed {:?} unlisted {:?} owner listings {listings:?} exit {:?} torn {:?} (rounds behind the request), \
          order breaks {}, GETs exact {:?} missing {:?} unserved {:?} interrupted {}, rounds with no tenure {:?}, \
          parks {}, credit {:?}, last {}",
         stall.land,
         stall.lingers,
+        RELISTED_CONFIRMED.with(std::cell::Cell::get),
         stall.refused,
         since(stall.ended),
         since(stall.gone),
@@ -151,6 +154,7 @@ fn judged(row: &Row) {
 }
 
 fn sweep(form: Form, lingers: bool, retiring: usize) {
+    let confirms = RELISTED_CONFIRMED.with(std::cell::Cell::get);
     for root in ROOTS {
         let actor = sender(root);
         let mut retires = Vec::new();
@@ -163,8 +167,8 @@ fn sweep(form: Form, lingers: bool, retiring: usize) {
             }
         }
         println!(
-            "row: root {root} loop {actor} {form:?} lingers {lingers}: the owner ended Retire in {} of {PHASES} \
-             landing rounds, at {retires:?}",
+            "row: root {root} loop {actor} {form:?} lingers {lingers} second listing rule {confirms}: the owner \
+             ended Retire in {} of {PHASES} landing rounds, at {retires:?}",
             retires.len()
         );
         assert_eq!(retires.len(), retiring);
@@ -189,6 +193,16 @@ fn a_lingering_detach_behind_a_replaced_standby_retires_the_owner_in_every_round
 #[test]
 fn a_lingering_detach_behind_a_stuck_entry_retires_the_owner_in_every_round() {
     sweep(Form::Stuck, true, PHASES as usize);
+}
+
+#[test]
+fn under_the_second_listing_rule_the_owner_stays_unless_the_detach_lingers() {
+    RELISTED_CONFIRMED.with(|rule| rule.set(true));
+    for form in [Form::Replaced, Form::Stuck] {
+        sweep(form, false, 0);
+        sweep(form, true, 17);
+    }
+    RELISTED_CONFIRMED.with(|rule| rule.set(false));
 }
 
 #[test]

@@ -422,6 +422,8 @@ pub struct Duties<'l, S, L, P: Platform> {
     listing_returned: bool,
     /// The outstanding view's snapshot holds no listing, and a listing call completed before it.
     unlisted: bool,
+    #[cfg(test)]
+    relisted: Vec<(String, u64)>,
     /// The listing result of the last poll, unavailable when the poll left a listed record unjudged and found no
     /// foreign or duplicate record.
     enumeration: Enumeration,
@@ -516,6 +518,8 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
             stamp: 0,
             listing_returned: false,
             unlisted: false,
+            #[cfg(test)]
+            relisted: Vec::new(),
             enumeration: Enumeration::Unavailable,
             baseline: None,
             unobserved: 0,
@@ -971,10 +975,17 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
                 listed.as_ref().is_none_or(|(_, adopted)| adopted < bound) || unbounded()
             });
             let total = listed.as_ref().map_or(0, |(listed, _)| listed.len());
+            #[cfg(test)]
+            let adopted = listed.as_ref().map(|(_, adopted)| *adopted);
             let listed = listed.map(|(listed, _)| match bound {
                 Some(_) => listed,
                 None => unbindable(&holder, listed),
             });
+            #[cfg(test)]
+            let listed = {
+                let record = volume.as_ref().map(Read::value);
+                Self::confirm_relisted(&mut self.relisted, listed, record, adopted)
+            };
             // Without a binding READ-ORDER admits, the check runs without the records a binding could admit.
             let unjudged = listed.as_ref().is_some_and(|kept| kept.len() < total);
             let peers = match (&lookup, bound) {
@@ -1043,6 +1054,43 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
             self.reclaimed = Some((read, pairs));
         }
         None
+    }
+
+    #[cfg(test)]
+    fn confirm_relisted(
+        relisted: &mut Vec<(String, u64)>,
+        listed: Option<Vec<String>>,
+        record: Option<&VolumeRecord>,
+        adopted: Option<u64>,
+    ) -> Option<Vec<String>> {
+        use crate::failover::records::EventKind;
+        if !tests::confirms_relisted() {
+            return listed;
+        }
+        let (Some(record), Some(adopted)) = (record, adopted) else {
+            return listed;
+        };
+        let mut listed = listed?;
+        let gone = |name: &String| {
+            record.events.iter().any(|event| {
+                let latest = record.latest(event.host);
+                let latest = latest.is_some_and(|(seq, _)| seq == event.seq);
+                let named = (event.instance).is_some_and(|instance| instance.as_str() == name);
+                event.kind == EventKind::Gone && latest && named
+            })
+        };
+        let first = |name: &String| {
+            let seen = relisted.iter().find(|(held, _)| held == name);
+            seen.map_or(adopted, |(_, first)| *first)
+        };
+        let shown: Vec<(String, u64)> = (listed.iter().filter(|name| gone(name)))
+            .map(|name| (name.clone(), first(name)))
+            .collect();
+        let confirmed =
+            |name: &String| (shown.iter()).all(|(held, first)| held != name || *first < adopted);
+        listed.retain(confirmed);
+        *relisted = shown;
+        Some(listed)
     }
 
     /// Any read reconciles when all Publishes are settled. Otherwise, `shard` must name the first unsettled

@@ -1425,6 +1425,11 @@ thread_local! {
     /// The planted control of READ-ORDER's bound on the last binding: a view whose volume read fails judges every
     /// listing, a later one included, against the binding of the last volume record.
     pub(super) static UNBOUNDED_BINDING: Cell<bool> = const { Cell::new(false) };
+    pub(crate) static RELISTED_CONFIRMED: Cell<bool> = const { Cell::new(false) };
+}
+
+pub(super) fn confirms_relisted() -> bool {
+    RELISTED_CONFIRMED.with(Cell::get)
 }
 
 pub(super) fn planted() -> bool {
