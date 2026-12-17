@@ -3574,6 +3574,86 @@ fn a_stand_in_suite_ends_itself_once_the_tool_is_gone() {
     );
 }
 
+/// The stand-in Cargo writes what a test program writes to standard error only to a file that
+/// stands beside its call's own as a regular file and no link, and it makes none: where the
+/// runner's entry would start no program, the stand-in writes nothing. This case starts the stand-in
+/// alone, with the words of the first stream's call and a runner word, its two streams a file
+/// `tools.txt` of the case's, and a plan of one chunk on standard output and one of a test program.
+/// Where no entry stands at `tools.err` beside that file, the stand-in ends 96 at the program's
+/// chunk: its file holds the first chunk alone, and the directory holds that file and no other
+/// entry. Where a link to a file of the case's stands there, it ends 96 the same way, and the
+/// linked file holds its bytes. Where a regular file stands there, it ends with its plan's status,
+/// 0, and the program's chunk stands in that file.
+#[test]
+fn a_stand_in_call_ends_96_where_no_regular_file_stands_for_a_test_program_s_standard_error() {
+    let case = Case::new();
+    let home = case.dir.join("work");
+    fs::create_dir(&home).expect("the directory is made");
+    let [stream, errors] = ["tools.txt", "tools.err"].map(|name| home.join(name));
+    let (printed, line) = (
+        "a line of the call\n",
+        "a test program's line on standard error\n",
+    );
+    let place = case.dir.join("plan");
+    let step = Step {
+        chunks: vec![
+            out(printed.to_owned()),
+            chunk(Writer::Program, line.to_owned()),
+        ],
+        ..Step::default()
+    };
+    step.write(&place.join("tools"));
+    // The stand-in's status and what its two streams' file holds behind it.
+    let call = || {
+        let sink = File::create(&stream).expect("the call's file is made");
+        let second = sink.try_clone().expect("the call's file is duplicated");
+        let mut command = Command::new(case.dir.join("bin").join("cargo"));
+        command
+            .args([
+                "test",
+                "-p",
+                "kestrike-tools",
+                "--test",
+                "tools",
+                "--config",
+            ])
+            .arg(r#"target."cfg(all())".runner=["a-runner"]"#)
+            .env("STAND_IN_PLAN", &place)
+            .env("STAND_IN_CALLS", case.dir.join("calls"))
+            .env("STAND_IN_LIMIT", LIMIT.as_secs().to_string())
+            .stdin(Stdio::null())
+            .stdout(sink)
+            .stderr(second);
+        let mut started = Tool(command.spawn().expect("the stand-in starts"));
+        let status = finished(&mut started, "the stand-in did not end");
+        let held = fs::read_to_string(&stream).expect("the call's file is read");
+        (status.code(), held)
+    };
+    let entries = || {
+        let mut names: Vec<_> = fs::read_dir(&home)
+            .expect("the directory is listed")
+            .map(|entry| entry.expect("an entry is read").file_name())
+            .collect();
+        names.sort_unstable();
+        names
+    };
+    assert_eq!(call(), (Some(96), printed.to_owned()), "no entry");
+    assert_eq!(entries(), ["tools.txt"], "the stand-in made a file");
+    let kept = case.dir.join("a-file-of-the-case");
+    let bytes = "the bytes of a file of the case\n";
+    fs::write(&kept, bytes).expect("the case's file is written");
+    std::os::unix::fs::symlink(&kept, &errors).expect("the link is made");
+    assert_eq!(call(), (Some(96), printed.to_owned()), "a link");
+    let held = fs::read_to_string(&kept).expect("the case's file is read");
+    assert_eq!(held, bytes, "the stand-in wrote through the link");
+    fs::remove_file(&errors).expect("the link is removed");
+    fs::write(&errors, "").expect("the file is made");
+    assert_eq!(call(), (Some(0), printed.to_owned()), "a regular file");
+    let held = fs::read_to_string(&errors).expect("the file is read");
+    assert_eq!(held, line);
+    assert_eq!(steps(&case.records()), ["tools"; 3]);
+}
+
 /// The tool reads a stream's file a piece at a time, so its memory does not follow what the suite prints.
 /// The first stream prints its first line and, once this case has read the tool's text up to that line,
 /// a burst of 16 MiB. The case reads nothing until the stream's file holds the burst, then all of it.
