@@ -224,6 +224,12 @@ fn the_plan_reads_its_eight_lines_and_refuses_another_form() {
         refusal(&long(1)).0,
         "the plan's lines or classes are outside its form"
     );
+    // A value behind the 256th of a line is not read, so the count of the classes refuses the line whatever
+    // that value holds.
+    assert_eq!(
+        Plan::read(&wide(256).replace(" 8192\n", " 8192 x\n")).unwrap_err(),
+        "the plan's lines or classes are outside its form"
+    );
 }
 
 /// The tape's three sections read in the tape's order with the header's members kept as written, and the open
