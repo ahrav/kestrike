@@ -951,7 +951,8 @@ when the step's test selection or the nightly pin changes.
   Linux SIGXFSZ keeps the action the process started with, so a write past
   the soft file size limit ends the process by the signal where that action
   is the default one.
-  The launcher's own failures exit 127. `identity`, `judge`, `derive` and
+  The launcher's own failures exit 127, and its refusal to build outside a clean shell exits 126.
+  `identity`, `judge`, `derive` and
   `declared-sources` are served on Linux alone.
   The tool `verify-receipts` starts `cases`, `derive` and
   `declared-sources`, each through the tool
@@ -1620,7 +1621,8 @@ interrupted. Both commands exit 4 before any call while a custody marker under
 reservation. `campaign` exits 2 for rejected input, else with the most severe
 episode's code, held custody first, and starts no profile after one that left
 custody held, was interrupted or left its fault's end unconfirmed. The
-launcher's own failure exits 127, and a panic that leaves the controller's
+launcher's own failure exits 127, or 126 where it refuses to build outside a clean shell, and the lane
+reads either status of the campaign's start as a tool that did not build, and a panic that leaves the controller's
 entry exits 101 with one line. Either command exits 120 in place of each code
 above from 0 to 5 once a write to its standard error has failed: the text of a
 refused command line, the line of an error the controller does not catch, or
@@ -2964,10 +2966,11 @@ meanwhile reads `the ledger has another writer`. The scan's cases are cases of
 the `tools` test executable:
 `cargo test --locked -p kestrike-tools --test tools -- cell_start_scan::` runs
 them, and the `workspace` job runs them with every case of the crate once its
-workflow is enabled. The pre-push hook has no row for them: before pushing a
-change under the cell's directory, under
-`crates/kestrike-tools/tests/cell_start_scan/` or to
-`crates/kestrike/src/exact_child.rs`, run that command on Linux.
+workflow is enabled. The pre-push hook runs them for a push that changes a
+path at or under the cell's directory, a file under
+`crates/kestrike-tools/tests/cell_start_scan/` or
+`crates/kestrike/src/exact_child.rs`, as
+[the pre-push checks](#pre-push-checks) list.
 
 ## Lane admission
 
@@ -3454,17 +3457,17 @@ own entries under `TMPDIR` ahead of the tool's check, each created by the
 process that uses it: on the pinned toolchain the linker driver creates three
 files for each link, exclusively and with mode 0600, and unlinks them, and
 rustc's own link directory stands beside the output under `target/tools`.
-A tip gets its worktree under `target/pre-push.d` on Linux when its checks include the game-day
-judge, host stop controller, suite tool, links, or TLC runner and judge cases. Every check of that
-tip runs there. The Linux-only rows are skipped on another host.
+A tip gets its worktree under `target/pre-push.d` on Linux when its checks include the chaos
+libraries', game-day judge, host stop controller, suite tool, links, TLC runner and judge, or cell
+start scan cases. Every check of that tip runs there. The Linux-only rows are skipped on another host.
 A tip without a remaining Cargo row keeps its worktree under the scratch directory. CI
 runs the selection and reconciliation checks on every PR; the model links check
 runs in the hook. The chaos contract check, the receipt
 replay and the judges' test run in the hook and by hand; no CI job runs
 them. The hook also runs the host stop controller's Rust cases, which the
 `workspace` job runs with every case of the crate, and the Rust cases of the
-game-day judge, the links check, the suite tool and the TLC runner's and
-the TLC judge's library modules; the `workspace` job runs
+game-day judge, the links check, the suite tool, the TLC runner's and
+the TLC judge's library modules and the cell start scan; the `workspace` job runs
 them with every case of the crate once its workflow is enabled, and no CI job
 runs them until then.
 
@@ -3506,23 +3509,23 @@ require:
   worktree: it reads the tip's inventory, registry, catalog and sources, and judges
   the qualified rows against the sample lines that the image built in from its own
   `crates/kestrike-tools/src/selector/samples.json`; the workflow's step builds the
-  tool from the tip and runs the same check. On a host that is not Linux the hook
-  prints a line for the row and runs nothing, so a writer there runs
-  `bash scripts/tool.sh select-tests check` on a Linux host. `check` runs the
+  tool from the tip and runs the same check. On a host without `/proc`, macOS among them, the hook
+  refuses the push, so a writer there runs
+  `bash scripts/tool.sh select-tests check`, and pushes, on a Linux host. `check` runs the
   selector's rules and its sample runs and none of its library's cases: after a
   change under `crates/kestrike-tools/src/selector/` or to the inventory, also run
   `cargo test -p kestrike-tools --lib -- selector::`. The admission's row is
   the hook's already built image, with the tip's worktree as the checkout.
   Admission and its census run from that image; the build stays in the pushing checkout. On a host
-  that is not Linux the hook prints the admission command. Run that command
-  on Linux at the same tip, keeping the announced `--base BASE` when present.
+  without `/proc`, macOS among them, the hook refuses the push, so the admission runs, and the push
+  is made, on Linux at the same tip.
   Admission compares invariant text only when the command names a base;
 - the Verus reconciliation, `bash scripts/tool.sh judge-verus reconcile`, for a
   change under `verification/verus/` or to a source its inventory names. The
   row is the pushing checkout's tool on the tip's tree: it starts the image the
   hook runs with the tip's worktree as the checkout, so a tip cut before the
-  tool is judged by the pushing checkout's tool as well. On a host that is not
-  Linux the hook prints the row's line and runs no reconcile;
+  tool is judged by the pushing checkout's tool as well. On a host without
+  `/proc`, macOS among them, the hook refuses the push;
 - the links check, `bash scripts/tool.sh model-links check`, for a change to
   `verification/models/links.json`, a model it enrolls, a file one of its rows
   cites, or a file at or under `crates/kestrike-tools/src/`. The hook parses registry dependencies with the
@@ -3544,10 +3547,10 @@ require:
   `scripts/tool.sh model-links check --root <the tip's tree>`. A push that
   removes the registry or a parent link that supplies it runs the check,
   which refuses an unreadable registry. A failed start of the image fails the push, and a recorded signal
-  ends it with 128 plus the signal's number. On a host that is not Linux the hook prints a line for
-  each links row and runs neither, and no CI job runs the check, so a writer
-  there runs `bash scripts/tool.sh model-links check` on a Linux host before
-  the push;
+  ends it with 128 plus the signal's number. On a host without `/proc`, macOS among them, the hook
+  refuses the push, and no CI job runs the check, so a writer
+  there runs `bash scripts/tool.sh model-links check`, and pushes, on a Linux
+  host;
 - the links check's Rust cases,
   `cargo test --locked --package kestrike-tools --lib --test tools -- links:: model_links::`,
   built into `target/tools` as the host stop controller's row below is, at any
@@ -3656,9 +3659,9 @@ require:
   checkout's launcher, `bash <checkout>/scripts/tool.sh chaos-receipt-replay`,
   which builds that checkout's current sources; the tip's own
   `scripts/tool.sh` builds the tip's tool, which a tip cut before the tool
-  lacks. On a host that is not Linux the row prints that this host does not
-  run the replay and starts nothing, and the tool run by hand exits 1; neither
-  is a replay that passed, so the replay of a tree pushed from such a host
+  lacks. On a host without `/proc`, macOS among them, the hook refuses the
+  push and the tool run by hand ends with the launcher's status 126; neither
+  is a replay that passed, so the replay of a tree written on such a host
   runs on a Linux host. A change at or under `chaos/receipts/`,
   `crates/kestrike-tools/src/chaos_contract/`,
   `crates/kestrike-tools/src/chaos_harness/` or
@@ -4131,9 +4134,12 @@ require:
   built into `target/tools` as the host stop controller's row above is. A
   change at or under the tool's directory
   `crates/kestrike-tools/src/tools/suite_with_selection/`, the cases'
-  directory `crates/kestrike-tools/tests/suite_with_selection/` or the selector
+  directory `crates/kestrike-tools/tests/suite_with_selection/`, the selector
   library's directory `crates/kestrike-tools/src/selector/`, whose judge the tool
-  runs in its own process, runs them at any tip; at a tip that lacks the cases the filter matches no case, and the
+  runs in its own process, or the stand-in writer's directory
+  `crates/kestrike-tools/tests/stand_in/` with the file it includes,
+  `crates/kestrike-tools/tests/restart/sigchld.rs`, through which the cases install their
+  stand-ins, runs them at any tip; at a tip that lacks the cases the filter matches no case, and the
   weakened-test scan reports the removal. The cases run the tool over the
   selector library's judge, so a change to a
   file that judge loads (`scripts/test-inventory.json`,
@@ -4143,7 +4149,8 @@ require:
   and runs nothing;
 - the TLC runner and judge cases, including the `tools` integration cases,
   `cargo test --locked --package kestrike-tools --lib --test tools -- tla_check:: judge_tlc:: verify_tlc::`.
-  This row builds into `target/tools` and runs last. The recorded documents under
+  This row builds into `target/tools` and runs twelfth, directly ahead of the
+  cell start scan's row. The recorded documents under
   `crates/kestrike-tools/src/tla_check/` and `crates/kestrike-tools/src/judge_tlc/`
   preserve their source blob identifiers. The cases replay made inputs; the live
   declaration and the lane judge the current models and cases.
@@ -4163,14 +4170,39 @@ require:
   `crates/kestrike-tools/src/control_text/` and in the roots
   `crates/kestrike-tools/src/tools/verify_receipts*`. These
   files select the row at tips that hold the runner module. A failure includes
-  the command and which evidence to check. On other platforms the hook reports
-  that the row runs on Linux.
+  the command and which evidence to check. On a host without `/proc`, macOS
+  among them, the hook refuses the push;
+- the cell start scan's Rust cases,
+  `cargo test --locked --package kestrike-tools --test tools -- cell_start_scan::`,
+  built into `target/tools` as the host stop controller's row above is. This
+  row runs last. The
+  cases parse each Rust source under the measurement cell's test directory
+  `crates/kestrike/src/storage/device/spdk/hardware_tests/cell/` and fail on a
+  process start there that their read of the source's syntax credits neither
+  to a live spawn guard of its function nor to the cache crate's spawner
+  written by its whole path, a check the cell's own tests leave to these cases. A
+  change at or under the cases'
+  directory `crates/kestrike-tools/tests/cell_start_scan/` runs them at any
+  tip; at a tip that lacks the cases the filter matches no case, and the
+  weakened-test scan blocks the removal. A change at or under the cell's
+  directory, or to `crates/kestrike/src/exact_child.rs`, the cache crate's
+  guarded spawner, which the cases read beside the cell's sources, runs them
+  at a tip that holds `crates/kestrike-tools/tests/cell_start_scan/mod.rs`.
+  The package and its `tools` test executable compile again at each tip, whose
+  worktree has a new path and new file times, so the first row of a tip that runs
+  that executable builds it into `target/tools` from that worktree, and a later
+  row of the same tip with the same settings runs what that build left; the
+  entry of 2026-12-15 under "Tooling" of `docs/DECISIONS.md` records the time of
+  the row's command as the tip's first such build and the reason it runs. On a
+  host other than Linux the row
+  prints that the hook runs the cases on Linux alone and runs nothing.
 
-The five rows that run Rust cases name their inputs by one rule: the row's
+The six rows that run Rust cases name their inputs by one rule: the row's
 own modules and tool root, the directories its cases are written in and the
 support directories those cases take helpers from (`host_stop_support/`,
 `process_support/` and `fis_support/` of `crates/kestrike-tools/tests/` for
-the host stop row, `process_support/` for the links row), the files those cases read from the tree, and the directories of
+the host stop row, `process_support/` for the links row, `stand_in/` for the
+suite row), the files those cases read from the tree, and the directories of
 the helper through which its cases start a test executable again, as the row's
 test executables compile them. A helper that a host stop case takes from
 another case module selects no row for the host stop cases: they take
@@ -4197,7 +4229,9 @@ names the latter three directories. The suite
 row runs the `tools` test executable alone as well. Its lists hold the tool's
 root directory `crates/kestrike-tools/src/tools/suite_with_selection/`, its
 cases' directory `crates/kestrike-tools/tests/suite_with_selection/`, the
-selector library's directory `crates/kestrike-tools/src/selector/` and the
+selector library's directory `crates/kestrike-tools/src/selector/`, the
+stand-in writer's directory `crates/kestrike-tools/tests/stand_in/`, the file
+`crates/kestrike-tools/tests/restart/sigchld.rs` that the writer includes, and the
 three files those cases read from the tree: the inventory, the registry and
 the catalog that the selector library loads. Its cases start the
 tool's binary and the stand-ins they write, so the lists end there, and they
@@ -4215,6 +4249,15 @@ A case of
 `crates/kestrike-tools/tests/pre_push_checks/functions.rs` checks that
 changes to the runner and judge inputs, their registry, and each declared
 case's base select the row. Add a new input to the row and its selection case.
+The cell start scan's row runs the `tools` test
+executable alone. Its lists hold its cases' directory
+`crates/kestrike-tools/tests/cell_start_scan/` and what those cases read from
+the tree: the cell's directory
+`crates/kestrike/src/storage/device/spdk/hardware_tests/cell/` and the file
+`crates/kestrike/src/exact_child.rs`. Its cases take `scratch_root` from
+`crates/kestrike-tools/tests/scratch_support.rs` and `fresh` from
+`crates/kestrike-tools/tests/pre_push_checks/push.rs`, neither of which this
+row names, so a writer who changes one of them runs the row's command by hand.
 A library
 module outside those lists that the cases compile against (`text`, `json`,
 `paths` and the like) selects no row of cases: the `workspace` job runs every
@@ -4512,8 +4555,8 @@ tip that holds `crates/kestrike-tools/tests/model_links/mod.rs`, the contract
 check only
 at a tip that holds `chaos/ledger.json`, the replay only beside it, and the
 judges' test, the game-day judge's cases, the host stop controller's cases,
-the suite tool's cases and the cases of the TLC runner's and the TLC judge's
-library modules each only at a tip that holds it; it also
+the suite tool's cases, the cases of the TLC runner's and the TLC judge's
+library modules and the cell start scan's cases each only at a tip that holds it; it also
 guards that tip's chaos records. A deleted ref needs no check, and a blank
 line is skipped. The tool asks whether a tip holds a row's file with
 `git -c core.precomposeUnicode=false ls-tree -z --full-tree TIP -- :(literal)PATH`,

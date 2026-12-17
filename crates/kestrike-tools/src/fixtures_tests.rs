@@ -368,7 +368,8 @@ const PATH_ROWS: [(&str, Option<i32>, bool); 7] = [
     ("text", Some(libc::ENOEXEC), true),
 ];
 
-/// Each row runs the launcher for a bare name in a subprocess whose `PATH` the row gives. Quint
+/// Each row runs the launcher and then a pooled job's start for a bare name in a subprocess whose
+/// `PATH` the row gives, and both give the row's result. Quint
 /// starts from the first entry below `PATH_MAX` bytes that holds it, with an entry of `PATH_MAX`
 /// bytes behind it, ahead of it, or one a byte longer ahead of it and one at the end. An entry
 /// of `PATH_MAX - 1` bytes is tried and the kernel's `ENAMETOOLONG` ends the search, a `PATH` of
@@ -376,7 +377,7 @@ const PATH_ROWS: [(&str, Option<i32>, bool); 7] = [
 /// line behind an overlong entry fails with `ENOEXEC` while neither its text nor the Quint of
 /// the entry behind it runs. Under each `PATH` that holds an overlong entry ahead of its last,
 /// `git::spawned` refuses the same name with the shared start's fixed words and starts nothing,
-/// and under the plain `PATH` it starts the same program. The row `short` makes the launcher's start alone. Each start of a row runs in the
+/// and under the plain `PATH` it starts the same program. The row `short` makes the launcher's and the pooled job's starts alone. Each start of a row runs in the
 /// directory its own start token names, which no other row writes, so a marker a row reads is
 /// one its own start wrote. The stand-in writes the `PATH` it received as its marker, and a row
 /// compares those bytes with the `PATH` it was given, overlong entries included.
@@ -402,32 +403,62 @@ fn a_bare_quint_name_passes_over_overlong_path_entries_that_another_start_refuse
             !stands(&marker) && !stands(&directory.join("ran")),
             "{row}: the row's directory holds a marker ahead of its starts"
         );
-        let outcome = run(
-            OsStr::new(NAME),
-            &[],
-            &directory,
-            Stdio::null,
-            Some(Duration::from_secs(120)),
-        );
-        match error {
-            None => {
-                outcome.unwrap_or_else(|failure| panic!("{row}: Quint starts: {failure}"));
-                assert!(
-                    fs::read(&marker).expect("the stand-in started") == path.as_bytes(),
-                    "{row}: Quint received another PATH than the row's"
-                );
-                fs::remove_file(&marker).expect("the marker is removed");
+        let limit = Some(Duration::from_secs(120));
+        let name = OsStr::new(NAME);
+        let configured = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let count = || configured.load(std::sync::atomic::Ordering::Relaxed);
+        let stdout = {
+            let configured = std::sync::Arc::clone(&configured);
+            move || {
+                configured.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                Stdio::null()
             }
-            Some(code) => {
-                let Err(Failure::Start(error)) = outcome else {
-                    panic!("{row}: the start fails: {outcome:?}");
-                };
-                assert_eq!(error.raw_os_error(), Some(code), "{row}: {error}");
-                assert!(!stands(&marker), "{row}: Quint started");
-                assert!(
-                    !stands(&directory.join("ran")),
-                    "{row}: a shell ran the text"
-                );
+        };
+        let serial = || run(name, &[], &directory, stdout.clone(), limit);
+        let pooled =
+            || crate::fixtures::quint::run_with_limit(name, &[], &directory, stdout.clone(), limit);
+        type Started<'a> = &'a dyn Fn() -> Result<(), Failure>;
+        let starts: [(&str, Started<'_>); 2] = [
+            ("the serial start", &serial),
+            ("a pooled job's start", &pooled),
+        ];
+        for (start, started) in starts {
+            let before = count();
+            let outcome = started();
+            match row {
+                "all" => assert_eq!(
+                    count(),
+                    before,
+                    "{row}, {start}: the start called `stdout_factory`"
+                ),
+                "plain" => assert!(
+                    count() > before,
+                    "{row}, {start}: the start configured no stdout"
+                ),
+                _ => {}
+            }
+            match error {
+                None => {
+                    outcome.unwrap_or_else(|failure| {
+                        panic!("{row}, {start}: Quint starts: {failure}")
+                    });
+                    assert!(
+                        fs::read(&marker).expect("the stand-in started") == path.as_bytes(),
+                        "{row}, {start}: Quint received another PATH than the row's"
+                    );
+                    fs::remove_file(&marker).expect("the marker is removed");
+                }
+                Some(code) => {
+                    let Err(Failure::Start(error)) = outcome else {
+                        panic!("{row}, {start}: the start fails: {outcome:?}");
+                    };
+                    assert_eq!(error.raw_os_error(), Some(code), "{row}, {start}: {error}");
+                    assert!(!stands(&marker), "{row}, {start}: Quint started");
+                    assert!(
+                        !stands(&directory.join("ran")),
+                        "{row}, {start}: a shell ran the text"
+                    );
+                }
             }
         }
         if row != "plain" && !refused {
@@ -827,9 +858,8 @@ fn a_failed_close_of_an_owned_file_ends_the_run_at_that_file() {
     assert_eq!(
         outcome,
         Err(format!(
-            "{}: {}",
-            top.join("quint/put.qnt").display(),
-            std::io::Error::from_raw_os_error(libc::EISDIR)
+            "{}: the entry is no regular file",
+            top.join("quint/put.qnt").display()
         )),
         "the read's error comes ahead of the close's"
     );
@@ -1256,11 +1286,10 @@ fn a_failed_close_of_the_raw_trace_is_reported_unless_its_read_fails() {
         Style::Record,
         &mut close,
     );
-    assert!(
-        read.as_ref().is_err_and(|error| {
-            error.starts_with("t: the trace is unreadable: ") && !error.ends_with("close failed")
-        }),
-        "a directory opens and fails its read: {read:?}"
+    assert_eq!(
+        read,
+        Err("t: the trace is unreadable: the entry is no regular file".to_owned()),
+        "a directory opens and fails the regular-file check ahead of its read"
     );
     assert_eq!(
         read_trace(
@@ -1306,4 +1335,381 @@ fn a_sequential_rewrite_cannot_change_the_trace_length() {
         fs::read_to_string(output.join("first.itf.json")).unwrap(),
         ONE_STATE
     );
+}
+
+fn recorded(file: &Path) -> Result<(crate::json::Object, u32), String> {
+    read_trace(
+        file,
+        &seeded("t", 0),
+        Style::Record,
+        &mut crate::fixtures::close,
+    )
+}
+
+/// Both readers open a regular file with `O_NONBLOCK` set, so the open of a FIFO with no writer returns at once.
+/// Each read-write peer supplies a writer so the reader can reach the file-type check even if it opens the FIFO in blocking mode.
+/// The rerun child opens each FIFO with no writer, so a blocking open runs into the `rerun` time limit and fails the case.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_fifo_at_a_trace_or_model_path_is_refused_with_no_block() {
+    use crate::restart::{rerun, started_again};
+    use rustix::fs::{CWD, Mode, OFlags, fcntl_getfl, mkfifoat};
+    use std::cell::RefCell;
+
+    const START: &str = "KESTRIKE_WRITER_FIFO_START";
+    let scratch = Scratch::new("read-fifo");
+    let (file, model) = (scratch.0.join("t.itf.json"), scratch.0.join("m.qnt"));
+    for fifo in [&file, &model] {
+        mkfifoat(CWD, fifo, Mode::from_raw_mode(0o600)).expect("the FIFO is made");
+    }
+    let refused = || {
+        let refusal = format!("{}: the entry is no regular file", file.display());
+        assert_eq!(recorded(&file), Err(refusal));
+        let refusal = format!("{}: the entry is no regular file", model.display());
+        assert_eq!(
+            super::write::read_model(&model, crate::fixtures::close),
+            Err(refusal)
+        );
+    };
+    if started_again(START).is_some() {
+        refused();
+        return;
+    }
+    let regular = scratch.0.join("r.itf.json");
+    fs::write(&regular, "{}").expect("the regular trace is written");
+    let flags = RefCell::new(Vec::new());
+    let mut flagged = |file: fs::File| {
+        flags.borrow_mut().push(fcntl_getfl(&file)?);
+        crate::fixtures::close(file)
+    };
+    let trace = read_trace(&regular, &seeded("t", 0), Style::Record, &mut flagged);
+    assert!(trace.is_ok(), "the regular trace is read: {trace:?}");
+    let whole = super::write::read_model(&regular, flagged);
+    assert_eq!(whole, Ok(b"{}".to_vec()));
+    let flags = flags.into_inner();
+    assert_eq!(flags.len(), 2, "each reader closes its one descriptor");
+    for flag in flags {
+        assert!(
+            flag.contains(OFlags::NONBLOCK),
+            "the open sets O_NONBLOCK: {flag:?}"
+        );
+    }
+    let peers = [&file, &model].map(|fifo| {
+        fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .open(fifo)
+            .expect("the case holds the FIFO open")
+    });
+    refused();
+    drop(peers);
+    let launcher = Command::new(std::env::current_exe().expect("the test executable"));
+    rerun(
+        launcher,
+        module_path!(),
+        "a_fifo_at_a_trace_or_model_path_is_refused_with_no_block",
+        START,
+    );
+}
+
+/// A reader can open `/dev/null` and immediately reach EOF, just as with an empty regular file.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_device_at_a_trace_or_model_path_is_refused() {
+    use std::os::unix::fs::FileTypeExt;
+
+    let null = Path::new("/dev/null");
+    let kind = fs::metadata(null)
+        .expect("the null device has a status")
+        .file_type();
+    assert!(kind.is_char_device(), "{kind:?}");
+    let refusal = format!("{}: the entry is no regular file", null.display());
+    assert_eq!(recorded(null), Err(refusal.clone()));
+    assert_eq!(
+        super::write::read_model(null, crate::fixtures::close),
+        Err(refusal)
+    );
+}
+
+/// When a session leader has no controlling terminal, opening an unclaimed PTY slave without `O_NOCTTY` makes the slave its controlling terminal.
+/// Opening `/dev/tty` succeeds when the caller has a controlling terminal and fails with `ENXIO` when it has none.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_terminal_at_a_trace_or_model_path_does_not_become_the_controlling_terminal() {
+    use crate::restart::{rerun, started_again};
+    use rustix::process::{getpgid, getppid, setpgid, setsid};
+    use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
+
+    const START: &str = "KESTRIKE_WRITER_TERMINAL_START";
+    if started_again(START).is_none() {
+        let launcher = Command::new(std::env::current_exe().expect("the test executable"));
+        rerun(
+            launcher,
+            module_path!(),
+            "a_terminal_at_a_trace_or_model_path_does_not_become_the_controlling_terminal",
+            START,
+        );
+        return;
+    }
+    // Joining the parent's process group satisfies the `setsid` precondition: `setsid` fails with `EPERM` for a process-group leader.
+    let parent = getppid().expect("the rerun case has a parent");
+    let group = getpgid(Some(parent)).expect("the parent's group reads");
+    setpgid(None, Some(group)).expect("the case joins its parent's group");
+    setsid().expect("the case leads a new session");
+    let controlling = || {
+        fs::File::open("/dev/tty")
+            .map(drop)
+            .map_err(|error| error.raw_os_error())
+    };
+    let none = Err(Some(libc::ENXIO));
+    assert_eq!(controlling(), none, "the new session has a terminal");
+    let (mut controller, mut terminal) = (-1, -1);
+    // SAFETY: `controller` and `terminal` each provide writable storage for one descriptor. `openpty` accepts null pointers for the three optional arguments.
+    let opened = unsafe {
+        libc::openpty(
+            &raw mut controller,
+            &raw mut terminal,
+            std::ptr::null_mut(),
+            std::ptr::null(),
+            std::ptr::null(),
+        )
+    };
+    assert_eq!(opened, 0, "{}", std::io::Error::last_os_error());
+    // The process keeps `controller` open until exit to prevent a PTY hangup after the session acquires the slave as its controlling terminal.
+    // SAFETY: `openpty` returned 0, so `terminal` is an open descriptor that this call alone owns.
+    let terminal = unsafe { OwnedFd::from_raw_fd(terminal) };
+    let file = fs::read_link(format!("/proc/self/fd/{}", terminal.as_raw_fd()))
+        .expect("the terminal's path reads");
+    let refusal = format!("{}: the entry is no regular file", file.display());
+    assert_eq!(
+        super::write::read_model(&file, crate::fixtures::close),
+        Err(refusal.clone())
+    );
+    assert_eq!(controlling(), none, "the model's open took the terminal");
+    assert_eq!(recorded(&file), Err(refusal));
+    assert_eq!(controlling(), none, "the trace's open took the terminal");
+    let _taken = fs::File::open(&file).expect("the terminal opens");
+    assert_eq!(
+        controlling(),
+        Ok(()),
+        "an open without O_NOCTTY gives this session the terminal"
+    );
+}
+
+#[test]
+fn a_trace_or_model_past_the_bound_is_refused() {
+    use super::write::{LIMIT, fits, read_model};
+    use std::cell::RefCell;
+    use std::io::Seek;
+
+    let largest = usize::try_from(LIMIT + 1).expect("the sparse length fits a usize");
+    fits(largest).expect("the soft RLIMIT_FSIZE admits a sparse file one byte past the bound");
+    let scratch = Scratch::new("read-bound");
+    let file = scratch.0.join("t.itf.json");
+    let sparse = fs::File::create(&file).expect("the trace is made");
+    sparse.set_len(LIMIT).expect("the trace takes its length");
+    let parsed = format!("{}: expected a value at byte 0", file.display());
+    assert_eq!(recorded(&file), Err(parsed));
+    assert_eq!(
+        read_model(&file, crate::fixtures::close).map(|bytes| bytes.len() as u64),
+        Ok(LIMIT)
+    );
+    sparse
+        .set_len(LIMIT + 1)
+        .expect("the trace grows past the bound");
+    drop(sparse);
+    let offsets = RefCell::new(Vec::new());
+    let mut placed = |mut opened: fs::File| {
+        offsets.borrow_mut().push(opened.stream_position()?);
+        crate::fixtures::close(opened)
+    };
+    let refusal = format!("{}: the file holds more than {LIMIT} bytes", file.display());
+    let trace = read_trace(&file, &seeded("t", 0), Style::Record, &mut placed);
+    assert_eq!(trace, Err(refusal.clone()));
+    assert_eq!(
+        read_model(&file, placed).map(|bytes| bytes.len()),
+        Err(refusal)
+    );
+    assert_eq!(
+        offsets.into_inner(),
+        [0, 0],
+        "each reader refuses the file before its first read"
+    );
+}
+
+#[test]
+fn the_writers_bound_is_the_judges_bound() {
+    assert_eq!(super::write::LIMIT, crate::quint_check::FIXTURE_LIMIT);
+}
+
+#[test]
+fn a_link_at_a_trace_or_model_path_fails_the_open() {
+    use std::os::unix::fs::OpenOptionsExt;
+
+    let scratch = Scratch::new("read-link");
+    let target = scratch.0.join("target.itf.json");
+    fs::write(&target, "{}").expect("the target is written");
+    let file = scratch.0.join("t.itf.json");
+    std::os::unix::fs::symlink(&target, &file).expect("the link is made");
+    let probe = fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NOFOLLOW)
+        .open(&file)
+        .expect_err("this platform refuses a link at the last component under O_NOFOLLOW");
+    let refusal = format!("{}: {probe}", file.display());
+    assert_eq!(recorded(&file), Err(refusal.clone()));
+    assert_eq!(
+        super::write::read_model(&file, crate::fixtures::close),
+        Err(refusal)
+    );
+    let missing = scratch.0.join("missing.itf.json");
+    let absent = format!(
+        "{}: {}",
+        missing.display(),
+        std::io::Error::from_raw_os_error(libc::ENOENT)
+    );
+    assert_eq!(recorded(&missing), Err(absent.clone()));
+    assert_eq!(
+        super::write::read_model(&missing, crate::fixtures::close),
+        Err(absent)
+    );
+}
+
+/// For `ENOENT`, `read_trace` prefixes the error with the file path for readable traces in `Format`, `Record`, `FormatRecord`, and `Recipe`.
+/// It uses the trace name for `KEPT`, `RecipeWithTraceCount`, and unreadable `Record` traces; `RecipeWithTraceCount` also includes the path.
+#[test]
+fn an_absent_trace_is_refused_in_the_words_of_its_style() {
+    let scratch = Scratch::new("read-words");
+    let file = scratch.0.join("t.itf.json");
+    let absent = std::io::Error::from_raw_os_error(libc::ENOENT);
+    let read = |trace: &Trace, style| read_trace(&file, trace, style, &mut crate::fixtures::close);
+    let by_file = format!("{}: {absent}", file.display());
+    for style in [
+        Style::Format,
+        Style::Record,
+        Style::FormatRecord,
+        Style::Recipe,
+    ] {
+        assert_eq!(
+            read(&seeded("t", 0), style),
+            Err(by_file.clone()),
+            "{style:?}"
+        );
+    }
+    assert_eq!(
+        read(&seeded("t", 0).unreadable(), Style::Record),
+        Err(format!("t: the trace is unreadable: {absent}"))
+    );
+    assert_eq!(
+        read(&seeded("t", 0), KEPT),
+        Err(format!("t: Quint wrote no readable trace: {absent}"))
+    );
+    assert_eq!(
+        read(&seeded("t", 0), Style::RecipeWithTraceCount),
+        Err(format!(
+            "t: Quint wrote no readable trace: {}: {absent}",
+            file.display()
+        ))
+    );
+}
+
+#[test]
+fn a_read_past_or_short_of_the_given_size_is_refused() {
+    use super::write::sized;
+
+    assert_eq!(sized(&b"abc"[..], 3).expect("three bytes read"), b"abc");
+    assert_eq!(sized(&b""[..], 0).expect("no byte read"), b"");
+    let grew = sized(&b"abcd"[..], 3).expect_err("a fourth byte grew the file");
+    assert_eq!(grew.kind(), std::io::ErrorKind::FileTooLarge);
+    assert_eq!(grew.to_string(), "the file grew while it was read");
+    let shrank = sized(&b"ab"[..], 3).expect_err("a third byte is missing");
+    assert_eq!(shrank.kind(), std::io::ErrorKind::UnexpectedEof);
+    assert_eq!(shrank.to_string(), "the file shrank while it was read");
+    let mut stream = &b"abcdefgh"[..];
+    sized(&mut stream, 3).expect_err("a fourth byte grew the file");
+    assert_eq!(stream, b"efgh", "the read takes one byte past the size");
+    let unreserved = sized(&b""[..], u64::MAX).expect_err("no room is reserved");
+    assert_eq!(unreserved.kind(), std::io::ErrorKind::OutOfMemory);
+    struct Failing;
+    impl std::io::Read for Failing {
+        fn read(&mut self, _: &mut [u8]) -> std::io::Result<usize> {
+            Err(std::io::Error::other("the device failed"))
+        }
+    }
+    let failed = sized(Failing, 3).expect_err("the read fails");
+    assert_eq!(failed.kind(), std::io::ErrorKind::Other);
+    assert_eq!(failed.to_string(), "the device failed");
+}
+
+/// `/proc/self/stat` yields more bytes than its reported size of 0; `/sys/devices/system/cpu/online` yields fewer bytes than its reported size. These mismatches exercise the growth and shrinkage checks in `sized`.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_kernel_file_whose_read_differs_from_its_size_is_refused() {
+    use super::write::read_model;
+
+    let stat = Path::new("/proc/self/stat");
+    let grew = format!("{}: the file grew while it was read", stat.display());
+    assert_eq!(read_model(stat, crate::fixtures::close), Err(grew.clone()));
+    assert_eq!(recorded(stat), Err(grew));
+    let online = Path::new("/sys/devices/system/cpu/online");
+    let reported = fs::metadata(online).map(|status| status.len());
+    let held = fs::read(online).map(|bytes| bytes.len() as u64);
+    assert!(
+        matches!((&reported, &held), (Ok(reported), Ok(held)) if reported > held),
+        "this host's sysfs reports {reported:?} bytes for {} and holds {held:?}",
+        online.display()
+    );
+    assert_eq!(
+        read_model(online, crate::fixtures::close),
+        Err(format!(
+            "{}: the file shrank while it was read",
+            online.display()
+        ))
+    );
+    let mem = Path::new("/proc/self/mem");
+    assert_eq!(
+        read_model(mem, crate::fixtures::close),
+        Err(format!(
+            "{}: {}",
+            mem.display(),
+            std::io::Error::from_raw_os_error(libc::EIO)
+        ))
+    );
+}
+
+/// `/proc/self/mem` fails its first read with `EIO`, and `/proc/self/stat` reports a size of 0 but yields bytes, triggering the growth check.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_failed_read_is_reported_ahead_of_a_failed_close() {
+    use super::write::read_model;
+    use std::cell::Cell;
+
+    let closes = Cell::new(0_usize);
+    let mut failing = |file: fs::File| {
+        closes.set(closes.get() + 1);
+        crate::fixtures::close(file)?;
+        Err(std::io::Error::other("the close failed"))
+    };
+    let mem = Path::new("/proc/self/mem");
+    let eio = std::io::Error::from_raw_os_error(libc::EIO);
+    let read = read_model(mem, failing);
+    assert_eq!(read, Err(format!("{}: {eio}", mem.display())));
+    let trace = read_trace(mem, &seeded("t", 0), Style::Record, &mut failing);
+    assert_eq!(trace, Err(format!("{}: {eio}", mem.display())));
+    let stat = Path::new("/proc/self/stat");
+    let grew = format!("{}: the file grew while it was read", stat.display());
+    assert_eq!(read_model(stat, failing), Err(grew));
+    assert_eq!(closes.get(), 3, "each opened file is closed once");
+    let scratch = Scratch::new("read-close");
+    let opened = fs::File::open(&scratch.0).expect("the directory opens");
+    let drained = crate::fixtures::drained(opened, failing);
+    let eisdir = drained.expect_err("a directory fails its read");
+    assert_eq!(eisdir.raw_os_error(), Some(libc::EISDIR), "{eisdir}");
+    let regular = scratch.0.join("r");
+    fs::write(&regular, "abc").expect("the file is written");
+    let opened = fs::File::open(&regular).expect("the file opens");
+    let closed = crate::fixtures::drained(opened, failing);
+    let closed = closed.expect_err("the close fails after a whole read");
+    assert_eq!(closed.to_string(), "the close failed");
+    assert_eq!(closes.get(), 5, "`drained` closes each file once");
 }
