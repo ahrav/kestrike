@@ -235,6 +235,11 @@ fn the_expected_text_is_read_from_the_attributes_of_the_selected_fn() {
             NoText,
         ),
         (
+            "below an interpreter line that opens a comment, which the compiler discards with it",
+            "#!/usr/bin/env tool /*\n#[should_panic(expected = \"a text\")]\n// */\n#[test]\nfn t() {}\n",
+            text("a text"),
+        ),
+        (
             "an attribute that a macro reads",
             "#[panics_with(\"a text\")]\n#[test]\nfn t() {}\n",
             NoText,

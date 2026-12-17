@@ -80,22 +80,29 @@ static SHAPE: LazyLock<Regex> = LazyLock::new(|| {
 /// `expected_panic` reads the `fn` item at `item` of the scope text `source`, whose masked code
 /// is `code`: its outer attributes, those of the item's own run of one-line attributes and each
 /// attribute directly above the item's first line, and the inner attributes at the head of its
-/// body. White space and comments between two attributes are passed over, and the run ends at
-/// the interpreter line of a file's head, which the compiler discards. It gives what the one
+/// body. White space and comments between two attributes are passed over. The compiler
+/// discards the interpreter line of a file's head ahead of its lexer, where the reader's mask
+/// reads the line, so a comment or a literal that the line opens runs on through the lines
+/// below in that mask alone. Behind such a line the read masks the text again and blanks the
+/// line, which then holds no attribute and ends the run. It gives what the one
 /// outer attribute that names `should_panic` says, [`ExpectedPanic::NoText`] where none names
 /// it, and [`ExpectedPanic::Unreadable`] where two name it or an inner attribute does.
 pub(super) fn expected_panic(source: &str, code: &str, item: Range<usize>) -> ExpectedPanic {
+    let line = shebang_end(source);
+    let behind = source[..line]
+        .contains('#')
+        .then(|| " ".repeat(line) + &rust_text::code(&source[line..]));
+    let code = behind.as_deref().unwrap_or(code);
     let header = item.start + attribute_run(&code[item.clone()]);
     if body_open(code, header).is_some_and(|open| inner_names(code, open + 1)) {
         return ExpectedPanic::Unreadable;
     }
-    let floor = shebang_end(source).min(header);
     // The header's line can open with the end of a block comment, which the mask blanks. The
     // scan starts at the header's first token, so each gap it reads holds its comments whole.
     let token = code.len() - code[header..].trim_start_matches(blank).len();
-    let mut said = outer_attributes(&source[floor..], &code[floor..], token - floor)
+    let mut said = outer_attributes(source, code, token)
         .into_iter()
-        .filter_map(|span| attribute(source, code, floor + span.start..floor + span.end));
+        .filter_map(|span| attribute(source, code, span));
     match (said.next(), said.next()) {
         (None, _) => ExpectedPanic::NoText,
         (Some(one), None) => one,
