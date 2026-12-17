@@ -41,6 +41,10 @@
 //!   refused; and a rerun, which holds no text, for a role read that failed and for an unwind of the role read,
 //!   of the caller's code ahead of the sequence, of a bring-up's own turn, of the lane's start, of the reading
 //!   behind it or of the duties' build.
+//! - ONE-LINE: [`incarnate`] offers one open line for each open to the writer its caller gave
+//!   ([`Composition::opens`], which states the line's form), directly ahead of the call that tells the caller's
+//!   `opened`, and no other code of the crate writes one. A role that waits opens nothing and is offered no
+//!   line.
 //!
 //! What ends each wait of an incarnation: [`begin`]'s wait for the agent's take polls `now_us` and yields the
 //! thread between readings; a sequence's device steps are timed on [`Device::clock`]; the bring-up and the drains
@@ -52,6 +56,7 @@
 //! caller on one thread passes a clock that advances with its readings, whatever else that clock drives.
 
 use std::cell::Cell;
+use std::fmt;
 use std::num::NonZeroU32;
 use std::sync::atomic::{AtomicBool, Ordering};
 
@@ -63,7 +68,7 @@ use super::fencer::{Connect, Fencer, Release};
 use super::gate::HostGate;
 use super::inputs::{self, Inputs};
 use super::lane::{Lane, Plane};
-use super::link::{Link, Run, Status, StatusCell};
+use super::link::{Incarnation, Link, Run, Status, StatusCell};
 use super::recover::{
     Ended, Reached, Recovery, Role, Sources, Tenure, hand_over, held_status, recover, retried,
     survey,
@@ -76,7 +81,7 @@ use crate::failover::attachments::{ControlPlane, InstanceId};
 use crate::failover::fresh::Refusals;
 use crate::failover::planned::{Deadline, RequestKey};
 use crate::failover::reconcile::StandbyGate;
-use crate::failover::records::{Execution, Host, Reach};
+use crate::failover::records::{Execution, Host, Reach, VolumeId};
 use crate::failover::report::{Phase, RecoveryRefusal, RecoveryStatus};
 use crate::failover::single_reach::{HoldRecords, HoldSource, SingleReachCheck};
 use crate::net::ownership::{ActivatedEpoch, ShardGeneration};
@@ -709,6 +714,29 @@ pub struct Composition<'r, 's, 'a, 'm, 'l, P: Platform, C, T, S: Store, L: Water
     pub record: &'r mut dyn std::io::Write,
     /// Takes the line of a bring-up held on a clock refusal, as [`Handover::sink`] states.
     pub sink: &'r mut dyn std::io::Write,
+    /// Takes the open line, one for each open (ONE-LINE), offered whole with its line feed in one `write` call
+    /// directly ahead of the call of `opened`:
+    ///
+    /// ```text
+    /// open volume=<id> incarnation=<n> opened warm|cold|fresh tenure=<g>.<a>
+    /// open volume=<id> incarnation=<n> refused <cause>
+    /// ```
+    ///
+    /// `<n>` is the incarnation of [`Announce::run`]. `<g>.<a>` is the `(g, a)` the tenure serves at, the pair a
+    /// client's session carries: the shard's generation and the activated epoch of the tenure's attempt, twice
+    /// the attempt counter. `<cause>` is the [`Cause`] as it prints: its first word, the text ahead of the first
+    /// space, is the refusal's code (ONE-CODE of [`cause`](super::cause)), and a wrapped cause and fields follow
+    /// behind a space. A line feed or a carriage return inside a cause's text is written as a space, so an open
+    /// is one line.
+    ///
+    /// The line is offered once and the driver calls no flush: a writer that answers an error or `Interrupted`,
+    /// that takes a part of the line or that unwinds is offered it no second time, the incarnation goes on,
+    /// `opened` is still told, and the result carries the open. A part the writer took stands without its line
+    /// feed, so a reader takes only a line that ends in one. The write runs on the owner's thread, for an
+    /// accepted open with the owner `Live` ahead of its first serving turn: the caller passes a writer that
+    /// never blocks, a pipe its reader drains or a bounded buffer, since a writer that blocks holds the first
+    /// serving turn, the stop read and the caller's stop back for that write.
+    pub opens: &'r mut dyn std::io::Write,
     /// The drain bound of each teardown, in microseconds of the turn clock. A drain ends on it only as that
     /// clock's readings advance.
     pub patience_us: u64,
@@ -733,6 +761,48 @@ impl Opening {
             (false, Role::Fresh) => Self::Fresh(g, a),
             (false, _) => Self::Cold(g, a),
         }
+    }
+}
+
+/// The text every open line begins with. A reader that counts an incarnation's opens counts the lines that
+/// begin with it, so a line of another tag on the same writer is no open.
+pub const OPEN: &str = "open ";
+
+/// One open's line without its line feed, in the form [`Composition::opens`] states. Its fields are private to
+/// this module, so no caller of the driver builds a second line for an open.
+#[derive(Debug, Clone, Copy)]
+struct OpenLine<'o> {
+    volume: VolumeId,
+    incarnation: Incarnation,
+    open: &'o Opening,
+}
+
+impl fmt::Display for OpenLine<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let (volume, incarnation) = (self.volume.as_str(), self.incarnation.get());
+        write!(f, "{OPEN}volume={volume} incarnation={incarnation} ")?;
+        let (temperature, g, a) = match self.open {
+            Opening::Warm(g, a) => ("warm", g, a),
+            Opening::Cold(g, a) => ("cold", g, a),
+            Opening::Fresh(g, a) => ("fresh", g, a),
+            Opening::Refused(cause) => return write!(f, "refused {cause}"),
+        };
+        write!(f, "opened {temperature} tenure={}.{}", g.get(), a.get())
+    }
+}
+
+/// Offers `line` with its line feed to `opens` in one `write` call, with each line feed and carriage return
+/// inside the line written as a space. The writer's answer is dropped here, so its destructor runs inside the
+/// caller's unwind boundary: an error, `Interrupted` or a part taken offers the line no second time, as
+/// `serve`'s recovery line is offered once, where `write_all` would offer it again for as long as the writer
+/// answers `Interrupted`.
+fn written(opens: &mut dyn std::io::Write, line: OpenLine<'_>) {
+    let mut text = line.to_string().replace(['\n', '\r'], " ");
+    text.push('\n');
+    let _ = opens.write(text.as_bytes());
+    #[cfg(test)]
+    if TWICE.get() {
+        let _ = opens.write(text.as_bytes());
     }
 }
 
@@ -814,7 +884,10 @@ pub enum Incarnated<S, L, Z, T> {
 /// lane a builder of the duties that unwound left, on its own or inside the duties as far as they stand.
 /// `opened` takes the open's outcome exactly once for each open, at the point the open ends: an accepted open
 /// behind the duties' build and ahead of the first serving turn, and a refused one ahead of the caller's stop and
-/// of a park. A caller that reports an open reports it from that call, since the result returns only once the
+/// of a park. Directly ahead of that call the driver offers the open's line to [`Composition::opens`]
+/// (ONE-LINE): a caller that prints an open passes its output there and formats nothing, and what the writer
+/// answers, an unwind among it, keeps no report from its call.
+/// A caller that reports an open reports it from that call, since the result returns only once the
 /// process stops serving or leaves its park; it runs on the owner's thread, so its work is bounded and never
 /// blocks, and a caller whose report can block hands the outcome to a buffer or to another thread. `hook` runs on
 /// the owner's thread in each serving turn behind the duties' turn, bounded as [`serve`] states for its duties;
@@ -905,11 +978,24 @@ where
         stop: stopping,
         record,
         sink,
+        opens,
         patience_us,
     } = incarnation;
     let (shard, holder) = (inputs.shard(), *inputs.holder());
     let (cell, run, tries) = (&announce.link.status, announce.run, announce.tries.get());
-    let mut opened = Some(opened);
+    // The offer of the open's line and the caller's report are one call that is taken once, the offer first: no
+    // path offers a line without the report behind it, or either of them twice. The writer is the caller's: its
+    // unwind is dropped as its error is, inside a boundary of its own, so the report still runs.
+    let (volume, numbered) = (holder.volume, run.1);
+    let mut opened = Some(move |open: &Opening| {
+        let line = OpenLine {
+            volume,
+            incarnation: numbered,
+            open,
+        };
+        let _ = contain(|| written(&mut *opens, line));
+        opened(open);
+    });
     let starting = Status::idle(shard, holder.volume, run, Phase::Starting);
     let mut refusal = None;
     // The client stands here for the lane's start, which takes it once its lane stands: a start that fails or
@@ -1336,6 +1422,8 @@ pub(crate) type Planted = Box<dyn FnMut(Point)>;
 #[cfg(test)]
 thread_local! {
     pub(crate) static AT: std::cell::RefCell<Option<Planted>> = const { std::cell::RefCell::new(None) };
+    /// A test build's plant: while set, an open's line is written a second time.
+    pub(crate) static TWICE: Cell<bool> = const { Cell::new(false) };
 }
 
 #[cfg(test)]

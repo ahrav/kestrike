@@ -5,8 +5,8 @@ use std::rc::Rc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use super::{
-    Announce, Begun, Composition, Device, Ending, Fell, Held, Incarnated, Opening, Point, Serving,
-    Stopped, UNANNOUNCED, UNWINDOWED, begin, dutied, incarnate, settle,
+    Announce, Begun, Composition, Device, Ending, Fell, Held, Incarnated, OPEN, OpenLine, Opening,
+    Point, Serving, Stopped, UNANNOUNCED, UNWINDOWED, begin, dutied, incarnate, settle, written,
 };
 use crate::failover::arbiter::Partition;
 use crate::failover::detect::tests::{bounds as watch_bounds, clock};
@@ -48,6 +48,7 @@ use crate::host::serve::{
 use crate::host::{Duties, Exit, HostGate, Refusal, Rerun};
 use crate::net::Owner;
 use crate::net::owner_tests::Mux;
+use crate::net::ownership::{ActivatedEpoch, ShardGeneration};
 use crate::storage::device::connect::ConnectError;
 use crate::storage::device::sim::{Media, SimControl, Unwind};
 use crate::storage::gate_fixture::{
@@ -231,6 +232,20 @@ struct Drive<'d> {
     /// Gives the attachment a physical clock whose one reading is untrusted, so the bring-up holds on a clock
     /// refusal.
     untrusted: bool,
+    /// Plants a second write of the open's line (`incarnation::TWICE`). The harness then leaves the judgment
+    /// by [`one_line`] to the case.
+    twice: bool,
+    /// Makes the open writer refuse every line it is offered, in this way. The harness then leaves the judgment
+    /// by [`one_line`] to the case.
+    opens_refuse: Option<Refusing>,
+}
+
+/// How the harness's open writer refuses a line.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Refusing {
+    /// Answers `BrokenPipe`.
+    Errs,
+    Unwinds,
 }
 
 impl Drive<'_> {
@@ -268,6 +283,8 @@ impl Drive<'_> {
             tries: 1,
             stops_in_park: None,
             untrusted: false,
+            twice: false,
+            opens_refuse: None,
         }
     }
 }
@@ -292,6 +309,10 @@ struct Ran {
     waits: Option<Role>,
     /// What the tenure's record writer and the bring-up's sink took.
     lines: (Vec<u8>, Vec<u8>),
+    /// The bytes the incarnation's open writer took.
+    opens: Vec<u8>,
+    /// For each offer to the open writer, the events that stood at the offer.
+    offered: Vec<usize>,
     /// For each serving turn whose duties returned an exit, the events that stood at the point of that exit.
     duty_ends: Vec<usize>,
 }
@@ -310,12 +331,41 @@ enum Handed {
     Unwound(bool, usize),
 }
 
-/// Clears the hook a case planted for the points inside an incarnation, on return and on unwind.
+/// Clears the hook a case planted for the points inside an incarnation and its plant of a second write of the
+/// open's line, on return and on unwind.
 struct Planted;
 
 impl Drop for Planted {
     fn drop(&mut self) {
         super::AT.with(|at| drop(at.borrow_mut().take()));
+        super::TWICE.set(false);
+    }
+}
+
+/// The open writer of the harness. It keeps the bytes the incarnation offered it and, for each `write` call,
+/// how many events stood at the call, so a case holds an offer to the point its caller was told at. With
+/// `refuses` every call takes nothing and answers `BrokenPipe` or unwinds. The driver calls no flush.
+struct Opens {
+    bytes: Vec<u8>,
+    offered: Vec<usize>,
+    events: Rc<RefCell<Vec<&'static str>>>,
+    refuses: Option<Refusing>,
+}
+
+impl std::io::Write for Opens {
+    fn write(&mut self, line: &[u8]) -> std::io::Result<usize> {
+        self.offered.push(self.events.borrow().len());
+        match self.refuses {
+            Some(Refusing::Errs) => return Err(std::io::ErrorKind::BrokenPipe.into()),
+            Some(Refusing::Unwinds) => std::panic::resume_unwind(Box::new("the writer unwound")),
+            None => {}
+        }
+        self.bytes.extend_from_slice(line);
+        Ok(line.len())
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        panic!("the driver flushed its open writer");
     }
 }
 
@@ -333,7 +383,8 @@ where
 
 /// One incarnation over `world` that publishes to `link`, through [`incarnate`], with the recovery helpers and
 /// the store lane inline. The caller's stop takes a driver as stopped and refuses every other custody. Every
-/// incarnation is held to [`paired`].
+/// incarnation is held to [`paired`], and to [`one_line`] unless its case planted a second write of the open's
+/// line or a writer that refuses.
 fn incarnation(world: &World, link: &Link, drive: Drive<'_>) -> Ran {
     let Drive {
         exit,
@@ -367,6 +418,8 @@ fn incarnation(world: &World, link: &Link, drive: Drive<'_>) -> Ran {
         tries,
         stops_in_park,
         untrusted,
+        twice,
+        opens_refuse,
     } = drive;
     let (disk, control) = world.driver();
     let pair = world.pair();
@@ -392,6 +445,13 @@ fn incarnation(world: &World, link: &Link, drive: Drive<'_>) -> Ran {
     let mut budget = EngineBudget::new(1 << 26);
     let stop = AtomicBool::new(false);
     let (mut record, mut sink) = (Vec::new(), Vec::new());
+    let events = Rc::new(RefCell::new(Vec::new()));
+    let mut opens = Opens {
+        bytes: Vec::new(),
+        offered: Vec::new(),
+        events: Rc::clone(&events),
+        refuses: opens_refuse,
+    };
     let physical = match untrusted {
         true => {
             let (clock, script) = ScriptedClock::with_script();
@@ -454,11 +514,11 @@ fn incarnation(world: &World, link: &Link, drive: Drive<'_>) -> Ran {
         stop: &stop,
         record: &mut record,
         sink: &mut sink,
+        opens: &mut opens,
         patience_us,
     };
     let opened = RefCell::new(None);
     let opening = RefCell::new(Vec::new());
-    let events = Rc::new(RefCell::new(Vec::new()));
     let note = |event| events.borrow_mut().push(event);
     let points = Rc::clone(&events);
     let duty_ends = Rc::new(RefCell::new(Vec::new()));
@@ -477,6 +537,7 @@ fn incarnation(world: &World, link: &Link, drive: Drive<'_>) -> Ran {
         }
     };
     super::AT.with(|at| *at.borrow_mut() = Some(Box::new(planted)));
+    super::TWICE.set(twice);
     let _planted = Planted;
     // A park that outlasts its second period ends at the stop. The driver bounds each call by a status period.
     let (periods, calls) = (Cell::new(0), Cell::new(0_u32));
@@ -651,7 +712,7 @@ fn incarnation(world: &World, link: &Link, drive: Drive<'_>) -> Ran {
             "{events:?}"
         );
     }
-    Ran {
+    let ran = Ran {
         ending,
         opened: opened.into_inner(),
         events,
@@ -662,8 +723,14 @@ fn incarnation(world: &World, link: &Link, drive: Drive<'_>) -> Ran {
         readings,
         waits,
         lines: (record, sink),
+        opens: opens.bytes,
+        offered: opens.offered,
         duty_ends: duty_ends.take(),
+    };
+    if !twice && opens_refuse.is_none() {
+        assert_eq!(one_line(&ran), Ok(()), "{:?}", ran.events);
     }
+    ran
 }
 
 /// Serving periods are checked against the bounds the tenure serves under, the bounds of the incarnation's
@@ -2266,6 +2333,285 @@ fn a_refused_volume_attach_is_a_refused_open_that_keeps_the_attach_error() {
     );
 }
 
+/// What an incarnation's open writer took, as text.
+fn open_text(ran: &Ran) -> &str {
+    std::str::from_utf8(&ran.opens).expect("the open writer holds text")
+}
+
+/// The lines of the open line's tag that an incarnation's open writer took, without their line feeds. A line
+/// of another tag on the same writer is no open line.
+fn open_lines(ran: &Ran) -> Vec<&str> {
+    let tagged = |line: &&str| line.starts_with(OPEN);
+    open_text(ran).lines().filter(tagged).collect()
+}
+
+/// The rule of ONE-LINE over what an incarnation offered its open writer: one line that begins with the open
+/// line's tag for an incarnation that ended, whose open was accepted or refused, and none for a role that
+/// waits; the writer's text ends in a line feed; and each offer stands directly ahead of the caller's report,
+/// so the event that follows it is that report.
+fn one_line(ran: &Ran) -> Result<(), &'static str> {
+    if open_lines(ran).len() != usize::from(ran.ending.is_some()) {
+        return Err("an open wrote another count of open lines than one");
+    }
+    if !(ran.opens.is_empty() || ran.opens.ends_with(b"\n")) {
+        return Err("an open line stands without its line feed");
+    }
+    let reported = |at: &usize| ran.events.get(*at) == Some(&"told");
+    if !ran.offered.iter().all(reported) {
+        return Err("an open line was offered at another point than the caller's report");
+    }
+    Ok(())
+}
+
+/// The warm volume with nobody holding the reservation, so its restart refuses `Unheld`.
+fn unheld() -> World {
+    let mut world = World::warm(false);
+    let registrants = vec![registrant(own(), 1, false), registrant(c_pair(), 2, false)];
+    world.registry = shared_table(registrants);
+    world
+}
+
+/// The open line of a refused restart, word for word: its cause's first word is the restart's check with its
+/// module.
+#[test]
+fn the_open_line_of_a_refused_restart_is_exact() {
+    let ran = incarnation(&unheld(), &Link::default(), Drive::plain());
+    assert_eq!(
+        open_lines(&ran),
+        ["open volume=vol-0123456789abcdef0 incarnation=3 refused restart::Check::Unheld"]
+    );
+}
+
+/// The open line of a connect that returned an attach error which names no driver condition, word for word.
+#[test]
+fn the_open_line_of_an_attach_error_that_names_no_driver_condition_is_exact() {
+    let drive = Drive {
+        refused: Some(SpdkAttachError::Connect),
+        ..Drive::plain()
+    };
+    let ran = incarnation(&World::warm(false), &Link::default(), drive);
+    assert_eq!(
+        open_lines(&ran),
+        ["open volume=vol-0123456789abcdef0 incarnation=3 refused SpdkAttachError::Connect"]
+    );
+}
+
+/// The open line of a refused volume attach, word for word: the storage is closed, so the attach refuses
+/// `Closed`.
+#[test]
+fn the_open_line_of_a_refused_volume_attach_is_exact() {
+    let drive = Drive {
+        closed: true,
+        ..Drive::plain()
+    };
+    let ran = incarnation(&World::warm(false), &Link::default(), drive);
+    assert_eq!(
+        open_lines(&ran),
+        ["open volume=vol-0123456789abcdef0 incarnation=3 refused AttachError::Closed"]
+    );
+}
+
+/// The open line of an accepted cold open, word for word: the restart over a record that names no checkpoint
+/// serves at generation 3 and the activated epoch of attempt 6.
+#[test]
+fn the_open_line_of_an_accepted_cold_open_is_exact() {
+    let world = World::warm(true);
+    let _cleared = incarnation(&world, &Link::default(), Drive::plain());
+    let ran = incarnation(&world, &Link::default(), Drive::plain());
+    let ending = ran
+        .ending
+        .as_ref()
+        .expect("a restart role runs its sequence");
+    assert!(
+        matches!(ending.open, Opening::Cold(..)),
+        "{:?}",
+        ending.open
+    );
+    assert_eq!(
+        open_lines(&ran),
+        ["open volume=vol-0123456789abcdef0 incarnation=3 opened cold tenure=3.12"]
+    );
+}
+
+/// A warm and a fresh open print their temperature and their tenure the same way.
+#[test]
+fn the_open_lines_of_a_warm_and_a_fresh_open_are_exact() {
+    let ran = incarnation(&World::warm(false), &Link::default(), Drive::plain());
+    assert_eq!(
+        open_lines(&ran),
+        ["open volume=vol-0123456789abcdef0 incarnation=3 opened warm tenure=3.10"]
+    );
+    let ran = incarnation(&World::fresh(), &Link::default(), Drive::plain());
+    assert_eq!(
+        open_lines(&ran),
+        ["open volume=vol-0123456789abcdef0 incarnation=3 opened fresh tenure=3.2"]
+    );
+}
+
+/// The line names the run's incarnation ahead of the tenure's generation and activated epoch. The fixtures'
+/// incarnation and generation are both 3, so this line is built from three numbers that differ.
+#[test]
+fn the_open_line_prints_the_incarnation_the_generation_and_the_epoch_each_in_its_place() {
+    let generation = ShardGeneration::new(5).expect("a generation");
+    let epoch = ActivatedEpoch::new(4).expect("an even epoch");
+    let open = Opening::Warm(generation, epoch);
+    let line = OpenLine {
+        volume: inputs().holder().volume,
+        incarnation: crate::host::link::tests::incarnation(6),
+        open: &open,
+    };
+    assert_eq!(
+        line.to_string(),
+        "open volume=vol-0123456789abcdef0 incarnation=7 opened warm tenure=5.4"
+    );
+}
+
+/// Each open is offered exactly one open line, the accepted ones and the refused ones, directly ahead of the
+/// one report its caller gets, and the line is the outcome that report and the result carry. The harness holds
+/// every incarnation of this file to the same rule.
+#[test]
+fn each_open_writes_exactly_one_open_line() {
+    let refused = Drive {
+        refused: Some(SpdkAttachError::Connect),
+        ..Drive::plain()
+    };
+    let closed = Drive {
+        closed: true,
+        ..Drive::plain()
+    };
+    let rows: [(&str, World, Drive<'_>); 6] = [
+        ("warm", World::warm(false), Drive::plain()),
+        ("fresh", World::fresh(), Drive::plain()),
+        ("a refused restart", unheld(), Drive::plain()),
+        ("a refused driver attach", World::warm(false), refused),
+        ("a refused volume attach", World::warm(false), closed),
+        ("a retired role", World::retired(), Drive::plain()),
+    ];
+    let (fixed, numbered) = (inputs(), run(2).1);
+    for (row, world, drive) in rows {
+        let ran = incarnation(&world, &Link::default(), drive);
+        assert_eq!(one_line(&ran), Ok(()), "{row}");
+        let ending = ran.ending.as_ref().expect("the incarnation ended");
+        let line = OpenLine {
+            volume: fixed.holder().volume,
+            incarnation: numbered,
+            open: &ending.open,
+        };
+        assert_eq!(open_lines(&ran), [line.to_string()], "{row}");
+        assert_eq!(ran.opened.as_ref(), Some(&ending.open), "{row}");
+        let told = ran.events.iter().filter(|event| **event == "told");
+        assert_eq!((told.count(), ran.offered.len()), (1, 1), "{row}");
+    }
+}
+
+/// A writer that refuses the open's line, by an error or by an unwind, is offered it once. The tenure serves as
+/// it does over a writer that takes the line, and its caller is still told of the open; so is the caller of a
+/// refused open.
+#[test]
+fn a_writer_that_refuses_the_open_line_is_offered_it_once_and_the_tenure_serves() {
+    for refusing in [Refusing::Errs, Refusing::Unwinds] {
+        let drive = Drive {
+            opens_refuse: Some(refusing),
+            ..Drive::plain()
+        };
+        let ran = incarnation(&World::warm(false), &Link::default(), drive);
+        let ending = ran
+            .ending
+            .as_ref()
+            .expect("a restart role runs its sequence");
+        assert!(
+            matches!(ending.open, Opening::Warm(..)),
+            "{:?}",
+            ending.open
+        );
+        assert_eq!(ran.opened.as_ref(), Some(&ending.open), "{refusing:?}");
+        assert_eq!(
+            (&ran.events[..], &ending.exit),
+            (&["told", "turn", "stop", "lane"][..], &Exit::Stopped),
+            "{refusing:?}"
+        );
+        assert_eq!(
+            (&ran.offered[..], ran.opens.len()),
+            (&[0][..], 0),
+            "{refusing:?}: one offer, ahead of the report, and no byte taken"
+        );
+        let drive = Drive {
+            opens_refuse: Some(refusing),
+            ..Drive::plain()
+        };
+        let ran = incarnation(&unheld(), &Link::default(), drive);
+        let ending = ran
+            .ending
+            .as_ref()
+            .expect("a restart role runs its sequence");
+        assert_eq!(ran.opened.as_ref(), Some(&ending.open), "{refusing:?}");
+        assert_eq!((&ran.offered[..], ran.events[0]), (&[0][..], "told"));
+    }
+}
+
+/// A fault whose text holds a line feed or a carriage return is still one line of the open writer: each is
+/// written as a space.
+#[test]
+fn a_line_feed_inside_a_fault_s_text_is_written_as_a_space() {
+    let open = Opening::Refused(Cause::Exit(Exit::Fault("first\nsecond\rthird".to_owned())));
+    let line = OpenLine {
+        volume: inputs().holder().volume,
+        incarnation: run(2).1,
+        open: &open,
+    };
+    let mut opens = Vec::new();
+    written(&mut opens, line);
+    assert_eq!(
+        std::str::from_utf8(&opens),
+        Ok(
+            "open volume=vol-0123456789abcdef0 incarnation=3 refused Exit::Fault first second third\n"
+        )
+    );
+}
+
+/// Control of [`one_line`]: a planted second write of the open's line fails the count, for an accepted open and
+/// for a refused one; so does an ended incarnation with no line and a waiting role with one; and an offer
+/// that stands at another point than the caller's report fails the rule's last clause.
+#[test]
+fn control_a_planted_second_print_of_the_open_line_fails_the_one_line_rule() {
+    let count = Err("an open wrote another count of open lines than one");
+    let refused = Drive {
+        refused: Some(SpdkAttachError::Connect),
+        ..Drive::plain()
+    };
+    for drive in [Drive::plain(), refused] {
+        let twice = Drive {
+            twice: true,
+            ..drive
+        };
+        let ran = incarnation(&World::warm(false), &Link::default(), twice);
+        assert_eq!(one_line(&ran), count);
+    }
+    let mut ended = incarnation(&World::warm(false), &Link::default(), Drive::plain());
+    let line = std::mem::take(&mut ended.opens);
+    assert_eq!(one_line(&ended), count, "an open with no line");
+    ended.opens = line.clone();
+    ended.offered = vec![1];
+    assert_eq!(
+        one_line(&ended),
+        Err("an open line was offered at another point than the caller's report"),
+        "a line offered behind the report, ahead of the first serving turn"
+    );
+    let world = World::warm(false);
+    rewrite(&world.store, |record| ShardRecord {
+        owner: c_host(),
+        standby: None,
+        ..record
+    });
+    let mut waits = incarnation(&world, &Link::default(), Drive::plain());
+    assert_eq!(
+        (waits.waits, one_line(&waits)),
+        (Some(Role::Unnamed), Ok(()))
+    );
+    waits.opens = line;
+    assert_eq!(one_line(&waits), count, "a role that waits with a line");
+}
+
 /// The serving inputs of a tenure whose capture holds no headroom for a pass, so the duties refuse its policy.
 fn uncaptured() -> Serving {
     let capture = capturing().capture;
@@ -3378,6 +3724,10 @@ fn an_unnamed_role_publishes_starting_reads_its_role_and_returns_that_it_waits()
     let ran = incarnation(&world, &link, Drive::plain());
     assert!(ran.ending.is_none() && ran.opened.is_none());
     assert_eq!(ran.waits, Some(Role::Unnamed));
+    assert!(
+        ran.opens.is_empty() && ran.offered.is_empty(),
+        "a role that waits opens nothing and is offered no open line"
+    );
     let requests = ran.recorder.take();
     assert!(
         matches!(
