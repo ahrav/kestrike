@@ -7168,6 +7168,33 @@ fn an_import_another_file_of_the_module_holds_fails_a_read_of_its_own_module() {
     }
 }
 
+/// The scan reads a module-scope constant or import of `failover_unit.rs`
+/// as a binding in scope at the `RULE_TEXT` read in the included `mod.rs`.
+#[test]
+fn an_includer_under_another_label_holds_a_constant_or_import_beside_the_read() {
+    let shared = (
+        "mod.rs",
+        "mod m { pub const RULE_TEXT: &str = \"decoy\"; } use m::*; pub fn run() -> Failure { Failure::Violation(0, RULE_TEXT) }",
+    );
+    let library = ("lib.rs", "::core::include!(\"mod.rs\");");
+    for (item, failure) in [
+        (
+            "const RULE_TEXT: &str = \"unit\";",
+            "mod.rs:1:84: ambiguous rule constant RULE_TEXT",
+        ),
+        (
+            "use external::RULE_TEXT;",
+            "mod.rs:1:84: cannot resolve imported rule constant RULE_TEXT",
+        ),
+    ] {
+        let unit = format!("::core::include!(\"mod.rs\");\n{item}");
+        assert_ast_refusals(
+            &ast_fixture(&[shared, library, ("failover_unit.rs", &unit)], false).scan(),
+            &[failure],
+        );
+    }
+}
+
 #[test]
 fn a_qualified_helper_use_through_an_alias_of_another_file_of_the_module_fails_the_scan() {
     let free = "fn send(rule: &'static str) { Failure::Violation(0, rule); }";

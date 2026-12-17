@@ -673,8 +673,25 @@ impl Corpus {
             matches!(event, Event::PathImport { name: imported, block: None, .. } if imported == name)
                 && other != file
                 && self.same_root(file, other)
-                && self.group(other, &at.inline) == group
+                && (self.group(other, &at.inline) == group
+                    || self.includes_at(other, &at.inline, file, &site.inline))
         })
+    }
+
+    /// Whether `other` includes `file` so that an item of `other` under the
+    /// inline modules `at` stands in the module of a read of `file` under
+    /// the inline modules `site`.
+    fn includes_at(&self, other: usize, at: &str, file: usize, site: &str) -> bool {
+        let path = &self.files[file].path;
+        self.files[other]
+            .include_modules
+            .iter()
+            .any(|(target, inline)| {
+                target == path
+                    && at
+                        .strip_prefix(inline.as_str())
+                        .is_some_and(|rest| rest == site)
+            })
     }
 
     fn imported(&self, file: usize, site: &Site, name: &str, include_block: bool) -> bool {
@@ -1066,7 +1083,11 @@ impl<'a> Solver<'a> {
                     {
                         guarded.push((other, at));
                     }
-                    if qualified.as_ref().is_none_or(|group| group == &target) {
+                    let includer = own_module
+                        && self
+                            .corpus
+                            .includes_at(other, &at.inline, file, &site.inline);
+                    if qualified.as_ref().is_none_or(|group| group == &target) || includer {
                         // Ancestry binds no name: a bare name reads its own
                         // module's declaration, then a glob import's module,
                         // and ties every other module.
@@ -1081,7 +1102,7 @@ impl<'a> Solver<'a> {
                         };
                         let module = qualified.as_ref().unwrap_or(&group);
                         beside_file |= other != file
-                            && &target == module
+                            && (&target == module || includer)
                             && self.corpus.same_root(file, other);
                         matches.push((
                             rank,
