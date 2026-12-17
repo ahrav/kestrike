@@ -650,6 +650,41 @@ impl Corpus {
             .collect()
     }
 
+    /// Each module-scope `PathImport` that binds a segment of `prefix` past
+    /// the first in the module of the segments before it contributes one
+    /// target: its source with the later segments appended, or `None`
+    /// where the scan cannot place that path.
+    fn module_alias_targets(
+        &self,
+        file: usize,
+        site: &Site,
+        prefix: &[String],
+    ) -> Vec<Option<String>> {
+        let mut targets = Vec::new();
+        for split in 1..prefix.len() {
+            let Some(module) = self.qualify(file, site, &prefix[..split]) else {
+                continue;
+            };
+            for (other, at, event) in self.events() {
+                if let Event::PathImport {
+                    name,
+                    source,
+                    block: None,
+                    ..
+                } = event
+                    && name == &prefix[split]
+                    && self.same_root(file, other)
+                    && self.group(other, &at.inline) == module
+                {
+                    let mut target = source.clone();
+                    target.extend_from_slice(&prefix[split + 1..]);
+                    targets.push(self.qualify(other, at, &target));
+                }
+            }
+        }
+        targets
+    }
+
     fn qualify(&self, file: usize, site: &Site, prefix: &[String]) -> Option<String> {
         let uses_self = prefix == ["Self"];
         let prefix = if uses_self {
@@ -1552,6 +1587,9 @@ impl<'a> Solver<'a> {
                         let ordinary =
                             !matches!(prefix[0].as_str(), "crate" | "self" | "super" | "Self");
                         let aliases = self.corpus.alias_targets(file, site, prefix);
+                        // A module-scope `PathImport` can make `prefix`
+                        // resolve to the helper's namespace.
+                        let module_aliases = self.corpus.module_alias_targets(file, site, prefix);
                         // A qualified use the scan cannot place fails the
                         // scan: a method helper with no namespace, a `Self`
                         // prefix with no impl owner, and a qualified-self
@@ -1561,7 +1599,12 @@ impl<'a> Solver<'a> {
                                 || prefix == ["Self"] && target.is_none()
                                 || matches!(prefix, [root] if root.is_empty())
                                 || prefix.first().is_some_and(|first| first.ends_with("@?")));
-                        if unplaced || namespace.is_some() && aliases.contains(&namespace) {
+                        if unplaced
+                            || namespace.is_some()
+                                && (aliases.contains(&namespace)
+                                    || module_aliases.contains(&namespace))
+                            || in_group && module_aliases.iter().any(Option::is_none)
+                        {
                             let reason = if function.method && call.is_some() {
                                 format!("{last} used as a qualified method call")
                             } else {

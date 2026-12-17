@@ -1144,6 +1144,55 @@ fn a_type_alias_with_generic_arguments_leaves_a_helper_path_through_it_unresolve
     }
 }
 
+/// The scan refuses `module::Alias::helper` when `module` declares a type
+/// alias named `Alias` or imports the helper's type as `Alias`.
+#[test]
+fn a_helper_path_through_a_type_alias_of_another_module_fails_the_scan() {
+    let owner = "struct Checker;\nimpl Checker { fn check(&self, rule: &'static str) { Failure::Violation(0, rule); } fn make(rule: &'static str) { Failure::Violation(0, rule); } }";
+    for (aliases, body, failure) in [
+        (
+            "pub(super) type Alias = super::Checker;",
+            "aliases::Alias::check(&Checker, \"uncataloged\");",
+            "lib.rs:4:16: check used as a qualified method call",
+        ),
+        (
+            "pub(super) type Alias = super::Checker;",
+            "aliases::Alias::make(\"uncataloged\");",
+            "lib.rs:4:16: cannot resolve helper path aliases::Alias::make",
+        ),
+        (
+            "pub(super) type Alias = super::Checker;",
+            "let f = aliases::Alias::check;",
+            "lib.rs:4:24: cannot resolve helper path aliases::Alias::check",
+        ),
+        (
+            "pub(super) type Alias = crate::Checker;",
+            "crate::aliases::Alias::check(&Checker, \"uncataloged\");",
+            "lib.rs:4:16: check used as a qualified method call",
+        ),
+        (
+            "pub(super) use super::Checker as Alias;",
+            "aliases::Alias::check(&Checker, \"uncataloged\");",
+            "lib.rs:4:16: check used as a qualified method call",
+        ),
+        (
+            "pub(super) type Alias = Vec<super::Checker>;",
+            "aliases::Alias::check(&Checker, \"uncataloged\");",
+            "lib.rs:4:16: check used as a qualified method call",
+        ),
+    ] {
+        let root = format!("{owner}\nmod aliases {{ {aliases} }}\npub fn run() {{ {body} }}");
+        assert_ast_refusals(&ast_fixture(&[("lib.rs", &root)], false).scan(), &[failure]);
+    }
+    let other = "pub(super) type Alias = super::Checker;";
+    let root =
+        format!("{owner}\nmod aliases;\npub fn run() {{ aliases::Alias::make(\"uncataloged\"); }}");
+    assert_ast_refusals(
+        &ast_fixture(&[("lib.rs", &root), ("aliases.rs", other)], false).scan(),
+        &["lib.rs:4:16: cannot resolve helper path aliases::Alias::make"],
+    );
+}
+
 #[test]
 fn a_block_import_named_for_a_module_helper_fails_the_scan() {
     let send = "fn send(rule: &str) { Failure::Violation(0, rule); } macro_rules! wrap { ($($t:tt)*) => {}; } mod provider { pub type other = u32; }";
