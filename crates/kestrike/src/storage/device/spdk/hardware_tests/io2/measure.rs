@@ -841,7 +841,7 @@ pub(crate) fn unwound(
     })
 }
 
-/// The relay of the judge for one samples file: hands `samples` to the measure judge with `inputs`, the judge inputs of its caller's arm, and returns the judge's lines of the measures in `names`, each under its target's name with `suffix` added, or what refused the run. `samples` is a whole samples file as the judge takes it: the header and the five phases in the judge's order, each phase its caller does not measure opened and closed with no row, as the capture tenure writes its own. The relay hands the judge the path it is given and checks nothing of it: a caller that records a digest of the samples hands the path of a sealed copy of those bytes, as this module's run does ([`published_sealed`]), and not a file's name in the state directory, which another writer can replace ahead of the judge's read. The capture arm passes its own inputs of a [`Judging`], [`CAPTURED`] and [`SUFFIX`]. `suffix` holds the bytes of the judge's target names alone, lowercase letters, digits and hyphens: another byte is refused ahead of the judge's run, since the suffix goes into each line's quoted target.
+/// The relay of the judge for one samples file: hands `samples` to the measure judge with `inputs`, the judge inputs of its caller's arm, and returns the judge's lines of the measures in `names`, each under its target's name with `suffix` added, or what refused the run. `samples` is a whole samples file as the judge takes it: the header and the five phases in the judge's order, each phase its caller does not measure opened and closed with no row, as the capture tenure writes its own. The relay hands the judge the path it is given and checks nothing of it: a caller that records a digest of the samples hands the path of a sealed copy of those bytes, as this module's run does ([`published_sealed`]), and not a file's name in the state directory, which another writer can replace ahead of the judge's read. The capture arm passes its own inputs of a [`Judging`], with the held form of the sealing lock's directory as their state, [`CAPTURED`] and [`SUFFIX`]. `suffix` holds the bytes of the judge's target names alone, lowercase letters, digits and hyphens: another byte is refused ahead of the judge's run, since the suffix goes into each line's quoted target.
 pub(crate) fn relayed(
     (inputs, tools): (&Inputs, &Tools),
     kind: &str,
@@ -859,7 +859,7 @@ pub(crate) fn relayed(
     judged.map(|lines| renamed(&lines, kind, (names, suffix)))
 }
 
-/// The capture arm's lines of a run whose arm "none" was judged: the three renamed lines of the capture samples' judge run, or what refused them. `None` where the capture arm does not stand or its samples file was not published with a sealed copy. The judge reads `copy`, that sealed copy, and not the file at its name. Past that, and ahead of the judge's run, the state directory's name must still lead to the directory the owner lock `sealing` holds, where the published file stands: a name that leads elsewhere refuses the run, with no targets copy sealed and no judge started. Then the arm's targets copy is sealed, with `seal`.
+/// The capture arm's lines of a run whose arm "none" was judged: the three renamed lines of the capture samples' judge run, or what refused them. `None` where the capture arm does not stand or its samples file was not published with a sealed copy. The judge reads `copy`, that sealed copy, and not the file at its name. Past that, and ahead of the judge's run, the state directory's name must still lead to the directory the owner lock `sealing` holds, where the published file stands: a name that leads elsewhere refuses the run, with no targets copy sealed and no judge started. Then the arm's targets copy is sealed, with `seal`. The judge is handed the arm's inputs with the held form of `sealing`'s directory as their state: the cell's tool runner makes and removes its stage file under the state path it is handed, so the file stands in the locked directory, whatever the name leads to by then.
 fn capture_lines(
     (judging, tools): (&Judging, &Tools),
     kind: &str,
@@ -875,10 +875,10 @@ fn capture_lines(
         Ok(sealed) => sealed,
         Err(unsealed) => return Some(Err(unsealed)),
     };
-    let inputs = &sealed.inputs;
+    let inputs = sealing_inputs(&sealed.inputs, sealing);
     let samples = copy.path();
     Some(relayed(
-        (inputs, tools),
+        (&inputs, tools),
         kind,
         &samples,
         clock,
@@ -1057,7 +1057,7 @@ impl End<'_> {
         self.capture_amended(ended, judging.as_ref(), capture, install_run)
     }
 
-    /// The first half of [`judged`](Self::judged): the cell's own end over the arm "none", with its judge run and that run's checks, and the judge inputs that run made. The inputs are returned wherever that run sealed the arm's copy, also where the judge or a check behind the seal then refused the arm: an end with exit 0 is one whose judge run and checks passed. The judge reads the sealed copy of the arm "none"'s samples, and the record's `samples_sha256` is that copy's own digest, or null where there is none. Of the targets file it seals the arm "none"'s copy alone, ahead of the judge's run. No step of the capture arm stands in it, so a run can publish the capture samples behind it: what that publication and the seal of the capture arm's copy take of the run's time, and a failure of either, are then the capture arm's alone.
+    /// The first half of [`judged`](Self::judged): the cell's own end over the arm "none", with its judge run and that run's checks, and the judge inputs that run made. The inputs are returned wherever that run sealed the arm's copy, also where the judge or a check behind the seal then refused the arm: an end with exit 0 is one whose judge run and checks passed. The judge reads the sealed copy of the arm "none"'s samples, and the record's `samples_sha256` is that copy's own digest, or null where there is none. Of the targets file it seals the arm "none"'s copy alone, ahead of the judge's run. The judge is handed that arm's inputs with the held form of the sealing lock's directory as their state, so the stage file of its run is made and removed in the locked directory, whatever the state directory's name leads to; the checks around the run read the name. No step of the capture arm stands in it, so a run can publish the capture samples behind it: what that publication and the seal of the capture arm's copy take of the run's time, and a failure of either, are then the capture arm's alone.
     pub(super) fn none_judged(
         &self,
         ran: Result<&Ran, String>,
@@ -1082,7 +1082,9 @@ impl End<'_> {
                 let of = judging.insert(Judging::sealed_by(inputs, self.seal)?);
                 binding::state_held(self.sealing, &inputs.state)?;
                 let clock: Clock<'_> = (&mut now, limit_us);
-                let lines = judged((&of.none, tools), self.kind, &copy.path(), clock)?;
+                // The cell's tool runner makes and removes its stage file under the state path it is handed: the held form of the sealing lock's directory keeps that file in the locked directory, and the checks around the run read the name.
+                let held = sealing_inputs(&of.none, self.sealing);
+                let lines = judged((&held, tools), self.kind, &copy.path(), clock)?;
                 binding::state_held(self.sealing, &inputs.state)?;
                 tools.unchanged((&mut now, limit_us))?;
                 Ok(lines)
@@ -1323,9 +1325,13 @@ fn measured(var: &dyn Fn(&str) -> Option<std::ffi::OsString>) -> i32 {
             Ok((binding, tools))
         }) {
         Ok((binding, tools)) => {
-            // The cell stages the tape tool's output in a file it opens by name under the state directory, and that open gets no check of the held directory here: the tool file is one of the kind's frozen inputs.
+            // The cell's tool runner makes and removes the tape tool's stage file under the state path it is handed: the held form of the admitted directory keeps that file in the admitted directory, whatever stands at its name.
+            let staging = Inputs {
+                state: admitted.held(),
+                ..inputs.clone()
+            };
             let tape = taped(
-                (&inputs, tools),
+                (&staging, tools),
                 (&workload.kind, &workload_sha256),
                 (workload.tape_rows(), workload.tape_bytes()),
                 (&mut now, limit_us),

@@ -3089,6 +3089,91 @@ fn the_published_record_states_the_shape_record_a_run_was_given_or_null() {
     assert_eq!((exit, record.get("shape")), (0, Some(&Value::Null)));
 }
 
+/// When another directory takes the state directory's name ahead of the capture judge's run, the judge stages its output in the directory the sealing lock holds. Staging preserves the final directory entries, so the case uses modification times to identify which directory the judge touched. The subsequent path check rejects the capture arm and preserves the arm "none"'s verdict.
+#[test]
+fn a_tool_run_stages_its_output_in_the_held_directory_under_a_state_name_that_leads_elsewhere() {
+    let run = Run::new(None);
+    let (outside, other, park) = (Dir::new(), Dir::new(), Dir::new());
+    let given = inputs(run.state.path(), true);
+    std::fs::write(given.targets.as_ref().unwrap(), TARGETS).unwrap();
+    let lines = outside.path().join("lines");
+    std::fs::write(&lines, NONE_LINES.map(|line| format!("{line}\n")).concat()).unwrap();
+    let inputs = Inputs {
+        top: outside.path().join("top"),
+        ..given
+    };
+    std::fs::write(&inputs.top, format!("#!/bin/sh\ncat {}\n", quoted(&lines))).unwrap();
+
+    let moved = park.path().join("held");
+    let pair = Restored::of(run.state.path(), other.path(), &moved);
+    let locked = std::fs::File::open(run.state.path()).unwrap();
+    let named = std::fs::File::open(other.path()).unwrap();
+    let old = std::time::UNIX_EPOCH + std::time::Duration::from_secs(1_000_000_000);
+    let modified = |dir: &std::fs::File| dir.metadata().unwrap().modified().unwrap();
+    let (seals, before) = (Cell::new(0u32), Cell::new(None));
+    let seal = |copy: &[u8]| {
+        seals.set(seals.get() + 1);
+        if seals.get() == 2 {
+            before.set(Some(entries(run.state.path())));
+            pair.swap();
+            locked.set_modified(old)?;
+            named.set_modified(old)?;
+        }
+        Pinned::of(copy)
+    };
+    let end = End {
+        inputs: &inputs,
+        kind: "made",
+        tools: &run.tools,
+        sealing: Some(&run.sealing),
+        samples: run.copies.0.as_ref(),
+        limit_us: clock_us().unwrap() + 600_000_000,
+        rate: 3,
+        restart_span_s: 120,
+        saturation: None,
+        spans: &[],
+        seal: &seal,
+    };
+    let arm = Some((&run.capture, run.copies.1.as_ref()));
+    let ended = end.judged(Ok(&run.none), arm, Ok("ok".to_owned()), provenance());
+    let swapped = moved.is_dir();
+    let (staged, kept) = (modified(&locked), modified(&named));
+    let made = std::fs::read_dir(run.state.path()).unwrap().count();
+    let after = swapped.then(|| entries(&moved));
+    drop(pair);
+    assert!(
+        swapped && seals.get() == 2,
+        "premise: the capture arm's seal swapped the directories"
+    );
+    assert_eq!(kept, old, "no entry made or removed at the name");
+    assert_eq!(made, 0, "no entry in the directory at the name");
+    assert!(
+        staged > old,
+        "the stage file was made in the locked directory"
+    );
+    assert_eq!(after, before.take(), "and removed there");
+    assert_eq!(
+        ended.record["capture"]["judge"],
+        "the state directory's path names another directory than the locked one"
+    );
+    assert_eq!((ended.exit, &ended.measures), (0, &membered(&NONE_LINES)));
+
+    // The source assertions require `judged` and `relayed` to receive inputs from `sealing_inputs` and `taped` to receive `admitted.held()` as its input state.
+    let source = include_str!("measure.rs");
+    let once = [
+        "let held = sealing_inputs(&of.none, self.sealing);\n                let lines = judged((&held, tools), self.kind, &copy.path(), clock)?;",
+        "let inputs = sealing_inputs(&sealed.inputs, sealing);\n    let samples = copy.path();\n    Some(relayed(\n        (&inputs, tools),",
+        "let staging = Inputs {\n                state: admitted.held(),\n                ..inputs.clone()\n            };\n            let tape = taped(\n                (&staging, tools),",
+        "let judged = judged((inputs, tools), kind, samples, clock);",
+    ];
+    for text in once {
+        assert_eq!(source.matches(text).count(), 1, "{text}");
+    }
+    for (call, count) in [(" judged((", 2), ("= taped(", 1), ("(relayed(", 1)] {
+        assert_eq!(source.matches(call).count(), count, "{call}");
+    }
+}
+
 /// A run whose arm "none" has no verdict prints no line of either arm, and its record still holds the capture arm's member; a run with no capture tenure ends as the cell's run does.
 #[test]
 fn a_run_with_no_verdict_prints_neither_arm_and_keeps_the_capture_record() {
