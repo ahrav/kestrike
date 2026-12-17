@@ -291,7 +291,8 @@ fn selected<'a>(run: &Run<'a>) -> Result<Vec<Rerun<'a>>, Fault> {
 ///
 /// # Errors
 ///
-/// `artifacts` holds no single run directory; a stream is no regular file, stands behind a
+/// `artifacts` is no directory, a link to one among what is none, or holds no single run
+/// directory; a stream is no regular file, stands behind a
 /// link, or holds more than [`STREAM_LIMIT`] bytes or more lines than the first of
 /// [`LINE_BOUNDS`]; or the line that holds the row's text is longer than the second: such a
 /// stream is no output the arm searches and such a line none a detail holds, and the run
@@ -303,6 +304,13 @@ fn stored(
     expect: &str,
 ) -> Result<Option<String>, Fault> {
     let unread = |path: &Path, error: std::io::Error| Fault::system(path, &error);
+    let held = fs::symlink_metadata(artifacts).map_err(|error| unread(artifacts, error))?;
+    if !held.is_dir() {
+        let artifacts = artifacts.display();
+        return Err(refusal(format!(
+            "{artifacts} is no directory, so it holds no run of the reproducer"
+        )));
+    }
     let mut runs = fs::read_dir(artifacts).map_err(|error| unread(artifacts, error))?;
     let (Some(Ok(run)), None) = (runs.next(), runs.next()) else {
         let artifacts = artifacts.display();

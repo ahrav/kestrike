@@ -142,7 +142,9 @@ fn failure(test: &str, message: &str) -> String {
 /// and find the row's text there. A FIFO in a stream's place is refused with no wait for a
 /// writer, and so is a link in the run directory's place. A stream of more lines than the
 /// reader of an expected failure text is handed is refused, and so is a line with the row's
-/// text that is longer than a detail holds.
+/// text that is longer than a detail holds. A standard error past the bound is refused behind
+/// a standard output that holds no such line, and a link in the artifacts directory's own
+/// place is refused, where a listing by path would follow it to a run elsewhere.
 #[test]
 fn a_stream_past_the_bound_or_behind_a_link_is_no_output_the_arm_searches() {
     let scratch = Directory::new("row-streams");
@@ -203,6 +205,19 @@ fn a_stream_past_the_bound_or_behind_a_link_is_no_output_the_arm_searches() {
         reason.contains(&format!("is longer than {longest} bytes")),
         "{reason}"
     );
+    let summary = failure(test, "another text");
+    fs::write(&stdout, summary).expect("a short standard output is written");
+    let long = vec![b'x'; usize::try_from(STREAM_LIMIT).expect("the bound is a size") + 1];
+    fs::write(&stderr, long).expect("a long standard error is written");
+    let reason = refusal("a standard error past the bound behind a short standard output");
+    assert!(reason.contains("it holds more than "), "{reason}");
+    fs::write(&stderr, "").expect("the standard error is emptied");
+    fs::write(&stdout, &rejection).expect("the standard output is written");
+    let elsewhere = scratch.0.join("elsewhere");
+    fs::rename(&artifacts, &elsewhere).expect("the artifacts directory moves");
+    std::os::unix::fs::symlink(&elsewhere, &artifacts).expect("a link takes its place");
+    let reason = refusal("a link in the artifacts directory's place");
+    assert!(reason.contains("is no directory"), "{reason}");
 }
 
 /// The arm reads the supervisor's outcome for a child as one of three: the child ran and is
@@ -340,6 +355,11 @@ fn the_mutant_run_takes_a_library_or_an_integration_test_and_no_other_kind_of_ta
         );
     }
     for (package, target, reason) in [
+        (
+            "replay",
+            "build-script-build",
+            "the target build-script-build of the package replay is a custom-build target: ",
+        ),
         (
             "replay",
             "replay-tool",
