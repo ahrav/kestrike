@@ -565,7 +565,10 @@ fn a_command_arms_first_beside_no_writes_record_and_later_beside_its_own_cycle_s
     for planted in plants.into_iter().chain(altered.iter().map(String::as_str)) {
         std::fs::write(&path, planted).unwrap();
         let refused = arms(&event, dir, own).unwrap_err();
-        assert!(refused.contains("no header"), "{planted:?}: {refused}");
+        // The reason itself: the command's usage text, which ends every refusal of `arms`, holds the
+        // words "no header" too, so those words alone would be true of any refusal.
+        let reason = "opens with no header of the record";
+        assert!(refused.contains(reason), "{planted:?}: {refused}");
         let unarmed = words(None, None);
         assert_eq!(arms(&control, dir, own), Ok(Armed::Nothing), "{planted:?}");
         assert_eq!(arms(&unarmed, dir, own), Ok(Armed::Nothing), "{planted:?}");
