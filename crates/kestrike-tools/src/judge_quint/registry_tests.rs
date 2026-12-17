@@ -483,11 +483,21 @@ fn unequal<'c>(entries: &Value, controls: &'c [Value]) -> Vec<&'c str> {
 #[test]
 fn each_cited_control_entry_is_its_control_text() {
     let obligations = tree_json("verification/obligations.json");
+    let born = tree_json("crates/kestrike-tools/tests/quint_starts/born_in_rust.json");
+    let born = array(get(&born, "families")).iter();
+    let born: Vec<&str> = born.map(|family| text(get(family, "family"))).collect();
+    let runner = crate::quint_check::DISPATCH.cases(&top().join("quint"));
+    let runner = runner.expect("the runner lists its cases");
+    let listed = |name: &str| {
+        let mut own = runner.iter().map(Case::fields);
+        own.any(|f| f.name == name && born.contains(&f.family.as_str()))
+    };
     let cited: BTreeSet<&str> = array(get(&obligations, "records"))
         .iter()
         .filter(|record| text(get(record, "job")) == "quint")
         .flat_map(|record| array(get(record, "controls")))
         .map(|control| text(get(control, "test")))
+        .filter(|name| !listed(name))
         .collect();
     assert!(!cited.is_empty());
     let controls = array(get(&RECORDED, "controls"));
