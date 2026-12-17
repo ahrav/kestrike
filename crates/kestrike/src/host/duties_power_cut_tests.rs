@@ -40,6 +40,9 @@ mod full_volume_tests;
 #[path = "duties_single_reach_tests.rs"]
 mod single_reach_tests;
 
+#[path = "duties_roll_cut_tests.rs"]
+mod roll_cut_tests;
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 enum Mutation {
     Fill(u8, Vec<u8>),
@@ -105,6 +108,11 @@ struct Left {
     /// reservation was refused, `[2]` FILLs of a key the ledger held, and at the last serving turn `[3]` resident
     /// slots, `[4]` retired slots and `[5]` free units.
     pressed: [u64; 6],
+    /// The first rounds at which a tenure under [`ROLL`] read its roll due, its owner draining and its authority
+    /// withdrawn.
+    rolled: [Option<u64>; 3],
+    /// The store writes the tenure's duties had issued when the roll first read due, and at the tenure's end.
+    stores: (Option<u64>, u64),
 }
 
 /// `Press` sets the keys, the length and the flush interval of a tenure whose storage evicts.
@@ -130,6 +138,42 @@ thread_local! {
     /// While set, the full-volume sweeps run over a device one host reaches, of `Attached` reach where the value is
     /// true and of `Instance` reach otherwise.
     static SINGLE: Cell<Option<bool>> = const { Cell::new(None) };
+    /// While set to `(refusals, ceiling)`, a tenure's duties roll at its bound under a capture policy whose time
+    /// ceiling is `ceiling` nanoseconds, the tenure mutates until it exits, and it stops mutating once its suffix
+    /// log refused `refusals` FILL publications and INVALIDATEs.
+    static ROLL: Cell<Option<(u64, u64)>> = const { Cell::new(None) };
+    /// While set to `(nth, commits)`, the tenure's process ends at the duties' `nth` store write, counted from
+    /// zero: behind the write's commit where `commits` holds, and with the write unsent otherwise.
+    static HALT: Cell<Option<(u64, bool)>> = const { Cell::new(None) };
+    /// While set, a rolling tenure whose roll reads due withdraws and exits in the turn of its next acknowledged
+    /// mutation, before that mutation's block seals and with no certify.
+    static ABRUPT: Cell<bool> = const { Cell::new(false) };
+}
+
+/// Runs `body` with [`HALT`] set to `halt`.
+fn halting<R>(halt: (u64, bool), body: impl FnOnce() -> R) -> R {
+    struct Cleared;
+    impl Drop for Cleared {
+        fn drop(&mut self) {
+            HALT.set(None);
+        }
+    }
+    let _cleared = Cleared;
+    HALT.set(Some(halt));
+    body()
+}
+
+/// Runs `body` with [`ROLL`] set to `roll`.
+fn rolling<R>(roll: (u64, u64), body: impl FnOnce() -> R) -> R {
+    struct Cleared;
+    impl Drop for Cleared {
+        fn drop(&mut self) {
+            ROLL.set(None);
+        }
+    }
+    let _cleared = Cleared;
+    ROLL.set(Some(roll));
+    body()
 }
 
 fn pressed<R>(press: Press, body: impl FnOnce() -> R) -> R {
@@ -398,6 +442,13 @@ struct Faulty {
     /// The Publishes still to lose: each write that names another checkpoint than the store's shard record takes an
     /// unknown reply and commits nothing while the count is above zero.
     lost_publishes: u32,
+    /// The writes the handle issued.
+    writes: Rc<Cell<u64>>,
+    /// The process ends at the write whose number, counted from zero, [`HALT`] names: `halted` takes the store's
+    /// records and the media bytes of that instant, behind the write's commit where `HALT` says so and ahead of
+    /// the write otherwise.
+    halted: Rc<RefCell<Option<(Shared, Media)>>>,
+    media: Media,
 }
 
 impl Faulty {
@@ -465,7 +516,20 @@ impl crate::storage::store::Store for Faulty {
             self.lost_publishes -= 1;
             self.inner.schedule(Arm::Timeout { commit: false });
         }
-        self.inner.write(key, write)
+        let nth = self.writes.get();
+        self.writes.set(nth + 1);
+        let halt = HALT
+            .get()
+            .filter(|(at, _)| *at == nth && self.halted.borrow().is_none());
+        let outcome = match halt {
+            Some((_, false)) => crate::storage::store::Outcome::Unknown,
+            Some((_, true)) | None => self.inner.write(key, write),
+        };
+        if halt.is_some() {
+            let taken = (copied_store(&self.inner), copied_media(&self.media));
+            *self.halted.borrow_mut() = Some(taken);
+        }
+        outcome
     }
 
     fn namespace(&self) -> crate::failover::records::Namespace {
@@ -532,14 +596,24 @@ fn tenure(
                 inner: stage.store.clone(),
                 arms: shape.faults.map(Choices::of),
                 lost_publishes: standstill.map_or(0, |(lost, _)| lost),
+                writes: Rc::new(Cell::new(0)),
+                halted: Rc::new(RefCell::new(None)),
+                media: stage.media.clone(),
             };
+            let (writes, halted) = (Rc::clone(&faulty.writes), Rc::clone(&faulty.halted));
+            let stores_due = Cell::new(None::<u64>);
             let stuck = Cell::new((0u64, true));
             let mut bounds = wide();
             if let Some(flush_ns) = PRESS.get().and_then(|press| press.flush_ns) {
                 bounds.limits.flush_ns = flush_ns;
             }
-            let policy = Some(policy_every(1_000_000));
+            let roll = ROLL.get();
+            let policy = Some(policy_every(roll.map_or(1_000_000, |(_, ceiling)| ceiling)));
             let mut duties = step_duties_bounded(&stage, faulty, policy, (STEP_US, bounds));
+            if roll.is_some() {
+                duties = duties.rolling(super::super::roll_tests::deadline());
+            }
+            let phases = Cell::new([None::<u64>; 3]);
             if matches!(acquire, Start::Owner) {
                 duties.records = crate::host::duties::tests::records_for(identity.host);
             }
@@ -575,6 +649,7 @@ fn tenure(
             let own = Cell::new(None::<(u64, u64)>);
             let first_ack = Cell::new(None::<u64>);
             let covers_acked = Cell::new(0);
+            let adopted = RefCell::new(Vec::<[u8; 32]>::new());
             let span = Cell::new((u64::MAX, 0));
             let mut turns = 0;
             let (served, _) = stage.serve_until(
@@ -647,6 +722,8 @@ fn tenure(
                             live: None,
                             pressed: counted.get(),
                             stuck: stuck.get(),
+                            rolled: phases.get(),
+                            stores: (stores_due.get(), writes.get()),
                         });
                         dead.set(true);
                     }
@@ -660,6 +737,58 @@ fn tenure(
                     }
                     let exit = duties.turn(owner, now);
                     turns += 1;
+                    if let Some((kept, image)) = halted.borrow_mut().take() {
+                        kept.0.borrow_mut().unschedule();
+                        let (durable, certified) = floors.get();
+                        *taken.borrow_mut() = Some(Left {
+                            record: stored_record(&kept),
+                            store: kept,
+                            media: image,
+                            image: Vec::new(),
+                            acked: acked.borrow().clone(),
+                            pending: pending.borrow().clone(),
+                            durable,
+                            certified,
+                            waiting: Vec::new(),
+                            landed: Vec::new(),
+                            rounds: span.get().1,
+                            first: span.get().0,
+                            publications: publications.get(),
+                            covers: covers.borrow().clone(),
+                            covers_acked: covers_acked.get(),
+                            table: table_of(&table),
+                            refused: histories.get(),
+                            cut: true,
+                            ended: String::new(),
+                            first_ack: first_ack.get(),
+                            own: own.get(),
+                            live: None,
+                            pressed: counted.get(),
+                            stuck: stuck.get(),
+                            rolled: phases.get(),
+                            stores: (stores_due.get(), writes.get()),
+                        });
+                        dead.set(true);
+                        return None;
+                    }
+                    if roll.is_some() {
+                        if stores_due.get().is_none() && duties.roll_due() {
+                            stores_due.set(Some(writes.get()));
+                        }
+                        let round = span.get().1;
+                        let mut seen = phases.get();
+                        let reads = [
+                            duties.roll_due(),
+                            owner.draining().is_some(),
+                            owner.authority_report().state != State::Serving,
+                        ];
+                        for (first, read) in seen.iter_mut().zip(reads) {
+                            if first.is_none() && read {
+                                *first = Some(round);
+                            }
+                        }
+                        phases.set(seen);
+                    }
                     if turns > CYCLE_TURNS {
                         let log = storage.with_suffix(|log| {
                             (log.idle(), log.head(), log.durable(), log.capacity())
@@ -669,7 +798,7 @@ fn tenure(
                             pass.chars().take(60).collect::<String>()
                         });
                         failure.replace(Some(format!(
-                            "the tenure stalled past {CYCLE_TURNS} turns at {mutations} mutations: {}; publications {} History {} counts {:?} log {log:?} open {:?} pass {pass:?} unsettled {} writing {} stepping {} viewed {} read {:?} authority {:?}",
+                            "the tenure stalled past {CYCLE_TURNS} turns at {mutations} mutations: {}; publications {} History {} counts {:?} log {log:?} open {:?} pass {pass:?} unsettled {} writing {} stepping {} viewed {} read {:?} authority {:?} draining {:?} roll due {}",
                             last.borrow(),
                             published(&duties),
                             histories.get(),
@@ -681,6 +810,8 @@ fn tenure(
                             duties.viewed_tenure,
                             duties.read.as_ref().map(|read| (read.value().attempts, read.value().checkpoint.is_some(), read.value().ancestry.as_slice().len())),
                             owner.authority_report().state,
+                            owner.draining(),
+                            duties.roll_due(),
                         )));
                     }
                     set_clock(storage, &[Some(nanos(now))]);
@@ -696,8 +827,21 @@ fn tenure(
                             _ => stuck.get().1,
                         },
                     ));
-                    if owner.held_invalidations() == 0 {
-                        covers_acked.set(covers.borrow().len());
+                    // A drain of the mutations drops each held INVALIDATE unacknowledged, so a rolling tenure counts the
+                    // entries its duties adopted as acknowledged.
+                    match roll {
+                        Some(_) => {
+                            let mut adopted = adopted.borrow_mut();
+                            adopted.extend(duties.acknowledged().iter().map(|entry| entry.0));
+                            let covers = covers.borrow();
+                            let acknowledged =
+                                (covers.iter()).take_while(|n| adopted.contains(&object_key(**n)));
+                            covers_acked.set(acknowledged.count());
+                        }
+                        None if owner.held_invalidations() == 0 => {
+                            covers_acked.set(covers.borrow().len());
+                        }
+                        None => {}
                     }
                     let position = storage.with_suffix(|log| (log.idle(), log.durable()));
                     let record = stored_record(&store);
@@ -727,6 +871,13 @@ fn tenure(
                     };
                     let mutating = mutating
                         && !standstill.is_some_and(|(_, refusals)| histories.get() >= refusals);
+                    let mutating = match roll {
+                        Some((refusals, _)) => histories.get() < refusals,
+                        None => mutating,
+                    };
+                    let leaving = roll.is_some()
+                        && (owner.draining().is_some()
+                            || owner.authority_report().state != State::Serving);
                     if let (Some(_), Some(ledger)) =
                         (press, storage.pool_report().and_then(|report| report.ledger))
                     {
@@ -741,6 +892,7 @@ fn tenure(
                         counts[at] += 1;
                         counted.set(counts);
                     };
+                    let before = acked.borrow().len();
                     if mutating {
                         if target.is_none() {
                             let n = keys[choices.next(keys.len() as u64) as usize];
@@ -793,7 +945,7 @@ fn tenure(
                                     Err(InvalidateError::History) => histories.set(histories.get() + 1),
                                     Err(InvalidateError::Contended) => {}
                                     Err(InvalidateError::Closed | InvalidateError::Withdrawn)
-                                        if shape.faults.is_some() => {}
+                                        if shape.faults.is_some() || leaving => {}
                                     Err(other) => {
                                         failure.replace(Some(format!(
                                             "object {n}: the INVALIDATE refused {other:?}"
@@ -830,7 +982,9 @@ fn tenure(
                                         }
                                         target = None;
                                     }
-                                    Some(Err(FillPublishError::Closed)) if shape.faults.is_some() => {
+                                    Some(Err(FillPublishError::Closed))
+                                        if shape.faults.is_some() || leaving =>
+                                    {
                                         target = None;
                                     }
                                     Some(Err(other)) => {
@@ -846,6 +1000,10 @@ fn tenure(
                     if first_ack.get().is_none() && !acked.borrow().is_empty() {
                         first_ack.set(Some(turns));
                     }
+                    if ABRUPT.get() && duties.roll_due() && acked.borrow().len() != before {
+                        owner.authority_event(Event::Withdraw(Cause::Planned), now);
+                        return Some(Exit::Rerun(crate::host::Rerun::Planned));
+                    }
                     let idle = storage.with_suffix(|log| log.idle()).unwrap_or(false);
                     ended.set(!mutating && idle && !probing.get());
                     exit
@@ -857,7 +1015,8 @@ fn tenure(
             if dead.get() {
                 return Ok(None);
             }
-            if served.exit != Exit::Stopped && shape.faults.is_none() {
+            let planned = roll.is_some() && served.exit == Exit::Rerun(crate::host::Rerun::Planned);
+            if served.exit != Exit::Stopped && shape.faults.is_none() && !planned {
                 return Err(format!("the tenure ended {:?}", served.exit));
             }
             stage.store.0.borrow_mut().unschedule();
@@ -887,6 +1046,8 @@ fn tenure(
                 live: probed.get().then(|| live.take()),
                 pressed: counted.get(),
                 stuck: stuck.get(),
+                rolled: phases.get(),
+                stores: (stores_due.get(), writes.get()),
             }))
         };
         match (acquire, shape.wide()) {

@@ -21,7 +21,7 @@ pub(super) fn single_store(reach: Reach) -> Shared {
     )
 }
 
-fn blank() -> Media {
+pub(super) fn blank() -> Media {
     crate::storage::device::sim::media(crate::storage::volume_fixture::MEDIA)
 }
 
@@ -87,7 +87,7 @@ fn label_of(store: &Shared) -> &'static str {
     }
 }
 
-fn shown(served: &BTreeMap<u8, Got>) -> usize {
+pub(super) fn shown(served: &BTreeMap<u8, Got>) -> usize {
     (served.values())
         .filter(|got| **got != Got::Missing)
         .count()
@@ -298,7 +298,7 @@ pub(super) fn sweep_stops(
     }
 }
 
-fn held_of(served: &BTreeMap<u8, Got>) -> Held {
+pub(super) fn held_of(served: &BTreeMap<u8, Got>) -> Held {
     (served.iter())
         .filter_map(|(n, got)| match got {
             Got::Bytes(bytes) => Some((*n, bytes.clone())),
@@ -411,7 +411,11 @@ pub(super) fn sweep_starts(
     }
 }
 
-fn enrolled(seed: u64, prior: usize, reach: Reach) -> Result<((Shared, Media), Held), String> {
+pub(super) fn enrolled(
+    seed: u64,
+    prior: usize,
+    reach: Reach,
+) -> Result<((Shared, Media), Held), String> {
     let mut choices = Choices::of(seed);
     let mut fills = 0;
     let mut held = Held::new();
@@ -799,7 +803,7 @@ fn a_single_reach_owner_enrolls_serves_stops_and_restarts_warm() {
     );
 }
 
-fn standing<R>(lost: u32, refusals: u64, body: impl FnOnce() -> R) -> R {
+pub(super) fn standing<R>(lost: u32, refusals: u64, body: impl FnOnce() -> R) -> R {
     struct Cleared;
     impl Drop for Cleared {
         fn drop(&mut self) {
@@ -888,7 +892,7 @@ fn ends() -> BTreeMap<String, u64> {
     STATS.with(|stats| std::mem::take(&mut *stats.borrow_mut()))
 }
 
-fn sealing(sealed: bool) -> Option<crate::storage::volume_fixture::OneBlock> {
+pub(super) fn sealing(sealed: bool) -> Option<crate::storage::volume_fixture::OneBlock> {
     sealed.then(|| {
         crate::storage::volume_fixture::OneBlock::hold(crate::storage::device::BlockWrite::Sealed)
     })
