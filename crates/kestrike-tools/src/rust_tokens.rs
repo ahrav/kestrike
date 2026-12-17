@@ -796,7 +796,8 @@ fn continued(bytes: &[u8], copy: &mut Option<Vec<u8>>) {
     }
 }
 
-fn is_white(c: char) -> bool {
+/// `is_white` is true for a character the lexer reads as white space between two tokens.
+pub(crate) fn is_white(c: char) -> bool {
     matches!(
         c,
         '\t' | '\n'
