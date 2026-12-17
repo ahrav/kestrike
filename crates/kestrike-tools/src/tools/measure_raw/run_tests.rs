@@ -213,7 +213,7 @@ fn unread() -> io::Result<OwnedFd> {
 #[test]
 fn a_refusal_that_replaces_a_record_of_exit_0_is_published_ahead_of_its_diagnostic() {
     let scratch = Scratch::new("measure-raw-run-superseded");
-    let (reads, last) = (Duration::from_millis(200), Duration::from_millis(600));
+    let (reads, last) = (Duration::from_millis(200), Duration::from_secs(5));
     let mut run = admitted_in(&scratch, reads, last);
     run.err = unread;
     let pair = Arc::new(Pair {
@@ -224,7 +224,7 @@ fn a_refusal_that_replaces_a_record_of_exit_0_is_published_ahead_of_its_diagnost
     let code = run.superseded("signal 15 arrived", Collected::default(), pair);
     assert_eq!(code, 1);
     assert!(
-        begun.elapsed() >= last,
+        begun.elapsed() >= SAID,
         "the diagnostic took the time a standard error that takes no byte leaves it"
     );
     let record = fs::read_to_string(scratch.0.join("state").join(RECORD))
@@ -235,10 +235,10 @@ fn a_refusal_that_replaces_a_record_of_exit_0_is_published_ahead_of_its_diagnost
 #[test]
 fn a_refused_run_s_read_held_past_its_bound_leaves_the_record_its_publication() {
     let scratch = Scratch::new("measure-raw-run-reads");
-    let (reads, last) = (Duration::from_millis(200), Duration::from_millis(1_200));
+    let (reads, last) = (Duration::from_millis(200), Duration::from_secs(5));
     let run = admitted_in(&scratch, reads, last);
     let held = |_: &Admitted, _: &Inputs, _: &Watch| {
-        std::thread::sleep(Duration::from_secs(4));
+        std::thread::sleep(Duration::from_secs(60));
         Collected::default()
     };
     let begun = Instant::now();

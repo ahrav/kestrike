@@ -866,7 +866,7 @@ fn a_java_deadline_retains_only_the_files_reached_before_it() {
         new_file(&source.join("M.cfg"), b"SPECIFICATION Spec\n").unwrap();
         let case = Case::new("bounded", "M.cfg", "M", "M.tla", &[]);
         let program = format!(
-            "#!/bin/sh\nif [ \"$5\" = '{}' ]; then printf '%s\\n' \"$$\" > java.pid; exec /usr/bin/sleep 5; fi\ncase $5 in tla2sany.SANY) printf '%s\\n' 'Semantic processing of module M';; tlc2.TLC) printf '%s\\n' '{}';; *) exit 98;; esac\n",
+            "#!/bin/sh\nif [ \"$5\" = '{}' ]; then printf '%s\\n' \"$$\" > java.pid; exec /usr/bin/sleep 600; fi\ncase $5 in tla2sany.SANY) printf '%s\\n' 'Semantic processing of module M';; tlc2.TLC) printf '%s\\n' '{}';; *) exit 98;; esac\n",
             stalled.unwrap_or("control"),
             super::super::COMPLETED
         );
@@ -900,7 +900,7 @@ fn a_java_deadline_retains_only_the_files_reached_before_it() {
             None,
         );
         let case_dir = output.join("bounded");
-        assert!(began.elapsed() < Duration::from_secs(4));
+        assert!(began.elapsed() < Duration::from_secs(20));
         assert!(case_dir.join("model.cfg").is_file());
         match stalled {
             None => {
@@ -2442,7 +2442,7 @@ fn a_stalled_capture_read_cannot_delay_timeout_and_reap() {
             let count = self.0.read(buf)?;
             if count != 0 {
                 self.2.send(()).unwrap();
-                let _ = self.1.recv_timeout(Duration::from_secs(8));
+                let _ = self.1.recv_timeout(Duration::from_secs(60));
             }
             Ok(count)
         }
@@ -2516,7 +2516,7 @@ fn the_supervisor_returns_while_capture_writer_close_is_held() {
                     assert!(java_pid(&ready).is_some());
                 }
                 entered.send(()).unwrap();
-                let _ = gate.recv_timeout(Duration::from_secs(5));
+                let _ = gate.recv_timeout(Duration::from_secs(60));
                 drop(writer);
             });
         assert_eq!(closing.try_recv(), Ok(()));

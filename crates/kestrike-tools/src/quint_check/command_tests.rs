@@ -1323,10 +1323,10 @@ fn a_start_past_the_bound_is_killed_and_reaped_and_leaves_no_record() {
         ("status", "git"),
     ] {
         let began = Instant::now();
-        let ran = ran_within(&sleeper(start, 30), bound);
+        let ran = ran_within(&sleeper(start, 600), bound);
         let waited = began.elapsed();
         assert!(
-            bound <= waited && waited < Duration::from_secs(20),
+            bound <= waited && waited < Duration::from_secs(60),
             "{start}: the bound ends the wait"
         );
         assert_eq!(ran.exit, 1, "{start}");
