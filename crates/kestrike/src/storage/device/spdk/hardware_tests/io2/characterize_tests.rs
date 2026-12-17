@@ -67,8 +67,24 @@ fn same_node() -> Result<u64, String> {
 /// The entry of the state directory that holds the run's mark of an unproven stop, by the name the cell's probe reads it under.
 const MARK: &str = "cell-unstopped";
 
-/// What `RECORD` states under `fio_left` where the runner ended its capture of `fio-run` in an error: the writer alone.
-const LEFT: &str = "the runner ended its capture of fio-run in an error: its kill of the tools program is an attempt and ends no fio, so fio-run and every fio it started can still write the volume; unstopped states the run's mark";
+/// A late-start refusal yields `Writer::Ended`. `RECORD` uses `fio_left` for all other `fio-run` runner errors, including pre-spawn failures, because the error does not establish whether `fio` can still write the volume.
+const LEFT: &str = "the runner ended in an error at fio-run that cannot be told from one behind a start: if fio-run started, it and every fio it started can still write the volume; unstopped states the mark";
+
+const STANDS: &str = "the end of fio-run is unproven: the entry cell-unstopped stands in the state directory, and under it every command of the kind and of the cell that is given this state directory and binds the volume is refused in this boot, in the cell's words on an unproven stop";
+
+const UNREAD: &str = "; a command given another state directory, another host the volume is attached to, and the cell's fill and check read no mark, so the operator keeps them off the volume by hand, from ahead of the run until fio-run and every fio process it started have exited and no process holds the node; ";
+
+fn own_note() -> String {
+    format!(
+        "{STANDS}, though no driver was stopped{UNREAD}a reboot of the host lifts the mark, or the operator's removal of the entry once they have exited and no process holds the node"
+    )
+}
+
+fn unowned_note() -> String {
+    format!(
+        "{STANDS}{UNREAD}the entry holds this boot's id and is not read as the file this run lodged there, so its writer is unknown: it can be the mark of a driver's stop that was not proven, and a reboot of the host alone lifts it"
+    )
+}
 
 /// The tools' golden workload file, whose recorded fio output [`OUTPUT_RECORDED`] is.
 const WORKLOAD_GOLDEN: &str =
@@ -1042,7 +1058,7 @@ fn ended_stalled(inputs: &Inputs, (arm, starts): (&str, usize)) -> Ended {
     ended
 }
 
-/// Where the runner ends its capture of `fio-run` in an error, here at a limit that passes while the tool still runs, the run ends with exit 1, the run's mark stays in the state directory with the boot's id, and `RECORD` states both, each in its own member: `fio_left` the writer alone, that the runner's kill ends no fio, and `unstopped` the mark, that it stands, what is refused under it among the commands given this state directory, what reads no mark, and what lifts it. The runner's error in the judge's run states no fio left running and leaves no mark, since the runner read the exit of `fio-run` as 0 ahead of it.
+/// Where the runner ends its capture of `fio-run` in an error, here at a limit that passes while the tool still runs, the run ends with exit 1, the run's mark stays in the state directory with the boot's id, and `RECORD` states both, each in its own member: `fio_left` the writer alone, that `fio-run` and every fio it started can still write the volume if `fio-run` started, and `unstopped` the mark, that it stands, what is refused under it among the commands given this state directory, what reads no mark, and what lifts it. The runner's error in the judge's run states no fio left running and leaves no mark, since the runner read the exit of `fio-run` as 0 ahead of it.
 #[test]
 fn a_runner_s_error_in_fio_run_states_that_fio_may_be_left_running() {
     let state = Dir::new();
@@ -1055,11 +1071,9 @@ fn a_runner_s_error_in_fio_run_states_that_fio_may_be_left_running() {
         cut, "cell-raw: unfinished at the limit",
         "the runner stopped a tool that still ran"
     );
-    let mark = "the entry cell-unstopped stands in the state directory, and under it every command of the kind and of the cell that is given this state directory and binds the volume is refused in this boot, in the cell's words on an unproven stop, though no driver was stopped; a command given another state directory, another host the volume is attached to, and the cell's fill and check read no mark, so the operator keeps them off the volume by hand, from ahead of the run until fio-run and every fio process it started have exited and no process holds the node; a reboot of the host lifts the mark, or the operator's removal of the entry once they have exited and no process holds the node";
     assert_eq!(record["fio_left"], json!(LEFT));
     assert!(!LEFT.contains("stands"), "the writer's note states no mark");
-    let unstopped = format!("the end of fio-run is unproven: {mark}");
-    assert_eq!(record["unstopped"], json!(unstopped));
+    assert_eq!(record["unstopped"], json!(own_note()));
     assert!(record["limit"].is_string(), "{record}");
     assert_eq!(words(state.path()).len(), 1, "no judge behind it");
     let kept = std::fs::read_to_string(state.path().join(MARK)).unwrap();
@@ -1567,6 +1581,111 @@ fn a_mark_replaced_during_the_run_is_not_removed_and_ends_the_run_with_exit_1() 
     assert_eq!(ended.record["cut"], json!(unremoved));
     assert_eq!(ended.record["raw"]["lines"], json!(raw_lines()));
     assert_eq!(std::fs::read_to_string(&mark).unwrap(), BOOT);
+}
+
+/// After an unproven stop, file identity determines removal advice. If the mark's device and inode match the run's file, `unstopped` permits operator removal after `fio-run` and its `fio` processes have exited and all processes have released the node. A replacement mark with the same boot id blocks the next bind until reboot.
+#[test]
+fn a_mark_of_this_boot_that_replaced_the_run_s_at_an_unproven_end_gets_no_removal_advice() {
+    use std::os::unix::fs::MetadataExt;
+    let file = |path: &Path| {
+        let meta = std::fs::symlink_metadata(path).expect("an entry");
+        (meta.dev(), meta.ino())
+    };
+    let unstopped_of = |replaced: bool| {
+        let state = Dir::new();
+        let inputs = characterizing(state.path());
+        let exits = StandIn {
+            statuses: (1, 0),
+            ..StandIn::whole()
+        };
+        let fio = exits.written(&inputs);
+        let at = |name: &str| state.path().join(name);
+        let (mark, aside, other) = (at(MARK), at("aside"), at("other"));
+        std::fs::write(&other, BOOT).unwrap();
+        if replaced {
+            let replace = format!(
+                "  fio-run)\n    mv {} {}; ln {} {}",
+                quoted(&mark),
+                quoted(&aside),
+                quoted(&other),
+                quoted(&mark)
+            );
+            let script = std::fs::read_to_string(&inputs.top).unwrap();
+            let replacing = script.replacen("  fio-run)", &replace, 1);
+            assert_ne!(replacing, script);
+            std::fs::write(&inputs.top, replacing).unwrap();
+        }
+        let limit_us = clock_us().unwrap() + 600_000_000;
+        let (tools, digest) = (tools(), fio_sha256());
+        let run = raw(&inputs, &tools, (&fio, &digest), limit_us);
+        let ended = run
+            .marked(&stated(), &mut clock_us, &loaded)
+            .expect("the mark");
+        assert_eq!((ended.exit, ended.measures.len()), (1, 0));
+        assert_eq!(ended.record["cut"], "measure-judge fio-run exited 1");
+        assert_eq!(ended.record["fio_left"], Value::Null);
+        assert_eq!(words(state.path()).len(), 1, "no judge behind it");
+        assert_eq!(std::fs::read_to_string(&mark).unwrap(), BOOT);
+        assert_eq!(
+            file(&mark) == file(&other),
+            replaced,
+            "the entry at the mark's name stays as the run's end found it"
+        );
+        if replaced {
+            assert_eq!(std::fs::read_to_string(&aside).unwrap(), BOOT);
+            assert_ne!(file(&mark), file(&aside), "two files of one boot id");
+        }
+        let again = run.marked(&stated(), &mut clock_us, &loaded);
+        assert_eq!(
+            again.err().as_deref(),
+            Some(
+                "KESTRIKE_CELL_DEVICE: a driver's stop was unproven in this boot: reboot the host before the next bind"
+            )
+        );
+        assert_eq!(words(state.path()).len(), 1, "no tool started");
+        assert_eq!(file(&mark) == file(&other), replaced);
+        ended.record["unstopped"].clone()
+    };
+    let unowned = unstopped_of(true);
+    let stated = unowned.as_str().expect("a mark that stays");
+    assert!(
+        !stated.contains("removal"),
+        "RECORD offers the removal of an entry that the run did not lodge: {stated}"
+    );
+    assert!(
+        stated.ends_with("a reboot of the host alone lifts it"),
+        "{stated}"
+    );
+    assert_eq!(unowned, json!(unowned_note()));
+    assert_eq!(unstopped_of(false), json!(own_note()));
+    assert!(own_note().contains("or the operator's removal of the entry"));
+}
+
+/// If an existing stage entry prevents the runner from spawning `fio-run`, the run retains the mark and `fio_left` warns that a writer may remain.
+#[test]
+fn a_runner_s_error_ahead_of_the_spawn_keeps_the_mark_and_states_a_writer_that_can_be_left() {
+    let state = Dir::new();
+    let inputs = characterizing(state.path());
+    let fio = StandIn::whole().written(&inputs);
+    let now = clock_us().unwrap();
+    let stage = format!(".cell-raw.{}.{now}.out", std::process::id());
+    std::fs::write(state.path().join(stage), b"").unwrap();
+    let (tools, digest) = (tools(), fio_sha256());
+    let run = raw(&inputs, &tools, (&fio, &digest), now + 600_000_000);
+    let ended = run
+        .marked(&stated(), &mut || Some(now), &loaded)
+        .expect("the mark");
+    assert_eq!((ended.exit, ended.measures.len()), (1, 0));
+    assert_eq!(ended.record["cut"], "cell-raw: AlreadyExists");
+    assert_eq!(words(state.path()).len(), 0, "no tool started");
+    assert_eq!(ended.record["fio_left"], json!(LEFT));
+    assert!(
+        !LEFT.contains("kill") && !LEFT.contains("capture"),
+        "the writer's note states a kill or a capture: {LEFT}"
+    );
+    assert_eq!(ended.record["unstopped"], json!(own_note()));
+    let kept = std::fs::read_to_string(state.path().join(MARK)).unwrap();
+    assert_eq!(kept, BOOT, "the mark stays with the boot's id");
 }
 
 /// The runner reads the clock itself ahead of its start. A limit that passes between this case's reading and the runner's is the runner's refusal of a late start, with no tool started: the run states no fio left running, and its mark leaves.

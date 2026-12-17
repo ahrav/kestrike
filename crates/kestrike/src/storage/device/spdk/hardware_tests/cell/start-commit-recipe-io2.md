@@ -174,13 +174,18 @@ printf '%q sha256 %s codegen-units=1 %s\n' "$copy" "$digest" "$(rustc --version)
 - The copy is the executable a measured run of the baseline starts, by the ignored case
   `storage::device::spdk::hardware_tests::io2::measure::measure`. The cases `characterize` and `judged` of
   the module are in the same executable. A characterization at whose end the stop of `fio-run` is unproven,
-  which is where the runner ended its capture of `fio-run` in an error or read its exit as other than 0,
+  which is where the runner read its exit as other than 0 or ended in an error other than its refusal of a
+  late start, an error ahead of its spawn of `fio-run` included,
   keeps its lock until the entry `cell-unstopped` stands in the state directory, and leaves the entry. Under
   it every command that is given that state directory and binds the volume is refused in that boot; a
   command given another state directory, another host the volume is attached to, and the cell's `fill` and
   `check` read no mark, so the operator keeps them off the volume by hand, from ahead of the run until
   `fio-run` and every fio process it started have exited and no process holds the node. A reboot of the
-  host lifts the entry, or the operator's removal of it once they have exited and no process holds the node.
+  host lifts the entry. The entry holds a boot's id and no word of its writer: one that a measure run's
+  tenure left behind a driver's stop that was not proven is lifted by a reboot alone. The operator removes
+  it only where a characterization's `RECORD` offers its removal under `unstopped`, which it does where
+  that run read the entry as the file it lodged, once `fio-run` and every fio process it started have
+  exited and no process holds the node.
 - The block copies the executable once, to a fresh name in `into` that opens with `.measure-io2.`, and sets
   that staged file's mode to 0755 itself, whatever the caller's mask. It lists the cases, runs the probe
   and takes the digest on the staged file, and publishes it as a hard link under the copy's name. The link
