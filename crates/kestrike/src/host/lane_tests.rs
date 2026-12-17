@@ -250,6 +250,7 @@ fn started_on<R>(
 ) -> R {
     let storage: Storage<TestPlatform> = storage(1);
     storage.set_attached_pair((shard(), SESSION)).unwrap();
+    storage.set_attached_layout(layout()).unwrap();
     storage
         .set_block_write(crate::storage::device::BlockWrite::Atomic)
         .unwrap();

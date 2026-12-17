@@ -2104,6 +2104,76 @@ fn the_gated_command_hands_its_owner_the_exercise_s_seed_and_key_count() {
     }
 }
 
+/// The child process bounds the lifetime of each retained `(env, arena)` pair.
+#[test]
+fn the_gated_owner_s_stop_finishes_an_idle_rig_s_pair_behind_a_proven_stop_and_keeps_every_other_pair()
+ {
+    let source = include_str!("commands.rs");
+    let body = &source[source.find("\nfn tenure(").unwrap()..];
+    let body = &body[..body.find("\n}\n").unwrap()];
+    let stop = concat!(
+        "    let idle = rig.idle();\n",
+        "    drop(rig);\n",
+        "    drop(guard);\n",
+        "    let stopped = tenure_stopped_by(idle, &tenured.stopped, (env, arena), |(env, arena)| {\n",
+        "        finish(env, arena)\n",
+        "    });\n",
+    );
+    assert_eq!(body.matches(stop).count(), 1, "{body}");
+    for (call, count) in [("finish(", 1), ("tenure_stopped_by(", 1), ("forget(", 0)] {
+        assert_eq!(body.matches(call).count(), count, "{call}");
+    }
+    crate::exact_child::run(
+        "storage::device::spdk::hardware_tests::gated::commands_tests::the_gated_owner_s_stop_finishes_an_idle_rig_s_pair_behind_a_proven_stop_and_keeps_every_other_pair",
+        Duration::from_secs(60),
+        every_stop_row_of_the_gated_owner,
+    );
+}
+
+fn every_stop_row_of_the_gated_owner() {
+    use super::commands::tenure_stopped_by;
+    use crate::storage::test_platform::Op::Unmap;
+    let unfinished = || Stopped::Unfinished("the serving turn".to_owned());
+    let unproven = || Stopped::Unproven("rig-unstopped".to_owned());
+    let kept = || Stopped::Unproven("a driver's stop is unproven".to_owned());
+    let held = || Err("the arena stayed held".to_owned());
+    let unreleased = || Stopped::Unfinished("the arena stayed held".to_owned());
+    let rows = [
+        (true, Stopped::Clean, Ok(()), Stopped::Clean, 1),
+        (true, unfinished(), Ok(()), unfinished(), 1),
+        (true, Stopped::Clean, held(), unreleased(), 1),
+        (true, unfinished(), held(), unreleased(), 1),
+        (true, unproven(), Ok(()), unproven(), 0),
+        (false, Stopped::Clean, Ok(()), kept(), 0),
+        (false, unfinished(), Ok(()), kept(), 0),
+        (false, unproven(), Ok(()), unproven(), 0),
+    ];
+    for (idle, ended, finish, stopped, finishes) in rows {
+        let row = format!("idle {idle}, {ended:?}, {finish:?}");
+        let platform = TestPlatform::heap(4096);
+        let log = platform.log();
+        let pair = (
+            crate::native::Environment::detached(),
+            shape().arena(platform),
+        );
+        let mut finished = 0;
+        let found = tenure_stopped_by(idle, &ended, pair, |(env, arena)| {
+            finished += 1;
+            drop(env);
+            let released = arena.release().map_err(|blocked| blocked.registrations);
+            assert!(released.is_ok(), "{released:?}");
+            finish.clone()
+        });
+        assert_eq!((found, finished), (stopped, finishes), "{row}");
+        let mapped = log.calls(Unmap).is_empty();
+        assert_eq!(
+            mapped,
+            finishes == 0,
+            "the pair's arena stays mapped, {row}"
+        );
+    }
+}
+
 fn custody_calls(source: &str) -> Vec<(&'static str, String)> {
     let body = &source[source.find("\nfn tenure(").unwrap()..];
     let body = &body[..body.find("\n}\n").unwrap()];

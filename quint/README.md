@@ -135,7 +135,7 @@ bash scripts/tool.sh quint-check --quint "$(command -v quint)" --workers 8
 ```
 
 The tool `quint-check` runs on Linux. `scripts/tool.sh` builds it with the
-pinned Rust toolchain. `quint-check cases` lists the 2,721 cases from all 45
+pinned Rust toolchain. `quint-check cases` lists the 2,722 cases from all 45
 families in declaration order, each with its input texts; `cases --fields`
 lists them without the texts, and `cases --case NAME` lists the named cases
 alone. A run records each completed case in
@@ -6356,9 +6356,11 @@ abstractions name the Rust requests the model abstracts.
   held receipt that records its volume, and names the volume spare; a volume
   already named spare skips to the flip, whatever its record names. The flip
   rereads the shard record, reads the spare's record and then the record of
-  the first volume it displaces, and refuses when either names another
-  shard. It raises the spare's record version by the write that names its
-  shard on it (ACTIVATION-FENCE), names its shard on the displaced volume's
+  the first volume it displaces, and refuses when the spare's record names
+  another shard or none, or the displaced volume's names another shard. It
+  raises the spare's record version by a write that changes no field of the
+  record (ACTIVATION-FENCE), so the flip names its shard on no spare, names
+  its shard on the displaced volume's
   record when that record names none, in a write that leaves the record
   active, rereads the receipt, refuses a held
   receipt that records its volume, and flips the shard to generation 2, the
@@ -6413,7 +6415,10 @@ Abstractions:
   either. The abandon step's is one: its volume is the one its shard's
   receipt records, whose record the create under that receipt named. The
   flip's refusal of a spare whose record names another shard decides only in
-  the guarded case below, with the spare naming's judgment taken out. The
+  the guarded case below, with the spare naming's judgment taken out, and so
+  does its refusal of a spare whose record names no shard: the spare naming
+  alone writes a spare slot, and it refuses both records, so no flip of the
+  unchanged model reads either. The
   flip's refusal of a displaced volume whose record names another shard
   decides nowhere: a shard's first volume is named by flips of that shard
   alone. And the create's comparison of the shard on a stored record decides
@@ -6424,7 +6429,10 @@ Abstractions:
   `a_step_judges_a_volume_record_by_the_shard_it_names` of
   `failover/loss_kani.rs` covers both judgments, `belongs` and `nameable`,
   for every named and given shard, and the tests of `failover/reconcile_tests`
-  cover each call. The decision's rule that loss evidence about another volume
+  cover each call. The Rust flip judges its spare by `belongs`; the model
+  writes that judgment as `activates`, a record that names a shard which
+  `nameable` admits, so each change of `nameable` below reaches both of the
+  flip's judgments. The decision's rule that loss evidence about another volume
   than the active one retains is not exercised either, since a shard's
   replacement volume is lost only after its first volume.
 - A step observes every volume at once when it starts. The model has no
@@ -6685,8 +6693,8 @@ flip, and `token-omits-shard`, in which the second shard's create under a
 token without the shard returns the first shard's volume and, with its read
 of the stored record comparing no shard, records it.
 The mutations change one guard or one write each, except
-`token-omits-shard` and `flip-renames-foreign-spare`, which change two, as
-the guarded cases below state. `decide-reads-host-loss`
+`token-omits-shard`, which changes two, and `flip-renames-foreign-spare`,
+which changes three, as the guarded cases below state. `decide-reads-host-loss`
 and `decide-reads-impairment` change the decision's evidence.
 `others-forced-to-zero` passes every step a count of 0 while the control
 plane shows an impaired volume, which is the control "`others` forced to 0
@@ -6721,22 +6729,37 @@ first volume, which that shard names active: the write that
 RETIRE-UNDER-NAMED-SHARD refuses.
 `spare-ignores-shard` takes it out of the spare naming, and a typed flip
 names the other shard's replacement spare. `spare-admits-unnamed` puts the
-flip's judgment in place of the spare naming's, which still refuses that
-replacement, and a typed flip names the other shard's first volume spare
+flip's judgment of the volume it displaces in place of the spare naming's,
+which still refuses that replacement, and a typed flip names the other
+shard's first volume spare
 while its record reads provisioned and names none: the arm of
 `Reconciler::add_spare`'s `belongs` call that refuses a record with no
 shard. `displace-keeps-state` names the shard on the displaced volume and
 leaves its state, so shard 1's flip leaves its first volume reading
 provisioned, an unused record, behind the generation it moved.
 
-Six more cases run under mutations. Four must complete with no violation and
-pin their distinct-state counts as passing cases do; the other two must
-reach the refusal or the ending that keeps the statement.
+Seven more cases run under mutations. Four must complete with no violation
+and pin their distinct-state counts as passing cases do; the other three
+must reach the refusal or the ending that keeps the statement.
 `loss-guard-flip-refuses-foreign-spare` searches the `created` root with the
-spare naming's judgment taken out and keeps `madeKeepsShard`: the flip
-refuses the foreign spare at its read of the spare's record, which
-`loss-guard-flip-refuses-foreign-spare-reached` reaches. With the flip's
-judgment of the spare taken out as well, `flip-renames-foreign-spare`, the
+spare naming's judgment taken out and keeps `madeKeepsShard`. At its read of
+the spare's record the flip there refuses two records, and each refusal has
+a case that reaches it: `loss-guard-flip-refuses-foreign-spare-reached` the
+refusal of a spare whose record names the other shard, that shard's
+replacement, and `loss-guard-flip-refuses-unnamed-spare-reached` the refusal
+of a spare whose record names none, the other shard's first volume. The
+second case holds the clause of `activates` that a record names a shard:
+with `activates` put back to `nameable`, its search of the root completes
+with the refusal unreached and the case fails, while the first case and the
+statement of the guarded search hold, since the fence write names no shard.
+The first case holds the clause that the record names another shard than
+the flip's: with an `activates` that refuses its own shard's name and none
+and admits the other shard's, its search of the root completes with the
+refusal unreached and the case fails, while the second case still reaches
+its refusal.
+With the
+flip's judgment of the spare taken out as well and its fence write naming
+the flip's shard, `flip-renames-foreign-spare`, the
 flip writes its shard over the name of the other shard. The flip's judgment
 therefore decides only behind the spare naming's.
 `loss-guard-record-name-refuses-colliding-token` takes the recipe of
@@ -6747,12 +6770,18 @@ the receipt still issued, which its `-reached` case reaches. With the
 comparison of the shard on the stored record taken out as well, the create
 records that volume, and `token-omits-shard` breaks `createdIsMade`.
 `loss-block-nameable-refuses-own-shard` and
-`loss-block-nameable-refuses-unnamed` each make the flip's judgment refuse
+`loss-block-nameable-refuses-unnamed` each make `nameable` refuse
 one of the two records it admits and must complete the search of the
 `spared` root with a witness unreached, `witnessFlipped` and
 `witnessDisplacedNamed`, which the unchanged model reaches from that root.
+With the record that names the flip's shard refused, `activates` admits no
+spare and no flip passes its read of the spare; with the record that names
+no shard refused, no flip passes its read of a displaced volume that no
+flip named.
 
-The 157 cases took 5,240 case-seconds in one run at eight workers on an
+The 157 cases of the model before the flip judged its spare by `activates`
+took 5,240 case-seconds, the sum of the cases' own times, in one run at
+eight workers on an
 8-vCPU Graviton4 (Neoverse V2) host under Quint 0.33.0 and Apalache 0.62.1,
 with that host's aarch64 builds of Node.js v24.22.3 and Temurin 21.0.12.1.
 `loss-safety-init` took 398 seconds of them with the host at rest. Compiler
@@ -7111,21 +7140,22 @@ rejects ten, each at the first step where the code leaves the model:
 | `add_spare` without its `belongs` call | `run_typed_shard: read at 18: the operation continues, modeled foreign` |
 | `add_spare` calls `nameable` in place of `belongs`, and so admits a record that names no shard | `run_unused_first_volume: read at 3: the operation continues, modeled foreign` |
 | `add_spare` admits a shard record that names another spare | `replay_typedFlipOverOtherSpare: read at 19: the operation continues, modeled conflict` |
-| `nameable` refuses the flip's own shard and admits another | `replay_abandonNamedSpare: read at 20: the operation ended foreign` |
+| `nameable` refuses the flip's own shard and admits another | `replay_crashedFlips: read at 70: the operation ended foreign` |
 | `create_at` names no shard on the record it stores | `replay_abandonHeld: write at 11`, through the comparison of the stored records: the record of volume 3 names no shard, modeled shard 1 |
 | `flip_read` names no shard on the displaced volume | `replay_abandonNamedSpare: write at 23`, through that comparison: the record of volume 1 names no shard, modeled shard 1 |
 | `flip_read` leaves the displaced volume's state | `replay_abandonNamedSpare: write at 23`, through that comparison: the record of volume 1 reads provisioned, modeled active |
 
 Three pass every trace, as the abstractions above say they must: `flip_read`
-without its `nameable` call on the spare's record, `flip_read` without that
-call on the displaced volume's record, and a `flip_read` that writes the
-spare's record with the shard the record already names. No step of the
+without its `belongs` call on the spare's record, `flip_read` without its
+`nameable` call on the displaced volume's record, and a `flip_read` that
+judges the spare by `nameable` and names its shard in its write of the
+spare's record. No step of the
 model leaves a spare slot or an active slot naming a volume whose record
 names another shard, and every spare of the model is named by its create.
 The tests of `failover/reconcile_tests` and `failover/flip_for_tests`
 reject each: `a_flip_refuses_a_spare_whose_record_names_another_shard_before_any_write`,
 `a_flip_refuses_a_displaced_volume_whose_record_names_another_shard_before_any_write`
-and `a_flip_names_its_shard_on_the_spare_it_activates_and_the_volume_it_displaces`
+and `a_flip_refuses_a_spare_whose_record_names_no_shard_before_any_write`
 among them. The Kani proof of the two judgments rejects the three changes
 to `belongs` and `nameable` at its comparison with the rule.
 
