@@ -72,6 +72,7 @@
         "storage::grace_model::negative_control_a_relaxed_right_release_races_the_reader_last_reuse",
         "storage::grace_model::negative_control_a_relaxed_right_release_reuses_under_a_read",
         "storage::grace_model::negative_control_a_relaxed_service_sighting_reuses_under_a_read",
+        "storage::grace_model::negative_control_a_return_that_skips_the_reuse_returns_the_slot_twice",
         "storage::grace_model::negative_control_an_anchor_exchange_without_acquire_reuses_under_a_read",
         "storage::grace_model::negative_control_an_uncharged_busy_attempt_fails",
         "storage::grace_model::negative_control_certifying_from_an_incomplete_pass_fails",
@@ -83,6 +84,7 @@
         "storage::grace_model::negative_control_weakening_the_pin_point_fails",
         "storage::grace_model::pinned_readers_never_observe_a_released_anchor_or_a_reused_slot",
         "storage::grace_model::terminal_band_retirements_close_before_any_recycled_admission",
+        "storage::grace_model::the_return_without_reuse_plant_skips_the_anchor_last_reuse_alone",
         "storage::grace_model::two_collectors_hand_the_cursor_off_and_publish_only_a_complete_pass"
       ]
     },
@@ -1909,6 +1911,7 @@
             "failover::zone_loop::tests::replace::two_issued_receipts_of_a_refused_layout_each_settle_beside_the_other_s_unrecorded_volume",
             "failover::zone_loop::tests::replace::two_loops_replacing_one_shard_flip_it_once",
             "failover::zone_loop::tests::replace::without_the_request_the_impairment_latches_the_created_receipt_until_the_release",
+            "failover::zone_loop::tests::replace::the_first_survey_over_a_receipt_the_loop_opened_under_a_refused_layout_gives_its_unit_to_the_next_shard",
             "failover::zone_loop::tests::retention::a_delayed_report_of_a_boot_the_reader_keeps_reads_no_conflict_in_the_loop",
             "failover::zone_loop::tests::retention::two_earlier_boots_that_alternate_keep_the_running_host_live_in_the_loop",
             "failover::zone_loop::tests::single_reach::a_census_entry_at_the_target_of_a_single_reach_shard_holds_no_in_flight_unit",
@@ -2170,7 +2173,13 @@
             "failover::zone_loop::tests::unserved::a_lost_owner_with_no_prober_partition_left_reads_quorum_unreachable",
             "failover::zone_loop::tests::unserved::a_retired_prober_counts_as_a_possible_prober_while_its_instance_runs",
             "failover::zone_loop::tests::unserved::the_control_that_counts_lost_hosts_as_probers_misses_quorum_unreachable",
-            "failover::zone_loop::tests::unserved::the_control_that_reads_a_running_retired_prober_as_silent_reads_quorum_unreachable"
+            "failover::zone_loop::tests::unserved::the_control_that_reads_a_running_retired_prober_as_silent_reads_quorum_unreachable",
+            "failover::zone_loop::tests::spend::a_kept_refusal_the_provider_withdraws_lets_the_receipt_create_under_its_own_token",
+            "failover::zone_loop::tests::spend::a_raise_that_commits_with_its_reply_lost_doubles_the_next_create_s_backoff",
+            "failover::zone_loop::tests::spend::an_open_receipt_the_provider_refuses_alarms_while_another_receipt_holds_every_unit",
+            "failover::zone_loop::tests::spend::an_open_receipt_the_provider_refuses_alarms_with_no_write_and_leaves_the_write_to_the_next_create",
+            "failover::zone_loop::tests::spend::create_replacement_judges_a_recorded_volume_by_its_listed_capacity_and_tag_whatever_the_create_spec",
+            "failover::zone_loop::tests::spend::create_replacement_refuses_a_settled_volume_of_a_layout_the_provider_refuses"
           ]
         },
         "kestrike": {
@@ -2328,6 +2337,15 @@
             "net::coverage_tests::removing_a_sole_covering_row_fails_coverage_and_names_its_pairs",
             "net::coverage_tests::the_model_declares_the_factor_table_and_its_one_constraint",
             "net::coverage_tests::the_rows_cover_every_satisfiable_pair_over_the_whole_product",
+            "net::driver_tests::a_settled_put_keeps_its_outcome",
+            "net::driver_tests::an_invalidate_is_acknowledged_only_by_the_invalidated_that_names_its_request",
+            "net::driver_tests::an_unsettled_sent_put_ends_as_possibly_published_and_begins_once",
+            "net::driver_tests::every_operation_under_every_ending_writes_one_terminal_by_its_deadline",
+            "net::driver_tests::negative_control_a_copy_out_that_drops_the_last_fragment_fails_the_byte_comparison",
+            "net::driver_tests::negative_control_a_request_without_its_deadline_never_ends",
+            "net::driver_tests::negative_control_an_unsettled_cancelled_put_ended_not_started",
+            "net::driver_tests::negative_control_any_invalidated_acknowledging_the_oldest_invalidate",
+            "net::driver_tests::the_scenario_runs_over_the_link_and_equal_seeds_give_equal_delivery_logs",
             "net::envelope_tests::a_configuration_inside_every_limit_reports_its_arithmetic",
             "net::envelope_tests::a_declared_floor_below_the_shapers_is_charged_at_the_shapers_floor",
             "net::envelope_tests::an_aggregate_past_u64_max_exceeds_a_u64_max_budget",
@@ -4016,6 +4034,8 @@
             "storage::grace_replay_tests::negative_control_a_wrong_grace_driver_fails_the_replay_at_its_step",
             "storage::grace_tests::the_terminal_era_poisons_admission_and_keeps_existing_pins_and_leases",
             "storage::hit_tests::a_lost_foreign_volume_refuses_publication_as_foreign",
+            "storage::hit_tests::a_lost_volume_refuses_a_ready_fills_publication",
+            "storage::hit_tests::a_lost_volume_refuses_an_unready_fills_publication_as_lost",
             "storage::hit_tests::a_new_storage_and_session_over_old_device_bytes_trusts_nothing",
             "storage::join_tests::a_budget_or_gate_refusal_precedes_the_second_observation_and_poisons_nothing",
             "storage::join_tests::a_departed_fill_with_followers_does_not_hold_back_eviction",
@@ -4322,6 +4342,8 @@
             "storage::recovery::delta_replay_tests::control_inserts_dropped_behind_a_hole_and_not_named_fail_the_replay_table_s_dropped_inserts",
             "storage::recovery::delta_replay_tests::entries_of_one_level_sharing_a_unit_or_slot_are_both_withheld_and_adjacent_spans_are_kept",
             "storage::recovery::delta_replay_tests::keys_of_one_wordwise_xor_are_searched_in_a_logarithmic_count_of_comparisons",
+            "storage::recovery::delta_replay_tests::pins_that_the_replay_today_applies_a_removal_that_names_a_later_tenures_identity_and_names_no_damage",
+            "storage::recovery::delta_replay_tests::pins_that_the_replay_today_names_no_damage_under_a_replace_with_a_malformed_pair_that_is_then_removed",
             "storage::recovery::delta_replay_tests::the_patch_fate_of_a_base_entry_equals_its_batch_resolve_fate",
             "storage::recovery::delta_replay_tests::the_patch_supersedes_a_partial_or_second_block_overlap_and_keeps_an_adjacent_extent",
             "storage::recovery::delta_tests::a_block_of_another_lsn_session_or_shard_fails_identity_before_its_payload",
@@ -6069,6 +6091,38 @@
           ],
           "witnesses": [
             "^warm-loads: wl6: 3 histories on 3 roots, each as declared$"
+          ]
+        },
+        {
+          "id": "held-write-takeovers",
+          "kind": "campaign",
+          "tests": [
+            "histories::held_write_takeovers_pass_on_the_pinned_roots_and_roots_1_to_16"
+          ],
+          "member": "^held-write: (root [0-9]+: journal block [12] of [12] rounds [0-7], checkpoint unit 1[23] rounds [0-7], payload unit 44 rounds [0-7]): Completed, Landed and Lost passed and the control failed by its rule$",
+          "members": [
+            "root 17: journal block 2 of 2 rounds 1, checkpoint unit 12 rounds 3, payload unit 44 rounds 2",
+            "root 20: journal block 1 of 1 rounds 5, checkpoint unit 13 rounds 4, payload unit 44 rounds 2",
+            "root 21: journal block 2 of 2 rounds 7, checkpoint unit 13 rounds 1, payload unit 44 rounds 7",
+            "root 1: journal block 2 of 2 rounds 7, checkpoint unit 12 rounds 3, payload unit 44 rounds 0",
+            "root 2: journal block 1 of 1 rounds 2, checkpoint unit 13 rounds 4, payload unit 44 rounds 3",
+            "root 3: journal block 2 of 2 rounds 1, checkpoint unit 13 rounds 7, payload unit 44 rounds 7",
+            "root 4: journal block 1 of 1 rounds 0, checkpoint unit 13 rounds 6, payload unit 44 rounds 1",
+            "root 5: journal block 1 of 1 rounds 0, checkpoint unit 13 rounds 5, payload unit 44 rounds 4",
+            "root 6: journal block 1 of 1 rounds 1, checkpoint unit 12 rounds 0, payload unit 44 rounds 0",
+            "root 7: journal block 2 of 2 rounds 4, checkpoint unit 12 rounds 3, payload unit 44 rounds 1",
+            "root 8: journal block 1 of 1 rounds 1, checkpoint unit 13 rounds 4, payload unit 44 rounds 0",
+            "root 9: journal block 1 of 1 rounds 2, checkpoint unit 12 rounds 0, payload unit 44 rounds 6",
+            "root 10: journal block 1 of 1 rounds 6, checkpoint unit 13 rounds 0, payload unit 44 rounds 2",
+            "root 11: journal block 2 of 2 rounds 1, checkpoint unit 13 rounds 0, payload unit 44 rounds 6",
+            "root 12: journal block 2 of 2 rounds 7, checkpoint unit 12 rounds 1, payload unit 44 rounds 4",
+            "root 13: journal block 2 of 2 rounds 1, checkpoint unit 12 rounds 3, payload unit 44 rounds 4",
+            "root 14: journal block 1 of 1 rounds 2, checkpoint unit 12 rounds 2, payload unit 44 rounds 6",
+            "root 15: journal block 2 of 2 rounds 0, checkpoint unit 13 rounds 7, payload unit 44 rounds 0",
+            "root 16: journal block 2 of 2 rounds 3, checkpoint unit 12 rounds 2, payload unit 44 rounds 4"
+          ],
+          "witnesses": [
+            "^held-write: 3 pinned roots and roots 1 to 16, 19 roots, each as declared$"
           ]
         },
         {

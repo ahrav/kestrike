@@ -205,14 +205,16 @@ Pull requests and pushes to `main` run, in dependency order:
    none, are its
    first commands that compile
    and link the test binaries, every one of them on a runner whose
-   target directory holds none. The steps have deadlines of 8, 15, 7, 11,
+   target directory holds none. The steps have deadlines of 8, 15, 8, 11,
    18, 18 and 18
    minutes and write `build-worker.txt`, `build-net.txt`,
    `build-failover.txt`, `build-storage.txt`, `build-library.txt`,
    `build-tools-library.txt` and
    `build.txt` in the evidence. `build-storage`'s 11 minutes are twice
    the 325 s that step took behind the steps ahead of it in one target
-   directory, rounded up to whole minutes, and the 18 minutes of each of
+   directory, rounded up to whole minutes, `build-failover`'s 8 minutes
+   are twice its 218 s of the run of 2026-12-11 below, rounded up, and
+   the 18 minutes of each of
    `build-library`, `build-tools-library` and `build` are twice the 532,
    534 and 530 s of the run of 2026-12-11 below, rounded up; the lane's
    deadlines sum to
@@ -292,7 +294,7 @@ Pull requests and pushes to `main` run, in dependency order:
    doctests and 0.5 seconds without them, 5.3 seconds again pinned to
    one CPU, at a peak under 0.5 GiB resident. The listings have 2
    minutes each, 22 times that, so a listing that reaches its deadline
-   hung. Check has 4 minutes and clippy 31. In a run of the lane's lints
+   hung. Check has 3 minutes and clippy 31. In a run of the lane's lints
    and build steps on an aarch64 host of 32 CPUs at two Cargo jobs, from
    an empty target directory, in a cgroup
    with a runner service's four-CPU quota and 12 GiB memory maximum and
@@ -327,10 +329,12 @@ Pull requests and pushes to `main` run, in dependency order:
    outside a runner service's cgroup, took 51, 52 and 54 seconds. In a
    lane whose target directory holds no tools' binary those seconds
    stand in the line of `fmt`, the lane's first step with a `deadline`,
-   ahead of that step's 5 minutes. The step `tool`'s 2 minutes hold the
+   ahead of that step's 2 minutes. The step `tool`'s 1 minute holds the
    launcher's check of the built tools and the tool's start; the lane's
    `tool took` line on the runner class that runs the job is the figure
-   to judge that deadline by.
+   to judge that deadline by. The census tool's check ahead of `clippy`
+   has 3 minutes for the same check and the start of
+   `classify-atomics --help`.
    The suite runs under a watchdog of 140 minutes. In a run on
    2026-12-11 on an aarch64 host of 32 CPUs, in a cgroup with a runner
    service's four-CPU quota and 12 GiB memory maximum and no swap, on

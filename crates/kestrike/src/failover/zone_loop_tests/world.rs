@@ -3,7 +3,7 @@ use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::rc::Rc;
 
 use crate::failover::attachments::{ControlPlane, InstanceId, Unlisted};
-use crate::failover::loss::{CreateError, Provider, SettleError};
+use crate::failover::loss::{CreateError, ListedLayout, Provider, SettleError};
 use crate::failover::planned::REQUEST_LEN;
 use crate::failover::records::{
     EventKind, Host, Layout, LayoutRefusal, Namespace, Record, VolumeId, VolumeRecord,
@@ -424,6 +424,19 @@ impl Provider for World {
         }
         settled
     }
+
+    fn read_volume(&mut self, volume: VolumeId) -> Result<ListedLayout, Unlisted> {
+        if self.provider.unread_volumes > 0 {
+            self.provider.unread_volumes -= 1;
+            return Err(Unlisted);
+        }
+        let row = self.volumes.iter().find(|listed| listed.volume == volume);
+        let row = row.ok_or(Unlisted)?;
+        Ok(ListedLayout {
+            units: row.units,
+            layout: row.layout,
+        })
+    }
 }
 
 /// Whether `instance` is the instance the tests give `host`: the zone tests' eight-digit name
@@ -493,6 +506,8 @@ pub(crate) struct Provisioner {
     pub(crate) refuses: Option<SettleError>,
     pub(crate) reads: usize,
     pub(crate) settles: Vec<(String, Layout)>,
+    pub(crate) unread_volumes: usize,
+    pub(crate) listed: Vec<(VolumeId, ListedLayout)>,
 }
 
 impl Provider for Provisioner {
@@ -557,6 +572,27 @@ impl Provider for Provisioner {
         }
         self.volume_units
             .map_or(Ok(()), |units| layout.check_created_on(units))
+    }
+
+    fn read_volume(&mut self, volume: VolumeId) -> Result<ListedLayout, Unlisted> {
+        if self.unread_volumes > 0 {
+            self.unread_volumes -= 1;
+            return Err(Unlisted);
+        }
+        if let Some(&(_, listed)) = self.listed.iter().find(|(at, _)| *at == volume) {
+            return Ok(listed);
+        }
+        let (token, _) = (self.created.iter())
+            .find(|(_, made)| *made == volume)
+            .ok_or(Unlisted)?;
+        let layout = (self.layouts.iter())
+            .chain(&self.settles)
+            .find(|(asked, _)| asked == token)
+            .map(|&(_, layout)| layout);
+        Ok(ListedLayout {
+            units: self.volume_units.unwrap_or(UNITS),
+            layout,
+        })
     }
 }
 
