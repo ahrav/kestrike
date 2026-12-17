@@ -515,6 +515,7 @@ const PIECES_LIMIT: usize = 1 << 20;
 const ATTACHES_LIMIT: usize = 1 << 16;
 
 /// What a replay retains of the lines it has taken: each write with its digests, and each attach's profile.
+/// A write that a later line states the driver refused keeps no digest: it changes no piece.
 #[derive(Default)]
 pub(crate) struct Retained {
     writes: Vec<Stated>,
@@ -585,6 +586,13 @@ impl Retained {
         let added = self.writes[ahead..].iter();
         self.pieces += added.map(|write| write.digests.len()).sum::<usize>();
         self.profiled |= (self.profiles[attached..].iter()).any(|profile| !profile.is_null());
+        // A write the driver refused changes no piece, and the replay reads none of its digests: they are
+        // let go, and the budget gets their charge back.
+        let refused = line.get("refused").and_then(Value::as_u64);
+        let refused = refused.and_then(|number| usize::try_from(number).ok());
+        if let Some(write) = refused.and_then(|number| self.writes.get_mut(number)) {
+            self.pieces -= std::mem::take(&mut write.digests).len();
+        }
         Ok(())
     }
 }

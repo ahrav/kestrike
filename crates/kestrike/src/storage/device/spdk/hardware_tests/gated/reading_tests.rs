@@ -596,7 +596,8 @@ fn a_tail_past_the_bound_of_a_line_with_no_line_feed_refuses_the_replay() {
 /// last piece and last attach; the first line past either is refused from its parsed count of digests, or
 /// from its being an attach's line, and the counts of what is retained stay as they were: no vector grew for
 /// the refused line. A line that adds nothing is still taken at the full budget, and a line of no form of the
-/// record inside the budget is refused as that.
+/// record inside the budget is refused as that. A write that a later line states the driver refused gives
+/// its charge back: it changes no piece, and the replay keeps none of its digests.
 #[test]
 fn the_first_line_past_the_replay_s_budget_is_refused_with_nothing_grown() {
     let budget = (4, 2);
@@ -626,6 +627,20 @@ fn the_first_line_past_the_replay_s_budget_is_refused_with_nothing_grown() {
     let formless = retained.take(&json!({ "held": 0 }), budget);
     assert_eq!(formless, Err(Untaken::Formless));
     assert_eq!(retained.counts(), full);
+    // A write the driver refused changes no piece: its line gives the budget the charge of its digests back,
+    // and a write of as many pieces is taken again.
+    assert_eq!(retained.take(&refused(1), budget), Ok(()));
+    assert_eq!(
+        retained.counts(),
+        (2, 2, 3),
+        "the refused write keeps no digest"
+    );
+    let fits = retained.take(&write(2, 8 * UNIT, &piece(7)), budget);
+    assert_eq!(
+        (fits, retained.counts()),
+        (Ok(()), (3, 2, 4)),
+        "a piece again"
+    );
     // The same lines through the replay, behind the fixture record's own attach: inside the budget they
     // replay, and a line more is the refusal.
     let budget = (4, 3);
