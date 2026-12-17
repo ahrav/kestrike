@@ -156,7 +156,8 @@ fn literals(source: &str) -> impl Iterator<Item = (Lexeme, usize, usize)> {
 
 /// The span of each outer attribute of the run that ends at `at` in `code`, the masked code of
 /// `source`, the nearest first. White space and comments between two attributes are passed
-/// over. An inner attribute, a literal and every other code end the run.
+/// over. An inner attribute, a literal and every other code end the run, and so does a literal
+/// between a `#` and the list behind it, which then make no attribute.
 fn outer_attributes(source: &str, code: &str, mut at: usize) -> Vec<Range<usize>> {
     let mut found = Vec::new();
     loop {
@@ -168,7 +169,7 @@ fn outer_attributes(source: &str, code: &str, mut at: usize) -> Vec<Range<usize>
             return found;
         };
         let sign = code[..open].trim_end_matches(is_white);
-        if !sign.ends_with('#') {
+        if !sign.ends_with('#') || literals(&source[sign.len()..open]).next().is_some() {
             return found;
         }
         at = sign.len() - 1;

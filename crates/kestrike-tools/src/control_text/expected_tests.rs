@@ -399,6 +399,11 @@ fn the_expected_text_is_read_from_the_attributes_of_the_selected_fn() {
             "#[test]\nfn t() -> r#const! {\n    #![should_panic]\n} {}\n",
             NoText,
         ),
+        (
+            "above a sign and a list that a literal parts, which make no attribute",
+            "#[should_panic(expected = \"a text\")]\n# \"cut\" [marker]\n#[test]\nfn t() {}\n",
+            NoText,
+        ),
     ];
     let any = OsStr::new("*");
     for (what, source, expected) in rows {
