@@ -277,6 +277,8 @@ fn a_failed_retention_after_an_unknown_bump_is_reported_over_the_bump_refusal() 
 /// reads the local record.
 #[test]
 fn an_acknowledged_bump_retains_only_after_the_fresh_report_and_activation_releases_it() {
+    // This case holds the retention written ahead of the activation write.
+    crate::failover::fresh::PRESENT_FORM.set(true);
     let outcome = run(Arm::Pass, false);
     assert_eq!(
         outcome.refused, None,

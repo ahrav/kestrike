@@ -888,6 +888,8 @@ fn refusal_marker_blocks_delayed_unknown_bump_rerun_and_post_fb_restart() {
 
 #[test]
 fn refusal_marker_write_failures_at_fb_stop_activation_before_the_medium_write() {
+    // This case holds the retention written ahead of the activation write.
+    crate::failover::fresh::PRESENT_FORM.set(true);
     use crate::failover::fresh::LocalRecords;
     use crate::failover::fresh::tests::{self, Card, Log};
     use crate::failover::fresh::{Check, Refusals};
@@ -969,6 +971,8 @@ fn refusal_marker_write_failures_at_fb_stop_activation_before_the_medium_write()
 /// admissible.
 #[test]
 fn a_post_fb_refusal_blocks_restart_when_the_filesystem_fails_from_the_medium_write_on() {
+    // This case holds the retention written ahead of the activation write.
+    crate::failover::fresh::PRESENT_FORM.set(true);
     use crate::failover::fresh::tests::{self, Card, Log};
     use crate::failover::fresh::{Check, Refusals};
     use crate::failover::records::ShardRecord;
@@ -4058,6 +4062,8 @@ fn an_unreadable_state_directory_refuses_the_hold_s_read_as_unreadable() {
 #[test]
 fn a_reservation_fresh_start_and_restart_write_no_hold_file_and_keep_their_requests_commands_and_record_steps()
  {
+    // This case holds the retention written ahead of the activation write.
+    crate::failover::fresh::PRESENT_FORM.set(true);
     use crate::failover::fresh::Refusals;
     use crate::failover::fresh::tests::{self, Card, Log};
     use crate::storage::store::sim::{MemLog, Recorder, Request};

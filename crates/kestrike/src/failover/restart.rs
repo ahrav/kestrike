@@ -116,7 +116,9 @@
 //!     replacement on control-plane evidence of actual volume loss.
 //!
 //!   A [`Check::Unheld`] refusal recurs on every rerun while its Report does, and a takeover's Report #1 with nobody
-//!   holding refuses `Holder(Unresolved)`, a designated fresh host's included, so no automatic step ends it: the
+//!   holding refuses `Holder(Unresolved)`, a designated fresh host's included, so no step of this sequence ends it.
+//!   `host::recover` resumes the fresh acquisition where no tenure fenced the volume (`Fresh::resume`); over every
+//!   other volume the
 //!   volume and its evidence stay retained and the shard unavailable until an operator acts or the volume is lost. A
 //!   [`Check::RecordedHolder`] refusal at Report #1 recurs while its holder, a recorded pair of this host's own
 //!   earlier attach, holds. It ends by the fresh-host attach, or by a designated standby's takeover, whose Report #1

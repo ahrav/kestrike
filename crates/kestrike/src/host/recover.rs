@@ -368,7 +368,9 @@ pub struct Sources<'r, S: Store, L: WatermarkLog, R, K> {
 /// [`Fencer::release`] returns with the fencer's arena. A success whose fencer still holds a command ends
 /// [`Exit::Held`] at the acquired tenure's `(g, owner, E)`: the sequence's bump advanced `E`, and `Ended::device`
 /// carries the fencer's table for the proven stop. A refusal maps to one [`Exit`] by `restart_exit` or `fresh_exit`,
-/// and the sequence issued no device command after it. A sequence that unwinds ends [`Rerun::Unwound`] with the
+/// and the sequence issued no device command after it. A restart that refuses [`Check::Unheld`] hands the start to
+/// [`fresh::Fresh::resume`], whose activation or refusal then ends the recovery as the fresh path's does; where the
+/// resume declines, the restart's refusal stands. A sequence that unwinds ends [`Rerun::Unwound`] with the
 /// fencer's release, in builds whose panics unwind; a connect closure that unwinds produced no driver, so the
 /// release is [`Release::Unconnected`]. [`Role::Retired`] ends with [`Exit::Retired`]; [`Role::Standby`] and
 /// [`Role::Unnamed`] return [`Recovery::Waits`] when the fencer never connected, and end [`Exit::Fault`] with its
@@ -451,15 +453,37 @@ where
                 .map_err(|refused| single_exit(&refused, role))
         }),
         (Role::Restart, None) => contain(|| {
-            inputs::restart(inputs, peers)
-                .run(client, &*local, &mut fencer)
-                .map(|restarted| serving(inputs, clock, restarted))
-                .map_err(|refused| {
-                    (
-                        restart_exit(&refused),
-                        Some(RecoveryRefusal::from(&refused)),
-                    )
-                })
+            let restarted = inputs::restart(inputs, peers).run(client, &*local, &mut fencer);
+            let unheld = matches!(&restarted, Err(refused) if refused.check == Check::Unheld);
+            let resumed = match unheld {
+                true => inputs::fresh(inputs).resume(client, plane, local, &mut fencer, refusals),
+                false => None,
+            };
+            match resumed {
+                Some(Ok(activated)) => {
+                    let (authority, fencing) =
+                        ServingAuthority::activated(inputs.bounds(), clock, activated);
+                    Ok(Taken {
+                        authority,
+                        fencing,
+                        lineage: false,
+                        enrolled: None,
+                        named: None,
+                    })
+                }
+                Some(Err(refused)) => {
+                    let refusal = Some(RecoveryRefusal::from(&refused));
+                    Err((fresh_exit(&refused, inputs.holder().volume), refusal))
+                }
+                None => restarted
+                    .map(|restarted| serving(inputs, clock, restarted))
+                    .map_err(|refused| {
+                        (
+                            restart_exit(&refused),
+                            Some(RecoveryRefusal::from(&refused)),
+                        )
+                    }),
+            }
         }),
         (Role::Fresh, None) => contain(|| {
             inputs::fresh(inputs)

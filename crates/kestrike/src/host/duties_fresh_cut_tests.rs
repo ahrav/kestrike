@@ -290,6 +290,10 @@ impl World {
             local: self.local.copied(),
         }
     }
+
+    fn record(&self) -> ShardRecord {
+        stored_record(&self.store)
+    }
 }
 
 thread_local! {
@@ -683,6 +687,15 @@ fn refused(
     row
 }
 
+/// Runs `body` under the present form of the fresh path: the retention is written before the activation write and
+/// a restart that finds the reservation unheld resumes nothing.
+fn present<R>(body: impl FnOnce() -> R) -> R {
+    crate::failover::fresh::PRESENT_FORM.set(true);
+    let out = body();
+    crate::failover::fresh::PRESENT_FORM.set(false);
+    out
+}
+
 const UNHELD: &str = "Refused(Restart(Unheld)) Some((Unheld, Hold))";
 const RETAINED: &str = "Retire(E=1) Some((Local, Flip))";
 
@@ -722,8 +735,9 @@ const BUMP_TO_ACQUIRE: [&str; 5] = [
 ];
 
 #[test]
-fn a_process_end_from_the_bump_to_the_release_of_a_fresh_acquisition_leaves_no_start_that_opens() {
-    let swept = sweep(World::blank, 2);
+fn control_a_process_end_from_the_bump_to_the_release_of_a_fresh_acquisition_leaves_no_start_that_opens()
+ {
+    let swept = present(|| sweep(World::blank, 2));
     assert_eq!(judged(&swept), BUMP_TO_ACQUIRE);
     let counts = (swept.rows.len(), swept.count("OPENS"), swept.count("ASKS"));
     assert_eq!(counts, (46, 21, 16));
@@ -734,9 +748,9 @@ fn a_process_end_from_the_bump_to_the_release_of_a_fresh_acquisition_leaves_no_s
 }
 
 #[test]
-fn the_retained_span_grows_with_the_page_count() {
+fn control_the_retained_span_grows_with_the_page_count() {
     for pages in [2, 8] {
-        let swept = sweep(|| World::blank_of(pages, 0), 2);
+        let swept = present(|| sweep(|| World::blank_of(pages, 0), 2));
         assert_eq!(judged(&swept), BUMP_TO_ACQUIRE, "{pages} pages");
         let span = 2 * (1 + usize::from(pages)) + 2 + 8;
         assert_eq!(swept.count("ASKS"), span, "{pages} pages");
@@ -744,69 +758,176 @@ fn the_retained_span_grows_with_the_page_count() {
 }
 
 #[test]
-fn the_retained_span_restarts_after_a_refusal_and_asks_for_a_flip_after_a_process_end() {
-    let lost = [
-        Reply::Unknown(false),
-        Reply::Unknown(true),
-        Reply::Refused(Refusal::Unsent),
-    ];
-    for reply in lost {
-        let point = (format!("the Confirm {reply:?}"), true);
-        let row = refused(&World::blank(), (Some((2, reply)), None), point);
-        assert!(row.marks.is_empty(), "{}", row.line());
-        assert!(row.ends[0].contains("Rerun(Unactivated) Some((Confirm, Restart))"));
-        assert!(row.ends[0].ends_with("retained=false"), "{}", row.line());
-        assert!(row.ends[1].starts_with("Restart Live"), "{}", row.line());
-    }
-    for commits in [false, true] {
-        let (left, _) = ended_start(&World::blank(), End::Store(2, commits));
-        let row = timeline("the Confirm".to_owned(), true, &left.unwrap());
-        assert!(row.marked("ASKS") && row.marked("OPENS"), "{}", row.line());
-        assert!(
-            row.ends.iter().all(|end| end.contains(RETAINED)),
-            "{}",
-            row.line()
-        );
-    }
+fn control_the_retained_span_restarts_after_a_refusal_and_asks_for_a_flip_after_a_process_end() {
+    present(|| {
+        let lost = [
+            Reply::Unknown(false),
+            Reply::Unknown(true),
+            Reply::Refused(Refusal::Unsent),
+        ];
+        for reply in lost {
+            let point = (format!("the Confirm {reply:?}"), true);
+            let row = refused(&World::blank(), (Some((2, reply)), None), point);
+            assert!(row.marks.is_empty(), "{}", row.line());
+            assert!(row.ends[0].contains("Rerun(Unactivated) Some((Confirm, Restart))"));
+            assert!(row.ends[0].ends_with("retained=false"), "{}", row.line());
+            assert!(row.ends[1].starts_with("Restart Live"), "{}", row.line());
+        }
+        for commits in [false, true] {
+            let (left, _) = ended_start(&World::blank(), End::Store(2, commits));
+            let row = timeline("the Confirm".to_owned(), true, &left.unwrap());
+            assert!(row.marked("ASKS") && row.marked("OPENS"), "{}", row.line());
+            assert!(
+                row.ends.iter().all(|end| end.contains(RETAINED)),
+                "{}",
+                row.line()
+            );
+        }
+    });
 }
 
 #[test]
-fn a_second_process_end_opens_inside_a_restart_and_repeats_the_first_inside_a_fresh_rerun() {
-    let first = sweep(World::blank, 1);
-    let (mut reruns, mut restarts) = (0, 0);
-    for cut in first.rows.iter().filter(|row| row.marks.is_empty()) {
-        let end = cut.end.unwrap();
-        let second = sweep(|| ended_start(&World::blank(), end).0.unwrap(), 1);
-        assert!(!second.rows.is_empty(), "{}", cut.line());
-        if cut.ends[0].starts_with("Fresh") {
-            reruns += 1;
-            assert_eq!(
-                second.count("OPENS"),
-                first.count("OPENS"),
-                "{}",
-                cut.line()
-            );
-            assert_eq!(second.count("ASKS"), first.count("ASKS"), "{}", cut.line());
-        } else {
-            restarts += 1;
-            for row in &second.rows {
-                assert!(row.marks.is_empty(), "{} >> {}", cut.point, row.line());
+fn control_a_second_process_end_opens_inside_a_restart_and_repeats_the_first_inside_a_fresh_rerun()
+{
+    present(|| {
+        let first = sweep(World::blank, 1);
+        let (mut reruns, mut restarts) = (0, 0);
+        for cut in first.rows.iter().filter(|row| row.marks.is_empty()) {
+            let end = cut.end.unwrap();
+            let second = sweep(|| ended_start(&World::blank(), end).0.unwrap(), 1);
+            assert!(!second.rows.is_empty(), "{}", cut.line());
+            if cut.ends[0].starts_with("Fresh") {
+                reruns += 1;
+                assert_eq!(
+                    second.count("OPENS"),
+                    first.count("OPENS"),
+                    "{}",
+                    cut.line()
+                );
+                assert_eq!(second.count("ASKS"), first.count("ASKS"), "{}", cut.line());
+            } else {
+                restarts += 1;
+                for row in &second.rows {
+                    assert!(row.marks.is_empty(), "{} >> {}", cut.point, row.line());
+                }
             }
         }
-    }
-    assert_eq!((reruns, restarts), (5, 11));
+        assert_eq!((reruns, restarts), (5, 11));
+    });
 }
 
 #[test]
-fn a_retention_that_no_start_carries_leaves_the_span_to_the_restart() {
+fn control_a_retention_that_no_start_carries_leaves_the_span_to_the_restart() {
     let forgetful = || {
         let world = World::blank();
         world.local.0.borrow_mut().forgets = true;
         world
     };
-    let swept = sweep(forgetful, 2);
+    let swept = present(|| sweep(forgetful, 2));
     assert_eq!((swept.count("ASKS"), swept.count("OPENS")), (0, 5));
     for row in swept.rows.iter().filter(|row| row.span) {
         assert!(row.ends[0].starts_with("Restart Live"), "{}", row.line());
     }
+}
+
+#[test]
+fn a_process_end_at_each_point_of_a_fresh_acquisition_opens_at_the_next_start() {
+    for pages in [2, 8] {
+        let swept = sweep(|| World::blank_of(pages, 0), 2);
+        assert_eq!(
+            swept.rows.len(),
+            44 + 2 * usize::from(pages) - 6,
+            "{pages} pages"
+        );
+        for row in &swept.rows {
+            assert!(row.marks.is_empty(), "{}", row.line());
+            assert!(
+                row.ends.iter().all(|end| end.contains("Live")),
+                "{}",
+                row.line()
+            );
+            assert_eq!(row.ends.len(), 2, "{}", row.line());
+        }
+        let resumed = (swept.rows.iter())
+            .filter(|row| BUMP_TO_ACQUIRE.contains(&row.point.as_str()))
+            .filter(|row| row.ends[0].starts_with("Restart Live"))
+            .count();
+        assert_eq!(resumed, BUMP_TO_ACQUIRE.len(), "{pages} pages");
+    }
+}
+
+#[test]
+fn a_second_process_end_inside_the_next_start_opens_at_the_start_after_it() {
+    let first = sweep(World::blank, 1);
+    let mut rows = 0;
+    for cut in &first.rows {
+        let end = cut.end.unwrap();
+        let second = sweep(|| ended_start(&World::blank(), end).0.unwrap(), 1);
+        assert!(!second.rows.is_empty(), "{}", cut.line());
+        for row in &second.rows {
+            assert!(row.marks.is_empty(), "{} >> {}", cut.point, row.line());
+        }
+        rows += second.rows.len();
+    }
+    assert_eq!(rows, 517, "the second ends");
+}
+
+#[test]
+fn a_refusal_that_asks_for_the_flip_is_retained_as_it_returns() {
+    let asked = Reply::Refused(Refusal::Rejected);
+    let point = ("the Confirm rejected".to_owned(), false);
+    let row = refused(&World::blank(), (Some((2, asked)), None), point);
+    assert!(
+        row.ends[0].contains("Retire(E=1) Some((Confirm, Flip))"),
+        "{}",
+        row.line()
+    );
+    assert!(row.ends[0].ends_with("retained=true"), "{}", row.line());
+    assert!(
+        row.ends[1..].iter().all(|end| end.contains(RETAINED)),
+        "{}",
+        row.line()
+    );
+    let point = ("the bump unknown".to_owned(), false);
+    let row = refused(
+        &World::blank(),
+        (Some((1, Reply::Unknown(true))), None),
+        point,
+    );
+    assert!(row.ends[0].ends_with("retained=true"), "{}", row.line());
+    assert!(
+        row.ends[1..].iter().all(|end| end.contains(RETAINED)),
+        "{}",
+        row.line()
+    );
+    let point = ("the Confirm unknown".to_owned(), false);
+    let row = refused(
+        &World::blank(),
+        (Some((2, Reply::Unknown(true))), None),
+        point,
+    );
+    assert!(
+        row.marks.is_empty() && row.ends[1].starts_with("Restart Live"),
+        "{}",
+        row.line()
+    );
+}
+
+#[test]
+fn a_restart_that_finds_nobody_holding_a_volume_a_tenure_fenced_resumes_nothing() {
+    let world = World::blank();
+    assert!(start(&world).live);
+    world.registry.borrow_mut().entries.clear();
+    let unheld = start(&world);
+    assert!(unheld.end.contains(UNHELD), "{}", unheld.line());
+    assert!(!unheld.wrote && unheld.commits == 0, "{}", unheld.line());
+    let world = World::blank();
+    let (left, _) = ended_start(&world, End::Store(1, true));
+    let left = left.unwrap();
+    let resumed = start(&left);
+    assert!(
+        resumed.live && left.record().attempts == 2,
+        "{}",
+        resumed.line()
+    );
 }

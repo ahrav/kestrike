@@ -780,6 +780,8 @@ fn a_retained_refusal_prevents_fresh_rerun_and_restart_activation() {
 #[test]
 fn a_restart_after_a_retained_refusal_retires_the_spare_and_after_a_failed_retention_requests_nothing()
  {
+    // This case holds the retention written ahead of the activation write.
+    crate::failover::fresh::PRESENT_FORM.set(true);
     for (after_fb, retain_fails) in [(true, false), (false, false), (true, true), (false, true)] {
         let store = store(shard_record(0), volume_record());
         let log = Log::default();
@@ -852,6 +854,8 @@ fn a_restart_after_a_retained_refusal_retires_the_spare_and_after_a_failed_reten
 
 #[test]
 fn a_failed_release_keeps_the_retention_and_restart_refusing() {
+    // This case holds the retention written ahead of the activation write.
+    crate::failover::fresh::PRESENT_FORM.set(true);
     for fenced in [true, false] {
         let store = store(shard_record(0), volume_record());
         let log = Log::default();
@@ -2708,6 +2712,8 @@ impl Store for Ordered {
 
 #[test]
 fn the_fresh_path_enrolls_its_pair_after_the_local_record_and_before_the_bump() {
+    // This case holds the retention written ahead of the activation write.
+    crate::failover::fresh::PRESENT_FORM.set(true);
     let store = store(shard_record(0), unactivated_record());
     let log = Log::default();
     let mut local = records(&log);
