@@ -7,10 +7,12 @@ use std::os::unix::fs::symlink;
 use std::os::unix::fs::{DirBuilderExt, MetadataExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 
-use super::fixture::{Case, Snapshot, name, observed, recovered, replace, scripted, snapshot};
+use super::fixture::{
+    Case, Snapshot, name, observed, recovered, replace, scripted, snapshot, traced,
+};
 use super::{Error, Refusal, Store, Unreadable};
 use crate::exit::{Exit, Supervisor};
-use crate::step::{self, Outcome, Script, Step};
+use crate::step::{Outcome, Step};
 use crate::sys;
 
 /// A second controller on a locked state directory gets `Busy`, which
@@ -372,15 +374,6 @@ fn a_directory_the_contract_refuses_is_refused_under_a_held_lock_before_the_lock
 #[test]
 fn a_change_completed_before_the_lock_call_is_refused_before_the_first_write() {
     type Open = fn(&Path) -> Result<Store, Error>;
-    fn traced<T>(observe: impl FnMut(Step) + 'static, op: impl FnOnce() -> T) -> (T, Vec<Step>) {
-        step::install(Some(Script {
-            observe: Some(Box::new(observe)),
-            ..Script::default()
-        }));
-        let result = op();
-        let script = step::install(None).expect("the script stays installed");
-        (result, script.reached)
-    }
     let opens: [Open; 2] = [Store::open, Store::for_collection];
     for open in opens {
         let case = Case::new();
