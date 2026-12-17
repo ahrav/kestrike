@@ -6,7 +6,8 @@
 //! `ErrnoOn` fails a [`RecordStep::DirectorySync`] when the synced directory
 //! matches the scripted device and inode, a short count at
 //! [`RecordStep::Write`] passes only that prefix of the buffer to the file,
-//! and `Pass` makes the call unchanged.
+//! and `Pass` makes the call unchanged. A directory sync takes an `ErrnoOn`
+//! as `Pass` when the device or the inode differs.
 
 use std::fs::File;
 use std::io::{self, Write};
@@ -56,7 +57,8 @@ pub(crate) enum Scripted {
     Errno(i32),
     /// `ErrnoOn` fails a [`RecordStep::DirectorySync`] with `errno` before
     /// the sync when the synced directory has the scripted device and inode.
-    /// A sync of a directory with another device or inode calls `sync_all`.
+    /// A sync of a directory with another device or inode calls `sync_all`
+    /// and records `Pass` in [`Script::reached`].
     /// An `ErrnoOn` scripted at any other step panics.
     ErrnoOn { errno: i32, device: u64, inode: u64 },
     /// A `write` passes the first `min(count, len)` bytes of its buffer to
@@ -70,7 +72,8 @@ pub(crate) enum Scripted {
 
 /// The scripted outcomes, each consumed by the next occurrence of its step,
 /// and every step reached with the outcome it took: `None` when no outcome
-/// was scripted for that occurrence.
+/// was scripted for that occurrence, and `Pass` for an `ErrnoOn` that names
+/// a different directory.
 #[cfg(test)]
 pub(crate) struct Script {
     pub(crate) outcomes: Vec<(RecordStep, Scripted)>,
@@ -89,9 +92,9 @@ thread_local! {
 }
 
 /// Records that `at` was reached on this thread and returns the outcome
-/// scripted for this occurrence, if any.
+/// this occurrence takes, if any.
 #[cfg(test)]
-fn scripted(at: RecordStep) -> Option<Scripted> {
+fn scripted(at: RecordStep, directory: Option<&File>) -> Option<Scripted> {
     SCRIPT.with(|script| {
         let mut script = script.borrow_mut();
         let script = script.as_mut()?;
@@ -100,10 +103,33 @@ fn scripted(at: RecordStep) -> Option<Scripted> {
             .outcomes
             .iter()
             .position(|(step, _)| *step == at)
-            .map(|index| script.outcomes.remove(index).1);
+            .map(|index| script.outcomes.remove(index).1)
+            .map(|outcome| taken(outcome, directory));
         script.reached.push((at, outcome));
         outcome
     })
+}
+
+/// `taken` maps an `ErrnoOn` to `Pass` when `directory` has another device
+/// or inode. It returns every other outcome unchanged, including an
+/// `ErrnoOn` when `directory` is `None`.
+///
+/// # Panics
+///
+/// `taken` panics if `directory.metadata()` fails.
+#[cfg(test)]
+fn taken(outcome: Scripted, directory: Option<&File>) -> Scripted {
+    use std::os::unix::fs::MetadataExt;
+    let (Scripted::ErrnoOn { device, inode, .. }, Some(directory)) = (outcome, directory) else {
+        return outcome;
+    };
+    let meta = directory
+        .metadata()
+        .expect("the metadata of the synced directory");
+    match (meta.dev(), meta.ino()) == (device, inode) {
+        true => outcome,
+        false => Scripted::Pass,
+    }
 }
 
 /// A scripted `Errno` makes `step` return the errno before `call` runs, and
@@ -131,21 +157,13 @@ pub(crate) fn sync_directory(directory: &File) -> io::Result<()> {
 #[inline(always)]
 fn admitted(_at: RecordStep, _directory: Option<&File>) -> io::Result<()> {
     #[cfg(test)]
-    match scripted(_at) {
+    match scripted(_at, _directory) {
         Some(Scripted::Errno(errno)) => return Err(io::Error::from_raw_os_error(errno)),
-        Some(Scripted::ErrnoOn {
-            errno,
-            device,
-            inode,
-        }) => {
-            use std::os::unix::fs::MetadataExt;
-            let Some(directory) = _directory else {
+        Some(Scripted::ErrnoOn { errno, .. }) => {
+            if _directory.is_none() {
                 panic!("a directory's outcome is scripted at {_at:?}");
-            };
-            let meta = directory.metadata()?;
-            if (meta.dev(), meta.ino()) == (device, inode) {
-                return Err(io::Error::from_raw_os_error(errno));
             }
+            return Err(io::Error::from_raw_os_error(errno));
         }
         Some(Scripted::Short(_)) => panic!("a short outcome is scripted at {_at:?}"),
         Some(Scripted::Pass) | None => {}
@@ -158,7 +176,7 @@ fn admitted(_at: RecordStep, _directory: Option<&File>) -> io::Result<()> {
 #[inline(always)]
 fn prefix(_at: RecordStep, buf: &[u8]) -> io::Result<&[u8]> {
     #[cfg(test)]
-    match scripted(_at) {
+    match scripted(_at, None) {
         Some(Scripted::Errno(errno)) => return Err(io::Error::from_raw_os_error(errno)),
         Some(Scripted::ErrnoOn { .. }) => panic!("a directory's outcome is scripted at {_at:?}"),
         Some(Scripted::Short(count)) => return Ok(&buf[..count.min(buf.len())]),

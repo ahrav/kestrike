@@ -5599,8 +5599,8 @@ fn a_state_path_re_pointed_behind_the_directory_check_leaves_the_hold_s_acts_in_
             .map(|error| error.kind());
         stand_in.restore();
         assert!(
-            reached.contains(&(RecordStep::DirectorySync, Some(sync_of_the_stand_in))),
-            "{row}: the premise: a sync that fails on the stand-in was reached: {reached:?}"
+            reached.contains(&(RecordStep::DirectorySync, Some(Scripted::Pass))),
+            "{row}: the premise: a directory sync consumed the stand-in's failure and synced another directory: {reached:?}"
         );
         assert_eq!(released, Ok(()), "{row}");
         assert_eq!(
