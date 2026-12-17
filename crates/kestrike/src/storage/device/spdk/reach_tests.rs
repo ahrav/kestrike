@@ -3770,7 +3770,19 @@ fn an_overdue_slot_read_behind_a_native_poll_that_spends_its_budget_waits_and_th
             storage.is_closed(),
         );
         SCRIPT.with_borrow_mut(|script| script.finished.push_back(0));
+        let before = (
+            volume.recovery_report().warm,
+            volume.report().metadata_failed,
+        );
         let proved = ticked(volume);
+        let after = (
+            volume.recovery_report().warm,
+            volume.report().metadata_failed,
+        );
+        assert_eq!(
+            after, before,
+            "the expiry ends the open held and leaves the warm report and the failed count as they stood"
+        );
         let owed = SCRIPT.with_borrow(|script| script.queued.len());
         let done = (volume.report().metadata_done)
             .checked_sub(probe.metadata_done)
