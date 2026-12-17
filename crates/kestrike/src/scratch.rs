@@ -17,7 +17,8 @@
 //! otherwise the home fallback, which [`select`] creates if missing and
 //! checks before returning.
 //!
-//! The integration test includes `scratch.rs` by path.
+//! `scratch` uses `crate::local_fs`, so a target that includes `scratch.rs` by
+//! path must expose `local_fs` at its crate root.
 
 use std::ffi::{CString, OsStr, OsString};
 use std::fs::{self, DirBuilder, File, OpenOptions};
@@ -27,12 +28,7 @@ use std::os::unix::ffi::{OsStrExt, OsStringExt};
 use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt};
 use std::path::{Component, Path, PathBuf};
 
-#[path = "bind/local_fs.rs"]
-#[allow(
-    clippy::duplicate_mod,
-    reason = "the integration targets that include this file by path reach `local_fs` through it"
-)]
-mod local_fs;
+use crate::local_fs;
 
 /// Name draws [`own_dir`] makes before it gives up.
 const OWN_DIR_DRAWS: u32 = 16;

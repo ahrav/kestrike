@@ -13,6 +13,13 @@ use std::path::{Path, PathBuf};
 )]
 mod scratch;
 
+#[path = "../../kestrike/src/bind/local_fs.rs"]
+#[allow(
+    dead_code,
+    reason = "`scratch` reads the file system type only in the base walks, which this target leaves unused"
+)]
+mod local_fs;
+
 /// The refusing build's whole standard error.
 const REFUSAL: &str = "kestrike-owner: refused: this build constructs no host gate, so it serves no volume and opens no device, table or store\n";
 

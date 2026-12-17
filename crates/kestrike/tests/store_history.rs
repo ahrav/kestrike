@@ -1145,6 +1145,13 @@ fn reads_below_the_slices_of_two_keys_of_one_image_fail_st1() {
 )]
 mod scratch;
 
+#[path = "../src/bind/local_fs.rs"]
+#[allow(
+    dead_code,
+    reason = "`scratch` reads the file system type only in the base walks, which this target leaves unused"
+)]
+mod local_fs;
+
 fn campaign_dir(name: &str) -> std::path::PathBuf {
     scratch::own_dir(
         Path::new(env!("CARGO_TARGET_TMPDIR")),

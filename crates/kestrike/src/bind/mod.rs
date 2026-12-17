@@ -247,7 +247,7 @@ mod kind;
 mod kind_guard_tests;
 #[cfg(test)]
 mod kind_tests;
-mod local_fs;
+pub(crate) mod local_fs;
 mod lock;
 #[cfg(test)]
 mod lock_contention_tests;

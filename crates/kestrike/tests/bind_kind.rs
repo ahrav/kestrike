@@ -12,6 +12,9 @@ use kestrike::bind::{DeviceKind, DeviceRequest, Host, IdentityError};
 #[path = "../src/scratch.rs"]
 mod scratch;
 
+#[path = "../src/bind/local_fs.rs"]
+mod local_fs;
+
 const BDF: &str = "0000:00:1f.0";
 const VOLUME: &str = "vol-0123456789abcdef0";
 const VOLUME_SERIAL: &str = "vol0123456789abcdef0";

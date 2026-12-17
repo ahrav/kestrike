@@ -22,6 +22,9 @@ const UNIT: usize = 4096;
 #[path = "../src/scratch.rs"]
 mod scratch;
 
+#[path = "../src/bind/local_fs.rs"]
+mod local_fs;
+
 fn scratch(name: &str) -> PathBuf {
     // SAFETY: `geteuid` has no caller-side safety preconditions.
     let owner = unsafe { libc::geteuid() };
