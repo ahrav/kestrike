@@ -204,8 +204,9 @@
 //! until the tool's look reads its end. The tool sends a command a signal at three points alone, each
 //! ahead of a look that has not yet read the command's end: a stop signal at the head of a pass over the
 //! commands that run, ahead of that pass's look at the command; SIGTERM behind a fault, ahead of the
-//! first look of the wait for the command; and a stop signal of another number that arrives during
-//! that wait, ahead of the wait's
+//! first look of the wait for the command; and in that wait the first stop signal that the tool has
+//! recorded, where its number is not SIGTERM's and it has not gone to the command, ahead of the
+//! wait's
 //! next look. Where a look at a command fails, the tool sends that command nothing further
 //! and does not wait for it, since its process id may by then name another process; a signal sent ahead
 //! of that look stays sent.
@@ -261,8 +262,12 @@
 //! whose output is no UTF-8
 //! text or holds more than 256 bytes, behind which the tool starts no judge. The tool first sends
 //! SIGTERM to each command that
-//! runs, waits for each and removes the directory. A stop signal of another number that arrives during
-//! that wait goes once to each command the tool still waits for, and the tool ends 1 behind the fault's
+//! runs, waits for each and removes the directory. In that wait the first stop signal that the tool
+//! has recorded goes once to each command the tool still waits for, where its number is not
+//! SIGTERM's and it has not gone to that command: a SIGINT or a SIGHUP that arrives during the wait
+//! with no stop signal recorded ahead of it. The tool's record keeps the first stop signal alone, so
+//! a stop signal that arrives behind another, a SIGINT behind a SIGTERM among them, goes to no
+//! command. The tool ends 1 behind the fault's
 //! line all the same.
 //!
 //! The judgment is a caller's own and credits no record: only a lane's receipt does, and the tool writes
@@ -407,12 +412,15 @@ mod linux {
     /// is sent once to each call that runs, no chain starts a further call once the stop is read, and
     /// [`End::Stop`] is returned when each of those calls has ended. Where `waiting` returns a fault, a
     /// call does not start or a look at a call fails, each call that runs is sent SIGTERM and waited for
-    /// ahead of the fault; a stop signal of another number that arrives during that wait goes once to
-    /// each call the wait has not yet read the end of, and the fault stays what `ended` returns.
+    /// ahead of the fault. In that wait the first stop signal that stands recorded, where its number
+    /// is not SIGTERM's, goes once to each call that the wait has not yet read the end of and that
+    /// has not been sent it. The record keeps the first stop signal alone, so a stop signal that
+    /// arrives behind another goes to no call. The fault stays what `ended` returns.
     ///
     /// Each signal goes out ahead of a look that has not read the call's end, at three points: the stop
     /// signal at the head of a pass, ahead of that pass's look at the call; SIGTERM ahead of the first
-    /// look behind a fault; and a stop signal ahead of a later look of that wait. The calling process is
+    /// look behind a fault; and the recorded stop signal ahead of a later look of that wait. The
+    /// calling process is
     /// each call's one waiter, so a call's id names it at each. A call
     /// whose look failed is sent nothing further and is not waited for.
     fn ended(
@@ -436,7 +444,8 @@ mod linux {
                 }
             }
             while running.iter().any(|chain| chain.child.is_some()) {
-                // Each call has its SIGTERM, so a stop of that number is not sent a second time.
+                // The record's first stop signal goes to each call that has not been sent it. Each
+                // call has its SIGTERM, so a stop of that number is not sent a second time.
                 let stopped = INTERRUPT
                     .recorded()
                     .filter(|&signal| signal != libc::SIGTERM);

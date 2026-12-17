@@ -3420,7 +3420,8 @@ fn a_caller_that_closes_standard_output_does_not_leave_the_suite_running() {
     assert_eq!(sorted_steps(&case.checked()), ended_in_streams("TERM"));
 }
 
-/// A stop signal that arrives while the tool waits behind a fault reaches each call the tool still
+/// The first stop signal the tool gets, where it arrives while the tool waits behind a fault and is
+/// no SIGTERM, reaches each call the tool still
 /// waits for, once. This case is the one above with calls that do not end on SIGTERM: the first call
 /// of each stream records each stop signal it gets and ends once it has recorded SIGINT. The caller
 /// closes standard output, the tool's next write fails, and the tool sends each of the three SIGTERM

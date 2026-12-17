@@ -2,16 +2,18 @@
 //! work file for reading through the descriptor the tool made it with, and the runner's entry's
 //! [`appended`], which opens the file its look holds. Each open names its descriptor in the calling
 //! thread's own table, `/proc/thread-self/fd`, and holds the opened file to the device and inode of
-//! the descriptor.
+//! the descriptor. A third case holds where the entry's line goes where the entry has no copy of its
+//! standard error.
 
+use std::ffi::OsString;
 use std::fs::{self, File};
-use std::io::{Read, Write};
+use std::io::{self, Read, Write};
 use std::os::fd::AsRawFd;
 use std::os::unix::fs::symlink;
 use std::path::Path;
 
 use super::linux::read_of;
-use super::runner::appended;
+use super::runner::{appended, entered};
 use crate::paths::tests::Scratch;
 
 /// The count of the descriptors under which [`apart`] has the leader hold the decoy: more than the
@@ -147,4 +149,39 @@ fn a_work_file_is_read_through_its_descriptor_whatever_stands_at_its_name() {
     assert_eq!(read_through(&made, &work), written, "a link at the name");
     fs::remove_file(&work).unwrap();
     assert_eq!(read_through(&made, &work), written, "no entry at the name");
+}
+
+/// An entry that has no copy of its standard error keeps the line of a start that is refused ahead
+/// of any try of the replacement: descriptor 2 is then still the entry's own. The case runs the
+/// entry's steps on a thread with a descriptor table of its own, whose descriptor 2 it turns to a
+/// file of the case's, and gives them the error of a copy that could not be made, a stream's file
+/// that stands, and a program of one name of more bytes than a file's name holds, which
+/// `exec_last` refuses before it tries a path. The entry returns 126, its line stands in the case's
+/// file, and the stream's file holds no byte. An entry that reads descriptor 2 as replaced ahead of
+/// that refusal drops the line.
+#[test]
+fn an_entry_with_no_copy_of_its_standard_error_keeps_the_line_of_a_start_refused_ahead_of_its_try()
+{
+    let scratch = Scratch::new("suite-entry-line");
+    let [decoy, said, stream] =
+        ["decoy", "said.txt", "stream.err"].map(|name| scratch.0.join(name));
+    fs::write(&decoy, "").unwrap();
+    fs::write(&stream, "").unwrap();
+    let program = "p".repeat(300);
+    let words = [OsString::from(&stream), OsString::from(&program)];
+    let own = said.clone();
+    let status = apart(&decoy, move |_| {
+        let sink = File::create(&own).expect("the case's file is made");
+        // SAFETY: `dup2` takes two descriptor numbers. The table is this thread's own, so the call
+        // turns this thread's descriptor 2 to the case's file and leaves the leader's as it is.
+        let turned = unsafe { libc::dup2(sink.as_raw_fd(), 2) };
+        assert_eq!(turned, 2, "{}", io::Error::last_os_error());
+        entered(&words, Err(io::Error::other("no copy was made")))
+    });
+    assert_eq!(status, 126);
+    assert_eq!(
+        fs::read_to_string(&said).unwrap(),
+        format!("suite-with-selection: cannot start {program}: File name too long (os error 36)\n")
+    );
+    assert_eq!(fs::read_to_string(&stream).unwrap(), "");
 }

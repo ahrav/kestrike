@@ -119,12 +119,22 @@ pub(super) fn appended(file: &Path) -> io::Result<File> {
 /// among them.
 pub(super) fn run(words: &[OsString]) -> u8 {
     // The entry's own standard error, held apart: where the replacement fails, descriptor 2 may by
-    // then be FILE. The copy closes on the replacement, so the program does not inherit it. Where
-    // the copy cannot be made, the line goes to descriptor 2 while that is still the entry's own, and
-    // is dropped behind the try of the replacement. The line is written with SIGXFSZ caught and
-    // SIGPIPE ignored: the standard library sets SIGPIPE to its default ahead of the replacement, and
-    // under either default a write that moves no byte ends the entry by the signal, with no status.
-    let inherited = io::stderr().as_fd().try_clone_to_owned().map(File::from);
+    // then be FILE. The copy closes on the replacement, so the program does not inherit it.
+    entered(
+        words,
+        io::stderr().as_fd().try_clone_to_owned().map(File::from),
+    )
+}
+
+/// [`run`] with `inherited`, the copy of the entry's standard error that [`run`] holds apart, or the
+/// error of making it. Where the copy could not be made, the entry's line goes to descriptor 2 while
+/// that is still the entry's own: for a refusal ahead of the try of the replacement, a start that
+/// [`exec_last`] refuses among them. Behind that try descriptor 2 may be FILE, and the line is
+/// dropped.
+pub(super) fn entered(words: &[OsString], inherited: io::Result<File>) -> u8 {
+    // The line is written with SIGXFSZ caught and SIGPIPE ignored: the standard library sets SIGPIPE
+    // to its default ahead of the replacement, and under either default a write that moves no byte
+    // ends the entry by the signal, with no status.
     let replaced = Cell::new(false);
     let say = |line: String| {
         let _ = catch_file_size_signal();
@@ -155,9 +165,13 @@ pub(super) fn run(words: &[OsString]) -> u8 {
     };
     let mut start = Command::new(program);
     start.args(arguments).stderr(errors);
-    replaced.set(true);
+    // The try of the replacement makes FILE descriptor 2, so only a start that reaches it marks the
+    // descriptor as replaced.
     let error = match exec_last(&mut start, Environment::Inherited) {
-        Ok(()) => start.exec(),
+        Ok(()) => {
+            replaced.set(true);
+            start.exec()
+        }
         Err(error) => error,
     };
     say(format!("{NAME}: cannot start {shown}: {error}\n"));

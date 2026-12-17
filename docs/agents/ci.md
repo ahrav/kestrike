@@ -618,8 +618,10 @@ a caller that wants SIGINT or SIGHUP to stop the suite starts the tool with
 that signal at its default action. The tool sends a stop signal on, once, to
 each command that runs, the Cargo calls and `uname -m`, and waits for each; a
 failed write sends each of them
-SIGTERM, and a stop of another number that arrives while the tool waits
-behind that fault goes to each command it still waits for. [The pre-push hook](#pre-push-checks) runs
+SIGTERM. Where the first stop signal the tool gets is a SIGINT or a SIGHUP
+that arrives while the tool waits
+behind that fault, it goes to each command the tool still waits for; a stop
+signal that arrives behind another goes to no command. [The pre-push hook](#pre-push-checks) runs
 the tool's cases for a push that changes the tool, its cases, the judge or a
 file the judge loads. The `workspace` lane does not call the tool: the lane
 judges its listings ahead of the suite, copies the suite's output through a
