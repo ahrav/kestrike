@@ -1,5 +1,7 @@
-//! Each family's cases, texts and commands equal the rows recorded from its Python module, and the
-//! recorded blob IDs of that module and of the family's model must match the working-tree files.
+//! Each family's cases, texts and commands follow the rows recorded from its Python module: a directed reach
+//! twin whose frozen row holds a null trace declares its recipe's length plus one, and every other field and
+//! row equals the recording. The recorded blob IDs of that module and of the family's model must match the
+//! working-tree files.
 
 use std::ffi::OsStr;
 use std::fs;
@@ -83,8 +85,13 @@ pub(in super::super) fn cases_follow(family: &str, document: &str, count: usize,
     assert_eq!((generated.len(), rows.len()), (count, count));
     for (case, row) in generated.iter().zip(&rows) {
         let row = object(row);
-        let declared = Case::try_from(recorded_fields(get(row, "fields"))).unwrap();
-        assert_eq!(case, &declared);
+        let frozen = get(row, "fields");
+        assert!(
+            recorded_tests::sixteen_fields(frozen),
+            "{}: the frozen row holds other members than the sixteen fields",
+            case.fields().name
+        );
+        recorded_tests::departs(case.fields(), &recorded_fields(frozen)).unwrap();
         let constants = DISPATCH.constants(case).unwrap();
         let settings = case.fields().settings.entries();
         let set = settings.iter().find(|(key, _)| key == "BOUND");
@@ -196,8 +203,40 @@ pub(in super::super) fn witnesses_follow(family: &str, document: &str) {
 }
 
 #[test]
-fn the_extent_cases_texts_and_commands_are_the_recorded_rows() {
+fn the_extent_cases_texts_and_commands_follow_the_recorded_rows() {
     cases_follow("extent", DOCUMENT, 29, "15");
+}
+
+/// Frozen rows require all sixteen fields, including `trace` when its value is null.
+#[test]
+fn a_frozen_row_without_its_trace_member_is_refused_where_the_recorded_null_passes() {
+    let Value::Object(mut document) = json::parse_unique(DOCUMENT).unwrap() else {
+        panic!("the recording is an object")
+    };
+    let Some(Value::Array(rows)) = document.get_mut("cases") else {
+        panic!("the recording holds its case rows")
+    };
+    let twin = "extent-run-bestFit-reached";
+    let fields = rows
+        .iter_mut()
+        .find_map(|row| match row {
+            Value::Object(row) => match row.get_mut("fields") {
+                Some(Value::Object(fields)) if text(get(fields, "name")) == twin => Some(fields),
+                _ => None,
+            },
+            _ => None,
+        })
+        .expect("the recording holds the twin's row");
+    assert_eq!(fields.remove("trace"), Some(Value::Null));
+    let without = json::text(&Value::Object(document));
+    let refused = std::panic::catch_unwind(|| cases_follow("extent", &without, 29, "15"))
+        .expect_err("the row holds fifteen of the sixteen fields");
+    assert_eq!(
+        refused.downcast_ref::<String>().map(String::as_str),
+        Some(
+            "extent-run-bestFit-reached: the frozen row holds other members than the sixteen fields"
+        )
+    );
 }
 
 #[test]

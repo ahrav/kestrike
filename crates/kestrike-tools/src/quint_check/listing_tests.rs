@@ -97,8 +97,8 @@ fn the_listing_holds_the_frozen_listing_row_by_row() {
     }
     let projections = recorded_tests::rows(RECORD, "joins").unwrap();
     let digests = recorded_tests::rows(RECORD, "rows").unwrap();
-    assert_eq!(projections.len(), 23);
-    assert_eq!(digests.len(), 2607);
+    assert_eq!(projections.len(), 25);
+    assert_eq!(digests.len(), 2721);
 
     let listing = listed(top(), RUN_TABLE).unwrap();
     let names: Vec<_> = listing
@@ -129,7 +129,7 @@ fn the_listing_holds_the_frozen_listing_row_by_row() {
         assert_eq!(frozen.as_deref(), Some(text(digest)), "{}", text(name));
         departed += 1;
     }
-    assert_eq!(departed, recorded_tests::SHORT_REACH_TWINS);
+    assert_eq!(departed, 176);
     let modules = listing
         .iter()
         .enumerate()

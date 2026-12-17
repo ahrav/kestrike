@@ -12,6 +12,11 @@ pub(crate) fn completion_cap(entries: u32) -> u32 {
     (entries / 4).clamp(1, 128)
 }
 
+/// Whether `sector_size` divides [`IO_UNIT`]; `divides_unit(0)` returns `false`.
+pub(crate) fn divides_unit(sector_size: u32) -> bool {
+    (IO_UNIT as u32).is_multiple_of(sector_size)
+}
+
 /// What SPDK reports for the selected namespace and qpair.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct NamespaceFacts {
@@ -81,7 +86,7 @@ impl NamespaceFacts {
         if self.metadata_size != 0 || self.protection_type != 0 {
             return Err(LimitsError::Formatted);
         }
-        if self.sector_size == 0 || !unit.is_multiple_of(self.sector_size) {
+        if !divides_unit(self.sector_size) {
             return Err(LimitsError::SectorSize(self.sector_size));
         }
         let capacity = self
