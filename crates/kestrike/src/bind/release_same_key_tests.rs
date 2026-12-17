@@ -419,8 +419,10 @@ fn a_route_read_without_the_eni_s_link_line_fails_the_network_step_ahead_of_the_
     }
 }
 
-/// A line of the ENI's own listing that the strict read refuses counts as
-/// no identical route and fails no read. The listing holds a multipath
+/// A line of the ENI's own listing that the strict read refuses, and that
+/// the loose read takes for a route with no program's annotation, counts as
+/// no identical route and fails no read; a line the loose read cannot read
+/// either refuses the read. The listing holds a multipath
 /// route, which `ip` 6.10 lists under each of its devices, and the recorded
 /// prefix route under a flag no record holds. With the other device's route
 /// under the recorded key, the release appends the recorded route, and the

@@ -311,9 +311,11 @@ fn released_through(listings: &[(Read, &str)]) -> Released {
     }
 }
 
-/// A device that holds the word `if<N>` or the ENI's name, and that a
-/// flagged link listing left out, would take the MTU, the link state and
-/// the addresses of the record. The stand-in prints the fake host's whole
+/// The release names the device in its commands by the word `if<N>`, which
+/// `ip` reads as a device's name or alternative name before it reads it as
+/// an index. A device that holds that word, and that a flagged link
+/// listing left out, would take the MTU, the link state and the addresses
+/// of the record. The stand-in prints the fake host's whole
 /// link listing with `ip`'s sentence on its standard error and ends with
 /// status 0: the release fails at its `network` step with the record as
 /// the bind wrote it, and runs no command that writes, so no MTU, no link
