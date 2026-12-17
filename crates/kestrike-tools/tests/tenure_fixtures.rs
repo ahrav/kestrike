@@ -14,6 +14,9 @@ const BINARY: &str = env!("CARGO_BIN_EXE_kestrike-tools");
 const RECORDED: &str = include_str!("../src/quint_check/tenure/writer_recorded.json");
 const TRACES: &str = "crates/kestrike/src/failover/tenure_replay_fixtures";
 
+/// A directory under the scratch root with the device and inode it had when made. This `Scratch`
+/// stays apart from the tools crate's checked helper: its drop removes the directory only while
+/// the name still holds the one it made, which a case asserts with a directory put in its place.
 struct Scratch(PathBuf, (u64, u64));
 
 impl Scratch {

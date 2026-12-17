@@ -835,7 +835,9 @@ fn a_pin_tells_its_process_s_stat_record_from_one_of_another_field_or_of_an_ende
 /// file's device and inode from its descriptor, and for a FIFO and a symlink the identity found
 /// at the name after creation. [`Scratch::removed`] attempts to unlink a name beneath its held
 /// parent after a lookup of the named entry itself returns the recorded identity. The name can
-/// change between lookup and unlink.
+/// change between lookup and unlink. This `Scratch` stays apart from the tools crate's checked
+/// helper: it removes each entry beneath a directory it holds open and by the entry's recorded
+/// identity, where the helper removes its tree by name.
 struct Scratch {
     path: std::path::PathBuf,
     top: fs::File,
