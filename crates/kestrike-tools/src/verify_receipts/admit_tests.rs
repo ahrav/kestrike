@@ -403,9 +403,8 @@ fn a_fifo_at_the_catalog_s_path_is_refused_with_no_wait_for_a_writer() {
 }
 
 /// An `evidence-quint` upload step up to its path list, with the name and the `path: |` line the
-/// admission reads in the committed workflow's form.
-const QUINT_UPLOAD: &str = "\
-      - name: Evidence
+/// admission reads, in the committed workflow's form and at its indentation.
+const AHEAD_OF_LIST: &str = "      - name: Evidence
         uses: actions/upload-artifact@v4
         with:
           name: >-
@@ -414,11 +413,10 @@ const QUINT_UPLOAD: &str = "\
           path: |
 ";
 
-/// What stands behind the path list in the committed workflow: the step's next key, and the
-/// step that uploads the raw shards of a refused judgment, whose own path is the shards
-/// directory.
-const BEHIND_UPLOAD: &str = "\
-          retention-days: 90
+/// What stands behind the path list in the committed workflow, at its indentation: the step's
+/// next key, and the step that uploads the raw shards of a refused judgment, whose own path is
+/// the shards directory.
+const BEHIND_LIST: &str = "          retention-days: 90
       - name: Raw shards of a refused judgment
         uses: actions/upload-artifact@v4
         with:
@@ -435,7 +433,7 @@ fn quint_workflow(paths: &[&str]) -> String {
         .iter()
         .map(|path| format!("            ${{{{ steps.prepare.outputs.path }}}}/{path}\n"))
         .collect();
-    format!("{QUINT_UPLOAD}{listed}{BEHIND_UPLOAD}")
+    format!("{AHEAD_OF_LIST}{listed}{BEHIND_LIST}")
 }
 
 /// The admission reads the upload of the Quint join's evidence by its path list alone. The
@@ -494,7 +492,7 @@ fn the_admission_lists_the_quint_records_as_saved_join_only_until_the_upload_lis
         let wanted: &[&str] = if carried { &[] } else { &["joined"] };
         assert_eq!(named, wanted, "{paths:?}");
     }
-    let plain = QUINT_UPLOAD.replace(
+    let plain = AHEAD_OF_LIST.replace(
         "path: |\n",
         "path: ${{ steps.prepare.outputs.path }}/shards\n",
     );
