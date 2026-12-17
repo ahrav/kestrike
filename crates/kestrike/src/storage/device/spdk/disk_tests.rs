@@ -52,6 +52,7 @@ pub(crate) enum Call {
     Detach,
     LogPage,
     GetFeature,
+    SetFeature,
 }
 
 /// One I/O-queue submit as the driver called it: the operation, the namespace, qpair and host pointer it passed, the sector address and count, the callback and its argument, and the result the script answered. A reservation command logs as a non-write with a zero sector range.
@@ -186,6 +187,20 @@ pub(super) struct Script {
     pub(super) feature_held: bool,
     /// Accepted Get Features commands awaiting an admin poll: callback, argument and payload.
     pub(super) features: VecDeque<(sys::spdk_nvme_cmd_cb, *mut c_void, *mut c_void)>,
+    /// The 16 payload bytes of each Set Features Host Identifier submit, accepted or refused, in call order.
+    pub(super) set_host_ids: Vec<[u8; 16]>,
+    /// The Set Features submit result.
+    pub(super) set_feature_rc: i32,
+    /// The raw status word of each Set Features completion.
+    pub(super) set_feature_status: u16,
+    /// Whether a Set Features completion with a success status leaves the identifier Get Features reads as it
+    /// was: a controller that takes the command and keeps another identifier.
+    pub(super) set_feature_ignored: bool,
+    /// Whether admin polls hold accepted Set Features commands; a successful detach completes them with an abort
+    /// status.
+    pub(super) set_feature_held: bool,
+    /// Accepted Set Features commands awaiting an admin poll: callback, argument and the identifier sent.
+    set_features: VecDeque<(sys::spdk_nvme_cmd_cb, *mut c_void, [u8; 16])>,
     /// When set, the script models a medium whose sectors are the size of the namespace facts the attach read, the
     /// size the attached driver counts its transfers in: a write the script will accept copies its `count` sectors of
     /// payload into `media`, and a read it will accept fills each sector of its range from `media`, or with zeros for
@@ -339,6 +354,18 @@ fn run_io(submission: usize, status: Option<u16>) {
     }
 }
 
+/// Completes one accepted Set Features Host Identifier with the scripted status: a success status makes `host_id`
+/// the identifier Get Features reads, unless the script ignores the set.
+fn complete_set_feature(callback: sys::spdk_nvme_cmd_cb, arg: *mut c_void, host_id: [u8; 16]) {
+    let raw = SCRIPT.with_borrow_mut(|script| {
+        if script.set_feature_status == 0 && !script.set_feature_ignored {
+            script.feature_host_id = host_id;
+        }
+        script.set_feature_status
+    });
+    run_admin(callback, arg, raw);
+}
+
 /// Runs an admin command's callback inside the native call recorded last, logging its origin first.
 fn run_admin(callback: sys::spdk_nvme_cmd_cb, arg: *mut c_void, status: u16) {
     SCRIPT.with_borrow_mut(|script| {
@@ -466,7 +493,7 @@ impl Scripted {
 // the sector size of the namespace facts the attach read, the size the driver
 // counts transfers in. A
 // reservation Register or Acquire payload is read for 16 bytes inside its
-// submit, and a Report payload is written once, inside the command's first
+// submit, as a Set Features payload is, and a Report payload is written once, inside the command's first
 // callback. Admin log-page payloads remain allocated for a 4,096-byte page,
 // and Get Features payloads for 16 bytes, until their callback or proven
 // stop, and the fixture writes only those bytes. Register reads
@@ -846,6 +873,17 @@ unsafe impl Native for Scripted {
         for submission in io {
             run_io(submission, Some(0));
         }
+        let sets: Vec<_> = SCRIPT.with_borrow_mut(|script| {
+            if script.set_feature_held {
+                Vec::new()
+            } else {
+                script.set_features.drain(..).collect()
+            }
+        });
+        let set = sets.len();
+        for (callback, arg, host_id) in sets {
+            complete_set_feature(callback, arg, host_id);
+        }
         let features: Vec<_> = SCRIPT.with_borrow_mut(|script| {
             if script.feature_held {
                 Vec::new()
@@ -853,7 +891,7 @@ unsafe impl Native for Scripted {
                 script.features.drain(..).collect()
             }
         });
-        let reaped = features.len();
+        let reaped = set + features.len();
         for (callback, arg, payload) in features {
             let (host_id, raw) =
                 SCRIPT.with_borrow(|script| (script.feature_host_id, script.feature_status));
@@ -919,11 +957,13 @@ unsafe impl Native for Scripted {
         let rc = SCRIPT.with_borrow_mut(|script| script.detach.pop_front().unwrap_or(0));
         if rc == 0 {
             let (io, admin): (Vec<usize>, Vec<_>) = SCRIPT.with_borrow_mut(|script| {
+                let sets: Vec<_> = (script.set_features.drain(..))
+                    .map(|(callback, arg, _)| (callback, arg, std::ptr::null_mut()))
+                    .collect();
                 (
                     script.queued.drain(..).collect(),
-                    script
-                        .features
-                        .drain(..)
+                    (sets.into_iter())
+                        .chain(script.features.drain(..))
                         .chain(script.admin.drain(..))
                         .collect(),
                 )
@@ -969,6 +1009,38 @@ unsafe impl Native for Scripted {
             // SAFETY: the driver keeps the Get Features request, whose payload holds 16 bytes, allocated through the submit.
             unsafe { payload.cast::<[u8; 16]>().write(host_id) };
             run_admin(callback, arg, raw);
+        }
+        answered(rc, Answer::Rc(rc))
+    }
+
+    /// Reads the 16 payload bytes inside the submit, as SPDK copies a Set Features payload there, and records them.
+    unsafe fn set_feature(
+        ctrlr: *mut sys::spdk_nvme_ctrlr,
+        feature: u8,
+        cdw11: u32,
+        payload: *mut c_void,
+        len: u32,
+        callback: sys::spdk_nvme_cmd_cb,
+        arg: *mut c_void,
+    ) -> i32 {
+        assert_eq!(
+            (feature, cdw11, len),
+            (0x81, 1, 16),
+            "Set Features Host Identifier, EXHID"
+        );
+        record(Call::SetFeature, ctrlr.addr());
+        // SAFETY: the driver supplied 16 readable payload bytes for this call.
+        let host_id = unsafe { payload.cast::<[u8; 16]>().read() };
+        let (rc, inline) = SCRIPT.with_borrow_mut(|script| {
+            script.set_host_ids.push(host_id);
+            let rc = script.set_feature_rc;
+            if rc == 0 && !script.submit_inline {
+                script.set_features.push_back((callback, arg, host_id));
+            }
+            (rc, script.submit_inline)
+        });
+        if rc == 0 && inline {
+            complete_set_feature(callback, arg, host_id);
         }
         answered(rc, Answer::Rc(rc))
     }

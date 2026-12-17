@@ -322,6 +322,9 @@ pub struct SpdkDisk<'l, N: Native = Spdk> {
     /// The request flag and latest reading every [`StatisticsHandle`] shares.
     statistics: Arc<Shared>,
     log_page: LogPage,
+    /// A Host Identifier command that a poll failure or the admin timeout left outstanding: its request stays
+    /// allocated until the controller detached, because SPDK may still run its callback.
+    host_id: Option<NonNull<AdminRequest<16>>>,
     /// The registers the latest disable step read; `None` until a quiesce reads them.
     stop: Option<StopReport>,
     /// The first controller event observed; it ends the incarnation, so the driver turned gone with it.
@@ -368,6 +371,12 @@ impl<N: Native> Drop for SpdkDisk<'_, N> {
         }
         if let Some(request) = self.log_page.request() {
             // SAFETY: the controller detached, so SPDK holds no reference to the request, which `serve_statistics` allocated with `Box`.
+            drop(unsafe { Box::from_raw(request.as_ptr()) });
+            #[cfg(test)]
+            FREED.set(FREED.get() + 1);
+        }
+        if let Some(request) = self.host_id.take() {
+            // SAFETY: the controller detached, so SPDK holds no reference to the request, which `host_id_command` allocated with `Box`.
             drop(unsafe { Box::from_raw(request.as_ptr()) });
             #[cfg(test)]
             FREED.set(FREED.get() + 1);
@@ -1046,6 +1055,7 @@ impl<'l, N: Native> SpdkDisk<'l, N> {
             nsid: expected.nsid,
             statistics: Arc::default(),
             log_page: LogPage::None,
+            host_id: None,
             stop: None,
             event: None,
             device: None,
@@ -1419,6 +1429,7 @@ impl<N: Native> SpdkDisk<'_, N> {
             nsid: 1,
             statistics: Arc::default(),
             log_page: LogPage::None,
+            host_id: None,
             stop: None,
             event: None,
             device: None,
@@ -1695,6 +1706,66 @@ impl<N: Native> SpdkDisk<'_, N> {
         }
         self.reservation_registered = Some(registration.range());
         Ok(())
+    }
+
+    /// Runs one Host Identifier command for the 128-bit identifier on the running driver's admin queue: Set
+    /// Features of `set`'s bytes, or Get Features where `set` is `None`. Returns the request's 16 payload bytes
+    /// behind a success status: the identifier sent, or the one the controller holds.
+    ///
+    /// The command runs with the driver's I/O qpair allocated. A terminal staged during it, or a controller failure
+    /// flag read after it, turns the driver gone, as for every native call outside a completion poll, and a failed
+    /// admin poll does the same.
+    ///
+    /// # Errors
+    ///
+    /// `Submit(-ENXIO)`, with no native call, for a driver that is not running, that holds an accepted command or
+    /// an outstanding statistics command, or whose earlier Host Identifier command is still outstanding; then the
+    /// failures of [`host_id_request`]. Behind `Poll` and `Timeout` the request stays allocated until the
+    /// controller detached, and every later Host Identifier command of the driver refuses.
+    #[cfg(test)]
+    pub(super) fn host_id_command(
+        &mut self,
+        set: Option<[u8; 16]>,
+        timeout: Duration,
+    ) -> Result<[u8; 16], HostIdFailure> {
+        let idle = self.state == State::Running
+            && self.host_id.is_none()
+            && matches!(self.log_page, LogPage::None)
+            && self.staging().accepted() == 0;
+        if !idle {
+            return Err(HostIdFailure::Submit(-libc::ENXIO));
+        }
+        let mut request = Box::new(AdminRequest::<16>::new());
+        request.payload = set.unwrap_or_default();
+        let request = NonNull::from(Box::leak(request));
+        let (ctrlr, before) = (self.ctrlr, self.staging().staged());
+        // SAFETY: the running driver's controller is connected with `disable_read_changed_ns_list_log_page` at 1 and
+        // polled only on this thread. The checks above leave no other admin command of the driver outstanding, and
+        // no I/O command accepted, so the callbacks these polls run reach `request` and the staging cell alone, and
+        // the driver holds no reference into either. `request` stays allocated until its callback ran or the
+        // controller detached.
+        let outcome = unsafe { host_id_request::<N>(ctrlr, set.is_some(), request, timeout) };
+        // SAFETY: reads the controller's failure flag.
+        let failed = unsafe { N::is_failed(self.ctrlr.as_ptr()) };
+        if failed || self.staging().staged() != before {
+            self.outside_event();
+        }
+        match outcome {
+            Err(failure @ (HostIdFailure::Poll(_) | HostIdFailure::Timeout)) => {
+                // SPDK may still run the callback, so the request outlives the command's wait.
+                self.host_id = Some(request);
+                if let HostIdFailure::Poll(rc) = failure {
+                    self.failed(ControllerEvent::Reset, Some(-rc));
+                }
+                Err(failure)
+            }
+            outcome => {
+                // SAFETY: SPDK refused the submit or ran the callback, so it holds no pointer to the request, which
+                // this function allocated with `Box`.
+                let request = unsafe { Box::from_raw(request.as_ptr()) };
+                outcome.map(|()| request.payload)
+            }
+        }
     }
 
     /// Reads a startup canary: 4 KiB from the volume's start into the first
@@ -2231,6 +2302,79 @@ const HOST_IDENTIFIER: u8 = 0x81;
 /// Get Features cdw11 bit 0 (EXHID): read the 128-bit extended host identifier.
 const EXTENDED_HOST_ID: u32 = 1;
 
+/// Submits one Host Identifier command for the 128-bit identifier with `request`, Set Features of the request's
+/// 16 payload bytes where `set` holds and Get Features into them otherwise, and polls the admin queue until the
+/// command's callback ran or `timeout` passed. `Ok` means the command completed with a success status.
+///
+/// The wait polls the admin queue at least once and checks `timeout` after each poll, so one poll that SPDK holds
+/// while it services an asynchronous event extends the wait by that poll's duration.
+///
+/// # Errors
+///
+/// `Submit` when SPDK refuses the submit, `Poll` when an admin poll fails, `Timeout` when the command stays
+/// outstanding past `timeout`, and `Status` when the command completes with an error status. Behind `Poll` and
+/// `Timeout` SPDK may still run the request's callback.
+///
+/// # Safety
+///
+/// The contract of [`confirm_host_id`], with `set` in place of its identifier.
+unsafe fn host_id_request<N: Native>(
+    ctrlr: NonNull<sys::spdk_nvme_ctrlr>,
+    set: bool,
+    request: NonNull<AdminRequest<16>>,
+    timeout: Duration,
+) -> Result<(), HostIdFailure> {
+    // SAFETY: the caller's contract keeps `request` live.
+    let (payload, len, callback, arg) = unsafe { AdminRequest::command(request) };
+    let (ctrlr, feature) = (ctrlr.as_ptr(), HOST_IDENTIFIER);
+    // SAFETY: the caller's contract keeps the payload and the argument allocated until the callback ran.
+    let rc = unsafe {
+        match set {
+            true => N::set_feature(
+                ctrlr,
+                feature,
+                EXTENDED_HOST_ID,
+                payload,
+                len,
+                callback,
+                arg,
+            ),
+            false => N::get_feature(
+                ctrlr,
+                feature,
+                EXTENDED_HOST_ID,
+                payload,
+                len,
+                callback,
+                arg,
+            ),
+        }
+    };
+    if rc != 0 {
+        return Err(HostIdFailure::Submit(rc));
+    }
+    let start = Instant::now();
+    loop {
+        // SAFETY: the caller's contract.
+        let polled = unsafe { N::process_admin_completions(ctrlr) };
+        if polled < 0 {
+            return Err(HostIdFailure::Poll(polled));
+        }
+        // SAFETY: the callback writes `request` only inside a native call on this thread, and none runs here.
+        if unsafe { (*request.as_ptr()).status.is_some() } || start.elapsed() >= timeout {
+            break;
+        }
+    }
+    // SAFETY: as above.
+    match unsafe { (*request.as_ptr()).status } {
+        None => Err(HostIdFailure::Timeout),
+        Some(status) if DeviceStatus::Nvme(status).classify(16) != Classification::Success => {
+            Err(HostIdFailure::Status(status))
+        }
+        Some(_) => Ok(()),
+    }
+}
+
 /// Reads the controller's extended host identifier by Get Features into `request` and refuses unless the command
 /// succeeds and the identifier equals `exhid`, the one the controller was connected with. Attach runs it before it
 /// allocates the I/O qpair, so before any reservation command, with `timeout` set to the admin timeout. The driver
@@ -2264,44 +2408,12 @@ unsafe fn confirm_host_id<N: Native>(
     timeout: Duration,
 ) -> Result<(), SpdkAttachError> {
     use SpdkAttachError::HostIdUnconfirmed as Unconfirmed;
-    // SAFETY: the caller's contract keeps `request` live.
-    let (payload, len, callback, arg) = unsafe { AdminRequest::command(request) };
-    // SAFETY: the caller's contract keeps the payload and the argument allocated until the callback ran.
-    let rc = unsafe {
-        N::get_feature(
-            ctrlr.as_ptr(),
-            HOST_IDENTIFIER,
-            EXTENDED_HOST_ID,
-            payload,
-            len,
-            callback,
-            arg,
-        )
-    };
-    if rc != 0 {
-        return Err(Unconfirmed(HostIdFailure::Submit(rc)));
-    }
-    let start = Instant::now();
-    loop {
-        // SAFETY: the caller's contract.
-        let polled = unsafe { N::process_admin_completions(ctrlr.as_ptr()) };
-        if polled < 0 {
-            return Err(Unconfirmed(HostIdFailure::Poll(polled)));
-        }
-        // SAFETY: the callback writes `request` only inside a native call on this thread, and none runs here.
-        if unsafe { (*request.as_ptr()).status.is_some() } || start.elapsed() >= timeout {
-            break;
-        }
-    }
-    // SAFETY: as above; the reference ends before this function returns.
-    let request = unsafe { request.as_ref() };
-    match request.status {
-        None => Err(Unconfirmed(HostIdFailure::Timeout)),
-        Some(status) if DeviceStatus::Nvme(status).classify(16) != Classification::Success => {
-            Err(Unconfirmed(HostIdFailure::Status(status)))
-        }
-        Some(_) if request.payload == exhid.bytes() => Ok(()),
-        Some(_) => Err(SpdkAttachError::HostIdMismatch),
+    // SAFETY: the caller's contract, which is the request's.
+    unsafe { host_id_request::<N>(ctrlr, false, request, timeout) }.map_err(Unconfirmed)?;
+    // SAFETY: the callback ran, and it writes `request` only inside a native call on this thread; none runs here.
+    match unsafe { (*request.as_ptr()).payload } == exhid.bytes() {
+        true => Ok(()),
+        false => Err(SpdkAttachError::HostIdMismatch),
     }
 }
 

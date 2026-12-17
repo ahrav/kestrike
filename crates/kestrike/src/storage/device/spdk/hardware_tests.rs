@@ -2426,3 +2426,61 @@ fn the_restart_reaches_the_fencing_boundary_through_the_fencer_on_the_volume() {
     ));
     assert_eq!(attempts, 2);
 }
+
+/// What the controller of the kind answers to the Host Identifier feature behind a connect that sent no
+/// identifier, and whether it takes a set of it while an I/O qpair exists. The driver attaches as an inspection
+/// does, with both host identifiers zero in the connect's options, so SPDK sends no Set Features, and with its
+/// I/O qpair allocated. The case reads the extended identifier by Get Features, sets the fixed test identifier by
+/// Set Features and reads it again, then stops and detaches the controller before it judges: the set must
+/// complete with a success status and the second read must return the identifier set. What the first read
+/// returns is reported and not judged. Each `observe:` line prints the answer it names, a failure included.
+///
+/// The case sends no reservation command and no read or write of the medium. The controller keeps the test
+/// identifier until its reset, so no qualification profile attaches the same attachment in the same boot.
+#[test]
+#[ignore = "needs a disposable Multi-Attach io2 volume that scripts/bind-holders.sh showed no process holds and kestrike-bind then bound, named by KESTRIKE_MAPPINGS, that no qualification profile attaches in the same boot"]
+fn the_controller_takes_a_host_identifier_set_behind_a_connect_that_sent_none() {
+    const TEST_HOST_ID: [u8; 16] = *b"kestrike-host-id";
+    let hex = |bytes: [u8; 16]| -> String { bytes.iter().map(|b| format!("{b:02x}")).collect() };
+    let timeout = Duration::from_micros(CONFIG.timeout_admin_us);
+    let (lock, env) = bound();
+    let host = Host::system();
+    let mappings = lock.mappings().unwrap();
+    let provenance = crate::storage::device::Provenance {
+        instance: &mappings.instance,
+        boot: &mappings.boot,
+    };
+    let arena = arena_on(TestPlatform::linux(), 16, 5);
+    let policy = DmaPolicy {
+        allow_no_iommu: true,
+    };
+    let mut registration = ArenaRegistration::register(&env, &arena, policy).unwrap();
+    let mut disk = SpdkDisk::<Spdk>::inspect(
+        &host,
+        &lock,
+        &mut registration,
+        CONFIG,
+        provenance,
+        mappings
+            .nvme
+            .as_ref()
+            .expect("the mappings record a volume"),
+        crate::storage::ReservationLimits::new(2, 2, 10, 10).unwrap(),
+    )
+    .unwrap()
+    .into_disk();
+    let before = disk.host_id_command(None, timeout);
+    eprintln!("observe: host-id before-set {:?}", before.map(hex));
+    let set = disk.host_id_command(Some(TEST_HOST_ID), timeout);
+    eprintln!("observe: host-id set-status {:?}", set.map(|_| "success"));
+    let after = disk.host_id_command(None, timeout);
+    eprintln!("observe: host-id after-set {:?}", after.map(hex));
+    stop(&mut disk);
+    teardown(registration, disk);
+    assert_eq!(set, Ok(TEST_HOST_ID), "the controller takes the set");
+    assert_eq!(
+        after,
+        Ok(TEST_HOST_ID),
+        "the controller returns the identifier set"
+    );
+}

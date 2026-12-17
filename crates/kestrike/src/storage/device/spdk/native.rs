@@ -285,6 +285,26 @@ pub unsafe trait Native {
         arg: *mut c_void,
     ) -> i32;
 
+    /// `spdk_nvme_ctrlr_cmd_set_feature`: Set Features for `feature` with `cdw11` and a zero `cdw12`, sending `len`
+    /// bytes of `payload` to the controller.
+    ///
+    /// # Safety
+    ///
+    /// The caller meets the named SPDK function's requirements. `callback` is `Some`, `payload` is readable for
+    /// `len` bytes through the call, and `arg` stays alive until the callback ran or the controller detached. SPDK
+    /// copies the payload into a buffer of its own inside the submit and reads the caller's bytes no later. A nonzero
+    /// submit result ends SPDK's access to the callback argument. The callback runs under the trait-level rules,
+    /// which include a qpair free and a detach.
+    unsafe fn set_feature(
+        ctrlr: *mut sys::spdk_nvme_ctrlr,
+        feature: u8,
+        cdw11: u32,
+        payload: *mut c_void,
+        len: u32,
+        callback: sys::spdk_nvme_cmd_cb,
+        arg: *mut c_void,
+    ) -> i32;
+
     /// `spdk_nvme_ctrlr_cmd_get_log_page` at offset 0.
     ///
     /// # Safety
@@ -560,6 +580,23 @@ unsafe impl Native for Spdk {
         // SAFETY: the caller meets the SPDK function's requirements.
         unsafe {
             sys::spdk_nvme_ctrlr_cmd_get_feature(ctrlr, feature, cdw11, payload, len, callback, arg)
+        }
+    }
+
+    unsafe fn set_feature(
+        ctrlr: *mut sys::spdk_nvme_ctrlr,
+        feature: u8,
+        cdw11: u32,
+        payload: *mut c_void,
+        len: u32,
+        callback: sys::spdk_nvme_cmd_cb,
+        arg: *mut c_void,
+    ) -> i32 {
+        // SAFETY: the caller meets the SPDK function's requirements.
+        unsafe {
+            sys::spdk_nvme_ctrlr_cmd_set_feature(
+                ctrlr, feature, cdw11, 0, payload, len, callback, arg,
+            )
         }
     }
 

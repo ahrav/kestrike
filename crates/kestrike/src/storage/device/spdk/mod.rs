@@ -74,6 +74,8 @@ mod disk_tests;
 #[cfg(test)]
 mod hardware_tests;
 #[cfg(test)]
+mod host_id_tests;
+#[cfg(test)]
 mod inline_refusal_tests;
 mod limits;
 #[cfg(test)]

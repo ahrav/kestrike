@@ -1,0 +1,156 @@
+//! The driver's Host Identifier commands on a running controller, over the scripted native layer: a Set Features
+//! of the 128-bit identifier with the I/O qpair allocated, and the Get Features that reads it.
+//!
+//! Each case builds a fresh scripted driver (`SpdkDisk::<Scripted>`), which holds no authority and connected with
+//! no identifier, runs `SpdkDisk::host_id_command` and reads the calls the scripted layer logged and the
+//! identifiers it was sent. The scripted controller holds the all-zero identifier until a set completes with a
+//! success status.
+
+use std::time::Duration;
+
+use super::disk::{FREED, HostIdFailure, SpdkDisk};
+use super::disk_tests::{Call, SCRIPT, Scripted, calls, limits};
+use crate::native::{Environment, Unregistered, registration_tests};
+use crate::storage::device::disk::{CommandToken, DmaRange};
+use crate::storage::{DeviceRange, Disk, PoolKind, QuiesceStatus};
+
+const SET: [u8; 16] = *b"a-test-host-id-1";
+const TIMEOUT: Duration = Duration::from_secs(1);
+
+/// A scripted driver at `name`'s address over a fresh script.
+fn driver(name: &str) -> SpdkDisk<'static, Scripted> {
+    SCRIPT.take();
+    SpdkDisk::<Scripted>::scripted(&format!("scripted:host-id:{name}"), limits(8))
+}
+
+/// Quiesces `disk` to `Stopped` and detaches it, and returns the cleanup branches its drop ran.
+fn detached(mut disk: SpdkDisk<'_, Scripted>) -> usize {
+    let freed = FREED.get();
+    while disk.quiesce() != QuiesceStatus::Stopped {}
+    assert!(disk.detach(&Unregistered::scripted()).is_ok());
+    FREED.get() - freed
+}
+
+#[test]
+fn a_set_with_the_qpair_allocated_completes_and_the_next_read_returns_the_identifier_set() {
+    let mut disk = driver("set-and-read");
+    let before = disk.host_id_command(None, TIMEOUT);
+    let set = disk.host_id_command(Some(SET), TIMEOUT);
+    let after = disk.host_id_command(None, TIMEOUT);
+    assert_eq!((before, set, after), (Ok([0; 16]), Ok(SET), Ok(SET)));
+    assert_eq!(
+        calls(),
+        [
+            Call::GetFeature,
+            Call::Admin,
+            Call::Failed,
+            Call::SetFeature,
+            Call::Admin,
+            Call::Failed,
+            Call::GetFeature,
+            Call::Admin,
+            Call::Failed,
+        ],
+        "each command is one submit and one admin poll, with the failure flag read behind it"
+    );
+    assert_eq!(
+        SCRIPT.with_borrow(|script| script.set_host_ids.clone()),
+        [SET]
+    );
+    assert!(
+        !disk.lost(),
+        "a completed command leaves the driver running"
+    );
+    assert_eq!(
+        detached(disk),
+        1,
+        "every request was freed at its completion"
+    );
+}
+
+#[test]
+fn a_set_the_controller_refuses_reports_its_status_and_leaves_the_identifier() {
+    let mut disk = driver("refused-status");
+    SCRIPT.with_borrow_mut(|script| script.set_feature_status = 4);
+    assert_eq!(
+        disk.host_id_command(Some(SET), TIMEOUT),
+        Err(HostIdFailure::Status(4))
+    );
+    assert_eq!(disk.host_id_command(None, TIMEOUT), Ok([0; 16]));
+    detached(disk);
+}
+
+#[test]
+fn a_set_spdk_refuses_reports_the_submit_and_frees_its_request() {
+    let mut disk = driver("refused-submit");
+    SCRIPT.with_borrow_mut(|script| script.set_feature_rc = -12);
+    assert_eq!(
+        disk.host_id_command(Some(SET), TIMEOUT),
+        Err(HostIdFailure::Submit(-12))
+    );
+    assert_eq!(calls(), [Call::SetFeature, Call::Failed], "no poll follows");
+    assert_eq!(detached(disk), 1, "the refused request was freed");
+}
+
+/// A set that outlasts the admin timeout stays outstanding: the controller may still take it, and SPDK may still
+/// run its callback. The driver keeps the request allocated until the detach and refuses every later Host
+/// Identifier command ahead of the native layer.
+#[test]
+fn a_set_that_outlasts_the_admin_timeout_keeps_its_request_until_the_detach() {
+    let mut disk = driver("timeout");
+    SCRIPT.with_borrow_mut(|script| script.set_feature_held = true);
+    assert_eq!(
+        disk.host_id_command(Some(SET), Duration::ZERO),
+        Err(HostIdFailure::Timeout)
+    );
+    let logged = calls().len();
+    assert_eq!(
+        disk.host_id_command(None, TIMEOUT),
+        Err(HostIdFailure::Submit(-libc::ENXIO))
+    );
+    assert_eq!(calls().len(), logged, "the refusal makes no native call");
+    assert_eq!(
+        detached(disk),
+        2,
+        "the detach completes the command, and the drop frees the slots and the request"
+    );
+}
+
+#[test]
+fn a_failed_admin_poll_turns_the_driver_gone_with_the_request_kept() {
+    let mut disk = driver("failed-poll");
+    SCRIPT.with_borrow_mut(|script| script.admin_rc.push_back(-5));
+    assert_eq!(
+        disk.host_id_command(Some(SET), TIMEOUT),
+        Err(HostIdFailure::Poll(-5))
+    );
+    assert!(disk.lost(), "a failed admin poll ends the incarnation");
+    assert_eq!(detached(disk), 2);
+}
+
+#[test]
+fn a_driver_that_holds_an_accepted_command_refuses_a_host_identifier_command() {
+    let mut disk = driver("busy");
+    let (env, arena) = (Environment::detached(), registration_tests::new_arena());
+    let _registration = registration_tests::ready(&env, &arena);
+    let buffer = arena.acquire(PoolKind::ReadResponse).unwrap();
+    let memory: DmaRange = buffer.range(4096).unwrap();
+    disk.mark_verified(memory);
+    // SAFETY: the scripted native layer never touches `memory`, and the buffer outlives the driver's stop.
+    unsafe {
+        disk.submit_read(
+            CommandToken::from_raw(1),
+            DeviceRange::new(0, 4096).unwrap(),
+            memory,
+        )
+    }
+    .unwrap();
+    let logged = calls().len();
+    assert_eq!(
+        disk.host_id_command(Some(SET), TIMEOUT),
+        Err(HostIdFailure::Submit(-libc::ENXIO))
+    );
+    assert_eq!(calls().len(), logged, "the refusal makes no native call");
+    assert!(SCRIPT.with_borrow(|script| script.set_host_ids.is_empty()));
+    detached(disk);
+}
