@@ -374,7 +374,11 @@ fn the_next_trial_starts_by_the_hand_back_behind_the_window_and_five_seconds() {
             (fenced.entries, fenced.rtype) = (vec![issuer], 2);
         }
     });
-    holding(&mut side, &mut table, &rig.arenas[0], 2, pair(2));
+    let owed = holding(&mut side, &mut table, &rig.arenas[0], 2, pair(2));
+    assert!(
+        owed.is_none(),
+        "every command of both trials has its terminal"
+    );
     assert!(side.end(), "two counted trials end the side at status 0");
     let (_, lines) = rig.record("holder");
     let [_, first, second, _] = lines.as_slice() else {

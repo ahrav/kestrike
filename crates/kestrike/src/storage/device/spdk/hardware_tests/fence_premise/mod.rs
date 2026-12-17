@@ -25,8 +25,12 @@
 //! counts at each trial's end, `LANDING` for a write the device served behind the first refused completion, and a
 //! closing `RESULT` with the four words' counts and the record's SHA-256. Its word speaks for what it recorded,
 //! its own writes. It ends at status 0 only with no landing and no failure; at the first of either it starts no
-//! further trial. The case sends no clear and removes no file, and a run leaves the volume reserved by its last
-//! holder.
+//! further trial. A trial that ends with a command still owed its terminal, a write silent past the collection's
+//! thirty seconds among them, is written into the record as it stands under `ahead_of_stop`. The case's stop then
+//! ends that command within its own thirty seconds, and the trial's line, its `TRIAL` line and `RESULT` hold
+//! what the stop returned: a write the device served only there reads as a landing, and a stop the controller's
+//! reset proves gives a write no end. The case sends no clear and removes no file, and a run leaves the volume
+//! reserved by its last holder.
 //!
 //! The holder writes, and keeps every write in memory, until the fence meets it, the window and a minute pass, or
 //! its budget of 8,388,608 writes a trial is spent. It writes its record's header ahead of its attach,

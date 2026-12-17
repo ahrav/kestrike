@@ -1,0 +1,214 @@
+//! The holder's stop without hardware: what the last trial takes from the quiesce that ends the commands it is
+//! still owed, and what the record and `RESULT` then hold.
+
+use std::cell::Cell;
+use std::rc::Rc;
+
+use serde_json::{Value, json};
+
+use super::super::session::{holding, pair, settle};
+use super::super::stamp::{BLOCK, Stamp, UNIT};
+use super::{MS, PLAN, Rig, status};
+use crate::failover::evidence::PREEMPT_ABORTED;
+use crate::storage::device::sim::{Fault, QuiesceMode, Stage};
+
+/// How a run's stop meets the one write the device still keeps.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Stop {
+    /// The device serves the write inside the stop.
+    Serves,
+    /// The controller's reset proves the stop; the write has no terminal of the device.
+    Resets,
+    /// The device keeps the write past the stop's patience.
+    Keeps,
+}
+
+/// What a stopped run left: whether its quiesce was proven and its side ended at status 0, the lines it said,
+/// its record's lines, the commands its table still owns, and the write whose stamp the first block of the
+/// region's second unit holds, by its sequence number.
+struct Stopped {
+    proven: bool,
+    clean: bool,
+    said: String,
+    lines: Vec<Value>,
+    pending: u32,
+    stamped: Option<u64>,
+}
+
+/// The holder's one trial at depth two through `holding`, `settle` and the side's end, as the case on the bound
+/// volume runs them. Past the twentieth millisecond the first of its two writes ends with the preempt's abort
+/// status and the second with success, in one poll, so the round that meets the fence sets one write up behind
+/// the first refused completion, on the region's second unit. The device keeps that write past the collection's
+/// thirty seconds, and the stop, whose patience is fifty milliseconds, meets it as `stop` says.
+fn stopped(stop: Stop) -> Stopped {
+    let (rig, [holder, _]) = Rig::new();
+    let mut side = rig.side(1, 9, PLAN);
+    let mut table = rig.table(holder, 2);
+    let (device, stopping) = (rig.pace.devices[0].clone(), Rc::new(Cell::new(false)));
+    let (served, mut fenced, mut kept) = (Rc::clone(&stopping), false, None);
+    *rig.pace.script.borrow_mut() = Box::new(move |now| {
+        let ready = device.ready(Stage::Execute);
+        match (fenced, kept) {
+            (false, _) if now > 20 * MS && ready.len() == 2 => {
+                device.fault(ready[0], Fault::Status(status(PREEMPT_ABORTED)));
+                fenced = true;
+            }
+            (true, None) => {
+                kept = ready.first().copied();
+                kept.iter().for_each(|write| device.hold(*write));
+            }
+            (true, Some(write)) if served.get() => device.release(write),
+            _ => {}
+        }
+    });
+    let owed = holding(&mut side, &mut table, &rig.arenas[0], 2, pair(2));
+    let fault = owed.as_ref().and_then(|trial| trial.fault.as_deref());
+    assert_eq!(fault, Some("the writer passed its deadline"));
+    // Ahead of the stop the record holds the trial as it stands, under no word, and the side said no `TRIAL`.
+    let (_, lines) = rig.record("holder");
+    let [_, line] = lines.as_slice() else {
+        panic!("a header and the trial ahead of the stop: {lines:?}");
+    };
+    let ahead = &line["ahead_of_stop"];
+    let rows = ahead["writes"]["rows"].as_array().expect("the rows");
+    let kept = rows.last().expect("the write behind the meeting");
+    assert_eq!(
+        (&ahead["word"], &kept[4], &kept[6]),
+        (&json!("failure"), &json!("in-flight"), &json!(null))
+    );
+    assert_eq!(
+        (rig.said().as_str(), table.report().pending),
+        ("READY other-keys 0\n", 1)
+    );
+    stopping.set(stop == Stop::Serves);
+    if stop == Stop::Resets {
+        rig.pace.devices[0].set_quiesce(QuiesceMode::Reset);
+    }
+    let proven = settle(&mut side, &mut table, owed, 50 * MS);
+    let clean = side.end();
+    // The region's second unit is the volume's third: blocks 8 to 11.
+    let unit = rig.pace.devices[0].device(2 * UNIT as usize, BLOCK);
+    let stamped = Stamp::at(&unit, 0).filter(|stamp| stamp.nonce == side.nonce);
+    Stopped {
+        proven,
+        clean,
+        said: rig.said(),
+        lines: rig.record("holder").1,
+        pending: table.report().pending,
+        stamped: stamped.map(|stamp| stamp.sequence),
+    }
+}
+
+/// A write set up behind the first refused completion that the device serves only inside the case's stop reaches
+/// the record: its row has its end, the trial reads `landing` and is not counted, `RESULT` counts the landing,
+/// and the side ends at a status other than 0. A stop that returns no success of the device gives the trial
+/// none: with the stop proven by the controller's reset, and with the write kept past the stop's patience, the
+/// row has no end and the trial reads `failure`. The unproven stop leaves the command with the table, for the
+/// case to park with.
+#[test]
+fn a_write_the_device_serves_only_inside_the_stop_reads_landing_and_a_stop_without_one_gives_none()
+{
+    for stop in [Stop::Serves, Stop::Resets, Stop::Keeps] {
+        let ended = stopped(stop);
+        let (serves, proven) = (stop == Stop::Serves, stop != Stop::Keeps);
+        assert_eq!(
+            (ended.proven, ended.clean, ended.pending),
+            (proven, false, u32::from(!proven)),
+            "{stop:?}"
+        );
+        let [_, _, line, end] = ended.lines.as_slice() else {
+            panic!("{stop:?}: a header, the trial ahead of the stop, the trial and an end");
+        };
+        // The one write set up behind the meeting is the trial's last, on block 8.
+        let met = &line["writes"]["fence_met"];
+        let (behind, at) = (met["behind"].as_u64(), met["at"].as_u64());
+        let rows = line["writes"]["rows"].as_array().expect("the rows");
+        let row = rows.last().expect("the write behind the meeting");
+        assert_eq!(
+            (row[0].as_u64(), rows.len() as u64, &row[1]),
+            (behind, behind.map_or(0, |behind| behind + 1), &json!(8)),
+            "{stop:?}"
+        );
+        let landed = serves.then_some(behind).flatten();
+        let (class, word) = if serves {
+            ("success", "landing")
+        } else {
+            ("in-flight", "failure")
+        };
+        assert_eq!(
+            (&row[4], &line["word"], &line["writes"]["served_behind"]),
+            (&json!(class), &json!(word), &json!(landed)),
+            "{stop:?}: {row}"
+        );
+        // The served write's end is the stop's: later than the meeting and the collection's thirty seconds.
+        let ended_at = row[6].as_u64();
+        assert_eq!(ended_at.is_some() && row[5].is_string(), serves, "{row}");
+        assert!(!serves || ended_at > at.map(|at| at + 30_000 * MS), "{row}");
+        assert_eq!(line["fault"], json!("the writer passed its deadline"));
+        // The device's bytes: the served write's stamp, or the stamp of the unit's last write ahead of it.
+        let stamped = behind.map(|behind| behind - u64::from(!serves));
+        assert_eq!(ended.stamped, stamped, "{stop:?}");
+        let noted = line["notes"].as_array().expect("the trial's notes");
+        let unproven = |note: &Value| {
+            let note = note[1].as_str().expect("a note's words");
+            note == "the stop's quiesce stayed unproven: Draining { outstanding: 1 }"
+        };
+        assert_eq!(noted.iter().any(unproven), !proven, "{noted:?}");
+        let counts = if serves {
+            "counted=0 apart=0 landing=1 failure=0"
+        } else {
+            "counted=0 apart=0 landing=0 failure=1"
+        };
+        let counted: Vec<&str> = counts.split(' ').collect();
+        assert_eq!(end["counts"], json!(counted), "{stop:?}");
+        let said = &ended.said;
+        let trial = format!("READY other-keys 0\nTRIAL other-keys 0 {word} writes=");
+        let result = format!("\nRESULT other-keys {counts} record-sha256=");
+        assert!(said.starts_with(&trial) && said.contains(&result), "{said}");
+        let landing = behind.map(|behind| {
+            format!("\nLANDING other-keys 0 block=8 sequence={behind} served behind the first refused completion\n")
+        });
+        let landing = landing.expect("the meeting's place");
+        assert_eq!(said.contains(&landing), serves, "{said}");
+        assert_eq!(said.contains("LANDING"), serves, "{said}");
+    }
+}
+
+/// A reservation command past its step's deadline is a command the trial is still owed: the trial is kept back
+/// as a write's is, and the stop that ends the command by the controller's reset leaves a note of it in the
+/// trial's line, with no write and no word but `failure`.
+#[test]
+fn a_reservation_command_the_stop_ends_is_a_note_of_its_trial() {
+    let (rig, [holder, _]) = Rig::new();
+    let mut side = rig.side(1, 9, PLAN);
+    let mut table = rig.table(holder, 1);
+    // The first Report's completion never comes.
+    rig.registry.borrow_mut().budget = Some(0);
+    let owed = holding(&mut side, &mut table, &rig.arenas[0], 1, pair(2));
+    let fault = owed.as_ref().and_then(|trial| trial.fault.as_deref());
+    assert_eq!(fault, Some("Report { not_before: 0 } passed its deadline"));
+    assert_eq!((rig.said().as_str(), table.report().pending), ("", 1));
+    rig.pace.devices[0].set_quiesce(QuiesceMode::Reset);
+    assert!(settle(&mut side, &mut table, owed, 50 * MS) && !side.end());
+    let (_, lines) = rig.record("holder");
+    let [_, ahead, line, _] = lines.as_slice() else {
+        panic!("a header, the trial ahead of the stop, the trial and an end: {lines:?}");
+    };
+    let noted = line["notes"].as_array().expect("the trial's notes");
+    let ended = |note: &Value| {
+        let note = note[1].as_str().expect("a note's words");
+        note.starts_with("at the stop: the writer met Reservation { ")
+            && note.contains("status: None")
+    };
+    assert!(noted.iter().any(ended), "{noted:?}");
+    assert_eq!(ahead["ahead_of_stop"]["notes"], json!([]));
+    let rows = [
+        &ahead["ahead_of_stop"]["writes"]["rows"],
+        &line["writes"]["rows"],
+    ];
+    assert_eq!((rows, &line["word"]), ([&json!([]); 2], &json!("failure")));
+    assert_eq!(
+        (table.report().pending, rig.said().contains("LANDING")),
+        (0, false)
+    );
+}

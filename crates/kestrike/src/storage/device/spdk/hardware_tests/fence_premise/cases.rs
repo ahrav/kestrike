@@ -1,6 +1,8 @@
-//! The case on the bound volume. It attaches its driver, runs its trials through the steps of `session`, writes
-//! its record's end and its `RESULT`, ends the driver through the shared proven stop, and only then reports its
-//! status.
+//! The case on the bound volume. It attaches its driver, runs its trials through the steps of `session`, quiesces
+//! its table through `session`, so that the last trial holds each terminal the stop returns, writes its record's
+//! end and its `RESULT`, ends the driver through the shared proven stop, and only then reports its status. A
+//! quiesce that stays unproven within the stop's patience parks the case behind its `RESULT`, with the table,
+//! its buffers and its registration held.
 
 use std::io::Write;
 use std::sync::Arc;
@@ -11,7 +13,7 @@ use super::super::super::disk::{SpdkConfig, SpdkDisk};
 use super::super::{AbortOnUnwind, CONFIG, Unreachable, arena_on, attach_as, bound};
 use super::pace::Wall;
 use super::reserve::Steps;
-use super::session::{Inputs, Side, holding, limits, pair};
+use super::session::{Inputs, Side, holding, limits, pair, settle};
 use super::stamp::Form;
 use crate::bind::{Host, OwnerLock};
 use crate::failover::evidence::Pair;
@@ -24,7 +26,7 @@ const DEPTH: u32 = 64;
 const POLICY: DmaPolicy = DmaPolicy {
     allow_no_iommu: true,
 };
-/// The patience of every proven stop of a case.
+/// The patience of every proven stop of a case: the holder's quiesce and the stop of its driver share one.
 const STOP: Duration = Duration::from_secs(30);
 
 /// The side's inputs from its `KESTRIKE_FENCE_` variables.
@@ -102,10 +104,17 @@ pub(super) fn holder() {
     let (registration, mut table, in_flight) = writing((&lock, &env, &arena), (own, limits()));
     // Declared after the table, so an unwind aborts before the table returns a buffer the controller may still access.
     let guard = AbortOnUnwind;
-    holding(&mut side, &mut table, &arena, in_flight, issuer);
+    let owed = holding(&mut side, &mut table, &arena, in_flight, issuer);
+    let stopping = Instant::now();
+    let quiesced = settle(&mut side, &mut table, owed, STOP.as_nanos() as u64);
     let clean = side.end();
     let refused = side.record.refused().map(str::to_owned);
-    drop(connect::stop_table(table, registration, STOP).unwrap());
+    if !quiesced {
+        // The table still owns a command whose buffer the controller may write: nothing of the case is dropped.
+        connect::hold("the holder's table stayed unquiesced");
+    }
+    let left = STOP.saturating_sub(stopping.elapsed());
+    drop(connect::stop_table(table, registration, left).unwrap());
     if let Some(refused) = refused {
         // Behind the proven stop, and dropped where standard error refuses it too.
         let _ = writeln!(std::io::stderr(), "{refused}");

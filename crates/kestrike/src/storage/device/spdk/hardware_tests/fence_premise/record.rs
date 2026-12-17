@@ -1,6 +1,8 @@
 //! One side's record and its output lines. The record is one file of JSON lines in the record directory: a header
-//! line, one line a trial, synced at the trial's end, and an end line. The lines `READY`, `TRIAL`, `LANDING` and
-//! `RESULT` go to the side's output as they happen.
+//! line, one line a trial, synced at the trial's end, and an end line. A trial that ends with a command still
+//! owed its terminal has one line more ahead of its own: the trial as it stands ahead of the case's stop, under
+//! the one member `ahead_of_stop`, synced, since the stop that ends that command can park. The lines `READY`,
+//! `TRIAL`, `LANDING` and `RESULT` go to the side's output as they happen.
 //!
 //! A line that the record's file or the side's output refuses ends neither the case nor its process, which would
 //! skip the case's proven stop with writes outstanding. The record keeps the first refusal in words, writes and
@@ -61,6 +63,12 @@ fn written(taken: Taken<'_>, line: &impl Serialize) -> std::io::Result<()> {
     serde_json::to_writer(&mut buffered, line)?;
     buffered.write_all(b"\n")?;
     buffered.flush()
+}
+
+/// A trial as it stands ahead of the case's stop, as one line of the record.
+#[derive(Serialize)]
+struct Ahead<'a> {
+    ahead_of_stop: &'a Trial,
 }
 
 impl Record {
@@ -154,6 +162,16 @@ impl Record {
     /// Says a `LANDING` line of `trial`.
     fn landing(&mut self, trial: u32, what: &str) {
         self.say(&format!("LANDING {} {trial} {what}", self.form.name()));
+    }
+
+    /// Writes `trial` into the record as it stands ahead of the case's stop, synced, under the one member
+    /// `ahead_of_stop`. The line counts under no word and nothing is said for it: the stop ends the commands the
+    /// trial is still owed, and the trial's own line follows behind it, by [`trial`](Self::trial). A reader that
+    /// finds this line and no line of the trial behind it reads a side whose stop never ended.
+    pub(super) fn ahead_of_stop(&mut self, trial: &Trial) {
+        self.append(&Ahead {
+            ahead_of_stop: trial,
+        });
     }
 
     /// Reads `trial`, writes its line into the record, synced, and says its `TRIAL` line with the side's counts

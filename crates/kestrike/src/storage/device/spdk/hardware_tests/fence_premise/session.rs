@@ -16,7 +16,9 @@ use super::writer::{BUDGET, Writer};
 use crate::failover::evidence::{Holding, Pair};
 use crate::failover::identity::{Epoch, Exhid, Incarnation, Key};
 use crate::storage::owner_fixture::TestPlatform;
-use crate::storage::{BufferArena, CommandTable, Disk, ReservationCommand, ReservationLimits};
+use crate::storage::{
+    BufferArena, CommandTable, Disk, QuiesceProgress, ReservationCommand, ReservationLimits,
+};
 
 /// A side's inputs: the `KESTRIKE_FENCE_` variables of the module documentation, with times in nanoseconds.
 #[derive(Debug, Clone)]
@@ -333,10 +335,10 @@ pub(super) fn write_until<'a, D: Disk>(
 
 /// One trial of the holder: [`take`], then stamped writes in flight on `in_flight` units until the fence meets
 /// the writer at its first refused completion, then the collection of every terminal still owed. A trial whose
-/// writing ended by a fault collects its terminals the same way, with no further write set up, so the record
-/// holds the end of every write the device answers within the collection's bound. A run whose regions do not
-/// lie whole on the volume takes no step: its trial reads `failure` with neither the reservation nor the medium
-/// touched.
+/// writing ended by a fault collects its terminals the same way, with no further write set up, so the trial
+/// holds the end of every write the device answers within the collection's bound; a write silent past that bound
+/// takes its end from the case's stop, by [`settle`]. A run whose regions do not lie whole on the volume takes
+/// no step: its trial reads `failure` with neither the reservation nor the medium touched.
 pub(super) fn hold<'a, D: Disk>(
     side: &mut Side<'_>,
     table: &mut CommandTable<'a, D>,
@@ -374,15 +376,25 @@ pub(super) fn hold<'a, D: Disk>(
 /// The holder's trials, one behind the other: each is recorded at its end, the next starts no sooner than the
 /// window and five seconds behind the fence's meeting, and none follows a landing, a failure or a line the
 /// record refused.
+///
+/// A trial that ends with a command of the table still owed its terminal, a write silent past the collection's
+/// bound or a reservation command past its step's, is the last and is not recorded at its end: the case's stop
+/// ends that command, and the stop can park. The trial is written into the record as it stands, synced, under
+/// no word, and returned for [`settle`], which records it with the terminals the stop returns.
 pub(super) fn holding<'a, D: Disk>(
     side: &mut Side<'_>,
     table: &mut CommandTable<'a, D>,
     arena: &'a BufferArena<TestPlatform>,
     in_flight: usize,
     issuer: Pair,
-) {
+) -> Option<Trial> {
     for number in 0..side.inputs.trials {
         let trial = hold(side, table, arena, (number, in_flight), issuer);
+        let owned = table.report();
+        if owned.pending + owned.abandoned > 0 {
+            side.record.ahead_of_stop(&trial);
+            return Some(trial);
+        }
         let met = trial.writes.as_ref().and_then(|writer| writer.met);
         let word = side.record.trial(&trial);
         let goes_on = !word.stops() && side.record.refused().is_none();
@@ -394,4 +406,55 @@ pub(super) fn holding<'a, D: Disk>(
             pace.until(met.at + side.inputs.window + 5_000_000_000);
         }
     }
+    None
+}
+
+/// The first part of the holder's stop, ahead of the record's end: quiesces `table` until every command of it
+/// ended or `within` nanoseconds passed, and gives `owed`, the trial [`holding`] kept back, each terminal a
+/// quiesce returns, at the side's clock behind that call. A write's terminal is its row's end, so a write the
+/// device serves only here, set up behind the first refused completion, reads as the landing it is. A terminal
+/// of no write of the trial is a note. A proven stop's terminal carries no status: it ends the write's custody
+/// and writes no end, so a stop that returns no success of the device gives the trial none. The quiesce sets up
+/// no write and sends no command. `owed` is then recorded as every trial is, with a note where the quiesce
+/// stayed unproven.
+///
+/// Returns whether the quiesce is proven. Where it is not, the table still owns a command whose buffer the
+/// controller may write, and the case parks with the table, its buffers and its registration held.
+pub(super) fn settle<D: Disk>(
+    side: &mut Side<'_>,
+    table: &mut CommandTable<'_, D>,
+    mut owed: Option<Trial>,
+    within: u64,
+) -> bool {
+    let pace = side.steps.pace;
+    let deadline = pace.now() + within;
+    let mut out = Vec::with_capacity(usize::from(table.report().depth));
+    let progress = loop {
+        let progress = table.quiesce(&mut out);
+        let seen = pace.now();
+        for terminal in out.drain(..) {
+            let Some(trial) = owed.as_mut() else {
+                continue;
+            };
+            let other = match trial.writes.as_mut() {
+                Some(writer) => writer.take(terminal, seen).err(),
+                None => Some(format!("a trial with no writer met {terminal:?}")),
+            };
+            let note = other.map(|other| (seen, format!("at the stop: {other}")));
+            trial.notes.extend(note);
+        }
+        if matches!(progress, QuiesceProgress::Quiesced(_)) || seen > deadline {
+            break progress;
+        }
+        pace.turn();
+    };
+    let proven = matches!(progress, QuiesceProgress::Quiesced(_));
+    if let Some(mut trial) = owed {
+        if !proven {
+            let note = format!("the stop's quiesce stayed unproven: {progress:?}");
+            trial.notes.push((pace.now(), note));
+        }
+        side.record.trial(&trial);
+    }
+    proven
 }
