@@ -12,6 +12,7 @@ use super::characterize_tests::Refusing;
 use super::judged::{judged_as, resulted};
 use super::measure::finished_sealed;
 use super::measure_tests::{CAPTURE_LINES, Run, inputs, stand_in};
+use super::relay::{self, CAPTURED, SUFFIX};
 use super::tenure_tests::FIRST_US;
 
 /// The arm "none"'s lines of a run with no targets file: one measure of the arm and the two recovery figures.
@@ -66,7 +67,7 @@ fn checked_under(var: &dyn Fn(&str) -> Option<OsString>) -> (i32, Option<Value>)
     (exit, Some(serde_json::from_str(object).unwrap()))
 }
 
-/// A run that ended complete with every line of both arms reads `ok`: the result states the word, the reason code and the format version of the record's second open, the restart's, the first recovered hit in whole milliseconds, rounded down, and the refill time in seconds. The simulated rig's restart opens cold behind a file it does not load, with another reason code than the load's and the refill's opens, so the code names which open the case read. The object holds the six members and no other.
+/// A run that ended with exit 0, no cut and one relayed line or more of each arm reads `ok`: the result states the word, the reason code and the format version of the record's second open, the restart's, the first recovered hit in whole milliseconds, rounded down, and the refill time in seconds. The simulated rig's restart opens cold behind a file it does not load, with another reason code than the load's and the refill's opens, so the code names which open the case read. The object holds the six members and no other.
 #[test]
 fn a_whole_run_reads_ok_with_its_restart_open_and_its_two_figures() {
     let run = Run::new(None);
@@ -108,6 +109,34 @@ fn a_whole_run_reads_ok_with_its_restart_open_and_its_two_figures() {
     members.sort_unstable();
     six.sort_unstable();
     assert_eq!(members, six);
+}
+
+/// The record counts relayed lines, so `hit-throughput` alone satisfies the `none` arm's contribution to `ok`.
+#[test]
+fn a_run_whose_arm_none_relayed_one_of_its_five_rows_reads_ok() {
+    let run = Run::new(None);
+    let inputs = inputs(run.state.path(), false);
+    judge(&inputs, 0);
+    let ended = run.ended(&inputs, Ok(&run.none), true);
+    let targets: Vec<String> = (ended.measures.iter())
+        .map(|line| {
+            let line = line.strip_prefix("MEASURE ").expect("a measure");
+            let measure: Value = serde_json::from_str(line).unwrap();
+            measure["target"].as_str().expect("a target").to_owned()
+        })
+        .collect();
+    let relayed = |rows: &[&str], suffix: &str| -> Vec<String> {
+        let rows = rows.iter().map(|row| format!("made.{row}{suffix}"));
+        rows.filter(|row| targets.contains(row)).collect()
+    };
+    assert_eq!(relay::NONE.len(), 5);
+    assert_eq!(relayed(&relay::NONE, ""), ["made.hit-throughput"]);
+    assert_eq!(relayed(&CAPTURED, SUFFIX).len(), CAPTURED.len());
+    let record = published(&inputs, ended);
+    assert_eq!(record["measures"], 6, "a count of lines");
+    let (exit, result) = checked(run.state.path());
+    let result = result.expect("a RESULT line");
+    assert_eq!((exit, &result["ok"]), (0, &json!(true)));
 }
 
 /// A run whose record states a cut reads `judged:cut`, and so does one whose record states an exit other than 0 with no cut, here a refused judge of the arm "none", whose result still states the restart's open. A run cut ahead of its first open states no open.

@@ -1,4 +1,4 @@
-//! The ignored case `judged` of the kind `io2`: the checker of one cycle's measure run. It reads the record that the case `measure` published in the state directory, `cell-record`, and prints one line, `RESULT` and one JSON object of the six members the cell's `check` prints: `ok`, `open`, `reason_code`, `format_version`, `first_hit_ms` and `refill_s`. It reads no samples, starts no tool, opens no device and writes no file, and it compares no figure with a target: `ok` says that the run ended complete and printed every line of both arms.
+//! The ignored case `judged` of the kind `io2`: the checker of one cycle's measure run. It reads the record that the case `measure` published in the state directory, `cell-record`, and prints one line, `RESULT` and one JSON object of the six members the cell's `check` prints: `ok`, `open`, `reason_code`, `format_version`, `first_hit_ms` and `refill_s`. It reads no samples, starts no tool, opens no device and writes no file, and it compares no figure with a target: `ok` says that the record states exit 0, no cut and, for each arm, that one line or more of it was relayed. It does not say that an arm relayed a line of every row it owes, which the record does not state.
 
 use std::io::Write;
 use std::path::Component;
@@ -18,7 +18,7 @@ use super::admission::KIND;
 const CUT: &str = "judged:cut";
 /// The reason of a run whose capture lines were withheld under the 95 percent rule.
 const CAPTURE_WITHHELD: &str = "judged:capture-withheld";
-/// The reason of a run that lacks a line of an arm for another cause.
+/// `judged:lines` applies when the record reports withheld arm lines and both higher-priority checks ([`CUT`] and [`CAPTURE_WITHHELD`]) fall through.
 const LINES: &str = "judged:lines";
 
 const USAGE: &str = "\
@@ -31,10 +31,12 @@ Variables; every other variable of the measure case is left unread:
   KESTRIKE_CELL_CYCLE  the cycle, a whole number
   KESTRIKE_CELL_STATE  the state directory, an absolute path with no .. component; the case reads one file in
                        it and holds the path to no other rule of the measure case
-ok is true where the record states exit 0, no cut, and the lines of both arms as printed. Otherwise reason_code
-reads judged:cut where the record states a cut or an exit other than 0, judged:capture-withheld where the
-capture arm's lines were withheld with the word share, the 95 percent rule, and judged:lines where a line of an
-arm is missing for another cause. Where ok is true, reason_code is the reason code of the open named next.
+ok is true where the record states exit 0, no cut, and for each arm that one line or more of it was relayed. It
+does not say that an arm relayed a line of every row it owes: the record states a count of lines and no target.
+Otherwise reason_code reads judged:cut where the record states a cut or an exit other than 0,
+judged:capture-withheld where the capture arm's lines were withheld with the word share, the 95 percent rule,
+and judged:lines where the record states an arm's lines as withheld for another cause. Where ok is true,
+reason_code is the reason code of the open named next.
 open and format_version are the word and the format version of the record's second open, the restart's, which
 follows the run's clean stop: warm, cold or refused, and null for both where the record holds no second open.
 first_hit_ms is the record's first_recovered_hit in whole milliseconds, and refill_s its refill_time in seconds,
@@ -107,7 +109,7 @@ fn restart(record: &Value) -> Result<Option<(&str, &str, &Value)>, String> {
     }
 }
 
-/// The `RESULT` object of the measure run whose record is `text`, where that record is of the cell's form and of `run`, `cycle` and `kind`; otherwise what kept the record from being read as that run's. `text` must match the measure case's serialized form, with an optional trailing line feed. Comparing the parsed value's serialization with `text` detects a member stated twice at any depth, because the parser keeps only the last value of each name. `ok` is true where the record states exit 0, no cut and both arms' lines as printed. The reasons stand in this order: [`CUT`] where the record states a cut or an exit other than 0, [`CAPTURE_WITHHELD`] where the capture arm's word is `share`, and [`LINES`] for every other word of either arm. Where `ok` is true, `reason_code` is the restart open's own code. The object holds the six members of the cell's `check` and is built by one `json!` expression, as that command builds its own, so both print their members in one order.
+/// The `RESULT` object of the measure run whose record is `text`, where that record is of the cell's form and of `run`, `cycle` and `kind`; otherwise what kept the record from being read as that run's. `text` must match the measure case's serialized form, with an optional trailing line feed. Comparing the parsed value's serialization with `text` detects a member stated twice at any depth, because the parser keeps only the last value of each name. `ok` is true where the record states exit 0, no cut and, for each arm, that one line or more of it was relayed. It does not say that an arm relayed a line of every row it owes, which the record does not state. The reasons stand in this order: [`CUT`] where the record states a cut or an exit other than 0, [`CAPTURE_WITHHELD`] where the capture arm's word is `share`, and [`LINES`] for every other word of either arm. Where `ok` is true, `reason_code` is the restart open's own code. The object holds the six members of the cell's `check` and is built by one `json!` expression, as that command builds its own, so both print their members in one order.
 pub(super) fn resulted(text: &str, (run, cycle): (&str, u64), kind: &str) -> Result<Value, String> {
     let record: Value =
         serde_json::from_str(text).map_err(|_| "the record is no JSON text".to_owned())?;
