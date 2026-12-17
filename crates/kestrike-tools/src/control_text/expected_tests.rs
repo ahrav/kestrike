@@ -369,6 +369,26 @@ fn the_expected_text_is_read_from_the_attributes_of_the_selected_fn() {
             "#[test]\nfn t() -> ! {\n    #![should_panic]\n}\n",
             Unreadable,
         ),
+        (
+            "in an inner attribute of a body behind a reference to the never type",
+            "#[test]\nfn t() -> &'static ! {\n    #![should_panic]\n}\n",
+            Unreadable,
+        ),
+        (
+            "in an inner attribute of a body behind a pointer to the never type",
+            "#[test]\nfn t() -> *const ! {\n    #![should_panic]\n}\n",
+            Unreadable,
+        ),
+        (
+            "in an inner attribute of a body behind a unique reference to the never type",
+            "#[test]\nfn t() -> &mut ! {\n    #![should_panic]\n}\n",
+            Unreadable,
+        ),
+        (
+            "in the input of a macro whose name is a raw identifier, ahead of the body",
+            "#[test]\nfn t() -> r#const! {\n    #![should_panic]\n} {}\n",
+            NoText,
+        ),
     ];
     let any = OsStr::new("*");
     for (what, source, expected) in rows {
