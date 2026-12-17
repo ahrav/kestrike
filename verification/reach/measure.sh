@@ -8,6 +8,9 @@
 # launcher's build of the tools included, runs under a bound of
 # TOOL_SECONDS (1800 by default). `reach-measure hold` and its launcher's
 # build run under no bound.
+# `lane-supervise` applies TOOL_SECONDS to each inner launcher invocation of
+# `reach-measure` (default: 1800 seconds). The TOOL_SECONDS timer starts after
+# the outer launcher builds the tools; that build runs under no bound.
 # In POSIX mode, a trapped signal interrupts Bash's `read` builtin.
 set +o posix
 if shopt -qo posix; then
