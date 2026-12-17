@@ -30,7 +30,7 @@ pub(crate) const OWNED: &str = "open: an owner file stands behind the capture te
 /// The cut of a capture tenure whose open came back live and is not a cold open that read no owner file and fell back from none.
 pub(crate) const UNFRESH: &str = "open: not a cold open behind the capture tenure's zeroing";
 
-/// The cut of a capture tenure whose stand states, ahead of a stretch, no owner lock where it stated one at the admission, or a lock of another directory than the admitted one.
+/// The cut of a capture tenure whose stand states, ahead of the zeroing, of the draw or of the serving stretch, no owner lock where it stated one at the admission, a lock of another directory than the admitted one, or a lock where it stated none at the admission. A lock whose directory gives no numbers at the admission is cut with the same words.
 pub(crate) const UNHELD: &str =
     "state-directory: the stand's owner lock does not hold the admitted directory";
 
@@ -48,7 +48,7 @@ pub(crate) enum Stretch {
 pub(crate) trait Stand<'a> {
     /// The owner lock of the state directory, where this stand holds one. The tenure then zeroes and opens in [`held_form`] of that lock and does not ask [`admits`](Self::admits), so each step of the zeroing and the open acts in the directory the lock holds, whatever that directory's name leads to by then.
     ///
-    /// The stand keeps that one lock alive and in place from the tenure's admission until [`captured`] returns: the held form leads through the lock's descriptor, and a descriptor that is closed gives its number to the next one opened. The tenure holds the stand to that ahead of each stretch and no finer: it reads the directory's device and inode numbers through the lock at the admission, and ahead of each stretch reads them again through the lock the stand states then and takes the stretch's path from that lock. A stand that states no lock there, or a lock of another directory, cuts the tenure with [`UNHELD`]. A lock that is replaced inside a stretch is not seen.
+    /// The stand keeps that one lock alive and in place from the tenure's admission until [`captured`] returns: the held form leads through the lock's descriptor, and a descriptor that is closed gives its number to the next one opened. The tenure holds the stand to that at three places and no finer, ahead of the zeroing, ahead of the draw and ahead of the serving stretch: it reads the directory's device and inode numbers through the lock at the admission, and at each of the three reads them again through the lock the stand states then and takes the next step's path from that lock. A stand that states no lock there, or a lock of another directory, cuts the tenure with [`UNHELD`]. A stand that states no lock at the admission is asked again at the same three places and states none there: the tenure admitted its directory by [`admits`](Self::admits) and holds no lock to it, so a stand that states a lock then is cut with [`UNHELD`] as well. A lock that is replaced or taken inside a stretch or inside the draw is not seen.
     fn lock(&self) -> Option<&OwnerLock>;
 
     /// The directory the tenure zeroes and opens in for the state directory `dir`, over a stand that holds no owner lock: `dir` itself unless the stand says otherwise. The zeroing and the open go by this name and resolve it again at each of their steps, so the stand keeps it leading to one directory through both stretches.
@@ -632,6 +632,8 @@ fn ordered<'a, S: Stand<'a>, C: FnMut() -> Option<u64>>(
     arm.dir = dir;
     let holding = |stand: &S, arm: &mut Arm<'_, C>| match held {
         Some(held) => still_held(stand, held).map(|dir| arm.dir = dir),
+        // A stand with no lock at the admission was admitted by its own word for the directory: a lock it states later is one the tenure admitted nothing through.
+        None if stand.lock().is_some() => Err(Cut::new(UNHELD)),
         None => Ok(()),
     };
     holding(stand, arm)?;

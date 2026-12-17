@@ -1674,10 +1674,10 @@ fn a_stand_that_replaces_its_lock_behind_the_admission_cuts_the_tenure_ahead_of_
     panic!("premise: in no run of sixteen did the stand's descriptor take the released number");
 }
 
-/// A stand over a simulated rig that states the owner lock of one directory at the first ask and the owner lock of another at every later ask, and names each stretch and each draw it is asked for in `calls`.
+/// A stand over a simulated rig that states one owner lock, or none, at the first ask and another at every later ask, and names each stretch and each draw it is asked for in `calls`.
 struct Changing<'a> {
     sim: Sim<'a>,
-    locks: [OwnerLock; 2],
+    locks: [Option<OwnerLock>; 2],
     asked: Cell<u32>,
     calls: Vec<&'static str>,
 }
@@ -1685,7 +1685,7 @@ struct Changing<'a> {
 impl<'a> Stand<'a> for Changing<'a> {
     fn lock(&self) -> Option<&OwnerLock> {
         let asked = self.asked.replace(self.asked.get() + 1);
-        Some(&self.locks[usize::from(asked > 0)])
+        self.locks[usize::from(asked > 0)].as_ref()
     }
 
     fn over<C: FnMut() -> Option<u64>>(
@@ -1712,7 +1712,8 @@ fn a_stand_that_states_another_lock_behind_the_admission_s_read_is_cut_ahead_of_
     let plan = plan();
     let (dir, elsewhere) = (Dir::new(), Dir::new());
     furnished(elsewhere.path(), "another cell");
-    let locks = [dir.path(), elsewhere.path()].map(|path| OwnerLock::acquire(path).unwrap());
+    let locks = [dir.path(), elsewhere.path()].map(|path| OwnerLock::acquire(path).ok());
+    assert!(locks.iter().all(Option::is_some), "premise: both locks");
     let before = entries(elsewhere.path());
     let arena = plan.shape.arena(TestPlatform::heap(4096));
     let mut stand = Changing {
@@ -1726,6 +1727,82 @@ fn a_stand_that_states_another_lock_behind_the_admission_s_read_is_cut_ahead_of_
     assert!(stand.calls.is_empty(), "{:?}", stand.calls);
     assert!(ran.open.is_none() && ran.spans.is_empty());
     assert_eq!(entries(elsewhere.path()), before, "the other directory");
+    assert!(before.len() >= 3, "premise: a furnished directory");
+}
+
+/// A stand over a simulated rig whose owner lock the case changes on the stand's return from the zeroing: it states `lock`, names each stretch and each draw it is asked for in `calls`, and behind its zeroing runs `zeroed` on that lock.
+struct Turned<'a, F: FnMut(&mut Option<OwnerLock>)> {
+    sim: Sim<'a>,
+    lock: Option<OwnerLock>,
+    zeroed: F,
+    calls: Vec<&'static str>,
+}
+
+impl<'a, F: FnMut(&mut Option<OwnerLock>)> Stand<'a> for Turned<'a, F> {
+    fn lock(&self) -> Option<&OwnerLock> {
+        self.lock.as_ref()
+    }
+
+    fn over<C: FnMut() -> Option<u64>>(
+        &mut self,
+        arm: &mut Arm<'_, C>,
+        stretch: Stretch,
+    ) -> Result<(), Cut> {
+        self.calls.push(match stretch {
+            Stretch::Zero => "zero",
+            Stretch::Serve => "serve",
+        });
+        arm.stretch(&mut self.sim, stretch)?;
+        if stretch == Stretch::Zero {
+            (self.zeroed)(&mut self.lock);
+        }
+        Ok(())
+    }
+
+    fn draw(&mut self) -> Result<(), Cut> {
+        self.calls.push("draw");
+        Ok(())
+    }
+}
+
+/// A stand that states no owner lock at the tenure's admission states none until the tenure returns. One that states the lock of another directory at its second ask is cut ahead of the zeroing and is asked for no stretch and no draw; one that takes that lock on its return from the zeroing is cut ahead of the draw. Each is cut by the words of a lock that does not hold the admitted directory, and the other directory, furnished as a cell's own, keeps every entry.
+#[test]
+fn a_stand_with_no_lock_at_the_admission_that_states_one_later_is_cut_ahead_of_its_next_step() {
+    let plan = plan();
+    let (dirs, elsewhere) = ([Dir::new(), Dir::new()], Dir::new());
+    furnished(elsewhere.path(), "another cell");
+    let lock = OwnerLock::acquire(elsewhere.path()).ok();
+    assert!(lock.is_some(), "premise: the other directory's lock");
+    let before = entries(elsewhere.path());
+    let arena = plan.shape.arena(TestPlatform::heap(4096));
+    let mut stand = Changing {
+        sim: Sim::shaped(&arena, &plan.shape),
+        locks: [None, lock],
+        asked: Cell::new(0),
+        calls: Vec::new(),
+    };
+    let ran = clocked(&mut stand, &plan, dirs[0].path(), &Cell::new(FIRST_US));
+    assert_eq!(ran.cut, Some(Cut::new(UNHELD)), "at the second ask");
+    assert!(stand.calls.is_empty(), "{:?}", stand.calls);
+    assert!(ran.open.is_none() && ran.spans.is_empty());
+    let Changing {
+        locks: [_, mut lock],
+        ..
+    } = stand;
+
+    let arena = plan.shape.arena(TestPlatform::heap(4096));
+    let mut stand = Turned {
+        sim: Sim::shaped(&arena, &plan.shape),
+        lock: None,
+        zeroed: |held: &mut Option<OwnerLock>| *held = lock.take(),
+        calls: Vec::new(),
+    };
+    let ran = clocked(&mut stand, &plan, dirs[1].path(), &Cell::new(FIRST_US));
+    assert_eq!(ran.cut, Some(Cut::new(UNHELD)), "behind the zeroing");
+    assert_eq!(stand.calls, ["zero"]);
+    assert!(stand.lock.is_some(), "premise: the lock was taken");
+    assert!(ran.open.is_none() && ran.spans.is_empty());
+    assert!(entries(elsewhere.path()) == before, "the other directory");
     assert!(before.len() >= 3, "premise: a furnished directory");
 }
 
