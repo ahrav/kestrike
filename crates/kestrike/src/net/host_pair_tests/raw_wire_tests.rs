@@ -2291,10 +2291,10 @@ fn a_samples_file_takes_its_final_name_only_behind_a_verdict_that_passed() {
 /// The directory of the samples path is opened ahead of the link that gives the file its final name: a
 /// directory that is not opened ends the pinger's last act with the file under its second name, whole, and no
 /// entry at the samples path. The directory here lets the running user enter it and make and remove its
-/// entries and not read it, so its open fails where the link and the second name's removal pass. Opened behind
-/// the link and the removal, it left the file under neither name. An account that opens a directory without
-/// its read bit, as root does, has no such directory: the case then holds that the file takes its final name
-/// and writes that the refusal did not run.
+/// entries and not read it, so its open fails where the link and the second name's removal pass. An open
+/// behind the link and the removal that fails leaves the file under neither name. An account that opens a
+/// directory without its read bit, as root does, has no such directory: the case then holds that the file
+/// takes its final name and writes that the refusal did not run.
 #[test]
 fn a_samples_directory_that_is_not_opened_leaves_the_file_under_its_second_name() {
     use std::io::Write;
