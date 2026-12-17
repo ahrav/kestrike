@@ -202,6 +202,8 @@ thread_local! {
     static OUTAGE: Cell<Option<(u64, u64)>> = const { Cell::new(None) };
     /// The first serving round of the tenure that runs and its current round.
     static ROUNDS: Cell<(u64, u64)> = const { Cell::new((u64::MAX, 0)) };
+    /// While set, each FILL of a tenure publishes with this live deadline, in ticks of the storage's clock.
+    static EXPIRES: Cell<Option<u64>> = const { Cell::new(None) };
     /// The refused reservations of the tenure that runs, by the refusal's name.
     static RESERVES: RefCell<BTreeMap<String, u64>> = const { RefCell::new(BTreeMap::new()) };
 }
@@ -241,6 +243,19 @@ fn pressed<R>(press: Press, body: impl FnOnce() -> R) -> R {
     }
     let _cleared = Cleared;
     PRESS.set(Some(press));
+    body()
+}
+
+/// Runs `body` with [`EXPIRES`] set to `ticks`.
+fn expiring<R>(ticks: u64, body: impl FnOnce() -> R) -> R {
+    struct Cleared;
+    impl Drop for Cleared {
+        fn drop(&mut self) {
+            EXPIRES.set(None);
+        }
+    }
+    let _cleared = Cleared;
+    EXPIRES.set(Some(ticks));
     body()
 }
 
@@ -500,7 +515,8 @@ fn fill_sized<'w>(
     }
     let (fill, _) = filling.take()?;
     let mut budget = WorkBudget::new(1024);
-    Some(owner.publish_fill(fill, u64::MAX, 2, &mut budget).map(drop))
+    let expires = EXPIRES.get().unwrap_or(u64::MAX);
+    Some(owner.publish_fill(fill, expires, 2, &mut budget).map(drop))
 }
 
 fn state_after(start: &Held, acked: &[Mutation], prefix: usize) -> Held {

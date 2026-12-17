@@ -87,6 +87,8 @@ pub(crate) type RoundObserver = Box<dyn FnMut(u64, &SimControl)>;
 
 thread_local! {
     pub(crate) static ROUND_START: RefCell<Option<RoundObserver>> = const { RefCell::new(None) };
+    /// The rounds one stage may run.
+    pub(crate) static ROUND_LIMIT: Cell<u64> = const { Cell::new(20_000) };
 }
 
 /// How the record sink answers a write.
@@ -123,7 +125,7 @@ impl Rounds<'_> {
     /// Runs one round and returns its time, the owner's next poll time.
     pub(crate) fn round(&self) -> u64 {
         let turn = self.turn.get();
-        assert!(turn < 20_000, "the tenure never ended");
+        assert!(turn < ROUND_LIMIT.get(), "the tenure never ended");
         ROUND_START.with(|observer| {
             if let Some(observer) = observer.borrow_mut().as_mut() {
                 observer(turn, &self.control);
@@ -409,7 +411,12 @@ thread_local! {
     /// bring-up returned, with a client of the stage's store, before the custody's teardown, and appends the
     /// fallback's answer with the owner's open reason.
     pub(crate) static FALLEN: RefCell<Option<Vec<String>>> = const { RefCell::new(None) };
+    /// While set, each stage's volume clock is the provider this returns, made between the stage's recovery
+    /// sequence and its bring-up.
+    pub(crate) static PROVIDER: RefCell<Option<MakeClock>> = const { RefCell::new(None) };
 }
+
+pub(crate) type MakeClock = Box<dyn FnMut() -> Box<dyn crate::storage::PhysicalClock>>;
 
 /// The serving clock of a [`Stage`]'s owner, which reads the rounds' time.
 pub(crate) type ServingClock = Box<dyn crate::storage::ServingClock>;
@@ -584,6 +591,8 @@ fn staged_reading_reached<R>(
     let storage = make();
     let (clock, script) = ScriptedClock::with_script();
     script.queue(&[reading]);
+    let made = PROVIDER.with(|make| make.borrow_mut().as_mut().map(|make| make()));
+    let clock = made.unwrap_or(clock);
     let wire = Wire::new();
     let receive = wire.pool();
     let client_wire = Wire::new();
