@@ -354,6 +354,11 @@ fn listed(directory: &Path) -> Result<Vec<(PathBuf, fs::FileType)>, Error> {
     Ok(found)
 }
 
+fn rust_file(path: &Path) -> bool {
+    path.file_name()
+        .is_some_and(|name| name.as_encoded_bytes().ends_with(b".rs"))
+}
+
 /// `sources` returns the `.rs` paths under `top/crates`, sorted, skipping each entry named `target`.
 fn sources(top: &Path) -> Result<Vec<PathBuf>, Error> {
     let mut found = Vec::new();
@@ -365,7 +370,7 @@ fn sources(top: &Path) -> Result<Vec<PathBuf>, Error> {
             }
             if kind.is_dir() {
                 pending.push(path);
-            } else if path.extension().is_some_and(|extension| extension == "rs") {
+            } else if rust_file(&path) {
                 found.push(path);
             }
         }
@@ -794,7 +799,7 @@ fn names_of(top: &Path, krate: &str) -> Result<BTreeSet<String>, Error> {
                 pending.push(path);
                 continue;
             }
-            if path.extension().is_none_or(|extension| extension != "rs") {
+            if !rust_file(&path) {
                 continue;
             }
             let relative = path.strip_prefix(&root).unwrap_or(&path).with_extension("");
@@ -1762,6 +1767,26 @@ fn listed_calls(tokens: &Tokens, text: &str, entries: &[(usize, &Entry)]) -> Vec
 
 const SOURCE: &str = "crates/kestrike/src";
 
+/// `CITED_BYTES` caps the bytes of one file that [`cited_alone`] passes to the tokenizer, which
+/// bounds the token table a call holds at one time.
+const CITED_BYTES: usize = 8 << 20;
+
+/// `definition` returns the index of the body group of a `macro_rules!` definition whose name
+/// spans the tokens `first..=last` of `all`. The tokens `macro_rules`, `!`, the name and the
+/// group stand in one scope. Where the name ends its scope, as in the argument of another
+/// macro's call, `definition` returns `None`.
+fn definition(all: &[Entry], text: &str, first: usize, last: usize) -> Option<usize> {
+    let scope = all[first].group();
+    let within = |at: usize| all.get(at).filter(|entry| entry.group() == scope);
+    let is = |at: usize, expected: &str| {
+        within(at).is_some_and(|entry| unraw(word(text, entry)) == expected)
+    };
+    within(last + 1)
+        .filter(|body| matches!(body.kind(), Token::Group { .. }))
+        .filter(|_| first >= 2 && is(first - 1, "!") && is(first - 2, "macro_rules"))
+        .map(|_| last + 1)
+}
+
 /// `cited_alone` is true where every `macro_rules!` definition of `name` in a `.rs` file below
 /// `source`, the cache crate's source directory, stands in a file `ITEM_MACROS` cites for `name`.
 /// A file that holds `name` behind `as`, the form of a renamed import, makes it false, and so
@@ -1778,17 +1803,14 @@ fn cited_alone(source: &Path, name: &str) -> Result<bool, Error> {
                 pending.push(path);
                 continue;
             }
-            if path.extension().is_none_or(|extension| extension != "rs") {
+            if !rust_file(&path) {
                 continue;
             }
             if !kind.is_file() {
                 return Ok(false);
             }
             let text = read(&path)?;
-            if !text.contains(name) {
-                continue;
-            }
-            if crate::text::lone_return(&text).is_some() {
+            if text.len() > CITED_BYTES || crate::text::lone_return(&text).is_some() {
                 return Ok(false);
             }
             let text = text.replace("\r\n", "\n");
@@ -1802,9 +1824,20 @@ fn cited_alone(source: &Path, name: &str) -> Result<bool, Error> {
                 .map(|below| Path::new(SOURCE).join(below));
             let listed = shown
                 .is_ok_and(|shown| cited.iter().any(|file| Path::new(file) == shown.as_path()));
-            for at in (1..all.len()).filter(|at| is(*at, name)) {
-                let defined = at >= 2 && is(at - 1, "!") && is(at - 2, "macro_rules");
-                if is(at - 1, "as") || (defined && !listed) {
+            for first in 0..all.len() {
+                let bound = is(first, "$")
+                    && all.get(first + 1).is_some_and(|next| {
+                        matches!(next.kind(), Token::Ident { .. })
+                            && next.group() == all[first].group()
+                    });
+                if !bound && !is(first, name) {
+                    continue;
+                }
+                let last = first + usize::from(bound);
+                let renamed = first >= 1 && is(first - 1, "as");
+                let unquiet = definition(all, &text, first, last)
+                    .is_some_and(|body| bound || !listed || holds_mod(all, &text, body));
+                if renamed || unquiet {
                     return Ok(false);
                 }
             }
@@ -3188,9 +3221,7 @@ fn own_unit_tests(
         for (path, kind) in listed(&at_directory)? {
             if kind.is_dir() {
                 pending.push(path);
-            } else if path.extension().is_some_and(|extension| extension == "rs")
-                && path != directory.join("mod.rs")
-            {
+            } else if rust_file(&path) && path != directory.join("mod.rs") {
                 let file = path.strip_prefix(directory).unwrap_or(&path);
                 let file = file.to_string_lossy().into_owned();
                 if mounted(&file)? {
