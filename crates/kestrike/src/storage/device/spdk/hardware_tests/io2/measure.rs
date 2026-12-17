@@ -640,53 +640,65 @@ pub(super) fn publishing(held: Option<&OwnerLock>, retired: bool) -> Option<&Own
     held.filter(|lock| !retired || unpublished(lock))
 }
 
-/// What stands at the name of the cell's claim mark in the directory an owner lock holds, read with no link followed: nothing, or the entry there, which this value keeps open so that its device and inode numbers pass to no other entry while it lives. This tree's cell links the file of its identity claim at the mark's name ahead of the identity record's own link and removes the mark behind the claim's verdict. It keeps the mark where that verdict leaves the claim's end unproven or unresolved, and where the mark's own removal is unproven; its next admission reads a mark it finds as a cut claim's and removes it. The start commit's cell writes no mark. So under a run's locks the mark is absent, or it is the entry the run's own admission left, and a mark that appears, goes or changes between two of the run's locks is another command's claim. The name is the identity record's with the staging suffix; the cell keeps its constant private, so it is spelled here.
-pub(super) struct ClaimMark(Option<std::fs::File>);
+/// The identity claim of the directory an owner lock holds, as two entries read with no link followed: the one at the identity record's name and the one at the name of the cell's claim mark, each nothing or the entry there, which this value keeps open so that its device and inode numbers pass to no other entry while it lives. This tree's cell links the file of its identity claim at the mark's name ahead of the identity record's own link and removes the mark behind the claim's verdict. It keeps the mark where that verdict leaves the claim's end unproven or unresolved, and where the mark's own removal is unproven; its next admission reads a mark it finds as a cut claim's and removes it. The start commit's cell writes no mark. So under a run's locks the record is the entry the run's admission claimed or found, and the mark is absent or is the entry that admission left: a record that is another entry, and a mark that appears, goes or changes, between two of the run's locks is another command's claim, also where that claim's record reads the run's own line and its mark is gone again. The mark's name is the identity record's with the staging suffix; the cell keeps its constant private, so it is spelled here.
+pub(super) struct Claim {
+    record: Option<std::fs::File>,
+    mark: Option<std::fs::File>,
+}
 
-impl ClaimMark {
-    /// Reads the mark in the directory `lock` holds, through the lock's descriptor. `None` where the name cannot be read: a mark that was not read holds a publication back, as a changed one does.
+impl Claim {
+    /// Reads the claim in the directory `lock` holds, through the lock's descriptor. `None` where either name cannot be read: a claim that was not read holds a publication back, as a changed one does.
     pub(super) fn under(lock: &OwnerLock) -> Option<Self> {
         use std::os::unix::fs::OpenOptionsExt;
-        let named = binding::held_state(lock).join(format!("{}.tmp", record::IDENTITY));
-        let opened = std::fs::OpenOptions::new()
-            .read(true)
-            .custom_flags(libc::O_PATH | libc::O_NOFOLLOW)
-            .open(named);
-        match opened {
-            Ok(entry) => Some(Self(Some(entry))),
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Some(Self(None)),
-            Err(_) => None,
-        }
+        let held = binding::held_state(lock);
+        // `Some(None)` for a name with no entry, and `None` for one that cannot be read.
+        let pinned = |name: &str| {
+            let opened = std::fs::OpenOptions::new()
+                .read(true)
+                .custom_flags(libc::O_PATH | libc::O_NOFOLLOW)
+                .open(held.join(name));
+            match opened {
+                Ok(entry) => Some(Some(entry)),
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => Some(None),
+                Err(_) => None,
+            }
+        };
+        Some(Self {
+            record: pinned(record::IDENTITY)?,
+            mark: pinned(&format!("{}.tmp", record::IDENTITY))?,
+        })
     }
 
-    /// Whether the mark in the directory `lock` holds is as this value read it: still absent, or still the entry this value keeps open, by its device and inode numbers.
+    /// Whether the claim in the directory `lock` holds is as this value read it: at each of the two names still nothing, or still the entry this value keeps open, by its device and inode numbers.
     pub(super) fn stands(&self, lock: &OwnerLock) -> bool {
         use std::os::unix::fs::MetadataExt;
         let numbers = |entry: &std::fs::File| {
             let read = entry.metadata().ok();
             read.map(|entry| (entry.dev(), entry.ino()))
         };
-        match (&self.0, Self::under(lock)) {
-            (None, Some(Self(None))) => true,
-            (Some(then), Some(Self(Some(now)))) => {
+        let same = |then: &Option<std::fs::File>, now: &Option<std::fs::File>| match (then, now) {
+            (None, None) => true,
+            (Some(then), Some(now)) => {
                 let then = numbers(then);
-                then.is_some() && then == numbers(&now)
+                then.is_some() && then == numbers(now)
             }
             _ => false,
-        }
+        };
+        Self::under(lock)
+            .is_some_and(|now| same(&self.record, &now.record) && same(&self.mark, &now.mark))
     }
 }
 
-/// The lock of [`publishing`] where the directory it holds still states this run: `line` is the run's identity line, which the admission held that directory to ([`identified`]). Each lock a run ends with was taken again by the state directory's name behind an earlier one's release, and the run's guard excludes runs of this entry alone, so a command of the cell could have cleared the directory and claimed it for another run in between, with the directory's numbers and the absence of the retired names as they were. The identity record is therefore read once more through the final lock, and a directory that states another run, or none, gives the run no lock to publish under: it seals nothing there. The claim mark is held with the record: `mark` is what stood at the mark's name under the admission's lock ([`ClaimMark`]), and the run publishes only where the same stands there under the final lock, the name still free or still holding the entry the admission left. A command that claimed the identity again in between, whose record can read this run's own line, shows by a mark that it linked and did not remove, or by the removal of a mark the admission left; a mark that was not read at the admission, or cannot be read now, gives the run no lock either. A claim that was made and undone whole between the two reads, mark and record, is not seen.
+/// The lock of [`publishing`] where the directory it holds still states this run: `line` is the run's identity line, which the admission held that directory to ([`identified`]). Each lock a run ends with was taken again by the state directory's name behind an earlier one's release, and the run's guard excludes runs of this entry alone, so a command of the cell could have cleared the directory and claimed it for another run in between, with the directory's numbers and the absence of the retired names as they were. The identity record is therefore read once more through the final lock, and a directory that states another run, or none, gives the run no lock to publish under: it seals nothing there. The claim's two entries are held with the record's bytes: `claim` is what stood at the identity record's name and at the claim mark's name under the admission's lock ([`Claim`]), and the run publishes only where the same stands at each under the final lock, the same entry or still nothing. So a command that claimed the identity again in between gives the run no lock, also where its record reads this run's own line: that record is another entry than the one the admission pinned, whether the command's mark still stands or is gone again, and a mark that the admission left and that went shows the same. A claim that was not read at the admission, or cannot be read now, gives the run no lock either. A writer that changes the pinned record's bytes in place and puts them back ahead of the final read is not seen.
 pub(super) fn publishing_as<'l>(
     held: Option<&'l OwnerLock>,
     retired: bool,
     line: &str,
-    mark: Option<&ClaimMark>,
+    claim: Option<&Claim>,
 ) -> Option<&'l OwnerLock> {
     publishing(held, retired)
         .filter(|lock| identified(lock, line).is_ok())
-        .filter(|lock| mark.is_some_and(|mark| mark.stands(lock)))
+        .filter(|lock| claim.is_some_and(|claim| claim.stands(lock)))
 }
 
 /// The refusal of a release or a hand-back where the entry at the binder's state path is not read as the directory the run was admitted in: another entry stands there, nothing does, or the admitted directory's numbers were not read.
@@ -1106,8 +1118,8 @@ fn measured(var: &dyn Fn(&str) -> Option<std::ffi::OsString>) -> i32 {
     }
     // The run's identity line, which the admission held the locked directory to; the final lock is held to it again.
     let line = record::identity(&inputs.base(), &device.serial, &device.namespace);
-    // What stands at the claim mark's name under the admission's lock; the final lock is held to the same.
-    let mark = ClaimMark::under(&lock);
+    // The identity claim under the admission's lock, the record's entry and what stands at the claim mark's name; the final lock is held to the same.
+    let claim = Claim::under(&lock);
     let inputs = Inputs {
         state: lock.0.state_dir().to_owned(),
         ..inputs
@@ -1228,7 +1240,7 @@ fn measured(var: &dyn Fn(&str) -> Option<std::ffi::OsString>) -> i32 {
     let custody = custody.or_else(|| resealed(&inputs.state, admitted.identity(), retired));
     // The lock the run ends with stays with it to its end. The run publishes under it only where none of the names it retired stands and the directory still states this run: a lock in custody was taken again behind the bind's release, as the lock taken again here was behind the tenure's.
     let sealing = custody;
-    let publishing = publishing_as(sealing.as_ref(), retired, &line, mark.as_ref());
+    let publishing = publishing_as(sealing.as_ref(), retired, &line, claim.as_ref());
     // The arm none's samples are published with a sealed copy of the same bytes, which that arm's judge reads and whose digest the record states.
     let copy = match (&ran, publishing) {
         (Ok(ran), Some(lock)) => {
