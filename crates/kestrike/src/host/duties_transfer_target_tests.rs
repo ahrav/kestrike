@@ -76,6 +76,13 @@ struct Limits {
     reserve_units: u64,
 }
 
+/// The limits of the owner's storage, which each owner tenure of these histories must have run on.
+const OWNER: Limits = Limits {
+    slots: LAST_SLOT + 1,
+    payload_units: PAYLOAD_UNITS,
+    reserve_units: 1,
+};
+
 /// The limits of `storage`, read from its live pool.
 fn limits(storage: &Storage<TestPlatform>) -> Limits {
     let descriptor = storage.pool_report().expect("a live pool").descriptor;
@@ -111,6 +118,8 @@ fn last_window_keys(count: usize) -> Vec<u8> {
 /// What the placement tenure left, with its readings as plain values.
 struct Placement {
     volume: Volume,
+    /// The limits of the storage the tenure ran on.
+    ran: Limits,
     /// The record the store holds after the tenure.
     record: ShardRecord,
     /// How the tenure ended: stopped for a tenure that placed every key, and a fault that names the object and the
@@ -123,6 +132,9 @@ struct Placement {
     /// The placed keys in fill order, and the slot a lookup found each in once the last fill published.
     keys: Vec<u8>,
     slots: Vec<Option<usize>>,
+    /// The turns on which the storage refused a fill's begin or its reservation, each of which the tenure tried
+    /// again on its next turn.
+    unbegun: u32,
     /// The answers to one GET of each held key, in key order, sent once the last fill published.
     served: Vec<Get>,
 }
@@ -134,8 +146,8 @@ struct Placement {
 ///
 /// A FILL whose publish the storage refuses ends the tenure on that turn with a fault that names the object and the
 /// refusal, unless the duties ended it on the same turn. A fill whose begin or reservation the storage refuses is
-/// tried again on the next turn and recorded nowhere, and a tenure that neither settles nor is refused runs into the
-/// stage's round bound, which panics.
+/// tried again on the next turn and counted, and a tenure that neither settles nor is refused runs into the stage's
+/// round bound, which panics.
 fn placement_tenure(keys: &[u8]) -> Placement {
     let mut held = warm_objects();
     held.extend(keys.iter().map(|&n| (n, content(n, n))));
@@ -148,10 +160,11 @@ fn placement_tenure(keys: &[u8]) -> Placement {
             let policy = Some(policy_every(1_000_000));
             let mut duties = step_duties_on(&stage, stage.store.clone(), policy, STEP_US);
             let (storage, store) = (stage.storage, stage.store.clone());
+            let ran = limits(storage);
             let session = (stage.owner.as_ref().expect("a live owner")).tenure().get();
             let mut reader = storage.register().expect("a registration");
             let mut filling: Filling<'_> = None;
-            let (mut at, mut slots) = (0, Vec::new());
+            let (mut at, mut slots, mut unbegun) = (0, Vec::new(), 0);
             let (filled, settled) = (Cell::new(false), Cell::new(false));
             let mut gets = GetRun::new(&asked);
             let (served, _) = stage.serve_until(
@@ -167,7 +180,7 @@ fn placement_tenure(keys: &[u8]) -> Placement {
                     if open && at < keys.len() {
                         let n = keys[at];
                         match fill(owner, storage, &mut filling, (n, &content(n, n))) {
-                            None => {}
+                            None => unbegun += u32::from(filling.is_none()),
                             Some(Ok(())) => at += 1,
                             Some(Err(refusal)) => {
                                 let fault = format!("object {n}: the FILL refused {refusal:?}");
@@ -194,12 +207,14 @@ fn placement_tenure(keys: &[u8]) -> Placement {
             );
             Placement {
                 volume: (stage.store.clone(), stage.media.clone()),
+                ran,
                 record: record_of(&stage.store),
                 exit: served.exit,
                 returned: (served.teardown.as_ref().ok()).map(|shutdown| shutdown.proof),
                 held,
                 keys: keys.to_vec(),
                 slots,
+                unbegun,
                 served: gets.done,
             }
         },
@@ -247,11 +262,16 @@ struct Fallen {
     commits: usize,
     /// The refusal and the cause the recovery status holds behind the call.
     status: Option<FellBack>,
+    /// What [`RecoveryStatus::fallen_back_behind`] returns for the tenure of the restart's read, at which a held
+    /// bring-up holds, and for the tenure of the target's next incarnation; `None` where no next incarnation ran.
+    behind: Option<(Option<FellBack>, Option<FellBack>)>,
 }
 
 /// What the target's next incarnation read and served.
 #[derive(Debug)]
 struct Next {
+    /// The tenure its restart activated.
+    tenure: Target,
     live: (Readiness, MetadataOutcome),
     /// The entries its load installed and the residents its pool held, before any GET.
     installed: u64,
@@ -265,42 +285,60 @@ struct Next {
 /// What the target of a planned handoff did, with its readings as plain values.
 #[derive(Debug)]
 struct AtTarget {
+    /// The checkpoint the transfer left in the record, which the target's restart read.
+    named: NamedCheckpoint,
     load: Load,
     /// `None` for a load that installed, which leaves the fallback nothing to act on.
     fallen: Option<Fallen>,
     /// The record the store holds behind the first bring-up and its fallback.
     record: ShardRecord,
-    /// `None` behind a refused load whose record keeps its checkpoint: the next incarnation would meet the same
-    /// refusal.
+    /// `None` behind a refused load whose record still names a checkpoint, a cut or a suffix: the judge's clear
+    /// does not hold there, and a restart over a record that names a checkpoint would meet the same refusal.
     next: Option<Next>,
+}
+
+/// Whether `record` names no checkpoint, cut 0 and an empty ancestry, as a clear leaves it.
+fn unnamed(record: &ShardRecord) -> bool {
+    (record.checkpoint, record.cut, record.ancestry) == (None, 0, Ancestry::default())
 }
 
 /// The target's half of a handoff: the named standby's restart over the volume and the reservation table `left`
 /// holds, on the storage `make` builds. Its first bring-up runs through the restart fixture of the fallback's reach
 /// tests, which returns the bring-up's own result: a load that installed is read, and a bring-up that ended short
 /// of `Live` is read and handed to [`fall_back`] once, with a recovery status that held no attempt. The target's next
-/// incarnation runs behind a load that installed or a record that names no checkpoint, on a storage `make` builds
+/// incarnation runs behind a load that installed or a record a clear left [`unnamed`], on a storage `make` builds
 /// again, as a restarted process holds nothing of the one before it, and is sent one GET of each key of `held`; how
-/// it ended behind the GETs is read with the proof of its shutdown. That the storage built again has the limits of
-/// the first is asserted. A next incarnation that ends short of `Live` fails the case by the stage's own panic,
-/// ahead of any judge.
-fn at_target(left: &Requested, make: Make, held: &Held) -> AtTarget {
+/// it ended behind the GETs is read with the proof of its shutdown. A next incarnation that ends short of `Live`
+/// fails the case by the stage's own panic, ahead of any judge.
+///
+/// Three premises are asserted on the way: the storage of the first bring-up has the limits `wanted`, read from its
+/// live pool before the restart runs over it; the record the transfer left names a checkpoint, and the restart's own
+/// read holds that checkpoint with the cut and the ancestry of that record; and the storage built again has the
+/// limits of the first.
+fn at_target(left: &Requested, (make, wanted): (Make, Limits), held: &Held) -> AtTarget {
     let identity = Identity::standby();
     let (store, media) = &left.volume;
     let first = make();
-    let wanted = limits(&first);
+    assert_eq!(limits(&first), wanted, "premise: the target's limits");
+    let named = (left.record.checkpoint).expect("premise: the record names a checkpoint");
+    let mut status = RecoveryStatus::NO_ATTEMPT;
     let host = Host::over((store, &left.registry, media), &first).restarting_as(identity);
-    let (load, fallen) = host.run(|brought, read, _| {
+    let (load, fallen, read_at) = host.run(|brought, read, _| {
+        let restart = read.value();
+        assert_eq!(
+            (restart.checkpoint, restart.cut, restart.ancestry),
+            (Some(named), left.record.cut, left.record.ancestry),
+            "premise: the restart read the checkpoint, the cut and the ancestry the transfer left"
+        );
+        let read_at = Target::of(restart);
         let unbrought = match brought {
             Ok(owner) => {
                 let installed = owner.recovery_report().warm.installed;
-                return (Load::Installed(installed), None);
+                return (Load::Installed(installed), None, read_at);
             }
             Err(unbrought) => unbrought,
         };
-        let hold = Exit::Held {
-            recovery: Target::of(read.value()),
-        };
+        let hold = Exit::Held { recovery: read_at };
         let (ended_held, verdict) = (unbrought.exit == hold, unbrought.verdict());
         let owner = owner(unbrought);
         let load = Load::Refused {
@@ -311,18 +349,12 @@ fn at_target(left: &Requested, make: Make, held: &Held) -> AtTarget {
             verdict,
         };
         let before = commits(store);
-        let mut status = RecoveryStatus::NO_ATTEMPT;
         let gate = HostGate::qualified();
         let returned = fall_back(&gate, unbrought, &mut client(store), &mut status);
-        let fallen = Fallen {
-            returned,
-            commits: commits(store) - before,
-            status: status.fallen_back(),
-        };
-        (load, Some(fallen))
+        (load, Some((returned, commits(store) - before)), read_at)
     });
     let record = record_of(store);
-    let restarts = matches!(load, Load::Installed(_)) || record.checkpoint.is_none();
+    let restarts = matches!(load, Load::Installed(_)) || unnamed(&record);
     let asked: Vec<u8> = held.keys().copied().collect();
     let next = restarts.then(|| {
         let volume = (left.volume.clone(), left.registry.clone());
@@ -333,6 +365,7 @@ fn at_target(left: &Requested, make: Make, held: &Held) -> AtTarget {
                 "premise: the next incarnation's storage has the first's limits"
             );
             let owner = stage.owner.as_ref().expect("a live owner");
+            let tenure = owner.tenure().target();
             let live = (owner.readiness(), owner.volume_metadata_outcome());
             let installed = owner.recovery_report().warm.installed;
             let residents = residents(stage.storage);
@@ -347,6 +380,7 @@ fn at_target(left: &Requested, make: Make, held: &Held) -> AtTarget {
             );
             let returned = (served.teardown.as_ref().ok()).map(|shutdown| shutdown.proof);
             Next {
+                tenure,
                 live,
                 installed,
                 residents,
@@ -355,7 +389,17 @@ fn at_target(left: &Requested, make: Make, held: &Held) -> AtTarget {
             }
         })
     });
+    let fallen = fallen.map(|(returned, commits)| {
+        let of = |tenure| status.fallen_back_behind(tenure);
+        Fallen {
+            returned,
+            commits,
+            status: status.fallen_back(),
+            behind: (next.as_ref()).map(|next| (of(read_at), of(next.tenure))),
+        }
+    });
     AtTarget {
+        named,
         load,
         fallen,
         record,
@@ -364,8 +408,10 @@ fn at_target(left: &Requested, make: Make, held: &Held) -> AtTarget {
 }
 
 /// The refusal on which the fallback cleared the shard record over the target's refused load: `Some` where
-/// `fall_back` returned a drop, the shard key gained one commit, the record holds no checkpoint, cut 0 and an empty
-/// ancestry, and the recovery status reports the load's own refusal with the cause `Limit` as what it fell back on.
+/// `fall_back` returned a drop, the shard key gained one commit, the record is [`unnamed`], and the recovery status
+/// reports the load's own refusal with the cause `Limit` as what it fell back on. Behind that clear,
+/// [`RecoveryStatus::fallen_back_behind`] must return the same refusal and cause for the tenure of the target's next
+/// incarnation and nothing for the tenure of the restart's read, which the refused bring-up held at.
 fn cleared(target: &AtTarget) -> Option<LoadRefusal> {
     let Load::Refused {
         outcome: MetadataOutcome::Unloadable(refusal),
@@ -376,13 +422,12 @@ fn cleared(target: &AtTarget) -> Option<LoadRefusal> {
     };
     let (refusal, cause) = (*refusal, LoadCause::Limit);
     let fell = target.fallen.as_ref()?;
+    let reported = Some(FellBack { refusal, cause });
     let dropped = matches!(fell.returned, Fallback::Dropped(_))
         && fell.commits == 1
-        && fell.status == Some(FellBack { refusal, cause });
-    let record = &target.record;
-    let unnamed =
-        (record.checkpoint, record.cut, record.ancestry) == (None, 0, Ancestry::default());
-    (dropped && unnamed).then_some(refusal)
+        && fell.status == reported
+        && fell.behind == Some((None, reported));
+    (dropped && unnamed(&target.record)).then_some(refusal)
 }
 
 /// Whether the target's next incarnation holds exactly `holds` of the objects `asked`: it is live and open, its load
@@ -405,10 +450,30 @@ fn cold(target: &AtTarget, held: &Held) -> bool {
     next_holds(target, held, &Held::new())
 }
 
-/// Whether the target loaded and served exactly `held`: its load installed one entry for each object, and its next
-/// incarnation installed as many, held as many residents and answered the GET of each with the object's exact bytes.
+/// Whether the target loaded and served exactly `held`: its load installed one entry for each object, the stored
+/// record still names the checkpoint the transfer left, and its next incarnation installed as many, held as many
+/// residents and answered the GET of each with the object's exact bytes.
 fn loaded(target: &AtTarget, held: &Held) -> bool {
-    target.load == Load::Installed(held.len() as u64) && next_holds(target, held, held)
+    target.load == Load::Installed(held.len() as u64)
+        && target.record.checkpoint == Some(target.named)
+        && next_holds(target, held, held)
+}
+
+/// The owner's requested tenure over `volume`: the driver harness's tenure of the warm volume on the 64-slot
+/// storage, which receives one sealed transfer request once its duties are open. The limits of the storage the
+/// tenure ran on, read from the live pool its duties' lane holds, are asserted to be [`OWNER`].
+fn requested_transfer(volume: Volume) -> Requested {
+    let ran = Cell::new(None);
+    let deadline = super::super::roll_tests::deadline();
+    let left = requested(
+        (volume, transfer_request, at_open),
+        Answer::Commit,
+        deadline,
+        |duties| ran.set(Some(limits(duties.lane.storage()))),
+    );
+    let ran = ran.get();
+    assert_eq!(ran, Some(OWNER), "premise: the requested tenure's storage");
+    left
 }
 
 /// Whether the owner's requested tenure passed the cut rule and transferred: its exit is stopped, it started a
@@ -479,51 +544,47 @@ struct Handed {
 /// transfers the standby restarts over a pool of 63 slots and index shards of 32 and 31 keys, since 64 visible keys
 /// over 63 slots fail the geometry's validation.
 ///
-/// The premise: the owner's pool holds 64 slots; the placement tenure placed and served as [`assert_placed`] reads
-/// it; and, behind a transfer and before the target's storage is built, the drain's checkpoint holds one row for
-/// each held key, its row of the highest slot being the last placed key's in slot `last`, and the target's storage
-/// holds 63 slots with the owner's payload units and reserve.
+/// The premise: the placement tenure ran on a storage of the limits [`OWNER`], and placed and served as
+/// [`assert_placed`] reads it; the requested tenure ran on a storage of the same limits; and, behind a transfer, the
+/// drain's checkpoint holds one row for each held key, its row of the highest slot being the last placed key's in
+/// slot `last`, and the storage the target's first bring-up runs over holds 63 slots with the owner's payload units
+/// and reserve.
 fn handed_to_fewer_slots(last: usize) -> Handed {
     let make: Make = || storage_of(TARGET_SLOTS, [32, 31]);
+    let narrow = Limits {
+        slots: TARGET_SLOTS,
+        ..OWNER
+    };
     inline(|| {
-        let owner = limits(&storage(1));
-        assert_eq!(
-            owner.slots,
-            LAST_SLOT + 1,
-            "premise: the owner's pool slots"
-        );
         let placement = placement_tenure(&last_window_keys(last + 1 - FIRST_SLOT));
         assert_placed(&placement, last);
-        let deadline = super::super::roll_tests::deadline();
-        let volume = placement.volume.clone();
-        let left = requested(
-            (volume, transfer_request, at_open),
-            Answer::Commit,
-            deadline,
-            |_| {},
-        );
+        let left = requested_transfer(placement.volume.clone());
         let target = transferred(&left, placement.record.attempts).then(|| {
             let rows = drained(&left, placement.record.checkpoint, &placement.held);
             let n = *placement.keys.last().expect("a placed key");
             let top = rows.last().map(|(slot, key, _)| (*slot, *key));
             let wanted = Some((last, object_key(n)));
             assert_eq!(top, wanted, "premise: the highest slot of {rows:?}");
-            let narrow = Limits {
-                slots: TARGET_SLOTS,
-                ..owner
-            };
-            assert_eq!(limits(&make()), narrow, "premise: the target's limits");
-            at_target(&left, make, &placement.held)
+            at_target(&left, (make, narrow), &placement.held)
         });
         Handed { placement, target }
     })
 }
 
 /// Asserts the placement tenure's part of the fewer-slots premise, for a fill order that puts the last placed key in
-/// slot `last`: the tenure stopped with no FILL refused and shut down with every accepted command returned, a lookup
-/// found the placed keys in the slots from the last window's first up to `last`, in fill order, and the GET of each
-/// held key completed with its exact bytes.
+/// slot `last`: the tenure ran on a storage of the limits [`OWNER`], the storage refused no fill's begin, reservation
+/// or publish, the tenure stopped and shut down with every accepted command returned, a lookup found the placed keys
+/// in the slots from the last window's first up to `last`, in fill order, and the GET of each held key completed
+/// with its exact bytes.
 fn assert_placed(placement: &Placement, last: usize) {
+    assert_eq!(
+        placement.ran, OWNER,
+        "premise: the placement tenure's storage"
+    );
+    assert_eq!(
+        placement.unbegun, 0,
+        "premise: no fill's begin or reservation was refused"
+    );
     let ended = (&placement.exit, placement.returned);
     let stopped = (&Exit::Stopped, Some(Quiesced::AllReturned));
     assert_eq!(ended, stopped, "premise: the placement tenure's end");
@@ -542,7 +603,8 @@ fn assert_placed(placement: &Placement, last: usize) {
 
 /// The four readings of the fewer-slots case over one history, in order: the cut rule passed and the transfer
 /// landed; the target's load was refused `Slot` with the cause `Limit`, its bring-up ended held and stored a verdict
-/// of drop; the fallback cleared the shard record and the status reports what it fell back on; the target's next
+/// of drop; the fallback cleared the shard record and the status reports what it fell back on, for the tenure of the
+/// target's next incarnation and not for the refused bring-up's own, as [`cleared`] reads it; the target's next
 /// incarnation opened cold and answered missing for every key the owner held. `Err` holds the first that fails; a
 /// history whose requested tenure did not transfer ran no target and fails the first.
 fn readings(handed: &Handed) -> Result<(), &'static str> {
@@ -604,8 +666,8 @@ fn reserving(reserve: u64) -> Storage<TestPlatform> {
 
 /// How the bring-up of the larger-reserve case's target ended.
 enum End {
-    /// The load installed every object the owner held and the target's next incarnation served each with its exact
-    /// bytes.
+    /// The load installed every object the owner held, the record still names the checkpoint the transfer left, and
+    /// the target's next incarnation served each object with its exact bytes.
     Loaded,
     /// The load was refused under this refusal with the cause `Limit`, as [`Load::refused_on`] reads it, the
     /// fallback cleared the shard record, and the target's next incarnation opened cold with every key missing.
@@ -615,11 +677,13 @@ enum End {
     Held,
 }
 
-/// The end of `target`'s bring-up over the objects `held` that the owner held, behind a transfer that left the
-/// record naming the checkpoint `left`. A bring-up that fits none of the three ends panics with its readings: a drop
-/// on the cause `Limit` that cleared nothing, a bring-up that ended short of `Live` with no load refused and a
-/// record that names another checkpoint are among them.
-fn end(target: &AtTarget, held: &Held, left: NamedCheckpoint) -> End {
+/// The end of `target`'s bring-up over the objects `held` that the owner held. A bring-up that [`at_target`] read
+/// whole and that fits none of the three ends panics here with its readings: a drop on the cause `Limit` that
+/// cleared nothing, a bring-up that ended short of `Live` over a volume whose outcome is not unloadable, and a
+/// record that names another checkpoint than the transfer left, behind a load that installed as behind one that
+/// held, are among them. A first bring-up that ended short of `Live` with no owner in custody and a next incarnation
+/// that ended short of `Live` never reach this judge: each fails the case by a fixture's panic inside [`at_target`].
+fn end(target: &AtTarget, held: &Held) -> End {
     let drop_stored = matches!(
         target.load,
         Load::Refused {
@@ -635,13 +699,14 @@ fn end(target: &AtTarget, held: &Held, left: NamedCheckpoint) -> End {
             ..
         }
     );
+    let kept = target.record.checkpoint == Some(target.named);
     let on = cleared(target)
         .filter(|&refusal| target.load == Load::refused_on(refusal) && cold(target, held));
     if loaded(target, held) {
         End::Loaded
     } else if let Some(refusal) = on {
         End::Cleared(refusal)
-    } else if refused && !drop_stored && target.record.checkpoint == Some(left) {
+    } else if refused && !drop_stored && kept {
         End::Held
     } else {
         panic!("the target's bring-up fits none of the three ends: {target:?}")
@@ -650,24 +715,16 @@ fn end(target: &AtTarget, held: &Held, left: NamedCheckpoint) -> End {
 
 /// One history of the larger-reserve case, as its end and the target's readings: the owner's tenure of the warm
 /// volume receives the transfer request and transfers, and the standby restarts over the storage `make` builds, the
-/// owner's but for its reserve. The history's premise is asserted on the way: the owner's storage holds
-/// [`PAYLOAD_UNITS`] payload units; the transfer landed; the drain's checkpoint holds one row of one payload unit
-/// for each of the owner's objects, [`UNITS_NAMED`] units in all; and the target's storage, built behind the owner's
-/// tenure, has the owner's slots and payload units and a larger reserve.
-fn handed_to_a_reserve(make: Make) -> (End, AtTarget) {
+/// owner's but for its reserve. The history's premise is asserted on the way: the owner's tenure ran on a storage of
+/// the limits [`OWNER`]; the transfer landed; the drain's checkpoint holds one row of one payload unit for each of
+/// the owner's objects, [`UNITS_NAMED`] units in all; and the storage the target's first bring-up runs over has the
+/// owner's slots and payload units and the reserve that leaves a capacity `short` units below the units those rows
+/// name.
+fn handed_to_a_reserve(make: Make, short: u64) -> (End, AtTarget) {
     inline(|| {
-        let owner = limits(&storage(1));
-        let payload = owner.payload_units;
-        assert_eq!(payload, PAYLOAD_UNITS, "premise: the owner's payload units");
         let volume = warm();
         let before = record_of(&volume.0);
-        let deadline = super::super::roll_tests::deadline();
-        let left = requested(
-            (volume, transfer_request, at_open),
-            Answer::Commit,
-            deadline,
-            |_| {},
-        );
+        let left = requested_transfer(volume);
         assert!(
             transferred(&left, before.attempts),
             "premise: the transfer landed"
@@ -677,17 +734,13 @@ fn handed_to_a_reserve(make: Make) -> (End, AtTarget) {
         let units: Vec<u64> = rows.iter().map(|(.., units)| *units).collect();
         let wanted = [1; UNITS_NAMED as usize];
         assert_eq!(units, wanted, "premise: the units each row names");
-        let named = (left.record.checkpoint).expect("premise: the record names a checkpoint");
-        let raised = limits(&make());
-        let but_reserve = Limits {
-            reserve_units: raised.reserve_units,
-            ..owner
+        let named: u64 = units.iter().sum();
+        let raised = Limits {
+            reserve_units: OWNER.payload_units - (named - short),
+            ..OWNER
         };
-        assert_eq!(raised, but_reserve, "premise: the target's limits");
-        let larger = raised.reserve_units > owner.reserve_units;
-        assert!(larger, "premise: the target's reserve in {raised:?}");
-        let target = at_target(&left, make, &held);
-        (end(&target, &held, named), target)
+        let target = at_target(&left, (make, raised), &held);
+        (end(&target, &held), target)
     })
 }
 
@@ -714,9 +767,9 @@ fn pinned(end: End) -> Result<(), &'static str> {
 #[test]
 fn a_handoff_to_a_target_of_equal_slots_and_a_larger_reserve_clears_the_record_and_leaves_the_target_cold()
  {
-    let (past, target) = handed_to_a_reserve(|| reserving(PAYLOAD_UNITS - UNITS_NAMED + 1));
+    let (past, target) = handed_to_a_reserve(|| reserving(PAYLOAD_UNITS - UNITS_NAMED + 1), 1);
     assert_eq!(pinned(past), Ok(()), "{target:?}");
-    let (boundary, target) = handed_to_a_reserve(|| reserving(PAYLOAD_UNITS - UNITS_NAMED));
+    let (boundary, target) = handed_to_a_reserve(|| reserving(PAYLOAD_UNITS - UNITS_NAMED), 0);
     assert_eq!(
         pinned(boundary),
         Err("the target loaded the owner's set where the pinned end is cleared"),
