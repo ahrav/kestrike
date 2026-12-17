@@ -1173,3 +1173,23 @@ fn a_ledger_whose_parse_finds_no_room_is_a_crash_and_never_a_side_with_no_ledger
     assert_eq!(limited(ROOM, || held_json(&bytes).map(drop)), sentence);
     assert_eq!(limited(ROOM, || strict_json(&ledger).map(drop)), sentence);
 }
+
+/// A credited row's members are compared under their exact names. A refusal shows a name with
+/// an unpaired surrogate by the six characters of its escape, so that name and the name that
+/// holds those six characters are shown alike; they stand at one place of two rows' items, and
+/// they are two members: the comparison names the member, where the shown name alone made the
+/// two rows equal. The order of a row's keys still counts for nothing.
+#[test]
+fn a_row_s_member_is_compared_under_its_exact_name_whatever_a_refusal_shows_of_it() {
+    let row = |text: &str| rest_items(&object(text));
+    let lone = row(r#"{"id": "r", "z\ud800": 1}"#);
+    let escaped = row(r#"{"id": "r", "z\\ud800": 1}"#);
+    let names = |items: &Items| -> Vec<String> {
+        let names = items.iter().map(|(name, _)| name.clone());
+        names.collect()
+    };
+    assert_eq!(names(&lone), names(&escaped));
+    assert_eq!(names(&lone), ["its id", r"its z\ud800"]);
+    assert_eq!(unread(&lone, &escaped), Some(r"its z\ud800"));
+    assert_eq!(unread(&lone, &row(r#"{"z\ud800": 1, "id": "r"}"#)), None);
+}

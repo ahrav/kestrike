@@ -348,12 +348,22 @@ pub(super) fn member_item(entry: &Object, name: &str) -> (String, Item) {
 
 /// `rest_items` is each member of `row` but its `status` as an item under the name `its
 /// <name>`, in the order of the names: a row whole without its status, where neither the order
-/// of its keys nor white space counts.
+/// of its keys nor white space counts. A member is compared under its exact name: the item's
+/// bytes are the count of the name's bytes, the name as the row writes it and the value's text,
+/// so two members whose names a refusal shows alike, as a name with an unpaired surrogate and
+/// one with the characters of its escape, are two items. The shown name is the label of a
+/// refusal alone.
 pub(super) fn rest_items(row: &Object) -> Items {
     let mut rest: Vec<_> = row.iter().collect();
     rest.retain(|(name, _)| name.to_str() != Some("status"));
     rest.sort_by(|(left, _), (right, _)| left.cmp(right));
-    let item = |(name, value): &(Text, Value)| (format!("its {name}"), shown(Some(value)));
+    let item = |(name, value): &(Text, Value)| {
+        let exact = name.as_bytes();
+        let mut bytes = format!("{}:", exact.len()).into_bytes();
+        bytes.extend_from_slice(exact);
+        bytes.extend_from_slice(json::line_sorted(value).as_bytes());
+        (format!("its {name}"), Item::Bytes(Some(bytes)))
+    };
     rest.into_iter().map(item).collect()
 }
 

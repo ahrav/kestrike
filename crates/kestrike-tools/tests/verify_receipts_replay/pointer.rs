@@ -662,6 +662,10 @@ const LINE_FED_SIBLING: &str = "a base row that reads credited under an id with 
 /// The fixture's second row, credited and open, and the rows of its ledger with that row so.
 const ROW_HELD: &str = r#"{"id": "e-unit-one-holds", "status": "credited", "judge": "scripts/tool.sh verify-receipts row --ledger verification/e/ledger.json --row e-unit-one-holds --job workspace --record unit-one"}"#;
 const ROW_FREE: &str = r#"{"id": "e-unit-one-holds", "status": "open", "judge": "scripts/tool.sh verify-receipts row --ledger verification/e/ledger.json --row e-unit-one-holds --job workspace --record unit-one"}"#;
+/// The fixture's second row as credited with one member more: under a name that ends in an
+/// unpaired surrogate, and under the name that ends in the six characters of its escape.
+const ROW_LONE: &str = r#"{"id": "e-unit-one-holds", "status": "credited", "judge": "scripts/tool.sh verify-receipts row --ledger verification/e/ledger.json --row e-unit-one-holds --job workspace --record unit-one", "z\ud800": 1}"#;
+const ROW_ESCAPED: &str = r#"{"id": "e-unit-one-holds", "status": "credited", "judge": "scripts/tool.sh verify-receipts row --ledger verification/e/ledger.json --row e-unit-one-holds --job workspace --record unit-one", "z\\ud800": 1}"#;
 const ROWS_HELD: &str = r#"[{"id": "e-release-keeps-the-record", "status": "open", "judge": "scripts/tool.sh verify-receipts row --ledger verification/e/ledger.json --row e-release-keeps-the-record --job quint --record binder-unlink-only-after-restores-model"}, {"id": "e-unit-one-holds", "status": "credited", "judge": "scripts/tool.sh verify-receipts row --ledger verification/e/ledger.json --row e-unit-one-holds --job workspace --record unit-one"}]"#;
 const ROWS_FREE: &str = r#"[{"id": "e-release-keeps-the-record", "status": "open", "judge": "scripts/tool.sh verify-receipts row --ledger verification/e/ledger.json --row e-release-keeps-the-record --job quint --record binder-unlink-only-after-restores-model"}, {"id": "e-unit-one-holds", "status": "open", "judge": "scripts/tool.sh verify-receipts row --ledger verification/e/ledger.json --row e-unit-one-holds --job workspace --record unit-one"}]"#;
 /// The fixture's target, a second target under its id with other bounds, and the fixture's
@@ -2007,6 +2011,10 @@ const CASES: &[Case] = &[
         base: &[CREDIT, &[Set(EXPECTED, "blocked", "[]")]],
         head: &[&[Set(EXPECTED, "blocked", "{}")]],
         refused: &[("ledger-change", P, "the block of the case binder-unlink-only-after-restores differs from the base's")], ..BASE_F },
+    Case { name: "a credited row whose member is renamed from a name with an unpaired surrogate to the six characters of its escape",
+        falsifier: "PT4: two member names that a refusal shows alike are one compared item, and the head keeps a credit over the renamed member",
+        base: &[&[Set(E, "rows/1", ROW_LONE)]], head: &[&[Set(E, "rows/1", ROW_ESCAPED)]],
+        refused: &[("ledger-change", ROW, r"its z\ud800 differs from the base's, where the row reads credited")], ..BASE_E },
 ];
 
 #[test]
