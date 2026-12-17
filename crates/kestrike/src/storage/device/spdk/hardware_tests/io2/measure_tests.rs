@@ -2142,6 +2142,86 @@ fn a_second_publication_that_fails_leaves_no_entry_at_the_record_s_name() {
     assert!(staging.is_dir(), "the other writer's entry stays");
 }
 
+/// If another writer replaces the amended record between the second publication's rename and directory sync, the command exits with status 1 and preserves the replacement's inode and bytes whether the sync succeeds or returns `EIO`. If the record's name still holds the amended record when the sync returns `EIO`, the repair removes it.
+#[test]
+fn a_second_publication_that_fails_leaves_another_writer_s_entry_at_the_record_s_name() {
+    use std::os::unix::fs::MetadataExt;
+    use std::rc::Rc;
+
+    use super::super::cell::binding::{RecordStep, SCRIPT, Script, Scripted};
+    use super::super::cell::record::RECORD;
+    const OTHER: &str = "another writer's record\n";
+    let run = Run::new(None);
+    let inputs = inputs(run.state.path(), false);
+    stand_in(&inputs, &CAPTURE_LINES, 0);
+    let ended = run.ended(&inputs, Ok(&run.none), true);
+    let name = run.state.path().join(RECORD);
+    let other = run.state.path().join(format!("{RECORD}.another"));
+    let mut amended = ended.record.clone();
+    amended["exit"] = 1.into();
+    amended["measures"] = 0.into();
+    amended["verdict"] = Value::Null;
+    amended["undelivered"] = "BrokenPipe".into();
+    let failed_sync = (RecordStep::DirectorySync, Scripted::Errno(libc::EIO));
+    let entry = |path: &Path| {
+        let entry = std::fs::symlink_metadata(path).map_err(|error| error.kind())?;
+        let bytes = std::fs::read_to_string(path).map_err(|error| error.kind())?;
+        Ok::<_, std::io::ErrorKind>((entry.dev(), entry.ino(), bytes))
+    };
+
+    let (mut found, mut expected) = (Vec::new(), Vec::new());
+    for (what, another, unsynced) in [
+        ("another file is read at the name", true, false),
+        ("the sync fails over another writer's entry", true, true),
+        ("the sync fails over the amended record", false, true),
+    ] {
+        let _ = std::fs::remove_file(&name);
+        let written = another.then(|| {
+            std::fs::write(&other, OTHER).unwrap();
+            entry(&other).expect("the other writer's file")
+        });
+        let stood = Rc::new(Cell::new(None));
+        let observe = {
+            let (name, stood) = (name.clone(), stood.clone());
+            let (mut renamed, mut coming) = (false, another.then(|| other.clone()));
+            move |step: RecordStep| {
+                renamed |= step == RecordStep::Rename;
+                if renamed
+                    && step == RecordStep::DirectoryOpen
+                    && let Some(other) = coming.take()
+                {
+                    let text = std::fs::read_to_string(&name).expect("a record at the name");
+                    stood.set(serde_json::from_str::<Value>(&text).ok());
+                    std::fs::rename(&other, &name).unwrap();
+                }
+            }
+        };
+        // The output's refusal sets the script, so it observes the second publication's steps.
+        let script = Cell::new(Some(Script {
+            outcomes: Vec::from_iter(unsynced.then_some(failed_sync)),
+            reached: Vec::new(),
+            observe: Box::new(observe),
+        }));
+        let mut out = RefusingFrom {
+            lines: 0,
+            refused: 0,
+            at_refusal: || SCRIPT.set(script.take()),
+        };
+        let exit = finished_sealed(&inputs, ended.clone(), true, &mut out, || ());
+        let script = SCRIPT.take().expect("premise: the output was refused");
+        let synced = (failed_sync.0, Some(failed_sync.1));
+        let failed = script.reached.contains(&synced);
+        assert_eq!(failed, unsynced, "{what}: premise: the second sync");
+        if another {
+            let stood = stood.take();
+            assert_eq!(stood.as_ref(), Some(&amended), "{what}: premise");
+        }
+        found.push((what, exit, entry(&name)));
+        expected.push((what, 1, written.ok_or(std::io::ErrorKind::NotFound)));
+    }
+    assert_eq!(found, expected);
+}
+
 /// The final seal runs as locked only where the record's name is read as a regular file or as free. A name that cannot be read counts as standing, as in every other check of the run's names: where the state path leads to an entry that is no directory, so the lookup of the record's name fails with another error than a missing entry, the seal runs as one that holds no lock, and the printed record states the end as unsynced in that seal's word.
 #[test]
 fn the_final_seal_takes_a_record_name_it_cannot_read_as_standing() {

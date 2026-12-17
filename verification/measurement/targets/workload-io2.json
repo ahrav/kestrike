@@ -79,7 +79,7 @@
   },
   {
    "path": "crates/kestrike/src/storage/device/spdk/hardware_tests/io2/measure.rs",
-   "sha256": "8451a378fe91c563a62625245a525c6ea2af3d796cec248219baa38652663f6f"
+   "sha256": "9b6587af9fd588fc56a75a0f91ce0ec80f564c1685984a042bd63805ce83cf4b"
   },
   {
    "path": "crates/kestrike/src/storage/device/spdk/hardware_tests/io2/mod.rs",

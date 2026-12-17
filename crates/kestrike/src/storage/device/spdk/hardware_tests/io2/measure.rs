@@ -96,7 +96,8 @@ whose exit is not 0, delivered no whole output, whatever arms reads.
 RECORD's undelivered is null where the run's lines and RECORD were written to standard output. Where a write of
 a line or of RECORD failed behind the record's publication, the run publishes the record once more with exit 1,
 a measures of 0, a verdict of null and, under undelivered, the kind of the error, and the command's status is
-1; where that second publication fails, the record's entry is removed. A record that the seal amended for a
+1; where that second publication fails, the entry at the record's name is removed where it holds the run's
+record, as published or as amended, and stays where it is another writer's. A record that the seal amended for a
 failed publication states exit 1 and its unsynced already and stays as it stands, with undelivered null. A
 process that is ended between the
 record's publication and the last line's delivery leaves a record of exit 0: the cell's runner holds such a run
@@ -1485,7 +1486,9 @@ impl<W: std::io::Write> std::io::Write for Delivering<'_, W> {
     }
 }
 
-/// Publishes once more, in `state`, the record of a run whose lines or `RECORD` were not delivered: `record` is the record the run's seal was handed, and `kind` the kind of the error that the write returned. The run published its record where the entry at the record's name holds the text of `record`, read with no link followed; an entry of other bytes is a record the cell's seal amended for a failed publication, which states exit 1 already, or another writer's, and stays as it stands, as a name with no entry does. The published record is replaced by one amended as the cell's seal amends a record whose publication failed: `exit` 1, `measures` 0, `verdict` null, and `undelivered` with `kind`. Where that publication fails, the record's entry is removed, as the cell's seal removes it, so that no record of exit 0 stands for a run that delivered no whole output.
+/// Publishes once more, in `state`, the record of a run whose lines or `RECORD` were not delivered: `record` is the record the run's seal was handed, and `kind` the kind of the error that the write returned. The run published its record where the entry at the record's name holds the text of `record`, read with no link followed; an entry of other bytes is a record the cell's seal amended for a failed publication, which states exit 1 already, or another writer's, and stays as it stands, as a name with no entry does. The published record is replaced by one amended as the cell's seal amends a record whose publication failed: `exit` 1, `measures` 0, `verdict` null, and `undelivered` with `kind`. Where that publication fails with an error that [`state::replaced`] reads true for, the name holds another file than the one the publication wrote, and that entry stays as it stands. Behind every other error, [`state::remove_read`] removes the entry where its bytes are the published record or the amended one, so that no record of exit 0 of this run stands for a run that delivered no whole output; an entry of other bytes stays.
+///
+/// `undelivered` treats another writer's entry as eligible for amendment if its bytes match the published record. If publication fails and `state::replaced(&error)` is false, cleanup treats an entry matching either the published or the amended bytes as eligible for removal. The owner lock coordinates only writers that acquire it; other writers can change the entry between the read, publication, and removal calls.
 fn undelivered(state: &Path, mut record: Value, kind: std::io::ErrorKind) {
     let published = format!("{record}\n");
     let stands = state::read(state, record::RECORD);
@@ -1497,14 +1500,19 @@ fn undelivered(state: &Path, mut record: Value, kind: std::io::ErrorKind) {
     record["verdict"] = Value::Null;
     record["undelivered"] = format!("{kind:?}").into();
     let amended = format!("{record}\n");
-    if state::publish(state, record::RECORD, amended.as_bytes()).is_err() {
-        let _ = state::remove(state, record::RECORD);
+    let Err(error) = state::publish(state, record::RECORD, amended.as_bytes()) else {
+        return;
+    };
+    if state::replaced(&error) {
+        return;
     }
+    let own = |bytes: &[u8]| bytes == published.as_bytes() || bytes == amended.as_bytes();
+    let _ = state::remove_read(state, record::RECORD, state::TEXT_LIMIT, own);
 }
 
 /// The run's end through the cell's `finished_held`, with the final seal kept off an entry at the record's name that is no regular file. The cell's seal publishes the record under the owner lock and, where its publications fail, removes the entry at the record's name. Its publication refuses an entry there that is no regular file ahead of any write, so that removal would unlink an entry the seal never wrote: one that the retirement of an earlier run's files refused and left for its writer. Where such an entry stands at the name in `sealed_in`'s state directory, or the name cannot be read, the seal runs as one that holds no lock: it writes nothing and removes nothing, and the printed record states the end as unsynced, in the word of a seal with no lock, though the run holds one. The entry is read once, ahead of the seal: one that another writer puts at the name between that read and the seal's own is not seen. A regular earlier record is replaced by the run's record, as the cell's seal replaces it, also where the retirement was refused for another name.
 ///
-/// The cell's end publishes the record and then prints the lines and `RECORD`, so the published record is written ahead of the output's delivery. The record states `undelivered` as null, and the cell's end is handed a writer that keeps whether a write of a line or of `RECORD` failed ([`Delivering`]). Where one failed and the run published its record, the record is published once more, directly behind the print and ahead of `hold`, amended to exit 1 with the error's kind under `undelivered`; where that second publication fails, the record's entry is removed ([`undelivered`]). A run whose lines and `RECORD` were delivered publishes its record once. A process that is ended between the record's publication and the last line's delivery leaves a record of exit 0 with `undelivered` null: the cell's runner holds such a run to its exit status and its lines.
+/// The cell's end publishes the record and then prints the lines and `RECORD`, so the published record is written ahead of the output's delivery. The record states `undelivered` as null, and the cell's end is handed a writer that keeps whether a write of a line or of `RECORD` failed ([`Delivering`]). Where one failed and the run published its record, the record is published once more, directly behind the print and ahead of `hold`, amended to exit 1 with the error's kind under `undelivered`; where that second publication fails, the entry at the record's name is removed where it holds the run's record, as published or as amended, and stays where the publication reads it as another writer's or its bytes are others ([`undelivered`], which states the limits of that comparison). A run whose lines and `RECORD` were delivered publishes its record once. A process that is ended between the record's publication and the last line's delivery leaves a record of exit 0 with `undelivered` null: the cell's runner holds such a run to its exit status and its lines.
 pub(super) fn finished_sealed(
     sealed_in: &Inputs,
     mut ended: Ended,
