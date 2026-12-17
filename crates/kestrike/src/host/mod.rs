@@ -72,7 +72,9 @@ pub mod recover;
 pub mod renewal;
 pub mod serve;
 pub mod supervise;
-#[cfg(test)]
+#[cfg(kani)]
+mod supervise_kani;
+#[cfg(any(test, kani))]
 mod supervise_rules;
 
 pub use agent::Agent;
