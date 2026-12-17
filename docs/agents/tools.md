@@ -2975,10 +2975,11 @@ The ends:
   `KILL` once the start hands it back, SIGTERM and SIGKILL with no grace and the wait of up to 10
   seconds behind the `KILL`, and reaps it. A read that meets the pipe's end shows that every writer
   has closed: the child has called `execve` or ended, and it gets no signal until the start hands
-  it back. The tool then stops its group as it stops a running command's: SIGTERM, a wait for the
-  command's end and for the end of the group's other members that ends 30 seconds behind the cut,
-  SIGKILL, the wait of up to 10 seconds behind it, and the reap. Any other answer of the read shows
-  neither, and the tool attempts no SIGKILL on it. A process other than the child that holds a copy
+  it back. Any other answer of the read shows neither, and the tool attempts no SIGKILL on it. The
+  tool stops the group of each child that the start hands back and that took no such `KILL` as it
+  stops a running command's: SIGTERM, a wait for the command's end and for the end of the group's
+  other members that ends 30 seconds behind the cut, SIGKILL, the wait of up to 10 seconds behind
+  it, and the reap. A process other than the child that holds a copy
   of the write end, as a child that another thread of the same process forks does until its own
   `execve`, keeps the read at a writer, and the tool reads the command as ahead of its `execve` for
   that long; the tool itself forks from no other thread while the pipe stands. Where the start has
