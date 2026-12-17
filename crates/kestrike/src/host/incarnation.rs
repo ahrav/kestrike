@@ -120,8 +120,10 @@ pub struct Announce<'l> {
     /// The process id and incarnation the supervisor gave this run, which every status of it carries.
     pub run: Run,
     /// The exit label of the volume's last end, as the starter gave it to this run, and `None` for a first
-    /// start. The `Starting` status and each ordinary status of the run carry it; a held status and a parked
-    /// one carry the label of this run's own exit in its place.
+    /// start. The `Starting` status and each ordinary status of the run carry it. A parked status carries the
+    /// label of this run's own exit in its place. A held status carries `Held` in its place, as it was handed
+    /// over, which is the label of this run's exit but where the custody's release behind a held load unwinds:
+    /// that release ends the run [`Rerun::Unwound`] behind the hand-over ([`settle`]).
     pub ended: Option<Label>,
     /// The tries of the `Starting` publication and of each hand-over of a final status.
     pub tries: NonZeroU32,
@@ -150,8 +152,8 @@ pub enum Begun<'a, P: Platform, D: Disk> {
     /// The incarnation ended ahead of a tenure: the `Starting` status went unpublished ([`UNANNOUNCED`]), the
     /// role read failed ([`Rerun::Records`]) or unwound ([`Rerun::Unwound`]), a reading of the turn clock or the
     /// lookup of an instance unwound ahead of the sequence ([`Rerun::Unwound`]), the volume read returned another
-    /// volume's record ([`MISREAD`]), the record's reach is none the reserving fencer serves, or [`recover`]
-    /// ended.
+    /// volume's record ([`MISREAD`]), the record's reach is none the reserving fencer serves, the caller's
+    /// vetting step refused the records ([`UNVETTED`]) or unwound ([`Rerun::Unwound`]), or [`recover`] ended.
     Ended(Box<Unbegun<'a, D>>),
     /// The records name this host standby or name it in no role. No sequence ran and no device was touched.
     Waits(Role),
