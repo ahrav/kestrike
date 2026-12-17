@@ -1886,27 +1886,34 @@ fn the_final_seal_takes_a_record_name_it_cannot_read_as_standing() {
     assert_eq!(kept, "a file at the state path\n");
 }
 
-/// The final seal leaves a link at the record's name where its own read of that name fails. A link that the retirement refused stands at the record's name. The state path is spelled long: the state directory's path with `/.` behind it as often as fits into the longest path a lookup takes. The directory is still opened by that path, and the lookup of the record's name below it, which is longer, fails as too long: an error that is no missing entry, at the lookups by the name and not at the directory's open. The seal runs as one that holds no lock: the printed record states the end as unsynced in that seal's word, and the link stands. A seal that ran as locked there fails both of its publications at the same lookup and then removes the entry at the record's name through the directory, which it opens by the path that still fits: the link would be gone.
+/// The final seal leaves a link at the record's name where its own read of that name fails, under a held owner lock. A link that the retirement refused stands at the record's name, and the run holds the directory's owner lock. The state path is spelled long: the held form of the locked directory, as the driver seals through it, with `/.` behind it as often as fits into the longest path a lookup takes. The directory is still opened by that path, and the lookup of the record's name below it, which is longer, fails as too long: an error that is no missing entry, at the lookups by the name and not at the directory's open. The seal runs as one that holds no lock: the printed record states the end as unsynced in that seal's word, and the link stands. A seal that ran as locked there fails both of its publications at the same lookup and then removes the entry at the record's name through the directory, which it opens by the path that still fits: with the seal's own read taken as a missing entry, this case ends with the link gone.
 #[test]
 fn the_final_seal_leaves_a_link_at_a_record_name_it_cannot_read() {
     use super::super::cell::record::RECORD;
     let state = Dir::new();
     let link = state.path().join(RECORD);
     std::os::unix::fs::symlink("another-writer-s", &link).unwrap();
+    let lock = OwnerLock::acquire(state.path()).unwrap();
+    let sealed_in = sealing_inputs(&inputs(state.path(), false), Some(&lock));
+    let before = entries(state.path());
     // The bound of a path counts its closing byte, so a lookup takes one byte less.
     let longest = libc::PATH_MAX as usize - 1;
-    let mut spelled = state.path().as_os_str().to_owned();
+    let mut spelled = sealed_in.state.as_os_str().to_owned();
     while spelled.len() + 2 <= longest {
         spelled.push("/.");
     }
     let spelled = PathBuf::from(spelled);
     let opened = std::fs::read_dir(&spelled).map(Iterator::count);
-    assert_eq!(opened.ok(), Some(1), "premise: the directory opens");
+    assert_eq!(
+        opened.ok(),
+        Some(before.len()),
+        "premise: the directory opens"
+    );
     let lookup = std::fs::symlink_metadata(spelled.join(RECORD)).unwrap_err();
     assert_ne!(lookup.kind(), std::io::ErrorKind::NotFound, "premise");
     let unread = Inputs {
         state: spelled,
-        ..inputs(state.path(), false)
+        ..sealed_in
     };
     let failed = Ended {
         exit: 1,
@@ -1922,6 +1929,7 @@ fn the_final_seal_leaves_a_link_at_a_record_name_it_cannot_read() {
         Some(Path::new("another-writer-s")),
         "the link stands"
     );
+    assert_eq!(entries(state.path()), before, "every entry stays");
     assert_eq!(exit, 1);
     assert!(printed.contains("\"unsynced\":\"WouldBlock\""), "{printed}");
 }
