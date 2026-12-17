@@ -30,7 +30,8 @@
 //! For an ENI a bind and a release read the host's links and routes as
 //! `ip` prints them, and refuse the listings they cannot take whole. A
 //! listing `ip` flags as interrupted, with a warning on its standard error
-//! and an exit of success, is a failed read, and so is a listing whose
+//! and an exit of success, is a failed read, and so are a listing whose
+//! dump `ip` reports as ended early beside such an exit and a listing whose
 //! bytes are no valid UTF-8: a bind refuses, and the replay of a release
 //! that read it fails at its `network` step, ahead of the commands that
 //! would rest on the listing. A release whose replay failed looks the
@@ -158,8 +159,9 @@
 //! names and link
 //! aliases with no newline, and aliases with no backslash ahead of
 //! `altname`; names
-//! files that give each value one spelling, keep each built-in name its
-//! value and keep each recorded name its value through the release; and
+//! files in which each name stands for one value and no name spells
+//! another value's number, with each built-in name at its built-in value
+//! and each recorded name at its value through the release; and
 //! mappings files that the
 //! bind tool alone writes. The host gate that admits a host to serve
 //! establishes none of them.

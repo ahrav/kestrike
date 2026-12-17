@@ -166,6 +166,49 @@ fn a_listing_run_fails_where_its_standard_error_holds_ip_s_sentence_and_no_other
     );
 }
 
+/// `ip` prints `Dump terminated` on its standard error where a listing's
+/// dump ended with an error ahead of its last reply, and its link and
+/// address listings then end with status 0 over what they held by then.
+/// A listing run that ends with status 0 beside those words fails as
+/// `InvalidData` with an error that names them, as it does beside the
+/// sentence of an interrupted dump, alone or among other lines. A run
+/// that is no listing run succeeds beside them, and so does a listing run
+/// beside the words cut short.
+#[test]
+fn a_listing_run_fails_where_its_standard_error_holds_ip_s_words_of_a_dump_it_ended() {
+    let flagged = tool::DUMP_TERMINATED;
+    assert_eq!(flagged, "Dump terminated");
+    let run = |listing: bool, stderr: &str| {
+        let script = format!("echo listed; printf '%s' '{stderr}' >&2");
+        let running = Running::new(spawn_sh_quiet(&script));
+        let mut running = match listing {
+            true => running.listing(),
+            false => running,
+        };
+        running.feed("");
+        (running.run()).map_err(|error| (error.kind(), error.to_string()))
+    };
+    let refused = Err((
+        ErrorKind::InvalidData,
+        format!("`ip` flagged its listing: {flagged}"),
+    ));
+    let listed = Ok("listed\n".to_owned());
+    assert_eq!(
+        [
+            run(true, "Dump terminated\n"),
+            run(
+                true,
+                "RTNETLINK answers: Operation not permitted\nDump terminated\n"
+            ),
+            run(true, "Dump term\n"),
+            run(false, "Dump terminated\n"),
+        ],
+        [refused.clone(), refused, listed.clone(), listed],
+        "(a listing run beside the words, beside them behind another line, beside the words cut \
+         short; a run that is no listing run beside the words)"
+    );
+}
+
 /// A listing run whose read of standard error fails cannot tell whether
 /// `ip` flagged the listing, and fails with that read's error, where a run
 /// that is no listing run goes on
