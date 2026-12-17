@@ -439,9 +439,11 @@ fn quint_workflow(paths: &[&str]) -> String {
 }
 
 /// The admission reads the upload of the Quint join's evidence by its path list alone. The
-/// upload carries the shard runs where a listed path ends in the shards directory once the
-/// blanks and the separators behind it are dropped, as the upload action drops them: the
-/// blanks at the line's end first, so a blank ahead of a separator stays part of the name.
+/// upload carries the shard runs where a listed line names the directory `shards` directly
+/// behind its leading expression once the blanks and the separators behind it are dropped, as
+/// the upload action drops them: the blanks at the line's end first, so a blank ahead of a
+/// separator stays part of the name. A directory `shards` under another parent and a glob
+/// that ends in `shards` are other paths.
 /// Under every other list the admission names, under `saved-join-only`, the Quint record that
 /// no gate withholds, and neither the record a gate withholds nor the record of another job.
 /// The committed workflow lists the directory. A step of another form is a crash.
@@ -470,12 +472,15 @@ fn the_admission_lists_the_quint_records_as_saved_join_only_until_the_upload_lis
     .join(", ");
     let catalog = json::parse(&format!(r#"{{"records": [{records}]}}"#)).expect("a catalog");
     // Each shape lists its paths below the join's evidence directory.
-    let shapes: [(&[&str], bool); 10] = [
+    let shapes: [(&[&str], bool); 13] = [
         (&["receipt.json", "shards"], true),
         (&["shards", "receipt.json"], true),
         (&["receipt.json", "shards "], true),
         (&["receipt.json", "shards/ "], true),
         (&["receipt.json", "shards /"], false),
+        (&["receipt.json", "archive/shards"], false),
+        (&["receipt.json", "backup/shards"], false),
+        (&["receipt.json", "shards/*/shards"], false),
         (&["receipt.json", "shards/report.json"], false),
         (&["receipt.json", "shards/**"], false),
         (&["receipt.json", "shards.json"], false),
