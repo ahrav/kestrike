@@ -32,7 +32,7 @@ pub(crate) struct Copies {
 
 /// `copies` gives each judge run the rows of a targets file that its arm measures, by their `id`: a row of a measure in [`NONE`] goes to the arm "none"'s copy as it stands, and a row of a measure in [`CAPTURED`] with `-capture` behind it goes to the capture arm's copy under the id without the suffix, its other members as they stand. Every other row is another case's and stands in neither copy, whatever its id ends in. Both copies hold the two root keys `kind` and `targets` alone, so a file whose root holds another key is refused here, as the judge refuses it.
 ///
-/// The file is read by the cell's reader, once for each copy, whose grammar is the judge's: a file with a key twice in one object, at the root or in any row, or with an integer past 64 bits, is refused here as the judge refuses it, and a file that reader takes is refused for no number or key in it. Each copy is written from the reader's tree by [`written`]: a row's members stand in the file's order, and an integer and a decimal stand as the file spelled them, in a row of either arm, so no figure of a row passes through a binary float.
+/// The file is read by the cell's reader, once for each copy, whose grammar is the judge's: a file with a key twice in one object, at the root or in any row, or with an integer past 64 bits, is refused here as the judge refuses it, and a row of a file that reader takes is refused for no number in it and for no key beside its `id`. Each copy is written from the reader's tree by [`written`]: a row's members stand in the file's order, and an integer and a decimal stand as the file spelled them, in a row of either arm, so no figure of a row passes through a binary float.
 pub(crate) fn copies(targets: &[u8]) -> Result<Copies, String> {
     Ok(Copies {
         none: copy_of(targets, Copied::None)?,
@@ -259,7 +259,7 @@ pub(crate) fn none_withheld(ended: &Ended) -> Option<&'static str> {
     Some(stated.unwrap_or(if ended.exit == 0 { "lines" } else { "exit" }))
 }
 
-/// Why the capture arm printed no line, as one word; `None` where its lines were printed. `unrun` is a run with no capture tenure, `cut` a tenure or a pass that ended early, `pass` a pass that did not end intact, `samples` a samples file with a phase open or not published, `share` the 95 percent rule, which a span of no length does not meet, `judge` a refusal of the capture samples' judge, `lines` a judge that printed none of the arm's measures, and `run` a run whose arm "none" has no verdict.
+/// Why the capture arm printed no line, as one word; `None` where its lines were printed. `judged`, where it holds lines, holds the capture judge's lines as [`amended`] takes them, kept and renamed for the capture arm, so a judge whose output held none of the arm's measures reads here as one that printed none. `unrun` is a run with no capture tenure, `cut` a tenure or a pass that ended early, `pass` a pass that did not end intact, `samples` a samples file with a phase open or not published, `share` the 95 percent rule, which a span of no length does not meet, `judge` a refusal of the capture samples' judge, `lines` a judge that printed none of the arm's measures, and `run` a run whose arm "none" has no verdict, or one that ended with exit 0 whose capture arm stands and was handed no result of its judge.
 pub(crate) fn capture_withheld(
     capture: Option<(&Captured, Option<&str>)>,
     judged: Option<&Result<Vec<String>, String>>,
@@ -323,7 +323,7 @@ fn restated(token: &str) -> Option<Value> {
     (number.to_string() == shortest).then(|| number.into())
 }
 
-/// `amended` adds to a run's end what the case states beside the cell's record. `capture` is the capture tenure with its samples' digest, where one ran, and `judged` what its judge run gave; its record goes under `capture`. Where the run ended with exit 0, the capture lines follow the arm "none"'s lines with the same member, and the record's count states the lines of both arms; a run that ended otherwise prints no line of either arm. The cell's record reads the verdict `none` only for a run that ended with exit 0 and no line, so a record that gains capture lines reads no verdict, as the cell's own reads with a line. `arms` states for each arm whether its lines were printed and, where they were withheld, one word of why. `first_recovered_hit` and `refill_time` hold the values of the lines of those names in `ended.measures`, the lines the run took from the arm "none"'s judge, in seconds as the judge wrote them, or null where `ended.measures` holds no line of the name or holds one whose figure [`line_value`] refuses: an end that took no line of that judge states null for both, whatever the judge wrote. A value is the judge's own figure: the judge's line of the first recovered hit reads the restart span's seconds where that span holds no recovered hit, so a value stated does not by itself show a recovered hit. A run with a targets file states null for both: the arm "none"'s copy of that file holds the rows of its five measures and no row of either of these, so its judge prints no line of them. `saturation` holds the arm "none"'s saturation span, or null.
+/// `amended` adds to a run's end what the case states beside the cell's record. `capture` is the capture tenure with its samples' digest, where one ran, and `judged` what its judge run gave; its record goes under `capture`. A successful `judged` holds the capture judge's lines already kept and renamed for the capture arm, as [`renamed`] gives them for [`CAPTURED`] and [`SUFFIX`] and as `measure::relayed` returns them, with no `members` yet. Of the lines it is handed `amended` takes those of the arm's measures under the suffix alone and adds the member to each: a judge's output handed as the judge printed it holds none, so it prints no line under the arm "none"'s names and none of a measure the capture arm did not run, and the arm reads as one whose judge printed none. Where the run ended with exit 0, the capture lines follow the arm "none"'s lines with the same member, and the record's count states the lines of both arms; a run that ended otherwise prints no line of either arm. The cell's record reads the verdict `none` only for a run that ended with exit 0 and no line, so a record that gains capture lines reads no verdict, as the cell's own reads with a line. `arms` states for each arm whether its lines were printed and, where they were withheld, one word of why. `first_recovered_hit` and `refill_time` hold the values of the lines of those names in `ended.measures`, the lines the run took from the arm "none"'s judge, in seconds as the judge wrote them, or null where `ended.measures` holds no line of the name or holds one whose figure [`line_value`] refuses: an end that took no line of that judge states null for both, whatever the judge wrote. A value is the judge's own figure: the judge's line of the first recovered hit reads the restart span's seconds where that span holds no recovered hit, so a value stated does not by itself show a recovered hit. A run with a targets file states null for both: the arm "none"'s copy of that file holds the rows of its five measures and no row of either of these, so its judge prints no line of them. `saturation` holds the arm "none"'s saturation span, or null.
 pub(crate) fn amended(
     mut ended: Ended,
     capture: Option<(&Captured, Option<&str>)>,
@@ -331,8 +331,21 @@ pub(crate) fn amended(
     (saturation, rate, install_run): (Option<Saturated>, u64, usize),
 ) -> Ended {
     let none = none_withheld(&ended);
-    let withheld = capture_withheld(capture, judged, ended.exit);
     let kind = ended.record["kind"].as_str().unwrap_or_default().to_owned();
+    let own = |line: &&String| {
+        let named = |name: &&str| {
+            line.starts_with(&format!(
+                "MEASURE {{\"target\": \"{kind}.{name}{SUFFIX}\", "
+            ))
+        };
+        CAPTURED.iter().any(named)
+    };
+    let kept = judged.map(|judged| match judged {
+        Ok(lines) => Ok(lines.iter().filter(own).cloned().collect::<Vec<String>>()),
+        Err(refusal) => Err(refusal.clone()),
+    });
+    let judged = kept.as_ref();
+    let withheld = capture_withheld(capture, judged, ended.exit);
     let first = line_value(
         &ended.measures,
         &kind,

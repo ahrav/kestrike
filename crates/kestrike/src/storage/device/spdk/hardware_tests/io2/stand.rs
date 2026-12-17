@@ -16,8 +16,9 @@ use super::super::cell::measure::{
     Advance, Stopped, Tenures, Untenured, advanced, clock_us, closed, custody_begun, inside,
     stopped,
 };
-use super::super::cell::owner::{Cut, Refused, recover_store};
+use super::super::cell::owner::{Cut, Refused, recover_store, state_admitted};
 use super::super::cell::phases::{Bench, Runner, Stretch as Phase};
+use super::cell_form;
 use super::tenure::{Arm, Stand, Stretch, held_form, held_path, identity};
 use crate::native::{DmaReport, Environment};
 use crate::storage::BufferArena;
@@ -130,16 +131,28 @@ pub(super) struct Held<B> {
     pub(super) held: Option<(u64, u64)>,
 }
 
-impl<'a, B: Bench<'a>> Bench<'a> for Held<B> {
-    fn admits(&self, dir: &Path) -> Result<PathBuf, Cut> {
+impl<B> Held<B> {
+    /// [`Bench::admits`] of this bench, with `named` run between the inner bench's admission of the name `dir` and the read of that name against the lock: a case changes there what stands at the name. The inner bench reads the owner and the mode of the entry at the name, and the name is then read again against the lock's directory, so the two reads can be of two directories. The owner and the mode are therefore read once more through the held path, behind the read of the name: the directory judged private is the one the lock holds, as in the capture arm's held form.
+    pub(super) fn admits_with<'a>(&self, dir: &Path, named: impl FnOnce()) -> Result<PathBuf, Cut>
+    where
+        B: Bench<'a>,
+    {
         use std::os::unix::fs::MetadataExt;
         self.bench.admits(dir)?;
+        named();
         let named = std::fs::symlink_metadata(dir)
             .map_err(|error| Cut::new(format!("the state directory: {:?}", error.kind())))?;
-        match self.held == Some((named.dev(), named.ino())) {
-            true => Ok(self.dir.clone()),
-            false => Err(Cut::new(ELSEWHERE_NAMED)),
+        if self.held != Some((named.dev(), named.ino())) {
+            return Err(Cut::new(ELSEWHERE_NAMED));
         }
+        state_admitted(&self.dir, &self.dir)?;
+        Ok(self.dir.clone())
+    }
+}
+
+impl<'a, B: Bench<'a>> Bench<'a> for Held<B> {
+    fn admits(&self, dir: &Path) -> Result<PathBuf, Cut> {
+        self.admits_with(dir, || ())
     }
 
     fn over<C: FnMut() -> Option<u64>>(
@@ -186,7 +199,11 @@ pub(super) const ELSEWHERE: &str =
 pub(super) const ELSEWHERE_NAMED: &str =
     "the state directory's path names another directory than the locked one";
 
-/// `tenured` runs `run` over the volume's stand in one tenure of the device's environment, with the cell's custody of the stop mark around it: the owner lock and the environment from the kind's steps, the stop mark begun ahead of the run and settled behind it. The tenure runs only in the directory the run was admitted in, `admitted` by its device and inode: the kind's steps take the tenure's lock by the state directory's name, and a lock that holds another directory, or a run whose admitted directory was not read, is refused with [`ELSEWHERE`] directly behind the bind, ahead of the stop mark, the store's recovery and the zeroing. A lock that the tenure hands back or moves into `custody` therefore holds the admitted directory. The stop mark's custody and the store's recovery take the held form of the lock's directory, which leads to that directory while the lock lives: `closed` settles the mark ahead of its drop of the lock it is handed, and a lock that `driven` moved into `custody` outlives this call.
+/// The refusal of a tenure whose values state another admitted directory than the one the tenure is asked for.
+pub(super) const TWO_ADMITTED: &str =
+    "the tenure's values state another admitted directory than the one it is asked for";
+
+/// `tenured` runs `run` over the volume's stand in one tenure of the device's environment, with the cell's custody of the stop mark around it: the owner lock and the environment from the kind's steps, the cell's custody check ahead of the run, which lodges the stop mark early only where a run with no IOMMU is allowed, and the mark settled behind the run, where one is lodged late for an unproven stop in either mode. The tenure runs only in the directory the run was admitted in, `admitted` by its device and inode: the kind's steps take the tenure's lock by the state directory's name, and a lock that holds another directory, or a run whose admitted directory was not read, is refused with [`ELSEWHERE`] directly behind the bind, ahead of the stop mark, the store's recovery and the zeroing. A lock that the tenure hands back or moves into `custody` therefore holds the admitted directory. The numbers name that directory only while the caller holds a descriptor of it open, from the read of the numbers until this call has compared the tenure's lock with them: nothing here keeps the directory alive, and the numbers of a directory that was removed can pass to another. The cell's values `of` can state the admitted directory as well, in the form of the cell that holds a member for it: values that state another directory than `admitted` are refused with [`TWO_ADMITTED`] ahead of the bind, so the directory the cell's steps are told of and the one the tenure is held to are one. The stop mark's custody and the store's recovery take the held form of the lock's directory, which leads to that directory while the lock lives: `closed` settles the mark ahead of its drop of the lock it is handed, and a lock that `driven` moved into `custody` outlives this call.
 pub(crate) fn tenured<T>(
     of: &Tenures<'_>,
     io: &mut Option<Value>,
@@ -198,6 +215,9 @@ pub(crate) fn tenured<T>(
     if !inside(clock_us(), of.limit_us) {
         let late = "the limit passed ahead of the first tenure".to_owned();
         return Err(Untenured::refused(late));
+    }
+    if admitted.is_some_and(|numbers| !cell_form::agreed(of, numbers)) {
+        return Err(Untenured::refused(TWO_ADMITTED.to_owned()));
     }
     let (lock, env) = of
         .binder

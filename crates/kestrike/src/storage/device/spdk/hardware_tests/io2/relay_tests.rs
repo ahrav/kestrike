@@ -432,6 +432,39 @@ fn the_capture_lines_follow_the_arm_none_s_only_in_a_run_that_ended_with_exit_0(
     assert_eq!(unrun.measures, vec![none]);
 }
 
+/// Of what it is handed as the capture judge's lines the case prints the capture arm's alone. Handed that judge's output as the judge printed it, with no line kept or renamed, it prints none of it: no line under the arm "none"'s names and none of a measure the capture arm did not run, and the arm reads as one whose judge printed none of its measures. Handed the kept and renamed lines with a raw line among them, it prints the three and not the raw one.
+#[test]
+fn the_capture_arm_prints_no_line_that_is_not_of_its_measures_under_its_suffix() {
+    let none = "MEASURE {\"target\": \"io2.hit-throughput\", \"value\": 9}";
+    let whole = held();
+    let arm = Some((&whole, Some("5a")));
+    let raw = Ok(judged("io2"));
+    let unkept = amended(ended(0, &[none]), arm, Some(&raw), (None, 1200, 16));
+    assert_eq!(
+        unkept.measures,
+        vec![none.to_owned()],
+        "the arm none's line"
+    );
+    assert_eq!(unkept.record["measures"], json!(1));
+    let withheld = json!({"printed": false, "withheld": "lines"});
+    assert_eq!(unkept.record["arms"]["capture"], withheld);
+
+    let mut mixed = renamed(&judged("io2"), "io2", (&CAPTURED[..], SUFFIX));
+    assert_eq!(mixed.len(), 3, "premise: the three renamed lines");
+    mixed.push(judged("io2")[1].clone());
+    let mixed = Ok(mixed);
+    let kept = amended(ended(0, &[none]), arm, Some(&mixed), (None, 1200, 16));
+    assert_eq!(kept.measures.len(), 4, "the arm none's line and the three");
+    let suffixed = |line: &String| line.contains("-capture\", \"value\": ");
+    assert!(
+        kept.measures[1..].iter().all(suffixed),
+        "{:?}",
+        kept.measures
+    );
+    let printed = json!({"printed": true, "withheld": null});
+    assert_eq!(kept.record["arms"]["capture"], printed);
+}
+
 /// Each arm's withheld word names the first cause that kept its lines back: for the arm "none" the cell's own members of the record in the order the cell's end takes them, and for the capture arm the tenure's cut, the pass, the samples file, the share rule, the judge, its lines and the run.
 #[test]
 fn each_arm_s_withheld_word_names_what_kept_its_lines_back() {
