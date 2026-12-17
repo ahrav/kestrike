@@ -744,23 +744,43 @@ fn a_case_thread_s_panic_leaves_the_join_once_the_answering_thread_has_ended() {
 fn a_premise_file_s_refusals_leave_the_count_of_open_descriptors_as_it_stood() {
     let id = "child::tests::descriptor::a_premise_file_s_refusals_leave_the_count_of_open_descriptors_as_it_stood";
     run(id, DEADLINE, || {
-        let open = || fs::read_dir("/proc/self/fd").map(Iterator::count);
         let executable = std::env::current_exe().expect("premise: the test executable has a path");
+        let absent = io::Error::from_raw_os_error(libc::ENOENT).to_string();
         let refusals = [
-            (Path::new("/proc/sys/kernel"), 16, "a directory"),
-            (executable.as_path(), 16, "a regular file outside procfs"),
-            (Path::new(OVERFLOW), 1, "a procfs file past its limit"),
+            (
+                Path::new("/proc/sys/kernel"),
+                16,
+                "a directory",
+                "the entry is no regular file",
+            ),
+            (
+                executable.as_path(),
+                16,
+                "a regular file outside procfs",
+                "the entry stands outside the process file system",
+            ),
+            (
+                Path::new(OVERFLOW),
+                1,
+                "a procfs file past its limit",
+                "the entry is longer than 1 bytes",
+            ),
             (
                 Path::new("/proc/self/no-such-entry"),
                 16,
                 "a path with no entry",
+                absent.as_str(),
             ),
         ];
-        let before = open().expect("premise: the case lists its descriptors");
-        for (path, limit, kind) in refusals {
+        let before = open_descriptors();
+        for (path, limit, kind, refusal) in refusals {
             let read = premise_file(path, limit);
-            let after = open().expect("premise: the case lists its descriptors");
-            assert!(read.is_err(), "premise: {kind} is refused: {read:?}");
+            let after = open_descriptors();
+            assert_eq!(
+                read,
+                Err(format!("premise: {path:?} is unread: {refusal}")),
+                "{kind} is refused at its own check"
+            );
             assert_eq!(after, before, "the refusal of {kind} closes what it opened");
         }
     });

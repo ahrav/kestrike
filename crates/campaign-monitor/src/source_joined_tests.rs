@@ -1641,7 +1641,14 @@ fn a_case_that_panics_leaves_no_entry_of_its_held_directory() {
             .map(drop)
             .map_err(|error| error.kind())
     });
-    assert!(unwound.is_err(), "premise: the case's body panics");
+    let payload = unwound
+        .err()
+        .and_then(|payload| payload.downcast_ref::<&str>().copied());
+    assert_eq!(
+        payload,
+        Some("the case's own panic"),
+        "premise: the case's body reaches its own panic"
+    );
     assert_eq!(
         left,
         [Err(io::ErrorKind::NotFound), Err(io::ErrorKind::NotFound)],
@@ -1745,7 +1752,11 @@ fn a_held_directory_passes_only_at_mode_0700_with_no_entry() {
         matches!(narrowed, Ok(Ok(()))),
         "mode 0700 with no entry passes: {narrowed:?}"
     );
-    assert!(filled.is_err(), "a directory with an entry is refused");
+    assert_eq!(
+        filled,
+        Err("it holds \"entry\"".to_owned()),
+        "a directory with an entry is refused for that entry"
+    );
 }
 
 #[test]
