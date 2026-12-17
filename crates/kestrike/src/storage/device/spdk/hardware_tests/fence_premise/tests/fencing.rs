@@ -901,6 +901,24 @@ fn a_trial_with_no_closing_scan_is_counted_as_unclosed_and_under_no_word() {
     assert!(rig.said().contains(result), "{}", rig.said());
 }
 
+/// A count of reservation commands whose table would pass a depth of 16 bits fails the issuer's trial by value:
+/// the driver is handed back, and the issuer sends no command.
+#[test]
+fn a_table_depth_past_sixteen_bits_fails_the_trial_and_hands_the_driver_back() {
+    let (rig, [_holder, issuer]) = Rig::new();
+    let mut issuing = rig.side(2, 7, PLAN);
+    let wide = crate::storage::ReservationLimits::new(8, 65_535, 1_000_000, 1_000_000);
+    issuing.steps.limits = wide.expect("limits in range");
+    let (driver, trial) = fenced(&rig, &mut issuing, issuer, 0);
+    assert!(driver.is_some(), "the driver is handed back");
+    assert_eq!(
+        trial.fault.as_deref(),
+        Some("the issuer's table would pass a depth of 16 bits")
+    );
+    assert_eq!(trial.word(), Word::Failure);
+    assert!(rig.registry.borrow().log.is_empty(), "no command was sent");
+}
+
 /// An image is saved only as a new file. A symbolic link that stands at the name of the window's last image is
 /// left as it is, nothing is written through it, and the image is unsaved. The trial then fails at once, since
 /// its closing scan would have nothing to compare with, and its line holds why the image is unsaved.

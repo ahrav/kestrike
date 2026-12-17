@@ -149,7 +149,12 @@ pub(super) unsafe fn fence<'a, D: Disk>(
     holder: Pair,
 ) -> (Release<'a, D>, Trial) {
     let mut trial = Trial::new(number, side.inputs.region_of(number));
-    let depth = side.steps.limits.commands() as u16 + 1;
+    // The table holds the side's reservation commands and one more: the sum is made in 64 bits and narrowed
+    // once, so a count that does not fit fails the trial by value with the driver handed back.
+    let Ok(depth) = u16::try_from(u64::from(side.steps.limits.commands()) + 1) else {
+        trial.fault = Some("the issuer's table would pass a depth of 16 bits".to_owned());
+        return (Release::Driver(disk), trial);
+    };
     let mut budget = EngineBudget::new(usize::MAX);
     let mut table = match CommandTable::new(disk, arena, depth, &mut budget) {
         Ok(table) => table,
