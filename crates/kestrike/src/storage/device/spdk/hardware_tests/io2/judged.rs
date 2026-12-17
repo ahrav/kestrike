@@ -45,12 +45,12 @@ each null where the record states null, as it does for a run with a targets file
 target.
 Exit 0 where the line was printed, whether ok reads true or false. Exit 1 with no RESULT line where the state
 directory holds no cell-record, where the record cannot be read or lacks a member this case reads, where it is
-of another form, run, cycle or kind, or where its text is not the one the measure case writes: one JSON text
-with no space outside a string, each object's members once and in the order of their names, each number as that
-case writes it, and at most one line feed behind it. A record that states a member twice, at any depth, is
-refused by that rule. Exit 1 as well where standard output refuses the line. Exit 2 with this text for a
-variable that is refused, and where the case cannot set the process to ignore SIGXFSZ, the signal of a write
-that meets the process's file size limit.";
+of another form, run, cycle or kind, or where its text is not, byte for byte, the text the measure case writes
+for the value the record parses to, with at most one line feed behind it. That rule refuses a record that
+states a member twice, at any depth, and one with a space between its members or a second line feed. Exit 1 as
+well where standard output refuses the line. Exit 2 with this text for a variable that is refused, and where
+the case cannot set the process to ignore SIGXFSZ, the signal of a write that meets the process's file size
+limit.";
 
 fn usage(why: &str) -> i32 {
     said::said(format_args!("judged: {why}\n{USAGE}"));
