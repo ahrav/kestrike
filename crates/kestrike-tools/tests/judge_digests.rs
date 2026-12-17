@@ -3103,11 +3103,11 @@ fn the_tree_digest_of_this_checkout_is_the_builds_digest() {
 /// than this one and root can write a directory of the root's lineage.
 #[cfg(target_os = "linux")]
 fn scratch() -> Scratch {
-    let parent = crate::scratch_support::scratch_root()
+    let root = crate::scratch_support::scratch_root();
+    let parent = root
         .canonicalize()
-        .expect("the scratch root resolves");
-    let shared =
-        kestrike_tools::ownership::shared_directories(&parent).expect("the scratch lineage reads");
+        .unwrap_or_else(|error| panic!("{}: {error}", root.display()));
+    let shared = crate::paths::tests::shared_above(&parent);
     assert!(
         shared.is_empty(),
         "{shared:?}: another user can write a directory above the scratch root"
@@ -3120,7 +3120,8 @@ fn scratch() -> Scratch {
 fn put(scratch: &Scratch, path: &str, bytes: &[u8]) {
     use std::io::Write;
     let at = scratch.0.join(judges::below_top(path));
-    fs::create_dir_all(at.parent().expect("a file has a directory")).expect("directories");
+    let directory = at.parent().expect("a file has a directory");
+    fs::create_dir_all(directory).unwrap_or_else(|error| panic!("{path}: {error}"));
     let mut file = fs::OpenOptions::new()
         .write(true)
         .create_new(true)
