@@ -6824,6 +6824,35 @@ fn a_disabled_function_drops_the_module_files_it_declares() {
 }
 
 #[test]
+fn a_binary_root_loads_its_child_modules_from_its_own_directory() {
+    let child = "pub fn run() { Failure::Violation(0, \"uncataloged\"); }";
+    for (root, file) in [
+        ("bin/tool/main.rs", "bin/tool/child.rs"),
+        ("bin/tool.rs", "bin/child.rs"),
+    ] {
+        let disabled = format!("#[cfg(any())] #[path = \"{file}\"] mod unused;");
+        for prune in [false, true] {
+            let sources = [
+                ("lib.rs", disabled.as_str()),
+                (root, "mod child;"),
+                (file, child),
+            ];
+            assert_ast_rules(ast_fixture(&sources, prune).scan(), &["uncataloged"]);
+        }
+    }
+    let owned = [
+        (
+            "lib.rs",
+            "mod bin;\n#[cfg(any())] #[path = \"bin/tool/child.rs\"] mod unused;",
+        ),
+        ("bin.rs", "mod tool;"),
+        ("bin/tool.rs", "mod child;"),
+        ("bin/tool/child.rs", child),
+    ];
+    assert_ast_rules(ast_fixture(&owned, false).scan(), &["uncataloged"]);
+}
+
+#[test]
 fn an_included_file_stands_in_its_invocation_module() {
     for (root, included, rule) in [
         (

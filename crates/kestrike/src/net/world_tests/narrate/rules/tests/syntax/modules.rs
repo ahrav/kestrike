@@ -72,6 +72,16 @@ fn target_root(path: &str) -> bool {
         })
 }
 
+/// A file that no declaration owns and that `target_root` reads as a crate
+/// root loads its child modules from its own directory, as a file loaded
+/// through an explicit path does.
+fn lookup_mode(owners: &BTreeMap<&str, Modes>, source: &str) -> Modes {
+    owners.get(source).copied().unwrap_or(Modes {
+        explicit: target_root(source),
+        plain: false,
+    })
+}
+
 fn fallback(path: &str) -> String {
     if root(path) {
         return String::new();
@@ -254,7 +264,7 @@ pub(super) fn map<'a>(
                     record_body(&mut bodies, source, name, site, None, &mut errors);
                     continue;
                 }
-                let mode = owners.get(source).copied().unwrap_or_default();
+                let mode = lookup_mode(&owners, source);
                 let Some(mut paths) = candidates(source, declaration, mode.explicit) else {
                     errors.push(format!(
                         "{source}:{site}: module path leaves the source root"
@@ -349,7 +359,7 @@ pub(super) fn map<'a>(
     let mut named: BTreeSet<&str> = BTreeSet::new();
     let mut holders: Vec<(PathBuf, &str)> = Vec::new();
     for (&source, &declarations) in files.iter().filter(|(source, _)| !dead.contains(*source)) {
-        let mode = owners.get(source).copied().unwrap_or_default();
+        let mode = lookup_mode(&owners, source);
         for label in possible
             .get(source)
             .into_iter()
@@ -387,7 +397,7 @@ pub(super) fn map<'a>(
     let mut work: Vec<(&str, Modes, bool)> = files
         .keys()
         .map(|&source| {
-            let mode = owners.get(source).copied().unwrap_or_default();
+            let mode = lookup_mode(&owners, source);
             (source, mode, dead.contains(source))
         })
         .collect();
