@@ -2,6 +2,7 @@
 //! fixtures.
 
 use std::fs;
+use std::path::{Component, Path};
 
 use super::catalog::{Catalog, workflow_jobs};
 use super::quint_cases_tests::{case, listing};
@@ -93,14 +94,24 @@ fn judged_under(inventory: &str, library: &str, catalog: &str) -> Vec<(String, S
     judged_with(inventory, library, None, catalog)
 }
 
-/// `judged_with` is [`judged_under`] in a checkout that also holds `declared`, a path below its
-/// top and the text of the file there.
+/// `judged_with` is [`judged_under`] in a checkout that also holds `declared`, a path of plain
+/// names below its top and the text of the file there.
+///
+/// # Panics
+///
+/// `judged_with` panics ahead of its first write where that path holds a root, a prefix or a
+/// `..`, so it writes no file outside the checkout.
 fn judged_with(
     inventory: &str,
     library: &str,
     declared: Option<(&str, &str)>,
     catalog: &str,
 ) -> Vec<(String, String, String)> {
+    if let Some((path, _)) = declared {
+        let mut parts = Path::new(path).components();
+        let plain = parts.all(|part| matches!(part, Component::Normal(_)));
+        assert!(plain, "{path} is no path of plain names below the top");
+    }
     let top = Scratch::new("catalog-refusals");
     let source = top.0.join("crates/k/src");
     fs::create_dir_all(&source).unwrap();

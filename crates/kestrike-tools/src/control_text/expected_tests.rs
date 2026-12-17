@@ -5,14 +5,24 @@
 
 use std::ffi::OsStr;
 use std::fs;
-use std::path::Path;
+use std::path::{Component, Path};
 
 use super::{ExpectedPanic, Reader};
 use crate::paths::tests::Scratch;
 
-/// A checkout that holds each of `files`, a path below `crates` and its text, and a manifest
-/// for the crate of each.
+/// A checkout that holds each of `files`, a path of plain names below `crates` and its text, and
+/// a manifest for the crate of each.
+///
+/// # Panics
+///
+/// `checkout` panics ahead of its first write where a path holds a root, a prefix or a `..`, so
+/// it writes no file outside the checkout.
 fn checkout(files: &[(&str, &str)]) -> Scratch {
+    for (path, _) in files {
+        let mut parts = Path::new(path).components();
+        let plain = parts.all(|part| matches!(part, Component::Normal(_)));
+        assert!(plain, "{path} is no path of plain names below `crates`");
+    }
     let top = Scratch::new("expected-panic");
     for (path, text) in files {
         let path = top.0.join("crates").join(path);
