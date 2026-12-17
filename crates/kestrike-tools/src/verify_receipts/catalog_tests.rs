@@ -401,10 +401,19 @@ const PANICS: &str = r#"mod m {
 }
 "#;
 
-/// `violations` is the reason of each refusal that one `workspace` record draws for a control's
-/// violation or for a test that is no `#[test]` fn, under [`PANICS_INVENTORY`] in a checkout
-/// whose crate holds [`PANICS`]. Each of `controls` is a test and its violation as the catalog's
-/// JSON spells it.
+/// A second crate, which the inventory does not name. It defines `m::expects` under another
+/// expected text, the message of the guard in [`PANICS`]. A read of the expected text under `*`
+/// would find no one definition of `m::expects`, and a read in this crate would find this text;
+/// either would admit the guard's message, which the read in the control's crate refuses.
+const DECOY: (&str, &str) = (
+    "crates/j/src/lib.rs",
+    "mod m {\n    #[test]\n    #[should_panic(expected = \"the fixture is armed\")]\n    fn expects() {}\n}\n",
+);
+
+/// `violations` is each refusal that the record `a`, of the job `workspace`, draws under
+/// [`PANICS_INVENTORY`] in a checkout whose crate `k` holds [`PANICS`] beside the crate of
+/// [`DECOY`]: its code and its reason. Each of `controls` is a test and its violation as the
+/// catalog's JSON spells it.
 fn violations(controls: &[(&str, &str)]) -> Vec<String> {
     let controls: Vec<String> = controls
         .iter()
@@ -420,32 +429,39 @@ fn violations(controls: &[(&str, &str)]) -> Vec<String> {
             "r"
         )
     );
-    judged_under(PANICS_INVENTORY, PANICS, &catalog)
-        .into_iter()
-        .filter(|(code, ..)| code == "missing-violation" || code == "nonexistent-test")
-        .map(|(_, _, reason)| reason)
+    of_record_a(judged_with(PANICS_INVENTORY, PANICS, Some(DECOY), &catalog))
+}
+
+/// Each of `refusals` that names the record `a`, as its code and its reason.
+fn of_record_a(refusals: Vec<(String, String, String)>) -> Vec<String> {
+    let of_a = refusals.into_iter().filter(|(_, record, _)| record == "a");
+    of_a.map(|(code, _, reason)| format!("{code}: {reason}"))
         .collect()
 }
 
+/// The record `a` draws no refusal, under any code.
 const ADMITTED: [&str; 0] = [];
 
 /// The test `m::expects` passes on a panic whose message holds its expected text. A control is
 /// admitted where its violation is that text or a part of it. The message of a guard in the
 /// body stands in the function's text and outside the expected text, and is refused with the
-/// expected text in its reason; a text in neither keeps the reason of a text the function lacks.
+/// expected text in its reason. A text in neither keeps the reason of a text the function lacks:
+/// here one that holds the expected text and more, so the expected text is held to hold the
+/// violation and not the reverse. Both are refused behind an admitted control of their record.
 #[test]
 fn a_violation_is_held_to_the_expected_panic_text_of_its_test() {
     let whole = ("m::expects", "slot 7 is reused ahead of its barrier");
     let part = ("m::expects", "reused ahead");
     assert_eq!(violations(&[whole, part]), ADMITTED);
     let guard = ("m::expects", "the fixture is armed");
-    let neither = ("m::expects", "never");
+    let neither = ("m::expects", "slot 7 is reused ahead of its barrier again");
     assert_eq!(
-        violations(&[guard, neither]),
+        violations(&[part, guard, neither]),
         [
-            "'the fixture is armed' is absent from the expected panic text \
+            "missing-violation: 'the fixture is armed' is absent from the expected panic text \
              'slot 7 is reused ahead of its barrier' of m::expects",
-            "'never' is absent from the attributes and body of m::expects",
+            "missing-violation: 'slot 7 is reused ahead of its barrier again' is absent from the \
+             attributes and body of m::expects",
         ]
     );
 }
@@ -458,9 +474,9 @@ fn a_test_that_names_no_expected_panic_text_is_judged_by_its_function_s_text() {
     for (test, said) in [("m::plain", "a plain panic"), ("m::bare", "a bare panic")] {
         assert_eq!(violations(&[(test, said)]), ADMITTED, "{test}");
         assert_eq!(
-            violations(&[(test, "never")]),
+            violations(&[(test, said), (test, "never")]),
             [format!(
-                "'never' is absent from the attributes and body of {test}"
+                "missing-violation: 'never' is absent from the attributes and body of {test}"
             )]
         );
     }
@@ -479,10 +495,10 @@ fn the_expected_panic_text_is_the_literal_as_the_compiler_decodes_it() {
     let spelled = ("m::escaped", r#"the owner \\\"a\\\" and\\tits slot"#);
     let broken = ("m::continued", r"a first line \\");
     assert_eq!(
-        violations(&[spelled, broken]),
+        violations(&[decoded, spelled, joined, broken]),
         [
-            r#"'the owner \\"a\\" and\\tits slot' is absent from the expected panic text 'the owner "a" and\tits slot' of m::escaped"#,
-            r"'a first line \\' is absent from the attributes and body of m::continued",
+            r#"missing-violation: 'the owner \\"a\\" and\\tits slot' is absent from the expected panic text 'the owner "a" and\tits slot' of m::escaped"#,
+            r"missing-violation: 'a first line \\' is absent from the attributes and body of m::continued",
         ]
     );
 }
@@ -497,10 +513,10 @@ fn an_expected_panic_text_over_several_lines_is_read_above_the_function_s_item()
     let part = ("m::several", "over several");
     assert_eq!(violations(&[whole, part]), ADMITTED);
     assert_eq!(
-        violations(&[("m::several", "the fixture is armed")]),
+        violations(&[part, ("m::several", "the fixture is armed")]),
         [
-            "'the fixture is armed' is absent from the expected panic text \
-          'a text over several lines' of m::several"
+            "missing-violation: 'the fixture is armed' is absent from the expected panic text \
+             'a text over several lines' of m::several"
         ]
     );
 }
@@ -510,8 +526,8 @@ fn an_expected_panic_text_over_several_lines_is_read_above_the_function_s_item()
 /// holds and for one it lacks, so neither falls to the rule of a test with no expected text.
 #[test]
 fn a_should_panic_of_an_unread_form_refuses_its_control_whatever_the_violation() {
-    let reason = "the expected panic text of m::conditional is unreadable: should_panic stands in \
-                  another form than one #[should_panic] or one \
+    let reason = "missing-violation: the expected panic text of m::conditional is unreadable: \
+                  should_panic stands in another form than one #[should_panic] or one \
                   #[should_panic(expected = \"<text>\")], or differs between the places of the \
                   function";
     for violation in ["a text under a condition", "never"] {
@@ -525,8 +541,9 @@ fn a_should_panic_of_an_unread_form_refuses_its_control_whatever_the_violation()
 
 /// A `tlc` control states the outcome of its runner case, and the rule of an expected panic text
 /// reads no function for it. The crate holds a function of the case's name whose expected text
-/// is another text: the control is admitted on a part of the case's outcome, and refused on the
-/// function's expected text, which the outcome lacks.
+/// is another text: the control draws no refusal on a part of the case's outcome, and is refused
+/// on the function's expected text, which the outcome lacks. The fixture's workflow holds no job
+/// `tlc`, so the record draws that one refusal in both runs, and each list names it.
 #[test]
 fn a_tlc_control_is_judged_by_its_case_s_outcome_beside_a_function_of_its_name() {
     let library = "#[test]\n#[should_panic(expected = \"another text\")]\nfn NoConflict() {}\n";
@@ -539,16 +556,17 @@ fn a_tlc_control_is_judged_by_its_case_s_outcome_beside_a_function_of_its_name()
         let record = record("a", "tlc", r#"["NoConflict"]"#, &control, "r")
             .replace(r#""job": "tlc""#, r#""job": "tlc", "module": "pr""#);
         let catalog = format!(r#"{{"baseline": "b1", "records": [{record}]}}"#);
-        judged_with(INVENTORY, library, Some(declared), &catalog)
-            .into_iter()
-            .filter(|(code, ..)| code == "missing-violation" || code == "nonexistent-test")
-            .map(|(_, _, reason)| reason)
-            .collect::<Vec<_>>()
+        of_record_a(judged_with(INVENTORY, library, Some(declared), &catalog))
     };
-    assert_eq!(refused("Invariant NoConflict is violated"), ADMITTED);
+    let no_job = "missing-job: job 'tlc' is not a workflow job";
+    assert_eq!(refused("Invariant NoConflict is violated"), [no_job]);
     assert_eq!(
         refused("another text"),
-        ["'another text' is absent from the attributes and body of NoConflict"]
+        [
+            no_job,
+            "missing-violation: 'another text' is absent from the attributes and body of \
+             NoConflict"
+        ]
     );
 }
 
