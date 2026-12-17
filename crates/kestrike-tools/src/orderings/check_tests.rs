@@ -429,10 +429,10 @@ fn each_committed_loom_entry_names_the_line_of_one_message_literal() {
     let departed = "a departed record whose owner had not ended";
     let follower = "a follower saw the departure without its terminal";
     let expected: BTreeMap<(String, String), (&str, usize)> = [
-        ("storage::grace_model::pinned_readers_never_observe_a_released_anchor_or_a_reused_slot", "protection violated: anchor released under a pinned reader", GRACE_MODEL, 468),
-        ("storage::grace_model::pinned_readers_never_observe_a_released_anchor_or_a_reused_slot", "protection violated: a pinned reader's retain refused: slot reused or anchor gone", GRACE_MODEL, 472),
-        ("storage::grace_model::a_reused_record_with_a_delayed_announcement_stays_protected", "protection violated: anchor released under a delayed pinned reader", GRACE_MODEL, 704),
-        ("storage::grace_model::a_reused_record_with_a_delayed_announcement_stays_protected", "protection violated: a delayed reader's retain refused: slot reused or anchor gone", GRACE_MODEL, 708),
+        ("storage::grace_model::pinned_readers_never_observe_a_released_anchor_or_a_reused_slot", "protection violated: anchor released under a pinned reader", GRACE_MODEL, 481),
+        ("storage::grace_model::pinned_readers_never_observe_a_released_anchor_or_a_reused_slot", "protection violated: a pinned reader's retain refused: slot reused or anchor gone", GRACE_MODEL, 485),
+        ("storage::grace_model::a_reused_record_with_a_delayed_announcement_stays_protected", "protection violated: anchor released under a delayed pinned reader", GRACE_MODEL, 734),
+        ("storage::grace_model::a_reused_record_with_a_delayed_announcement_stays_protected", "protection violated: a delayed reader's retain refused: slot reused or anchor gone", GRACE_MODEL, 738),
         ("storage::fill_model::two_owners_on_one_key_and_a_servicer", departed, FILL_MODEL_FILE, 337),
         ("storage::fill_model::three_participants_over_two_keys_reach_the_serial_maximum", departed, FILL_MODEL_FILE, 337),
         ("storage::fill_model::two_owners_on_one_key_and_a_servicer_observing_the_run", departed, FILL_MODEL_FILE, 337),
