@@ -27,10 +27,13 @@
 //! in that order, so a later GET is first offered ahead of the reading of the miss or behind
 //! the first offer of the fill; the fills' first attempts are held to no order among
 //! themselves. No steady GET that was due at the first attempt of an earlier steady row
-//! started behind that attempt is first tried behind that row's end: such a row, a GET or a
-//! fill, was answered `busy` and admitted in a later turn of the loop, and that turn read its
-//! clock at or behind the row's first attempt and offered every GET whose time had come
-//! ahead of its client turn, behind which the row ends. No two earlier steady rows end at different instants at or behind a steady
+//! started behind that attempt is first tried behind that row's end, or behind another steady
+//! row's end that stands behind that row's start: such a row, a GET or a fill, was answered
+//! `busy` and admitted in a later turn of the loop; that turn read its clock at or behind the
+//! row's first attempt and offered every GET whose time had come ahead of its client turn,
+//! behind which the row ends; and an end that stands behind the row's start, the reading of
+//! its admission, was read behind that admission, so it is the end of that client turn or of
+//! a later one. No two earlier steady rows end at different instants at or behind a steady
 //! GET's intended send and ahead of its first attempt: each turn of the open loop gives its
 //! one end to every request it decides, a GET or a fill, and stands behind the offer of every
 //! call whose time has come, so the later of two ends that differ stands behind the first
@@ -44,6 +47,11 @@
 //! or more and starts each of its rows ahead of its `begin_us` plus `saturation_s` in microseconds, and the closing line holds
 //! the counts the rows give: the hit rows, the sum of their `compared`, the acknowledged fill
 //! rows and, as `read_back`, the acknowledged fills of the steady phase.
+//!
+//! The rules on a samples file's stamps that hold a line to its loop are witnesses: each names
+//! a turn or a pass that the file's own stamps show and holds one line to it. They do not
+//! decide whether a run could have written the file, and a file that passes them is read as
+//! its stamps state.
 
 use std::collections::BTreeSet;
 
@@ -117,16 +125,21 @@ const PASSED_OVER: &str =
     "is a GET first tried behind the end of an earlier miss and ahead of its fill's first attempt";
 
 /// The refusal of a steady GET that was due at the first attempt of an earlier steady row
-/// started behind that attempt, and is first tried behind that row's end. A row whose
+/// started behind that attempt, and is first tried behind that row's end or behind another
+/// steady row's end that stands behind that row's start. A row whose
 /// `start_us` is behind its `attempted_us`, a GET or a fill, was answered `busy` at its
 /// first offer and admitted in a later turn of the open loop. That turn reads the driver's
 /// clock at or behind the row's first attempt and offers every GET whose time has come by
 /// that reading, ahead of its client turn; the row ends behind that client turn or a later
-/// one. So every GET that was due at the row's first attempt is first tried at or ahead of
-/// the row's end. The record's `lag_us` reads a first attempt, and a file with such a GET
-/// first tried behind that end holds an offer that a turn of the run left out.
+/// one. The row's `start_us` is the reading of its admission, and every end of the phase is
+/// read behind a client turn, so an end that stands behind that start is the end of the
+/// admitting turn or of a later one. So every GET that was due at the row's first attempt
+/// is first tried at or ahead of the row's end and of each such end. The record's `lag_us`
+/// reads a first attempt, and a file with such a GET first tried behind one of those ends
+/// holds an offer that a turn of the run left out.
 const LEFT_OUT: &str = "is a GET due at the first attempt of an earlier row that started \
-                        behind that attempt, and first tried behind that row's end";
+                        behind that attempt, and first tried behind that row's end or another \
+                        steady row's end behind that row's start";
 
 /// The refusal of a steady GET first tried behind two ends of earlier steady rows that differ
 /// and stand at or behind its intended send. Each turn of the steady phase's open loop reads
@@ -144,12 +157,14 @@ const TURNED: &str =
 /// GET rows; the saturation phase's span and the start of each of its rows; the closing line's counts; each steady fill against
 /// the miss directly ahead of it and each steady miss against the row directly behind it; the
 /// first attempts of the steady GETs in the rows' order; each steady fill's first attempt
-/// against the first attempts of the GETs behind it; each steady row started behind its
-/// first attempt against the GETs first tried behind its end; the
+/// against the first attempts of the GETs behind it; the
 /// starts of the two closed loops' rows in the rows' order;
-/// the requests in flight of the two closed loops; and each steady GET's first attempt
-/// against the ends of the steady rows ahead of it, behind the sweeps, since it asks the
-/// allocator for the ends it keeps in order. The workload file and the file's own rows fix
+/// the requests in flight of the two closed loops; and, behind the sweeps, since each asks
+/// the allocator for the ends it keeps in order, each steady row started behind its first
+/// attempt against the GETs first tried behind its end or behind another steady row's end
+/// behind its start, and each steady GET's first attempt against the ends of the steady rows
+/// ahead of it. The workload
+/// file and the file's own rows fix
 /// each of them, so a file that differs in one is refused with no tape row made. The rows are
 /// held to the tape last, phase by phase, and that tape holds no more rows than twice the
 /// file's load rows and its steady GETs.
@@ -163,11 +178,12 @@ const TURNED: &str =
 /// the steady rows in the file's order, a fill that answers no miss or a miss with no fill; the
 /// first steady GET first tried ahead of the steady GET before it; the first steady fill,
 /// in the file's order, with a GET behind it that is first tried behind the end of the
-/// fill's miss and ahead of the fill's first attempt, at that GET's line; the first steady
-/// row started behind its first attempt, in the file's order, with a GET that was due at
-/// that attempt and is first tried behind the row's end, at that GET's line; the
+/// fill's miss and ahead of the fill's first attempt, at that GET's line; the
 /// first load row started ahead of the row before it, then the first such saturation row; the
-/// requests in flight of the load phase, then of the saturation phase; the first steady GET
+/// requests in flight of the load phase, then of the saturation phase; the first steady
+/// row started behind its first attempt, in the file's order, with a GET that was due at
+/// that attempt and is first tried behind the row's end or behind another steady row's end
+/// that stands behind the row's start, at that GET's line; the first steady GET
 /// first tried behind two ends of earlier steady rows that differ and stand at or behind its
 /// intended send; each phase's rows in
 /// the file's order, a row's place on the tape ahead of its sizes. A row's point holds the
@@ -270,14 +286,6 @@ pub(super) fn held(workload: &Workload, driven: &Driven) -> Result<(), String> {
             return Err(refuse(steady, get, PASSED_OVER));
         }
     }
-    let retried = |(_, row): &(usize, &Entry)| row.attempted_us < row.start_us;
-    for (at, row) in (0..).zip(&steady.entries).filter(retried) {
-        if let Some((get, due)) = tried_behind(&steady.entries, at, row.end_us)
-            && due.intended_us <= row.attempted_us
-        {
-            return Err(refuse(steady, get, LEFT_OUT));
-        }
-    }
 
     let concurrency = workload.concurrency();
     for span in [load, saturation] {
@@ -294,6 +302,26 @@ pub(super) fn held(workload: &Workload, driven: &Driven) -> Result<(), String> {
                 "the {word} phase holds {most} requests in flight, above the workload file's \
                  concurrency of {concurrency}"
             ));
+        }
+    }
+    // The ends of the steady rows in order, kept where a row of the phase started behind its
+    // first attempt. The least of them behind such a row's start was read behind the row's
+    // admission, and the row is held to that end or to its own, whichever is the earlier.
+    let retried = |row: &Entry| row.attempted_us < row.start_us;
+    let mut ended: Vec<u64> = Vec::new();
+    if steady.entries.iter().any(retried) {
+        ended.extend(steady.entries.iter().map(|row| row.end_us));
+        ended.sort_unstable();
+    }
+    for (at, row) in (0..).zip(&steady.entries).filter(|(_, row)| retried(row)) {
+        let behind = ended.partition_point(|end| *end <= row.start_us);
+        let turn_us = ended
+            .get(behind)
+            .map_or(row.end_us, |end| row.end_us.min(*end));
+        if let Some((get, due)) = tried_behind(&steady.entries, at, turn_us)
+            && due.intended_us <= row.attempted_us
+        {
+            return Err(refuse(steady, get, LEFT_OUT));
         }
     }
     // The ends of the steady rows ahead of a GET that stand at or behind its intended send,

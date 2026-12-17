@@ -25,7 +25,8 @@ const REVERSED: &str = "is a GET first tried ahead of the steady GET before it";
 const PASSED_OVER: &str =
     "is a GET first tried behind the end of an earlier miss and ahead of its fill's first attempt";
 const LEFT_OUT: &str = "is a GET due at the first attempt of an earlier row that started behind \
-                        that attempt, and first tried behind that row's end";
+                        that attempt, and first tried behind that row's end or another steady \
+                        row's end behind that row's start";
 const TURNED: &str =
     "is a GET first tried behind two ends of earlier steady rows that differ, at which it was due";
 const SHORT: &str = "the steady phase ends ahead of the open rows the tape gives it";
@@ -633,14 +634,16 @@ fn the_most_requests_in_flight_count_each_request_through_its_end() {
 /// its closing line, a steady fill left out, the last steady row read as a miss with no fill
 /// behind it, a fill of another key, a steady GET first tried ahead of the GET before it, a
 /// steady GET first tried behind the end of an earlier miss and ahead of its fill's first
-/// attempt, a steady GET due at the first attempt of a row started behind that attempt and
-/// first tried behind that row's end, a
+/// attempt, a
 /// load row started ahead of the row before it, or a fifth
 /// request in
 /// flight in the load phase is refused for less than 4 KiB, and with a fifth request in
-/// flight in the saturation phase, or a steady GET first tried behind two ends of the rows
-/// ahead of it that differ, for less than 32 KiB, the two edges a row of the two sweeps: the
-/// ends that judgment keeps stand behind both sweeps.
+/// flight in the saturation phase for less than 32 KiB, the two edges a row of the two
+/// sweeps. A steady GET due at the first attempt of a row started behind that attempt and
+/// first tried behind that row's end, or a steady GET first tried behind two ends of the rows
+/// ahead of it that differ, is refused for less than 64 KiB: the ends that those two
+/// judgments keep stand behind both sweeps, and the first keeps one end a steady row where a
+/// row of the phase started behind its first attempt, as rows of the fixture do.
 /// The command exits 1 with no line for each file.
 ///
 /// The control is the fixture itself: every such point matches, the judgment builds the tape
@@ -745,12 +748,6 @@ fn a_point_that_reads_no_tape_row_is_refused_ahead_of_the_tape() {
         ),
         (
             WORKLOAD,
-            retried(&base, pair, [sent + 1, sent + 2, sent + 3], sent + 4),
-            row(pair + 1, LEFT_OUT),
-            1 << 12,
-        ),
-        (
-            WORKLOAD,
             started_later(&base, load.start + 4, 11),
             row(load.start + 5, BACKWARD),
             1 << 12,
@@ -769,9 +766,15 @@ fn a_point_that_reads_no_tape_row_is_refused_ahead_of_the_tape() {
         ),
         (
             WORKLOAD,
+            retried(&base, pair, [sent + 1, sent + 2, sent + 3], sent + 4),
+            row(pair + 1, LEFT_OUT),
+            1 << 16,
+        ),
+        (
+            WORKLOAD,
             ended_ahead(&base, trio, due + 100, due + 200),
             row(trio + 2, TURNED),
-            1 << 15,
+            1 << 16,
         ),
     ];
     let desk = Desk::new();
@@ -948,10 +951,10 @@ fn the_schedule_takes_each_file_the_form_allows() {
 /// planted as well: a seed the workload file does not list; a load row over; a steady GET
 /// over; a saturation phase a microsecond short; one more hit in the closing line; a fill of
 /// another key; a steady GET first tried ahead of the GET before it; a steady GET first tried
-/// behind the end of an earlier miss and ahead of its fill's first attempt; a steady GET due
+/// behind the end of an earlier miss and ahead of its fill's first attempt; a fifth request
+/// in flight in the load phase; a steady GET due
 /// at the first attempt of a row started behind that attempt and first tried behind that
-/// row's end; a fifth request in flight
-/// in the load phase; a steady GET first tried behind two ends of the rows ahead of it that
+/// row's end; a steady GET first tried behind two ends of the rows ahead of it that
 /// differ; and a steady GET of another key
 /// than its tape row. A workload file whose `restart_span_s` is above its `steady_s` is
 /// refused ahead of the count of the load rows.
@@ -992,7 +995,7 @@ fn a_file_that_differs_in_several_points_is_refused_by_the_first() {
         if from <= 7 {
             lines = filled_late(&lines, lone, [1_000, 3_000, 2_700]);
         }
-        if from <= 8 {
+        if from <= 9 {
             lines = retried(&lines, pair, [sent + 1, sent + 2, sent + 3], sent + 4);
         }
         if from <= 10 {
@@ -1001,7 +1004,7 @@ fn a_file_that_differs_in_several_points_is_refused_by_the_first() {
         if from <= 1 {
             lines.insert(load.end, spare_fill(&base, load.end - 1));
         }
-        if from <= 9 {
+        if from <= 8 {
             let crowding = load.start + 5;
             lines[crowding] = with(&base[crowding], 2, number(crowding, 2) + 10);
         }
@@ -1020,9 +1023,9 @@ fn a_file_that_differs_in_several_points_is_refused_by_the_first() {
         row(fill, UNANSWERED),
         row(slow + 1, REVERSED),
         row(lone + 2, PASSED_OVER),
-        row(pair + 1, LEFT_OUT),
         "the load phase holds 5 requests in flight, above the workload file's concurrency of 4"
             .to_owned(),
+        row(pair + 1, LEFT_OUT),
         row(trio + 2, TURNED),
         row(hit, "is not the tape's open row"),
     ];
@@ -1280,6 +1283,71 @@ fn a_steady_get_tried_behind_the_end_of_a_retried_row_it_was_due_at_refuses_the_
         (
             retried(&base, fill, [due + 1, due + 1, due + 3], due + 4),
             "a fill started at its first attempt",
+        ),
+        (base.clone(), "the fixture"),
+    ] {
+        let ended = desk.lines(&lines, &[]);
+        assert_eq!(ended.code, 0, "{what} is taken: {:?}", ended.err);
+    }
+}
+
+/// The start of a steady row is the reading of its admission, and every end of the phase is
+/// read behind a client turn. So an end that stands behind the start of a row started behind
+/// its first attempt is the end of the turn that admitted the row or of a later one, and that
+/// turn offered every GET whose time had come: a GET that was due at such a row's first
+/// attempt and is first tried behind another steady row's end that stands behind the row's
+/// start is refused at the GET's line, also where it is first tried ahead of the row's own
+/// end, with no line of `MEASURE`; with `--record` the ending is the same and no entry
+/// stands at the record's path.
+///
+/// The refused file holds three hits on neighbouring rows. The second is first tried a
+/// microsecond behind the third one's intended send, started a microsecond behind that and
+/// ended 300 microseconds behind that send. The first ends 100 microseconds behind that send,
+/// behind the second one's start, and the third is first tried and started 200 microseconds
+/// behind it, behind the first one's end and ahead of the second one's.
+///
+/// The controls are taken: the first hit ended at the third one's first attempt; the first
+/// hit ended at the second one's start, an end that stands at the admission and not behind
+/// it; the second hit started at its first attempt, an admission that proves no later turn;
+/// the second hit first tried a microsecond ahead of the third one's intended send, where
+/// the third was not due; and the fixture itself.
+#[test]
+fn a_steady_get_tried_behind_an_end_behind_the_start_of_a_retried_row_refuses_the_file() {
+    let base = driver();
+    let steady = rows(&base, "steady");
+    let trio = three_hits(&base, steady.start);
+    let due = number(&base[trio + 2], 0);
+    // The first hit ended at `first`, the second first tried at `tried`, started at `started`
+    // and ended 300 microseconds behind the third one's intended send, and the third first
+    // tried and started 200 microseconds behind that send.
+    let file = |first: u64, [tried, started]: [u64; 2]| {
+        let lines = retried(&base, trio + 1, [tried, started, due + 300], due + 200);
+        edited(&lines, |lines| lines[trio] = with(&lines[trio], 2, first))
+    };
+    let desk = Desk::new();
+    let lines = file(due + 100, [due + 1, due + 2]);
+    let refusal = format!("line {}: {LEFT_OUT}", trio + 3);
+    let ended = desk.lines(&lines, &[]);
+    assert_eq!((ended.code, ended.out.as_str()), (1, ""), "{refusal}");
+    assert!(ended.err[0].ends_with(&refusal), "{:?}", ended.err);
+    desk.unrecorded(&text(&lines), &ended);
+
+    for (lines, what) in [
+        (
+            file(due + 200, [due + 1, due + 2]),
+            "an end at the GET's first attempt",
+        ),
+        (
+            file(due + 2, [due + 1, due + 2]),
+            "an end at the retried row's start",
+        ),
+        (
+            file(due + 100, [due + 1, due + 1]),
+            "a row started at its first attempt",
+        ),
+        (
+            file(due + 100, [due - 1, due + 2]),
+            "a GET that was not due at the row's first attempt",
         ),
         (base.clone(), "the fixture"),
     ] {

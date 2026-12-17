@@ -58,8 +58,10 @@ row's start are held to no such order. A steady GET behind a fill is refused whe
 tried behind the end of the fill's miss and ahead of the fill's first attempt, since that loop
 queues a fill, once its miss is read, ahead of every later GET. A steady GET is refused where
 it was due at the first attempt of an earlier steady row that started behind that attempt and
-is first tried behind that row's end, since the turn that admits a call answered busy offers
-every GET whose time has come. A steady GET first tried behind
+is first tried behind that row's end or behind another steady row's end that stands behind that
+row's start, since the turn that admits a call answered busy offers every GET whose time has
+come, and an end read behind that admission is the end of that turn or of a later one. A
+steady GET first tried behind
 two ends of earlier steady rows that differ and stand at or behind its intended send is
 refused, since a turn of that loop gives one end to every request it decides and stands behind
 the offer of every call whose time has come. Beside a
