@@ -4712,7 +4712,7 @@ fn the_command_hands_the_sized_plan_to_the_tenures_and_checks_the_tools_behind_e
 
 #[test]
 fn a_stale_record_whose_removal_fails_to_sync_reads_as_no_bind_standing() {
-    use super::binding::{BOOT, Binder, Check, RecordStep, eio_on, mappings_path};
+    use super::binding::{BOOT, Binder, Check, RecordStep, Scripted, eio_on, mappings_path};
     use super::binding_tests::{EBS, planted};
     use super::measure::{Standing, bind};
     let _quiet = super::binding::spawn_quiet();
@@ -4750,7 +4750,11 @@ fn a_stale_record_whose_removal_fails_to_sync_reads_as_no_bind_standing() {
         let (bound, reached) = super::owner_tests::scripted(vec![failed], Box::new(|_| {}), || {
             bind(&device, &manifest, &binder, lock, limit, &inputs.base())
         });
-        let synced = (RecordStep::DirectorySync, Some(failed.1));
+        let taken = match at_state {
+            true => failed.1,
+            false => Scripted::Pass,
+        };
+        let synced = (RecordStep::DirectorySync, Some(taken));
         assert!(reached.contains(&synced), "{at_state}: {reached:?}");
         assert!(!mappings_path(&state).exists(), "{at_state}");
         let why = bound

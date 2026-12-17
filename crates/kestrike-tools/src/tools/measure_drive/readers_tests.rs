@@ -1,9 +1,9 @@
 //! The plan's and the tape's readers refuse what the driver's loops cannot run: a plan outside its
 //! bounds or its one text, a class whose buffer one allocation of the target cannot take, a tape
-//! with no fill, a tape whose sections do not fit each other, a key that names two classes, and a
-//! new key out of its order. The driver takes a concurrency above 0, a saturation section with a
-//! row, one class a key and a sum of a class's two sizes that overflows no `usize` on the reader's
-//! word alone.
+//! with no fill, a tape whose sections do not fit each other, a key that names two classes, a new
+//! key out of its order, a line out of its written form and a row out of the form of its section.
+//! The driver takes a concurrency above 0, a saturation section with a row, one class a key and a
+//! sum of a class's two sizes that overflows no `usize` on the reader's word alone.
 
 use std::cell::Cell;
 
@@ -231,4 +231,89 @@ fn the_tape_s_reader_refuses_sections_the_driver_s_loops_cannot_run() {
     }
     empty.push_str("{\"section\":\"saturation\",\"rows\":0}\n");
     assert_eq!(refusal(&empty, plan()), "the load section holds no row");
+}
+
+#[test]
+fn the_tape_s_reader_refuses_a_line_out_of_its_written_form_and_a_row_out_of_its_section_s_form() {
+    let tape = tape_text();
+    let header = tape.lines().next().expect("a header");
+    let digest = header.split('"').rev().nth(1).expect("a digest");
+    assert_eq!(digest.len(), 64, "{header}");
+    // The key behind the new keys the open section names: the next new key of the tape.
+    let key_of = |line: &str| {
+        line.split(',')
+            .nth(2)
+            .and_then(|key| key.parse::<u64>().ok())
+    };
+    let rows = tape.lines().filter(|line| line.starts_with('['));
+    let fresh = rows.filter_map(key_of).filter(|key| *key >= LOADED).count() as u64;
+    assert!(fresh > 0, "the open section names new keys");
+    let written = |from: &str, to: &str| tape.replacen(from, to, 1);
+    let row = "a row outside the form of its section";
+    let no_row = "no row of a tape";
+    let no_header = "line 1: no header of a tape of form 1";
+    for (what, text, refusal) in [
+        (
+            "an open row at another offset than its place gives",
+            written("[33333,\"get\",", "[33334,\"get\","),
+            row,
+        ),
+        (
+            "a GET in the load",
+            written("[null,\"fill\",0,", "[null,\"get\",0,"),
+            row,
+        ),
+        (
+            "a fill in the open section",
+            written("[0,\"get\",", "[0,\"fill\","),
+            row,
+        ),
+        (
+            "a load row of another key than its place",
+            edited(&tape, "load", |key, class| (key == 0).then_some((1, class))),
+            row,
+        ),
+        (
+            "a saturation GET of the next new key",
+            edited(&tape, "saturation", |_, class| {
+                Some((LOADED + fresh, class))
+            }),
+            row,
+        ),
+        (
+            "a line behind the last section",
+            format!("{tape}[null,\"get\",0,2,1]\n"),
+            "a line behind the last section",
+        ),
+        (
+            "a key with a zero ahead of it",
+            written("[null,\"fill\",1,", "[null,\"fill\",01,"),
+            no_row,
+        ),
+        (
+            "a row whose last value is not 1",
+            written("[null,\"fill\",1,1,1]", "[null,\"fill\",1,1,2]"),
+            no_row,
+        ),
+        (
+            "a seed with a zero ahead of it",
+            written("\"seed\":1,", "\"seed\":01,"),
+            no_header,
+        ),
+        (
+            "a digest one digit short",
+            written(digest, &digest[..63]),
+            no_header,
+        ),
+        (
+            "an open section of the rate 0",
+            written("\"rows\":90,\"rate\":30}", "\"rows\":90,\"rate\":0}"),
+            "no opening of section open",
+        ),
+    ] {
+        assert_ne!(text, tape, "{what} stands in the tape");
+        let refused = Tape::read(&text, plan()).expect_err(what);
+        assert!(refused.starts_with("line "), "{what}: {refused}");
+        assert!(refused.ends_with(refusal), "{what}: {refused}");
+    }
 }
