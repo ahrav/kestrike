@@ -10,7 +10,9 @@ use crate::ownership::PathError;
 use crate::paths::tests::Scratch;
 
 use super::recorded_tests::padded;
-use super::walk::{Declared, Input, constant_gate, listing_walk, scopes_from, walk, walk_with};
+use super::walk::{
+    Declared, Input, STATE_LIMIT, constant_gate, listing_walk, scopes_from, walk, walk_with,
+};
 use super::{Reader, Start, module_scopes};
 
 pub(super) fn planted(name: &str, files: &[(&str, &str)]) -> Scratch {
@@ -859,16 +861,22 @@ fn a_walk_is_refused_at_the_state_that_passes_its_bound() {
     };
     type Walked = fn(Input, &[&str], &mut Declared) -> Result<Vec<String>, PathError>;
     let walks: [Walked; 2] = [listing_walk, walk];
+    // The walk counts the root and outer scopes toward STATE_LIMIT alongside the inner
+    // scopes that counted returns.
+    assert_eq!(1 + 255 + 255 * 256, STATE_LIMIT);
+    assert_eq!(1 + 256 + 256 * 255, STATE_LIMIT + 1);
     for walked in walks {
-        // 1 + 255 + 255 * 255 states stand within the bound.
-        let within = walked(rooted(255, 255), &["a", "b"], &mut Declared::default());
-        assert_eq!(within.unwrap().len(), 255 * 255);
-        // 1 + 256 + 256 * 256 states pass it.
-        let error = walked(rooted(256, 256), &["a", "b"], &mut Declared::default()).unwrap_err();
-        assert_eq!(error.path(), source);
-        assert_eq!(error.error().kind(), ErrorKind::InvalidData);
-        let words = error.error().to_string();
-        assert!(words.contains("more than 65536 module scopes"), "{words}");
+        let counted = |outer, inner| {
+            let found = walked(rooted(outer, inner), &["a", "b"], &mut Declared::default());
+            found.map(|scopes| scopes.len()).map_err(|error| {
+                let io = error.error();
+                (error.path().to_owned(), io.kind(), io.to_string())
+            })
+        };
+        assert_eq!(counted(255, 256), Ok(255 * 256));
+        let words = "the walk reaches more than 65536 module scopes".to_owned();
+        let refused = (source.clone(), ErrorKind::InvalidData, words);
+        assert_eq!(counted(256, 255), Err(refused));
     }
     let ordered = "mod a {\n    first();\n}\nmod a {\n    second();\n}\n";
     let first = Input::Body(ordered.to_owned(), scratch.0.clone(), source.clone());
