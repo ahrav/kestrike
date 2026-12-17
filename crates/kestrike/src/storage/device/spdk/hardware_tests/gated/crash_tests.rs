@@ -3718,7 +3718,7 @@ fn two_counts_of_missed_fills_that_differ_are_no_result_and_other_bytes_read_che
         let report = json!({"missed_fills": counted, "result": result});
         let read = (&ledger, pattern, None);
         let (report, verdict) = ruled(
-            std::slice::from_ref(&interrupted),
+            (std::slice::from_ref(&interrupted), &[]),
             reused,
             read,
             &missed,
@@ -3765,7 +3765,7 @@ fn two_counts_of_missed_fills_that_differ_are_no_result_and_other_bytes_read_che
     let report = json!({"missed_fills": 1, "result": result});
     let read = (&ledger, pattern, None);
     let held = [held];
-    let (report, verdict) = ruled(&held, Some(&ended), read, &missed, (result, report));
+    let (report, verdict) = ruled((&held, &[]), Some(&ended), read, &missed, (result, report));
     assert_eq!(
         verdict.map(|result| result["reason_code"].clone()),
         Ok(json!("check:1")),
@@ -3785,7 +3785,7 @@ fn two_counts_of_missed_fills_that_differ_are_no_result_and_other_bytes_read_che
     for (reused, why) in unadmitted {
         let result = json!({"ok": true, "reason_code": "opened warm"});
         let report = json!({"missed_fills": 1, "result": result});
-        let (report, verdict) = ruled(&held, Some(&reused), read, &missed, (result, report));
+        let (report, verdict) = ruled((&held, &[]), Some(&reused), read, &missed, (result, report));
         let refusal = verdict.expect_err("a reuse record that is not the interrupted start's");
         assert!(refusal.contains(why), "{refusal}");
         assert_eq!(
@@ -3805,7 +3805,7 @@ fn two_counts_of_missed_fills_that_differ_are_no_result_and_other_bytes_read_che
         let result = json!({"ok": true, "reason_code": "opened warm"});
         let report = json!({"missed_fills": 0, "result": result});
         let read = (ledger, ONE, None);
-        ruled(&[silent()], None, read, &unmissed, (result, report)).1
+        ruled((&[silent()], &[]), None, read, &unmissed, (result, report)).1
     };
     let unrecorded = rule(&ledger).unwrap_err();
     assert!(
@@ -3827,7 +3827,7 @@ fn two_counts_of_missed_fills_that_differ_are_no_result_and_other_bytes_read_che
         };
         let read = (&ledger, whole, None);
         let recorded = std::slice::from_ref(&interrupted);
-        ruled(recorded, None, read, &unmissed, (result, report)).1
+        ruled((recorded, &[]), None, read, &unmissed, (result, report)).1
     };
     assert!(
         counted(4).is_ok() && counted(3).is_ok(),
@@ -3965,7 +3965,13 @@ fn a_hit_with_other_bytes_fails_the_cycle_ahead_of_each_rule_that_withholds_a_re
             let result = json!({"ok": standing == "opened warm", "reason_code": standing});
             let report = json!({"missed_fills": counted, "result": result});
             let read = (&ledger, stream, None);
-            let (report, verdict) = ruled(&interrupted, reused, read, &unmissed, (result, report));
+            let (report, verdict) = ruled(
+                (&interrupted, &[]),
+                reused,
+                read,
+                &unmissed,
+                (result, report),
+            );
             let verdict =
                 verdict.map(|result| (result["ok"].clone(), result["reason_code"].clone()));
             (verdict, report["no_result"].clone())
@@ -4010,7 +4016,13 @@ fn a_hit_with_other_bytes_fails_the_cycle_ahead_of_each_rule_that_withholds_a_re
         let result = json!({"ok": standing == "opened warm", "reason_code": standing});
         let report = json!({"missed_fills": 0, "result": result});
         let read = (&ledger, pattern, None);
-        let (_, verdict) = ruled(&own, Some(&foreign), read, &unmissed, (result, report));
+        let (_, verdict) = ruled(
+            (&own, &[]),
+            Some(&foreign),
+            read,
+            &unmissed,
+            (result, report),
+        );
         verdict.map(|result| result["reason_code"].clone())
     };
     for standing in ["opened warm", "check:3"] {
@@ -4054,7 +4066,14 @@ fn a_ledger_one_row_short_is_judged_inside_its_fill_s_rows_and_is_no_result_behi
         let result = json!({"ok": true, "reason_code": "opened warm"});
         let report = json!({"missed_fills": 0, "result": result});
         let read = (&rows_of(rows), stream, None);
-        ruled(&[interrupted], None, read, &unmissed, (result, report)).1
+        ruled(
+            (&[interrupted], &[]),
+            None,
+            read,
+            &unmissed,
+            (result, report),
+        )
+        .1
     };
     let own = [(Op::Fill, 9, 1, SESSION); 4];
     for word in ["", payload] {
@@ -4153,7 +4172,14 @@ fn a_ledger_one_row_short_is_judged_inside_its_fill_s_rows_and_is_no_result_behi
         let result = json!({"ok": false, "reason_code": standing});
         let report = json!({"missed_fills": 0, "result": result});
         let read = (&rows_of(&earlier), two, None);
-        let verdict = ruled(&[interrupted], None, read, &unmissed, (result, report)).1;
+        let verdict = ruled(
+            (&[interrupted], &[]),
+            None,
+            read,
+            &unmissed,
+            (result, report),
+        )
+        .1;
         verdict.map(|result| result["reason_code"].clone())
     };
     assert_eq!(
@@ -4195,7 +4221,14 @@ fn a_ledger_one_row_short_is_judged_inside_its_fill_s_rows_and_is_no_result_behi
         let result = json!({"ok": true, "reason_code": "opened warm"});
         let report = json!({"missed_fills": 0, "result": result});
         let read = (&rows_of(rows), two, None);
-        ruled(&[interrupted], None, read, &unmissed, (result, report)).1
+        ruled(
+            (&[interrupted], &[]),
+            None,
+            read,
+            &unmissed,
+            (result, report),
+        )
+        .1
     };
     assert!(
         once(&earlier[..2]).is_ok() && once(&earlier[..3]).is_ok(),
@@ -4299,7 +4332,13 @@ fn a_reuse_record_whose_counts_no_reuse_writes_is_refused_and_names_no_hit_with_
         let report = json!({"missed_fills": 0, "result": result});
         let read = (&ledger, stream, None);
         let held = std::slice::from_ref(&held);
-        let (report, verdict) = ruled(held, Some(reused), read, &BTreeSet::new(), (result, report));
+        let (report, verdict) = ruled(
+            (held, &[]),
+            Some(reused),
+            read,
+            &BTreeSet::new(),
+            (result, report),
+        );
         (
             verdict.map(|result| result["reason_code"].clone()),
             report["result"].is_null(),
@@ -4347,21 +4386,27 @@ fn two_interrupted_starts_under_one_session_are_no_result_and_under_two_sessions
         written: 3,
     };
     let missed = BTreeSet::from([0]);
+    let among = |(starts, opens): (&[Interrupted], &[(u64, u64)]),
+                 ledger: &Ledger,
+                 standing: &str,
+                 reused: Option<&Reused>| {
+        let result = json!({"ok": standing == "opened warm", "reason_code": standing});
+        let report = json!({"missed_fills": 1, "result": result});
+        let (report, verdict) = ruled(
+            (starts, opens),
+            reused,
+            (ledger, stream, None),
+            &missed,
+            (result, report),
+        );
+        (
+            verdict.map(|result| result["reason_code"].clone()),
+            report["missed_failing"].clone(),
+        )
+    };
     let rule =
         |starts: &[Interrupted], ledger: &Ledger, standing: &str, reused: Option<&Reused>| {
-            let result = json!({"ok": standing == "opened warm", "reason_code": standing});
-            let report = json!({"missed_fills": 1, "result": result});
-            let (report, verdict) = ruled(
-                starts,
-                reused,
-                (ledger, stream, None),
-                &missed,
-                (result, report),
-            );
-            (
-                verdict.map(|result| result["reason_code"].clone()),
-                report["missed_failing"].clone(),
-            )
+            among((starts, &[]), ledger, standing, reused)
         };
     // Start 1 owes none of its acts and start 2 owes each of its own: under two sessions the fill of key 0 is
     // a row of start 1's session beyond its debt, and its miss passes.
@@ -4398,6 +4443,116 @@ fn two_interrupted_starts_under_one_session_are_no_result_and_under_two_sessions
         Ok(json!("check:2")),
         "and so does a standing failure of rule 2"
     );
+    // Every accepted open of the cycle is held to the interrupted starts' sessions: a clean start's and the
+    // judged start's too. Start 2 owes each of its four acts, and under the session of a clean start 1 or of
+    // the judged start 3 which rows are its acts cannot be told.
+    let alone = [answered(2, SESSION, (4, 4))];
+    let (clean, judging) = (
+        [(1, SESSION), (2, SESSION), (3, later)],
+        [(1, later), (2, SESSION), (3, SESSION)],
+    );
+    for (opens, twins) in [(clean, "starts 1 and 2"), (judging, "starts 2 and 3")] {
+        let (verdict, _) = among((&alone, &opens), &rows(SESSION), "opened warm", None);
+        let refusal =
+            verdict.expect_err("an interrupted start under another accepted open's session");
+        assert!(
+            refusal.contains(&format!("{twins} opened under one session {SESSION}")),
+            "{refusal}"
+        );
+        assert_eq!(
+            among((&alone, &opens), &rows(SESSION), "check:2", None).0,
+            Ok(json!("check:2")),
+            "a standing failure of rule 2 stands ahead of that shared session too"
+        );
+    }
+    let distinct = [(1, SESSION), (2, later), (3, later + (1 << 32))];
+    assert_eq!(
+        among((&owing, &distinct), &rows(later), "opened warm", None),
+        (Ok(json!("check:missed-fill")), json!(1)),
+        "each accepted open under a session of its own: the interrupted starts keep their debts"
+    );
+}
+
+/// A connection whose every reply reads under `session`, whatever session its owner serves under.
+struct Under<C> {
+    call: C,
+    session: u64,
+}
+
+impl<C: Call> Call for Under<C> {
+    fn call(&mut self, request: Request) -> Result<Reply, String> {
+        let mut reply = self.call.call(request)?;
+        reply.session = self.session;
+        Ok(reply)
+    }
+}
+
+#[test]
+fn a_check_is_no_result_where_the_judged_start_opened_under_the_interrupted_start_s_session() {
+    let cycle = Cycle::new();
+    let (exercise, dir) = (&cycle.exercise, cycle.dir());
+    let session_of = |ordinal: u64| {
+        let open = state::read(dir, &record_name("open", ordinal)).unwrap();
+        let open: Value = serde_json::from_str(open.expect("the open record").trim_end()).unwrap();
+        open["session"]
+            .as_u64()
+            .expect("the session of an accepted open")
+    };
+    // The open record of start 2 names `session`; its owner serves under the session it opened under.
+    let opened_under = |session: u64| {
+        let name = record_name("open", 2);
+        let open = state::read(dir, &name).unwrap().expect("the open record");
+        let mut open: Value = serde_json::from_str(open.trim_end()).unwrap();
+        open["session"] = session.into();
+        state::publish(dir, &name, format!("{open}\n").as_bytes()).unwrap();
+    };
+    let report = || {
+        let text = state::read(dir, &record_name("check", 2)).unwrap();
+        serde_json::from_str::<Value>(text.expect("the check report").trim_end()).unwrap()
+    };
+    let (apart, shared) = behind_a_kill(&cycle, || {
+        let (first, served) = (session_of(1), session_of(2));
+        let check_under = |session: u64| {
+            let seen = Seen {
+                boot: None,
+                host_time: false,
+            };
+            let connect = |exercise: &Exercise, acts: &Acts, opening: &Opening| {
+                let mut serving = opening.clone();
+                serving.session = Some(served);
+                let call = commands::remote(exercise, acts, &serving)?;
+                Ok(Under { call, session })
+            };
+            let mut out = Vec::new();
+            let seams = (commands::answering, connect);
+            let held = exercise.clone();
+            let exit = checking(held, own_euid(), &seen, seams, &mut clock_us, &mut out);
+            (exit, String::from_utf8(out).unwrap(), report())
+        };
+        let apart = check_under(served);
+        opened_under(first);
+        let shared = check_under(first);
+        opened_under(served);
+        (apart, shared)
+    });
+    let result = tagged(&apart.1, "RESULT").unwrap_or(Value::Null);
+    assert_eq!(
+        (apart.0, result["ok"].as_bool(), &apart.2["no_result"]),
+        (0, Some(true), &Value::Null),
+        "the judged start under a session of its own: {}",
+        apart.2
+    );
+    let why = shared.2["no_result"].as_str().unwrap_or_default();
+    assert_eq!(
+        (shared.0, shared.1.as_str(), &shared.2["result"]),
+        (1, "", &Value::Null),
+        "the judged start under the session of the start it stands behind: {}",
+        shared.2
+    );
+    assert!(
+        why.contains("starts 1 and 2 opened under one session"),
+        "{why}"
+    );
 }
 
 #[test]
@@ -4427,7 +4582,14 @@ fn session_rows_above_a_hold_s_acknowledged_acts_are_no_result_and_stay_placed_b
         let result = json!({"ok": standing == "opened warm", "reason_code": standing});
         let report = json!({"missed_fills": 0, "result": result});
         let read = (&ledger, stream, None);
-        let verdict = ruled(&[interrupted], reused, read, &unmissed, (result, report)).1;
+        let verdict = ruled(
+            (&[interrupted], &[]),
+            reused,
+            read,
+            &unmissed,
+            (result, report),
+        )
+        .1;
         verdict.map(|result| result["reason_code"].clone())
     };
     let placed = Ok(json!("opened warm"));

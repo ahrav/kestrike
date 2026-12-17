@@ -26,8 +26,9 @@
 //!   the judged start was given an instant and has no interrupted start; where the interrupted start was armed
 //!   with an instant and its owner left no record, or the record shows that the instant was not reached, a
 //!   stream whose last act the ledger holds among them; where the reuse left a recorded range uncovered; where
-//!   the reuse record or an owner's record is refused or is not the judged cycle's own; where two interrupted
-//!   starts opened under one session; where an interrupted session holds rows and left no record, or its rows
+//!   the reuse record or an owner's record is refused or is not the judged cycle's own; where an interrupted
+//!   start opened under the session of another accepted open of the cycle, a clean start's and the judged
+//!   start's among them; where an interrupted session holds rows and left no record, or its rows
 //!   cannot be placed against its record's acknowledged acts; where the ledger cannot be reopened; and where
 //!   the two counts of missed fills differ.
 
@@ -1411,6 +1412,38 @@ pub(super) fn read_start(
     }
 }
 
+/// `accepted_opens` lists every accepted open of the cycle up to start `last`, the judged start's among them:
+/// each start whose open record reads warm or cold and names a session, with that session, by rising ordinal.
+///
+/// # Errors
+///
+/// `accepted_opens` returns the failure of the listing, the refusal of an open record it reads, and an error
+/// for an open record that the listing named and that is absent at its read.
+fn accepted_opens(dir: &Path, base: &Base, last: u64) -> Result<Vec<(u64, u64)>, String> {
+    let any_launch = Base {
+        launch: None,
+        ..base.clone()
+    };
+    let unlisted = |error: std::io::Error| format!("the open records: {:?}", error.kind());
+    let mut listed = ordinals(dir, "open").map_err(unlisted)?;
+    listed.retain(|ordinal| *ordinal <= last);
+    listed.sort_unstable();
+    listed.dedup();
+    let mut opens = Vec::new();
+    for ordinal in listed {
+        let Some((open, _)) = opened(dir, ordinal, &any_launch)? else {
+            return Err(format!(
+                "{} left its name behind the listing of the open records",
+                record_name("open", ordinal)
+            ));
+        };
+        if let (Opened::Warm | Opened::Cold, Some(session)) = (open.open, open.session) {
+            opens.push((ordinal, session));
+        }
+    }
+    Ok(opens)
+}
+
 /// `changed` reads whether the reuse record of a recovery of the cycle names a hit with other bytes: of a start up
 /// to `last` whose reuse record stands and is that start's own, as [`admitted`] reads it against the start that
 /// [`Interrupted::read`] finds behind it. A reuse record that is refused, one of a start that stands behind no
@@ -1542,8 +1575,9 @@ fn judged(
         };
         let flight = in_flight(&pattern, &ledger, &interrupted);
         let read = (&ledger, stream, flight);
+        let opens = accepted_opens(dir, base, last)?;
         let (report, verdict) = ruled(
-            &interrupted,
+            (&interrupted, &opens),
             reused.as_ref(),
             read,
             missed,
@@ -1588,9 +1622,12 @@ fn stood(result: &Value) -> Option<&'static str> {
 /// the crash's members beside the verdict: the `RESULT` object, or the reason the cycle is no result.
 ///
 /// `interrupted` holds every interrupted start of the cycle, oldest first, and is not empty; its last start is
-/// the one the judged start stands behind, whose instant and reuse [`unreached`] judges. The cycle is no result
-/// where [`admitted`] refuses the reuse record, which then counts for no rule; where two interrupted starts
-/// opened under one session, so that session's rows and its debt cannot be told apart between them; where
+/// the one the judged start stands behind, whose instant and reuse [`unreached`] judges. `opens` names every
+/// accepted open of the cycle with its session, as [`accepted_opens`] lists them: the interrupted starts', the
+/// clean starts' and the judged start's. The cycle is no result
+/// where [`admitted`] refuses the reuse record, which then counts for no rule; where an interrupted start
+/// opened under the session of another interrupted start or of another start of `opens`, so that session's
+/// rows and its debt cannot be told apart between them; where
 /// `unreached` names a reason; where an interrupted session holds ledger rows and its owner left no record, so
 /// what that session owes is unknown; where an interrupted session's rows cannot be placed against its record's
 /// acknowledged acts; and where the count of filled keys among `missed` is another than the report's
@@ -1623,7 +1660,7 @@ fn stood(result: &Value) -> Option<&'static str> {
 /// place either. A session with no row that lacks one lacks its one acknowledgment's, and rows two or more
 /// below the acknowledged acts are placed nowhere.
 pub(super) fn ruled(
-    interrupted: &[Interrupted],
+    (interrupted, opens): (&[Interrupted], &[(u64, u64)]),
     reused: Option<&Reused>,
     (ledger, stream, flight): (&Ledger, Stream, Option<(usize, u64)>),
     missed: &BTreeSet<u64>,
@@ -1651,13 +1688,15 @@ pub(super) fn ruled(
     });
     let doubled = interrupted.iter().enumerate().find_map(|(at, start)| {
         let session = start.session?;
-        let twin = interrupted[..at]
-            .iter()
-            .find(|twin| twin.session == Some(session))?;
+        let earlier = interrupted[..at].iter();
+        let earlier = earlier.filter_map(|twin| Some((twin.ordinal, twin.session?)));
+        let mut twins = earlier.chain(opens.iter().copied());
+        let (twin, _) =
+            twins.find(|&(ordinal, twin)| ordinal != start.ordinal && twin == session)?;
+        let (first, second) = (twin.min(start.ordinal), twin.max(start.ordinal));
         Some(format!(
-            "starts {} and {} opened under one session {session}, so that session's ledger rows are placed \
-             against neither start's record",
-            twin.ordinal, start.ordinal
+            "starts {first} and {second} opened under one session {session}, so that session's ledger rows \
+             are placed against neither start's record"
         ))
     });
     let short = interrupted.iter().find_map(|start| {
