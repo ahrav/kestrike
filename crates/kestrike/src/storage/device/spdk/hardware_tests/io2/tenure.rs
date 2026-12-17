@@ -104,9 +104,21 @@ pub(crate) fn held_path(lock: &OwnerLock) -> PathBuf {
 
 /// The directory the tenure zeroes and opens in over `stand`, for the state directory `dir`: [`held_form`] of the stand's owner lock where it holds one, so that no stand with a lock goes by the name, and what the stand admits where it holds none.
 pub(crate) fn admitted<'a, S: Stand<'a>>(stand: &S, dir: &Path) -> Result<PathBuf, Cut> {
+    admitted_numbered(stand, dir).map(|(dir, _)| dir)
+}
+
+/// [`admitted`] with the numbers of the directory the stand's owner lock holds, where it holds one. The directory and the numbers are read from one lock, at one ask of the stand: a stand that stated another lock at a second ask would have its tenure hold itself to a directory that passed no admission. A lock whose directory gives no numbers is cut with [`UNHELD`].
+fn admitted_numbered<'a, S: Stand<'a>>(
+    stand: &S,
+    dir: &Path,
+) -> Result<(PathBuf, Option<(u64, u64)>), Cut> {
     match stand.lock() {
-        Some(lock) => held_form(lock, dir),
-        None => stand.admits(dir),
+        Some(lock) => {
+            let dir = held_form(lock, dir)?;
+            let numbers = identity(lock).ok_or_else(|| Cut::new(UNHELD))?;
+            Ok((dir, Some(numbers)))
+        }
+        None => Ok((stand.admits(dir)?, None)),
     }
 }
 
@@ -615,17 +627,9 @@ fn ordered<'a, S: Stand<'a>, C: FnMut() -> Option<u64>>(
     staged(arm.plan, arm.slots)?;
     within_clock(arm.plan)?;
     outlast_us(arm.plan)?;
-    // The directory the tenure admits and the numbers it holds its stand's lock to are read from one lock, at one ask of the stand: a stand that stated another lock at a second ask would have the tenure hold itself to a directory that passed no admission.
-    let held = match stand.lock() {
-        Some(lock) => {
-            arm.dir = held_form(lock, &arm.dir)?;
-            Some(identity(lock).ok_or_else(|| Cut::new(UNHELD))?)
-        }
-        None => {
-            arm.dir = stand.admits(&arm.dir)?;
-            None
-        }
-    };
+    // The directory the tenure admits and the numbers it holds its stand's lock to are read from one lock, at one ask of the stand.
+    let (dir, held) = admitted_numbered(stand, &arm.dir)?;
+    arm.dir = dir;
     let holding = |stand: &S, arm: &mut Arm<'_, C>| match held {
         Some(held) => still_held(stand, held).map(|dir| arm.dir = dir),
         None => Ok(()),
