@@ -667,7 +667,7 @@ fn a_record_of_exit_0_with_fewer_lines_than_its_printed_arms_is_refused() {
     }
 }
 
-/// For the exit-0 record with printed arms, the checker requires null `teardown`, `unstopped`, `release`, `judge`, `limit`, `undelivered` and `verdict`. It accepts an absent or null `unsynced`. It requires a `kernel_read` that is not null and a count of 0 hits reported from draining in each of the five phases.
+/// For the exit-0 record with printed arms, the checker requires null `teardown`, `unstopped`, `release`, `judge`, `limit`, `undelivered` and `verdict`. It accepts an absent or null `unsynced`. It requires a `kernel_read` that is a text and a count of 0 hits reported from draining in each of the five phases.
 #[test]
 fn a_record_of_exit_0_with_a_failure_mark_is_refused() {
     let dir = holding();
@@ -709,10 +709,25 @@ fn a_record_of_exit_0_with_a_failure_mark_is_refused() {
     assert_eq!(marked("unsynced", None), ok, "the whole record again");
     // The cell's merge refuses an exit of 0 beside two more members: a read of the kernel node that is null, and a hit that a phase reported from draining.
     assert!(whole["kernel_read"].is_string(), "{}", whole["kernel_read"]);
-    for value in [Some(Value::Null), None] {
+    for value in [
+        Some(Value::Null),
+        None,
+        Some(json!(false)),
+        Some(json!(7)),
+        Some(json!(["ok"])),
+        Some(json!({"read": "ok"})),
+    ] {
         let unread = marked("kernel_read", value.clone());
         assert_eq!(unread, (1, None), "kernel_read: {value:?}");
     }
+    let labelled = marked("kernel_read", Some(json!("another label")));
+    assert_eq!(labelled, ok, "kernel_read: a text of its own");
+    let cut = changed(state, &|record| {
+        record["exit"] = 1.into();
+        record["kernel_read"] = Value::Null;
+    });
+    let cut_read = (0, Some((json!(false), json!("judged:cut"))));
+    assert_eq!(cut, cut_read, "kernel_read: null beside exit 1");
     for phase in ["load", "steady", "saturation", "restart", "refill"] {
         let counts = &whole["gets_reported_from_draining"][phase];
         assert_eq!(counts["hit"], 0, "{phase}");

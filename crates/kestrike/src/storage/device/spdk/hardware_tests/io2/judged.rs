@@ -75,7 +75,7 @@ undelivered or unsynced that is not null, where an absent unsynced reads as null
 count of lines,
 that is no unsigned whole number or is less than the number of arms the record states as printed or than the
 number of target ids its two arms state as relayed; a
-verdict that is not null beside such an arm; a kernel_read that is null; or, under
+verdict that is not null beside such an arm; a kernel_read that is not a text; or, under
 gets_reported_from_draining, a phase with a hit or with no count of them. A record of another exit is held
 to none of these, and reads judged:cut: a run whose lines or RECORD were not delivered states exit 1 and, under
 undelivered, the kind of the error, which this case holds to null or a text. Exit 1 as
@@ -175,7 +175,7 @@ fn arm<'r>(arms: &'r Value, name: &str) -> Result<Arm<'r>, String> {
     })
 }
 
-/// For exit 0, `consistent` requires null failure marks in [`MARKS`], a non-null `kernel_read`, and an unsigned integer `measures` at least as large as `max(printed, relayed)`. If `printed > 0`, `verdict` must be null. Under `gets_reported_from_draining`, each of the five phases must have 0 hits.
+/// For exit 0, `consistent` requires null failure marks in [`MARKS`], a string `kernel_read`, and an unsigned integer `measures` at least as large as `max(printed, relayed)`. If `printed > 0`, `verdict` must be null. Under `gets_reported_from_draining`, each of the five phases must have 0 hits.
 fn consistent(record: &Value, printed: u64, relayed: u64) -> Result<(), String> {
     for mark in MARKS {
         let value = match mark {
@@ -200,8 +200,8 @@ fn consistent(record: &Value, printed: u64, relayed: u64) -> Result<(), String> 
         return Err("the record states exit 0 and a verdict beside a printed arm".to_owned());
     }
     // The cell's merge refuses an exit of 0 beside two more of the record's members: a null read of the kernel node behind the release, and a hit that a phase reported from draining.
-    if stated(record, "kernel_read")?.is_null() {
-        return Err("the record states exit 0 with no kernel_read".to_owned());
+    if !stated(record, "kernel_read")?.is_string() {
+        return Err("the record states exit 0 with a kernel_read that is no text".to_owned());
     }
     let drained = stated(record, "gets_reported_from_draining")?;
     for phase in ["load", "steady", "saturation", "restart", "refill"] {
