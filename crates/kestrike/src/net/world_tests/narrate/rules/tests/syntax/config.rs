@@ -29,10 +29,11 @@ fn args(meta: &Meta) -> syn::Result<Punctuated<Meta, Token![,]>> {
         })
 }
 
-fn truth(meta: &Meta) -> syn::Result<Option<bool>> {
+fn truth(meta: &Meta, test: Option<bool>) -> syn::Result<Option<bool>> {
     match meta {
         Meta::Path(path) if path.is_ident("true") => Ok(Some(true)),
         Meta::Path(path) if path.is_ident("false") => Ok(Some(false)),
+        Meta::Path(path) if path.is_ident("test") => Ok(test),
         Meta::Path(_) => Ok(None),
         Meta::NameValue(value) if matches!(&value.value, Expr::Lit(lit) if matches!(lit.lit, Lit::Str(_))) => {
             Ok(None)
@@ -42,13 +43,13 @@ fn truth(meta: &Meta) -> syn::Result<Option<bool>> {
             if terms.len() != 1 {
                 return Err(syn::Error::new_spanned(meta, "not takes one cfg predicate"));
             }
-            Ok(truth(&terms[0])?.map(|value| !value))
+            Ok(truth(&terms[0], test)?.map(|value| !value))
         }
         Meta::List(list) if key(&list.path, "all") || key(&list.path, "any") => {
             let neutral = key(&list.path, "all");
             let mut value = Some(neutral);
             for term in args(meta)? {
-                match truth(&term)? {
+                match truth(&term, test)? {
                     Some(term) if term != neutral => value = Some(term),
                     None if value == Some(neutral) => value = None,
                     _ => {}
@@ -61,9 +62,18 @@ fn truth(meta: &Meta) -> syn::Result<Option<bool>> {
 }
 
 pub(super) fn cfg_attr(meta: &Meta) -> syn::Result<(Option<bool>, Punctuated<Meta, Token![,]>)> {
+    cfg_attr_under(meta, None)
+}
+
+/// The `test` argument is the value of the `test` predicate in the
+/// `cfg_attr` condition. A `None` argument leaves the predicate unknown.
+fn cfg_attr_under(
+    meta: &Meta,
+    test: Option<bool>,
+) -> syn::Result<(Option<bool>, Punctuated<Meta, Token![,]>)> {
     meta.require_list()?
         .parse_args_with(|input: ParseStream<'_>| {
-            let value = truth(&predicate(input)?)?;
+            let value = truth(&predicate(input)?, test)?;
             if input.is_empty() {
                 return Ok((value, Punctuated::new()));
             }
@@ -90,14 +100,29 @@ pub(super) struct Attributes {
     pub(super) active: bool,
     pub(super) conditional: bool,
     path: Option<syn::Result<String>>,
+    /// `apply` evaluates the `test` predicate to this value. A `None`
+    /// value leaves the predicate unknown.
+    test: Option<bool>,
 }
 
 impl Attributes {
     pub(super) fn read(attrs: &[Attribute]) -> syn::Result<Self> {
+        Self::read_under(attrs, None)
+    }
+
+    /// `test_only` returns true where `attrs` remove their node from every
+    /// build whose `test` predicate is false. An attribute error yields
+    /// false.
+    pub(super) fn test_only(attrs: &[Attribute]) -> bool {
+        Self::read_under(attrs, Some(false)).is_ok_and(|attrs| !attrs.active)
+    }
+
+    fn read_under(attrs: &[Attribute], test: Option<bool>) -> syn::Result<Self> {
         let mut policy = Self {
             active: true,
             conditional: false,
             path: None,
+            test,
         };
         for attr in attrs {
             policy.apply(&attr.meta, true)?;
@@ -116,7 +141,7 @@ impl Attributes {
             if terms.len() != 1 {
                 return Err(syn::Error::new_spanned(meta, "cfg takes one predicate"));
             }
-            let value = truth(&terms[0])?;
+            let value = truth(&terms[0], self.test)?;
             self.active &= !applied || value != Some(false);
             self.conditional |= value.is_none() || !applied && value == Some(false);
         } else if key(path, "test")
@@ -137,7 +162,7 @@ impl Attributes {
                 Err(syn::Error::new_spanned(meta, "conditional module path"))
             });
         } else if key(path, "cfg_attr") {
-            let (value, attrs) = cfg_attr(meta)?;
+            let (value, attrs) = cfg_attr_under(meta, self.test)?;
             if value != Some(false) {
                 for attr in &attrs {
                     self.apply(attr, applied && value == Some(true))?;
