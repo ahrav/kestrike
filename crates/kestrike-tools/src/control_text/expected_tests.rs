@@ -49,7 +49,9 @@ fn the_expected_text_is_read_from_the_attributes_of_the_selected_fn() {
         )
     };
     let agreeing = place("a", "a text") + &place("not(a)", "a text");
+    let respelled = place("a", "a text") + &place("not(a)", "a\\u{20}text");
     let differing = place("a", "a text") + &place("not(a)", "another text");
+    let one_bare = place("a", "a text") + "#[cfg(\n    not(a)\n)]\n#[test]\nfn t() {}\n";
     let third_differs = agreeing.clone() + &place("b", "another text");
     let rows = [
         (
@@ -83,7 +85,17 @@ fn the_expected_text_is_read_from_the_attributes_of_the_selected_fn() {
             text("a text"),
         ),
         ("two places that agree", agreeing.as_str(), text("a text")),
+        (
+            "two places whose literals spell one text in two ways",
+            respelled.as_str(),
+            text("a text"),
+        ),
         ("two places that differ", differing.as_str(), Unreadable),
+        (
+            "two places, one of which names a text and one none",
+            one_bare.as_str(),
+            Unreadable,
+        ),
         (
             "three places, the last of which differs",
             third_differs.as_str(),
@@ -400,6 +412,21 @@ fn the_expected_text_is_read_from_the_attributes_of_the_selected_fn() {
             NoText,
         ),
         (
+            "in an inner attribute of a body behind a shift in the length of a parameter's array",
+            "#[test]\nfn t(_: [u8; 1 << 2]) {\n    #![should_panic]\n}\n",
+            Unreadable,
+        ),
+        (
+            "in an inner attribute of a body behind a shift and a block in the return type's list",
+            "#[test]\nfn t() -> Holder<[u8; 8 >> 1], { 1 }> {\n    #![should_panic]\n}\n",
+            Unreadable,
+        ),
+        (
+            "below a byte order mark at the file's head",
+            "\u{feff}#[should_panic(expected = \"a text\")]\n#[test]\nfn t() {}\n",
+            text("a text"),
+        ),
+        (
             "above a sign and a list that a literal parts, which make no attribute",
             "#[should_panic(expected = \"a text\")]\n# \"cut\" [marker]\n#[test]\nfn t() {}\n",
             NoText,
@@ -420,8 +447,8 @@ fn the_expected_text_is_read_from_the_attributes_of_the_selected_fn() {
 
 /// The reader reads a definition in the scope that holds it. Under `*` the crate `a` stands
 /// ahead of `k` and defines no `t`, so the item stands in the second scope. A crate whose
-/// library root and binary root hold the item under differing attributes holds it at two
-/// scopes, and those two places make the expected text unreadable.
+/// library root and binary root hold the item under attributes that name two texts holds it at
+/// two scopes, and the two answers of those places make the expected text unreadable.
 #[test]
 fn the_text_and_the_expected_text_are_read_in_the_scope_that_holds_the_item() {
     let item = |expected: &str| {

@@ -139,10 +139,11 @@ fn the_second_answer_for_an_id_reads_the_selection_that_the_first_kept() {
     let any = OsStr::new("*");
     let key = ("named".to_owned(), any.to_owned());
     let emptied = |reader: &mut Reader| {
-        let (scopes, _) = reader.definitions[&key].clone();
-        reader
+        let kept = reader
             .definitions
-            .insert(key.clone(), (scopes, Rc::from([])));
+            .get_mut(&key)
+            .expect("the first read kept a selection");
+        kept.1 = Rc::from([]);
     };
 
     let mut reader = Reader::new(&top.0);
