@@ -53,10 +53,18 @@ impl Dir {
         Self::rooted_for(base, own_euid())
     }
 
-    /// A state directory in a root made under `base`, or the path that `cell_form::scratch_checked` refuses `base` with, with nothing made under it, or the path of a root that is not `owner`'s. `owner` is the user the root is trusted to, taken as `scratch::checked` takes its user, so a case hands another user than its own.
+    /// A state directory in a root made under `base`, or the path that `cell_form::scratch_checked` refuses `base` with, with nothing made under it, or the path of a root that is not `owner`'s or that holds an entry when the fixture takes it. `owner` is the user the root is trusted to, taken as `scratch::checked` takes its user, so a case hands another user than its own.
     ///
-    /// The root is made by one exclusive `mkdir` and named by a descriptor that follows no link and reads nothing of it ([`directory`](Self::directory)), and its owner and its mode are read through that descriptor and by no name. The mode is set through the descriptor ahead of every open that reads the root or enters it, so the fixture does not rest on what the caller's umask left of the mode the `mkdir` asked for. A root that cannot be named so, whose owner is not `owner`, or that does not read mode 0700 behind the fixture's setting of it through the descriptor is refused with the root's path and removed. A root that was named is removed where its name still holds the directory behind the descriptor, which is empty and the fixture's own making, and every other entry stays as it stands. A root that could not be named is removed at its name, which takes an empty directory there and leaves any other entry. A root whose state directory cannot be made is removed again by the drop.
+    /// The root is made by one exclusive `mkdir` and taken by [`taken`](Self::taken): named by a descriptor that follows no link and reads nothing of it ([`directory`](Self::directory)), and its owner and its mode are read through that descriptor and by no name. The mode is set through the descriptor ahead of every open that reads the root or enters it, so the fixture does not rest on what the caller's umask left of the mode the `mkdir` asked for. A root that cannot be named so, whose owner is not `owner`, or that does not read mode 0700 behind the fixture's setting of it through the descriptor is refused with the root's path and removed. Of these, a root that was named is removed where its name still holds the directory behind the descriptor, which is empty and the fixture's own making, and every other entry stays as it stands. A root that could not be named is removed at its name, which takes an empty directory there and leaves any other entry.
+    ///
+    /// Nothing ties the directory behind the descriptor to the one the `mkdir` made: the fixture names the root a second time, and an account that a file system handed the new entry to can move another directory to that name in between. The root the fixture made holds no entry. So the fixture reads the root's entries once, through the descriptor's path and by no name, at the first point at which the root can be read, behind the mode's setting, and ahead of the state directory's making. A root that holds an entry at that read, or whose entries cannot be read, is refused with the root's path. To such a root the fixture has done one thing: it set the mode to 0700 through the descriptor. It makes no state directory in it, writes nothing in it, removes no entry of it and leaves the directory at its name. A root whose state directory cannot be made is removed again by the drop.
     fn rooted_for(base: &Path, owner: u32) -> Result<Self, PathBuf> {
+        let base = cell_form::scratch_checked(base)?;
+        Self::taken(crate::scratch::own_dir(&base, "io2", 0o700), owner)
+    }
+
+    /// The taking of the directory at the name `root` as a root trusted to `owner`, as the doc of [`rooted_for`](Self::rooted_for) states it, or `root` where the directory is refused. `rooted_for` hands it the root it made. A case hands it a directory that the case put at a name, as another's move can put one at the root's name behind the `mkdir`.
+    fn taken(root: PathBuf, owner: u32) -> Result<Self, PathBuf> {
         use std::os::unix::fs::{DirBuilderExt, MetadataExt, PermissionsExt};
         // Whether the directory behind `held` is `owner`'s and reads mode 0700 once it is set through `held`, by that descriptor's path: a descriptor that reads nothing of its directory sets no mode itself.
         let private = |held: &std::fs::File| -> std::io::Result<bool> {
@@ -66,8 +74,6 @@ impl Dir {
             std::fs::set_permissions(within(held), std::fs::Permissions::from_mode(0o700))?;
             Ok(held.metadata()?.mode() & 0o7777 == 0o700)
         };
-        let base = cell_form::scratch_checked(base)?;
-        let root = crate::scratch::own_dir(&base, "io2", 0o700);
         let Ok(held) = Self::directory(&root) else {
             // Nothing tells a root that could not be named from another entry at its name: an empty directory there is removed, and any other entry stays.
             let _ = std::fs::remove_dir(&root);
@@ -75,6 +81,11 @@ impl Dir {
         };
         if !private(&held).unwrap_or(false) {
             let _ = Self::unmade(&root, &held);
+            return Err(root);
+        }
+        // A root the fixture made holds no entry here. A root that holds one, or whose entries cannot be read, is not taken as the fixture's making: it is refused as it stands, and nothing of it is removed.
+        let vacant = std::fs::read_dir(within(&held)).map(|mut entries| entries.next().is_none());
+        if !vacant.unwrap_or(false) {
             return Err(root);
         }
         let dir = root.join("state");
@@ -2205,6 +2216,41 @@ fn the_fixture_removes_no_entry_that_took_its_root_s_name() {
     // The root goes back to its name, so the drop finds what it made there.
     std::fs::remove_dir_all(&root).unwrap();
     std::fs::rename(&aside, &root).unwrap();
+}
+
+/// A root that holds an entry when the fixture takes it is refused with the root's path and stays as it stands. The fixture names its root a second time behind the `mkdir` that made it, and nothing ties the directory behind that descriptor to the one it made: an account that a file system handed the new entry to can move a directory of the trusted user to the name in between. Here a directory of the trusted user that holds one file stands at the name the fixture takes: the fixture makes no state directory in it and writes nothing in it, and the file, with its bytes, and the directory at its name stand behind the refusal. The control is an empty directory of the trusted user at a name: it is taken as the root the fixture made is, the state directory is made in it, and the drop removes it. A fixture that read no entries would take the first directory as well, and its drop would remove the file and then the directory.
+#[test]
+fn a_root_that_holds_an_entry_when_the_fixture_takes_it_is_refused_and_stays_as_it_stands() {
+    use std::os::unix::fs::MetadataExt;
+    let own = Dir::new();
+    let user = owner_of(&own);
+    let numbers = |dir: &Path| {
+        let meta = std::fs::symlink_metadata(dir).ok();
+        meta.map(|meta| (meta.dev(), meta.ino()))
+    };
+    let full = moded(&own, "full", 0o700);
+    std::fs::write(full.join("kept"), "another's\n").unwrap();
+    let stood = (numbers(&full), entries(&full));
+    assert!(stood.0.is_some() && stood.1.len() == 1, "premise: one file");
+    let refused = Dir::taken(full.clone(), user).err();
+    let kept = std::fs::read_to_string(full.join("kept")).ok();
+    assert_eq!(kept.as_deref(), Some("another's\n"), "the file's bytes");
+    assert_eq!(refused, Some(full.clone()), "refused at the root's path");
+    let stands = (numbers(&full), entries(&full));
+    assert!(stands == stood, "the directory at its name and its file");
+
+    let empty = moded(&own, "empty", 0o700);
+    let made = numbers(&empty);
+    let Ok(taken) = Dir::taken(empty.clone(), user) else {
+        panic!("an empty directory of the trusted user is taken");
+    };
+    let held = taken.held.metadata().unwrap();
+    assert_eq!(Some((held.dev(), held.ino())), made, "the one at the name");
+    assert_eq!(taken.path(), empty.join("state"));
+    assert_eq!(names(&empty), ["state"], "the state directory, made in it");
+    drop(taken);
+    assert_eq!(numbers(&empty), None, "the drop removes the root it took");
+    assert_eq!(names(own.path()), ["full"], "the refused root stays");
 }
 
 /// The root and the state directory hold mode 0700 and no bit more under a base that hands its group down, where a directory is made with the set-group-ID bit of the one it is made in.
