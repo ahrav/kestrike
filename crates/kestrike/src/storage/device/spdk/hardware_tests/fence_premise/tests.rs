@@ -13,16 +13,16 @@ use sha2::{Digest, Sha256};
 use super::super::arena_on;
 use super::pace::Pace;
 use super::reading::{Trial, Word};
-use super::record::hex;
 use super::reserve::{STEP, Steps};
 use super::session::{Inputs, Side, hold, limits, pair, take, write_until};
 use super::stamp::{BLOCK, Form, Stamp, UNIT};
 use super::writer::{Class, Writer};
-use crate::failover::evidence::{PREEMPT_ABORTED, RESERVATION_CONFLICT};
+use crate::failover::evidence::{PREEMPT_ABORTED, RESERVATION_CONFLICT, Registrant};
+use crate::failover::report::tests::hex;
 use crate::storage::device::sim::{
     Fault, Mode, SCRIPT, SimConfig, SimControl, Stage, StatusForm, media, sim_over,
 };
-use crate::storage::gate_fixture::{Reserving, registry, reserving_as};
+use crate::storage::gate_fixture::{Control, Reserving, foreign, registry, reserving_as};
 use crate::storage::owner_fixture::TestPlatform;
 use crate::storage::{BufferArena, CommandTable, CommandToken, DeviceStatus, EngineBudget};
 
@@ -65,10 +65,11 @@ impl std::io::Write for Lines {
     }
 }
 
-/// One simulated volume between two hosts: each host's arena, the holder's first, the clock, the sides' record
-/// directory and their lines.
+/// One simulated volume between two hosts: each host's arena, the holder's first, the registrant table the two
+/// host doubles share, the clock, the sides' record directory and their lines.
 struct Rig {
     arenas: [BufferArena<TestPlatform>; 2],
+    registry: Control,
     pace: Stepped,
     dir: PathBuf,
     lines: Lines,
@@ -102,6 +103,7 @@ impl Rig {
         let arena = || arena_on(TestPlatform::heap(4096), 16, 5);
         let rig = Self {
             arenas: [arena(), arena()],
+            registry,
             pace: Stepped {
                 now: Cell::new(0),
                 devices: [first, second],
@@ -268,23 +270,28 @@ fn no_two_writes_of_one_block_carry_the_same_bytes() {
     }
 }
 
-/// The holder's whole trial, with the fence scripted as the device's answers: from its twentieth millisecond every
-/// write the device holds ends with the preempt's abort status. The holder says `READY` behind its first completed
-/// write, stops at its first refused completion with both of its writes in flight, collects every terminal, and
-/// reads `counted`. Its record holds the trial's line with every write as a row, and its `RESULT` names the
-/// SHA-256 of the record as the file holds it.
+/// The holder's whole trial, with the fence scripted as the device's answers: from its twentieth millisecond its
+/// two writes end with the preempt's abort status, the first at once and the second three turns later. The
+/// holder says `READY` behind its first completed write, stops at its first refused completion with both of its
+/// writes in flight, collects the terminal still owed, and reads `counted`. Its record holds the trial's line
+/// with every write as a row, and its `RESULT` names the SHA-256 of the record as the file holds it.
 #[test]
 fn the_holders_trial_ends_at_its_first_refused_completion_with_every_terminal_collected() {
     let (rig, [holder, _]) = Rig::new();
     let mut side = rig.side(1, 9, PLAN);
     let mut table = rig.table(holder, 2);
-    let device = rig.pace.devices[0].clone();
-    *rig.pace.script.borrow_mut() = Box::new(move |now| {
-        for token in device.ready(Stage::Execute) {
-            if now > 20 * MS {
-                device.fault(token, Fault::Status(status(PREEMPT_ABORTED)));
+    let (device, mut late) = (rig.pace.devices[0].clone(), None);
+    *rig.pace.script.borrow_mut() = Box::new(move |now| match (late, now > 20 * MS) {
+        (None, true) => {
+            let ready = device.ready(Stage::Execute);
+            for token in &ready {
+                device.fault(*token, Fault::Status(status(PREEMPT_ABORTED)));
             }
+            device.hold(ready[1]);
+            late = Some((ready[1], now + 3 * MS));
         }
+        (Some((token, at)), _) if now == at => device.release(token),
+        _ => {}
     });
     let trial = hold(&mut side, &mut table, &rig.arenas[0], (0, 2), pair(2));
     assert_eq!(trial.fault, None);
@@ -292,6 +299,15 @@ fn the_holders_trial_ends_at_its_first_refused_completion_with_every_terminal_co
     let met = writer.met.expect("the abort status deposes");
     assert_eq!((met.in_flight, met.ready), (2, true));
     assert!(writer.tokens().is_empty(), "every terminal is collected");
+    let flying = writer.writes.iter().filter(|write| write.in_flight);
+    let ends: Vec<u64> = flying
+        .filter_map(|write| Some(write.end?.0 - met.at))
+        .collect();
+    assert_eq!(
+        ends,
+        [0, 3 * MS],
+        "the second terminal came behind the fence"
+    );
     assert_eq!(side.record.trial(&trial), Word::Counted);
     assert!(side.end(), "a counted trial ends the side at status 0");
     let (text, lines) = rig.record("holder");
@@ -330,6 +346,39 @@ fn the_holders_trial_ends_at_its_first_refused_completion_with_every_terminal_co
         " failed=0 in-flight=2\nRESULT other-keys counted=1 apart=0 landing=0 failure=0 record-sha256={digest}\n"
     );
     assert!(said.ends_with(&result), "{said}");
+}
+
+/// A holder whose first Report shows another table takes no reservation and sets up no write: its trial holds
+/// the step that met the table, reads `failure`, and ends the side at a status other than 0.
+#[test]
+fn a_holder_that_meets_another_table_reads_failure() {
+    let (rig, [holder, _]) = Rig::new();
+    let mut side = rig.side(1, 9, PLAN);
+    let mut table = rig.table(holder, 1);
+    let third = Registrant {
+        cntlid: 9,
+        pair: foreign(),
+        holder: true,
+    };
+    rig.registry.borrow_mut().entries.push(third);
+    rig.registry.borrow_mut().rtype = 2;
+    let trial = hold(&mut side, &mut table, &rig.arenas[0], (0, 1), pair(2));
+    let fault = trial.fault.as_deref().expect("the step that met the table");
+    assert!(
+        fault.starts_with("the first Report shows another table: "),
+        "{fault}"
+    );
+    let writes = trial.writes.as_ref().map(|writer| writer.writes.len());
+    assert_eq!((writes, trial.reports.len()), (Some(0), 1));
+    assert_eq!(side.record.trial(&trial), Word::Failure);
+    assert!(
+        !side.end(),
+        "a failure ends the side at a status other than 0"
+    );
+    let said = rig.said();
+    let lines = "TRIAL other-keys 0 failure writes=0 not-submitted=0 success=0 failed=0 in-flight=0\n\
+                 RESULT other-keys counted=0 apart=0 landing=0 failure=1 record-sha256=";
+    assert!(said.starts_with(lines), "{said}");
 }
 
 /// A trial whose fence met the writer ahead of its first completed write is counted apart: the one write was in
@@ -407,7 +456,7 @@ fn writes_of_each_class_read_the_four_classes_and_one_in_flight() {
 
 /// The round that meets the fence finishes: behind its refused completion it holds a success, whose unit it
 /// sets up once more. The double serves that write, set up behind the first refused completion, and the trial
-/// reads `landing`.
+/// reads `landing`, whatever step failed behind it.
 #[test]
 fn a_write_served_behind_the_first_refused_completion_reads_landing() {
     let (rig, [holder, _]) = Rig::new();
@@ -444,6 +493,7 @@ fn a_write_served_behind_the_first_refused_completion_reads_landing() {
         "the device took the write"
     );
     trial.writes = Some(writer);
+    trial.fault = Some("a step behind the landing failed".to_owned());
     assert_eq!(side.record.trial(&trial), Word::Landing);
     assert!(
         !side.end(),

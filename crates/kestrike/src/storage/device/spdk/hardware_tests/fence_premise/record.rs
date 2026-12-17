@@ -12,10 +12,7 @@ use sha2::{Digest, Sha256};
 
 use super::reading::{Trial, Word};
 use super::stamp::Form;
-
-pub(super) fn hex(bytes: &[u8]) -> String {
-    bytes.iter().map(|byte| format!("{byte:02x}")).collect()
-}
+use crate::failover::report::tests::hex;
 
 /// One side's record file and its output.
 pub(super) struct Record {

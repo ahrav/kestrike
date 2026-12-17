@@ -4,9 +4,9 @@
 use serde_json::{Value, json};
 
 use super::pace::Pace;
-use super::record::hex;
 use crate::failover::bounds::Bounds;
 use crate::failover::evidence::{Holding, Pair, Registrant, Report, ReservationType};
+use crate::failover::report::tests::hex;
 use crate::storage::{
     Classification, CommandTable, CommandToken, DeviceStatus, Disk, Fenced, ReportError,
     ReservationCommand, ReservationLimits, Terminal, parse_extended_report,

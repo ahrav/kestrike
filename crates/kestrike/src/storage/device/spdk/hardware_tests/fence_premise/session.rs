@@ -8,12 +8,13 @@ use serde_json::{Value, json};
 
 use super::pace::Pace;
 use super::reading::Trial;
-use super::record::{Record, hex};
+use super::record::Record;
 use super::reserve::{STEP, Steps, Table};
 use super::stamp::{Form, LAYOUT, UNIT};
 use super::writer::Writer;
 use crate::failover::evidence::{Holding, Pair};
 use crate::failover::identity::{Epoch, Exhid, Incarnation, Key};
+use crate::failover::report::tests::hex;
 use crate::storage::owner_fixture::TestPlatform;
 use crate::storage::{BufferArena, CommandTable, Disk, ReservationCommand, ReservationLimits};
 
@@ -109,7 +110,7 @@ impl<'p> Side<'p> {
             "form": form.name(),
             "side": name,
             "nonce": format!("{nonce:#018x}"),
-            "seed": inputs.seed,
+            "seed": format!("{:#018x}", inputs.seed),
             "boot_id": boot,
             "start": start,
             "pairs": pairs.iter().map(pair).collect::<Vec<_>>(),
