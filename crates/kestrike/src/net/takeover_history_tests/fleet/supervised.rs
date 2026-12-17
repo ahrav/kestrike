@@ -411,6 +411,18 @@ impl Fleet<'_> {
         self.end_child(member, at, None);
     }
 
+    /// The supervisor's reading of the exit that the turn of a tenure of `member` for cell `at` named, as the
+    /// fleet tears the tenure down: the process's end at once behind `Deposed`, which no next incarnation follows
+    /// ([`Fleet::end_process`]), and the exit's label for the end at the process's next start behind every other
+    /// exit ([`Fleet::note_exit`]). A tenure whose turn named no exit notes nothing.
+    pub(super) fn note_torn(&self, member: usize, at: usize, exit: Option<&Exit>) {
+        match exit {
+            Some(exit @ Exit::Deposed) => self.end_process(member, at, exit),
+            Some(exit) => self.note_exit(member, at, exit),
+            None => {}
+        }
+    }
+
     /// Marks the child of `member`'s supervisor for cell `at` as the one whose tenure a takeover deposed. The
     /// tenure steps on under its host until it withdraws, and [`Fleet::end_deposed`] then ends this child and no
     /// other.

@@ -5073,11 +5073,7 @@ impl<'c> Fleet<'c> {
             // The supervisor reads the end of the tenure's process under the label of the exit its turn named:
             // at once behind a `Deposed` exit, which no next incarnation follows, and at the process's next
             // start otherwise.
-            match &serving.duty_exit {
-                Some(exit @ crate::host::Exit::Deposed) => self.end_process(member, at, exit),
-                Some(exit) => self.note_exit(member, at, exit),
-                None => {}
-            }
+            self.note_torn(member, at, serving.duty_exit.as_ref());
             let shut = self.tear_down(at, serving);
             self.release_watches(at);
             // A kept owner holds its custody: `serve` returns it as `Served::Kept`, and its process neither parks nor

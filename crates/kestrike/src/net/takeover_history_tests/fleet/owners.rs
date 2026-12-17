@@ -1481,6 +1481,8 @@ impl Fleet<'_> {
                 });
                 let shard = cell.placement.shard.get();
                 self.end_wait(at, member);
+                // The period's exit is its process's: the supervisor reads the end under that label.
+                self.note_exit(member, at, &exit);
                 let rerun = matches!(
                     exit,
                     Exit::Rerun(crate::host::Rerun::RoleChanged | crate::host::Rerun::Records)
@@ -1604,6 +1606,11 @@ impl Fleet<'_> {
             );
             drop(client);
             self.cells[at].note_wait_exit(Wait::Unnamed, &exit);
+            // A period that ended `Stopped` ends no process; every other exit is its process's, and the
+            // supervisor reads the end under that label.
+            if exit != Exit::Stopped {
+                self.note_exit(member, at, &exit);
+            }
             assert!(
                 failed.borrow().is_empty(),
                 "host {member}'s view period of s{at} read values the layer cannot decode under their keys: {:?}",

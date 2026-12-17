@@ -1345,6 +1345,8 @@ impl Fleet<'_> {
         if let Some(serving) = live[at].take() {
             let ended = super::awaits_teardown(&serving);
             if ended && self.stepping(at) {
+                // The supervisor of the replaced tenure's process reads its end under the label of that exit.
+                self.note_torn(self.cells[at].holder, at, serving.duty_exit.as_ref());
                 self.tear_down(at, serving);
             } else {
                 let counted = !self.rising_at(at);
