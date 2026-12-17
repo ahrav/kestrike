@@ -325,7 +325,7 @@ fn a_table_a_leader_unshares_behind_the_reading_of_its_table_is_read_again() {
                 facts,
                 &found,
                 round,
-                Some((|| Some(0), || ())),
+                Some((|| Some(0), || Ok(()))),
             );
             let answer = answer(found, walked).ok();
             let (held, later) = installed.lock().unwrap().expect(

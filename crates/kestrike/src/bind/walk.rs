@@ -133,8 +133,8 @@
 //! host that enters a task in each of [`CLOSINGS`] windows in a row, a
 //! window being one pass with the wait and the count behind it. A walk
 //! whose walker failed has no answer whatever the count does: it ends
-//! behind the first pass that follows the failure, ahead of that pass's
-//! wait.
+//! behind the round or the closing pass in which the walker failed, ahead
+//! of any further round and of that pass's wait.
 //!
 //! A task that calls `unshare(CLONE_FILES)` moves onto a copy of its table,
 //! and every other task on that table keeps it. The host takes the copy,
@@ -673,8 +673,9 @@ pub(crate) enum Unanswered {
     /// A walker thread could not start, or panicked.
     Walker,
     /// Any other read failed or returned malformed data, the count of
-    /// entered tasks among them, or a listing found a process without a
-    /// start tick under an ID an earlier listing found without one.
+    /// entered tasks among them, a listing found a process without a
+    /// start tick under an ID an earlier listing found without one, or the
+    /// host refused the wait behind a closing pass.
     Unread,
 }
 
@@ -913,11 +914,12 @@ impl Host {
     ///
     /// # Errors
     ///
-    /// Where a walker failed, the walk returns the cause of the first
-    /// walker that did, whatever its rounds or its closing passes return.
-    /// With `closing` it returns that cause behind the first closing pass
-    /// that follows the failure, ahead of that pass's wait, and waits for
-    /// no window behind it.
+    /// Where a walker failed, the walk returns the cause the walkers'
+    /// shared result took first, the cause of the first walker to record
+    /// a failure there, whatever its rounds or its closing passes return.
+    /// It returns that cause behind the round or the closing pass in which
+    /// the walker failed: it makes no further round, and behind a closing
+    /// pass it returns ahead of that pass's wait and waits for no window.
     ///
     /// - [`Unanswered::Capability`] when the calling thread lacks
     ///   `CAP_SYS_PTRACE` or this process runs outside the initial user
@@ -944,7 +946,8 @@ impl Host {
     ///   be read for a reason other than its process or descriptor
     ///   vanishing, a listing finds a process without a start tick under an
     ///   ID an earlier listing found without one, or, with `closing`,
-    ///   `proc`'s `stat` shows no count of entered tasks.
+    ///   `proc`'s `stat` shows no count of entered tasks or the host
+    ///   refuses the wait behind a closing pass.
     ///
     /// # Panics
     ///
@@ -1077,11 +1080,6 @@ pub(super) type Listed = (u32, Option<u64>);
 /// earlier reading. A failed reading shows nothing, so rounds that can read
 /// no ID end with the first round that lists no new process.
 ///
-/// # Errors
-///
-/// The cause of the first round that failed, and [`Unanswered::Listing`]
-/// when none of [`ROUNDS`] rounds ended them.
-///
 /// A process the last listing passed over while its parent exited unread
 /// took an ID below its parent's, and that parent, which no earlier round
 /// listed, entered the process table after the listing before had passed
@@ -1095,6 +1093,11 @@ pub(super) type Listed = (u32, Option<u64>);
 /// table is in no round's set, and the rounds read no table it holds. A
 /// walk and a ring pass each follow their rounds with the closing passes
 /// [`closed`] states, which read the tables of both.
+///
+/// # Errors
+///
+/// The cause of the first round that failed, and [`Unanswered::Listing`]
+/// when none of [`ROUNDS`] rounds ended them.
 pub(super) fn settled<P: Ord>(
     round: impl FnMut(&mut BTreeSet<P>) -> Result<(), Unanswered>,
     last: impl Fn() -> Option<u32>,
@@ -1129,7 +1132,8 @@ fn rounds<P: Ord>(
 /// Ends a walk whose rounds have ended, or fails it. Each closing `pass`
 /// lists the process table and every listed process's threads, reads each
 /// table the walk has yet to read, and fails with the cause of a listing
-/// of its own that failed. `count` reads the tasks the host has entered
+/// of its own that failed or of a walker that failed. `count` reads the
+/// tasks the host has entered
 /// in the process table since boot, and `wait` waits [`ENTRY`]. `closed`
 /// counts, runs a pass, waits and counts again, and ends the walk with the
 /// first pass whose two counts are equal; the later count of a pass that
@@ -1138,13 +1142,6 @@ fn rounds<P: Ord>(
 /// table of every listed task again and fails with the cause of a listing
 /// or a read that failed; the paragraph below
 /// then holds of the ring pass, with a ring as the descriptor.
-///
-/// # Errors
-///
-/// [`Unanswered::Unread`] at once for a count that cannot be read, the
-/// cause of a failed pass at once, ahead of its wait, and
-/// [`Unanswered::Moving`] when the count moved across each of [`CLOSINGS`]
-/// windows, each one pass with the wait and the count behind it.
 ///
 /// Between equal counts the host entered no task. Every task the process
 /// table holds at the later count was therefore in it before the pass
@@ -1158,15 +1155,27 @@ fn rounds<P: Ord>(
 /// another for a new task is therefore, while some table holds it from
 /// before the walk until the later count, in a table the walk read while
 /// it was there.
+///
+/// # Errors
+///
+/// [`Unanswered::Unread`] at once for a count that cannot be read, and for
+/// a wait that failed, ahead of the count behind it; the cause of a failed
+/// pass at once, ahead of its wait, which for a walk's pass is also the
+/// cause of a walker that failed in a round or in that pass, as [`ended`]
+/// states; and [`Unanswered::Moving`] when the count moved across each of
+/// [`CLOSINGS`] windows, each one pass with the wait and the count behind
+/// it.
 pub(super) fn closed(
     mut pass: impl FnMut() -> Result<(), Unanswered>,
     count: impl Fn() -> Option<u64>,
-    mut wait: impl FnMut(),
+    mut wait: impl FnMut() -> io::Result<()>,
 ) -> Result<(), Unanswered> {
     let mut entered = count().ok_or(Unanswered::Unread)?;
     for _ in 0..CLOSINGS {
         pass()?;
-        wait();
+        // A wait that failed was no window: the reading has no later count
+        // to compare, and fails ahead of taking one.
+        wait().map_err(|_| Unanswered::Unread)?;
         let now = count().ok_or(Unanswered::Unread)?;
         if now == entered {
             return Ok(());
@@ -1180,10 +1189,48 @@ pub(super) fn closed(
 /// `proc`, for a walk and for a ring pass alike: the tasks the host has
 /// entered in its process table since boot, as `proc`'s `stat` counts
 /// them, whatever PID namespace `proc` numbers tasks in, and a sleep of
-/// [`ENTRY`].
-pub(super) fn entry_guard(proc: &Path) -> (impl Fn() -> Option<u64>, impl FnMut()) {
+/// [`ENTRY`] as [`slept`] makes it, which fails where the host refuses
+/// the sleep.
+pub(super) fn entry_guard(
+    proc: &Path,
+) -> (impl Fn() -> Option<u64>, impl FnMut() -> io::Result<()>) {
     let count = || Host::read(&proc.join("stat")).and_then(|stat| entered(&stat));
-    (count, || thread::sleep(ENTRY))
+    (count, || slept(ENTRY))
+}
+
+/// Sleeps `span` in `nanosleep(2)`, called directly, and sleeps on through
+/// what a signal left of it, so a wait that returns lasted `span`. The
+/// standard library's sleep panics on an error answer of its system call,
+/// as a host's system call policy can give one, and a panic here would
+/// pass the caller's refusal by. The sleep reads no clock: the kernel
+/// reports what an interrupted sleep left.
+///
+/// # Errors
+///
+/// The error of a `nanosleep` that failed for a reason other than a
+/// signal, and `InvalidInput` for a `span` whose seconds the call cannot
+/// hold.
+pub(super) fn slept(span: Duration) -> io::Result<()> {
+    let mut request = libc::timespec {
+        tv_sec: libc::time_t::try_from(span.as_secs()).map_err(|_| io::ErrorKind::InvalidInput)?,
+        tv_nsec: libc::c_long::from(span.subsec_nanos()),
+    };
+    loop {
+        let mut left = libc::timespec {
+            tv_sec: 0,
+            tv_nsec: 0,
+        };
+        // SAFETY: `request` and `left` are valid `timespec` values that
+        // outlive the call, which reads the first and writes the second.
+        if unsafe { libc::nanosleep(&raw const request, &raw mut left) } == 0 {
+            return Ok(());
+        }
+        let error = io::Error::last_os_error();
+        if error.kind() != io::ErrorKind::Interrupted {
+            return Err(error);
+        }
+        request = left;
+    }
 }
 
 /// Runs one walk over `os` to its end: the rounds [`settled`] states, each
@@ -1192,31 +1239,37 @@ pub(super) fn entry_guard(proc: &Path) -> (impl Fn() -> Option<u64>, impl FnMut(
 /// with the guard's count and wait as [`closed`] takes them. Without a
 /// guard the walk ends with its rounds.
 ///
-/// A walk whose walker failed has no answer whatever the count of entered
-/// tasks then does, so each closing pass ends by reading `found`, and the
-/// first pass behind the failure, in a round or in that pass, fails with
-/// its cause: the walk returns ahead of that pass's wait and makes no
-/// further pass.
+/// A walk whose walker failed has no answer whatever its later rounds
+/// list and whatever the count of entered tasks then does, so each round
+/// and each closing pass ends by reading `found`, and the round or the
+/// pass in which a walker failed fails with its cause: the walk makes no
+/// further round, returns ahead of that pass's wait and makes no further
+/// pass.
 ///
 /// # Errors
 ///
 /// As [`settled`] for the rounds and, with a guard, as [`closed`] for the
 /// closing passes behind them, where a closing pass fails as [`closing`]
-/// states and, behind a walker that failed, as [`unfailed`] states.
+/// states and a round or a closing pass, behind a walker that failed in
+/// it, as [`unfailed`] states.
 fn ended<O: Os, M: Fn(Node) -> bool>(
     os: &O,
     matches: &M,
     facts: Facts,
     found: &Found,
-    round: impl FnMut(&mut BTreeSet<Listed>) -> Result<(), Unanswered>,
-    guard: Option<(impl Fn() -> Option<u64>, impl FnMut())>,
+    mut round: impl FnMut(&mut BTreeSet<Listed>) -> Result<(), Unanswered>,
+    guard: Option<(impl Fn() -> Option<u64>, impl FnMut() -> io::Result<()>)>,
 ) -> Result<(), Unanswered> {
     let mut seen = BTreeSet::new();
     let alone = Facts {
         walkers: 1,
         ..facts
     };
-    rounds(&mut seen, round, || os.last_task())?;
+    let joined = |seen: &mut BTreeSet<Listed>| {
+        round(seen)?;
+        unfailed(found)
+    };
+    rounds(&mut seen, joined, || os.last_task())?;
     let Some((count, wait)) = guard else {
         return Ok(());
     };
@@ -1248,7 +1301,8 @@ fn ended<O: Os, M: Fn(Node) -> bool>(
 /// process's ID again, since a thread that no listing of the walk named
 /// may have taken that ID by an exec, and the leader may have moved onto a
 /// table of its own. Adds the nodes the
-/// pass found to `found`, or leaves a failed read's cause there.
+/// pass found to `found`, or leaves there the cause its walker failed
+/// with.
 ///
 /// # Errors
 ///

@@ -260,7 +260,8 @@ impl Host {
     ///   be read while its task is [`present`], when a round lists a
     ///   process without a start tick under an ID an earlier round of its
     ///   run listed without one, or, with `closing`, when `proc`'s `stat`
-    ///   shows no count of entered tasks.
+    ///   shows no count of entered tasks or the host refuses the wait
+    ///   behind a closing pass.
     ///
     /// # Panics
     ///
@@ -399,8 +400,9 @@ impl Host {
     ///
     /// # Errors
     ///
-    /// The cause of the first read that failed, as
-    /// [`Host::registered_through`] states.
+    /// The cause a reader recorded first for a read that failed, as
+    /// [`Host::registered_through`] states: where two readers fail, the
+    /// one that records its cause first names it.
     ///
     /// # Panics
     ///
@@ -427,7 +429,7 @@ impl Host {
                 };
                 let process = self.proc.join(pid.to_string());
                 if let Err(cause) = reader.process(pid, &process) {
-                    // The cause of the first read that failed stands.
+                    // The cause a reader recorded first stands.
                     let _ = failed.set(cause);
                 }
             }

@@ -596,7 +596,14 @@ fn walked(
             };
             Some(state.applied.iter().filter(entered).count() as u64)
         };
-        ended(&tasks, &matches, facts, &found, round, Some((count, || ())))
+        ended(
+            &tasks,
+            &matches,
+            facts,
+            &found,
+            round,
+            Some((count, || Ok(()))),
+        )
     } else {
         settled(round, || tasks.last_task())
     };
