@@ -225,6 +225,17 @@ static LINE_INNER: LazyLock<Regex> =
 
 static TEST_ATTRIBUTE: LazyLock<Regex> = LazyLock::new(|| compiled(r"(?m)^[ \t]*#\[test\]"));
 
+/// One attribute of an item's attribute lines in masked code.
+static DIRECT_ATTRIBUTE: LazyLock<Regex> = LazyLock::new(|| compiled(ATTRIBUTE));
+
+/// Whether one direct attribute of `masked`, an item's attribute lines in masked code, is the
+/// whole `#[test]`. The same text inside another attribute's brackets or in a literal is no
+/// attribute of the item.
+fn marked(masked: &str) -> bool {
+    let mut direct = DIRECT_ATTRIBUTE.find_iter(masked);
+    direct.any(|attribute| attribute.as_str() == "#[test]")
+}
+
 /// One module scope: its code, its items over its masked code, and each inner attribute at a
 /// line's start that stands outside every brace block.
 pub struct ScopeViews {
@@ -293,13 +304,20 @@ impl ScopeViews {
         ahead == 0 || self.braces[ahead - 1].1 == 0
     }
 
-    fn declared(&self, kind: Kind, name: &str) -> Vec<&str> {
+    /// The attribute lines of each `kind` item named `name` that the scope declares directly
+    /// and outside every brace block, with whether one of its direct attributes is the whole
+    /// `#[test]`.
+    fn declared(&self, kind: Kind, name: &str) -> Vec<(&str, bool)> {
         let whole = 0..self.items.masked().len();
         self.items
             .direct_matches(&whole, kind, name, false)
             .into_iter()
             .filter(|item| self.outside_blocks(item.span().start))
-            .map(|item| &self.code[item.attributes()])
+            .map(|item| {
+                let lines = item.attributes();
+                let test = marked(&self.items.masked()[lines.clone()]);
+                (&self.code[lines], test)
+            })
             .collect()
     }
 }
@@ -379,7 +397,10 @@ impl<'a> LaneRoot<'a> {
     /// holds there. The way is the inner attributes of each scope from the root down and the
     /// attribute lines of one declaration of each name, so a name declared twice counts where
     /// either declaration's attributes hold. A declaration stands directly in its scope and
-    /// outside every brace block.
+    /// outside every brace block. The function a test id names counts where one and the same
+    /// declaration holds on `arch` and carries the attribute `#[test]`, whole and direct: a
+    /// function with no such attribute is no test, and the attribute on another declaration
+    /// of the name, one that does not hold on `arch`, marks none that does.
     ///
     /// # Errors
     ///
@@ -416,8 +437,9 @@ impl<'a> LaneRoot<'a> {
                 ));
             }
             let mut any = false;
-            for attributes in declared {
-                any = attributes_hold(attributes, arch)? || any;
+            for (attributes, test) in declared {
+                let held = attributes_hold(attributes, arch)?;
+                any = held && (kind == Kind::Mod || test) || any;
             }
             if !any {
                 return Ok(false);

@@ -619,3 +619,47 @@ fn a_module_file_with_a_lone_carriage_return_is_refused_and_lists_no_test() {
         (clean.clone(), clean)
     );
 }
+
+const LEAVES: &str = "\
+mod tests {
+    fn plain() {}
+    #[cfg(target_arch = \"x86_64\")]
+    fn twice() {}
+    #[cfg(target_arch = \"aarch64\")]
+    #[test]
+    fn twice() {}
+    #[doc = \"
+    #[test]
+    \"]
+    fn quoted() {}
+    #[allow(clippy::all, reason = \"[x]\")]
+    #[test]
+    fn marked() {}
+}
+";
+
+/// libtest lists a function that carries `#[test]`. The function a test id names counts for an
+/// architecture where one and the same declaration holds there and carries the attribute, whole
+/// and direct: a function with no attribute, one whose only marker stands in a literal, and a
+/// declaration that holds beside a marked one that does not are no test. A module's name counts
+/// where a declaration holds, as before.
+#[test]
+fn a_function_leaf_counts_where_the_declaration_that_holds_carries_the_test_attribute() {
+    let scratch = Scratch::new("lane-leaves");
+    let source = scratch.0.join("lib.rs");
+    let root = LaneRoot::new(LEAVES, &scratch.0, &source);
+    let compiled = [
+        ("tests::plain", false, (false, false)),
+        ("tests::twice", false, (false, true)),
+        ("tests::quoted", false, (false, false)),
+        ("tests::marked", false, (true, true)),
+        ("tests", true, (true, true)),
+    ];
+    for (test, module, expected) in compiled {
+        let answer = both(|arch| root.lane_compiles(test, arch, module));
+        assert_eq!(answer, expected, "{test}");
+    }
+    let listed = both(|arch| root.lane_listing(&["tests::twice", "tests::marked"], &[], &[], arch));
+    assert_eq!(listed.0, ["tests::marked"]);
+    assert_eq!(listed.1, ["tests::twice", "tests::marked"]);
+}
