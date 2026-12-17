@@ -3,14 +3,11 @@
 //! and the lane's compiled test listings. Each crate, target, module and test name stays inside
 //! the directory it is joined to.
 
-use std::collections::{BTreeSet, HashMap};
+use std::collections::HashMap;
 use std::ffi::OsStr;
 use std::fs;
 use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
-use std::sync::LazyLock;
-
-use regex::Regex;
 
 use super::evidence::read_committed;
 use super::fault::Fault;
@@ -18,19 +15,12 @@ use super::lane::{Arch, LaneRoot};
 use super::rooting::{Rooting, names_library, rooting};
 use super::shared::{READ_LIMIT, spelled};
 use super::values::listed;
-use crate::classes::{WORD, compiled, is_word};
+use crate::classes::is_word;
 use crate::control_text::{module_scopes, placed_root, spliced};
 use crate::json::Value;
 use crate::ownership;
 use crate::python;
 use crate::text::{LONE_RETURN, Text, lone_return, newlines, text};
-
-/// `TREE_TARGET` captures the name from matching `name` and `path` lines in any manifest table.
-static TREE_TARGET: LazyLock<Regex> = LazyLock::new(|| {
-    compiled(&format!(
-        r#"(?m)^name = "({WORD}+)"\npath = "src/{WORD}+\.rs"$"#
-    ))
-});
 
 /// `component` requires a name for a single directory entry.
 ///
@@ -92,27 +82,6 @@ fn root_text(path: &Path) -> Result<String, Fault> {
         }
         None => Ok(newlines(text)),
     }
-}
-
-/// `tree_targets` collects names from `crates/<crate>/Cargo.toml` wherever a matching `name`
-/// line directly precedes a `path` line for `src/<word>.rs`. It is a query of the manifest's
-/// text that takes such lines from any table; the readers take a target's root from
-/// [`rooting`], which reads the target's own table.
-///
-/// # Errors
-///
-/// `tree_targets` propagates manifest read faults and returns a `ValueError` if `krate` is
-/// empty, equals `.` or `..`, or contains `/` or NUL.
-pub fn tree_targets(top: &Path, krate: &str) -> Result<BTreeSet<String>, Fault> {
-    let manifest = top
-        .join("crates")
-        .join(component(krate, "crate")?)
-        .join("Cargo.toml");
-    let text = source_text(&manifest)?;
-    Ok(TREE_TARGET
-        .captures_iter(&text)
-        .map(|found| found[1].to_owned())
-        .collect())
 }
 
 /// `LibtestRoot` uses `directory` for module resolution and `listed` for the source name in

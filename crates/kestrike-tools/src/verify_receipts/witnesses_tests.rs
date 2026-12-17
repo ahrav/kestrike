@@ -7,7 +7,7 @@ use std::path::Path;
 
 use super::fault::Fault;
 use super::lane::Arch;
-use super::witnesses::{compiled_ignores, libtest_root, tree_targets, witness_sources};
+use super::witnesses::{compiled_ignores, libtest_root, witness_sources};
 use crate::paths::tests::Scratch;
 use crate::selector::parse_listing;
 use crate::text::Text;
@@ -48,8 +48,8 @@ name = \"demo_crate\"
 ";
 
 #[test]
-fn the_tree_targets_are_the_name_and_path_lines_of_any_table() {
-    let scratch = Scratch::new("witness-targets");
+fn a_libtest_target_roots_in_the_library_or_under_tests() {
+    let scratch = Scratch::new("witness-roots");
     let top = &scratch.0;
     written(
         top,
@@ -59,34 +59,6 @@ fn the_tree_targets_are_the_name_and_path_lines_of_any_table() {
                 "crates/binary/Cargo.toml",
                 b"name = \"x\"\npath = \"src/x.rs\"\n\xff",
             ),
-        ],
-    );
-    let targets = tree_targets(top, "demo-crate").unwrap();
-    let names: Vec<&str> = targets.iter().map(String::as_str).collect();
-    assert_eq!(names, ["demo", "tool", "unit"]);
-    for name in ["", ".", "..", "../demo-crate", "demo-crate/", "a\0b"] {
-        let fault = tree_targets(top, name).unwrap_err();
-        assert_eq!(fault.class(), "ValueError", "{name:?}");
-        assert!(told(&fault).1.ends_with(" names no entry of its directory"));
-    }
-    assert_eq!(
-        tree_targets(top, "absent").unwrap_err().class(),
-        "FileNotFoundError"
-    );
-    assert_eq!(
-        tree_targets(top, "binary").unwrap_err().class(),
-        "UnicodeDecodeError"
-    );
-}
-
-#[test]
-fn a_libtest_target_roots_in_the_library_or_under_tests() {
-    let scratch = Scratch::new("witness-roots");
-    let top = &scratch.0;
-    written(
-        top,
-        &[
-            ("crates/demo-crate/Cargo.toml", MANIFEST),
             ("crates/demo-crate/src/lib.rs", b"mod a;\r\n"),
             ("crates/demo-crate/src/main.rs", b"fn main() {}\n"),
             (
@@ -108,6 +80,7 @@ fn a_libtest_target_roots_in_the_library_or_under_tests() {
     for (target, text, directory, listed) in [
         ("demo_crate", "mod a;\n", "src", "unittests src/lib.rs"),
         ("unit", "mod a;\n", "src", "src/unit.rs"),
+        ("tool", "mod a;\n", "src", "src/tool.rs"),
         (
             "service",
             "mod helper;\n#[test]\nfn runs() {}\n",
@@ -147,12 +120,19 @@ fn a_libtest_target_roots_in_the_library_or_under_tests() {
         ("demo-crate", "", "ValueError"),
         ("..", "service", "ValueError"),
         ("demo-crate", "absent", "FileNotFoundError"),
+        ("absent", "service", "FileNotFoundError"),
+        ("binary", "x", "UnicodeDecodeError"),
         ("rootless", "rootless", "IndexError"),
         ("demo-crate", "returned", "ValueError"),
         ("returned", "returned", "OSError"),
     ] {
         let fault = libtest_root(top, krate, target).err().unwrap();
         assert_eq!(fault.class(), class, "{krate} {target}: {fault}");
+    }
+    for name in ["", ".", "..", "../demo-crate", "demo-crate/", "a\0b"] {
+        let fault = libtest_root(top, name, "service").err().unwrap();
+        assert_eq!(fault.class(), "ValueError", "{name:?}");
+        assert!(told(&fault).1.ends_with(" names no entry of its directory"));
     }
     let fault = libtest_root(top, "demo-crate", "returned").err().unwrap();
     let words = fault.to_string();

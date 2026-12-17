@@ -165,7 +165,7 @@ pub use source::{SOURCE_BYTES, Source, bounded_text, crate_source};
 pub use starts::{Ended, Limit, REJUDGE, SLACK, Starts, Variable};
 pub use unheld::{LANE_SCRIPT, case_lines, mount_cases, passed_once, repeated, stands_once};
 pub use views::{Views, rust_views};
-pub use witnesses::{LibtestRoot, compiled_ignores, libtest_root, tree_targets, witness_sources};
+pub use witnesses::{LibtestRoot, compiled_ignores, libtest_root, witness_sources};
 pub use workspace::{GATE, Job, bound_bytes, contract_passed, raw_gaps, structure_gaps};
 pub use world_rules::rule_texts;
 
