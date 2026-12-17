@@ -13,7 +13,7 @@ use super::declarations::PATH;
 use super::{ExpectedPanic, Reader};
 use crate::paths::tests::Scratch;
 use crate::rust_text;
-use crate::rust_tokens::shebang_end;
+use crate::rust_tokens::{interpreted, shebang_end};
 
 /// A checkout that holds each of `files`, a path of plain names below `crates` and its text.
 ///
@@ -653,7 +653,8 @@ fn lone_return(bytes: &[u8]) -> Option<usize> {
     (0..bytes.len()).find(|&at| bytes[at] == b'\r' && bytes.get(at + 1) != Some(&b'\n'))
 }
 
-/// The path of each `#[path]` attribute of `source` that the reader follows: each match of its
+/// The path of each `#[path]` attribute that `source` spells in its code, which can be more than
+/// the walk follows, as a second one of a module: each match of the walk's
 /// own pattern that starts at a `#` of the code, outside every comment and literal. The pattern
 /// is tried at each such `#`, so a match that opens in a comment or a literal takes no part of
 /// an attribute behind it.
@@ -676,7 +677,9 @@ fn path_overrides(source: &str) -> Vec<&str> {
 /// names below the scanned one, names a file of the extension `rs` below the scanned directory
 /// by its names alone, which is a file the scan reads. The reader joins such a path to the
 /// directory of the source or to one below it, so a path that stays below from the source's own
-/// directory stays below from either. A path that holds a backslash names no such file: the
+/// directory stays below from either; below an inline module whose own `#[path]` names a
+/// directory the reader joins it elsewhere, which this test does not judge. A path that holds a
+/// backslash names no such file, in a raw literal as well: the
 /// compiler decodes an escape of the literal where the reader takes the path as it is spelled,
 /// so the two can open two files.
 fn stays_below(depth: usize, path: &str) -> bool {
@@ -728,7 +731,7 @@ fn unread_sources(directory: &Path) -> (usize, Vec<String>) {
                     && below.parent().is_some_and(|source| source.ends_with("src"))
                     && (below.ends_with("lib.rs") || below.ends_with("main.rs"));
                 let line = shebang_end(&text);
-                if text[..line].contains('#') {
+                if interpreted(&text) {
                     if !root {
                         held.push(format!("{shown}: an interpreter line"));
                     } else if rust_text::code(&text)[line..] != rust_text::code(&text[line..]) {
@@ -783,8 +786,10 @@ fn no_rust_source_of_the_workspace_s_crates_holds_a_lone_carriage_return() {
 /// opens with an interpreter line is named where it is no root of a crate, also one that bears
 /// a root's name in a directory `src` deeper below the crate; an inner attribute at
 /// a file's head is no such line. The root of a crate is named where its interpreter line opens
-/// a comment that runs on below it, and a root with a line that opens none is not. A link to a
-/// directory is named and not entered, and a link to a file is read as the file.
+/// a comment that runs on below it, and a root with a line that opens none is not. A path that
+/// opens with `./` is judged as the path behind it. A link to a
+/// directory is named and not entered, and a link to a file is read as the file by the link's
+/// own name, also where the file it leads to is no Rust source by its name.
 #[test]
 fn a_source_the_read_rests_on_the_absence_of_is_named_with_its_file() {
     let top = Scratch::new("unread-sources");
@@ -795,6 +800,8 @@ fn a_source_the_read_rests_on_the_absence_of_is_named_with_its_file() {
                      #[path = \"../../../outside.rs\"]\nmod outside;\n\
                      #[path = \"/rooted.rs\"]\nmod rooted;\n\
                      #[path = \"notes.txt\"]\nmod notes;\n\
+                     #[path = \"./near.rs\"]\nmod near;\n\
+                     #[path = \"./../../../far.rs\"]\nmod far;\n\
                      #[path = \".rs\"]\nmod unnamed;\n\
                      #[path = \"c\\x61ses.rs\"]\nmod cases;\n\
                      // #[path = \"\n#[path = \"]c\\x61ses.rs\"]\nmod behind;\n\
@@ -821,14 +828,15 @@ fn a_source_the_read_rests_on_the_absence_of_is_named_with_its_file() {
     )
     .unwrap();
     std::os::unix::fs::symlink(top.0.join("k"), top.0.join("linked")).unwrap();
-    std::os::unix::fs::symlink(source.join("last.rs"), source.join("again.rs")).unwrap();
+    std::os::unix::fs::symlink(source.join("notes.txt"), source.join("again.rs")).unwrap();
     let held = [
         "j/src/main.rs: an interpreter line that opens a comment or a literal",
-        "k/src/again.rs: byte 9",
+        "k/src/again.rs: byte 6",
         "k/src/last.rs: byte 9",
         "k/src/lib.rs: byte 9",
         "k/src/nested/src/main.rs: an interpreter line",
         "k/src/overrides.rs: #[path = \"../../../outside.rs\"]",
+        "k/src/overrides.rs: #[path = \"./../../../far.rs\"]",
         "k/src/overrides.rs: #[path = \".rs\"]",
         "k/src/overrides.rs: #[path = \"/rooted.rs\"]",
         "k/src/overrides.rs: #[path = \"]c\\\\x61ses.rs\"]",

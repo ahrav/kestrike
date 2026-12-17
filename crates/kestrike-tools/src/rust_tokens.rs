@@ -729,6 +729,12 @@ pub(crate) fn shebang_end(text: &str) -> usize {
     }
 }
 
+/// Whether `text`, a file's source, opens with an interpreter line, which the compiler discards:
+/// whether what [`shebang_end`] passes over holds more than a byte order mark.
+pub(crate) fn interpreted(text: &str) -> bool {
+    text[..shebang_end(text)].contains('#')
+}
+
 /// `proc-macro2` parses the text `view` returns. `lifetimes` and `continued` replace single ASCII
 /// bytes with ASCII bytes, so the copy keeps the byte length and character boundaries of `text`, and
 /// a span of the copy names the same range of `text`. Both functions preserve line feeds, so a line

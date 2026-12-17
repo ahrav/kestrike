@@ -376,7 +376,9 @@ impl<'a> Catalog<'a> {
     /// `control_text` returns the text of a control's test: a TLC or Quint runner case's
     /// declared outcome, or the reader's item of the one `fn` the test's module path reaches in
     /// `krate`, `*` for any crate: its run of one-line attributes, its header and the text
-    /// through its first block, which is the body where the signature holds no block. A
+    /// through the close of the first `{` behind the header. That block is the body where the
+    /// function has one and its signature holds no block; for a declaration with no body it is
+    /// a later item's. A
     /// control's violation is judged against that
     /// text where its test names no expected panic text, and [`unmet`] states the judgment of a
     /// test that names one. An unmatched name yields an

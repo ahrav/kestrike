@@ -1,7 +1,9 @@
 //! [`expected_panic`] reads what the attributes of one `fn` say of the panic its test expects.
 //!
 //! The read takes every attribute from the scope's own text and expands no macro, so it does not
-//! see a `should_panic` that only an expansion adds. It reaches the attributes of the reader's
+//! see a `should_panic` that only an expansion adds, and it reads a written one that an
+//! expansion takes away: its answer is of the source as written. It reaches the attributes of
+//! the reader's
 //! item and those directly above the item's first line, and the inner attributes at the head of
 //! the function's body, which opens at the first `{` behind the header that stands outside the
 //! brackets of the signature and behind no macro's name. Among those, a `should_panic` in a form
@@ -42,7 +44,7 @@ use super::items::attribute_run;
 use crate::classes::compiled;
 use crate::production_text::closing;
 use crate::rust_text::{self, Lexeme};
-use crate::rust_tokens::{is_white, shebang_end};
+use crate::rust_tokens::{interpreted, is_white, shebang_end};
 
 /// What the attributes of a test's `fn` say of the text its panic must hold.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -104,9 +106,7 @@ pub(super) fn expected_panic(source: &str, code: &str, item: Range<usize>) -> Ex
     // run blank, as the end of a comment, and the attributes are read there from the header up.
     let header = item.start + attribute_run(&code[item.clone()]);
     let line = shebang_end(source);
-    let behind = source[..line]
-        .contains('#')
-        .then(|| " ".repeat(line) + &rust_text::code(&source[line..]));
+    let behind = interpreted(source).then(|| " ".repeat(line) + &rust_text::code(&source[line..]));
     let read = behind.as_deref().unwrap_or(code);
     if behind.is_some() && read[header..item.end] != code[header..item.end] {
         return ExpectedPanic::Unreadable;
@@ -266,7 +266,9 @@ fn pair(bytes: &[u8], at: usize) -> Option<usize> {
 /// `kani::should_panic` or `kani::r#should_panic`, names another attribute, and so does a longer
 /// identifier that holds the word. The word counts at every place of the attribute, since an
 /// attribute inside `cfg_attr` is one of its arguments: so it also counts as an argument of
-/// another attribute, as in `cfg(not(should_panic))`, which the read then calls unreadable.
+/// another attribute, as in `cfg(not(should_panic))`, which the read then calls unreadable. The
+/// test is of the word's edges in the masked text, where a literal's quoted span is blank and
+/// its suffix is not: the word as the suffix of a literal counts as well.
 fn names(code: &str) -> bool {
     code.match_indices(SHOULD_PANIC).any(|(at, word)| {
         let head = &code[..at];
