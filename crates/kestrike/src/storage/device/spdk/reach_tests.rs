@@ -3219,6 +3219,22 @@ struct Overdue {
 const T0: u64 = 7_000_000_000;
 const BOUND: u64 = crate::storage::gate_fixture::BOOTSTRAP_COMMAND_BOUND_NS;
 
+fn native_driver<'l>(
+    setup: &'l Setup,
+    registration: &mut ArenaRegistration<'_>,
+) -> (SpdkDisk<'l, Scripted>, u32) {
+    let mut disk = attach(setup, &setup.lock, registration).unwrap();
+    disk.enable_reservations(registration).unwrap();
+    let entries = SCRIPT.with_borrow(|script| {
+        script
+            .allocated
+            .expect("premise: the attach allocated the qpair")
+            .0
+    });
+    ready_reads(512);
+    (disk, super::limits::completion_cap(entries))
+}
+
 fn overdue_probe<R>(
     bdf: &str,
     body: impl FnOnce(
@@ -3234,21 +3250,12 @@ fn overdue_probe<R>(
     let _gated = crate::storage::volume::gated();
     let (env, arena) = (Environment::detached(), gate_arena());
     let mut registration = registration_tests::ready(&env, &arena);
-    let mut disk = attach(&setup, &setup.lock, &mut registration).unwrap();
-    disk.enable_reservations(&registration).unwrap();
+    let (mut disk, cap) = native_driver(&setup, &mut registration);
     let geometry = disk.geometry();
     disk.set_facts(crate::storage::volume_fixture::facts_for(
         geometry.capacity,
         geometry.max_transfer,
     ));
-    let entries = SCRIPT.with_borrow(|script| {
-        script
-            .allocated
-            .expect("premise: the attach allocated the qpair")
-            .0
-    });
-    let cap = super::limits::completion_cap(entries);
-    ready_reads(512);
     let storage = crate::storage::owner_fixture::hardware_storage_on(512 << 10, 3 * 16384, 64);
     let authority = ServingAuthority::fixture_pair_under(
         crate::storage::gate_fixture::limits(),
@@ -3312,19 +3319,7 @@ fn overdue_probe<R>(
             metadata_done,
         },
     );
-    SCRIPT.with_borrow_mut(|script| script.registers.clear());
-    let mut attempts = 0;
-    let (_, Recording(disk)) = loop {
-        match volume.release_driver() {
-            Ok(released) => break released,
-            Err(back) if attempts < 8 => {
-                attempts += 1;
-                volume = back.0;
-            }
-            Err(back) => panic!("the closed volume proves no stop: {:?}", back.1),
-        }
-    };
-    finish(disk, registration);
+    finish(closed(volume), registration);
     seen
 }
 
@@ -3456,6 +3451,331 @@ fn an_overdue_bootstrap_read_behind_a_native_poll_that_spends_its_budget_stays_o
         );
         assert!(!storage.is_closed(), "the open is not held");
     });
+}
+
+const WARM_OBJECTS: u8 = 4;
+const REMOVED: u8 = 2;
+
+/// Tenure A's sealed checkpoint contains [`WARM_OBJECTS`] objects. The suffix removes object [`REMOVED`].
+fn sealed_tenure() -> (
+    crate::storage::device::sim::Media,
+    crate::storage::store::sim::Shared,
+) {
+    use crate::storage::IO_UNIT;
+    use crate::storage::warm_sim::{
+        append_suffix_as, block_unit, object_key, removal_of, shard_store, tenure_a_with,
+    };
+    let held = crate::storage::volume_fixture::OneBlock::hold(BlockWrite::Sealed);
+    let a = tenure_a_with(WARM_OBJECTS, |n| {
+        [&object_key(n)[..4], &[n; 40][..]].concat()
+    });
+    drop(held);
+    let records = shard_store(a.named, false);
+    let entry = (a.entries.iter())
+        .find(|entry| entry.key == object_key(REMOVED))
+        .expect("premise: the checkpoint holds the removed object");
+    let appended = append_suffix_as(
+        &records,
+        (0, BlockWrite::Sealed),
+        &[removal_of(entry)],
+        false,
+    );
+    assert!(
+        appended.unreserved.is_none(),
+        "premise: the suffix reserves"
+    );
+    for (lsn, bytes) in &appended.blocks {
+        let at = block_unit(*lsn) as usize * IO_UNIT;
+        a.media.borrow_mut()[at..at + IO_UNIT].copy_from_slice(bytes);
+    }
+    (a.media, records)
+}
+
+/// The native fake returns zeros for unmapped sectors.
+fn copy_into_fake(media: &crate::storage::device::sim::Media) {
+    SCRIPT.with_borrow_mut(|script| {
+        let sector = script
+            .facts
+            .as_ref()
+            .expect("premise: the attach read its namespace facts")
+            .sector_size;
+        script.medium = true;
+        let media = media.borrow();
+        let sectors = media.chunks_exact(sector as usize).enumerate();
+        for (lba, bytes) in sectors.filter(|(_, bytes)| bytes.iter().any(|byte| *byte != 0)) {
+            let lba = u64::try_from(lba).expect("a sector index fits u64");
+            script.media.insert(lba, bytes.to_vec());
+        }
+    });
+}
+
+fn root_reads() -> Vec<u64> {
+    let root = crate::failover::records::ROOT_UNITS * crate::storage::IO_UNIT as u64;
+    READS.with_borrow(|reads| {
+        (reads.iter())
+            .map(|read| read.1)
+            .filter(|start| *start < root)
+            .collect()
+    })
+}
+
+fn closed<'l>(mut volume: Cold<'_, '_, 'l>) -> SpdkDisk<'l, Scripted> {
+    SCRIPT.with_borrow_mut(|script| script.registers.clear());
+    let mut attempts = 0;
+    loop {
+        match volume.release_driver() {
+            Ok((_, Recording(disk))) => return disk,
+            Err(back) if attempts < 8 => {
+                attempts += 1;
+                volume = back.0;
+            }
+            Err(back) => panic!("the closed volume proves no stop: {:?}", back.1),
+        }
+    }
+}
+
+/// `body` runs with a sealed warm attempt on the native fake. The attempt submitted its slot read at `T0`, the native
+/// layer owes that read's success, and elapsed time since `T0` exceeds the bound. `warm_overdue` returns `body`'s
+/// result and whether the shard record and the cold fallback keep the checkpoint.
+fn warm_overdue<R>(
+    bdf: &str,
+    body: impl FnOnce(
+        &crate::storage::Storage<crate::storage::test_platform::TestPlatform>,
+        &mut Cold<'_, '_, '_>,
+        Overdue,
+    ) -> R,
+) -> (R, bool) {
+    use crate::storage::portable::scripted::ScriptedClock;
+    use crate::storage::warm_sim::{block_unit, carrying, inline, layout, storage};
+    use crate::storage::{IO_UNIT, MetadataOutcome, Readiness, ServingAuthority, Volume};
+    let (media, records) = sealed_tenure();
+    let record = crate::failover::restart::tests::shard_now(&records);
+    let setup = recorded_attach(1, Live::Recorded, bdf);
+    let _assumed = assume_supplies(DeviceKind::Nvme);
+    let _gated = crate::storage::volume::gated();
+    let env = Environment::detached();
+    let arena = crate::storage::volume_fixture::pools_maintained(
+        crate::storage::test_platform::TestPlatform::heap(4096),
+        (4, crate::storage::volume_fixture::BUFFER),
+        (9, crate::storage::volume_fixture::BUFFER),
+        (1, 4096),
+        2,
+    );
+    let mut registration = registration_tests::ready(&env, &arena);
+    let (disk, cap) = native_driver(&setup, &mut registration);
+    assert_eq!(
+        (
+            disk.acceptance().verdicts()[1],
+            disk.attach_facts().map(|facts| facts.block_write)
+        ),
+        (
+            SupplyVerdict::Accepted(Mechanism::Sealed),
+            Some(BlockWrite::Sealed)
+        ),
+        "premise: the nvme record's attach hands the volume the sealed verdict"
+    );
+    copy_into_fake(&media);
+    let storage = storage(1);
+    let authority = ServingAuthority::fixture_pair_under(
+        crate::storage::gate_fixture::limits(),
+        crate::storage::session_at(3, 4),
+        admitted().pair(),
+    );
+    let source = crate::storage::volume::WarmSource::new(
+        &record,
+        layout(),
+        authority.session(),
+        &crate::storage::volume_fixture::fenced(&[]),
+    )
+    .expect("premise: the record names the checkpoint");
+    let mut volume = Volume::attach(
+        &storage,
+        &arena,
+        Recording(disk),
+        ScriptedClock::trusted(),
+        carrying(authority, source),
+        8,
+        crate::storage::volume_fixture::TICK,
+        &mut crate::storage::EngineBudget::new(1 << 25),
+    )
+    .map_err(|(error, _)| error)
+    .expect("attach");
+    let seen = inline(|| {
+        let mut out = Vec::with_capacity(16);
+        for _ in 0..32 {
+            let _ = volume.poll_storage(0, &mut out);
+            out.clear();
+        }
+        crate::host::renewal::read_naming(&mut volume);
+        storage.platform.ticks(&[Some(T0)]);
+        READS.with_borrow_mut(Vec::clear);
+        let root = crate::failover::records::ROOT_UNITS * IO_UNIT as u64;
+        let slot = |start: u64| start >= root && start < u64::from(block_unit(0)) * IO_UNIT as u64;
+        let mut held = None;
+        for _ in 0..512 {
+            held = READS
+                .with_borrow(|reads| reads.last().copied())
+                .filter(|read| slot(read.1));
+            if held.is_some() {
+                break;
+            }
+            let _ = volume.poll_storage(0, &mut out);
+            out.clear();
+        }
+        let (token, _) = held.expect("premise: the warm attempt submits its slot read");
+        assert_eq!(
+            root_reads(),
+            [0, IO_UNIT as u64],
+            "premise: the gate's two root probes precede the slot read"
+        );
+        assert_eq!(
+            (
+                SCRIPT.with_borrow(|script| script.queued.len()),
+                volume.metadata_outcome(),
+                volume.readiness()
+            ),
+            (1, MetadataOutcome::Bootstrapping, Readiness::Loading),
+            "premise: the native layer owes the slot read's callback alone and the attempt loads"
+        );
+        let metadata_done = volume.report().metadata_done;
+        storage.platform.ticks(&[Some(T0 + BOUND + 1)]);
+        drop(out);
+        body(
+            &storage,
+            &mut volume,
+            Overdue {
+                token,
+                cap,
+                metadata_done,
+            },
+        )
+    });
+    let kept = crate::failover::restart::tests::shard_now(&records) == record
+        && !crate::storage::volume::fallback_drops(&volume, &record);
+    finish(closed(volume), registration);
+    (seen, kept)
+}
+
+#[test]
+fn an_overdue_slot_read_behind_a_native_poll_that_spends_its_budget_waits_and_the_sealed_attempt_opens_warm()
+ {
+    use crate::storage::{IO_UNIT, MetadataOutcome, Readiness};
+    let ((), kept) = warm_overdue("0000:5d:16.2", |storage, volume, probe| {
+        SCRIPT.with_borrow_mut(|script| script.spend.push_back(probe.cap));
+        let spent = ticked(volume);
+        let (native, returned) = spent.native;
+        assert!(
+            native > 0,
+            "premise: the native poll ran with a positive limit"
+        );
+        assert_eq!(
+            returned,
+            i32::try_from(native.min(probe.cap)).unwrap(),
+            "premise: the native poll returned its effective budget min({native}, {})",
+            probe.cap
+        );
+        assert_eq!(
+            (
+                spent.pick.limit > 0,
+                spent.delivered,
+                spent.stale,
+                spent.word,
+                spent.flag
+            ),
+            (true, 0, 0, false, false),
+            "the tick's poll report: a positive limit, nothing delivered, nothing stale, the word false, and the tick's flag false: {spent:?}"
+        );
+        assert_eq!(
+            (spent.pick.staged, spent.pick.certified, spent.pick.accepted),
+            (0, 0, 1),
+            "no terminal is staged and the slot read is outstanding"
+        );
+        assert_eq!(
+            (
+                volume.metadata_outcome(),
+                volume.readiness(),
+                storage.is_closed()
+            ),
+            (MetadataOutcome::Bootstrapping, Readiness::Loading, false),
+            "the overdue slot read behind the spent poll does not end the open held"
+        );
+        let applied = ticked(volume);
+        assert_eq!(
+            (applied.pick.tokens.clone(), applied.delivered, applied.flag),
+            (vec![probe.token], 1, false),
+            "the next pick delivers the slot read's own token: {applied:?}"
+        );
+        assert_eq!(
+            volume.report().metadata_done,
+            probe.metadata_done + 1,
+            "the owner applies the slot read's terminal"
+        );
+        let mut out = Vec::with_capacity(16);
+        for _ in 0..512 {
+            if !volume.readiness().initializing() {
+                break;
+            }
+            let _ = volume.poll_storage(0, &mut out);
+            out.clear();
+        }
+        assert_eq!(
+            (volume.metadata_outcome(), storage.is_closed()),
+            (MetadataOutcome::Open, false),
+            "the sealed warm attempt opens"
+        );
+        let warm = volume.recovery_report().warm;
+        assert_eq!(
+            (
+                warm.cold_root,
+                warm.failed_units,
+                warm.unread_units,
+                warm.suffix_missed,
+                warm.suffix_unread
+            ),
+            (false, 0, 0, 0, 0),
+            "the attempt verifies the slot and the suffix whole: {warm:?}"
+        );
+        assert_eq!(
+            warm.installed,
+            u64::from(WARM_OBJECTS - 1),
+            "the load installs the checkpoint's objects but the one the suffix removes: {warm:?}"
+        );
+        assert_eq!(
+            root_reads(),
+            [0, IO_UNIT as u64],
+            "the attempt reads the root area with the gate's two probes alone"
+        );
+    });
+    assert!(
+        kept,
+        "the shard record keeps its checkpoint named and the cold fallback's verdict over the opened volume is no drop"
+    );
+    let (held, _) = warm_overdue("0000:5d:16.3", |storage, volume, _| {
+        SCRIPT.with_borrow_mut(|script| script.finished.push_back(0));
+        let proved = ticked(volume);
+        (
+            (
+                proved.native.1,
+                proved.delivered,
+                proved.stale,
+                proved.word,
+                proved.flag,
+            ),
+            (
+                volume.metadata_outcome(),
+                volume.readiness(),
+                storage.is_closed(),
+            ),
+        )
+    });
+    assert_eq!(
+        held,
+        (
+            (0, 0, 0, true, true),
+            (MetadataOutcome::Bootstrapping, Readiness::Withheld, true)
+        ),
+        "premise: the arrangement stamps its slot read at T0, so a poll below its budget that proves the queue empty at the same clock reading ends the open held"
+    );
 }
 
 #[test]

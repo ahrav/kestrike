@@ -55,6 +55,8 @@ pub use authority::{
 #[cfg(test)]
 mod bootstrap_deadline_tests;
 #[cfg(test)]
+pub(crate) use bootstrap_deadline_tests::fallback_drops;
+#[cfg(test)]
 mod bootstrap_tests;
 pub(crate) mod checkpoint;
 mod clock;

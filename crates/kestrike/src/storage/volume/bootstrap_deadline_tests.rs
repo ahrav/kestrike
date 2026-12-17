@@ -333,8 +333,8 @@ fn warm_on<R>(
     )
 }
 
-fn fallback_drops(
-    volume: &Successor<'_, '_>,
+pub(crate) fn fallback_drops<D: Disk>(
+    volume: &Tested<'_, '_, D>,
     record: &crate::failover::records::ShardRecord,
 ) -> bool {
     use crate::host::fallback::{Account, Verdict, decide, identity};
