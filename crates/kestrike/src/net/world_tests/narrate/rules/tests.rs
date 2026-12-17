@@ -1112,6 +1112,17 @@ fn a_block_import_named_for_a_module_helper_fails_the_scan() {
 }
 
 #[test]
+fn a_renamed_rule_shaped_block_import_can_leave_a_call_on_the_module_helper() {
+    let source = "#[allow(non_snake_case)]\nfn SEND(rule: &'static str) { Failure::Violation(0, rule); }\nmod provider { pub type Other = u32; }\npub fn run() {\nSEND(\"kept\");\n{\nuse crate::provider::Other as SEND;\nSEND(\"hidden\");\n}\n}";
+    let report = ast_scan(source);
+    assert_eq!(report.rules, [String::from("kept")].into(), "{report:?}");
+    assert_eq!(
+        report.failures,
+        ["fixture.rs:8:1: an import can rebind SEND"]
+    );
+}
+
+#[test]
 fn a_binding_after_a_conditional_block_helper_keeps_its_refusal() {
     let helper = "mod other { pub fn send(_: &'static str) {} }\npub fn run() {\n#[cfg(unix)] fn send(rule: &'static str) { Failure::Violation(0, rule); }";
     for (binding, place) in [

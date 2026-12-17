@@ -2616,10 +2616,7 @@ impl Index {
             None => {
                 // A renamed import can bind its alias in the type namespace
                 // alone, where a call of the name reaches the module's
-                // helper, so a callable spelling stays undetermined.
-                if renamed && rule_name(&bound) {
-                    return self.unavailable(ident);
-                }
+                // helper, so an alias of any spelling stays undetermined.
                 // With no outer binding, a plain import masks only rule names.
                 if !renamed && !rule_name(&bound) {
                     return;
