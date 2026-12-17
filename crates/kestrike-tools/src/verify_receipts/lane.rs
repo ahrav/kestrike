@@ -325,8 +325,9 @@ impl ScopeViews {
     }
 }
 
-/// [`LaneRoot::lane_witness`] attempts at most `WITNESS_SCOPES` scope lookups, counting the
-/// starting module.
+/// [`LaneRoot::lane_witness`] enqueues at most `WITNESS_SCOPES` module paths, counting the
+/// starting module: it attempts at most that many scope lookups, and its frontier never holds
+/// more paths than that.
 pub const WITNESS_SCOPES: usize = 1 << 16;
 
 type Read = Result<Rc<ScopeViews>, Fault>;
@@ -612,29 +613,40 @@ impl<'a> LaneRoot<'a> {
     /// # Errors
     ///
     /// A scope read can return a fault other than [`no_scope`]. The search also returns a fault
-    /// when it dequeues path number [`WITNESS_SCOPES`] + 1, counting `module` first. The search
+    /// where a scope declares the module that would be path number [`WITNESS_SCOPES`] + 1 of
+    /// the search, counting `module` first: a path is charged where it is enqueued, ahead of
+    /// any test of the scope that declares it. The search
     /// propagates a [`no_scope`] fault when `lane_compiles` returns it for a candidate.
     pub fn lane_witness(&self, module: &str, arch: Arch) -> Result<Option<String>, Fault> {
         self.witness_within(module, arch, WITNESS_SCOPES)
     }
 
-    /// [`LaneRoot::lane_witness`] with `scopes` as its bound on scope lookups.
+    /// How many scope lookups this root holds an answer for: the cases count them.
+    #[cfg(test)]
+    pub(super) fn lookups(&self) -> usize {
+        self.scopes.borrow().len()
+    }
+
+    /// [`LaneRoot::lane_witness`] with `scopes` as its bound on the paths it enqueues.
     pub(super) fn witness_within(
         &self,
         module: &str,
         arch: Arch,
         scopes: usize,
     ) -> Result<Option<String>, Fault> {
+        let over = || {
+            Fault::new(
+                "Crash",
+                format!("the module {module} holds more than {scopes} module scopes"),
+            )
+        };
+        if scopes == 0 {
+            return Err(over());
+        }
         let mut pending = vec![module.to_owned()];
         let mut next = 0;
         while let Some(path) = pending.get(next).cloned() {
             next += 1;
-            if next > scopes {
-                return Err(Fault::new(
-                    "Crash",
-                    format!("the module {module} holds more than {scopes} module scopes"),
-                ));
-            }
             let names: Vec<&str> = path.split("::").collect();
             let scope = match self.scope_views(&names, arch) {
                 Err(fault) if no_scope(&fault) || unweighed(&fault) => continue,
@@ -643,6 +655,10 @@ impl<'a> LaneRoot<'a> {
             for (kind, name, found) in scope.items.listed_index() {
                 let test = format!("{path}::{name}");
                 if kind == Kind::Mod {
+                    // The path is charged ahead of the push, so the frontier stays in the bound.
+                    if pending.len() >= scopes {
+                        return Err(over());
+                    }
                     pending.push(test);
                     continue;
                 }

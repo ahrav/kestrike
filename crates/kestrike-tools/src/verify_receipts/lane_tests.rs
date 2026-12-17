@@ -524,9 +524,22 @@ fn a_module_tree_that_includes_itself_ends_at_a_bound() {
         told(&fault),
         ("Crash", "the module fork holds more than 7 module scopes")
     );
+    // Each scope of the fork declares two modules. A path is charged where it is enqueued, so
+    // the search stops at the scope whose module would be the eighth path: it has read four
+    // scopes and holds seven paths, where a charge at the dequeue reads seven and holds fifteen.
+    let forked = LaneRoot::new("mod fork;\n", &scratch.0, &source);
+    assert!(forked.witness_within("fork", Arch::X86_64, 7).is_err());
+    assert_eq!(forked.lookups(), 4);
     let nested = LaneRoot::new("mod a {\nmod b {\nmod c {}\n}\n}\n", &scratch.0, &source);
     assert_eq!(nested.witness_within("a", Arch::X86_64, 4).unwrap(), None);
     assert!(nested.witness_within("a", Arch::X86_64, 3).is_err());
+    // A chain whose paths number the bound is searched whole and in its order: the test of
+    // its last scope is the witness, and one path fewer in the bound is the fault.
+    let chain = "mod x {\nmod y {\n#[test]\nfn last() {}\n}\n}\n";
+    let chained = LaneRoot::new(chain, &scratch.0, &source);
+    let witness = chained.witness_within("x", Arch::X86_64, 2).unwrap();
+    assert_eq!(witness.as_deref(), Some("x::y::last"));
+    assert!(chained.witness_within("x", Arch::X86_64, 1).is_err());
 }
 
 /// The case prints one line and returns where `PATH` holds no `rustc`.
