@@ -728,8 +728,8 @@ fn the_walk_refuses_each_entry_that_could_hold_an_unread_source_and_passes_over_
 
     use crate::paths::tests::Scratch;
 
-    let scratch = Scratch::within(crate::scratch_support::scratch_root(), "start-recorder");
-    let scratch = &scratch.0;
+    let made = Scratch::within(crate::scratch_support::scratch_root(), "start-recorder");
+    let scratch = &made.0;
     let src = scratch.join("src");
     fs::create_dir_all(src.join("tools")).expect("the tree is made");
     fs::write(src.join("tools/recorder.rs"), RECORDER).expect("the recorder is written");
@@ -825,8 +825,16 @@ fn the_walk_refuses_each_entry_that_could_hold_an_unread_source_and_passes_over_
         sources(scratch),
         Err("src: the source directory is a link or no directory".to_owned())
     );
-    // The case leaves a tree that removes whole: the helper's drop ignores a failed removal.
-    fs::remove_dir_all(scratch).expect("the scratch is removed");
+    // The helper's drop ignores a failed removal, so the case looks for the name behind the drop:
+    // the tree it leaves, with a link in the source directory's place, removes whole.
+    let root = scratch.clone();
+    drop(made);
+    let left = fs::symlink_metadata(&root).map_err(|error| error.kind());
+    assert_eq!(
+        left.err(),
+        Some(std::io::ErrorKind::NotFound),
+        "the scratch is removed"
+    );
 }
 
 #[cfg(target_os = "linux")]
