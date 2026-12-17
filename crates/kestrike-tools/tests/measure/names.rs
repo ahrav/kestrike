@@ -6,6 +6,8 @@ use std::ops::Range;
 
 use kestrike_tools::rust_tokens::{Bracket, Entry, Kind};
 
+use super::above;
+
 pub(crate) const USE_ROOTS: [&str; 4] = ["std", "self", "super", "crate"];
 
 #[rustfmt::skip]
@@ -29,7 +31,7 @@ const TYPES: [&str; 6] = ["struct", "enum", "union", "trait", "type", "mod"];
 pub(crate) type Bound = (Vec<String>, Vec<Range<usize>>, Vec<(String, Range<usize>)>);
 
 #[rustfmt::skip]
-pub(crate) fn bound(text: &str, entries: &[Entry]) -> Result<Bound, String> {
+pub(crate) fn bound(text: &str, entries: &[Entry], called: &[&str]) -> Result<Bound, String> {
     let word = |index: usize| match entries.get(index).map(Entry::kind) {
         Some(Kind::Ident { .. } | Kind::Punct) => text[entries[index].range()].trim_start_matches("r#"),
         _ => "",
@@ -37,8 +39,15 @@ pub(crate) fn bound(text: &str, entries: &[Entry]) -> Result<Bound, String> {
     let ident = |index: usize| matches!(entries.get(index).map(Entry::kind), Some(Kind::Ident { .. }));
     let before = |index: usize| index.checked_sub(1).map_or("", word);
     let top = |at: usize| entries[at].group().is_none();
+    let tops = above::top_level(entries);
+    let ends = |at: usize| word(at) == ";" || matches!(entries[at].kind(), Kind::Group { bracket: Bracket::Brace, .. });
+    let conditional = |at: usize| above::inside(entries, at).iter().any(|entry| above::spelled(text, entry) == "cfg");
+    let gated = |at: usize| {
+        let ahead = &tops[..tops.partition_point(|top| *top < at)];
+        ahead.iter().rev().take_while(|prior| !ends(**prior)).any(|prior| conditional(*prior))
+    };
     let mut names: Vec<String> = (0..entries.len())
-        .filter(|&at| TYPES.contains(&word(at)) && ident(at) && ident(at + 1) && top(at))
+        .filter(|&at| TYPES.contains(&word(at)) && ident(at) && ident(at + 1) && top(at) && !gated(at))
         .map(|at| word(at + 1).to_owned())
         .collect();
     let declared = names.len();
@@ -74,10 +83,15 @@ pub(crate) fn bound(text: &str, entries: &[Entry]) -> Result<Bound, String> {
             .find(|&end| word(end) == ";" && entries[end].group() == entry.group())
             .ok_or(format!("line {}: the use ends at no semicolon", entry.line()))?;
         uses.push(at..end);
+        let counted = top(at) && !gated(at);
+        let mut first = "";
         for leaf in at + 1..end {
             let line = entries[leaf].line();
             if word(leaf) == "*" {
                 return Err(format!("line {line} imports a glob"));
+            }
+            if word(leaf) == "::" && matches!(before(leaf), "use" | "," | "") {
+                first = "";
             }
             if !ident(leaf) || word(leaf) == "as" {
                 continue;
@@ -92,15 +106,24 @@ pub(crate) fn bound(text: &str, entries: &[Entry]) -> Result<Bound, String> {
             if root && !own && !USE_ROOTS.contains(&word(leaf)) {
                 return Err(format!("line {line} names {}", word(leaf)));
             }
+            if root {
+                first = word(leaf);
+            }
             if !matches!(word(leaf + 1), "," | ";" | "") && entries[leaf + 1].group() == entries[leaf].group() {
                 continue;
             }
-            if !top(at) {
-                continue;
+            let name = match (word(leaf), entries[leaf].group().filter(|group| *group >= 2)) {
+                ("self", Some(group)) if before(group) == "::" => word(group - 2),
+                (name, _) => name,
+            };
+            if called.contains(&name) && before(leaf) == "as" {
+                return Err(format!("line {line} binds {name} as an alias"));
             }
-            match (word(leaf), entries[leaf].group().filter(|group| *group >= 2)) {
-                ("self", Some(group)) if before(group) == "::" => names.push(word(group - 2).to_owned()),
-                (name, _) => names.push(name.to_owned()),
+            if called.contains(&name) && first != "std" {
+                return Err(format!("line {line} imports {name} from outside std"));
+            }
+            if counted {
+                names.push(name.to_owned());
             }
         }
     }

@@ -7,6 +7,12 @@ license = "MIT OR Apache-2.0"
 repository = "https://github.com/ahrav/kestrike"
 publish = false
 
+# The owner binary's sources under `src/bin/kestrike-owner/` name the lab
+# cfg. This row declares the name to the compiler's cfg check and sets
+# nothing.
+[lints.rust]
+unexpected_cfgs = { level = "warn", check-cfg = ["cfg(kestrike_lab)"] }
+
 # The tests' TLS server presents a certificate that no trust anchor signs.
 # rustls is the release ureq resolves, with features ureq already enables.
 [target.'cfg(all(target_os = "linux", target_pointer_width = "64"))'.dev-dependencies]

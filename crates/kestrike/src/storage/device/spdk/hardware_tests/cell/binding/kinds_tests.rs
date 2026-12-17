@@ -3275,11 +3275,11 @@ fn a_stop_s_release_and_a_measure_s_release_are_asked_for_what_their_limit_leave
     use super::super::super::measure::{clock_us, release};
     let _quiet = spawn_quiet();
     let unbound = || panic!("a release binds nothing");
-    let asked = |steps: Vec<String>| {
+    let asked = |steps: Vec<String>, release: &str| {
         let [step] = steps.as_slice() else {
             panic!("one release: {steps:?}");
         };
-        let left = step.strip_prefix(&format!("release {BDF} with "));
+        let left = step.strip_prefix(&format!("{release} {BDF} with "));
         let left = left.and_then(|left| left.strip_suffix(" ms left"));
         left.and_then(|ms| ms.parse::<u64>().ok()).expect(step)
     };
@@ -3304,10 +3304,10 @@ fn a_stop_s_release_and_a_measure_s_release_are_asked_for_what_their_limit_leave
     };
     let whole = Some(&handed.recorded);
     let timed: (&mut dyn FnMut() -> Option<u64>, u64) = (&mut clock, 2_000_000);
-    let settled = settled_on(&told, LOCAL_SERIAL, whole, timed, (read, unread));
+    let (settled, _) = settled_on(&told, LOCAL_SERIAL, whole, timed, (read, unread));
     assert_eq!(settled, (LOCAL_SERIAL.to_owned(), Ok(())));
     assert_eq!(
-        asked(told.steps.take()),
+        asked(told.steps.take(), "release_under"),
         1_800,
         "the settle's limit less one reading and the node's reserve"
     );
@@ -3328,7 +3328,7 @@ fn a_stop_s_release_and_a_measure_s_release_are_asked_for_what_their_limit_leave
         released.is_err(),
         "this tree holds no block node: {released:?}"
     );
-    let left = asked(told.steps.take());
+    let left = asked(told.steps.take(), "release");
     assert!(
         (1..=LIMIT_US / 1_000 - 100).contains(&left),
         "the command's limit less the node's reserve and the time since: {left} ms"
@@ -3841,7 +3841,7 @@ fn a_hand_back_gives_its_release_a_parting_s_span_and_no_time_behind_a_stop_requ
         let steps = told.steps.take();
         assert_eq!(
             steps,
-            [format!("release_under with {left} left")],
+            [format!("release_under {BDF} with {left} left")],
             "{asked}"
         );
         let back = handed.device();
@@ -3927,7 +3927,7 @@ fn a_parting_with_no_reading_of_a_requested_stop_takes_no_time() {
         );
         let steps = told.steps.take();
         let asked_for: Vec<String> = (left.iter())
-            .map(|left| format!("release_under with {left} left"))
+            .map(|left| format!("release_under {BDF} with {left} left"))
             .collect();
         assert_eq!(steps, asked_for, "{row}");
         assert_eq!((read.get(), parted), (reads, clean), "{row}");
@@ -5059,8 +5059,11 @@ impl Owner for Unbinding<'_> {
         left: super::super::super::measure::Left<'_>,
         ahead: super::super::super::measure::Ahead<'_>,
     ) -> Result<Recorded, String> {
-        let left_ms = left.remaining().as_millis();
-        (self.steps.borrow_mut()).push(format!("release_under with {left_ms} ms left"));
+        let (at, left_ms) = (
+            whole.map_or("by serial", Recorded::bdf),
+            left.remaining().as_millis(),
+        );
+        (self.steps.borrow_mut()).push(format!("release_under {at} with {left_ms} ms left"));
         self.kind.release_within(lock, serial, whole, left, ahead)
     }
 
@@ -5133,7 +5136,7 @@ fn unrecorded_start(
         told.steps.borrow_mut().push(format!("handed {given}"));
         let mut ticks = clock();
         let settled = settled_on(&told, serial, whole, (&mut ticks, 4), (read, unread));
-        released_by(settled, &mut Vec::new())
+        released_by(settled, &mut Vec::new()).0
     };
     let release = |made: Option<&Recorded>| {
         let hand = |whole: Option<&Recorded>| handed(handed_serial(&device.serial, made), whole);
@@ -5244,8 +5247,9 @@ fn a_start_that_holds_no_record_of_its_bind_releases_nothing_and_leaves_a_replac
             let (ended, told) = child.finish_observed(limit);
             let told = told.join("\n");
             let read = |name: &str| std::fs::read_to_string(scratch.path().join(name)).ok();
-            let handed =
-                |given: &str| format!("[\"handed {given}\", \"release {at} with 0 ms left\"]");
+            let handed = |given: &str| {
+                format!("[\"handed {given}\", \"release_under {at} with 0 ms left\"]")
+            };
             let restored = if kind == "local" {
                 "true Some(\"nvme\") Some(\"(null)\\n\")"
             } else {
