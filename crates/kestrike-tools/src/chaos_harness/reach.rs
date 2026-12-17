@@ -350,10 +350,6 @@ impl Probe {
     /// command on a post-start timeout, read failure or wait failure, and returns
     /// `stopped by <class>` of the kill or the reap that fails.
     fn run(&self, words: &[&str]) -> Result<(i32, String, String), String> {
-        self.run_in(words, &self.environ)
-    }
-
-    fn run_in(&self, words: &[&str], environ: &Environ) -> Result<(i32, String, String), String> {
         let program = words[0];
         let seconds = self.deadline.as_secs();
         let cutoff = self.start.checked_add(self.deadline);
@@ -366,8 +362,8 @@ impl Probe {
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
-        environ::check(environ).map_err(|_| String::from("stopped by ValueError"))?;
-        let mut child = started(command, environ, true)
+        environ::check(&self.environ).map_err(|_| String::from("stopped by ValueError"))?;
+        let mut child = started(command, &self.environ, true)
             .map_err(|error| format!("cannot run {program}: {}", class(&error)))?;
         let (sender, receiver) = mpsc::channel();
         let streams: [Option<Box<dyn Read + Send>>; 2] = [
