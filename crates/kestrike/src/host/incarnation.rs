@@ -1047,11 +1047,13 @@ where
         // lane therefore ends behind the caller's stop.
         let unwound = Exit::Rerun(Rerun::Unwound);
         unstarted = Some(client);
-        let started = contain(|| lane(&mut unstarted));
+        // The caller's error leaves the boundary as its kind alone, so the error drops inside it: a payload
+        // whose drop unwinds ends the tenure as a start that unwound does.
+        let started = contain(|| lane(&mut unstarted).map_err(|error| error.kind()));
         let mut left = || unstarted.take().map_or(Kept::Lost, Kept::Client);
         let built = match started {
             Err(_) => Err((unwound, left())),
-            Ok(Err(error)) => Err((Exit::Fault(format!("lane {:?}", error.kind())), left())),
+            Ok(Err(kind)) => Err((Exit::Fault(format!("lane {kind:?}")), left())),
             Ok(Ok(lane)) => match contain(&mut now_us) {
                 Err(_) => Err((unwound, Kept::Lane(Box::new(lane)))),
                 Ok(_) if lane.outstanding() != 0 => {

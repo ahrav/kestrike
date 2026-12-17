@@ -148,10 +148,30 @@ enum Start {
     Fails,
     /// Unwinds with the client left in its place.
     Unwinds,
+    /// Fails with the client left in its place, by an error whose drop unwinds.
+    Bursts,
     /// Takes the client, drops it with the lane it started, and fails.
     Drops,
     /// Starts, and hands over a lane with a job outstanding.
     Busy,
+}
+
+/// The payload of the start's error under [`Start::Bursts`]: its drop unwinds.
+#[derive(Debug)]
+struct Bursting;
+
+impl std::fmt::Display for Bursting {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("a start's error whose drop unwinds")
+    }
+}
+
+impl std::error::Error for Bursting {}
+
+impl Drop for Bursting {
+    fn drop(&mut self) {
+        panic!("the drop of the start's error unwinds");
+    }
 }
 
 type Reading = Box<dyn FnMut(u32, &SimControl, &AtomicBool)>;
@@ -503,6 +523,7 @@ fn incarnation(world: &World, link: &Link, drive: Drive<'_>) -> Ran {
             Start::Starts => Ok(inline()),
             Start::Fails => Err(std::io::Error::from(std::io::ErrorKind::WouldBlock)),
             Start::Unwinds => panic!("the lane's start unwinds"),
+            Start::Bursts => Err(std::io::Error::other(Bursting)),
             Start::Drops => {
                 drop(inline());
                 Err(std::io::Error::from(std::io::ErrorKind::WouldBlock))
@@ -2422,16 +2443,19 @@ fn a_builder_of_the_duties_that_unwinds_leaves_its_started_lane_to_end_behind_th
     assert_eq!(seen, kept);
 }
 
-/// STOP-BEFORE-WAIT behind a lane that does not start: a start that fails, and a start that unwinds, each with
-/// the client still in the place the incarnation gave it, leaves the client there. The caller's stop takes the
-/// driver while the client lives, by the count of the flag its log holds, read inside the stop; no lane ends;
-/// and the client returns in the result.
+/// STOP-BEFORE-WAIT behind a lane that does not start: a start that fails, a start that unwinds, and a start
+/// that fails by an error whose drop unwinds, each with the client still in the place the incarnation gave it,
+/// leaves the client there. The error of a failed start drops inside the start's unwind boundary, so the third
+/// start ends as the second does and reaches the teardown and the stop. The caller's stop takes the driver while
+/// the client lives, by the count of the flag its log holds, read inside the stop; no lane ends; and the client
+/// returns in the result.
 #[test]
 fn a_lane_that_does_not_start_leaves_the_client_to_return_behind_the_stop() {
     let fault = Exit::Fault("lane WouldBlock".to_owned());
     let starts = [
         (Start::Fails, fault),
         (Start::Unwinds, Exit::Rerun(Rerun::Unwound)),
+        (Start::Bursts, Exit::Rerun(Rerun::Unwound)),
     ];
     // For each start: the exit; the custody the stop took, the stop's result and the count of the log's flag at
     // the stop; the caller's closures, in order; and whether the client returned.
