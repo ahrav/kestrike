@@ -1134,7 +1134,7 @@ pub(super) fn device_number(text: &str) -> Option<(u32, u32)> {
 
 /// The serial EBS reports for `volume`: `vol-0123` and `vol0123` both name
 /// the controller whose serial reads `vol0123`.
-pub(crate) fn serial_of(volume: &str) -> Option<String> {
+pub fn serial_of(volume: &str) -> Option<String> {
     let digits = volume
         .strip_prefix("vol-")
         .or_else(|| volume.strip_prefix("vol"))?;

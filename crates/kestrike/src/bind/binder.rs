@@ -357,6 +357,9 @@ impl Trusted {
             Err(_) => return Err(refused(PathFault::Unread)),
         }
         let meta = held.metadata().map_err(|_| refused(PathFault::Unread))?;
+        if meta.uid() == self.overflow {
+            return Err(refused(PathFault::Unmapped(meta.uid())));
+        }
         if !self.admits(meta.uid()) {
             return Err(refused(PathFault::Owner(meta.uid())));
         }
@@ -384,6 +387,9 @@ pub enum PathFault {
     /// Carries the entry's UID. The walk rejects the overflow UID and
     /// otherwise accepts UID 0 or the configured owner UID.
     Owner(u32),
+    /// `Unmapped` carries the overflow UID, which the kernel uses to
+    /// represent owners outside the caller's UID mapping.
+    Unmapped(u32),
     /// The permission bits of an entry that grants its group or others write
     /// permission.
     Writable(u32),
@@ -391,7 +397,8 @@ pub enum PathFault {
     /// directory or a link's target, or passed more links than the kernel
     /// follows.
     Unresolved,
-    /// The entry lies at or below `/proc` or a `proc` mount.
+    /// The hosted client's walk reports `Proc` for entries at or below
+    /// `/proc` or a `proc` mount.
     Proc,
 }
 
@@ -432,10 +439,6 @@ impl StateDirRefusal {
         Self { path, fault }
     }
 
-    fn error(path: PathBuf, fault: StateDirFault, kind: io::ErrorKind) -> io::Error {
-        io::Error::new(kind, Self::new(path, fault))
-    }
-
     /// Returns the refusal when `error` directly wraps a `StateDirRefusal`.
     pub fn of(error: &io::Error) -> Option<&Self> {
         error.get_ref()?.downcast_ref()
@@ -464,6 +467,16 @@ impl fmt::Display for StateDirRefusal {
 }
 
 impl std::error::Error for StateDirRefusal {}
+
+impl From<StateDirRefusal> for io::Error {
+    fn from(refusal: StateDirRefusal) -> Self {
+        let kind = match &refusal.fault {
+            StateDirFault::Untrusted(_) => io::ErrorKind::PermissionDenied,
+            StateDirFault::Create(error) => error.kind(),
+        };
+        io::Error::new(kind, refusal)
+    }
+}
 
 #[cfg(test)]
 thread_local! {
@@ -562,22 +575,25 @@ fn canonical_where(
 /// # Errors
 ///
 /// `prepare_state_dir` propagates errors from `Trusted::read(owner)` before
-/// creating any directory. If `canonical_where` returns an error,
-/// `prepare_state_dir` returns `PermissionDenied` with a message naming the
-/// failing component. `prepare_state_dir` propagates unhandled directory
-/// creation errors.
-/// The message states the owner, write bits and file system type that the
-/// rule requires of the failing component.
+/// creating any directory. Every other error carries a [`StateDirRefusal`],
+/// which identifies the refused path. A failed path check returns a
+/// `PermissionDenied` error with the [`PathFault`] of that check; a failed
+/// directory creation returns an error of the creation error's kind that
+/// holds the creation error.
+/// For a failed path check, the message states the rule's owner, write-bit
+/// and file system type requirements for the failing component.
 pub fn prepare_state_dir(state_dir: &Path, owner: u32) -> io::Result<()> {
     use std::os::unix::fs::DirBuilderExt;
     let trusted = Trusted::read(owner)?;
     let shared = |refused: Untrusted| {
         let fault = StateDirFault::Untrusted(refused.fault);
-        StateDirRefusal::error(refused.path, fault, io::ErrorKind::PermissionDenied)
+        io::Error::from(StateDirRefusal::new(refused.path, fault))
     };
     let unmade = |path: &Path, error: io::Error| {
-        let kind = error.kind();
-        StateDirRefusal::error(path.to_owned(), StateDirFault::Create(error), kind)
+        io::Error::from(StateDirRefusal::new(
+            path.to_owned(),
+            StateDirFault::Create(error),
+        ))
     };
     let private = |path: &Path| trusted.canonical(path).map(drop).map_err(shared);
     let levels: Vec<&Path> = state_dir

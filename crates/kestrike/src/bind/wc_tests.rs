@@ -7,7 +7,8 @@ use std::os::unix::fs::PermissionsExt;
 use super::fixture::{CONFIG, ENI_BDF, Fixture, RELEASE, SRCVERSION};
 use super::host::CHUNK;
 use super::wc::{
-    Declares, KernelMismatch, MappingEvidence, ModuleLine, WcError, WcManifest, WcModule, sha256,
+    Declares, KernelFault, ManifestStep, MappingEvidence, ModuleLine, WcError, WcManifest,
+    WcModule, sha256,
 };
 
 /// The approved kernel and module pass; each mismatch is refused: another
@@ -27,7 +28,7 @@ fn only_the_approved_modules_pass() {
     };
     assert_eq!(
         fixture.host.check_wc(&other),
-        Err(WcError::Kernel(KernelMismatch::Release {
+        Err(WcError::Kernel(KernelFault::Release {
             running: RELEASE.into(),
             approved: "6.1.0-other".into(),
         }))
@@ -38,7 +39,7 @@ fn only_the_approved_modules_pass() {
     };
     assert_eq!(
         fixture.host.check_wc(&config),
-        Err(WcError::Kernel(KernelMismatch::Digest {
+        Err(WcError::Kernel(KernelFault::Digest {
             release: RELEASE.into(),
             computed: manifest.config_sha256.clone(),
             approved: "00".repeat(32),
@@ -147,7 +148,7 @@ fn only_a_manifest_root_alone_can_write_is_read() {
     assert_eq!(
         WcManifest::read(&fixture.root.join("absent")),
         Err(WcError::ManifestFile {
-            step: "open",
+            step: ManifestStep::Open,
             kind: io::ErrorKind::NotFound,
         })
     );
@@ -156,7 +157,7 @@ fn only_a_manifest_root_alone_can_write_is_read() {
     assert_eq!(
         WcManifest::read(&link),
         Err(WcError::ManifestFile {
-            step: "open",
+            step: ManifestStep::Open,
             kind: io::Error::from_raw_os_error(libc::ELOOP).kind(),
         })
     );
@@ -348,7 +349,7 @@ fn errors_keep_their_order_across_threads() {
         Err(WcError::Loaded("vfio_pci_core".into()))
     );
     bad.kernel = "6.1.0-other".into();
-    let other = KernelMismatch::Release {
+    let other = KernelFault::Release {
         running: RELEASE.into(),
         approved: bad.kernel.clone(),
     };
@@ -360,7 +361,7 @@ fn errors_keep_their_order_across_threads() {
         Err(WcError::Module("vfio".into()))
     );
     fs::remove_file(fixture.root.join(format!("boot/config-{RELEASE}"))).unwrap();
-    let unread = KernelMismatch::ConfigUnread {
+    let unread = KernelFault::ConfigUnread {
         release: RELEASE.into(),
         approved: manifest.config_sha256.clone(),
     };
@@ -369,7 +370,7 @@ fn errors_keep_their_order_across_threads() {
         Err(WcError::Kernel(unread))
     );
     fs::remove_file(fixture.root.join("proc/sys/kernel/osrelease")).unwrap();
-    let unread = KernelMismatch::ReleaseUnread {
+    let unread = KernelFault::ReleaseUnread {
         approved: manifest.kernel.clone(),
     };
     assert_eq!(
@@ -934,7 +935,7 @@ fn a_kernel_release_a_mount_covers_does_not_pass_the_manifest() {
         Ok(()),
         "premise: the release as the kernel shows it"
     );
-    let unread = Err(WcError::Kernel(KernelMismatch::ReleaseUnread {
+    let unread = Err(WcError::Kernel(KernelFault::ReleaseUnread {
         approved: RELEASE.into(),
     }));
     assert_eq!(

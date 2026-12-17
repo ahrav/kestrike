@@ -9004,6 +9004,12 @@ fn a_manifest_is_read_once_with_the_digest_of_its_bytes_and_a_missing_one_is_ref
     std::fs::write(&path, "kernel=6.1.0-wc\n").unwrap();
     let malformed = Manifest::read(&path, owner).unwrap_err();
     assert!(malformed.starts_with("Manifest("), "{malformed}");
+    let repeated = format!("{text}{}", text.lines().last().unwrap());
+    std::fs::write(&path, repeated).unwrap();
+    assert_eq!(
+        Manifest::read(&path, owner),
+        Err("Manifest(\"module\")".to_owned())
+    );
     let link = scratch.path().join("link");
     symlink(&path, &link).unwrap();
     assert!(Manifest::read(&link, owner).is_err());

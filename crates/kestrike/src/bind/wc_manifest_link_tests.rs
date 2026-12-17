@@ -18,7 +18,7 @@ use std::fs;
 use std::os::unix::fs::{MetadataExt, PermissionsExt, symlink};
 
 use super::fixture::Fixture;
-use super::wc::{WcError, WcManifest};
+use super::wc::{ManifestStep, WcError, WcManifest};
 
 /// What `WcManifest::read` answered for one manifest file under each of its names, with the premises
 /// the answers rest on, read while the fixture's tree existed.
@@ -101,7 +101,7 @@ fn answers_at(mode: u32) -> Answers {
 /// The refusal of a path whose final component is a symbolic link.
 fn refused_as_a_link() -> Result<WcManifest, WcError> {
     Err(WcError::ManifestFile {
-        step: "open",
+        step: ManifestStep::Open,
         kind: std::io::Error::from_raw_os_error(libc::ELOOP).kind(),
     })
 }

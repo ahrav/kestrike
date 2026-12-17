@@ -24,7 +24,7 @@ use super::kind::{DeviceKind, DeviceRequest};
 use super::lock::{DeviceLock, OwnerLock};
 use super::mappings::{MAPPINGS_BYTES, Mappings, MappingsError};
 use super::record_step::{RecordStep, SCRIPT, Script};
-use super::wc::{KernelMismatch, WcError};
+use super::wc::{KernelFault, ManifestStep, ModuleLine, WcError};
 
 pub(super) const ALLOWLISTED: VfioPosture = VfioPosture {
     allow_no_iommu: true,
@@ -463,7 +463,7 @@ fn contradictory_postures_groups_used_devices_and_unreadable_state_refuse_before
             |e| {
                 matches!(
                     e,
-                    BindError::Wc(WcError::Kernel(KernelMismatch::ReleaseUnread { .. }))
+                    BindError::Wc(WcError::Kernel(KernelFault::ReleaseUnread { .. }))
                 )
             },
         ),
@@ -3142,6 +3142,90 @@ fn private_scratch(name: &str) -> super::fixture::ReplayScratch {
 /// The controls' overflow user ID. `chown` treats `u32::MAX`, `(uid_t)-1`, as a request to keep a file's owner.
 const UNBORNE: u32 = u32::MAX;
 
+fn nfs(_: std::os::fd::BorrowedFd<'_>) -> io::Result<super::local_fs::Magic> {
+    Ok(0x6969)
+}
+
+fn unreadable_type(_: std::os::fd::BorrowedFd<'_>) -> io::Result<super::local_fs::Magic> {
+    Err(io::Error::from_raw_os_error(libc::EIO))
+}
+
+#[test]
+fn a_refused_state_directory_carries_its_path_and_the_check_it_failed() {
+    use super::binder::{PathFault, StateDirFault, StateDirRefusal};
+    use std::os::unix::fs::PermissionsExt;
+    let scratch = private_scratch("refusal");
+    let root = scratch.path();
+    let owner = euid();
+    let refused = |state: &Path, owner: u32| {
+        let error = prepare_state_dir(state, owner).unwrap_err();
+        let refusal = StateDirRefusal::of(&error).expect("the error carries its refusal");
+        let fault = match refusal.fault() {
+            StateDirFault::Untrusted(fault) => Ok(*fault),
+            StateDirFault::Create(made) => Err(made.kind()),
+        };
+        (error.kind(), refusal.path().to_owned(), fault)
+    };
+    let shared = root.join("shared");
+    fs::create_dir(&shared).unwrap();
+    fs::set_permissions(&shared, fs::Permissions::from_mode(0o777)).unwrap();
+    let denied = io::ErrorKind::PermissionDenied;
+    assert_eq!(
+        refused(&shared.join("state"), owner),
+        (denied, shared.clone(), Ok(PathFault::Writable(0o777)))
+    );
+    let state = root.join("state");
+    fs::create_dir(&state).unwrap();
+    fs::set_permissions(&state, fs::Permissions::from_mode(0o700)).unwrap();
+    if owner != 0 {
+        let other = owner.wrapping_add(1);
+        assert_eq!(
+            refused(&state, other),
+            (denied, state.clone(), Ok(PathFault::Owner(owner)))
+        );
+    }
+    {
+        let _overflow = StandInOverflow::holding(root, &format!("{owner}\n"));
+        let carried = carrier(&state, owner).to_owned();
+        assert_eq!(
+            refused(&state, owner),
+            (denied, carried, Ok(PathFault::Unmapped(owner)))
+        );
+    }
+    for (reader, fault) in [
+        (nfs as super::binder::TypeReader, PathFault::Remote),
+        (unreadable_type, PathFault::Unread),
+    ] {
+        super::binder::STAND_IN_TYPE.set(Some(reader));
+        let answer = refused(&state, owner);
+        super::binder::STAND_IN_TYPE.set(None);
+        assert_eq!(answer, (denied, state.clone(), Ok(fault)));
+    }
+    let (one, two) = (root.join("one"), root.join("two"));
+    symlink(&two, &one).unwrap();
+    symlink(&one, &two).unwrap();
+    assert_eq!(
+        refused(&one.join("state"), owner),
+        (denied, one.clone(), Ok(PathFault::Unresolved))
+    );
+    let file = root.join("file");
+    fs::write(&file, b"").unwrap();
+    fs::set_permissions(&file, fs::Permissions::from_mode(0o600)).unwrap();
+    let exists = io::ErrorKind::AlreadyExists;
+    assert_eq!(refused(&file, owner), (exists, file.clone(), Err(exists)));
+    let below = file.join("state");
+    let not_a_directory = io::ErrorKind::NotADirectory;
+    assert_eq!(
+        refused(&below, owner),
+        (not_a_directory, below.clone(), Err(not_a_directory))
+    );
+    let shown = prepare_state_dir(&file, owner).unwrap_err().to_string();
+    assert_eq!(
+        shown,
+        io::Error::from_raw_os_error(libc::EEXIST).to_string()
+    );
+}
+
 /// When the overflow UID equals the effective UID or 0, the three path-returning checks report the nearest path entry
 /// with that UID, starting at the directory. `prepare_state_dir` returns `PermissionDenied` naming that entry. With
 /// [`UNBORNE`] as the ID, all four admit the directory.
@@ -3504,7 +3588,7 @@ fn release_refuses_a_running_kernel_the_record_does_not_approve() {
             |f| fs::remove_file(f.root.join(format!("boot/config-{RELEASE}"))).unwrap(),
             |_| {},
             |digest| {
-                WcError::Kernel(KernelMismatch::ConfigUnread {
+                WcError::Kernel(KernelFault::ConfigUnread {
                     release: RELEASE.into(),
                     approved: digest.into(),
                 })
@@ -3527,7 +3611,7 @@ fn release_refuses_a_running_kernel_the_record_does_not_approve() {
             |f| f.file("proc/sys/kernel/osrelease", "6.1.0-other\n"),
             |f| f.file("proc/sys/kernel/osrelease", &format!("{RELEASE}\n")),
             |_| {
-                WcError::Kernel(KernelMismatch::Release {
+                WcError::Kernel(KernelFault::Release {
                     running: "6.1.0-other".into(),
                     approved: RELEASE.into(),
                 })
@@ -3537,7 +3621,7 @@ fn release_refuses_a_running_kernel_the_record_does_not_approve() {
             |f| f.file(&format!("boot/config-{RELEASE}"), "CONFIG_IOMMUFD=y\n"),
             |_| {},
             |digest| {
-                WcError::Kernel(KernelMismatch::Digest {
+                WcError::Kernel(KernelFault::Digest {
                     release: RELEASE.into(),
                     computed: super::wc::sha256(b"CONFIG_IOMMUFD=y\n"),
                     approved: digest.into(),
@@ -6399,7 +6483,7 @@ fn each_refusal_prints_its_first_line_from_its_name() {
         driver: Some("nvme".to_owned()),
         driver_override: None,
     };
-    let kernel = KernelMismatch::Release {
+    let kernel = KernelFault::Release {
         running: "6.1.0-other".to_owned(),
         approved: RELEASE.to_owned(),
     };
@@ -6469,6 +6553,34 @@ fn each_refusal_prints_its_first_line_from_its_name() {
         (
             BindError::VfioGroup("node"),
             "VfioGroup(\"node\")".to_owned(),
+        ),
+        (BindError::Wc(WcError::Mapping), "Wc(Mapping)".to_owned()),
+        (
+            BindError::Wc(WcError::Unverifiable),
+            "Wc(Unverifiable)".to_owned(),
+        ),
+        (
+            BindError::Wc(WcError::Module("vfio".to_owned())),
+            "Wc(Module(\"vfio\"))".to_owned(),
+        ),
+        (
+            BindError::Wc(WcError::Interface("iommu")),
+            "Wc(Interface(\"iommu\"))".to_owned(),
+        ),
+        (
+            BindError::Wc(WcError::Manifest("owner")),
+            "Wc(Manifest(\"owner\"))".to_owned(),
+        ),
+        (
+            BindError::Wc(WcError::ManifestFile {
+                step: ManifestStep::Read,
+                kind: io::ErrorKind::InvalidData,
+            }),
+            "Wc(Manifest(\"file\"))".to_owned(),
+        ),
+        (
+            BindError::Wc(WcError::ManifestModule(ModuleLine::Equals)),
+            "Wc(Manifest(\"module\"))".to_owned(),
         ),
     ];
     for (error, line) in cases {
