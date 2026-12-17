@@ -12,9 +12,11 @@
 //! - ROW-BEHIND-ACK: the stream of `fill` and the refills of `reuse` append a ledger row only behind the owner's
 //!   acknowledgment under the open record's session.
 //! - NO-RESULT: where the judged start stands behind no interrupted start and was given no instant, `check`
-//!   reads the reuse record of every start of the cycle up to it and, where the listing of those records reads
-//!   and none of them names a hit with other bytes, passes the standing check's lines through and reads no
-//!   standing report; a listing that fails is a refusal of the judgment there as it is behind an interruption.
+//!   reads the reuse record of every start of the cycle up to it and, where the listing of those records and
+//!   each of them reads and none of them names a hit with other bytes, passes the standing check's lines through
+//!   and reads no standing report; a listing that fails is a refusal of the judgment there as it is behind an
+//!   interruption, and so is a record of them that cannot be read, or that is no record of its kind, where no
+//!   other record proves such a hit.
 //!   A reuse record names such a hit only where it is its start's own: behind an interrupted start as that
 //!   start's records admit it, and behind none, in the pattern's own tenure and behind a clean stop, as the
 //!   record that `reuse` writes there, which names no earlier start and no range. A cycle is
@@ -1567,31 +1569,60 @@ fn unbound(ledger: &Ledger, opens: &[(u64, u64)]) -> Option<String> {
 /// start stands behind no interrupted start, in the pattern's own tenure and behind a clean stop, the record is
 /// its own where it is the one that [`reusing`] writes there: it names no earlier start and no range, and its
 /// counts are those [`written`] holds. A hit with other bytes in a record of either kind stands for the `check`
-/// of its start and of every later start of the cycle. A reuse record that is refused, one of a start behind no
-/// interrupted start that names an earlier start or a range, and one whose interrupted start's records are
-/// refused name no hit: none of them is admitted.
+/// of its start and of every later start of the cycle.
+///
+/// Each listed record reads as one of three: a proven hit, no hit, or evidence that was not read. A record names
+/// no hit where it was read and names no key with other bytes, whatever start it stands behind, and where it
+/// names such a key and is not admitted: a record of a start behind no interrupted start that names an earlier
+/// start or a range or holds counts that no `reuse` writes, and a record that [`admitted`] refuses. The evidence
+/// is unread where the record's read fails, where its bytes are no reuse record of its start, where the listing
+/// named it and its read does not find it, and, for a record that names a key with other bytes, where the lookup
+/// of the start it stands behind fails, the failed read and the refused record of that start alike: the readers
+/// return each failure as text, so a read that failed is not told from bytes that were read and refused, and
+/// both leave unread what the record may prove. `changed` reads every listed record, by rising ordinal, for a
+/// proven hit.
 ///
 /// # Errors
 ///
-/// `changed` returns the failure of the listing of the reuse records.
+/// `changed` returns the failure of the listing of the reuse records and, where no record proves a hit, the
+/// error of the first record whose evidence was not read: a record that may name a hit is then not passed over
+/// as one that names none.
 fn changed(dir: &Path, base: &Base, last: u64) -> Result<bool, String> {
     let unlisted = |error: std::io::Error| format!("the reuse records: {:?}", error.kind());
     let mut recoveries = ordinals(dir, "reuse").map_err(unlisted)?;
     recoveries.retain(|recovery| *recovery <= last);
-    let met = |recovery: &u64| -> Option<bool> {
-        let reused: Reused = recorded(dir, "reuse", *recovery, base).ok()??;
-        let Some(interrupted) = Interrupted::read(dir, base, *recovery).ok()? else {
+    recoveries.sort_unstable();
+    recoveries.dedup();
+    // `Ok(true)` is a proven hit and `Ok(false)` no hit; an `Err` is evidence that was not read.
+    let met = |recovery: u64| -> Result<bool, String> {
+        let reused: Option<Reused> = recorded(dir, "reuse", recovery, base)?;
+        let Some(reused) = reused else {
+            return Err(format!(
+                "{} left its name behind the listing of the reuse records",
+                record_name("reuse", recovery)
+            ));
+        };
+        if reused.other.is_empty() {
+            return Ok(false);
+        }
+        let Some(interrupted) = Interrupted::read(dir, base, recovery)? else {
             // Behind no interrupted start `reusing` writes no earlier start and no range, with a pass's counts.
             let ranged = reused.ranges > 0 || reused.covered > 0;
-            let own = reused.earlier.is_none() && !ranged && written(&reused).is_ok();
-            return Some(own && !reused.other.is_empty());
+            return Ok(reused.earlier.is_none() && !ranged && written(&reused).is_ok());
         };
-        let reused = admitted(&interrupted, Some(&reused)).ok()??;
-        Some(!reused.other.is_empty())
+        Ok(admitted(&interrupted, Some(&reused)).is_ok())
     };
-    Ok(recoveries
-        .iter()
-        .any(|recovery| met(recovery) == Some(true)))
+    let mut unread = None;
+    for recovery in recoveries {
+        match met(recovery) {
+            Ok(true) => return Ok(true),
+            Ok(false) => {}
+            Err(why) => {
+                unread.get_or_insert(why);
+            }
+        }
+    }
+    unread.map_or(Ok(false), Err)
 }
 
 /// `judged` judges the cycle behind the standing check's verdict, which `printed` holds as that check printed
@@ -1610,11 +1641,15 @@ fn changed(dir: &Path, base: &Base, last: u64) -> Result<bool, String> {
 /// fails the cycle with `check:1`: `judged` takes the standing verdict as a failure of rule 1 then, whatever
 /// that verdict reads, so the hit stands wherever a standing `check:1` stands, ahead of every rule of [`ruled`]
 /// that withholds a result and of each refusal below. A listing of the reuse records that fails is a refusal
-/// of the judgment. `judged` reads those records ahead of its `None` too: a last start that stands behind no
+/// of the judgment, and so is a record of them whose evidence [`changed`] could not read, one that cannot be
+/// read or is no record of its kind among them, where no other record proves such a hit. `judged` reads those
+/// records ahead of its `None` too: a last start that stands behind no
 /// interruption and was given no instant has no interrupted start for [`ruled`] to judge, so beside such a hit
-/// that absence is the refusal the failure stands ahead of. A listing that fails is a refusal there as well:
-/// the start keeps its `None` only where the listing read and names no hit, and the listing's error is handed
-/// on, so a hit that a record behind a failed listing names is not passed through unread.
+/// that absence is the refusal the failure stands ahead of. A listing that fails, and a record that was not
+/// read, is a refusal there as well:
+/// the start keeps its `None` only where the listing and each record read and none names a hit, and the error is
+/// handed on, so a hit that a record behind a failed listing or an unread record names is not passed through
+/// unread.
 ///
 /// A standing failure of rule 1 or of rule 2 of the judged start, as [`stood`] reads the printed `RESULT`,
 /// stands ahead of each refusal of the judgment behind the start's attribution: the refusal of an interrupted
@@ -1643,8 +1678,8 @@ fn changed(dir: &Path, base: &Base, last: u64) -> Result<bool, String> {
 /// or is not the judged start's own, as [`reported`] reads it; and, where the standing verdict is no failure of
 /// rule 1 or of rule 2 and no reuse record of the cycle names a hit with other bytes, that the last start was
 /// given an instant and stands behind no interrupted start, or the refusal of a record or the ledger, the
-/// failed listing of the reuse records among them, also for a last start that stands behind no interrupted
-/// start.
+/// failed listing of the reuse records and a reuse record whose evidence was not read among them, also for a
+/// last start that stands behind no interrupted start.
 fn judged(
     exercise: &Exercise,
     read: u64,
@@ -1673,7 +1708,8 @@ fn judged(
                 "start {last} stands behind no interrupted start, and the reuse record of a recovery of \
                  the cycle names a hit with other bytes"
             )),
-            // The listing of the reuse records failed: a hit that one of them names is not read.
+            // The reuse records could not be listed, or the evidence of one of them was not read: a hit that
+            // one of them names is not read.
             (Ok(None), Err(unlisted)) => Err(unlisted.clone()),
             (Ok(Some(armed)), _) => Err(format!(
                 "start {last} was given {} and stands behind no interrupted start",

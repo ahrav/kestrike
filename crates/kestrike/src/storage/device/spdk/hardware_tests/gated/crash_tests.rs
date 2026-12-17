@@ -3267,6 +3267,114 @@ fn a_listing_of_the_reuse_records_that_fails_is_no_result_for_a_start_behind_a_c
     );
 }
 
+/// The reuse records of a cycle read as three: a proven hit, no hit, and evidence that was not read. Start 1 is
+/// killed behind its fill, the reuse of start 2 meets other bytes at one key, start 2 stops clean, and start 3
+/// was given no instant. A record of start 2 that was read and that the admission refuses names no hit, and the
+/// standing lines pass. A listed record that leaves its name ahead of its read, one whose bytes cannot be read,
+/// and a record that names a key with other bytes while a record of its interrupted start cannot be read each
+/// leave the cycle no result. A record that proves a hit beside one that cannot be read fails the cycle.
+#[test]
+fn a_reuse_record_whose_evidence_is_not_read_is_no_result_unless_another_record_proves_a_hit() {
+    use super::instants::LISTED;
+    let given = Given::default();
+    let cycle = Cycle::new();
+    let (exercise, dir) = (&cycle.exercise, cycle.dir());
+    let arena = shape().arena(TestPlatform::heap(4096));
+    let (mut rig, _) = rig(&arena);
+    let mut doubled = Doubled::new();
+    let (_, sent, _) = tenure(&cycle, (&mut rig, &mut doubled), (1, &given), |kill| {
+        let sent = fill(exercise, &given);
+        kill.store(true, Ordering::Release);
+        sent
+    });
+    assert_eq!(
+        sent,
+        (0, String::new()),
+        "the fill behind which the kill lands"
+    );
+    let key = first_filled(exercise);
+    let fresh = shape().arena(TestPlatform::heap(4096));
+    let mut rig = rebooted(&rig, &fresh);
+    let (second, met, _) = tenure(&cycle, (&mut rig, &mut doubled), (2, &given), |_| {
+        reuse_meeting(exercise, Some(key))
+    });
+    assert_eq!(
+        (second.open, &second.stopped, met),
+        (Opened::Warm, &Stopped::Clean, 0),
+        "the recovery's reuse met other bytes at one key: {second:?}"
+    );
+    cycle.ended(2);
+    let (second, third) = (record_name("reuse", 2), record_name("reuse", 3));
+    let instant = record_name("instant", 1);
+    let latest = shape().arena(TestPlatform::heap(4096));
+    let mut rig = rebooted(&rig, &latest);
+    let (opened, checks, _) = tenure(&cycle, (&mut rig, &mut doubled), (3, &given), |_| {
+        let kept = state::read(dir, &second).unwrap();
+        let kept = kept.expect("the reuse record of start 2");
+        // The record names a range, and the record of start 1 names none: the admission refuses it.
+        let mut ranged: Reused = serde_json::from_str(kept.trim_end()).unwrap();
+        ranged.ranges = 1;
+        state::publish(dir, &second, line(&ranged).as_bytes()).unwrap();
+        let unadmitted = check_with(exercise, None, 3);
+        // The reuse record of start 3, which names no hit, leaves its name between the listing of the reuse
+        // records and its read: in the lookup of the start that start 2 stands behind, which the scan makes
+        // for the record of start 2 ahead of its read of the record of start 3.
+        let stands = reuse_meeting(exercise, None);
+        let gone = dir.join(&third);
+        let leaving = move |reader: &str| {
+            if reader == "earlier" {
+                let _ = std::fs::remove_file(&gone);
+            }
+        };
+        LISTED.with(|listed| *listed.borrow_mut() = Some(Box::new(leaving)));
+        let absent = check_with(exercise, None, 3);
+        LISTED.with(|listed| listed.borrow_mut().take());
+        // The record of start 2 holds bytes that are no text: its read fails behind a listing that reads.
+        std::fs::write(dir.join(&second), [0xff, b'\n']).unwrap();
+        let unread = check_with(exercise, None, 3);
+        // Beside it the reuse of start 3 meets other bytes, and its record is the start's own.
+        let hit = reuse_meeting(exercise, Some(key));
+        let proven = check_with(exercise, None, 3);
+        std::fs::remove_file(dir.join(&third)).unwrap();
+        // The record of start 2 as its reuse wrote it, which names the hit, and the owner's record of start 1,
+        // the start it stands behind, as bytes that are no text.
+        state::publish(dir, &second, kept.as_bytes()).unwrap();
+        std::fs::write(dir.join(&instant), [0xff, b'\n']).unwrap();
+        let unfound = check_with(exercise, None, 3);
+        (unadmitted, (stands, absent), unread, (hit, proven), unfound)
+    });
+    assert_eq!(opened.open, Opened::Warm, "{opened:?}");
+    let (unadmitted, (stands, absent), unread, (hit, proven), unfound) = checks;
+    let (exit, result, report) = unadmitted;
+    assert_eq!(
+        (exit, result["ok"].as_bool(), report.get("no_result")),
+        (0, Some(true), None),
+        "a record that was read and that the admission refuses names no hit: the standing lines pass: {report}"
+    );
+    let refused = |(exit, result, report): &(i32, Value, Value), why: &str| {
+        assert_eq!(
+            (*exit, result, result_of(report)),
+            (1, &Value::Null, &Value::Null),
+            "{why}: no RESULT: {report}"
+        );
+        let told = report["no_result"].as_str().unwrap_or_default();
+        assert!(told.contains(why), "{why}: {report}");
+    };
+    assert_eq!(stands, 0, "the reuse of start 3, which met no other bytes");
+    refused(
+        &absent,
+        "cell-reuse.3 left its name behind the listing of the reuse records",
+    );
+    refused(&unread, "cell-reuse.2: InvalidData");
+    let (exit, result, report) = proven;
+    assert_eq!(
+        (hit, exit, result["ok"].as_bool(), &result["reason_code"]),
+        (0, 0, Some(false), &json!("check:1")),
+        "a record that proves a hit fails the cycle beside one that cannot be read: {report}"
+    );
+    refused(&unfound, "cell-instant.1: InvalidData");
+}
+
 /// `reuse_meeting` runs `reuse` over a connection that answers the read of `other`, where one is named, with
 /// other bytes than the owner's, and returns its exit.
 fn reuse_meeting(exercise: &Exercise, other: Option<u64>) -> i32 {
