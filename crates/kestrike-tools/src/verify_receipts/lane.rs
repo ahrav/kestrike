@@ -50,18 +50,25 @@ impl Arch {
 }
 
 /// The options the lane's test build sets or leaves unset: the dev profile with its debug
-/// assertions, outside Miri and loom.
-pub(super) const LANE_OPTIONS: [(&str, bool); 4] = [
+/// assertions, outside Miri and loom, on a target of the Unix family.
+pub(super) const LANE_OPTIONS: [(&str, bool); 6] = [
     ("test", true),
     ("debug_assertions", true),
     ("miri", false),
     ("loom", false),
+    ("unix", true),
+    ("windows", false),
 ];
 
-/// The values of each key-value option on a 64-bit Linux host of either architecture. The
-/// tables hold `target_arch` apart, as the architecture's own name.
-pub(super) const LANE_VALUES: [(&str, &[&str]); 3] = [
+/// The values of each key-value option on a 64-bit Linux host of either architecture, whose
+/// target is `<arch>-unknown-linux-gnu`. The tables hold `target_arch` apart, as the
+/// architecture's own name.
+pub(super) const LANE_VALUES: [(&str, &[&str]); 7] = [
     ("target_os", &["linux"]),
+    ("target_family", &["unix"]),
+    ("target_env", &["gnu"]),
+    ("target_vendor", &["unknown"]),
+    ("target_endian", &["little"]),
     ("target_pointer_width", &["64"]),
     ("target_has_atomic", &["8", "16", "32", "64", "ptr"]),
 ];
@@ -396,23 +403,22 @@ impl Build {
         }
     }
 
-    /// What this build of the package `krate` holds for one option: the lane's tables, with
-    /// `miri`, `loom`, `kani`, the package's sanitizer flag of [`SANITIZED`], `test` and
-    /// `debug_assertions` as the build's mode has them, and `None` for an option the
-    /// tables declare no value for. `kani` and a package's sanitizer flag have a value under
-    /// the build of their own lane alone: every other build leaves a predicate on them
-    /// undecided, since the tables of those builds declare neither. A sanitizer flag of
-    /// another package is undecided in every build of `krate`, whose build script sets none
-    /// of it.
+    /// What this build of the package `krate` holds for one option, derived from the build's
+    /// target, its package and its mode: the lane's tables for the target, with `miri`,
+    /// `loom`, `kani`, `test` and `debug_assertions` as the build's mode has them and the
+    /// package's sanitizer flag of [`SANITIZED`] set under address sanitizer and unset in
+    /// every other build of the package. `None` for an option the tables declare no value
+    /// for, which stays undecided: a feature, a flag a command line passes, and a sanitizer
+    /// flag of another package, which no build of `krate` declares.
     fn held(self, krate: &str, name: &str, value: Option<&str>) -> Option<bool> {
         let sanitized = || {
             let own = SANITIZED.iter().find(|(_, flag)| *flag == name)?;
-            (own.0 == krate && self.mode == Mode::Asan).then_some(true)
+            (own.0 == krate).then_some(self.mode == Mode::Asan)
         };
         match value {
             None if name == "miri" => Some(self.mode == Mode::Miri),
             None if name == "loom" => Some(self.mode == Mode::Loom),
-            None if name == "kani" => (self.mode == Mode::Kani).then_some(true),
+            None if name == "kani" => Some(self.mode == Mode::Kani),
             None if SANITIZED.iter().any(|(_, flag)| *flag == name) => sanitized(),
             None if name == "test" => Some(self.mode != Mode::Kani),
             None if name == "debug_assertions" => Some(self.mode != Mode::Loom),
@@ -431,7 +437,7 @@ impl Build {
     /// holds a condition the build's tables give no answer for. Each direct attribute is
     /// weighed alone. A direct `cfg` attribute holds where its predicate does: an option the
     /// tables hold no value for leaves the predicate undecided unless the rest decides it, as
-    /// `any(miri, kani)` holds under Miri. An attribute that is no `cfg` and holds the tokens
+    /// `any(miri, feature = "wide")` holds under Miri. An attribute that is no `cfg` and holds the tokens
     /// of one, as a `cfg_attr` that applies a `cfg`, is undecided, since the reader expands
     /// none. Every other attribute gates nothing. A run with one attribute that does not hold
     /// is not compiled, whatever else it holds; otherwise one undecided attribute leaves the

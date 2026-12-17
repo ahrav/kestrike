@@ -10,7 +10,8 @@ use std::process::Stdio;
 
 use super::fault::Fault;
 use super::lane::{
-    Arch, LANE_VALUES, LaneRoot, attributes_hold, cfg_holds, lane_values, no_scope, unweighed,
+    Arch, LANE_OPTIONS, LANE_VALUES, LaneRoot, attributes_hold, cfg_holds, lane_values, no_scope,
+    unweighed,
 };
 use crate::environ::Environ;
 use crate::paths::tests::Scratch;
@@ -592,8 +593,69 @@ fn the_lane_values_are_the_ones_rustc_prints_for_each_architecture() {
             let held: BTreeSet<&str> = lane_values(key, arch).unwrap().into_iter().collect();
             assert_eq!(held, values(key), "{target}: {key}");
         }
+        // The family's two options: rustc prints the one the target sets as a bare word.
+        let bare: BTreeSet<&str> = printed.lines().filter(|line| !line.contains('=')).collect();
+        for (option, held) in LANE_OPTIONS {
+            if ["unix", "windows"].contains(&option) {
+                assert_eq!(bare.contains(option), held, "{target}: {option}");
+            }
+        }
     }
     assert!(lane_values("target_arch", Arch::X86_64).is_none());
+}
+
+/// A build's options are derived from its target, its package and its mode. Every build of
+/// the lanes is of the Unix family, the GNU environment and little-endian. `kani` is set by
+/// the `kani` lane's build and unset by every other, and a package's sanitizer flag is set by
+/// its build under address sanitizer and unset by its other builds, so the negation of an
+/// inactive flag is compiled. An option no table holds, a feature or a flag of a command
+/// line, stays undecided.
+#[test]
+fn a_build_decides_the_options_of_its_target_its_package_and_its_mode() {
+    use super::lane::{Build, Mode};
+
+    let compiles = |mode: Mode, attributes: &str| {
+        let build = Build {
+            arch: Arch::Aarch64,
+            mode,
+        };
+        build.compiles("kestrike", attributes)
+    };
+    let modes = [Mode::Plain, Mode::Miri, Mode::Loom, Mode::Kani, Mode::Asan];
+    for mode in modes {
+        for (attributes, held) in [
+            ("#![cfg(unix)]\n", true),
+            ("#[cfg(windows)]\n", false),
+            ("#[cfg(target_family = \"unix\")]\n", true),
+            ("#[cfg(target_env = \"gnu\")]\n", true),
+            ("#[cfg(target_env = \"musl\")]\n", false),
+            ("#[cfg(target_endian = \"big\")]\n", false),
+            ("#[cfg(target_vendor = \"unknown\")]\n", true),
+        ] {
+            assert_eq!(
+                compiles(mode, attributes),
+                Some(held),
+                "{mode:?} {attributes}"
+            );
+        }
+        let kani = mode == Mode::Kani;
+        assert_eq!(
+            compiles(mode, "#[cfg(not(kani))]\n"),
+            Some(!kani),
+            "{mode:?}"
+        );
+        let asan = mode == Mode::Asan;
+        let flag = "#[cfg(not(kestrike_asan))]\n";
+        assert_eq!(compiles(mode, flag), Some(!asan), "{mode:?}");
+        for unknown in [
+            "#[cfg(protocol_contract)]\n",
+            "#[cfg(feature = \"wide\")]\n",
+            "#[cfg(not(spdk_sys_asan))]\n",
+            "#[cfg(target_feature = \"lse\")]\n",
+        ] {
+            assert_eq!(compiles(mode, unknown), None, "{mode:?} {unknown}");
+        }
+    }
 }
 
 /// Rust reads on through a lone carriage return inside a line comment, so `hidden` is comment

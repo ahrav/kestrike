@@ -2127,8 +2127,8 @@ const GATES_SOURCES: [(&str, &str); 4] = [
 /// other builds stands in no build, and neither does a function under a predicate that is false
 /// by another spelling than `any()`: both are refused. A module under the lane's own options, a
 /// predicate that an option the tables hold decides beside one they do not, and a function one
-/// architecture builds are admitted. A module under an option the tables hold no value for is
-/// a fault that names the file and the attribute, and admits nothing.
+/// architecture builds are admitted. A module under `cfg(kani)`, which no build of the
+/// workspace lane sets, stands in none of them, and its test is refused.
 #[test]
 fn a_placed_test_is_credited_where_one_build_holds_its_whole_way() {
     let inventory = json::parse(GATES).unwrap();
@@ -2162,11 +2162,65 @@ fn a_placed_test_is_credited_where_one_build_holds_its_whole_way() {
     ];
     assert_eq!(found, expected);
     let records = [cites("a", &["tooled::t"], &[])];
-    let fault = judging(&GATES_SOURCES, &inventory, &records).unwrap_err();
+    assert_eq!(judged(&records), [untested("tooled::t")]);
+}
+
+/// The inventory of [`HOSTED_SOURCES`]: the integration target `history` of the crate `far`.
+const HOSTED: &str = r#"{"baseline": "b1", "loom": {}, "qualified": {}, "ordinary": {
+  "k": {"required": {"k": {"catalog": "workspace", "tests": ["m::t"]}}, "ignored": {}},
+  "far": {"required": {"history": {"tests": ["checks::held", "plain", "flagged",
+                                              "featured::t"]}},
+          "ignored": {}}}}"#;
+
+/// An integration target that opens with `cfg(unix)`, as the kernel's store-history target
+/// does, with a test behind the target's environment and endianness, a plain test, a test
+/// behind flags no build of the workspace lane sets, and a module behind a feature.
+const HOSTED_SOURCES: [(&str, &str); 4] = [
+    ("crates/k/Cargo.toml", "[package]\nname = \"k\"\n"),
+    (
+        "crates/k/src/lib.rs",
+        "mod m {\n    #[test]\n    fn t() {\n        assert!(true)\n    }\n}\n",
+    ),
+    ("crates/far/Cargo.toml", "[package]\nname = \"far\"\n"),
+    (
+        "crates/far/tests/history.rs",
+        concat!(
+            "#![cfg(unix)]\n\nmod checks {\n",
+            "    #[cfg(all(target_env = \"gnu\", target_endian = \"little\"))]\n",
+            "    #[test]\n    fn held() {\n        assert!(history())\n    }\n}\n\n",
+            "#[test]\nfn plain() {\n    assert!(plain())\n}\n\n",
+            "#[cfg(not(any(kani, windows, target_family = \"wasm\")))]\n",
+            "#[test]\nfn flagged() {\n    assert!(flagged())\n}\n\n",
+            "#[cfg(feature = \"wide\")]\nmod featured {\n    #[test]\n    fn t() {}\n}\n",
+        ),
+    ),
+];
+
+/// A build's known options are derived from its target, its package and its mode. The
+/// workspace lane's build is of the Unix family, of the GNU environment and little-endian,
+/// and sets neither `kani` nor `windows`: a test of a target that opens with `cfg(unix)`, a
+/// test behind the environment and the endianness, the plain test beside them and a test
+/// behind the negation of flags the build leaves unset are admitted with their controls. An
+/// option the tables hold no value for stays undecided: a module behind a feature is a fault
+/// that names the file and the attribute, and admits nothing.
+#[test]
+fn a_test_behind_an_option_the_build_s_target_and_mode_decide_is_weighed() {
+    let inventory = json::parse(HOSTED).unwrap();
+    let controls = [
+        control("checks::held", "assert!(history())"),
+        control("plain", "assert!(plain())"),
+        control("flagged", "assert!(flagged())"),
+    ];
+    let tests = ["m::t", "checks::held", "plain", "flagged"];
+    let records = [cites("a", &tests, &controls)];
+    let found = judged_in(&HOSTED_SOURCES, &inventory, &records);
+    assert_eq!(of_record(&found, "a"), []);
+    let records = [cites("a", &["featured::t"], &[])];
+    let fault = judging(&HOSTED_SOURCES, &inventory, &records).unwrap_err();
     let words = fault.to_string();
-    assert!(words.contains("crates/far/tests/gates.rs"), "{words}");
+    assert!(words.contains("crates/far/tests/history.rs"), "{words}");
     assert!(
-        words.contains("a condition the reader cannot weigh: #[cfg(kani)]"),
+        words.contains("a condition the reader cannot weigh: #[cfg(feature = \"wide\")]"),
         "{words}"
     );
 }

@@ -25,17 +25,24 @@ use crate::text::Text;
 const ARCHES: [&str; 2] = ["x86_64", "aarch64"];
 
 /// The cfg options the workspace lane's test build sets or leaves unset on a 64-bit Linux host of either
-/// architecture. The dev profile enables `debug_assertions`; `miri` and `loom` are false.
-const LANE_OPTIONS: [(&str, bool); 4] = [
+/// architecture. The dev profile enables `debug_assertions`; `miri` and `loom` are false; the target is
+/// of the Unix family.
+const LANE_OPTIONS: [(&str, bool); 6] = [
     ("test", true),
     ("debug_assertions", true),
     ("miri", false),
     ("loom", false),
+    ("unix", true),
+    ("windows", false),
 ];
 
-/// Both lane architectures share these key-value `cfg` settings.
-const LANE_VALUES: [(&str, &[&str]); 3] = [
+/// Both lane architectures share these key-value `cfg` settings of the target `<arch>-unknown-linux-gnu`.
+const LANE_VALUES: [(&str, &[&str]); 7] = [
     ("target_os", &["linux"]),
+    ("target_family", &["unix"]),
+    ("target_env", &["gnu"]),
+    ("target_vendor", &["unknown"]),
+    ("target_endian", &["little"]),
     ("target_pointer_width", &["64"]),
     ("target_has_atomic", &["8", "16", "32", "64", "ptr"]),
 ];
