@@ -51,8 +51,8 @@
 //! The rules on a samples file's stamps are witnesses: each names a turn or a pass that the
 //! file's own stamps show and holds one line to it. They do not decide whether a run could
 //! have written the file, and a file that passes them is read as its stamps state. The checks
-//! of a line's offsets against the workload or the tape, of the first GET's admission and of
-//! the slots and the concurrency stand beside these rules and are not among them.
+//! of a line's offsets against the tape and of the concurrency stand beside these rules and
+//! are not among them.
 
 use std::collections::BTreeSet;
 
