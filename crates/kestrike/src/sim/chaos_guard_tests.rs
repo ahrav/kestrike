@@ -487,7 +487,7 @@ pub(crate) fn closing(tokens: &[&str], open: usize) -> usize {
 /// arm's value, ends the range early, which reads test code as compiled;
 /// a test-only last parameter of a closure ends it after the closure's
 /// body.
-fn item_end(source: &str, tokens: &[&str], from: usize) -> (usize, bool) {
+pub(crate) fn item_end(source: &str, tokens: &[&str], from: usize) -> (usize, bool) {
     // Only `<` and `>` tokens are asked, and each is a slice of `source`.
     let before = |token: &str| {
         let at = token.as_ptr() as usize - source.as_ptr() as usize;

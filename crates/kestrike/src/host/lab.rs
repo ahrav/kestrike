@@ -3,11 +3,14 @@
 //! under that cfg in the file that declares it.
 //!
 //! - [`lab_client`]: the client of the state directory's file store, which one host reads and writes. It
-//!   refuses a mapping of another reach than `Shared`.
+//!   refuses a mapping of another reach than `Shared` or than the one its locked directory records, takes the
+//!   owner lock exclusively for its life and returns the shared view of it, so a lock has one client at a
+//!   time.
 //! - [`LabListing`]: the configured listing, which names the configuration's own attachment in place of a
 //!   control plane's listing; `Config::listing` is its one constructor.
 //! - [`LabStop`]: the guard of the process's SIGTERM and the flag its handler sets, which an incarnation reads
-//!   as its stop request.
+//!   as its stop request. Its caller installs it ahead of its first custody of a device and keeps it until its
+//!   last release has ended, since the drop puts back the action the install replaced.
 //! - [`lab_clock`]: the fixture clock's fixed trusted reading, for an owner and a standby alike.
 //! - [`lab_provision`]: the admission of a configuration's places and of its key file, ahead of the owner lock,
 //!   and the value it returns for the two commands that run behind it under the lock. Its `write` is the
@@ -17,9 +20,17 @@
 //!   restart and a takeover run none, and it leaves the volume's bytes as they are. No
 //!   item of the door resets a directory whose places were not admitted.
 //!
+//! The door is the one path to the client, the stop guard and the lab clock, whose modules are private to the
+//! crate. The listing's type also stands in the public module `host::config`, and its constructor is a method
+//! of the configuration, so a lab build can name both beside the door; each stands under the lab cfg there.
+//!
 //! Limits every record of a run under these items states: the fixture clock ran, so a lab owner's portable
-//! deadlines do not advance across a restart; the listing is configured; a volume written under the fixture is
-//! wiped before any use outside the lab. No such run is evidence for a trusted clock on aarch64, for expiry
+//! deadlines do not advance across a restart; the listing is configured; a warm restart counts only with the
+//! filled keys covered by a published checkpoint; a volume written under the fixture is
+//! wiped before any use outside the lab; the file store is the soak's, with the limits [`lab_client`] states: it
+//! tells no file mounted into its directory from the directory's own, and after a store request that ended
+//! unknown it can read back from the page cache what the medium does not hold, so such a request ends the
+//! cycle. No such run is evidence for a trusted clock on aarch64, for expiry
 //! across a restart or a takeover, or for a control plane that reports the loss of an attachment.
 
 pub use super::config::LabListing;

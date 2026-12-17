@@ -2,11 +2,11 @@
 //! module a build outside the test build reaches. The module compiles in the test build and under the lab cfg
 //! alone, so a default build's one provider is `SegmentV2`.
 //!
-//! The scripted provider hands out queued readings in order, repeats the last one once the queue is spent, and reads untrusted with [`Untrusted::NoSnapshot`] until a reading is queued.
+//! The scripted provider hands out queued readings in order, repeats the last one once the queue is spent, and reads untrusted with `Untrusted::NoSnapshot` until a reading is queued.
 //!
-//! A test keeps the [`ClockScript`] handle to queue readings, count reads and record, at each read, a value an observer returns, such as the number of monotonic samples a test platform handed out, which orders the reading against those samples.
+//! A test keeps the `ClockScript` handle to queue readings, count reads and record, at each read, a value an observer returns, such as the number of monotonic samples a test platform handed out, which orders the reading against those samples.
 //!
-//! The lab clock ([`lab_clock`]) reads the fixture's fixed trusted interval on every read. It has no queue, no
+//! The lab clock (`lab_clock`) reads the fixture's fixed trusted interval on every read. It has no queue, no
 //! observer, no untrusted form and no runtime override. A process that reads it does not advance its portable
 //! deadlines across a restart, and a volume written under it is wiped before any use outside the lab: no run
 //! under it is evidence for a trusted clock or for expiry across a restart or a takeover.
@@ -23,7 +23,7 @@ use super::clock::{ClockScale, PhysicalClock, Reading, Trust};
 #[cfg(test)]
 type Observer = Box<dyn Fn() -> usize + Send>;
 
-/// The earliest bound of [`ScriptedClock::trusted`]'s reading and of the lab clock's: 2023-11-14T22:13:20Z in nanoseconds since the Unix epoch.
+/// The earliest bound of `ScriptedClock::trusted`'s reading and of the lab clock's: 2023-11-14T22:13:20Z in nanoseconds since the Unix epoch.
 pub(crate) const TEST_EARLIEST: u64 = 1_700_000_000_000_000_000;
 
 /// The width of that reading, in nanoseconds: 2 ms.

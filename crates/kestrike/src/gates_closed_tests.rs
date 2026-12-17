@@ -54,13 +54,20 @@
 //!    is left out of what a build without the lab cfg compiles of the file that declares it, so no default
 //!    build can name it. Among the Rust sources the rule reads, an item's name stands in its declaring file, in
 //!    the lab door (`host/lab.rs`), in this file and in sources of the owner binary alone. The door holds
-//!    `pub use` items alone and re-exports the names [`DOOR_EXPORTS`] lists and no other, each under its own
-//!    name, so an item that
-//!    reaches the binary through it is one the clause reads. `host/mod.rs`
-//!    declares the door under the lab cfg alone. The fixture clock's module is declared under
-//!    `cfg(any(test, kestrike_lab))`, and what a build without `test` compiles of it holds neither name of
-//!    [`FIXTURE`] and one provider, the lab clock's: the lab clock is the one provider of that module a lab
-//!    build has, and a default build has none. The assignment's signer ([`SIGNER`]), which the provision
+//!    `pub use` items alone and re-exports each listed name but the two the binary never names ([`UNEXPORTED`]:
+//!    the lab clock's private provider and the value the provision returns) and no other, each under its own
+//!    name, so an item that reaches the binary through it is
+//!    one the clause reads. The door is the one path to an item of a crate-private module: the client, the
+//!    stop guard and the lab clock. The listing stands in the public module `host::config`, where a lab build
+//!    can name it beside the door, and its constructor is a method of the configuration, which no door
+//!    re-exports; the clause holds the listing's cfg wherever it is named from. `host/mod.rs` declares the
+//!    door once, out of line, under the lab cfg as its one attribute, and `storage/portable/mod.rs` declares
+//!    the fixture clock's module once, out of line, under `cfg(any(test, kestrike_lab))` as its one
+//!    attribute. What a build without `test` compiles of the fixture's file holds neither name of
+//!    [`FIXTURE`], no module and no `include!`, one provider, the lab clock's, and the functions
+//!    [`PROVIDED`] lists alone, with `lab_clock` its one public item and the provider's one construction:
+//!    the lab clock is the one provider of that module a lab build has, `lab_clock` is the one item that
+//!    hands it out, and a default build has none. The assignment's signer ([`SIGNER`]), which the provision
 //!    calls, is left out of what a build with neither `test` nor the lab cfg compiles of its file, so no
 //!    default build signs an assignment, and each `fn sign` of that file is declared `pub(crate) fn sign`, with
 //!    no word between, so a lab build's binary signs through the provision alone.
@@ -138,7 +145,7 @@ use crate::clients_closed_tests::{
 use crate::failover::assignment::Assignment;
 use crate::failover::assignment_tests::{HOST_KEY, sample};
 use crate::oracle::guard_tests::{is_identifier, sources, tokens};
-use crate::sim::chaos_guard_tests::{closing, enclosing, functions, implemented};
+use crate::sim::chaos_guard_tests::{closing, enclosing, functions, implemented, item_end};
 
 /// The lab cfg's name.
 const LAB: &str = "kestrike_lab";
@@ -289,30 +296,31 @@ const LAB_ITEMS: [(&str, &str); 7] = [
     ("LabProvision", PROVISION),
     ("LabStop", SERVING),
     ("lab_clock", SCRIPTED),
-    ("LabClock", SCRIPTED),
+    (PROVIDER, SCRIPTED),
 ];
 
-/// The lab door, the one library file beside the declaring files that names a lab item, its declaration in
-/// [`HOST_MOD`], and the names it re-exports, in order: every lab item but the lab clock's private provider and
-/// the value the provision returns, which the binary holds and never names.
+/// The lab clock's provider, which is private to its file.
+const PROVIDER: &str = "LabClock";
+
+/// The lab items the door does not re-export: the lab clock's provider, and the value the provision returns,
+/// which the binary holds and never names.
+const UNEXPORTED: [&str; 2] = [PROVIDER, "LabProvision"];
+
+/// The lab door, the one library file beside the declaring files that names a lab item, and its declaration in
+/// [`HOST_MOD`]. It re-exports every lab item but those of [`UNEXPORTED`].
 const DOOR: &str = "crates/kestrike/src/host/lab.rs";
 const DOOR_DECLARED: &str = "#[cfg(kestrike_lab)]\npub mod lab;\n";
-const DOOR_EXPORTS: [&str; 5] = [
-    "LabListing",
-    "LabStop",
-    "lab_client",
-    "lab_clock",
-    "lab_provision",
-];
 
 /// The assignment's signer, which the provision calls: its attribute in [`ASSIGNMENT`], under which a build
 /// with neither `test` nor the lab cfg compiles no signer.
 const SIGNER: &str = "#[cfg(any(test, kestrike_lab))]\nimpl Assignment {\n";
 
-/// The declaration of the fixture clock's module in [`PORTABLE`], and the names of the scripted fixture, which
-/// the test build alone compiles.
+/// The declaration of the fixture clock's module in [`PORTABLE`], the names of the scripted fixture, which
+/// the test build alone compiles, and the functions a build without `test` compiles of the fixture's file, in
+/// order: the two methods of the provider's clock implementation and the lab clock's constructor.
 const FIXTURE_DECLARED: &str = "#[cfg(any(test, kestrike_lab))]\npub(crate) mod scripted;\n";
 const FIXTURE: [&str; 2] = ["ScriptedClock", "ClockScript"];
+const PROVIDED: [&str; 3] = ["scale", "read", "lab_clock"];
 
 /// The manifests that declare the lab cfg to the compiler's cfg check.
 const DECLARING: [&str; 2] = [
@@ -1503,10 +1511,12 @@ fn default_build(source: &str) -> Vec<&str> {
     without(source, lab_only)
 }
 
-/// The tokens of `source` without each item or statement under a `cfg` attribute whose predicate `strips`
-/// accepts: it is left out from its first attribute to the `;`
-/// that ends it outside every group, or to the close of its first braced group with a `;` directly behind
-/// it. An item or statement that goes on behind that braced group leaves its rest in the tokens.
+/// The tokens of `source` without each item, statement, field, variant, arm or parameter under a `cfg`
+/// attribute whose predicate `strips` accepts: it is left out from its first attribute to its end, as the
+/// chaos guard reads one ([`item_end`]), with a `;` directly behind a braced group. The range ends inside the
+/// list or block that holds the attribute, so a stripped field or arm takes no item behind its list with it.
+/// A range that reader flags, one that reaches its block's end past an open `<`, is kept whole, and so is the
+/// rest of an item whose `where` clause holds two bounds: the reading errs toward a finding.
 fn without(source: &str, strips: fn(&[&str]) -> bool) -> Vec<&str> {
     let tokens = tokens(source);
     let mut kept = Vec::new();
@@ -1522,25 +1532,13 @@ fn without(source: &str, strips: fn(&[&str]) -> bool) -> Vec<&str> {
             );
             next = close + 1;
         }
-        if !stripped {
+        let Some((end, false)) = stripped.then(|| item_end(source, &tokens, next)) else {
             kept.push(tokens[at]);
             at += 1;
             continue;
-        }
-        at = match body_of(&tokens, next) {
-            Some(open) => closing(&tokens, open) + 1,
-            None => {
-                let mut end = next;
-                while end < tokens.len() && tokens[end] != ";" {
-                    end = match tokens[end] {
-                        "(" | "[" | "{" => closing(&tokens, end) + 1,
-                        _ => end + 1,
-                    };
-                }
-                end
-            }
         };
-        if tokens.get(at) == Some(&";") {
+        at = end;
+        if tokens.get(at - 1) == Some(&"}") && tokens.get(at) == Some(&";") {
             at += 1;
         }
     }
@@ -1550,13 +1548,15 @@ fn without(source: &str, strips: fn(&[&str]) -> bool) -> Vec<&str> {
 /// The findings of clause 6 over `files`: for each declaring file, the first lab item of [`LAB_ITEMS`] that a
 /// build without the lab cfg compiles there; an item's name in another Rust source than its declaring file, the
 /// door, this file and the owner binary's; a door that holds another item than a `pub use` or that re-exports
-/// another set of names than [`DOOR_EXPORTS`], or one under another name; a door or a fixture module declared
-/// under another `cfg`
-/// attribute than the rule lists, read by tokens, so a declaration inside a comment is none; a name of
-/// [`FIXTURE`] in what a build without `test` compiles of the fixture's file, the first such name; and an
-/// implementation of the clock trait there, by any path or bound, for another type than the lab clock's
-/// provider; and the assignment's signer in what a build with neither `test` nor the lab cfg compiles of its
-/// file, or declared otherwise than `pub(crate) fn sign` anywhere in it.
+/// another set of names than the listed items without those of [`UNEXPORTED`], or one under another name; a door or a
+/// fixture module that its file declares otherwise than once, out of line, under the one attribute the rule
+/// lists, read by tokens, so a declaration inside a comment is none; a name of [`FIXTURE`] in what a build
+/// without `test` compiles of the fixture's file, the first such name; a module or an `include!` there, whose
+/// source the clause would not read; an implementation of the clock trait there, by any path or bound, for
+/// another type than the lab clock's provider; another function there than [`PROVIDED`] lists, a second
+/// public item or a second place that names the provider behind its declaration, its two implementations and
+/// its construction in `lab_clock`; and the assignment's signer in what a build with neither `test` nor the
+/// lab cfg compiles of its file, or declared otherwise than `pub(crate) fn sign` anywhere in it.
 fn item_findings(files: &Files) -> Vec<String> {
     let mut found = Vec::new();
     let mut compiled = Vec::new();
@@ -1589,29 +1589,34 @@ fn item_findings(files: &Files) -> Vec<String> {
         .filter_map(|item| item.last().copied())
         .collect();
     exported.sort_unstable();
+    let mut listed: Vec<&str> = (LAB_ITEMS.iter().map(|(name, _)| *name))
+        .filter(|name| !UNEXPORTED.contains(name))
+        .collect();
+    listed.sort_unstable();
     let reexports = |item: &&[&str]| item.starts_with(&["pub", "use"]) && !item.contains(&"as");
-    if exported != DOOR_EXPORTS || !items.iter().all(reexports) {
+    if exported != listed || !items.iter().all(reexports) {
         found.push(format!(
             "clause 6: {DOOR} holds another item than the re-exports the rule lists"
         ));
     }
-    let once = |path: &str, declared: &str, module: [&str; 3]| {
+    let once = |path: &str, declared: &str, name: &str| {
         let (text, declared) = (tokens(&files[path]), tokens(declared));
-        let stands = |window: &[&str]| {
-            text.windows(window.len())
-                .filter(|at| *at == window)
-                .count()
-        };
-        stands(&declared) == 1 && stands(&module) == 1
+        let named: Vec<usize> = (0..text.len())
+            .filter(|at| text[*at] == "mod" && text.get(at + 1) == Some(&name))
+            .collect();
+        let stands = (text.windows(declared.len()))
+            .filter(|at| *at == declared)
+            .count();
+        matches!(named[..], [at] if stands == 1 && attributes(&text, at).len() == 1)
     };
-    if !once(HOST_MOD, DOOR_DECLARED, ["mod", "lab", ";"]) {
+    if !once(HOST_MOD, DOOR_DECLARED, "lab") {
         found.push(format!(
-            "clause 6: {HOST_MOD} declares the lab door under another cfg attribute than cfg({LAB}) alone"
+            "clause 6: {HOST_MOD} declares the lab door otherwise than once, out of line, under cfg({LAB}) as its one attribute"
         ));
     }
-    if !once(PORTABLE, FIXTURE_DECLARED, ["mod", "scripted", ";"]) {
+    if !once(PORTABLE, FIXTURE_DECLARED, "scripted") {
         found.push(format!(
-            "clause 6: {PORTABLE} declares the fixture clock's module under another cfg attribute than cfg(any(test, {LAB}))"
+            "clause 6: {PORTABLE} declares the fixture clock's module otherwise than once, out of line, under cfg(any(test, {LAB})) as its one attribute"
         ));
     }
     let untested = without(&files[SCRIPTED], |predicate| predicate == ["test"]);
@@ -1620,13 +1625,29 @@ fn item_findings(files: &Files) -> Vec<String> {
             "clause 6: {SCRIPTED}: a build without test compiles the fixture's {name}"
         ));
     }
+    if untested.contains(&"mod") || untested.contains(&"include") {
+        found.push(format!(
+            "clause 6: {SCRIPTED}: a build without test compiles a module or an include of the fixture's file"
+        ));
+    }
     let provided = |window: &&[&str]| window[..2] == ["PhysicalClock", "for"];
     let providers: Vec<&str> = (untested.windows(3).filter(provided))
         .map(|window| window[2])
         .collect();
-    if providers != ["LabClock"] {
+    if providers != [PROVIDER] {
         found.push(format!(
             "clause 6: {SCRIPTED}: a build without test compiles another provider than the lab clock's"
+        ));
+    }
+    let behind = |keyword: &str| {
+        let named = untested.windows(2).filter(move |pair| pair[0] == keyword);
+        named.map(|pair| pair[1]).collect::<Vec<&str>>()
+    };
+    let public = behind("pub").iter().filter(|next| **next != "(").count();
+    let names = untested.iter().filter(|token| **token == PROVIDER).count();
+    if behind("fn") != PROVIDED || public != 1 || names != 4 {
+        found.push(format!(
+            "clause 6: {SCRIPTED}: a build without test compiles another constructor of the lab clock than lab_clock"
         ));
     }
     let neither = |predicate: &[&str]| {
@@ -1672,13 +1693,6 @@ fn findings(files: &Files) -> Vec<String> {
 fn no_default_build_compiles_a_gate_constructor_and_nothing_sets_the_lab_cfg() {
     let files = tree();
     assert_eq!(findings(files), [""; 0]);
-    for exported in DOOR_EXPORTS {
-        let listed = LAB_ITEMS.iter().any(|(item, _)| *item == exported);
-        assert!(
-            listed,
-            "{exported}: the door exports an item LAB_ITEMS lacks"
-        );
-    }
     for held in [
         "crates/kestrike/tests/soak_cli.rs",
         "crates/kestrike/fuzz/fuzz_targets/frame.rs",
@@ -1834,7 +1848,13 @@ fn each_planted_opening_fails_its_own_clause() {
     const DECLARED: &str = "#[cfg(kestrike_lab)]\n#[derive(Debug, Clone, PartialEq, Eq)]\npub struct LabQualification {\n    instance: String,";
     const DECLARATION: &str =
         "unexpected_cfgs = { level = \"warn\", check-cfg = [\"cfg(kestrike_lab)\"] }";
-    let plants: [(&str, &str, &str, &str); 104] = [
+    const DOOR_MOD: &str = "#[cfg(kestrike_lab)]\npub mod lab;";
+    const DOOR_FINDING: &str = "clause 6: crates/kestrike/src/host/mod.rs declares the lab door otherwise than once, out of line, under cfg(kestrike_lab) as its one attribute";
+    const FIXTURE_MOD: &str = "#[cfg(any(test, kestrike_lab))]\npub(crate) mod scripted;";
+    const FIXTURE_FINDING: &str = "clause 6: crates/kestrike/src/storage/portable/mod.rs declares the fixture clock's module otherwise than once, out of line, under cfg(any(test, kestrike_lab)) as its one attribute";
+    const PROVIDER_DECLARED: &str = "#[cfg(kestrike_lab)]\nstruct LabClock;";
+    const CONSTRUCTOR_FINDING: &str = "clause 6: crates/kestrike/src/storage/portable/scripted.rs: a build without test compiles another constructor of the lab clock than lab_clock";
+    let plants: [(&str, &str, &str, &str); 115] = [
         (
             PROVISION,
             "#[cfg(kestrike_lab)]\npub fn lab_provision(",
@@ -1873,14 +1893,14 @@ fn each_planted_opening_fails_its_own_clause() {
         ),
         (
             STORE,
-            "#[cfg(kestrike_lab)]\npub fn lab_client(",
-            "pub fn lab_client(",
+            "#[cfg(kestrike_lab)]\npub fn lab_client<'l>(",
+            "pub fn lab_client<'l>(",
             "clause 6: crates/kestrike/src/soak/store.rs: a build without kestrike_lab compiles lab_client",
         ),
         (
             STORE,
-            "#[cfg(kestrike_lab)]\npub fn lab_client(",
-            "#[cfg(any(test, kestrike_lab))]\npub fn lab_client(",
+            "#[cfg(kestrike_lab)]\npub fn lab_client<'l>(",
+            "#[cfg(any(test, kestrike_lab))]\npub fn lab_client<'l>(",
             "clause 6: crates/kestrike/src/soak/store.rs: a build without kestrike_lab compiles lab_client",
         ),
         (
@@ -1927,9 +1947,9 @@ fn each_planted_opening_fails_its_own_clause() {
         ),
         (
             PORTABLE,
-            "#[cfg(any(test, kestrike_lab))]\npub(crate) mod scripted;",
+            FIXTURE_MOD,
             "// #[cfg(any(test, kestrike_lab))]\npub(crate) mod scripted;",
-            "clause 6: crates/kestrike/src/storage/portable/mod.rs declares the fixture clock's module under another cfg attribute than cfg(any(test, kestrike_lab))",
+            FIXTURE_FINDING,
         ),
         (
             DOOR,
@@ -1951,21 +1971,82 @@ fn each_planted_opening_fails_its_own_clause() {
         ),
         (
             PORTABLE,
-            "#[cfg(any(test, kestrike_lab))]\npub(crate) mod scripted;",
+            FIXTURE_MOD,
             "#[cfg(any(test, kestrike_lab, fuzzing))]\npub(crate) mod scripted;",
-            "clause 6: crates/kestrike/src/storage/portable/mod.rs declares the fixture clock's module under another cfg attribute than cfg(any(test, kestrike_lab))",
+            FIXTURE_FINDING,
+        ),
+        (
+            PORTABLE,
+            FIXTURE_MOD,
+            "#[cfg(target_os = \"linux\")]\n#[cfg(any(test, kestrike_lab))]\npub(crate) mod scripted;",
+            FIXTURE_FINDING,
+        ),
+        (
+            PORTABLE,
+            FIXTURE_MOD,
+            "#[path = \"scripted.rs\"]\n#[cfg(any(test, kestrike_lab))]\npub(crate) mod scripted;",
+            FIXTURE_FINDING,
+        ),
+        (
+            PORTABLE,
+            FIXTURE_MOD,
+            "#[cfg(any(test, kestrike_lab))]\npub(crate) mod scripted;\n#[cfg(not(any(test, kestrike_lab)))]\nmod scripted {}",
+            FIXTURE_FINDING,
+        ),
+        (HOST_MOD, DOOR_MOD, "pub mod lab;", DOOR_FINDING),
+        (
+            HOST_MOD,
+            DOOR_MOD,
+            "#[cfg(target_os = \"linux\")]\n#[cfg(kestrike_lab)]\npub mod lab;",
+            DOOR_FINDING,
         ),
         (
             HOST_MOD,
-            "#[cfg(kestrike_lab)]\npub mod lab;",
-            "pub mod lab;",
-            "clause 6: crates/kestrike/src/host/mod.rs declares the lab door under another cfg attribute than cfg(kestrike_lab) alone",
+            DOOR_MOD,
+            "#[path = \"lab.rs\"]\n#[cfg(kestrike_lab)]\npub mod lab;",
+            DOOR_FINDING,
+        ),
+        (
+            HOST_MOD,
+            DOOR_MOD,
+            "#[cfg(kestrike_lab)]\npub mod lab;\n#[cfg(not(kestrike_lab))]\nmod lab {}",
+            DOOR_FINDING,
         ),
         (
             HOST_MOD,
             "pub use gate::HostGate;",
             "pub use gate::HostGate;\npub use config::LabListing;",
             "clause 6: crates/kestrike/src/host/mod.rs names the lab item LabListing, outside its file, the lab door and the owner binary",
+        ),
+        (
+            CONFIG,
+            "#[cfg(kestrike_lab)]\n#[derive(Debug, Clone, Copy, PartialEq, Eq)]\npub struct LabListing {",
+            "struct Above {\n    #[cfg(kestrike_lab)]\n    lab: u8,\n}\n\n#[derive(Debug, Clone, Copy, PartialEq, Eq)]\npub struct LabListing {",
+            "clause 6: crates/kestrike/src/host/config.rs: a build without kestrike_lab compiles LabListing",
+        ),
+        (
+            SCRIPTED,
+            PROVIDER_DECLARED,
+            "struct Above {\n    #[cfg(test)]\n    fixture: u8,\n}\n\n#[cfg(kestrike_lab)]\nimpl super::clock::PhysicalClock for Queued {}\n\n#[cfg(kestrike_lab)]\nstruct LabClock;",
+            "clause 6: crates/kestrike/src/storage/portable/scripted.rs: a build without test compiles another provider than the lab clock's",
+        ),
+        (
+            SCRIPTED,
+            PROVIDER_DECLARED,
+            "#[cfg(kestrike_lab)]\nmod second;\n\n#[cfg(kestrike_lab)]\nstruct LabClock;",
+            "clause 6: crates/kestrike/src/storage/portable/scripted.rs: a build without test compiles a module or an include of the fixture's file",
+        ),
+        (
+            SCRIPTED,
+            PROVIDER_DECLARED,
+            "#[cfg(kestrike_lab)]\npub fn second() -> Box<dyn PhysicalClock> {\n    Box::new(LabClock)\n}\n\n#[cfg(kestrike_lab)]\nstruct LabClock;",
+            CONSTRUCTOR_FINDING,
+        ),
+        (
+            SCRIPTED,
+            PROVIDER_DECLARED,
+            "#[cfg(kestrike_lab)]\npub(crate) fn second() -> Box<dyn PhysicalClock> {\n    lab_clock()\n}\n\n#[cfg(kestrike_lab)]\nstruct LabClock;",
+            CONSTRUCTOR_FINDING,
         ),
         (
             GATE,

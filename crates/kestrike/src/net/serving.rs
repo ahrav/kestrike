@@ -221,12 +221,17 @@ impl Drop for Serving {
 
 /// The stop request of a lab owner process: the guard of the process's SIGTERM and the flag its handler sets.
 /// While the value lives, SIGTERM's action is the close handler and the signal is open on the thread that
-/// installed it. The value is neither `Send` nor `Sync`: its drop runs on the installing thread, blocks the
-/// signal again where that thread had it blocked and restores the action the install replaced. At most one
-/// guard of the process holds the disposition, the crate's own serving guard among them.
+/// installed it. The value is neither `Send` nor `Sync`: its drop runs on the installing thread, where it
+/// blocks the signal again if that thread had it blocked and then puts back the action the install replaced.
+/// The drop reports no failure of either call, so a refused one leaves the mask or the action as the guard
+/// had it. At most one guard of the process holds the disposition, the crate's own serving guard among them.
+///
+/// Behind the drop the replaced action stands again, the default one in a process that set none, under which
+/// a SIGTERM ends the process where it stands. A caller that takes custody of a device installs the guard
+/// ahead of that custody and keeps it until its last release has ended.
 #[cfg(kestrike_lab)]
 pub struct LabStop {
-    /// Restores the action the install replaced when the value drops.
+    /// Puts back the action the install replaced when the value drops.
     _serving: Serving,
 }
 
@@ -238,17 +243,21 @@ impl LabStop {
     ///
     /// # Errors
     ///
-    /// `ErrorKind::Other`, with no error number, while another guard holds the disposition; and the error
-    /// number of a refused `sigaction` or `pthread_sigmask`, behind which the signal's action stands as it
-    /// stood.
+    /// `ErrorKind::Other`, with no error number, while another guard holds the disposition, which stays with
+    /// that guard; the error number of a refused `sigaction`, behind which the signal's action stands as it
+    /// stood; and the error number of a refused `pthread_sigmask`, behind which the close handler was
+    /// installed and the install has tried to put the replaced action back, with no report of that attempt.
     pub fn install() -> std::io::Result<Self> {
         Serving::try_installed().map(|serving| Self { _serving: serving })
     }
 
     /// The flag the handler sets: it reads `true` once a SIGTERM reached the handler since the install. The
-    /// borrow ends with the guard, so no caller reads the flag behind the drop that restores the replaced
+    /// borrow ends with the guard, so no caller reads the flag behind the drop that puts back the replaced
     /// action, where no handler sets it. The word itself is the process's one request word, which the next
-    /// install clears.
+    /// install clears. A handler that a SIGTERM of an earlier guard's life started on another thread can set
+    /// the word behind that clear, so the flag of a later guard of one process can read a request sent ahead
+    /// of its install: a process that takes its stop from a SIGTERM of one guard's life alone installs one
+    /// guard.
     pub fn flag(&self) -> &AtomicBool {
         &REQUESTED
     }
