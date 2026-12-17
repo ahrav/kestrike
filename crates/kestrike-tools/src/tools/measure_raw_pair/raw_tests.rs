@@ -1646,7 +1646,16 @@ fn drained_by(which: Which, late: &[(u64, u64)]) -> String {
 /// behind the span, and it does too. A fifth row that starts a microsecond behind their end is refused as a
 /// start behind such an end, and so is the second of two rows where the first ends behind the span and the
 /// second starts behind that end, though the part holds one row in flight at a time. Two rows that start in
-/// the first one's last microsecond are read.
+/// the first one's last microsecond are read on the wire, whose pinger may leave fewer than its depth in
+/// flight.
+///
+/// The volume's file is held from below as well where its last row starts at or behind the span's end: the raw
+/// volume case's turn that starts a row leaves the depth in flight ahead of its one pick of completions. So
+/// that tail of two rows, whose second starts five microseconds behind the span's end, is refused on the
+/// volume at the part's closing line, and so are three of the batch's four rows, which all start at or behind
+/// the span's end. Four rows of which the last starts in the first one's last microsecond are read: four rows
+/// end at or behind the span. Two rows that start in the span's last microsecond and end behind it are read
+/// on both: a part whose last row starts inside the span holds any count of such rows up to its depth.
 #[test]
 fn a_rate_part_holds_its_depth_of_rows_that_end_at_or_behind_its_span() {
     const SPAN_END_US: u64 = 10_021_040;
@@ -1689,7 +1698,42 @@ fn a_rate_part_holds_its_depth_of_rows_that_end_at_or_behind_its_span() {
             (SPAN_END_US - 1, SPAN_END_US + 5),
             (SPAN_END_US + 5, SPAN_END_US + 9),
         ];
-        let raw = read(which, &drained_by(which, &touching)).unwrap();
+        // The closing line stands behind the tail's last row.
+        let short = |late: &[(u64, u64)]| {
+            let held = late.len();
+            let reason = format!(
+                "closes the part {name} with {held} rows that end at or behind saturation_s, and behind a row that starts there the raw volume case holds the part's depth of 4 in flight"
+            );
+            (last(late) + 1, reason)
+        };
+        match which {
+            Which::Volume => {
+                assert_eq!(
+                    refusal(which, &drained_by(which, &touching)),
+                    short(&touching)
+                );
+                assert_eq!(
+                    refusal(which, &drained_by(which, &batch[..3])),
+                    short(&batch[..3])
+                );
+                let whole = [
+                    touching[0],
+                    (SPAN_END_US - 1, SPAN_END_US + 9),
+                    (SPAN_END_US - 1, SPAN_END_US + 9),
+                    touching[1],
+                ];
+                let raw = read(which, &drained_by(which, &whole)).unwrap();
+                assert_eq!(raw.rate(true).samples().len(), rows + 4);
+            }
+            Which::Wire => {
+                let raw = read(which, &drained_by(which, &touching)).unwrap();
+                assert_eq!(raw.rate(true).samples().len(), rows + 2);
+                let raw = read(which, &drained_by(which, &batch[..3])).unwrap();
+                assert_eq!(raw.rate(true).samples().len(), rows + 3);
+            }
+        }
+        let inside = [(SPAN_END_US - 1, SPAN_END_US + 5); 2];
+        let raw = read(which, &drained_by(which, &inside)).unwrap();
         assert_eq!(raw.rate(true).samples().len(), rows + 2);
     }
 }

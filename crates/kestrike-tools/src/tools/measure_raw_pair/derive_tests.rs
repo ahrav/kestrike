@@ -948,7 +948,9 @@ fn a_throughput_line_is_left_out_where_a_rate_part_breaks_the_bound_by_class() {
 /// The bound by class reads the rows that started inside the part's span, whenever they ended. A write more
 /// in the volume's last part that started a microsecond ahead of the end of the part's second and failed
 /// breaks the bound, one of its class's rows; the same write started at the end of that second stands outside
-/// the span, and the seven lines are the fixture's. The counts of [`started`] are those the note holds.
+/// the span, and the seven lines are the fixture's. Three writes more start with it there and end well: the
+/// raw volume case leaves the part's depth of four in flight behind a row that starts at the span's end, and
+/// the reader takes no volume's part that holds fewer. The counts of [`started`] are those the note holds.
 #[test]
 fn the_bound_by_class_reads_the_rows_that_started_inside_the_part_s_span() {
     let (whole, wire) = fixture();
@@ -973,7 +975,12 @@ fn the_bound_by_class_reads_the_rows_that_started_inside_the_part_s_span() {
             unheld("volume", "write", expected)
         )
     );
-    let outside = format!("[10021040,10021040,10021140,\"write\",{class},\"error\"]");
+    let mut outside = format!("[10021040,10021040,10021140,\"write\",{class},\"error\"]");
+    for k in 401..404 {
+        let class = load[k % load.len()];
+        let row = format!("\n[10021040,10021040,10021140,\"write\",{class},\"ok\"]");
+        outside.push_str(&row);
+    }
     let (verdict, counts) = derived(&outside);
     assert_eq!(counts, by_class(&load, 400));
     assert_eq!(
