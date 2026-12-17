@@ -1204,41 +1204,128 @@ fn a_settled_put_keeps_its_outcome() {
     });
 }
 
-/// Two invalidates of one key and interval wait at once, and the link loses the INVALIDATE of the one at `lost`. The owner acknowledges the other, whose INVALIDATED names that one's request: the invalidate whose frame was lost expires, and the other alone is acknowledged.
-fn the_named_invalidate_alone_is_acknowledged(lost: usize) {
+/// Two invalidates of one key and interval, one behind the other. The caller cancels the first behind the turn that sent its INVALIDATE, which the link carries, and submits the second with that cancel; the second's own INVALIDATE leaves in the turn that ends the first, and the link loses it. The owner's INVALIDATED names the first one's request and reaches the driver while the second is pending: it acknowledges neither and is counted late, and the second ends `Expired`.
+fn an_invalidated_of_an_ended_invalidate_acknowledges_no_later_one() {
     scene(0x1A7, |mut scene| {
         scene.open(1);
-        let rule = Rule::new(Selector::Kind(Kind::Invalidate), Effect::Drop).window(lost as u32, 1);
+        let rule = Rule::new(Selector::Kind(Kind::Invalidate), Effect::Drop).window(1, 1);
         let chain = Chain::new(vec![rule], &[], &MANIFEST).expect("a chain within the manifest");
         scene.net.borrow_mut().set_rules(chain);
         let asked = Request::Invalidate { low: 0, high: 9 };
-        let ids = [0, 1].map(|_| scene.submit(key(1), asked, &[], 20_000));
-        let outcomes = ids.map(|id| scene.end(id, 300).outcome);
+        let cancelled = scene.submit(key(1), asked, &[], 20_000);
+        scene.round();
+        assert!(scene.cancel(cancelled), "a sent invalidate takes a cancel");
+        let later = scene.submit(key(1), asked, &[], 20_000);
+        let ended = [cancelled, later].map(|id| scene.end(id, 300));
         assert_ne!(
-            outcomes[lost],
+            ended[1].outcome,
             Outcome::Acknowledged,
             "an INVALIDATED acknowledged another invalidate than the one it names"
         );
-        let mut expected = [Outcome::Acknowledged; 2];
-        expected[lost] = Outcome::Expired;
-        assert_eq!(outcomes, expected, "the named invalidate is acknowledged");
+        assert_eq!(
+            ended.each_ref().map(|terminal| terminal.outcome),
+            [Outcome::Cancelled, Outcome::Expired]
+        );
+        assert_eq!(
+            ended[1].admitted_us,
+            Some(ended[0].decided_us),
+            "the later INVALIDATE leaves in the turn that ends the invalidate before it"
+        );
+        let late = scene.driver.counters().late_results;
+        assert_eq!(late, 1, "the INVALIDATED of the cancelled invalidate");
         scene.drain();
     });
 }
 
-/// An invalidate ends `Acknowledged` only on the INVALIDATED that names the request its own engine call returned, whichever of two alike invalidates the owner answers.
+/// An invalidate ends `Acknowledged` only on the INVALIDATED that names the request its own engine call returned: the INVALIDATED of an earlier invalidate of its key and interval acknowledges nothing.
 #[test]
 fn an_invalidate_is_acknowledged_only_by_the_invalidated_that_names_its_request() {
-    the_named_invalidate_alone_is_acknowledged(0);
-    the_named_invalidate_alone_is_acknowledged(1);
+    an_invalidated_of_an_ended_invalidate_acknowledges_no_later_one();
 }
 
-/// The control: with every INVALIDATED carrying the request field of the oldest pending invalidate, the invalidate whose frame the link lost, of the same key and interval as the one the owner answered, reads acknowledged.
+/// The control: with every INVALIDATED carrying the request field of the oldest pending invalidate, the INVALIDATED of the cancelled invalidate acknowledges the later one, whose own INVALIDATE the link lost.
 #[test]
 #[should_panic(expected = "an INVALIDATED acknowledged another invalidate than the one it names")]
 fn negative_control_any_invalidated_acknowledging_the_oldest_invalidate() {
     let _planted = plant(Plant::OldestAcknowledged);
-    the_named_invalidate_alone_is_acknowledged(0);
+    an_invalidated_of_an_ended_invalidate_acknowledges_no_later_one();
+}
+
+/// Three invalidates of one key and interval, submitted together on a link that loses nothing, each end `Acknowledged`. The owner holds one asker for a key and an interval and answers the INVALIDATE of the highest sequence alone, so the driver sends them one behind the other: the first leaves at once, each later one waits unoffered and leaves in the turn that acknowledges the one before it, and each gets its own INVALIDATED. The turn that sends the first returns the invalidates' deadline: the two that wait ask for no turn of their own.
+#[test]
+fn invalidates_of_one_key_and_interval_are_each_acknowledged_in_turn() {
+    scene(0x1A9, |mut scene| {
+        scene.open(1);
+        let asked = Request::Invalidate { low: 0, high: 9 };
+        let deadline_us = scene.now() + 20_000;
+        let ids = [0, 1, 2].map(|_| scene.submit(key(1), asked, &[], 20_000));
+        assert_eq!(
+            scene.round(),
+            Some(deadline_us),
+            "an invalidate that waits behind a pending one of its key and interval asked for a turn at once"
+        );
+        let ended = ids.map(|id| scene.end(id, 300));
+        assert_eq!(
+            ended
+                .each_ref()
+                .map(|terminal| (terminal.outcome, terminal.endpoint)),
+            [(Outcome::Acknowledged, Some(0)); 3],
+            "an invalidate stayed unacknowledged behind one of its key and interval"
+        );
+        for pair in ended.windows(2) {
+            assert_eq!(
+                pair[1].admitted_us,
+                Some(pair[0].decided_us),
+                "an INVALIDATE leaves in the turn that ends the invalidate before it"
+            );
+        }
+        let late = scene.driver.counters().late_results;
+        assert_eq!(late, 0, "each INVALIDATED named a pending invalidate");
+        scene.drain();
+    });
+}
+
+/// An invalidate that waits behind a sent one of its key and interval, in the turn whose poll takes the READY that replaces the sent one's session. The link holds every INVALIDATED back 50 turns, so the first invalidate is unacknowledged when the READY comes. That turn ends the first `Failed` and then offers the second, which leaves under the new session in that same turn and ends `Acknowledged` by its own INVALIDATED. The engine refuses the first one's INVALIDATED, of the session the READY replaced, so nothing is counted late.
+#[test]
+fn an_invalidate_that_waits_is_offered_under_the_session_whose_ready_fails_the_one_before_it() {
+    scene(0x1AA, |mut scene| {
+        scene.open(1);
+        let rule = Rule::new(Selector::Kind(Kind::Invalidated), Effect::Delay(50));
+        let chain = Chain::new(vec![rule], &[], &MANIFEST).expect("a chain within the manifest");
+        scene.net.borrow_mut().set_rules(chain);
+        let asked = Request::Invalidate { low: 0, high: 9 };
+        let [replaced, waiting] = [0, 1].map(|_| scene.submit(key(1), asked, &[], 40_000));
+        scene.round();
+        let now = scene.now();
+        scene.driver.open_session(now);
+        let failed = scene.end(replaced, 100);
+        assert_eq!(
+            (
+                failed.outcome,
+                failed.endpoint,
+                scene.driver.session_generation()
+            ),
+            (Outcome::Failed, None, 2),
+            "the READY's turn ends the sent invalidate"
+        );
+        assert_eq!(scene.take(waiting), Taken::Pending);
+        let acknowledged = scene.end(waiting, 100);
+        assert_eq!(
+            (
+                acknowledged.outcome,
+                acknowledged.endpoint,
+                acknowledged.admitted_us
+            ),
+            (Outcome::Acknowledged, Some(0), Some(failed.decided_us)),
+            "the invalidate that waited leaves in the READY's turn, under the new session"
+        );
+        let late = scene.driver.counters().late_results;
+        assert_eq!(
+            late, 0,
+            "the engine refused the replaced session's INVALIDATED"
+        );
+        scene.drain();
+    });
 }
 
 /// An INVALIDATED that names a pending invalidate's request field with another key or interval acknowledges nothing: it is dropped and counted, and the invalidate ends by its deadline. The link loses the first invalidate's frame, of key 1 and versions 0 to 9; the owner answers the second, of `other`; and the plant gives that INVALIDATED the first one's request field.
@@ -1749,7 +1836,7 @@ fn the_session_generation_stands_at_its_last_value_and_invalidates_end_there_as_
     });
 }
 
-/// A session that ends with no activating READY behind it leaves its invalidate to the deadline. The session's send sequence is set to its last value while an invalidate's INVALIDATED has yet to reach the driver, which the link delivers five turns late: the engine deletes the session at its next send, which is the offer of a second invalidate, and its state still reads `Active`, so the driver counts no generation. The engine refuses the INVALIDATED of the session it deleted. The first invalidate ends `Expired` at its deadline, by no endpoint, with nothing counted late; the second, which no session carries, ends `OwnerUnavailable`. A session opened behind it is the next generation and acknowledges an invalidate.
+/// A session that ends with no activating READY behind it leaves its invalidate to the deadline. The session's send sequence is set to its last value while an invalidate's INVALIDATED has yet to reach the driver, which the link delivers five turns late: the engine deletes the session at its next send, which is the offer of a second invalidate, of another interval, and its state still reads `Active`, so the driver counts no generation. The engine refuses the INVALIDATED of the session it deleted. The first invalidate ends `Expired` at its deadline, by no endpoint, with nothing counted late; the second, which no session carries, ends `OwnerUnavailable`. A session opened behind it is the next generation and acknowledges an invalidate.
 #[test]
 fn an_invalidate_whose_session_ends_with_no_successor_ends_expired_at_its_deadline() {
     scene(0x3E, |mut scene| {
@@ -1768,7 +1855,9 @@ fn an_invalidate_whose_session_ends_with_no_successor_ends_expired_at_its_deadli
         let unrefused = refused(&scene);
         let sessions = scene.driver.client_mut().sessions_mut();
         sessions.set_send(PeerId(0), u64::MAX);
-        let unsent = scene.submit(key(1), asked, &[], 3_000);
+        // An invalidate of the first one's key and interval would wait unoffered behind it and spend no send, so the second names another interval.
+        let other = Request::Invalidate { low: 10, high: 19 };
+        let unsent = scene.submit(key(1), other, &[], 3_000);
         let terminal = scene.end(unsent, 2);
         assert_eq!(
             (terminal.outcome, terminal.admitted_us, terminal.endpoint),

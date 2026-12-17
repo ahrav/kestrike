@@ -10,7 +10,7 @@
 //! - The session generation counts the activating READYs the engine accepted, up to its last value, where it stands. The count is a reading for the caller: what ties an acknowledgment to the session of its invalidate is the order of a turn's passes, not this number. The engine's state leaves `Active` only where this driver opens a session and returns to it only where an activating READY is accepted, which answers a CONFIRM a poll sent after its receive batch, so each activation shows as a turn that began in another state and ended `Active`. A session the engine ends with no activating READY behind it, one whose send sequence is spent, changes neither the engine's state nor this count: its invalidates end by their deadline or a cancel, unless a later activation comes first.
 //! - Every INVALIDATED the engine admitted reaches a turn's match: the engine keeps 64 of them between two reads and drops the next, a turn reads all it kept once, behind its one receive, and a build refuses a client whose one receive could bring more than the engine keeps.
 //!
-//! An operation waits in its entry until a turn's engine call admits it. The engine's `RequestPressure` and `ReceivePressure` leave it waiting; `NoSession` and `Unrouted` end it [`Outcome::OwnerUnavailable`]; one still waiting at its deadline never starts.
+//! An operation waits in its entry until a turn's engine call admits it. The engine's `RequestPressure` and `ReceivePressure` leave it waiting; `NoSession` and `Unrouted` end it [`Outcome::OwnerUnavailable`]; one still waiting at its deadline never starts. An invalidate is not offered while a sent invalidate of its key and interval is pending: the owner holds one asker for a key and an interval under a session and answers the INVALIDATE of the highest sequence alone, so of two such invalidates out at once the earlier would never be acknowledged. The driver sends them one behind the other, each in the turn that ends the one before it, and each gets its own INVALIDATED.
 //!
 //! # Slots
 //!
@@ -194,9 +194,9 @@ impl<'m, D: Datagrams<'m>> Driver<'m, D> {
         taken
     }
 
-    /// One turn at `now_us`, which is at or after the time of every earlier call: opens the first session, polls the client, counts a session generation, steps every operation in entry order (its deadline, a cancel, the engine's progress and outcome, the retirement of an ended request), matches the INVALIDATED frames the poll received, ends `Failed` the invalidates sent before the activating READY the poll took that none of its INVALIDATEDs acknowledged, offers each waiting operation to the engine in submit order, and, where an INVALIDATE stays unsent behind its offer, reads every operation's engine outcome once more.
+    /// One turn at `now_us`, which is at or after the time of every earlier call: opens the first session, polls the client, counts a session generation, steps every operation in entry order (its deadline, a cancel, the engine's progress and outcome, the retirement of an ended request), matches the INVALIDATED frames the poll received, ends `Failed` the invalidates sent before the activating READY the poll took that none of its INVALIDATEDs acknowledged, offers each waiting operation to the engine in submit order, an invalidate only while no sent invalidate of its key and interval is pending, and, where an INVALIDATE stays unsent behind its offer, reads every operation's engine outcome once more.
     ///
-    /// Returns the earliest time the driver knows a turn has work that no arriving datagram brings, where a time at or before `now_us`, the engine's 0 among them, means at once: the engine's own deadline; the deadline of each operation with no terminal; and `now_us` while an ended request waits to retire, while an INVALIDATE waits for the transport to take it, and behind a poll that received a datagram, since one poll makes one receive call and the transport may hold more than that call returned. `None` when the driver knows of no such time. The returned time is no bound on the caller's sleep. The driver sees no datagram that stands behind a receive that returned none, which a receive that failed, would block or dropped every frame it took does, and it sees no return by the device of a source slot a put waits for or of a receive buffer a get waits for. The caller keeps a level-triggered readiness read of its transport, or turns again within a period of its own. A submit, a cancel or an opened session behind the turn gives the next turn work at once, whatever time this one returned.
+    /// Returns the earliest time the driver knows a turn has work that no arriving datagram brings, where a time at or before `now_us`, the engine's 0 among them, means at once: the engine's own deadline; the deadline of each operation with no terminal; and `now_us` while an ended request waits to retire, where an INVALIDATE this turn offered stayed unsent, and behind a poll that received a datagram, since one poll makes one receive call and the transport may hold more than that call returned. An invalidate that waits behind a pending one of its key and interval asks for no turn of its own: the turn that ends the pending one offers it. `None` when the driver knows of no such time. The returned time is no bound on the caller's sleep. The driver sees no datagram that stands behind a receive that returned none, which a receive that failed, would block or dropped every frame it took does, and it sees no return by the device of a source slot a put waits for or of a receive buffer a get waits for. The caller keeps a level-triggered readiness read of its transport, or turns again within a period of its own. A submit, a cancel or an opened session behind the turn gives the next turn work at once, whatever time this one returned.
     pub fn turn(&mut self, now_us: u64) -> Option<u64> {
         // The engine is idle only until a session is first asked for.
         if self.client.state() == SessionState::Idle {
@@ -216,12 +216,15 @@ impl<'m, D: Datagrams<'m>> Driver<'m, D> {
         }
         // Every entry at or above the table's high-water mark has always been free.
         let high = self.operations.high_water();
+        // Whether a sent invalidate is pending, read behind each step and each offer, and whether an INVALIDATE this turn offered stayed unsent.
+        let (mut sent, mut unsent) = (false, false);
         for at in 0..high {
             let Some((_, operation)) = self.operations.slot_mut(at) else {
                 continue;
             };
             let dropped = operation.advance(&mut self.client, now_us);
             self.late_results += u64::from(dropped);
+            sent |= operation.invalidation().is_some();
             if operation.released() {
                 self.operations.remove(at);
             }
@@ -235,14 +238,20 @@ impl<'m, D: Datagrams<'m>> Driver<'m, D> {
                 }
             }
         }
-        // One the engine has no room for keeps its place; an entry whose operation no longer waits leaves the queue.
-        let mut unsent = false;
+        // One the engine has no room for keeps its place; an entry whose operation no longer waits leaves the queue. An invalidate keeps its place unoffered while a sent invalidate of its key and interval is pending, one this pass sent among them, so each such invalidate leaves behind the ending of the one before it.
         self.waiting.retain(|&at| {
-            (self.operations.slot_mut(at)).is_some_and(|(_, operation)| {
-                let waits = operation.offer(&mut self.client, self.limits, now_us);
-                unsent |= operation.unsent();
-                waits
-            })
+            let live = |at| self.operations.get(at, self.operations.generation_of(at)?);
+            let deferred = sent
+                && live(at).is_some_and(|new| {
+                    new.unsent() && (0..high).filter_map(live).any(|out| out.defers(new))
+                });
+            deferred
+                || (self.operations.slot_mut(at)).is_some_and(|(_, operation)| {
+                    let waits = operation.offer(&mut self.client, self.limits, now_us);
+                    unsent |= operation.unsent();
+                    sent |= operation.invalidation().is_some();
+                    waits
+                })
         });
         // An INVALIDATE the engine did not send may have spent the session's send sequence, which ends the session's gets and puts inside the engine behind this turn's step: each is read once more.
         if unsent {
@@ -261,6 +270,7 @@ impl<'m, D: Datagrams<'m>> Driver<'m, D> {
             .next_deadline_us()
             .into_iter()
             .chain(more)
+            .chain(unsent.then_some(now_us))
             .chain(wakes)
             .min()
     }

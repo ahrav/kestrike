@@ -4,7 +4,7 @@
 //!
 //! - ONE TERMINAL: an operation holds its buffer exactly until its terminal is written, and the terminal takes the buffer, so a second ending finds no buffer and writes nothing. A terminal is taken at most once.
 //! - DEADLINE FIRST: a turn at or after the deadline ends a pending operation `Expired` before it reads an engine result of that turn, and a cancel of a get or an invalidate comes before any later result; a result the owner decided that the engine holds behind either, a get's or a put's that the owner settled `Published` or `Failed`, is dropped and reported to the driver, which counts it. A cancelled put the engine holds ends in the outcome the engine settles.
-//! - OFFERED ONCE: only an operation the engine has not admitted is offered, so the engine begins each put once and sends each INVALIDATE once. A put the engine holds ends in the engine's outcome or `Expired`: the driver adds no `NotStarted` and no `Failed` of its own to it.
+//! - OFFERED ONCE: only an operation the engine has not admitted is offered, so the engine begins each put once and sends each INVALIDATE once. An invalidate is offered only while no sent invalidate of its key and interval is pending, so the owner, which holds one asker for a key and an interval, answers each. A put the engine holds ends in the engine's outcome or `Expired`: the driver adds no `NotStarted` and no `Failed` of its own to it.
 //! - ACKNOWLEDGED UNDER ITS SESSION: an invalidate keeps the request field its own engine call returned, and only an INVALIDATED that names that request field with the invalidate's own key and interval acknowledges it. The order of a turn's passes ties the acknowledgment to the session of the call: the turn that takes a later session's activating READY matches its acknowledgments, then ends `Failed` every invalidate sent before it, then makes its offers, so no invalidate is pending under a session that became active after its own. The engine admits an INVALIDATED only under the session that stands at its frame and hands it on without naming that session: one admitted ahead of the READY of its poll came under the invalidate's own session and acknowledges, and one admitted behind that READY would acknowledge as well, which an owner that seals each INVALIDATED under the session of its INVALIDATE never sends. The rule rests on those two premises: that sealing by the owner, and the engine's request fields, which never repeat over the client's life.
 //! - An ended operation keeps its engine request until the engine retires it, and its entry is released only once the terminal was taken and the request retired.
 
@@ -36,7 +36,7 @@ pub enum Outcome {
     Acknowledged = 4,
     /// A put no send call was offered a frame of.
     NotStarted = 5,
-    /// A get that failed, with no byte; a put the owner settled as not published; an invalidate still unacknowledged in the turn that takes a later session's activating READY, whether that READY replaced the invalidate's session or the session had ended before, which may have applied.
+    /// A get that failed, with no byte; a put the owner settled as not published; an invalidate sent and still pending in the turn that takes a later session's activating READY, whether that READY replaced the invalidate's session or the session had ended before, which may have applied.
     Failed = 6,
     /// A get the owner refused under pressure.
     Pressure = 7,
@@ -288,21 +288,22 @@ impl Operation {
         !self.pending() && self.terminal.is_none() && matches!(self.engine, Engine::Idle)
     }
 
-    /// The earliest time a turn has work for the operation that no arriving datagram brings, read at the end of the turn at `now_us`: the deadline while the operation is pending, and `now_us` itself while its INVALIDATE waits for the transport to take it or its ended engine request waits to retire.
+    /// The earliest time a turn has work for the operation that no arriving datagram brings, read at the end of the turn at `now_us`: the deadline while the operation is pending, and `now_us` itself while its ended engine request waits to retire. An invalidate no engine call has sent asks for no turn of its own here: the turn that offered it and found it unsent asks for one, and one that waits behind a pending invalidate of its key and interval is offered in the turn that ends that one.
     pub(super) fn wake_us(&self, now_us: u64) -> Option<u64> {
         if !self.pending() {
             return (!matches!(self.engine, Engine::Idle)).then_some(now_us);
         }
-        Some(if self.unsent() {
-            now_us
-        } else {
-            self.deadline_us
-        })
+        Some(self.deadline_us)
     }
 
     /// Whether the operation is an invalidate whose INVALIDATE no engine call has sent.
     pub(super) fn unsent(&self) -> bool {
         self.waiting() && matches!(self.request, Request::Invalidate { .. })
+    }
+
+    /// Whether this operation is a pending sent invalidate of the key and the interval of `other`, an invalidate no engine call has sent, which then waits unoffered. The owner holds one asker for a key and an interval under a session and answers the INVALIDATE of the highest sequence alone, so of two such invalidates out at once the earlier would never be acknowledged.
+    pub(super) fn defers(&self, other: &Self) -> bool {
+        self.invalidation().is_some() && self.key == other.key && self.request == other.request
     }
 
     /// Marks a pending operation cancelled, for its next turn to act on, and returns whether this call did.
