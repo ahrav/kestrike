@@ -879,8 +879,9 @@ pub(crate) fn key_chain<'s>(
     let route = storage.route(key).expect("a route");
     let index = storage.index().expect("an index");
     let shard = index.image.shard(route.shard()).expect("a shard");
-    // SAFETY: the index mapping is owned and initialized while the storage is live, which `index` checked, and
-    // every shared field of a bucket and of a summary is an atomic.
+    // SAFETY: the storage's live index holds this image and the mapping it was laid out for, owned and initialized
+    // while the storage is live, which `index` checked, and every shared field of a bucket and of a summary is an
+    // atomic.
     let (buckets, summaries) = unsafe {
         (
             shard.buckets(&index.mapping),
