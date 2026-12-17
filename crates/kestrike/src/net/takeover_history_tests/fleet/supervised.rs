@@ -730,8 +730,10 @@ fn host_order<'l>(entries: impl Iterator<Item = &'l Supervised>) -> Option<(&'st
 /// The witnesses of [`Scenario::SupervisedKill`](super::hosts::Scenario): in the log of the killed cell
 /// ([`KILLED`]), on its owner's host, an end under no label that left a final status unpublished; the close of
 /// that status's hand-over as published, ahead of the host's next `Starting` status ([`FINAL_HANDED_OVER`]); and
-/// behind it a start under no label whose `Starting` status carries a greater incarnation than the killed run,
-/// with a recovery of the shard after the loss whose sweep ran ([`SUPERVISED_RESTART`]).
+/// behind it the killed run's successor, the host's next `Starting` status with the start ahead of it: both
+/// under no label and under one incarnation, a greater one than the killed run's, with a recovery of the shard
+/// on that host after the loss whose sweep ran and no tenure of the shard activated on another host
+/// ([`SUPERVISED_RESTART`]). A standby's takeover of the shard is no supervised restart.
 pub(super) fn kill_witnesses(report: &Report) -> Vec<(bool, &'static str)> {
     let missing = vec![(false, FINAL_HANDED_OVER), (false, SUPERVISED_RESTART)];
     let Some(shard) = report.shards.get(KILLED) else {
@@ -760,17 +762,25 @@ pub(super) fn kill_witnesses(report: &Report) -> Vec<(bool, &'static str)> {
     let handed = behind[..started.unwrap_or(behind.len())].iter().any(|entry| {
         matches!(entry, Supervised::HandedOver { incarnation: of, published: true, .. } if *of == incarnation)
     });
-    let unlabelled = behind.iter().any(|entry| {
-        matches!(entry, Supervised::Start { incarnation: next, ended: None, .. } if *next > incarnation)
+    let successor = started.is_some_and(|started| {
+        let given = behind[..started].last().and_then(|entry| match **entry {
+            Supervised::Start {
+                incarnation: next,
+                ended: None,
+                ..
+            } => Some(next),
+            _ => None,
+        });
+        matches!(*behind[started], Supervised::Starting { run, ended: None, .. }
+            if Some(run.1) == given && run.1 > incarnation)
     });
-    let next = started.is_some_and(|started| {
-        matches!(behind[started], Supervised::Starting { run, .. } if run.1 > incarnation)
-    });
-    let served =
-        (shard.recoveries.iter()).any(|recovery| recovery.after_crash && recovery.sweep.is_some());
+    let own = |host: Host| host == shard.owner;
+    let swept = (shard.recoveries.iter())
+        .any(|recovery| recovery.after_crash && recovery.sweep.is_some() && own(recovery.host));
+    let served = swept && shard.activated.iter().all(|(_, host)| own(*host));
     vec![
         (handed, FINAL_HANDED_OVER),
-        (unlabelled && next && served, SUPERVISED_RESTART),
+        (successor && served, SUPERVISED_RESTART),
     ]
 }
 

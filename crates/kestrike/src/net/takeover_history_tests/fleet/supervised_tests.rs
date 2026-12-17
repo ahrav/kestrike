@@ -681,6 +681,53 @@ fn the_supervisor_of_a_cell_refuses_a_final_status_of_another_run() {
     fleet.end_child(0, 0, Some(Box::new(last)));
 }
 
+/// The witness of the supervised restart is the killed run's successor serving on the killed owner's host. The
+/// legal report of root 1 reaches both witnesses. Each of four edits of it leaves the restart's witness missing:
+/// the swept recovery behind the kill on another host, as a standby's takeover records one; a tenure of the
+/// shard activated on another host; the successor's start under an exit label; and the successor's `Starting`
+/// status under another number than its start gave.
+#[test]
+fn the_restart_witness_needs_the_killed_run_s_successor_to_serve_on_its_own_host() {
+    let report = passing(&Config::supervised_kill(1));
+    assert_eq!(
+        kill_witnesses(&report),
+        [(true, FINAL_HANDED_OVER), (true, SUPERVISED_RESTART)]
+    );
+    let missing = |edit: &dyn Fn(&mut ShardReport)| {
+        let mut report = report.clone();
+        edit(&mut report.shards[KILLED]);
+        kill_witnesses(&report).contains(&(false, SUPERVISED_RESTART))
+    };
+    let other = Host::new(1002).expect("H1");
+    assert!(missing(&|shard| {
+        let behind = shard.recoveries.iter_mut().find(|r| r.after_crash);
+        behind.expect("the restart's recovery").host = other;
+    }));
+    assert!(missing(&|shard| {
+        let (tenure, _) = *shard.activated.last().expect("the restart's tenure");
+        shard.activated.push((tenure, other));
+    }));
+    let own = |entry: &&mut Supervised| entry.host().get() == H0;
+    assert!(missing(&|shard| {
+        let log = shard.supervised.iter_mut().rev();
+        let start = log.filter(own).find_map(|entry| match entry {
+            Supervised::Start { ended, .. } => Some(ended),
+            _ => None,
+        });
+        *start.expect("the successor's start") = Some(Ended::Rerun);
+    }));
+    assert!(missing(&|shard| {
+        let log = shard.supervised.iter_mut().rev();
+        let run = log.filter(own).find_map(|entry| match entry {
+            Supervised::Starting { run, .. } => Some(run),
+            _ => None,
+        });
+        let run = run.expect("the successor's status");
+        let above = crate::host::link::Incarnation::new(run.1.get() + 1);
+        run.1 = above.expect("a number above zero");
+    }));
+}
+
 /// `config`'s seeded fleet with its hosts started.
 fn hosted(config: &Config) -> Fleet<'_> {
     let mut draws = Draws::record(config.root);
