@@ -50,7 +50,9 @@ and than the commands of that queue on the volume, where a row takes a command o
 volume's open part starts only where the commands of its class at that block and transfer, and one command
 for each row in flight, are no more than the commands of that queue; its rate parts
 hold the depths 1 and concurrency, span saturation_s or longer, hold
-their section's classes in order and hold no more rows in flight than their depth; the rows of a part stand
+their section's classes in order, hold no more rows in flight than their depth and no more rows that end at
+or behind saturation_s than their depth, and start no row behind the first such end, since a raw case
+starts a row only on a turn that begins inside saturation_s; the rows of a part stand
 in the order they started; a row of either file ends at most 4294967295 microseconds behind its start; and a
 row of the wire is ok where it ends less than a second behind its start and lost from a second on. That the
 span fits the device, and that the queue the driver granted, which can be shorter than the one the case

@@ -41,7 +41,10 @@
 //! - The rate parts have the depths 1 and `concurrency`, run for `saturation_s` or longer, and hold their one
 //!   operation over the classes of their tape section in order, from its first row again behind its last; each
 //!   row is intended at its start, and at most the part's depth of rows are in flight at a row's start, a row
-//!   from its start up to its end. The reader holds the depth from above alone: that a part kept its depth of
+//!   from its start up to its end. At most the part's depth of rows end at or behind `saturation_s` from the
+//!   part's begin, and no row starts behind the earliest of those ends: a raw case starts a row only on a turn
+//!   that begins inside that span and reads such an end only behind the part's last start. The reader holds
+//!   the depth from above alone: that a part kept its depth of
 //!   rows in flight over `saturation_s` is its raw case's rule.
 //! - Parts follow each other in time, the rows of a part stand in the order they started, and each row satisfies
 //!   `begin_us <= intended_us <= start_us <= end_us <= part.end_us`.
@@ -669,7 +672,9 @@ impl<R: BufRead> Opened<R> {
     /// Reads the rows of the part `name`, which begins at `begin_us` and has the depth `depth`, up to its
     /// closing line, and returns them with the part's end and the largest start of a row behind its intended
     /// send. Each row is held to what `schedule` gives it and starts at or behind the row before it. A rate part
-    /// holds at most `depth` rows in flight, the wire's open part at most [`SLOTS`], and a part holds at most
+    /// holds at most `depth` rows in flight and at most `depth` rows that end at or behind its span, none of
+    /// them ahead of a later row's start, as [`Drain`] holds them; the wire's open part holds at most [`SLOTS`]
+    /// rows in flight, and a part holds at most
     /// `cap` rows. A row of the volume's open part starts only where the commands of its class, at the header's
     /// block and transfer, and one command for each row in flight are no more than [`queue`] of the workload's
     /// `concurrency`.
@@ -694,6 +699,14 @@ impl<R: BufRead> Opened<R> {
         let mut flight = Flight {
             ceiling,
             ends: BinaryHeap::new(),
+        };
+        // A rate part has its depth and its span, and the open part neither.
+        let span_end_us = (depth > 0).then(|| begin_us.saturating_add(self.saturation_us));
+        let mut drain = Drain {
+            span_end_us,
+            depth,
+            late: 0,
+            earliest_us: u64::MAX,
         };
         if follows == Follows::Open {
             // The open part holds the schedule's count of rows, so their room is taken once.
@@ -735,6 +748,8 @@ impl<R: BufRead> Opened<R> {
                 };
                 return Err(self.lines.refused(fault));
             }
+            let drained = drain.takes(name, start_us, sample.end_us);
+            drained.map_err(|reason| self.lines.refused(reason))?;
             started_us = start_us;
             last_us = last_us.max(sample.end_us);
             // A row's intended send is its end less its latency, at or ahead of its start.
@@ -818,6 +833,53 @@ impl Flight {
             true => Ok(()),
             false => Err(flying),
         }
+    }
+}
+
+/// The rows of a rate part that end at or behind its span, the part's begin plus the workload's `saturation_s`.
+/// A raw case starts a row of a rate part only on a turn whose first clock read stands inside the span, holds
+/// at most the part's depth of rows in flight, and reads an end at or behind the span only behind every start
+/// of the part: behind the starts of its last starting turn, or on a later turn. So the rows that end there
+/// were in flight together behind the part's last start: they are at most the depth, and no row starts behind
+/// the earliest of their ends.
+struct Drain {
+    /// The end of the span, and `None` for the open part, which has no span.
+    span_end_us: Option<u64>,
+    depth: u64,
+    /// The rows taken that end at or behind the span.
+    late: u64,
+    /// The earliest end of those rows, and the last microsecond a stamp holds while there is none.
+    earliest_us: u64,
+}
+
+impl Drain {
+    /// Takes a row of the rate part `name` that starts at `start_us`, at or behind the start of each row taken
+    /// before it, and ends at `end_us`. A row of the open part is taken as it is.
+    ///
+    /// # Errors
+    ///
+    /// The sentence for a row that starts behind the earliest end at or behind the span, and for the row that
+    /// ends at or behind the span with the depth's count of rows that end there.
+    fn takes(&mut self, name: &str, start_us: u64, end_us: u64) -> Result<(), String> {
+        let Some(span_end_us) = self.span_end_us else {
+            return Ok(());
+        };
+        if start_us > self.earliest_us {
+            return Err(format!(
+                "starts behind the end of a row of the part {name} that ended at or behind saturation_s"
+            ));
+        }
+        if end_us >= span_end_us {
+            if self.late == self.depth {
+                let depth = self.depth;
+                return Err(format!(
+                    "ends at or behind saturation_s with the {depth} rows of the part {name} that end there"
+                ));
+            }
+            self.late += 1;
+            self.earliest_us = self.earliest_us.min(end_us);
+        }
+        Ok(())
     }
 }
 

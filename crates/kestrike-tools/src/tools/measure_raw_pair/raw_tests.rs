@@ -1498,6 +1498,88 @@ fn a_rate_part_reads_the_rows_its_last_turn_started_at_and_behind_its_span() {
     }
 }
 
+/// The fixture file of `which` and seed 3 with `late` as further rows of its last part, a part at depth 4 that
+/// begins at 9,021,040 and whose span ends at 10,021,040: each is a start and an end, and the part closes at
+/// the last of those ends.
+fn drained_by(which: Which, late: &[(u64, u64)]) -> String {
+    let rows = match which {
+        Which::Volume => 400,
+        Which::Wire => 800,
+    };
+    let (names, [_, op]) = words(which);
+    let name = names[4];
+    let closing = format!("{{\"part\":\"{name}\",\"end_us\":10021040}}\n");
+    let text = samples(which, 3);
+    let whole = text.strip_suffix(closing.as_str());
+    let mut text = whole.expect("the last part's closing line").to_owned();
+    let load = taped(3).load;
+    for (k, (start, end)) in late.iter().enumerate() {
+        let class = load[(rows + k) % load.len()];
+        text.push_str(&format!(
+            "[{start},{start},{end},\"{op}\",{class},\"ok\"]\n"
+        ));
+    }
+    let end_us = late.iter().map(|(_, end)| *end).max().unwrap_or(10_021_040);
+    text.push_str(&format!("{{\"part\":\"{name}\",\"end_us\":{end_us}}}\n"));
+    text
+}
+
+/// A rate part holds at most its depth of rows that end at or behind its span, and starts no row behind the
+/// earliest of those ends: a raw case starts a row only on a turn that begins inside `saturation_s` and reads
+/// such an end only behind the part's last start. The four rows of the last turn of a part at depth 4, started
+/// at and behind the span's end and ended together ten microseconds behind it, are read. A fifth row that
+/// starts as they end, so that none is in flight at its start, is refused at its line: four rows end at or
+/// behind the span, and it does too. A fifth row that starts a microsecond behind their end is refused as a
+/// start behind such an end, and so is the second of two rows where the first ends behind the span and the
+/// second starts behind that end, though the part holds one row in flight at a time. Two rows that start in
+/// the first one's last microsecond are read.
+#[test]
+fn a_rate_part_holds_its_depth_of_rows_that_end_at_or_behind_its_span() {
+    const SPAN_END_US: u64 = 10_021_040;
+    for (which, rows) in [(Which::Volume, 400), (Which::Wire, 800)] {
+        let name = words(which).0[4];
+        let first = match which {
+            Which::Volume => 4511,
+            Which::Wire => 4011,
+        };
+        let last = |late: &[(u64, u64)]| first + rows + late.len() - 1;
+        let batch = [0, 1, 2, 3].map(|k| (SPAN_END_US + k, SPAN_END_US + 10));
+        let raw = read(which, &drained_by(which, &batch)).unwrap();
+        assert_eq!(raw.rate(true).samples().len(), rows + 4);
+        let mut fifth = batch.to_vec();
+        fifth.push((SPAN_END_US + 10, SPAN_END_US + 12));
+        let counted = format!(
+            "ends at or behind saturation_s with the 4 rows of the part {name} that end there"
+        );
+        assert_eq!(
+            refusal(which, &drained_by(which, &fifth)),
+            (last(&fifth), counted)
+        );
+        fifth[4] = (SPAN_END_US + 11, SPAN_END_US + 12);
+        let behind = format!(
+            "starts behind the end of a row of the part {name} that ended at or behind saturation_s"
+        );
+        assert_eq!(
+            refusal(which, &drained_by(which, &fifth)),
+            (last(&fifth), behind.clone())
+        );
+        let pair = [
+            (SPAN_END_US - 1, SPAN_END_US + 5),
+            (SPAN_END_US + 6, SPAN_END_US + 9),
+        ];
+        assert_eq!(
+            refusal(which, &drained_by(which, &pair)),
+            (last(&pair), behind)
+        );
+        let touching = [
+            (SPAN_END_US - 1, SPAN_END_US + 5),
+            (SPAN_END_US + 5, SPAN_END_US + 9),
+        ];
+        let raw = read(which, &drained_by(which, &touching)).unwrap();
+        assert_eq!(raw.rate(true).samples().len(), rows + 2);
+    }
+}
+
 /// An accepted file keeps its header as the file holds it: a header with a space behind an interior comma, which
 /// a JSON value may hold, is read and given back byte for byte, apart from the fixture's own header.
 #[test]
