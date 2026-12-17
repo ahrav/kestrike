@@ -1012,8 +1012,15 @@ struct Scratch(std::path::PathBuf);
 
 impl Scratch {
     fn new() -> Self {
-        let dir =
-            crate::scratch::own_dir(&crate::bind::fixture::temp_base(), "gated-reading", 0o700);
+        Self::under(&crate::bind::fixture::temp_base())
+    }
+
+    /// A scratch directory of the case's own under `base`, of mode 0700 exactly. A directory made under a
+    /// set-group-ID base takes that bit whatever mode its `mkdir` names, and the cell admits a state
+    /// directory of exactly 0700, so the mode is set behind the `mkdir`.
+    fn under(base: &Path) -> Self {
+        let dir = crate::scratch::own_dir(base, "gated-reading", 0o700);
+        std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700)).unwrap();
         Self(dir)
     }
 
@@ -5351,4 +5358,27 @@ fn a_write_the_driver_refused_many_times_charges_the_replay_s_budget_once() {
     let refused = replay_within(&record(&both), (4, 1)).err();
     let refused = refused.expect("eight pieces under a budget of four");
     assert!(refused.contains("more than 4 pieces"), "{refused}");
+}
+
+/// The cases' scratch directory is of mode 0700 exactly under a base that has the set-group-ID bit, where a
+/// `mkdir` of mode 0700 leaves a directory of mode 02700: the cell admits a state directory of exactly 0700,
+/// and a case that hands its scratch directory to the check as the state directory would fail there.
+#[test]
+fn a_scratch_directory_under_a_set_group_id_base_is_of_mode_0700_exactly() {
+    let outer = Scratch::new();
+    let base = outer.path().join("base");
+    std::fs::create_dir(&base).unwrap();
+    std::fs::set_permissions(&base, std::fs::Permissions::from_mode(0o2700)).unwrap();
+    let mode = |path: &Path| std::fs::metadata(path).unwrap().permissions().mode() & 0o7777;
+    assert_eq!(mode(&base), 0o2700, "the base keeps its set-group-ID bit");
+    let scratch = Scratch::under(&base);
+    assert_eq!(mode(scratch.path()), 0o700, "the cell admits 0700 alone");
+    // The check admits the scratch itself as a state directory: a reading laid there passes.
+    let bytes = piece(7);
+    let lines = [write(0, 0, &bytes), completed(0, true)];
+    tenured(scratch.path(), 1);
+    started(scratch.path(), 2);
+    std::fs::write(scratch.path().join(WRITES), record(&lines)).unwrap();
+    let (_, (ok, reason)) = read_back(scratch.path(), (0, &bytes), None);
+    assert_eq!((ok, reason.as_str()), (true, "Warm"));
 }
