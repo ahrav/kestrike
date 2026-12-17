@@ -615,8 +615,14 @@ pub(crate) fn with_maintenance_held<R>(
     during()
 }
 
-/// Poisons the root's maintenance gate, as an unwinding maintenance call would.
+/// Poisons the root's maintenance gate, as an unwinding maintenance call would. The gate lies in the root mapping,
+/// which a finalization releases, so this refuses a storage that is not live ahead of the accessor, whose own
+/// check of that precondition is a debug assertion.
 pub(crate) fn poison_maintenance(storage: &Storage<TestPlatform>) {
+    assert!(
+        storage.is_live(),
+        "a live storage whose root mapping holds the maintenance gate"
+    );
     storage.maintenance_gate().try_lock().unwrap().poison();
 }
 
@@ -1137,8 +1143,14 @@ pub(crate) fn arena_on<P: super::os::Platform>(
     super::volume_fixture::pools_on(platform, (read, BUFFER), (receive, BUFFER), HARDWARE_UNIT)
 }
 
-/// Registration records of `storage`, each of which a certification pass visits.
+/// Registration records of `storage`, each of which a certification pass visits. The records lie in the root
+/// mapping, which a finalization releases, so this refuses a storage that is not live ahead of the accessor, whose
+/// own check of that precondition is a debug assertion.
 pub(crate) fn registration_records(storage: &Storage<TestPlatform>) -> usize {
+    assert!(
+        storage.is_live(),
+        "a live storage whose root mapping holds the registration records"
+    );
     storage.registrations().len()
 }
 
@@ -1281,4 +1293,22 @@ fn writes_logged_from_reads_an_empty_suffix_at_the_log_end() {
 fn writes_logged_from_refuses_a_cursor_past_the_log_end() {
     let (_disk, control) = super::volume_fixture::device_with(7, super::volume_fixture::BUFFER);
     let _past = writes_logged_from(&control, control.logged() + 1);
+}
+
+/// `poison_maintenance` and `registration_records` each refuse a drained storage by their own check, ahead of any
+/// reference into the root mapping the finalization released.
+#[test]
+fn the_fixture_s_root_readers_refuse_a_drained_storage_ahead_of_its_root_mapping() {
+    use super::attempt_tests::{drained, refusal};
+    let storage = drained(2);
+    assert_eq!(
+        refusal(|| poison_maintenance(&storage)),
+        "a live storage whose root mapping holds the maintenance gate",
+        "poison_maintenance"
+    );
+    assert_eq!(
+        refusal(|| registration_records(&storage)),
+        "a live storage whose root mapping holds the registration records",
+        "registration_records"
+    );
 }
