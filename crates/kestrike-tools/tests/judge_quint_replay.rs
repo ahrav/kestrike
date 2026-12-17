@@ -17,6 +17,10 @@
 //! Every other row is compared strictly, so a change that moves the registry's cases removes the
 //! rows that rest on them in the same change and names them with the reason.
 //!
+//! A family listed in `tests/quint_starts/born_in_rust.json` adds cases and preserves every recorded
+//! row: [`started`] runs each row on evidence that also holds those cases, and [`historical`] maps each
+//! output back to the recorded form.
+//!
 //! Stream and changed-file comparisons use normalized text decoded as UTF-8 with replacement.
 //! For inline records, [`incidental`] also normalizes usage blocks, program prefixes and OS-error
 //! text on both sides. Digest records compare the length and SHA-256 of normalized text before
@@ -35,6 +39,7 @@
 
 use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::ffi::OsStr;
 use std::fs::{self, DirBuilder, OpenOptions};
 use std::io::{Read, Write};
 use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt, symlink};
@@ -46,9 +51,9 @@ use std::time::Duration;
 
 use kestrike_tools::environ::Environ;
 use kestrike_tools::json::{self, Object, Value};
-use kestrike_tools::judge_quint::{model_digests, model_files, with_judge};
+use kestrike_tools::judge_quint::{model_digests, model_files, shard_manifest, with_judge};
 use kestrike_tools::python::hexdigest;
-use kestrike_tools::quint_check::DISPATCH;
+use kestrike_tools::quint_check::{CaseFields, Command as Form, DISPATCH, Expected};
 use kestrike_tools::temp_dir::make_temp_dir;
 
 use crate::quint_replay_report::swept;
@@ -120,7 +125,9 @@ const CASE: Duration = Duration::from_secs(3600);
 
 const REGISTRY: &str = "verification/quint/expected.json";
 const REGISTRY_SHA256: &str = "a3daac1221b953547d1f64c0b999ffbda31acfb4036e87ee8602ebbe93956de5";
+const ENTRIES_SHA256: &str = "00b666fb3e2ac9331f6015dbddfce66c71afb50cf3664153f810b926e45f1312";
 const RECORDED: &str = "tests/judge_quint_replay_recorded.json";
+const RECORDED_SHA256: &str = "f7a5edb55cfaa96860df0e2b7a315d2c831e7af59670f5b6e79aef46f050212f";
 
 #[derive(Clone, Debug, PartialEq)]
 enum Held {
@@ -631,9 +638,7 @@ fn top() -> &'static Path {
 }
 
 fn recorded() -> Document {
-    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join(RECORDED);
-    let text = fs::read_to_string(&path).expect("the recorded document reads");
-    document(&text).unwrap_or_else(|refusal| panic!("{refusal}"))
+    document(&text()).unwrap_or_else(|refusal| panic!("{refusal}"))
 }
 
 /// `git` returns the standard output of `git -C <top> <words>`, which must exit 0.
@@ -1214,7 +1219,9 @@ fn the_receipt_model_group_requires_every_remaining_model() {
         .filter(|path| ending(path) == ".qnt")
         .collect();
     let kept = "quint/session.qnt";
-    assert_eq!(models.len(), 47);
+    let born = crate::quint_starts::born_in_rust();
+    let born: usize = born.iter().map(|family| family.models.len()).sum();
+    assert_eq!(models.len(), 47 + born);
     assert!(models.contains(kept));
     assert_eq!(
         stands_for(kept, &models, &mut HashMap::new()),
@@ -1267,9 +1274,401 @@ impl Drop for Scratch {
     }
 }
 
-/// Runs `judge-quint` with the row's files, arguments and environment.
+fn shard_of(name: &str) -> usize {
+    let odd = ['1', '3', '5', '7', '9', 'b', 'd', 'f'];
+    usize::from(hexdigest(name.as_bytes()).ends_with(odd))
+}
+
+fn pins() -> Object {
+    let text = fs::read_to_string(top().join(REGISTRY)).expect("the registry reads");
+    match json::parse_unique(&text) {
+        Ok(Value::Object(mut registry)) => match registry.remove("cases") {
+            Some(Value::Object(pins)) => pins,
+            _ => panic!("the registry holds no cases"),
+        },
+        _ => panic!("the registry is no JSON object"),
+    }
+}
+
+/// `evidence` returns the result tail and the log that the judge credits for the declared case `f`.
+fn evidence(f: &CaseFields, pin: Option<&Value>) -> (String, String) {
+    if f.command == Form::Typecheck {
+        return (String::new(), "typecheck completed\n".into());
+    }
+    let invariant = f.invariant.as_deref().is_some_and(|text| !text.is_empty());
+    let plain = f.command == Form::Tlc && invariant && !f.lasso;
+    assert!(
+        plain && f.after.is_none() && f.depth.is_none(),
+        "{}: no evidence of this form",
+        f.name
+    );
+    let steps = f.recipe.len() + 1;
+    let explored = "states left on queue\nThe depth of the complete state graph search is";
+    if f.expected == Expected::Ok {
+        let distinct = match pin {
+            Some(Value::Object(pin)) => pin.get("distinct").map(json::line),
+            _ => None,
+        };
+        let distinct = distinct.unwrap_or_else(|| panic!("{}: the registry pins no count", f.name));
+        let depth = if f.recipe.is_empty() { 5 } else { steps };
+        let log = format!(
+            "{distinct} states generated, {distinct} distinct states found, 0 {explored} {depth}\n\
+             Model checking completed. No error has been found.\n[ok] No violation found\n"
+        );
+        let tail = format!(", \"states\": [{distinct}, {distinct}, 0], \"depth\": {depth}");
+        return (tail, log);
+    }
+    let trace = match &f.trace {
+        Some(trace) => trace.to_string().parse().expect("a trace length counts"),
+        None if f.recipe.is_empty() => 4,
+        None => steps,
+    };
+    let states: String = (1..=trace)
+        .map(|at| format!("State {at}: fixture\n"))
+        .collect();
+    let log = format!(
+        "17 states generated, 7 distinct states found, 0 {explored} 5\n\
+         Error: Invariant q_inv is violated.\n[violation] Found an issue\n{states}"
+    );
+    let tail = format!(", \"states\": [17, 7, 0], \"depth\": 5, \"trace\": {trace}");
+    (tail, log)
+}
+
+/// `born` returns the cases of the listed families as a fixture with its own tables.
+fn born() -> &'static Fixture {
+    static BORN: OnceLock<Fixture> = OnceLock::new();
+    BORN.get_or_init(|| {
+        let families = crate::quint_starts::born_in_rust();
+        let loaded = DISPATCH.load_cases(&top().join("quint"));
+        let loaded = loaded.unwrap_or_else(|refusal| panic!("{refusal}"));
+        let pins = pins();
+        let mut born = Fixture {
+            commands: Vec::new(),
+            tails: Vec::new(),
+            logs: Vec::new(),
+            cases: Vec::new(),
+        };
+        for case in loaded.cases() {
+            let f = case.fields();
+            if !families.iter().any(|family| family.family == f.family) {
+                continue;
+            }
+            let at = born.cases.len();
+            let port = (f.command == Form::Tlc).then(|| 50_000 + at as u16);
+            let argv = loaded.command(case, OsStr::new("quint"), Path::new("<case>"), port);
+            let argv = argv.unwrap_or_else(|refusal| panic!("{refusal}"));
+            let word =
+                |word: &std::ffi::OsString| Value::String(word.to_string_lossy().as_ref().into());
+            let (tail, log) = evidence(f, pins.get(&f.name));
+            born.commands.push(json::line(&Value::Array(
+                argv[1..].iter().map(word).collect(),
+            )));
+            born.tails.push(tail);
+            born.logs.push(log);
+            born.cases.push(Made {
+                name: f.name.clone(),
+                shard: shard_of(&f.name),
+                violation: f.expected == Expected::Violation,
+                port: port.map(|port| port.to_string()),
+                command: at,
+                tail: at,
+                log: at,
+            });
+        }
+        born
+    })
+}
+
+fn enlarged(fixture: &Fixture) -> Fixture {
+    let born = born();
+    let mut whole = fixture.clone();
+    let (commands, tails, logs) = (whole.commands.len(), whole.tails.len(), whole.logs.len());
+    whole.commands.extend(born.commands.iter().cloned());
+    whole.tails.extend(born.tails.iter().cloned());
+    whole.logs.extend(born.logs.iter().cloned());
+    whole.cases.extend(born.cases.iter().map(|case| Made {
+        command: case.command + commands,
+        tail: case.tail + tails,
+        log: case.log + logs,
+        ..case.clone()
+    }));
+    whole
+}
+
+type Tally = [(usize, String); 2];
+
+fn tally(fixture: &Fixture) -> Tally {
+    [0, 1].map(|shard| {
+        let cases = fixture.cases.iter().filter(|case| case.shard == shard);
+        (cases.count(), shard_logs(fixture, shard))
+    })
+}
+
+/// `Added` holds the recorded fixture's case names and each shard's tally before and after [`enlarged`].
+struct Added<'a> {
+    frozen: BTreeSet<&'a str>,
+    was: Tally,
+    is: Tally,
+}
+
+/// `listed` accepts the names of every listed case or of none and returns their count.
+fn listed(mut names: Vec<String>) -> Result<usize, String> {
+    let mut born: Vec<&str> = born().cases.iter().map(|case| case.name.as_str()).collect();
+    born.sort_unstable();
+    names.sort_unstable();
+    if names.is_empty() || names == born {
+        Ok(names.len())
+    } else {
+        Err(format!(
+            "the cases beside the fixture's are {names:?}, and the listed ones {born:?}"
+        ))
+    }
+}
+
+fn kept(members: &mut Object, added: &Added) -> Result<usize, String> {
+    let names = members.iter().map(|(name, _)| name.to_string());
+    let beside: Vec<String> = names
+        .filter(|name| !added.frozen.contains(name.as_str()))
+        .collect();
+    for name in &beside {
+        members.remove(name);
+    }
+    listed(beside)
+}
+
+/// `moved` requires each shard entry to hold the tally of `from` and gives it the tally of `to`.
+fn moved(shards: &mut Object, from: &Tally, to: &Tally) -> Result<(), String> {
+    let names: Vec<String> = shards.iter().map(|(name, _)| name.to_string()).collect();
+    for name in names {
+        let index = match name
+            .strip_prefix("quint-shard-")
+            .map(|rest| rest.as_bytes())
+        {
+            Some([b'0', b'-', ..]) => 0,
+            Some([b'1', b'-', ..]) => 1,
+            _ => return Err(format!("{name} names no shard")),
+        };
+        let Some(Value::Object(entry)) = shards.get_mut(&name) else {
+            return Err(format!("{name} is no shard's entry"));
+        };
+        let held = ["cases", "case_logs_sha256"].map(|key| entry.get(key).map(json::line));
+        let (count, logs) = &from[index];
+        if held != [Some(count.to_string()), Some(format!("\"{logs}\""))] {
+            return Err(format!(
+                "{name} holds {held:?}, and its evidence {:?}",
+                from[index]
+            ));
+        }
+        entry.insert("cases", Value::Integer(to[index].0.into()));
+        entry.insert(
+            "case_logs_sha256",
+            Value::String(to[index].1.as_str().into()),
+        );
+    }
+    Ok(())
+}
+
+fn settled_in(document: &mut Object, added: &Added) -> Result<(), String> {
+    if let Some(Value::Object(cases)) = document.get_mut("cases") {
+        kept(cases, added)?;
+    }
+    if let Some(Value::Object(shards)) = document.get_mut("shards") {
+        moved(shards, &added.is, &added.was)?;
+    }
+    if let Some(Value::Object(bounds)) = document.get_mut("bounds")
+        && let Some(Value::Object(cases)) = bounds.get_mut("cases")
+    {
+        kept(cases, added)?;
+    }
+    let mut beside = Vec::new();
+    if let Some(Value::Array(executed)) = document.get_mut("executed") {
+        executed.retain(|name| {
+            let name = text_of(name, "an executed case").unwrap_or_default();
+            let frozen = added.frozen.contains(name.as_str());
+            if !frozen {
+                beside.push(name);
+            }
+            frozen
+        });
+    }
+    let gone = listed(beside)?;
+    if gone > 0 {
+        let count = member(document, "executions", "the receipt")?;
+        let count = count_of(count, "the receipt's executions")?;
+        document.insert("executions", Value::Integer((count - gone).into()));
+    }
+    for part in ["receipt", "report"] {
+        if let Some(Value::Object(part)) = document.get_mut(part) {
+            settled_in(part, added)?;
+        }
+    }
+    Ok(())
+}
+
+fn settled_text(raw: &str, part: &str, outcomes: bool, added: &Added) -> Result<String, String> {
+    let Ok(Value::Object(mut whole)) = json::parse(raw) else {
+        return Ok(raw.to_owned());
+    };
+    let layouts: [fn(&Value) -> String; 2] = [json::line_sorted, |value| {
+        json::indented_by_nonfinite(value, 2)
+    }];
+    let written = |whole: &Object, layout: fn(&Value) -> String| {
+        format!("{}\n", layout(&Value::Object(whole.clone())))
+    };
+    let found = layouts
+        .into_iter()
+        .find(|layout| written(&whole, *layout) == raw);
+    let Some(layout) = found else {
+        return Err(format!(
+            "{part} parses to a document the tool's writers write otherwise"
+        ));
+    };
+    if outcomes {
+        if kept(&mut whole, added)? != born().cases.len() {
+            return Err(format!("{part} lacks the listed cases"));
+        }
+    } else if part.ends_with("quint-shards.json") {
+        moved(&mut whole, &added.is, &added.was)?;
+    } else {
+        settled_in(&mut whole, added)?;
+    }
+    Ok(written(&whole, layout))
+}
+
+fn without(raw: &str, mark: &str, gone: &[String]) -> Result<String, String> {
+    let Some(body) = raw.strip_suffix('\n') else {
+        return Ok(raw.to_owned());
+    };
+    let items: Vec<&str> = body.split(mark).collect();
+    let listed = |item: &&str| gone.iter().any(|gone| gone == item);
+    let kept: Vec<&str> = items.iter().copied().filter(|item| !listed(item)).collect();
+    if items.len() - kept.len() != gone.len() {
+        return Err(format!(
+            "the listing holds {} of the {} listed lines",
+            items.len() - kept.len(),
+            gone.len()
+        ));
+    }
+    Ok(format!("{}\n", kept.join(mark)))
+}
+
+/// `historical` maps one output of a start on enlarged evidence back to the recorded form. It refuses
+/// an output that still names a listed case.
+fn historical(
+    row: &Row,
+    part: &str,
+    succeeded: bool,
+    raw: &str,
+    added: &Added,
+) -> Result<String, String> {
+    let born = born();
+    let listing = part == "stdout" && succeeded;
+    let mapped = match row.word.as_str() {
+        "shard" if listing => {
+            let index = usize::from(row.arguments.last().is_some_and(|index| index == "1"));
+            let gone = born.cases.iter().filter(|case| case.shard == index);
+            let gone: Vec<String> = gone.map(|case| case.name.clone()).collect();
+            without(raw, "\n", &gone)?
+        }
+        "pins" if listing => {
+            let pins = pins();
+            let line = |case: &Made| {
+                let name = json::line(&Value::String(case.name.as_str().into()));
+                let pin = pins.get(&case.name).map(json::line).unwrap_or_default();
+                format!("    {name}: {pin}")
+            };
+            let gone: Vec<String> = born.cases.iter().map(line).collect();
+            without(raw, ",\n", &gone)?
+        }
+        "judge" | "derive" | "outcomes" if part != "stderr" => {
+            settled_text(raw, part, row.word == "outcomes", added)?
+        }
+        _ => raw.to_owned(),
+    };
+    match born
+        .cases
+        .iter()
+        .find(|case| mapped.contains(case.name.as_str()))
+    {
+        Some(case) => Err(format!("{part} names the listed case {}", case.name)),
+        None => Ok(mapped),
+    }
+}
+
+fn manifest(text: &str, added: &Added) -> String {
+    let Ok(Value::Object(mut shards)) = json::parse(text) else {
+        return text.to_owned();
+    };
+    if shard_manifest(&shards) != text || moved(&mut shards, &added.was, &added.is).is_err() {
+        return text.to_owned();
+    }
+    shard_manifest(&shards)
+}
+
+/// `rostered` holds `fixture` to the declared cases of the recorded families in order: name, shard,
+/// outcome, port, command and pinned count.
+fn rostered(fixture: &Fixture) -> Result<(), String> {
+    let families = crate::quint_starts::born_in_rust();
+    let loaded = DISPATCH.load_cases(&top().join("quint"));
+    let loaded = loaded.map_err(|refusal| refusal.to_string())?;
+    let recorded = |family: &str| !families.iter().any(|born| born.family == family);
+    let own = loaded.cases().iter();
+    let mut own = own.filter(|case| recorded(&case.fields().family));
+    let pins = pins();
+    for made in &fixture.cases {
+        let Some(case) = own.next() else {
+            return Err(format!("the declarations end ahead of {}", made.name));
+        };
+        let f = case.fields();
+        let port = made.port.as_deref().and_then(|port| port.parse().ok());
+        let argv = loaded.command(case, OsStr::new("quint"), Path::new("<case>"), port);
+        let argv = argv.map_err(|refusal| refusal.to_string())?;
+        let words = argv[1..].iter().map(|word| word.to_string_lossy());
+        let words = words.map(|word| Value::String(word.as_ref().into()));
+        let tlc = f.command == Form::Tlc;
+        let violation = f.expected == Expected::Violation;
+        let command = json::line(&Value::Array(words.collect()));
+        let declared = (f.name.as_str(), shard_of(&f.name), violation, tlc, command);
+        let port = made.port.as_deref().unwrap_or("None");
+        let command = fixture.commands[made.command].replace("<port>", port);
+        let tail = &fixture.tails[made.tail];
+        let held = (
+            made.name.as_str(),
+            made.shard,
+            made.violation,
+            made.port.is_some(),
+            command,
+        );
+        if held != declared {
+            return Err(format!(
+                "the fixture holds {held:?}, and the declarations {declared:?}"
+            ));
+        }
+        let pin = match pins.get(&f.name) {
+            Some(Value::Object(pin)) => pin.get("distinct").map(json::line),
+            _ => return Err(format!("the registry pins no {}", f.name)),
+        };
+        if let Some(count) = pin.filter(|count| !tail.contains(&format!(", {count}, 0]"))) {
+            return Err(format!(
+                "{} holds {tail}, and the registry pins {count}",
+                f.name
+            ));
+        }
+    }
+    match own.next() {
+        Some(case) => Err(format!("the fixture ends ahead of {}", case.fields().name)),
+        None => Ok(()),
+    }
+}
+
 fn started(row: &Row, document: &Document) -> Given {
-    let fixture = &document.fixture;
+    let frozen = &document.fixture;
+    let fixture = &enlarged(frozen);
+    let added = Added {
+        frozen: frozen.cases.iter().map(|case| case.name.as_str()).collect(),
+        was: tally(frozen),
+        is: tally(fixture),
+    };
     let root = scratch_root()
         .canonicalize()
         .expect("the scratch root resolves");
@@ -1295,7 +1694,7 @@ fn started(row: &Row, document: &Document) -> Given {
         }
     };
     for (name, text) in &row.derived {
-        let text = expanded(text, scratch, fixture);
+        let text = expanded(&manifest(text, &added), scratch, fixture);
         named(
             hexdigest(text.as_bytes()),
             format!("<sha256:derived/{name}>"),
@@ -1305,7 +1704,16 @@ fn started(row: &Row, document: &Document) -> Given {
         let read = regular(&scratch.join(&path)).expect("the lane's file reads");
         named(hexdigest(&read), format!("<sha256:{path}>"));
     }
-    let text = |bytes: &[u8]| normalized(&String::from_utf8_lossy(bytes), scratch, row, &digests);
+    let succeeded = ended.status.success();
+    let mut faults = Vec::new();
+    let mut text = |bytes: &[u8], part: &str| {
+        let raw = String::from_utf8_lossy(bytes);
+        let mapped = historical(row, part, succeeded, &raw, &added).unwrap_or_else(|fault| {
+            faults.push(fault);
+            raw.into_owned()
+        });
+        normalized(&mapped, scratch, row, &digests)
+    };
     let (mut written, mut other) = (BTreeMap::new(), Vec::new());
     for (path, state) in &after {
         if before.get(path) == Some(state) {
@@ -1313,7 +1721,7 @@ fn started(row: &Row, document: &Document) -> Given {
         }
         if state.starts_with("file ") {
             let read = regular(&scratch.join(path)).expect("the written file reads");
-            written.insert(path.clone(), text(&read));
+            written.insert(path.clone(), text(&read, path));
         } else {
             other.push(format!("{path} is a {state}"));
         }
@@ -1324,10 +1732,12 @@ fn started(row: &Row, document: &Document) -> Given {
             .filter(|path| !after.contains_key(*path))
             .map(|path| format!("{path} is removed")),
     );
+    let (stdout, stderr) = (text(&ended.stdout, "stdout"), text(&ended.stderr, "stderr"));
+    other.extend(faults);
     Given {
         status: ended.status.code(),
-        stdout: text(&ended.stdout),
-        stderr: text(&ended.stderr),
+        stdout,
+        stderr,
         written,
         other,
     }
@@ -1643,6 +2053,7 @@ fn replayed(
     chosen: &dyn Fn(&Row) -> bool,
 ) -> Result<Replayed, String> {
     held(&document.rows)?;
+    rostered(&document.fixture)?;
     let mut rows = Vec::new();
     for row in document
         .rows
@@ -1798,7 +2209,9 @@ fn properties_gives_what_the_verifier_s_function_gave_on_each_model() {
 
 fn text() -> String {
     let path = Path::new(env!("CARGO_MANIFEST_DIR")).join(RECORDED);
-    fs::read_to_string(path).expect("the recorded document reads")
+    let text = fs::read_to_string(path).expect("the recorded document reads");
+    assert_eq!(hexdigest(text.as_bytes()), RECORDED_SHA256, "{RECORDED}");
+    text
 }
 
 /// A queue with no writer blocks an open for reading. The snapshot runs on a thread of its own;
@@ -2222,6 +2635,64 @@ fn a_word_of_which_no_row_runs_is_refused() {
 }
 
 #[test]
+fn the_fixture_holds_the_declared_cases_of_the_recorded_families() {
+    let mut fixture = recorded().fixture;
+    assert_eq!(fixture.cases.len(), 2721);
+    assert_eq!(rostered(&fixture), Ok(()));
+    fixture.cases[0].shard = 1 - fixture.cases[0].shard;
+    let refusal = rostered(&fixture).expect_err("another shard is refused");
+    assert!(
+        refusal.starts_with("the fixture holds (\"typecheck\", "),
+        "{refusal}"
+    );
+    let mut fixture = recorded().fixture;
+    let dropped = fixture.cases.pop().expect("a last case");
+    assert_eq!(
+        rostered(&fixture),
+        Err(format!("the fixture ends ahead of {}", dropped.name))
+    );
+}
+
+#[test]
+fn the_registry_without_the_listed_cases_is_the_recorded_registry() {
+    let whole = fs::read_to_string(top().join(REGISTRY)).expect("the registry reads");
+    let born: Vec<&str> = born().cases.iter().map(|case| case.name.as_str()).collect();
+    let mut text = whole.clone();
+    for name in &born {
+        let declared = format!(", \"{name}\"");
+        assert_eq!(text.matches(&declared).count(), 1, "{name}");
+        text = text.replacen(&declared, "", 1);
+        let pin = format!("\n    \"{name}\": {{");
+        let at = text
+            .find(&pin)
+            .unwrap_or_else(|| panic!("{name} has no line"));
+        let end = text[at + 1..].find('\n').expect("the line ends");
+        text.replace_range(at..at + 1 + end, "");
+    }
+    assert_eq!(hexdigest(text.as_bytes()), REGISTRY_SHA256);
+    let Ok(Value::Object(mut registry)) = json::parse_unique(&whole) else {
+        panic!("the registry is no JSON object");
+    };
+    let mut entries = Object::new();
+    for key in ["tests", "cases", "blocked"] {
+        let mut held = registry.remove(key).expect("the registry holds the member");
+        match &mut held {
+            Value::Array(tests) => tests.retain(|name| {
+                let name = text_of(name, "a test").expect("a name");
+                !born.contains(&name.as_str())
+            }),
+            Value::Object(members) => born.iter().for_each(|name| {
+                members.remove(name);
+            }),
+            other => panic!("{key} holds {other:?}"),
+        }
+        entries.insert(key, held);
+    }
+    let compact = format!("{}\n", json::text_sorted(&Value::Object(entries)));
+    assert_eq!(hexdigest(compact.as_bytes()), ENTRIES_SHA256);
+}
+
+#[test]
 fn each_retired_row_stands_in_the_document() {
     let document = recorded();
     let words = |name: &str| -> Vec<String> {
@@ -2331,11 +2802,14 @@ fn at_declared_length(document: &Document) -> (Document, Vec<(String, usize, usi
         let f = case.fields();
         let Some(trace) = &f.trace else { continue };
         let declared: usize = trace.to_string().parse().expect("a trace length counts");
-        let at = fixture
-            .cases
-            .iter()
-            .position(|made| made.name == f.name)
-            .expect("the fixture holds the twin");
+        let Some(at) = fixture.cases.iter().position(|made| made.name == f.name) else {
+            assert!(
+                born().made(&f.name).is_some(),
+                "the fixture holds {}",
+                f.name
+            );
+            continue;
+        };
         let log = fixture.logs[fixture.cases[at].log].clone();
         let tail = fixture.tails[fixture.cases[at].tail].clone();
         let held = log.lines().filter(|l| header.is_match(l)).count();
