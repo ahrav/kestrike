@@ -225,7 +225,9 @@ fn read(held: &Held, instant: Instant, result: &Value) -> Read {
         cycle: by.cycle,
         ..super::authority::based(dir.clone())
     };
-    let launch = reading::launched(&dir, by.ordinal);
+    // The digest the report must state is the one the hold read ahead of the cell's check, which the tie has
+    // just found standing still.
+    let launch = &held.launch;
     let declared = reading::record(&dir, by)
         .ok()
         .filter(|replay| {
@@ -235,7 +237,7 @@ fn read(held: &Held, instant: Instant, result: &Value) -> Read {
                 && report.writes.as_ref() == Some(&replay.sha256)
                 && report.states(replay)
                 && launch.is_some()
-                && report.started == launch
+                && report.started == *launch
         })
         .map(|replay| (replay.header.ordinal, replay.judged.len() as u64));
     Read::Stands {
