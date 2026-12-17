@@ -4,7 +4,10 @@
 //!
 //! - EVENT-ALONE: The writes record's reader, [`named`], reads the instant's word under the event arm alone.
 //!   Under the control arm it names no state of the write path, whatever the instant's word holds. The arm is
-//!   that reader's: the crash's reader knows none and reads the word under either.
+//!   that reader's: the crash's reader knows none and reads the word under either. The cell's reader of a
+//!   command's exercise reads the arm's word too, so a gated command observes it once ([`once`]) and hands
+//!   both readers the one value: the check, so that the cell's verdict was given under the arm the case
+//!   judged by, and the start and the owner, behind the crash's read.
 //! - ONE-WORD-TWO-READERS: The instant's variable also names the instant of a crash exercise's kill, which
 //!   [`super::instants::Given::read`] reads, and that reader refuses a word outside its three. The gated start
 //!   and its owner observe the variable once ([`observed`]) and route that one value: they hand it to the

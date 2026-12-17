@@ -149,6 +149,12 @@ reader alone, and ends at that first read for a word of neither list, with the o
 A command that calls the crash exercise's reader by itself, with no such routing ahead of it, refuses a word
 of the nine with that reader's line.
 
+The arm's word has two readers as well: the cell's own reader of a command's exercise, and the gated
+module's, which reads it for what the command arms or judges by. The `start`, the owner and the `check`
+each observe `KESTRIKE_CELL_ARM` once and hand both readers that one value, the `start` and the owner
+behind the crash's read, which knows no arm. So the `check` prints no verdict that the cell's check gave
+under another arm than the one the case judged the reading by.
+
 Under `event` with a state of the write path, `start` hands both words to its owner's unit. Under `control`,
 and with no such state, the unit gets neither word of the writes record, and the tenure runs
 unrecorded and leaves no

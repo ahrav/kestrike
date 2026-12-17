@@ -248,7 +248,7 @@ fn the_case_runs_the_cell_s_check_once_and_prints_only_behind_its_status_0() {
     for call in [
         "commands::check_as(",
         "&mut clock_us, printed)",
-        "check_by(var, caller.0, cell, &mut Printed)",
+        "check_under(var, caller.0, cell, &mut Printed)",
     ] {
         assert_eq!(command.matches(call).count(), 1, "{call}: {command}");
     }
