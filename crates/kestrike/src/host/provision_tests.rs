@@ -844,6 +844,14 @@ fn a_configuration_whose_path_or_key_file_is_misplaced_is_refused_ahead_of_the_l
         assert_eq!(fs::read_link(link).unwrap(), files, "the link stands");
         fs::remove_file(link).unwrap();
     }
+    // A link's text that names its own directory and the one above it runs through no entry of either.
+    let (sub, near) = (state.join("sub"), state.join("near"));
+    fs::DirBuilder::new().mode(0o700).create(&sub).unwrap();
+    let named = state.file_name().unwrap().to_str().unwrap();
+    symlink(format!("./../{named}/sub"), &near).unwrap();
+    assert_eq!(with_keys(near.join("principals.1")), None);
+    fs::remove_file(&near).unwrap();
+    fs::remove_dir(&sub).unwrap();
     // A last link under a name no command removes, which names a regular file that a reset removes: a
     // retained record of the state directory, and a file of the store directory. The walk reads the
     // entries of the link's target.
@@ -851,6 +859,8 @@ fn a_configuration_whose_path_or_key_file_is_misplaced_is_refused_ahead_of_the_l
     let removes = [
         (state.join("authority-unconfirmed-0c0c"), None),
         (store.join("principals.1"), Some(store.clone())),
+        // The key file's own staging name beside it, which the key file's write removes first.
+        (rig.files.path("leaf.tmp"), None),
     ];
     for (removed, through) in removes {
         fs::write(&removed, b"a file a reset removes").unwrap();

@@ -14,7 +14,8 @@
 //!   or through a path at or below a `proc` file system, where a link names a process's own view: the two
 //!   paths then name one file each for the writer and for every start, and a reset removes neither. It reads
 //!   each entry the resolution of the three paths runs through, a link's target among them, and refuses one
-//!   that stands in the state directory under a name the commands remove or in the store directory
+//!   that stands in the state directory under a name the commands remove, in the store directory, or under
+//!   the key file's staging name beside the key file
 //!   ([`removed_entry`]), so neither command removes an entry its own paths run through.
 //! - REMOVES-RECORDS-ALONE: ahead of its first write [`Provision::written`] looks at the staging name of
 //!   each file it is about to write, which the record write removes first, with no link followed, and ends
@@ -226,10 +227,21 @@ fn reserved(name: &OsStr) -> bool {
     !plain || entry(name) || check_record_name(name).is_err()
 }
 
+/// What the admission holds each entry of a path to: the identities of the state directory and of the store
+/// directory, `None` where no store directory stands, and the key file's staging name with the identity of
+/// the key file's directory, `None` where that directory cannot be read, which refuses the key file's path.
+struct Places {
+    state: Identity,
+    store: Option<Identity>,
+    staged: Option<(Identity, OsString)>,
+}
+
 /// The first entry the resolution of `path` reads that `init` or `reset` removes, a link or not: an entry of
-/// the state directory `state` under a reserved name ([`reserved`]), the local records a reset unlinks and
-/// the staging names a record write unlinks among them, or an entry of the store directory `store`, whose
-/// every regular file a reset removes. A path that runs through such an entry is one the commands would
+/// the state directory under a reserved name ([`reserved`]), the local records a reset unlinks and
+/// the staging names a record write unlinks among them, an entry of the store directory, whose
+/// every regular file a reset removes, or the entry under the key file's staging name beside the key file,
+/// in any ASCII case, which the key file's write removes first. A path that runs through such an entry is
+/// one the commands would
 /// break themselves. The walk reads each entry in its own directory with no link followed and follows a
 /// link by its own text, so the entries of a link's target are read as well, the file a last link names
 /// among them; it ends at the first name that links nothing, which is the file to write.
@@ -237,10 +249,7 @@ fn reserved(name: &OsStr) -> bool {
 /// # Errors
 ///
 /// The error of a look, of a link's read or of a directory's identity, and `InvalidInput` behind forty links.
-fn removed_entry(
-    path: &Path,
-    (state, store): (Identity, Option<Identity>),
-) -> io::Result<Option<PathBuf>> {
+fn removed_entry(path: &Path, places: &Places) -> io::Result<Option<PathBuf>> {
     let parts = |path: &Path| -> Vec<OsString> {
         let parts = path.components().rev();
         parts.map(|part| part.as_os_str().to_owned()).collect()
@@ -249,6 +258,10 @@ fn removed_entry(
     while let Some(part) = pending.pop() {
         if part == ".." {
             at.pop();
+            continue;
+        }
+        // The directory's own name, which a link's text may hold, is no entry of it.
+        if part == "." {
             continue;
         }
         let next = at.join(&part);
@@ -260,7 +273,13 @@ fn removed_entry(
         // The root stands in no directory.
         if !at.as_os_str().is_empty() {
             let within = identity(&at)?;
-            if (within == state && reserved(&part)) || Some(within) == store {
+            let staged = |(above, name): &(Identity, OsString)| {
+                within == *above && part.eq_ignore_ascii_case(name)
+            };
+            if (within == places.state && reserved(&part))
+                || Some(within) == places.store
+                || places.staged.as_ref().is_some_and(staged)
+            {
                 return Ok(Some(next));
             }
         }
@@ -290,10 +309,11 @@ fn removed_entry(
 fn placed(
     place: Place,
     path: &Path,
-    (state, store): (Identity, Option<Identity>),
+    places: &Places,
     user: u32,
     procs: &[PathBuf],
 ) -> Result<(), Unplaced> {
+    let (state, store) = (places.state, places.store);
     let (above, name) = match (path.parent(), path.file_name()) {
         (Some(above), Some(name)) if path.is_absolute() => (above, name),
         _ => return Err(Unplaced::Path(place)),
@@ -323,7 +343,7 @@ fn placed(
     }
     // The path as it is written is held above. Its resolution is read last, so a path that names such a
     // place itself keeps the refusal that says which.
-    match removed_entry(path, (state, store)) {
+    match removed_entry(path, places) {
         Ok(None) => Ok(()),
         Ok(Some(entry)) => Err(Unplaced::Through(place, entry)),
         Err(_) => Err(Unplaced::Above(place, path.to_path_buf())),
@@ -537,13 +557,25 @@ impl Provision {
             Err(error) if error.kind() == io::ErrorKind::NotFound => None,
             Err(_) => return Err(Unplaced::State(named)),
         };
-        match removed_entry(&config.state, (state, store)) {
+        // The key file's staging name, which the key file's write removes first, beside the key file.
+        let beside = config.keys.parent().zip(config.keys.file_name());
+        let staged = beside.and_then(|(above, name)| {
+            let mut staged = name.to_owned();
+            staged.push(STAGING_SUFFIX);
+            identity(above).ok().map(|above| (above, staged))
+        });
+        let places = Places {
+            state,
+            store,
+            staged,
+        };
+        match removed_entry(&config.state, &places) {
             Ok(None) => {}
             Ok(Some(entry)) => return Err(Unplaced::State(entry)),
             Err(_) => return Err(Unplaced::State(config.state.clone())),
         }
-        placed(Place::Configuration, path, (state, store), user, &procs)?;
-        placed(Place::Keys, &config.keys, (state, store), user, &procs)?;
+        placed(Place::Configuration, path, &places, user, &procs)?;
+        placed(Place::Keys, &config.keys, &places, user, &procs)?;
         let principals: Vec<u32> = (config.clients.iter())
             .map(|client| client.principal)
             .collect();

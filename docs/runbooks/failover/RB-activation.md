@@ -65,7 +65,8 @@ record, the mappings, the store directory or a retained record; another name in 
 names a staging name anywhere, stands at or below the store directory, whose files `reset`
 removes, or reaches its file through a process's own view; `reset` refuses the same places ahead of the owner
 lock. Both refuse a path that runs through an entry of the state directory under such a name or under a
-staging name, the entries of a link's target among them, or through the store directory. Neither removes an
+staging name, the entries of a link's target among them, through the store directory, or through the entry
+under the key file's staging name beside the key file. Neither removes an
 entry that is no regular file: `init` ends with status 1 over a link or a directory under the staging name of
 a file it is about to write, and `reset` over one under a local record's name, each with nothing removed.
 `init` signs the assignment for the zone the host's metadata reports, read ahead of the owner lock; where
