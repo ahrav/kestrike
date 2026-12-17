@@ -2,7 +2,9 @@
 
 use std::collections::{HashMap, HashSet};
 
-use super::ops::{Class, Local, Op, Ops, Outcome, REFUSAL, Request};
+use super::ops::{
+    Class, FILLED, Local, Op, Ops, Outcome, REFUSAL, Request, TURN_EXTENTS, TURN_WAITS,
+};
 use super::outside_probe_tests::{SEED, asked, classes};
 use super::owner::{BUDGET, GUARD, HEADROOM, Opened, Shape, Storages, open};
 use super::owner_tests::Scratch;
@@ -57,6 +59,10 @@ struct Settings {
     life: u64,
     /// Whether the run invalidates each key once the window has moved past it.
     expire: bool,
+    flight: usize,
+    turn: u32,
+    patience: u32,
+    fund: bool,
 }
 
 /// The device ranges of a list of commands, each from its first byte to the byte past its last.
@@ -118,6 +124,8 @@ struct Window {
     refused_fills: u64,
     most_tries: u32,
     turns: u64,
+    joined: u64,
+    slot_waits: u64,
     small_requests: u64,
     small_hits: u64,
     small_fills: u64,
@@ -141,6 +149,23 @@ struct Run<'s> {
     peak: u64,
     published: u64,
     window: Window,
+    others: Vec<(u64, Outcome)>,
+    dump: (u32, u32),
+    digest: u64,
+}
+
+struct Flying {
+    id: u64,
+    request: Request,
+    tries: u32,
+}
+
+#[derive(Default)]
+struct Flights {
+    limit: usize,
+    flying: Vec<Flying>,
+    placed: HashMap<u64, Ranges>,
+    tags: HashMap<u64, u64>,
 }
 
 impl Run<'_> {
@@ -179,6 +204,9 @@ impl Run<'_> {
                 } if device.start() >= self.prefix => {
                     self.writes.push((device.start(), device.end()));
                     self.published += device.end() - device.start();
+                    for word in [device.start(), device.end()] {
+                        self.digest = (self.digest ^ word).wrapping_mul(0x0000_0100_0000_01b3);
+                    }
                 }
                 Captured::Delivered { token, .. } if self.tokens.remove(&token) => {
                     self.outstanding -= 1;
@@ -191,26 +219,100 @@ impl Run<'_> {
     /// One request from its start to its end, with one maintenance call ahead of the start and one ahead of each poll.
     fn one(&mut self, ops: &mut impl Ops, request: Request) -> Outcome {
         self.id += 1;
+        let id = self.id;
         let mut ended = Vec::new();
         self.maintain();
-        ended.extend(
-            ops.start(self.id, request)
-                .map(|outcome| (self.id, outcome)),
-        );
+        ended.extend(ops.start(id, request).map(|outcome| (id, outcome)));
         let mut rounds = 0u32;
-        while ended.is_empty() {
+        let outcome = loop {
+            if let Some(at) = ended.iter().position(|&(ended, _)| ended == id) {
+                break ended.swap_remove(at).1;
+            }
             rounds += 1;
             assert!(rounds < 1 << 22, "{request:?}");
             self.maintain();
             ops.poll();
             ops.settle(&mut ended);
             self.captured();
-        }
+        };
+        self.others.append(&mut ended);
         self.captured();
+        self.reasons();
+        outcome
+    }
+
+    fn reasons(&mut self) {
         for reason in REFUSAL.with(|refusal| std::mem::take(&mut *refusal.borrow_mut())) {
             *self.window.reasons.entry(reason).or_default() += 1;
         }
-        ended[0].1
+    }
+
+    fn launch(&mut self, ops: &mut impl Ops, flights: &mut Flights, request: Request, tries: u32) {
+        let mut tries = tries;
+        loop {
+            self.id += 1;
+            let id = self.id;
+            self.maintain();
+            match ops.start(id, request) {
+                None => {
+                    flights.flying.push(Flying { id, request, tries });
+                    return;
+                }
+                Some(Outcome::Refused) => {
+                    tries += 1;
+                    assert!(
+                        tries <= self.waits,
+                        "fill {request:?}: refused {tries} times; {:?}",
+                        self.window.reasons
+                    );
+                    self.idle(ops);
+                }
+                Some(other) => panic!("fill {request:?}: {other:?}"),
+            }
+        }
+    }
+
+    fn harvest(&mut self, ops: &mut impl Ops, flights: &mut Flights) {
+        let unit = IO_UNIT as u64;
+        let placed = crate::storage::extent::SPAN_LOG
+            .with(|log| std::mem::take(&mut log.borrow_mut().placed));
+        for (tag, start, units) in placed {
+            let range = (start * unit, (start + units) * unit);
+            flights.placed.entry(tag).or_default().push(range);
+        }
+        for (key, tag) in FILLED.with(|filled| std::mem::take(&mut *filled.borrow_mut())) {
+            flights.tags.insert(key, tag);
+        }
+        for (id, outcome) in std::mem::take(&mut self.others) {
+            let at = (flights.flying.iter())
+                .position(|flying| flying.id == id)
+                .unwrap_or_else(|| panic!("request {id} ended {outcome:?} with no fill in flight"));
+            let Flying { request, tries, .. } = flights.flying.swap_remove(at);
+            match outcome {
+                Outcome::Acked => {
+                    let tag = flights
+                        .tags
+                        .remove(&request.key)
+                        .expect("a filled key's tag");
+                    let runs = flights.placed.remove(&tag).expect("a filled object's runs");
+                    self.window.fills += 1;
+                    self.window.parts_filled += 1;
+                    if self.dump.0 > 0 {
+                        self.dump.0 -= 1;
+                        let units: Vec<(u64, u64)> = (runs.iter())
+                            .map(|&(start, end)| (start / unit, (end - start) / unit))
+                            .collect();
+                        println!("LOFILL key={} tries={tries} runs={units:?}", request.key);
+                    }
+                    self.window.written.push(laid(&runs));
+                    self.window.refused += u64::from(tries);
+                    self.window.refused_fills += u64::from(tries > 0);
+                    self.window.most_tries = self.window.most_tries.max(tries);
+                }
+                Outcome::Refused => self.launch(ops, flights, request, tries + 1),
+                other => panic!("fill {request:?}: {other:?}"),
+            }
+        }
     }
 
     /// One turn with no request started: a maintenance call and a poll.
@@ -220,8 +322,9 @@ impl Run<'_> {
         ops.poll();
         let mut ended = Vec::new();
         ops.settle(&mut ended);
-        assert!(ended.is_empty(), "an idle turn ended a request");
+        self.others.append(&mut ended);
         self.captured();
+        self.reasons();
     }
 
     /// Fills `request`, with one idle turn behind each refusal, and returns the refusals it took.
@@ -253,6 +356,7 @@ impl Run<'_> {
 
     fn print(&mut self, name: &str, payload: u64) -> Reading {
         let window = std::mem::take(&mut self.window);
+        self.dump.0 = self.dump.1;
         let ledger: PoolLedger = (self.storage.pool_report())
             .and_then(|report| report.ledger)
             .expect("the pool's ledger");
@@ -266,6 +370,8 @@ impl Run<'_> {
             let at = ((runs.len() as f64 - 1.0).max(0.0) * q).round() as usize;
             runs.get(at).copied().unwrap_or(0)
         };
+        let span =
+            crate::storage::extent::SPAN_LOG.with(|log| std::mem::take(&mut *log.borrow_mut()));
         let breaks: u64 = window.read.iter().map(|laid| laid.breaks).sum();
         let jump: u64 = window.read.iter().map(|laid| laid.jump).sum();
         let reading = Reading {
@@ -277,6 +383,8 @@ impl Run<'_> {
             fills: window.fills,
             refused: window.refused,
             peak: window.peak,
+            passes: span.passes,
+            digest: self.digest,
         };
         println!(
             "LO {name} published_payloads={:.2} large requests={} whole={} partial={} whole_share={:.4} read_commands={:.2} read_breaks={:.2} read_runs_p50={} read_runs_p90={} read_runs_max={} break_jump_of_payload={:.5} read_span_of_payload={:.5} peak_reads={}",
@@ -310,6 +418,20 @@ impl Run<'_> {
             window.reasons,
         );
         println!(
+            "LO {name} span passes={} visits={} limits={} most_visits={} most_limit={} goal={} keyed={} longest={} missed={} joined={} slot_waits={}",
+            span.passes,
+            span.visits,
+            span.limits,
+            span.most.0,
+            span.most.1,
+            span.goal,
+            span.keyed,
+            span.longest,
+            span.missed,
+            window.joined,
+            window.slot_waits,
+        );
+        println!(
             "LO {name} small requests={} hits={} fills={} refused={} evicted={} maintain_calls={} ledger resident={:.2} waste={:.2} free={:.2} retired={:.2} reserved={:.2} slots_resident={} index_drops={}",
             window.small_requests,
             window.small_hits,
@@ -340,6 +462,8 @@ struct Reading {
     fills: u64,
     refused: u64,
     peak: u64,
+    passes: u64,
+    digest: u64,
 }
 
 /// The bytes a record of one extent charges: its bytes and its header, in whole units.
@@ -368,6 +492,10 @@ fn large_objects(settings: &Settings) -> Vec<Reading> {
         fit,
         life,
         expire,
+        flight,
+        turn,
+        patience,
+        fund,
         ..
     } = settings;
     let body = |extents: u64| (extents * EXTENT_PAYLOAD) as usize - METADATA;
@@ -402,7 +530,7 @@ fn large_objects(settings: &Settings) -> Vec<Reading> {
         bytes,
         keys: (bytes / group + 1) * slots * 3 / 2 + 256,
         classes: set.clone(),
-        concurrency: 8,
+        concurrency: (flight as u32 + 2).max(8),
         record: record.map(|text| Record::parse(text.as_bytes()).expect("a shape record")),
         cpus: None,
     };
@@ -410,11 +538,16 @@ fn large_objects(settings: &Settings) -> Vec<Reading> {
     GUARD.with(|guard| guard.set(Some(RAISED)));
     HEADROOM.with(|marks| marks.set(Some(headroom)));
     crate::storage::extent::SPAN_FIT.with(|setting| setting.set(fit));
+    crate::storage::extent::SPAN_FUND.with(|setting| setting.set(fund));
+    TURN_EXTENTS.with(|setting| setting.set(turn));
+    TURN_WAITS.with(|setting| setting.set(patience));
+    FILLED.with(|filled| filled.borrow_mut().clear());
+    crate::storage::extent::SPAN_LOG.with(|log| std::mem::take(&mut *log.borrow_mut()));
     let layout = shape.admitted().expect("an admitted layout");
     let payload = shape.payload(&layout).expect("a payload") as u64;
     let objects = (((payload / group) as f64 * universe) as u64).max(1);
     let name = format!(
-        "mib={mib} extents={extents} small={small} form={form:?} shape={} seed={seed} promises={} allowance={} fit={fit} life={life} expire={expire} universe={objects}",
+        "mib={mib} extents={extents} small={small} form={form:?} shape={} seed={seed} promises={} allowance={} fit={fit} life={life} expire={expire} flight={flight} turn={turn} patience={patience} fund={fund} universe={objects}",
         settings.shape, headroom.0, headroom.1,
     );
     let (_, validated, index) = shape.plan(false).expect("a plan");
@@ -455,7 +588,18 @@ fn large_objects(settings: &Settings) -> Vec<Reading> {
         peak: 0,
         published: 0,
         window: Window::default(),
+        others: Vec::new(),
+        dump: (0, setting("OUTSIDE_LO_DUMP", 0)),
+        digest: 0,
     };
+    let mut flights = Flights {
+        limit: flight,
+        ..Flights::default()
+    };
+    assert!(
+        flight == 0 || form == Form::Sequence,
+        "fills in flight hold the sequence form"
+    );
     let mut draws = SplitMix64::new(seed);
     let mut versions = HashMap::new();
     let (step, goal) = (payload / 2, (payloads * payload as f64) as u64);
@@ -515,15 +659,73 @@ fn large_objects(settings: &Settings) -> Vec<Reading> {
                 other => panic!("get {key}: {other:?}"),
             }
             run.take();
-        } else {
+        } else if flight == 0 {
             large_request(&mut run, &mut ops, &mut versions, (form, extents, object));
+        } else {
+            large_flying(&mut run, &mut ops, &mut versions, &mut flights, object);
+        }
+        if flight > 0 {
+            run.harvest(&mut ops, &mut flights);
         }
         if run.published >= due {
             due += step;
             readings.push(run.print(&name, payload));
         }
     }
+    let mut rounds = 0u32;
+    while !flights.flying.is_empty() {
+        rounds += 1;
+        assert!(rounds < 1 << 22, "fills in flight at the run's end");
+        run.idle(&mut ops);
+        run.harvest(&mut ops, &mut flights);
+    }
+    TURN_EXTENTS.with(|setting| setting.set(0));
+    crate::storage::extent::SPAN_FUND.with(|setting| setting.set(false));
     readings
+}
+
+fn large_flying(
+    run: &mut Run<'_>,
+    ops: &mut impl Ops,
+    versions: &mut HashMap<u64, u64>,
+    flights: &mut Flights,
+    object: u64,
+) {
+    let key = SEQUENCE_KEYS + object;
+    run.window.requests += 1;
+    if (flights.flying.iter()).any(|flying| flying.request.key == key) {
+        run.window.joined += 1;
+        return;
+    }
+    let get = Request {
+        op: Op::Get,
+        key,
+        version: 1,
+        class: LARGE,
+    };
+    let outcome = run.one(ops, get);
+    let (reads, _, peak) = run.take();
+    match outcome {
+        Outcome::Hit => {
+            run.window.whole += 1;
+            run.window.read.push(laid(&reads));
+            run.window.peak = run.window.peak.max(peak);
+        }
+        Outcome::Miss => {
+            while flights.flying.len() >= flights.limit {
+                run.window.slot_waits += 1;
+                run.idle(ops);
+                run.harvest(ops, flights);
+            }
+            let fill = Request {
+                op: Op::Fill,
+                version: version(versions, key),
+                ..get
+            };
+            run.launch(ops, flights, fill, 0);
+        }
+        other => panic!("get {key}: {other:?}"),
+    }
 }
 
 /// The keys of the large object `object`: its one key, or one for each part.
@@ -614,6 +816,10 @@ fn outside_probe_runs_large_objects() {
         fit: setting("OUTSIDE_LO_FIT", 0),
         life: setting("OUTSIDE_LO_LIFE", 0),
         expire: setting("OUTSIDE_LO_EXPIRE", false),
+        flight: setting("OUTSIDE_LO_FLIGHT", 0),
+        turn: setting("OUTSIDE_LO_TURN", 0),
+        patience: setting("OUTSIDE_LO_PATIENCE", 256),
+        fund: setting("OUTSIDE_LO_FUND", false),
     });
 }
 
@@ -722,6 +928,10 @@ fn outside_probe_a_full_pool_scatters_a_sequences_extents_and_the_span_fit_joins
         fit,
         life: 0,
         expire: false,
+        flight: 0,
+        turn: 0,
+        patience: 256,
+        fund: false,
     };
     let present = large_objects(&settings(0));
     let spanned = large_objects(&settings(2));
@@ -743,5 +953,79 @@ fn outside_probe_a_full_pool_scatters_a_sequences_extents_and_the_span_fit_joins
             "{reading:?}"
         );
         assert!(reading.refused * 2 < reading.fills, "{reading:?}");
+    }
+}
+
+fn turned(fit: u8, fund: bool) -> Settings {
+    Settings {
+        mib: 512,
+        payloads: 5.0,
+        universe: 2.0,
+        extents: 8,
+        small: 4,
+        form: Form::Sequence,
+        shape: "st1".to_owned(),
+        seed: SEED,
+        headroom: (4, 1),
+        waits: 4096,
+        fit,
+        life: 0,
+        expire: false,
+        flight: 4,
+        turn: 1,
+        patience: 256,
+        fund,
+    }
+}
+
+/// With four eight-extent fills in flight, enabling `SPAN_FUND` and raising `SPAN_FIT` from 0 to 4 reduces median write runs per fill from at least six to one in the first window.
+#[test]
+fn outside_probe_fills_in_flight_interleave_and_a_pass_funded_by_its_span_joins_them() {
+    let present = large_objects(&turned(0, false));
+    let funded = large_objects(&turned(4, true));
+    crate::storage::extent::SPAN_FIT.with(|setting| setting.set(0));
+    assert!(present[0].written_runs >= 6, "{:?}", present[0]);
+    assert_eq!(funded[0].written_runs, 1, "{:?}", funded[0]);
+    let (last, joined) = (present[present.len() - 1], funded[funded.len() - 1]);
+    assert!(last.written_runs >= 6, "{last:?}");
+    assert!(joined.written_runs <= 3, "{joined:?}");
+    assert!(
+        joined.read_breaks * 2.0 < last.read_breaks,
+        "{joined:?} {last:?}"
+    );
+    let share = |reading: &Reading| reading.whole as f64 / reading.requests as f64;
+    assert!(
+        (share(&last) - share(&joined)).abs() < 0.1,
+        "{joined:?} {last:?}"
+    );
+}
+
+/// For one-extent objects, enabling `SPAN_FUND` and raising `SPAN_FIT` from 0 to 4 preserves each window's `digest` and keeps `passes` at zero.
+#[test]
+fn outside_probe_objects_of_one_extent_are_placed_alike_under_the_span_fit() {
+    let settings = |fit, fund| Settings {
+        payloads: 3.0,
+        extents: 1,
+        headroom: (1, 1),
+        flight: 0,
+        turn: 0,
+        ..turned(fit, fund)
+    };
+    let present = large_objects(&settings(0, false));
+    let spanned = large_objects(&settings(4, true));
+    crate::storage::extent::SPAN_FIT.with(|setting| setting.set(0));
+    assert!(present.len() >= 5, "{present:?}");
+    assert_eq!(present.len(), spanned.len());
+    for (before, after) in present.iter().zip(&spanned) {
+        assert_eq!(
+            (before.passes, after.passes),
+            (0, 0),
+            "{before:?} {after:?}"
+        );
+        assert_eq!(before.digest, after.digest, "{before:?} {after:?}");
+        assert_eq!(
+            (before.requests, before.whole, before.fills, before.refused),
+            (after.requests, after.whole, after.fills, after.refused),
+        );
     }
 }

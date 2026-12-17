@@ -65,6 +65,6 @@ pub(crate) use allocator::{
 pub(crate) use index::RunNode;
 pub use locator::{ExtentLocator, LOCATOR_LEN_LIMIT, LOCATOR_START_LIMIT, LocatorError};
 #[cfg(test)]
-pub(crate) use outside_span::SPAN_FIT;
+pub(crate) use outside_span::{SPAN_FIT, SPAN_FUND, SPAN_LOG, span_log};
 pub(crate) use partition::HeldPhase;
 pub use partition::{LedgerOverflow, RawPartition};

@@ -400,17 +400,43 @@ impl<'s, P: Platform> Builder<'s, P> {
                         tail = Some((last.units as u32, last.payload() as usize));
                     }
                 }
+                #[cfg(test)]
+                let wanted = match super::extent::SPAN_FUND.with(std::cell::Cell::get) {
+                    true if full > 0 => {
+                        let funds = |count: u32| {
+                            live.run_work(u64::from(units) * u64::from(count)) <= budget.remaining()
+                        };
+                        let most = (1..=full).rev().find(|&count| funds(count)).unwrap_or(1);
+                        limit = live.run_work(u64::from(units) * u64::from(most));
+                        let span = u64::from(units) * u64::from(full) + last.units;
+                        let lookup = match super::extent::SPAN_FIT.with(std::cell::Cell::get) {
+                            0 => live.image.extent_bound,
+                            _ => 0,
+                        };
+                        let bound = live.run_work(span) + lookup;
+                        tail = None;
+                        if most == full && bound <= budget.remaining() {
+                            limit = bound;
+                            tail = Some((last.units as u32, last.payload() as usize));
+                        }
+                        most
+                    }
+                    _ => wanted,
+                };
                 let payload = extent.payload() as usize;
                 // A probe's setting selects the run by the span of the extents left; with the setting unset the call returns `None`.
                 #[cfg(test)]
                 let spanned = {
-                    let last = (full > 0 && wanted == full)
-                        .then(|| (last.units as u32, last.payload() as usize));
-                    extents.reserve_span(units, wanted, payload, last)
+                    let left = match full {
+                        0 => u64::from(units),
+                        full => u64::from(units) * u64::from(full) + last.units,
+                    };
+                    let (owner, pass) = (self.id.record_tag(), (units, wanted));
+                    extents.reserve_span(owner, pass, payload, tail, left, limit, budget)
                 };
                 #[cfg(test)]
                 let reserved = match spanned {
-                    Some(run) => Ok(run),
+                    Some(reserved) => reserved,
                     None => extents.reserve_run(units, wanted, payload, tail, limit, budget),
                 };
                 #[cfg(not(test))]
@@ -446,6 +472,14 @@ impl<'s, P: Platform> Builder<'s, P> {
                     self.placed += 1;
                 }
                 moved += charge;
+                #[cfg(test)]
+                super::extent::span_log(
+                    self.id.record_tag(),
+                    &run,
+                    extents.visits(),
+                    limit,
+                    self.placed == count,
+                );
                 if self.placed == count || budget.remaining() < steps {
                     break;
                 }

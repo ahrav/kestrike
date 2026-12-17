@@ -7,8 +7,8 @@ use crate::storage::seeded::SplitMix64;
 use crate::storage::warm_cycle::{Rig, RigVolume};
 use crate::storage::{
     BeginError, CacheVersion, Decision, FillPublishError, FillReserveError, Grant, InvalidateError,
-    LookupError, MetadataOutcome, ReadEvent, ReadOp, ReadRefusal, ReadStatus, Readiness,
-    ReceiveError, Registration, Storage, VerifiedReadInfo, WorkBudget, WritableFill,
+    LookupError, MetadataOutcome, PlacingFill, ReadEvent, ReadOp, ReadRefusal, ReadStatus,
+    Readiness, ReceiveError, Registration, Storage, VerifiedReadInfo, WorkBudget, WritableFill,
 };
 
 pub(crate) const TRIES: usize = 2;
@@ -192,6 +192,41 @@ thread_local! {
     pub(super) static JOURNALED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     /// While set, a fill whose device write failed keeps its reservation for the executor's life, so its extent stays out of the free set. The write-failure probe sets it as a stand-in for an allocator that passes a place whose write failed.
     pub(super) static HOLD_FAILED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    pub(super) static TURN_EXTENTS: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
+    pub(super) static TURN_WAITS: std::cell::Cell<u32> = const { std::cell::Cell::new(256) };
+    pub(super) static FILLED: std::cell::RefCell<Vec<(u64, u64)>> = const { std::cell::RefCell::new(Vec::new()) };
+}
+
+struct Placing<'s> {
+    id: u64,
+    key: u64,
+    placing: PlacingFill<'s, TestPlatform>,
+    bytes: Vec<u8>,
+    idle: u32,
+}
+
+fn reserve_outcome(error: &FillReserveError) -> Outcome {
+    match error {
+        FillReserveError::BudgetExhausted
+        | FillReserveError::Contended
+        | FillReserveError::ObjectSlotsFull
+        | FillReserveError::PayloadFull
+        | FillReserveError::CleanReserve
+        | FillReserveError::IndexFull
+        | FillReserveError::RetiredPressure
+        | FillReserveError::LeaseLimit => Outcome::Refused,
+        _ => Outcome::Error,
+    }
+}
+
+fn waits(placed: &Result<bool, FillReserveError>) -> bool {
+    matches!(
+        placed,
+        Ok(_)
+            | Err(FillReserveError::Contended
+                | FillReserveError::BudgetExhausted
+                | FillReserveError::PayloadFull)
+    )
 }
 
 pub(crate) fn budget() -> WorkBudget {
@@ -279,6 +314,7 @@ pub(crate) struct Local<'t, 's, 'a, R: Rig<'a>> {
     seed: u64,
     pub(super) classes: &'t [Class],
     fills: Vec<Filling<'s, 'a>>,
+    placing: Vec<Placing<'s>>,
     /// The fills kept under `HOLD_FAILED`.
     held: Vec<WritableFill<'s, 'a, TestPlatform>>,
     reads: Vec<Reading>,
@@ -330,6 +366,7 @@ impl<'t, 's, 'a, R: Rig<'a>> Local<'t, 's, 'a, R> {
             seed,
             classes,
             fills: Vec::new(),
+            placing: Vec::new(),
             held: Vec::new(),
             reads: Vec::new(),
             draining: Vec::new(),
@@ -374,7 +411,8 @@ impl<'t, 's, 'a, R: Rig<'a>> Local<'t, 's, 'a, R> {
     }
 
     pub(crate) fn in_flight(&self) -> usize {
-        self.fills.len() + self.reads.len() + self.draining.len() + self.settling.len()
+        let fills = self.fills.len() + self.placing.len();
+        fills + self.reads.len() + self.draining.len() + self.settling.len()
     }
 
     pub(crate) fn drained(&self) -> Drained {
@@ -453,6 +491,36 @@ impl<'t, 's, 'a, R: Rig<'a>> Local<'t, 's, 'a, R> {
             self.departed = true;
             return Some(Outcome::Refused);
         };
+        let turn = TURN_EXTENTS.with(std::cell::Cell::get);
+        if turn > 0 && admitted.extents() > 1 {
+            let mut placing = match attempt.promise_storage(admitted, metadata, body, &mut budget())
+            {
+                Ok(placing) => placing,
+                Err(error) => {
+                    self.departed = true;
+                    REFUSAL.with(|refusal| refusal.borrow_mut().push(format!("{error:?}")));
+                    return Some(reserve_outcome(&error));
+                }
+            };
+            let mut work = WorkBudget::new(turn as usize * placing.place_steps());
+            let placed = placing.place(&mut work);
+            if let (false, Err(error)) = (waits(&placed), &placed) {
+                REFUSAL.with(|refusal| refusal.borrow_mut().push(format!("{error:?}")));
+                let outcome = reserve_outcome(error);
+                placing.end();
+                self.departed = true;
+                return Some(outcome);
+            }
+            self.staged += bytes.len();
+            self.placing.push(Placing {
+                id,
+                key,
+                placing,
+                bytes,
+                idle: 0,
+            });
+            return None;
+        }
         let reserved = attempt.reserve_storage(admitted, metadata, body, TRIES, &mut budget());
         self.departed |= reserved.is_err();
         if let Err(error) = &reserved {
@@ -460,6 +528,7 @@ impl<'t, 's, 'a, R: Rig<'a>> Local<'t, 's, 'a, R> {
         }
         match reserved {
             Ok(fill) => {
+                FILLED.with(|filled| filled.borrow_mut().push((key, fill.id().record_tag())));
                 self.staged += bytes.len();
                 self.fills.push(Filling {
                     id,
@@ -508,7 +577,69 @@ impl<'t, 's, 'a, R: Rig<'a>> Local<'t, 's, 'a, R> {
         }
     }
 
+    fn place_turn(&mut self, ended: &mut Vec<(u64, Outcome)>) {
+        let turn = TURN_EXTENTS.with(std::cell::Cell::get) as usize;
+        let patience = TURN_WAITS.with(std::cell::Cell::get);
+        let mut at = 0;
+        while at < self.placing.len() {
+            let entry = &mut self.placing[at];
+            let mut failed = None;
+            if !entry.placing.is_complete() {
+                let before = entry.placing.placed();
+                let mut work = WorkBudget::new(turn * entry.placing.place_steps());
+                let placed = entry.placing.retry(&mut work);
+                if let (false, Err(error)) = (waits(&placed), &placed) {
+                    failed = Some((format!("{error:?}"), reserve_outcome(error)));
+                }
+                entry.idle = match entry.placing.placed() > before {
+                    true => 0,
+                    false => entry.idle + 1,
+                };
+                if failed.is_none() && entry.idle > patience {
+                    failed = Some(("PlacingWait".to_owned(), Outcome::Refused));
+                }
+                if failed.is_none() && !entry.placing.is_complete() {
+                    at += 1;
+                    continue;
+                }
+            }
+            let Placing {
+                id,
+                key,
+                placing,
+                bytes,
+                ..
+            } = self.placing.remove(at);
+            if let Some((reason, outcome)) = failed {
+                placing.end();
+                self.staged -= bytes.len();
+                self.departed = true;
+                REFUSAL.with(|refusal| refusal.borrow_mut().push(reason));
+                ended.push((id, outcome));
+                continue;
+            }
+            match placing.reserve_storage(TRIES, &mut budget()) {
+                Ok(fill) => {
+                    FILLED.with(|filled| filled.borrow_mut().push((key, fill.id().record_tag())));
+                    self.fills.push(Filling {
+                        id,
+                        fill,
+                        bytes,
+                        taken: 0,
+                    });
+                }
+                Err(error) => {
+                    self.staged -= bytes.len();
+                    self.departed = true;
+                    REFUSAL.with(|refusal| refusal.borrow_mut().push(format!("{error:?}")));
+                    ended.push((id, reserve_outcome(&error)));
+                }
+            }
+        }
+    }
+
     fn advance(&mut self, ended: &mut Vec<(u64, Outcome)>) {
+        self.place_turn(ended);
         let mut at = 0;
         while at < self.fills.len() {
             let stage = self.fills[at].stage(self.volume);
