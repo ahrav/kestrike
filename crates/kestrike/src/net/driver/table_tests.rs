@@ -1,6 +1,6 @@
 //! The completion table's cases: each refusal and what it leaves, one request from its submit to its entry's next generation, the terminals a take, a stop and an unstarted deadline write, a cancel in each state, and a buffer that moves and is never copied. One case holds the refusals to their order, one the dropped results to the count of the late ones, and one the calls to the allocation count read after `Table::new`.
 
-use super::operation::{Limits, Outcome, Refusal, Request, Submit, Terminal};
+use super::operation::{Limits, Object, Outcome, Refusal, Request, Submit, Terminal};
 use super::table::{Counters, Done, Started, Table, Taken, Ticket, Work};
 
 /// The caps of every case's table: a buffer of 16 bytes.
@@ -672,6 +672,30 @@ fn a_freed_entry_serves_last_and_a_refused_submit_keeps_the_order() {
         [(1, 2), (2, 1), (0, 2)],
         "the unlend freed entry 2 behind entries 0 and 1, the refused put freed entry 0 last, and no refused submit moved one"
     );
+}
+
+/// A terminal that is not `Complete` shows no byte, whatever object it names. On a buffer an earlier loan filled, a `Missing` terminal with an object whose lengths fit the buffer reads empty, and a `Complete` one with the same object reads those bytes.
+#[test]
+fn a_terminal_that_is_not_complete_shows_no_byte_of_its_buffer() {
+    let mut table = Table::new(1, LIMITS);
+    let mut lent = table.lend(1).unwrap();
+    lent.buffer().fill(0xAB);
+    table.unlend(lent);
+    let object = Object {
+        metadata_len: 4,
+        body_len: 12,
+        allocation: None,
+    };
+    for (outcome, shown) in [(Outcome::Missing, 0), (Outcome::Complete, 16)] {
+        let ticket = get(&mut table, 1, 2, 100).unwrap();
+        let (started, mut terminal) = start(&mut table, 3, outcome);
+        terminal.object = Some(object);
+        assert_eq!(table.publish(started, terminal, 4), Ok(true));
+        let read = done(table.take(ticket, 5));
+        assert_eq!(read.terminal().bytes(), &[0xAB; 16][..shown], "{outcome:?}");
+        table.release(read);
+        assert!(table.retired(started));
+    }
 }
 
 /// Refusals and `unlend` preserve generation `u64::MAX` for the next accepted request. The entry retires after serving that request.

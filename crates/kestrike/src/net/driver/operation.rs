@@ -239,9 +239,10 @@ impl Terminal {
         }
     }
 
-    /// A `Complete` get's bytes, metadata then body; empty under every other outcome, and for an object whose lengths a caller set past the buffer.
+    /// A `Complete` get's bytes, metadata then body; empty under every other outcome, whatever object the terminal names, and for an object whose lengths a caller set past the buffer.
     pub fn bytes(&self) -> &[u8] {
-        let len = self.object.map_or(0, |object| {
+        let object = (self.object).filter(|_| self.outcome == Outcome::Complete);
+        let len = object.map_or(0, |object| {
             object.metadata_len as usize + object.body_len as usize
         });
         self.buffer.get(..len).unwrap_or(&[])
