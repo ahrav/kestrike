@@ -5234,7 +5234,7 @@ impl<'c> Fleet<'c> {
         });
         // A settled run ends once no reclaim is due and the fixpoint count has covered `FIXPOINT_TICKS` ticks, or, in
         // a run whose loops keep planning steps, after four times as many rounds settled with no reclaim due.
-        let unwinding = self.unwinding();
+        let unwinding = self.unwinding() || self.fencing();
         if unwinding {
             self.recon.unwound_at = turns;
         }

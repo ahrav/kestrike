@@ -180,12 +180,14 @@
 
 use std::collections::BTreeMap;
 
-use crate::failover::attachments::{ControlPlane, InstanceId, Unlisted, check};
+use crate::failover::attachments::{ControlPlane, InstanceId, Peer, Unlisted, check};
 use crate::failover::loss::{
     CreateError, Decision, Health, ListedLayout, Phase, Provider, Receipt, Request, SettleError,
     decide,
 };
-use crate::failover::reconcile::{Flip, ReconcileError, Retired, StandbyGate, unused};
+use crate::failover::reconcile::{
+    DisplacedListing, Fence, Flip, Listing, ReconcileError, Retired, StandbyGate, unused,
+};
 use crate::failover::records::{
     EventKind, Host, Layout, LayoutRefusal, MIN_ERA, Reach, ShardRecord, VolumeId, VolumeRecord,
     VolumeState,
@@ -203,7 +205,8 @@ use crate::failover::zone_loop::plan::{
     complete_loss, created, hold_due, listed_layout, names_other_spare, next_generation, pending,
     unissuable,
 };
-use crate::failover::zone_loop::sources::{AttachReply, Attacher};
+use crate::failover::zone_loop::reclaim::Fenced;
+use crate::failover::zone_loop::sources::{AttachReply, Attacher, DetachReply, Witness};
 use crate::net::ownership::Shard;
 use crate::storage::store::{Key, Refusal, Store, StoreError, WatermarkLog};
 
@@ -308,6 +311,7 @@ pub enum Replaced {
     Requested(AttachReply),
     /// `Reconciler::add_spare` named the replacement spare.
     Named,
+    Fenced(DetachReply),
     /// `Reconciler::flip_to` activated the replacement in this call. The step then calls `Reconciler::retire` for
     /// the displaced volume, and this loop repeats a failed retirement on later ticks.
     Flipped,
@@ -469,6 +473,10 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
                 true => Reason::Unhealthy,
                 false => Reason::Unconfirmed,
             };
+            let overdue = self.fence_overdue(shard, records, tick.surveyed_us);
+            if refused.is_none() && !admitted && overdue {
+                return (Verdict::Alarm(Reason::Fence), None);
+            }
             return (self.idle(refused, reason), None);
         }
         if let Err(verdict) = self.unmoved(shard, &receipt) {
@@ -573,9 +581,11 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
         }
         self.promote(
             gate,
+            tick,
             (shard, target),
             (record.active, (volume, attacher)),
             budget,
+            effects,
         )
     }
 
@@ -971,20 +981,87 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
     fn promote(
         &mut self,
         gate: &StandbyGate,
+        tick: &mut Tick<'_>,
         (shard, target): (Shard, Target),
         (displaced, spare): (VolumeId, (VolumeId, Host)),
         budget: &mut Budget,
+        effects: &mut (impl Attacher + ControlPlane),
     ) -> (Verdict, Option<Replaced>) {
         if self.moving().holds(spare.1) {
             return (Verdict::Wait(Reason::Attacher), None);
         }
+        self.displaced.entry((shard, displaced)).or_insert(None);
+        let peers: Vec<Peer> = (tick.view.directory.zone_hosts())
+            .map(|entry| Peer {
+                host: entry.host,
+                instance: entry.instance,
+            })
+            .collect();
+        let witness = match self.reconciler.displacement(shard, target, spare, &peers) {
+            Ok(witness) if witness.volume() == displaced => witness,
+            Ok(_) => return (Verdict::Wait(Reason::Moved), None),
+            Err(error) => return (self.failed(error), None),
+        };
+        let (first, second, timing) = match self.fence(tick, &witness, effects) {
+            Fenced::Stop(verdict) => return (verdict, None),
+            Fenced::Settled {
+                first,
+                second,
+                timing,
+            } => (first, second, timing),
+            Fenced::Listed { due, overdue } => {
+                let (mut replied, mut spent) = (None, false);
+                for instance in due {
+                    let Some(bound) = witness.bound(instance.as_str()) else {
+                        continue;
+                    };
+                    if !budget.spend_call() {
+                        spent = true;
+                        break;
+                    }
+                    let reply = effects.detach(Witness::Displaced(bound));
+                    self.fence_sent(&witness, instance, tick.now_us);
+                    if replied != Some(DetachReply::Unknown) {
+                        replied = Some(reply);
+                    }
+                }
+                if replied.is_none() {
+                    self.fence_waited(tick, shard);
+                }
+                let verdict = match (overdue, replied, spent) {
+                    (true, ..) => Verdict::Alarm(Reason::Fence),
+                    (_, Some(DetachReply::Unknown), _) => Verdict::Wait(Reason::Unknown),
+                    (_, _, true) => Verdict::Wait(Reason::Budget),
+                    _ => Verdict::Wait(Reason::Settling),
+                };
+                return (verdict, replied.map(Replaced::Fenced));
+            }
+        };
         if !budget.spend_write() {
             return (Verdict::Wait(Reason::Budget), None);
         }
-        self.displaced.entry((shard, displaced)).or_insert(None);
-        match self.reconciler.flip_to(gate, shard, target, spare) {
-            Ok(Flip::Flipped(_)) => {}
-            Ok(Flip::Past) => return (Verdict::Wait(Reason::Moved), None),
+        let listings = [&first, &second].map(|(at, ids)| DisplacedListing {
+            volume: displaced,
+            request: witness.request(),
+            attempt: witness.attempt(),
+            listing: Listing {
+                at: *at,
+                instances: ids,
+            },
+        });
+        let fence = Fence {
+            witness: &witness,
+            listings: &listings,
+            timing,
+        };
+        match self.reconciler.flip_to(gate, fence) {
+            Ok(Flip::Flipped(_)) => {
+                self.fences.remove(&shard);
+            }
+            Ok(Flip::Past) => {
+                self.fences.remove(&shard);
+                return (Verdict::Wait(Reason::Moved), None);
+            }
             Err(error) => return (self.failed(error), None),
         }
         match self.reconciler.retire(shard, displaced) {

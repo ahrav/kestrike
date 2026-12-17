@@ -333,8 +333,7 @@ impl Attacher for Calls<'_> {
                 DetachReply::Unknown
             }
             Some(_) => {
-                self.world
-                    .check_dropped(witness.volume(), witness.instance());
+                self.world.check_detach(witness);
                 DetachReply::Unknown
             }
         }

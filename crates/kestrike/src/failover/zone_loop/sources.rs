@@ -5,7 +5,7 @@
 
 use crate::failover::attachments::{InstanceId, Unlisted};
 use crate::failover::planned::REQUEST_LEN;
-use crate::failover::reconcile::{Detachable, Relisted};
+use crate::failover::reconcile::{Detachable, DisplacedInstance, Relisted};
 use crate::failover::records::{Host, Layout, VolumeId};
 use crate::failover::standbys::Zone;
 use crate::failover::zone_loop::evidence::{Instance, ListedVolumeState, VolumeCondition};
@@ -119,12 +119,14 @@ pub trait Attacher {
     fn detach(&mut self, witness: Witness<'_>) -> DetachReply;
 }
 
-/// The witness a detach request takes: an ended entry with no recorded pair ([`Detachable`]), or a gone entry whose
-/// instance no attach or ended entry of the volume record binds ([`Relisted`]).
+/// The witness a detach request takes: an ended entry the record leaves unpaired ([`Detachable`]), a gone entry whose
+/// instance falls outside the volume record's attach and ended bindings ([`Relisted`]), or a displaced instance
+/// ([`DisplacedInstance`]).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Witness<'a> {
     Ended(&'a Detachable),
     Relisted(&'a Relisted),
+    Displaced(DisplacedInstance<'a>),
 }
 
 impl Witness<'_> {
@@ -132,6 +134,7 @@ impl Witness<'_> {
         match self {
             Self::Ended(witness) => witness.volume(),
             Self::Relisted(witness) => witness.volume(),
+            Self::Displaced(witness) => witness.volume(),
         }
     }
 
@@ -139,6 +142,7 @@ impl Witness<'_> {
         match self {
             Self::Ended(witness) => witness.instance(),
             Self::Relisted(witness) => witness.instance(),
+            Self::Displaced(witness) => witness.instance(),
         }
     }
 }

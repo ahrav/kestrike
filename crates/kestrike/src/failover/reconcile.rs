@@ -407,6 +407,122 @@ impl Relisted {
     }
 }
 
+pub type BoundEntry = (Host, u32, Option<InstanceId>);
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Displacement {
+    shard: Shard,
+    target: Target,
+    request: Request,
+    attempt: u32,
+    volume: VolumeId,
+    spare: (VolumeId, Host),
+    entries: Vec<BoundEntry>,
+    looked_up: Vec<(Host, u32, InstanceId)>,
+}
+
+impl Displacement {
+    pub fn shard(&self) -> Shard {
+        self.shard
+    }
+
+    pub fn target(&self) -> Target {
+        self.target
+    }
+
+    pub fn request(&self) -> Request {
+        self.request
+    }
+
+    pub fn attempt(&self) -> u32 {
+        self.attempt
+    }
+
+    pub fn volume(&self) -> VolumeId {
+        self.volume
+    }
+
+    pub fn spare(&self) -> (VolumeId, Host) {
+        self.spare
+    }
+
+    pub fn entries(&self) -> &[BoundEntry] {
+        &self.entries
+    }
+
+    pub fn bound(&self, listed: &str) -> Option<DisplacedInstance<'_>> {
+        let instance = InstanceId::new(listed)?;
+        let binds = |entry: &BoundEntry| entry.2 == Some(instance);
+        let looked_up = |entry: &(Host, u32, InstanceId)| entry.2 == instance;
+        let bound = self.entries.iter().any(binds) || self.looked_up.iter().any(looked_up);
+        bound.then_some(DisplacedInstance {
+            witness: self,
+            instance,
+        })
+    }
+}
+
+#[cfg(test)]
+impl Displacement {
+    pub(crate) fn forged(
+        (shard, target): (Shard, Target),
+        (request, attempt): (Request, u32),
+        (volume, spare): (VolumeId, (VolumeId, Host)),
+        entries: Vec<BoundEntry>,
+    ) -> Self {
+        Self {
+            shard,
+            target,
+            request,
+            attempt,
+            volume,
+            spare,
+            entries,
+            looked_up: Vec::new(),
+        }
+    }
+
+    pub(crate) fn emptied(&self, at: [u64; 2]) -> [DisplacedListing<'static>; 2] {
+        at.map(|at| DisplacedListing {
+            volume: self.volume,
+            request: self.request,
+            attempt: self.attempt,
+            listing: Listing { at, instances: &[] },
+        })
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct DisplacedInstance<'a> {
+    witness: &'a Displacement,
+    instance: InstanceId,
+}
+
+impl DisplacedInstance<'_> {
+    pub fn volume(&self) -> VolumeId {
+        self.witness.volume
+    }
+
+    pub fn instance(&self) -> InstanceId {
+        self.instance
+    }
+}
+
+#[derive(Debug, Clone, Copy)]
+pub struct DisplacedListing<'a> {
+    pub volume: VolumeId,
+    pub request: Request,
+    pub attempt: u32,
+    pub listing: Listing<'a>,
+}
+
+#[derive(Debug, Clone, Copy)]
+pub struct Fence<'a> {
+    pub witness: &'a Displacement,
+    pub listings: &'a [DisplacedListing<'a>],
+    pub timing: Settle,
+}
+
 /// One complete control-plane attachment listing of the witnessed volume, with `at`, the caller's clock reading
 /// taken before the listing request is sent ([`Settle`]); `instances` holds every record the listing returned. A
 /// listing shows an instance absent only when every record it returned is a canonical instance ID other than that
@@ -1252,6 +1368,56 @@ impl<S: Store, L: WatermarkLog> Reconciler<S, L> {
         })
     }
 
+    pub fn displacement(
+        &mut self,
+        shard: Shard,
+        target: Target,
+        spare: (VolumeId, Host),
+        peers: &[Peer],
+    ) -> Result<Displacement, ReconcileError> {
+        let record = *self.client.read::<ShardRecord>(Key::Shard(shard))?.value();
+        shared(&record)?;
+        if Target::of(&record) != target {
+            return Err(ReconcileError::Stale);
+        }
+        if record.spare != Some(spare) {
+            return Err(ReconcileError::Conflict);
+        }
+        let receipt = self.receipt(shard)?.ok_or(ReconcileError::Conflict)?;
+        let receipt = receipt.value();
+        let created = receipt.phase == Phase::Created(spare.0);
+        if created && receipt.held {
+            return Err(ReconcileError::Held);
+        }
+        if !created || !next_generation(&record, receipt.request) {
+            return Err(ReconcileError::Conflict);
+        }
+        let (request, attempt) = (receipt.request, receipt.attempt);
+        let volume = record.active;
+        let read = self.client.read::<VolumeRecord>(Key::Volume(volume))?;
+        if read.value().state >= VolumeState::Retired {
+            return Err(ReconcileError::Conflict);
+        }
+        let held = read.value();
+        let lookup = |host: Host| peers.iter().find(|peer| peer.host == host);
+        let unbound = |event: &&AttachmentEvent| {
+            event.instance.is_none() && matches!(event.kind, EventKind::Attach | EventKind::Ended)
+        };
+        let looked_up = (held.events.iter().filter(unbound))
+            .filter_map(|event| Some((event.host, event.seq, lookup(event.host)?.instance)))
+            .collect();
+        Ok(Displacement {
+            shard,
+            target,
+            request,
+            attempt,
+            volume,
+            spare,
+            entries: bound_entries(held),
+            looked_up,
+        })
+    }
+
     /// Records the entry `witness` names gone by one exact-version replace, once two settled listings show its
     /// instance detached (GONE-AFTER-CLEAN-LISTINGS): the host's latest entry is still that entry, ended with no
     /// recorded pair; `listings` holds exactly two listings, in either order, at least `timing.settle` apart; the
@@ -1306,13 +1472,7 @@ impl<S: Store, L: WatermarkLog> Reconciler<S, L> {
         let [first, second] = listings else {
             return Err(ReconcileError::Conflict);
         };
-        let settled = timing.settle > 0
-            && first.at.abs_diff(second.at) >= timing.settle
-            && first
-                .at
-                .min(second.at)
-                .checked_sub(timing.requested)
-                .is_some_and(|after| after >= timing.settle);
+        let settled = settled(timing, first.at, second.at);
         let clean = listings
             .iter()
             .all(|listing| omits(listing.instances, Some(instance)));
@@ -2005,7 +2165,7 @@ impl<S: Store, L: WatermarkLog> Reconciler<S, L> {
             request
                 .admit(read.value())
                 .map_err(|_| ReconcileError::Stale)?;
-            match self.flip_read(read) {
+            match self.flip_read(read, None) {
                 Err(ReconcileError::Store(StoreError::Refused(Refusal::Condition))) => {}
                 result => return result,
             }
@@ -2043,7 +2203,7 @@ impl<S: Store, L: WatermarkLog> Reconciler<S, L> {
         shard: Shard,
         target: Target,
     ) -> Result<Flip, ReconcileError> {
-        self.flip_of(shard, target, None)
+        self.flip_of(shard, target)
     }
 
     /// Flips the shard as [`Reconciler::flip`] does when the shard record names `spare` as the shard's spare.
@@ -2055,11 +2215,22 @@ impl<S: Store, L: WatermarkLog> Reconciler<S, L> {
     pub fn flip_to(
         &mut self,
         _gate: &StandbyGate,
-        shard: Shard,
-        target: Target,
-        spare: (VolumeId, Host),
+        fence: Fence<'_>,
     ) -> Result<Flip, ReconcileError> {
-        self.flip_of(shard, target, Some(spare))
+        let witness = fence.witness;
+        let read = self.client.read::<ShardRecord>(Key::Shard(witness.shard))?;
+        let record = read.value();
+        if record.generation > witness.target.generation {
+            return Ok(Flip::Past);
+        }
+        if Target::of(record) != witness.target {
+            return Err(ReconcileError::Stale);
+        }
+        let named = record.spare == Some(witness.spare);
+        if record.active != witness.volume || !named || !fenced(&fence) {
+            return Err(ReconcileError::Conflict);
+        }
+        self.flip_read(read, Some(witness))
     }
 
     /// SINGLE-REACH-SUCCESSOR: the successor write commits only over a read that [`single_reach`] provisions, and the
@@ -2215,12 +2386,7 @@ impl<S: Store, L: WatermarkLog> Reconciler<S, L> {
             .ok_or(ReconcileError::Conflict)
     }
 
-    fn flip_of(
-        &mut self,
-        shard: Shard,
-        target: Target,
-        spare: Option<(VolumeId, Host)>,
-    ) -> Result<Flip, ReconcileError> {
+    fn flip_of(&mut self, shard: Shard, target: Target) -> Result<Flip, ReconcileError> {
         let read = self.client.read::<ShardRecord>(Key::Shard(shard))?;
         if read.value().generation > target.generation {
             return Ok(Flip::Past);
@@ -2228,13 +2394,14 @@ impl<S: Store, L: WatermarkLog> Reconciler<S, L> {
         if Target::of(read.value()) != target {
             return Err(ReconcileError::Stale);
         }
-        if spare.is_some_and(|spare| read.value().spare != Some(spare)) {
-            return Err(ReconcileError::Conflict);
-        }
-        self.flip_read(read)
+        self.flip_read(read, None)
     }
 
-    fn flip_read(&mut self, read: Read<ShardRecord>) -> Result<Flip, ReconcileError> {
+    fn flip_read(
+        &mut self,
+        read: Read<ShardRecord>,
+        fence: Option<&Displacement>,
+    ) -> Result<Flip, ReconcileError> {
         shared(read.value())?;
         let after = flipped(read.value()).map_err(StoreError::Flip)?;
         let spare = self
@@ -2248,6 +2415,9 @@ impl<S: Store, L: WatermarkLog> Reconciler<S, L> {
             .client
             .read::<VolumeRecord>(Key::Volume(read.value().active))?;
         nameable(active.value(), after.shard)?;
+        if fence.is_some_and(|witness| bound_entries(active.value()) != witness.entries) {
+            return Err(ReconcileError::Conflict);
+        }
         let shard = Some(after.shard);
         let mut activated = spare.value().clone();
         activated.shard = shard;
@@ -3084,6 +3254,33 @@ fn moved(held: &VolumeRecord, seq: u32, kind: EventKind) -> Option<VolumeRecord>
     let mut next = held.clone();
     next.events.iter_mut().find(|entry| entry.seq == seq)?.kind = kind;
     Some(next)
+}
+
+fn bound_entries(held: &VolumeRecord) -> Vec<BoundEntry> {
+    let entry = |event: &AttachmentEvent| (event.host, event.seq, event.instance);
+    held.events.iter().map(entry).collect()
+}
+
+fn settled(timing: Settle, first: u64, second: u64) -> bool {
+    let earlier = first.min(second).checked_sub(timing.requested);
+    timing.settle > 0
+        && first.abs_diff(second) >= timing.settle
+        && earlier.is_some_and(|after| after >= timing.settle)
+}
+
+fn fenced(fence: &Fence<'_>) -> bool {
+    let witness = fence.witness;
+    let [first, second] = fence.listings else {
+        return false;
+    };
+    let own = |listed: &DisplacedListing<'_>| {
+        let attempt = (listed.request, listed.attempt);
+        listed.volume == witness.volume && attempt == (witness.request, witness.attempt)
+    };
+    let empty = |listed: &DisplacedListing<'_>| listed.listing.instances.is_empty();
+    let (at, later) = (first.listing.at, second.listing.at);
+    [first, second].into_iter().all(|listed| own(listed) && empty(listed))
+        && settled(fence.timing, at, later)
 }
 
 #[cfg(test)]

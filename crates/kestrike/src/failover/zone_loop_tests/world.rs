@@ -55,6 +55,7 @@ pub(crate) struct Faults {
     pub(crate) instances: bool,
     pub(crate) volumes: bool,
     pub(crate) attachments: bool,
+    pub(crate) unlisted: BTreeSet<VolumeId>,
     /// The replies of the next attach requests, in order; a request past the list attaches and is accepted.
     pub(crate) attach: VecDeque<AttachFault>,
     /// The replies of the next detach requests, in order; a request past the list detaches and is accepted.
@@ -162,7 +163,7 @@ impl World {
     /// One attachment listing of `volume`, logged at the end of `log`.
     fn listing(&mut self, volume: VolumeId) -> Result<Vec<String>, Unlisted> {
         self.record(Event::Attachments(volume));
-        if self.faults.attachments {
+        if self.faults.attachments || self.faults.unlisted.contains(&volume) {
             return Err(Unlisted);
         }
         let listed = self.volumes.iter().find(|listed| listed.volume == volume);
@@ -380,6 +381,57 @@ impl World {
     pub(crate) fn detached(&mut self, volume: VolumeId, instance: InstanceId) -> DetachReply {
         self.record(Event::Detach(volume, instance));
         self.check_dropped(volume, instance);
+        self.detach_reply(volume, instance)
+    }
+
+    /// A `Displaced` witness marks a detach at a loss flip's fence.
+    pub(crate) fn check_detach(&mut self, witness: Witness<'_>) {
+        match witness {
+            Witness::Displaced(_) => self.check_fenced(witness.volume(), witness.instance()),
+            Witness::Ended(_) | Witness::Relisted(_) => {
+                self.check_dropped(witness.volume(), witness.instance());
+            }
+        }
+    }
+
+    /// With a store configured, `check_fenced` records a break if the stored state violates the loss-flip fence
+    /// invariant: a shard record names `volume` active and its receipt's created volume spare, under that receipt
+    /// unheld at the next generation, and an entry of `volume`'s record binds `instance`.
+    pub(crate) fn check_fenced(&mut self, volume: VolumeId, instance: InstanceId) {
+        use crate::failover::loss::{Phase, Receipt};
+        use crate::failover::records::ShardRecord;
+        let Some(store) = &self.store else {
+            return;
+        };
+        let held = store.0.borrow();
+        let current = |key: &Key| held.current(key).map(|item| item.value.clone());
+        let shards = (held.keys()).filter_map(|key| match key {
+            Key::Shard(shard) => Some(*shard),
+            _ => None,
+        });
+        let fenced = shards.into_iter().any(|shard| {
+            let record = current(&Key::Shard(shard)).and_then(|v| ShardRecord::decode(&v).ok());
+            let receipt = current(&Key::Replacement(shard)).and_then(|v| Receipt::decode(&v).ok());
+            let (Some(record), Some(receipt)) = (record, receipt) else {
+                return false;
+            };
+            let next = receipt.request.generation.get() == record.generation.get() + 1;
+            let named = (record.spare).is_some_and(|(spare, _)| receipt.phase == Phase::Created(spare));
+            record.active == volume && next && named && !receipt.held
+        });
+        let bound = current(&Key::Volume(volume))
+            .and_then(|value| VolumeRecord::decode(&value).ok())
+            .is_some_and(|held| (held.events.iter()).any(|event| event.instance == Some(instance)));
+        drop(held);
+        if !(fenced && bound) {
+            self.breaks.push(format!(
+                "fence detach of {} from {volume:?} outside a loss flip's fence",
+                instance.as_str()
+            ));
+        }
+    }
+
+    fn detach_reply(&mut self, volume: VolumeId, instance: InstanceId) -> DetachReply {
         match self.faults.detach.pop_front() {
             None => {
                 self.detach(volume, instance);
@@ -448,7 +500,10 @@ fn named(host: Host, instance: &InstanceId) -> bool {
 
 impl Attacher for World {
     fn detach(&mut self, witness: Witness<'_>) -> DetachReply {
-        self.detached(witness.volume(), witness.instance())
+        let (volume, instance) = (witness.volume(), witness.instance());
+        self.record(Event::Detach(volume, instance));
+        self.check_detach(witness);
+        self.detach_reply(volume, instance)
     }
 
     fn attach(&mut self, volume: VolumeId, instance: InstanceId) -> AttachReply {

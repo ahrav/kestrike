@@ -18,8 +18,8 @@ use super::config::config_of;
 use super::directory::instance;
 use super::observe::{error, in_use};
 use super::replace::{
-    attach_requests, attached, fail_next_write_to, lost_zone, named, open_with, peer, receipt,
-    record_of, recorded, warning,
+    FLIP_TICKS, attach_requests, attached, fail_next_write_to, lost_zone, named, open_with, peer,
+    receipt, record_of, recorded, warning,
 };
 use super::spend::foreign_instance;
 use super::turns::{replace_marked, replace_of};
@@ -261,7 +261,11 @@ fn a_failing_owed_write_yields_its_write_while_its_volume_s_row_alternates() {
         open_with(&mut cell, &before[1], layout, true);
         cell.fixture.world.volume(before[1].active, error());
         let mut advanced = 0;
-        for tick in 0..12 {
+        let flipped = before[1].generation.get() + 1;
+        for tick in 0..FLIP_TICKS {
+            if cell.shard(2).generation.get() == flipped {
+                break;
+            }
             let even = tick % 2 == 0;
             let world = &mut cell.fixture.world;
             world.detach(replacement, foreign_instance());
@@ -277,7 +281,6 @@ fn a_failing_owed_write_yields_its_write_while_its_volume_s_row_alternates() {
             assert!(cell.zone.owed.contains_key(&shard(1)), "{alternates:?}");
         }
         assert!(advanced >= 5, "{alternates:?}: {advanced} advances");
-        let flipped = before[1].generation.get() + 1;
         assert_eq!(cell.shard(2).generation.get(), flipped, "{alternates:?}");
         let kept = receipt(&cell, 1).map(|held| (held.attempt, held.phase));
         assert_eq!(
@@ -690,7 +693,11 @@ fn a_retirement_that_commits_nothing_keeps_yielding_to_another_shard_s_ready_wri
     let unknown = Some(Verdict::Wait(Reason::Unknown));
     let own = instance(record_of(&cell, replacement).events[0].host.get());
     let mut turns = Vec::new();
-    for tick in 0..16 {
+    let flipped = before[1].generation.get() + 1;
+    for tick in 0..FLIP_TICKS {
+        if cell.shard(2).generation.get() == flipped {
+            break;
+        }
         let world = &mut cell.fixture.world;
         world.detach(replacement, own);
         if tick % 2 == 1 {
@@ -707,7 +714,6 @@ fn a_retirement_that_commits_nothing_keeps_yielding_to_another_shard_s_ready_wri
     assert_eq!(starved.count(), 0, "{turns:?}");
     let failed = turns.iter().filter(|(first, _)| *first == unknown);
     assert!(failed.count() >= 2, "{turns:?}");
-    let flipped = before[1].generation.get() + 1;
     assert_eq!(cell.shard(2).generation.get(), flipped, "{turns:?}");
     assert!(record_of(&cell, replacement).state < VolumeState::Retired);
     let kept = receipt(&cell, 1).map(|held| (held.attempt, held.phase));
@@ -783,7 +789,11 @@ fn a_failing_retirement_of_a_retired_spare_keeps_yielding_while_the_spare_s_row_
     cell.fixture.world.volume(before[1].active, error());
     let own = instance(record_of(&cell, replacement).events[0].host.get());
     let mut turns = Vec::new();
-    for tick in 0..16 {
+    let flipped = before[1].generation.get() + 1;
+    for tick in 0..FLIP_TICKS {
+        if cell.shard(2).generation.get() == flipped {
+            break;
+        }
         let world = &mut cell.fixture.world;
         world.detach(replacement, own);
         if tick % 2 == 1 {
@@ -800,7 +810,6 @@ fn a_failing_retirement_of_a_retired_spare_keeps_yielding_while_the_spare_s_row_
     assert!(turns.iter().all(yields), "{turns:?}");
     let failed = turns.iter().filter(|(steps, ..)| steps[0] == unknown);
     assert!(failed.count() >= 2, "{turns:?}");
-    let flipped = before[1].generation.get() + 1;
     assert_eq!(cell.shard(2).generation.get(), flipped, "{turns:?}");
     assert_eq!(
         cell.shard(1).spare.map(|(spare, _)| spare),
@@ -838,7 +847,7 @@ fn a_failing_latch_keeps_yielding_while_its_created_volume_s_row_alternates() {
         let own = instance(record_of(&cell, replacement).events[0].host.get());
         let flipped = before[1].generation.get() + 1;
         let mut turns = Vec::new();
-        for tick in 0..16 {
+        for tick in 0..FLIP_TICKS {
             if cell.shard(2).generation.get() == flipped {
                 break;
             }

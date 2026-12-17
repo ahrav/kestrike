@@ -328,6 +328,7 @@ pub enum Reason {
     /// The replacement's attaching host reads other than live, or the directory lists it retired, or draining while
     /// it does not own the shard, or the host stands under a move outside the deploy gate at the replacement's flip.
     Attacher,
+    Fence,
 }
 
 /// A step's verdict. `Wait(Unknown)`, `Wait(Moved)` and every `Alarm` of a step other than a `Replace` stop the
@@ -1084,9 +1085,15 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
                 let live = attacher
                     .is_some_and(|host| replace::admits(view, &held.record, host).is_none());
                 let available = self.volumes.health(made, self.ticks) == Some(Health::Available);
-                let requests = held.record.spare.is_none() && !self.rejected.contains_key(&made);
+                let kept = !self.rejected.contains_key(&made);
+                let requests = held.record.spare.is_none();
                 let landed = landed(view, held, made) == Some(true);
-                admitted && available && live && requests && !landed
+                let named = (held.record.spare).is_some_and(|(spare, host)| {
+                    spare == made && attacher == Some(host)
+                });
+                let displaced = view.listing(held.record.active);
+                let fences = named && landed && displaced.is_none_or(|ids| !ids.is_empty());
+                admitted && available && live && kept && ((requests && !landed) || fences)
             }
         }
     }
@@ -1584,6 +1591,10 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
         );
         (self.called)
             .retain(|shard, _| records(view, *shard).is_none_or(|held| pending(held).is_some()));
+        (self.fences).retain(|shard, fencing| match records(view, *shard) {
+            Some(held) => fencing.stands(held),
+            None => true,
+        });
         self.owed
             .retain(|shard, owing| match records(view, *shard) {
                 Some(held) => owing.stands(held),
@@ -1732,6 +1743,9 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
         }
         for create in self.creates.values_mut() {
             create.stamp(now_us);
+        }
+        for fencing in self.fences.values_mut() {
+            fencing.stamp(now_us);
         }
     }
 

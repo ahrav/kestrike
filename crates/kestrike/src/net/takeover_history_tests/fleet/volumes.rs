@@ -392,6 +392,20 @@ fn condition(state: ListedVolumeState, status: VolumeStatus) -> VolumeCondition 
 }
 
 impl Fleet<'_> {
+    /// A shard's loss flip awaits its fence when its unheld receipt, at the generation after the shard record's,
+    /// holds the shard record's spare in `Phase::Created`.
+    pub(super) fn fencing(&self) -> bool {
+        (0..self.cells.len()).any(|at| {
+            let record = self.record_now(at);
+            let Some(receipt) = self.receipt_now(at) else {
+                return false;
+            };
+            let next = receipt.request.generation.get() == record.generation.get() + 1;
+            let named = (record.spare).is_some_and(|(spare, _)| receipt.phase == Phase::Created(spare));
+            next && named && !receipt.held
+        })
+    }
+
     pub(super) fn receipt_now(&self, at: usize) -> Option<Receipt> {
         let store = self.store.0.borrow();
         let item = store.current(&Key::Replacement(self.cells[at].placement.shard))?;
