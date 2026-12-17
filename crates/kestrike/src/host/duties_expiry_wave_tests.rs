@@ -21,6 +21,7 @@ use crate::host::{Exit, Rerun};
 use crate::net::{Outcome as Fetched, RequestId, SessionState, UploadOutcome};
 use crate::storage::device::sim::Media;
 use crate::storage::owner_fixture::{TestPlatform, set_clock};
+use crate::storage::page_coverage::Interval;
 use crate::storage::store::sim::Shared;
 use crate::storage::warm_sim::{region, storage_changed};
 use crate::storage::{CacheVersion, Decision, Storage, VolumeWatermarks, WorkBudget};
@@ -36,6 +37,9 @@ enum Mode {
     /// The tenure publishes the residents with deadline `u64::MAX`; headroom eviction removes one resident per fill
     /// that needs room.
     Held,
+    /// With `wire` disabled, the owner attempts up to `burst` resident-key INVALIDATEs per turn starting when the
+    /// clock reaches [`DEADLINE_NS`].
+    Invalidated,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -59,6 +63,7 @@ struct Wave {
     /// `nanos(now) >= DEADLINE_NS`.
     held_clock: bool,
     wire: bool,
+    burst: u64,
 }
 
 impl Wave {
@@ -78,6 +83,7 @@ impl Wave {
             spread_ns: 0,
             held_clock: false,
             wire: false,
+            burst: 1,
         }
     }
 }
@@ -147,6 +153,7 @@ struct Seen {
     /// `Closed`, `x` another refusal, `.` fill in progress, `-` idle.
     trace: String,
     dry: u64,
+    invalidated: u64,
     captures: u64,
     roll_starts: u32,
     exit: Option<Exit>,
@@ -453,7 +460,7 @@ fn tenure(
                     let bytes = payload(serial, 0);
                     let expires_at = match shape.mode {
                         Mode::Expiry => DEADLINE_NS + serial * shape.spread_ns,
-                        Mode::Held => u64::MAX,
+                        Mode::Held | Mode::Invalidated => u64::MAX,
                     };
                     let named = (&key(serial), &bytes[..]);
                     match fill_key(owner, storage, &mut filling, named, expires_at) {
@@ -481,6 +488,30 @@ fn tenure(
                 }
                 if shape.wire {
                     return None;
+                }
+                for _ in 0..shape.burst {
+                    let serial = seen.invalidated;
+                    if shape.mode != Mode::Invalidated || serial >= seen.loaded {
+                        break;
+                    }
+                    let version = CacheVersion(0);
+                    let interval = Interval::new(version, version).expect("one version");
+                    let mut budget = WorkBudget::new(1024);
+                    match owner.invalidate_interval(&key(serial), interval, 2, &mut budget) {
+                        Ok(_) => {
+                            if let Some(life) = lives.borrow_mut().get_mut(&serial) {
+                                (life.1, life.2) = (true, turn);
+                            }
+                            seen.invalidated += 1;
+                            seen.first_removal_at.get_or_insert(turn);
+                            seen.last_removal_at = Some(turn);
+                        }
+                        Err(refused) => {
+                            let name = format!("invalidate:{refused:?}");
+                            *seen.refused.entry(name).or_default() += 1;
+                            break;
+                        }
+                    }
                 }
                 let since = turn - seen.wave_at.unwrap_or(turn);
                 if target.is_none() {
@@ -634,7 +665,16 @@ fn chained(name: &str, shape: Wave, behind: u64) -> Vec<Seen> {
                 .unwrap_or_else(|failure| panic!("{name} tenure {at}: {failure}"));
             if printing() {
                 let tag = tag(name, shape);
-                println!("OUTSIDE expiry-wave {tag} tenure={at} {}", seen.row());
+                let taken = match shape.mode {
+                    Mode::Invalidated => {
+                        format!(" burst={} invalidated={}", shape.burst, seen.invalidated)
+                    }
+                    _ => String::new(),
+                };
+                println!(
+                    "OUTSIDE expiry-wave {tag} tenure={at} {}{taken}",
+                    seen.row()
+                );
                 let shown: String = seen.trace.chars().take(240).collect();
                 println!("OUTSIDE expiry-trace {tag} tenure={at} trace={shown}");
             }
@@ -749,6 +789,52 @@ fn uploaded(mode: Mode, doomed: u64, retired: u64) -> Wave {
     let mut shape = Wave::new(mode, doomed, retired, FLUSH_10_MS);
     (shape.wire, shape.window) = (true, 110);
     shape
+}
+
+#[test]
+fn outside_wave_prints_the_fills_beside_invalidated_residents() {
+    if !printing() {
+        return;
+    }
+    for doomed in [1, 8] {
+        for retired in [1, 4, 16] {
+            waved("invalidate-room", roomy(Mode::Invalidated, doomed, retired));
+        }
+    }
+    for flush_ns in [1_000_000, FLUSH_10_MS] {
+        for retired in [1, 16] {
+            for burst in [1, 36] {
+                let mut shape = Wave::new(Mode::Invalidated, 36, retired, flush_ns);
+                shape.burst = burst;
+                waved("invalidate", shape);
+            }
+        }
+    }
+}
+
+#[test]
+fn one_invalidated_resident_at_the_allowance_refuses_the_fills_of_a_flush_interval() {
+    let wave = waved("invalidate-room", roomy(Mode::Invalidated, 1, 1));
+    assert_eq!(
+        (wave.invalidated, wave.removed, wave.evicted),
+        (1, 0, 0),
+        "{}",
+        wave.row()
+    );
+    assert!(wave.acked <= 5 && wave.pressed_run >= 95, "{}", wave.row());
+    assert!(
+        wave.retired_peak == 1 && wave.free_end >= 50,
+        "{}",
+        wave.row()
+    );
+    assert!(counted(&wave.gets[1], "Missing") > 0, "{}", wave.row());
+    let above = waved("invalidate-room", roomy(Mode::Invalidated, 1, 2));
+    assert_eq!(
+        (above.invalidated, above.acked, above.pressed),
+        (1, 28, 0),
+        "{}",
+        above.row()
+    );
 }
 
 #[test]
