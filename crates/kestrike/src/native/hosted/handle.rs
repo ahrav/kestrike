@@ -7,8 +7,9 @@
 //! - A BUFFER MOVES: a [`Lent`] and a [`Completion`] each hold one entry's buffer and return it once, in their drop, a put by handing it on. No call copies an object byte under the lock: the caller writes a `Lent` and reads a `Completion` outside it.
 //! - A WRITTEN PREFIX ALONE IS PUBLISHED: a [`Lent`] is written through [`Lent::write`] alone, which counts the bytes of this loan from zero, and it hands out no slice and no pointer. A put whose declared lengths pass that count is refused ahead of its queueing, so no byte an earlier loan left in the buffer leaves with a later put.
 //! - A REFUSAL CHANGES NOTHING but the count of `Busy` refusals: it starts no request and issues no ticket, and a refused put returns its entry. Its cause is numbered as the contract numbers it: 1 `Busy`, 2 `Invalid`, 3 `Stopped`.
+//! - THE HANDLE IS THE TABLE'S ONE PUBLIC SURFACE: the completion table of `net::driver` is visible in the crate alone, and no caller outside the crate reaches its raw loan, whose buffer shows what an earlier request left. This module exports by name the items its signatures name, [`Ticket`], [`Submitted`], [`Refused`], [`Refusal`] and [`Outcome`], and a service writes an entry's buffer through [`Lent::write`] alone and reads it through [`Completion::bytes`] alone.
 //!
-//! A [`Ticket`] is valid with the runtime that issued it alone. Another runtime's handle looks it up in its own table: where that table's entry stands at another generation the ticket reads [`Taken::Gone`], and where it stands at the same generation the ticket names that runtime's own request. A process starts one runtime, so no handle in it meets another runtime's ticket.
+//! A [`Ticket`] is valid with the runtime that issued it alone. A table's first generation is 1, so no ticket a runtime issues is all zero: the ticket of entry 0 at generation 0 names no request, reads [`Taken::Gone`] and cancels nothing. Another runtime's handle looks a ticket up in its own table: where that table's entry stands at another generation the ticket reads [`Taken::Gone`], and where it stands at the same generation the ticket names that runtime's own request. A process starts one runtime, so no handle in it meets another runtime's ticket.
 
 use std::sync::{Arc, Mutex, PoisonError};
 
@@ -135,7 +136,7 @@ impl Handle {
         })
     }
 
-    /// Reads and removes the completion of `ticket`'s request without waiting. At or after the request's deadline, with no terminal written, it writes `Expired` and returns it.
+    /// Reads and removes the completion of `ticket`'s request without waiting. At or after the request's deadline, with no terminal written, it writes the request's terminal and returns it: `Expired`, or `NotStarted` for a put that still waits in its entry, of which no send call was offered a frame.
     pub fn take(&self, ticket: Ticket) -> Taken {
         self.taken(self.shell.lock.take(ticket))
     }
