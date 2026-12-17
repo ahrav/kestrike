@@ -30,7 +30,7 @@ fn stepped(step: usize) {
 }
 
 /// If `name` is a symlink in the directory `from`, the returned path descriptor identifies the symlink itself.
-fn entry(from: &File, name: &OsStr) -> io::Result<File> {
+pub(crate) fn entry(from: &File, name: &OsStr) -> io::Result<File> {
     OpenOptions::new()
         .read(true)
         .custom_flags(libc::O_PATH | libc::O_NOFOLLOW)
@@ -38,7 +38,7 @@ fn entry(from: &File, name: &OsStr) -> io::Result<File> {
 }
 
 /// Popping from `names` yields the queued components in traversal order.
-fn queued(names: &mut Vec<OsString>, route: &Path) {
+pub(crate) fn queued(names: &mut Vec<OsString>, route: &Path) {
     for part in route.components().rev() {
         match part {
             Component::Normal(name) => names.push(name.to_owned()),
