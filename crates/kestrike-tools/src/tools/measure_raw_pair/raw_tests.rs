@@ -2,12 +2,14 @@
 //! cases of the reader: it takes the fixture files and refuses each file that differs from the tape, the
 //! workload or the form in one place.
 
+use std::cmp::Reverse;
+use std::collections::BinaryHeap;
 use std::io::{self, BufRead, BufReader, Read};
 use std::path::Path;
 
 use super::{
-    COMMAND_MAX_BYTES, COMMANDS_MAX, DATA_BYTES, LINE_MAX_BYTES, LOST_US, Opened, Part, QUEUE,
-    QUEUE_PER_OBJECT, ROWS_PER_SECOND, Raw, Refused, SLOTS, SPAN_GIB_MAX, SPAN_MAX_US,
+    COMMAND_MAX_BYTES, COMMANDS_MAX, DATA_BYTES, Flight, Grounded, LINE_MAX_BYTES, LOST_US, Opened,
+    Part, QUEUE, QUEUE_PER_OBJECT, ROWS_PER_SECOND, Raw, Refused, SLOTS, SPAN_GIB_MAX, SPAN_MAX_US,
     STRIPE_DATAGRAMS, Sample, UNIT_BYTES, Which, queue, storage,
 };
 use crate::heap::{asked, limited};
@@ -1078,6 +1080,84 @@ fn the_open_part_s_rows_are_reserved_behind_its_first_row_and_refused_without_me
     let (read, _) = read_under(&text, stated - 1);
     let reason = "the part open finds no memory for its 3000 rows";
     assert_eq!(read.map(|_| ()), Err((3, reason.to_owned())));
+}
+
+/// A rate part's rows take their room as they are read, by a reservation that can fail. The fixture's last part
+/// with 2,049 rows, of the 300,000 a raw case stores of it, holds 2,048 rows in the room it has taken and asks
+/// at its 2,049th row for the room of 4,096, the doubling a `Vec` grows by: 98,304 bytes, the largest request
+/// of the file's read. Under an allocator that takes a request of those bytes the file is read. Under one that
+/// refuses it the file is refused at that row with the reader's sentence and the rows the part holds, where a
+/// growth that cannot fail would end the process.
+#[test]
+fn a_rate_part_s_rows_take_their_room_as_they_are_read_and_are_refused_without_memory() {
+    let workload = workload();
+    let doubled = 4096 * size_of::<Sample>();
+    assert_eq!(doubled, 98_304);
+    for (which, first, rows) in [(Which::Volume, 4510, 400), (Which::Wire, 4010, 800)] {
+        let name = words(which).0[4];
+        let text = drained_of(which, 2049 - rows, 0, 10_021_040);
+        let read_under = |limit: usize| {
+            let opened = Opened::open(which, text.as_bytes(), &workload).unwrap();
+            let schedule = Schedule::of(&workload, opened.seed()).unwrap();
+            let read = limited(limit, || opened.read(&schedule));
+            let rows = read.map(|raw| raw.rate(true).samples().len());
+            rows.map_err(|refused| (refused.line, refused.reason))
+        };
+        assert_eq!(read_under(doubled), Ok(2049), "the part's rows find room");
+        let reason = format!("the part {name} finds no memory for more rows than its 2048");
+        assert_eq!(read_under(doubled - 1), Err((first + 2049, reason)));
+    }
+}
+
+/// The ends of a part's rows in flight take their room once, at the part's first row, by a reservation that can
+/// fail: the room of the ceiling's ends, which on the wire's open part are the 1,024 slots of a pinger, 8,192
+/// bytes. Under an allocator that refuses a request of those bytes the wire's file is refused at its first row
+/// with the reader's sentence on the rows in flight. Under one that takes them and refuses the 72,000 bytes of
+/// the open part's rows, the same row is refused for its rows: the flight's room is asked for first.
+///
+/// The flight by itself: a first row that passes the ceiling is refused with nothing asked of the allocator; a
+/// first row whose room is refused is not taken and leaves the flight with no row and no room; the row that
+/// finds room asks for the bytes of the ceiling's ends, and the 1,023 rows that fill the ceiling behind it ask
+/// for none. The row above the ceiling is refused, and its end is not held.
+#[test]
+fn the_rows_in_flight_take_their_room_at_a_part_s_first_row_and_are_refused_without_memory() {
+    let workload = workload();
+    let text = samples(Which::Wire, 3);
+    let ends = SLOTS as usize * size_of::<Reverse<u64>>();
+    assert_eq!(ends, 8192);
+    let read_under = |limit: usize| {
+        let opened = Opened::open(Which::Wire, text.as_bytes(), &workload).unwrap();
+        let schedule = Schedule::of(&workload, opened.seed()).unwrap();
+        let read = limited(limit, || opened.read(&schedule));
+        read.map(|_| ())
+            .map_err(|refused| (refused.line, refused.reason))
+    };
+    let flying = "the part open finds no memory for its rows in flight, 1024 at the most";
+    assert_eq!(read_under(ends - 1), Err((3, flying.to_owned())));
+    let rows = "the part open finds no memory for its 3000 rows";
+    assert_eq!(read_under(ends), Err((3, rows.to_owned())));
+    assert_eq!(read_under(usize::MAX), Ok(()));
+
+    let mut flight = Flight {
+        ceiling: SLOTS,
+        ends: BinaryHeap::new(),
+    };
+    let (over, bytes) = asked(|| flight.takes(0, 9, SLOTS + 1));
+    assert_eq!((over, bytes), (Err(Grounded::Full(0)), 0));
+    let unheld = limited(ends - 1, || flight.takes(0, 9, 1));
+    assert_eq!(unheld, Err(Grounded::Unheld));
+    assert_eq!((flight.ends.len(), flight.ends.capacity()), (0, 0));
+    let (taken, bytes) = asked(|| limited(ends, || flight.takes(0, 9, 1)));
+    assert_eq!((taken, bytes), (Ok(()), ends));
+    let (filled, bytes) = asked(|| (1..SLOTS).all(|_| flight.takes(0, 9, 1).is_ok()));
+    assert!(filled, "the ceiling's rows are taken");
+    assert_eq!(bytes, 0, "the rows behind the first ask for no room");
+    assert_eq!(flight.takes(0, 9, 1), Err(Grounded::Full(SLOTS)));
+    assert_eq!(
+        flight.ends.len() as u64,
+        SLOTS,
+        "the refused row's end is not held"
+    );
 }
 
 /// A rate part spans the workload's `saturation_s` or longer: with two seconds, the fixture of two seconds is

@@ -701,13 +701,16 @@ impl<R: BufRead> Opened<R> {
     /// open part starts only where the commands of its class, at the header's
     /// block and transfer, and one command for each row in flight are no more than [`queue`] of the workload's
     /// `concurrency`. The room of the open part's rows, the schedule's count, is reserved once, behind the
-    /// part's first row.
+    /// part's first row. A rate part's rows take their room as they are read, by the doubling a `Vec` grows by,
+    /// behind the bound on the part's rows, and the rows in flight theirs as [`Flight::takes`] reserves it.
+    /// Each is a reservation that can fail.
     ///
     /// # Errors
     ///
     /// The first line that is no row of the part as these rules hold it and no closing line of the part, the
     /// closing line of a volume's rate part that [`Drain::closes`] refuses, a file that ends ahead of the
-    /// closing line, and an open part whose rows find no memory, at its first row.
+    /// closing line, an open part whose rows find no memory, at its first row, a rate part whose rows find none,
+    /// at the row that asks for it, and a part whose rows in flight find none, at its first row.
     fn rows(
         &mut self,
         name: &str,
@@ -785,10 +788,15 @@ impl<R: BufRead> Opened<R> {
                 Some(commands) if queued => (*commands).max(1),
                 _ => 1,
             };
-            if let Err(flying) = flight.takes(start_us, sample.end_us, cost) {
-                let fault = match cost {
-                    1 => format!("starts with the {ceiling} rows of the part {name} in flight"),
-                    _ => format!(
+            if let Err(grounded) = flight.takes(start_us, sample.end_us, cost) {
+                let fault = match (grounded, cost) {
+                    (Grounded::Unheld, _) => format!(
+                        "the part {name} finds no memory for its rows in flight, {ceiling} at the most"
+                    ),
+                    (Grounded::Full(_), 1) => {
+                        format!("starts with the {ceiling} rows of the part {name} in flight")
+                    }
+                    (Grounded::Full(flying), _) => format!(
                         "takes {cost} commands and starts with {flying} rows of the part {name} in flight, a command or more each, in a queue of {ceiling} commands"
                     ),
                 };
@@ -800,15 +808,21 @@ impl<R: BufRead> Opened<R> {
             last_us = last_us.max(sample.end_us);
             // A row's intended send is its end less its latency, at or ahead of its start.
             lag_us = lag_us.max(start_us - (sample.end_us - sample.latency_us));
-            if follows == Follows::Open && samples.is_empty() {
-                // The open part holds the schedule's count of rows, so their room is taken once, behind the
-                // part's first row: a file whose open part holds no row reserves nothing, and a reservation
-                // that finds no memory refuses the file.
-                let rows = schedule.open().len();
-                if samples.try_reserve_exact(rows).is_err() {
-                    let fault = format!("the part {name} finds no memory for its {rows} rows");
-                    return Err(self.lines.refused(fault));
-                }
+            // The row's room, by a reservation that can fail, so that rows that find no memory refuse the file
+            // at the row. The open part holds the schedule's count of rows, and their room is taken once, behind
+            // the part's first row: a file whose open part holds no row reserves nothing. A rate part's room
+            // grows with its rows, each of them below the bound above.
+            let rows = schedule.open().len();
+            let room = match follows {
+                Follows::Open if samples.is_empty() => samples.try_reserve_exact(rows),
+                _ => samples.try_reserve(1),
+            };
+            if room.is_err() {
+                let fault = match follows {
+                    Follows::Open => format!("the part {name} finds no memory for its {rows} rows"),
+                    _ => format!("the part {name} finds no memory for more rows than its {held}"),
+                };
+                return Err(self.lines.refused(fault));
             }
             samples.push(sample);
         }
@@ -859,23 +873,36 @@ fn closing(value: &Value, name: &str, (begin_us, last_us): (u64, u64)) -> Result
 
 /// The rows of a part that are in flight, by their ends: a row is in flight from its start up to its end.
 /// `ceiling` is the most a row and the rows in flight at its start take together: a count of rows, or on the
-/// volume's open part a count of the queue's commands, of which a row in flight holds one or more.
+/// volume's open part a count of the queue's commands, of which a row in flight holds one or more. So the
+/// ceiling is also the most ends the heap holds.
 struct Flight {
     ceiling: u64,
     ends: BinaryHeap<Reverse<u64>>,
+}
+
+/// Why a [`Flight`] takes no row.
+#[derive(Debug, PartialEq, Eq)]
+enum Grounded {
+    /// The count of the rows in flight at the row's start, where they, at one each, and the row's cost are
+    /// more than the ceiling.
+    Full(u64),
+    /// The ends of the ceiling's rows find no memory.
+    Unheld,
 }
 
 impl Flight {
     /// Takes a row that starts at `start_us`, at or behind the start of each row taken before it, ends at
     /// `end_us` and takes `cost` of the ceiling at its start. A row that ended at or ahead of `start_us` is in
     /// flight no longer: a case reads the clock for an end ahead of the clock for the start that takes its
-    /// place.
+    /// place. The row is held to the ceiling ahead of the heap's room. That room, the ends of the ceiling's
+    /// rows, is reserved once, at the first row the flight takes, by a reservation that can fail, and the
+    /// heap asks the allocator for nothing behind it: a flight that takes no row reserves nothing.
     ///
     /// # Errors
     ///
-    /// The count of the rows in flight at the row's start, where they, at one each, and the row's `cost` are
-    /// more than the ceiling.
-    fn takes(&mut self, start_us: u64, end_us: u64, cost: u64) -> Result<(), u64> {
+    /// [`Grounded::Full`] for a row that passes the ceiling, and [`Grounded::Unheld`] for a first row whose
+    /// flight finds no memory. The flight holds the rows in flight at `start_us` and not the refused row.
+    fn takes(&mut self, start_us: u64, end_us: u64, cost: u64) -> Result<(), Grounded> {
         while self
             .ends
             .peek()
@@ -884,11 +911,16 @@ impl Flight {
             self.ends.pop();
         }
         let flying = self.ends.len() as u64;
-        self.ends.push(Reverse(end_us));
-        match flying.saturating_add(cost) <= self.ceiling {
-            true => Ok(()),
-            false => Err(flying),
+        if flying.saturating_add(cost) > self.ceiling {
+            return Err(Grounded::Full(flying));
         }
+        if self.ends.capacity() == 0 {
+            let most = usize::try_from(self.ceiling).ok();
+            let room = most.and_then(|most| self.ends.try_reserve_exact(most).ok());
+            room.ok_or(Grounded::Unheld)?;
+        }
+        self.ends.push(Reverse(end_us));
+        Ok(())
     }
 }
 
