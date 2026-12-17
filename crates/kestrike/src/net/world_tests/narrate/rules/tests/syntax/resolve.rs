@@ -388,6 +388,26 @@ impl Corpus {
             })
     }
 
+    /// `conditional_tie` returns true if `target` passes a conditional
+    /// module whose name a glob can supply: a module-scope glob in that
+    /// module's parent, or a glob in scope at `site` for the first segment
+    /// of a relative `prefix`.
+    fn conditional_tie(&self, file: usize, site: &Site, prefix: &[String], target: &str) -> bool {
+        self.conditional_module(target)
+            && (self.conditional_glob(file, target)
+                || prefix.first().is_some_and(|first| {
+                    !matches!(first.as_str(), "crate" | "self" | "super")
+                        && self
+                            .imports(file, site, "*", true, true)
+                            .any(|(at, source)| {
+                                self.qualify(file, at, source).is_none_or(|glob| {
+                                    self.module_names.contains(&format!("{glob}{first}/"))
+                                        || self.reexports(&glob, first)
+                                })
+                            })
+                }))
+    }
+
     fn guarded(&self, file: usize) -> bool {
         let group = &self.modules[&self.files[file].path];
         self.guarded.iter().any(|module| group.starts_with(module))
@@ -999,22 +1019,7 @@ impl<'a> Solver<'a> {
         // module's name, and for a relative path a glob in the read's scope
         // can supply the first path segment; either makes the read ambiguous.
         if let Some(target) = &qualified
-            && self.corpus.conditional_module(target)
-            && (self.corpus.conditional_glob(file, target)
-                || prefix.first().is_some_and(|first| {
-                    !matches!(first.as_str(), "crate" | "self" | "super")
-                        && self
-                            .corpus
-                            .imports(file, site, "*", true, true)
-                            .any(|(at, source)| {
-                                self.corpus.qualify(file, at, source).is_none_or(|glob| {
-                                    self.corpus
-                                        .module_names
-                                        .contains(&format!("{glob}{first}/"))
-                                        || self.corpus.reexports(&glob, first)
-                                })
-                            })
-                }))
+            && self.corpus.conditional_tie(file, site, prefix, target)
         {
             return self.error(file, sink, &format!("ambiguous rule constant {name}"));
         }
@@ -1749,7 +1754,15 @@ impl<'a> Solver<'a> {
                         } else {
                             !aliases.is_empty() && aliases.iter().all(namesake)
                         };
+                        // In a build that removes the conditional module, a
+                        // glob can supply the prefix's module, which can
+                        // hold the helper.
+                        let tied = self.corpus.same_root(file, owner)
+                            && target.as_ref().is_some_and(|target| {
+                                self.corpus.conditional_tie(file, site, prefix, target)
+                            });
                         if unplaced
+                            || tied
                             || namespace.is_some()
                                 && (aliases.contains(&namespace)
                                     || module_aliases.contains(&namespace))

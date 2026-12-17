@@ -198,6 +198,25 @@ mod runner {
     assert_eq!(report.rules, ["actual".into()].into(), "{report:?}");
     assert!(report.failures.is_empty(), "{report:?}");
 }
+
+/// When `cfg(windows)` is false, `use crate::*` supplies the name `m`, and
+/// `m::send` reaches the parent's helper.
+#[test]
+fn a_helper_path_through_a_conditional_module_a_glob_can_supply_fails_the_scan() {
+    let scan = |child: &str| {
+        let source = format!(
+            "mod m {{ use crate::*; fn send(rule: &'static str) {{ Failure::Violation(0, rule); }} {child} pub fn run() {{ m::send(\"uncataloged\"); }} }}"
+        );
+        ast_fixture(&[("lib.rs", &source)], false).scan()
+    };
+    assert_ast_refusal(
+        &scan("#[cfg(windows)] mod m { pub(super) fn send(_: &str) {} }"),
+        "cannot resolve helper path m::send",
+    );
+    let report = scan("mod m { pub(super) fn send(_: &str) {} }");
+    assert!(report.rules.is_empty(), "{report:?}");
+    assert!(report.failures.is_empty(), "{report:?}");
+}
 #[test]
 fn an_import_masks_relative_qualification_only_in_its_scope() {
     let report = ast_fixture(
