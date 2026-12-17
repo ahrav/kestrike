@@ -3437,7 +3437,7 @@ reductions, prefix, bound, witnesses and mutants, and `projection_cases` in
 | 1. A removed entry's unit stays held until its REMOVE's block is durable | `suffix-run-tombLost`, `suffix-mutant-release-before-durable` | suffix alone, no allocator |
 | 1. The published cut's membership is the multi-step capture's checkpoint, and the allocator frees no unit the suffix holds | `join-capture-suffix-safety` (`CutIsCapture`, `AllocatorHonorsHold`), mutants `release-ignores-hold`, `pass-published-at-completion` | new: capture with suffix |
 | 1. A recovery from the pass's cut loads every eligible member of S, with abort, refusal and host loss between the boundaries | `join-capture-suffix-safety` (`CheckpointRecovered`); reach `witnessSavedExcluded`, `witnessSavedKept`, `witnessReuseAfterDurable`, `witnessLostMidPass`, `witnessAbandonedRecovered`, `witnessRefusedInPass` | new: capture with suffix |
-| 2. Page CAS monotonicity, fencing, carry-forward and refusal of covered FILLs | `coverage-safety`, `coverage-run-ackBeforeSuccessorFence`, `coverage-run-successorFenceBeforeCover`, `coverage-run-carryAfterConfirm`, `coverage-run-successorRefusesAckedFill` | coverage alone; not rechecked. `coverage-safety` and the family's other free searches run to `BOUND = 9` steps, and a FILL that tenure 2 decides beside an acknowledgment of tenure 1 takes ten: tenure 2's fence of each page with its application and its reply, its FILL, and tenure 1's INVALIDATE with its application and its reply. So no free search of the unmutated model reaches such a FILL, and in that model seven directed runs alone reach it, each on its recipe: `successorRefusesAckedFill`, `successorRefusesAckedFillsOnBothPages`, `carryAfterConfirm`, `fenceLosesRace`, `successorRefusesFillOfAckedResident`, `successorAdmitsUncoveredKey` and `fencedBeforeFirstFill` |
+| 2. Page CAS monotonicity, fencing, carry-forward and refusal of covered FILLs | `coverage-safety`, `coverage-run-ackBeforeSuccessorFence`, `coverage-run-successorFenceBeforeCover`, `coverage-run-carryAfterConfirm`, `coverage-run-successorRefusesAckedFill` | coverage alone; not rechecked. `coverage-safety` and the family's other free searches run to `BOUND = 9` steps, and a FILL that tenure 2 decides beside an acknowledgment of tenure 1 takes at least ten steps: from a start with tenure 1 fenced, tenure 2 needs submission, commit and successful reply for each of its two fences, its FILL takes one step, and tenure 1's INVALIDATE needs submission, commit and successful reply. An unfenced start also requires tenure 1 to fence both pages. At `BOUND = 9` the family's free searches of the unmutated model cannot reach such a FILL. The following seven directed runs schedule one and check safety at each reached turn, with the stated outcome required if the recipe reaches its last turn: `successorRefusesAckedFill`, `successorRefusesAckedFillsOnBothPages`, `carryAfterConfirm`, `fenceLosesRace`, `successorRefusesFillOfAckedResident`, `successorAdmitsUncoveredKey` and `fencedBeforeFirstFill` |
 | 2. Recovery excludes an acknowledged invalidation it reads from the ghost set `acked` | `preserve-safety` (`NoResurrection`, `eligibleIn`) | preservation alone, atomic invalidation |
 | 2. Every invalidation exclusion recovery applies is covered by the successor's fenced coverage and no acknowledged INVALIDATE is reinstated, across CAS commit, failed condition, lost reply and timeout; recovery loads key 1's entry, which no INVALIDATE targets, and key 0's entry when its INVALIDATE failed its condition or committed without an acknowledgment | `join-coverage-preserve-safety` (`ExclusionCovered`, `InvalidationNotReinstated`, preservation's `LossIsFaultLocal` and `Retained`); reach `witnessAckedExcludedRetained`, `witnessSuccessorRefusesAcked`, `witnessFailedCasRetained`, `witnessLostReplyRetained`; mutants `recover-before-page-fence`, `exclusion-at-submission` | new: coverage with preservation |
 | 2. At a successor's drop of the refused checkpoint, which follows its fence of every coverage page and writes none, that tenure's coverage covers every acknowledged invalidation (catalog entry G3 of the cold fallback's specification) | `join-coverage-preserve-safety` (`DropCovered`, `AcksAgree`); reach `witnessFallbackKeepsAcked`; mutant `fallback-before-page-fence` | new: coverage with preservation's fallback; the cold incarnation's own fences and fills need a third coverage tenure and are outside this instance |
@@ -9197,8 +9197,11 @@ Abstractions:
 four, and each invariant alone, with the free scheduler at `BOUND = 6`
 steps. Fourteen reachability witnesses, each checked as the inverted
 invariant `not(witness)`, reach every step choice and the outcomes this
-sentence lists: a first mark, an in-place raise that leaves a mark above version 1 and one
-that leaves two, a whole replacement, a batch that raises nothing, slots out of key
+sentence lists: a read that raises a mark in place and leaves
+the first slot occupied and the second free, an in-place raise
+that leaves a mark above version 1 and one that leaves at least
+two such marks, a whole replacement, a read of a batch that
+raises nothing, the first two slots occupied and out of key
 order, a crash of an in-place raise that lands nothing, part and all of it,
 one that loses a new mark, a crash of a whole replacement that leaves the
 previous file and one that leaves the new one, the other writer's write, and
@@ -9232,8 +9235,9 @@ model's pages 1 to 3, in a batch, among a crash's landed pages or named by
 a `write`, each at its state.
 `storage::store_crash_tests::marklog_replay` replays
 the traces against `Client::read_all` over the simulated store and a `FileLog` on
-a file of the replay's own directory, which the replay makes with mode
-`0o700`, each replay on one thread. A `read` is one
+a file of the replay's own directory, which the replay creates and whose
+low nine mode bits it checks against the requested mode `0o700`, each
+replay on one thread. A `read` is one
 `read_all` of the batch's pages. A `crash` makes the same call and then
 writes the file a crash in its log write leaves, composed from the file's
 bytes before and after the call: the landed pages' slots new and the others
