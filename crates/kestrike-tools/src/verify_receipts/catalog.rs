@@ -3,7 +3,7 @@
 //! timeout, step budgets, evidence upload and credit step from the workflow's lines, and
 //! [`Catalog`] holds the checkout's answers that the judgment reads more than once in one call.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::ffi::OsStr;
 use std::path::Path;
 use std::sync::LazyLock;
@@ -25,7 +25,7 @@ use super::workspace::{GATE, Job, structure_gaps};
 use crate::classes::{WORD, compiled};
 use crate::control_text::{Reader, Start};
 use crate::json::{Integer, Object, Text, Value};
-use crate::selector::selection_of;
+use crate::selector::{self, custom_harnesses, selection_of};
 use crate::text::text;
 use crate::{python, tla_check};
 
@@ -205,6 +205,7 @@ pub(super) struct Catalog<'a> {
     texts: HashMap<Item, String>,
     tests: HashMap<Item, bool>,
     rooted: HashMap<(String, String), Rooting>,
+    harnesses: HashMap<String, BTreeSet<Text>>,
     reader: Reader<'a>,
 }
 
@@ -230,6 +231,7 @@ impl<'a> Catalog<'a> {
             texts: HashMap::new(),
             tests: HashMap::new(),
             rooted: HashMap::new(),
+            harnesses: HashMap::new(),
             reader: Reader::new(top),
         }
     }
@@ -457,6 +459,26 @@ impl<'a> Catalog<'a> {
         Arch::LANE.map(|arch| Build { arch, miri })
     }
 
+    /// Whether the manifest of `krate` declares `target` as a test target with
+    /// `harness = false`, by the selector's reading of the manifest, read once a crate.
+    ///
+    /// # Errors
+    ///
+    /// The selector's refusal or fault for a manifest it cannot read.
+    fn custom(&mut self, krate: &str, target: &Text) -> Result<bool, Fault> {
+        if !self.harnesses.contains_key(krate) {
+            let found =
+                custom_harnesses(self.top, &Text::from(krate)).map_err(|error| match error {
+                    selector::Error::Refused(refusal) => {
+                        Fault::new("Refusal", refusal.reason().clone())
+                    }
+                    selector::Error::Fault(sentence) => Fault::new("RuntimeError", sentence),
+                })?;
+            self.harnesses.insert(krate.to_owned(), found);
+        }
+        Ok(self.harnesses[krate].contains(target))
+    }
+
     /// `scoped` returns why the library of `krate`, the crate a lane that runs one library
     /// names, has no root to read, or `None` where the crate's manifest roots its library at
     /// `src/lib.rs`: the one file both queries of such a lane's citation read.
@@ -547,9 +569,12 @@ impl<'a> Catalog<'a> {
     }
 
     /// `origin` returns where the sources of `place` are read from, by [`rooting`]. A place that
-    /// another crate's list gives a test reads the one root of its target: the crate's first
-    /// root, its binary root, or `tests/<target>.rs` where the manifest builds the target
-    /// there. A holder's place whose target is rooted in `src` reads each root of its crate, and
+    /// a committed list of a target that is no holder gives a test, of another crate or of the
+    /// holder's own, reads the one root of its target: the crate's first
+    /// root, its binary root, `tests/<target>.rs` where the manifest builds the target
+    /// there, or the file directly in `src` that the target's table names. Such a target that
+    /// the manifest declares with `harness = false` is asked for no source: its cited ids are
+    /// case strings of its own table. A holder's place whose target is rooted in `src` reads each root of its crate, and
     /// a holder's place the manifest builds at `tests/<target>.rs` reads that file. Every other
     /// place is refused with [`Rooting::cited_refusal`]'s message.
     /// A holder's place at its crate's library reads
@@ -560,7 +585,8 @@ impl<'a> Catalog<'a> {
     /// # Errors
     ///
     /// `origin` propagates [`rooting`] faults when a manifest read fails, when the manifest is
-    /// no TOML package declaration, or when a crate or target names no directory entry.
+    /// no TOML package declaration, or when a crate or target names no directory entry, and
+    /// the selector's refusal or fault for a manifest whose test tables it cannot read.
     fn origin(&mut self, place: Place<'_>, holder: bool) -> Result<Read, Fault> {
         let (Some(krate), Some(target)) = (place.krate.to_str(), place.target.to_str()) else {
             return Ok(Read::Nothing);
@@ -578,12 +604,22 @@ impl<'a> Catalog<'a> {
             }
         };
         let read = |origin| Read::From(origin);
+        // A target that runs its own harness lists cases by strings of its own and holds no
+        // test function under a cited id, so the readers of functions are asked nothing.
+        if !holder && self.custom(krate, place.target)? {
+            return Ok(Read::Unasked);
+        }
         Ok(match rooting {
             Rooting::First | Rooting::Binary | Rooting::Source(_) if holder => read(Origin::Roots),
             Rooting::First => read(Origin::Library),
             Rooting::Binary => read(Origin::Binary),
             Rooting::Tests => read(Origin::Target(target.to_owned())),
-            Rooting::Source(_) | Rooting::Elsewhere(_) | Rooting::Unbuilt | Rooting::Unread(_) => {
+            Rooting::Source(path) => {
+                // The path names one file directly in `src`, by its last component.
+                let file = path.rsplit('/').next().unwrap_or(&path);
+                read(Origin::Source(file.to_owned()))
+            }
+            Rooting::Elsewhere(_) | Rooting::Unbuilt | Rooting::Unread(_) => {
                 let words = rooting.cited_refusal(krate, target);
                 words.map_or(Read::Nothing, |words| Read::Refused(Text::from(words)))
             }
@@ -592,10 +628,13 @@ impl<'a> Catalog<'a> {
 }
 
 /// What [`Catalog::origin`] finds for a place: where its sources are read from, that its names
-/// name no item, or why its target has no root to read.
+/// name no item, that no source is asked for it, or why its target has no root to read.
 enum Read {
     From(Origin),
     Nothing,
+    /// The place is a target that runs its own harness: its cited ids are case strings of its
+    /// own table and no path of a function, and no source is asked for them.
+    Unasked,
     Refused(Text),
 }
 
@@ -609,6 +648,8 @@ enum Origin {
     Scoped,
     Binary,
     Target(String),
+    /// The root of a target at the file named, a file directly in `src` of its crate.
+    Source(String),
 }
 
 impl Origin {
@@ -618,6 +659,7 @@ impl Origin {
             Self::Library | Self::Scoped => Start::Library,
             Self::Binary => Start::Binary,
             Self::Target(target) => Start::Target(target),
+            Self::Source(file) => Start::Source(file),
         }
     }
 }
@@ -789,6 +831,7 @@ impl Catalog<'_> {
         let origin = match self.origin(place, holder)? {
             Read::From(origin) => Some(origin),
             Read::Nothing => None,
+            Read::Unasked => return Ok(None),
             Read::Refused(reason) => {
                 let listed = text!(listed(), " of crate ", place.krate);
                 return Ok(Some(text!(listed, ", and ", reason)));
@@ -857,6 +900,7 @@ impl Catalog<'_> {
         Ok(match self.origin(place, holder)? {
             Read::From(origin) => Some(self.item_text(test, place.krate, origin)?),
             Read::Nothing => Some(Text::default()),
+            Read::Unasked => Some(self.item_text(test, &Text::from("*"), Origin::Roots)?),
             Read::Refused(_) => None,
         })
     }

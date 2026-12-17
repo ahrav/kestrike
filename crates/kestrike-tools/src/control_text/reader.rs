@@ -64,6 +64,7 @@ enum Root {
     First,
     Main,
     Target(String),
+    Source(String),
 }
 
 /// The name a test id's last segment holds, or `None` for an empty one, which names no
@@ -84,8 +85,8 @@ fn leaf(test: &str) -> Option<&str> {
 /// last segment is empty names no function.
 ///
 /// A lookup starts at a package's `lib.rs` and `main.rs`, at the first of those two alone, at
-/// its `main.rs`, or at the root of an integration target, `tests/<target>.rs` of the one
-/// package named. A lookup from one root is the read of a test that a list places in one
+/// its `main.rs`, at the root of an integration target, `tests/<target>.rs` of the one
+/// package named, or at the root of a target at another file directly in `src`. A lookup from one root is the read of a test that a list places in one
 /// target. Single-root lookups apply these rules:
 ///
 /// - Each segment of the id matches `(r#)? (XID_Start | _) XID_Continue*`, is in NFC and is
@@ -150,6 +151,7 @@ impl<'a> Reader<'a> {
             Start::Library => Root::First,
             Start::Binary => Root::Main,
             Start::Target(target) => Root::Target(target.to_owned()),
+            Start::Source(file) => Root::Source(file.to_owned()),
         };
         let key = (path, crate_name.to_owned(), root, build.to_owned());
         if let Some(scopes) = self.scopes.get(&key) {

@@ -11,7 +11,9 @@
 //! committed lists that hold it leave it with no place, so no rule picks between them. A record
 //! of every other job is answered by the holders that listed its test in the declaration that
 //! no list of another crate changes: the lists as they stand with each such test back in the
-//! `workspace` holder's. A record of
+//! `workspace` holder's. A test that no holder answers for, as one that the committed list of
+//! a second target of the holder's own crate holds, belongs to the target whose committed list
+//! holds it, for a record of every job. A record of
 //! a lane that runs one crate's library, `miri` or `sweep`, is read from the library of the
 //! crate the inventory's `miri` entry names, whatever holder lists its test and where none does.
 
@@ -60,10 +62,13 @@ pub(super) enum Resolved<'a> {
     /// holder lists the test and where none does. `None` where the inventory names no such
     /// crate: the lane then has no library to read, and the citation is refused.
     Library(Option<&'a Text>),
-    /// One committed list holds the test, of a target of another crate than the job's holder.
+    /// One committed list holds the test: of a target of another crate than the job's holder,
+    /// or, where no holder answers for the test, of a target that is no holder, the holder's
+    /// own crate's among them. The test is asked of that target's own source.
     Target(Place<'a>),
     /// Two committed lists hold the test, the first of them of a target of another crate than
-    /// the job's holder, so the test belongs to neither. The selector's declaration refuses
+    /// the job's holder or both of targets no holder answers for, so the test belongs to
+    /// neither. The selector's declaration refuses
     /// such an inventory first; the admission refuses the citation where it is handed one.
     Shared(Place<'a>, Place<'a>),
 }
@@ -306,7 +311,9 @@ impl<'a> Required<'a> {
     /// test belongs to that target if no second committed list holds it, and to no target if
     /// one does. Every other test, and each test of a record of another job, is placed by a
     /// holder that answers for it: the job's own holder, else the last such holder of that
-    /// holder's crate, else the last such holder of the inventory; or by no rule. A record of
+    /// holder's crate, else the last such holder of the inventory. A test no holder answers
+    /// for is placed by the committed lists that hold it: one list gives it to its target, two
+    /// to neither, and none leaves it placed by no rule. A record of
     /// `miri` or `sweep` is placed by no holder: it reads the library of the crate those lanes
     /// run.
     pub(super) fn resolved(&self, test: &Text, job: &Text) -> Resolved<'a> {
@@ -326,8 +333,13 @@ impl<'a> Required<'a> {
                 exact.or_else(|| last_of(home.krate))
             });
             return match own.or(holders.last()) {
-                None => Resolved::Unplaced,
                 Some(place) => Resolved::Holder(*place),
+                // No holder answers: the committed list that holds the test places it.
+                None => match listed {
+                    [] => Resolved::Unplaced,
+                    [place] => Resolved::Target(*place),
+                    [first, second, ..] => Resolved::Shared(*first, *second),
+                },
             };
         };
         match (0..listed.len()).find(|&at| at != abroad) {

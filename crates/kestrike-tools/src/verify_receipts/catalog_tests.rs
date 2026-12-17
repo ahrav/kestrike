@@ -444,9 +444,15 @@ const PLACED: &str = r#"{"baseline": "b1", "loom": {}, "qualified": {}, "ordinar
 /// integration target of `aux`, listed for its library, and `words::unlisted` and `m::spare` are
 /// tests no list holds. Each holder's target holds `each::t` with a body of its own: the library
 /// of `k`, and the integration target `service` of `aux`, whose library holds a decoy of that
-/// path with a third body. The library of `aux` holds `surrogate::t`.
-const PLACED_SOURCES: [(&str, &str); 11] = [
+/// path with a third body. The library of `aux` holds `surrogate::t`. The second target `unit`
+/// of `k` holds `m::u` as a test in its own file, where the library holds a plain function of
+/// that path.
+const PLACED_SOURCES: [(&str, &str); 12] = [
     ("crates/k/Cargo.toml", "[package]\nname = \"k\"\n"),
+    (
+        "crates/k/tests/unit.rs",
+        "mod m {\n    #[test]\n    fn u() {\n        assert!(unit())\n    }\n}\n",
+    ),
     (
         "crates/k/src/lib.rs",
         "mod m {\n    #[test]\n    fn t() {\n        assert!(true)\n    }\n\n    fn u() {}\n\n    #[test]\n    fn spare() {}\n}\nmod n {\n    #[test]\n    fn t() {\n        assert!(service())\n    }\n}\nmod words {\n    #[test]\n    fn holds() {\n        assert!(alpha())\n    }\n\n    #[test]\n    fn plain() {}\n}\nmod each {\n    #[test]\n    fn t() {\n        assert!(holder())\n    }\n}\n",
@@ -557,7 +563,8 @@ fn cites(id: &str, tests: &[&str], controls: &[String]) -> String {
 /// another crate's library and two of its integration target, which holds another job. Each is
 /// admitted with a control whose violation its own target's function holds and no function of
 /// the same path does in the holder's crate or in another target of its own crate, beside the
-/// holder's own test and a test of the holder's second target, which no rule places.
+/// holder's own test and a test of the holder's second target, which that target's own file
+/// holds: the library's plain function of the same path is no text of its control.
 #[test]
 fn a_cited_test_function_of_another_crate_s_required_target_is_admitted() {
     let tests = [
@@ -571,7 +578,7 @@ fn a_cited_test_function_of_another_crate_s_required_target_is_admitted() {
     ];
     let controls = [
         control("m::t", "assert!(true)"),
-        control("m::u", "fn u() {}"),
+        control("m::u", "assert!(unit())"),
         control("tools::alpha::tests::holds", "assert!(alpha())"),
         control("words::holds", "assert!(words())"),
         control("n::t", "assert!(aux())"),
@@ -580,6 +587,10 @@ fn a_cited_test_function_of_another_crate_s_required_target_is_admitted() {
     ];
     let admitted = placed(&[cites("a", &tests, &controls)]);
     assert_eq!(admitted, Vec::<(String, String)>::new());
+    let plain = [control("m::u", "fn u() {}")];
+    let absent = "'fn u() {}' is absent from the attributes and body of m::u";
+    let refused = [("missing-violation".to_owned(), absent.to_owned())];
+    assert_eq!(placed(&[cites("a", &["m::u"], &plain)]), refused);
 }
 
 /// Each cited name stays refused. A name whose function in its own target is no `#[test]`
@@ -722,6 +733,14 @@ fn a_cited_id_that_two_required_targets_list_is_refused_and_another_job_s_is_its
         ("missing-job", "job 'nojob' is not a workflow job"),
         (
             "nonexistent-test",
+            "words::plain is no #[test] fn under its module path in the target tools of the kestrike-tools sources",
+        ),
+        (
+            "nonexistent-test",
+            "shared::holds is listed by the required targets kestrike_tools of crate kestrike-tools and tools of crate kestrike-tools, and a cited test belongs to one target",
+        ),
+        (
+            "nonexistent-test",
             "idles is no #[test] fn under its module path in the target service of the aux sources",
         ),
     ];
@@ -730,9 +749,15 @@ fn a_cited_id_that_two_required_targets_list_is_refused_and_another_job_s_is_its
 }
 
 /// The sources of the selector's planted inventory: the holder's crate `kernel` with its cited
-/// test, and the crate `tools` with an empty library and the test of each of its two targets,
+/// test and the test of its second target `unit` in that target's own file, and the crate
+/// `tools` with an empty library and the test of each of its two targets,
 /// which are integration targets by their names.
-const DECLARED_SOURCES: [(&str, &str); 5] = [
+const DECLARED_SOURCES: [(&str, &str); 7] = [
+    ("crates/kernel/Cargo.toml", "[package]\nname = \"kernel\"\n"),
+    (
+        "crates/kernel/tests/unit.rs",
+        "mod u {\n    #[test]\n    fn listed() {}\n}\n",
+    ),
     (
         "crates/kernel/src/lib.rs",
         "mod k {\n    #[test]\n    fn cited() {}\n}\n",
@@ -752,7 +777,7 @@ const DECLARED_SOURCES: [(&str, &str); 5] = [
 /// The admission judges what the selector declares. With a required list on each target of
 /// another crate, the declaration leaves the cited tests of that crate out of the holder's list,
 /// and the admission finds each in its own target, the holder's cited test in the holder's crate
-/// and asks no function of the test a second target of the holder's crate lists. An ignore of
+/// and the test a second target of the holder's crate lists in that target's own file. An ignore of
 /// such a test for the holder's target leaves the declaration standing, and the admission refuses
 /// the citation. Where a target of the other crate holds a second job whose record cites the
 /// holder's test, the declaration lists that test for both holders, and the admission judges each
@@ -1295,8 +1320,12 @@ fn a_library_place_of_another_crate_is_read_where_the_manifest_roots_the_library
     );
 }
 
+/// A target whose table names a file directly in `src` is read from that file: its own root
+/// answers for a cited test and for the control's text, and the library's function of the same
+/// path does not. With no such file the test is no test of the target. A table that names
+/// `src/lib.rs` reads the library's root.
 #[test]
-fn a_target_at_another_file_of_src_is_refused_for_another_crate_s_place() {
+fn a_target_at_another_file_of_src_is_read_from_its_own_file() {
     let (library, unit) = (declaring("library"), declaring("unit"));
     let manifest =
         "[package]\nname = \"far\"\n\n[[test]]\nname = \"unit\"\npath = \"src/unit.rs\"\n";
@@ -1305,13 +1334,12 @@ fn a_target_at_another_file_of_src_is_refused_for_another_crate_s_place() {
         ("src/lib.rs", library.as_str()),
         ("src/unit.rs", unit.as_str()),
     ];
-    let refused = unrooted(
-        "unit",
-        "roots unit at src/unit.rs, and a cited test is read from src/lib.rs or src/main.rs alone",
-    );
-    for call in ["library", "unit"] {
-        assert_eq!(far("unit", &files, call), refused, "{call}");
-    }
+    assert_eq!(far("unit", &files, "unit"), Ok(Vec::new()));
+    assert_eq!(far("unit", &files, "library"), lacking("library"));
+    let absent =
+        "c::t is no #[test] fn under its module path in the target unit of the far sources";
+    let found = far("unit", &files[..2], "library").unwrap();
+    assert_eq!(found[0], ("nonexistent-test".to_owned(), absent.to_owned()));
     let rooted = manifest.replace("src/unit.rs", "src/lib.rs");
     let files = [("Cargo.toml", rooted.as_str()), files[1], files[2]];
     assert_eq!(far("unit", &files, "library"), Ok(Vec::new()));
@@ -2052,4 +2080,120 @@ fn a_placed_test_is_credited_where_one_build_holds_its_whole_way() {
         words.contains("a condition the reader cannot weigh: #[cfg(kani)]"),
         "{words}"
     );
+}
+
+const KERNEL: &str = r#"{"baseline": "b1", "loom": {}, "qualified": {}, "ordinary": {
+  "k": {"required": {
+      "k": {"catalog": "workspace", "tests": ["m::t"]},
+      "net_unit": {"tests": ["net::holds", "net::absent"]},
+      "failover_unit": {"tests": ["failover::holds", "failover::absent"]},
+      "storage_unit": {"tests": ["storage::holds", "storage::absent"]},
+      "soak_cli": {"tests": ["soaks", "absent"]},
+      "sim_worker": {"tests": ["bundle::two_processes_agree"]}},
+    "ignored": {}}}}"#;
+
+/// The sources of [`KERNEL`]: a crate whose library, three unit targets and custom worker share
+/// one module tree through a sibling include, as the kernel crate's do, beside an integration
+/// target in a flat file of its own. Each unit target's list holds one test of the tree and one
+/// name that is no test there: a plain function, no function, and no function of a module file.
+const KERNEL_SOURCES: [(&str, &str); 9] = [
+    (
+        "crates/k/Cargo.toml",
+        concat!(
+            "[package]\nname = \"k\"\n\n",
+            "[[test]]\nname = \"sim_worker\"\npath = \"src/worker.rs\"\nharness = false\n\n",
+            "[[test]]\nname = \"net_unit\"\npath = \"src/net_unit.rs\"\n\n",
+            "[[test]]\nname = \"failover_unit\"\npath = \"src/failover_unit.rs\"\n\n",
+            "[[test]]\nname = \"storage_unit\"\npath = \"src/storage_unit.rs\"\n",
+        ),
+    ),
+    ("crates/k/src/lib.rs", "include!(\"mod.rs\");\n"),
+    ("crates/k/src/net_unit.rs", "include!(\"mod.rs\");\n"),
+    ("crates/k/src/failover_unit.rs", "include!(\"mod.rs\");\n"),
+    ("crates/k/src/storage_unit.rs", "include!(\"mod.rs\");\n"),
+    (
+        "crates/k/src/worker.rs",
+        concat!(
+            "include!(\"mod.rs\");\n",
+            "const CASES: [(&str, fn()); 1] = [(\"bundle::two_processes_agree\", agree)];\n",
+            "fn agree() {}\nfn main() {}\n",
+        ),
+    ),
+    (
+        "crates/k/src/mod.rs",
+        concat!(
+            "mod m {\n    #[test]\n    fn t() {\n        assert!(true)\n    }\n}\n",
+            "#[cfg(all(target_os = \"linux\", target_pointer_width = \"64\"))]\n",
+            "mod net {\n    #[test]\n    fn holds() {\n        assert!(net())\n    }\n\n",
+            "    fn absent() {}\n}\n",
+            "mod failover {\n    #[test]\n    fn holds() {\n        assert!(failover())\n    }\n}\n",
+            "#[cfg(test)]\nmod storage;\n",
+        ),
+    ),
+    (
+        "crates/k/src/storage.rs",
+        "#[test]\nfn holds() {\n    assert!(storage())\n}\n",
+    ),
+    (
+        "crates/k/tests/soak_cli.rs",
+        "#[test]\nfn soaks() {\n    assert!(soak())\n}\n",
+    ),
+];
+
+/// The refusals of one workspace record under [`KERNEL`] that cites `tests` with `controls`.
+fn kernel(tests: &[&str], controls: &[String]) -> Vec<(String, String)> {
+    let inventory = json::parse(KERNEL).unwrap();
+    let records = [cites("a", tests, controls)];
+    let found = judged_in(&KERNEL_SOURCES, &inventory, &records);
+    of_record(&found, "a")
+}
+
+/// A cited test of a required target of the holder's own crate that is no holder is asked of
+/// that target's own source: `held` is a test there and is admitted with a control whose
+/// violation its function holds, and `absent`, which the target's list holds and its source
+/// does not declare as a test, is refused with the target and the crate.
+fn a_second_target_answers(target: &str, held: &str, body: &str, absent: &str) {
+    let control = control(held, &format!("assert!({body}())"));
+    assert_eq!(kernel(&["m::t", held], &[control]), [], "{target}");
+    let place = "is no #[test] fn under its module path in the target";
+    let reason = format!("{absent} {place} {target} of the k sources");
+    let refused = [("nonexistent-test".to_owned(), reason)];
+    assert_eq!(kernel(&[absent], &[]), refused, "{target}");
+}
+
+#[test]
+fn a_cited_test_of_a_unit_target_at_its_own_file_of_src_is_asked_of_that_file_s_tree() {
+    a_second_target_answers("net_unit", "net::holds", "net", "net::absent");
+}
+
+#[test]
+fn a_cited_test_of_a_second_unit_target_with_no_such_function_is_refused() {
+    a_second_target_answers(
+        "failover_unit",
+        "failover::holds",
+        "failover",
+        "failover::absent",
+    );
+}
+
+#[test]
+fn a_cited_test_of_a_third_unit_target_is_followed_into_its_module_file() {
+    a_second_target_answers(
+        "storage_unit",
+        "storage::holds",
+        "storage",
+        "storage::absent",
+    );
+}
+
+#[test]
+fn a_cited_test_of_an_integration_target_of_the_holder_s_crate_is_asked_of_its_flat_file() {
+    a_second_target_answers("soak_cli", "soaks", "soak", "absent");
+}
+
+/// A target that runs its own harness lists case strings of its own table. Until that table is
+/// read, a citation of such a case is asked for no source, as at the base.
+#[test]
+fn a_cited_case_of_a_custom_harness_target_is_asked_for_no_source() {
+    assert_eq!(kernel(&["bundle::two_processes_agree"], &[]), []);
 }

@@ -15,7 +15,9 @@ use super::cfg::word_of;
 use super::declarations::{Declaration, Scan, declarations, disabled};
 #[cfg(doc)]
 use super::generated::spliced;
-use super::roots::{crate_roots, open_source_with, placed_root, spliced_text, target_root};
+use super::roots::{
+    crate_roots, open_source_with, placed_root, source_root, spliced_text, target_root,
+};
 
 /// Where a lookup starts in the packages it reads.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -31,6 +33,10 @@ pub enum Start<'t> {
     Binary,
     /// The root of the integration target named, `tests/<target>.rs` of the one package named.
     Target(&'t str),
+    /// The root of a target whose manifest path is the file named, a file directly in `src` of
+    /// the one package named: the target's own root, with its sibling includes, whose modules
+    /// resolve under `src`.
+    Source(&'t str),
 }
 
 /// The declarations a walk follows and the way it reads each file it reaches.
@@ -235,7 +241,9 @@ pub(super) fn scopes_with(
 /// [`Start::Binary`] its `main.rs`; the root's modules resolve under `src` and its scopes name
 /// that root. For [`Start::Target`] it is the file
 /// `tests/<target>.rs`, whose modules resolve under `tests` and whose scopes name `tests` as their
-/// root; the package needs no `src` entry. [`Start::Roots`] gives the scopes of [`scopes_with`].
+/// root; the package needs no `src` entry. For [`Start::Source`] it is the file of that name
+/// directly in `src`, read with its sibling includes as a crate's root is, whose modules
+/// resolve under `src` and whose scopes name `src` as their root. [`Start::Roots`] gives the scopes of [`scopes_with`].
 /// A `top`, a `crates` directory, a package or a root that is absent, and a `crates` directory or
 /// a package that is denied, give no scope. A walk from one root follows a module declared at
 /// its scope's outer depth alone, and reads each source as a placed test's. It reads for the
@@ -266,7 +274,7 @@ pub(super) fn scopes_from(
     let target = match start {
         Start::Roots => return scopes_with(top, test, crate_name, declared),
         Start::Library | Start::Binary => None,
-        Start::Target(target) => Some(target),
+        Start::Target(target) | Start::Source(target) => Some(target),
     };
     let named = |name: &OsStr| {
         Path::new(name).file_name().is_some_and(|n| n == name)
@@ -284,14 +292,21 @@ pub(super) fn scopes_from(
     let Some(package) = named_package(top, crate_name)? else {
         return Ok(Vec::new());
     };
-    let (root, first) = match target {
-        Some(target) => {
+    let (root, first) = match (start, target) {
+        (Start::Source(file), _) => {
+            let Some(body) = source_root(&package, file)? else {
+                return Ok(Vec::new());
+            };
+            let source = package.join("src");
+            ("src", Input::Body(body, source.clone(), source.join(file)))
+        }
+        (_, Some(target)) => {
             let Some((source, body)) = target_root(&package, target)? else {
                 return Ok(Vec::new());
             };
             ("tests", Input::Body(body, package.join("tests"), source))
         }
-        None => {
+        (_, None) => {
             let Some((root, body)) = placed_root(&package, start == Start::Binary)? else {
                 return Ok(Vec::new());
             };

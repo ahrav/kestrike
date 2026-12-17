@@ -291,6 +291,22 @@ pub(crate) fn placed_root(
     Ok(None)
 }
 
+/// The root of a target of `package` whose manifest path is the file `name` directly in `src`,
+/// read as a placed test's source with its sibling includes, as [`placed_root`] reads a crate's
+/// root; `None` where no regular file stands there. The crate's other roots are not read.
+///
+/// # Errors
+///
+/// The errors of [`placed_root`].
+pub(crate) fn source_root(package: &Path, name: &str) -> Result<Option<String>, PathError> {
+    let source = package.join("src");
+    let root = source.join(name);
+    let Some(text) = read_with(&root, Walk::Placed)? else {
+        return Ok(None);
+    };
+    spliced(&text, &source, package, &root, Walk::Placed).map(Some)
+}
+
 /// `text`, the root at `root`, with each sibling include that stands in code and names a readable
 /// file of `source` replaced by that file's text, within [`LIMIT`] bytes in all.
 ///
