@@ -268,6 +268,22 @@ pub struct PersistenceProfile {
     bytes: ByteGeometry,
 }
 
+#[cfg(test)]
+thread_local! {
+    /// On the calling thread, setting `OUTSIDE_COVERED` lets [`PersistenceProfile::derive`] proceed past `ProfileRefusal::VolatileWriteCache`.
+    pub(crate) static OUTSIDE_COVERED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+#[cfg(test)]
+fn outside_covered(eligible: Result<(), ProfileRefusal>) -> Result<(), ProfileRefusal> {
+    match eligible {
+        Err(ProfileRefusal::VolatileWriteCache) if OUTSIDE_COVERED.with(std::cell::Cell::get) => {
+            Ok(())
+        }
+        other => other,
+    }
+}
+
 impl PersistenceProfile {
     /// The profile `facts` support. A source reports a candidate only above
     /// one block; with none the unit is one block, with one it is that
@@ -283,7 +299,10 @@ impl PersistenceProfile {
     /// `StripeNotPowerOfTwo` and `NoQualifyingRange`, in that order.
     pub fn derive(facts: &AttachFacts) -> Result<Self, DeriveRefusal> {
         let raw = facts.identify.raw();
-        completion_is_durable(raw.record(), &facts.identity).map_err(DeriveRefusal::Ineligible)?;
+        let eligible = completion_is_durable(raw.record(), &facts.identity);
+        #[cfg(test)]
+        let eligible = outside_covered(eligible);
+        eligible.map_err(DeriveRefusal::Ineligible)?;
         // The predicate decoded the same bytes, so this refusal is unreachable here.
         let decoded = facts
             .identify

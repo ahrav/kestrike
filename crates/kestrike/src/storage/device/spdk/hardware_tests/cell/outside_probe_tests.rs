@@ -10,9 +10,14 @@ use super::owner_tests::Scratch;
 use super::shape::Record;
 use super::sim::Sim;
 use super::timed::{Bounds, Ends, Mode, Row, Sample, run};
-use crate::storage::device::sim::{Captured, SimControl, Stage, UNWRITABLE};
+use crate::storage::device::profile::OUTSIDE_COVERED;
+use crate::storage::device::sim::{
+    CacheSetting, Captured, Delivery, FlushCounts, OUTSIDE_RUN_COST, OUTSIDE_STEP_WAITS, REPORTED,
+    SimControl, Stage, UNWRITABLE,
+};
 use crate::storage::owner_fixture::TestPlatform;
 use crate::storage::seeded::SplitMix64;
+use crate::storage::volume_fixture::OUTSIDE_REPORTS_CACHE;
 use crate::storage::{CommandToken, Operation};
 
 pub(super) const SEED: u64 = 6;
@@ -426,6 +431,9 @@ struct Clocked<'c, O> {
     /// When `learning` is set, `delay_new` records the next captured read's starting device offset in `slow.at` and clears `learning`.
     slow: Option<Slow>,
     learning: bool,
+    /// While set, `settle` keeps each `Acked` outcome in `held`, with the device's count of executed writes at that settle, and hands it on once a flush step covers that count.
+    hold: bool,
+    held: Vec<(u64, Outcome, u64)>,
 }
 
 /// Each captured read whose device range holds byte `at` takes `us` microseconds of device time while `begun < most`. `begun` counts those reads.
@@ -544,6 +552,29 @@ impl<O: Ops> Ops for Clocked<'_, O> {
         self.delay_new();
         self.owed_ns += half;
         self.spend();
+        if self.hold {
+            let counts = self.control.flush_counts();
+            let mut at = 0;
+            while at < ended.len() {
+                match ended[at].1 {
+                    Outcome::Acked => {
+                        let (id, outcome) = ended.swap_remove(at);
+                        self.held.push((id, outcome, counts.taken));
+                    }
+                    _ => at += 1,
+                }
+            }
+            let mut at = 0;
+            while at < self.held.len() {
+                match self.held[at].2 <= counts.covered {
+                    true => {
+                        let (id, outcome, _) = self.held.swap_remove(at);
+                        ended.push((id, outcome));
+                    }
+                    false => at += 1,
+                }
+            }
+        }
     }
 }
 
@@ -573,6 +604,42 @@ fn term(name: &str, default: Term) -> Term {
 fn number(name: &str, default: u64) -> u64 {
     let read = std::env::var(name).ok().and_then(|text| text.parse().ok());
     read.unwrap_or(default)
+}
+
+/// While held, the fixture's Identify reports a volatile write cache; `hold(true)` also lets the profile's derivation take such a device. Dropping it returns both settings and the step's run cost to their defaults.
+struct Reported;
+
+impl Reported {
+    fn hold(admitted: bool) -> Self {
+        OUTSIDE_REPORTS_CACHE.set(true);
+        OUTSIDE_COVERED.set(admitted);
+        Self
+    }
+}
+
+impl Drop for Reported {
+    fn drop(&mut self) {
+        OUTSIDE_REPORTS_CACHE.set(false);
+        OUTSIDE_COVERED.set(false);
+        OUTSIDE_RUN_COST.set(0);
+        OUTSIDE_STEP_WAITS.set(false);
+    }
+}
+
+/// Runs the device's own turns until its cache holds no step and owes none.
+fn idle(control: &SimControl) {
+    for _ in 0..4 {
+        control.advance_to(control.now());
+    }
+}
+
+fn since(now: FlushCounts, before: FlushCounts) -> FlushCounts {
+    FlushCounts {
+        steps: now.steps - before.steps,
+        taken: now.taken - before.taken,
+        covered: now.covered - before.covered,
+        runs: now.runs - before.runs,
+    }
 }
 
 /// The load, the steady tape and the saturation of a measured run through the cell's read and write paths, under the simulated device's clock. The device terms come from `OUTSIDE_PROBE_READ` and `OUTSIDE_PROBE_WRITE` (`base_us,bytes_per_us,sigma`); the owner loop takes no time on this clock.
@@ -612,6 +679,16 @@ fn outside_probe_runs_the_phases_under_a_device_clock() {
         });
     let loop_ns: (f64, f64, f64) = loop_ns.unwrap_or((0.0, 0.0, 0.0));
     let only = std::env::var("OUTSIDE_PROBE_SHAPE").ok();
+    let cache = std::env::var("OUTSIDE_PROBE_CACHE").ok();
+    let flush = std::env::var("OUTSIDE_PROBE_FLUSH")
+        .ok()
+        .map_or((0, 0), |text| {
+            let (cost, run) = text.split_once(',').expect("cost_us,run_us");
+            (
+                cost.parse().expect("a cost"),
+                run.parse().expect("a run cost"),
+            )
+        });
     for (name, record) in shapes() {
         if only.as_deref().is_some_and(|only| only != name) {
             continue;
@@ -621,6 +698,7 @@ fn outside_probe_runs_the_phases_under_a_device_clock() {
         let scratch = Scratch::new();
         let arena = shape.arena(TestPlatform::heap(4096));
         let mut rig = Sim::shaped(&arena, &shape);
+        let _reported = cache.as_ref().map(|_| Reported::hold(true));
         super::owner::zero(&mut rig, scratch.path(), &shape, &mut || Ok(())).unwrap();
         let storages = Storages::default();
         let (record, tenure) = open(&mut rig, scratch.path(), &shape, &storages, &mut || Ok(()));
@@ -629,13 +707,28 @@ fn outside_probe_runs_the_phases_under_a_device_clock() {
         let classes = shape.classes.clone();
         let local = Local::new(&mut rig, &mut tenure, SEED, &classes).expect("a reader");
         control.clear_capture();
+        if let Some(cache) = cache.as_deref() {
+            // The zeroing and the open ran on the device's turns with steps of no duration. The clocked phases take the step's cost from here on.
+            idle(&control);
+            control.set_cache(CacheSetting {
+                delivery: match cache {
+                    "covered" | "gathered" => Delivery::Covered,
+                    "held" | "early" => Delivery::Early,
+                    other => panic!("OUTSIDE_PROBE_CACHE={other}"),
+                },
+                cost: flush.0,
+                ..REPORTED
+            });
+            OUTSIDE_RUN_COST.set(flush.1);
+            OUTSIDE_STEP_WAITS.set(cache == "gathered");
+        }
         let mut ops = Clocked {
             ops: local,
             control: &control,
             read,
             write,
             draws: Draws(SplitMix64::new(SEED)),
-            quantum_us: 1,
+            quantum_us: number("OUTSIDE_PROBE_QUANTUM_US", 1).max(1),
             loop_ns,
             owed_ns: 0.0,
             compare_ns: 0.0,
@@ -645,6 +738,8 @@ fn outside_probe_runs_the_phases_under_a_device_clock() {
             free_us: 0.0,
             slow: None,
             learning: false,
+            hold: cache.as_deref() == Some("held"),
+            held: Vec::new(),
         };
         let mut clock = || Some(control.now());
         let row = |op, key, offset_us| Row {
@@ -656,6 +751,7 @@ fn outside_probe_runs_the_phases_under_a_device_clock() {
             .collect();
         let mut filled = 0u64;
         let begin = control.now();
+        let before = control.flush_counts();
         let end = run(
             &mut ops,
             &mut clock,
@@ -670,6 +766,8 @@ fn outside_probe_runs_the_phases_under_a_device_clock() {
         )
         .unwrap_or_else(|cut| panic!("{}", cut.what));
         let fill_throughput = filled as f64 / ((end - begin) as f64 / 1e6);
+        let loaded = since(control.flush_counts(), before);
+        let load_s = (end - begin) as f64 / 1e6;
         let mut draws = SplitMix64::new(SEED + 1);
         let mut misses = 0;
         let steady: Vec<Row> = (0..requests)
@@ -686,6 +784,8 @@ fn outside_probe_runs_the_phases_under_a_device_clock() {
             })
             .collect();
         let (mut hits, mut large, mut fills) = (Vec::new(), Vec::new(), Vec::new());
+        let (mut own_small, mut own_large) = (Vec::new(), Vec::new());
+        let before = control.flush_counts();
         let begin_us = control.now();
         let until_us = Some(begin_us + steady_s * 1_000_000);
         run(
@@ -703,7 +803,13 @@ fn outside_probe_runs_the_phases_under_a_device_clock() {
                             large.push(took);
                         }
                     }
-                    (Op::Fill, Outcome::Acked) => fills.push(took),
+                    (Op::Fill, Outcome::Acked) => {
+                        fills.push(took);
+                        match sample.key % 4 == 2 {
+                            true => own_large.push(sample.end_us - sample.start_us),
+                            false => own_small.push(sample.end_us - sample.start_us),
+                        }
+                    }
                     (Op::Get, Outcome::Miss) => {}
                     other => panic!("{other:?}"),
                 }
@@ -711,7 +817,16 @@ fn outside_probe_runs_the_phases_under_a_device_clock() {
             },
         )
         .unwrap_or_else(|cut| panic!("{}", cut.what));
+        let steadied = since(control.flush_counts(), before);
         let ms = |values: &mut [u64], share| quantile(values, share) / 1e3;
+        println!(
+            "PROBE shape={name} cache={cache:?} flush_us={flush:?} load_fills={population} load_s={load_s:.3} load_fills_per_s={:.1} load={loaded:?} steady={steadied:?} fill_small_own_p50_ms={:.3} fill_small_own_p99_ms={:.3} fill_large_own_p50_ms={:.3} fill_large_own_p99_ms={:.3}",
+            population as f64 / load_s,
+            ms(&mut own_small, 0.5),
+            ms(&mut own_small, 0.99),
+            ms(&mut own_large, 0.5),
+            ms(&mut own_large, 0.99),
+        );
         let scattered: Vec<Row> = (0..population)
             .map(|at| row(Op::Get, (at * 7919) % population, None))
             .collect();
@@ -815,6 +930,8 @@ fn outside_probe_runs_a_tape_over_a_slow_key() {
                 begun: 0,
             }),
             learning: false,
+            hold: false,
+            held: Vec::new(),
         };
         let mut clock = || Some(control.now());
         let row = |op, key, offset_us| Row {
@@ -1252,5 +1369,186 @@ fn outside_probe_stops_and_opens_a_disk_that_takes_no_write() {
             record.cut.as_ref().map(|cut| cut.what.clone()),
         );
         UNWRITABLE.with(|unwritable| *unwritable.borrow_mut() = Default::default());
+    }
+}
+
+/// Sets `setting` on each driver `rig` hands out and returns the controls of those drivers in order.
+fn cached(
+    rig: &mut Sim<'_>,
+    setting: CacheSetting,
+) -> std::rc::Rc<std::cell::RefCell<Vec<SimControl>>> {
+    let seen = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+    let list = std::rc::Rc::clone(&seen);
+    rig.watch = Some(Box::new(move |control| {
+        if let Some(control) = control {
+            control.set_cache(setting);
+            list.borrow_mut().push(control.clone());
+        }
+    }));
+    seen
+}
+
+/// One row of the covered run: an operation's write commands, its device round trips and the flush steps that ended during it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct Flushed {
+    writes: u32,
+    rounds: u32,
+    steps: u64,
+}
+
+fn flushed(
+    ops: &mut impl Ops,
+    control: &SimControl,
+    id: u64,
+    request: Request,
+) -> (Outcome, Flushed) {
+    let before = control.flush_counts();
+    let (outcome, counted) = one(ops, control, id, request);
+    let steps = control.flush_counts().steps - before.steps;
+    let Counted { writes, rounds, .. } = counted;
+    (
+        outcome,
+        Flushed {
+            writes,
+            rounds,
+            steps,
+        },
+    )
+}
+
+/// The cell's steps on a disk whose Identify reports a volatile write cache. The zeroing is refused as the cell records it. With the derivation's test setting the simulated disk holds each write's success completion until a flush step covers the write, and the zeroing, the cold open, a fill and a hit of each class, a load at the workload's concurrency, the clean stop and the warm open end as they do on a disk with no cache. The case holds the write commands and the flush steps of a fill of each class under three shapes, and prints the steps of the other phases.
+#[test]
+fn outside_probe_a_disk_that_reports_a_cache_runs_the_cell_behind_flush_steps() {
+    for (name, record) in shapes() {
+        if !matches!(name, "cell" | "ahead7" | "buf256k") {
+            continue;
+        }
+        let keys = number("OUTSIDE_COVERED_KEYS", 64).max(8);
+        let shape = shaped(keys, record);
+        {
+            let _reported = Reported::hold(false);
+            let scratch = Scratch::new();
+            let arena = shape.arena(TestPlatform::heap(4096));
+            let mut rig = Sim::shaped(&arena, &shape);
+            let refused = super::owner::zero(&mut rig, scratch.path(), &shape, &mut || Ok(()));
+            assert_eq!(
+                refused.map_err(|cut| cut.what),
+                Err("profile Ineligible(VolatileWriteCache)".to_owned()),
+                "{name}"
+            );
+        }
+        let _reported = Reported::hold(true);
+        let scratch = Scratch::new();
+        let arena = shape.arena(TestPlatform::heap(4096));
+        let mut rig = Sim::shaped(&arena, &shape);
+        let seen = cached(&mut rig, REPORTED);
+        super::owner::zero(&mut rig, scratch.path(), &shape, &mut || Ok(())).unwrap();
+        let zeroed = seen.borrow()[0].flush_counts();
+        let zero_writes = seen.borrow()[0].accepted(Operation::Write);
+        let storages = Storages::default();
+        let (record, tenure) = open(&mut rig, scratch.path(), &shape, &storages, &mut || Ok(()));
+        let mut tenure = tenure.unwrap_or_else(|| panic!("{record:?}"));
+        assert_eq!(record.open, Opened::Cold, "{record:?}");
+        let control = rig.control().cloned().expect("an attached disk");
+        let opened = control.flush_counts();
+        let classes = shape.classes.clone();
+        let large = large_commands(name);
+        // The depth-8 cell table holds four fill writes at a time, so a 15-write fill needs four flush steps. The wider tables fit a large fill in one step.
+        let (large_steps, large_rounds) = match name {
+            "cell" => (4, 9),
+            "ahead7" => (1, 4),
+            _ => (1, 3),
+        };
+        {
+            let mut ops = Local::new(&mut rig, &mut tenure, SEED, &classes).expect("a reader");
+            for key in 0..8u64 {
+                let (outcome, row) = flushed(&mut ops, &control, key, request(Op::Fill, key));
+                assert_eq!(outcome, Outcome::Acked);
+                let expected = match key % 4 {
+                    2 => Flushed {
+                        writes: large,
+                        rounds: large_rounds,
+                        steps: large_steps,
+                    },
+                    _ => Flushed {
+                        writes: 1,
+                        rounds: 3,
+                        steps: 1,
+                    },
+                };
+                assert_eq!(row, expected, "{name} fill {key}");
+                println!("COVERED shape={name} op=fill class={} {row:?}", key % 4);
+            }
+            for key in 0..8u64 {
+                let (outcome, row) = flushed(&mut ops, &control, 100 + key, request(Op::Get, key));
+                assert_eq!(outcome, Outcome::Hit);
+                assert_eq!((row.writes, row.steps), (0, 0), "{name} get {key} {row:?}");
+            }
+            let before = control.flush_counts();
+            let origin = Instant::now();
+            let mut clock = move || Some(origin.elapsed().as_micros() as u64);
+            let load: Vec<Row> = (8..keys)
+                .map(|key| Row {
+                    offset_us: None,
+                    request: request(Op::Fill, key),
+                })
+                .collect();
+            run(
+                &mut ops,
+                &mut clock,
+                (&load, &classes),
+                Mode::Closed,
+                bounds("load", true),
+                &mut |sample: Sample| {
+                    assert_eq!(sample.outcome, Outcome::Acked);
+                    Ok(())
+                },
+            )
+            .unwrap_or_else(|cut| panic!("{}", cut.what));
+            let loaded = since(control.flush_counts(), before);
+            println!("COVERED shape={name} op=load fills={} {loaded:?}", keys - 8);
+            if keys == 64 {
+                let (steps, writes) = match name {
+                    "cell" => (63, 252),
+                    "ahead7" => (24, 252),
+                    _ => (7, 56),
+                };
+                assert_eq!((loaded.steps, loaded.taken), (steps, writes), "{name} load");
+            }
+        }
+        assert_eq!(
+            zeroed.steps, zero_writes as u64,
+            "{name}: one zeroing write a step"
+        );
+        let before = control.flush_counts();
+        let stop_writes = control.accepted(Operation::Write);
+        super::owner::clean_stop(&mut rig, tenure, &mut || Ok(()))
+            .unwrap_or_else(|cut| panic!("{}", cut.what));
+        let stopped = since(control.flush_counts(), before);
+        let stop_writes = control.accepted(Operation::Write) - stop_writes;
+        assert_eq!(
+            stopped.steps, stop_writes as u64,
+            "{name}: one stop write a step"
+        );
+        let storages = Storages::default();
+        let (record, tenure) = open(&mut rig, scratch.path(), &shape, &storages, &mut || Ok(()));
+        let mut tenure = tenure.unwrap_or_else(|| panic!("{record:?}"));
+        assert_eq!(record.open, Opened::Warm, "{record:?}");
+        let warm = rig.control().cloned().expect("an attached disk");
+        let warmed = warm.flush_counts();
+        let mut ops = Local::new(&mut rig, &mut tenure, SEED, &classes).expect("a reader");
+        for key in 0..keys {
+            let (outcome, row) = flushed(&mut ops, &warm, 1000 + key, request(Op::Get, key));
+            assert_eq!(
+                outcome,
+                Outcome::Hit,
+                "{name} key {key} behind the warm open"
+            );
+            assert_eq!(row.steps, 0, "{name} get {key} {row:?}");
+        }
+        println!(
+            "COVERED shape={name} zero_writes={zero_writes} zero={zeroed:?} cold_open={opened:?} stop_writes={stop_writes} stop={stopped:?} warm_open={warmed:?} drivers={}",
+            seen.borrow().len()
+        );
     }
 }

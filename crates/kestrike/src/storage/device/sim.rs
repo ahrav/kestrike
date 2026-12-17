@@ -78,7 +78,14 @@ use super::profile::PersistenceProfile;
 use super::status::{Classification, DeviceStatus};
 use super::table::Operation;
 use super::write_cache::{Cache, Uncovered};
-pub(crate) use super::write_cache::{CacheSetting, Delivery, REPORTED};
+pub(crate) use super::write_cache::{
+    CacheSetting, Delivery, FlushCounts, OUTSIDE_RUN_COST, REPORTED,
+};
+
+thread_local! {
+    /// While set, a flush step begins only on a turn that leaves no accepted write waiting to execute.
+    pub(crate) static OUTSIDE_STEP_WAITS: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
 use crate::sim::choice::{CANDIDATE_LEN, Candidate, Domain};
 
 /// The write failures of the cell's write-failure probe, shared by every simulated device of the thread, so a device built by a later attach holds them as the one before it did.
@@ -1558,6 +1565,12 @@ impl Core {
 
     fn begin_step(&mut self) {
         let now = self.now;
+        let waiting = |command: &Command| {
+            command.op == Operation::Write && command.progress == Progress::Waiting
+        };
+        if OUTSIDE_STEP_WAITS.get() && self.pending.iter().any(waiting) {
+            return;
+        }
         if !self.halted && (self.cache.as_mut()).is_some_and(|cache| cache.begin_step(now)) {
             self.log(Event::FlushBegan);
         }
@@ -2456,7 +2469,11 @@ impl SimControl {
         let step = (core.cache.as_ref())
             .filter(|_| running)
             .and_then(Cache::step_due);
-        let owed = (core.cache.as_ref()).is_some_and(Cache::owes_step) && running;
+        let gathers = OUTSIDE_STEP_WAITS.get()
+            && (core.pending.iter()).any(|command| {
+                command.op == Operation::Write && command.progress == Progress::Waiting
+            });
+        let owed = (core.cache.as_ref()).is_some_and(Cache::owes_step) && running && !gathers;
         core.pending
             .iter()
             .filter_map(|command| command.delay.map(|delay| delay.until))
@@ -2716,6 +2733,11 @@ impl SimControl {
             "a cache delivery the facts contradict"
         );
         core.cache = Some(Cache::new(setting));
+    }
+
+    pub(crate) fn flush_counts(&self) -> FlushCounts {
+        let core = self.0.borrow();
+        core.cache.as_ref().map(Cache::counts).unwrap_or_default()
     }
 
     pub(crate) fn cut(&self, seed: u64) -> Cut {

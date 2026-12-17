@@ -50,6 +50,20 @@ pub(super) struct Uncovered {
 struct Step {
     began: u64,
     covers: u64,
+    /// [`OUTSIDE_RUN_COST`] for each run of the ranges journaled since the step before this one began, up to `u64::MAX`.
+    extra: u64,
+}
+
+thread_local! {
+    pub(crate) static OUTSIDE_RUN_COST: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+}
+
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct FlushCounts {
+    pub steps: u64,
+    pub taken: u64,
+    pub covered: u64,
+    pub runs: u64,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -67,6 +81,10 @@ pub(super) struct Cache {
     taken: u64,
     covered: u64,
     step: Option<Step>,
+    steps: u64,
+    runs: u64,
+    /// The ranges journaled since the last step began, as `(start, end)`.
+    fresh: Vec<(usize, usize)>,
 }
 
 impl Cache {
@@ -79,6 +97,18 @@ impl Cache {
             taken: 0,
             covered: 0,
             step: None,
+            steps: 0,
+            runs: 0,
+            fresh: Vec::new(),
+        }
+    }
+
+    pub(super) fn counts(&self) -> FlushCounts {
+        FlushCounts {
+            steps: self.steps,
+            taken: self.taken,
+            covered: self.covered,
+            runs: self.runs,
         }
     }
 
@@ -131,6 +161,7 @@ impl Cache {
         number: Option<u64>,
     ) -> (u64, bool) {
         let number = number.unwrap_or_else(|| self.number());
+        self.fresh.push((write.start, write.start + write.len));
         if preimage.len() > self.setting.journal_bytes {
             debug_assert!(self.journal.is_empty());
             return (number, true);
@@ -167,6 +198,7 @@ impl Cache {
             return false;
         }
         self.step = None;
+        self.steps += 1;
         self.covered = self.covered.max(step.covers);
         while (self.journal.front()).is_some_and(|oldest| oldest.number < self.covered) {
             self.evict();
@@ -176,7 +208,9 @@ impl Cache {
 
     pub(super) fn step_due(&self) -> Option<u64> {
         let step = self.step?;
-        step.began.checked_add(self.setting.cost)
+        step.began
+            .checked_add(self.setting.cost)?
+            .checked_add(step.extra)
     }
 
     pub(super) fn owes_step(&self) -> bool {
@@ -189,9 +223,19 @@ impl Cache {
         if !self.owes_step() {
             return false;
         }
+        // A run is a maximal set of the step's ranges that adjoin or overlap in device order.
+        self.fresh.sort_unstable();
+        let (mut runs, mut end) = (0u64, None);
+        for &(start, stop) in &self.fresh {
+            runs += u64::from(end.is_none_or(|end| start > end));
+            end = Some(end.map_or(stop, |end: usize| end.max(stop)));
+        }
+        self.fresh.clear();
+        self.runs += runs;
         self.step = Some(Step {
             began: now,
             covers: self.taken,
+            extra: OUTSIDE_RUN_COST.get().saturating_mul(runs),
         });
         true
     }

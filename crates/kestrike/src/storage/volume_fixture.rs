@@ -170,6 +170,7 @@ pub(crate) fn facts_for(capacity: u64, max_transfer: u32) -> AttachFacts {
         None => u16::try_from(unit() / 512 - 1).expect("a unit of at most BUFFER bytes"),
     };
     let fields = Fields {
+        vwc: u8::from(OUTSIDE_REPORTS_CACHE.get()),
         awupf,
         nsfeat: 0,
         nawupf: 0,
@@ -191,6 +192,8 @@ pub(crate) fn facts_for(capacity: u64, max_transfer: u32) -> AttachFacts {
 
 thread_local! {
     static ONE_BLOCK: std::cell::Cell<Option<BlockWrite>> = const { std::cell::Cell::new(None) };
+    /// While set, [`facts_for`] reports a volatile write cache (VWC bit 0) in the controller's Identify.
+    pub(crate) static OUTSIDE_REPORTS_CACHE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
 /// While the calling thread holds `OneBlock`, [`facts_for`] reports AWUPF 0 (one 512-byte block), with the held
