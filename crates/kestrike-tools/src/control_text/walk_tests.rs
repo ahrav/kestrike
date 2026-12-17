@@ -10,7 +10,7 @@ use crate::ownership::PathError;
 use crate::paths::tests::Scratch;
 
 use super::recorded_tests::padded;
-use super::walk::{Declared, Input, listing_walk, scopes_from, walk, walk_with};
+use super::walk::{Declared, Input, constant_gate, listing_walk, scopes_from, walk, walk_with};
 use super::{Reader, Start, module_scopes};
 
 pub(super) fn planted(name: &str, files: &[(&str, &str)]) -> Scratch {
@@ -376,6 +376,7 @@ fn a_placed_read_drops_one_byte_order_mark_at_a_file_s_start() {
         k,
         Start::Target("twice"),
         &mut Declared::default(),
+        &mut constant_gate,
     );
     assert_eq!(scopes.unwrap()[0].text, marked);
 }
@@ -628,7 +629,8 @@ fn a_placed_walk_skips_a_module_that_cfg_disables_in_every_build() {
     let enabled = ["live::t", "noted::t", "quoted::t", "kept::t"];
     for start in [Start::Target("probe"), Start::Library] {
         for id in disabled {
-            let scopes = scopes_from(&top.0, id, k, start, &mut Declared::default());
+            let declared = &mut Declared::default();
+            let scopes = scopes_from(&top.0, id, k, start, declared, &mut constant_gate);
             assert!(scopes.unwrap().is_empty(), "{start:?} {id}");
             let declared = reader.declares_test_from(id, k, start).unwrap();
             assert!(!declared, "{start:?} {id}");

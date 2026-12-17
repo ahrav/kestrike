@@ -12,7 +12,7 @@ use crate::paths::pure;
 use crate::text::Text;
 
 use super::cfg::word_of;
-use super::declarations::{Declaration, Scan, declarations};
+use super::declarations::{Declaration, Scan, declarations, disabled};
 #[cfg(doc)]
 use super::generated::spliced;
 use super::roots::{crate_roots, open_source_with, placed_root, spliced_text, target_root};
@@ -51,9 +51,10 @@ pub(super) enum Walk {
     /// `<name>.rs` and `<name>/mod.rs` stand, as Rust does.
     Listing,
     /// A placed walk follows a module declared at its scope's outer depth alone and reads a
-    /// file strictly. For a test listed in one target, the walk skips modules and scope texts
-    /// that `cfg(any())` or `cfg(false)` disables in every build. The walk over a package's
-    /// roots compares a module's name as written.
+    /// file strictly. It reads for one build: its gate weighs the attributes of each module on
+    /// the way and of each scope it reaches, and the walk follows what that build compiles.
+    /// A reader that holds no build weighs `cfg(any())` and `cfg(false)` alone. The walk over a
+    /// package's roots compares a module's name as written.
     Placed,
 }
 
@@ -237,7 +238,10 @@ pub(super) fn scopes_with(
 /// root; the package needs no `src` entry. [`Start::Roots`] gives the scopes of [`scopes_with`].
 /// A `top`, a `crates` directory, a package or a root that is absent, and a `crates` directory or
 /// a package that is denied, give no scope. A walk from one root follows a module declared at
-/// its scope's outer depth alone, and reads each source as a placed test's.
+/// its scope's outer depth alone, and reads each source as a placed test's. It reads for the
+/// one build `gate` answers for: it follows a declaration, and keeps a scope, whose attributes
+/// that build compiles, each weighed ahead of the read below it, so the scopes it gives are
+/// the ones that one build holds from the root down.
 ///
 /// # Errors
 ///
@@ -245,8 +249,10 @@ pub(super) fn scopes_with(
 /// `crate_name` that is `*`, that holds a NUL or that is no one name of a directory entry, and for
 /// a target that holds a NUL or is no such name: a lookup from one root reads one literal package.
 /// `InvalidData` with the file's path for a root, a sibling file the root includes or a module
-/// file that holds a carriage return with no line feed behind it, and with the flat file's path
-/// for a module declared with no path attribute whose flat file and `mod.rs` both stand; the
+/// file that holds a carriage return with no line feed behind it, with the flat file's path
+/// for a module declared with no path attribute whose flat file and `mod.rs` both stand, and
+/// with the file of the scope for a declaration or a scope whose attributes `gate` has no
+/// meaning for; the
 /// walk over a package's roots takes the flat file there. Otherwise the errors of
 /// [`module_scopes`].
 pub(super) fn scopes_from(
@@ -255,6 +261,7 @@ pub(super) fn scopes_from(
     crate_name: &OsStr,
     start: Start<'_>,
     declared: &mut Declared,
+    gate: &mut Gate<'_>,
 ) -> Result<Vec<Scope>, PathError> {
     let target = match start {
         Start::Roots => return scopes_with(top, test, crate_name, declared),
@@ -294,7 +301,14 @@ pub(super) fn scopes_from(
     };
     let mut names: Vec<_> = test.split("::").collect();
     names.pop();
-    let texts = walked(first, &names, declared, Walk::Placed, &mut |_| {})?;
+    let texts = walked(
+        first,
+        &names,
+        declared,
+        Walk::Placed,
+        &mut |_| {},
+        Some(gate),
+    )?;
     let scope = |text| Scope {
         crate_name: crate_name.to_owned(),
         root,
@@ -343,9 +357,32 @@ enum Child {
     Inline(String, Option<String>),
 }
 
+/// What a walk asks of the build it reads for: whether that build compiles what stands below
+/// the attributes it is handed, the run a declaration's header owns or the inner attributes at
+/// a scope's head, as the source writes them. `None` says that the attributes hold a condition
+/// the caller has no meaning for, which is no answer of `true`.
+pub type Gate<'g> = dyn FnMut(&str) -> Option<bool> + 'g;
+
+/// The gate of a reader that holds no build: `cfg(any())` and `cfg(false)` hold in none, and
+/// every other attribute is read as one some build satisfies.
+pub(super) fn constant_gate(attributes: &str) -> Option<bool> {
+    Some(!attributes.contains("cfg") || !disabled(&crate::rust_text::code(attributes)))
+}
+
+/// The refusal of a declaration or a scope in the file at `source` whose `attributes` the
+/// walk's gate has no meaning for.
+fn unweighed(source: &Path, attributes: &str) -> PathError {
+    let shown: Vec<&str> = attributes.split_whitespace().collect();
+    let words = format!(
+        "an attribute on the way to the test holds a condition the reader cannot weigh: {}",
+        shown.join(" ")
+    );
+    PathError::new(source, io::Error::new(io::ErrorKind::InvalidData, words))
+}
+
 struct Scanned {
     scan: Scan,
-    names: HashMap<Walk, HashMap<String, Rc<[Child]>>>,
+    names: HashMap<Walk, HashMap<String, Rc<[(String, Child)]>>>,
 }
 
 /// The declarations of each name in each scope text, read once: a text's masked code and inline
@@ -367,27 +404,35 @@ impl Declared {
         self.0.get_mut(body).expect("the text was just inserted")
     }
 
-    /// Whether an inner attribute at the head of the scope text `body` disables the scope in
-    /// every build. Every disabling attribute contains the substring `cfg`, so `disabled` checks
-    /// for that substring before consulting the scan.
-    fn disabled(&mut self, body: &str) -> bool {
-        body.contains("cfg") && self.scanned(body).scan.disabled()
+    /// The inner attributes at the head of the scope text `body`, as the source writes them,
+    /// which a walk's gate weighs for the scope itself: empty for a text that opens with none.
+    /// Every inner attribute holds the text `#!`, so a text without it is not scanned for one.
+    fn inner(&mut self, body: &str) -> String {
+        if !body.contains("#!") {
+            return String::new();
+        }
+        self.scanned(body).scan.inner(body).to_owned()
     }
 
-    fn children(&mut self, body: &str, name: &str, walk: Walk) -> Rc<[Child]> {
+    /// Each declaration of `name` in `body` as `walk` reads it, with the run of attributes its
+    /// header owns.
+    fn children(&mut self, body: &str, name: &str, walk: Walk) -> Rc<[(String, Child)]> {
         let scanned = self.scanned(body);
         let known = scanned.names.get(&walk).and_then(|names| names.get(name));
         if let Some(children) = known {
             return Rc::clone(children);
         }
-        let children: Rc<[Child]> = declarations(body, &scanned.scan, name, walk)
+        let children: Rc<[(String, Child)]> = declarations(body, &scanned.scan, name, walk)
             .into_iter()
-            .map(|declaration| match declaration {
-                Declaration::Unknown => Child::Unknown,
-                Declaration::File(path) => Child::File(path.map(str::to_owned)),
-                Declaration::Inline(text, path) => {
-                    Child::Inline(text.to_owned(), path.map(str::to_owned))
-                }
+            .map(|(run, declaration)| {
+                let child = match declaration {
+                    Declaration::Unknown => Child::Unknown,
+                    Declaration::File(path) => Child::File(path.map(str::to_owned)),
+                    Declaration::Inline(text, path) => {
+                        Child::Inline(text.to_owned(), path.map(str::to_owned))
+                    }
+                };
+                (run.to_owned(), child)
             })
             .collect();
         let names = scanned.names.entry(walk).or_default();
@@ -404,23 +449,50 @@ pub(super) fn walk(
     walk_with(first, names, declared, &mut |_| {})
 }
 
-/// The scope texts the module path `names` reaches from `first` by [`Walk::Listing`].
+/// The scope texts the module path `names` reaches from `first` by [`Walk::Listing`] with
+/// every declaration of a name followed, as a reader that asks for no build reads them: the
+/// walk's own cases.
 ///
 /// # Errors
 ///
-/// `listing_walk` returns `InvalidData` with the module file's path and line for a carriage
-/// return at the end of the file or directly before a byte other than a line feed, and with the
-/// flat file's path for a module declared with no path attribute whose flat file and `mod.rs`
-/// both stand. At module
-/// depth 128, and for a walk that enqueues more than 65,536 states, `listing_walk` returns
-/// `InvalidData` with the scope's file path. A fault checking
-/// or reading a module file reports its path.
-pub(crate) fn listing_walk(
+/// The errors of [`gated_listing_walk`] but the gate's.
+#[cfg(test)]
+pub(super) fn listing_walk(
     first: Input,
     names: &[&str],
     declared: &mut Declared,
 ) -> Result<Vec<String>, PathError> {
-    walked(first, names, declared, Walk::Listing, &mut |_| {})
+    walked(first, names, declared, Walk::Listing, &mut |_| {}, None)
+}
+
+/// The scope texts the module path `names` reaches from `first` by [`Walk::Listing`] in one
+/// build: the walk hands `gate` the run of attributes each
+/// declaration's header owns, ahead of opening the declaration's file, and follows the
+/// declarations that build compiles alone. The scopes it reaches are that build's.
+///
+/// # Errors
+///
+/// `gated_listing_walk` returns `InvalidData` with the module file's path and line for a
+/// carriage return at the end of the file or directly before a byte other than a line feed,
+/// and with the flat file's path for a module declared with no path attribute whose flat file
+/// and `mod.rs` both stand. At module depth 128, and for a walk that enqueues more than 65,536
+/// states, it returns `InvalidData` with the scope's file path, and with the file of the
+/// declaring scope for a declaration whose attributes `gate` has no meaning for. A fault
+/// checking or reading a module file reports its path.
+pub(crate) fn gated_listing_walk(
+    first: Input,
+    names: &[&str],
+    declared: &mut Declared,
+    gate: &mut Gate<'_>,
+) -> Result<Vec<String>, PathError> {
+    walked(
+        first,
+        names,
+        declared,
+        Walk::Listing,
+        &mut |_| {},
+        Some(gate),
+    )
 }
 
 /// `walk_with` reads each selected module through the descriptor that `open_source_with` returns.
@@ -430,15 +502,21 @@ pub(super) fn walk_with(
     declared: &mut Declared,
     step: &mut dyn FnMut(&Path),
 ) -> Result<Vec<String>, PathError> {
-    walked(first, names, declared, Walk::Roots, step)
+    walked(first, names, declared, Walk::Roots, step, None)
 }
 
+/// `walked` follows `names` from `first`. With a `gate`, the walk reads for one build: it hands
+/// the gate the run of attributes each declaration's header owns and follows the declaration
+/// only where the gate answers that the build compiles it, ahead of opening the declaration's
+/// file, so one build selects each edge of the route. A placed walk hands the gate the inner
+/// attributes at each scope's head as well. An answer of `None` refuses the walk.
 fn walked(
     first: Input,
     names: &[&str],
     declared: &mut Declared,
     walk: Walk,
     step: &mut dyn FnMut(&Path),
+    mut gate: Option<&mut Gate<'_>>,
 ) -> Result<Vec<String>, PathError> {
     let mut opened = |path: &Path| open_source_with(path, || step(path));
     let total = names.len();
@@ -496,8 +574,19 @@ fn walked(
                 ),
             ));
         }
-        if walk == Walk::Placed && declared.disabled(&body) {
-            continue;
+        if walk == Walk::Placed
+            && let Some(gate) = &mut gate
+        {
+            let inner = declared.inner(&body);
+            match if inner.is_empty() {
+                Some(true)
+            } else {
+                gate(&inner)
+            } {
+                Some(true) => {}
+                Some(false) => continue,
+                None => return Err(unweighed(&source, &inner)),
+            }
         }
         let Some((&name, rest)) = names.split_first() else {
             found.push(body);
@@ -506,7 +595,16 @@ fn walked(
         // Rust names a module's default file and directory by its identifier without `r#`.
         let place = if walk.strict() { word_of(name) } else { name };
         // Reading each queued file on pop puts its descendants ahead of the next sibling's fault.
-        for decl in declared.children(&body, name, walk).iter().rev() {
+        for (run, decl) in declared.children(&body, name, walk).iter().rev() {
+            if let Some(gate) = &mut gate
+                && !run.is_empty()
+            {
+                match gate(run) {
+                    Some(true) => {}
+                    Some(false) => continue,
+                    None => return Err(unweighed(&source, run)),
+                }
+            }
             charged += 1;
             if charged > STATE_LIMIT {
                 let words = format!("the walk reaches more than {STATE_LIMIT} module scopes");

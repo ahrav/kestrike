@@ -102,7 +102,7 @@ fn the_skip_of_a_line_start_keeps_every_header_of_a_test_the_committed_catalog_c
                         .any(|word| line.starts_with(word))
                 })
                 .count();
-            for item in scope.items(name) {
+            for item in scope.items(name, &mut super::constant_gate) {
                 assert_eq!(
                     headers(item, item, name),
                     at_every_line(item, item, name),
@@ -722,6 +722,84 @@ fn a_read_from_one_root_refuses_a_function_whose_body_opens_with_an_inner_attrib
     assert!(declared && text.contains("live()"), "{text}");
     let (declared, text) = placed_read(&top.0, "later");
     assert!(declared && text.contains("let y = x;"), "{text}");
+}
+
+const ROUTES: &str = concat!(
+    "#[cfg(left)]\nmod side {\n    #[cfg(right)]\n    #[test]\n    fn crossed() {\n",
+    "        body()\n    }\n    #[test]\n    fn plain() {\n        body()\n    }\n}\n\n",
+    "mod inner {\n    #![cfg(right)]\n    #[test]\n    fn t() {\n        body()\n    }\n}\n\n",
+    "#[cfg(left)]\n#[path = \"returned.rs\"]\nmod broken;\n\n",
+    "#[cfg(open)]\n#[test]\nfn leaf() {\n    body()\n}\n\n",
+    "#[cfg(open)]\nmod hidden {\n    #[test]\n    fn t() {}\n}\n",
+);
+
+/// A lookup for one build asks the caller's gate for the attributes of each module on the way,
+/// of each scope it reaches and of the function, and follows what that build compiles from the
+/// root through the function: a function one build holds below a module the other holds is in
+/// neither, and a module file behind an attribute the build does not hold is not opened. An
+/// attribute the gate has no meaning for refuses the function it stands on, and on a module it
+/// is an error with the file's path. The scopes of one build are kept under its name.
+#[test]
+fn a_read_for_one_build_weighs_the_whole_way_with_that_build_s_gate() {
+    use std::ffi::OsStr;
+
+    use super::{Reader, Start};
+
+    let top = placed_sources("reader-routes", ROUTES);
+    for directory in ["src", "tests"] {
+        let returned = top.0.join("crates/k").join(directory).join("returned.rs");
+        std::fs::write(returned, "// note\r#[test]\nfn t() {}\n").unwrap();
+    }
+    let k = OsStr::new("k");
+    let mut reader = Reader::new(&top.0);
+    let gate = |build: &'static str| {
+        move |attributes: &str| {
+            let holds = |word: &str| attributes.contains(&format!("cfg({word})"));
+            if holds("open") {
+                return None;
+            }
+            let other = if build == "left" { "right" } else { "left" };
+            Some(!holds(other))
+        }
+    };
+    for start in [Start::Library, Start::Target("cases")] {
+        let mut read = |id: &str, build: &'static str| {
+            let declared = reader.declares_test_in(id, k, start, build, &mut gate(build));
+            let text = reader.control_text_in(id, k, start, build, &mut gate(build));
+            (declared.unwrap(), !text.unwrap().is_empty())
+        };
+        for (id, left, right) in [
+            ("side::crossed", false, false),
+            ("side::plain", true, false),
+            ("inner::t", false, true),
+            ("broken::t", false, false),
+            ("leaf", false, false),
+        ] {
+            if id != "broken::t" {
+                assert_eq!(read(id, "left"), (left, left), "{start:?} {id}");
+            }
+            assert_eq!(read(id, "right"), (right, right), "{start:?} {id}");
+        }
+        let returned = reader.declares_test_in("broken::t", k, start, "left", &mut gate("left"));
+        assert!(returned.unwrap_err().path().ends_with("returned.rs"));
+        for build in ["left", "right"] {
+            let refused = reader.declares_test_in("hidden::t", k, start, build, &mut gate(build));
+            let refused = refused.unwrap_err();
+            let words = refused.error().to_string();
+            assert!(words.contains("cannot weigh: #[cfg(open)]"), "{words}");
+            let file = if start == Start::Library {
+                "lib.rs"
+            } else {
+                "cases.rs"
+            };
+            assert!(refused.path().ends_with(file), "{refused}");
+        }
+        assert!(
+            reader
+                .declares_test_from("side::crossed", k, start)
+                .unwrap()
+        );
+    }
 }
 
 const NAMES: &str = concat!(

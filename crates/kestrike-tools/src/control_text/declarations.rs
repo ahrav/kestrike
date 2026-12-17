@@ -81,6 +81,10 @@ pub(super) enum Declaration<'a> {
     Inline(&'a str, Option<&'a str>),
 }
 
+/// One declaration of a name with the run of attributes its header owns, as the source writes
+/// it: the text a walk's gate weighs ahead of following the declaration.
+pub(super) type Gated<'a> = (&'a str, Declaration<'a>);
+
 pub(super) fn spaces(c: char) -> bool {
     text::is_space(c as u32)
 }
@@ -91,9 +95,9 @@ pub(super) fn disabled(attributes: &str) -> bool {
     DISABLED.is_match(attributes)
 }
 
-/// The inner attributes at the head of `code`, a scope text's masked code: each `#![...]` up to
-/// its matching `]`, after any leading shebang.
-fn inner_attributes(code: &str) -> &str {
+/// The span of the inner attributes at the head of `code`, a scope text's masked code: each
+/// `#![...]` up to its matching `]`, after any leading shebang.
+fn inner_attributes(code: &str) -> Range<usize> {
     let opens = |rest: &str| rest.trim_start_matches(spaces).starts_with('[');
     let head = match code.strip_prefix("#!") {
         Some(rest) if !opens(rest) => rest.split_once('\n').map_or("", |(_, below)| below),
@@ -120,7 +124,7 @@ fn inner_attributes(code: &str) -> &str {
         };
         rest = &inner[close + 1..];
     }
-    &head[..head.len() - rest.len()]
+    code.len() - head.len()..code.len() - rest.len()
 }
 
 /// A masked byte and its source byte have the same offset. A literal space in a name
@@ -350,9 +354,10 @@ impl Scan {
         (group.start == open + 1 && closed).then(|| group.clone())
     }
 
-    /// Whether an inner attribute at the text's head disables the scope in every build.
-    pub(super) fn disabled(&self) -> bool {
-        disabled(inner_attributes(&self.code))
+    /// The inner attributes at the head of the scope text `source`, whose scan this is, as the
+    /// source writes them: the text a walk's gate weighs for the scope itself.
+    pub(super) fn inner<'a>(&self, source: &'a str) -> &'a str {
+        &source[inner_attributes(&self.code)]
     }
 }
 
@@ -412,8 +417,9 @@ fn owned_path<'a>(source: &'a str, code: &str, run: Range<usize>, start: usize) 
 /// so `mod r#probe` is `probe`, and another spelling of the segment names no module. It reads
 /// an inline module's header with the `r#` of a raw identifier. The walk over a package's
 /// roots compares the name as written. For [`Walk::Placed`], only declarations at the text's
-/// outer depth contribute modules to the scope, and a declaration whose attributes are
-/// [`disabled`] contributes none. A strict walk takes a module's path override by [`owned_path`], and a run that
+/// outer depth contribute modules to the scope, and each declaration stands with the run of
+/// attributes its header owns, which the walk's gate weighs; every other walk passes over a
+/// declaration under `cfg(any())`. A strict walk takes a module's path override by [`owned_path`], and a run that
 /// names `path` in a form it does not read is [`Declaration::Unknown`], never another
 /// attribute's argument and never the default file. The walk over a package's roots takes the
 /// first `path` attribute its pattern finds in the run, with a cooked literal as written.
@@ -422,7 +428,7 @@ pub(super) fn declarations<'a>(
     scan: &Scan,
     name: &str,
     walk: Walk,
-) -> Vec<Declaration<'a>> {
+) -> Vec<Gated<'a>> {
     let code = &scan.code;
     let spans = scan.spans(walk);
     let enclosing = |offset| {
@@ -450,19 +456,20 @@ pub(super) fn declarations<'a>(
         let delimiter = code.len() - rest.len();
         at = delimiter + 1;
         let attrs = c.get(1).expect("the header captures its attributes");
+        let placed = walk == Walk::Placed;
         if enclosing(header.start()).is_some_and(|r| r.start < header.start())
-            || NEVER.is_match(attrs.as_str())
-            || walk == Walk::Placed
-                && (disabled(attrs.as_str()) || !outermost(scan.groups(), header.start()))
+            || !placed && NEVER.is_match(attrs.as_str())
+            || placed && !outermost(scan.groups(), header.start())
         {
             continue;
         }
+        let run = &source[attrs.range()];
         let path = if walk.strict() {
             match owned_path(source, code, attrs.range(), header.start()) {
                 Override::Default => None,
                 Override::File(path) => Some(path),
                 Override::Unread => {
-                    result.push(Declaration::Unknown);
+                    result.push((run, Declaration::Unknown));
                     continue;
                 }
             }
@@ -478,17 +485,17 @@ pub(super) fn declarations<'a>(
                 .match_indices("path")
                 .any(|(i, _)| word_edges(attrs.as_str(), i, i + 4))
         {
-            result.push(Declaration::Unknown);
+            result.push((run, Declaration::Unknown));
         } else if rest.starts_with(';') {
-            result.push(Declaration::File(path));
+            result.push((run, Declaration::File(path)));
         } else if walk == Walk::Placed {
             // The pattern of an inline module's span takes no decomposed name, so a placed
             // walk takes the module's text from the group its brace opens.
             if let Some(body) = scan.braced(delimiter) {
-                result.push(Declaration::Inline(&source[body], path));
+                result.push((run, Declaration::Inline(&source[body], path)));
             }
         } else if let Some(r) = enclosing(delimiter) {
-            result.push(Declaration::Inline(&source[at..r.end - 1], path));
+            result.push((run, Declaration::Inline(&source[at..r.end - 1], path)));
         }
     }
     result

@@ -105,6 +105,47 @@ pub fn cfg_truth<E>(
     truth(&formula.0, &mut held)
 }
 
+/// Returns whether `formula` holds where `held` answers each option by its word and value with
+/// `Some`, and with `None` for an option the caller holds no value for. An option with no value
+/// leaves the formula undecided unless the rest decides it: a list of `all` with a part that
+/// does not hold does not hold, a list of `any` with a part that holds holds, and every other
+/// formula that reaches such an option is `None`.
+pub fn cfg_weigh(
+    formula: &Formula,
+    mut held: impl FnMut(&str, Option<&str>) -> Option<bool>,
+) -> Option<bool> {
+    weigh(&formula.0, &mut held)
+}
+
+fn weigh<F>(node: &Node, held: &mut F) -> Option<bool>
+where
+    F: FnMut(&str, Option<&str>) -> Option<bool>,
+{
+    match node {
+        Node::Is { word, value } => held(word, value.as_deref()),
+        Node::Not(part) => weigh(part, held).map(|answer| !answer),
+        Node::All(parts) => weigh_list(parts, false, held),
+        Node::Any(parts) => weigh_list(parts, true, held),
+    }
+}
+
+/// The answer of a list whose one part with the answer `decides` settles it, whatever its
+/// other parts are: `false` for `all` and `true` for `any`.
+fn weigh_list<F>(parts: &[Node], decides: bool, held: &mut F) -> Option<bool>
+where
+    F: FnMut(&str, Option<&str>) -> Option<bool>,
+{
+    let mut undecided = false;
+    for part in parts {
+        match weigh(part, held) {
+            Some(answer) if answer == decides => return Some(decides),
+            Some(_) => {}
+            None => undecided = true,
+        }
+    }
+    (!undecided).then_some(!decides)
+}
+
 fn truth<E, F>(node: &Node, held: &mut F) -> Result<bool, E>
 where
     F: FnMut(&str, Option<&str>) -> Result<bool, E>,

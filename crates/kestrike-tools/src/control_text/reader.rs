@@ -14,7 +14,7 @@ use super::items::{
     attributes, coded_spans, direct_items, header_behind, identifier, placed_items,
 };
 use super::module_scopes;
-use super::walk::{Declared, Start, scopes_from};
+use super::walk::{Declared, Gate, Start, constant_gate, scopes_from};
 use crate::classes::is_word;
 use crate::rust_text;
 
@@ -27,10 +27,10 @@ struct Prepared {
 }
 
 impl Prepared {
-    fn items(&self, name: &str) -> Vec<&str> {
+    fn items(&self, name: &str, gate: &mut Gate<'_>) -> Vec<&str> {
         let (text, code, modules) = (&self.text, &self.code, &self.modules);
         let spans = match &self.groups {
-            Some(groups) => placed_items(text, code, modules, groups, name)
+            Some(groups) => placed_items(text, code, modules, groups, name, gate)
                 .unwrap_or_default()
                 .into_iter()
                 .map(|item| item.span)
@@ -40,17 +40,22 @@ impl Prepared {
         spans.into_iter().map(|span| &self.text[span]).collect()
     }
 
-    fn declares(&self, name: &str) -> bool {
+    fn declares(&self, name: &str, gate: &mut Gate<'_>) -> bool {
+        let (text, code, modules) = (&self.text, &self.code, &self.modules);
         match &self.groups {
-            Some(groups) => placed_items(&self.text, &self.code, &self.modules, groups, name)
+            Some(groups) => placed_items(text, code, modules, groups, name, gate)
                 .is_some_and(|items| items.iter().any(|item| item.test)),
-            None => self.items(name).iter().any(|item| is_test(item, name)),
+            None => self
+                .items(name, gate)
+                .iter()
+                .any(|item| is_test(item, name)),
         }
     }
 }
 
-/// The key of one walk: an id's module path, the package selector and where the lookup starts.
-type Walk = (Option<String>, OsString, Root);
+/// The key of one walk: an id's module path, the package selector, where the lookup starts and
+/// the name of the build it reads for.
+type Walk = (Option<String>, OsString, Root, String);
 
 /// A [`Start`] as a key holds it.
 #[derive(PartialEq, Eq, Hash)]
@@ -102,6 +107,11 @@ fn leaf(test: &str) -> Option<&str> {
 ///   function's body.
 /// - `#[cfg(any())]` and `#[cfg(false)]` disable the annotated function in every build. The
 ///   lookup answers for such a function as for an absent one.
+/// - A lookup for one build ([`Self::declares_test_in`], [`Self::control_text_in`]) hands the
+///   caller's gate the attributes of each module on the way, of each scope it reaches and of
+///   the function, and follows what that build compiles from the root through the function.
+///   A condition the gate has no meaning for is no answer of `true`: on a module or a scope
+///   it is an error with the file's path, and on the function it refuses the name.
 pub struct Reader<'a> {
     top: &'a Path,
     declared: Declared,
@@ -120,15 +130,19 @@ impl<'a> Reader<'a> {
     /// The scopes of a lookup from the roots of `crate_name`, which the reader's cases compare.
     #[cfg(test)]
     fn scopes(&mut self, test: &str, crate_name: &OsStr) -> Result<Rc<[Prepared]>, PathError> {
-        self.rooted(test, crate_name, Start::Roots)
+        self.rooted(test, crate_name, Start::Roots, "", &mut constant_gate)
     }
 
-    /// The scopes of `test`'s module path in `crate_name` from where `start` names.
+    /// The scopes of `test`'s module path in `crate_name` from where `start` names, as the
+    /// build named `build` holds them, for which `gate` answers. One name stands for one
+    /// build while the reader lives: the scopes are kept under it.
     fn rooted(
         &mut self,
         test: &str,
         crate_name: &OsStr,
         start: Start<'_>,
+        build: &str,
+        gate: &mut Gate<'_>,
     ) -> Result<Rc<[Prepared]>, PathError> {
         let path = test.rsplit_once("::").map(|(path, _)| path.to_owned());
         let root = match start {
@@ -137,11 +151,12 @@ impl<'a> Reader<'a> {
             Start::Binary => Root::Main,
             Start::Target(target) => Root::Target(target.to_owned()),
         };
-        let key = (path, crate_name.to_owned(), root);
+        let key = (path, crate_name.to_owned(), root, build.to_owned());
         if let Some(scopes) = self.scopes.get(&key) {
             return Ok(Rc::clone(scopes));
         }
-        let found = scopes_from(self.top, test, crate_name, start, &mut self.declared)?;
+        let declared = &mut self.declared;
+        let found = scopes_from(self.top, test, crate_name, start, declared, gate)?;
         let found: Rc<[Prepared]> = found
             .into_iter()
             .map(|scope| {
@@ -174,7 +189,8 @@ impl<'a> Reader<'a> {
     /// path reaches in `crate_name` from where `start` names: each root of the package, one of
     /// its roots alone, or the root of one integration target. From one root the answer is
     /// empty for an id with a segment that is no Rust identifier and for a function below its
-    /// module's outer depth.
+    /// module's outer depth. The reader holds no build here: a lookup from one root weighs
+    /// `cfg(any())` and `cfg(false)` alone, and [`Self::control_text_in`] reads for a build.
     ///
     /// # Errors
     ///
@@ -189,7 +205,29 @@ impl<'a> Reader<'a> {
         crate_name: &OsStr,
         start: Start<'_>,
     ) -> Result<String, PathError> {
-        let scopes = self.rooted(test, crate_name, start)?;
+        self.control_text_in(test, crate_name, start, "", &mut constant_gate)
+    }
+
+    /// `control_text_in` gives [`Self::control_text_from`]'s answer for the one build named
+    /// `build`, for which `gate` answers: a lookup from one root follows the modules, keeps the
+    /// scopes and selects the function whose attributes that build compiles, each weighed by
+    /// the same gate from the root through the function, so no part of the answer comes from
+    /// another build. The answer is empty for a function of the name whose attributes the gate
+    /// has no meaning for. A lookup from each root of a package asks the gate nothing.
+    ///
+    /// # Errors
+    ///
+    /// The errors of [`Self::control_text_from`], and `InvalidData` with the file of the scope
+    /// for a module or a scope on the way whose attributes the gate has no meaning for.
+    pub fn control_text_in(
+        &mut self,
+        test: &str,
+        crate_name: &OsStr,
+        start: Start<'_>,
+        build: &str,
+        gate: &mut Gate<'_>,
+    ) -> Result<String, PathError> {
+        let scopes = self.rooted(test, crate_name, start, build, gate)?;
         let Some(name) = leaf(test).filter(|_| start == Start::Roots || identifiers(test)) else {
             return Ok(String::new());
         };
@@ -198,7 +236,7 @@ impl<'a> Reader<'a> {
             let mut missing = false;
             let mut definition = None;
             for scope in package {
-                let items = scope.items(name);
+                let items = scope.items(name, gate);
                 missing |= items.is_empty();
                 for item in items {
                     if definition.is_some_and(|seen| seen != item) {
@@ -238,11 +276,28 @@ impl<'a> Reader<'a> {
         crate_name: &OsStr,
         start: Start<'_>,
     ) -> Result<bool, PathError> {
-        let scopes = self.rooted(test, crate_name, start)?;
+        self.declares_test_in(test, crate_name, start, "", &mut constant_gate)
+    }
+
+    /// `declares_test_in` gives [`Self::declares_test_from`]'s answer for the one build named
+    /// `build`, over the scopes and with the gate of [`Self::control_text_in`].
+    ///
+    /// # Errors
+    ///
+    /// The errors of [`Self::control_text_in`].
+    pub fn declares_test_in(
+        &mut self,
+        test: &str,
+        crate_name: &OsStr,
+        start: Start<'_>,
+        build: &str,
+        gate: &mut Gate<'_>,
+    ) -> Result<bool, PathError> {
+        let scopes = self.rooted(test, crate_name, start, build, gate)?;
         let Some(name) = leaf(test).filter(|_| start == Start::Roots || identifiers(test)) else {
             return Ok(false);
         };
-        Ok(scopes.iter().any(|scope| scope.declares(name)))
+        Ok(scopes.iter().any(|scope| scope.declares(name, gate)))
     }
 }
 

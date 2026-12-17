@@ -1912,3 +1912,82 @@ fn a_test_another_crate_lists_is_read_by_its_listed_name_from_the_function_a_bui
         .collect();
     assert_eq!(found, expected);
 }
+
+const GATES: &str = r#"{"baseline": "b1", "loom": {}, "qualified": {}, "ordinary": {
+  "k": {"required": {"k": {"catalog": "workspace", "tests": ["m::t"]}}, "ignored": {}},
+  "far": {"required": {"gates": {"tests": ["crossed::t", "spelled", "linux::t", "either::t",
+                                            "armed", "tooled::t"]}},
+          "ignored": {}}}}"#;
+
+const GATES_SOURCES: [(&str, &str); 4] = [
+    ("crates/k/Cargo.toml", "[package]\nname = \"k\"\n"),
+    (
+        "crates/k/src/lib.rs",
+        "mod m {\n    #[test]\n    fn t() {\n        assert!(true)\n    }\n}\n",
+    ),
+    ("crates/far/Cargo.toml", "[package]\nname = \"far\"\n"),
+    (
+        "crates/far/tests/gates.rs",
+        concat!(
+            "#[cfg(target_arch = \"x86_64\")]\nmod crossed {\n",
+            "    #[cfg(target_arch = \"aarch64\")]\n    #[test]\n    fn t() {\n",
+            "        assert!(crossed())\n    }\n}\n\n",
+            "#[cfg(not(all()))]\n#[test]\nfn spelled() {\n    assert!(spelled())\n}\n\n",
+            "#[cfg(all(test, target_os = \"linux\", target_pointer_width = \"64\",))]\n",
+            "mod linux {\n    #[test]\n    fn t() {\n        assert!(linux())\n    }\n}\n\n",
+            "#[cfg(any(miri, not(loom), kani))]\nmod either {\n",
+            "    #[test]\n    fn t() {\n        assert!(either())\n    }\n}\n\n",
+            "#[cfg(target_arch = \"aarch64\")]\n#[test]\nfn armed() {\n    assert!(armed())\n}\n\n",
+            "#[cfg(kani)]\nmod tooled {\n    #[test]\n    fn t() {}\n}\n",
+        ),
+    ),
+];
+
+/// A test another crate's list places is credited where one build of the lane compiles it with
+/// every module on its way. A module only one architecture builds around a function only the
+/// other builds stands in no build, and neither does a function under a predicate that is false
+/// by another spelling than `any()`: both are refused. A module under the lane's own options, a
+/// predicate that an option the tables hold decides beside one they do not, and a function one
+/// architecture builds are admitted. A module under an option the tables hold no value for is
+/// a fault that names the file and the attribute, and admits nothing.
+#[test]
+fn a_placed_test_is_credited_where_one_build_holds_its_whole_way() {
+    let inventory = json::parse(GATES).unwrap();
+    let judged = |records: &[String]| -> Vec<(String, String)> {
+        judged_in(&GATES_SOURCES, &inventory, records)
+            .into_iter()
+            .filter(|(record, ..)| *record != Value::String(Text::from("qemu")))
+            .map(|(_, code, reason)| (code, reason))
+            .collect()
+    };
+    let controls = [
+        control("linux::t", "assert!(linux())"),
+        control("either::t", "assert!(either())"),
+        control("armed", "assert!(armed())"),
+    ];
+    let tests = ["m::t", "linux::t", "either::t", "armed"];
+    let admitted = judged(&[cites("a", &tests, &controls)]);
+    assert_eq!(admitted, Vec::<(String, String)>::new());
+    let controls = [control("spelled", "assert!(spelled())")];
+    let found = judged(&[cites("a", &["crossed::t", "spelled"], &controls)]);
+    let untested = |test: &str| {
+        let place = "is no #[test] fn under its module path in the target gates of the far sources";
+        ("nonexistent-test".to_owned(), format!("{test} {place}"))
+    };
+    let absent = "'assert!(spelled())' is absent from the attributes and body of spelled";
+    let expected = [
+        untested("crossed::t"),
+        untested("spelled"),
+        untested("spelled"),
+        ("missing-violation".to_owned(), absent.to_owned()),
+    ];
+    assert_eq!(found, expected);
+    let records = [cites("a", &["tooled::t"], &[])];
+    let fault = judging(&GATES_SOURCES, &inventory, &records).unwrap_err();
+    let words = fault.to_string();
+    assert!(words.contains("crates/far/tests/gates.rs"), "{words}");
+    assert!(
+        words.contains("a condition the reader cannot weigh: #[cfg(kani)]"),
+        "{words}"
+    );
+}

@@ -601,7 +601,7 @@ fn a_module_file_with_a_lone_carriage_return_is_refused_and_lists_no_test() {
     let text = "mod helper;\n#[path = \"moved.rs\"]\nmod placed;\nmod clean;\n";
     let root = LaneRoot::new(text, &scratch.0, &source);
     for (module, file) in [("helper", "helper.rs"), ("placed", "moved.rs")] {
-        let Err(viewed) = root.scope_views(&[module]) else {
+        let Err(viewed) = root.scope_views(&[module], Arch::X86_64) else {
             panic!("{module} gives a scope");
         };
         let listed = root.lane_witness(module, Arch::X86_64).unwrap_err();
@@ -738,4 +738,50 @@ fn the_lane_s_reader_finds_a_declaration_under_the_name_libtest_lists_alone() {
     let below = both(|arch| root.lane_witness("probe::below", arch));
     let held = Some("probe::below::held".to_owned());
     assert_eq!(below, (held.clone(), held));
+}
+
+const DIVIDED: &str = "\
+#[cfg(target_arch = \"x86_64\")]
+#[path = \"returned.rs\"]
+mod twice;
+#[cfg(target_arch = \"aarch64\")]
+#[path = \"clean.rs\"]
+mod twice;
+#[cfg(target_arch = \"x86_64\")]
+#[path = \"left.rs\"]
+mod split;
+#[cfg(target_arch = \"aarch64\")]
+#[path = \"clean.rs\"]
+mod split;
+";
+
+/// One build selects each module on the way. Two declarations of one name that the two
+/// architectures divide lead to one scope each: the file that only the other build reads is
+/// not opened, so its fault ends no listing of this build, and two files of two texts are one
+/// scope for each architecture. The build whose own file holds a lone carriage return still
+/// ends with that file's fault.
+#[test]
+fn a_module_edge_is_weighed_for_the_architecture_ahead_of_opening_its_file() {
+    let scratch = Scratch::new("lane-divided");
+    written(
+        &scratch,
+        &[
+            ("returned.rs", b"// note\r#[test]\nfn held() {}\n"),
+            ("clean.rs", b"#[test]\nfn held() {}\n"),
+            ("left.rs", b"#[test]\nfn held() {}\n// left\n"),
+        ],
+    );
+    let source = scratch.0.join("lib.rs");
+    let root = LaneRoot::new(DIVIDED, &scratch.0, &source);
+    let compiled = root.lane_compiles("twice::held", Arch::Aarch64, false);
+    assert_eq!(compiled, Ok(true));
+    let fault = root.lane_compiles("twice::held", Arch::X86_64, false);
+    let fault = fault.unwrap_err();
+    assert!(!unweighed(&fault) && !no_scope(&fault), "{fault}");
+    assert!(fault.reason().to_str().unwrap().contains("returned.rs"));
+    let split = both(|arch| root.lane_compiles("split::held", arch, false));
+    assert_eq!(split, (true, true));
+    let witness = both(|arch| root.lane_witness("split", arch));
+    let held = Some("split::held".to_owned());
+    assert_eq!(witness, (held.clone(), held));
 }

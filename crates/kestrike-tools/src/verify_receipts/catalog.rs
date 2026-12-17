@@ -12,6 +12,7 @@ use regex::Regex;
 
 use super::checker::{Checker, PROFILED, TAG_COMPARE, checker_declaration};
 use super::fault::Fault;
+use super::lane::{Arch, Build};
 use super::placement::{Place, Required, Resolved};
 use super::quint_cases::Runner;
 use super::records::{keyed, malformed, records_of};
@@ -406,7 +407,14 @@ impl<'a> Catalog<'a> {
     /// module path reaches in `krate`, `*` for any crate, from where `origin` names: each root
     /// of the crate, its first root, its binary root, or the root of one integration target. An unmatched name
     /// yields an empty string, and so does a name that holds a lone surrogate. Each answer is
-    /// read once.
+    /// read once. From one root the text is read for each build of [`Self::builds`], and it is
+    /// the one text every build that holds the function gives: two builds that give two texts
+    /// yield an empty string.
+    ///
+    /// # Errors
+    ///
+    /// The fault of a source read. From one root, where no build gives a text, the first
+    /// build's fault.
     fn item_text(&mut self, test: &Text, krate: &Text, origin: Origin) -> Result<Text, Fault> {
         let Some(key) = item_key(test, krate, origin) else {
             return Ok(Text::default());
@@ -415,9 +423,38 @@ impl<'a> Catalog<'a> {
             return Ok(Text::from(text.clone()));
         }
         let (krate, start) = (OsStr::new(&key.1), key.2.start());
-        let text = self.reader.control_text_from(&key.0, krate, start)?;
+        let text = if key.2 == Origin::Roots {
+            self.reader.control_text_from(&key.0, krate, start)?
+        } else {
+            let mut texts = Vec::new();
+            let mut refused = None;
+            for build in Self::builds(false) {
+                let gate = &mut |attributes: &str| build.compiles(attributes);
+                let name = build.name();
+                match self
+                    .reader
+                    .control_text_in(&key.0, krate, start, name, gate)
+                {
+                    Ok(text) if text.is_empty() => {}
+                    Ok(text) => texts.push(text),
+                    Err(error) => refused = refused.or(Some(error)),
+                }
+            }
+            match (texts.pop(), refused) {
+                (None, Some(error)) => return Err(error.into()),
+                (None, None) => String::new(),
+                (Some(text), _) if texts.iter().all(|other| *other == text) => text,
+                (Some(_), _) => String::new(),
+            }
+        };
         self.texts.insert(key, text.clone());
         Ok(Text::from(text))
+    }
+
+    /// The builds a read from one root asks, in the lane's order of architectures: the lane's
+    /// test build on each, under Miri where `miri` is set.
+    fn builds(miri: bool) -> [Build; 2] {
+        Arch::LANE.map(|arch| Build { arch, miri })
     }
 
     /// `flags` returns the `flags` of the first site named `test` in the declaration of the
@@ -435,7 +472,16 @@ impl<'a> Catalog<'a> {
     }
 
     /// `declares_test` returns whether `test` names a `#[test]` function where
-    /// [`Self::item_text`] reads its text for `krate` and `origin`.
+    /// [`Self::item_text`] reads its text for `krate` and `origin`. From one root that is
+    /// whether one build of [`Self::builds`] compiles the function with every module on its
+    /// way: each build is asked from the root through the function, so the attributes of a
+    /// module and of the function below it are weighed for one and the same build.
+    ///
+    /// # Errors
+    ///
+    /// The fault of a source read. From one root, where no build holds the test, the first
+    /// build's fault: among them a module or a scope on the way under a condition the build's
+    /// tables give no answer for, with the file's path.
     fn declares_test(&mut self, test: &Text, krate: &Text, origin: Origin) -> Result<bool, Fault> {
         let Some(key) = item_key(test, krate, origin) else {
             return Ok(false);
@@ -444,7 +490,27 @@ impl<'a> Catalog<'a> {
             return Ok(declared);
         }
         let (krate, start) = (OsStr::new(&key.1), key.2.start());
-        let declared = self.reader.declares_test_from(&key.0, krate, start)?;
+        let declared = if key.2 == Origin::Roots {
+            self.reader.declares_test_from(&key.0, krate, start)?
+        } else {
+            let mut refused = None;
+            let mut declared = false;
+            for build in Self::builds(false) {
+                let gate = &mut |attributes: &str| build.compiles(attributes);
+                let name = build.name();
+                match self
+                    .reader
+                    .declares_test_in(&key.0, krate, start, name, gate)
+                {
+                    Ok(found) => declared |= found,
+                    Err(error) => refused = refused.or(Some(error)),
+                }
+            }
+            if let (false, Some(error)) = (declared, refused) {
+                return Err(error.into());
+            }
+            declared
+        };
         self.tests.insert(key, declared);
         Ok(declared)
     }

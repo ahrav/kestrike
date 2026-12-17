@@ -6,8 +6,9 @@ use std::sync::LazyLock;
 use regex::Regex;
 use unicode_normalization::UnicodeNormalization;
 
-use super::declarations::{disabled, inline_spans, masked_name_end, outermost, spaces};
+use super::declarations::{inline_spans, masked_name_end, outermost, spaces};
 use super::generated::{KEYWORDS, attributed};
+use super::walk::Gate;
 use crate::classes::{SPACE, WORD, compiled, is_word};
 use crate::{production_text::closing, rust_text};
 
@@ -392,12 +393,14 @@ fn body_of(code: &str, named: usize) -> Option<(usize, usize)> {
 /// `source`, in source order. `code` is the masked code of `source`, `modules` its inline
 /// module spans and `groups` its outermost delimiter groups. A function starts at a line
 /// start outside every group and module span. Its span runs from that line start to the
-/// byte offset immediately after its body. `placed_items` skips functions whose runs satisfy
-/// [`disabled`].
+/// byte offset immediately after its body. `placed_items` hands `gate` the run of attributes
+/// each function of the name owns, as the source writes it, and passes over a function the
+/// gate's build does not compile.
 ///
 /// One item owns one whole run of attributes. `placed_items` returns `None`, which refuses the
 /// name for its test status and for its text, where a function that matches `name` stands
-/// behind a run that [`placed_run`] does not read: no later line of that run and no bare
+/// behind a run that [`placed_run`] does not read, or behind a run `gate` has no meaning for:
+/// no later line of that run and no bare
 /// header behind it is read as the item, and no other function of the name answers in its
 /// place. A function of another name behind such a run is passed over whole. The same refusal
 /// holds for a function of the name whose body opens with an inner attribute: an attribute
@@ -408,6 +411,7 @@ pub(super) fn placed_items(
     modules: &[Range<usize>],
     groups: &[Range<usize>],
     name: &str,
+    gate: &mut Gate<'_>,
 ) -> Option<Vec<Placed>> {
     let mut outside = outside(modules);
     let mut items = Vec::new();
@@ -432,17 +436,26 @@ pub(super) fn placed_items(
         if !owned {
             return None;
         }
-        if let Some((open, end)) = body
-            && !disabled(&code[start..header])
-        {
-            if inner_attributed(code, open) {
-                return None;
-            }
-            items.push(Placed {
-                span: start..end,
-                test,
-            });
+        let Some((open, end)) = body else {
+            continue;
+        };
+        let run = &source[start..header];
+        match if run.trim().is_empty() {
+            Some(true)
+        } else {
+            gate(run)
+        } {
+            Some(true) => {}
+            Some(false) => continue,
+            None => return None,
         }
+        if inner_attributed(code, open) {
+            return None;
+        }
+        items.push(Placed {
+            span: start..end,
+            test,
+        });
     }
     Some(items)
 }
