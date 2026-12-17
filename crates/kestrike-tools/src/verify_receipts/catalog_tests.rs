@@ -2248,6 +2248,68 @@ fn a_test_behind_an_option_the_build_s_target_and_mode_decide_is_weighed() {
     );
 }
 
+/// The inventory of [`TEXTS_SOURCES`]: the integration target `texts` of the crate `far`.
+const TEXTS: &str = r#"{"baseline": "b1", "loom": {}, "qualified": {}, "ordinary": {
+  "k": {"required": {"k": {"catalog": "workspace", "tests": ["m::t"]}}, "ignored": {}},
+  "far": {"required": {"texts": {"tests": ["split", "lone", "edged::t"]}},
+          "ignored": {}}}}"#;
+
+/// A name that is a test in the build for one architecture and a plain function in the build
+/// for the other, a test both builds hold, and a test below a module whose gate one
+/// architecture decides and the other leaves undecided.
+const TEXTS_SOURCES: [(&str, &str); 4] = [
+    ("crates/k/Cargo.toml", "[package]\nname = \"k\"\n"),
+    (
+        "crates/k/src/lib.rs",
+        "mod m {\n    #[test]\n    fn t() {\n        assert!(true)\n    }\n}\n",
+    ),
+    ("crates/far/Cargo.toml", "[package]\nname = \"far\"\n"),
+    (
+        "crates/far/tests/texts.rs",
+        concat!(
+            "#[cfg(target_arch = \"x86_64\")]\n#[test]\nfn split() {\n    assert!(tested())\n}\n\n",
+            "#[cfg(target_arch = \"aarch64\")]\nfn split() {\n    helper()\n}\n\n",
+            "#[test]\nfn lone() {\n    assert!(lone())\n}\n\n",
+            "#[cfg(any(target_arch = \"x86_64\", feature = \"wide\"))]\nmod edged {\n",
+            "    #[test]\n    fn t() {\n        assert!(edged())\n    }\n}\n",
+        ),
+    ),
+];
+
+/// A control of a lane that runs libtest is judged against the text of the test, in the
+/// builds that hold it as a test. A plain function of the test's name that the other
+/// architecture's build holds in its place is no text of the test: the control is judged
+/// against the test's text and is admitted, and a violation that the plain function alone
+/// holds is refused. A test both builds hold has its one text. A text that one build gives
+/// beside a build whose way to the test holds an undecided gate stands for nothing: the
+/// other build's fault ends the judgment, with the file and the attribute, though the
+/// citation itself is credited on the build that holds the test whole.
+#[test]
+fn a_control_is_judged_against_the_test_s_text_in_the_builds_that_hold_the_test() {
+    let inventory = json::parse(TEXTS).unwrap();
+    let judged = |records: &[String]| {
+        let found = judged_in(&TEXTS_SOURCES, &inventory, records);
+        of_record(&found, "a")
+    };
+    let controls = [
+        control("split", "assert!(tested())"),
+        control("lone", "assert!(lone())"),
+    ];
+    let records = [cites("a", &["m::t", "split", "lone"], &controls)];
+    assert_eq!(judged(&records), []);
+    let records = [cites("a", &[], &[control("split", "helper()")])];
+    let absent = "'helper()' is absent from the attributes and body of split";
+    let expected = [("missing-violation".to_owned(), absent.to_owned())];
+    assert_eq!(judged(&records), expected);
+    let records = [cites("a", &["edged::t"], &[])];
+    assert_eq!(judged(&records), []);
+    let records = [cites("a", &[], &[control("edged::t", "assert!(edged())")])];
+    let fault = judging(&TEXTS_SOURCES, &inventory, &records).unwrap_err();
+    let words = fault.to_string();
+    assert!(words.contains("crates/far/tests/texts.rs"), "{words}");
+    assert!(words.contains("feature = \"wide\""), "{words}");
+}
+
 const KERNEL: &str = r#"{"baseline": "b1", "loom": {}, "qualified": {}, "ordinary": {
   "k": {"required": {
       "k": {"catalog": "workspace", "tests": ["m::t"]},

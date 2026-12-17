@@ -466,11 +466,16 @@ impl<'a> Catalog<'a> {
     /// yields an empty string, and so does a name that holds a lone surrogate. Each answer is
     /// read once. The text is read for each build of `builds`, and it is
     /// the one text every build that holds the function gives: two builds that give two texts
-    /// yield an empty string.
+    /// yield an empty string. For a lane that runs libtest, a build holds the function where
+    /// it holds it as a test: a plain function of the name in a build that holds no such test
+    /// is no text of the test, and does not stand against the text of the build that does.
+    /// A harness of the `kani` lane is no libtest function, and its text is the function's.
     ///
     /// # Errors
     ///
-    /// The fault of a source read. Where no build gives a text, the first build's fault.
+    /// The fault of a source read, of any build that is asked: a text that one build gives
+    /// stands for the lane only where every build answers, so the fault of another build is
+    /// returned ahead of that text.
     fn item_text(
         &mut self,
         test: &Text,
@@ -486,24 +491,24 @@ impl<'a> Catalog<'a> {
         }
         let (krate, start) = (OsStr::new(&key.1), key.2.start());
         let mut texts = Vec::new();
-        let mut refused = None;
         for build in builds.each() {
             let gate = &mut |attributes: &str| build.compiles(&key.1, attributes);
             let name = build.name();
-            match self
-                .reader
-                .control_text_in(&key.0, krate, start, name, gate)
+            let reader = &mut self.reader;
+            if build.mode != Mode::Kani
+                && !reader.declares_test_in(&key.0, krate, start, name, gate)?
             {
-                Ok(text) if text.is_empty() => {}
-                Ok(text) => texts.push(text),
-                Err(error) => refused = refused.or(Some(error)),
+                continue;
+            }
+            let text = reader.control_text_in(&key.0, krate, start, name, gate)?;
+            if !text.is_empty() {
+                texts.push(text);
             }
         }
-        let text = match (texts.pop(), refused) {
-            (None, Some(error)) => return Err(error.into()),
-            (None, None) => String::new(),
-            (Some(text), _) if texts.iter().all(|other| *other == text) => text,
-            (Some(_), _) => String::new(),
+        let text = match texts.pop() {
+            None => String::new(),
+            Some(text) if texts.iter().all(|other| *other == text) => text,
+            Some(_) => String::new(),
         };
         self.texts.insert(key, text.clone());
         Ok(Text::from(text))
