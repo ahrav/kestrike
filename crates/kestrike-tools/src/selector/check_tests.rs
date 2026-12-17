@@ -1107,7 +1107,9 @@ fn a_tracked_holder_of_the_measure_tick_variable_outside_its_places_is_a_problem
         ),
         (
             "scripts/tool.sh".to_owned(),
-            format!("{}\n", cleared("scripts/tool.sh", &name).join("\n")),
+            format!(
+                "  unset RUSTFLAGS CARGO_ENCODED_RUSTFLAGS RUSTDOCFLAGS CARGO_ENCODED_RUSTDOCFLAGS RUSTDOC {name}\n"
+            ),
         ),
         ("docs/agents/tools.md".to_owned(), name.clone()),
         (
@@ -1170,6 +1172,7 @@ fn a_tracked_holder_of_the_measure_tick_variable_outside_its_places_is_a_problem
             ".github/workflows/ci.yml names the measure tick's variable outside the seam, the rig, the registry and its clearing",
             "crates/kestrike/target/kept.rs names the measure tick's variable outside the seam, the rig, the registry and its clearing",
             "scripts/rust-lane.sh names the measure tick's variable on a line outside the clearing lines the rule holds",
+            "scripts/tool.sh names the measure tick's variable outside the seam, the rig, the registry and its clearing",
         ]
     );
 }
@@ -1262,7 +1265,6 @@ fn a_lost_holder_and_another_registry_row_are_problems() {
     cleared.extend(
         [
             "scripts/rust-lane.sh",
-            "scripts/tool.sh",
             "crates/kestrike-tools/tests/launcher.rs",
             "crates/kestrike-tools/tests/rust_lane_miri.rs",
             "docs/agents/tools.md",
@@ -1272,14 +1274,23 @@ fn a_lost_holder_and_another_registry_row_are_problems() {
     assert_eq!(
         shown(&super::measure_problems(&cleared, &none, &probes)),
         Vec::<String>::new(),
-        "the clearers, their cases and the guide may name the variable"
+        "the clearer, its cases, the launcher's cases and the guide may name the variable"
     );
-    let set: std::collections::BTreeSet<String> = ["scripts/tool.sh".to_owned()].into();
+    let set: std::collections::BTreeSet<String> = ["scripts/rust-lane.sh".to_owned()].into();
     assert_eq!(
         shown(&super::measure_problems(&cleared, &set, &probes)),
         [
-            "scripts/tool.sh names the measure tick's variable on a line outside the clearing lines the rule holds"
+            "scripts/rust-lane.sh names the measure tick's variable on a line outside the clearing lines the rule holds"
         ]
+    );
+    let mut launcher = both.clone();
+    launcher.insert("scripts/tool.sh".to_owned());
+    assert_eq!(
+        shown(&super::measure_problems(&launcher, &none, &probes)),
+        [
+            "scripts/tool.sh names the measure tick's variable outside the seam, the rig, the registry and its clearing"
+        ],
+        "the launcher names the variable on no line"
     );
     let alone: std::collections::BTreeSet<String> = [warm].into();
     assert_eq!(

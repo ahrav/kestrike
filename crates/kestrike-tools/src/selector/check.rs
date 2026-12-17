@@ -964,26 +964,14 @@ fn regular_bytes(path: &Path) -> Result<Option<Vec<u8>>, Error> {
 /// that contain the complete variable name.
 const MEASURE_NAME: [&str; 2] = ["KESTRIKE_MEASURE_", "INSTALL_RUN"];
 
-/// The lane script and the launcher clear the measure tick's variable from the builds they start. Each
-/// names it on these lines alone, read with backslash-newline pairs removed and with `{tick}` in the
-/// variable's place.
-const MEASURE_CLEARING: [(&str, &[&str]); 2] = [
-    (
-        "scripts/rust-lane.sh",
-        &[
-            "unset -n {tick} && unset -v {tick} &&",
-            "  [[ ! -R {tick} && -z ${{tick}+set} ]] || {",
-            "  printf 'rust-lane.sh: {tick} does not unset, so a build the lane starts would take its install tick\\n' >&2 || :",
-        ],
-    ),
-    (
-        "scripts/tool.sh",
-        &[
-            "  set -- RUSTUP_HOME CARGO_HOME RUSTUP_TOOLCHAIN RUSTUP_AUTO_INSTALL RUSTFLAGS CARGO_ENCODED_RUSTFLAGS     RUSTDOCFLAGS CARGO_ENCODED_RUSTDOCFLAGS RUSTDOC RUSTC RUSTC_WRAPPER RUSTC_WORKSPACE_WRAPPER     CARGO_BUILD_BUILD_DIR {tick} \"${!CARGO_PROFILE_@}\" \"${!CARGO_BUILD_@}\" \"${!CARGO_TARGET_@}\" ||",
-            "  unset RUSTFLAGS CARGO_ENCODED_RUSTFLAGS RUSTDOCFLAGS CARGO_ENCODED_RUSTDOCFLAGS RUSTDOC {tick}",
-        ],
-    ),
-];
+const MEASURE_CLEARING: [(&str, &[&str]); 1] = [(
+    "scripts/rust-lane.sh",
+    &[
+        "unset -n {tick} && unset -v {tick} &&",
+        "  [[ ! -R {tick} && -z ${{tick}+set} ]] || {",
+        "  printf 'rust-lane.sh: {tick} does not unset, so a build the lane starts would take its install tick\\n' >&2 || :",
+    ],
+)];
 
 const MEASURE_CLEARING_TEXTS: [&str; 3] = [
     "crates/kestrike-tools/tests/launcher.rs",
