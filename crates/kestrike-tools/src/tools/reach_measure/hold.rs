@@ -99,9 +99,6 @@ pub fn hold(args: &[OsString]) -> u8 {
 /// and `STATUS`, the program and its arguments.
 type Words<'a> = (bool, [RawFd; 2], &'a OsString, &'a [OsString]);
 
-/// `checked` reads the command line of `hold`, checks its two descriptors, claims the one
-/// adoption of the process and sets the close-on-exec flag of each descriptor. It writes each
-/// refusal as one line through `say` and returns `Err(2)`.
 pub(super) fn checked<'a>(args: &'a [OsString], say: &dyn Fn(&str)) -> Result<Words<'a>, u8> {
     let (group, rest) = match args.split_first() {
         Some((first, rest)) if first == "--group" => (true, rest),
