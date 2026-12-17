@@ -31,12 +31,15 @@
 //! behind its first attempts and admissions and the turn gives its one end to every GET it
 //! decides, so the later of two ends that differ is the end of a later pass's turn, and that
 //! pass, at or behind the earlier end, first tries every GET whose intended send has come;
-//! where an earlier line ended in an error, the two ends are held only where the earlier of
-//! them stands at or behind the second of two passes, first attempts or admissions of earlier
-//! lines at two instants, that stand behind the greatest end of such a line, since a GET that
+//! where an earlier line ended in an error ahead of line `i`'s first attempt, the two ends
+//! are held only where the earlier of them stands at or behind the second of two passes,
+//! first attempts or admissions of earlier lines at two instants, that stand behind the
+//! greatest such end, since a GET that
 //! ended in an error can hold a CANCEL due, and the cell runs further turns inside one pass
 //! until that GET retires, in the pass whose turn decided it or in the next, so up to the
-//! second pass behind such an end two ends that differ prove no pass between them; and
+//! second pass behind such an end two ends that differ prove no pass between them, while
+//! each of those turns ends at or behind that GET's end, so an error that ended at or behind
+//! line `i`'s first attempt ran no turn ahead of it; and
 //! no more GETs stand between `admitted_us` and `end_us` at one instant than the header's
 //! `slots`, the request slots of the cell's client, which admits a GET only into a free slot
 //! and frees the slot behind the GET's end.
@@ -268,9 +271,9 @@ pub(super) fn read(bytes: Vec<u8>, workload: &Workload) -> Result<Run, String> {
     // stand in order, as the intended sends do, so that place only moves forward.
     let (mut before, mut passed) = (None::<(u64, u64)>, 0);
     // The ends of the rows admitted ahead of the line's intended send that stand at or behind
-    // it, the GETs in flight just ahead of that send; and the greatest end of a line that
-    // ended in an error, whose retirement can run further turns inside one pass.
-    let (mut ends, mut failed) = (BTreeSet::new(), None::<u64>);
+    // it, the GETs in flight just ahead of that send; and the ends of the lines that ended in
+    // an error, whose retirement can run further turns inside one pass.
+    let (mut ends, mut errors) = (BTreeSet::new(), BTreeSet::new());
     for (i, line) in lines.enumerate() {
         let refuse = |what: &str| format!("sample {i}: {what}");
         let line = line.strip_suffix(b"\n");
@@ -330,18 +333,20 @@ pub(super) fn read(bytes: Vec<u8>, workload: &Workload) -> Result<Run, String> {
         }
         // An earlier line that ends among those instants was admitted ahead of them, or its
         // admission stands among them and refused this line above, so `ends` holds its end.
-        // Behind a line that ended in an error the two ends count from the second pass on
-        // that stands behind that line's end.
+        // Every further turn of an error's retirement ends at or behind that error's end, so
+        // only an error that ended ahead of this line's first attempt ran a turn among those
+        // instants: behind the greatest such end the two ends count from the second pass on.
         let differ = turned(&mut ends, &due);
         let held = |pass: u64| pass < due.end && ends.range(pass..due.end).nth(1).is_some();
-        if differ && failed.is_none_or(|failed| second_pass(rows, failed).is_some_and(held)) {
+        let failed = errors.range(..due.end).next_back();
+        if differ && failed.is_none_or(|failed| second_pass(rows, *failed).is_some_and(held)) {
             return Err(refuse(
                 "is first tried behind two ends of earlier samples that differ, at which it \
                  was due",
             ));
         }
         if sample.stratum() == Stratum::Error {
-            failed = failed.max(Some(sample.end()));
+            errors.insert(sample.end());
         }
         before = Some(order);
         run.requests.push(Request {

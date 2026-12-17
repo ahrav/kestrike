@@ -630,21 +630,30 @@ fn a_first_attempt_behind_two_ends_that_differ_refuses_the_file() {
 }
 
 /// A GET that ended in an error can hold a CANCEL due, and the cell runs further turns inside
-/// one pass until that GET retires, in the pass whose turn decided it or in the next. Up to
-/// the second pass behind its end two ends that differ prove no pass between them, and from
-/// that pass on they are the ends of two passes' turns again. So a line first tried behind
-/// two ends of earlier lines that differ, the earlier of them at or behind the second of two
-/// passes that stand behind the greatest end of an earlier line's error, is refused at its
-/// index, with no line; with `--record` the ending is the same and no entry stands at the
-/// record's path.
+/// one pass until that GET retires, in the pass whose turn decided it or in the next, each
+/// of them at or behind that GET's end. Up to the second pass behind its end two ends that
+/// differ prove no pass between them, and from that pass on they are the ends of two passes'
+/// turns again; and an error that ended at or behind a line's first attempt ran no turn
+/// ahead of it. So a line first tried behind two ends of earlier lines that differ is
+/// refused at its index where no earlier line's error ended ahead of its first attempt, and,
+/// where one did, where the earlier of the two ends stands at or behind the second of two
+/// passes that stand behind the greatest such end; with no line, and with `--record` the
+/// ending is the same and no entry stands at the record's path.
 ///
-/// In the refused file the first GET ends in an error 100 microseconds behind the first
-/// intended send, the second and the third are first tried and admitted at 2,500 and at
-/// 5,000, two passes behind that end, and end at 7,600 and at 7,700, and the fourth, due at
-/// 7,500, is first tried at 7,800. It is refused at sample 3.
+/// Three files are refused at sample 3. In each the second and the third GET are first tried
+/// and admitted at 2,500 and at 5,000 microseconds behind the first intended send and end at
+/// 7,600 and at 7,700, and the fourth, due at 7,500, is first tried at 7,800. The first GET
+/// ends in an error at 100, two passes ahead of those ends; at 7,900, behind the fourth
+/// GET's first attempt, under a header of three slots; and at 7,800, the instant of that
+/// first attempt, under three slots.
 ///
-/// The controls are taken. The first holds the same four lines with the error on the second
-/// GET, whose end of 7,600 is the earlier of the two ends, so no pass stands behind it. The
+/// The controls are taken. Two hold the same four lines: with the error on the second GET,
+/// whose end of 7,600 is the earlier of the two ends, so no pass stands behind it; and with
+/// the first GET's error ended at 2,600, ahead of the fourth GET's first attempt, with one
+/// pass alone, at 5,000, behind it. One holds an error at the instant of a first attempt in
+/// a file the cell writes, under three slots: the first GET ends in an error at 7,600, a
+/// further turn of its retirement ends the second GET at 7,700 and another the third, in an
+/// error, at 7,800, the reading of the pass that first tries the fourth. The
 /// other two are files of three slots in which the first two GETs end in errors, the fourth
 /// is first tried at 7,500 and admitted at 9,900, the third and the fourth end at 10,100 and
 /// at 10,200, and the fifth, due at 10,000, is first tried at 10,300: one pass alone, the
@@ -659,12 +668,21 @@ fn two_ends_that_differ_behind_the_second_pass_behind_an_error_refuse_the_file()
     let zero = fixtures::number(&base[1], 0);
     let ended = |at: usize| fixtures::number(&base[at], 3) - zero;
     assert!(ended(4) > 7800 && ended(5) > 10_300, "the fixture's ends");
-    let four = [
-        [0, 0, 0, 100],
-        [2500, 2500, 2500, 7600],
-        [5000, 5000, 5000, 7700],
-        [7500, 7800, 7800, ended(4)],
-    ];
+    // The four lines with the first three GETs ended at `ends`.
+    let four = |ends: [u64; 3]| {
+        let times = [
+            [0, 0, 0, ends[0]],
+            [2500, 2500, 2500, ends[1]],
+            [5000, 5000, 5000, ends[2]],
+            [7500, 7800, 7800, ended(4)],
+        ];
+        first_lines_at(&base, &times)
+    };
+    let slotted = |mut lines: Vec<String>| {
+        lines[0] = lines[0].replace("\"slots\":2", "\"slots\":3");
+        assert!(lines[0].contains("\"slots\":3"), "{}", lines[0]);
+        lines
+    };
     let five = |first: u64, second: u64| {
         let times = [
             [0, 0, 0, first],
@@ -673,23 +691,46 @@ fn two_ends_that_differ_behind_the_second_pass_behind_an_error_refuse_the_file()
             [7500, 7500, 9900, 10_200],
             [10_000, 10_300, 10_300, ended(5)],
         ];
-        let mut lines = failed(failed(first_lines_at(&base, &times), 1), 2);
-        lines[0] = lines[0].replace("\"slots\":2", "\"slots\":3");
-        assert!(lines[0].contains("\"slots\":3"), "{}", lines[0]);
-        lines
+        slotted(failed(failed(first_lines_at(&base, &times), 1), 2))
     };
     let desk = Desk::new();
-    let behind = failed(first_lines_at(&base, &four), 1);
-    let refused = desk.lines(&behind, &[]);
-    assert_eq!((refused.code, refused.out.as_str()), (1, ""));
     let turned = format!("sample 3: {TURNED}");
-    assert!(refused.err[0].ends_with(&turned), "{:?}", refused.err);
-    desk.unrecorded(&text(&behind), &refused);
+    for (lines, what) in [
+        (
+            failed(four([100, 7600, 7700]), 1),
+            "an error two passes ahead of the two ends",
+        ),
+        (
+            slotted(failed(four([7900, 7600, 7700]), 1)),
+            "an error ended behind the first attempt",
+        ),
+        (
+            slotted(failed(four([7800, 7600, 7700]), 1)),
+            "an error ended at the first attempt",
+        ),
+    ] {
+        let refused = desk.lines(&lines, &[]);
+        assert_eq!((refused.code, refused.out.as_str()), (1, ""), "{what}");
+        assert!(
+            refused.err[0].ends_with(&turned),
+            "{what}: {:?}",
+            refused.err
+        );
+        desk.unrecorded(&text(&lines), &refused);
+    }
 
     for (lines, what) in [
         (
-            failed(first_lines_at(&base, &four), 2),
+            failed(four([100, 7600, 7700]), 2),
             "an error whose end is the earlier of the two ends",
+        ),
+        (
+            failed(four([2600, 7600, 7700]), 1),
+            "an error ahead of the first attempt with one pass behind it",
+        ),
+        (
+            slotted(failed(failed(four([7600, 7700, 7800]), 1), 3)),
+            "an error at the first attempt behind an error whose retirement ran two turns",
         ),
         (five(7700, 7600), "one pass behind the ends of two errors"),
         (

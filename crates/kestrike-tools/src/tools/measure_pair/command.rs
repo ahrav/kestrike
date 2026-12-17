@@ -77,8 +77,9 @@ that stands at or behind its own intended send, a pass of the cell's loop at whi
 due, where a line is first tried behind two ends of earlier
 lines that differ and stand at or behind its own intended send, since a pass of that loop runs
 one turn, which gives one end to every GET it decides, the two ends held behind an earlier
-line that ended in an error only where the earlier of them stands at or behind the second pass
-behind that line's end, since the pass that retires such a GET can run further turns, and where
+line that ended in an error ahead of the line's first attempt only where the earlier of them
+stands at or behind the second pass behind the greatest such end, since the pass that retires
+such a GET can run further turns, each at or behind that GET's end, and where
 more of its GETs stand
 between admission and end at one instant than its
 header's slots. Its header names no kind and no workload digest: its lines take their kind, and
