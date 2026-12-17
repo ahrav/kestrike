@@ -130,6 +130,15 @@ impl Drop for Root {
     }
 }
 
+/// `write` makes the missing parents of `path` with mode 0700 and writes `bytes` there at `mode`:
+/// a file of a mode without an execute bit by an exclusive create, and an executable one through
+/// the stand-in writer, which replaces an entry at `path` by rename. The parents' mode stands under
+/// the process umask.
+///
+/// # Panics
+///
+/// `write` panics where a parent, the file or its mode cannot be made, and where the stand-in
+/// writer fails.
 fn write(path: &Path, bytes: &[u8], mode: u32) {
     DirBuilder::new()
         .recursive(true)
