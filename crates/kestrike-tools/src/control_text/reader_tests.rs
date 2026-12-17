@@ -700,6 +700,29 @@ fn a_read_from_one_root_takes_no_part_of_an_attribute_run_for_the_whole() {
     assert_eq!(placed_read(&top.0, "after"), (true, after.to_owned()));
 }
 
+const SPACED_FUNCTIONS: &str = concat!(
+    "#[cfg(any())]\n#[test]\npub (crate)\nfn phantom() {\n    gated()\n}\n\n",
+    "#[test]\n#[cfg(any())]\npub\n(crate)\nfn broken() {\n    gated()\n}\n\n",
+    "#[test]\n#[cfg(any())]\npub /* in */ (crate) fn noted() {\n    gated()\n}\n\n",
+    "#[test]\npub(crate) fn joined() {\n    live()\n}\n\n",
+    "#[test]\npub (crate)\nfn open() {\n    live()\n}\n\n",
+    "#[test]\npub (in crate) fn pathed() {\n    live()\n}\n",
+);
+
+#[test]
+fn a_read_from_one_root_gives_a_function_the_run_ahead_of_its_visibility_in_any_spelling() {
+    let top = placed_sources("reader-spaced-functions", SPACED_FUNCTIONS);
+    for id in ["phantom", "broken", "noted"] {
+        assert_eq!(placed_read(&top.0, id), (false, String::new()), "{id}");
+    }
+    let joined = "#[test]\npub(crate) fn joined() {\n    live()\n}";
+    assert_eq!(placed_read(&top.0, "joined"), (true, joined.to_owned()));
+    let open = "#[test]\npub (crate)\nfn open() {\n    live()\n}";
+    assert_eq!(placed_read(&top.0, "open"), (true, open.to_owned()));
+    let pathed = "#[test]\npub (in crate) fn pathed() {\n    live()\n}";
+    assert_eq!(placed_read(&top.0, "pathed"), (true, pathed.to_owned()));
+}
+
 const HEADERS: &str = concat!(
     "#[cfg(any())] #[allow(dead_code)]\nmod packed {\n    #[test]\n    fn t() {}\n}\n\n",
     "# [cfg(any())]\nmod spaced {\n    #[test]\n    fn t() {}\n}\n\n",
@@ -724,6 +747,42 @@ fn a_read_from_one_root_follows_no_module_whose_gate_stands_in_another_layout_of
     }
     let (declared, text) = placed_read(&top.0, "open::t");
     assert!(declared && text.contains("fn t() {}"), "{text}");
+}
+
+const SPACED_MODULES: &str = concat!(
+    "#[cfg(any())]\npub (crate)\nmod phantom;\n\n",
+    "#[cfg(any())]\npub (crate)\nmod inline {\n    #[test]\n    fn t() {\n        gated()\n    }\n}\n\n",
+    "#[cfg(any())]\npub\n(crate)\nmod broken {\n    #[test]\n    fn t() {\n        gated()\n    }\n}\n\n",
+    "#[cfg(any())] pub /* in */ (crate) mod noted {\n    #[test]\n    fn t() {\n        gated()\n    }\n}\n\n",
+    "pub(crate) mod joined {\n    #[test]\n    fn t() {\n        live()\n    }\n}\n\n",
+    "pub (crate) mod open {\n    #[test]\n    fn t() {\n        live()\n    }\n}\n\n",
+    "pub (crate)\nmod filed;\n\n",
+    "pub (in crate) mod pathed {\n    #[test]\n    fn t() {\n        live()\n    }\n}\n",
+);
+
+#[test]
+fn a_read_from_one_root_gives_a_module_the_run_ahead_of_its_visibility_in_any_spelling() {
+    let gated = "#[test]\nfn t() {\n    gated()\n}\n";
+    let live = "#[test]\nfn t() {\n    live()\n}\n";
+    let top = planted(
+        "reader-spaced-modules",
+        &[
+            ("crates/k/src/lib.rs", SPACED_MODULES),
+            ("crates/k/src/phantom.rs", gated),
+            ("crates/k/src/filed.rs", live),
+            ("crates/k/tests/cases.rs", SPACED_MODULES),
+            ("crates/k/tests/phantom.rs", gated),
+            ("crates/k/tests/filed.rs", live),
+        ],
+    );
+    for module in ["phantom", "inline", "broken", "noted"] {
+        let id = format!("{module}::t");
+        assert_eq!(placed_read(&top.0, &id), (false, String::new()), "{id}");
+    }
+    for module in ["joined", "open", "filed", "pathed"] {
+        let (declared, text) = placed_read(&top.0, &format!("{module}::t"));
+        assert!(declared && text.contains("live()"), "{module}: {text}");
+    }
 }
 
 const BODIES: &str = concat!(

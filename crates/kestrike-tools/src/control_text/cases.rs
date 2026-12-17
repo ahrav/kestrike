@@ -11,7 +11,7 @@ use regex::Regex;
 use crate::classes::{SPACE, WORD, compiled};
 use crate::rust_text::code;
 
-use super::declarations::{balanced, module_braces};
+use super::declarations::{balanced, module_braces, visibility};
 use super::generated::attributed;
 use super::items::listed_name;
 
@@ -20,7 +20,7 @@ static TABLE: LazyLock<Regex> = LazyLock::new(|| compiled(&format!(r"\bconst{SPA
 
 /// A visibility that ends a text of masked code: the one ahead of the table's `const`.
 static VISIBLE: LazyLock<Regex> =
-    LazyLock::new(|| compiled(&format!(r"\bpub(?:\([^)]*\))?{SPACE}*\z")));
+    LazyLock::new(|| compiled(&format!(r"\b{}{SPACE}*\z", visibility())));
 
 /// The name that ends a text of masked code, with the `r#` of a raw identifier: the name of
 /// an inline module ahead of the brace that opens it.
@@ -357,6 +357,29 @@ mod tests {
         ] {
             let words = table_cases(&text).unwrap_err();
             assert!(words.contains("by `NAME`"), "{text}: {words}");
+        }
+    }
+
+    #[test]
+    fn an_attribute_ahead_of_a_visibility_in_any_spelling_gates_the_constant_and_the_table() {
+        let table = "const CASES: [Case; 1] = [(NAME, run)];\n";
+        for spelled in [
+            "pub(crate)",
+            "pub (crate)",
+            "pub\n(crate)",
+            "pub /* in */ (crate)",
+            "pub (in crate::cases)",
+        ] {
+            let plain = format!("{spelled} const NAME: &str = \"plain::case\";\n");
+            let read = table_cases(&format!("{plain}{table}"));
+            assert_eq!(read.unwrap(), ["plain::case"], "{spelled}");
+            let read = table_cases(&format!("#[cfg(any())] {plain}{table}"));
+            let unbound = |words: &String| words.contains("by `NAME`");
+            assert!(read.as_ref().is_err_and(unbound), "{spelled}: {read:?}");
+            let own = format!("{spelled} const CASES: [Case; 0] = [];\n");
+            assert_eq!(table_place(&own), Ok(Vec::new()), "{spelled}");
+            let placed = table_place(&format!("#[cfg(any())]\n{own}"));
+            assert!(placed.is_err(), "{spelled}: {placed:?}");
         }
     }
 

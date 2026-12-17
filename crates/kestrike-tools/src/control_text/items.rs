@@ -7,14 +7,14 @@ use std::sync::LazyLock;
 use regex::Regex;
 use unicode_normalization::UnicodeNormalization;
 
-use super::declarations::{inline_spans, masked_name_end, outermost, spaces};
+use super::declarations::{inline_spans, masked_name_end, outermost, spaces, visibility};
 use super::generated::{KEYWORDS, attributed};
 use super::walk::Gate;
 use crate::classes::{SPACE, WORD, compiled, is_word, word_edges};
 use crate::{production_text::closing, rust_text};
 
 fn prefix() -> String {
-    format!(r"\A[ \t]*(?:pub(?:\([^)]*\))?{SPACE}+)?(?:async{SPACE}+)?fn")
+    format!(r"\A[ \t]*(?:{}{SPACE}+)?(?:async{SPACE}+)?fn", visibility())
 }
 
 fn indented(bytes: &[u8], mut at: usize) -> usize {

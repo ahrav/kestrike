@@ -13,8 +13,13 @@ use super::generated::attributed;
 use super::items::{identifier, lists};
 use super::walk::Walk;
 
+/// Rust permits whitespace and comments between `pub` and a visibility restriction.
+pub(super) fn visibility() -> String {
+    format!(r"pub(?:{SPACE}*\([^)]*\))?")
+}
+
 fn header_prefix() -> String {
-    format!(r"(?:pub(?:\([^)]*\))?{SPACE}+)?mod{SPACE}")
+    format!(r"(?:{}{SPACE}+)?mod{SPACE}", visibility())
 }
 static INLINE: LazyLock<Regex> = LazyLock::new(|| {
     compiled(&format!(
