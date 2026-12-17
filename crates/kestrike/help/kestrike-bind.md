@@ -383,6 +383,25 @@ file, kernel or metadata effect. Every other refusal and failure exits 1;
 a failed driver step, or a recorded address that changed, also prints the
 device's actual state.
 
+A refusal's first line on standard error names its code, as
+`kestrike-bind: Wc(Kernel)` does. Behind the first line of a refusal that
+the command or a file it names caused, the tool prints two lines more:
+`kestrike-bind: cause:` with the condition that failed, or the set of
+conditions the code stands for where the refusal carries no fact that tells
+them apart, and `kestrike-bind: remedy:` with the act that answers it,
+naming the option, file or module to correct. These refusals carry the two
+lines: `choose one action`; a state directory that another user owns or
+can write, that stands on a remote file system, or that is no directory; a
+manifest the reader refuses; a module file that is absent, owned by another
+user than root or writable by others; `Wc(Kernel)`, `Wc(Module(..))` and
+`Wc(Loaded(..))`; `Posture`; `Request`; `AlreadyBound`; an absent record or
+`--other-state-dir` (`Mappings(Io(..))` of kind `NotFound`) and an
+`--other-state-dir` that is no directory (`Mappings(Format("state directory"))`);
+the identity codes `not-found`, `duplicate`, `kind-model`, `kind-pci`,
+`serial-stated` and `serial-missing`; and `Eni(NotFound)`, `Eni(Primary)`
+and `Eni(NextHop(..))`. Every other refusal prints its first line alone.
+The exit status is the same with the two lines or without them.
+
 Release each binding before installing another build or changing the
 running kernel or VFIO modules: `Binder::release` applies the running
 binary's kernel and VFIO checks to the running host against the manifest
