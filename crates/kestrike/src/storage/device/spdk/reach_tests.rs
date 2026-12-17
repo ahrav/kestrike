@@ -3780,13 +3780,25 @@ fn an_overdue_slot_read_behind_a_native_poll_that_spends_its_budget_waits_and_th
             "the restored index finds each checkpoint object but the one the suffix removes"
         );
     });
-    let held = warm_overdue("0000:6a:00.3", |storage, volume, overdue, _| {
+    warm_overdue("0000:6a:00.3", |storage, volume, overdue, _| {
         SCRIPT.with_borrow_mut(|script| script.spend.push_back(overdue.cap));
         let spent = ticked(volume);
-        let waited = (
-            volume.metadata_outcome(),
-            volume.readiness(),
-            storage.is_closed(),
+        assert_eq!(
+            (
+                spent.word,
+                spent.flag,
+                volume.metadata_outcome(),
+                volume.readiness(),
+                storage.is_closed()
+            ),
+            (
+                false,
+                false,
+                MetadataOutcome::Bootstrapping,
+                Readiness::Loading,
+                false
+            ),
+            "premise: the control's read waits behind the same spent poll: {spent:?}"
         );
         SCRIPT.with_borrow_mut(|script| script.finished.push_back(0));
         let before = (
@@ -3794,71 +3806,54 @@ fn an_overdue_slot_read_behind_a_native_poll_that_spends_its_budget_waits_and_th
             volume.report().metadata_failed,
         );
         let proved = ticked(volume);
-        let after = (
-            volume.recovery_report().warm,
-            volume.report().metadata_failed,
+        assert!(
+            proved.native.0 > 0 && proved.native.1 == 0,
+            "premise: the native poll ran with a positive limit and returned nothing: {proved:?}"
         );
         assert_eq!(
-            after, before,
+            (
+                proved.pick.limit > 0,
+                proved.delivered,
+                proved.stale,
+                proved.word,
+                proved.flag
+            ),
+            (true, 0, 0, true, true),
+            "premise: the poll below its budget proves the queue empty and the tick's flag holds: {proved:?}"
+        );
+        assert_eq!(
+            (
+                proved.pick.staged,
+                proved.pick.certified,
+                proved.pick.accepted,
+                SCRIPT.with_borrow(|script| script.queued.len())
+            ),
+            (0, 0, 1, 1),
+            "premise: the slot read stays with the driver and the native layer still owes it: {proved:?}"
+        );
+        assert_eq!(
+            volume.report().metadata_done,
+            overdue.metadata_done,
+            "premise: no terminal applies"
+        );
+        assert_eq!(
+            (
+                volume.recovery_report().warm,
+                volume.report().metadata_failed
+            ),
+            before,
             "the expiry ends the open held and leaves the warm report and the failed count as they stood"
         );
-        let owed = SCRIPT.with_borrow(|script| script.queued.len());
-        let done = (volume.report().metadata_done)
-            .checked_sub(overdue.metadata_done)
-            .expect("the applied count only rises");
-        (
-            (spent.word, spent.flag, waited),
-            proved,
-            owed,
-            done,
+        assert_eq!(
             (
                 volume.metadata_outcome(),
                 volume.readiness(),
-                storage.is_closed(),
+                storage.is_closed()
             ),
-        )
+            (MetadataOutcome::Bootstrapping, Readiness::Withheld, true),
+            "premise: the arrangement stamps its slot read at T0 and the spent poll gives it no later stamp, so a proved empty poll at the same clock reading ends the open held"
+        );
     });
-    let (waited, proved, owed, done, end) = held;
-    assert_eq!(
-        waited,
-        (
-            false,
-            false,
-            (MetadataOutcome::Bootstrapping, Readiness::Loading, false)
-        ),
-        "premise: the control's read waits behind the same spent poll"
-    );
-    assert!(
-        proved.native.0 > 0 && proved.native.1 == 0,
-        "premise: the native poll ran with a positive limit and returned nothing: {proved:?}"
-    );
-    assert_eq!(
-        (
-            proved.pick.limit > 0,
-            proved.delivered,
-            proved.stale,
-            proved.word,
-            proved.flag
-        ),
-        (true, 0, 0, true, true),
-        "premise: the poll below its budget proves the queue empty and the tick's flag holds: {proved:?}"
-    );
-    assert_eq!(
-        (
-            proved.pick.staged,
-            proved.pick.certified,
-            proved.pick.accepted,
-            owed,
-            done
-        ),
-        (0, 0, 1, 1, 0),
-        "premise: the slot read stays with the driver, the native layer still owes it and no terminal applies"
-    );
-    assert_eq!(
-        end,
-        (MetadataOutcome::Bootstrapping, Readiness::Withheld, true),
-        "premise: the arrangement stamps its slot read at T0 and the spent poll gives it no later stamp, so a proved empty poll at the same clock reading ends the open held"
-    );
 }
 
 #[test]
