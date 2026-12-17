@@ -2523,12 +2523,14 @@ const HARNESSES: &str = r#"{"baseline": "b1", "loom": {}, "qualified": {}, "ordi
                      "pro_be": {"tests": ["held::keeps", "held::absent"]}},
         "ignored": {}}}}"#;
 
-/// The root of the target `probe` of [`HARNESSES`], which runs its own harness: its table of
-/// cases names `m::t`, whose function holds no violation, and `held::runs`, whose function
-/// holds one.
+/// The root of the target `probe` of [`HARNESSES`], which runs its own harness. Its table of
+/// cases names `m::t`, which runs `quiet`, a function with no violation, and `held::runs`,
+/// which runs a function that holds one. A helper stands at `m::t` with a violation that
+/// `quiet` lacks.
 const HARNESS_ROOT: &str = concat!(
-    "const CASES: [(&str, fn()); 2] = [(\"m::t\", m::t), (\"held::runs\", held::runs)];\n",
-    "mod m {\n    pub fn t() {\n        quiet()\n    }\n}\n",
+    "const CASES: [(&str, fn()); 2] = [(\"m::t\", quiet), (\"held::runs\", held::runs)];\n",
+    "fn quiet() {}\n",
+    "mod m {\n    pub fn t() {\n        assert!(wide())\n    }\n}\n",
     "mod held {\n    pub fn runs() {\n        assert!(probe())\n    }\n}\nfn main() {}\n",
 );
 
@@ -2541,7 +2543,7 @@ const HYPHENATED_ROOT: &str = concat!(
 /// The sources of [`HARNESSES`]: the manifest of `k` declares the test targets `probe` and
 /// `pro-be` with `harness = false`, the second by a name with a hyphen, whose executable key
 /// is `pro_be`. The library of `aux`, a crate no list names, holds a plain function at
-/// `m::t` with a violation that the case's own function lacks.
+/// `m::t` with the violation of the helper at that path in `probe`.
 const HARNESS_SOURCES: [(&str, &str); 6] = [
     (
         "crates/k/Cargo.toml",
@@ -2553,7 +2555,7 @@ const HARNESS_SOURCES: [(&str, &str); 6] = [
     ),
     (
         "crates/k/src/lib.rs",
-        "mod own {\n    #[test]\n    fn t() {}\n}\n",
+        "mod own {\n    #[test]\n    fn t() {\n        assert!(library())\n    }\n}\n",
     ),
     ("crates/k/tests/probe.rs", HARNESS_ROOT),
     ("crates/k/tests/pro_be.rs", HYPHENATED_ROOT),
@@ -2571,35 +2573,117 @@ fn harnessed(tests: &[&str], controls: &[String]) -> Vec<(String, String)> {
     of_record(&judged_in(&HARNESS_SOURCES, &inventory, &records), "a")
 }
 
-/// The text of a control on a case of a target that runs its own harness is the function of
-/// the case's own path in that target's root. A control whose violation the case's function
-/// holds is admitted. A control whose violation that function lacks is refused, though the
-/// library of another crate holds a plain function of the same path with the violation: no
-/// crate is searched for the text.
+/// A control on a case of a target that runs its own harness is refused: the case runs the
+/// function that its table's entry names, and no reader binds a case to that function, so no
+/// function of the case's name answers for it. The case `m::t` runs `quiet`, which holds no
+/// violation, while a helper at `m::t` of the same target and a plain function at `m::t` of
+/// another crate both hold the text the control asks for. A control on a case whose function
+/// holds its violation is refused with the same words. The cases are admitted where no
+/// control stands on them, and a control on a test of the holder's library is judged in that
+/// library.
 #[test]
-fn a_control_on_a_case_of_a_custom_harness_target_is_read_from_that_target_s_own_root() {
-    let wide = control("m::t", "assert!(wide())");
-    let text = "'assert!(wide())' is absent from the attributes and body of m::t";
-    let expected = [("missing-violation".to_owned(), text.to_owned())];
-    assert_eq!(harnessed(&["m::t"], &[wide]), expected);
+fn a_control_on_a_case_of_a_custom_harness_target_is_refused_for_want_of_its_function() {
+    let unbound = |test: &str| {
+        let reason = format!(
+            "control {test} is on a case of a target that runs its own harness, and no reader \
+             binds a case to the function that runs it"
+        );
+        vec![("missing-violation".to_owned(), reason)]
+    };
+    let helper = control("m::t", "assert!(wide())");
+    assert_eq!(harnessed(&["m::t"], &[helper]), unbound("m::t"));
     let own = control("held::runs", "assert!(probe())");
-    assert_eq!(harnessed(&["m::t", "held::runs"], &[own]), []);
+    assert_eq!(harnessed(&["held::runs"], &[own]), unbound("held::runs"));
+    assert_eq!(harnessed(&["m::t", "held::runs"], &[]), []);
+    let library = control("own::t", "assert!(library())");
+    assert_eq!(harnessed(&["own::t", "m::t"], &[library]), []);
 }
 
 /// A test table with `harness = false` is its target's by the executable key, the table's
 /// name with `_` for each `-`, as the rooting finds the table. The cited case of the target
 /// `pro_be`, whose table the manifest names `pro-be`, is asked of the table of cases in its
-/// root and admitted with its control, and a name that table lacks is refused as a case of
-/// it. A comparison by the manifest's spelling would read the target as a libtest target and
-/// ask a test function of a case string.
+/// root and admitted, and a name that table lacks is refused as a case of it. A comparison
+/// by the manifest's spelling would read the target as a libtest target and ask a test
+/// function of a case string.
 #[test]
 fn a_custom_harness_table_whose_name_holds_a_hyphen_is_its_target_s_by_the_executable_key() {
-    let own = control("held::keeps", "assert!(probe())");
-    assert_eq!(harnessed(&["held::keeps"], &[own]), []);
+    assert_eq!(harnessed(&["held::keeps"], &[]), []);
     let absent = "held::absent is listed for the target pro_be of crate k, and the table of \
                   cases in its root holds no such case";
     let expected = [("nonexistent-test".to_owned(), absent.to_owned())];
     assert_eq!(harnessed(&["held::absent"], &[]), expected);
+}
+
+/// The inventory of the case on a table of cases behind a gate: the holder's crate `k` lists
+/// one case for each of four targets that run their own harness.
+const TABLES: &str = r#"{"baseline": "b1", "loom": {}, "qualified": {}, "ordinary": {
+  "k": {"required": {"k": {"catalog": "workspace", "tests": ["own::t"]},
+                     "gated": {"tests": ["g::runs"]},
+                     "attributed": {"tests": ["a::runs"]},
+                     "placed": {"tests": ["p::runs", "p::absent"]},
+                     "unweighed": {"tests": ["u::runs"]}},
+        "ignored": {}}}}"#;
+
+/// The root of a target of [`TABLES`]: a table of the one case `case` inside the module
+/// `cases` under the attribute `gate`.
+fn tabled(gate: &str, case: &str) -> String {
+    format!(
+        "{gate}\nmod cases {{\n    pub(super) const CASES: [(&str, fn()); 1] = \
+         [(\"{case}\", runs)];\n    fn runs() {{}}\n}}\nfn main() {{}}\n"
+    )
+}
+
+/// A table of cases counts where the lane's build compiles it. A table inside a module that
+/// no build compiles gives no case, and neither does a table whose own item carries an
+/// attribute, which no reader weighs: a cited case of either is refused with the target, the
+/// crate and the reason, since a case of a table that stands in no build is one that nothing
+/// runs. A table inside a module under a gate that the lane's build holds gives its cases,
+/// and a name it lacks is refused as a case of it. A module around the table under a
+/// condition the build's tables give no answer for ends the judgment with the root's path.
+#[test]
+fn a_table_of_cases_counts_where_the_lane_s_build_compiles_it() {
+    let manifest: String = ["gated", "attributed", "placed", "unweighed"]
+        .iter()
+        .map(|name| format!("\n[[test]]\nname = \"{name}\"\nharness = false\n"))
+        .collect();
+    let manifest = format!("[package]\nname = \"k\"\n{manifest}");
+    let gated = tabled("#[cfg(any())]", "g::runs");
+    let attributed = "#[cfg(any())]\nconst CASES: [(&str, fn()); 1] = [(\"a::runs\", runs)];\n\
+                      fn runs() {}\nfn main() {}\n";
+    let linux = "#[cfg(all(target_os = \"linux\", target_pointer_width = \"64\"))]";
+    let placed = tabled(linux, "p::runs");
+    let unweighed = tabled("#[cfg(feature = \"extra\")]", "u::runs");
+    let sources = [
+        ("crates/k/Cargo.toml", manifest.as_str()),
+        (
+            "crates/k/src/lib.rs",
+            "mod own {\n    #[test]\n    fn t() {}\n}\n",
+        ),
+        ("crates/k/tests/gated.rs", gated.as_str()),
+        ("crates/k/tests/attributed.rs", attributed),
+        ("crates/k/tests/placed.rs", placed.as_str()),
+        ("crates/k/tests/unweighed.rs", unweighed.as_str()),
+    ];
+    let inventory = json::parse(TABLES).unwrap();
+    let judged = |test: &str| {
+        let found = judging(&sources, &inventory, &[cites("a", &[test], &[])]);
+        found.map(|found| of_record(&found, "a"))
+    };
+    let refused = |test: &str, target: &str, reason: &str| {
+        let listed = format!("{test} is listed for the target {target} of crate k, and ");
+        Ok(vec![("nonexistent-test".to_owned(), listed + reason)])
+    };
+    let left = "its root declares its table `const CASES` in a module that the build leaves out";
+    assert_eq!(judged("g::runs"), refused("g::runs", "gated", left));
+    let own = "its root declares its table `const CASES` behind an attribute of its own, \
+               which the reader does not weigh";
+    assert_eq!(judged("a::runs"), refused("a::runs", "attributed", own));
+    assert_eq!(judged("p::runs"), Ok(Vec::new()));
+    let absent = "the table of cases in its root holds no such case";
+    assert_eq!(judged("p::absent"), refused("p::absent", "placed", absent));
+    let fault = judged("u::runs").unwrap_err();
+    let words = fault.to_string();
+    assert!(words.contains("crates/k/tests/unweighed.rs"), "{words}");
 }
 
 /// The inventory of the case on the gates of a module on the way: the holder `k` lists a

@@ -10,7 +10,7 @@ use std::rc::Rc;
 use crate::ownership::PathError;
 use unicode_normalization::is_nfc;
 
-use super::cases::table_cases;
+use super::cases::{table_cases, table_place};
 use super::declarations::{inline_spans, nested};
 use super::items::{
     Functions, attributes, coded_spans, direct_items, header_behind, identifier, placed_functions,
@@ -280,24 +280,49 @@ impl<'a> Reader<'a> {
     }
 
     /// `cases_from` returns the names of the cases that the root `start` names for
-    /// `crate_name` declares in its table of cases, as [`table_cases`] reads it: the cases of
-    /// a target that runs its own harness. The root is read as a placed test's source, with
-    /// its sibling includes. The inner `Err` says why the root gives no case: no root file
-    /// stands there, or its table is in a form the reader does not read.
+    /// `crate_name` declares in its table of cases, as [`table_cases`] reads it, for the one
+    /// build named `build`, for which `gate` answers: the cases of a target that runs its own
+    /// harness. The root is read as a placed test's source, with its sibling includes. The
+    /// table counts where the build compiles it: the reader follows the inline modules that
+    /// enclose the table from the root, by [`table_place`], and weighs each one's attributes
+    /// with `gate`, as a lookup from one root weighs the way to a function. The inner `Err`
+    /// says why the root gives the build no case: no root file stands there, the table stands
+    /// in a module that the build leaves out, or the table is in a form the reader does not
+    /// read.
     ///
     /// # Errors
     ///
-    /// The errors of [`Self::control_text_from`] for the root's read.
+    /// The errors of [`Self::control_text_in`] for the root's read and for the walk to the
+    /// table's module, among them `InvalidData` with the root's path for a module on the way
+    /// whose attributes the gate has no meaning for.
     pub fn cases_from(
         &mut self,
         crate_name: &OsStr,
         start: Start<'_>,
+        build: &str,
+        gate: &mut Gate<'_>,
     ) -> Result<Result<Vec<String>, String>, PathError> {
         // An id with no module path reaches the root's own scope.
-        let scopes = self.rooted("case", crate_name, start, "", &mut constant_gate)?;
+        let scopes = self.rooted("case", crate_name, start, build, gate)?;
+        let [root] = &scopes[..] else {
+            return Ok(Err(
+                "has no root file to read a table of cases from".to_owned()
+            ));
+        };
+        let place = match table_place(&root.text) {
+            Ok(place) if place.is_empty() => return Ok(table_cases(&root.text)),
+            Ok(place) => place,
+            Err(unread) => return Ok(Err(unread)),
+        };
+        // The table's own module is the scope that the path of its enclosing modules reaches.
+        let table = format!("{}::CASES", place.join("::"));
+        let scopes = self.rooted(&table, crate_name, start, build, gate)?;
         Ok(match &scopes[..] {
-            [root] => table_cases(&root.text),
-            _ => Err("has no root file to read a table of cases from".to_owned()),
+            [module] => table_cases(&module.text),
+            [] => Err(
+                "declares its table `const CASES` in a module that the build leaves out".to_owned(),
+            ),
+            _ => Err("declares the module of its table `const CASES` more than once".to_owned()),
         })
     }
 

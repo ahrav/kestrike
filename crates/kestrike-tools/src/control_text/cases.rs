@@ -8,11 +8,23 @@ use std::sync::LazyLock;
 
 use regex::Regex;
 
-use crate::classes::{SPACE, compiled};
+use crate::classes::{SPACE, WORD, compiled};
 use crate::rust_text::code;
+
+use super::declarations::module_braces;
+use super::generated::attributed;
+use super::items::listed_name;
 
 /// The head of the table's declaration in masked code, through its name.
 static TABLE: LazyLock<Regex> = LazyLock::new(|| compiled(&format!(r"\bconst{SPACE}+CASES\b")));
+
+/// A visibility that ends a text of masked code: the one ahead of the table's `const`.
+static VISIBLE: LazyLock<Regex> =
+    LazyLock::new(|| compiled(&format!(r"\bpub(?:\([^)]*\))?{SPACE}*\z")));
+
+/// The name that ends a text of masked code, with the `r#` of a raw identifier: the name of
+/// an inline module ahead of the brace that opens it.
+static NAMED: LazyLock<Regex> = LazyLock::new(|| compiled(&format!(r"((?:r#)?{WORD}+){SPACE}*\z")));
 
 /// A string literal that is the whole of a text: group 1 holds the marks of a raw literal, group
 /// 2 the literal's text and group 3 the marks behind its closing quote.
@@ -88,6 +100,56 @@ fn constant<'t>(text: &'t str, masked: &str, name: &str) -> Option<&'t str> {
     literal(text[first.end()..end].trim())
 }
 
+/// `table_place` returns where the one table `const CASES` of `text` stands: the names of the
+/// inline modules that enclose it, outermost first and as libtest lists them, and none for a
+/// table at the text's outer depth. A reader follows those modules from the root for one
+/// build and weighs each one's gate, so a table in a module that the build leaves out gives
+/// that build no case.
+///
+/// # Errors
+///
+/// A sentence that says what the reader does not read: a text with no table or with two, a
+/// table inside a function's body, a macro's input or another group that is no inline
+/// module, a module whose name no listing spells, and a table whose own item carries an
+/// attribute, which can take the table out of a build and which no reader weighs.
+pub(crate) fn table_place(text: &str) -> Result<Vec<String>, String> {
+    let masked = code(text);
+    let mut tables = TABLE.find_iter(&masked);
+    let (Some(table), None) = (tables.next(), tables.next()) else {
+        return Err("declares no one table `const CASES`".to_owned());
+    };
+    let ahead = &masked[..table.start()];
+    let item = VISIBLE.find(ahead).map_or(ahead.len(), |seen| seen.start());
+    if attributed(&masked[..item]) {
+        let words = "declares its table `const CASES` behind an attribute of its own, which \
+                     the reader does not weigh";
+        return Err(words.to_owned());
+    }
+    let braces = module_braces(&masked);
+    let mut open = Vec::new();
+    for (at, byte) in ahead.bytes().enumerate() {
+        match byte {
+            b'{' => open.push(braces.binary_search(&at).is_ok().then_some(at)),
+            b'(' | b'[' => open.push(None),
+            b'}' | b')' | b']' => {
+                open.pop();
+            }
+            _ => {}
+        }
+    }
+    let unread = || "declares its table `const CASES` inside a group that is no inline module";
+    let mut names = Vec::new();
+    for brace in open {
+        let brace = brace.ok_or_else(unread)?;
+        let named = NAMED
+            .captures(&masked[..brace])
+            .and_then(|found| found.get(1));
+        let name = named.and_then(|named| listed_name(&text[named.range()]));
+        names.push(name.ok_or_else(unread)?);
+    }
+    Ok(names)
+}
+
 /// `table_cases` returns the names of the cases of the one table `const CASES` that `text`
 /// declares, the root of a target that runs its own harness, in the table's order. The table
 /// is an array whose entries are tuples, and a case's name is its tuple's first part: a string
@@ -160,7 +222,7 @@ pub(crate) fn table_cases(text: &str) -> Result<Vec<String>, String> {
 
 #[cfg(test)]
 mod tests {
-    use super::table_cases;
+    use super::{table_cases, table_place};
 
     const TABLE: &str = concat!(
         "mod cases {\n",
@@ -222,5 +284,35 @@ mod tests {
         }
         assert_eq!(table_cases(&table("")), Ok(Vec::new()));
         assert_eq!(table_cases(&table("(\"a::b\", f),")).unwrap(), ["a::b"]);
+    }
+
+    /// The table's place is the chain of inline modules around it, by the names libtest
+    /// lists, and none for a table at the text's outer depth: the way a reader follows from
+    /// the root to weigh each module's gate. A table whose own item carries an attribute,
+    /// beside or above its visibility, and a table inside a function's body or a macro's
+    /// input have no place the reader takes.
+    #[test]
+    fn the_table_s_place_is_the_chain_of_inline_modules_around_it() {
+        assert_eq!(table_place(TABLE), Ok(vec!["cases".to_owned()]));
+        assert_eq!(
+            table_place("const CASES: [Case; 0] = [];\n"),
+            Ok(Vec::new())
+        );
+        let nested = concat!(
+            "mod before {}\n#[cfg(test)]\nmod outer {\n    fn f() {}\n    pub mod r#type {\n",
+            "        /// The cases.\n        pub(crate) const CASES: [Case; 0] = [];\n    }\n}\n",
+        );
+        let expected = vec!["outer".to_owned(), "r#type".to_owned()];
+        assert_eq!(table_place(nested), Ok(expected));
+        for text in [
+            "#[cfg(any())]\nconst CASES: [Case; 0] = [];\n",
+            "#[cfg(any())] pub(crate) const CASES: [Case; 0] = [];\n",
+            "mod m {\n    #[cfg(all(\n        any()\n    ))]\n    pub const CASES: [Case; 0] = [];\n}\n",
+            "fn f() {\n    const CASES: [Case; 0] = [];\n}\n",
+            "keep! {\n    const CASES: [Case; 0] = [];\n}\n",
+            "",
+        ] {
+            assert!(table_place(text).is_err(), "{text}");
+        }
     }
 }

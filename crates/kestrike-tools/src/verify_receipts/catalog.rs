@@ -216,7 +216,7 @@ pub(super) struct Catalog<'a> {
     tests: HashMap<Item, bool>,
     rooted: HashMap<(String, String), Rooting>,
     harnesses: HashMap<String, BTreeSet<String>>,
-    cases: HashMap<(String, Origin), Result<Vec<String>, String>>,
+    cases: HashMap<(String, Origin, Builds), Result<Vec<String>, String>>,
     /// The package the `kani` checker's declaration names, read once.
     package: Option<Option<Text>>,
     reader: Reader<'a>,
@@ -530,23 +530,46 @@ impl<'a> Catalog<'a> {
     /// `case_problem` returns why `test` names no case of the target of `krate` whose root
     /// `origin` names, a target that runs its own harness, or `None` where the table of cases
     /// in that root holds the case: the entry itself, and not the same spelling elsewhere in
-    /// the source. The table is read once a root.
+    /// the source. The table is read for each build of `builds`, once a root: a build counts
+    /// where it compiles the table with every module that encloses it, and a case of one such
+    /// build is a case, as a test that one build holds is a test.
     ///
     /// # Errors
     ///
-    /// The fault of the root's read.
+    /// The fault of the root's read. Where no build gives a table, the first build's fault:
+    /// among them a module around the table under a condition the build's tables give no
+    /// answer for, with the file's path.
     fn case_problem(
         &mut self,
         test: &Text,
         krate: &Text,
         origin: Origin,
+        builds: Builds,
     ) -> Result<Option<Text>, Fault> {
         let (Some(name), Some(krate)) = (test.to_str(), krate.to_str()) else {
             return Ok(Some(Text::from("its name names no case")));
         };
-        let key = (krate.to_owned(), origin);
+        let key = (krate.to_owned(), origin, builds);
         if !self.cases.contains_key(&key) {
-            let found = self.reader.cases_from(OsStr::new(krate), key.1.start())?;
+            let mut found: Option<Vec<String>> = None;
+            let (mut unread, mut refused) = (None, None);
+            for build in builds.each() {
+                let gate = &mut |attributes: &str| build.compiles(attributes);
+                let start = key.1.start();
+                match self
+                    .reader
+                    .cases_from(OsStr::new(krate), start, build.name(), gate)
+                {
+                    Ok(Ok(cases)) => found.get_or_insert_default().extend(cases),
+                    Ok(Err(problem)) => unread = unread.or(Some(problem)),
+                    Err(error) => refused = refused.or(Some(error)),
+                }
+            }
+            let found = match (found, refused, unread) {
+                (Some(cases), ..) => Ok(cases),
+                (None, Some(error), _) => return Err(error.into()),
+                (None, None, unread) => Err(unread.unwrap_or_default()),
+            };
             self.cases.insert(key.clone(), found);
         }
         Ok(match &self.cases[&key] {
@@ -955,7 +978,7 @@ impl Catalog<'_> {
             Read::From(origin) => Some(origin),
             Read::Nothing => None,
             Read::Cases(origin) => {
-                let problem = self.case_problem(test, place.krate, origin)?;
+                let problem = self.case_problem(test, place.krate, origin, builds)?;
                 let listed = text!(listed(), " of crate ", place.krate);
                 return Ok(problem.map(|words| text!(listed, ", and ", words)));
             }
@@ -1004,9 +1027,10 @@ impl Catalog<'_> {
     /// that another crate lists or that the entry of its lane places, the function a holder
     /// resolves for a holder's test, from the one root of the holder's target, the library
     /// among them, the function in the library file of the crate a lane
-    /// that runs one crate's library names, for a record of such a lane, and the function of
-    /// the case's own path in the root of a target that runs its own harness, for a cited case
-    /// of that target. For a case of the `kani` checker it is the function of that path in the
+    /// that runs one crate's library names, for a record of such a lane, and the empty text
+    /// for a cited case of a target that runs its own harness: the case runs the function its
+    /// table's entry names, which no reader binds to the case, so no function of the case's
+    /// name answers for it. For a case of the `kani` checker it is the function of that path in the
     /// library of the package the checker's declaration names, and the empty text where the
     /// declaration names none or the package's manifest roots no library the reader takes;
     /// for a case of every other checker with no runner it is the empty text, which holds no
@@ -1060,12 +1084,25 @@ impl Catalog<'_> {
             Resolved::Shared(..) => return Ok(None),
         };
         Ok(match self.origin(place, holder)? {
-            Read::From(origin) | Read::Cases(origin) => {
-                Some(self.item_text(test, place.krate, origin, builds)?)
-            }
-            Read::Nothing => Some(Text::default()),
+            Read::From(origin) => Some(self.item_text(test, place.krate, origin, builds)?),
+            Read::Nothing | Read::Cases(_) => Some(Text::default()),
             Read::Refused(_) => None,
         })
+    }
+
+    /// Whether `resolved` places a test in a target that runs its own harness, whose cited
+    /// ids are case strings of the table of cases in its root.
+    ///
+    /// # Errors
+    ///
+    /// The faults of [`Self::origin`] for the place.
+    fn runs_cases(&mut self, resolved: &Resolved<'_>) -> Result<bool, Fault> {
+        let (place, holder) = match resolved {
+            Resolved::Holder(place) => (*place, true),
+            Resolved::Target(place) | Resolved::Lane(place) => (*place, false),
+            _ => return Ok(false),
+        };
+        Ok(matches!(self.origin(place, holder)?, Read::Cases(_)))
     }
 
     fn record(
@@ -1173,6 +1210,16 @@ impl Catalog<'_> {
                     holds(&self.flags(&test, word)?, written)?
                 } else {
                     let resolved = required.resolved(&test, job);
+                    // A case of a target that runs its own harness runs the function its
+                    // table's entry names, which no reader binds to the case: a control on it
+                    // has no source to be judged against.
+                    if self.runner_text(&test, word)?.is_none() && self.runs_cases(&resolved)? {
+                        let unbound = " is on a case of a target that runs its own harness, \
+                                       and no reader binds a case to the function that runs it";
+                        let reason = text!("control ", test, unbound);
+                        refusals.push(refusal("missing-violation", named(), reason));
+                        continue;
+                    }
                     // A citation that two targets share, or whose target has no root to read, is
                     // refused above and has no text.
                     let Some(text) = self.resolved_text(&test, word, resolved, builds)? else {
