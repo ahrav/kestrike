@@ -2320,6 +2320,29 @@ fn a_peer_without_a_next_hop_fails_the_start_at_its_stations() {
 /// The exit deadline of the child that runs the native binding's case, from its spawn; the wait ahead of the spawn and the kill and reap behind a passed deadline come on top.
 const CHILD: Duration = Duration::from_secs(120);
 
+/// A fresh state directory of this user's own, mode 0700, for the native
+/// binding's case, as an entry of the crate's checked scratch base.
+fn native_state() -> PathBuf {
+    let base = crate::bind::fixture::temp_base();
+    crate::scratch::own_dir(&base, "bringup-native", 0o700)
+}
+
+/// The native binding's state directory grants group and others nothing
+/// and is an entry of the checked scratch base, so no other user can
+/// rename it, or a directory on the path to it, under the case that takes
+/// its lock.
+#[test]
+fn the_native_binding_s_state_directory_is_an_entry_of_the_checked_scratch_base() {
+    use std::os::unix::fs::MetadataExt;
+    let state = native_state();
+    let base = crate::bind::fixture::temp_base();
+    let mode = std::fs::metadata(&state).map(|entry| entry.mode());
+    let _ = std::fs::remove_dir_all(&state);
+    assert_eq!(state.parent(), Some(base.as_path()), "the case's base");
+    let mode = mode.expect("the state directory reads");
+    assert_eq!(mode & 0o077, 0, "the state directory: {mode:o}");
+}
+
 /// The process's own binding through the public entry, in a child process,
 /// since a spent latch lasts for the life of its process. An inventory that
 /// is not this host's is refused ahead of everything and reserves nothing.
@@ -2336,7 +2359,7 @@ fn the_native_binding_refuses_a_stale_inventory_and_a_second_start_with_nothing_
         "the_native_binding_refuses_a_stale_inventory_and_a_second_start_with_nothing_acquired",
     );
     crate::exact_child::run(id, CHILD, || {
-        let state = crate::scratch::own_dir(&std::env::temp_dir(), "bringup-native", 0o700);
+        let state = native_state();
         let lock = crate::bind::OwnerLock::acquire(&state).unwrap();
         let start = |config: &DataplaneConfig<'_>, inventory: &Mappings| {
             let platform = TestPlatform::heap(4096);
