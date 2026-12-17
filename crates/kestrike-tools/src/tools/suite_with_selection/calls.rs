@@ -9,7 +9,7 @@
 //! to a row's selection. [`runner`] writes the word under which Cargo starts a test program through the
 //! runner's entry of this tool.
 
-use std::ffi::{OsStr, OsString};
+use std::ffi::OsString;
 use std::process::Command;
 
 use super::NAME;
@@ -24,16 +24,19 @@ const TOOLS: &str = "kestrike-tools";
 /// The two selections of the build step and of each listing, in the order of their calls.
 const SELECTIONS: [&[&str]; 2] = [&["-p", TOOLS], &["--workspace", "--exclude", TOOLS]];
 
-/// The members whose library sets `doctest = false`, by package. `cargo test --doc` runs a library's doc
-/// tests whatever that field says, so the last stream's `--doc` call excludes each of them by name and
-/// then runs the doc tests that `cargo test` runs with no target word. A member that sets the field and
-/// stands in no `--exclude` of that call gets a summary under a target that no listing holds, and the
-/// judge refuses the run.
-const NO_DOC_TESTS: [&str; 2] = ["no-python", "unit-test-attribute"];
-
 /// The streams in the table's order: each row's name, which names its files in the work directory, and
 /// the words of its `cargo test` calls, which run one after the other. A package that no row names
 /// runs in the last row, which selects by exclusion.
+///
+/// The last row's `--doc` call excludes by name each member whose library sets `doctest = false`, here
+/// `no-python` and `unit-test-attribute`: `cargo test --doc` runs a library's doc tests whatever that
+/// field says, and with these excluded the call runs the doc tests that `cargo test` runs with no
+/// target word. The names stand in that call and nowhere else in the tool, so a member that sets the
+/// field takes one `--exclude` with its name there. Until it stands there, the member gets a summary
+/// under a target that no listing holds, and the judge refuses the run. The call selects fewer
+/// packages than the build step's second call, and finds its dependencies built while an excluded
+/// member is not the one member that enables a feature of a package the call still builds; the two
+/// excluded here declare no dependency, so they enable none.
 pub(super) const STREAMS: [(&str, &[&[&str]]); 3] = [
     ("tools", &[&["-p", TOOLS, "--test", "tools"]]),
     (
@@ -49,28 +52,14 @@ pub(super) const STREAMS: [(&str, &[&[&str]]); 3] = [
                 "--exclude",
                 TOOLS,
                 "--exclude",
-                NO_DOC_TESTS[0],
+                "no-python",
                 "--exclude",
-                NO_DOC_TESTS[1],
+                "unit-test-attribute",
                 "--doc",
             ],
         ],
     ),
 ];
-
-/// Whether `word` selects a package in one of Cargo's five spellings, and whether the package's name is
-/// the next word: `-p` and `--package` take it from the next word, where that word starts with no `-`,
-/// and `-pNAME`, `-p=NAME` and `--package=NAME` hold it.
-fn package(word: &OsStr) -> Option<bool> {
-    let bytes = word.as_encoded_bytes();
-    if bytes == b"-p" || bytes == b"--package" {
-        Some(true)
-    } else if bytes.starts_with(b"-p") || bytes.starts_with(b"--package=") {
-        Some(false)
-    } else {
-        None
-    }
-}
 
 /// `text` as a TOML basic string: between quotes, with a quote and a backslash behind a backslash and
 /// each control character as `\uXXXX`.
@@ -109,6 +98,11 @@ pub(super) struct Words<'a> {
 }
 
 impl<'a> Words<'a> {
+    /// Cuts `arguments` and sets apart the words ahead of the cut that select a package in one of
+    /// Cargo's five spellings: `-p` and `--package` with the next word as the name, where that word
+    /// starts with no `-`, and `-pNAME`, `-p=NAME` and `--package=NAME`, which hold it. A `p` behind
+    /// other short flags in one word, as in `-vp NAME`, is none of the five and stays a word of every
+    /// call.
     pub(super) fn of(arguments: &'a [OsString]) -> Self {
         let cut = arguments
             .iter()
@@ -118,15 +112,14 @@ impl<'a> Words<'a> {
         let mut unpackaged = Vec::new();
         let mut words = ahead.iter();
         while let Some(word) = words.next() {
-            match package(word) {
-                Some(true) => {
-                    let named = |next: &OsString| !next.as_encoded_bytes().starts_with(b"-");
-                    if words.as_slice().first().is_some_and(named) {
-                        words.next();
-                    }
+            let bytes = word.as_encoded_bytes();
+            if bytes == b"-p" || bytes == b"--package" {
+                let named = |next: &OsString| !next.as_encoded_bytes().starts_with(b"-");
+                if words.as_slice().first().is_some_and(named) {
+                    words.next();
                 }
-                Some(false) => {}
-                None => unpackaged.push(word),
+            } else if !(bytes.starts_with(b"-p") || bytes.starts_with(b"--package=")) {
+                unpackaged.push(word);
             }
         }
         Self {
