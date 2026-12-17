@@ -968,7 +968,19 @@ impl Scenario {
                 };
                 vec![returns, bump]
             }
-            Self::Reenroll | Self::SlotMoved => vec![crash(vec![0], Trigger::When(booted))],
+            Self::Reenroll => {
+                let mut script = vec![crash(vec![0], Trigger::When(super::unattached::loss_due))];
+                if let Some(member) = super::unattached::cut() {
+                    script.push(Episode {
+                        trigger: Trigger::When(super::unattached::cut_due),
+                        scope: vec![member],
+                        action: Action::Partition,
+                        heal: Some(PAUSE_ROUNDS),
+                    });
+                }
+                script
+            }
+            Self::SlotMoved => vec![crash(vec![0], Trigger::When(booted))],
             Self::StandbyLoss => vec![crash(vec![5], Trigger::When(booted))],
             Self::StandbySilent => vec![Episode {
                 trigger: Trigger::When(|fleet| booted(fleet) && fleet.recon.silent_live),
@@ -5110,6 +5122,7 @@ impl<'c> Fleet<'c> {
                 && !self.fresh_first()
                 && fresh.is_empty()
                 && !self.double_win_due()
+                && !self.unattached_open()
             {
                 // The GETs in flight settle first. A tenure whose exit waited for its GET is torn down in the turn
                 // below, and a rerun queued meanwhile takes its turn at the top of the loop.
