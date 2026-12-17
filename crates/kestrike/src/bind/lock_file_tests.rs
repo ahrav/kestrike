@@ -4,14 +4,16 @@
 //!   a lock file whose owner is another user than the opened directory's, and sets the mode of a lock file it
 //!   holds to `0o600` where it reads another, so a lock file a wider mode was left on is taken and tightened.
 //!
-//! Each case reads what `acquire` did into values, removes its scratch directory, and asserts afterwards.
+//! Each case reads what `acquire` did into values, removes its scratch directory, and asserts afterwards. Each is
+//! a live member of the fixtures' count for as long as it runs, so no case of this process spawns a child
+//! meanwhile: a child holds the open lock file, and with it the lock, from its fork to its `exec`.
 
 use std::fs;
 use std::io;
 use std::os::unix::fs::{MetadataExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 
-use super::fixture::{euid, temp_base};
+use super::fixture::{Live, euid, temp_base};
 use super::lock::{LockOwnerRefusal, OwnerLock};
 
 fn scratch(name: &str) -> PathBuf {
@@ -27,6 +29,7 @@ fn mode(dir: &Path) -> u32 {
 #[test]
 fn a_new_lock_file_reads_mode_0600() {
     let dir = scratch("new");
+    let _live = Live::enter();
     let first = OwnerLock::acquire(&dir).map(drop).map(|()| mode(&dir));
     let second = OwnerLock::acquire(&dir).map(drop).map(|()| mode(&dir));
     let _ = fs::remove_dir_all(&dir);
@@ -41,6 +44,7 @@ fn a_new_lock_file_reads_mode_0600() {
 #[test]
 fn a_lock_file_of_another_owner_is_refused_with_its_own_error() {
     let dir = scratch("owner");
+    let _live = Live::enter();
     drop(OwnerLock::acquire(&dir).unwrap());
     let own = euid();
     let other = own.wrapping_add(1);
@@ -75,6 +79,7 @@ fn a_lock_file_of_another_owner_is_refused_with_its_own_error() {
 #[test]
 fn a_lock_file_left_at_a_wider_mode_is_taken_and_tightened() {
     let dir = scratch("wider");
+    let _live = Live::enter();
     let entry = dir.join("bind.lock");
     let taken: Vec<_> = [0o644, 0o666]
         .into_iter()
