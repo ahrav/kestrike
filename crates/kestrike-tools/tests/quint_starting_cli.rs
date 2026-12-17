@@ -7,56 +7,52 @@
 //! family does.
 
 use std::fs;
-use std::os::unix::process::CommandExt;
 use std::process::Stdio;
 use std::time::Duration;
 
 use kestrike_tools::json::{self, Object, Value};
 use kestrike_tools::python::hexdigest;
 
-use crate::quint_check::{Outcome, ended, scratch, tool, tree};
-use crate::restart::{bounded, waitable};
+use crate::quint_check::{Outcome, ended, scratch, start, tool, tree};
+use crate::quint_family_cli::member;
+use crate::restart::{bounded, executable};
 
 /// The Quint stand-in that ends each command at once with an empty log, after it writes its arguments to
-/// `argv` beside itself.
-const SILENT: &str = "#!/bin/sh\n[ \"$1\" != --version ] || exec echo 0.33.0\necho \"$@\" > \"${0%/*}/argv\"\nexit 0\n";
+/// `argv` beside itself, each followed by a NUL byte.
+const SILENT: &str = "#!/bin/sh\n[ \"$1\" != --version ] || exec echo 0.33.0\nprintf '%s\\0' \"$@\" > \"${0%/*}/argv\"\nexit 0\n";
 /// The Quint stand-in whose every command fails.
 const FAILS: &str = "#!/bin/sh\n[ \"$1\" != --version ] || exec echo 0.33.0\nexit 1\n";
+/// The Git stand-in that answers the two reads of the tool's heading, the head's revision and the changed
+/// files, and fails every other command, so no run here reads the checkout through the host's Git.
+const GIT: &str =
+    "#!/bin/sh\ncase \"$3\" in\nshow-ref) printf '%040d\\n' 1;;\nstatus) ;;\n*) exit 9;;\nesac\n";
 
 /// What one run of `case` over the stand-in `quint` left, and the arguments the stand-in's last command
 /// took, if it wrote them.
-fn run(quint: &str, case: &str) -> (Outcome, Option<String>) {
-    waitable().unwrap_or_else(|reason| panic!("the run is not started: {reason}"));
+fn run(quint: &str, case: &str) -> (Outcome, Option<Vec<String>>) {
     let dir = scratch(quint);
-    let mut searched = dir.0.join("bin").into_os_string();
-    searched.push(":");
-    searched.push(std::env::var_os("PATH").unwrap_or_default());
+    executable(&dir.0.join("bin/git"), GIT);
     let mut command = tool(&tree());
     command
-        .arg("--quint")
-        .arg(dir.0.join("quint"))
-        .args(["--workers", "1", "--case", case, "--output"])
-        .arg(dir.0.join("out"))
-        .current_dir(&dir.0)
-        .env("PATH", searched)
         .env("LC_ALL", "C.UTF-8")
         .env_remove("GITHUB_RUN_ID")
         .env_remove("GITHUB_RUN_ATTEMPT")
-        .env_remove("QUINT_HOST_RUN")
-        .process_group(0)
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped());
-    let child = command.spawn().expect("the run starts");
-    let outcome = ended(child, &dir.0);
+        .env_remove("QUINT_HOST_RUN");
+    let outcome = ended(start(command, &dir.0, "1", case), &dir.0);
     let argv = fs::read_to_string(dir.0.join("argv")).ok();
-    (outcome, argv)
+    (outcome, argv.as_deref().map(arguments))
 }
 
-fn member<'a>(object: &'a Object, key: &str) -> &'a Value {
-    object
-        .get(key)
-        .unwrap_or_else(|| panic!("the record holds {key}"))
+/// The arguments of one recorded command: each ends in a NUL byte, so an argument keeps its spaces and two
+/// arguments never read as one.
+fn arguments(recorded: &str) -> Vec<String> {
+    recorded.split_terminator('\0').map(str::to_owned).collect()
+}
+
+/// The argument behind `flag`, where `flag` is an argument of its own.
+fn behind<'a>(words: &'a [String], flag: &str) -> Option<&'a str> {
+    let at = words.iter().position(|word| word == flag)?;
+    words.get(at + 1).map(String::as_str)
 }
 
 fn model() -> String {
@@ -77,7 +73,10 @@ fn the_tool_runs_the_family_s_typecheck_case_and_refuses_a_model_that_does_not_t
          verified.\n"
     );
     assert_eq!(run.err, "");
-    assert_eq!(argv.as_deref(), Some("typecheck starting.qnt\n"));
+    assert_eq!(
+        argv.as_deref(),
+        Some(&["typecheck".to_owned(), "starting.qnt".to_owned()][..])
+    );
     assert_eq!(run.files["out/starting-typecheck/starting.qnt"], model());
     let Ok(Value::Object(record)) = json::parse_unique(&run.files["out/results.json"]) else {
         panic!("the record is an object");
@@ -139,16 +138,14 @@ fn a_run_with_an_empty_log_is_refused_for_the_family_s_mutant_witness_safety_and
 #[test]
 fn the_family_s_mutant_checks_one_changed_line_of_the_model_under_its_invariant_and_recipe() {
     let (run, argv) = self::run(SILENT, "starting-mutant-hand-over-after-start");
-    let argv = argv.expect("the stand-in ran");
-    let words: Vec<&str> = argv.split_whitespace().collect();
+    let words = argv.expect("the stand-in ran");
     assert_eq!(words[..4], ["verify", "case.qnt", "--main", "startingCase"]);
-    let behind = |flag: &str| {
-        let at = words.iter().position(|word| *word == flag);
-        at.and_then(|at| words.get(at + 1)).copied()
-    };
-    assert_eq!(behind("--backend"), Some("tlc"));
-    assert_eq!(behind("--invariant"), Some("finalNeverReplacesSuccessor"));
-    assert_eq!(behind("--step"), Some("recipe"));
+    assert_eq!(behind(&words, "--backend"), Some("tlc"));
+    assert_eq!(
+        behind(&words, "--invariant"),
+        Some("finalNeverReplacesSuccessor")
+    );
+    assert_eq!(behind(&words, "--step"), Some("recipe"));
     let tracked = model();
     let checked = &run.files["out/starting-mutant-hand-over-after-start/starting.qnt"];
     let changed: Vec<(&str, &str)> = (tracked.lines().zip(checked.lines()))
@@ -173,11 +170,25 @@ fn the_family_s_mutant_checks_one_changed_line_of_the_model_under_its_invariant_
     );
 
     let (safety, argv) = self::run(SILENT, "starting-safety");
-    let argv = argv.expect("the stand-in ran");
-    let words: Vec<&str> = argv.split_whitespace().collect();
-    let invariant = words.iter().position(|word| *word == "--invariant");
-    assert_eq!(invariant.and_then(|at| words.get(at + 1)), Some(&"safety"));
+    let words = argv.expect("the stand-in ran");
+    assert_eq!(behind(&words, "--invariant"), Some("safety"));
     assert_eq!(safety.files["out/starting-safety/starting.qnt"], tracked);
+}
+
+/// A recorded command whose option and value stand in one argument is not the command with the two apart:
+/// the stand-in's record keeps each argument whole.
+#[test]
+fn a_recorded_command_keeps_an_option_and_its_value_as_the_two_arguments_they_are() {
+    let apart = arguments("verify\0case.qnt\0--main\0startingCase\0");
+    assert_eq!(apart[..4], ["verify", "case.qnt", "--main", "startingCase"]);
+    assert_eq!(behind(&apart, "--main"), Some("startingCase"));
+    let joined = arguments("verify\0case.qnt\0--main startingCase\0--backend\0tlc\0");
+    assert_ne!(
+        joined[..4],
+        ["verify", "case.qnt", "--main", "startingCase"]
+    );
+    assert_eq!(behind(&joined, "--main"), None);
+    assert_eq!(arguments("a b\0\0c\0"), ["a b", "", "c"]);
 }
 
 /// `CASES` records each case's expected outcome in the family's declaration order. An `unreached`
@@ -366,4 +377,106 @@ fn the_tool_lists_each_case_of_the_family_with_the_outcome_its_design_and_the_re
         err,
         "quint-check: error: unknown cases: ['starting-absent']\n"
     );
+}
+
+/// What the family declares for each directed run and each mutant, stated here apart from the family's
+/// tables and written from the tool's own listing, since no other runner recorded this family. A row is the
+/// case's name, then its settings, its trace length and its recipe, then its added text and its
+/// replacements, each as the listing prints the member.
+#[rustfmt::skip]
+const DECLARED: [(&str, &str, &str); 11] = [
+    (
+        "starting-run-kill-restart",
+        r#"{"BOUND":"9"} null ["tick(1)","announce","take","serve","kill","tick(0)","tick(1)","announce","take"]"#,
+        r#""  val runSafety = safety and (turn == 9 implies (witnessRestartBehindKill and st.child == 2 and st.cell == NONE))\n" []"#,
+    ),
+    (
+        "starting-run-kill-restart-reached",
+        r#"{"BOUND":"9"} 10 ["tick(1)","announce","take","serve","kill","tick(0)","tick(1)","announce","take"]"#,
+        r#""  val runWitness = not(turn == 9 and (witnessRestartBehindKill and st.child == 2 and st.cell == NONE))\n" []"#,
+    ),
+    (
+        "starting-run-hand-over-then-start",
+        r#"{"BOUND":"10"} null ["tick(1)","announce","take","leave(false)","handOver(false)","handOver(true)","take","tick(1)","announce","take"]"#,
+        r#""  val runSafety = safety and (turn == 10 implies (st.sup == \"Running\" and st.behind == \"leave\" and st.agent == {inc: 2, phase: \"Starting\"}))\n" []"#,
+    ),
+    (
+        "starting-run-hand-over-then-start-reached",
+        r#"{"BOUND":"10"} 11 ["tick(1)","announce","take","leave(false)","handOver(false)","handOver(true)","take","tick(1)","announce","take"]"#,
+        r#""  val runWitness = not(turn == 10 and (st.sup == \"Running\" and st.behind == \"leave\" and st.agent == {inc: 2, phase: \"Starting\"}))\n" []"#,
+    ),
+    (
+        "starting-run-abandoned-hand-over",
+        r#"{"BOUND":"8"} null ["tick(1)","announce","leave(false)","tick(1)","handOver(false)","handOver(false)","tick(0)","announce"]"#,
+        r#""  val runSafety = safety and (turn == 8 implies (witnessUntakenReplaced and st.cell == {inc: 2, phase: \"Starting\"} and not(st.replaced)))\n" []"#,
+    ),
+    (
+        "starting-run-abandoned-hand-over-reached",
+        r#"{"BOUND":"8"} 9 ["tick(1)","announce","leave(false)","tick(1)","handOver(false)","handOver(false)","tick(0)","announce"]"#,
+        r#""  val runWitness = not(turn == 8 and (witnessUntakenReplaced and st.cell == {inc: 2, phase: \"Starting\"} and not(st.replaced)))\n" []"#,
+    ),
+    (
+        "starting-mutant-hand-over-after-start",
+        r#"{"BOUND":"6"} null ["tick(1)","announce","leave(false)","tick(1)","announce","handOver(true)"]"#,
+        r#""" [["val due = st.sup == \"Idle\" or (st.sup == \"Backoff\" and now >= st.until)","val due = st.sup == \"Idle\" or ((st.sup == \"Backoff\" or st.sup == \"HandingOver\") and now >= st.until)"]]"#,
+    ),
+    (
+        "starting-mutant-final-status-taken-late",
+        r#"{"BOUND":"8"} null ["tick(1)","announce","leave(false)","tick(1)","announce","take","handOver(true)","take"]"#,
+        r#""" [["val due = st.sup == \"Idle\" or (st.sup == \"Backoff\" and now >= st.until)","val due = st.sup == \"Idle\" or ((st.sup == \"Backoff\" or st.sup == \"HandingOver\") and now >= st.until)"]]"#,
+    ),
+    (
+        "starting-mutant-start-over-a-running-incarnation",
+        r#"{"BOUND":"2"} null ["tick(1)","tick(1)"]"#,
+        r#""" [["val due = st.sup == \"Idle\" or (st.sup == \"Backoff\" and now >= st.until)","val due = st.sup == \"Idle\" or st.sup == \"Running\" or (st.sup == \"Backoff\" and now >= st.until)"]]"#,
+    ),
+    (
+        "starting-mutant-serve-before-starting",
+        r#"{"BOUND":"2"} null ["tick(1)","serve"]"#,
+        r#""" [["action serve = all {counted, alive, st.announced,","action serve = all {counted, alive,"]]"#,
+    ),
+    (
+        "starting-mutant-leave-before-starting",
+        r#"{"BOUND":"2"} null ["tick(1)","leave(true)"]"#,
+        r#""" [["    all {counted, alive, st.announced,\n      st' = if (st.sup == \"Stopping\") {...left,","    all {counted, alive,\n      st' = if (st.sup == \"Stopping\") {...left,"]]"#,
+    ),
+];
+
+/// The built tool declares each directed run with the recipe and the end predicate of [`DECLARED`], and each
+/// mutant with its recipe and its one replacement of the model's text: a run whose predicate is cut, or a
+/// mutant whose recipe or replacement moves, differs from its row here.
+#[test]
+fn the_tool_declares_each_directed_run_and_each_mutant_as_stated_here() {
+    let pairs: Vec<&str> = (DECLARED.iter())
+        .flat_map(|(name, _, _)| ["--case", *name])
+        .collect();
+    let (code, out, err) = listing(&pairs);
+    assert_eq!((code, err.as_str()), (Some(0), ""));
+    let Ok(Value::Array(listed)) = json::parse_unique(&out) else {
+        panic!("the listing is an array");
+    };
+    assert_eq!(listed.len(), DECLARED.len());
+    for (case, (name, shape, text)) in listed.iter().zip(DECLARED) {
+        let Value::Object(case) = case else {
+            panic!("a listed case is an object");
+        };
+        assert_eq!(json::text(member(case, "name")), format!("\"{name}\""));
+        let held = |keys: &[&str]| {
+            let members: Vec<String> = keys
+                .iter()
+                .map(|key| json::text(member(case, key)))
+                .collect();
+            members.join(" ")
+        };
+        assert_eq!(held(&["settings", "trace", "recipe"]), shape, "{name}");
+        assert_eq!(held(&["extra", "mutations"]), text, "{name}");
+    }
+    let directed = |(name, _): &&(&str, &str)| name.contains("-run-") || name.contains("-mutant-");
+    let wanted: Vec<&str> = CASES
+        .iter()
+        .filter(directed)
+        .map(|(name, _)| *name)
+        .collect();
+    let stated: Vec<&str> = DECLARED.iter().map(|(name, _, _)| *name).collect();
+    assert_eq!(stated, wanted);
 }
