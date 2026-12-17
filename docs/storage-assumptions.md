@@ -28,7 +28,8 @@ repository checks none of the three, and a claim that rests on EXPIRY-CLOCK rest
   the path for the quoted words finds the place. A quotation never runs past the end of its source line, so
   two quotations side by side, with only a space between them, are consecutive lines of one passage. Every
   word outside quotation marks is this record's restatement. No row holds a line number, and no check pins a
-  row to its place, so a reader checks a row by its quoted words at the commit above.
+  row to its place, so a reader checks a row by its quoted words, where the head of this record says a
+  citation resolves.
 - **Who establishes it.** The party that the cited places name. Where they name none, the cell reads
   "not stated".
 - **Class.** The class words are `proven`, `bounded check`, `simulation result` and `external assumption`.
@@ -135,7 +136,7 @@ supply reads `external assumption`.
 | S1 | `crates/kestrike/src/storage/device/acceptance.rs`, `Supply::Durable`: "S1: a completed write is durable." | `Mechanism::CompletionWithoutVolatileCache`: "S1: the controller reports no volatile write cache, so a successful" completion stands for persistence under the backend's service contract. | DURABLE. |
 | S2 | `crates/kestrike/src/storage/device/acceptance.rs`, `Supply::Atomic`: "S2: a write of the atomic unit lands whole or not at all." | `Mechanism::IdentifyAtomicUnit`: "S2: the atomic unit the Identify data reports, as the persistence" profile derives it. | No named assumption carries S2, so it stands as an assumption of its own. Its place is the landing rule of `crates/kestrike/src/storage/device/profile.rs`: a write whose range qualifies "leaves all old or all new" "bytes in its range after a crash, a reset or an error status". The device reports its atomic unit in its Identify data, and the profile derives from it which ranges qualify; the same file says that a profile "claims eligibility and geometry only". That the device lands a qualifying write whole or not at all is the assumption, and who establishes it is "not stated". |
 | S3 | `crates/kestrike/src/storage/device/acceptance.rs`, `Supply::Ownership`: "S3: the device enforces exclusive ownership." | `Mechanism::NvmeReservations`: "S3: NVMe reservations under extended host identifiers." | END-self, END-foreign and NEW-EXCLUSION. |
-| S4 | `crates/kestrike/src/storage/device/acceptance.rs`, `Supply::Loss`: "S4: loss is reported." | `Mechanism::ControlPlaneListing`: "S4: the control plane's listing of the volume." | No named assumption carries S4, so it stands as an assumption of its own. Its place is LOSS-NEEDS-EVIDENCE of `crates/kestrike/src/failover/loss.rs`: "LOSS-NEEDS-EVIDENCE: [`decide`] returns [`Decision::Provision`] only for [`Health::Lost`] of the shard" record's active volume. Who establishes it: the control plane, whose listing the loss decision reads. The list below the table gives what the repository states of that listing. |
+| S4 | `crates/kestrike/src/storage/device/acceptance.rs`, `Supply::Loss`: "S4: loss is reported." | `Mechanism::ControlPlaneListing`: "S4: the control plane's listing of the volume." | No named assumption carries S4, so it stands as an assumption of its own. Its place is LOSS-NEEDS-EVIDENCE of `crates/kestrike/src/failover/loss.rs`: "LOSS-NEEDS-EVIDENCE: [`decide`] returns [`Decision::Provision`] only for [`Health::Lost`] of the shard" record's active volume. Who establishes it: the control plane, whose listings the zone loop reads; the loss decision takes the health that its caller hands it. The list below the table gives what the repository states of those listings, and the paragraph behind the list what the decision takes. |
 
 What the repository states of a control-plane listing, by place. This record claims no complete list of places.
 
@@ -165,11 +166,13 @@ No cited place states the lag or the truth of the control plane's answer behind 
 complete `error` observations is a least count of consecutive complete observations, and `LISTING_GAP_TICKS`
 caps the spacing of the listings inside that run on the loop's clock. Neither bounds the lag or the truth of
 the answer. On the zone loop's route a loss decision follows at least the run's least count of complete
-listings, since the loop names a volume lost only behind that run; the decision itself reads only the health
-that its caller hands it and counts no listing
+listings, since the loop names a volume lost only behind that run; the decision itself counts no listing: it
+takes the health that its caller hands it as its evidence of loss, beside the shard record and the count of
+other impaired or lost volumes
 (`crates/kestrike/src/failover/loss.rs`, the module's documentation:
 "inputs of the takeover and restart paths, and this decision reads only volume health."; `decide`:
-"The decision for `record`'s active volume given `evidence`, the health the control plane reports for one volume,").
+"The decision for `record`'s active volume given `evidence`, the health the control plane reports for one volume,"
+"while `others` other volumes of the AZ are impaired or lost. A replacement names a generation of at most").
 Neither the run nor the constant caps the number of listings, and neither bounds how much time a loss
 decision takes.
 

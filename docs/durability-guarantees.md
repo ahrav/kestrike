@@ -43,10 +43,9 @@ source as test builds compose it, since the owner composition runs behind gates 
   "The same-host restart sequence: the one path by which a restarted process reaches the fencing boundary (FB) on"
   the volume it owns). The grid, its rules, the opening of the boundary UNRECORDED-INVALIDATE and the other
   cells of the recovery events use the word for this end alone and name a host loss beside it. The word
-  stands for either unplanned end, this one or a host loss, in four places: in the statements of the first
-  two recovery events; in the quoted opening of the decision on an invalidation whose outcome is unknown; in
-  the loss of an entry that the load's conversion omits, where it speaks of that outcome; and where the
-  boundary speaks of the crash of its own case or of its decision.
+  stands for either unplanned end, this one or a host loss, in three places: in the statements of the first
+  two recovery events; in the quoted opening of the decision on an invalidation whose outcome is unknown; and
+  where the boundary speaks of the crash of its own case or of its decision.
 - **A host loss.** The owner's host is lost, and the standby that the shard record names takes the tenure over
   (`crates/kestrike/src/failover/takeover.rs`, the module's documentation:
   "The same-volume takeover: the one path by which the shard record's standby acquires a new tenure on the retained"
@@ -685,8 +684,8 @@ UNRECORDED-INVALIDATE bounds the decision after a crash or a host loss.
   - At a planned transfer, an object that such an INVALIDATE removed ahead of the withdrawal is out of the
     membership at the withdrawal by that removal. The case is an INVALIDATE that left no whole removal record,
     so the sealed suffix carries nothing of that removal to the target. The drain's checkpoint carries it
-    where the drain's pass starts behind the removal, by the rule above on a checkpoint whose capture pass
-    took a snapshot without the object. That removal does
+    where the drain's pass starts behind the removal, by the rule above on a checkpoint that reflects the
+    removal. That removal does
     not by itself refuse a later FILL of the INVALIDATE's versions at the target: such a checkpoint refuses no
     later FILL, as the rule on it states. The target's coverage refuses such a FILL where it excludes
     the version, and it holds the entries of the INVALIDATEs that the target itself still holds, a resend
@@ -827,21 +826,28 @@ object's absence is accounted to it.
   module's invariants, `QuarantineUntilBarrier`: "a tenure of `K` slots publishes at most `K` captures").
   A tenure can publish fewer. A stage is one capture's staged checkpoint. It reserves a slot outside the
   possibly named set and outside the quarantine (`ReservedBeforeWrite`:
-  "reserves one slot outside the set and the quarantine for one"), and a stage that ends after a unit write
-  and before its Publish is submitted leaves its slot quarantined and publishes nothing
+  "reserves one slot outside the set and the quarantine for one"), and a stage that
+  `StagedCheckpoint::abandon` ends before its Publish is submitted publishes nothing: the call releases the
+  reservation, and the slot is quarantined where a unit write was staged and free otherwise
   (`QuarantineUntilBarrier`:
   "and the slot of a staged checkpoint" "abandoned after a unit write, is quarantined for the rest of the tenure";
   `StagedCheckpoint::abandon`:
-  "Ends the stage. An unpublished stage releases its reservation: the slot is quarantined once a unit write was").
-  A stage that ends after its Publish was submitted keeps its slot in the set: the settling success of that
-  Publish leaves the slot named, and a later settling success, or the client's refusal of the Publish before
-  sending, quarantines it (the same documentation:
-  "staged and free otherwise. A published stage's slot stays in the set: its own Publish's settling success"
-  "leaves it named, and a later settling success or the client's refusal of the Publish before sending").
-  The set shrinks only on the acknowledged success of one of the tenure's own writes of the shard record,
-  at a version at least the last settled one and with no own write submitted after it still unsucceeded.
-  Until then the set holds the slot of each submitted Publish beside the slot, if any, that the store named
-  before it
+  "Ends the stage. An unpublished stage releases its reservation: the slot is quarantined once a unit write was"
+  "staged and free otherwise."). A stage that is dropped with no such call before its Publish is submitted
+  keeps its reservation, and every later reservation of the tenure is refused (`StagedCheckpoint`:
+  "a stage dropped unpublished keeps its reservation, and every"
+  "later reservation of the tenure refuses `Busy`.").
+  A stage that ends after its Publish was submitted does not by ending change the set: the first submission
+  ended the stage's reservation and entered its slot into the set, and the end of a stage acts only while the
+  set holds that stage's reservation (`PossiblyNamed::consume`:
+  "Ends `staged`'s reservation as its Publish is submitted; the Publish enters the slot into the set.";
+  `PossiblyNamed::release_stage`:
+  "Ends `staged`'s reservation when the set holds it, quarantining its slot when a unit write exposed it.").
+  Apart from a Publish that the client refuses before sending, which `PossiblyNamed::abandon` removes as this
+  point states below and which the invariant's text leaves out, the set shrinks only on the acknowledged
+  success of one of the tenure's own writes of the shard record, at a version at least the last settled one
+  and with no own write submitted after it still unsucceeded. Until then the set holds the slot of each
+  submitted Publish that the client did not so refuse, beside the slot, if any, that the store named before it
   (`PossNamedCoversStore`:
   "`PossNamedCoversStore`: [`PossiblyNamed`] holds every slot the store names or an own shard-record write whose"
   "outcome is unknown may name. Submitting a Publish adds its slot. The set shrinks only on the acknowledged success"
@@ -862,25 +868,32 @@ object's absence is accounted to it.
   "Set arithmetic over stages reserved directly on one slot: a later Publish of that slot that the client refuses"
   "before sending keeps the slot an earlier sent Publish may name. An exact retry of one stage is").
   A Publish's own write settles on the store's acknowledged outcome for it, or on the acknowledged success of
-  a later own exact-version write (`crates/kestrike/src/storage/checkpoint.rs`, `publish`:
+  a later own exact-version write of the shard record (`crates/kestrike/src/storage/checkpoint.rs`, `publish`:
   "storage from running between that read and the settlement of this Publish's write: the store's acknowledged"
   "outcome for it, or the acknowledged success of a later own exact-version write, after which it cannot commit. A").
-  So K is reached only where every capture's Publish settles: each stage that wrote a unit must reach its
-  Publish, and that Publish must commit. The owner's duties settle the set before the next capture start.
-  After a Publish over a record that already named a checkpoint ends with a store error, a Confirm over the
-  next view's read settles the set; a first Publish, over a record that named no checkpoint, that ends with
-  a store error sends the open back to run again from the next view, and the open confirms the shard record
-  (`crates/kestrike/src/host/duties.rs`, the module's documentation:
+  K is reached only where each stage that wrote a unit reaches its Publish and that Publish commits
+  (`QuarantineUntilBarrier`: "Each slot therefore takes at most one" "exposed reservation per tenure"). Under
+  the owner's duties, K is reached only where every capture's Publish settles, except the tenure's last, which
+  can commit with its reply lost and stay unsettled (`publish`:
+  "write whose outcome is unknown stays unsettled when this call returns."). After a Publish's store error
+  the owner's duties settle the set before the next capture start: where the Publish was over a record that
+  already named a checkpoint, no capture starts until a Confirm over a later view's read succeeds, and where
+  it was a first Publish, over a record that named no checkpoint, or the Publish of a tenure whose open
+  settled with the log closed, none starts until the open has run again from a later view and confirmed the
+  shard record (`crates/kestrike/src/host/duties.rs`, the module's documentation:
   "After a Publish over a record that already named a checkpoint ends with a store error, a [`Job::Confirm`] over"
   "the next view's read settles the set before the next capture start.",
   "A first Publish over a record that named no checkpoint moves the open from `Opened` back to"
   "`Opening`, so the suffix opens, and after a store error back to `Viewing`, so the open runs again from the next"
-  and "over the view's layout and named checkpoint, confirms the shard record by the tenure's own exact-version write").
-  So in the owner the record that settles a Publish names that Publish's slot where the Publish committed.
+  and "over the view's layout and named checkpoint, confirms the shard record by the tenure's own exact-version write";
+  `crates/kestrike/src/host/duties_capture.rs`, `Duties::published`:
+  "with the log closed runs its open again after this Publish: from `Opening` when the Publish returns"
+  "`Ok(read)`, and from the view after a store error, as after a first Publish; a Publish refused before any").
+  Where the store error shows the lane's client withdrawn, the tenure ends with no Confirm, so that Publish
+  is the tenure's last (`crates/kestrike/src/host/duties.rs`, the module's documentation:
+  "withdrawn ends the tenure with [`Rerun::Withdrawn`]: the client issues no further request, so the next").
   The rules of the set alone ask less, since a later write's success settles the set over an earlier write,
-  in the words of `PossiblyNamed::succeeded` above. The tenure's last Publish is the one exception, since it
-  can commit with its reply lost and stay unsettled (`crates/kestrike/src/storage/checkpoint.rs`, `publish`:
-  "write whose outcome is unknown stays unsettled when this call returns.").
+  in the words of `PossiblyNamed::succeeded` above.
 - **The reason.** A slot that the tenure wrote and that leaves the possibly named set is quarantined for the
   rest of the tenure, because an earlier attempt may still land on it
   (`crates/kestrike/src/storage/checkpoint.rs`, `QuarantineUntilBarrier`:
@@ -931,15 +944,30 @@ object's absence is accounted to it.
   roll follows one exhaustion of the tenure's checkpoint slots (the same invariants:
   "CLOSED-LOG ROLL: a tenure whose log stayed closed since its open, with the reopen still owed, rolls when the view"
   and "roll follows one exhaustion of the tenure's checkpoint slots, a refused pass waiting one view period, and").
-  So the limit makes the roll due and does not by itself start it. Where the conditions of neither rule hold,
-  no such roll starts, and the flag that the refused start set stays set
+  A third rule meets ROLL-START's own-suffix condition for a tenure whose Publish cut at the end of its
+  reserved suffix and so dropped that suffix from the record: with the handoff due, no reopen owed and a
+  checkpoint named in the view, a view that names the read's checkpoint and cut and a duties' read that shows
+  no suffix of the tenure's own meet that condition (the same invariants:
+  "BOUND-CUT ROLL: a Publish whose cut reaches the end of the tenure's reserved suffix drops that suffix from the"
+  "record, and at the tenure's bound the store step leaves the record as that Publish wrote it. With the handoff"
+  "due, a view that names the read's checkpoint and cut and a duties' read that shows the dropped suffix satisfy"
+  "ROLL-START's own-suffix condition."; the same file, `cut_at_handoff`:
+  "&& !self.open_again" "&& record.checkpoint.is_some()").
+  A roll that starts by this rule behind a start refused for no free slot publishes nothing, since that
+  refusal left the roll unpublished, in the words of `bound_refused` above
+  (`crates/kestrike/src/host/duties_roll.rs`, `roll_start`:
+  "let publish = !self.roll_unpublished && !self.open_again;").
+  So the limit makes the roll due and does not by itself start it. Where the conditions of none of the three
+  rules hold, no such roll starts, and the flag that the refused start set stays set
   (`crates/kestrike/src/host/duties.rs`, the module's documentation:
   "`roll_due`, once set, stays set for the rest of the tenure."). A tenure that reaches the limit while the
-  record still names no checkpoint is in that state. Its record shows no suffix of its own, since the open
-  asks for no reservation over a record that names no checkpoint
+  record still names no checkpoint is in that state while the record it views shows no suffix of its own. The
+  record as the tenure's own open left it shows none, since the open asks for no reservation over a record
+  that names no checkpoint
   (`crates/kestrike/src/storage/checkpoint.rs`, `open_suffix`:
-  "While `read.value().checkpoint` or `storage.block_write()` is `None`, `open_suffix` returns `read` with `false` ahead of every store request."),
-  and it owes no reopen, which an open owes only where it settled closed on a refused reservation
+  "While `read.value().checkpoint` or `storage.block_write()` is `None`, `open_suffix` returns `read` with `false` ahead of every store request.");
+  the third rule asks a checkpoint named in the view; and the tenure owes no reopen, which an open owes only
+  where it settled closed on a refused reservation
   (`crates/kestrike/src/host/duties_roll.rs`, `Duties::unopened`:
   "holds certified to the end the warm load established: the open settled closed on a refused reservation, which").
   A roll raised at the limit publishes nothing (`crates/kestrike/src/host/duties.rs`, the module's documentation:
@@ -947,10 +975,11 @@ object's absence is accounted to it.
   `crates/kestrike/src/failover/planned/machine.rs`, `ExitKind::Roll`:
   "The owner-raised same-host restart at a tenure bound. `publish` is false for a roll raised because no"
   "checkpoint slot is free: that roll skips the capture and the Publish."). Until a roll starts the tenure
-  serves hits, and its log refuses mutations at its suffix's bound, which the next point cites
+  serves hits, and a suffix that is open refuses mutations at its bound
   (`crates/kestrike/src/host/duties.rs`, the module's documentation:
-  "Until a roll starts, the tenure keeps serving hits and its log refuses mutations at the bound."). Duties
-  with either builder missing start no such roll (the same documentation:
+  "Until a roll starts, the tenure keeps serving hits and its log refuses mutations at the bound."); the next
+  point cites that bound and says what a log that is not open does. Duties with either builder missing start
+  no such roll (the same documentation:
   "With either builder missing no bound roll starts").
 - **What it costs.** Once every slot but the one that the store names, if it names one, is quarantined, the
   tenure publishes no later capture: a quarantined slot stays so for the rest of the tenure, in the words of
@@ -965,7 +994,20 @@ object's absence is accounted to it.
   precedes any change, and so any acknowledgment: the suffix's refusal of a mutation, at that bound or while
   the log is closed, and the refusal of a reservation (the same
   file, REFUSE-BEFORE-ACK: "REFUSE-BEFORE-ACK: every refusal precedes any change.";
-  `crates/kestrike/src/storage/checkpoint.rs`, `ReserveRefusal`: "A refusal changes nothing."). So the limit
+  `crates/kestrike/src/storage/checkpoint.rs`, `ReserveRefusal`: "A refusal changes nothing."). A log that
+  nothing requires is in a third state: its fills and removals proceed with no record, and none meets a
+  refusal of the log (`crates/kestrike/src/storage/capture.rs`, `capture_membership_lock`:
+  "an unrequired log's FILLs and removals proceed unrecorded, as they do with no suffix"). Once its last pass
+  has ended, the log of a tenure at the limit is in that state where no warm install, no returned proof and
+  no open required it, since a capture pass's hold of the log ends with the pass
+  (`crates/kestrike/src/storage/recovery/suffix.rs`, `SuffixLog`:
+  "A warm install and a proof `cut_intact` returns require the log, so every logical membership"
+  "change is recorded or refused from then on, and the tenure opens it once its record names a checkpoint, which"
+  and "earlier pass [holds](Self::hold) the log required while it runs, so no unrecorded change can release it.";
+  `SuffixLog::hold`:
+  "Ending the" "hold withdraws that requirement and leaves one that [`require`](Self::require) or an open made.");
+  no later capture of the tenure names a change that proceeds so, and such a change is no acknowledged
+  mutation, which the words of this record define as a change whose record the suffix admitted. So the limit
   drops no acknowledged object. It is no loss, by the rule that opens the section on losses.
 - **What would lift it.** An in-tenure barrier that ends the tenure's earlier attempts on a slot
   (`crates/kestrike/src/storage/checkpoint.rs`, `QuarantineUntilBarrier`: "a longer tenure needs"
@@ -989,12 +1031,21 @@ object's absence is accounted to it.
   "A tenure that starts with a named checkpoint in a three-slot layout settles three captures, the first freeing the"
   "start's slot for the second, and then every slot is named or quarantined: a capture start refuses `NoFreeCheckpointSlot` before its pass begins, the reservation"
   "refuses, and neither the record nor any slot changes."; in its body: "possible.free_slot().is_some(),").
-  A test of the duties checks the limit on a serving tenure: its passes publish into every slot in turn, and
-  the start that follows is refused with the roll due
+  A test of the duties checks the limit on a serving tenure. It asserts that no slot was staged by two
+  captures, that the staged slots number the layout's slots and the committed Publishes number the staged
+  slots, and that the roll is then due with no handoff in the last suffix step's signal and at least one
+  refusal counted
   (`crates/kestrike/src/host/duties_step_tests.rs`,
-  `a_tenure_that_used_every_checkpoint_slot_sets_roll_due_and_reuses_no_slot`:
-  "QuarantineUntilBarrier: the tenure's passes publish into every checkpoint slot in turn. The start that follows"
-  "is refused with `roll_due` set, the tenure keeps serving, and each capture staged a slot no other capture of the").
+  `a_tenure_that_used_every_checkpoint_slot_sets_roll_due_and_reuses_no_slot`, in its body:
+  "slot {slot} staged by two captures", "the passes used every slot: {slots:?}",
+  "each staged slot took a committed Publish", "assert!(duties.roll_due());",
+  "assert!(!duties.suffix_due().is_some_and(|due| due.handoff));" and
+  "assert!(duties.captures().refused >= Some(1));"). That count holds refused stages beside refused starts
+  (`crates/kestrike/src/host/duties_capture.rs`, `Duties::captures`:
+  "one a view period while a refusal lasts, and refused encode dispatches and stages."), and a stage refused
+  for placement sets the flag as a start with no free slot does, in the words of `bound_refused` above, so
+  this test does not tell a refused start from a refused stage; the test above carries the refusal of the
+  start.
   A test runs a roll with no free slot through its restart and checks the roll's kind, which for this trigger
   publishes nothing, and the attempt of the restart (`crates/kestrike/src/host/duties_roll_tests.rs`,
   `a_roll_with_no_free_slot_restarts_on_the_named_checkpoint_and_the_certified_suffix`:
