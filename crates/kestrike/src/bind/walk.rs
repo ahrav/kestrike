@@ -1199,17 +1199,27 @@ pub(super) fn entry_guard(
 }
 
 /// Sleeps `span` in `nanosleep(2)`, called directly, and sleeps on through
-/// what a signal left of it, so a wait that returns lasted `span`. The
-/// standard library's sleep panics on an error answer of its system call,
-/// as a host's system call policy can give one, and a panic here would
-/// pass the caller's refusal by. The sleep reads no clock: the kernel
-/// reports what an interrupted sleep left.
+/// what a signal left of it, so a wait that returns lasted `span` where
+/// the kernel ran each call and reported what it left. The standard
+/// library's sleep panics on an error answer of its system call, as a
+/// host's system call policy can give one, and a panic here would pass
+/// the caller's refusal by. The sleep reads no clock: the kernel reports
+/// what an interrupted sleep left. A sleep the kernel ran and a signal
+/// interrupted leaves a span above zero, so an interrupt that reports
+/// nothing left is no sleep's answer, as a policy that answers the call
+/// with `EINTR` and runs no sleep gives it. The wait fails there:
+/// sleeping on through that answer would return with no span waited, or
+/// turn without end where the answer repeats. A return of zero is taken
+/// as the kernel's completed sleep, and a span reported left as the
+/// kernel's: a policy that answers the call with success and runs no
+/// sleep, or that writes a span the sleep did not leave, is one this wait
+/// cannot tell from the kernel without a clock.
 ///
 /// # Errors
 ///
 /// The error of a `nanosleep` that failed for a reason other than a
-/// signal, and `InvalidInput` for a `span` whose seconds the call cannot
-/// hold.
+/// signal, the interrupt of a `nanosleep` that reported nothing left, and
+/// `InvalidInput` for a `span` whose seconds the call cannot hold.
 pub(super) fn slept(span: Duration) -> io::Result<()> {
     let mut request = libc::timespec {
         tv_sec: libc::time_t::try_from(span.as_secs()).map_err(|_| io::ErrorKind::InvalidInput)?,
@@ -1221,12 +1231,13 @@ pub(super) fn slept(span: Duration) -> io::Result<()> {
             tv_nsec: 0,
         };
         // SAFETY: `request` and `left` are valid `timespec` values that
-        // outlive the call, which reads the first and writes the second.
+        // outlive the call, which reads the first and may write the second.
         if unsafe { libc::nanosleep(&raw const request, &raw mut left) } == 0 {
             return Ok(());
         }
         let error = io::Error::last_os_error();
-        if error.kind() != io::ErrorKind::Interrupted {
+        let unslept = left.tv_sec == 0 && left.tv_nsec == 0;
+        if error.kind() != io::ErrorKind::Interrupted || unslept {
             return Err(error);
         }
         request = left;

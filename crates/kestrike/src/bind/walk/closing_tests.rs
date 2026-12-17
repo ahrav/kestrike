@@ -1879,6 +1879,48 @@ fn a_sleep_the_host_refuses_fails_the_reading_as_unread_and_raises_no_panic() {
     );
 }
 
+/// A sleep the kernel ran and a signal interrupted reports the span it
+/// left, which is above zero. A filter answers the two sleep calls of this
+/// thread with `EINTR` and runs no sleep, so no call reports a span left.
+/// The wait fails on its first call, where a wait that slept on through
+/// that answer would return with no span waited or turn without end, and
+/// the reading's own wait, over counts that stand, fails the reading as a
+/// failed read behind its first pass, with no count behind the wait.
+#[test]
+fn an_interrupt_that_reports_nothing_left_fails_the_wait_and_the_reading_as_unread() {
+    exact_child::run(
+        "bind::walk::closing_tests::an_interrupt_that_reports_nothing_left_fails_the_wait_and_the_reading_as_unread",
+        CHILD_DEADLINE,
+        || {
+            refuse(libc::SYS_clock_nanosleep, libc::EINTR);
+            refuse(libc::SYS_nanosleep, libc::EINTR);
+            let waited = slept(ENTRY);
+            assert_eq!(
+                waited.as_ref().map_err(io::Error::kind),
+                Err(io::ErrorKind::Interrupted),
+                "the wait: {waited:?}"
+            );
+            let (_count, wait) = entry_guard(Path::new("/proc"));
+            let calls = RefCell::new(Vec::new());
+            let ended = closed(
+                || {
+                    calls.borrow_mut().push("pass");
+                    Ok(())
+                },
+                || {
+                    calls.borrow_mut().push("count");
+                    Some(1)
+                },
+                wait,
+            );
+            assert_eq!(
+                (ended, calls.into_inner()),
+                (Err(Unanswered::Unread), vec!["count", "pass"])
+            );
+        },
+    );
+}
+
 /// Signals this case's handler has taken.
 static TAKEN: AtomicUsize = AtomicUsize::new(0);
 
