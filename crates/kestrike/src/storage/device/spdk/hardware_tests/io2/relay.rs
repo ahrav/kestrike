@@ -295,6 +295,8 @@ impl Phased {
 }
 
 /// The capture arm's member of `RECORD`: the digest of its samples file, its open, each span's length with the microseconds the pass stood in flight and released, the rows the span sampled as `completed` with the gets among them answered with a hit, refused and failed as `hits`, `refused` and `failed`, and `cpu_us`, the serving thread's processor microseconds between the two reads that bracket the span's timed loop (the doc of the span's `cpu_us` names them), the pass's units and pace and the microseconds of the poll that encoded its cut, the working values, and what kept its lines back: the tenure's or the pass's cut, or the judge's refusal. `rate` is the workload's open-loop rate.
+///
+/// `cut_span` records an interrupted capture span's phase and sampled row count at the cut.
 pub(crate) fn record(
     captured: &Captured,
     samples_sha256: Option<&str>,
@@ -313,10 +315,15 @@ pub(crate) fn record(
             counted(stated, span.rows)
         })
         .collect();
+    let cut_span = captured.cut_span.map(|(phase, rows)| {
+        let stated = json!({ "phase": phase });
+        counted(stated, rows)
+    });
     json!({
         "samples_sha256": samples_sha256,
         "open": captured.open.as_ref().map(|open| open.json()),
         "spans": spans,
+        "cut_span": cut_span,
         "pass": {
             "units": captured.units,
             "pace_us": captured.pace_us,

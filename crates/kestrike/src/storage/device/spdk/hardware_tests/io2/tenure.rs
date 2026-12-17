@@ -212,6 +212,8 @@ pub(crate) struct Captured {
     pub(crate) intact: bool,
     /// The step that ended the tenure early, or what ended the pass early.
     pub(crate) cut: Option<Cut>,
+    /// `cut_span` records an interrupted capture span's phase and sampled row count at the cut. `spans` records completed spans.
+    pub(crate) cut_span: Option<(&'static str, Counted)>,
 }
 
 impl Captured {
@@ -391,6 +393,8 @@ impl<C: FnMut() -> Option<u64>> Arm<'_, C> {
     }
 
     /// Runs `rows` through the timed loop over `rig` and returns the span's end with the count of the rows it sampled. The load's fills are not sampled, and its first fill that is not acknowledged cuts it. A capture span samples its gets, and a get that misses cuts it ahead of the fill the loop would queue. A cut span writes the rows it staged ahead of its cut.
+    ///
+    /// When a capture span ends in a cut, `timed` records its phase and sampled row count in `cut_span`.
     fn timed<'a, G: Rig<'a>>(
         &mut self,
         rig: &mut G,
@@ -400,8 +404,11 @@ impl<C: FnMut() -> Option<u64>> Arm<'_, C> {
     ) -> Result<(u64, Counted), Cut> {
         let (plan, seed) = (self.plan, self.tape.header().seed);
         let classes = &plan.shape.classes;
-        let mut ops = Local::new(rig, tenure, seed, classes).ok_or_else(|| Cut::new("reader"))?;
         let load = phase == "load";
+        let Some(mut ops) = Local::new(rig, tenure, seed, classes) else {
+            self.left.cut_span = (!load).then_some((phase, Counted::default()));
+            return Err(Cut::new("reader"));
+        };
         let bounds = Bounds {
             concurrency: self.slots,
             cut_us: plan.limit_us,
@@ -430,6 +437,9 @@ impl<C: FnMut() -> Option<u64>> Arm<'_, C> {
                 "{phase}: {hits} of its hits reported from the draining state"
             ))),
         });
+        if ended.is_err() && !load {
+            self.left.cut_span = Some((phase, sampled));
+        }
         ended.map_err(|cut| unwritten(cut, self.left.samples.rows()))
     }
 
@@ -568,7 +578,10 @@ impl<C: FnMut() -> Option<u64>> Arm<'_, C> {
         let (end_us, sampled) = self.timed(&mut paced, tenure, rows, phase)?;
         let cpu_us = (cpu_begin.zip(thread_cpu_us())).map(|(begin, end)| end.saturating_sub(begin));
         let flight = pass.borrow_mut().close(end_us);
-        self.left.samples.end(end_us)?;
+        if let Err(cut) = self.left.samples.end(end_us) {
+            self.left.cut_span = Some((phase, sampled));
+            return Err(cut);
+        }
         self.left.spans.push(Spanned {
             phase,
             length_us: end_us.saturating_sub(begin_us),
@@ -755,6 +768,7 @@ pub(crate) fn captured<'a, S: Stand<'a>>(
             encode_us: None,
             intact: false,
             cut: None,
+            cut_span: None,
         },
     };
     let cut = match slots {

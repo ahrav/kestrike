@@ -2271,6 +2271,92 @@ fn a_span_s_count_holds_every_row_and_its_hits_refused_and_failed_gets_apart() {
     assert_eq!(rows, fills, "a fill refused or failed is no get");
 }
 
+/// After the first `steady` hit, the hook exhausts the cache's lease credits so the cache refuses the second get. The `third_us` cutoff lets capture record the refusal before the `clock` cut. `cut_span` retains the phase and outcome counts; the sample text retains the corresponding rows.
+#[test]
+fn a_cut_capture_span_keeps_its_phase_and_its_refused_get_beside_the_closed_spans() {
+    let (plan, tape) = (plan(), Tape::parse(TAPE).unwrap());
+    let whole = played(&plan, &Dir::new()).0;
+    assert_eq!(whole.cut_span, None, "a tenure whose spans both closed");
+    let steady = &phases(whole.samples.text())[1];
+    let (first_end_us, second_us, third_us) =
+        (steady.rows[0].2, steady.rows[1].0, steady.rows[2].0);
+    assert!(
+        first_end_us + 2 * STEP_US < second_us && second_us + 2 * STEP_US < third_us,
+        "premise: the first get ends ahead of the second one's time, and that ahead of the third's"
+    );
+    let spend: fn(&Storage<TestPlatform>) = |storage| {
+        let mut reader = storage.register().expect("premise: a second reader");
+        for key in 0..8 {
+            while let Ok(lease) = reader.lookup(&key_bytes(key), TRIES, &mut budget()) {
+                std::mem::forget(lease);
+            }
+        }
+        std::mem::forget(reader);
+    };
+    let (dir, now) = (Dir::new(), Cell::new(FIRST_US));
+    let arena = plan.shape.arena(TestPlatform::heap(4096));
+    let mut rig = Hooked {
+        sim: Sim::shaped(&arena, &plan.shape),
+        now: &now,
+        at_us: first_end_us + STEP_US,
+        hook: Some(spend),
+        close_us: None,
+    };
+    let ran = captured(&mut rig, dir.path(), &plan, &tape, || {
+        if now.get() >= third_us {
+            return None;
+        }
+        now.set(now.get() + STEP_US);
+        Some(now.get())
+    });
+    assert!(rig.hook.is_none(), "premise: the hook ran");
+    let cut = ran.cut.as_ref().map(|cut| cut.what.as_str());
+    assert_eq!(cut, Some("clock"));
+    let counted = Counted {
+        completed: 2,
+        hits: 1,
+        refused: 1,
+        ..Counted::default()
+    };
+    assert_eq!(ran.cut_span, Some(("steady", counted)));
+    assert!(ran.spans.is_empty() && !ran.stands() && !ran.samples.whole());
+    let text = ran.samples.text();
+    let cut_steady = &phases(text)[1];
+    let taken: Vec<(&str, &str)> = (cut_steady.rows.iter())
+        .map(|row| (row.3.as_str(), row.5.as_str()))
+        .collect();
+    assert_eq!(
+        (cut_steady.word.as_str(), taken.as_slice()),
+        ("steady", &[("get", "hit"), ("get", "refused")][..]),
+        "{text}"
+    );
+}
+
+#[test]
+fn a_capture_span_whose_closing_line_the_samples_refuse_keeps_its_count() {
+    let whole = played(&plan(), &Dir::new()).0;
+    let text = whole.samples.text();
+    let closing = "{\"phase\":\"steady\",\"end_us\":";
+    let rows_end = text.find(closing).expect("premise: a closed steady");
+    let limited = Plan {
+        samples_limit: rows_end as u64,
+        ..plan()
+    };
+    let ran = played(&limited, &Dir::new()).0;
+    let cut = ran.cut.as_ref().map(|cut| cut.what.as_str());
+    let passed = format!("samples: the file would pass {rows_end} bytes");
+    assert_eq!(cut, Some(passed.as_str()));
+    let rows = whole.spans[0].rows;
+    assert!(rows.completed > 0, "premise: a steady of some rows");
+    assert_eq!(ran.cut_span, Some(("steady", rows)));
+    assert!(ran.spans.is_empty() && !ran.samples.whole());
+    assert_eq!(
+        ran.samples.text(),
+        &text[..rows_end],
+        "the rows are written"
+    );
+}
+
 /// A reading at the run's limit inside a span cuts the tenure with `limit` and stops it; a plan with no slot cuts it ahead of its zeroing.
 #[test]
 fn the_run_s_limit_cuts_the_capture_tenure_and_a_plan_with_no_slot_starts_none() {

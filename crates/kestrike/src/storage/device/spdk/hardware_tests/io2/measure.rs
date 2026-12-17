@@ -81,7 +81,10 @@ the rows the span sampled, and of them hits, refused and failed, the gets answer
 failed; and cpu_us, the serving thread's processor microseconds between two reads of that thread's processor
 clock that bracket the span's timed loop, the first behind the pass's open of the span, which follows the
 span's opening reading, and the second behind the loop's return. A span of no length holds no share, and the
-arm's lines are then withheld with the word share. capture also states the pass's units and pace and
+arm's lines are then withheld with the word share. capture's cut_span states the capture span that was cut:
+phase, the span's name, and completed, hits, refused and failed of the rows it sampled up to its cut, which
+spans, a list of closed spans, does not hold; it is null where each capture span that opened also closed.
+capture also states the pass's units and pace and
 encode_us, the microseconds between two readings of the tenure's clock, the last one ahead of the poll that
 encoded the pass's cut and the first one behind it, and what kept the lines back: the tenure's or the pass's
 cut and the capture judge's refusal, each null where there was none. A pass that ended early at its unit N

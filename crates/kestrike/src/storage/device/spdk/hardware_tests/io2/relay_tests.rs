@@ -447,6 +447,7 @@ fn spanned(cut: Option<&str>, released_us: u64) -> Captured {
         encode_us: Some(41_000),
         intact: cut.is_none(),
         cut: cut.map(Cut::new),
+        cut_span: None,
     }
 }
 
@@ -511,6 +512,7 @@ fn the_capture_record_states_the_spans_the_pass_and_the_working_values() {
                 "failed": 1, "cpu_us": 59_999_993,
             },
         ],
+        "cut_span": null,
         "pass": {"units": 14_636, "pace_us": 26_647, "encode_us": 41_000, "intact": true},
         "working": {"in_flight_share_percent": 95, "pace_gap_s": 30, "requests_per_second": 1200},
         "cut": null,
@@ -856,6 +858,48 @@ fn a_refill_line_whose_figure_lies_past_64_bits_reads_as_unknown_under_seen() {
         read(&line("hit-throughput")),
         (json!(false), json!(["io2.hit-throughput"])),
         "lines of the judge with no line of the refill"
+    );
+}
+
+/// `capture.spans` contains closed spans. When a cut interrupts a span, `capture.cut_span` records its phase and its `completed`, `hits`, `refused` and `failed` counts through the cut, and the capture arm withholds its lines with the word `cut`. When both spans close, `capture.cut_span` is null.
+#[test]
+fn a_cut_capture_span_stands_in_the_record_with_its_phase_and_its_counts() {
+    let run = |tenure: &Captured| {
+        let arm = Some((tenure, None));
+        amended(ended(0, &[]), arm, None, driven(None, 16)).record
+    };
+    let closed = run(&held());
+    assert_eq!(
+        closed["capture"].get("cut_span"),
+        Some(&Value::Null),
+        "a capture whose spans both closed"
+    );
+
+    let mut cut = spanned(Some("clock"), 0);
+    cut.spans.truncate(1);
+    let rows = Counted {
+        completed: 9,
+        hits: 5,
+        refused: 3,
+        failed: 1,
+        ..Counted::default()
+    };
+    cut.cut_span = Some(("saturation", rows));
+    let record = run(&cut);
+    let capture = &record["capture"];
+    assert_eq!(
+        capture["cut_span"],
+        json!({"phase": "saturation", "completed": 9, "hits": 5, "refused": 3, "failed": 1})
+    );
+    let closed: Vec<&Value> = (capture["spans"].as_array().unwrap().iter())
+        .map(|span| &span["phase"])
+        .collect();
+    assert_eq!(closed, [&json!("steady")], "the closed spans alone");
+    assert_eq!(capture["cut"], "clock");
+    let arm = &record["arms"]["capture"];
+    assert_eq!(
+        (&arm["printed"], &arm["withheld"]),
+        (&json!(false), &json!("cut"))
     );
 }
 
