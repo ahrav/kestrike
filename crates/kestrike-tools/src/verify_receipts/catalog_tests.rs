@@ -1445,13 +1445,10 @@ fn a_holder_s_target_that_is_no_library_is_read_from_its_one_root() {
         tested[0],
         ("src/unit.rs", unit.as_str()),
     ];
-    let refused = unrooted(
-        "probe",
-        "roots probe at src/unit.rs, and a cited test is read from src/lib.rs or src/main.rs alone",
-    );
-    for call in ["library", "unit"] {
-        assert_eq!(held(&files, call), refused, "{call}");
-    }
+    // A holder at another file of `src` is read from that file: its own root answers, and the
+    // library's function of the same path does not.
+    assert_eq!(held(&files, "unit"), Ok(Vec::new()));
+    assert_eq!(held(&files, "library"), lacking("library"));
 }
 
 /// The source reader takes the crate name `*` for every crate. An ordinary crate of that name
@@ -1793,7 +1790,10 @@ const LIBRARY: &str = r#"{"baseline": "b1", "loom": {}, "qualified": {},
     "tests": ["m::t", "deep::nested", "only::binary"]}}, "ignored": {}}}}"#;
 
 const LIBRARY_SOURCES: [(&str, &str); 3] = [
-    ("crates/k/Cargo.toml", "[package]\nname = \"k\"\n"),
+    (
+        "crates/k/Cargo.toml",
+        "[package]\nname = \"k\"\n\n[[bin]]\nname = \"k\"\ntest = false\n",
+    ),
     (
         "crates/k/src/lib.rs",
         concat!(

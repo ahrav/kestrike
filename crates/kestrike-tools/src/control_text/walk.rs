@@ -24,7 +24,8 @@ use super::roots::{
 pub enum Start<'t> {
     /// Each root of each package the selector names, `lib.rs` and then `main.rs`.
     Roots,
-    /// The `lib.rs` of the one package named.
+    /// The library root of the one package named, `lib.rs`: the root of its library target and
+    /// of a target whose manifest path is that file. A package with no `lib.rs` gives no scope.
     Library,
     /// The binary root of the one package named, `main.rs`: the root of a target whose manifest
     /// path is that file.
@@ -235,8 +236,8 @@ pub(super) fn scopes_with(
 }
 
 /// The scopes `test`'s module path reaches from one root of the one package `crate_name`. For
-/// [`Start::Library`], and for
-/// [`Start::Binary`] its `main.rs`; the root's modules resolve under `src` and its scopes name
+/// [`Start::Library`] that root is the package's `lib.rs`, and for
+/// [`Start::Binary`] its `main.rs`, with no fallback from one to the other; the root's modules resolve under `src` and its scopes name
 /// that root. For [`Start::Target`] it is the file
 /// `tests/<target>.rs`, whose modules resolve under `tests` and whose scopes name `tests` as their
 /// root; the package needs no `src` entry. For [`Start::Source`] it is the file of that name

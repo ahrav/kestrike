@@ -1,7 +1,9 @@
 //! [`rooting`] resolves a required target's source root from the crate manifest. A target is
-//! rooted by its own declaration alone: the `[lib]` table, a `[[test]]` or `[[bin]]` table of
-//! its name, or the file Cargo infers for it. A declaration the readers take no root from is
-//! a refusal with its reason, and no file is guessed for it.
+//! rooted by its own declaration alone: the `[lib]` table, a `[[test]]` or `[[bin]]` table
+//! whose name, with `_` for each `-`, is the target's, or the file Cargo infers for it. The
+//! library, each such table and each inferred file is a candidate, and a target is rooted
+//! where exactly one candidate is eligible and unclaimed. A declaration the readers take no
+//! root from is a refusal with its reason, and no file is guessed for it.
 
 use std::fs;
 use std::path::Path;
@@ -26,7 +28,8 @@ pub(super) enum Rooting {
     /// [`plain_binary`] resolves the library's name to it.
     Binary,
     /// The target's sole table names a file directly in `src`.
-    /// `First` covers `src/lib.rs`; `Binary` covers `src/main.rs`.
+    /// `First` covers `src/lib.rs`; `Binary` covers `src/main.rs`. The admission and the
+    /// listing reader read that file as the target's own root.
     Source(String),
     /// `tests/<target>.rs`: a `[[test]]` table of the target's name names that file, or Cargo
     /// infers it, for a table with no path or with automatic discovery on, where that file
@@ -60,15 +63,12 @@ impl Rooting {
         }
     }
 
+    /// The words that refuse the admission's read of a cited test of `target` of `krate`, or
+    /// `None` for a rooting it reads: every root but a path no reader follows, a target the
+    /// manifest does not build and a declaration no reader takes a root from.
     #[cfg(target_os = "linux")]
     pub(super) fn cited_refusal(&self, krate: &str, target: &str) -> Option<String> {
-        match self {
-            Self::Source(path) => Some(format!(
-                "the manifest of {krate} roots {target} at {path}, and a cited test is read from \
-                 src/lib.rs or src/main.rs alone"
-            )),
-            _ => self.refusal(krate, target, "a cited test"),
-        }
+        self.refusal(krate, target, "a cited test")
     }
 }
 
@@ -662,7 +662,15 @@ fn candidates(
 }
 
 /// `rooting` returns how the manifest of the crate `krate` roots `target`, read as TOML from
-/// the target's own tables. For a target named as the crate's library it reads the `[package]`
+/// the target's own tables. A target is named by its executable key, its manifest name with
+/// `_` for each `-`: a table and an inferred file are found under that key, and a table's
+/// own spelling names the file Cargo infers for it. The candidates under the key are counted
+/// across kinds: the library, each `[[test]]` and `[[bin]]` table, and each test or binary
+/// that discovery infers. A `[[bin]]` table with `test = false` is no candidate and still
+/// owns its file, an explicit table counts once in the place of the file inferred for it, and
+/// a file that another table of the same kind claims by its path is no candidate. One
+/// candidate roots the target, none gives [`Rooting::Unbuilt`], and two or more give
+/// [`Rooting::Unread`] with a clause that names them. For a target named as the crate's library it reads the `[package]`
 /// and `[lib]` tables; a caller that reads the library with no manifest tests
 /// [`names_library`] ahead of the call. With `package.autolib = false`, `rooting` requires an
 /// explicit `[lib]` table to recognize the library; otherwise it returns [`Rooting::Unread`].

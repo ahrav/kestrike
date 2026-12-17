@@ -409,7 +409,7 @@ impl<'a> Catalog<'a> {
 
     /// `item_text` returns the attributes, signature and body of the one `fn` that `test`'s
     /// module path reaches in `krate`, `*` for any crate, from where `origin` names: each root
-    /// of the crate, its first root, its binary root, or the root of one integration target. An unmatched name
+    /// of the crate, its library root, its binary root, the root of one integration target, or the file of a target directly in `src`. An unmatched name
     /// yields an empty string, and so does a name that holds a lone surrogate. Each answer is
     /// read once. From one root the text is read for each build of [`Self::builds`], and it is
     /// the one text every build that holds the function gives: two builds that give two texts
@@ -906,9 +906,8 @@ impl Catalog<'_> {
     /// `quint` control and a tag comparison control are judged before a placement is asked. For
     /// a job that reads Rust source it is the function of the test's own target for a test
     /// another crate lists, the function a holder resolves for a holder's test (from each root
-    /// of its crate for a holder of the library or of a target of the library's sources, from
-    /// `tests/<target>.rs` for a
-    /// holder of an integration target), the function in the library file of the crate a lane
+    /// of its crate for a holder at its crate's library, and from the one root of its target
+    /// for every other holder), the function in the library file of the crate a lane
     /// that runs one crate's library names, for a record of such a lane, and the one
     /// definition among all crates for a test no rule places, and `None` for a test two targets
     /// share, for which no one function stands, and for a test whose target or lane has no

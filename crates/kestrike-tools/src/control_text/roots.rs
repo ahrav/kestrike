@@ -266,7 +266,12 @@ pub(crate) fn crate_roots(package: &Path) -> Result<Vec<(&'static str, String)>,
     Ok(roots)
 }
 
-/// A placed test uses the selected root with its sibling includes spliced into the source.
+/// The one root of `package` that a placed test of its library, or with `binary` of a target at
+/// its binary's root, is read from: `lib.rs`, or `main.rs`, with its sibling includes, and no
+/// fallback from one to the other. It is read as a placed test's source: the
+/// root, or a sibling file it includes, that holds a carriage return with no line feed behind it
+/// is refused. The crate's other root is not read. `None` where no regular file stands at the
+/// root asked for.
 pub(crate) fn placed_root(
     package: &Path,
     binary: bool,
