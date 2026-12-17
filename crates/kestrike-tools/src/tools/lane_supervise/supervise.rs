@@ -13,7 +13,7 @@ use std::time::{Duration, Instant};
 use super::end::Line;
 use super::limit::limit;
 use super::members::live;
-use super::poll::{paused, polled};
+use super::poll::{paused, polled, polled_until};
 use crate::fixtures::close;
 use crate::process::{self, Environment, Held, INTERRUPT, Interrupt, POLL};
 
@@ -216,8 +216,9 @@ pub(super) enum Cleared {
     /// The group got its TERM and its KILL.
     Signalled,
     /// The group got its TERM and its KILL, and the grace ran to its bound with its last pass
-    /// over the members failed.
-    Unread(String),
+    /// over the members failed. `Unread` carries that pass's error and the time elapsed since the
+    /// clock reading that follows the SIGTERM.
+    Unread(String, Duration),
     /// The TERM was refused and the group got its KILL without a grace.
     TermRefused(io::Error),
     /// The pre-SIGTERM check failed. A later check found the child unreaped, so `sent` sent
@@ -228,10 +229,20 @@ pub(super) enum Cleared {
     Gone,
 }
 
-/// `cleared` sends the group of the unreaped child `pid` SIGTERM, waits up to `grace` until the
-/// child has ended and a pass finds no other running member, and sends SIGKILL. `early` ends the
-/// wait. When the kernel refuses the SIGTERM, or the state reading ahead of it fails and `sent`
-/// stops before signalling, `cleared` skips the wait and attempts the SIGKILL.
+/// `Grace` sets the deadline of the wait between a group's SIGTERM and its SIGKILL.
+#[derive(Clone, Copy, Debug)]
+pub(super) enum Grace {
+    /// `Behind(length)` sets the deadline `length` after the post-SIGTERM clock reading.
+    Behind(Duration),
+    /// `From(instant, length)` sets the deadline `length` after `instant`.
+    From(Instant, Duration),
+}
+
+/// `cleared` sends the group of the unreaped child `pid` SIGTERM, waits until the child has ended
+/// and a pass finds no other running member or until the deadline that `grace` sets, and sends
+/// SIGKILL. The wait also ends when `early()` returns `true`. When the kernel refuses the
+/// SIGTERM, or the state reading ahead of it fails and `sent` stops before signalling, `cleared`
+/// skips the wait and attempts the SIGKILL.
 ///
 /// # Errors
 ///
@@ -243,7 +254,7 @@ pub(super) enum Cleared {
 pub(super) fn cleared(
     kernel: &Kernel<'_>,
     pid: u32,
-    grace: Duration,
+    grace: Grace,
     early: &dyn Fn() -> bool,
 ) -> io::Result<Cleared> {
     let (asked, refused) = match sent(kernel, pid, libc::SIGTERM) {
@@ -268,8 +279,13 @@ pub(super) fn cleared(
             )),
         };
     }
+    let termed = Instant::now();
+    let cutoff = match grace {
+        Grace::Behind(length) => termed.checked_add(length),
+        Grace::From(instant, length) => instant.checked_add(length),
+    };
     let mut unread = None;
-    let waited = polled(grace, PAUSE, early, &unbroken(kernel), || {
+    let waited = polled_until(cutoff, PAUSE, early, &unbroken(kernel), || {
         if (kernel.held)(pid)? == Held::Running {
             unread = None;
             return Ok(None);
@@ -286,7 +302,9 @@ pub(super) fn cleared(
     let bound = waited?.is_none() && !early();
     Ok(unread
         .filter(|_| bound)
-        .map_or(Cleared::Signalled, Cleared::Unread))
+        .map_or(Cleared::Signalled, |error| {
+            Cleared::Unread(error, termed.elapsed())
+        }))
 }
 
 /// `stated` writes one line to `file`: `exit <code>` for a command that exited, or
@@ -421,16 +439,16 @@ fn clear(
     kernel: &Kernel<'_>,
     child: &Child,
     name: &str,
-    grace: Duration,
+    grace: Grace,
     early: &dyn Fn() -> bool,
 ) -> Clearing {
     let pid = child.id();
     let (line, clearing) = match cleared(kernel, pid, grace, early) {
         Ok(Cleared::Signalled) => return Clearing::Complete,
-        Ok(Cleared::Unread(error)) => (
+        Ok(Cleared::Unread(error, waited)) => (
             format!(
                 "deadline: the group of {name} ({pid}) got its KILL {} seconds behind its TERM with its members unread: {error}",
-                grace.as_secs()
+                waited.as_secs()
             ),
             Clearing::Complete,
         ),
@@ -531,7 +549,7 @@ pub(super) fn stopped(
     child: &mut Child,
     name: &str,
 ) -> bool {
-    halted(kernel, end, child, name, GRACE, &|| false)
+    halted(kernel, end, child, name, Grace::Behind(GRACE), &|| false)
 }
 
 /// `halted` is [`stopped`] with `early` as the end of the grace between the TERM and the KILL.
@@ -540,7 +558,7 @@ fn halted(
     end: Option<&EndFile>,
     child: &mut Child,
     name: &str,
-    grace: Duration,
+    grace: Grace,
     early: &dyn Fn() -> bool,
 ) -> bool {
     let clearing = clear(kernel, child, name, grace, early);
@@ -815,14 +833,16 @@ fn group_killed_through(descriptor: &OwnedFd) -> io::Result<()> {
 /// child's reap. The thread blocks SIGINT, SIGTERM and SIGHUP, so a signal to the tool runs its
 /// handler on the thread that waits for the command, ahead of that thread's next reading.
 ///
-/// A cut launch waits up to [`REAP`] for the start's return. The child inherits `mark`'s
+/// A cut launch measures both the start-return deadline and the group grace deadline from
+/// `began`, the clock reading that precedes the `say` call for the cut. The start-return
+/// deadline is `began` plus [`REAP`]. The child inherits `mark`'s
 /// close-on-exec writer at fork. The tool drops its copy after receiving the child's report.
 /// [`Mark::Ended`] then means that the child called `execve` or ended. A copy of the writer in
 /// another process keeps the read at [`Mark::Held`]. On [`Mark::Held`], polling attempts SIGKILL
 /// through the process descriptor when one is available and stops retrying on success. A
 /// successful attempt makes [`halted`] clear the group immediately when the start returns the
-/// child. With no successful attempt, [`halted`] gives the group the remainder of [`GRACE`],
-/// measured from the cut, as for a running command. If the start is still pending at [`REAP`],
+/// child. With no successful attempt, [`halted`] ends the group's grace at `began` plus
+/// [`GRACE`]. If the start is still pending at the start-return deadline,
 /// the tool attempts SIGKILL for the child's group through the descriptor. If that attempt fails
 /// and no earlier attempt succeeded, it attempts SIGKILL for the child alone.
 ///
@@ -888,7 +908,8 @@ fn launched(
         (kernel.say)(line);
     }
     let mut stop = Pending::Unsettled;
-    let handed_back = polled(REAP, POLL, &|| false, &unbroken(kernel), || {
+    let reap = began.checked_add(REAP);
+    let handed_back = polled_until(reap, POLL, &|| false, &unbroken(kernel), || {
         pin = pin.take().or_else(|| pinned(&report, &mut id));
         // The child's report confirms that it inherited the writer at fork, so the tool can drop
         // `kept`.
@@ -911,8 +932,8 @@ fn launched(
     });
     let ended = match handed_back {
         Ok(Some(Ok(mut child))) => {
-            let grace = GRACE.saturating_sub(began.elapsed());
             let early = || stop == Pending::Killed;
+            let grace = Grace::From(began, GRACE);
             halted(kernel, end, &mut child, name, grace, &early)
         }
         Ok(Some(Err(_))) => true,
@@ -1006,7 +1027,7 @@ fn ran(
     match settled(&|| interrupt.recorded(), waited, || (kernel.held)(pid)) {
         End::Exited => {
             let cleared = !request.drain || {
-                let clearing = clear(kernel, &child, name, GRACE, &interrupted);
+                let clearing = clear(kernel, &child, name, Grace::Behind(GRACE), &interrupted);
                 let emptied = clearing != Clearing::Unsent
                     && emptied(kernel, pid, name, true) == Emptied::Empty;
                 emptied && clearing == Clearing::Complete

@@ -53,18 +53,33 @@ pub(super) fn polled<T>(
     pause: &dyn Fn(Duration) -> io::Result<()>,
     step: impl FnMut() -> io::Result<Option<T>>,
 ) -> io::Result<Option<T>> {
-    polled_on(&Instant::now, limit, cap, ended, pause, step)
+    polled_until(Instant::now().checked_add(limit), cap, ended, pause, step)
+}
+
+/// `polled_until` runs the wait of [`polled`] with `cutoff` as its deadline on the monotonic
+/// clock. With `None`, the wait has no deadline.
+///
+/// # Errors
+///
+/// `polled_until` propagates errors from `step` and `pause`.
+pub(super) fn polled_until<T>(
+    cutoff: Option<Instant>,
+    cap: Duration,
+    ended: &dyn Fn() -> bool,
+    pause: &dyn Fn(Duration) -> io::Result<()>,
+    step: impl FnMut() -> io::Result<Option<T>>,
+) -> io::Result<Option<T>> {
+    polled_on(&Instant::now, cutoff, cap, ended, pause, step)
 }
 
 fn polled_on<T>(
     now: &dyn Fn() -> Instant,
-    limit: Duration,
+    cutoff: Option<Instant>,
     cap: Duration,
     ended: &dyn Fn() -> bool,
     pause: &dyn Fn(Duration) -> io::Result<()>,
     mut step: impl FnMut() -> io::Result<Option<T>>,
 ) -> io::Result<Option<T>> {
-    let cutoff = now().checked_add(limit);
     let left = || cutoff.map(|cutoff| cutoff.saturating_duration_since(now()));
     let mut time = FIRST_PAUSE.min(cap);
     loop {

@@ -11,8 +11,8 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use super::{
-    Cleared, End, Kernel, Mark, REAP, Request, TIMED_OUT, UNREAD, cleared, pinned, piped, probed,
-    reporting, run, settled, stated, stopped, supervised,
+    Cleared, End, Grace, Kernel, Mark, REAP, Request, TIMED_OUT, UNREAD, cleared, pinned, piped,
+    probed, reporting, run, settled, stated, stopped, supervised,
 };
 use crate::paths::tests::Scratch;
 use crate::process::{self, Environment, Held, Interrupt};
@@ -542,8 +542,8 @@ fn a_state_reading_that_fails_at_both_signals_sends_neither_and_names_the_failed
         signal: &signal,
         ..Kernel::REAL
     };
-    let unsent =
-        cleared(&kernel, child.id(), super::GRACE, &|| false).map_err(|error| error.to_string());
+    let unsent = cleared(&kernel, child.id(), Grace::Behind(super::GRACE), &|| false)
+        .map_err(|error| error.to_string());
     child.kill().expect("the leader takes its KILL");
     child.wait().expect("the leader is reaped");
     let failed = "Input/output error (os error 5)";
@@ -584,7 +584,7 @@ fn an_esrch_for_a_held_leader_s_group_is_a_signal_not_sent_and_a_reaped_leader_g
             signal: &signal,
             ..Kernel::REAL
         };
-        let read = match cleared(&kernel, pid, super::GRACE, &|| false) {
+        let read = match cleared(&kernel, pid, Grace::Behind(super::GRACE), &|| false) {
             Ok(Cleared::TermRefused(error)) => {
                 ("the KILL behind a refused TERM", error.raw_os_error())
             }
@@ -602,7 +602,7 @@ fn an_esrch_for_a_held_leader_s_group_is_a_signal_not_sent_and_a_reaped_leader_g
         assert_eq!(status.and_then(|status| status.signal()), Some(ending));
 
         sends.borrow_mut().clear();
-        let gone = cleared(&kernel, pid, super::GRACE, &|| false);
+        let gone = cleared(&kernel, pid, Grace::Behind(super::GRACE), &|| false);
         assert!(matches!(gone, Ok(Cleared::Gone)), "{gone:?}");
         assert_eq!(*sends.borrow(), [], "a reading of Gone ends the signals");
     }
@@ -1119,13 +1119,19 @@ const SHORT: Duration = Duration::from_secs(2);
 /// [`Held::Running`] and for the group's other members to end.
 const DIES: Duration = Duration::from_secs(5);
 
+/// `LATE` is the timing tolerance of a case's assertion on a deadline.
+const LATE: Duration = Duration::from_secs(3);
+
 struct Overtaken {
     code: u8,
     /// Each signal passed to `Kernel::signal`, with its time since the cut.
     sends: Vec<(libc::c_int, Duration)>,
     lines: Vec<String>,
-    /// The child's state two seconds before [`REAP`] passed behind the cut.
+    /// When the start stays held, `before` records the child's state at the last pause of the
+    /// wait for the start's return.
     before: Option<Held>,
+    /// The time from the cut to the tool's return.
+    took: Duration,
     /// The child's state after the run, read while the start is still held.
     state: Held,
     /// Whether a scan after the run still found a running member of the child's group.
@@ -1136,19 +1142,38 @@ struct Overtaken {
     recorded: Option<i32>,
 }
 
-/// `overtaken` tests a launch that is cut after the child runs `trap <trap> TERM` but before
-/// `held_start` returns. A pause sets [`RELEASED`] once `release` has passed since the cut; with
-/// `None`, `overtaken` sets [`RELEASED`] after reading the child's state. The shell starts
-/// `sleep 40` as a member of its group before it creates its mark file.
-fn overtaken(
-    trap: &str,
+#[derive(Clone, Copy)]
+struct Placed {
+    trap: &'static str,
     cause: Cause,
+    /// A pause sets [`RELEASED`] once `release` has passed since the cut. `None` holds the start
+    /// until `overtaken` has read the child's state after the tool returns.
     release: Option<Duration>,
     peek: fn(&File) -> io::Result<usize>,
-) -> Overtaken {
+    /// `say` sleeps for `line` after it records the line of a [`Cause::Bound`] cut.
+    line: Duration,
+    /// `signal` sleeps for `term` before it sends the group's SIGTERM.
+    term: Duration,
+}
+
+const PLAIN: Placed = Placed {
+    trap: EXITS,
+    cause: Cause::Signal,
+    release: Some(Duration::ZERO),
+    peek: Kernel::REAL.peek,
+    line: Duration::ZERO,
+    term: Duration::ZERO,
+};
+
+/// `overtaken` tests a launch that is cut after the child runs `trap <trap> TERM` but before
+/// `held_start` returns. The cut is the pause that records SIGTERM; for [`Cause::Bound`] it is
+/// the `say` call with the bound's line. The shell starts `sleep 40` as a member of its group
+/// before it creates its mark file.
+fn overtaken(placed: Placed) -> Overtaken {
     let scratch = Scratch::new("lane-supervise");
     let path = |name: &str| scratch.0.join(name);
     let (mark, trapped, end) = (path("ran"), path("trapped"), path("end"));
+    let trap = placed.trap;
     let script = format!("trap {trap} TERM; sleep 40 & : > \"$1\"; while :; do sleep 0.05; done");
     let command = words(&[
         "sh",
@@ -1162,9 +1187,20 @@ fn overtaken(
     let (sends, lines) = (RefCell::new(Vec::new()), RefCell::new(Vec::<String>::new()));
     let (report, child) = (OnceCell::new(), Cell::new(None));
     let (cut, before) = (Cell::new(None::<Instant>), Cell::new(None));
+    // The tool says `said` lines at the cut, before it waits for the start's return.
+    let said = usize::from(placed.cause != Cause::Signal);
+    let begin = || {
+        assert!(mark.exists(), "premise: the program made its mark");
+        let released = RELEASED.load(Ordering::SeqCst);
+        assert!(!released, "premise: the start is held at the cut");
+        cut.set(Some(Instant::now()));
+    };
     let signal = |to: libc::pid_t, signal: libc::c_int| {
         let behind = cut.get().map_or(Duration::ZERO, |cut| cut.elapsed());
         sends.borrow_mut().push((signal, behind));
+        if signal == libc::SIGTERM {
+            thread::sleep(placed.term);
+        }
         (Kernel::REAL.signal)(to, signal)
     };
     let pause = |time: Duration| {
@@ -1172,34 +1208,34 @@ fn overtaken(
             child.set(report.get().and_then(reported));
         }
         let Some(began) = cut.get() else {
-            let due = match cause {
-                Cause::Bound => !lines.borrow().is_empty(),
-                Cause::Signal | Cause::Pause => mark.exists(),
-            };
-            if due {
-                assert!(mark.exists(), "premise: the program made its mark");
-                let released = RELEASED.load(Ordering::SeqCst);
-                assert!(!released, "premise: the start is held at the cut");
-                cut.set(Some(Instant::now()));
-                if cause != Cause::Bound {
-                    interrupt.record(libc::SIGTERM);
-                }
-                if cause == Cause::Pause {
+            if placed.cause != Cause::Bound && mark.exists() {
+                begin();
+                interrupt.record(libc::SIGTERM);
+                if placed.cause == Cause::Pause {
                     return Err(io::Error::from_raw_os_error(libc::EPERM));
                 }
             }
             return (Kernel::REAL.pause)(time);
         };
-        match (release, child.get()) {
+        match (placed.release, child.get()) {
             (Some(held), _) if began.elapsed() >= held => RELEASED.store(true, Ordering::SeqCst),
-            (None, Some(child))
-                if before.get().is_none() && began.elapsed() + Duration::from_secs(2) >= REAP =>
-            {
+            // The tool blocks in this pause, so the read precedes the tool's next signal.
+            (None, Some(child)) if lines.borrow().len() == said => {
                 before.set(Some(process::held(child).expect("the child's state reads")));
             }
             _ => {}
         }
         (Kernel::REAL.pause)(time)
+    };
+    let say = |line: String| {
+        let cuts = placed.cause == Cause::Bound && cut.get().is_none();
+        if cuts {
+            begin();
+        }
+        lines.borrow_mut().push(line);
+        if cuts {
+            thread::sleep(placed.line);
+        }
     };
     let prepare = |command: &mut Command| {
         let read = reporting(command).expect("the pipe of the child's report opens");
@@ -1210,11 +1246,11 @@ fn overtaken(
         pause: &pause,
         prepare: &prepare,
         start: held_start,
-        peek,
-        say: &|line| lines.borrow_mut().push(line),
+        peek: placed.peek,
+        say: &say,
         ..Kernel::REAL
     };
-    let launch = if cause == Cause::Bound {
+    let launch = if placed.cause == Cause::Bound {
         SHORT
     } else {
         super::LAUNCH
@@ -1225,14 +1261,16 @@ fn overtaken(
         ..requested(Duration::from_secs(600), "600", &command)
     };
     let code = supervised(&request, &kernel, &interrupt);
+    let took = cut.get().expect("the launch was cut").elapsed();
     let child: u32 = child.get().expect("the child reported");
     // The test executable's fork handler requests SIGKILL as the child's parent-death signal.
     // Holding the start keeps the forking thread alive while `overtaken` polls the child's state.
     let behind = Instant::now();
     let (state, member) = loop {
         let state = process::held(child).expect("the child's state reads");
-        let scanned = || (Kernel::REAL.live)(child).expect("the group's members read");
-        let member = state != Held::Gone && scanned();
+        // A process group outlives its reaped leader while a member runs, so the scan covers a
+        // reaped leader's group.
+        let member = (Kernel::REAL.live)(child).expect("the group's members read");
         if (state != Held::Running && !member) || behind.elapsed() >= DIES {
             break (state, member);
         }
@@ -1248,6 +1286,7 @@ fn overtaken(
         sends: sends.into_inner(),
         lines: lines.into_inner(),
         before: before.get(),
+        took,
         state,
         member,
         trapped: trapped.try_exists().expect("the trap file's entry reads"),
@@ -1281,12 +1320,7 @@ fn a_stop_recorded_while_the_program_runs_ahead_of_the_start_s_return_gives_the_
     ) {
         return;
     }
-    let left = overtaken(
-        EXITS,
-        Cause::Signal,
-        Some(Duration::ZERO),
-        Kernel::REAL.peek,
-    );
+    let left = overtaken(PLAIN);
     assert_eq!((left.code, &left.lines), (143, &Vec::new()));
     assert_eq!(signals(&left), [libc::SIGTERM, libc::SIGKILL]);
     assert!(left.trapped, "the program's TERM trap did not run");
@@ -1301,7 +1335,10 @@ fn a_mark_whose_read_fails_sends_no_kill_ahead_of_the_start_s_return() {
         return;
     }
     let unread = |_: &File| Err(io::Error::from_raw_os_error(libc::EIO));
-    let left = overtaken(EXITS, Cause::Signal, Some(Duration::ZERO), unread);
+    let left = overtaken(Placed {
+        peek: unread,
+        ..PLAIN
+    });
     assert_eq!((left.code, &left.lines), (143, &Vec::new()));
     assert_eq!(signals(&left), [libc::SIGTERM, libc::SIGKILL]);
     assert!(left.trapped, "the program's TERM trap did not run");
@@ -1316,11 +1353,20 @@ fn a_start_that_stays_out_behind_such_a_stop_ends_the_running_program_and_its_gr
     ) {
         return;
     }
-    let left = overtaken(EXITS, Cause::Signal, None, Kernel::REAL.peek);
+    let left = overtaken(Placed {
+        release: None,
+        ..PLAIN
+    });
     let said = "deadline: the start of sh did not return 10 seconds behind its stop; sh may run";
     assert_eq!((left.code, &left.lines), (UNREAD, &vec![said.to_owned()]));
     assert_eq!(left.sends, []);
-    assert_eq!(left.before, Some(Held::Running), "the child ended early");
+    let early = "the child ended ahead of the reap's bound";
+    assert_eq!(left.before, Some(Held::Running), "{early}");
+    assert!(
+        left.took >= REAP && left.took < REAP + LATE,
+        "{:?}",
+        left.took
+    );
     assert_eq!(left.state, Held::Ended(-libc::SIGKILL));
     assert!(!left.trapped, "the program's TERM trap ran");
     assert_eq!(left.stated, "");
@@ -1331,14 +1377,19 @@ fn a_start_that_stays_out_behind_such_a_stop_ends_the_running_program_and_its_gr
 
 const HOLD: Duration = Duration::from_secs(6);
 
-/// The cut starts [`super::GRACE`], so [`HOLD`] consumes part of the grace period before the
-/// start returns.
+/// The cut starts [`super::GRACE`], so the [`HOLD`] before the start returns consumes part of the
+/// grace period.
 #[test]
 fn the_grace_of_a_child_handed_back_behind_a_cut_counts_from_the_cut() {
     if !alone("the_grace_of_a_child_handed_back_behind_a_cut_counts_from_the_cut") {
         return;
     }
-    let left = overtaken("''", Cause::Signal, Some(HOLD), Kernel::REAL.peek);
+    let left = overtaken(Placed {
+        trap: "''",
+        release: Some(HOLD),
+        term: HOLD,
+        ..PLAIN
+    });
     assert_eq!((left.code, &left.lines), (143, &Vec::new()));
     let [(libc::SIGTERM, term), (libc::SIGKILL, kill)] = left.sends[..] else {
         panic!("the group gets one TERM and one KILL: {:?}", left.sends);
@@ -1360,7 +1411,10 @@ fn a_launch_cut_by_a_failed_pause_stops_a_running_program_by_term_and_gives_an_u
     ) {
         return;
     }
-    let left = overtaken(EXITS, Cause::Pause, Some(Duration::ZERO), Kernel::REAL.peek);
+    let left = overtaken(Placed {
+        cause: Cause::Pause,
+        ..PLAIN
+    });
     let said = "deadline: the start of sh cannot be awaited: the pause between two readings \
                 failed: Operation not permitted (os error 1); stopping it";
     assert_eq!((left.code, &left.lines), (UNREAD, &vec![said.to_owned()]));
@@ -1377,7 +1431,10 @@ fn a_launch_cut_at_its_bound_stops_a_running_program_by_term_and_gives_an_unread
     {
         return;
     }
-    let left = overtaken(EXITS, Cause::Bound, Some(Duration::ZERO), Kernel::REAL.peek);
+    let left = overtaken(Placed {
+        cause: Cause::Bound,
+        ..PLAIN
+    });
     let said = "deadline: the start of sh passed its 2s; stopping it";
     assert_eq!((left.code, &left.lines), (UNREAD, &vec![said.to_owned()]));
     assert_eq!(left.recorded, None);
@@ -1385,6 +1442,35 @@ fn a_launch_cut_at_its_bound_stops_a_running_program_by_term_and_gives_an_unread
     assert!(left.trapped, "the program's TERM trap did not run");
     assert_eq!(left.stated, "exit 7\n");
     assert_eq!(left.state, Held::Gone, "the child stays unreaped");
+}
+
+/// The cut starts the [`REAP`] wait for the start to return, so the [`LATE`] delay in `say`
+/// consumes part of that wait.
+#[test]
+fn a_cut_whose_line_is_held_ends_its_wait_for_the_start_at_the_reap_s_bound_behind_the_cut() {
+    if !alone(
+        "a_cut_whose_line_is_held_ends_its_wait_for_the_start_at_the_reap_s_bound_behind_the_cut",
+    ) {
+        return;
+    }
+    let left = overtaken(Placed {
+        cause: Cause::Bound,
+        release: None,
+        line: LATE,
+        ..PLAIN
+    });
+    let said = [
+        "deadline: the start of sh passed its 2s; stopping it",
+        "deadline: the start of sh did not return 10 seconds behind its stop; sh may run",
+    ];
+    assert_eq!(
+        (left.code, &left.lines),
+        (UNREAD, &said.map(str::to_owned).to_vec())
+    );
+    let early = "the child ended ahead of the reap's bound";
+    assert_eq!(left.before, Some(Held::Running), "{early}");
+    assert!(left.took < REAP + LATE, "{:?}", left.took);
+    assert_eq!(left.state, Held::Ended(-libc::SIGKILL));
 }
 
 #[test]
@@ -1513,28 +1599,39 @@ fn a_pipe2_that_returns_0_and_writes_no_descriptor_is_refused_and_owns_nothing()
 
 #[test]
 fn a_grace_shorter_than_the_tool_s_own_bounds_the_wait_and_reports_unread_members() {
-    let mut child = leader("sleep", &["600"]);
-    let sends = RefCell::new(Vec::new());
-    let signal = |to: libc::pid_t, signal: libc::c_int| {
-        sends.borrow_mut().push(signal);
-        (Kernel::REAL.signal)(to, signal)
-    };
-    let kernel = Kernel {
-        signal: &signal,
-        live: &|_| Err(io::Error::from_raw_os_error(libc::EIO)),
-        ..Kernel::REAL
-    };
     let grace = Duration::from_secs(1);
-    let began = Instant::now();
-    let read = cleared(&kernel, child.id(), grace, &|| false);
-    let took = began.elapsed();
-    assert!(
-        matches!(&read, Ok(Cleared::Unread(error)) if error.contains("os error 5")),
-        "{read:?}"
-    );
-    assert_eq!(*sends.borrow(), [libc::SIGTERM, libc::SIGKILL]);
-    assert!(took >= grace && took < super::GRACE, "{took:?}");
-    child.wait().expect("the leader is reaped");
+    for anchored in [false, true] {
+        let mut child = leader("sleep", &["600"]);
+        let sends = RefCell::new(Vec::new());
+        let signal = |to: libc::pid_t, signal: libc::c_int| {
+            sends.borrow_mut().push(signal);
+            (Kernel::REAL.signal)(to, signal)
+        };
+        let kernel = Kernel {
+            signal: &signal,
+            live: &|_| Err(io::Error::from_raw_os_error(libc::EIO)),
+            ..Kernel::REAL
+        };
+        let began = Instant::now();
+        let bound = if anchored {
+            Grace::From(began, grace)
+        } else {
+            Grace::Behind(grace)
+        };
+        let read = cleared(&kernel, child.id(), bound, &|| false);
+        let took = began.elapsed();
+        let Ok(Cleared::Unread(error, waited)) = &read else {
+            panic!("the grace ran to its bound with its members unread: {read:?}");
+        };
+        assert!(error.contains("os error 5"), "{error}");
+        assert!(
+            *waited <= took && (anchored || *waited >= grace),
+            "{waited:?} of {took:?}"
+        );
+        assert_eq!(*sends.borrow(), [libc::SIGTERM, libc::SIGKILL]);
+        assert!(took >= grace && took < super::GRACE, "{took:?}");
+        child.wait().expect("the leader is reaped");
+    }
 }
 
 #[test]
