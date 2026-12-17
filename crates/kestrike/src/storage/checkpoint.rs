@@ -45,6 +45,13 @@
 //!   [`SlotReader`] applies to the checkpoint it reads, and over an own recorded suffix no longer than the layout's
 //!   delta region. A log that never opened opens only at a suffix that starts at or above the record's floor, so a
 //!   replay reads every record the log takes.
+//! - `PlacedBeforeReserved`: [`open_suffix`] requests a reservation only at the tenure's log placement, and
+//!   `SuffixLog::place` places only a log that never opened. A log the tenure opened keeps its place: after the
+//!   tenure's own Publish at its reserved end dropped its suffix from the record, a second opening on that storage
+//!   returns `false` at the placement, ahead of the reservation request, preserving the log's state. If the caller
+//!   then runs [`suffix_step`], the step records the continuation from the cut while the cut lies below the log's
+//!   bound. Each [`open_suffix`] reservation starts at the log's placement and ends at or below
+//!   `min(floor, start) + J`, the capacity the log takes when it opens over that record's floor.
 
 use crate::failover::records::{Ancestry, Layout, NamedCheckpoint, ShardRecord, Suffix};
 use crate::failover::retire::Target;
@@ -974,7 +981,8 @@ pub struct SuffixBounds {
 
 /// `open_suffix` opens the log after the store committed the tenure's suffix and [`settled_floor`] returns a floor, so the store records each range before the log admits a change into that range.
 /// `open_suffix` reuses the last suffix's reservation when its session matches `possible.tenure`'s session.
-/// When the last suffix is absent or belongs to another session, `open_suffix` attempts log placement at [`suffix_start`] and requests a reservation there regardless of the placement result.
+/// When the last suffix is absent or belongs to another session, `open_suffix` requests a reservation at [`suffix_start`] only if `SuffixLog::place` places a previously unopened log there (`PlacedBeforeReserved`).
+/// If `storage.with_suffix(|log| log.place(start))` returns `Ok(false)`, or fails because the capture mutex is held or poisoned or the storage is finalizing, `open_suffix` returns `Ok((read, false))` before issuing the reservation request. `read` is the last committed read.
 /// The reservation spans up to `bounds.step` blocks through `LSN_LIMIT` inclusive.
 /// On success, `open_suffix` returns the last committed read and a flag that is `true` exactly when this call opened the log.
 /// While `read.value().checkpoint` or `storage.block_write()` is `None`, `open_suffix` returns `read` with `false` ahead of every store request.
@@ -987,7 +995,7 @@ pub struct SuffixBounds {
 /// It then returns `WriteRefused::Layout` before any store request and any change of the log if `storage.admits_layout(possible.layout())` is `false` or `possible.layout().check_floor()` fails, so the log maps its blocks only by a layout the attached volume admits and that passes its floor.
 /// It then returns `WriteRefused::Manifest` before any store request and any change of the log if the checkpoint `read` names has a slot or a unit count that does not fit `possible.layout()`, so this call reserves and opens a suffix only over a checkpoint whose coordinates fit the layout.
 /// It returns `WriteRefused::Manifest` at the same point if the record's last suffix is of the tenure's session and ends past its start plus the `J` blocks of the layout's delta region: a replay counts such a suffix overlong and a warm load refuses it, so this call reuses a recorded suffix only within the region. A suffix that ends at its start plus `J` is reused.
-/// Over a settled set and a log that never opened, it returns `WriteRefused::Manifest` with the log unplaced, after any certification committed, if the tenure's own last suffix in the record starts below that record's floor, the lowest LSN its replay reads: the log opens at its suffix's start, and a replay reads no record the log takes below the floor. A suffix this call reserves starts at [`suffix_start`], at or above the floor. Over a settled set and a log the tenure already opened, this call sets the log's inheritance flag from the record (`SuffixLog::inherits`) as its one change of that log and returns `false`, also where the tenure's own Publish raised the floor past its suffix's start.
+/// Over a settled set and a log that never opened, it returns `WriteRefused::Manifest` with the log unplaced, after any certification committed, if the tenure's own last suffix in the record starts below that record's floor, the lowest LSN its replay reads: the log opens at its suffix's start, and a replay reads no record the log takes below the floor. A suffix this call reserves starts at [`suffix_start`], at or above the floor. Over a settled set, a record whose last suffix is of the tenure's session and a log the tenure already opened, this call sets the log's inheritance flag from the record (`SuffixLog::inherits`) as its one change of that log and returns `false`, also where the tenure's own Publish raised the floor past its suffix's start. Over a record that holds no suffix of the tenure's session and a log the tenure already opened, this call returns `false` at the placement and preserves that log's state, its inheritance flag included; a later [`suffix_step`] sets the flag when its set holds its read, it acquires the capture mutex, and the storage's attached pair and the log's pair equal the set's tenure.
 pub fn open_suffix<S: Store, L: WatermarkLog, P: super::Platform>(
     client: &mut Client<S, L>,
     possible: &mut PossiblyNamed,
@@ -1029,7 +1037,10 @@ pub fn open_suffix<S: Store, L: WatermarkLog, P: super::Platform>(
     let mut read = certify_suffixes(client, possible, (read, own), ends)?;
     if own_last(&read).is_none() {
         let start = suffix_start(read.value());
-        let _ = storage.with_suffix(|log| log.place(start));
+        // `PlacedBeforeReserved`: the reservation starts where this call placed the log.
+        if storage.with_suffix(|log| log.place(start)) != Ok(true) {
+            return Ok((read, false));
+        }
         let suffix = Suffix {
             session,
             start,

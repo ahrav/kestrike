@@ -303,10 +303,12 @@ pub(crate) fn admitted_volume(
     admitted_record(lock, pair, serial, whole).map(|(_, nvme)| nvme)
 }
 
-/// `Handing` names the two points at which `handed` runs its test hook.
+/// `Handing` identifies the release's test-hook checkpoints.
 #[cfg(test)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Handing {
+    /// `release_under` reaches `Checked` after its check of the owner lock's path and before its read of the stop mark.
+    Checked,
     /// `handed` reaches `Created` after creating `HANDOFF` and before opening it.
     Created,
     /// `handed` reaches `Held` before writing the mappings file.
@@ -318,7 +320,6 @@ type HandingHook = Box<dyn FnMut(Handing)>;
 
 #[cfg(test)]
 thread_local! {
-    /// `handed` calls the `HANDING` hook at each point of `Handing`.
     pub(crate) static HANDING: std::cell::RefCell<Option<HandingHook>> =
         const { std::cell::RefCell::new(None) };
 }
@@ -1121,7 +1122,7 @@ impl Binder {
         }
     }
 
-    /// `release` acquires the state directory's owner lock, checks the stop mark through `marked`, and admits the mappings record for `serial` and optional `whole`. Resolution of `serial` must return `IdentityError::NotFound`, which means no controller listed for `serial`, or a controller matching the admitted record's address and namespace. `release` runs the product's release on a handoff copy and removes the cell's record only if that record still matches the admitted record.
+    /// `release` acquires the state directory's owner lock, checks the stop mark through `marked`, and admits the mappings record for `serial` and optional `whole`. Resolution of `serial` must return `IdentityError::NotFound`, which means no controller listed for `serial`, or a controller matching the admitted record's address and namespace. `release` runs the product's release on a handoff copy and removes the cell's record only if that record still matches the admitted record. After its check of the owner lock's path, `release_under` reads the stop mark and clears, creates and fills the handoff directory in the directory that `held_state` names for the lock.
     ///
     /// # Errors
     ///
@@ -1148,6 +1149,8 @@ impl Binder {
         if !fs::canonicalize(&self.state_dir).is_ok_and(|own| own == lock.0.state_dir()) {
             return Err("release: the owner lock is of another state directory".to_owned());
         }
+        #[cfg(test)]
+        handing(Handing::Checked);
         let (instance, boot) =
             (self.host.instance_and_boot()).ok_or("release: the host's identity")?;
         marked(&state, &boot).map_err(|blocked| format!("release: {blocked}"))?;
