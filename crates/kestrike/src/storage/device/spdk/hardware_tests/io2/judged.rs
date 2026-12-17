@@ -66,14 +66,14 @@ fn stated<'r>(object: &'r Value, name: &str) -> Result<&'r Value, String> {
     (object.get(name)).ok_or_else(|| format!("the record states no {name}"))
 }
 
-/// One arm's member of the record's `arms`: whether its lines were printed, and the word of why not. An arm stated as printed with a word, or as withheld with none, is refused.
+/// One arm's member of the record's `arms`: whether its lines were printed, and the word of why not. An arm stated as printed with a word, or as withheld with none, is refused, and the refusal of an arm's member names the arm.
 fn arm<'r>(arms: &'r Value, name: &str) -> Result<(bool, Option<&'r str>), String> {
     let arm = stated(arms, name)?;
     let unread = || format!("the record's arms.{name} states no printed and withheld");
-    let printed = stated(arm, "printed")?.as_bool().ok_or_else(unread)?;
-    let withheld = match stated(arm, "withheld")? {
-        Value::Null => None,
-        Value::String(word) => Some(word.as_str()),
+    let printed = (arm.get("printed").and_then(Value::as_bool)).ok_or_else(unread)?;
+    let withheld = match arm.get("withheld") {
+        Some(Value::Null) => None,
+        Some(Value::String(word)) => Some(word.as_str()),
         _ => return Err(unread()),
     };
     match printed == withheld.is_none() {

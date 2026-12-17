@@ -447,16 +447,27 @@ fn a_state_directory_with_no_record_of_this_cycle_ends_with_exit_1_and_no_line()
         resulted(&text, ("made-run-1", 1), "io2").is_err(),
         "another kind"
     );
-    let wrong = text.replace("\"printed\":true", "\"printed\":false");
-    assert!(
-        resulted(&wrong, ("made-run-1", 1), "made").is_err(),
-        "an arm withheld with no word"
-    );
-    let wrong = text.replace("\"withheld\":null", "\"withheld\":\"share\"");
-    assert!(
-        resulted(&wrong, ("made-run-1", 1), "made").is_err(),
-        "an arm printed with a word"
-    );
+    for name in ["none", "capture"] {
+        for (what, arm) in [
+            (
+                "printed with a word",
+                json!({"printed": true, "withheld": "share"}),
+            ),
+            (
+                "withheld with no word",
+                json!({"printed": false, "withheld": null}),
+            ),
+            ("no printed", json!({"withheld": null})),
+            ("no withheld", json!({"printed": true})),
+        ] {
+            let mut wrong = record.clone();
+            wrong["arms"][name] = arm;
+            let read = resulted(&wrong.to_string(), ("made-run-1", 1), "made");
+            let refusal = read.expect_err(what);
+            let named = refusal.contains(&format!("arms.{name} "));
+            assert!(named, "{name}: {what}: {refusal}");
+        }
+    }
     for (member, value) in [
         ("exit", json!("0")),
         ("cut", json!(1)),
