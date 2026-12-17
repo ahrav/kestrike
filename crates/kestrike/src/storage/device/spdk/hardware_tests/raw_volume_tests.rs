@@ -2870,6 +2870,53 @@ fn the_samples_path_is_absolute_below_private_directories_and_holds_no_entry() {
     cleared(&[&held, &link, &second], &[&inner, &shared, &dir]).unwrap();
 }
 
+/// The samples path is itself no second name: a path whose file name ends in `.pending` is refused by that
+/// suffix, so no passed run's file stands at a name that reads as the name of a run that failed or has not
+/// ended, which `measure-raw-pair lines` refuses. The refusal stands ahead of the directories' check and of
+/// every reading of the path: it is the answer where no entry stands at the path, where the file of a failed
+/// run stands there, which keeps its bytes, and where the directories' check would refuse the directory, and it
+/// is the crate's own check's answer as well. It goes by the file's name: a path below a directory of such a
+/// name and a name that holds the suffix ahead of its end are taken, each with its second name.
+#[test]
+fn a_samples_path_that_is_itself_a_second_name_is_refused() {
+    use std::path::{Path, PathBuf};
+    let dir = scratch("raw-volume-second");
+    let refused = "KESTRIKE_RAW_SAMPLES ends in .pending, the suffix of the name the file holds until the case \
+                   passed";
+    let passed = |_: &Path| Ok(());
+    let unreached = |parent: &Path| -> Result<(), PathBuf> {
+        panic!("the directories' check is not reached: {parent:?}")
+    };
+    let failed = dir.join("volume.samples.pending");
+    std::fs::write(&failed, "a failed run's lines").unwrap();
+    for path in [
+        dir.join("free.samples.pending"),
+        failed.clone(),
+        dir.join(".pending"),
+        dir.join("free.samples.pending.pending"),
+        PathBuf::from(format!("{}/free.samples.pending/", dir.display())),
+    ] {
+        let whole = placed_below(&path, passed);
+        assert_eq!(whole.unwrap_err(), refused, "{path:?}");
+        let ahead = placed_below(&path, unreached);
+        assert_eq!(ahead.unwrap_err(), refused, "{path:?}");
+        assert_eq!(placed(&path).unwrap_err(), refused, "{path:?}");
+    }
+    assert_eq!(std::fs::read(&failed).unwrap(), b"a failed run's lines");
+    let below = dir.join("cell.pending");
+    std::fs::create_dir(&below).unwrap();
+    for path in [
+        below.join("volume.samples"),
+        dir.join("volume.pending.samples"),
+    ] {
+        let mut second = path.clone().into_os_string();
+        second.push(".pending");
+        let taken = placed_below(&path, passed);
+        assert_eq!(taken, Ok(PathBuf::from(second)), "{path:?}");
+    }
+    cleared(&[&failed], &[&below, &dir]).unwrap();
+}
+
 /// The samples file is created for its owner alone and only where no entry stands: a second creation and a link
 /// at the path are refused and the link's target keeps its bytes. A commit is 40 lowercase hexadecimal digits.
 #[test]

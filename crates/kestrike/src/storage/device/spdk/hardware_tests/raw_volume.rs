@@ -15,8 +15,9 @@
 //! root or the running user and writable by neither its group nor others, as [`private_state_dir`] checks it, so a
 //! private directory below a shared one, a sticky `/tmp` among them, is refused. A link on the way is taken where
 //! root or the running user owns it, and every entry its target leads through is held to the same rule. The path
-//! ends in the file's name: one that goes on behind it, by a separator or a `.`, is refused. The prefill
-//! overwrites the first `volume_gib` GiB of the volume, so the volume is one the cell may wipe.
+//! ends in the file's name: one that goes on behind it, by a separator or a `.`, is refused, and so is one whose
+//! file name ends in the second name's suffix. The prefill overwrites the first `volume_gib` GiB of the volume,
+//! so the volume is one the cell may wipe.
 //!
 //! The rules the case keeps:
 //!
@@ -1107,15 +1108,18 @@ fn arena(platform: TestPlatform, count: u32) -> BufferArena<TestPlatform> {
 /// directory above it root and the running user alone own and can write, as [`private_state_dir`] checks them, so
 /// no other user can replace an entry on the path before the file's creation. That check takes a link on the way
 /// where root or the running user owns it and holds every entry the link's target leads through to the same
-/// rule. The file's second name, [`pending`] of the path, lies in the same directory and is held to the same
-/// reading: it holds no entry. The creation refuses an entry that stands at the second name all the same, and
-/// the link that gives the file its final name one that stands there. Returns the second name.
+/// rule. The path is itself no second name: one whose file name ends in [`PENDING`] is refused ahead of every
+/// reading, since a passed run's file there would stand under the name of a run that failed or has not ended,
+/// which `measure-raw-pair lines` refuses. The file's second name, [`pending`] of the path, lies in the same
+/// directory and is held to the same reading: it holds no entry. The creation refuses an entry that stands at
+/// the second name all the same, and the link that gives the file its final name one that stands there. Returns
+/// the second name.
 ///
 /// # Errors
 ///
-/// The sentence of the first check the path fails: a relative path, a directory on the path that is unread or
-/// that another user owns or can write, what [`vacant`] refuses of the path, and what it refuses of the second
-/// name, with that name.
+/// The sentence of the first check the path fails: a relative path, a path whose file name ends in [`PENDING`],
+/// a directory on the path that is unread or that another user owns or can write, what [`vacant`] refuses of
+/// the path, and what it refuses of the second name, with that name.
 fn placed(samples: &Path) -> Result<PathBuf, String> {
     // SAFETY: reads the effective user ID.
     let user = unsafe { libc::geteuid() };
@@ -1123,8 +1127,8 @@ fn placed(samples: &Path) -> Result<PathBuf, String> {
 }
 
 /// [`placed`] by the check `private` makes of the path's directory, which names the first directory it refuses:
-/// the path is absolute, its directory passes `private`, and then the readings of the path and of its second
-/// name, [`vacant`], decide.
+/// the path is absolute and its file name does not end in [`PENDING`], its directory passes `private`, and then
+/// the readings of the path and of its second name, [`vacant`], decide.
 ///
 /// # Errors
 ///
@@ -1135,6 +1139,13 @@ fn placed_below(
 ) -> Result<PathBuf, String> {
     if !samples.is_absolute() {
         return Err("KESTRIKE_RAW_SAMPLES is no absolute path".to_owned());
+    }
+    let name = samples.file_name();
+    if name.is_some_and(|name| name.as_encoded_bytes().ends_with(PENDING.as_bytes())) {
+        return Err(format!(
+            "KESTRIKE_RAW_SAMPLES ends in {PENDING}, the suffix of the name the file holds until the case \
+             passed"
+        ));
     }
     let parent = samples.parent().unwrap_or(samples);
     if let Err(shared) = private(parent) {
