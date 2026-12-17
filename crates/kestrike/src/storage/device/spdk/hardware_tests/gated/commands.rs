@@ -602,7 +602,7 @@ fn unwritten(writer: u64, why: &str) -> String {
 }
 
 /// `unpreceded` holds a command that would begin the writes record to the cycle's first tenure: no start below
-/// `ordinal` entered a tenure of `base`'s run and cycle, by the cell's tenure records ([`hold::preceded`]).
+/// `ordinal` entered a tenure of `base`'s run and cycle, by the cell's owner records ([`hold::preceded`]).
 /// Behind an earlier entered tenure with no writes record, the record that tenure began is lost, or the tenure
 /// ended ahead of its record or ran under no instant. The tenure records do not tell these apart, and a record
 /// begun now would state this tenure's writes alone over a device that may hold the earlier tenure's: the
