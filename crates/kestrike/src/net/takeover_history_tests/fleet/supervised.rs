@@ -256,8 +256,11 @@ impl Fleet<'_> {
 
     /// The run `member`'s process for cell `at` publishes as: its process id and the incarnation of its
     /// supervisor's child (NUMBERED-BY-THE-CORE). A process whose supervisor holds no child starts here: its
-    /// first status finds the core idle, at the fleet's start or behind its host's boot, and asks it for its
-    /// start.
+    /// first status finds the core with no child, at the fleet's start, behind its host's boot or behind an end
+    /// that queued no next incarnation, and asks it for its start. A child started here, for a standby's wait,
+    /// an unnamed host's wait or a nominated standby's takeover, runs no `begin` and publishes no `Starting`
+    /// status: the fleet runs those periods through `host::stand_by`, and the Starting-order oracle judges the
+    /// incarnations that run their role read through `begin`.
     pub(super) fn run_or_start(&self, member: usize, at: usize) -> Run {
         let supervisors = self.supervisors.borrow();
         let child = supervisors

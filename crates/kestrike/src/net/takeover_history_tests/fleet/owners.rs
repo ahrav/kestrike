@@ -1,6 +1,7 @@
-//! Each per-shard owner incarnation is one call of `host::incarnation::begin`, the phase the hardware's driver
-//! runs first: it publishes its `Starting` status, reads its role and runs its sequence through a `host::Fencer`
-//! over its host's `Reserving` device double on the shard's media. The fencer and every host's device
+//! Each per-shard owner incarnation that reads its role is one call of `host::incarnation::begin`, the phase the
+//! hardware's driver runs first: it publishes its `Starting` status, reads its role and runs its sequence through a
+//! `host::Fencer` over its host's `Reserving` device double on the shard's media. A standby's view period runs
+//! `host::stand_by` and no `begin` ([`stand_by`]). The fencer and every host's device
 //! double of one volume share the cell's reservation table (`World::reservation`), so a fencer's commands and a
 //! tenure's Reports read one table. `host::serve::start_up_with_nonce`, the steps of `start_up` under the boot nonce
 //! the fleet scripts from the cell's count of tenures served, starts the tenure `begin` returns, and each of its
