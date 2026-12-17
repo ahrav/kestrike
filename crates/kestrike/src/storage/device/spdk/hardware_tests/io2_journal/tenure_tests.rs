@@ -85,7 +85,7 @@ fn admitted() -> Result<(), Cut> {
     Ok(())
 }
 
-/// A rig over a simulated rig that a case steers, with a patience of `POLLS` polls, or the simulated rig's where `POLLS` is 0. `failed` is its read failure, which its step `latch_at` sets. While `held` its steps step no device, and its step `free_at` ends that. `seen` is the log as its last step over a live volume left it.
+/// A rig over a simulated rig that a case steers, with a patience of `POLLS` polls, or the simulated rig's where `POLLS` is 0. `failed` is its read failure, which its step `latch_at` sets. While `held` its steps step no device, and its step `free_at` ends that. `seen` is the log as its last step over a live volume left it. While `swaps`, its steps hand the next chunk they are given on behind the chunk that follows it, once: `late` keeps that chunk until the following one arrives.
 pub(super) struct Latching<'r, 'a, const POLLS: usize> {
     pub(super) sim: &'r mut Sim<'a>,
     pub(super) steps: usize,
@@ -94,6 +94,8 @@ pub(super) struct Latching<'r, 'a, const POLLS: usize> {
     pub(super) free_at: usize,
     pub(super) failed: Option<String>,
     pub(super) seen: Option<Logged>,
+    pub(super) swaps: bool,
+    late: Option<ReadEvent<'a>>,
 }
 
 impl<'r, 'a, const POLLS: usize> Latching<'r, 'a, POLLS> {
@@ -107,6 +109,24 @@ impl<'r, 'a, const POLLS: usize> Latching<'r, 'a, POLLS> {
             free_at: 0,
             failed: None,
             seen: None,
+            swaps: false,
+            late: None,
+        }
+    }
+
+    /// Hands the chunk that `late` keeps on behind the first chunk of `out`, or keeps the first chunk of `out` where it keeps none.
+    fn swapped(&mut self, out: &mut Vec<ReadEvent<'a>>) {
+        let chunk = |event: &ReadEvent<'a>| matches!(event, ReadEvent::Chunk { .. });
+        if self.late.is_none()
+            && let Some(first) = out.iter().position(chunk)
+        {
+            self.late = Some(out.remove(first));
+        }
+        if let Some(next) = out.iter().position(chunk)
+            && let Some(late) = self.late.take()
+        {
+            out.insert(next + 1, late);
+            self.swaps = false;
         }
     }
 }
@@ -135,6 +155,9 @@ impl<'a, const POLLS: usize> Rig<'a> for Latching<'_, 'a, POLLS> {
         self.held &= self.steps != self.free_at;
         if !self.held {
             self.sim.step(volume, out);
+        }
+        if self.swaps {
+            self.swapped(out);
         }
         if volume.readiness() == Readiness::Live {
             self.seen = logged(volume.storage());
@@ -465,9 +488,10 @@ fn a_directory_that_takes_the_path_behind_the_open_s_admission_keeps_its_owner_f
     shut(&mut rig, tenure.volume).unwrap();
 }
 
-/// A state directory that is no absolute path, a capacity other than the shape's, a storage whose metadata prefix is another plan's, narrower or wider, a storage of as many prefix units that is planned over half the plan's bytes, a storage of the plan's prefix and payload that is planned for one key more or one key fewer, a storage that is finalized, a refusing gate and a store that gives no session each end the open with no session drawn and no driver attached, and the owner file of the state directory and the device's authorization stand behind them as they stood; the checks of the storage stand ahead of the gate, which they do not read. An open refused behind its draw hands back the session it drew.
+/// A state directory that is no absolute path, one that is the device's directory or stands inside it, a capacity below or above the shape's, a storage whose metadata prefix is another plan's, narrower or wider, a storage of as many prefix units that is planned over half or twice the plan's bytes, a storage of the plan's prefix and payload that is planned for one key more or one key fewer, a storage that is finalized, a refusing gate and a store that gives no session each end the open with no session drawn and no driver attached, and the owner file of the state directory and the device's authorization stand behind them as they stood; the checks of the storage stand ahead of the gate, which they do not read. An open refused behind its draw hands back the session it drew. The authorization is revoked ahead of the owner file's retirement: a revocation that fails, in a device directory that is not private, leaves the owner file and the authorization as they stood, and behind a revocation that succeeded an absent state directory fails the retirement.
 #[test]
 fn the_open_refuses_ahead_of_the_sessions_draw() {
+    use std::os::unix::fs::PermissionsExt;
     let dir = Dir::new();
     let plan = plan(RECORDS);
     let arena = plan.shape.arena(TestPlatform::heap(4096));
@@ -488,13 +512,24 @@ fn the_open_refuses_ahead_of_the_sessions_draw() {
         refused(&mut rig, relative, &mut admitted),
         undrawn("state-directory")
     );
+    let inside = device.join("state");
+    std::fs::create_dir(&inside).unwrap();
+    for overlapping in [&device, &inside] {
+        assert_eq!(
+            refused(&mut rig, overlapping, &mut admitted),
+            undrawn("state-directory"),
+            "the device's directory, and a directory inside it"
+        );
+    }
 
-    rig.cap = Some(plan.shape.bytes - 4096);
-    let capacity = format!("shape capacity {}", plan.shape.bytes - 4096);
-    assert_eq!(
-        refused(&mut rig, dir.path(), &mut admitted),
-        undrawn(&capacity)
-    );
+    for cap in [plan.shape.bytes - 4096, plan.shape.bytes + 4096] {
+        rig.cap = Some(cap);
+        let capacity = format!("shape capacity {cap}");
+        assert_eq!(
+            refused(&mut rig, dir.path(), &mut admitted),
+            undrawn(&capacity)
+        );
+    }
 
     rig.cap = None;
     let wider = Planned::new(&plan.shape, 40).unwrap();
@@ -513,21 +548,23 @@ fn the_open_refuses_ahead_of_the_sessions_draw() {
         "premise: a wider storage"
     );
     assert_eq!((session, opened.err().map(|cut| cut.what)), undrawn(&units));
-    let half = Shape {
-        bytes: plan.shape.bytes / 2,
-        ..plan.shape.clone()
-    };
-    let halved = Planned::new(&half, blocks(&half, RECORDS).unwrap()).unwrap();
-    let half_storage = halved.storage().unwrap();
-    let prefixes = ({ halved.layout.units }, { plan.layout.units });
-    assert_eq!(prefixes.0, prefixes.1, "premise: as many prefix units");
-    let (session, opened) = open(&mut rig, None, dir.path(), &plan, &half_storage, &mut gate);
-    let payload = half.payload(&halved.layout).unwrap() / IO_UNIT;
-    let payload = format!("shape payload units {payload}");
-    assert_eq!(
-        (session, opened.err().map(|cut| cut.what)),
-        undrawn(&payload)
-    );
+    for bytes in [plan.shape.bytes / 2, plan.shape.bytes * 2] {
+        let sized = Shape {
+            bytes,
+            ..plan.shape.clone()
+        };
+        let other = Planned::new(&sized, blocks(&sized, RECORDS).unwrap()).unwrap();
+        let sized_storage = other.storage().unwrap();
+        let prefixes = ({ other.layout.units }, { plan.layout.units });
+        assert_eq!(prefixes.0, prefixes.1, "premise: as many prefix units");
+        let (session, opened) = open(&mut rig, None, dir.path(), &plan, &sized_storage, &mut gate);
+        let payload = sized.payload(&other.layout).unwrap() / IO_UNIT;
+        let payload = format!("shape payload units {payload}");
+        assert_eq!(
+            (session, opened.err().map(|cut| cut.what)),
+            undrawn(&payload)
+        );
+    }
     for keys in [plan.shape.keys + 1, plan.shape.keys - 1] {
         let keyed = Shape {
             keys,
@@ -568,10 +605,41 @@ fn the_open_refuses_ahead_of_the_sessions_draw() {
     assert_eq!(authorized.as_deref(), Some("an authorization\n"));
 
     rig.store_refuses = false;
+    let mode = |mode| std::fs::Permissions::from_mode(mode);
+    std::fs::set_permissions(&device, mode(0o755)).unwrap();
+    let (session, what) = refused(&mut rig, dir.path(), &mut admitted);
+    std::fs::set_permissions(&device, mode(0o700)).unwrap();
+    assert_eq!(what.as_deref(), Some("owner-file InvalidData"));
+    assert!(session.is_some() && rig.sessions() == sessions + 1 && !rig.attached());
+    let owner = state::read(dir.path(), state::OWNER).unwrap();
+    let authorized = state::read(&device, &authorization).unwrap();
+    assert_eq!(owner.as_deref(), Some("an owner line\n"), "the owner file");
+    assert_eq!(authorized.as_deref(), Some("an authorization\n"));
+
     let absent = dir.path().join("absent");
     let (session, what) = refused(&mut rig, &absent, &mut admitted);
     assert_eq!(what.as_deref(), Some("owner-file NotFound"));
-    assert!(session.is_some() && rig.sessions() == sessions + 1 && !rig.attached());
+    assert!(session.is_some() && rig.sessions() == sessions + 2 && !rig.attached());
+    assert_eq!(state::read(&device, &authorization).unwrap(), None);
+}
+
+/// An open refused behind its attach shuts the volume it attached. A rig with a patience of 64 polls steps no device through the open's wait, so the wait ends with the volume still reading its roots: the open ends with the cell's word for that, hands back the session it drew, and has shut the volume, whose driver is stopped once. Where the rig latches a read failure on the last poll the wait allows, the open ends with that failure in the place of the cell's word, behind the same shut.
+#[test]
+fn an_open_refused_behind_its_attach_shuts_the_volume_it_attached() {
+    const POLLS: usize = 64;
+    let plan = plan(RECORDS);
+    let arena = plan.shape.arena(TestPlatform::heap(4096));
+    for (latch_at, cut) in [(0, "Bootstrapping"), (POLLS, "latched")] {
+        let dir = Dir::new();
+        let mut sim = Sim::new(&arena, plan.shape.bytes);
+        let mut rig = Latching::<POLLS>::over(&mut sim);
+        (rig.held, rig.latch_at) = (true, latch_at);
+        let storage = plan.storage().unwrap();
+        let (session, opened) = open(&mut rig, None, dir.path(), &plan, &storage, &mut admitted);
+        assert_eq!(opened.err(), Some(Cut::new(cut)));
+        assert!(session.is_some() && rig.steps == POLLS, "{}", rig.steps);
+        assert_eq!((sim.attached(), sim.stops), (false, 1), "{cut}");
+    }
 }
 
 /// A gate that refuses ahead of the log's first pass or at its first unit ends the opening with that cut, with the pass it started ended in the storage, and a later opening is refused. Through the frame, a gate that refuses the open ends with that cut, exit 1 and no driver stopped; an open refused behind its draw ends with exit 1 and the session it drew; a run that returns a cut ends with it and exit 1 behind the shut; and a shut that fails keeps what the run returned and still exits 1. A run that returns `Ok` over a volume it closed, whose metadata still reads open and whose log holds a sealed block that no poll staged, ends with the readiness as its cut, exit 1 and no run value, with no step taken behind the run: the frame does not wait its patience out for a block that a closed volume does not write. A read failure the rig latched inside such a run is the cut ahead of the readiness.
@@ -784,6 +852,40 @@ fn a_read_failure_latched_on_a_unit_commands_last_poll_ends_the_opening_with_it(
     let latched = Cut::new("checkpoint-unit 0: write read-step latched");
     assert_eq!((cut, latching.steps), (Err(latched), last));
     shut(&mut rig, tenure.volume).unwrap();
+}
+
+/// A unit command of the log's opening waits behind a journal cell that is busy. The gate's reading ahead of the first unit sets the word that tells the volume's writer to look at the log now, which holds the journal cell from a unit command until the writer has looked. The write of the opening's first unit finds the cell busy and is left for the next step: the opening returns `Ok` with the log open, in more polls than an opening whose gate sets nothing.
+#[test]
+fn a_unit_command_of_the_opening_waits_behind_a_busy_journal_cell() {
+    let plan = plan(RECORDS);
+    let arena = plan.shape.arena(TestPlatform::heap(4096));
+    // One opening of the log, whose gate holds the journal cell busy at its second reading where `busy`: what the opening returned, the gate's readings and the polls the opening took.
+    let opening = |busy: bool| {
+        let dir = Dir::new();
+        let mut sim = Sim::new(&arena, plan.shape.bytes);
+        let storage = plan.storage().unwrap();
+        let (_, tenure) = open(&mut sim, None, dir.path(), &plan, &storage, &mut admitted);
+        let mut tenure = tenure.unwrap();
+        let mut readings = 0;
+        let mut gate = || {
+            readings += 1;
+            if busy && readings == 2 {
+                storage.pool().suffix_due.store(0, Ordering::Relaxed);
+            }
+            Ok(())
+        };
+        let mut rig = Latching::<0>::over(&mut sim);
+        let opened = tenure.log(&mut rig, plan.bounds, &mut gate);
+        let polls = rig.steps;
+        assert_eq!(logged(&storage), Some(Logged::default()));
+        shut(&mut sim, tenure.volume).unwrap();
+        (opened, readings, polls)
+    };
+    let (opened, readings, polls) = opening(false);
+    assert_eq!((opened, readings >= 2), (Ok(()), true), "{readings}");
+    let (opened, again, waited) = opening(true);
+    assert_eq!((opened, again), (Ok(()), readings));
+    assert!(waited > polls, "{waited} polls for {polls}");
 }
 
 /// A read failure that the rig latches on the poll that delivers the end of the last read-back of the log's first checkpoint ends the opening with that failure, ahead of the Publish: the record the tenure keeps names no checkpoint and no suffix. A first opening, with no failure, counts the polls up to that end, which is its last poll; a second, over a rig and a tenure of its own, latches the failure on that poll.

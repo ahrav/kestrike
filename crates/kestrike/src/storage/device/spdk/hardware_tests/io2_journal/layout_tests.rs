@@ -2,11 +2,13 @@
 
 use super::super::cell::ops::Class;
 use super::super::cell::owner::Shape;
+use super::super::cell::shape::Record as Stated;
 use super::layout::{Planned, arena, blocks};
 use super::tenure_tests::shape;
+use crate::storage::owner_fixture::TestPlatform;
 use crate::storage::recovery::delta::{Cause, Record, identity_of};
 use crate::storage::recovery::delta_tests::{packed, packed_sectored, wide};
-use crate::storage::{EXTENT_PAYLOAD, IO_UNIT};
+use crate::storage::{EXTENT_PAYLOAD, IO_UNIT, Storage};
 
 /// At the cell's thirty-two delta units the plan's layout is the cell's. At each count from 1 to 40 and at 1,000 the slots, slot units and entries are the cell's, and the prefix is the floor of the cell's slots, the journal blocks and the rounding to a root block.
 #[test]
@@ -35,7 +37,7 @@ fn the_layout_is_the_cells_with_journal_blocks_in_the_place_of_its_delta_units()
     assert_eq!(refused, "bytes: the metadata prefix fills the volume");
 }
 
-/// The plan counts its sequence arena as the cell counts its own. At the cell's thirty-two delta units, where the plan's layout is the cell's, the roots of the volume that the plan configures are the cell's count for shapes of a class of four extents: two whose slots bound the objects, one on each side of the step from one root to two, and one whose payload bounds the objects below its slots, where the count by the slots alone is another. A shape whose classes each fit one extent counts none.
+/// The plan counts its sequence arena as the cell counts its own. At the cell's thirty-two delta units, where the plan's layout is the cell's, the roots of the volume that the plan configures are the cell's count for shapes of a class of four extents: two whose slots bound the objects, one on each side of the step from one root to two, one whose payload bounds the objects below its slots, where the count by the slots alone is another, and one whose payload holds as many whole extents as one root's objects and a unit more, where a count of the extents rounded up takes a second root. A shape whose classes each fit one extent counts none.
 #[test]
 fn the_plan_counts_the_sequence_arena_as_the_cell_counts_it() {
     let four = |keys: u64, bytes: u64| {
@@ -66,7 +68,40 @@ fn the_plan_counts_the_sequence_arena_as_the_cell_counts_it() {
     assert!(extents < slots, "premise: the payload bounds the objects");
     let by_slots = arena(tight.largest().unwrap(), slots as usize, usize::MAX);
     assert_eq!((counts, by_slots), ((2, 2), Ok(4)));
+    let mut edge = four(2047, 0);
+    let prefix = edge.layout().unwrap().units;
+    edge.bytes = (prefix + 1) * IO_UNIT as u64 + 512 * EXTENT_PAYLOAD;
+    let (counts, slots, extents) = counted(&edge);
+    assert!(
+        extents == 512 && extents < slots,
+        "premise: {extents} extents"
+    );
+    assert_eq!(counts, (1, 1), "512 objects fill one root");
     assert_eq!(counted(&shape()).0, (0, 0));
+}
+
+/// At the cell's thirty-two delta units the storage that the plan initializes is the cell's cold storage of the shape. The two read alike in their command limits, their recovery limits, their record form and their fill records, and in the layout of their root and pool images, in which each count the configuration states sizes a field: the leases, the object rights, the readers, the slots, the sequence arena and the allocator's search. The case reads both under the cell's own values and under a record that states other values.
+#[test]
+fn at_the_cells_delta_units_the_plans_storage_is_the_cells_cold_storage() {
+    let stated = br#"{"read_ops":5,"read_commands":6,"read_ahead":2,"buffer_bytes":32768,"table_depth":12,"metadata_commands":2}"#;
+    let recorded = Shape {
+        record: Some(Stated::parse(stated).unwrap()),
+        ..shape()
+    };
+    let read = |storage: Storage<TestPlatform>| {
+        let commands = (storage.read_ops, storage.read_commands, storage.read_ahead);
+        let metadata = (storage.metadata_commands, storage.metadata_retries);
+        let images = format!("{:?} {:?}", storage.root_image, storage.pool.image);
+        let limits = (storage.recovery, storage.record, storage.fill_records);
+        (commands, metadata, limits, images)
+    };
+    for shape in [shape(), recorded] {
+        let plan = Planned::new(&shape, 32).unwrap();
+        assert_eq!(plan.layout, shape.layout().unwrap());
+        let own = read(plan.storage().unwrap());
+        let cells = read(shape.storage(false).unwrap());
+        assert!(own == cells, "{own:?}\n{cells:?}");
+    }
 }
 
 /// The suffix's opening reserves the layout's journal blocks in one step and the uncertified bound is as many. The flush value is 1, above the age any block reaches on the tenure's clock, and the log holds 64 blocks unwritten at the most.
