@@ -1,7 +1,9 @@
 //! The same-schedule property for the hit gate's form: each point the workload file and the
 //! header's seed fix, changed alone in the fixture, refuses the file. And the stamps of a file
 //! the cell's loop does not write refuse it: a first attempt behind a pass at which its GET
-//! was due, and a first GET admitted behind its first attempt.
+//! was due, whether an earlier first attempt or admission stands at that pass or two ends of
+//! earlier lines that differ stand on either side of it, and a first GET admitted behind its
+//! first attempt.
 
 use std::fs;
 
@@ -20,6 +22,35 @@ const SKIPPED: &str =
 
 /// The refusal of line 0 where its admission is not its first attempt.
 const IDLE: &str = "sample 0: is the first GET and is admitted behind its first attempt";
+
+/// The refusal of a line first tried behind two ends of earlier lines that differ and stand
+/// at or behind its intended send, behind the sample's index.
+const TURNED: &str =
+    "is first tried behind two ends of earlier samples that differ, at which it was due";
+
+/// `base` with the four times of its first three lines set, in microseconds behind the first
+/// intended send, to `(0, 0, 0, first)`, `(2500, 2500, 2500, second)` and
+/// `(5000, 5300, 5300, 7131)`. The third GET is due at 5,000 and first tried at 5,300, no
+/// earlier first attempt or admission stands between the two, and the two GETs ahead of it
+/// end at `first` and `second`. No more than two GETs stand in flight, and the lines behind
+/// the third stand as they were.
+fn first_two_ended_at(base: &[String], first: u64, second: u64) -> Vec<String> {
+    let zero = fixtures::number(&base[1], 0);
+    let sent = [1, 2, 3].map(|at| fixtures::number(&base[at], 0) - zero);
+    assert_eq!(sent, [0, 2500, 5000], "the fixture's first three sends");
+    let times = [
+        [0, 0, 0, first],
+        [2500, 2500, 2500, second],
+        [5000, 5300, 5300, 7131],
+    ];
+    let mut lines = base.to_vec();
+    for (line, times) in lines[1..].iter_mut().zip(times) {
+        for (place, time) in times.into_iter().enumerate() {
+            *line = with(line, place, zero + time);
+        }
+    }
+    lines
+}
 
 /// The line of the first GET of `base` that is first tried 2 microseconds behind its intended
 /// send while the GET before it waits for its slot. That GET is admitted behind this one's
@@ -60,7 +91,8 @@ fn a_refused_reservation_of_the_judge_s_reader_is_told_with_a_reason() {
 /// attempt, one line's first attempt and admission behind those
 /// of the line after it, one line's first attempt alone behind that of the line after it and
 /// one line's admission alone, one line's first attempt at the intended send of the line
-/// after it, which is first tried later, the last line's line feed, and one line's admission
+/// after it, which is first tried later, one line first tried behind two ends of earlier
+/// lines that differ and stand at or behind its intended send, the last line's line feed, and one line's admission
 /// where both of the header's slots hold a GET; and each point of a line's form has one: a
 /// line of eight members and of six, a stratum of no name, a record past the workload's
 /// classes, and a time that is no whole number or below 0. The command prints
@@ -159,6 +191,7 @@ fn each_point_of_the_hit_gate_s_schedule_refuses_the_file_that_differs_in_it() {
     // was due and which did not try it.
     let due = tried_late_behind_a_waiting_get(&base);
     let skipped = format!("sample {}: {SKIPPED}", due - 1);
+    let turned = format!("sample 2: {TURNED}");
     let unordered = "sample 3: is not [intended_us, attempted_us, admitted_us, end_us, record, stratum, source]";
     // Three files that agree with their own headers and differ from the workload file in one
     // member each: a file made at 401 requests a second, the fixture's first 3,199 lines
@@ -232,6 +265,7 @@ fn each_point_of_the_hit_gate_s_schedule_refuses_the_file_that_differs_in_it() {
         (admitted_late, admitted_behind.as_str()),
         (lined(1, 2, number(1, 2) + 1), IDLE),
         (lined(due - 1, 1, number(due, 0)), skipped.as_str()),
+        (first_two_ended_at(&base, 5100, 5200), turned.as_str()),
         (
             base[..base.len() - 1].to_vec(),
             "the file holds 3199 samples where its header plans 3200",
@@ -431,6 +465,81 @@ fn a_first_get_admitted_behind_its_first_attempt_refuses_the_file() {
     let late = first(with(&with(&base[1], 1, tried + 3), 2, tried + 3));
     let taken = desk.lines(&late, &[]);
     assert_eq!(taken.code, 0, "{:?}", taken.err);
+}
+
+/// A pass of the cell's loop runs one turn, which gives one end to every GET it decides. So
+/// two ends that differ are the ends of two passes' turns, and the later pass, at or behind
+/// the earlier end, first tries every GET whose intended send has come: a line first tried
+/// behind two ends of earlier lines that differ and stand at or behind its own intended send
+/// is refused at its index, with no line; with `--record` the ending is the same and no entry
+/// stands at the record's path.
+///
+/// Each file is [`first_two_ended_at`] of the fixture: its third GET is due 5,000
+/// microseconds behind the first intended send and first tried at 5,300, behind no earlier
+/// first attempt or admission at which it was due. Three files are refused at sample 2: the
+/// two GETs ahead of it ended at 5,100 and at 5,200; at 5,000 and at 5,299, the two ends of
+/// the instants at which the third was due and not tried; and at 5,100 and at 5,200 with the
+/// third GET ended in an error, which stands on no earlier line.
+///
+/// The controls are taken: one end among those instants and one behind them; both GETs ended
+/// at 5,100, as one turn decides them; an end at 5,300, the first attempt, the instant of
+/// the pass that tries the third GET; an end at 4,999, ahead of the intended send; and the
+/// ends of 5,100 and 5,200 with the first GET ended in an error, whose retirement can run a
+/// further turn inside its pass, so the two ends prove no pass between them.
+#[test]
+fn a_first_attempt_behind_two_ends_that_differ_refuses_the_file() {
+    let base = gate();
+    let failed = |mut lines: Vec<String>, at: usize| {
+        lines[at] = lines[at].replace("\"hit\"", "\"error\"");
+        assert!(lines[at].contains("\"error\""), "{}", lines[at]);
+        lines
+    };
+    let turned = format!("sample 2: {TURNED}");
+    let desk = Desk::new();
+    for (lines, what) in [
+        (
+            first_two_ended_at(&base, 5100, 5200),
+            "two ends between the intended send and the first attempt",
+        ),
+        (
+            first_two_ended_at(&base, 5000, 5299),
+            "an end at the intended send and one just ahead of the first attempt",
+        ),
+        (
+            failed(first_two_ended_at(&base, 5100, 5200), 3),
+            "two ends ahead of a GET that itself ended in an error",
+        ),
+    ] {
+        let ended = desk.lines(&lines, &[]);
+        assert_eq!((ended.code, ended.out.as_str()), (1, ""), "{what}");
+        assert!(ended.err[0].ends_with(&turned), "{what}: {:?}", ended.err);
+        desk.unrecorded(&text(&lines), &ended);
+    }
+    for (lines, what) in [
+        (
+            first_two_ended_at(&base, 5100, 5301),
+            "one end among the instants and one behind them",
+        ),
+        (
+            first_two_ended_at(&base, 5100, 5100),
+            "two GETs that one turn ended",
+        ),
+        (
+            first_two_ended_at(&base, 5100, 5300),
+            "an end at the first attempt",
+        ),
+        (
+            first_two_ended_at(&base, 4999, 5200),
+            "an end ahead of the intended send",
+        ),
+        (
+            failed(first_two_ended_at(&base, 5100, 5200), 1),
+            "two ends behind a GET that ended in an error",
+        ),
+    ] {
+        let ended = desk.lines(&lines, &[]);
+        assert_eq!(ended.code, 0, "{what} is taken: {:?}", ended.err);
+    }
 }
 
 /// Line `i` is intended `floor(i * 1,000,000 / rate)` microseconds behind line 0 where the rate

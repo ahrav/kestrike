@@ -25,7 +25,15 @@
 //! pass, gives that reading as the first attempt to every GET whose intended send has come
 //! and as the admission to every GET the pass admits, so each `attempted_us` and each
 //! `admitted_us` is the time of a pass, a GET is first tried at the first pass at or behind
-//! its intended send, and an `end_us`, the end of a turn, is the time of none; and
+//! its intended send, and an `end_us`, the end of a turn, is taken as the time of none; while no
+//! earlier line ended in an error, no two earlier lines end at different instants at or
+//! behind line `i`'s intended send and ahead of its first attempt, since a pass runs one turn
+//! behind its first attempts and admissions and the turn gives its one end to every GET it
+//! decides, so the later of two ends that differ is the end of a later pass's turn, and that
+//! pass, at or behind the earlier end, first tries every GET whose intended send has come;
+//! a GET that ended in an error can hold a CANCEL due, and the cell runs further turns inside
+//! one pass until that GET retires, so behind such a line two ends that differ prove no pass
+//! and the reader holds no line to them; and
 //! no more GETs stand between `admitted_us` and `end_us` at one instant than the header's
 //! `slots`, the request slots of the cell's client, which admits a GET only into a free slot
 //! and frees the slot behind the GET's end.
@@ -40,7 +48,9 @@
 //! A line holds no count of compared bytes: the cell gives a GET the stratum `hit` only behind
 //! its own comparison of every returned byte with the record it generates.
 
-use super::run::{Form, Request, Run, Stage, in_flight};
+use std::collections::BTreeSet;
+
+use super::run::{Form, Request, Run, Stage, in_flight, turned};
 use crate::hit_gate::{self, DIGEST, HEADER_KEYS, MAX_REQUESTS, NOMINAL, Refusal, Sample, Stratum};
 use crate::json::Value;
 use crate::measure::samples::{LINE_MAX_BYTES, Outcome};
@@ -219,6 +229,10 @@ pub(super) fn read(bytes: Vec<u8>, workload: &Workload) -> Result<Run, String> {
     // row of the first admission at or behind the line's intended send: the rows' admissions
     // stand in order, as the intended sends do, so that place only moves forward.
     let (mut before, mut passed) = (None::<(u64, u64)>, 0);
+    // The ends of the rows admitted ahead of the line's intended send that stand at or behind
+    // it, the GETs in flight just ahead of that send; none behind a line that ended in an
+    // error, whose retirement can run further turns inside one pass.
+    let mut ends = Some(BTreeSet::new());
     for (i, line) in lines.enumerate() {
         let refuse = |what: &str| format!("sample {i}: {what}");
         let line = line.strip_suffix(b"\n");
@@ -264,7 +278,10 @@ pub(super) fn read(bytes: Vec<u8>, workload: &Workload) -> Result<Run, String> {
         // among these instants and that one does not, a line between the two was refused.
         let due = sample.intended()..sample.attempted();
         let rows = &run.requests;
-        while rows.get(passed).is_some_and(|row| row.start_us < due.start) {
+        while let Some(row) = rows.get(passed).filter(|row| row.start_us < due.start) {
+            if let Some(ends) = &mut ends {
+                ends.insert(row.end_us);
+            }
             passed += 1;
         }
         let tried = before.map(|(tried, _)| tried);
@@ -274,6 +291,17 @@ pub(super) fn read(bytes: Vec<u8>, workload: &Workload) -> Result<Run, String> {
                 "is first tried behind an earlier sample's first attempt or admission at which \
                  it was due",
             ));
+        }
+        // An earlier line that ends among those instants was admitted ahead of them, or its
+        // admission stands among them and refused this line above, so `ends` holds its end.
+        if ends.as_mut().is_some_and(|ends| turned(ends, &due)) {
+            return Err(refuse(
+                "is first tried behind two ends of earlier samples that differ, at which it \
+                 was due",
+            ));
+        }
+        if sample.stratum() == Stratum::Error {
+            ends = None;
         }
         before = Some(order);
         run.requests.push(Request {

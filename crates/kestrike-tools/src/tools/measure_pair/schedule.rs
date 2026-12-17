@@ -1,6 +1,7 @@
 //! [`held`] holds a driver's samples file to the schedule its workload file and seed give: the
 //! key and the sizes of each row, the intended send of each steady GET, the pairing of fills
-//! with misses, the order of the steady GETs' first attempts, the order of each closed loop's
+//! with misses, the order of the steady GETs' first attempts, each steady GET's first attempt
+//! against the ends of the turns ahead of it, the order of each closed loop's
 //! starts, the instant behind which the saturation
 //! phase starts no row, the requests in flight and the closing line's counts. It does not
 //! authenticate the file. When a request ended, how it ended and how many requests the
@@ -20,7 +21,11 @@
 //! keeps a call's first offer through every `busy` answer. A fill is first offered once its
 //! miss is read, whatever GETs were offered meanwhile, and a `busy` answer can admit a later
 //! GET ahead of an earlier one, so that order holds no fill's first attempt and no steady
-//! row's start. The `saturation` rows
+//! row's start. No two earlier steady rows end at different instants at or behind a steady
+//! GET's intended send and ahead of its first attempt: each turn of the open loop gives its
+//! one end to every request it decides, a GET or a fill, and stands behind the offer of every
+//! call whose time has come, so the later of two ends that differ stands behind the first
+//! offer of each GET that was due at the earlier. The `saturation` rows
 //! follow the saturation section in order, from its start again where it ends. Every row's
 //! `bytes` is the body size of its key's class, and every hit's `compared` the metadata and body
 //! size of that class. Each row of a closed-loop phase starts at or behind the row before it: a
@@ -31,8 +36,10 @@
 //! the counts the rows give: the hit rows, the sum of their `compared`, the acknowledged fill
 //! rows and, as `read_back`, the acknowledged fills of the steady phase.
 
+use std::collections::BTreeSet;
+
 use super::driven::{Closing, Driven, Entry, Span};
-use super::run::in_flight;
+use super::run::{in_flight, turned};
 use super::tape::{NO_SEED, Tape};
 use crate::measure::samples::Outcome;
 use crate::measure::workload::Workload;
@@ -88,14 +95,26 @@ const BACKWARD: &str = "is started ahead of the row before it";
 /// first attempts part from that order holds other offers than a run made.
 const REVERSED: &str = "is a GET first tried ahead of the steady GET before it";
 
+/// The refusal of a steady GET first tried behind two ends of earlier steady rows that differ
+/// and stand at or behind its intended send. Each turn of the steady phase's open loop reads
+/// the driver's clock, offers every call whose time has come, runs one client turn and gives
+/// every request that turn decided, a GET or a fill, one end, read behind the turn. So two
+/// ends that differ are the ends of two turns, and the later turn stands behind the first
+/// offer of every GET that was due at the earlier end. The record's `lag_us` reads a first
+/// attempt, and a file with a GET first tried behind both ends holds an offer no run made.
+const TURNED: &str =
+    "is a GET first tried behind two ends of earlier steady rows that differ, at which it was due";
+
 /// Every point that reads no tape row is held ahead of the tape's build, the points that ask
 /// the allocator for nothing first: the header's kind, digest and seed; the workload file's
 /// `restart_span_s` against its `steady_s`; the count of the load rows; the count of the steady
 /// GET rows; the saturation phase's span and the start of each of its rows; the closing line's counts; each steady fill against
 /// the miss directly ahead of it and each steady miss against the row directly behind it; the
 /// first attempts of the steady GETs in the rows' order; the
-/// starts of the two closed loops' rows in the rows' order; and
-/// the requests in flight of the two closed loops. The workload file and the file's own rows fix
+/// starts of the two closed loops' rows in the rows' order;
+/// the requests in flight of the two closed loops; and each steady GET's first attempt
+/// against the ends of the steady rows ahead of it, behind the sweeps, since it asks the
+/// allocator for the ends it keeps in order. The workload file and the file's own rows fix
 /// each of them, so a file that differs in one is refused with no tape row made. The rows are
 /// held to the tape last, phase by phase, and that tape holds no more rows than twice the
 /// file's load rows and its steady GETs.
@@ -109,7 +128,9 @@ const REVERSED: &str = "is a GET first tried ahead of the steady GET before it";
 /// the steady rows in the file's order, a fill that answers no miss or a miss with no fill; the
 /// first steady GET first tried ahead of the steady GET before it; the
 /// first load row started ahead of the row before it, then the first such saturation row; the
-/// requests in flight of the load phase, then of the saturation phase; each phase's rows in
+/// requests in flight of the load phase, then of the saturation phase; the first steady GET
+/// first tried behind two ends of earlier steady rows that differ and stand at or behind its
+/// intended send; each phase's rows in
 /// the file's order, a row's place on the tape ahead of its sizes. A row's point holds the
 /// row's line number.
 pub(super) fn held(workload: &Workload, driven: &Driven) -> Result<(), String> {
@@ -217,6 +238,15 @@ pub(super) fn held(workload: &Workload, driven: &Driven) -> Result<(), String> {
                  concurrency of {concurrency}"
             ));
         }
+    }
+    // The ends of the steady rows ahead of a GET that stand at or behind its intended send,
+    // the requests the phase had not ended as that send came.
+    let mut ends = BTreeSet::new();
+    for (at, row) in steady.entries.iter().enumerate() {
+        if !row.fill && turned(&mut ends, &(row.intended_us..row.attempted_us)) {
+            return Err(refuse(steady, at, TURNED));
+        }
+        ends.insert(row.end_us);
     }
 
     let tape = Tape::of(workload, driven.seed)?;

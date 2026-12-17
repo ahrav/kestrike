@@ -50,7 +50,10 @@ fill is refused unless it stands directly behind a miss of its key and intended 
 first tried at or behind that miss's end, and a steady miss unless a fill row stands directly
 behind it. A steady GET first tried ahead of the steady GET before it is refused, since the
 driver's open loop offers its calls in the tape's order; a fill's first attempt and a steady
-row's start are held to no such order. Beside a
+row's start are held to no such order. A steady GET first tried behind two ends of earlier
+steady rows that differ and stand at or behind its intended send is refused, since a turn of
+that loop gives one end to every request it decides and stands behind the offer of every call
+whose time has come. Beside a
 driver's file a workload file whose restart_span_s is above its steady_s is refused. The hit
 gate's file is refused where its header differs
 from the workload file, where its header plans more than 4,194,304 requests, the most one run of
@@ -60,7 +63,10 @@ the header's, where the first line is admitted behind its first attempt, since t
 starts a run with no request in flight, where a line is first tried or admitted ahead of the
 line before it, where a line is first tried behind an earlier line's first attempt or admission
 that stands at or behind its own intended send, a pass of the cell's loop at which its GET was
-due, and where more of its GETs stand between admission and end at one instant than its
+due, where, with no error on an earlier line, a line is first tried behind two ends of earlier
+lines that differ and stand at or behind its own intended send, since a pass of that loop runs
+one turn, which gives one end to every GET it decides, and where more of its GETs stand
+between admission and end at one instant than its
 header's slots. Its header names no kind and no workload digest: its lines take their kind, and
 the large row its size, from the workload file given, and the record's workload_sha256 is that
 file's digest, which the samples file does not attest.

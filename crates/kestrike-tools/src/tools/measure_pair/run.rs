@@ -1,6 +1,10 @@
 //! What a samples file of either form gives the figures and the record: one [`Request`] a row,
-//! in the file's order, with the phases the file opens; and two helpers over those rows, the
-//! count of requests in flight and the text of a JSON object.
+//! in the file's order, with the phases the file opens; and three helpers over those rows, the
+//! count of requests in flight, the ends of two turns ahead of a GET's first attempt and the
+//! text of a JSON object.
+
+use std::collections::BTreeSet;
+use std::ops::Range;
 
 use crate::measure::samples::Outcome;
 use crate::measure::tape::quoted;
@@ -134,6 +138,29 @@ pub(super) fn in_flight(spans: impl Iterator<Item = (u64, u64)>) -> u64 {
         }
     }
     most.unsigned_abs()
+}
+
+/// Whether two of `ends` that differ stand in `due`, the instants from a GET's intended send
+/// to the instant before its first attempt. `ends` holds the `end_us` of rows that stand
+/// ahead of that GET in its file, each decided by a turn of a loop that runs one turn a pass.
+///
+/// Such a loop first tries, in each pass, every GET whose intended send has come, then runs
+/// its turn and stamps every request the turn decides with one reading of its clock, taken
+/// behind the turn. So two ends that differ are the ends of two turns, and the pass ahead of
+/// the later turn stands at or behind the earlier end and at or ahead of the later one: it
+/// first tries each GET that was due at the earlier end. A GET first tried behind both ends
+/// was due at a pass that did not try it, and no run of the loop holds it.
+///
+/// The ends below `due.start` are dropped first, so `ends` holds no end that stands ahead of
+/// the intended send of the GET asked last. A reader asks GET by GET in the file's order. In
+/// a file its form takes, the intended sends do not fall in that order, so a dropped end
+/// stands in no later GET's `due`; a file whose intended sends fall is refused by its
+/// schedule, whatever this function answers for it.
+pub(super) fn turned(ends: &mut BTreeSet<u64>, due: &Range<u64>) -> bool {
+    while ends.first().is_some_and(|end| *end < due.start) {
+        ends.pop_first();
+    }
+    ends.range(..due.end).nth(1).is_some()
 }
 
 /// The JSON object of `members`, each a name and its value's JSON text, in the order given.
