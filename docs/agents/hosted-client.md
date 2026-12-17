@@ -137,7 +137,7 @@ The program `kestrike-client` (`crates/kestrike/src/native/hosted.rs`) does not 
 | `clients[0].bootstrap_retry_us`, `bootstrap_attempts` | The wait between handshake resends, and the resends for one opening. | `clients.bootstrap_attempts`: a count not above the engine's 2 CONFIRM repeats (`CONFIRM_REPEATS`), with which a handshake that an owner's restart interrupted could never start afresh. |
 | `clients[0].batch` | Datagrams one poll receives at most, and request frames one poll stages at most. | `clients.batch`: zero, or above `dataplane.reserve`. |
 | `entries` | Requests the handle holds at once: the entries of the completion table and of the driver's. | `entries`: fewer than `clients[0].caps.slots`; or the buffers do not fit the budget. |
-| `metadata_cap`, `body_cap` | The caps every get asks with and every put's lengths stay within. Each entry owns one buffer of both. | |
+| `metadata_cap`, `body_cap` | Two separate inclusive byte limits, one pair for every get and put of the runtime ([The two byte limits](#the-two-byte-limits)). Their sum sizes each entry's one buffer. | None: zero is admitted for either. |
 | `idle_sleep_us` | The longest the polling thread sleeps between two turns while it holds no request: the period at which an idle runtime services its device. Zero polls without sleeping. | |
 
 The first failing check decides, in this order: the arena, the mappings path, the count of clients and peers, the principal, the endpoint's shape, the bootstrap attempts, the `ReadResponse` pool, the entries against the slots, the entries' bytes against the budget.
@@ -154,6 +154,22 @@ Some checks need what a start acquires, so they refuse on the polling thread, be
 ### The table's memory
 
 The completion table's memory is process heap, allocated once at the start: `entries` buffers of `metadata_cap + body_cap` bytes each, every entry at both caps whether or not a request uses it, beside the entries' fixed fields. `start` charges that product, `entries × (metadata_cap + body_cap)` bytes, first, to its one budget of `dataplane.engine_bytes`, ahead of the table's allocation and of any native step. A product that overflows, or that passes the budget, is refused as `Config` naming `entries`, with nothing allocated and no stage called. The bring-up's stages, the client's memory and the driver charge the same budget behind it. Nothing charges the buffers a second time, on a lend or elsewhere.
+
+### The two byte limits
+
+"`metadata_cap` and `body_cap` are separate inclusive `u32` byte limits, one pair for every get and put in a runtime. They are not ranges or bootstrap slot and window caps. Their sum sizes an entry buffer; spare bytes in one component cannot pay for the other. Zero admits only an empty component, not a partial object."
+
+- "A get decided by excess ends `Failed` (6), status 11, with no bytes, lengths or allocation. A deciding peer ERROR names its endpoint; a local refusal of an oversized START does not." The owner holds an object against the limits its GET carries where it binds the object to the request, so in the ordinary case the refusal is the owner's reply and names the endpoint.
+- "With admission open, a put above either client cap returns `Invalid` (2) and the entry without queueing or sending."
+- "The store applies its own limits and layout. If its size refusal decides the put, `Failed` carries 11 and its endpoint. That attempt replaced nothing."
+
+The driver's cases hold each of these over the simulated link (`crates/kestrike/src/net/driver_tests.rs`): two stored objects of (63, 193) and (64, 192) bytes read under limits of each split and of (64, 193); limits of (3, 0) and of (0, 4); and a put above a store's narrower limit, behind which a get reads the incumbent's exact bytes.
+
+For a rollout that changes a split:
+
+- "Check store fit and the start budget at the larger of each cap. Before writers switch, all readers must fit and decode both formats. For `(63,193)` and `(64,192)` use `(64,193)`."
+- "Keep emitting the old format even when a reader widens, until all readers are ready. Never shrink a cap while old values need it."
+- "Log the verb, split, put lengths and verdict. A reader's 11 is no reason to republish."
 
 ### The receive ring and the reserve
 
@@ -316,7 +332,7 @@ Outcome numbers and wire status numbers are two lists. Outcome 3 is `Published` 
 - "a status is the engine's retained reason and can be local, as on a failed get with no endpoint, and a failed put's status is the owner's."
 - Only a get that ends `Pressure` or `Failed` and a put that ends `Failed` carry a status. A `Missing` get carries none, whichever status the owner gave. An `Unknown` put carries neither a status nor an endpoint, also where the owner's own reply said it could not tell, and its publication is unresolved.
 - Absence is `None` and never the number 0. It means that the driver did not observe the fact, never that the owner gave no status or sent no reply. A reader infers nothing from an absent endpoint.
-- The endpoint is present where a reply of the owner decided the request: a `Complete` or `Missing` get, a `Pressure` get, a get the owner's own error failed, a `Published` or `Failed` put, an `Acknowledged` invalidate. It is absent where the deadline, a cancel, an admission refusal, the stop or the engine itself decided: a spent retry ladder, an ended session, a route that stopped admitting the session, an object above the get's caps.
+- The endpoint is present where a reply of the owner decided the request: a `Complete` or `Missing` get, a `Pressure` get, a get the owner's own error failed, an object above the get's limits among them, a `Published` or `Failed` put, an `Acknowledged` invalidate. It is absent where the deadline, a cancel, an admission refusal, the stop or the engine itself decided: a spent retry ladder, an ended session, a route that stopped admitting the session, an oversized START that the client itself refused.
 
 | Status | Name | Where this guide names it |
 | --- | --- | --- |
@@ -324,13 +340,22 @@ Outcome numbers and wire status numbers are two lists. Outcome 3 is `Published` 
 | 3 | `Contended` | A failed put; a get refused under pressure |
 | 5 | `ObjectPressure` | A failed put; a get refused under pressure |
 | 7 | `RequestPressure` | A failed put; a get refused under pressure |
-| 11 | `TooLarge` | A get whose object is above the caps |
+| 11 | `TooLarge` | A get whose object is above either byte limit; a put the store refused for size |
 | 17, 18 | `TimedOut`, `Cancelled` | 17: a get the owner ended at its own longest wait. Both: the statuses a settled give-up of a put can carry, which is stated ahead of its code |
 | 19 | `OwnerUnavailable` | A get whose retry ladder ran out unanswered |
 | 20 | `SessionMismatch` | A get whose session ended |
 | 22 | `CounterExhausted` | The owner's status for a retired wire identity |
 | 26 | `PermissionDenied` | A put by a principal that may not change |
 | 27 | `AttemptExhausted` | A put on an index shard whose fill serials are spent |
+
+### Allocation
+
+`allocation()` is the manifest's allocation of a `Complete` get, where the driver observed it.
+
+- "Compare two present `Complete` allocations only if both gets name one endpoint and you know its owner served both without restarting. Equal allocations there name one object and its bytes."
+- "Another endpoint or a restarted owner may reuse the number for different bytes, warm or cold on the same or another volume. The completion proves neither continuity nor freshness."
+- "An empty hit has no observed allocation. Absence equals nothing; unequal allocations say nothing about bytes." The Rust interface uses `Option`.
+- "Without known continuity compare both lengths and the bytes, a collision-resistant digest over both lengths and the bytes, or a version in your metadata that every writer binds to one byte string. The comparison saves no read, transfer or copy."
 
 ### Instants
 
@@ -371,6 +396,21 @@ A completed get gives the object's bytes and both lengths, and the manifest's al
 - "A get may read a live incumbent, miss on one that has expired but is still mapped, or join a fill once absence is proved; `Missing` does not say that nobody is refreshing the key."
 - "Joining shares a producer, not its bytes, its device read or its success: each joined reader makes its own read under its own deadline and caps. A service that wants one cache read for several callers groups them before the get and hands out the bytes, not the ticket, which is taken once."
 - "A miss must fund the scan of its shard's whole fill table and the join beside its own work; where the budget does not, no get can join a fill, and raising the follower caps changes nothing." The budget is the owner's work allowance for one lookup.
+- "No live object returned; an otherwise serving owner may withhold this hit. It skips lookup while it withholds. Both a lookup miss and a withheld hit give `Missing` (2), the endpoint and no status."
+- "A fill is optional; bound it. It can end `Published` while gets still miss. Old bytes can serve again once the withhold ends."
+- "A miss proves neither absence nor deletion. Only `Acknowledged` on the named invalidate confirms the purge." The receipt confirms the removal that the first hold of that key and interval made; an invalidate that matches one still held removes nothing anew.
+
+### A get that joined a fill
+
+"A follower can miss after an untyped departure, expiry or loss of its read right. Publication lets it try its own read. Its own admission and wait come first."
+
+- "If the owner's reply decides the get, the producer's timeout, device error, unavailable, clock unavailable or closed status can give `Failed` (6). Its pressure or contention can give `Pressure` (7); pressure can also be the reader's own."
+- "The endpoint says who answered, not whose work failed. A peer's 17 does not distinguish a producer timeout from the owner's maximum wait."
+- "Caller expiry, cancel, session end and silence are distinct from inheritance. Do not fail over or infer a reader device error from this status."
+- "No later get joins that ended fill. A fresh get can hit, join a newer fill or miss. The runtime does not resubmit. Bound fresh gets; none guarantees success."
+- "An owner that stops a fill can answer its follower with status 19 while still serving hits."
+
+Two of the driver's cases hold a get parked behind an upload that stays one fragment short (`crates/kestrike/src/net/driver_tests.rs`): where the producer's wait of 40 milliseconds ends the fill, the reader, whose own wait is 30 seconds, ends `Failed` with status 17 and the endpoint, far ahead of its deadline; where the reader's deadline comes first, it ends `Expired` with no status and no endpoint. Neither returns a byte.
 
 ### `Pressure`
 
@@ -384,7 +424,7 @@ A failed get returns no bytes. Its status is the engine's retained reason, and i
 
 - A get that was sent can end `Failed` with status 19 (`OwnerUnavailable`) or status 20 (`SessionMismatch`) ahead of its deadline while its owner lives. In the first case the get's retries were spent, as they can be behind another peer's open fill of the key. In the second a new session replaced the one the get went out on, the session's send sequence was spent, or the route stopped admitting its tenure. A service treats either as a miss and reads neither status as the owner's health.
 - **The retry ladder** is the time after which an owner counts as silent. The client sends the GET, waits `fetch.retry_us`, and resends at most `fetch.attempts` times; each wait is double the one before, for the first 3 doublings (`RETRY_DOUBLINGS`). A START, a DATA fragment that moves the receipt base or a grant advance restarts the count; any other fragment the window holds restarts the wait and leaves the count. A full ladder with no such progress, the wait behind the last resend included, ends the get `Failed` with status 19 and no endpoint.
-- An object above `metadata_cap` or `body_cap` ends the get `Failed` with status 11 (`TooLarge`) and no endpoint.
+- An object above `metadata_cap` or `body_cap` ends the get `Failed` with status 11 (`TooLarge`) and no bytes, lengths or allocation; the owner's refusal names its endpoint, and the client's own refusal of an oversized START names none ([The two byte limits](#the-two-byte-limits)).
 
 **A get parked behind a fill, stated ahead of its code.** The rules below are the contract's. In this engine the owner sends no answer to the resent GET frames of a parked get, so a parked get can spend its ladder as the first bullet above says, and `start` passes `fetch.retry_us` and `fetch.attempts` to the engine with no check of their own.
 
@@ -446,11 +486,20 @@ In this engine, an upload that has offered a frame can spend its retries and rep
 - Do not read `Unknown` as permission to retry blindly. The service orders a fresh put with the key's other writers. A get completion carries no cache version, so a get does not tell which write it read.
 - "This attempt may have published; the runtime never restarts it, and a new submit is a new write, not a receipt lookup or conditional replace."
 
+### What `Published` confirms
+
+"`Published` confirms visibility in the replying owner's current run, not durability or continued residency. After a crash and restart or host loss and takeover, a get can miss. Without a later write, `Complete` may give the replacement or an earlier publication of that key that recovery retained: unexpired, not live-only and outside fenced coverage. Other endings keep their own meanings. Exact bytes do not identify the last put. Carry your own version in metadata; a get returns no cache version."
+
 ### A new submit is a new write
 
 "a new submit is a new write and no conditional replace; a service orders its fills across its writers; only a receipt that names a request acknowledges it, so a service shares one logical purge before it submits." These sentences say what may happen, not what must.
 
-A service that replaces an object submits the invalidate that covers the older versions before the newer fill: a later invalidate removes by key, whatever version stands.
+Two recipes for a value that changes:
+
+- **A key for each value.** "Use a key per value first. Stop reading the old key; the new one may miss." This recipe is not shown on the wire.
+- **One key reused.** "To reuse a key, order every writer, retry and invalidator. Invalidate from its lowest version ever through the latest earlier version. Wait for `Acknowledged` on that ticket; after any other ending, send a fresh invalidate. Only then put at an admissible nonzero version above the interval." The runtime's case over the simulated link shows this order on one key with no restart of the owner (`crates/kestrike/src/native/hosted/runtime_tests.rs`): behind an acknowledged invalidate of 5 to 5, a put at 0 and a put at 5 each end `Failed` with status 3, a put at 6 ends `Published`, and a get reads the object put at 6.
+
+"Only the named receipt confirms coverage across restart; a lost reply can hide a commit. A new hold removes the current object at once, leaving a miss gap. Coverage never shrinks. Intervals can widen to include the gaps between them. A saturated page excludes every version of every key on it. If that refusal decides the put, it ends `Failed` with status 3. This order excludes old values, not future misses."
 
 ### Versions
 
