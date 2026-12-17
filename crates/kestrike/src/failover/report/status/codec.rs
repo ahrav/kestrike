@@ -7,8 +7,8 @@ use std::collections::BTreeMap;
 use super::events::at;
 use super::part::{
     ATTACHES, BLOCKERS, CLASSES, CLOSED, CREATES, Class, DECISIONS, ENROLLMENTS, ExceptionRow,
-    Flags, GENERATION_MAX, HEALTHS, NEEDS, OUTCOMES, RECEIPTS, RECLAIMS, REFUSED, RESERVATIONS,
-    STANDBYS, STEP_ERRORS, STORE_ALARMS, Standby, VERDICTS, ZonePart,
+    Flags, GENERATION_MAX, HEALTHS, LSN_BUDGET, NEEDS, OUTCOMES, RECEIPTS, RECLAIMS, REFUSED,
+    RESERVATIONS, STANDBYS, STEP_ERRORS, STORE_ALARMS, Standby, VERDICTS, ZonePart,
 };
 use super::{MAX_ROWS, MAX_ZONES, ROW_LEN, ReconcilerStatus, SCHEMA};
 use crate::entropy::{EntropyError, nonce_from, os_entropy};
@@ -53,11 +53,11 @@ const COUNTS: usize = CLASSES.len()
     + RECLAIMS.len()
     + 3;
 /// The zone (2), the tick (8), the flags (1), the counts, the flagged stale age and the flagged count of unnamed
-/// volumes (9 each), five pairs of 17 bytes (the census, the pairs, the silent hosts and the two budgets), the store
+/// volumes (9 each), six pairs of 17 bytes (the census, the pairs, the silent hosts and the three budgets), the store
 /// alarm (1), the deploy gate's state and reason (1 each) and the row count (1).
-pub(super) const PART_LEN: usize = 2 + 8 + 1 + 4 * COUNTS + 2 * 9 + 5 * 17 + 1 + 2 + 1;
+pub(super) const PART_LEN: usize = 2 + 8 + 1 + 4 * COUNTS + 2 * 9 + 6 * 17 + 1 + 2 + 1;
 
-const _: () = assert!(PART_LEN == 570 && ROW_LEN == 14 && super::MAX_LEN == 16_368);
+const _: () = assert!(PART_LEN == 587 && ROW_LEN == 14 && super::MAX_LEN == 16_640);
 
 /// The key that authenticates one reconciler's statuses. It has no `Debug`, so no format string prints it. A key
 /// from [`StatusKey::derive`] lies in its own HMAC domain, so no host report key derived from the same secret
@@ -254,6 +254,8 @@ fn fields(part: &mut ZonePart, f: &mut impl Fields) -> Result<(), ReportError> {
     field(limit_is(part.budgets.attempts, u64::from(ATTEMPTS_MAX)))?;
     f.members(&mut part.budgets.generation)?;
     field(limit_is(part.budgets.generation, GENERATION_MAX))?;
+    f.members(&mut part.budgets.lsn)?;
+    field(limit_is(part.budgets.lsn, LSN_BUDGET))?;
     f.label(STORE_ALARMS, &mut part.store.alarm)?;
     f.counts(&mut part.store.outcomes)?;
     let e = &mut part.events;

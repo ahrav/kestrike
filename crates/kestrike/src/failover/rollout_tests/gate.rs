@@ -543,26 +543,26 @@ fn a_build_that_reads_volume_formats_2_to_3_is_refused_beside_this_build() {
     }
 }
 
-/// This build seals the reconciler status in schema 2 and reads no other, so its table gives the status that one
-/// version: the gate refuses it beside a build of status schema 1, as the target and as the present build, each
-/// time for the present build, which reads no status the target seals.
+/// This build reads and writes reconciler status exclusively in schema 3.
+/// The gate rejects upgrades from and rollbacks to status schema 2 because the present build cannot read the status
+/// the target writes.
 #[test]
-fn a_build_of_status_schema_1_is_refused_beside_this_build() {
+fn a_build_of_status_schema_2_is_refused_beside_this_build() {
     let current = FormatSet::current();
     let status = current.versions(Family::Status);
-    assert_eq!((status.reads, status.writes), ((2, 2), (2, 2)));
+    assert_eq!((status.reads, status.writes), ((3, 3), (3, 3)));
     let mut rows = Family::ALL.map(|family| current.versions(family));
-    rows[Family::Status as usize] = Versions::one(1);
+    rows[Family::Status as usize] = Versions::one(2);
     let before = FormatSet::new(rows).unwrap();
     assert_eq!(
         compatible(&before, &current),
         Err(FormatRefusal::PresentReads(Family::Status)),
-        "this build over a build of status schema 1"
+        "this build over a build of status schema 2"
     );
     assert_eq!(
         compatible(&current, &before),
         Err(FormatRefusal::PresentReads(Family::Status)),
-        "this build rolled back to a build of status schema 1"
+        "this build rolled back to a build of status schema 2"
     );
 }
 

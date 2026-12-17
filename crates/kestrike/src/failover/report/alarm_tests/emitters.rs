@@ -1217,6 +1217,56 @@ fn the_status_builder_gives_the_status_rows() {
     );
 }
 
+/// `budget-lsn` fires when the zone's maximum shard chain end reaches `ceil(9 * (LSN_LIMIT + 1) / 10)`, and stays
+/// silent one LSN below.
+#[test]
+fn the_records_next_lsn_gives_the_lsn_budget_row() {
+    use crate::failover::records::Record;
+    use crate::failover::zone_loop::evidence::HostEvidence;
+    use crate::failover::zone_loop::status::ShardState;
+    let edge = ((crate::storage::LSN_LIMIT + 1) * 9).div_ceil(10);
+    let shard_at = |number: u32, end: u64| {
+        let records = survey::records(|r| {
+            r.record.shard = crate::net::ownership::Shard::new(number).unwrap();
+            let generation = r.record.generation.get() as u32;
+            r.record.ancestry = Ancestry::new(&[Suffix {
+                session: crate::net::ownership::session_of(generation, 2),
+                start: end - 1,
+                certified: end,
+                end,
+            }])
+            .unwrap();
+        });
+        let record = &records.record;
+        assert_eq!(ShardRecord::decode(&record.encode()).as_ref(), Ok(record));
+        let mut row = survey::row(ShardState::Protected, None, false);
+        row.shard = record.shard;
+        (row, Some(records))
+    };
+    let part = |highest: u64| {
+        let mut memory = Memory::default();
+        Tick {
+            status: survey::zone(Some(0)),
+            hosts: vec![(survey::view(11, HostEvidence::Live, None), false)],
+            shards: vec![shard_at(1, edge - 1_000), shard_at(2, highest)],
+            store: (
+                crate::storage::store::Alarm::Clear,
+                crate::storage::store::Tally::default(),
+            ),
+            memory: &mut memory,
+            now_us: 5,
+        }
+        .part()
+    };
+    let (fault, clean) = (part(edge), part(edge - 1));
+    assert_eq!(
+        twin(fault.budgets.lsn, clean.budgets.lsn),
+        controls::budget_lsn()
+    );
+    assert_eq!(super::fired_on_parts("budget-lsn", &[fault]), 1);
+    assert_eq!(super::fired_on_parts("budget-lsn", &[clean]), 0);
+}
+
 /// `store-unknown-rate-reconciler`: three writes whose replies the store double loses raise the reconciler client's
 /// unknown tally, which the status reads, to the row's count; two leave it one short.
 #[test]

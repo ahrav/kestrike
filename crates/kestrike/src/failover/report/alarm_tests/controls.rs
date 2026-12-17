@@ -511,6 +511,17 @@ pub(crate) fn budget_generation() -> Twin<Members> {
     }
 }
 
+/// The fault sets the budget's next LSN to nine tenths of `LSN_LIMIT + 1`, rounded up; the clean twin sets it one
+/// LSN lower.
+pub(crate) fn budget_lsn() -> Twin<Members> {
+    let limit = crate::storage::LSN_LIMIT + 1;
+    let at = (limit * 9).div_ceil(10);
+    Twin {
+        fault: members(at, limit),
+        clean: members(at - 1, limit),
+    }
+}
+
 pub(crate) fn store_regression_reconciler() -> Twin<StoreAlarm> {
     Twin {
         fault: StoreAlarm::Regression,
@@ -683,7 +694,7 @@ type Build = fn(&Value, bool) -> Vec<Step>;
 /// The history builder of each row's control, keyed by the name the row's `control` field holds; its clean twin is
 /// the same builder under the name the row's `clean` field holds.
 pub(crate) fn builders() -> BTreeMap<&'static str, Build> {
-    let rows: [(&'static str, Build); 65] = [
+    let rows: [(&'static str, Build); 66] = [
         ("store_regression", |row, f| {
             entries(span(row), |_, e| e.watermark = store_regression().pick(f))
         }),
@@ -982,6 +993,10 @@ pub(crate) fn builders() -> BTreeMap<&'static str, Build> {
         ("budget_generation", |row, f| {
             let generation = budget_generation().pick(f);
             zones(span(row), |_, z| z.budgets.generation = generation)
+        }),
+        ("budget_lsn", |row, f| {
+            let lsn = budget_lsn().pick(f);
+            zones(span(row), |_, z| z.budgets.lsn = lsn)
         }),
         ("store_regression_reconciler", |row, f| {
             let alarm = store_regression_reconciler().pick(f);

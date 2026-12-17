@@ -37,8 +37,9 @@ use std::collections::BTreeMap;
 use super::MAX_ROWS;
 use super::events::{at, count_one};
 use super::part::{
-    Budgets, CLASSES, Class, Events, ExceptionRow, Flags, GENERATION_MAX, RECEIPTS, ReceiptCount,
-    STANDBYS, Standby, StoreState, ZonePart, closed_at, health_at, need_at, verdict_at,
+    Budgets, CLASSES, Class, Events, ExceptionRow, Flags, GENERATION_MAX, LSN_BUDGET, RECEIPTS,
+    ReceiptCount, STANDBYS, Standby, StoreState, ZonePart, closed_at, health_at, need_at,
+    verdict_at,
 };
 use crate::failover::assignment::hmac;
 use crate::failover::bounds::Bounds;
@@ -55,6 +56,7 @@ use crate::failover::zone_loop::observe::{HostView, ShardRecords, held_entry};
 use crate::failover::zone_loop::plan::need_of;
 use crate::failover::zone_loop::status::{EnrollPhase, ShardState, ShardStatus, ZoneStatus};
 use crate::net::ownership::{ActivatedEpoch, Shard, ShardGeneration};
+use crate::storage::checkpoint::suffix_start;
 use crate::storage::store::{Alarm, Tally};
 
 /// A tenure `(g, 2E)`.
@@ -157,6 +159,7 @@ pub struct Builder<'a> {
     rows: Vec<ExceptionRow>,
     attempts: Option<u64>,
     generation: Option<u64>,
+    lsn: Option<u64>,
     /// Recorded pairs and the pair caps summed over the active volumes.
     pairs_used: u64,
     pairs_limit: u64,
@@ -295,6 +298,7 @@ impl<'a> Builder<'a> {
             rows: Vec::new(),
             attempts: None,
             generation: None,
+            lsn: None,
             pairs_used: 0,
             pairs_limit: 0,
         };
@@ -420,6 +424,7 @@ impl<'a> Builder<'a> {
         }
         self.attempts = self.attempts.max(Some(u64::from(record.attempts)));
         self.generation = self.generation.max(Some(record.generation.get()));
+        self.lsn = self.lsn.max(Some(suffix_start(record)));
         self.stale(record);
     }
 
@@ -583,7 +588,9 @@ impl<'a> Builder<'a> {
                 limit: self.pairs_limit,
             };
         }
-        if let (Some(attempts), Some(generation)) = (self.attempts, self.generation) {
+        if let (Some(attempts), Some(generation), Some(lsn)) =
+            (self.attempts, self.generation, self.lsn)
+        {
             part.budgets = Budgets {
                 attempts: Members::Known {
                     used: attempts,
@@ -592,6 +599,10 @@ impl<'a> Builder<'a> {
                 generation: Members::Known {
                     used: generation.min(GENERATION_MAX),
                     limit: GENERATION_MAX,
+                },
+                lsn: Members::Known {
+                    used: lsn,
+                    limit: LSN_BUDGET,
                 },
             };
         }

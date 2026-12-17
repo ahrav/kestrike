@@ -12,6 +12,7 @@ use crate::failover::sim::host;
 use crate::failover::standbys::Zone;
 use crate::failover::zone_loop::status::Blocker;
 use crate::net::ownership::Shard;
+use crate::storage::LSN_LIMIT;
 
 const CONTRACT: &str = include_str!("status_contract.json");
 const KEY: [u8; 32] = [0xC3; 32];
@@ -117,6 +118,7 @@ pub(crate) fn sample(zone: u16, rows: usize) -> ZonePart {
         budgets: Budgets {
             attempts: known(9, u64::from(ATTEMPTS_MAX)),
             generation: known(4, u64::from(u32::MAX) - 1),
+            lsn: known(30, LSN_LIMIT + 1),
         },
         store: StoreState {
             alarm: StoreAlarm::Namespace,
@@ -274,6 +276,7 @@ pub(crate) fn part_view(p: &ZonePart) -> Value {
         "budgets": {
             "attempts": members(p.budgets.attempts),
             "generation": members(p.budgets.generation),
+            "lsn": members(p.budgets.lsn),
         },
         "store": {
             "alarm": kebab(p.store.alarm),
@@ -557,16 +560,15 @@ fn retagged(mut bytes: Vec<u8>) -> Vec<u8> {
     bytes
 }
 
-/// STATUS-BOUNDED: sixteen zones of thirty-two rows each seal and accept at exactly `MAX_LEN` bytes, within 16 KiB;
-/// a seventeenth zone and a thirty-third row refuse before any byte is encoded.
 #[test]
-fn a_status_at_sixteen_zones_of_thirty_two_rows_round_trips_within_16_kib() {
+fn a_status_at_sixteen_zones_of_thirty_two_rows_round_trips_within_17_kib() {
     let zones: Vec<ZonePart> = (1..=MAX_ZONES as u16)
         .map(|zone| sample(zone, MAX_ROWS))
         .collect();
     let bytes = sealed(&zones);
     assert_eq!(bytes.len(), MAX_LEN);
-    assert!(bytes.len() <= 16 * 1024);
+    assert_eq!(bytes.len(), 16_640);
+    assert!(bytes.len() <= 17 * 1024);
     let accepted = StatusReader::default().accept(&bytes, key_of).unwrap();
     assert_eq!(accepted.zones, zones);
     assert_eq!((accepted.sequence, accepted.sealed_at_us), (1, SEALED));
@@ -622,7 +624,7 @@ fn label_bytes_past_their_tables_and_unknown_schemas_refuse() {
         edited(row + 5, STANDBYS.len() as u8),
         Err(ReportError::Flag)
     );
-    for found in [1, 3] {
+    for found in [1, 2, 4] {
         let mut schema = bytes.clone();
         schema[5] = found;
         schema.truncate(8);
@@ -701,6 +703,32 @@ fn label_bytes_past_their_tables_and_unknown_schemas_refuse() {
         field,
         "a generation budget whose limit is not GENERATION_MAX"
     );
+    for limit in [LSN_LIMIT, LSN_LIMIT + 2] {
+        assert_eq!(
+            writer().seal(
+                &[ZonePart {
+                    budgets: Budgets {
+                        lsn: known(30, limit),
+                        ..sample(1, 3).budgets
+                    },
+                    ..sample(1, 3)
+                }],
+                SEALED,
+                0
+            ),
+            field,
+            "an LSN budget of limit {limit}, where LSN_LIMIT + 1 is its one limit"
+        );
+    }
+    let spent = refused(|z| z[0].budgets.lsn = known(LSN_LIMIT + 1, LSN_LIMIT + 1));
+    let accepted = StatusReader::default()
+        .accept(&spent.unwrap(), key_of)
+        .unwrap();
+    assert_eq!(
+        accepted.zones[0].budgets.lsn,
+        known(LSN_LIMIT + 1, LSN_LIMIT + 1),
+        "a spent sequence seals and accepts at its limit"
+    );
     assert_eq!(
         refused(|z| z[0].census = known(4097, 64)),
         field,
@@ -754,6 +782,7 @@ fn each_non_canonical_byte_refuses_with_its_rule() {
     let silent = unnamed + 9 + 4 * 4;
     let attempts = silent + 17 + 4;
     let generation = attempts + 17;
+    let lsn = generation + 17;
     let row = part + PART_LEN;
     let omitted = row - 15;
     let gate = row - 11;
@@ -771,7 +800,7 @@ fn each_non_canonical_byte_refuses_with_its_rule() {
     let reasons = crate::failover::rollout::Reason::COUNT as u8;
     let ended = row - 9;
     let enrolling = row - 5;
-    let cases: [Edit<'_>; 25] = [
+    let cases: [Edit<'_>; 27] = [
         ("a flag byte of 2", &[(stale, 2)], 0, ReportError::Flag),
         (
             "one more shard enrolling past the stuck bound than shards that read enrolling",
@@ -881,6 +910,18 @@ fn each_non_canonical_byte_refuses_with_its_rule() {
             0,
             ReportError::Field,
         ),
+        (
+            "an LSN budget of limit LSN_LIMIT",
+            &[(lsn + 16, 0xFE)],
+            0,
+            ReportError::Field,
+        ),
+        (
+            "an LSN budget of limit LSN_LIMIT + 1 + 2^32",
+            &[(lsn + 12, 0x01)],
+            0,
+            ReportError::Field,
+        ),
         ("a nonzero header pad", &[(47, 1)], 0, ReportError::Flag),
         ("a zero sequence", &[(37, 0)], 0, ReportError::Field),
         (
@@ -913,6 +954,19 @@ fn each_non_canonical_byte_refuses_with_its_rule() {
         (bytes[pairs], bytes[pairs + 8], bytes[pairs + 16]),
         (1, 9, 64),
         "the pair gauge's flag and the low bytes of its count and cap"
+    );
+    assert_eq!(
+        (
+            bytes[lsn],
+            &bytes[lsn + 1..lsn + 9],
+            &bytes[lsn + 9..lsn + 17]
+        ),
+        (
+            1,
+            &30u64.to_be_bytes()[..],
+            &(LSN_LIMIT + 1).to_be_bytes()[..]
+        ),
+        "the LSN budget's flag, next LSN and limit"
     );
     for (name, edits, cut, error) in cases {
         assert_eq!(edited(edits, cut), Err(error), "{name}");

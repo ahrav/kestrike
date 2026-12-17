@@ -1749,6 +1749,104 @@ fn the_budgets_read_the_highest_attempt_and_generation() {
     crate::failover::report::status::tests::sealed(std::slice::from_ref(&part));
 }
 
+/// The LSN budget reports the maximum next LSN among shard records read during the tick.
+/// A record's next LSN is the end of its last suffix, or its cut when it holds no suffix.
+/// When the tick reads zero shard records, `attempts`, `generation` and `lsn` all report `Members::Unavailable`.
+/// A record with an empty suffix chain and a cut of 0 contributes a next LSN of 0.
+/// When a suffix chain ends at `LSN_LIMIT + 1`, the LSN budget reports that value and the part seals.
+#[test]
+fn the_lsn_budget_reads_the_highest_next_lsn_of_the_records_read() {
+    use crate::failover::records::{Ancestry, NamedCheckpoint, Suffix};
+    use crate::net::ownership::session_of;
+    use crate::storage::LSN_LIMIT;
+    let session = |epoch: u32| session_of(record().generation.get() as u32, epoch);
+    let shard_at = |number: u32, cut: u64, ends: &[u64]| {
+        let mut records = records(number, v3(), vec![]);
+        let r = &mut records.record;
+        r.attempts = ends.len().max(1) as u32;
+        if cut > 0 {
+            r.checkpoint = Some(NamedCheckpoint {
+                slot: 0,
+                session: session(2),
+                capture: 1,
+                units: 1,
+            });
+            r.cut = cut;
+        }
+        let suffixes: Vec<Suffix> = (ends.iter().zip(1..))
+            .map(|(&end, k)| Suffix {
+                session: session(2 * k),
+                start: end - 1,
+                certified: end,
+                end,
+            })
+            .collect();
+        r.ancestry = Ancestry::new(&suffixes).unwrap();
+        assert_eq!(
+            ShardRecord::decode(&r.encode()).as_ref(),
+            Ok(&*r),
+            "shard {number}"
+        );
+        (row(number, ShardState::Protected, None), Some(records))
+    };
+    let lsn = |shards: &[(ShardStatus, Option<ShardRecords>)]| {
+        build(&[], shards, &mut Memory::default(), &wide(), 5).budgets
+    };
+    let limit = LSN_LIMIT + 1;
+    let unavailable = lsn(&[]);
+    assert_eq!(
+        (
+            unavailable.attempts,
+            unavailable.generation,
+            unavailable.lsn
+        ),
+        (
+            Members::Unavailable,
+            Members::Unavailable,
+            Members::Unavailable
+        ),
+        "a tick that read no record"
+    );
+    let unread = (row(3, ShardState::Protected, None), None);
+    assert_eq!(lsn(std::slice::from_ref(&unread)).lsn, Members::Unavailable);
+    let empty = shard_at(1, 0, &[]);
+    assert_eq!(
+        lsn(std::slice::from_ref(&empty)).lsn,
+        known(0, limit),
+        "no checkpoint"
+    );
+    let cut = shard_at(2, 40, &[]);
+    assert_eq!(
+        lsn(std::slice::from_ref(&cut)).lsn,
+        known(40, limit),
+        "a cut and no suffix"
+    );
+    let chain = shard_at(4, 40, &[70, 90]);
+    assert_eq!(
+        lsn(std::slice::from_ref(&chain)).lsn,
+        known(90, limit),
+        "the last suffix's end"
+    );
+    for shards in [
+        [empty.clone(), chain.clone(), cut.clone(), unread.clone()],
+        [unread, cut, chain, empty],
+    ] {
+        assert_eq!(
+            lsn(&shards).lsn,
+            known(90, limit),
+            "the highest of the records read"
+        );
+    }
+    let spent = [shard_at(5, 0, &[limit])];
+    let part = build(&[], &spent, &mut Memory::default(), &wide(), 5);
+    assert_eq!(
+        part.budgets.lsn,
+        known(limit, limit),
+        "a chain that ends at the limit"
+    );
+    crate::failover::report::status::tests::sealed(std::slice::from_ref(&part));
+}
+
 /// Each source's completeness, each hold and the cap warning reaches its own flag of the part and no other.
 #[test]
 fn each_source_and_hold_sets_its_own_flag() {
