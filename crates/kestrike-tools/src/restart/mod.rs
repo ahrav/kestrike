@@ -555,6 +555,14 @@ pub(crate) fn quiet(filter: &str, own: &str, cases: &[&str]) {
     let stderr = String::from_utf8_lossy(&output.stderr);
     let report = reported(own, &stdout, &stderr);
     assert!(output.status.success(), "the child's cases pass:\n{report}");
+    let summaries: Vec<&str> = stdout
+        .lines()
+        .filter(|line| line.starts_with("test result: "))
+        .collect();
+    assert!(
+        matches!(summaries.as_slice(), [summary] if summary.starts_with("test result: ok. ")),
+        "the child printed one summary, of a passed run:\n{report}"
+    );
     for case in cases {
         let passed = format!("test {case} ... ok");
         assert!(

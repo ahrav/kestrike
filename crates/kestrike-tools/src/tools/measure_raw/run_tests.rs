@@ -84,9 +84,9 @@ fn first_fails(held: &File) -> io::Result<()> {
 
 #[test]
 fn a_record_of_exit_0_withdrawn_with_no_signal_gives_way_to_the_record_of_exit_1() {
-    static SAID: std::sync::OnceLock<Diagnostics> = std::sync::OnceLock::new();
+    static HEARD: std::sync::OnceLock<Diagnostics> = std::sync::OnceLock::new();
     fn heard() -> io::Result<OwnedFd> {
-        SAID.get_or_init(Diagnostics::open).writer.try_clone()
+        HEARD.get_or_init(Diagnostics::open).writer.try_clone()
     }
     let scratch = Scratch::new("measure-raw-run-withdrawn");
     let far = Duration::from_secs(600);
@@ -99,7 +99,7 @@ fn a_record_of_exit_0_withdrawn_with_no_signal_gives_way_to_the_record_of_exit_1
     assert_eq!(code, Some(1), "the run is refused");
     let failed = io::Error::from_raw_os_error(libc::EIO);
     assert_eq!(
-        SAID.get_or_init(Diagnostics::open).said(),
+        HEARD.get_or_init(Diagnostics::open).said(),
         format!(
             "measure-raw: {RECORD} of exit 0 is not published: {RECORD}: {failed}; the installed \
              entry is removed again\n"
@@ -194,9 +194,9 @@ fn unsynced(_: &File) -> io::Result<()> {
 
 #[test]
 fn a_record_of_exit_0_left_at_its_withdrawn_name_by_a_failed_unlink_gets_no_second_record() {
-    static SAID: std::sync::OnceLock<Diagnostics> = std::sync::OnceLock::new();
+    static HEARD: std::sync::OnceLock<Diagnostics> = std::sync::OnceLock::new();
     fn heard() -> io::Result<OwnedFd> {
-        SAID.get_or_init(Diagnostics::open).writer.try_clone()
+        HEARD.get_or_init(Diagnostics::open).writer.try_clone()
     }
     let scratch = Scratch::new("measure-raw-run-withdrawn-kept");
     let far = Duration::from_secs(600);
@@ -212,7 +212,7 @@ fn a_record_of_exit_0_left_at_its_withdrawn_name_by_a_failed_unlink_gets_no_seco
     assert_eq!(code, Some(1), "the run is refused");
     let failed = io::Error::from_raw_os_error(libc::EIO);
     assert_eq!(
-        SAID.get_or_init(Diagnostics::open).said(),
+        HEARD.get_or_init(Diagnostics::open).said(),
         format!(
             "measure-raw: {RECORD} is not published: {RECORD}: {failed}; the installed entry is \
              not removed for certain: {RECORD}.withdrawn is not unlinked: {failed}; its move is \
@@ -276,9 +276,9 @@ fn a_refusal_that_replaces_a_record_of_exit_0_is_published_ahead_of_its_diagnost
 
 #[test]
 fn a_refused_run_s_read_held_past_its_bound_leaves_the_record_its_publication() {
-    static SAID: std::sync::OnceLock<Diagnostics> = std::sync::OnceLock::new();
+    static HEARD: std::sync::OnceLock<Diagnostics> = std::sync::OnceLock::new();
     fn heard() -> io::Result<OwnedFd> {
-        SAID.get_or_init(Diagnostics::open).writer.try_clone()
+        HEARD.get_or_init(Diagnostics::open).writer.try_clone()
     }
     let scratch = Scratch::new("measure-raw-run-reads");
     let (reads, last) = (Duration::from_millis(200), Duration::from_secs(5));
@@ -293,7 +293,7 @@ fn a_refused_run_s_read_held_past_its_bound_leaves_the_record_its_publication() 
     let took = begun.elapsed();
     assert!(took < last, "the read held the command for {took:?}");
     assert_eq!(
-        SAID.get_or_init(Diagnostics::open).said(),
+        HEARD.get_or_init(Diagnostics::open).said(),
         "measure-raw: the read of the refused run's files did not return by the bound the \
          command holds it to, and the command left the call running\n"
     );
@@ -760,7 +760,7 @@ fn a_diagnostic_to_a_standard_error_that_takes_no_byte_is_left_behind_at_its_bou
 }
 
 /// The cases of `measure-raw` run in a child of the test executable, and the child's standard
-/// error stays empty: each diagnostic of a refused run reaches the pipe its case reads.
+/// error stays empty.
 #[test]
 fn the_cases_of_measure_raw_leave_the_standard_error_of_their_process_empty() {
     use crate::restart::case_id;
