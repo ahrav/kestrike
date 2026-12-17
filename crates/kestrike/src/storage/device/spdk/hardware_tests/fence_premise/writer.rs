@@ -75,7 +75,7 @@ impl Write {
     }
 }
 
-/// The fence as it met the writer, at its first refused completion.
+/// The fence as it met the writer: at its first refused completion, or at the controller disable.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) struct Met {
     pub(super) at: u64,
@@ -327,5 +327,27 @@ impl Writer {
             "columns": ["sequence", "block", "blocks", "dispatched", "class", "status", "end"],
             "rows": self.writes.iter().map(row).collect::<Vec<_>>(),
         })
+    }
+
+    /// Takes what a proven stop with writes outstanding left in `terminals`: the writes that ended ahead of the
+    /// disable, then, as in flight at the disable written at `at`, each write the stop ended. A writer that a
+    /// refused completion met ahead of the disable keeps that meeting.
+    ///
+    /// # Errors
+    ///
+    /// The errors of [`take`](Self::take).
+    pub(super) fn stopped(&mut self, terminals: Vec<Terminal<'_>>, at: u64) -> Result<(), String> {
+        let by_stop = |terminal: &Terminal<'_>| matches!(terminal, Terminal::Quiesced { .. });
+        let (stopped, ended): (Vec<_>, Vec<_>) = terminals.into_iter().partition(by_stop);
+        for terminal in ended {
+            self.take(terminal, at)?;
+        }
+        if self.met.is_none() {
+            self.meet(at, None);
+        }
+        for terminal in stopped {
+            self.take(terminal, at)?;
+        }
+        Ok(())
     }
 }

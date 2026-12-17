@@ -28,6 +28,7 @@ use crate::storage::owner_fixture::TestPlatform;
 use crate::storage::{BufferArena, CommandTable, CommandToken, DeviceStatus, EngineBudget};
 
 mod fencing;
+mod restart_form;
 
 const MS: u64 = 1_000_000;
 /// The window and the interval a case's sides run under.

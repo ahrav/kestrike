@@ -10,6 +10,13 @@
 //! The holder stops at its first refused completion, collects every terminal, and takes the reservation back for
 //! the next trial, no sooner than the window and five seconds later.
 //!
+//! `restart` is the restart's form, in one process on one host, behind the production attach case on the same
+//! binding. An earlier incarnation writes as the holder does and ends by a proven controller disable with its
+//! writes outstanding; its successor runs the same-host restart through the host's fencer, whose self
+//! Preempt-and-Abort is the fence, and scans through the released driver. The cache has no barrier inside a
+//! tenure, so this form is a fence the owner sends against its own key with its own writes in flight. The two
+//! forms run in separate boots of a host, which keeps the host identifier of its first attach.
+//!
 //! Each case starts as root, alone in its process, by its exact name, with `KESTRIKE_MAPPINGS` and these
 //! variables, the same on both hosts: `KESTRIKE_FENCE_RECORD`, a directory for the side's record;
 //! `KESTRIKE_FENCE_REGION`, the first byte of trial 0's region, each later trial's lying two region lengths
@@ -28,8 +35,8 @@
 //! starts first writes, and keeps every write's row in memory, until the fence meets it. A side writes its
 //! record's header ahead of its attach, so a record that holds its header alone is a side whose attach failed.
 //! The issuer takes its closing scans only while it holds the reservation, behind a last trial that took its
-//! scans; its record's end line counts the closing scans it took. The record's header states what a run does not
-//! show; `session` holds those limits in words.
+//! scans, and the restart's form only through a successor's driver; a record's end line counts the closing scans
+//! its side took. The record's header states what a run does not show; `session` holds those limits in words.
 
 mod cases;
 mod issue;
@@ -40,6 +47,7 @@ mod reserve;
 mod scan;
 mod session;
 mod stamp;
+pub(super) mod tap;
 mod tests;
 mod writer;
 
@@ -55,4 +63,11 @@ fn holder() {
 #[ignore = "needs a cell: root, a bound Multi-Attach io2 volume shared with the holder's host, a region no other use touches, and KESTRIKE_MAPPINGS and the KESTRIKE_FENCE_* variables of the module documentation"]
 fn issuer() {
     cases::issuer();
+}
+
+/// The restart's form: both incarnations, the fence and the scans in one process.
+#[test]
+#[ignore = "needs a cell: root, a bound Multi-Attach io2 volume whose own pair holds the reservation behind the production attach case, a region no other use touches, and KESTRIKE_MAPPINGS and the KESTRIKE_FENCE_* variables of the module documentation"]
+fn restart() {
+    cases::restart();
 }

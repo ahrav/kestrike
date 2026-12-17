@@ -1,0 +1,196 @@
+//! The restart's form on the bound volume: an earlier incarnation's writes outstanding at a proven controller
+//! disable, then its successor's same-host restart through the host's fencer, whose self Preempt-and-Abort is the
+//! trial's fence, and the scans through the driver the fencer released.
+
+use std::sync::Arc;
+use std::time::Instant;
+
+use super::super::super::super::connect;
+use super::super::super::{
+    AbortOnUnwind, PATIENCE, StopFailure, Unreachable, arena_on, bound, check_stopped,
+    restart_through_the_fencer, stop, stop_outstanding, stop_released, teardown,
+};
+use super::super::issue::{Fence, close, watch};
+use super::super::pace::Wall;
+use super::super::reading::Trial;
+use super::super::reserve::{STEP, Table};
+use super::super::session::{Side, held, write_until};
+use super::super::stamp::Form;
+use super::super::tap::Taps;
+use super::super::writer::Writer;
+use super::{DEPTH, POLICY, STOP, finish, open, writing};
+use crate::bind::{Host, OwnerLock};
+use crate::failover::restart::LocalSource;
+use crate::host::fencer::Release;
+use crate::native::{ArenaRegistration, Environment, Watchdog};
+use crate::storage::owner_fixture::TestPlatform;
+use crate::storage::{BufferArena, QuiesceProgress, Quiesced, ReservationLimits};
+
+/// The earlier incarnation of one trial of the restart's form. It attaches under the recorded pair, opens its
+/// medium behind a Report that shows that pair holding, and writes as the holder does. The trial's seeded time
+/// behind its first completed write it ends by the proven stop: a controller disable written with its writes
+/// outstanding, with no shutdown notice, wait or abort ahead of it, proven by CC.EN and CSTS.RDY read as zero.
+/// It then detaches. An incarnation with no write outstanding, one whose first step failed among them, ends
+/// through the shared proven stop. A stop that stays unproven aborts the case with every buffer held.
+fn earlier<'a>(
+    side: &mut Side<'_>,
+    (lock, env, arena): (&OwnerLock, &'a Environment, &'a BufferArena<TestPlatform>),
+    trial: &mut Trial,
+) {
+    let (own, limits, pace) = (side.steps.own, side.steps.limits, side.steps.pace);
+    let (registration, mut table, in_flight) = writing((lock, env, arena), (own, limits));
+    let mut writer = side.writer(trial.number, in_flight);
+    let wait = side.inputs.wait(trial.number);
+    let wrote = held(side, &mut table, trial).and_then(|()| {
+        writer.start(&mut table, arena, pace.now());
+        let waited = |writer: &Writer| writer.ready.is_some_and(|at| pace.now() >= at + wait);
+        write_until(side, &mut writer, (&mut table, arena), waited, STEP)?;
+        writer.close();
+        writer.round(&mut table, arena, pace.now())
+    });
+    trial.fault = wrote.err();
+    let (tokens, at) = (writer.tokens(), pace.now());
+    let mut out = Vec::with_capacity(tokens.len());
+    let note = if tokens.is_empty() {
+        // The table may still own a reservation command that passed its deadline, which the shared stop ends.
+        drop(connect::stop_table(table, registration, STOP).unwrap());
+        "no write was outstanding at the stop".to_owned()
+    } else {
+        let patient = || pace.now() - at < PATIENCE.as_nanos() as u64;
+        let note = match stop_outstanding(&mut table, arena, &mut out, patient) {
+            Ok(stopped) => {
+                check_stopped(&stopped, &tokens);
+                let proof = stopped.reports.last().expect("a proving register read");
+                let (cc, csts) = (proof.cc, proof.csts);
+                format!(
+                    "the disable with writes outstanding was proven: CC {cc:#010x}, CSTS {csts:#010x}"
+                )
+            }
+            Err(StopFailure::NotDraining(QuiesceProgress::Quiesced(Quiesced::AllReturned))) => {
+                "every write ended ahead of the stop call".to_owned()
+            }
+            Err(failure) => panic!("the earlier incarnation's stop stayed unproven: {failure:?}"),
+        };
+        let Ok(mut disk) = table.release_idle() else {
+            panic!("a quiesced table holds no pending or abandoned record");
+        };
+        stop(&mut disk);
+        teardown(registration, disk);
+        note
+    };
+    trial.notes.push((at, note));
+    if let Err(fault) = writer.stopped(out, at) {
+        trial.fault.get_or_insert(fault);
+    }
+    let detached = "the earlier incarnation detached".to_owned();
+    trial.notes.push((pace.now(), detached));
+    trial.writes = Some(writer);
+}
+
+/// Writes what the restart's device steps showed into `trial`: each Report whole, and the self Preempt-and-Abort
+/// as the trial's fence, confirmed where Report #2 shows the own pair as the one holder.
+fn tapped(side: &Side<'_>, pace: &Wall, trial: &mut Trial, taps: &Taps) {
+    let (own, limits, bounds) = (side.steps.own, side.steps.limits, side.steps.bounds);
+    let mut sole_registrant = None;
+    for (at, (returned, bytes)) in taps.reports.iter().enumerate() {
+        let returned = pace.of(*returned);
+        match Table::parse(bytes, limits, own) {
+            Ok(shown) if at == 0 => trial.reports.push(("report-1", returned, shown)),
+            Ok(shown) => {
+                sole_registrant =
+                    (shown.fenced(own, &bounds)).map(|_| shown.others(own).is_empty());
+                trial.reports.push(("report-2", returned, shown));
+            }
+            Err(refusal) => {
+                let note = format!("a Report refused its parse: {refusal:?}");
+                trial.notes.push((returned, note));
+            }
+        }
+    }
+    match taps.preempt {
+        Some((start, end, ended)) => {
+            trial.fence = Some(Fence {
+                start: pace.of(start),
+                end: pace.of(end),
+                ended: ended.map_err(|failed| format!("{failed:?}")),
+                sole_registrant,
+            });
+        }
+        None => {
+            let fault = "the restart sent no self Preempt-and-Abort".to_owned();
+            trial.fault.get_or_insert(fault);
+        }
+    }
+}
+
+pub(in super::super) fn restart() {
+    let (lock, env) = bound();
+    let host = Host::system();
+    let local = lock.local();
+    let own = local
+        .expect("the local record a production attach wrote")
+        .pair();
+    let limits = ReservationLimits::new(2, 2, 1_000_000, 1_000_000).unwrap();
+    let pace = Wall(Instant::now());
+    let names = (Form::Restart, "restart");
+    let mut side = open(names, (own, limits), &pace, &[("own", own)]);
+    let arena = arena_on(TestPlatform::linux(), 16, DEPTH);
+    let clock = crate::storage::BootClock::default();
+    // Declared after the arena, so an unwind aborts before a returned buffer is acquired again or a registration ends.
+    let guard = AbortOnUnwind;
+    // The driver a restart released with its scans taken, the release of a restart that failed, and each trial's
+    // scans for the closing scans.
+    let (mut successor, mut failed, mut watched) = (None, None, Vec::new());
+    for number in 0..side.inputs.trials {
+        if let Some((disk, registration)) = successor.take() {
+            drop(connect::stop(disk, registration, STOP).unwrap());
+        }
+        let mut trial = Trial::new(number, side.inputs.region_of(number));
+        earlier(&mut side, (&lock, &env, &arena), &mut trial);
+        if trial.fault.is_none() {
+            let mut registration = ArenaRegistration::register(&env, &arena, POLICY).unwrap();
+            let over = (&arena, &clock);
+            let (restarted, released, taps) =
+                restart_through_the_fencer(&lock, &host, over, &mut registration, limits);
+            tapped(&side, &pace, &mut trial, &taps);
+            match (restarted, released) {
+                (Ok(restarted), Release::Driver(mut disk)) => {
+                    let fenced = restarted.into_parts().1;
+                    // SAFETY: `guard` aborts the process on an unwind; the fencer released the driver from its idle table; a failed scan reads `failure`, which ends the trials, and the driver then ends through its proven stop.
+                    unsafe { watch(&side, &mut disk, &arena, &mut trial, &fenced) };
+                    successor = Some((disk, registration));
+                }
+                (restarted, released) => {
+                    let fault = format!("the restart ended {:?}", restarted.map(drop));
+                    trial.fault.get_or_insert(fault);
+                    failed = Some((released, registration));
+                }
+            }
+        }
+        let word = side.record.trial(&trial);
+        watched.extend(trial.scans.take().map(|scans| (number, scans)));
+        if word.stops() {
+            break;
+        }
+    }
+    if let Some((disk, _)) = &mut successor {
+        // SAFETY: as for the trial's scans; `close` scans nothing once a scan of the case failed.
+        unsafe { close(&mut side, disk, &arena, &watched) };
+    }
+    let clean = side.end();
+    if let Some((disk, registration)) = successor {
+        drop(connect::stop(disk, registration, STOP).unwrap());
+    }
+    match failed {
+        // A fencer that never attached leased no device, so its registration ends with no stop to prove.
+        Some((Release::Unconnected, registration)) => {
+            let watchdog = Watchdog::arm(STOP, Arc::new(Unreachable)).unwrap();
+            assert!(registration.unregister(&watchdog).is_ok());
+        }
+        Some((released, registration)) => {
+            drop(stop_released(released, registration, STOP).unwrap());
+        }
+        None => {}
+    }
+    finish(env, guard, clean);
+}

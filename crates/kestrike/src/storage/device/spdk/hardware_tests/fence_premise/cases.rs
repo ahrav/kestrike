@@ -1,6 +1,6 @@
-//! The cases on the bound volume. Each attaches its driver, runs the trials of its side through the steps of
-//! `session` and `issue`, writes its record's end and its `RESULT`, ends the driver through the shared proven
-//! stop, and only then reports its status.
+//! The cases on the bound volume. Each attaches its drivers, runs the trials of its form through the steps of
+//! `session` and `issue`, writes its record's end and its `RESULT`, ends every driver through the shared proven
+//! stop, and only then reports its status. `restart_form` holds the restart's form.
 
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -19,6 +19,10 @@ use crate::host::fencer::Release;
 use crate::native::{ArenaRegistration, DmaPolicy, Environment, Watchdog};
 use crate::storage::owner_fixture::TestPlatform;
 use crate::storage::{BufferArena, CommandTable, Disk, EngineBudget, ReservationLimits};
+
+mod restart_form;
+
+pub(super) use restart_form::restart;
 
 /// The stamped writes a writer keeps in flight, where its region and its attach grant as many.
 const DEPTH: u32 = 64;

@@ -2370,79 +2370,18 @@ fn a_production_attach_reaches_live_and_serving_on_the_volume() {
 #[test]
 #[ignore = "needs a disposable Multi-Attach io2 volume that scripts/bind-holders.sh showed no process holds and kestrike-bind then bound under /var/lib, named by KESTRIKE_MAPPINGS, whose own pair holds the reservation"]
 fn the_restart_reaches_the_fencing_boundary_through_the_fencer_on_the_volume() {
-    use crate::failover::attachments::InstanceId;
-    use crate::failover::poll::Holder;
-    use crate::failover::records::{ShardRecord, VolumeId, VolumeRecord};
-    use crate::failover::restart::LocalSource;
-    use crate::failover::restart::tests::{self as restart_tests, store};
-    use crate::host::fencer::Fencer;
-    use crate::host::inputs::{Inputs, restart};
-    use crate::storage::ReservationLimits;
-    use crate::storage::store_tests::{client, shard};
     let (lock, env) = bound();
     let host = Host::system();
-    let record = lock
-        .local()
-        .expect("the local record a production attach wrote");
-    let own = record.pair();
-    let volume = VolumeId::new(&record.binding().volume).unwrap();
-    let holder = Holder {
-        volume,
-        host: restart_tests::host(),
-        instance: InstanceId::new(&record.binding().instance).unwrap(),
-    };
-    let limits = ReservationLimits::new(2, 2, 1_000_000, 1_000_000).unwrap();
-    let bounds = crate::storage::gate_fixture::bounds_of(limits);
-    let enrolled = VolumeRecord {
-        volume,
-        pairs: Vec::new(),
-        ..restart_tests::volume_record()
-    }
-    .enroll(holder.host, own, &bounds)
-    .unwrap()
-    .expect("the own pair enrolls for this host's attach");
-    let records = store(
-        ShardRecord {
-            active: volume,
-            ..restart_tests::shard_record(1)
-        },
-        enrolled,
-    );
     let arena = arena_on(TestPlatform::linux(), 16, 5);
-    let mut registration = ArenaRegistration::register(
-        &env,
-        &arena,
-        DmaPolicy {
-            allow_no_iommu: true,
-        },
-    )
-    .unwrap();
-    let clock = crate::storage::BootClock::default();
-    let (restarted, released) = {
-        let (lock, host, registration) = (&lock, &host, &mut registration);
-        let mut fencer = Fencer::new(
-            &crate::host::HostGate::qualified(),
-            move || {
-                super::connect::connect_restart::<Spdk>(
-                    host,
-                    lock,
-                    registration,
-                    CONFIG,
-                    record,
-                    limits,
-                )
-            },
-            limits,
-            &arena,
-            &clock,
-        );
-        let inputs = Inputs::new(shard(), holder, bounds, limits, 4)
-            .expect("the bounds repeat the limits' registrants and Report deadline");
-        let restarted = restart(&inputs, &[]).run(&mut client(&records), lock, &mut fencer);
-        (restarted, fencer.release())
+    let policy = DmaPolicy {
+        allow_no_iommu: true,
     };
-    let patience = Duration::from_secs(30);
-    let watchdog = stop_released(released, registration, patience)
+    let mut registration = ArenaRegistration::register(&env, &arena, policy).unwrap();
+    let limits = crate::storage::ReservationLimits::new(2, 2, 1_000_000, 1_000_000).unwrap();
+    let clock = crate::storage::BootClock::default();
+    let (restarted, released, _) =
+        restart_through_the_fencer(&lock, &host, (&arena, &clock), &mut registration, limits);
+    let watchdog = stop_released(released, registration, Duration::from_secs(30))
         .unwrap_or_else(|error| panic!("{error}: {restarted:?}"));
     env.finish(&watchdog).unwrap();
     let attempts = restarted
@@ -2469,4 +2408,78 @@ fn stop_released<N: Native>(
         Release::Outstanding(table) => super::connect::stop_table(table, registration, patience),
         Release::Unconnected => Err("the fencer never attached".to_owned()),
     }
+}
+
+/// The same-host restart through the host fencer and `connect_restart` on the bound volume, under `limits` and the
+/// local record a production attach wrote, over the unmapped `registration`: the one sequence of the standing
+/// restart case and of the fence premise's restart form. Every device step passes through a
+/// [`Tapped`](fence_premise::tap::Tapped) wrapper. Returns the sequence's result, what the fencer released, for
+/// the caller's proven stop, and what the wrapper saw.
+fn restart_through_the_fencer<'a, 'l>(
+    lock: &'l OwnerLock,
+    host: &Host,
+    (arena, clock): (&'a BufferArena<TestPlatform>, &'a crate::storage::BootClock),
+    registration: &mut ArenaRegistration<'_>,
+    limits: crate::storage::ReservationLimits,
+) -> (
+    Result<crate::failover::restart::Restarted, crate::failover::restart::Refused>,
+    crate::host::fencer::Release<'a, SpdkDisk<'l>>,
+    fence_premise::tap::Taps,
+) {
+    use crate::failover::attachments::InstanceId;
+    use crate::failover::poll::Holder;
+    use crate::failover::records::{ShardRecord, VolumeId, VolumeRecord};
+    use crate::failover::restart::LocalSource;
+    use crate::failover::restart::tests::{self as restart_tests, store};
+    use crate::host::fencer::Fencer;
+    use crate::host::inputs::{Inputs, restart};
+    use crate::storage::store_tests::{client, shard};
+    let record = lock
+        .local()
+        .expect("the local record a production attach wrote");
+    let own = record.pair();
+    let volume = VolumeId::new(&record.binding().volume).unwrap();
+    let holder = Holder {
+        volume,
+        host: restart_tests::host(),
+        instance: InstanceId::new(&record.binding().instance).unwrap(),
+    };
+    let bounds = crate::storage::gate_fixture::bounds_of(limits);
+    let enrolled = VolumeRecord {
+        volume,
+        pairs: Vec::new(),
+        ..restart_tests::volume_record()
+    }
+    .enroll(holder.host, own, &bounds)
+    .unwrap()
+    .expect("the own pair enrolls for this host's attach");
+    let records = store(
+        ShardRecord {
+            active: volume,
+            ..restart_tests::shard_record(1)
+        },
+        enrolled,
+    );
+    let mut fencer = Fencer::new(
+        &crate::host::HostGate::qualified(),
+        move || {
+            super::connect::connect_restart::<Spdk>(
+                host,
+                lock,
+                registration,
+                CONFIG,
+                record,
+                limits,
+            )
+        },
+        limits,
+        arena,
+        clock,
+    );
+    let inputs = Inputs::new(shard(), holder, bounds, limits, 4)
+        .expect("the bounds repeat the limits' registrants and Report deadline");
+    let mut tapped = fence_premise::tap::Tapped::new(&mut fencer);
+    let restarted = restart(&inputs, &[]).run(&mut client(&records), lock, &mut tapped);
+    let taps = tapped.into_taps();
+    (restarted, fencer.release(), taps)
 }

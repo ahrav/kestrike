@@ -78,6 +78,16 @@ const LIMITS: [&str; 4] = [
     "zero landings do not establish the premise; a bound from them assumes independent trials of one rate, unchecked",
 ];
 
+/// What the restart's form shows and what it does not, written behind [`LIMITS`] into that form's header.
+const RESTART_LIMITS: [&str; 2] = [
+    "the restart's form shows what the device does with writes outstanding at a controller disable, a successor's \
+     connect and a completed self Preempt-and-Abort; between the disable and the self-preempt stand the reset the \
+     disable is, the detach, the connect, the ready check, the first Report and the epoch's bump",
+    "the restart's form shows no abrupt death: the time from a process's death to the reset the kernel makes for \
+     it, in which the device goes on with what it holds; a successor in a new process with a new attach; and a \
+     transfer into memory the dead process held",
+];
+
 /// The realtime clock beside the side's monotonic clock, in nanoseconds.
 fn clocks(pace: &dyn Pace) -> Value {
     let realtime = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH);
@@ -105,6 +115,10 @@ impl<'p> Side<'p> {
             let host = hex(&pair.exhid.bytes());
             json!({"role": role, "key": format!("{:#018x}", pair.key.encode()), "host": host})
         };
+        let limits = match form {
+            Form::OtherKeys => LIMITS.to_vec(),
+            Form::Restart => [&LIMITS[..], &RESTART_LIMITS[..]].concat(),
+        };
         let header = json!({
             "record": "fence-premise",
             "form": form.name(),
@@ -120,7 +134,7 @@ impl<'p> Side<'p> {
             "window_ns": inputs.window,
             "interval_ns": inputs.interval,
             "stamp": LAYOUT,
-            "limits": LIMITS,
+            "limits": limits,
         });
         let record = Record::create(&inputs.record, (form, name, nonce), &header, lines);
         Self {
