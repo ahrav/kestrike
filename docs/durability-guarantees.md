@@ -483,13 +483,19 @@ the case:
 - The warm load omits an entry that its tenure's fenced coverage covers. `quint/README.md`, the cross-model
   joins: the Rust warm "load omits an entry its tenure's fenced coverage covers" (RETAINED-OR-REFUSED of
   `crates/kestrike/src/storage/volume/warm.rs`).
-- The preservation oracle judges a history inconclusive where only an unknown outcome removes an entry.
+- The preservation oracle's judgment is inconclusive where only an unknown outcome removes an entry and no
+  earlier verdict fails the history.
   `quint/README.md`, the cross-model joins: "and `oracle::preserved` judges"
   "an entry that only an unknown outcome removes Inconclusive"
   (`crates/kestrike/src/oracle/preservation.rs`, the module's documentation:
   "An entry that leaves the set only through a cancelled or timed-out"
   "publication, replacement or invalidation, which may or may not have"
-  "landed, makes the judgment inconclusive, since the history records no" "evidence that the entry left.").
+  "landed, makes the judgment inconclusive, since the history records no" "evidence that the entry left.";
+  `preserved`, on the order of its verdicts:
+  "The verdict of `check` when it is not a pass; then a `Restart` violation"
+  "naming the first member of a retained set that was neither served nor"
+  "excused, in any activation; then `UnknownExclusion` naming the first"
+  "captured entry that only an unknown outcome removes from a retained set.").
 - The model's index leaves the case open. `quint/README.md`, the cross-model joins: the projection
   "leaves open whether" "a committed, unacknowledged INVALIDATE removes its entry from S".
 
