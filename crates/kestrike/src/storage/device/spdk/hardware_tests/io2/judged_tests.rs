@@ -1548,3 +1548,41 @@ fn a_record_of_exit_0_left_by_a_failed_repair_reads_ok_and_the_texts_name_that_l
     assert_eq!(status, 0);
     assert_eq!(result.expect("the line")["ok"], true);
 }
+
+/// The checker requires both arms of a candidate record to print at least one line. If either arm is withheld with `lines` beside a whole other arm, the checker returns `judged:lines` even when the withheld arm has empty `targets` and `owed`.
+#[test]
+fn an_arm_withheld_with_lines_beside_an_empty_owed_reads_judged_lines() {
+    let source = include_str!("judged.rs");
+    for (text, times) in [
+        ("both arms printed one line or more, whatever they owe", 3),
+        ("whose sealed copy of the targets file holds no row", 3),
+        ("are read ahead of", 2),
+        ("The reasons stand in this order", 1),
+    ] {
+        assert_eq!(source.matches(text).count(), times, "{text}");
+    }
+    let dir = holding();
+    let state = dir.path();
+    let read = |none: Value, capture: Value, lines: u64| {
+        let mut record = whole();
+        record["class"] = "candidate".into();
+        record["targets_sha256"] = "5e".repeat(32).into();
+        (record["first_recovered_hit"], record["refill_time"]) = (Value::Null, Value::Null);
+        record["seen"] = json!({"first_recovered_hit": null, "refill_time": null});
+        record["arms"] = json!({"none": none, "capture": capture});
+        record["measures"] = lines.into();
+        std::fs::write(state.join(RECORD), format!("{record}\n")).unwrap();
+        let (exit, result) = checked(state);
+        let result = result.expect("a RESULT line");
+        (exit, result["ok"].clone(), result["reason_code"].clone())
+    };
+    let none = || arm_stated(None, &OWED_NONE, Some(&OWED_NONE));
+    let capture = || arm_stated(None, &OWED_CAPTURE, Some(&OWED_CAPTURE));
+    let empty = || arm_stated(Some("lines"), &[], Some(&[]));
+    let restart = whole()["opens"][1]["reason_code"].clone();
+    let whole = (0, json!(true), restart);
+    assert_eq!(read(none(), capture(), 8), whole, "both arms printed");
+    let lines = (0, json!(false), json!("judged:lines"));
+    assert_eq!(read(none(), empty(), 5), lines, "the capture arm");
+    assert_eq!(read(empty(), capture(), 3), lines, "the arm none");
+}
