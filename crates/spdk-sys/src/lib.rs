@@ -24,7 +24,9 @@
 //! differ. The pinned install is SPDK tag `v25.05.1` (commit
 //! `44b23be7c35469bc0aba4b942c08c935125e2315`) with its `dpdk` submodule at
 //! `cf36799c473a686fa14fde9af97f917a2125d3d5`. Build with
-//! `crates/spdk-sys/native/install.sh build PREFIX`. For a manual build,
+//! `crates/spdk-sys/native/install.sh build PREFIX`.
+//! `docs/agents/tools.md` specifies the `PREFIX` requirements for `build`. For
+//! a manual build,
 //! check out the `dpdk`, `isa-l` and `isa-l-crypto` submodules of the SPDK
 //! tree (`git submodule update --init dpdk isa-l isa-l-crypto`), apply each
 //! patch of `crates/spdk-sys/native/patches/` in name order from the root of

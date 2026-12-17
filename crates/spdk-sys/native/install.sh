@@ -60,7 +60,8 @@
 # record <target>-neoverse-v2. Where the MIDR_EL1 path names no entry, as on
 # x86-64, `build` passes MAKE_VARIABLES as pinned. A failed read, or a text
 # other than `0x` and 1 to 16 hexadecimal digits, stops `build` before
-# cloning.
+# cloning. On an Arm host whose MIDR_EL1 access fails with ENOENT or ENOTDIR,
+# `build` uses the pinned MAKE_VARIABLES.
 #
 # `record` rewrites the lineage of the install record the install selects,
 # src/generated/installs/<target>-<core>[-asan], whose target line must equal
