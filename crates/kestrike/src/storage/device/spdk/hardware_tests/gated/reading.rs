@@ -506,6 +506,7 @@ pub(crate) fn replay_within(
         .ok_or_else(|| format!("{WRITES} opens with no header of the record"))?;
     let (mut writes, mut profiles) = (Vec::new(), Vec::new());
     let mut retained = 0_usize;
+    let mut reach: Option<(u64, usize)> = None;
     for (at, line) in lines.enumerate() {
         let Some(line) = line.strip_suffix(b"\n") else {
             break;
@@ -519,12 +520,17 @@ pub(crate) fn replay_within(
         let stated = (serde_json::from_slice::<Value>(line).ok())
             .filter(|stated| stated.to_string().as_bytes() == line);
         let ahead = writes.len();
+        let ends = stated.as_ref().and_then(ended);
         if stated
             .and_then(|line| lined(&line, &mut writes, &mut profiles))
             .is_none()
         {
             let line = at + 2;
             return Err(format!("line {line} of {WRITES} is no line of the record"));
+        }
+        // The first line that states the furthest byte: a reading holds it to the bytes of its exercise.
+        if let Some(end) = ends.filter(|end| reach.is_none_or(|(furthest, _)| *end > furthest)) {
+            reach = Some((end, at + 2));
         }
         // A line adds at most one write. What the replay keeps of the lines it has taken stays inside the
         // budget, so a record of many small lines ends in a refusal and in no exhausted memory.
@@ -545,8 +551,18 @@ pub(crate) fn replay_within(
         unjudged,
         overlapped,
         profiles,
+        reach,
         sha256: sha256_of(record),
     })
+}
+
+/// `ended` is the byte behind the last one that a write's line or a read's line states, the sum of its start
+/// and its length: `None` for a line of another kind, and for one whose sum does not fit, which [`lined`]
+/// refuses.
+fn ended(line: &Value) -> Option<u64> {
+    let ranged = line.get("read").unwrap_or(line);
+    let (start, len) = (ranged.get("start")?.as_u64()?, ranged.get("len")?.as_u64()?);
+    start.checked_add(len)
 }
 
 /// One source of the device's bytes for a reading: the kernel's block node, the driver a start's owner
@@ -954,19 +970,28 @@ pub(crate) struct Replay {
     /// What each attach's line states of the persistence profile the cache derived for that attach, in the
     /// record's order; null for an attach with none. A reading repeats them and judges nothing by them.
     pub(crate) profiles: Vec<Value>,
+    /// The furthest byte a write's line or a read's line of the record states, as the byte behind it, with
+    /// the number of the first line that states it; `None` for a record with no such line. The wrapper
+    /// stood under the cap of the exercise's bytes, which refuses a command past them ahead of its line, so
+    /// a line that states a byte past them is none of the wrapper's.
+    pub(crate) reach: Option<(u64, usize)>,
     /// The SHA-256 of the record's bytes as they were read.
     pub(crate) sha256: String,
 }
 
-/// `record` replays the writes record of `dir` for the start `by`, which reads or checks it.
+/// `record` replays the writes record of `dir` for the start `by`, which reads or checks it, and holds each
+/// write's line and each read's line of it to `cap`, the bytes of the device that the exercise's commands may
+/// touch. A reading passes the cap its road stands under; the check, which holds a report to the record a
+/// reading replayed under that cap, passes `u64::MAX`.
 ///
 /// # Errors
 ///
 /// The reason, where no record stands, where it does not read inside [`RECORD_LIMIT`] bytes or does not
-/// replay, where it is of another run or cycle than `by`, and where the device may hold a later tenure's
+/// replay, where a write's or a read's line of it states a byte past `cap`, where it is of another run or
+/// cycle than `by`, and where the device may hold a later tenure's
 /// writes: the record states no earlier start than `by` or one more than [`STARTS_BEHIND`] starts back, or a
 /// start between the two entered its tenure or left a tenure record that is not the run's and cycle's.
-pub(crate) fn record(dir: &Path, by: &Start) -> Result<Replay, String> {
+pub(crate) fn record(dir: &Path, by: &Start, cap: u64) -> Result<Replay, String> {
     let bytes = state::read_bounded(dir, WRITES, RECORD_LIMIT)
         .map_err(|error| format!("{WRITES} does not read: {:?}", error.kind()))?
         .ok_or_else(|| format!("no {WRITES} stands"))?;
@@ -974,6 +999,14 @@ pub(crate) fn record(dir: &Path, by: &Start) -> Result<Replay, String> {
         return Err(format!("{WRITES} passes {RECORD_LIMIT} bytes"));
     }
     let replay = replay(&bytes)?;
+    // A line past the exercise's bytes is none the wrapper stated. Taken, a write there with no terminal
+    // would excuse a lost completed write under it inside the bytes, and one that completed would have the
+    // reading read past them.
+    if let Some((end, line)) = replay.reach.filter(|(end, _)| *end > cap) {
+        return Err(format!(
+            "line {line} of {WRITES} states the byte {end}, past the {cap} bytes of the exercise"
+        ));
+    }
     let header = &replay.header;
     if (header.run.as_str(), header.cycle) != (by.run.as_str(), by.cycle) {
         let (run, cycle) = (&header.run, header.cycle);
@@ -1018,7 +1051,18 @@ pub(crate) struct Unpublished {
     pub(crate) removed: io::Result<()>,
 }
 
-/// `taken` makes one reading for the start `by`: it replays the writes record of `dir`, has `read` read the
+/// What one road's reading is made under: the start that reads and its road, with the bytes of the device
+/// that the exercise's commands may touch on that road, which the record's lines are held to.
+pub(crate) struct Under<'u> {
+    pub(crate) by: &'u Start,
+    pub(crate) road: Road,
+    /// The cap the road stands under: the count the start's words admit on the kernel's road, and the
+    /// capacity of the capped driver the owner attached on the other.
+    pub(crate) cap: u64,
+}
+
+/// `taken` makes one reading for the start and by the road of `under`: it replays the writes record of `dir`,
+/// with each write's and each read's line held to the road's cap ([`record`]), has `read` read the
 /// pieces the record has it read, and replaces the report in one synced act, the cell's publish, which syncs
 /// the report's file ahead of its rename and the directory behind it. A record with no such piece asks `read`
 /// for nothing, and one that does not replay leaves a report that states why.
@@ -1033,11 +1077,12 @@ pub(crate) struct Unpublished {
 /// there.
 pub(crate) fn taken(
     dir: &Path,
-    by: &Start,
-    road: Road,
+    under: &Under<'_>,
     read: impl FnOnce(&[Judged]) -> Observed,
 ) -> Result<Report, Unpublished> {
-    let (stated, counts, ((whole, by_piece), same), profiles, observed) = match record(dir, by) {
+    let (by, road) = (under.by, under.road);
+    let replayed = record(dir, by, under.cap);
+    let (stated, counts, ((whole, by_piece), same), profiles, observed) = match replayed {
         Ok(replay) => {
             let observed = match replay.judged.is_empty() {
                 true => Observed::default(),
@@ -1179,7 +1224,7 @@ pub(crate) fn direct(path: &Path) -> io::Result<Found> {
 
 /// The kernel's block node of one namespace, read through a unit aligned for direct I/O, inside the bytes the
 /// exercise's commands may touch on the device.
-struct Node {
+pub(crate) struct Node {
     read: Units,
     bounce: Vec<u8>,
     at: usize,
@@ -1192,7 +1237,7 @@ struct Node {
 /// blanks, and no other byte, so a field that differs from `serial` ahead of its last letter is another's.
 /// `cap` is the count of the device's bytes that the exercise's commands may touch; the node gives no read
 /// that ends past it.
-fn node(
+pub(crate) fn node(
     host: &Host,
     namespace: &str,
     (serial, cap): (&str, u64),
@@ -1222,8 +1267,9 @@ fn node(
 impl Medium for Node {
     /// The owner's driver stands under the cell's cap, which refuses a command past the bytes the exercise's
     /// words admit; the node has no such cap of its own, and the device holds bytes past them. A record states
-    /// the wrapper's writes, which stood under that cap, so a piece past it is none the wrapper stated: the
-    /// node gives no read of it, and the reads end there.
+    /// the wrapper's writes, which stood under that cap, and a reading refuses a record with a line past it
+    /// ([`record`]), so the pieces it reads lie inside the cap. The node holds each read to the cap by itself,
+    /// ahead of the read: it gives no read of a piece that ends past it, and the reads end there.
     fn read(&mut self, start: u64, into: &mut [u8; PIECE]) -> Result<usize, String> {
         if start
             .checked_add(PIECE as u64)
@@ -1391,7 +1437,8 @@ impl Prebind {
                 }
             })
         };
-        told_of(&taken(dir, &by, Road::Kernel, read));
+        let (road, cap) = (Road::Kernel, self.bytes);
+        told_of(&taken(dir, &Under { by: &by, road, cap }, read));
     }
 }
 
@@ -1575,6 +1622,9 @@ impl<'a, R: CellRig<'a>, W: Inside<'a, R>> Inside<'a, R> for Attached<'a, W> {
     fn wrap(&mut self, capped: R::Disk, pair: Pair) -> Capped<Self::Inner> {
         let mut capped = self.inner.wrap(capped, pair);
         if let Some(owed) = self.owed.take() {
+            // The owner's driver stands under the cell's cap, which states the exercise's bytes as its
+            // capacity: the record's lines are held to the same count on this road.
+            let cap = capped.geometry().capacity;
             let read = |settled: &[Judged]| {
                 // SAFETY: The inner adapter hands out a driver with no command outstanding, and this reading has
                 // it alone until `wrap` returns. `guard` ends the process where the reading unwinds, so nothing
@@ -1584,7 +1634,8 @@ impl<'a, R: CellRig<'a>, W: Inside<'a, R>> Inside<'a, R> for Attached<'a, W> {
                 observed(&mut driven, settled)
             };
             let guard = AbortOnUnwind;
-            told_of(&taken(&owed.dir, &owed.by, Road::Attach, read));
+            let (by, road) = (&owed.by, Road::Attach);
+            told_of(&taken(&owed.dir, &Under { by, road, cap }, read));
             drop(guard);
         }
         capped

@@ -228,7 +228,9 @@ fn read(held: &Held, instant: Instant, result: &Value) -> Read {
     // The digest the report must state is the one the hold read ahead of the cell's check, which the tie has
     // just found standing still.
     let launch = &held.launch;
-    let declared = reading::record(&dir, by)
+    // The reading that made the report held each line of the record to the bytes of its exercise; the check
+    // holds the report to the record by its digest, and so takes the record's lines as that reading did.
+    let declared = reading::record(&dir, by, u64::MAX)
         .ok()
         .filter(|replay| {
             let writer = Armed::Later(instant, replay.header.ordinal);

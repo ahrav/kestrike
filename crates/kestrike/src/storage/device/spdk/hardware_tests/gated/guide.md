@@ -305,14 +305,17 @@ does not replay either, since no digest holds that piece's remaining bytes, whic
 there: opened, the piece would pass them unread. A later write that completes
 whole over the piece settles it again, and one that fails over the whole piece opens it where the profile
 does not qualify it. A whole line of more than 1 MiB, the header's among them, refuses the record ahead of its
-decode: the wrapper writes no line near that length.
+decode: the wrapper writes no line near that length. A write's line or a read's line that states a byte past
+`KESTRIKE_CELL_BYTES` refuses the record for a reading on either road: the wrapper stood under the cap of
+those bytes, which refuses a command past them ahead of its line. The cell's reader of that variable refuses a
+count that is no multiple of 4096 at every start, so the cap is a whole count of pieces.
 
 The reading takes one of two roads to the device, and its report states which:
 
 | Road | Where it runs | What it reads through |
 | --- | --- | --- |
-| `kernel` | in the `start` command, at its bind step, ahead of the driver bind | the kernel's block node of `KESTRIKE_CELL_DEVICE`, opened as the cell's own read of the node opens it: for reading, with direct I/O, following no link, and admitted only as a block device whose numbers are the namespace's and whose serial is the volume's, the serial read as the cell reads a device's identity, less its line feed and its trailing blanks alone. It reads one aligned unit of 4096 bytes a read, none that ends past `KESTRIKE_CELL_BYTES`, the bytes the exercise's commands may touch on the device (the owner's driver stands under the same cap): a piece the record states past them stays unread. The start waits a quarter of `KESTRIKE_CELL_LIMIT_S` for its reading: seven eighths of that quarter for the node's reads, and the last eighth for the reading to let the node go behind the stop. |
-| `attach` | in the start's owner, at the hand-over of its tenure's first driver to the cache | the driver the owner attached: one unit a read into a maintenance buffer of the tenure's arena, each read's completion picked ahead of the next read. |
+| `kernel` | in the `start` command, at its bind step, ahead of the driver bind | the kernel's block node of `KESTRIKE_CELL_DEVICE`, opened as the cell's own read of the node opens it: for reading, with direct I/O, following no link, and admitted only as a block device whose numbers are the namespace's and whose serial is the volume's, the serial read as the cell reads a device's identity, less its line feed and its trailing blanks alone. It reads one aligned unit of 4096 bytes a read, none that ends past `KESTRIKE_CELL_BYTES`, the bytes the exercise's commands may touch on the device (the owner's driver stands under the same cap): a record with a write's or a read's line that states a byte past them is none the wrapper stated and does not replay, so the report states the line and no piece read. The start waits a quarter of `KESTRIKE_CELL_LIMIT_S` for its reading: seven eighths of that quarter for the node's reads, and the last eighth for the reading to let the node go behind the stop. |
+| `attach` | in the start's owner, at the hand-over of its tenure's first driver to the cache | the driver the owner attached: one unit a read into a maintenance buffer of the tenure's arena, each read's completion picked ahead of the next read. The record's lines are held to the capacity that driver states, the cap of `KESTRIKE_CELL_BYTES` it stands under, as on the first road. |
 
 The start takes the first road. A reservation the first tenure left standing can refuse the kernel's read:
 every reservation of the cache is of the exclusive type, under which a registrant that does not hold has no

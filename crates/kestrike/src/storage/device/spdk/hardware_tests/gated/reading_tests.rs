@@ -34,9 +34,9 @@ use super::instants::Given;
 use super::owner::{BOUNDS, Inside, Tenured};
 use super::owner_tests::{Doubled, Run, rig, shape, shard_record, tenured_by};
 use super::reading::{
-    Driven, Failed, Found, Judged, Medium, Observed, Open, Owed, Prebind, READING, Report, Road,
-    Settled, Start, UNREAD, UNSTORED, Wait, alike, compared, direct, launched, observed, refusal,
-    replay, replay_within, replayed, standing, taken, timed,
+    self, Driven, Failed, Found, Judged, Medium, Observed, Open, Owed, Prebind, READING, Report,
+    Road, Settled, Start, UNREAD, UNSTORED, Under, Unpublished, Wait, alike, compared, direct,
+    launched, node, observed, refusal, replay, replay_within, replayed, standing, timed,
 };
 use super::sizing;
 use crate::bind::authority_tests::{Setup, owner_setup};
@@ -629,6 +629,18 @@ fn start(ordinal: u64) -> Start {
         cycle: CYCLE,
         ordinal,
     }
+}
+
+/// The reading of the start `by` through `road` over the record of `dir`, under no cap of the exercise's
+/// bytes: what the cases of the replay, of the read function and of the publish hand [`reading::taken`].
+fn taken(
+    dir: &Path,
+    by: &Start,
+    road: Road,
+    read: impl FnOnce(&[Judged]) -> Observed,
+) -> Result<Report, Unpublished> {
+    let cap = u64::MAX;
+    reading::taken(dir, &Under { by, road, cap }, read)
 }
 
 /// A report of the start 2 through the kernel's node over the record of nine settled pieces: `read` of them
@@ -2893,6 +2905,11 @@ fn the_reading_opens_the_kernel_s_node_as_the_cell_s_own_read_does() {
 /// `prebind` is a start's reading through a double of the kernel's node over a copy of `medium`, with the
 /// entries of `host` that name the node as the block device of the volume's serial.
 fn prebind(host: &Host, medium: &[u8], fault: Fault) -> Prebind {
+    prebind_asked(host, medium, fault).0
+}
+
+/// [`prebind`], with the start of each read the node's double was asked for, in the order of the asking.
+fn prebind_asked(host: &Host, medium: &[u8], fault: Fault) -> (Prebind, Arc<Mutex<Vec<u64>>>) {
     let entry = host.sys().join("block").join(NODE);
     let device = host.sys().join("dev/block/259:1/device");
     // The other numbers a renumbered node gives name a device of the same serial, so that row is refused by
@@ -2914,18 +2931,22 @@ fn prebind(host: &Host, medium: &[u8], fault: Fault) -> Prebind {
     }
     let medium = Arc::new(medium.to_vec());
     let holds = Mutex::new(Vec::new());
+    let asked = Arc::new(Mutex::new(Vec::new()));
+    let starts = Arc::clone(&asked);
     let open: Open = Arc::new(move |path: &Path| {
         assert!(path.ends_with(NODE), "{path:?}");
         if fault == Fault::Absent {
             return Err(io::ErrorKind::NotFound.into());
         }
         let medium = Arc::clone(&medium);
+        let starts = Arc::clone(&starts);
         let (hold, held) = mpsc::channel::<()>();
         holds.lock().unwrap().push(hold);
         Ok(Found {
             rdev: libc::makedev(259, 1 + u32::from(fault == Fault::Renumbered)),
             block: fault != Fault::Regular,
             read: Box::new(move |into, start| {
+                starts.lock().unwrap().push(start);
                 direct_unit(into, start)?;
                 if fault == Fault::Held {
                     let _ = held.recv();
@@ -2943,7 +2964,7 @@ fn prebind(host: &Host, medium: &[u8], fault: Fault) -> Prebind {
         Fault::Held => Duration::from_millis(80),
         _ => Duration::from_secs(60),
     };
-    Prebind {
+    let prebind = Prebind {
         run: RUN.to_owned(),
         cycle: CYCLE,
         namespace: NODE.to_owned(),
@@ -2951,6 +2972,138 @@ fn prebind(host: &Host, medium: &[u8], fault: Fault) -> Prebind {
         bound,
         open,
         wait: Arc::new(timed),
+    };
+    (prebind, asked)
+}
+
+/// The reading holds its reads through the kernel's node, and the lines of the record it replays, to the
+/// bytes the exercise's words admit. The node by itself gives a read of a piece only where the piece ends
+/// inside the cap, and asks its file for no other: the rows keep the starts the file was asked, and a piece
+/// at a start other than 0 that ends past the cap is asked of nothing, so a guard behind the file's read
+/// would show. A record with a line past the cap is none the wrapper stated, and does not replay for the
+/// reading: a completed write there, a read there, and a write with no terminal that crosses the cap, which
+/// would excuse a lost completed write under it inside the cap. The report states the line, the node is
+/// asked for nothing, and the fact is `check:reading`. Under a cap that holds the same lines the record is
+/// read.
+#[test]
+fn a_read_or_a_record_s_line_past_the_exercise_s_bytes_is_refused_and_asks_the_node_for_nothing() {
+    let scratch = Scratch::new();
+    let (host, state) = (hosted(&scratch), scratch.path().join("state"));
+    state_dir(&state);
+    let bytes = pieces_of(0x30, 3);
+    let (fixture, asked) = prebind_asked(&host, &bytes, Fault::None);
+    let issued = || std::mem::take(&mut *asked.lock().unwrap());
+    let mut unit = Box::new([0_u8; PIECE]);
+    let rows = [
+        ("the first of two pieces", 2 * UNIT, 0, true),
+        ("the second, to the cap's last byte", 2 * UNIT, UNIT, true),
+        ("a piece behind the cap", 2 * UNIT, 2 * UNIT, false),
+        ("the second piece under a cap of one", UNIT, UNIT, false),
+        (
+            "a piece that ends one byte past the cap",
+            2 * UNIT - 1,
+            UNIT,
+            false,
+        ),
+        (
+            "a piece whose end does not fit",
+            u64::MAX,
+            u64::MAX - UNIT + 1,
+            false,
+        ),
+    ];
+    for (what, cap, start, inside) in rows {
+        let opened = node(&host, NODE, (SERIAL, cap), Arc::clone(&fixture.open));
+        let mut opened = opened.unwrap_or_else(|why| panic!("{what}: {why}"));
+        let given = opened.read(start, &mut unit);
+        assert_eq!(given.is_ok(), inside, "{what}: {given:?}");
+        let expected = match inside {
+            true => vec![start],
+            false => Vec::new(),
+        };
+        assert_eq!(issued(), expected, "{what}: the starts the file was asked");
+        match given {
+            Ok(given) => {
+                let held = &bytes[start as usize..][..PIECE];
+                assert_eq!((given, &unit[..]), (PIECE, held), "{what}");
+            }
+            Err(why) => assert!(why.contains("past the"), "{what}: {why}"),
+        }
+    }
+    started(&state, 2);
+    let inside = [
+        write(0, 0, &bytes[..PIECE]),
+        completed(0, true),
+        write(1, UNIT, &bytes[PIECE..2 * PIECE]),
+        completed(1, true),
+    ];
+    let crossing = write(2, UNIT, &pieces_of(0x40, 2));
+    assert_eq!(
+        crossing["qualified"],
+        json!(false),
+        "no unit of the profile"
+    );
+    let rows = [
+        (
+            "a completed write past the bytes",
+            vec![write(2, 2 * UNIT, &bytes[2 * PIECE..]), completed(2, true)],
+            "line 6 of cell-writes states the byte 12288",
+        ),
+        (
+            "a write with no terminal that crosses the cap",
+            vec![crossing],
+            "line 6 of cell-writes states the byte 12288",
+        ),
+        (
+            "a read past the bytes",
+            vec![json!({ "read": { "start": 0, "len": 3 * UNIT } })],
+            "line 6 of cell-writes states the byte 12288",
+        ),
+    ];
+    // The medium holds other bytes than the completed write's at the second piece: a lost completed write.
+    let lost = [&bytes[..PIECE], &piece(0xee)[..], &bytes[2 * PIECE..]].concat();
+    for (what, past, line) in rows {
+        let lines = [&inside[..], &past[..]].concat();
+        std::fs::write(state.join(WRITES), record(&lines)).unwrap();
+        let (fixture, asked) = prebind_asked(&host, &lost, Fault::None);
+        let capped = Prebind {
+            bytes: 2 * UNIT,
+            ..fixture
+        };
+        capped.read(&host, &state, SERIAL);
+        let report = standing(&state).unwrap().expect("the start's report");
+        let why = report.observed.unread.clone().unwrap_or_default();
+        assert!(
+            why.contains(line) && why.contains("past the 8192 bytes of the exercise"),
+            "{what}: {report:?}"
+        );
+        assert_eq!((report.writer, report.observed.read), (None, 0), "{what}");
+        assert_eq!(*asked.lock().unwrap(), Vec::<u64>::new(), "{what}");
+        let declared = replay(&record(&lines)).unwrap().judged.len() as u64;
+        let fact = report.fact(&start(2), Some((1, declared)));
+        assert_eq!(fact, Some(UNREAD), "{what}");
+        // Under a cap that holds the line the record replays, and the lost write is read as it is.
+        let (fixture, asked) = prebind_asked(&host, &lost, Fault::None);
+        let wider = Prebind {
+            bytes: 3 * UNIT,
+            ..fixture
+        };
+        wider.read(&host, &state, SERIAL);
+        let report = standing(&state).unwrap().expect("the start's report");
+        assert_eq!(report.writer, Some(1), "{what}: {report:?}");
+        assert_eq!(asked.lock().unwrap()[..2], [0, UNIT], "{what}");
+    }
+    // The cap is a whole count of pieces: the cell's reader of the variable, through which every start
+    // admits its bytes and the start's kind reads the cap, refuses a count that is no multiple of 4096.
+    for (bytes, taken) in [
+        ("8192", true),
+        ("8191", false),
+        ("4095", false),
+        ("0", false),
+    ] {
+        let var = |name: &str| (name == "KESTRIKE_CELL_BYTES").then(|| OsString::from(bytes));
+        let read = super::super::cell::inputs::Reader(&var).bytes();
+        assert_eq!(read.is_ok(), taken, "{bytes}: {read:?}");
     }
 }
 
@@ -3209,9 +3362,10 @@ fn a_node_that_is_not_the_volume_s_or_gives_no_read_leaves_the_reading_unread_an
         assert_eq!(report.fact(&start(2), Some((1, 1))), Some(UNREAD), "{what}");
         assert!(owes(), "{what}");
     }
-    // The exercise's commands touch the device inside the bytes its words admit, and so does the reading: the
-    // node, which holds bytes past them, is asked for no piece that ends past them. With the piece inside
-    // them by its last byte the reading is whole; one byte fewer, and the piece stays unread.
+    // The exercise's commands touch the device inside the bytes its words admit, and so does the reading. A
+    // record whose lines lie inside them is read whole. One byte fewer, and the write's line states a byte
+    // past them: it is none the wrapper stated, the record does not replay for the reading, and the node is
+    // asked for nothing.
     for (cap, read) in [(UNIT, 1), (UNIT - 1, 0)] {
         let capped = Prebind {
             bytes: cap,
@@ -3221,8 +3375,10 @@ fn a_node_that_is_not_the_volume_s_or_gives_no_read_leaves_the_reading_unread_an
         let report = standing(&state).unwrap().expect("the start's report");
         assert_eq!(report.observed.read, read, "{cap}");
         let why = report.observed.unread.as_deref();
-        let past = why.is_some_and(|why| why.contains("past the 4095 bytes of the exercise"));
+        let past = "states the byte 4096, past the 4095 bytes of the exercise";
+        let past = why.is_some_and(|why| why.contains(past));
         assert_eq!(past, read == 0, "{cap}: {why:?}");
+        assert_eq!(report.writer.is_some(), read == 1, "{cap}");
     }
     // The last row's report is the start 2's own, with its pieces unread. A start of the same ordinal whose
     // record states another clock reading is another start: the report owes it nothing.
@@ -3678,6 +3834,63 @@ fn a_refused_kernel_read_takes_the_road_through_the_driver_the_owner_attached() 
         matches!(arming, Arming::Plain),
         "a whole reading is made once"
     );
+}
+
+/// The attached road holds the record's lines to the bytes its driver stands under, the cap of the owner's
+/// driver. The record here ends in a read's line that states one piece past that capacity. The kernel road of
+/// the case stands under no cap and its node refuses each read, so the reading is owed; the owner's tenure
+/// then refuses the record, its report states the line and no piece read, and the check reads
+/// `check:reading`.
+#[test]
+fn the_attached_road_refuses_a_record_with_a_line_past_the_capacity_of_the_owner_s_driver() {
+    let setup = owner_setup();
+    let arena = shape().arena(TestPlatform::heap(4096));
+    let fresh = shape().arena(TestPlatform::heap(4096));
+    let (mut rig, _) = rig(&arena);
+    let (_, doubled) = interrupted(&setup, &mut rig);
+    let dir = setup.state.as_path();
+    let cap = rig.bytes;
+    let past = json!({ "read": { "start": 0, "len": cap + UNIT } });
+    let mut record = std::fs::read(dir.join(WRITES)).unwrap();
+    record.extend_from_slice(format!("{past}\n").as_bytes());
+    std::fs::write(dir.join(WRITES), &record).unwrap();
+    let scratch = Scratch::new();
+    let host = hosted(&scratch);
+    let medium = rig.media.borrow().clone();
+    let refusing = prebind(&host, &medium, Fault::Refused);
+    bound(&setup, &scratch, &host, Some(refusing));
+    let kernel = standing(dir).unwrap().expect("the start's report");
+    assert_eq!((kernel.road, kernel.writer), (Road::Kernel, Some(1)));
+    let Ok(Arming::Owed(mut owed)) = recorded(&base(dir), 2, Armed::Later(HELD, 1)) else {
+        panic!("the owner of the start 2 owes the reading");
+    };
+    let mut rig = rebooted(&rig, &fresh);
+    // A read that the road did issue completes: the simulated devices turn between two looks for it.
+    let devices: Rc<RefCell<Vec<SimControl>>> = Rc::default();
+    let (attached, ticked) = (Rc::clone(&devices), Rc::clone(&devices));
+    rig.watch = Some(Box::new(move |control| {
+        attached.borrow_mut().extend(control.cloned());
+    }));
+    owed.turn = Box::new(move || {
+        for control in ticked.borrow().iter() {
+            control.tick(u32::MAX);
+        }
+    });
+    let run = Run {
+        pattern: super::commands::counted(&acts()),
+        ..Run::of(2)
+    };
+    let arming = Arming::Owed(owed);
+    let (second, _) = hold::tenured(&mut rig, doubled, arming, By(&setup, run));
+    assert_ne!(second.open, Opened::Refused, "{second:?}");
+    let report = standing(dir).unwrap().expect("the attached road's report");
+    let read = (report.road, report.writer, report.observed.read);
+    assert_eq!(read, (Road::Attach, None, 0), "{report:?}");
+    let why = report.observed.unread.as_deref().expect("the reason");
+    let stated = format!("past the {cap} bytes of the exercise");
+    assert!(why.contains(&stated), "{why}");
+    let (result, _) = checked(dir, None, &passing_cell());
+    assert_eq!(verdict(&result), (false, UNREAD));
 }
 
 const UNWOUND: &str = "storage::device::spdk::hardware_tests::gated::reading_tests::\
