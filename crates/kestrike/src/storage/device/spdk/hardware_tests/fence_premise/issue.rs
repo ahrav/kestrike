@@ -72,7 +72,8 @@ fn view<'p>(side: &Side<'p>, number: u32) -> View<'p> {
 /// The issuer's steps up to its confirming Report. It takes Reports until one shows `holder` as the one holder
 /// with its own row absent, waits the trial's seeded time from that Report, registers, and sends the fence: the
 /// Preempt-and-Abort of the holder's key, resolved from that Report and timed at its start and its end. Returns
-/// the gate value of the issuer's pair where the confirming Report shows it as the one holder.
+/// the gate value of the issuer's pair where the confirming Report shows it as the one holder. The wait for the
+/// holder lasts the window and a minute: behind that bound the last Report is kept and the trial fails.
 ///
 /// A waiting Report that shows two holding pairs, or a count its entries do not bear, is a table no step of a
 /// trial leaves under a reservation one pair holds. The wait ends there: the Report is kept whole and the trial
