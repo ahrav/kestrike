@@ -320,8 +320,14 @@ fn ran_by(
 }
 
 fn ran_within(row: &Value, bound: Duration) -> Ran {
+    ran_in(row, laid_out(row), bound)
+}
+
+fn ran_in(row: &Value, layout: (Scratch, Scratch, String), bound: Duration) -> Ran {
     let (mut stdout, mut stderr) = (Vec::new(), Vec::new());
-    let (exit, scratch, top, calls) = ran_with(row, bound, &mut stdout, &mut stderr);
+    let interrupt = Interrupt::new();
+    let (exit, calls) = ran_on(row, &layout, bound, &interrupt, &mut stdout, &mut stderr);
+    let (scratch, top, _) = layout;
     Ran {
         exit,
         stdout,
@@ -1330,26 +1336,17 @@ fn a_start_past_the_bound_is_killed_and_reaped_and_leaves_no_record() {
     ] {
         let row = sleeper(start, 30);
         let layout = laid_out(&row);
-        let (mut stdout, mut stderr) = (Vec::new(), Vec::new());
-        let interrupt = Interrupt::new();
         let began = Instant::now();
-        let (exit, calls) = ran_on(&row, &layout, bound, &interrupt, &mut stdout, &mut stderr);
-        assert!(
-            bound <= began.elapsed(),
-            "{start}: the run of command lasts the bound"
-        );
-        let (scratch, top, _) = layout;
-        let ran = Ran {
-            exit,
-            stdout,
-            stderr,
-            calls,
-            scratch,
-            top,
-        };
+        let ran = ran_in(&row, layout, bound);
+        let waited = began.elapsed();
         assert_eq!(ran.exit, 1, "{start}");
         let line = format!("quint-check: {program} did not end within 1 seconds\n");
         assert_eq!(masked(&ran, &ran.stderr), line, "{start}");
+        assert!(
+            bound <= waited,
+            "{start}: the run of command lasts the bound, and it lasted {waited:?}"
+        );
+        assert_eq!(ran.calls, Vec::<String>::new(), "{start}: no case runs");
         let output = ran.scratch.0.join("out");
         assert_eq!(
             fs::read_dir(&output).unwrap().count(),
@@ -1397,25 +1394,21 @@ fn signalled(row: &Value, sent: Sent) -> (u8, Vec<u8>, Scratch, Vec<String>) {
     let layout = laid_out(row);
     let interrupt = Interrupt::new();
     let mut err = Vec::new();
-    let bound = match sent {
-        Sent::AheadOfTheFirstStart => START_BOUND,
-        // If the run ignores SIGTERM, it waits until the stand-in exits.
-        Sent::DuringAStart => Duration::MAX,
-    };
-    let mut ran = || {
+    let mut ran = |bound| {
         let out = &mut Vec::new();
         ran_on(row, &layout, bound, &interrupt, out, &mut err)
     };
     let (exit, calls) = match sent {
         Sent::AheadOfTheFirstStart => {
             interrupt.record(libc::SIGINT);
-            ran()
+            ran(START_BOUND)
         }
         Sent::DuringAStart => {
             let started = layout.0.0.join("started");
             let ready = || fs::read_to_string(&started).is_ok_and(|id| id.ends_with('\n'));
             std::thread::scope(|scope| {
-                let run = scope.spawn(ran);
+                // If the run ignores SIGTERM, it waits until the stand-in exits.
+                let run = scope.spawn(|| ran(Duration::from_secs(3600)));
                 while !run.is_finished() {
                     if ready() {
                         interrupt.record(libc::SIGTERM);
@@ -2490,7 +2483,7 @@ fn a_misspelt_bare_case_beside_the_committed_models_is_refused_once_the_session_
 fn a_case_name_that_two_listed_modules_generate_is_refused_and_a_run_of_one_holder_runs_it() {
     // The witness model and `board` both supply the case `free`.
     let shared = Witness::File("free\nb\n");
-    for chosen in [&[][..], &["free", "b"]] {
+    for chosen in [&[][..], &["free", "b"], &["b"]] {
         let (exit, stderr, calls, opened) = mixed_run(chosen, shared);
         assert_eq!(exit, 1, "{chosen:?}: {stderr}");
         assert!(
