@@ -113,7 +113,11 @@
 //!   state directory's lock finds the records as the start found them.
 //!   A start sets SIGTERM to its default action and opens it ahead of its
 //!   first lock, so this holds whatever disposition and mask of SIGTERM
-//!   the process was started with.
+//!   the process was started with. The action is the process's: a start
+//!   sets it only under the claim its guard later holds, so a second
+//!   start in a process where a start's guard stands is refused at once,
+//!   ahead of the change and of every lock, and takes no live start's
+//!   handler away.
 //!   The thread that holds the port releases it and publishes the end
 //!   record inside a bound that no reader of the start's two output
 //!   streams can extend: each wait of that thread on a stream is bounded.
@@ -1444,12 +1448,19 @@ fn taken(directory: &Path, what: &str, wait: Duration) -> Result<OwnerLock, Stri
 /// which a start does ahead of its first lock: a process started with
 /// SIGTERM ignored would lose a stop that arrives ahead of the guard, and
 /// one started with it blocked would keep that stop pending past its
-/// locks and the removal of the records.
+/// locks and the removal of the records. The action is the process's, so
+/// it is set only under the claim a start's guard holds, taken here and
+/// given back as this returns: a start in a process where another start's
+/// guard stands is refused ahead of the change, and that guard's handler
+/// stays the signal's action.
 ///
 /// # Errors
 ///
-/// The error of a disposition or a mask the kernel refused.
+/// The refusal of a claim while a guard of the process, or another claim,
+/// holds SIGTERM, with nothing changed, and the error of a disposition or
+/// a mask the kernel refused.
 fn stoppable() -> std::io::Result<()> {
+    let _claim = Serving::claimed()?;
     // SAFETY: `SIG_DFL` selects the kernel's default action, and the call changes the disposition of SIGTERM alone.
     if unsafe { libc::signal(libc::SIGTERM, libc::SIG_DFL) } == libc::SIG_ERR {
         return Err(std::io::Error::last_os_error());
@@ -1737,7 +1748,9 @@ fn checked(state: &Path, counts: &mut dyn FnMut() -> Option<Free>, out: &mut dyn
 ///
 /// This is a process's entry point: a start that reaches the bring-up keeps
 /// the locks of its two directories until the process exits, whatever the
-/// status, so a caller that goes on running holds them.
+/// status, so a caller that goes on running holds them. A start called
+/// while another start of the process holds its SIGTERM guard ends at 1
+/// ahead of its first lock and leaves that guard's handler in place.
 pub fn run_client(args: impl IntoIterator<Item = OsString>, notify: Option<OsString>) -> u8 {
     let step = match parse(args) {
         Ok(step) => step,

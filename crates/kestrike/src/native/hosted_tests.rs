@@ -26,7 +26,7 @@ use super::bringup_tests::{self, Plant, Process};
 use super::dataplane_tests::mappings;
 use super::hosted::{
     Free, Given, Kind, Locked, START_WORDS, Start, Step, Stream, Streams, check, free_hugepages,
-    native, native_stages, notified, parse, served_run,
+    native, native_stages, notified, parse, run_client, served_run,
 };
 use crate::bind::fixture::{Live, StandInOverflow};
 use crate::bind::{HeldDirectory, Host, Mappings, OwnerLock, Trusted};
@@ -40,6 +40,7 @@ const EARLY: &str = "native::hosted_tests::a_stop_asked_for_ahead_of_ready_ends_
 const UNTOLD: &str = "native::hosted_tests::a_served_start_that_cannot_tell_the_service_manager_releases_and_ends_at_one";
 const UNGUARDED: &str =
     "native::hosted_tests::a_start_the_signal_guard_refuses_gives_its_locks_back";
+const SECOND: &str = "native::hosted_tests::a_second_start_in_one_process_is_refused_at_once_and_leaves_the_first_start_s_handler";
 const STALLED: &str = "native::hosted_tests::a_ready_line_its_stream_does_not_take_leaves_ready_unreported_and_the_start_releases";
 const UNFLUSHED: &str = "native::hosted_tests::a_ready_line_whose_flush_does_not_return_leaves_ready_unreported_and_the_start_releases";
 const UNSAID: &str =
@@ -2363,6 +2364,50 @@ fn a_start_the_signal_guard_refuses_gives_its_locks_back() {
         let free = free.map_err(|error| error.kind());
         assert_eq!(free, Ok(()), "the refused start gave its lock back");
         let _ = std::fs::remove_dir_all(&state);
+    });
+}
+
+/// The handler of SIGTERM's action as the kernel reads it: the two fields of the action are read through
+/// raw pointers, so no byte the call left unwritten is moved.
+fn sigterm_handler() -> libc::sighandler_t {
+    let mut found = std::mem::MaybeUninit::<libc::sigaction>::zeroed();
+    // SAFETY: a null new action changes nothing, and `found` is writable storage for the one action the call writes.
+    let read = unsafe { libc::sigaction(libc::SIGTERM, std::ptr::null(), found.as_mut_ptr()) };
+    assert_eq!(read, 0, "the action of SIGTERM reads");
+    // SAFETY: the storage was zeroed and the call that returned 0 wrote the handler's field; the read goes through a raw pointer to that field alone.
+    unsafe { (&raw const (*found.as_ptr()).sa_sigaction).read() }
+}
+
+/// In a process of its own, a second start, called through the program's entry while a first start's SIGTERM
+/// guard stands, is refused at once: it ends at 1 with the guard's refusal as its one line, takes no lock in
+/// its state directory, and the signal's action is the first start's handler behind it as ahead of it. The
+/// first start is the case's own guard, as a start that came up holds it.
+#[test]
+fn a_second_start_in_one_process_is_refused_at_once_and_leaves_the_first_start_s_handler() {
+    crate::exact_child::run(SECOND, DEADLINE, || {
+        let state = scratch("second-start");
+        let standing = Serving::try_installed().expect("the first start's guard");
+        let ahead = sigterm_handler();
+        let heard = Rc::new(std::cell::RefCell::new(Vec::new()));
+        let listener = Rc::clone(&heard);
+        super::hosted::HEARD.set(Some(Box::new(move |line: &str| {
+            listener.borrow_mut().push(line.to_owned());
+        })));
+        let status = run_client(words("serve", &state, ROUTED), None);
+        super::hosted::HEARD.set(None);
+        let behind = sigterm_handler();
+        let left = names(&state);
+        drop(standing);
+        let _ = std::fs::remove_dir_all(&state);
+        assert_ne!(ahead, libc::SIG_DFL, "the premise: the guard's handler");
+        assert_eq!(behind, ahead, "the first start's handler stays in place");
+        assert_eq!(status, 1);
+        assert_eq!(
+            *heard.borrow(),
+            ["SIGTERM: one serving loop owns SIGTERM at a time"],
+            "refused at once"
+        );
+        assert_eq!(left, Vec::<String>::new(), "the refused start took no lock");
     });
 }
 
