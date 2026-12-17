@@ -85,19 +85,52 @@ fn literal(written: &str) -> Option<&str> {
     (opened == closed).then(|| found.get(2).map_or("", |text| text.as_str()))
 }
 
-/// The text of the one string constant `name` that `text` declares, whose masked code is
-/// `masked`: `const <name>: &str = "<text>";`.
-fn constant<'t>(text: &'t str, masked: &str, name: &str) -> Option<&'t str> {
-    // The pattern ends at the `=`: the blanks behind it are the literal's own in masked code.
-    let head =
-        format!(r"\bconst{SPACE}+{name}{SPACE}*:{SPACE}*&{SPACE}*(?:'static{SPACE}+)?str{SPACE}*=");
-    let head = compiled(&head);
-    let mut declared = head.find_iter(masked);
-    let (first, None) = (declared.next()?, declared.next()) else {
+/// Whether masked `code` closes each delimiter group it opens and closes no other. Two
+/// offsets with such a text between them stand in one scope: no group opens or ends between
+/// them that holds one and not the other.
+fn balanced(code: &str) -> bool {
+    let mut depth = 0_usize;
+    for byte in code.bytes() {
+        match byte {
+            b'(' | b'[' | b'{' => depth += 1,
+            b')' | b']' | b'}' => match depth.checked_sub(1) {
+                Some(less) => depth = less,
+                None => return false,
+            },
+            _ => {}
+        }
+    }
+    depth == 0
+}
+
+/// The text of the string constant that the table at offset `table` of `text` names as
+/// `name`, where `masked` is the text's masked code: `const <name>: &str = "<text>";`. The
+/// reader takes the constant only where the build can bind the name to nothing else. The
+/// text declares one `const` or `static` of that name. That declaration is such a string
+/// constant, it carries no attribute of its own, and it stands in the table's own scope, so
+/// the modules around it are the ones around the table, whose gates a reader weighs. A
+/// second declaration of the name, an attribute, which can take the declaration out of a
+/// build and which no reader weighs, and a declaration in another scope, which the table's
+/// scope sees through an import alone, each leave the binding unread and give `None`.
+fn constant<'t>(text: &'t str, masked: &str, table: usize, name: &str) -> Option<&'t str> {
+    let declared = format!(r"\b(?:const|static){SPACE}+(?:mut{SPACE}+)?{name}\b");
+    let declared = compiled(&declared);
+    let mut declarations = declared.find_iter(masked);
+    let (first, None) = (declarations.next()?, declarations.next()) else {
         return None;
     };
-    let end = first.end() + masked[first.end()..].find(';')?;
-    literal(text[first.end()..end].trim())
+    let ahead = &masked[..first.start()];
+    let item = VISIBLE.find(ahead).map_or(ahead.len(), |seen| seen.start());
+    let between = first.start().min(table)..first.start().max(table);
+    if attributed(&masked[..item]) || !balanced(&masked[between]) {
+        return None;
+    }
+    // The pattern ends at the `=`: the blanks behind it are the literal's own in masked code.
+    let head =
+        format!(r"\Aconst{SPACE}+{name}{SPACE}*:{SPACE}*&{SPACE}*(?:'static{SPACE}+)?str{SPACE}*=");
+    let from = first.start() + compiled(&head).find(&masked[first.start()..])?.end();
+    let end = from + masked[from..].find(';')?;
+    literal(text[from..end].trim())
 }
 
 /// `table_place` returns where the one table `const CASES` of `text` stands: the names of the
@@ -153,16 +186,18 @@ pub(crate) fn table_place(text: &str) -> Result<Vec<String>, String> {
 /// `table_cases` returns the names of the cases of the one table `const CASES` that `text`
 /// declares, the root of a target that runs its own harness, in the table's order. The table
 /// is an array whose entries are tuples, and a case's name is its tuple's first part: a string
-/// literal, cooked with no escape or raw, or the name of a string constant that `text`
-/// declares once as `const <name>: &str = "<text>";`. An entry behind an attribute is a case
-/// of some builds alone and is left out, so a citation of it finds no case.
+/// literal, cooked with no escape or raw, or the name of a string constant,
+/// `const <name>: &str = "<text>";`, that stands in the table's own scope with no attribute
+/// of its own and is the one `const` or `static` of that name in `text`. An entry behind an
+/// attribute is a case of some builds alone and is left out, so a citation of it finds no
+/// case.
 ///
 /// # Errors
 ///
 /// A sentence that says what the reader does not read: a text with no table or with two, a
 /// declaration with no array behind its `=`, an entry that is no tuple, and a first part that
-/// is neither such a literal nor such a constant's name. No case is taken from a table with
-/// such an entry.
+/// is neither such a literal nor such a constant's name, with that part as written. No case
+/// is taken from a table with such an entry: a name the reader cannot bind may be any case's.
 pub(crate) fn table_cases(text: &str) -> Result<Vec<String>, String> {
     let masked = code(text);
     let mut tables = TABLE.find_iter(&masked);
@@ -206,13 +241,14 @@ pub(crate) fn table_cases(text: &str) -> Result<Vec<String>, String> {
         let name = text[start..stop].trim();
         let case = literal(name).or_else(|| {
             NAME.is_match(name)
-                .then(|| constant(text, &masked, name))
+                .then(|| constant(text, &masked, table.start(), name))
                 .flatten()
         });
         let Some(case) = case else {
             return Err(format!(
                 "names a case of its table `const CASES` by `{name}`, which is neither a \
-                 string literal with no escape nor a string constant of the file"
+                 string literal with no escape nor a string constant that the file declares \
+                 once, in the table's scope and behind no attribute"
             ));
         };
         cases.push(case.to_owned());
@@ -241,7 +277,7 @@ mod tests {
     );
 
     /// A case is an entry of the table: the first part of a tuple of the array, as a literal or
-    /// as a string constant of the file. The same spelling in a comment, in another constant
+    /// as a string constant beside the table. The same spelling in a comment, in another constant
     /// or in a function is no case, and neither is an entry behind an attribute.
     #[test]
     fn the_table_gives_the_first_part_of_each_tuple_of_its_array() {
@@ -284,6 +320,40 @@ mod tests {
         }
         assert_eq!(table_cases(&table("")), Ok(Vec::new()));
         assert_eq!(table_cases(&table("(\"a::b\", f),")).unwrap(), ["a::b"]);
+    }
+
+    /// A constant names a case where the build can bind the name to nothing else: the one
+    /// `const` or `static` of that name in the text, a string constant in the table's own
+    /// scope with no attribute of its own, ahead of the table or behind it. A disabled
+    /// constant beside a live `static` of its name, a constant behind an attribute, a lone
+    /// `static`, a constant of another module that an import brings, one inside a function's
+    /// body and one that another scope declares again each leave the name unbound: the table
+    /// gives no case, and the sentence names the constant.
+    #[test]
+    fn a_constant_names_a_case_where_the_table_s_scope_declares_it_once_and_plainly() {
+        let table = "const CASES: [Case; 1] = [(NAME, run)];\n";
+        let plain = "pub(crate) const NAME: &'static str = \"plain::case\";\n";
+        for text in [
+            format!("{plain}{table}"),
+            format!("{table}{plain}"),
+            format!("mod cases {{\n{plain}{table}}}\n"),
+        ] {
+            assert_eq!(table_cases(&text).unwrap(), ["plain::case"], "{text}");
+        }
+        let disabled = "#[cfg(any())]\nconst NAME: &str = \"phantom::case\";\n";
+        let live = "static NAME: &str = \"actual::case\";\n";
+        for text in [
+            format!("{disabled}{live}{table}"),
+            format!("{disabled}{table}"),
+            format!("#[allow(dead_code)] {plain}{table}"),
+            format!("{live}{table}"),
+            format!("mod other {{\n{plain}}}\nuse other::NAME;\n{table}"),
+            format!("fn f() {{\n{plain}}}\n{table}"),
+            format!("{plain}{table}mod other {{\nconst NAME: usize = 2;\n}}\n"),
+        ] {
+            let words = table_cases(&text).unwrap_err();
+            assert!(words.contains("by `NAME`"), "{text}: {words}");
+        }
     }
 
     /// The table's place is the chain of inline modules around it, by the names libtest

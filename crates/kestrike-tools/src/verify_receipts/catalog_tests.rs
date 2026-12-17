@@ -2686,6 +2686,61 @@ fn a_table_of_cases_counts_where_the_lane_s_build_compiles_it() {
     assert!(words.contains("crates/k/tests/unweighed.rs"), "{words}");
 }
 
+/// The inventory of the case on a case that its table names by a constant: the holder's
+/// crate `k` lists the cases of two targets that run their own harness.
+const NAMED: &str = r#"{"baseline": "b1", "loom": {}, "qualified": {}, "ordinary": {
+  "k": {"required": {"k": {"catalog": "workspace", "tests": ["own::t"]},
+                     "rebound": {"tests": ["phantom::case", "actual::case"]},
+                     "plain": {"tests": ["plain::case", "plain::absent"]}},
+        "ignored": {}}}}"#;
+
+/// A table that names a case by a constant gives that case where the build can bind the
+/// name to nothing else. The root of `rebound` holds a constant `NAME` that no build
+/// compiles beside a live `static` of the same name, and the target lists the static's
+/// case: the reader binds neither, so a citation of the disabled constant's case is
+/// refused, and so is one of the static's, each with the target, the crate and the
+/// constant's name. The root of `plain` declares the one plain constant beside its table:
+/// its case is admitted, and a name the table lacks is refused as a case of it.
+#[test]
+fn a_case_named_by_a_constant_counts_where_its_one_declaration_stands_plain_beside_the_table() {
+    let manifest = "[package]\nname = \"k\"\n\n[[test]]\nname = \"rebound\"\nharness = false\n\n\
+                    [[test]]\nname = \"plain\"\nharness = false\n";
+    let rebound = "#[cfg(any())]\nconst NAME: &str = \"phantom::case\";\n\
+                   static NAME: &str = \"actual::case\";\n\
+                   const CASES: [(&str, fn()); 1] = [(NAME, run)];\nfn run() {}\nfn main() {}\n";
+    let plain = "mod cases {\n    const NAME: &str = \"plain::case\";\n    \
+                 pub(super) const CASES: [(&str, fn()); 1] = [(NAME, run)];\n    \
+                 fn run() {}\n}\nfn main() {}\n";
+    let sources = [
+        ("crates/k/Cargo.toml", manifest),
+        (
+            "crates/k/src/lib.rs",
+            "mod own {\n    #[test]\n    fn t() {}\n}\n",
+        ),
+        ("crates/k/tests/rebound.rs", rebound),
+        ("crates/k/tests/plain.rs", plain),
+    ];
+    let inventory = json::parse(NAMED).unwrap();
+    let judged = |test: &str| {
+        let found = judging(&sources, &inventory, &[cites("a", &[test], &[])]);
+        of_record(&found.unwrap(), "a")
+    };
+    let refused = |test: &str, target: &str, reason: &str| {
+        let listed = format!("{test} is listed for the target {target} of crate k, and ");
+        vec![("nonexistent-test".to_owned(), listed + reason)]
+    };
+    let unbound = "its root names a case of its table `const CASES` by `NAME`, which is neither \
+                   a string literal with no escape nor a string constant that the file declares \
+                   once, in the table's scope and behind no attribute";
+    for test in ["phantom::case", "actual::case"] {
+        assert_eq!(judged(test), refused(test, "rebound", unbound));
+    }
+    assert_eq!(judged("plain::case"), []);
+    let absent = "the table of cases in its root holds no such case";
+    let expected = refused("plain::absent", "plain", absent);
+    assert_eq!(judged("plain::absent"), expected);
+}
+
 /// The inventory of the case on the gates of a module on the way: the holder `k` lists a
 /// test below each gated module of its library.
 const GATED: &str = r#"{"baseline": "b1", "loom": {}, "qualified": {}, "ordinary": {
