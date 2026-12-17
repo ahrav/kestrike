@@ -17,6 +17,9 @@
 //! under the label of the exit the fleet read from the incarnation ([`Fleet::note_exit`]) and under none for a
 //! kill. A hold, a park and a standby wait stand between an incarnation's exit and the next start as the fleet's
 //! own states, so the time between an exit and its end's reading is the fleet's and not the policy's backoff. A
+//! wait whose view period ended with another exit than `Stopped` is a process that ended: the next period of
+//! the wait is its next incarnation, and the supervisor reads the end there and starts a child for it
+//! ([`Fleet::note_waited`], [`Fleet::run_or_start`]). A
 //! host's stop ends its supervisors with its processes: its boot builds idle cores that assigned no incarnation
 //! ([`Fleet::reset_supervisors`]), and gives no end. The fleet gives a core its ticks, its ends and the answers
 //! to its publish tries, and no status event of a child: the core therefore reads no incarnation as having
@@ -170,6 +173,9 @@ struct Child {
     /// Whether a takeover deposed the tenure the child runs ([`Fleet::depose_child`]): the end the fleet reads
     /// where that tenure withdraws is this child's, and no child's that started behind it.
     deposed: bool,
+    /// Whether a view period of the child's wait ended with the exit noted ([`Fleet::note_waited`]): the
+    /// process ended there, and the host's next run of it takes a start of its own.
+    waited: bool,
 }
 
 /// One volume's supervisor on one host.
@@ -257,7 +263,10 @@ impl Fleet<'_> {
     /// The run `member`'s process for cell `at` publishes as: its process id and the incarnation of its
     /// supervisor's child (NUMBERED-BY-THE-CORE). A process whose supervisor holds no child starts here: its
     /// first status finds the core with no child, at the fleet's start, behind its host's boot or behind an end
-    /// that queued no next incarnation, and asks it for its start. A child started here, for a standby's wait,
+    /// that queued no next incarnation, and asks it for its start. So does a process whose wait ended at a view
+    /// period with another exit than `Stopped` ([`Fleet::note_waited`]): the supervisor reads that child's end
+    /// here, under the exit's label, and the core's next start carries a greater incarnation and that label, so
+    /// no period runs under the incarnation of a process that ended. A child started here, for a standby's wait,
     /// an unnamed host's wait or a nominated standby's takeover, runs no `begin` and publishes no `Starting`
     /// status: the fleet runs those periods through `host::stand_by`, and the Starting-order oracle judges the
     /// incarnations that run their role read through `begin`.
@@ -266,9 +275,9 @@ impl Fleet<'_> {
         let child = supervisors
             .get(&(member, at))
             .and_then(|of| of.child.as_ref());
-        let started = child.map(|child| child.stamp);
+        let started = child.filter(|child| !child.waited).map(|child| child.stamp);
         drop(supervisors);
-        let stamp = started.unwrap_or_else(|| self.start_child(member, at));
+        let stamp = started.unwrap_or_else(|| self.start_run(member, at).1);
         (Self::pid(member, at), stamp)
     }
 
@@ -347,6 +356,7 @@ impl Fleet<'_> {
             behind,
             exit: None,
             deposed: false,
+            waited: false,
         });
         drop(supervisors);
         self.cells[at]
@@ -389,6 +399,21 @@ impl Fleet<'_> {
         let child = supervisors.get_mut(&(member, at));
         if let Some(child) = child.and_then(|of| of.child.as_mut()) {
             child.exit = Some(Ended::from(exit));
+        }
+    }
+
+    /// Notes that a view period of the wait of `member`'s process for cell `at` ended with `exit`, another exit
+    /// than `Stopped`: the exit is its process's ([`Fleet::note_exit`]), and the process ended there. The
+    /// supervisor reads the end, once and under that exit's label, where the host next runs the process: at the
+    /// wait's next period, a takeover's period or a status of the process ([`Fleet::run_or_start`]), or at the
+    /// rerun the fleet queued behind a rerun exit ([`Fleet::start`]). Either takes a start of its own from the
+    /// core, with a greater incarnation. A period that ended `Stopped` ends no process and is not noted.
+    pub(super) fn note_waited(&self, member: usize, at: usize, exit: &Exit) {
+        self.note_exit(member, at, exit);
+        let mut supervisors = self.supervisors.borrow_mut();
+        let child = supervisors.get_mut(&(member, at));
+        if let Some(child) = child.and_then(|of| of.child.as_mut()) {
+            child.waited = true;
         }
     }
 
@@ -633,7 +658,7 @@ impl Fleet<'_> {
 
 impl Supervised {
     /// The host whose supervisor or incarnation the entry is of.
-    fn host(&self) -> Host {
+    pub(super) fn host(&self) -> Host {
         match *self {
             Self::Start { host, .. }
             | Self::Starting { host, .. }

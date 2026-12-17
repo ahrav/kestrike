@@ -8798,6 +8798,105 @@ fn a_wait_that_ends_at_a_rerun_exit_no_handoff_scripts_fails_the_credit_by_name(
     }
 }
 
+/// The entries of cell `at`'s supervision log that are of `member`'s host, in order.
+fn supervised_on(fleet: &Fleet<'_>, at: usize, member: usize) -> Vec<supervised::Supervised> {
+    let host = fleet.topology.members[member].host;
+    let log = fleet.cells[at].supervised.borrow();
+    let own = log.iter().filter(|entry| entry.host() == host);
+    own.copied().collect()
+}
+
+/// An idle period of a standby's wait that ends with another exit than `Stopped` ends its process, and the
+/// supervisor reads that end once, where the wait next runs; a period that ends `Stopped` keeps its child. On
+/// the host-loss layout s0's standby, H3,
+/// runs two idle periods that end `Stopped`: its supervisor for s0 started one child at the first, and the
+/// second runs under the same child, with no end and no second start. The store then commits a bump of s0's
+/// record, the wait reads it, and the next period's shard read returns the version before it: the regression
+/// withdraws the wait's store client and the period ends `Rerun(Records)`. The wait's next period does not run
+/// under the child that ended: the supervisor reads that child's end there, under the label `Rerun` and with
+/// no final status, and the period takes a start of its own from the core, with a greater incarnation and
+/// that label. The period behind it, which ends `Stopped`, runs under the same child.
+#[test]
+fn an_idle_standby_period_that_ends_at_another_exit_than_stopped_ends_its_child_once_and_the_next_wait_starts_a_newer_one()
+ {
+    use super::owners::WaitExit;
+    use super::supervised::Supervised;
+    use crate::failover::report::Ended;
+    use crate::host::{Exit, Rerun};
+    let config = Config::host_loss(1);
+    let at = 0;
+    let (mut fleet, _draws) = hosted(&config);
+    let read = fleet.record_now(at);
+    let standby = (read.standby)
+        .and_then(|host| fleet.member_of(host))
+        .expect("s0's standby");
+    let host = fleet.topology.members[standby].host;
+    assert_eq!(supervised_on(&fleet, at, standby), []);
+    fleet.standby_waits();
+    let [
+        Supervised::Start {
+            incarnation: first,
+            ended: None,
+            ..
+        },
+    ] = supervised_on(&fleet, at, standby)[..]
+    else {
+        panic!("one start: {:?}", supervised_on(&fleet, at, standby));
+    };
+    let started = supervised_on(&fleet, at, standby);
+    fleet.standby_waits();
+    assert!(fleet.cells[at].wait_exits.is_empty());
+    assert_eq!(
+        supervised_on(&fleet, at, standby),
+        started,
+        "a period that ended `Stopped` keeps its child"
+    );
+    let bumped = ShardRecord {
+        attempts: read.attempts + 1,
+        ..read
+    };
+    commit_shard(&fleet, &bumped);
+    fleet.standby_waits();
+    assert_eq!(supervised_on(&fleet, at, standby), started);
+    // The period's volume read passes and its shard read returns the version before the bump.
+    for arm in [Arm::Pass, Arm::StaleRead] {
+        fleet.faults.store.borrow_mut().arm(standby as u32, arm);
+    }
+    fleet.standby_waits();
+    let ended = WaitExit {
+        round: 0,
+        host: host.get(),
+        exit: Exit::Rerun(Rerun::Records),
+    };
+    assert_eq!(fleet.cells[at].wait_exits, [ended]);
+    let end = Supervised::End {
+        host,
+        incarnation: first,
+        label: Some(Ended::Rerun),
+        unpublished: false,
+    };
+    fleet.standby_waits();
+    let restarted = supervised_on(&fleet, at, standby);
+    let [
+        _,
+        read,
+        Supervised::Start {
+            incarnation: next,
+            ended: Some(Ended::Rerun),
+            ..
+        },
+    ] = restarted[..]
+    else {
+        panic!(
+            "one end and one start behind the period that ended `Rerun(Records)`: {restarted:?}"
+        );
+    };
+    assert_eq!(read, end, "the period's exit is its child's one end");
+    assert!(next > first, "{next:?} follows {first:?}");
+    fleet.standby_waits();
+    assert_eq!(supervised_on(&fleet, at, standby), restarted);
+}
+
 /// The exit and phase table: a waiting phase holds no device. In the host-loss case every view period of
 /// each standby's wait ends `Exit::Stopped` and its fencer never connects (the standby-wait test checks the
 /// exits). Under plant `WaitDevice` (code 41) the wait of s4's standby starts its fencer's device before each period:
@@ -13112,6 +13211,96 @@ fn an_unnamed_period_whose_enrollment_write_is_lost_ends_beside_another_actor_s_
     assert_eq!(fleet.volume_now(0).enrolled(host), None);
     let store = fleet.store.0.borrow();
     assert_eq!(store.deferred(&key).collect::<Vec<_>>(), [&rewrite]);
+}
+
+/// A view period of an unnamed host's wait that ends with another exit than `Stopped` ends its process, and
+/// the supervisor reads that end once, where the wait next runs; a period that ends `Stopped` keeps its child.
+/// On the settle fleet host 3 is unenrolled
+/// from s0's volume record. Two of its view periods lose their enrollment write and end `Stopped` with the host
+/// unenrolled: its supervisor for s0 started one child at the first, and the second runs under the same child.
+/// The store then commits a version of s0's record that names host 3 owner: the next period's role read reads
+/// the restart role and the period ends `Rerun(RoleChanged)`. The host's next period does not run under the
+/// child that ended: the supervisor reads that child's end there, under the label `Rerun` and with no final
+/// status, and the period takes a start of its own from the core, with a greater incarnation and that label.
+/// That period ends the same way, and the one behind it reads its child's end and starts a third.
+#[test]
+fn an_unnamed_host_s_period_that_ends_at_another_exit_than_stopped_ends_its_child_once_and_the_next_wait_starts_a_newer_one()
+ {
+    use super::supervised::Supervised;
+    use crate::failover::report::Ended;
+    let config = Config::settle(1);
+    let mut fleet = unenrolled(&config);
+    let (at, member) = (0, 3);
+    let host = fleet.topology.members[member].host;
+    let lost = Arm::Timeout { commit: false };
+    assert_eq!(supervised_on(&fleet, at, member), []);
+    fleet.faults.store.borrow_mut().arm_write(3, lost);
+    fleet.unnamed_waits();
+    let [
+        Supervised::Start {
+            incarnation: first,
+            ended: None,
+            ..
+        },
+    ] = supervised_on(&fleet, at, member)[..]
+    else {
+        panic!("one start: {:?}", supervised_on(&fleet, at, member));
+    };
+    let started = supervised_on(&fleet, at, member);
+    fleet.faults.store.borrow_mut().arm_write(3, lost);
+    fleet.unnamed_waits();
+    assert_eq!(fleet.volume_now(at).enrolled(host), None);
+    assert_eq!(
+        supervised_on(&fleet, at, member),
+        started,
+        "a period that ended `Stopped` keeps its child"
+    );
+    let read = fleet.record_now(at);
+    let named = ShardRecord {
+        owner: host,
+        standby: None,
+        attempts: read.attempts + 1,
+        ..read
+    };
+    commit_shard(&fleet, &named);
+    fleet.unnamed_waits();
+    let end = |incarnation| Supervised::End {
+        host,
+        incarnation,
+        label: Some(Ended::Rerun),
+        unpublished: false,
+    };
+    fleet.unnamed_waits();
+    let log = supervised_on(&fleet, at, member);
+    let [
+        _,
+        read,
+        Supervised::Start {
+            incarnation: next,
+            ended: Some(Ended::Rerun),
+            ..
+        },
+    ] = log[..]
+    else {
+        panic!("one end and one start behind the period that ended `Rerun(RoleChanged)`: {log:?}");
+    };
+    assert_eq!(read, end(first), "the period's exit is its child's one end");
+    assert!(next > first, "{next:?} follows {first:?}");
+    fleet.unnamed_waits();
+    let log = supervised_on(&fleet, at, member);
+    let [
+        read,
+        Supervised::Start {
+            incarnation: third,
+            ended: Some(Ended::Rerun),
+            ..
+        },
+    ] = log[3..]
+    else {
+        panic!("one end and one start behind the second such period: {log:?}");
+    };
+    assert_eq!(read, end(next));
+    assert!(third > next, "{third:?} follows {next:?}");
 }
 
 /// A reconciler's parked designation is the one write of the shard's record its tick sends, and the loop takes the
