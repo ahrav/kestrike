@@ -78,9 +78,8 @@ use super::Datagrams;
 use super::adapters::{ID, fills_written};
 use super::client::{Client, ClientMemory, GetRefused, SessionState};
 use super::ena_hardware_tests::{
-    BATCH, CLIENT_PORT, OWNER_PORT, PATIENCE, POOLS, RECEIVE, RESERVE, SPDK, Unexpected, arena,
-    check_page_edges, check_report, dataplane, environment, finish, mappings, now_us, peer,
-    recovery_watch, reservations, teardown,
+    BATCH, CLIENT_PORT, OWNER_PORT, PATIENCE, POOLS, SPDK, Unexpected, mappings, now_us, peer,
+    recovery_watch, reservations, served, served_alone,
 };
 use super::fetch::{FragmentLease, Outcome, Releases};
 use super::frame::Status;
@@ -95,10 +94,10 @@ use super::packet::PacketPool;
 use super::requests::{RequestId, RequestTable};
 use super::serving::Serving;
 use super::upload::{PrepareRefused, SourceSlot, SupplyRefused, UploadOutcome};
-use crate::bind::Host;
+use crate::bind::{Host, Mappings, OwnerLock};
 use crate::native::{
-    ArenaRegistration, Burst, DmaPolicy, EnaPort, PacketMempool, Port, Station, Wire, attach_port,
-    start_port, stations,
+    ArenaRegistration, Burst, CallerStage, Dataplane, DeviceStopped, EnaPort, PacketMempool, Port,
+    Station, Unregistered, Wire, stations,
 };
 use crate::oracle::MAX_KEYS;
 use crate::oracle::{
@@ -106,6 +105,7 @@ use crate::oracle::{
     Owner as OracleOwner, Recorder, Verdict,
 };
 use crate::sim::round::{Act, Actor, round};
+use crate::storage::device::Spdk;
 use crate::storage::device::scripted_reserving;
 use crate::storage::owner_fixture::{
     SimControl, TestPlatform, arena_on, hardware_storage_on, heap_storage_on,
@@ -113,7 +113,7 @@ use crate::storage::owner_fixture::{
 };
 use crate::storage::{
     BufferArena, BufferConfig, Disk, EngineBudget, HugepageSize, NodeMask, PoolKind, QuiesceStatus,
-    Released, TickConfig, Volume, WorkBudget,
+    SpdkDisk, TickConfig, Volume, WorkBudget,
 };
 
 /// The body and metadata lengths of the served records, keyed `key(n)` for
@@ -211,8 +211,8 @@ fn the_host_pair_owner_keeps_a_write_command_per_peer() {
 #[test]
 #[ignore = "needs the host pair's devices, the owner's volume once scripts/bind-holders.sh showed no process holds it, bound by kestrike-bind, named by KESTRIKE_MAPPINGS"]
 fn the_owner_serves_the_volume() {
-    let (mappings, mut lock) = mappings();
-    let authority = crate::soak::tenure_authority(&mut lock);
+    let (mappings, lock) = mappings();
+    let authority = crate::soak::tenure_authority(lock);
     let seconds: u64 =
         std::env::var("KESTRIKE_SERVE_SECONDS").map_or(600, |text| text.parse().unwrap());
     // SAFETY: reads this thread's CPU.
@@ -221,22 +221,136 @@ fn the_owner_serves_the_volume() {
         "owner on core {core}, state directory {:?}",
         std::env::var("KESTRIKE_MAPPINGS")
     );
-    dataplane!(
-        mappings,
-        env,
-        arena,
-        registration,
-        view,
-        pools,
-        port,
-        disk = disk,
-        lock
+    let clients = peers();
+    assert!(
+        (1..=PRINCIPALS.len()).contains(&clients.len()),
+        "one or two clients"
     );
-    let allowances = port.allowances();
+    let addressed: Vec<_> = clients.iter().map(|&ip| (ip, CLIENT_PORT)).collect();
+    let mut controller = Controller { lock, disk: None };
+    let supervisor = Arc::new(Unexpected);
+    served(
+        &mappings,
+        lock,
+        (OWNER_PORT, &addressed),
+        supervisor,
+        &mut controller,
+        |dataplane, controller| {
+            serve_the_volume(dataplane, controller, authority, seconds, clients.len())
+        },
+    );
+}
+
+/// The owner's stage: the volume's controller beside the port on the one
+/// registration, attached with no authority record. The body takes the
+/// driver for its volume and gives it back once the owner shut down.
+struct Controller<'l> {
+    lock: &'l OwnerLock,
+    disk: Option<SpdkDisk<'l, Spdk>>,
+}
+
+/// Polls `disk`'s quiesce until the controller is disabled, and gives up
+/// once a quiesce that is still pending has outlasted the patience: the
+/// patience bounds the polling, not one quiesce call. A quiesce that found
+/// nothing outstanding leaves the controller enabled; its stop proof needs
+/// the disable.
+fn disable(disk: &mut SpdkDisk<'_, Spdk>) -> Result<(), String> {
+    let stopping = Instant::now();
+    loop {
+        match disk.quiesce() {
+            QuiesceStatus::Stopped => return Ok(()),
+            QuiesceStatus::Failed(error) => {
+                return Err(format!("the controller's disable failed: {error:?}"));
+            }
+            QuiesceStatus::Pending if stopping.elapsed() < PATIENCE => {}
+            QuiesceStatus::Pending => return Err("the controller stayed enabled".to_owned()),
+        }
+    }
+}
+
+impl CallerStage<TestPlatform> for Controller<'_> {
+    type Error = String;
+
+    /// A refused attach whose rollback ended its lease leaves the
+    /// registration as it found it. One whose rollback detach the device
+    /// refused leaves the controller's lease counted with no driver to stop
+    /// it: the release counts that lease ahead of the teardown watchdog and
+    /// holds at the undo's stage with the arena mapped, the undo itself not
+    /// attempted.
+    fn attach(&mut self, registration: &mut ArenaRegistration<'_>) -> Result<(), String> {
+        // The pair the case's authority carries.
+        let own = crate::storage::gate_fixture::own();
+        let host = Host::system();
+        let limits = reservations();
+        let disk =
+            SpdkDisk::attach_without_authority(&host, self.lock, registration, SPDK, own, limits)
+                .map_err(|error| format!("{error:?}"))?;
+        self.disk = Some(disk);
+        Ok(())
+    }
+
+    /// The storage canary over the verified registration.
+    fn check(
+        &mut self,
+        registration: &ArenaRegistration<'_>,
+        arena: &BufferArena<TestPlatform>,
+    ) -> Result<(), String> {
+        let disk = self.disk.as_mut().ok_or("no controller is attached")?;
+        let canary = arena
+            .acquire(PoolKind::ReadResponse)
+            .map_err(|error| format!("{error:?}"))?;
+        disk.enable_reservations(registration)
+            .map_err(|error| format!("{error:?}"))?;
+        let canary = disk.canary(registration, canary, Duration::from_secs(5));
+        drop(canary.map_err(|error| format!("{error:?}"))?);
+        eprintln!("volume geometry {:?}", Disk::geometry(disk));
+        Ok(())
+    }
+
+    fn stop(&mut self) -> Result<Option<DeviceStopped>, String> {
+        let disk = self.disk.as_mut().ok_or("the body kept the controller")?;
+        disable(disk)?;
+        let proof = disk
+            .stop_proof()
+            .ok_or("the controller's stop is unproven")?;
+        Ok(Some(proof))
+    }
+
+    /// A refused detach hands the driver back, and the stage keeps it:
+    /// still stopped, still attached and holding its device lock.
+    fn detach(&mut self, undone: &Unregistered<'_>) -> Result<(), String> {
+        let disk = self.disk.take().ok_or("no controller is attached")?;
+        disk.detach(undone).map_err(|disk| {
+            self.disk = Some(disk);
+            "the controller stayed attached after the undo".to_owned()
+        })
+    }
+}
+
+/// The body of [`the_owner_serves_the_volume`] over the started `dataplane`,
+/// with the driver `controller` attached: it serves `clients` clients for
+/// `seconds`, closes, drains, shuts down and disables the controller, gives
+/// the driver back to `controller` and returns the port.
+fn serve_the_volume<'e>(
+    dataplane: Dataplane<'_, 'e, TestPlatform>,
+    controller: &mut Controller<'_>,
+    authority: crate::storage::ServingAuthority,
+    seconds: u64,
+    clients: usize,
+) -> EnaPort<'e> {
+    let Dataplane {
+        transport: burst,
+        view,
+        arena,
+        pools,
+        ..
+    } = dataplane;
+    let disk = controller.disk.take().expect("the stage attached it");
+    let allowances = burst.port().allowances();
     let storage = hardware_storage_on(RAW, BODY_CAP, PUT_METADATA);
     let mut volume = Volume::attach(
         &storage,
-        &arena,
+        arena,
         disk,
         crate::storage::portable::scripted::ScriptedClock::trusted(),
         authority,
@@ -250,18 +364,6 @@ fn the_owner_serves_the_volume() {
     eprintln!("read shape {:?}", volume.read_shape());
     let cache = storage.issue_cache().unwrap();
     let cache_registration = cache.register().unwrap();
-    let clients = peers();
-    assert!(
-        (1..=PRINCIPALS.len()).contains(&clients.len()),
-        "one or two clients"
-    );
-    let addressed: Vec<_> = clients.iter().map(|&ip| (ip, CLIENT_PORT)).collect();
-    let burst = over(
-        port,
-        route(&mappings, OWNER_PORT, &addressed),
-        &pools,
-        &registration,
-    );
     let mut owner = Owner::start(
         OWNER,
         Bundle {
@@ -270,13 +372,13 @@ fn the_owner_serves_the_volume() {
             volume,
         },
         Keys {
-            principals: &PRINCIPALS[..clients.len()],
-            entries: &entries()[..clients.len()],
+            principals: &PRINCIPALS[..clients],
+            entries: &entries()[..clients],
             epoch: 1,
-            put: &PRINCIPALS[..clients.len()],
+            put: &PRINCIPALS[..clients],
         },
         burst,
-        &view,
+        view,
         &mut EngineBudget::new(1 << 26),
     )
     .map_err(|refused| refused.error)
@@ -333,7 +435,7 @@ fn the_owner_serves_the_volume() {
     let signalled = serving.signalled();
     drop(serving);
     // A single client's silence after its first round leaves the owner frameless; two clients keep frames arriving.
-    if clients.len() == 1 && !signalled {
+    if clients == 1 && !signalled {
         assert!(
             quiet.drains > 0,
             "requests drain with no further incoming frame"
@@ -379,17 +481,9 @@ fn the_owner_serves_the_volume() {
         ..
     } = owner.shutdown().map_err(|_| "shut down").unwrap();
     drop((cache, cache_registration));
-    // A quiesce that found nothing outstanding leaves the controller enabled; its stop proof needs the disable.
-    let stopping = Instant::now();
-    loop {
-        match disk.quiesce() {
-            QuiesceStatus::Stopped => break,
-            QuiesceStatus::Failed(error) => panic!("the controller's disable failed: {error:?}"),
-            QuiesceStatus::Pending => {
-                assert!(stopping.elapsed() < PATIENCE, "the controller disabled");
-            }
-        }
-    }
+    // The disable stands ahead of the port's DMA stop, which follows this body. The stage's own disable then
+    // finds the controller stopped; it is for a start that fails behind the attach, where no body runs.
+    disable(&mut disk).unwrap_or_else(|error| panic!("{error}"));
     let sent = burst.report();
     eprintln!("burst {sent:?}");
     let port = burst.into_port();
@@ -397,45 +491,22 @@ fn the_owner_serves_the_volume() {
         "allowances before {allowances:?} after {:?}",
         port.allowances()
     );
-    registration
-        .device_stopped(disk.stop_proof().expect("the controller's stop is proven"))
-        .expect("the stop proof is this registration's");
-    let undone = teardown(port, pools, registration, &arena);
-    assert!(
-        disk.detach(&undone).is_ok(),
-        "the controller detached after the undo"
-    );
-    drop(view);
-    finish(env);
-    assert!(matches!(
-        arena.release().map_err(|_| "held"),
-        Ok(Released::Complete)
-    ));
+    controller.disk = Some(disk);
+    port
 }
 
-/// This host's station at base port `local` and its `peers`', which every
-/// burst over them shares.
-fn route(
-    mappings: &crate::bind::Mappings,
-    local: u16,
-    peers: &[(Ipv4Addr, u16)],
-) -> (Station, &'static [Station]) {
-    let (station, stations) = stations(mappings, local, peers).unwrap();
-    (station, Box::leak(stations.into_boxed_slice()))
-}
-
-/// The burst logic over `port` along `route`.
+/// The burst logic over `port` from this host's `station` toward `stations`.
 fn over<'a, 'e>(
     port: EnaPort<'e>,
-    (station, stations): (Station, &'static [Station]),
-    pools: &'a [PacketMempool<'_>; 3],
+    (station, stations): (Station, &'a [Station]),
+    pools: [&'a PacketMempool<'_>; 3],
     registration: &'a ArenaRegistration<'_>,
 ) -> Burst<'a, EnaPort<'e>> {
     let wire = Wire::new(station, stations, &mut EngineBudget::unlimited()).unwrap();
     Burst::over(
         port,
         wire,
-        [&pools[0], &pools[1], &pools[2]],
+        pools,
         registration,
         recovery_watch(),
         BATCH,
@@ -758,23 +829,26 @@ fn ended_by_stop(outcome: Outcome) -> bool {
 #[test]
 #[ignore = "needs the host pair's devices, the owner's volume once scripts/bind-holders.sh showed no process holds it, bound by kestrike-bind, named by KESTRIKE_MAPPINGS"]
 fn the_client_fetches_the_volume() {
-    let (mappings, _lock) = mappings();
+    let (mappings, lock) = mappings();
     // SAFETY: `sched_getcpu` is safe to call from any thread.
     eprintln!("client on core {}", unsafe { libc::sched_getcpu() });
-    dataplane!(mappings, env, arena, registration, view, pools, port);
-    let allowances = port.allowances();
-    let burst = over(
-        port,
-        route(&mappings, CLIENT_PORT, &[(peer(), OWNER_PORT)]),
-        &pools,
-        &registration,
-    );
+    let owner = [(peer(), OWNER_PORT)];
+    served_alone(&mappings, lock, (CLIENT_PORT, &owner), fetch_the_volume);
+}
+
+fn fetch_the_volume<'e>(dataplane: Dataplane<'_, 'e, TestPlatform>) -> EnaPort<'e> {
+    let Dataplane {
+        transport: burst,
+        view,
+        ..
+    } = dataplane;
+    let allowances = burst.port().allowances();
     let mut budget = EngineBudget::new(1 << 24);
     let releases = Releases::new(4, &mut budget).unwrap();
     let mut pump = Wall::new();
     let mut client = client(
         client_index(),
-        &view,
+        view,
         &releases,
         Box::default(),
         burst,
@@ -812,10 +886,7 @@ fn the_client_fetches_the_volume() {
         "a lease held across close and the port's stop stays readable"
     );
     drop(kept);
-    let _undone = teardown(port, pools, registration, &arena);
-    finish(env);
-    drop(view);
-    release(arena);
+    port
 }
 
 /// GETs `key` under `metadata_cap` until the owner's close ends one. Every
@@ -1015,23 +1086,27 @@ fn read_put_back<'m, D: Datagrams<'m>>(
 #[test]
 #[ignore = "needs the host pair's devices, the owner's volume once scripts/bind-holders.sh showed no process holds it, bound by kestrike-bind, named by KESTRIKE_MAPPINGS"]
 fn the_client_puts_an_object_onto_the_volume() {
-    let (mappings, _lock) = mappings();
+    let (mappings, lock) = mappings();
     // SAFETY: `sched_getcpu` is safe to call from any thread.
     eprintln!("PUT client {} on core {}", client_index(), unsafe {
         libc::sched_getcpu()
     });
-    dataplane!(mappings, env, arena, registration, view, pools, port);
-    let burst = over(
-        port,
-        route(&mappings, CLIENT_PORT, &[(peer(), OWNER_PORT)]),
-        &pools,
-        &registration,
-    );
+    let owner = [(peer(), OWNER_PORT)];
+    served_alone(&mappings, lock, (CLIENT_PORT, &owner), put_an_object);
+}
+
+fn put_an_object<'e>(dataplane: Dataplane<'_, 'e, TestPlatform>) -> EnaPort<'e> {
+    let Dataplane {
+        transport: burst,
+        view,
+        arena,
+        ..
+    } = dataplane;
     let mut budget = EngineBudget::new(1 << 24);
     let releases = Releases::new(4, &mut budget).unwrap();
-    let sources = super::memory::sources(&arena, SOURCES, &mut budget).unwrap();
+    let sources = super::memory::sources(arena, SOURCES, &mut budget).unwrap();
     let mut pump = Wall::new();
-    let mut client = client(client_index(), &view, &releases, sources, burst, &mut pump)
+    let mut client = client(client_index(), view, &releases, sources, burst, &mut pump)
         .map_err(|_| "no session")
         .expect("the session opened");
     let id = put_once(&mut client, &mut pump, WAIT_US);
@@ -1053,10 +1128,7 @@ fn the_client_puts_an_object_onto_the_volume() {
         after.nic_held, 0,
         "no source reference remains after the stop"
     );
-    let _undone = teardown(port, pools, registration, &arena);
-    finish(env);
-    drop(view);
-    release(arena);
+    port
 }
 
 /// A second client, at a different `KESTRIKE_CLIENT` than the PUT
@@ -1067,23 +1139,26 @@ fn the_client_puts_an_object_onto_the_volume() {
 #[test]
 #[ignore = "needs the host pair's devices, the owner's volume once scripts/bind-holders.sh showed no process holds it, bound by kestrike-bind, named by KESTRIKE_MAPPINGS"]
 fn an_independent_client_reads_the_put_back() {
-    let (mappings, _lock) = mappings();
+    let (mappings, lock) = mappings();
     // SAFETY: `sched_getcpu` is safe to call from any thread.
     eprintln!("reading client {} on core {}", client_index(), unsafe {
         libc::sched_getcpu()
     });
-    dataplane!(mappings, env, arena, registration, view, pools, port);
-    let burst = over(
-        port,
-        route(&mappings, CLIENT_PORT, &[(peer(), OWNER_PORT)]),
-        &pools,
-        &registration,
-    );
+    let owner = [(peer(), OWNER_PORT)];
+    served_alone(&mappings, lock, (CLIENT_PORT, &owner), read_the_put_back);
+}
+
+fn read_the_put_back<'e>(dataplane: Dataplane<'_, 'e, TestPlatform>) -> EnaPort<'e> {
+    let Dataplane {
+        transport: burst,
+        view,
+        ..
+    } = dataplane;
     let releases = Releases::new(4, &mut EngineBudget::new(1 << 24)).unwrap();
     let mut pump = Wall::new();
     let mut client = client(
         client_index(),
-        &view,
+        view,
         &releases,
         Box::default(),
         burst,
@@ -1102,25 +1177,13 @@ fn an_independent_client_reads_the_put_back() {
     );
     let (report, burst) = client.close(pump.now_us());
     eprintln!("close {report:?}");
-    let mut port = burst.into_port();
-    port.stop().expect("the port's DMA stop is proven");
-    let _undone = teardown(port, pools, registration, &arena);
-    finish(env);
-    drop(view);
-    release(arena);
-}
-
-fn release(arena: BufferArena<TestPlatform>) {
-    assert!(matches!(
-        arena.release().map_err(|_| "held"),
-        Ok(Released::Complete)
-    ));
+    burst.into_port()
 }
 
 #[test]
 #[ignore = "needs two owners and the client's ENI bound by kestrike-bind, KESTRIKE_MAPPINGS, KESTRIKE_PEERS and KESTRIKE_STOPPED"]
 fn the_client_fetches_from_two_owners() {
-    let (mappings, _lock) = mappings();
+    let (mappings, lock) = mappings();
     let owners: Vec<Ipv4Addr> = std::env::var("KESTRIKE_PEERS")
         .expect("set KESTRIKE_PEERS; see the module docs")
         .split(',')
@@ -1133,35 +1196,57 @@ fn the_client_fetches_from_two_owners() {
         .unwrap();
     let seconds: u64 =
         std::env::var("KESTRIKE_CLIENT_SECONDS").map_or(900, |text| text.parse().unwrap());
-    dataplane!(mappings, env, arena, registration, view, pools, port);
+    let both: Vec<_> = owners.iter().map(|&owner| (owner, OWNER_PORT)).collect();
+    served_alone(&mappings, lock, (CLIENT_PORT, &both), |dataplane| {
+        fetch_from_two_owners(dataplane, &mappings, &owners, expected, seconds)
+    });
+}
+
+/// The body of [`the_client_fetches_from_two_owners`] over the started
+/// `dataplane`: each cycle takes the port into a burst of its own toward one
+/// owner alone, so a session's one peer is that owner; it returns the port.
+fn fetch_from_two_owners<'e>(
+    dataplane: Dataplane<'_, 'e, TestPlatform>,
+    mappings: &Mappings,
+    owners: &[Ipv4Addr],
+    expected: usize,
+    seconds: u64,
+) -> EnaPort<'e> {
+    let Dataplane {
+        transport,
+        view,
+        pools,
+        registration,
+        ..
+    } = dataplane;
     let routes: Vec<_> = owners
         .iter()
-        .map(|&owner| route(&mappings, CLIENT_PORT, &[(owner, OWNER_PORT)]))
+        .map(|&owner| stations(mappings, CLIENT_PORT, &[(owner, OWNER_PORT)]).unwrap())
         .collect();
     let index = client_index();
     let mut pump = Wall::new();
-    let mut port = Some(port);
+    let mut port = Some(transport.into_port());
     let (mut served, mut survived, mut gone) = ([0u32; 2], [0u32; 2], [false; 2]);
     let mut first = None;
     let mut cycle = 0;
     while pump.start.elapsed() < Duration::from_secs(seconds) && gone.contains(&false) {
-        for (at, &route) in routes.iter().enumerate() {
+        for (at, (local, owner)) in routes.iter().enumerate() {
             if gone[at] {
                 continue;
             }
             let releases = Releases::new(4, &mut EngineBudget::new(1 << 16)).unwrap();
-            let burst = over(port.take().unwrap(), route, &pools, &registration);
-            let mut session =
-                match client(index, &view, &releases, Box::default(), burst, &mut pump) {
-                    Ok(session) => session,
-                    Err(mut burst) => {
-                        burst.reclaim();
-                        port = Some(burst.into_port());
-                        stopped(&mut gone, &served, at, cycle, "its session did not open");
-                        first.get_or_insert(at);
-                        continue;
-                    }
-                };
+            let burst = over(port.take().unwrap(), (*local, owner), pools, registration);
+            let mut session = match client(index, view, &releases, Box::default(), burst, &mut pump)
+            {
+                Ok(session) => session,
+                Err(mut burst) => {
+                    burst.reclaim();
+                    port = Some(burst.into_port());
+                    stopped(&mut gone, &served, at, cycle, "its session did not open");
+                    first.get_or_insert(at);
+                    continue;
+                }
+            };
             let mut whole = true;
             for n in 0..RECORDS.len() {
                 let id = match get(&mut session, n, pump.now_us(), WAIT_US) {
@@ -1214,11 +1299,7 @@ fn the_client_fetches_from_two_owners() {
         survived[1 - expected] > 0,
         "the other owner served exact bytes after the first stopped"
     );
-    let port = port.expect("the port came back from the last cycle");
-    let _undone = teardown(port, pools, registration, &arena);
-    finish(env);
-    drop(view);
-    release(arena);
+    port.expect("the port came back from the last cycle")
 }
 
 fn stopped(gone: &mut [bool; 2], served: &[u32; 2], at: usize, cycle: usize, why: &str) {

@@ -690,13 +690,17 @@ fn a_stop_end_opened_by_path_or_the_two_ends_of_one_pipe_end_the_tool_with_2() {
     }
 }
 
-fn catches(pid: u32, signal: libc::c_int) -> bool {
+fn masked(pid: u32, field: &str, signal: libc::c_int) -> bool {
     let status = fs::read_to_string(format!("/proc/{pid}/status")).unwrap_or_default();
     let mask = status
         .lines()
-        .find_map(|line| line.strip_prefix("SigCgt:"))
+        .find_map(|line| line.strip_prefix(field))
         .and_then(|mask| u64::from_str_radix(mask.trim(), 16).ok());
     mask.is_some_and(|mask| mask & (1 << (signal - 1)) != 0)
+}
+
+fn catches(pid: u32, signal: libc::c_int) -> bool {
+    masked(pid, "SigCgt:", signal)
 }
 
 #[test]
@@ -765,12 +769,15 @@ fn a_stop_before_the_grant_ends_the_tool_with_the_command_unstarted() {
     }
 }
 
+/// The member writes its process ID file once its shell ignores HUP, INT and TERM, so the stop
+/// ends the leader and the member runs until the tool's SIGKILL. `$$` in the subshell names the
+/// leader, so the member execs a shell that writes its own ID.
 #[test]
 fn a_group_member_that_outlives_its_leader_ends_before_the_status_line() {
     own_proc();
     let case = Case::new();
     let (pid, member) = (case.path("pid"), case.path("member"));
-    let lines = "(trap '' HUP INT TERM; exec sleep 120) & echo $! > \"$2\"; echo $$ > \"$1\"; wait";
+    let lines = "(trap '' HUP INT TERM; exec sh -c 'echo $$ > \"$1\" && exec sleep 120' sh \"$2\") & echo $$ > \"$1\"; wait";
     let words = [
         "--group",
         "3",
@@ -783,11 +790,24 @@ fn a_group_member_that_outlives_its_leader_ends_before_the_status_line() {
         text(&member),
     ];
     let mut hold = Hold::started(&case, &words, false, Stdio::null());
-    hold.handed(&case, "pid");
+    let leader = hold.handed(&case, "pid");
     let member = case.written("member");
+    let stops = [libc::SIGHUP, libc::SIGINT, libc::SIGTERM];
+    assert!(
+        stops
+            .iter()
+            .all(|&signal| masked(member, "SigIgn:", signal)),
+        "premise: the member {member} ignores HUP, INT and TERM"
+    );
     let began = Instant::now();
     hold.stop();
-    let line = hold.line_within(ESCALATE + REAP + PROMPT);
+    let ended = within(PROMPT, || state(leader).is_none_or(|state| state == b'Z'));
+    let runs = state(member).is_some_and(|state| state != b'Z');
+    assert!(
+        ended && runs,
+        "the leader {leader} ends at the stop while the member {member} runs: ended {ended}, runs {runs}"
+    );
+    let line = hold.line_within((ESCALATE + REAP + PROMPT).saturating_sub(began.elapsed()));
     let took = began.elapsed();
     let gone = state(member).is_none_or(|state| state == b'Z');
     assert_eq!(line.as_deref(), Some("143\n"), "{took:?}");
@@ -860,13 +880,13 @@ fn a_tool_that_a_job_control_stop_holds_past_its_bound_sends_sigkill_at_its_resu
         "premise: the tool stops"
     );
     thread::sleep((ESCALATE + Duration::from_secs(1)).saturating_sub(armed.elapsed()));
-    hold.signal(libc::SIGCONT);
     let resumed = Instant::now();
+    hold.signal(libc::SIGCONT);
     let line = hold.line_within(ESCALATE + REAP + PROMPT);
     let took = resumed.elapsed();
     assert_eq!(line.as_deref(), Some("143\n"), "the child {child}");
     assert!(
-        took < PROMPT,
+        took < REAP - Duration::from_secs(1),
         "the answer came {took:?} after the tool's resume"
     );
     let code = hold.exit_within(PROMPT).and_then(|status| status.code());

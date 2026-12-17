@@ -615,6 +615,8 @@ struct Core {
     latch: bool,
     latch_pick: bool,
     latch_read: Option<usize>,
+    /// The last pick delivered every open posted completion.
+    drained: bool,
     quiesce: QuiesceMode,
     /// The block size the geometry reports.
     block_size: u32,
@@ -908,6 +910,7 @@ pub(crate) fn sim_over(config: SimConfig, store: Media) -> (SimDisk, SimControl)
         latch: false,
         latch_pick: false,
         latch_read: None,
+        drained: false,
         // EBS's block size, so reads end at a record's last sector rather than its last unit.
         block_size: SECTOR as u32,
         quiesce: QuiesceMode::AllReturned,
@@ -1928,8 +1931,10 @@ unsafe impl Disk for SimDisk {
     fn pick_completions(&mut self, sink: &mut CompletionSink<'_>) {
         let mut core = self.0.borrow_mut();
         core.calls += 1;
+        core.drained = false;
         core.unwind_at(Unwind::Pick);
         let mut at = 0;
+        let mut left = false;
         while at < core.posted.len() {
             let posted = core.posted[at];
             if !core.open(&posted) {
@@ -1937,6 +1942,7 @@ unsafe impl Disk for SimDisk {
                 continue;
             }
             if sink.push(posted.completion).is_err() {
+                left = true;
                 break;
             }
             core.posted.remove(at);
@@ -1963,6 +1969,12 @@ unsafe impl Disk for SimDisk {
                 core.turn_gone();
             }
         }
+        core.drained = !left;
+    }
+
+    /// Returns `true` if the last pick delivered every open posted completion, even where closed completions remain posted.
+    fn drained(&self) -> bool {
+        self.0.borrow().drained
     }
 
     fn service(&mut self) {
@@ -2181,6 +2193,11 @@ impl SimControl {
     /// Commands accepted and not yet posted, executed or not.
     pub(crate) fn pending(&self) -> usize {
         self.0.borrow().pending.len()
+    }
+
+    /// Drops every pending command and posted completion and marks the device gone; for a scene's end, ahead of the unmap of the memory those commands name.
+    pub(crate) fn drop_pending(&self) {
+        self.0.borrow_mut().drop_all();
     }
 
     /// The returned media shares the device's backing store.
