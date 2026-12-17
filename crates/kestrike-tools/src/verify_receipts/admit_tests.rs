@@ -16,7 +16,7 @@ use std::time::{Duration, Instant};
 
 use rustix::fs::{CWD, FileType, Mode, mknodat};
 
-use super::{Checkout, limited, read_strict};
+use super::{Checkout, WORKFLOW, limited, quint_shards_uploaded, read_strict};
 use crate::json::{self, Value};
 use crate::paths::tests::Scratch;
 use crate::selector::{READ_BYTES, load_inventory, read_committed};
@@ -395,5 +395,68 @@ fn a_fifo_at_the_catalog_s_path_is_refused_with_no_wait_for_a_writer() {
         Err(format!(
             "Crash: unreadable {shown}: {shown}: it is no regular file"
         ))
+    );
+}
+
+/// The `evidence-quint` upload step in the committed workflow's form, up to its path list.
+const QUINT_UPLOAD: &str = "\
+      - name: Evidence
+        uses: actions/upload-artifact@v4
+        with:
+          name: >-
+            evidence-quint-${{ github.run_id
+            }}-${{ github.run_attempt }}
+          path: |
+";
+
+/// The admission reads the upload of the Quint join's evidence by its layout: the join's shard
+/// runs reach the gate where a listed path ends in the shards directory, so a path that holds
+/// `/shards` ahead of its end, and a list without the directory, upload no shard run. The
+/// committed workflow lists the directory. A step of another form is a crash, not an answer.
+#[test]
+fn the_quint_upload_carries_the_shard_runs_where_a_listed_path_ends_in_the_shards_directory() {
+    let uploaded = |top: &Path| quint_shards_uploaded(top).map_err(|fault| fault.to_string());
+    assert_eq!(uploaded(&checkout()), Ok(true));
+    let scratch = Scratch::new("verify-receipts-admit");
+    let workflow = scratch.0.join(WORKFLOW);
+    fs::create_dir_all(workflow.parent().expect("a directory")).expect("the directory is made");
+    let saved = "${{ steps.prepare.outputs.path }}/receipt.json";
+    let shapes: [(&[&str], bool); 6] = [
+        (&[saved, "${{ steps.prepare.outputs.path }}/shards"], true),
+        (&["${{ env.EVIDENCE }}/shards", saved], true),
+        // The upload trims each listed line, so blanks behind a path are no part of it.
+        (&[saved, "${{ steps.prepare.outputs.path }}/shards "], true),
+        (
+            &[
+                saved,
+                "${{ steps.prepare.outputs.path }}/shards/report.json",
+            ],
+            false,
+        ),
+        (
+            &[saved, "${{ steps.prepare.outputs.path }}/shards.json"],
+            false,
+        ),
+        (&[saved], false),
+    ];
+    for (paths, carried) in shapes {
+        let listed: String = paths
+            .iter()
+            .map(|path| format!("            {path}\n"))
+            .collect();
+        fs::write(&workflow, format!("{QUINT_UPLOAD}{listed}")).expect("the workflow is written");
+        assert_eq!(uploaded(&scratch.0), Ok(carried), "{paths:?}");
+    }
+    let plain = QUINT_UPLOAD.replace(
+        "path: |\n",
+        "path: ${{ steps.prepare.outputs.path }}/shards\n",
+    );
+    fs::write(&workflow, plain).expect("the workflow is written");
+    assert_eq!(
+        uploaded(&scratch.0),
+        Err(
+            "Crash: the committed workflow holds no evidence-quint upload step of the shape this checkout reads"
+                .to_owned()
+        )
     );
 }

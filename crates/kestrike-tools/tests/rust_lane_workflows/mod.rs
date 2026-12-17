@@ -957,6 +957,29 @@ fn the_quint_join_judges_the_evidence_of_every_shard_that_ran() {
     ));
     assert_in("path: ${{ steps.prepare.outputs.path }}/shards\n", step);
     assert_in("retention-days: 90\n", step);
+    // The gate judges the lane a second time from the join's artifact, so the upload lists the
+    // join's five saved files and the directory of both raw shard runs.
+    let upload = before(after(join, "      - name: Evidence\n"), "\n      - ");
+    let listed: Vec<&str> = before(
+        after(upload, "          path: |\n"),
+        "          retention-days: ",
+    )
+    .lines()
+    .map(str::trim)
+    .collect();
+    let carried = [
+        "report.json",
+        "receipt.json",
+        "credit.json",
+        "pins.txt",
+        "quint-shards.json",
+        "shards",
+    ];
+    assert_eq!(
+        listed,
+        carried.map(|name| format!("${{{{ steps.prepare.outputs.path }}}}/{name}")),
+        "{upload}"
+    );
 }
 
 #[test]
