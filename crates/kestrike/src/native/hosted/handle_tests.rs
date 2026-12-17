@@ -6,7 +6,7 @@ use std::sync::Arc;
 
 use super::handle::{Completion, Handle, Lent, Refusal, Shell, Submitted, Taken, Ticket};
 use super::lock::Report;
-use crate::net::driver::table::{Table, Work};
+use crate::net::driver::table::{Started, Table, Work};
 use crate::net::driver::{self, Limits, Outcome, Request, Submit, Terminal};
 use crate::net::{AdmissionRefusals, FetchReport, Status};
 use crate::storage::CacheVersion;
@@ -503,4 +503,78 @@ fn a_put_that_still_waits_in_its_entry_ends_not_started_at_its_deadline_and_at_t
         Outcome::Stopped,
         "a get that waits in its entry ends as the stop's"
     );
+}
+
+/// A put of three written bytes with `wait_us` to its deadline, drained by one turn of the polling side: its ticket, its start's key and the request the turn holds for it.
+fn driven_put(shell: &Arc<Shell>, wait_us: u64) -> (Ticket, Started, Submit) {
+    let handle = shell.handle();
+    let lent = written(&handle, b"abc");
+    let deadline_us = handle.now_us() + wait_us;
+    let submitted = lent.put(KEY, 1, 1, 2, 1_000, 0, deadline_us);
+    let ticket = submitted.expect("the table takes the put").ticket;
+    let mut work = Vec::new();
+    shell.lock.drain(&mut work);
+    let Some(Work::Start { started, submit }) = work.pop() else {
+        panic!("the turn starts the put");
+    };
+    (ticket, started, submit)
+}
+
+/// The admission's report through the lock, in its three orders against the ending of a put the polling side holds. Published first, the stamp stands in the terminal a waiter writes, at the deadline and at the proven stop. With the waiter first, the terminal holds no stamp, the report that comes behind it changes nothing, and the ending stays the conservative one of a put a turn started: `Expired` or `Stopped`, not `NotStarted`. With the polling side's own terminal first, the completion reads that terminal's stamp.
+#[test]
+fn an_admission_is_carried_by_the_ending_it_was_published_ahead_of() {
+    let admitted_us = 7;
+    let admit = |scene: &Shell, started| {
+        let mut reports = vec![Report::Admitted {
+            started,
+            admitted_us,
+        }];
+        let refused = scene.lock.publish(&mut reports);
+        assert_eq!(refused, 0, "an admission is refused nowhere");
+    };
+    // The waiter's read: a take, repeated to the put's deadline where the put is still pending.
+    let ended = |scene: &Arc<Shell>, ticket| loop {
+        match scene.handle().take(ticket) {
+            Taken::Pending => std::thread::sleep(std::time::Duration::from_millis(1)),
+            taken => break done(taken),
+        }
+    };
+    let stop = |scene: &Shell| {
+        scene.lock.close();
+        scene.lock.stop();
+    };
+    type Ending = (&'static str, u64, fn(&Shell), Outcome);
+    let waiters: [Ending; 2] = [
+        ("the deadline", 2_000, |_| {}, Outcome::Expired),
+        ("the proven stop", FAR_US, stop, Outcome::Stopped),
+    ];
+    for (waiter, wait_us, end, outcome) in waiters {
+        // The publication first.
+        let scene = shell(1);
+        let (ticket, started, _held) = driven_put(&scene, wait_us);
+        admit(&scene, started);
+        end(&scene);
+        let completion = ended(&scene, ticket);
+        assert_eq!(completion.outcome(), outcome, "{waiter}");
+        assert_eq!(completion.admitted_us(), Some(admitted_us), "{waiter}");
+        // The waiter first.
+        let scene = shell(1);
+        let (ticket, started, _held) = driven_put(&scene, wait_us);
+        end(&scene);
+        let completion = ended(&scene, ticket);
+        admit(&scene, started);
+        assert_eq!(completion.outcome(), outcome, "{waiter}");
+        assert_eq!(completion.admitted_us(), None, "{waiter}");
+    }
+    // The terminal first: the polling side's own answer carries its own stamp, and a report behind it changes nothing.
+    let scene = shell(1);
+    let (ticket, started, submit) = driven_put(&scene, FAR_US);
+    let mut terminal = Terminal::of(submit, Outcome::Published, scene.lock.now_us());
+    terminal.admitted_us = Some(admitted_us + 1);
+    let mut reports = vec![Report::Ended { started, terminal }];
+    assert_eq!(scene.lock.publish(&mut reports), 0);
+    admit(&scene, started);
+    let completion = ended(&scene, ticket);
+    assert_eq!(completion.outcome(), Outcome::Published);
+    assert_eq!(completion.admitted_us(), Some(admitted_us + 1));
 }
