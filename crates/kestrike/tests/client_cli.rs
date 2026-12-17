@@ -25,6 +25,13 @@ use std::time::Duration;
 )]
 mod scratch;
 
+#[path = "../src/bind/local_fs.rs"]
+#[allow(
+    dead_code,
+    reason = "`scratch` reads the file system type only in the base walks, which this target leaves unused"
+)]
+mod local_fs;
+
 /// A fresh 0700 directory under a private parent of this user's home: the
 /// program admits a state directory and a mappings' directory only where
 /// no other user can write them or a directory above them, which a shared

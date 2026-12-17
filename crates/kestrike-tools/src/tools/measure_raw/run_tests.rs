@@ -212,10 +212,19 @@ fn unread() -> io::Result<OwnedFd> {
 
 #[test]
 fn a_refusal_that_replaces_a_record_of_exit_0_is_published_ahead_of_its_diagnostic() {
+    static STATE: std::sync::OnceLock<std::path::PathBuf> = std::sync::OnceLock::new();
+    static STOOD: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    fn asked() -> io::Result<OwnedFd> {
+        STOOD.get_or_init(|| STATE.get().is_some_and(|state| state.join(RECORD).exists()));
+        unread()
+    }
     let scratch = Scratch::new("measure-raw-run-superseded");
-    let (reads, last) = (Duration::from_millis(200), Duration::from_millis(600));
+    STATE
+        .set(scratch.0.join("state"))
+        .expect("the case runs once in its process");
+    let (reads, last) = (Duration::from_millis(200), Duration::from_secs(5));
     let mut run = admitted_in(&scratch, reads, last);
-    run.err = unread;
+    run.err = asked;
     let pair = Arc::new(Pair {
         samples: Err("the samples were not given".to_owned()),
         receipt: Err("the receipt was not given".to_owned()),
@@ -224,8 +233,13 @@ fn a_refusal_that_replaces_a_record_of_exit_0_is_published_ahead_of_its_diagnost
     let code = run.superseded("signal 15 arrived", Collected::default(), pair);
     assert_eq!(code, 1);
     assert!(
-        begun.elapsed() >= last,
+        begun.elapsed() >= SAID,
         "the diagnostic took the time a standard error that takes no byte leaves it"
+    );
+    assert_eq!(
+        STOOD.get(),
+        Some(&true),
+        "the record of exit 1 stands when the first diagnostic asks for standard error"
     );
     let record = fs::read_to_string(scratch.0.join("state").join(RECORD))
         .expect("the record of exit 1 is published");
@@ -235,10 +249,10 @@ fn a_refusal_that_replaces_a_record_of_exit_0_is_published_ahead_of_its_diagnost
 #[test]
 fn a_refused_run_s_read_held_past_its_bound_leaves_the_record_its_publication() {
     let scratch = Scratch::new("measure-raw-run-reads");
-    let (reads, last) = (Duration::from_millis(200), Duration::from_millis(1_200));
+    let (reads, last) = (Duration::from_millis(200), Duration::from_secs(5));
     let run = admitted_in(&scratch, reads, last);
     let held = |_: &Admitted, _: &Inputs, _: &Watch| {
-        std::thread::sleep(Duration::from_secs(4));
+        std::thread::sleep(Duration::from_secs(60));
         Collected::default()
     };
     let begun = Instant::now();
