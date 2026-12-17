@@ -13,7 +13,8 @@
 //! pacer of one token; the frames a parked GET costs each end, read from
 //! both ends' counters; an answer the link carries twice; the owner's
 //! allocations while it answers; a reader that takes no PARKED frame; the
-//! reply ring's stated limit; and an owner that drains under a follower.
+//! reply ring's stated limit; an owner that drains under a follower; and a
+//! reader whose parked GETs fill its request share.
 
 use crate::net::fetch::{Decider, FetchConfig, Outcome};
 use crate::net::frame::{Header, Kind, Status, parse};
@@ -1023,6 +1024,83 @@ fn a_parked_gets_answers_take_one_pacing_token_a_round_and_none_behind_its_wake(
 fn negative_control_an_owner_that_queues_an_answer_for_each_frame_fails_the_paced_wake() {
     PLANT.with(|plant| plant.set(Plant::AnswerEach));
     a_paced_wake();
+}
+
+/// A parked GET keeps its place in its peer's request share until it ends.
+/// Two GETs of client 1 park behind the open upload and fill its share of
+/// two requests, and they wait on past their ladder's end, where a GET
+/// with no answer ended as silent and gave up its place. The peer's next
+/// GET, of a key whose object the owner holds, is then refused
+/// `RequestPressure` by the owner within ten turns, far inside its
+/// deadline, and counts as a refusal at the peer's share, while the parked
+/// GETs wait on. Once one of them ends by its caller's cancel, the peer's
+/// next GET of that key is admitted and reads its object.
+fn a_full_share() {
+    scene(&PRINCIPALS, |mut scene| {
+        let _open = open_upload(&mut scene);
+        let gets = [get(&mut scene, 1, WAIT_US), get(&mut scene, 1, WAIT_US)];
+        super::drive(&mut scene, 10);
+        assert_eq!(
+            (parked(&scene), OWNER.peer_requests),
+            (2, 2),
+            "premise: client 1's two parked GETs fill its share of two requests"
+        );
+        let ladder = ladder_us(&client_config(1).fetch);
+        super::drive(&mut scene, (ladder + ladder / 10) / TURN_US);
+        let refusals = scene.owner.serve_report().refused_pressure.peer;
+        let asked = scene.turn * TURN_US;
+        let next = super::get_of(&mut scene, 1, 1, WAIT_US);
+        let _ = super::collect(&mut scene, 1, next);
+        let refused = (scene.clients[1].terminal(next)).map(|ended| {
+            let prompt = ended.decided_us - asked <= 10 * TURN_US;
+            (ended.outcome, ended.decided_by, prompt)
+        });
+        assert_eq!(
+            (
+                refused,
+                scene.owner.serve_report().refused_pressure.peer - refusals,
+                gets.map(|id| scene.clients[1].outcome(id)),
+                parked(&scene),
+            ),
+            (
+                Some((
+                    Outcome::Pressure(Status::RequestPressure),
+                    Decider::Owner,
+                    true
+                )),
+                1,
+                [None, None],
+                2,
+            ),
+            "the next GET's refusal by the owner within ten turns, its count at the peer's share, and the two parked GETs, which wait on"
+        );
+        scene.clients[1].cancel(gets[0]);
+        super::drive(&mut scene, 40);
+        // Retiring the two decided GETs returns their receive boxes to the reader.
+        for decided in [next, gets[0]] {
+            assert!(scene.clients[1].retire(decided), "a decided GET retires");
+        }
+        let (hit, bytes) = scene.read(1, 1, 0);
+        assert!(
+            hit == Some(Outcome::Complete) && !bytes.is_empty() && parked(&scene) == 1,
+            "once a parked GET ended, the peer's next GET is admitted and reads its object: {hit:?}"
+        );
+    });
+}
+
+#[test]
+fn a_reader_whose_parked_gets_fill_its_share_has_its_next_get_refused_inside_its_deadline() {
+    a_full_share();
+}
+
+/// The planted owner queues no answer, so both parked GETs end as silent
+/// at their ladder's end and give up their places, as they did before the
+/// owner answered, and the reader's next GET is admitted.
+#[test]
+#[should_panic(expected = "the next GET's refusal by the owner within ten turns")]
+fn negative_control_parked_gets_that_end_as_silent_give_up_their_places() {
+    PLANT.with(|plant| plant.set(Plant::NoAnswer));
+    a_full_share();
 }
 
 /// The reply ring's stated limit, under a ring of one entry and two GETs of

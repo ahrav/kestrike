@@ -112,7 +112,9 @@
 //!   acquires its read or a visit that detaches its ended request's
 //!   follower releases. Its request-table entry, its slot of the session's
 //!   wire slots and one request of its peer's share last until the request
-//!   drains. Parking promises no publication.
+//!   drains, so a peer whose parked GETs fill its share has its next GET or
+//!   PUT refused `RequestPressure` until one of them ends; the request's
+//!   deadline bounds that hold. Parking promises no publication.
 //! - At the fill's end the GET reads the version the producer published, or
 //!   ends with the producer's recorded failure under its status, or ends
 //!   `Missing` when the fill left neither.
