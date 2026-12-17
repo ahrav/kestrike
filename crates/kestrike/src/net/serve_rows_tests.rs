@@ -211,10 +211,10 @@ fn a_charge_admits_the_last_reply_geometry_within_each_bound_and_refuses_the_fir
     assert!(wrong.is_empty(), "{wrong:#?}");
 }
 
-/// A geometry the charge refuses is refused by the constructor under any budget, one of `usize::MAX` included, which would take a charge of that size: the budget stays unchanged and no ring is allocated.
+/// A geometry the charge refuses is refused by the constructor under any budget, one of `usize::MAX` included, which would take a charge of that size: the budget stays unchanged and no ring is allocated. The table holds no peer, so a constructor that left the refusal to the budget would build a core of no ring entries and the case would read it built.
 #[test]
 fn a_core_refuses_a_reply_geometry_past_its_bounds_under_an_unlimited_budget() {
-    let table = RequestTable::<Request<Chunk>>::new(SLOTS, 2, 2);
+    let table = RequestTable::<Request<Chunk>>::new(SLOTS, 0, 2);
     let requests = Requests::new(table, CONFIG.slots, &mut EngineBudget::new(1 << 20)).unwrap();
     let mut budget = EngineBudget::unlimited();
     let config = ServeConfig {
