@@ -376,7 +376,42 @@ fn a_class_table_or_a_rate_line_that_gives_no_conversion_is_refused() {
     assert_eq!(Sums::of(&[]), None, "no class");
     assert_eq!(Sums::of(&[(8192, 0)]), None, "no class with a weight");
     assert_eq!(Sums::of(&[(0, 1)]), None, "a body of no byte");
-    assert_eq!(Sums::of(&[(u64::MAX, 2)]), None, "a sum past the type");
+    assert_eq!(
+        Sums::of(&[(u64::MAX, 2)]),
+        None,
+        "a body whose whole blocks pass the type"
+    );
+    let unrounded = [(u64::MAX - RAW_BLOCK + 2, 1), (1, 1)];
+    assert_eq!(
+        Sums::of(&unrounded),
+        None,
+        "the least body whose whole blocks pass the type, beside a class that fits"
+    );
+    // Each rounded body below fits in `u64`; `Sums::of` returns `None` because a weighted product or a total exceeds `u64::MAX`.
+    let past: [(&[(u64, u64)], &str); 5] = [
+        (&[(1 << 62, 4)], "a weighted body, and its blocks with it"),
+        (
+            &[(1 << 63, 1), (1 << 63, 1)],
+            "the bodies' sum, and the blocks' with it",
+        ),
+        (
+            &[(u64::MAX / 3, 3)],
+            "a class's weighted blocks over bodies that fit",
+        ),
+        (
+            &[(u64::MAX - RAW_BLOCK - 1, 1), (RAW_BLOCK + 1, 1)],
+            "the blocks' sum over bodies that fit",
+        ),
+        (
+            &[(RAW_BLOCK, 2), (0, u64::MAX)],
+            "the weights' sum over blocks that fit",
+        ),
+    ];
+    for (classes, sum) in past {
+        let rounds = |(body, _): &(u64, u64)| body.checked_next_multiple_of(RAW_BLOCK).is_some();
+        assert!(classes.iter().all(rounds), "{sum}: each body rounds up");
+        assert_eq!(Sums::of(classes), None, "{sum} past the type");
+    }
     assert_eq!(Sums::of(&[(4096, 1), (8192, 2)]), None, "a third");
     let thirds = [(100, 1), (200, 1), (5000, 1)];
     assert_eq!(Sums::of(&thirds), None, "two thirds of one length");
