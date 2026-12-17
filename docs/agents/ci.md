@@ -518,7 +518,7 @@ binary and the tool's own first word `--test-program-runner`. Cargo then
 starts each test program of the call through that entry of the tool, which
 makes a file of the stream the program's standard error and replaces itself
 with the program, with the program's environment, arguments and working
-directory as Cargo gave them. The judged text so holds Cargo's lines and the
+directory as Cargo gave them. The judged text of such a call so holds Cargo's lines and the
 test programs' standard output, and no line that a test program, or a process
 that inherits its standard error, writes to standard error: libtest writes an
 outcome's word and its line end in two writes, and such a line between the

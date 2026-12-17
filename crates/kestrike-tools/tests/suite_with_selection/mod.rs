@@ -63,8 +63,8 @@ const LONG: u32 = 600;
 ///
 /// The files of a step: `signal` (a signal it sends itself in place of its exit), `trap` (it records each
 /// stop signal and ends 0 half a second after the first), `after` (a path it waits for ahead of its first
-/// chunk, with its traps standing), `ready` (a path it makes behind its first chunk, from where it runs
-/// builtins and `sleep` alone), `release` (a path it waits for behind its first chunk), `keep` (a path to which it
+/// chunk, with its traps standing), `ready` (a path it makes behind its first chunk),
+/// `release` (a path it waits for behind its first chunk), `keep` (a path to which it
 /// copies, ahead of its first chunk, the file `run.txt` that stands beside its two streams' file, the
 /// text the tool hands the judge), `ends` (a path it makes behind its last chunk), `sleep` (seconds it
 /// sleeps behind the chunk `sleep_behind`), `spoil` (it makes a directory `held` of mode 000 with one
@@ -1488,7 +1488,8 @@ fn copied(top: &Path, names: &[&str]) {
 
 /// The build step and each stream start with the table's words and the caller's. The caller's words here
 /// are chosen for their routing, not for a run Cargo would take: a package in each of Cargo's five
-/// spellings, each ahead of a word that selects none, a last `-p` ahead of a word that starts with `-`
+/// spellings, the three attached ones each ahead of a word that selects none, a last `-p` ahead of a
+/// word that starts with `-`
 /// and so names no package, and a test word behind `--`. A word that selects a package, with the name
 /// behind it where it takes one, goes to the calls that hold `--workspace` and to no other. Every other
 /// word ahead of `--` goes to every call, `--exclude` and its name among them, and the test word to the
@@ -1681,11 +1682,12 @@ fn a_run_in_streams_leaves_the_report_and_the_closing_line_of_one_command_over_t
 }
 
 /// Where a stream fails a test, the others run to their end, the judge's report stands ahead of the
-/// closing line, and the tool ends with the suite's status, Cargo's 101. The calls here end in an order
-/// that marks force. The last row's `--doc` call ends 200 first. Then the `--lib` call of the row
-/// `library`, which printed its first chunk and waited for that end, fails a test and ends 101. The row's
-/// `--doc` call runs all the same and ends 137. Last the first stream, which waited behind its first
-/// chunk for the end of that call, ends 0. A stream's status is the first above 0 of its two calls, 101
+/// closing line, and the tool ends with the suite's status, Cargo's 101. The calls here pass their last
+/// chunk in an order that marks force. The last row's `--doc` call, which ends 200, passes it first. Then
+/// the `--lib` call of the row `library`, which printed its first chunk and waited for that mark, fails a
+/// test and ends 101. The row's `--doc` call runs all the same and ends 137. Last the first stream, which
+/// waited behind its first chunk for the mark of that call, ends 0. A stream's status is the first
+/// above 0 of its two calls, 101
 /// and 200 here, and the suite's the first above 0 in the table's order: neither the call that fails
 /// first in time nor the greatest status decides. The judge is told 101 and the closing line names 101.
 /// Standard output holds every stream's whole text ahead of the report, and the record every call of a
@@ -1928,13 +1930,16 @@ fn a_line_written_to_standard_error_inside_an_outcome_s_line_stays_out_of_the_ju
 }
 
 /// The made program of the runner's case. By the path its first argument gives, it records its
-/// environment as the kernel handed it over, its arguments and its working directory, and then it writes
-/// a line to standard error.
+/// environment as the kernel handed it over, its arguments, its working directory and the process that
+/// started it, and then it writes a line to standard output and one to standard error and ends 7.
 const MADE_PROGRAM: &str = r#"#!/bin/sh
 cat "/proc/$$/environ" > "$1.environ"
 cat "/proc/$$/cmdline" > "$1.arguments"
 readlink "/proc/$$/cwd" > "$1.directory"
+echo "$PPID" > "$1.parent"
+echo 'made: a line on standard output'
 echo 'made: a line on standard error' >&2
+exit 7
 "#;
 
 /// A test program that Cargo starts through the runner word gets what it gets without the word, but for
@@ -1943,7 +1948,10 @@ echo 'made: a line on standard error' >&2
 /// a directory and with an environment and arguments of the case's own: once as it stands, and once
 /// behind the words the runner word declares, as Cargo starts a test program. The program's two records
 /// are equal byte for byte: its environment as the kernel handed it over, the names in their order and
-/// the values, its arguments and its working directory. The line of the first start stands on the
+/// the values, its arguments and its working directory. The process that started it is the case in
+/// both starts: the entry replaces itself with the program and starts none. In both starts the case
+/// reads the program's line on standard output and its status, 7. The standard-error line of the first
+/// start stands on the
 /// case's pipe. The line of the second stands in the stream's standard-error file and on no pipe, and
 /// the tool prints it behind the stream's text once the case lets the stream end.
 ///
@@ -1990,20 +1998,23 @@ fn a_program_started_through_the_runner_word_keeps_its_environment_arguments_and
             .envs([("ZED", "1"), ("ALPHA", "two words"), ("MIDDLE", "3")])
             .env("PATH", std::env::var_os("PATH").expect("PATH is set"))
             .current_dir(case.dir.join("caller"));
-        let (status, _, errors) = ran(command, "the made program did not end");
-        let recorded = ["environ", "arguments", "directory"].map(|part| {
+        let (status, printed, errors) = ran(command, "the made program did not end");
+        let recorded = ["environ", "arguments", "directory", "parent"].map(|part| {
             let part = record.with_extension(part);
             let held = fs::read(&part).ok();
             let _ = fs::remove_file(&part);
             held
         });
-        (status.code(), errors, recorded)
+        (status.code(), printed + &errors, recorded)
     };
+    let output = "made: a line on standard output\n";
     let (code, errors, direct) = run(&[], &made);
-    assert_eq!((code, errors.as_str()), (Some(0), line));
+    assert_eq!((code, errors), (Some(7), output.to_owned() + line));
     assert!(direct.iter().all(Option::is_some), "{direct:?}");
+    let case_s_own = format!("{}\n", std::process::id()).into_bytes();
+    assert_eq!(direct[3].as_ref(), Some(&case_s_own));
     let (code, errors, through) = run(&runner, &made);
-    assert_eq!((code, errors.as_str()), (Some(0), ""));
+    assert_eq!((code, errors.as_str()), (Some(7), output));
     assert!(
         through == direct,
         "the program's records differ under the runner"
@@ -2013,7 +2024,7 @@ fn a_program_started_through_the_runner_word_keeps_its_environment_arguments_and
         line
     );
 
-    let absent = case.dir.join("absent").join("tools.err");
+    let absent = case.dir.join("absent.err");
     let mut words = runner[..4].to_vec();
     words.push(absent.to_str().expect("a UTF-8 path").to_owned());
     let (code, errors, recorded) = run(&words, &made);
@@ -2344,7 +2355,7 @@ fn a_listing_the_judge_cannot_read_ends_with_the_judge_s_status() {
 #[test]
 fn a_listing_that_ends_nonzero_ends_the_tool_with_its_status_behind_its_text() {
     for (listing, exits, status, statuses) in [
-        (LIST, [7, 8], 7, [0, 7, 0, 0]),
+        (LIST, [8, 7], 8, [0, 8, 0, 0]),
         (IGNORED, [0, 9], 9, [0, 0, 9, 0]),
     ] {
         let case = Case::new();
