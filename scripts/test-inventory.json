@@ -5162,7 +5162,9 @@
     "kestrike-aws": {
       "targets": [
         "doc:kestrike_aws",
-        "kestrike_aws"
+        "kestrike_aws",
+        "kestrike_owner",
+        "owner_cli"
       ],
       "required": {
         "kestrike_aws": {
@@ -5186,6 +5188,14 @@
             "wire::tests::a_certificate_from_no_trusted_root_is_refused_before_the_request",
             "wire::tests::a_send_lost_on_a_reused_connection_is_not_sent_again",
             "wire::tests::a_wire_that_sends_again_after_a_reset_fails_the_one_attempt_check"
+          ]
+        },
+        "owner_cli": {
+          "modules": [
+            "refusal"
+          ],
+          "tests": [
+            "refusal::a_default_build_asked_to_serve_exits_2_with_the_refusal_and_leaves_an_empty_state_directory_empty"
           ]
         }
       }
