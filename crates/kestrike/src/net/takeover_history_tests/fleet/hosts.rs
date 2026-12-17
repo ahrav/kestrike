@@ -280,11 +280,12 @@ pub(crate) enum Scenario {
     ColdFallback {
         damaged: bool,
     },
-    /// The owner process of s1 on H0 ([`KILLED`](super::supervised::KILLED)) is killed once H0's tenures
+    /// The owner process of H0's first cell ([`KILLED`](super::supervised::KILLED), cell 0, whose shard a report
+    /// prints as shard 1) is killed once H0's tenures
     /// acknowledged their workload: its tenure drops with no quiesce while H0 and its other two owners run on.
     /// The supervisor of the process reads the end under no label, hands the final status the process left over
     /// to the volume's cell, and its core starts the next incarnation with the next number; that incarnation
-    /// restarts s1 on H0 and serves its retained set. No standby takes a shard over: H0's agent keeps reporting.
+    /// restarts the shard on H0 and serves its retained set. No standby takes a shard over: H0's agent keeps reporting.
     SupervisedKill,
 }
 

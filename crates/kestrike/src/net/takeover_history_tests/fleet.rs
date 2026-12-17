@@ -1346,7 +1346,8 @@ impl Config {
         }
     }
 
-    /// `small` where the owner process of s1 is killed once H0's tenures acknowledged, and its supervisor starts
+    /// `small` where the owner process of H0's first cell, the shard a report prints as shard 1, is killed once
+    /// H0's tenures acknowledged, and its supervisor starts
     /// the next incarnation on H0.
     pub(crate) fn supervised_kill(root: u64) -> Self {
         Self {

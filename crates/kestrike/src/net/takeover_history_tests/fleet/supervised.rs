@@ -80,8 +80,10 @@ pub(crate) const INCARNATIONS_INCREASE: &str = "incarnations increase";
 pub(crate) const STARTING_FIRST: &str = "Starting precedes recovery";
 pub(crate) const SUPERVISED_RESTART: &str = "witness supervised-restart-served missing";
 pub(crate) const FINAL_HANDED_OVER: &str = "witness final-status-handed-over missing";
-/// The cell whose owner process [`Scenario::SupervisedKill`](super::hosts::Scenario) kills: s1, the first of the
-/// three shards H0 owns, so H0 runs two more volumes' supervisors beside the killed one's.
+/// The index of the cell whose owner process [`Scenario::SupervisedKill`](super::hosts::Scenario) kills: cell 0,
+/// the first of the three cells H0 owns, so H0 runs two more volumes' supervisors beside the killed one's. This
+/// module and its cases name a shard by the id a report prints, one above its cell's index: s1, s2 and s3 are
+/// the shards of H0's cells 0, 1 and 2, which the layout's documentation names s0, s1 and s2.
 pub(crate) const KILLED: usize = 0;
 
 /// The tries of an incarnation's `Starting` publication and of each hand-over of a final status, the supervisor's
