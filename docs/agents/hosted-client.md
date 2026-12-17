@@ -135,7 +135,7 @@ The program `kestrike-client` (`crates/kestrike/src/native/hosted.rs`) does not 
 | `clients[0].fetch` | `retry_us` and `attempts`, the get's retry ladder ([A get that ends `Failed`](#a-get-that-ends-failed)); `window`, the fragments each get's window holds, clamped to `1..=4096`; `boxes`, the receive boxes the client may promise. | None ahead of a native step; see below. |
 | `clients[0].upload` | `retry_us` and `attempts`: the wait before a put's control frame is sent again, and the resends before a silent owner ends the put. | |
 | `clients[0].bootstrap_retry_us`, `bootstrap_attempts` | The wait between handshake resends, and the resends for one opening. | `clients.bootstrap_attempts`: a count not above the engine's 2 CONFIRM repeats (`CONFIRM_REPEATS`), with which a handshake that an owner's restart interrupted could never start afresh. |
-| `clients[0].batch` | Datagrams one poll receives at most, and request frames one poll stages at most. | `clients.batch`: zero, or above `dataplane.reserve`. |
+| `clients[0].batch` | Datagrams one poll receives at most, and request frames one poll stages at most: 1 through 64, the INVALIDATED frames the engine keeps between two turns. | `clients.batch`: zero, above 64, or above `dataplane.reserve`. |
 | `entries` | Requests the handle holds at once: the entries of the completion table and of the driver's. | `entries`: fewer than `clients[0].caps.slots`; or the buffers do not fit the budget. |
 | `metadata_cap`, `body_cap` | Two separate inclusive byte limits, one pair for every get and put of the runtime ([The two byte limits](#the-two-byte-limits)). Their sum sizes each entry's one buffer. | None: zero is admitted for either. |
 | `idle_sleep_us` | The longest the polling thread sleeps between two turns while it holds no request: the period at which an idle runtime services its device. Zero polls without sleeping. | |
@@ -149,7 +149,7 @@ Some checks need what a start acquires, so they refuse on the polling thread, be
 - **A zero `dataplane.descriptors`** is refused at the bring-up's payload pool stage. `Config` holds no validator of its own for it.
 - **A zero `dataplane.batch`** is refused at the bring-up's burst stage.
 - **A `ReadResponse` buffer shorter than one fragment of 8,192 bytes** is refused where the source slots are taken, at `Memory`.
-- **The engine client's own checks** refuse at `Driver`: a `clients[0].batch` above the 64 INVALIDATED frames the engine keeps between two turns; a `caps.window` outside `1..=4096`; a `fetch.boxes` below the clamped `fetch.window`; a receive pool whose data cap is below `fetch.boxes`; a reserve below the port's receive ring plus the batch; a budget that does not hold the driver's table, the request table or the client.
+- **The engine client's own checks** refuse at `Driver`: a `caps.window` outside `1..=4096`; a `fetch.boxes` below the clamped `fetch.window`; a receive pool whose data cap is below `fetch.boxes`; a reserve below the port's receive ring plus the batch; a budget that does not hold the driver's table, the request table or the client.
 
 ### The table's memory
 
@@ -197,7 +197,8 @@ For each get, `W` is the smaller of the client's effective fetch window (`fetch.
 One client's uploads share `N` source slots, with no reservation for a submitter. `N` is the count of source slots the one engine client receives at its build from the arena's `ReadResponse` pool: one for every `ReadResponse` buffer of `dataplane.pools`, up to the 65,536 that a frame's slot index names. `start` takes them at `Memory`. No field of `Config` states `N`: a service sets it only through the count of the `ReadResponse` pool. A hosted client puts, so it needs at least one usable source slot, and `Config` refuses an arena with no `ReadResponse` buffer. The engine itself admits a client with no source slot, which can only read. A count of descriptors is no count of sources.
 
 - For one put, the distinct DATA fragments sent and not yet receipted cannot exceed the smallest of `N`, the owner's put window, the negotiated session window and the object's fragment count. Other uploads, or slots the device still holds, can leave that put fewer.
-- One upload can hold up to `N` supplied fragments in source slots, fragments at or above its current grant among them.
+- One upload can hold up to `N` supplied fragments in source slots, fragments at or above its current grant among them. The owner's READY permits copying into a free source slot; the grant gates sending, not copying.
+- While one long put holds every source slot, the uploads together move at most a window's fragments in a grant round.
 - The driver supplies puts in entry order. A ready put that takes each free slot can leave a later put without a slot until the earlier one supplies its last fragment. The later put's deadline has to allow for that wait.
 - Every datagram of one put leaves from the one source port its request's wire slot selects.
 
@@ -213,7 +214,7 @@ The driver's returned time is a hint and no bound on the sleep. A request that w
 
 While a request is outstanding the thread wakes for local work, or by the earlier of the driver's hint and its own period, and by design never later than the earliest outstanding deadline, which the driver's hint includes. No readiness signal tells the thread that the device holds a datagram, so a reply waits for the next turn, and `OUTSTANDING_PERIOD_US` bounds that wait from the thread's side. The runtime's own thread turns at its timed wait and promises no bound between two turns: the operating system schedules it, and no scheduling is promised. A service that starves the polling thread pays in repeated frames and not in wrong results: an owner whose retry interval passes before the client's next turn sends again what was not lost, and the get still ends as a clean hit.
 
-The engine expires gets ahead of reading a turn's receive batch. So a get whose reply is receivable just ahead of its deadline can end by that reply on one schedule of turns and `Expired` on another. `Expired` does not show that the peer failed to answer.
+The engine expires gets ahead of reading a turn's receive batch. So a get whose reply is receivable just ahead of its deadline can end by that reply on one schedule of turns and `Expired` on another. `Expired` does not show that the peer failed to answer: an expiry does not prove that the owner was silent.
 
 An idle runtime still services its device. Every turn of the client calls the transport's reclaim, which services the port. The port's periodic check, its timers and its reset-cause counters, runs on the first service and on every 64th after it (`CAUSE_TURNS`). An idle driver may return no time, so with no request live the wait is bound by `idle_sleep_us` alone. For a wanted spacing `T` of the check, budget the gap `G` between turns so that `64 × G` is at most `T`: gaps of 5 ms space the check 320 ms apart, and gaps of 20 ms space it 1.28 s apart. A sleep's argument promises no cadence.
 
@@ -596,7 +597,7 @@ What may happen, and no predicted history: two gets of one key ahead of any fill
 
 ### Which session policy this runtime has
 
-The request driver opens a session on its own only from `SessionState::Idle`: its first turn sends the HELLO, and `start` waits for no answer. A caller of the driver can start a fresh opening with `Driver::open_session`; the `Handle` has no call for it. An opening that spends its resends ends failed, and with no session active a request then ends `OwnerUnavailable`. A late CHALLENGE still reopens that handshake.
+The request driver opens a session on its own only from `SessionState::Idle`: its first turn sends the HELLO, and `start` waits for no answer. A caller of the driver can start a fresh opening with `Driver::open_session`; the `Handle` has no call for it. An opening that spends its resends ends failed, and with no session active a request then ends `OwnerUnavailable`. A late CHALLENGE still reopens that handshake. A count of polls does not time the opening: its resends follow the client's retry time on the runtime's clock, whatever number of turns passes between them.
 
 The READY that replaces a session ends what the session before it held unsettled: its gets end `Failed` with status 20, its puts end `Unknown`, or `NotStarted` where no frame of one was offered, and its sent invalidates end `Failed`. The driver counts the activations it saw (`Driver::session_generation`), under the premise stated under [Receipts](#receipts).
 
