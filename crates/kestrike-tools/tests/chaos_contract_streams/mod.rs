@@ -131,6 +131,10 @@ fn rows(recorded: &Object, mode: &str) -> Vec<Object> {
 struct Inputs(Scratch);
 
 impl Inputs {
+    fn path(&self) -> &Path {
+        &self.0.0
+    }
+
     fn new() -> Self {
         let scratch = Self(Scratch::within(scratch_root(), "chaos-contract-streams"));
         scratch.write("ledger.json", LEDGER);
@@ -140,13 +144,13 @@ impl Inputs {
     }
 
     fn write(&self, name: &str, text: &str) {
-        fs::write(self.0.0.join(name), text).expect("an input is written");
+        fs::write(self.path().join(name), text).expect("an input is written");
     }
 }
 
 impl Drop for Inputs {
     fn drop(&mut self) {
-        let removed = fs::remove_dir_all(&self.0.0);
+        let removed = fs::remove_dir_all(self.path());
         if !std::thread::panicking() {
             removed.expect("the scratch directory is removed");
         }
@@ -337,7 +341,7 @@ fn ran(row: &Object, scratch: &Inputs, block: u64) -> (Vec<u8>, Vec<u8>, Option<
     };
     let args: Vec<&str> = args.iter().map(text).collect();
     let mode = text(member(row, "mode"));
-    let (child, kept) = started(mode, &args, &scratch.0.0, block, label);
+    let (child, kept) = started(mode, &args, scratch.path(), block, label);
     let (mut out, err, code) = finished(child, label);
     if let Some(kept) = kept {
         out = fs::read(&kept).expect("the output file is read");
@@ -434,21 +438,21 @@ fn a_file_size_limit_keeps_the_bytes_below_it_and_fails_the_rest() {
 fn the_git_child_reads_the_standard_input_the_tool_was_given() {
     let commit = "0123456789abcdef0123456789abcdef01234567";
     let scratch = Inputs::new();
-    let bin = scratch.0.0.join("bin");
+    let bin = scratch.path().join("bin");
     fs::create_dir(&bin).expect("the stand-in's directory is made");
     executable(&bin.join("git"), "#!/bin/sh\ncat > \"$0.stdin\"\nexit 1\n");
     scratch.write("input", "the caller wrote this\n");
     let mut command = Command::new(BINARY);
     command
-        .arg(&scratch.0.0)
+        .arg(scratch.path())
         .arg(NAME)
         .args(["ledger.json", "--root", ".", "--project", "project.yaml"])
         .args(["--freeze-commit", commit])
-        .current_dir(&scratch.0.0)
+        .current_dir(scratch.path())
         .env_clear()
         .env("LC_ALL", "C.UTF-8")
         .env("PATH", format!("{}:/usr/bin:/bin", bin.display()))
-        .stdin(File::open(scratch.0.0.join("input")).expect("the input opens"))
+        .stdin(File::open(scratch.path().join("input")).expect("the input opens"))
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
     let child = command.spawn().expect("the tool starts");
@@ -479,7 +483,7 @@ fn the_git_child_starts_without_a_standard_input_the_tool_started_without() {
     );
     let commit = "0123456789abcdef0123456789abcdef01234567";
     let scratch = Inputs::new();
-    let bin = scratch.0.0.join("bin");
+    let bin = scratch.path().join("bin");
     fs::create_dir(&bin).expect("the stand-in's directory is made");
     let probe = "#!/bin/sh\nif [ -e /proc/self/fd/0 ]; then echo open >&2; else echo closed >&2; fi\n\
                  exit 1\n";
@@ -487,11 +491,11 @@ fn the_git_child_starts_without_a_standard_input_the_tool_started_without() {
     for (closed, word) in [(true, "closed"), (false, "open")] {
         let mut command = Command::new(BINARY);
         command
-            .arg(&scratch.0.0)
+            .arg(scratch.path())
             .arg(NAME)
             .args(["ledger.json", "--root", ".", "--project", "project.yaml"])
             .args(["--freeze-commit", commit])
-            .current_dir(&scratch.0.0)
+            .current_dir(scratch.path())
             .env_clear()
             .env("LC_ALL", "C.UTF-8")
             .env("PATH", format!("{}:/usr/bin:/bin", bin.display()))
@@ -531,10 +535,10 @@ fn the_git_child_starts_without_a_standard_input_the_tool_started_without() {
 fn a_refusal_that_standard_error_cannot_take_ends_120() {
     let scratch = Inputs::new();
     let child = Command::new(BINARY)
-        .arg(&scratch.0.0)
+        .arg(scratch.path())
         .arg(NAME)
         .args(["ledger.json", "--freeze-commit", "abc"])
-        .current_dir(&scratch.0.0)
+        .current_dir(scratch.path())
         .env_clear()
         .envs(ENVIRONMENT)
         .stdin(Stdio::null())

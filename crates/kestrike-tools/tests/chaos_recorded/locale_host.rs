@@ -265,7 +265,7 @@ fn the_tools_read_and_write_by_python_s_codec_of_the_locale_as_the_scripts_do() 
     added(&scratch);
     let mut differing = Vec::new();
     for row in &rows {
-        let (out, err, code) = ran(row, &scratch.0.0);
+        let (out, err, code) = ran(row, scratch.path());
         let streams: [(&str, &[u8]); 2] = [("stdout", &out), ("stderr", &err)];
         noted(&mut differing, row, differences(row, &streams, code));
     }

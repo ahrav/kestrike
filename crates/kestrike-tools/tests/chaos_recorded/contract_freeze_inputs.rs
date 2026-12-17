@@ -49,7 +49,7 @@ fn a_changed_build_input_is_reported_as_the_frozen_script_reports_it() {
     use std::ffi::OsString;
     use std::os::unix::fs::{PermissionsExt, symlink};
     let scratch = Tree(Scratch::within(scratch_root(), "chaos-contract-inputs"));
-    let root = scratch.0.0.as_path();
+    let root = scratch.path();
     let write = |path: &str, bytes: &[u8]| {
         let at = root.join(path);
         fs::create_dir_all(at.parent().expect("a file has a directory")).expect("directories");

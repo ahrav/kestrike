@@ -122,6 +122,10 @@ impl Bench {
         Bench(scratch())
     }
 
+    fn path(&self) -> &Path {
+        &self.0.0
+    }
+
     fn admitted(name: &str, length: u64) {
         let (soft, _) = limits("Max file size");
         if let Some(soft) = soft.filter(|soft| *soft < length) {
@@ -133,7 +137,7 @@ impl Bench {
 
     fn file(&self, name: &str, bytes: &[u8]) -> String {
         Bench::admitted(name, bytes.len() as u64);
-        let path = self.0.0.join(name);
+        let path = self.path().join(name);
         fs::OpenOptions::new()
             .write(true)
             .create_new(true)
@@ -145,7 +149,7 @@ impl Bench {
 
     fn sparse(&self, name: &str, length: u64) -> String {
         Bench::admitted(name, length);
-        let path = self.0.0.join(name);
+        let path = self.path().join(name);
         fs::OpenOptions::new()
             .write(true)
             .create_new(true)
@@ -158,11 +162,11 @@ impl Bench {
 
 impl Drop for Bench {
     fn drop(&mut self) {
-        let removed = fs::read_dir(&self.0.0).and_then(|entries| {
+        let removed = fs::read_dir(self.path()).and_then(|entries| {
             for entry in entries {
                 fs::remove_file(entry?.path())?;
             }
-            fs::remove_dir(&self.0.0)
+            fs::remove_dir(self.path())
         });
         if !std::thread::panicking() {
             removed.expect("the scratch directory is removed");
@@ -729,7 +733,7 @@ fn refused_unopened(mut opens: Option<Opens>, fifo: &Path, command: Command) {
 #[test]
 fn a_fifo_at_the_workload_path_is_refused_with_no_open_of_it() {
     let scratch = Bench::new();
-    let fifo = fifo(&scratch.0.0, "waited.fifo");
+    let fifo = fifo(scratch.path(), "waited.fifo");
     let case = "a_fifo_at_the_workload_path_is_refused_with_no_open_of_it";
     refused_unopened(None, &fifo, tape_command(&fifo, SEED));
     let opens = held(case, Opens::watch(&fifo));
@@ -949,7 +953,7 @@ fn a_tape_written_past_a_file_size_limit_ends_by_the_signal_and_exits_3_where_it
         SEED,
     ];
     let note = "the tape is not written whole";
-    ends_by_the_signal_and_exits_3_where_it_is_ignored(&scratch.0.0, &args, note);
+    ends_by_the_signal_and_exits_3_where_it_is_ignored(scratch.path(), &args, note);
 }
 
 fn unlinked(path: &Path, directory: bool) -> Result<(), String> {
