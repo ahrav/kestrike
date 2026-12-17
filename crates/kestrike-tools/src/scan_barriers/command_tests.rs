@@ -268,16 +268,23 @@ fn the_suffix_pattern_strips_digits_of_unicode_13_and_keeps_later_ones() {
     assert_eq!(verdicts(&report), ["refused", "refused"]);
 }
 
-/// `SCAN_CASE` detects whether each invocation receives the supplied environment. The variable named
-/// by `absent` distinguishes environment replacement from inheritance with overrides.
+/// The test process holds `HELD`, and the environment the case supplies to `command` leaves it out.
+/// The test treats a stand-in's recorded `HELD` value as evidence of environment inheritance.
+const HELD: &str = "SCAN_CASE_HELD";
+
+/// `SCAN_CASE` detects whether each invocation receives the supplied environment, and [`HELD`]
+/// distinguishes environment replacement from inheritance with overrides. Test threads share one
+/// environment, so when `SCAN_CASE_HELD` is unset, the test runs the case in a child with
+/// `SCAN_CASE_HELD=held`.
 #[test]
 fn the_version_query_and_the_demangler_get_exactly_the_given_environment() {
-    let absent = std::env::vars_os()
-        .filter_map(|(name, _)| name.into_string().ok())
-        .find(|name| name != "PATH" && name.bytes().all(|b| b.is_ascii_uppercase() || b == b'_'))
-        .unwrap_or_else(|| "SCAN_CASE_UNSET".to_owned());
+    if std::env::var_os(HELD).is_none() {
+        let name = "the_version_query_and_the_demangler_get_exactly_the_given_environment";
+        passes_under(module_path!(), name, &[&format!("{HELD}=held")]);
+        return;
+    }
     let case = Case::new("barrier-environment");
-    let record = format!("printf '%s|%s' \"$SCAN_CASE\" \"${{{absent}-unset}}\" > \"$0.");
+    let record = format!("printf '%s|%s' \"$SCAN_CASE\" \"${{{HELD}-unset}}\" > \"$0.");
     let text = format!(
         "#!/bin/sh\nif [ \"$1\" = --version ]; then {record}version\"; echo 'stand-in 1.0'; exit 0; fi\n{record}names\"\nexec cat\n"
     );
