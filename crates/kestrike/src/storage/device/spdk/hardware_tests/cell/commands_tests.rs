@@ -236,7 +236,7 @@ fn fill_refuses_a_foreign_or_written_ledger_as_input() {
 /// `(Event::Plain, None)` even when the starter specifies `successor` and both peer paths.
 #[test]
 fn the_owner_unit_reads_the_starters_cycle_with_a_plain_event() {
-    let scratch = Scratch::new();
+    let scratch = state_scratch();
     let mut starter = vars(scratch.path());
     for (name, value) in [
         ("KEYS", "12"),
@@ -286,7 +286,7 @@ fn the_owner_unit_reads_the_starters_cycle_with_a_plain_event() {
 #[test]
 fn an_event_variable_that_is_no_utf_8_text_is_refused_by_its_name_and_an_absent_one_is_plain() {
     use std::os::unix::ffi::OsStringExt;
-    let scratch = Scratch::new();
+    let scratch = state_scratch();
     let vars = vars(scratch.path());
     let given = |name: &str| vars.get(name).map(std::ffi::OsString::from);
     let plain = Exercise::read(&given).unwrap();
@@ -4983,7 +4983,7 @@ fn fill_and_check_each_read_the_workload_once_for_the_requests_and_the_record_s_
 #[test]
 fn answering_reads_an_owner_only_where_one_listens_on_the_socket() {
     let _quiet = super::binding::spawn_quiet();
-    let scratch = Scratch::new();
+    let scratch = state_scratch();
     let dir = scratch.path();
     assert_eq!(answering(dir), Ok(false), "no socket");
     let listener = std::os::unix::net::UnixListener::bind(dir.join(SOCKET)).unwrap();
@@ -4995,7 +4995,7 @@ fn answering_reads_an_owner_only_where_one_listens_on_the_socket() {
 #[test]
 fn answering_refuses_an_entry_at_the_socket_s_name_that_is_no_socket() {
     let _quiet = super::binding::spawn_quiet();
-    let scratch = Scratch::new();
+    let scratch = state_scratch();
     let (dir, away) = (scratch.path().join("state"), scratch.path().join("away"));
     std::fs::create_dir(&dir).unwrap();
     std::fs::create_dir(&away).unwrap();
@@ -5170,7 +5170,7 @@ fn a_failed_start_releases_only_behind_a_unit_shown_ended_or_never_started() {
 fn answering_reads_a_listener_with_a_full_backlog_as_an_owner_while_its_queue_stays_full() {
     use std::os::fd::AsRawFd;
     use std::os::unix::net::{UnixListener, UnixStream};
-    let scratch = Scratch::new();
+    let scratch = state_scratch();
     let listener = UnixListener::bind(scratch.path().join(SOCKET)).unwrap();
     // SAFETY: `listener` keeps the socket descriptor open throughout the `listen` call.
     assert_eq!(unsafe { libc::listen(listener.as_raw_fd(), 0) }, 0);
@@ -5870,7 +5870,7 @@ fn each_command_forwards_the_process_s_own_identity_to_its_guard() {
         return;
     }
     assert_eq!(super::tools::children_awaited(), Ok(()));
-    let scratch = Scratch::new();
+    let scratch = state_scratch();
     let state = scratch.path().join("state");
     std::fs::create_dir(&state).unwrap();
     std::fs::set_permissions(&state, Permissions::from_mode(0o700)).unwrap();
@@ -6049,15 +6049,15 @@ fn a_state_path_with_a_parent_step_is_refused_with_nothing_created() {
     assert!(!scratch.path().join("missing").exists());
     assert!(!scratch.path().join("state").exists());
 
-    let (scratch, mut vars) = launchable();
-    let state = scratch.path().join("missing/../fresh");
+    let (scratch, mut vars) = launchable_in(private_scratch());
+    let state = scratch.path().join("gone/../fresh");
     let named = state.to_str().unwrap().to_owned();
     vars.insert("KESTRIKE_CELL_STATE".to_owned(), named);
     let read = Exercise::read(&|name| vars.get(name).map(std::ffi::OsString::from)).unwrap();
     assert_eq!(read.base.state, state);
     let refused = ruled_by(&read.base, euid()).unwrap_err();
     assert_eq!(refused, "KESTRIKE_CELL_STATE: a path with no parent step");
-    assert!(!scratch.path().join("missing").exists());
+    assert!(!scratch.path().join("gone").exists());
     assert!(!scratch.path().join("fresh").exists());
 }
 
@@ -9255,9 +9255,13 @@ struct Cell {
 
 impl Cell {
     fn new(open: Opened) -> Self {
+        Self::under(Scratch::new(), open)
+    }
+
+    fn under(scratch: Scratch, open: Opened) -> Self {
         Self {
             _quiet: Some(super::binding::spawn_quiet()),
-            ..Self::beside(open)
+            ..Self::made(scratch, open, "vol0simulated")
         }
     }
 
@@ -9267,7 +9271,10 @@ impl Cell {
 
     /// `identified` is `beside` over a state directory whose identity record names `serial`.
     fn identified(open: Opened, serial: &str) -> Self {
-        let scratch = Scratch::new();
+        Self::made(Scratch::new(), open, serial)
+    }
+
+    fn made(scratch: Scratch, open: Opened, serial: &str) -> Self {
         let dir = scratch.path().join("state");
         std::fs::create_dir(&dir).unwrap();
         let mut base = base(&dir);
@@ -10187,7 +10194,7 @@ impl Ops for Missing {
 
 #[test]
 fn check_behind_a_refused_open_reads_an_answering_owner_of_the_session_it_names() {
-    let cell = Cell::new(Opened::Refused);
+    let cell = Cell::under(state_scratch(), Opened::Refused);
     let base = &cell.exercise.base;
     let desk = Desk::new(&base.run, base.cycle, OWN);
     let mut server = Server::bind(&base.state, desk).unwrap();
@@ -11016,7 +11023,7 @@ fn a_ready_record_whose_confirmation_fails_ends_the_owner_unless_the_confirmed_t
         (vec![pass(rename), fail(rename)], false, false),
         (vec![pass(sync), pass(sync), fail(sync)], true, head_form),
     ] {
-        let cell = Cell::new(Opened::Warm).unannounced();
+        let cell = Cell::under(private_scratch(), Opened::Warm).unannounced();
         let (base, dir) = (&cell.exercise.base, cell.dir());
         let announce = || announced(base, 1, &opened(Opened::Warm), &loaded_digest()).is_ok();
         let (announced, reached) =
@@ -11091,7 +11098,7 @@ fn a_ready_record_whose_confirmation_fails_ends_the_owner_unless_the_confirmed_t
         brief.collect()
     }
     for (what, plant, unread) in plants {
-        let cell = Cell::new(Opened::Warm).unannounced();
+        let cell = Cell::under(private_scratch(), Opened::Warm).unannounced();
         let (base, dir) = (&cell.exercise.base, cell.dir());
         let left = std::rc::Rc::new(std::cell::RefCell::new(None));
         let (taken, at, mut renames) =
@@ -13524,7 +13531,7 @@ fn home_base(home: Option<std::path::PathBuf>) -> Result<std::path::PathBuf, Str
     Ok(base)
 }
 
-fn state_scratch() -> Scratch {
+pub(super) fn state_scratch() -> Scratch {
     let scratch = Scratch::new();
     let text = scratch.path().to_str().is_some();
     match text && state_socket_room(scratch.path()).is_ok() {
@@ -13900,7 +13907,7 @@ fn private_scratch_applies_state_path_admission_to_its_candidate() {
 }
 
 fn launchable() -> (Scratch, HashMap<String, String>) {
-    launchable_in(Scratch::new())
+    launchable_in(state_scratch())
 }
 
 fn launchable_in(scratch: Scratch) -> (Scratch, HashMap<String, String>) {
@@ -17574,7 +17581,7 @@ fn a_launch_over_a_reusable_binding_submits_its_unit_under_the_lifecycle_lock() 
     use std::os::unix::fs::MetadataExt;
     let _quiet = super::binding::spawn_quiet();
     for (opens, exit) in [(true, 0), (false, 1)] {
-        let bound = Bound::on("vfio-pci");
+        let bound = Bound::under(state_scratch(), "vfio-pci");
         let state = bound.state.as_path();
         std::fs::set_permissions(state, Permissions::from_mode(0o700)).unwrap();
         let mut vars = vars(state);
