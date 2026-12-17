@@ -2666,23 +2666,23 @@ fn a_run_whose_output_is_refused_publishes_its_record_again_with_exit_1_and_unde
     }
 }
 
-/// Where the second publication of a run whose output was refused fails, the record's entry is removed, as the cell's seal removes it behind its own failed publications: no record of exit 0 stands for a run that delivered no whole output. The second publication here meets a directory at the record's staging name, which another writer made behind the first.
+/// If the install of the amended record fails after the removal of the published record, the record's name is vacant and the command exits with status 1. The install's link fails here with `EIO`.
 #[test]
 fn a_second_publication_that_fails_leaves_no_entry_at_the_record_s_name() {
     use super::super::cell::record::RECORD;
+    use super::super::cell::state::REFUSED;
     let run = Run::new(None);
     let inputs = inputs(run.state.path(), false);
     stand_in(&inputs, &CAPTURE_LINES, 0);
     let ended = run.ended(&inputs, Ok(&run.none), true);
     let name = run.state.path().join(RECORD);
-    let staging = run.state.path().join(format!("{RECORD}.tmp"));
     let stood = Cell::new(false);
     let mut out = RefusingFrom {
         lines: 0,
         refused: 0,
         at_refusal: || {
             stood.set(name.is_file());
-            std::fs::create_dir(&staging).unwrap();
+            REFUSED.set(Some(libc::EIO));
         },
     };
     let exit = finished_sealed(&inputs, ended, true, &mut out, || ());
@@ -2690,20 +2690,20 @@ fn a_second_publication_that_fails_leaves_no_entry_at_the_record_s_name() {
         stood.get(),
         "premise: the first publication stood at the refusal"
     );
+    assert_eq!(REFUSED.take(), None, "premise: the link was refused");
     assert_eq!(exit, 1);
     let gone = std::fs::symlink_metadata(&name).map_err(|error| error.kind());
     assert_eq!(gone.err(), Some(std::io::ErrorKind::NotFound));
-    assert!(staging.is_dir(), "the other writer's entry stays");
 }
 
-/// If another writer replaces the amended record between the second publication's rename and directory sync, the command exits with status 1 and preserves the replacement's inode and bytes whether the sync succeeds or returns `EIO`. If the record's name still holds the amended record when the sync returns `EIO`, the repair removes it.
+/// If another writer puts a file at the record's name between the removal's check and its rename, or between the install's file sync and its link, the command exits with status 1 and that file keeps its inode and bytes.
 #[test]
 fn a_second_publication_that_fails_leaves_another_writer_s_entry_at_the_record_s_name() {
     use std::os::unix::fs::MetadataExt;
     use std::rc::Rc;
 
-    use super::super::cell::binding::{RecordStep, SCRIPT, Script, Scripted};
     use super::super::cell::record::RECORD;
+    use super::super::cell::state::{PLACING, TAKING};
     const OTHER: &str = "another writer's record\n";
     let run = Run::new(None);
     let inputs = inputs(run.state.path(), false);
@@ -2711,12 +2711,6 @@ fn a_second_publication_that_fails_leaves_another_writer_s_entry_at_the_record_s
     let ended = run.ended(&inputs, Ok(&run.none), true);
     let name = run.state.path().join(RECORD);
     let other = run.state.path().join(format!("{RECORD}.another"));
-    let mut amended = ended.record.clone();
-    amended["exit"] = 1.into();
-    amended["measures"] = 0.into();
-    amended["verdict"] = Value::Null;
-    amended["undelivered"] = "BrokenPipe".into();
-    let failed_sync = (RecordStep::DirectorySync, Scripted::Errno(libc::EIO));
     let entry = |path: &Path| {
         let entry = std::fs::symlink_metadata(path).map_err(|error| error.kind())?;
         let bytes = std::fs::read_to_string(path).map_err(|error| error.kind())?;
@@ -2724,79 +2718,83 @@ fn a_second_publication_that_fails_leaves_another_writer_s_entry_at_the_record_s
     };
 
     let (mut found, mut expected) = (Vec::new(), Vec::new());
-    for (what, another, unsynced) in [
-        ("another file is read at the name", true, false),
-        ("the sync fails over another writer's entry", true, true),
-        ("the sync fails over the amended record", false, true),
+    for (what, hook, stands) in [
+        ("ahead of the removal's rename", &TAKING, true),
+        ("ahead of the install's link", &PLACING, false),
     ] {
         let _ = std::fs::remove_file(&name);
-        let written = another.then(|| {
-            std::fs::write(&other, OTHER).unwrap();
-            entry(&other).expect("the other writer's file")
-        });
+        std::fs::write(&other, OTHER).unwrap();
+        let written = entry(&other).expect("the other writer's file");
         let stood = Rc::new(Cell::new(None));
-        let observe = {
-            let (name, stood) = (name.clone(), stood.clone());
-            let (mut renamed, mut coming) = (false, another.then(|| other.clone()));
-            move |step: RecordStep| {
-                renamed |= step == RecordStep::Rename;
-                if renamed
-                    && step == RecordStep::DirectoryOpen
-                    && let Some(other) = coming.take()
-                {
-                    let text = std::fs::read_to_string(&name).expect("a record at the name");
-                    stood.set(serde_json::from_str::<Value>(&text).ok());
-                    std::fs::rename(&other, &name).unwrap();
-                }
-            }
+        let put: Box<dyn FnOnce()> = {
+            let (name, other, stood) = (name.clone(), other.clone(), stood.clone());
+            Box::new(move || {
+                stood.set(Some(name.is_file()));
+                std::fs::rename(&other, &name).unwrap();
+            })
         };
-        // The output's refusal sets the script, so it observes the second publication's steps.
-        let script = Cell::new(Some(Script {
-            outcomes: Vec::from_iter(unsynced.then_some(failed_sync)),
-            reached: Vec::new(),
-            observe: Box::new(observe),
-        }));
+        let armed = Cell::new(Some(put));
         let mut out = RefusingFrom {
             lines: 0,
             refused: 0,
-            at_refusal: || SCRIPT.set(script.take()),
+            at_refusal: || hook.set(armed.take()),
         };
         let exit = finished_sealed(&inputs, ended.clone(), true, &mut out, || ());
-        let script = SCRIPT.take().expect("premise: the output was refused");
-        let synced = (failed_sync.0, Some(failed_sync.1));
-        let failed = script.reached.contains(&synced);
-        assert_eq!(failed, unsynced, "{what}: premise: the second sync");
-        if another {
-            let stood = stood.take();
-            assert_eq!(stood.as_ref(), Some(&amended), "{what}: premise");
-        }
-        found.push((what, exit, entry(&name)));
-        expected.push((what, 1, written.ok_or(std::io::ErrorKind::NotFound)));
+        let ran = hook.take().is_none();
+        found.push((what, ran, stood.take(), exit, entry(&name)));
+        expected.push((what, true, Some(stands), 1, Ok(written)));
     }
     assert_eq!(found, expected);
 }
 
-/// When standard output refuses a line, the command exits with status 1. The repair replaces a regular file at the record's name that holds invalid UTF-8 with the amended record, of exit 1 and `undelivered` `BrokenPipe`. If that publication fails, the repair unlinks the regular file. The repair preserves a symlink at the record's name.
+/// An undisturbed repair reaches `RecordStep::Unlink` and leaves the amended record with `exit` set to 1 at the record's name. Every step it reaches is an unlink, a directory open or a directory sync.
 #[test]
-fn a_regular_file_at_the_record_s_name_that_cannot_be_read_is_amended_or_else_removed() {
+fn an_undisturbed_repair_leaves_the_amended_record_and_renames_no_file_over_the_name() {
+    use super::super::cell::binding::{RecordStep, SCRIPT, Script};
+    use super::super::cell::record::RECORD;
+    let run = Run::new(None);
+    let inputs = inputs(run.state.path(), false);
+    stand_in(&inputs, &CAPTURE_LINES, 0);
+    let ended = run.ended(&inputs, Ok(&run.none), true);
+    let mut amended = ended.record.clone();
+    amended["exit"] = 1.into();
+    amended["measures"] = 0.into();
+    amended["verdict"] = Value::Null;
+    amended["undelivered"] = "BrokenPipe".into();
+    let script = Cell::new(Some(Script {
+        outcomes: Vec::new(),
+        reached: Vec::new(),
+        observe: Box::new(|_| ()),
+    }));
+    let mut out = RefusingFrom {
+        lines: 0,
+        refused: 0,
+        at_refusal: || SCRIPT.set(script.take()),
+    };
+    let exit = finished_sealed(&inputs, ended, true, &mut out, || ());
+    let script = SCRIPT.take().expect("premise: the output was refused");
+    let name = run.state.path().join(RECORD);
+    let text = std::fs::read_to_string(name).expect("a record at the name");
+    let stands: Value = serde_json::from_str(&text).unwrap();
+    assert_eq!((exit, stands), (1, amended));
+    let steps: Vec<RecordStep> = script.reached.iter().map(|(step, _)| *step).collect();
+    assert!(steps.contains(&RecordStep::Unlink), "premise: {steps:?}");
+    let own = [
+        RecordStep::Unlink,
+        RecordStep::DirectoryOpen,
+        RecordStep::DirectorySync,
+    ];
+    assert!(steps.iter().all(|step| own.contains(step)), "{steps:?}");
+}
+
+#[test]
+fn an_entry_of_other_bytes_and_a_link_at_the_record_s_name_stay() {
     use super::super::cell::record::RECORD;
     let run = Run::new(None);
     let inputs = inputs(run.state.path(), false);
     stand_in(&inputs, &CAPTURE_LINES, 0);
     let ended = run.ended(&inputs, Ok(&run.none), true);
     let name = run.state.path().join(RECORD);
-    let staging = run.state.path().join(format!("{RECORD}.tmp"));
-    let mut amended = ended.record.clone();
-    amended["exit"] = 1.into();
-    amended["measures"] = 0.into();
-    amended["verdict"] = Value::Null;
-    amended["undelivered"] = "BrokenPipe".into();
-    let unreadable = || {
-        let mut bytes = std::fs::read(&name).expect("premise: the published record");
-        bytes.push(0xff);
-        assert!(std::str::from_utf8(&bytes).is_err(), "premise");
-        std::fs::write(&name, bytes).unwrap();
-    };
     let refused = |at_refusal: &dyn Fn()| {
         let mut out = RefusingFrom {
             lines: 0,
@@ -2806,24 +2804,16 @@ fn a_regular_file_at_the_record_s_name_that_cannot_be_read_is_amended_or_else_re
         finished_sealed(&inputs, ended.clone(), true, &mut out, || ())
     };
 
-    let exit = refused(&unreadable);
-    let text = std::fs::read_to_string(&name).expect("a record at the name");
-    let stands: Value = serde_json::from_str(&text).unwrap();
-    assert_eq!((exit, stands), (1, amended), "the unread file is amended");
-
+    let changed = Cell::new(Vec::new());
     let exit = refused(&|| {
-        unreadable();
-        std::fs::create_dir(&staging).unwrap();
+        let mut bytes = std::fs::read(&name).expect("premise: the published record");
+        bytes.push(0xff);
+        std::fs::write(&name, &bytes).unwrap();
+        changed.set(bytes);
     });
-    let gone = std::fs::symlink_metadata(&name).map_err(|error| error.kind());
-    let absent = Some(std::io::ErrorKind::NotFound);
-    assert_eq!(
-        (exit, gone.err()),
-        (1, absent),
-        "the unread file is unlinked"
-    );
-    assert!(staging.is_dir(), "the other writer's entry stays");
-    std::fs::remove_dir(&staging).unwrap();
+    let kept = std::fs::read(&name).ok();
+    let other = Some(changed.take());
+    assert_eq!((exit, kept), (1, other), "other bytes stay");
 
     let exit = refused(&|| {
         std::fs::remove_file(&name).unwrap();
@@ -2834,18 +2824,14 @@ fn a_regular_file_at_the_record_s_name_that_cannot_be_read_is_amended_or_else_re
     assert_eq!((exit, kept.as_deref()), (1, link), "a link stays");
 }
 
-/// When standard output refuses the first line, `unrepaired` creates directories at the record's staging name and at its aside name, which fail the second publication and the removal's rename. It returns the command's status.
+/// When standard output refuses the first line, `unrepaired` creates a directory at the record's aside name, which fails the removal's rename. It returns the command's status.
 pub(super) fn unrepaired(inputs: &Inputs, ended: Ended) -> i32 {
     use super::super::cell::record::RECORD;
-    let staging = inputs.state.join(format!("{RECORD}.tmp"));
     let aside = (inputs.state).join(format!("{RECORD}.{}.aside", std::process::id()));
     let mut out = RefusingFrom {
         lines: 0,
         refused: 0,
-        at_refusal: || {
-            std::fs::create_dir(&staging).unwrap();
-            std::fs::create_dir(&aside).unwrap();
-        },
+        at_refusal: || std::fs::create_dir(&aside).unwrap(),
     };
     finished_sealed(inputs, ended, true, &mut out, || ())
 }

@@ -100,20 +100,25 @@ its targets. arms states
 what the run's end selected ahead of the final seal: a record whose unsynced or undelivered is not null, or
 whose exit is not 0, delivered no whole output, whatever arms reads.
 RECORD's undelivered is null where the run's lines and RECORD were written to standard output. Where a write of
-a line or of RECORD failed behind the record's publication, the run publishes the record once more with exit 1,
-a measures of 0, a verdict of null and, under undelivered, the kind of the error, and the command's status is
-1; a regular file at the record's name that the run cannot read is replaced the same way. Where that second
-publication fails, the run leaves an entry that the publication reads as another file than the one it wrote.
-Behind every other error of it the run attempts the removal of the entry at the record's name: it removes an
-entry whose bytes equal the run's record, as published or as amended, and a regular file that still cannot be
-read, and leaves an entry of other bytes and one that is no regular file. An entry of equal bytes that another
-writer put there is not told from the run's own, and a replacement between the read, the publication and the
-removal is not seen. A record that the seal amended for a
+a line or of RECORD failed behind the record's publication, the command's status is 1 and the run replaces the
+published record by one with exit 1, a measures of 0, a verdict of null and, under undelivered, the kind of
+the error. It renames no file over the record's name and unlinks nothing by that name: it opens the entry
+once, removes it only as the file whose bytes it read as the published record, and installs the amended
+record only on a vacant name. An entry of other bytes, an entry that is no regular file and a name with no
+entry stay as they stand, and so does an entry that another writer puts at the name behind the byte read,
+ahead of the removal or between the removal and the install. An entry of equal bytes that another writer put
+there ahead of the read is not told from the run's own. Where the removal ran and the amended record was not
+installed, since an entry stood at the name by then or the install returned an error, the name holds that
+entry, no record of the run, or the amended one where the error followed its link, and the
+command says so in one line on its error stream. A record that the seal amended for a
 failed publication states exit 1 and its unsynced already and stays as it stands, with undelivered null. A
-record of exit 0 can stand for a run whose lines were not delivered in two cases: a process that is ended
-between the record's publication and the last line's delivery, and a second publication and a removal that
-both fail, which the command says in one line on its error stream. The cell's runner holds such a run to its
-exit status and its lines.
+regular file at the record's name that the run cannot read, or cannot take aside, stays as well: the removal
+returns an error, the amended record is not installed over it, and the command says in one line on its error
+stream that a record of exit 0 can stand at that name. It says that line wherever the removal returns an
+error, the amended record is not installed and the name is not then read as vacant or as an entry that is no
+regular file. A record of exit 0 also
+stands where the process is ended between the record's publication and the end of this repair. The
+cell's runner holds such a run to its exit status and its lines.
 first_recovered_hit and refill_time are the values of the lines of those names among the lines the run took
 from the arm none's judge, in seconds as that judge wrote them, or null where the run took no line of the
 name: a run with a targets file states null for both, since the
@@ -1586,45 +1591,46 @@ impl<W: std::io::Write> std::io::Write for Delivering<'_, W> {
     }
 }
 
-/// `undelivered` treats another writer's entry as eligible for amendment if its bytes match the published record. If publication fails and `state::replaced(&error)` is false, cleanup treats an entry matching either the published or the amended bytes as eligible for removal. The owner lock coordinates only writers that acquire it; other writers can change the entry between the read, publication, and removal calls.
+/// The repair of the published record of a run whose lines or `RECORD` were not delivered: `record` is the record the run's seal was handed, and `kind` the kind of the error that the write returned. It renames no file over the record's name and unlinks nothing by that name. [`state::remove_read`] opens the entry at the record's name once and removes it only as the file whose bytes it read as the published record; an entry of other bytes, an entry that is no regular file and a name with no entry stay as they stand, and the repair ends there. The amended record, with `exit` 1, `measures` 0, `verdict` null and `undelivered` with `kind`, is then installed by [`state::lodged`], which links it only onto a vacant name, so an entry that another writer puts at the name behind the byte read stays, ahead of the removal as between the removal and the install. An entry of equal bytes that another writer put there ahead of the read is not told from the run's own. Where the removal ran and the install did not, no record of the run stands at the name, and the command says so in one line on its error stream. Where the removal returned an error and a regular file still stands at the name, one that the run could not read or take aside among them, the amended record is not installed over it, and the line says that a record of exit 0 can stand at that name.
 fn undelivered(state: &Path, mut record: Value, kind: std::io::ErrorKind) {
     let published = format!("{record}\n");
-    let name = state.join(record::RECORD);
-    let regular = || std::fs::symlink_metadata(&name).is_ok_and(|entry| entry.is_file());
-    match state::read(state, record::RECORD) {
-        Ok(Some(text)) if text == published => {}
-        Err(_) if regular() => {}
-        _ => return,
+    let own = |bytes: &[u8]| bytes == published.as_bytes();
+    let removed = state::remove_read(state, record::RECORD, state::TEXT_LIMIT, own);
+    if matches!(removed, Ok(false)) {
+        return;
     }
     record["exit"] = 1.into();
     record["measures"] = 0.into();
     record["verdict"] = Value::Null;
     record["undelivered"] = format!("{kind:?}").into();
     let amended = format!("{record}\n");
-    let Err(error) = state::publish(state, record::RECORD, amended.as_bytes()) else {
-        return;
+    let uninstalled = match state::lodged(state, record::RECORD, amended.as_bytes()) {
+        Ok(true) => return,
+        Ok(false) => "an entry stands at that name".to_owned(),
+        Err(error) => format!("{:?}", error.kind()),
     };
-    if state::replaced(&error) {
-        return;
-    }
-    let own = |bytes: &[u8]| bytes == published.as_bytes() || bytes == amended.as_bytes();
-    let removed = match state::read(state, record::RECORD) {
-        Ok(_) => state::remove_read(state, record::RECORD, state::TEXT_LIMIT, own).map(drop),
-        Err(_) if regular() => state::remove(state, record::RECORD),
-        Err(_) => Ok(()),
+    let name = state.join(record::RECORD);
+    let cleared = || match std::fs::symlink_metadata(&name) {
+        Ok(entry) => !entry.is_file(),
+        Err(unread) => unread.kind() == std::io::ErrorKind::NotFound,
     };
-    if let Err(unremoved) = removed {
-        said::said(format_args!(
+    match removed {
+        Ok(_) => said::said(format_args!(
+            "measure: {}: the record of a run whose lines were not delivered was removed and its amended record was not installed, {uninstalled}",
+            record::RECORD
+        )),
+        Err(_) if cleared() => {}
+        Err(unremoved) => said::said(format_args!(
             "measure: {}: the record of a run whose lines were not delivered was neither amended nor removed, {:?}: a record of exit 0 can stand at that name",
             record::RECORD,
             unremoved.kind()
-        ));
+        )),
     }
 }
 
 /// The run's end through the cell's `finished_held`, with the final seal kept off an entry at the record's name that is no regular file. The cell's seal publishes the record under the owner lock and, where its publications fail, removes the entry at the record's name. Its publication refuses an entry there that is no regular file ahead of any write, so that removal would unlink an entry the seal never wrote: one that the retirement of an earlier run's files refused and left for its writer. Where such an entry stands at the name in `sealed_in`'s state directory, or the name cannot be read, the seal runs as one that holds no lock: it writes nothing and removes nothing, and the printed record states the end as unsynced, in the word of a seal with no lock, though the run holds one. The entry is read once, ahead of the seal: one that another writer puts at the name between that read and the seal's own is not seen. A regular earlier record is replaced by the run's record, as the cell's seal replaces it, also where the retirement was refused for another name.
 ///
-/// The cell's end publishes the record and then prints the lines and `RECORD`, so the published record is written ahead of the output's delivery. The record states `undelivered` as null, and the cell's end is handed a writer that keeps whether a write of a line or of `RECORD` failed ([`Delivering`]). Where one failed and the run published its record, the record is published once more, directly behind the print and ahead of `hold`, amended to exit 1 with the error's kind under `undelivered`; where that second publication fails, [`undelivered`] attempts the removal of the entry at the record's name and keeps an entry that the publication reads as another writer's or whose bytes are others. A run whose lines and `RECORD` were delivered publishes its record once. A record of exit 0 with `undelivered` null can stand for a run whose lines failed to arrive in two cases: a process that is ended between the record's publication and the last line's delivery, and a second publication and a removal that both fail, which the command reports in one line on its error stream. The cell's runner holds such a run to its exit status and its lines.
+/// The cell's end publishes the record and then prints the lines and `RECORD`, so the published record is written ahead of the output's delivery. The record states `undelivered` as null, and the cell's end is handed a writer that keeps whether a write of a line or of `RECORD` failed ([`Delivering`]). Where one failed and the run published its record, [`undelivered`] replaces the published record, directly behind the print and ahead of `hold`, by one amended to exit 1 with the error's kind under `undelivered`: it removes the entry as the file whose bytes it read as the published record and installs the amended record on a vacant name, and keeps an entry of other bytes and one that another writer puts at the name. A run whose lines and `RECORD` were delivered publishes its record once. A regular file at the name that [`undelivered`] cannot read or cannot take aside stays: the removal returns an error, the amended record is not installed over it, and the command reports in one line on its error stream that a record of exit 0 can stand at the name. A record of exit 0 with `undelivered` null also stands where the process is ended between the record's publication and the end of that repair. The cell's runner holds such a run to its exit status and its lines.
 pub(super) fn finished_sealed(
     sealed_in: &Inputs,
     mut ended: Ended,
