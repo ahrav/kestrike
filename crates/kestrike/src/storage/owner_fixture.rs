@@ -691,11 +691,17 @@ pub(crate) fn writes_logged_from(control: &SimControl, from: u64) -> Vec<Command
         .collect()
 }
 
-/// Yields each write of `capture` whose device range starts at or past byte `from`, in submission order.
+/// Yields each write of `capture` whose device range starts at or past byte `from`, in submission order. An
+/// overflowed capture holds a prefix of the device's events alone, so the selector refuses it ahead of the first
+/// write it yields.
 pub(crate) fn captured_writes_from(
     capture: &Capture,
     from: u64,
 ) -> impl Iterator<Item = (CommandToken, DeviceRange)> {
+    assert!(
+        !capture.overflow,
+        "premise: the device's capture holds every event of the run"
+    );
     capture.events.iter().filter_map(move |event| match *event {
         Captured::Submitted {
             token,
