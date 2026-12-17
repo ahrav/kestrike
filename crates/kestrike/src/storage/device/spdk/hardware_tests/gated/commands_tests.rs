@@ -1939,14 +1939,19 @@ pub(super) mod custody {
         pub(in super::super) vars: HashMap<String, String>,
     }
 
-    /// `root` creates a directory for one `Cycle` under the state directory of these cases.
-    pub(super) fn root() -> PathBuf {
+    /// The state directory holds each `Cycle`'s root.
+    pub(super) fn states() -> PathBuf {
         let owner = std::fs::metadata("/proc/self").unwrap().uid();
         let states = std::env::var_os("HOME")
             .map_or_else(std::env::temp_dir, PathBuf::from)
             .join(".tmp/kestrike-gated-commands-tests");
         crate::bind::prepare_state_dir(&states, owner).unwrap();
-        crate::scratch::own_dir(&states, "cycle", 0o700)
+        states
+    }
+
+    /// `root` creates a directory for one `Cycle` under the state directory of these cases.
+    pub(super) fn root() -> PathBuf {
+        crate::scratch::own_dir(&states(), "cycle", 0o700)
     }
 
     impl Cycle {
@@ -2562,6 +2567,7 @@ fn held_owner(row: Row) -> (HeldServing, String, Option<String>) {
     } = row;
     let mut cycle = custody::Cycle::new();
     cycle.started(1);
+    let root = cycle.root.clone();
     let exercise = Exercise::read(&cycle.var()).unwrap();
     let (_, shape) = exercise.shaped(custody::WORKLOAD, None).unwrap();
     let serial = crate::bind::mappings_tests::sample(None).nvme.unwrap();
@@ -2616,7 +2622,11 @@ fn held_owner(row: Row) -> (HeldServing, String, Option<String>) {
             Cut::Bytes => format!("wrote past the {CAPTURED} bytes the reader captures"),
             Cut::Stream(failed) => format!("left a stream the reader failed on: {failed}"),
         };
-        panic!("the serving with unwinds = {unwinds} {why}")
+        let left = match std::fs::remove_dir_all(&root) {
+            Ok(()) => String::new(),
+            Err(failed) => format!(", and its cycle {} stays: {failed}", root.display()),
+        };
+        panic!("the serving with unwinds = {unwinds} {why}{left}")
     });
     let end = ended();
     drop(cycle);
@@ -2802,6 +2812,7 @@ fn a_row_whose_serving_is_live_at_the_reader_s_limit_fails_there_and_starts_no_l
         return;
     }
     let child = ExactChild::spawn(ID, &[]).unwrap_or_else(|error| panic!("spawn {ID}: {error}"));
+    let pid = child.id();
     let outcome = child.finish(Instant::now() + Duration::from_secs(120));
     let Outcome::Failed { stdout, stderr, .. } = &outcome else {
         panic!("the child fails at its first row: {outcome:?}");
@@ -2814,6 +2825,16 @@ fn a_row_whose_serving_is_live_at_the_reader_s_limit_fails_there_and_starts_no_l
     assert!(
         started(0) && !started(1) && stderr.iter().any(|line| line.contains(stayed)),
         "the first row fails at the reader's limit and no second row starts: {outcome:?}"
+    );
+    let named = crate::scratch::named("cycle", pid, 0);
+    let (made, _) = named.rsplit_once('-').unwrap();
+    let made = format!("{made}-");
+    let entries = std::fs::read_dir(custody::states()).unwrap();
+    let names = entries.map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned());
+    let left: Vec<String> = names.filter(|name| name.starts_with(&made)).collect();
+    assert!(
+        left.is_empty(),
+        "the failed row removes its cycle: {left:?}"
     );
 }
 
