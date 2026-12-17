@@ -1682,6 +1682,10 @@ fn rostered(fixture: &Fixture) -> Result<(), String> {
     }
 }
 
+/// `prepared.fixture` holds, beside the recorded cases, those of the families listed in
+/// `tests/quint_starts/born_in_rust.json`, so `judge-quint` runs on evidence of both.
+/// When [`historical`] succeeds, `started` normalizes the output it mapped to the recorded form.
+/// If [`historical`] returns a fault, `started` records it and normalizes the unmapped output.
 fn started(row: &Row, document: &Document, prepared: &Prepared) -> Given {
     let (fixture, added) = (&prepared.fixture, &prepared.added);
     let root = scratch_root()
