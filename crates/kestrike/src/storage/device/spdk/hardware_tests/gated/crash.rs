@@ -12,8 +12,10 @@
 //! - ROW-BEHIND-ACK: the stream of `fill` and the refills of `reuse` append a ledger row only behind the owner's
 //!   acknowledgment under the open record's session.
 //! - NO-RESULT: where the judged start stands behind no interrupted start and was given no instant, `check`
-//!   reads the reuse record of every recovery of the cycle and, where none of them names a hit with other bytes,
-//!   passes the standing check's lines through and reads no standing report. A cycle is no result, whatever the
+//!   reads the reuse record of every recovery of the cycle and, where the listing of those records reads and
+//!   none of them names a hit with other bytes, passes the standing check's lines through and reads no standing
+//!   report; a listing that fails is a refusal of the judgment there as it is behind an interruption. A cycle is
+//!   no result, whatever the
 //!   standing verdict reads, where the start that the standing check judged is unknown, where the cycle's last
 //!   start is another one, and, wherever `check` judges, where the standing report is not the judged start's
 //!   own. Behind that attribution two standing failures stand
@@ -29,7 +31,8 @@
 //!   stream whose last act the ledger holds among them; where the reuse left a recorded range uncovered; where
 //!   the reuse record or an owner's record is refused or is not the judged cycle's own; where an interrupted
 //!   start opened under the session of another accepted open of the cycle, a clean start's and the judged
-//!   start's among them; where an interrupted session holds rows and left no record, or its rows
+//!   start's among them; where a ledger row stands under a session that no accepted open of the cycle up to the
+//!   judged start names; where an interrupted session holds rows and left no record, or its rows
 //!   cannot be placed against its record's acknowledged acts; where the ledger cannot be reopened; and where
 //!   the two counts of missed fills differ.
 
@@ -942,7 +945,9 @@ pub(crate) fn reuse_command(var: Var<'_>) -> i32 {
 /// start was armed with a held instant; else it tries each key once. It exits 2 for a state directory it cannot
 /// hold and for a refused input or record of the cycle: behind a serving owner also for an absent pattern
 /// record, a ledger that cannot be opened, a ledger whose rows are not the pattern's acts and refills of them,
-/// and a ledger that holds a row under a session above the last open's. It exits 0 once every recorded range is
+/// a ledger that holds a row under a session above the last open's, and a ledger that holds a row under a
+/// session that no accepted open of the cycle up to the last start names, as [`accepted_opens`] lists them and
+/// [`unbound`] reads the rows. It exits 0 once every recorded range is
 /// covered, behind its one pass with none to cover, and behind a hit with other bytes, which it names and its
 /// record holds for `check` to fail the cycle on. It exits 1 for what it could not judge: a last start whose
 /// open was refused, whose owner has ended or whose end record is refused, each decided ahead of an absent
@@ -1019,6 +1024,13 @@ pub(crate) fn reusing<C: Call>(
                 "the ledger holds a row under session {}, above session {session} of start {last}'s open",
                 line.session
             ));
+        }
+        // Each row's session is also an accepted open's: the sender labels a row with the session it connected
+        // under, so a row under any other session is no row of a command of the cycle.
+        if let Some((ledger, _)) = &ledger
+            && let Some(why) = unbound(ledger, &accepted_opens(dir, base, last)?)
+        {
+            return Err(why);
         }
         Ok(ledger)
     });
@@ -1482,6 +1494,19 @@ fn accepted_opens(dir: &Path, base: &Base, last: u64) -> Result<Vec<(u64, u64)>,
     Ok(opens)
 }
 
+/// `unbound` names the first ledger row that stands under a session that no start of `opens` names, where one
+/// stands: `opens` lists the accepted opens of the cycle, as [`accepted_opens`] reads them. The sender of a row
+/// labels it with the session it connected under, which an accepted open names, so such a row is no row of a
+/// command of the cycle, and no rule places it against a start's record.
+fn unbound(ledger: &Ledger, opens: &[(u64, u64)]) -> Option<String> {
+    let named = |line: &&Line| !opens.iter().any(|&(_, session)| session == line.session);
+    let line = ledger.lines.iter().find(named)?;
+    Some(format!(
+        "the ledger holds a row under session {}, which no accepted open of the cycle names",
+        line.session
+    ))
+}
+
 /// `changed` reads whether the reuse record of a recovery of the cycle names a hit with other bytes: of a start up
 /// to `last` whose reuse record stands and is that start's own, as [`admitted`] reads it against the start that
 /// [`Interrupted::read`] finds behind it. A reuse record that is refused, one of a start that stands behind no
@@ -1511,7 +1536,8 @@ fn changed(dir: &Path, base: &Base, last: u64) -> Result<bool, String> {
 /// and the session of its first reply.
 ///
 /// It returns `None` where the cycle's last start stands behind no interruption (no earlier accepted open, or
-/// one whose tenure ended in a clean stop), was given no instant, and no reuse record of the cycle names a hit
+/// one whose tenure ended in a clean stop), was given no instant, and the listing of the cycle's reuse records
+/// reads and no record of them names a hit
 /// with other bytes. Else it reads the records of every interrupted start of the cycle, the reuse record of
 /// every recovery of the cycle, the ledger and the standing check's report, rewrites the report
 /// `cell-check.<ordinal>` as [`ruled`] returns it, and returns the `RESULT` object and the `CLOCK` text to
@@ -1523,8 +1549,9 @@ fn changed(dir: &Path, base: &Base, last: u64) -> Result<bool, String> {
 /// that withholds a result and of each refusal below. A listing of the reuse records that fails is a refusal
 /// of the judgment. `judged` reads those records ahead of its `None` too: a last start that stands behind no
 /// interruption and was given no instant has no interrupted start for [`ruled`] to judge, so beside such a hit
-/// that absence is the refusal the failure stands ahead of. A listing that fails names no hit there, and the
-/// start keeps its `None`.
+/// that absence is the refusal the failure stands ahead of. A listing that fails is a refusal there as well:
+/// the start keeps its `None` only where the listing read and names no hit, and the listing's error is handed
+/// on, so a hit that a record behind a failed listing names is not passed through unread.
 ///
 /// A standing failure of rule 1 or of rule 2 of the judged start, as [`stood`] reads the printed `RESULT`,
 /// stands ahead of each refusal of the judgment behind the start's attribution: the refusal of an interrupted
@@ -1552,7 +1579,9 @@ fn changed(dir: &Path, base: &Base, last: u64) -> Result<bool, String> {
 /// the standing check adopts an owner, whose session is not compared); that the standing report cannot be read
 /// or is not the judged start's own, as [`reported`] reads it; and, where the standing verdict is no failure of
 /// rule 1 or of rule 2 and no reuse record of the cycle names a hit with other bytes, that the last start was
-/// given an instant and stands behind no interrupted start, or the refusal of a record or the ledger.
+/// given an instant and stands behind no interrupted start, or the refusal of a record or the ledger, the
+/// failed listing of the reuse records among them, also for a last start that stands behind no interrupted
+/// start.
 fn judged(
     exercise: &Exercise,
     read: u64,
@@ -1575,17 +1604,19 @@ fn judged(
     let interruptions = Interrupted::all(dir, base, (last, &opening));
     let met = changed(dir, base, last);
     let history = match interruptions {
-        Ok(interrupted) if interrupted.is_empty() => match Armed::read(dir, base, last) {
-            Ok(None) if met != Ok(true) => return Ok(None),
-            Ok(None) => Err(format!(
+        Ok(interrupted) if interrupted.is_empty() => match (Armed::read(dir, base, last), &met) {
+            (Ok(None), Ok(false)) => return Ok(None),
+            (Ok(None), Ok(true)) => Err(format!(
                 "start {last} stands behind no interrupted start, and the reuse record of a recovery of \
                  the cycle names a hit with other bytes"
             )),
-            Ok(Some(armed)) => Err(format!(
+            // The listing of the reuse records failed: a hit that one of them names is not read.
+            (Ok(None), Err(unlisted)) => Err(unlisted.clone()),
+            (Ok(Some(armed)), _) => Err(format!(
                 "start {last} was given {} and stands behind no interrupted start",
                 armed.instant.word()
             )),
-            Err(why) => Err(why),
+            (Err(why), _) => Err(why),
         },
         history => history,
     };
@@ -1674,7 +1705,8 @@ fn stood(result: &Value) -> Option<&'static str> {
 /// clean starts' and the judged start's. The cycle is no result
 /// where [`admitted`] refuses the reuse record, which then counts for no rule; where an interrupted start
 /// opened under the session of another interrupted start or of another start of `opens`, so that session's
-/// rows and its debt cannot be told apart between them; where
+/// rows and its debt cannot be told apart between them; where a ledger row stands under a session that no
+/// start of `opens` names, as [`unbound`] reads the rows, so no rule places the row; where
 /// `unreached` names a reason; where an interrupted session holds ledger rows and its owner left no record, so
 /// what that session owes is unknown; where an interrupted session's rows cannot be placed against its record's
 /// acknowledged acts; and where the count of filled keys among `missed` is another than the report's
@@ -1797,6 +1829,7 @@ pub(super) fn ruled(
         true => None,
         false => foreign
             .or(doubled)
+            .or_else(|| unbound(ledger, opens))
             .or_else(|| unreached(latest, reused, stream, ledger))
             .or(unrecorded)
             .or(short)
