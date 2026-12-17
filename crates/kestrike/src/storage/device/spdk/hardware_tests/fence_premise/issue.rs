@@ -73,6 +73,10 @@ fn view<'p>(side: &Side<'p>, number: u32) -> View<'p> {
 /// with its own row absent, waits the trial's seeded time from that Report, registers, and sends the fence: the
 /// Preempt-and-Abort of the holder's key, resolved from that Report and timed at its start and its end. Returns
 /// the gate value of the issuer's pair where the confirming Report shows it as the one holder.
+///
+/// A waiting Report that shows two holding pairs, or a count its entries do not bear, is a table no step of a
+/// trial leaves under a reservation one pair holds. The wait ends there: the Report is kept whole and the trial
+/// fails, whatever a later Report would show.
 fn preempt<D: Disk>(
     side: &mut Side<'_>,
     table: &mut CommandTable<'_, D>,
@@ -83,8 +87,15 @@ fn preempt<D: Disk>(
     let (deadline, mut waited) = (pace.now() + side.inputs.patience(), 0_u32);
     let seen = loop {
         let seen = side.steps.report(table)?;
-        if seen.holding(&bounds) == Holding::One(holder) && !seen.lists(own) {
-            break seen;
+        match seen.holding(&bounds) {
+            Holding::One(holding) if holding == holder && !seen.lists(own) => break seen,
+            contradiction @ (Holding::Several | Holding::Inconclusive) => {
+                trial.reports.push(("contradicts", pace.now(), seen));
+                return Err(format!(
+                    "a waiting Report shows a table no step leaves: {contradiction:?}"
+                ));
+            }
+            Holding::Nobody | Holding::One(_) => {}
         }
         waited += 1;
         if pace.now() > deadline {
@@ -168,16 +179,18 @@ pub(super) unsafe fn fence<'a, D: Disk>(
 }
 
 /// Opens `disk`'s medium with `fenced` and scans the trial's region through the window behind the trial's
-/// fence. A trial that holds no fence is faulted and not scanned.
+/// fence. A trial that holds no fence is faulted and not scanned, and a trial whose window left no saved last
+/// image is faulted behind its scans: its closing scan has nothing to compare with, so the side starts no
+/// further trial.
 ///
 /// # Safety
 ///
-/// `disk` holds no outstanding command, and where the trial's scans hold a failure the caller submits nothing
-/// more through `disk`. The caller keeps the two duties of the scans' reader for every driver, a simulated
-/// device's among them. On an unwind out of this call it aborts the process, or lets no call of the driver or of
-/// a simulated device's control run a command again before the arena is dropped. Behind a failed scan it ends
-/// `disk` through a proven stop before the arena unmaps, or, for a simulated device, makes no further call of
-/// the driver or of its control.
+/// `disk` holds no outstanding command, and where a read of the trial's scans failed, which their `halted`
+/// holds, the caller submits nothing more through `disk`. The caller keeps the two duties of the scans' reader
+/// for every driver, a simulated device's among them. On an unwind out of this call it aborts the process, or
+/// lets no call of the driver or of a simulated device's control run a command again before the arena is
+/// dropped. Behind a failed read it ends `disk` through a proven stop before the arena unmaps, or, for a
+/// simulated device, makes no further call of the driver or of its control.
 pub(super) unsafe fn watch<D: Disk>(
     side: &Side<'_>,
     disk: &mut D,
@@ -193,12 +206,18 @@ pub(super) unsafe fn watch<D: Disk>(
     disk.admit_medium(fenced);
     let (view, fence) = (view(side, trial.number), fence.start..fence.end);
     // SAFETY: the caller's contract is this function's.
-    trial.scans = Some(unsafe { Scans::watch(disk, arena, &view, fence) });
+    let scans = unsafe { Scans::watch(disk, arena, &view, fence) };
+    if let Some((_, Err(unsaved))) = &scans.last {
+        let fault = format!("the window's last image was not saved: {unsaved}");
+        trial.fault.get_or_insert(fault);
+    }
+    trial.scans = Some(scans);
 }
 
 /// A case's last act: one more scan of every trial's region against the trial's last image, each written into
-/// the record. No region is scanned once a scan of the case failed, since its driver then awaits its proven
-/// stop.
+/// the record. No region is scanned once a read of a scan of the case failed, since its driver then awaits its
+/// proven stop. A trial whose last image does not read back has its closing line with that failure and no scan,
+/// and the trials behind it are scanned: no read is outstanding at the driver.
 ///
 /// # Safety
 ///
@@ -209,14 +228,14 @@ pub(super) unsafe fn close<D: Disk>(
     arena: &BufferArena<TestPlatform>,
     trials: &[(u32, Scans)],
 ) {
-    if trials.iter().any(|(_, scans)| scans.failure.is_some()) {
+    if trials.iter().any(|(_, scans)| scans.halted) {
         return;
     }
     for (number, scans) in trials {
-        // SAFETY: the caller's contract is this function's, and no scan of the case has failed up to here.
+        // SAFETY: the caller's contract is this function's, and no read of a scan of the case has failed up to here.
         let closing = unsafe { scans.again(disk, arena, &view(side, *number)) };
         side.record.closing(*number, &closing);
-        if closing.failure.is_some() {
+        if closing.halted {
             return;
         }
     }

@@ -150,7 +150,7 @@ pub(super) fn issuer() {
     }
     // A last trial that took no scans left the reservation with the holder, whose table refuses the issuer's reads.
     if let (Release::Driver(disk), true) = (&mut held, holds) {
-        // SAFETY: as for the trials; `close` scans nothing once a scan of the case failed.
+        // SAFETY: as for the trials; `close` scans nothing once a read of a scan of the case failed.
         unsafe { close(&mut side, disk, &arena, &watched) };
     }
     let clean = side.end();

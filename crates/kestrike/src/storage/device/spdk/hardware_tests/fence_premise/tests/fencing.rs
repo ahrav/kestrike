@@ -28,7 +28,7 @@ fn fenced(
     issuer: Reserving,
     number: u32,
 ) -> (Option<Reserving>, Trial) {
-    // SAFETY: the double holds no command at its start, and no case submits through it behind a failed scan. The simulated device writes a read's memory only inside a call of the double or of the rig's controls, and behind the drop of the rig's arenas, on an unwind too, nothing calls either: a case's doubles and the rig's controls are dropped with no call.
+    // SAFETY: the double holds no command at its start, and no case submits through it behind a scan's failed read. The simulated device writes a read's memory only inside a call of the double or of the rig's controls, and behind the drop of the rig's arenas, on an unwind too, nothing calls either: a case's doubles and the rig's controls are dropped with no call.
     let (released, trial) = unsafe { fence(issuing, issuer, &rig.arenas[1], number, pair(1)) };
     let driver = match released {
         Release::Driver(disk) => Some(disk),
@@ -40,7 +40,7 @@ fn fenced(
 /// The closing scan of trial `number` through the issuer's double, against the trial's `scans`, written into
 /// the issuer's record.
 fn closed(rig: &Rig, issuing: &mut Side<'_>, disk: &mut Reserving, (number, scans): (u32, Scans)) {
-    // SAFETY: as for `fenced`; `close` scans nothing once a scan failed.
+    // SAFETY: as for `fenced`; `close` scans nothing once a read of a scan failed.
     unsafe { close(issuing, disk, &rig.arenas[1], &[(number, scans)]) };
 }
 
@@ -215,14 +215,18 @@ fn a_trial_whose_every_completion_came_ahead_of_the_fence_reads_apart() {
     assert_eq!(words, [Word::Apart, Word::Counted]);
 }
 
-/// What the issuer's trial 0 left over a table in which the holder holds: the trial, whether its table ended
-/// idle, whether its side ended at status 0, what it said, and its record's lines.
+/// What the issuer's trial 0 left over a table in which the holder holds: the trial, the commands its table
+/// still owned where the table was not released idle, whether its side ended at status 0, what it said, its
+/// record's lines, the clock at the trial's end, and the reservation commands the two hosts sent.
 struct Issued {
     trial: Trial,
-    idle: bool,
+    /// `None` for a driver that an idle table released.
+    owned: Option<u32>,
     clean: bool,
     said: String,
     record: Vec<serde_json::Value>,
+    at: u64,
+    commands: usize,
 }
 
 /// The issuer's trial over a table in which the holder holds, after `script` set the rig's faults.
@@ -232,15 +236,24 @@ fn issued_after(plan: (u64, u64), script: impl FnOnce(&Rig)) -> Issued {
     let mut table = rig.table(holder, 1);
     take(&mut holding, &mut table, &mut Trial::new(0, 0), pair(2)).unwrap();
     script(&rig);
-    let (driver, trial) = fenced(&rig, &mut issuing, issuer, 0);
+    // SAFETY: as for `fenced`.
+    let (released, trial) = unsafe { fence(&mut issuing, issuer, &rig.arenas[1], 0, pair(1)) };
+    let owned = match released {
+        Release::Driver(_) => None,
+        Release::Outstanding(table) => Some(table.report().pending),
+        Release::Unconnected => panic!("a trial gives back its driver or its table"),
+    };
+    let at = rig.pace.now();
     issuing.record.trial(&trial);
     let clean = issuing.end();
     Issued {
         trial,
-        idle: driver.is_some(),
+        owned,
         clean,
         said: rig.said(),
         record: rig.record("issuer").1,
+        at,
+        commands: rig.registry.borrow().log.len(),
     }
 }
 
@@ -264,7 +277,7 @@ fn a_preempt_that_fails_or_never_completes_reads_failure() {
         (last, failed.trial.scans.is_none()),
         (Some("holder-holds"), true)
     );
-    assert!(failed.idle, "a failed preempt leaves the table idle");
+    assert_eq!(failed.owned, None, "a failed preempt leaves the table idle");
     assert!(
         !failed.clean,
         "a failure ends the side at a status other than 0"
@@ -285,9 +298,10 @@ fn a_preempt_that_fails_or_never_completes_reads_failure() {
         (late.trial.word(), late.trial.scans.is_none()),
         (Word::Failure, true)
     );
-    assert!(
-        !late.idle && !late.clean,
-        "the table still owns the preempt"
+    assert_eq!(
+        (late.owned, late.clean),
+        (Some(1), false),
+        "the issuer's table, not released, still owns the preempt"
     );
 }
 
@@ -622,5 +636,344 @@ fn a_write_that_lands_behind_the_window_is_found_by_the_closing_scan() {
     );
     assert!(
         said.contains("\nRESULT other-keys counted=0 apart=0 landing=1 failure=0 record-sha256=")
+    );
+}
+
+/// A waiting Report that shows two holding pairs ends the issuer's wait: the trial reads `failure` with that
+/// Report kept whole as its last, and the issuer sends neither its Register nor its fence. The holder's four
+/// commands and the issuer's one Report are every command the two hosts sent.
+#[test]
+fn a_waiting_report_with_two_holders_fails_the_trial_and_is_kept_whole() {
+    let second = Registrant {
+        cntlid: 9,
+        pair: crate::storage::gate_fixture::foreign(),
+        holder: true,
+    };
+    let issued = issued_after(PLAN, |rig| rig.registry.borrow_mut().entries.push(second));
+    let trial = &issued.trial;
+    assert_eq!(
+        trial.fault.as_deref(),
+        Some("a waiting Report shows a table no step leaves: Several")
+    );
+    let (step, _, shown) = trial.reports.last().expect("the Report is kept");
+    assert_eq!((*step, trial.reports.len()), ("contradicts", 1));
+    assert_eq!(shown.holding(&issued_bounds()), Holding::Several);
+    assert!(trial.fence.is_none() && trial.scans.is_none());
+    assert_eq!((trial.word(), issued.owned), (Word::Failure, None));
+    assert_eq!((issued.commands, issued.clean), (5, false));
+    let kept = &issued.record[1]["reports"][0];
+    assert_eq!(kept["step"], json!("contradicts"));
+    let holders = |row: &serde_json::Value| row["holder"] == json!(true);
+    let rows = kept["registrants"].as_array().expect("the registrants");
+    assert_eq!(
+        (rows.len(), rows.iter().filter(|row| holders(row)).count()),
+        (2, 2)
+    );
+}
+
+/// The bounds the issuer's side reads its Reports under.
+fn issued_bounds() -> crate::failover::bounds::Bounds {
+    crate::storage::gate_fixture::bounds_of(super::super::session::limits())
+}
+
+/// A scan that ends inside a slot waits for the first slot that has not passed, and a wake that came late
+/// starts its scan on the newest slot due at the wake, with every slot between recorded as missed. The clock
+/// steps one millisecond and a slot is 300 microseconds, so each wait for a slot's start overshoots it: the
+/// second and the third scan each start three slots late and are credited to none of the slots they passed.
+#[test]
+fn a_late_wake_starts_its_scan_on_the_slot_it_woke_in() {
+    let (window, interval) = (6 * MS, 300_000);
+    let issued = issued_after((window, interval), |_| {});
+    let trial = &issued.trial;
+    let (fence, scans) = (trial.fence.as_ref().unwrap(), trial.scans.as_ref().unwrap());
+    let behind = |at: u64| at - fence.end;
+    let spans: Vec<(u64, u64, u64)> = scans
+        .scans
+        .iter()
+        .map(|scan| (scan.slot.unwrap(), behind(scan.start), behind(scan.end)))
+        .collect();
+    // The first scan starts at the fence's end, on slot 0, and ends at 2.0 ms, inside slot 6. Slot 7 starts at
+    // 2.1 ms and the clock's next step is 3.0 ms, slot 10's first instant, where the second scan starts. It ends
+    // at 5.0 ms, inside slot 16; slot 17 starts at 5.1 ms, and the next step is 6.0 ms, slot 20's first instant
+    // and the window's end.
+    assert_eq!(
+        spans,
+        [(0, 0, 2 * MS), (10, 3 * MS, 5 * MS), (20, 6 * MS, 8 * MS)]
+    );
+    for (slot, start, _) in &spans {
+        let slots = slot * interval..(slot + 1) * interval;
+        assert!(
+            slots.contains(start),
+            "a scan starts inside its slot: {spans:?}"
+        );
+    }
+    let missed: Vec<u64> = (0..=20)
+        .filter(|slot| ![0, 10, 20].contains(slot))
+        .collect();
+    assert_eq!(scans.missed, missed);
+    assert_eq!((trial.word(), issued.clean), (Word::Counted, true));
+}
+
+/// The watch lasts to the window's end where the interval does not divide the window: the last slot of a window
+/// of 14 ms on an interval of 5 ms starts at 10 ms and its scan ends at 12 ms, and the trial ends at 14 ms, so a
+/// case's closing scan comes no sooner than the window's end.
+#[test]
+fn the_watch_lasts_to_the_windows_end_behind_its_last_slot() {
+    let issued = issued_after((14 * MS, 5 * MS), |_| {});
+    let trial = &issued.trial;
+    let (fence, scans) = (trial.fence.as_ref().unwrap(), trial.scans.as_ref().unwrap());
+    let slots: Vec<Option<u64>> = scans.scans.iter().map(|scan| scan.slot).collect();
+    assert_eq!(
+        (slots, scans.missed.len()),
+        (vec![Some(0), Some(1), Some(2)], 0)
+    );
+    assert_eq!(scans.scans[2].end, fence.end + 12 * MS);
+    assert_eq!(issued.at, fence.end + 14 * MS);
+    assert_eq!(trial.word(), Word::Counted);
+}
+
+/// The holder's take of trial 0 and the issuer's counted trial 0 over it: the rig, both sides, the holder's
+/// table, the issuer's double and the trial, its line written.
+fn counted(rig: &Rig, [holder, issuer]: [Reserving; 2]) -> Counted<'_> {
+    let (mut holding, mut issuing) = (rig.side(1, 7, PLAN), rig.side(2, 7, PLAN));
+    let mut table = rig.table(holder, 1);
+    take(&mut holding, &mut table, &mut Trial::new(0, 0), pair(2)).unwrap();
+    let (driver, trial) = fenced(rig, &mut issuing, issuer, 0);
+    assert_eq!(issuing.record.trial(&trial), Word::Counted);
+    let disk = driver.expect("the issuer's idle table released its driver");
+    (holding, issuing, table, disk, trial)
+}
+
+type Counted<'r> = (
+    Side<'r>,
+    Side<'r>,
+    crate::storage::CommandTable<'r, Reserving>,
+    Reserving,
+    Trial,
+);
+
+/// The file of the image the window of `scans` left as its last.
+fn last_image(scans: &Scans) -> std::path::PathBuf {
+    let (_, saved) = scans.last.as_ref().expect("the window's last scan");
+    saved.clone().expect("the last image was saved")
+}
+
+/// A last image whose file changed is no baseline: the closing scan takes the file only where its SHA-256 is its
+/// scan's, so a byte that changed in the file, with the region as it was, reads as a closing failure and never
+/// as a landing.
+#[test]
+fn a_last_image_that_changed_in_its_file_is_a_closing_failure_and_no_landing() {
+    let (rig, doubles) = Rig::new();
+    let (_holding, mut issuing, _table, mut disk, mut trial) = counted(&rig, doubles);
+    let scans = trial.scans.take().unwrap();
+    let file = last_image(&scans);
+    let mut image = std::fs::read(&file).unwrap();
+    image[BLOCK] ^= 1;
+    std::fs::write(&file, &image).unwrap();
+    closed(&rig, &mut issuing, &mut disk, (0, scans));
+    assert!(!issuing.end(), "a closing failure ends the side unclean");
+    let (text, lines) = rig.record("issuer");
+    let [_, _, closing, end] = lines.as_slice() else {
+        panic!("a header, a trial, a closing scan and an end: {text}");
+    };
+    let read = "the trial's last image does not read back: its SHA-256 is not its scan's";
+    let found = &closing["scans"];
+    assert_eq!(
+        (&closing["word"], &found["failure"], &found["landing"]),
+        (&json!("failure"), &json!(read), &json!(null))
+    );
+    assert_eq!(end["end"]["closing_scans"], json!(0));
+    assert!(!rig.said().contains("LANDING"), "{}", rig.said());
+}
+
+/// A trial whose last image does not read back has its closing line with that failure and no scan, and the trial
+/// behind it still has its closing scan, since no read is outstanding at the driver: trial 0 turns to `failure`,
+/// trial 1 stays `counted`, and the end line counts the one closing scan taken.
+#[test]
+fn a_last_image_that_does_not_read_back_leaves_the_later_trials_their_closing_scans() {
+    let (rig, doubles) = Rig::new();
+    let (mut holding, mut issuing, mut table, disk, mut first) = counted(&rig, doubles);
+    let mut second = Trial::new(1, holding.inputs.region_of(1));
+    take(&mut holding, &mut table, &mut second, pair(2)).unwrap();
+    let (driver, mut second) = fenced(&rig, &mut issuing, disk, 1);
+    assert_eq!(issuing.record.trial(&second), Word::Counted);
+    let mut disk = driver.expect("the issuer's idle table released its driver");
+    let scans = [first.scans.take().unwrap(), second.scans.take().unwrap()];
+    std::fs::remove_file(last_image(&scans[0])).unwrap();
+    let [first, second] = scans;
+    // SAFETY: as for `fenced`.
+    unsafe {
+        close(
+            &mut issuing,
+            &mut disk,
+            &rig.arenas[1],
+            &[(0, first), (1, second)],
+        )
+    };
+    assert!(!issuing.end(), "a closing failure ends the side unclean");
+    let (text, lines) = rig.record("issuer");
+    let [_, _, _, unread, taken, end] = lines.as_slice() else {
+        panic!("a header, two trials, two closing lines and an end: {text}");
+    };
+    let read = "the trial's last image does not read back: NotFound";
+    assert_eq!(
+        (
+            &unread["closing_scan"],
+            &unread["word"],
+            &unread["scans"]["failure"]
+        ),
+        (&json!(0), &json!("failure"), &json!(read))
+    );
+    let rows = taken["scans"]["rows"].as_array().map(Vec::len);
+    assert_eq!(
+        (&taken["closing_scan"], &taken["word"], rows),
+        (&json!(1), &json!("counted"), Some(1))
+    );
+    assert_eq!(end["end"]["closing_scans"], json!(1));
+    assert_eq!(
+        end["counts"],
+        json!(["counted=1", "apart=0", "landing=0", "failure=1"])
+    );
+}
+
+/// An image is saved only as a new file. A symbolic link that stands at the name of the window's last image is
+/// left as it is, nothing is written through it, and the image is unsaved. The trial then fails at once, since
+/// its closing scan would have nothing to compare with, and its line holds why the image is unsaved.
+#[test]
+fn an_image_is_saved_only_as_a_new_file_and_an_unsaved_last_image_fails_its_trial() {
+    let (rig, [holder, issuer]) = Rig::new();
+    let (mut holding, mut issuing) = (rig.side(1, 7, PLAN), rig.side(2, 7, PLAN));
+    let mut table = rig.table(holder, 1);
+    take(&mut holding, &mut table, &mut Trial::new(0, 0), pair(2)).unwrap();
+    let name = format!(
+        "fence-premise.issuer.{:016x}.trial-0.last.image",
+        issuing.nonce
+    );
+    let (image, elsewhere) = (rig.dir.join(name), rig.dir.join("elsewhere"));
+    std::os::unix::fs::symlink(&elsewhere, &image).unwrap();
+    let (_, trial) = fenced(&rig, &mut issuing, issuer, 0);
+    assert!(!elsewhere.exists(), "no save writes through a link");
+    assert!(image.is_symlink(), "the entry stands as it was");
+    let scans = trial.scans.as_ref().unwrap();
+    let unsaved = scans.last.as_ref().map(|(_, saved)| saved.clone());
+    assert_eq!(unsaved, Some(Err("AlreadyExists".to_owned())));
+    assert_eq!(
+        trial.fault.as_deref(),
+        Some("the window's last image was not saved: AlreadyExists")
+    );
+    assert_eq!(issuing.record.trial(&trial), Word::Failure);
+    assert!(!issuing.end(), "a failure ends the side unclean");
+    let line = &rig.record("issuer").1[1];
+    assert_eq!(
+        (&line["word"], &line["scans"]["last_image"]["unsaved"]),
+        (&json!("failure"), &json!("AlreadyExists"))
+    );
+    assert_eq!(line["scans"]["failure"], json!(null), "no scan failed");
+}
+
+/// A closing landing behind a landing on the window's last scan saves no image twice. The first of the holder's
+/// two kept writes lands between the window's last two scans, so the window's landing saves the last scan's
+/// image under its slot's name; the second lands behind the window. The closing landing then cites, as its
+/// earlier side, the file that already holds the trial's last image, and the slot's file stands as it was saved.
+#[test]
+fn a_closing_landing_cites_the_saved_last_image_and_saves_no_image_twice() {
+    let (rig, [holder, issuer]) = Rig::new();
+    let (mut holding, mut issuing) = (rig.side(1, 5, PLAN), rig.side(2, 5, PLAN));
+    let mut table = rig.table(holder, 2);
+    let (_, _, tokens) = kept(&rig, &mut holding, &mut table, (0, 2));
+    let (registry, device) = (Rc::clone(&rig.registry), rig.pace.devices[0].clone());
+    let (lands, mut fenced_at) = (tokens[0], None);
+    *rig.pace.script.borrow_mut() = Box::new(move |now| {
+        let holds = |row: &Registrant| row.holder && row.pair == pair(2);
+        if registry.borrow().entries.iter().any(holds)
+            && now >= *fenced_at.get_or_insert(now) + 38 * MS
+        {
+            device.release(lands);
+        }
+    });
+    let (driver, mut trial) = fenced(&rig, &mut issuing, issuer, 0);
+    let mut disk = driver.expect("the issuer's idle table released its driver");
+    assert_eq!(issuing.record.trial(&trial), Word::Landing);
+    let scans = trial.scans.take().unwrap();
+    let landing = scans.landing.clone().expect("the window's landing");
+    let [_, (later, slot_file)] = &landing.scans;
+    let slot_file = slot_file.clone().expect("the later image was saved");
+    assert_eq!((later.slot, scans.scans.last()), (Some(8), Some(later)));
+    let last = last_image(&scans);
+    rig.pace.devices[0].release(tokens[1]);
+    rig.pace.turn();
+    closed(&rig, &mut issuing, &mut disk, (0, scans));
+    assert!(!issuing.end(), "a landing ends the side unclean");
+    let (text, lines) = rig.record("issuer");
+    let [_, _, closing, _] = lines.as_slice() else {
+        panic!("a header, a trial, a closing scan and an end: {text}");
+    };
+    let sides = &closing["scans"]["landing"]["scans"];
+    let file = |side: usize| sides[side]["file"]["image"].as_str().map(str::to_owned);
+    assert_eq!(file(0).as_deref(), last.to_str(), "{sides}");
+    let closing_file = file(1).expect("the closing image was saved");
+    assert!(closing_file.ends_with(".trial-0.closing.image"), "{sides}");
+    // The slot's file, saved once by the window's landing, still holds the image of its scan.
+    let held = Sha256::digest(std::fs::read(&slot_file).unwrap());
+    assert_eq!((held[..] == later.digest, slot_file != last), (true, true));
+}
+
+/// An image's path that is no UTF-8 is written into the record's line with those bytes replaced: the line is
+/// built whatever the record directory's name holds.
+#[test]
+fn an_image_path_that_is_no_utf8_is_written_into_the_line() {
+    use std::os::unix::ffi::OsStrExt;
+    let path = std::ffi::OsStr::from_bytes(b"/records\xff/trial-0.last.image");
+    let scan = Scan {
+        slot: Some(0),
+        start: 0,
+        end: MS,
+        digest: [0; 32],
+    };
+    let mut scans = Scans::default();
+    let _ = scans.last.insert((scan, Ok(path.into())));
+    assert_eq!(
+        scans.json()["last_image"]["image"],
+        json!("/records\u{fffd}/trial-0.last.image")
+    );
+}
+
+/// A landing names the block that differs and not its unit's first: one stamped block, planted in the third
+/// block of the region's second unit between two scans, reads as a landing on that block with the planted stamp.
+/// Trial 0's region starts at the volume's block 4, so the block is the volume's block 10.
+#[test]
+fn a_landing_inside_a_unit_names_its_own_block_and_its_stamp() {
+    let planted = Stamp {
+        form: Form::OtherKeys,
+        nonce: 0x5eed,
+        trial: 0,
+        sequence: 77,
+        block: 10,
+    };
+    let issued = issued_after(PLAN, |rig| {
+        let (registry, device) = (Rc::clone(&rig.registry), rig.pace.devices[0].clone());
+        let mut fenced_at = None;
+        *rig.pace.script.borrow_mut() = Box::new(move |now| {
+            let holds = |row: &Registrant| row.holder && row.pair == pair(2);
+            if registry.borrow().entries.iter().any(holds)
+                && now == *fenced_at.get_or_insert(now) + 12 * MS
+            {
+                let mut block = vec![0; BLOCK];
+                planted.fill(&mut block);
+                device.write_device(10 * BLOCK, &block);
+            }
+        });
+    });
+    let scans = issued.trial.scans.as_ref().unwrap();
+    let landing = scans.landing.as_ref().expect("a landing");
+    assert_eq!((landing.block, landing.stamp), (10, Some(planted)));
+    assert_eq!(issued.trial.word(), Word::Landing);
+    let line =
+        "\nLANDING other-keys 0 block=10 stamp=other-keys/0x0000000000005eed/0/77/10 scans=scan-";
+    assert!(issued.said.contains(line), "{}", issued.said);
+    let recorded = &issued.record[1]["scans"]["landing"];
+    assert_eq!(
+        (&recorded["block"], &recorded["stamp"]["sequence"]),
+        (&json!(10), &json!(77))
     );
 }

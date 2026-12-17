@@ -31,12 +31,15 @@
 //! by its name.
 //!
 //! A side says `READY <form> <trial>` behind its first completed write, `TRIAL <form> <trial> <word>` with its
-//! counts at each trial's end, `LANDING` with the block, its stamp and both scans, and a closing `RESULT` with the
-//! four words' counts and the record's SHA-256. A side's word speaks for what that side recorded, the holder's for
+//! counts at each trial's end, a `LANDING` line for each landing, and a closing `RESULT` with the four words'
+//! counts and the record's SHA-256. A fencing side's `LANDING` holds the block, its stamp and both scans, each
+//! with its times and its image's file; a writer's holds the block and the sequence number of a write the device
+//! served behind the first refused completion. A side's word speaks for what that side recorded, the holder's for
 //! its writes and the issuer's for its fence and its scans: the cell joins the two sides' lines by trial. A side
 //! ends at status 0 only with no landing and no failure; at the first of either it starts no further trial. No
 //! case sends a clear, removes a file, joins two hosts' lines or compares their clocks, and a run leaves the
-//! volume reserved by its last holder.
+//! volume reserved by its last holder: behind a run the cell releases both bindings, clears the reservation
+//! through the kernel's driver and reads both hosts' Reports with no registrant.
 //!
 //! The issuer starts first: it waits the window and a minute for the holder's pair to hold. The holder writes,
 //! and keeps every write's row in memory, until the fence meets it, the window and a minute pass, or its budget
@@ -45,8 +48,11 @@
 //! A line that the record's file or the side's output refuses ends the side at a status other than 0 behind its
 //! proven stop, with no line behind the refused one. The issuer takes its closing scans only while it holds the
 //! reservation, behind a last trial that took its scans, and the restart's form only through a successor's
-//! driver; a record's end line counts the closing scans its side took. The record's header states what a run
-//! does not show; `session` holds those limits in words.
+//! driver; a record's end line counts the closing scans its side took. A closing scan compares the region with
+//! the trial's last image as its file holds it, and takes the file only where its SHA-256 is the last scan's:
+//! the record directory is the side's own, and an image that changed in it during a run reads as a closing
+//! failure and never as a landing. The record's header states what a run does not show; `session` holds those
+//! limits in words.
 
 mod cases;
 mod issue;

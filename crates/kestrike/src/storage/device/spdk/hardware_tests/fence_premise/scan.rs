@@ -46,7 +46,8 @@ pub(super) type Saved = Result<PathBuf, String>;
 
 fn saved(image: &Saved) -> Value {
     match image {
-        Ok(path) => json!({"image": path}),
+        // A path that is no UTF-8 is written with those bytes replaced, so the line is built whatever the record directory's name holds.
+        Ok(path) => json!({"image": path.to_string_lossy()}),
         Err(why) => json!({"unsaved": why}),
     }
 }
@@ -105,14 +106,18 @@ impl Landing {
 pub(super) struct Images(pub(super) PathBuf);
 
 impl Images {
-    /// Saves `image` as the file of trial `trial` named `name`, synced with its directory entry. A landing is
+    /// Saves `image` as the new file of trial `trial` named `name`, readable by its owner alone and synced with
+    /// its directory entry. An entry that already stands at the name, a symbolic link among them, is left as it
+    /// is and the image is unsaved: no save writes through an entry or over an image a line cites. A landing is
     /// recorded with or without its images.
     fn save(&self, trial: u32, name: &str, image: &[Vec<u8>]) -> Saved {
+        use std::os::unix::fs::OpenOptionsExt;
         let mut path = self.0.clone().into_os_string();
         path.push(format!(".trial-{trial}.{name}.image"));
         let path = PathBuf::from(path);
         let write = |path: &Path| {
-            let mut file = std::fs::File::create(path)?;
+            let mut new = std::fs::OpenOptions::new();
+            let mut file = new.write(true).create_new(true).mode(0o600).open(path)?;
             for unit in image {
                 std::io::Write::write_all(&mut file, unit)?;
             }
@@ -126,6 +131,14 @@ impl Images {
     }
 }
 
+/// A scan with its image, and the file that already holds that image where one does.
+#[derive(Debug)]
+struct Imaged {
+    scan: Scan,
+    image: Vec<Vec<u8>>,
+    file: Option<PathBuf>,
+}
+
 /// What the scans of one trial's region showed.
 #[derive(Debug, Default)]
 pub(super) struct Scans {
@@ -135,10 +148,12 @@ pub(super) struct Scans {
     /// The nanoseconds from the fence's start to the first scan's end, which no scan covers.
     pub(super) blind: Option<u64>,
     pub(super) landing: Option<Landing>,
-    /// Why a scan gave no image; no further scan follows it.
+    /// Why a scan gave no image; no further scan of these scans follows it.
     pub(super) failure: Option<String>,
+    /// Whether the failure is a read's: the driver may then hold that read, and takes no further command.
+    pub(super) halted: bool,
     /// The newest scan with its image, while the trial's window runs.
-    newest: Option<(Scan, Vec<Vec<u8>>)>,
+    newest: Option<Imaged>,
     /// The trial's last scan and its image's file, once the window ended.
     pub(super) last: Option<(Scan, Saved)>,
 }
@@ -157,16 +172,16 @@ pub(super) struct View<'v> {
 
 impl Scans {
     /// One scan: reads the region whole, records the scan, and compares its image with the scan before it for the
-    /// trial's first landing. Returns whether the read gave an image.
+    /// trial's first landing. Returns whether the read gave an image; a read that gave none halts the scans.
     ///
     /// # Safety
     ///
-    /// `disk` holds no outstanding command, and once a scan failed the caller submits nothing more through
-    /// `disk`. The caller keeps the two duties of [`read_units`] for every driver, a simulated device's among
-    /// them. On an unwind out of this call it aborts the process, or lets no call of the driver or of a simulated
-    /// device's control run a command again before the arena is dropped. Behind a failed scan it ends `disk`
-    /// through a proven stop before the arena unmaps, or, for a simulated device, makes no further call of the
-    /// driver or of its control.
+    /// `disk` holds no outstanding command, and once a read of a scan failed, which `halted` holds, the caller
+    /// submits nothing more through `disk`. The caller keeps the two duties of [`read_units`] for every driver, a
+    /// simulated device's among them. On an unwind out of this call it aborts the process, or lets no call of the
+    /// driver or of a simulated device's control run a command again before the arena is dropped. Behind a failed
+    /// read it ends `disk` through a proven stop before the arena unmaps, or, for a simulated device, makes no
+    /// further call of the driver or of its control.
     ///
     /// # Panics
     ///
@@ -191,47 +206,57 @@ impl Scans {
             Ok(image) => image,
             Err(failure) => {
                 self.failure = Some(format!("a scan failed: {failure:?}"));
+                self.halted = true;
                 return false;
             }
         };
+        // The scan ends where its read returned: the time the digest takes is no part of it.
+        let end = view.pace.now();
         let mut digest = Sha256::new();
         image.iter().for_each(|unit| digest.update(unit));
         let scan = Scan {
             slot,
             start,
-            end: view.pace.now(),
+            end,
             digest: digest.finalize().into(),
         };
-        if let Some((earlier, before)) = &self.newest
+        if let Some(earlier) = &self.newest
             && self.landing.is_none()
-            && let Some(unit) = first_difference(before, &image)
+            && let Some(unit) = first_difference(&earlier.image, &image)
         {
-            let differs = before[unit].iter().zip(&image[unit]);
+            let differs = earlier.image[unit].iter().zip(&image[unit]);
             let at = differs
                 .take_while(|(before, after)| before == after)
                 .count();
             let save = |scan: &Scan, image| view.images.save(view.trial, &scan.name(), image);
+            // An image is saved once: the earlier side of a closing scan is the file that already holds it.
+            let before = earlier.file.clone();
+            let before = before.map_or_else(|| save(&earlier.scan, &earlier.image), Ok);
             self.landing = Some(Landing {
                 block: (region + unit as u64 * u64::from(UNIT) + at as u64) / BLOCK as u64,
                 stamp: Stamp::at(&image[unit], at),
-                scans: [
-                    (*earlier, save(earlier, before)),
-                    (scan, save(&scan, &image)),
-                ],
+                scans: [(earlier.scan, before), (scan, save(&scan, &image))],
             });
         }
         self.scans.push(scan);
-        self.newest = Some((scan, image));
+        self.newest = Some(Imaged {
+            scan,
+            image,
+            file: None,
+        });
         true
     }
 
     /// Watches the region through the view's window behind a fence that started at `fence.start` and ended at
-    /// `fence.end`. The first scan starts at once, on the newest slot that is due; each later scan waits for the
-    /// first slot that has not passed. The window's last image is then saved as a file of its own.
+    /// `fence.end`. The first scan starts at once, on the newest slot that is due. Each later scan waits for the
+    /// first slot that has not passed and starts on the newest slot that is due at its wake, so a wake that came
+    /// late credits no slot that passed. The watch lasts to the window's end, which lies behind the last slot
+    /// where the interval does not divide the window, and the window's last image is then saved as a file of its
+    /// own.
     ///
     /// # Safety
     ///
-    /// As for [`scan`](Self::scan), with a returned `failure` as the failed scan.
+    /// As for [`scan`](Self::scan), with a returned `halted` as the failed read.
     pub(super) unsafe fn watch<D: Disk>(
         disk: &mut D,
         arena: &BufferArena<TestPlatform>,
@@ -244,17 +269,21 @@ impl Scans {
         scans.missed.extend(0..slot.min(last + 1));
         // SAFETY: the caller's contract is this function's, and the loop ends at the first failed scan.
         while slot <= last && unsafe { scans.scan(disk, arena, view, Some(slot)) } {
-            let next = behind().div_ceil(view.interval).max(slot + 1);
-            scans.missed.extend(slot + 1..next.min(last + 1));
+            let mut next = behind().div_ceil(view.interval).max(slot + 1);
             if next <= last {
                 view.pace.until(fence.end + next * view.interval);
+                next = next.max(behind() / view.interval);
             }
+            scans.missed.extend(slot + 1..next.min(last + 1));
             slot = next;
+        }
+        if !scans.halted {
+            view.pace.until(fence.end + view.window);
         }
         let first = scans.scans.first();
         scans.blind = first.map(|scan| scan.end.saturating_sub(fence.start));
         match scans.newest.take() {
-            Some((scan, image)) => {
+            Some(Imaged { scan, image, .. }) => {
                 scans.last = Some((scan, view.images.save(view.trial, "last", &image)));
             }
             None if scans.failure.is_none() => {
@@ -266,12 +295,14 @@ impl Scans {
     }
 
     /// The case's last act on this trial: one more scan of the region against the trial's last image, read back
-    /// from its file. Returns what that closing scan showed, as scans of its own: the one scan, a landing where
-    /// the region differs from the last image, or why the scan gave no image.
+    /// from its file. The file is taken only where it is a regular file of the region's length whose SHA-256 is
+    /// its scan's: bytes that changed in the file are no image of the region, and a difference from them is no
+    /// landing. Returns what that closing scan showed, as scans of its own: the one scan, a landing where the
+    /// region differs from the last image, or why the scan gave no image.
     ///
     /// # Safety
     ///
-    /// As for [`scan`](Self::scan), with the returned `failure` as the failed scan; no scan of `self` failed.
+    /// As for [`scan`](Self::scan), with the returned `halted` as the failed read; no read of `self` failed.
     pub(super) unsafe fn again<D: Disk>(
         &self,
         disk: &mut D,
@@ -281,15 +312,27 @@ impl Scans {
         let mut closing = Self::default();
         let last = self.last.clone().ok_or("the window left none".to_owned());
         let read = last.and_then(|(scan, image)| {
-            let bytes = std::fs::read(image?).map_err(|error| format!("{:?}", error.kind()))?;
-            let whole = bytes.len() as u64 == view.region_bytes;
-            let read = whole.then_some((scan, bytes));
-            read.ok_or("its length is not the region's".to_owned())
+            let file = image?;
+            let whole = |file: &std::fs::Metadata| file.len() == view.region_bytes;
+            let read = crate::bind::Mappings::read_bytes(&file, view.region_bytes, whole);
+            let image = read.map_err(|error| match error.kind() {
+                std::io::ErrorKind::InvalidData => {
+                    "it is no regular file of the region's length".to_owned()
+                }
+                kind => format!("{kind:?}"),
+            })?;
+            let same = Sha256::digest(&image)[..] == scan.digest;
+            let read = same.then_some((scan, image, file));
+            read.ok_or("its SHA-256 is not its scan's".to_owned())
         });
         match read {
-            Ok((scan, bytes)) => {
+            Ok((scan, bytes, file)) => {
                 let units = bytes.chunks(UNIT as usize).map(<[u8]>::to_vec);
-                closing.newest = Some((scan, units.collect()));
+                closing.newest = Some(Imaged {
+                    scan,
+                    image: units.collect(),
+                    file: Some(file),
+                });
                 // SAFETY: the caller's contract is this function's.
                 unsafe { closing.scan(disk, arena, view, None) };
                 closing.newest = None;
