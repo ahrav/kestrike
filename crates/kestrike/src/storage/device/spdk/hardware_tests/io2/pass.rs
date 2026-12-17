@@ -91,10 +91,8 @@ pub(super) struct Pass<'s> {
     ended_early: Option<Cut>,
     /// A step over another volume than the pass's cut the pass short of its end: each later step over the pass's own volume takes the way of [`cut_short`](Self::cut_short).
     cut: bool,
-    /// The reading a span counts from behind the pass's start: the reading the start was handed, moved up to the clock's first reading behind the start's return where [`live`](Self::live) took one.
+    /// The reading a span counts from behind the pass's start: the later of the reading the start was handed and the clock's first reading behind the storage's start, which [`start`](Self::start) takes itself. It stands past every reading where the clock gave none there, so such a pass counts nothing.
     started_us: Option<u64>,
-    /// Whether a span read has counted time behind the pass's start: [`live`](Self::live) takes a reading only ahead of the first such read.
-    counted: bool,
     span: Option<Span>,
 }
 
@@ -158,13 +156,18 @@ impl<'s> Pass<'s> {
             ended_early: None,
             cut: false,
             started_us: None,
-            counted: false,
             span: None,
         })
     }
 
-    /// Starts the pass at the reading `now_us`, once: it credits the policy a byte count that passes its byte trigger whatever the load wrote, so the pass is due at this reading. A pass that has started is not started again, and an idle pass that a step over another volume cut is not started. A span counts nothing ahead of this reading, since an idle pass is not in flight: the start moves the last read of a span that stands open up to `now_us`, and the pass keeps the reading for each span opened behind it.
-    pub(crate) fn start(&mut self, now_us: u64) -> Result<(), Cut> {
+    /// Starts the pass at the reading `now_us`, once, and takes the clock's first reading behind the storage's start from `behind`. It credits the policy a byte count that passes its byte trigger whatever the load wrote, so the pass is due at `now_us`, the reading the storage's start is handed. A pass that has started is not started again, and an idle pass that a step over another volume cut is not started: neither reads the clock.
+    ///
+    /// `behind` is called once, directly behind the storage's start, and at no other place, so a pass has exactly one such reading: no caller can leave it out or hand a second. `now_us` was taken ahead of the start, and the pass is in flight only from the start itself, so a span counts nothing ahead of the later of the two readings: the last read of a span that stands open moves up to it, and the pass keeps it for each span opened behind the start. The time between the two readings is credited to no word. Where `behind` gives no reading its cut is returned with the pass started, so the pass's owner still ends it, and no span of that pass counts a microsecond.
+    pub(crate) fn start(
+        &mut self,
+        now_us: u64,
+        behind: impl FnOnce() -> Result<u64, Cut>,
+    ) -> Result<(), Cut> {
         if !matches!(self.reached, Stage::Idle) {
             return Err(Cut::new("capture-start: the pass has started"));
         }
@@ -177,35 +180,19 @@ impl<'s> Pass<'s> {
             (self.storage).try_start_capture(&mut self.policy, nanos(now_us), false, false, free);
         match started {
             Ok(Some(started)) => {
-                if let Some(span) = self.span.as_mut() {
-                    span.read_us = span.read_us.max(now_us);
-                }
-                self.started_us = Some(now_us);
                 self.counter = started.counter;
                 self.reached = Stage::Walking(checkpoint::Cut::new());
-                Ok(())
+                let read = behind();
+                let from_us = (read.as_ref()).map_or(u64::MAX, |&at_us| at_us.max(now_us));
+                self.started_us = Some(from_us);
+                if let Some(span) = self.span.as_mut() {
+                    span.read_us = span.read_us.max(from_us);
+                }
+                read.map(|_| ())
             }
             Ok(None) => Err(Cut::new("capture-start: no pass is due")),
             Err(error) => Err(Cut::new(format!("capture-start {error:?}"))),
         }
-    }
-
-    /// Takes `at_us`, the clock's first reading behind the start's return. The start is handed a reading that was taken ahead of it, and the pass is in flight only from the start itself, so a span counts nothing ahead of `at_us`: an open span's last read moves up to it, and a span opened later reads from the later of its begin and this reading. The time between the two readings is credited to no word. A pass that has not started takes nothing, and a reading ahead of the one it holds changes nothing. The reading is taken only ahead of the first span read behind the start: such a read has counted the time from the start's own reading as in flight, which a later reading cannot take back, so a call behind one is refused and changes nothing.
-    pub(crate) fn live(&mut self, at_us: u64) -> Result<(), Cut> {
-        let Some(started_us) = self.started_us.as_mut() else {
-            return Ok(());
-        };
-        if self.counted {
-            let late =
-                "capture-start: a span was read behind the start ahead of the start's reading";
-            return Err(Cut::new(late));
-        }
-        *started_us = (*started_us).max(at_us);
-        let from_us = *started_us;
-        if let Some(span) = self.span.as_mut() {
-            span.read_us = span.read_us.max(from_us);
-        }
-        Ok(())
     }
 
     pub(crate) fn turn(&self) -> Turn {
@@ -271,7 +258,7 @@ impl<'s> Pass<'s> {
         }
     }
 
-    /// Opens a capture span at `begin_us`: each later step, and the span's close, adds the time since the read before it to the word it reads. A step reads ahead of its own transition, so the time up to a step counts under the word the pass held until that step. Behind the pass's start the span's first read stands at the later of `begin_us` and the start's reading, so a span opened with a reading ahead of the start's counts nothing ahead of the start.
+    /// Opens a capture span at `begin_us`: each later step, and the span's close, adds the time since the read before it to the word it reads. A step reads ahead of its own transition, so the time up to a step counts under the word the pass held until that step. Behind the pass's start the span's first read stands at the later of `begin_us` and the reading the pass keeps from its start, so a span opened with a reading ahead of that one counts nothing ahead of it.
     pub(crate) fn open(&mut self, begin_us: u64) {
         let read_us = (self.started_us).map_or(begin_us, |started_us| begin_us.max(started_us));
         self.span = Some(Span {
@@ -295,7 +282,6 @@ impl<'s> Pass<'s> {
         };
         let elapsed = now_us.saturating_sub(span.read_us);
         span.read_us = span.read_us.max(now_us);
-        self.counted |= self.started_us.is_some();
         match word {
             Word::InFlight => span.flight.in_flight_us += elapsed,
             Word::Released => span.flight.released_us += elapsed,

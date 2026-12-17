@@ -47,3 +47,13 @@ pub(super) fn tenures<'t>(
 pub(super) fn agreed(of: &Tenures<'_>, admitted: (u64, u64)) -> bool {
     of.admitted == admitted
 }
+
+/// The base of the cases' own directories, which this file holds beside the cell's calls since the two trees differ in it as well: the crate's selection for the scratch trees of its tests, which is the temporary directory in its canonical form where [`scratch_checked`] takes it and a checked directory under the home directory where not. The start commit's tree holds no such selection, and its form takes the temporary directory where the same rule takes it and ends the case where not.
+pub(super) fn scratch_base() -> std::path::PathBuf {
+    crate::bind::fixture::temp_base()
+}
+
+/// The canonical form of `base` where only root and the cases' own user can rename an entry on the way to it: each directory from the root of the file system down to that form is owned by root or by that user with no write bit for its group and for others, or is sticky and root's. Where not, the first entry that the rule refuses. This tree's crate holds the rule as `scratch::checked`; the start commit's tree holds none, and its form states the same rule itself.
+pub(super) fn scratch_checked(base: &Path) -> Result<std::path::PathBuf, std::path::PathBuf> {
+    crate::scratch::checked(base, crate::bind::fixture::euid())
+}
