@@ -11,8 +11,9 @@ use std::os::unix::net::UnixDatagram;
 use std::path::Path;
 use std::process::{Child, Command, Stdio};
 use std::thread;
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
+use super::host::{Kernel, SysfsKernel};
 use super::lock_directory_tests::body;
 use super::tool::{self, Act, Bound, By, Found, LIMITS, Limits, Running, Stopped};
 use super::walk::{Directory, shares_leader_table};
@@ -652,6 +653,143 @@ fn a_run_whose_output_read_fails_reaps_a_killed_tool_where_each_pause_between_it
             assert!(took < LIMITS.cleanup, "the run took {took:?}");
             drop(running);
             assert_eq!(tool::acts(), [], "the drop acted on a tool the run settled");
+        },
+    );
+}
+
+/// The kernel's wait for an interval, and for the instant of a run that
+/// has one, is a `poll` with no descriptor repeated to its end, on no path
+/// through the standard library's sleep. A filter answers the two sleep
+/// calls of this thread with `EPERM`, as a host's system call policy can,
+/// and a sleep through the standard library panics on that answer, here
+/// with the run's tool started. Under the filter the wait lasts its
+/// interval, and a listing run and a plain run with an instant each give
+/// their tool its input no earlier than the instant and return its output.
+#[test]
+fn a_wait_and_a_run_with_an_instant_take_no_sleep_call_the_host_can_refuse() {
+    exact_child::run(
+        "bind::tool_tests::a_wait_and_a_run_with_an_instant_take_no_sleep_call_the_host_can_refuse",
+        CHILD_DEADLINE,
+        || {
+            refuse(libc::SYS_clock_nanosleep, libc::EPERM);
+            refuse(libc::SYS_nanosleep, libc::EPERM);
+            let kernel = SysfsKernel;
+            let wait = Duration::from_millis(60);
+            let started = Instant::now();
+            kernel.settle(wait);
+            let settled = started.elapsed();
+            assert!(settled >= wait, "the wait took {settled:?}");
+
+            let stamp = [
+                "-c",
+                "IFS= read -r line; date +%s%N; printf '%s\\n' \"$line\"",
+            ];
+            let listing = |at: Instant| kernel.list_at("sh", &stamp, "neigh show\n", at);
+            let plain = |at: Instant| kernel.run_at("sh", &stamp, "neigh show\n", at);
+            let forms: [(&str, &dyn Fn(Instant) -> std::io::Result<String>); 2] =
+                [("a listing run", &listing), ("a plain run", &plain)];
+            for (form, run) in forms {
+                // The wall-clock sample precedes the monotonic baseline even if the thread pauses
+                // between the readings.
+                let system = SystemTime::now();
+                let instant = Instant::now();
+                let output = run(instant + wait).unwrap_or_else(|error| panic!("{form}: {error}"));
+                let (received, line) = output.split_once('\n').expect("the stamp's line");
+                let received = Duration::from_nanos(received.trim().parse().expect("a stamp"));
+                let earliest = (system + wait)
+                    .duration_since(UNIX_EPOCH)
+                    .expect("the epoch");
+                assert!(received >= earliest, "{form}: {received:?} < {earliest:?}");
+                assert_eq!(line, "neigh show\n", "{form}");
+            }
+        },
+    );
+}
+
+/// A wait whose `poll` fails ends there, ahead of its interval, and is no
+/// loop to the interval's end. A filter answers each `poll` of this thread
+/// with `EPERM`: the kernel's wait of three seconds returns at once, and a
+/// listing run and a plain run with an instant three seconds ahead each
+/// fail inside a second with an error that names the wait, with no input
+/// given to the tool ahead of the instant and the tool finished.
+#[test]
+fn a_wait_whose_poll_fails_ends_ahead_of_its_interval_and_fails_a_run_with_an_instant() {
+    exact_child::run(
+        "bind::tool_tests::a_wait_whose_poll_fails_ends_ahead_of_its_interval_and_fails_a_run_with_an_instant",
+        CHILD_DEADLINE,
+        || {
+            #[cfg(target_arch = "x86_64")]
+            refuse(libc::SYS_poll, libc::EPERM);
+            refuse(libc::SYS_ppoll, libc::EPERM);
+            let kernel = SysfsKernel;
+            let interval = Duration::from_secs(3);
+            let brief = Duration::from_secs(1);
+            let started = Instant::now();
+            kernel.settle(interval);
+            let settled = started.elapsed();
+            assert!(settled < brief, "the wait went on for {settled:?}");
+
+            let echo = ["-c", "cat; echo fed"];
+            let listing = |at: Instant| kernel.list_at("sh", &echo, "neigh flush\n", at);
+            let plain = |at: Instant| kernel.run_at("sh", &echo, "neigh flush\n", at);
+            let forms: [(&str, &dyn Fn(Instant) -> std::io::Result<String>); 2] =
+                [("a listing run", &listing), ("a plain run", &plain)];
+            for (form, run) in forms {
+                let started = Instant::now();
+                let error = run(started + interval).expect_err(form);
+                let took = started.elapsed();
+                assert_eq!(error.kind(), ErrorKind::Other, "{form}: {error}");
+                assert!(
+                    error.to_string().contains("ended ahead of it"),
+                    "{form}: {error}"
+                );
+                assert!(took < brief, "{form} took {took:?}");
+            }
+        },
+    );
+}
+
+/// The run's wait for a tool's exit pauses between two waits where the
+/// tool's descriptor reads as exited and a wait still finds the tool, as
+/// for a traced tool whose tracer holds its status. A pause that fails
+/// ends that wait with its error: the wait does not go on as a loop with
+/// no pause between its waits. The tool here writes past its
+/// standard-output bound and is stopped; the case's hooks answer the
+/// stop's waits behind its signal as a tool that still runs and fail the
+/// pause between them with `EPERM`. The stop's wait ends at that pause,
+/// behind two waits, and the stop records the reap as incomplete.
+#[test]
+fn a_wait_for_a_tool_s_exit_ends_with_the_error_of_a_pause_that_fails() {
+    exact_child::run(
+        "bind::tool_tests::a_wait_for_a_tool_s_exit_ends_with_the_error_of_a_pause_that_fails",
+        CHILD_DEADLINE,
+        || {
+            let past = spawn_sh("head -c 1048577 /dev/zero; exec sleep 60");
+            let pid = past.id();
+            let mut stopping = Running::new(past);
+            assert_eq!(tool::acts(), [OPENED, RUNNING], "new");
+            stopping.feed("");
+            tool::hold_behind_signal(8);
+            tool::refuse_pauses_behind_signal(Some(libc::EPERM));
+            let _counted = tool::pauses();
+            let error = stopping.run().expect_err("the run past its bound");
+            tool::refuse_pauses_behind_signal(None);
+            tool::hold_behind_signal(0);
+            let held = polled(By::Descriptor, Found::Running);
+            assert_eq!(
+                (tool::acts(), tool::pauses()),
+                (vec![BY_DESCRIPTOR, held, held], 1),
+                "(the stop's signal and waits, its pauses)"
+            );
+            assert_eq!(
+                stop_record(&error),
+                Some(Stopped {
+                    pid,
+                    bound: Bound::Stdout,
+                    reaped: false,
+                }),
+                "{error}"
+            );
         },
     );
 }

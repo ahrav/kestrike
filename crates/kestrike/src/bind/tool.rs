@@ -63,7 +63,10 @@
 //! The run's wait for a tool's exit and the stop's wait for its reap each
 //! sleep in `poll(2)` on the confirmed descriptor, which the kernel reports
 //! readable once the tool has exited, so each ends at the exit or at its
-//! bound. Each wait for a tool with a confirmed descriptor goes through it
+//! bound, or with the error of a `poll` that fails: of the `poll` on the
+//! descriptor, and of the pause between two waits for a tool whose
+//! descriptor reads as exited while a wait still finds it, as a traced
+//! tool's does while its tracer holds its status. Each wait for a tool with a confirmed descriptor goes through it
 //! (`waitid` with `P_PIDFD`, which needs Linux 5.4), and only an exit or a
 //! death report settles the tool. The drop's
 //! reap of a killed tool blocks in `waitid` until the exit, for a caller
@@ -671,8 +674,10 @@ impl Tool {
             if exited && matches!(self.process, Process::Confirmed(_)) {
                 // The kernel reports a traced child's exit here before its
                 // tracer releases the status, and the descriptor stays
-                // readable until then.
-                pause(left);
+                // readable until then. A pause that fails ends the wait
+                // with its error, as a failed `poll` on the descriptor
+                // does: the wait does not go on as a loop with no pause.
+                pause(left)?;
             }
         }
     }
@@ -709,7 +714,10 @@ impl Tool {
                     if left.is_zero() {
                         return;
                     }
-                    pause(left);
+                    // This wait stands where `poll` on the tool's descriptor failed or none opens, and
+                    // it is what reaps the killed tool: a pause that fails ends the pause alone, and
+                    // the next wait follows at once, inside the bound read above.
+                    let _paused = pause(left);
                 }
             }
         }
@@ -720,8 +728,40 @@ impl Tool {
 /// descriptor for `left`, a millisecond at most. A signal ends the pause
 /// early and a `poll` that fails ends it at once, neither with a panic, so
 /// the loop reads its deadline behind every pause.
-fn pause(left: Duration) {
-    let _paused = poll::<0>([], left.min(Duration::from_millis(1)));
+///
+/// # Errors
+///
+/// The `poll` error.
+fn pause(left: Duration) -> io::Result<()> {
+    #[cfg(test)]
+    if let Some(errno) = paused() {
+        return Err(io::Error::from_raw_os_error(errno));
+    }
+    poll::<0>([], left.min(Duration::from_millis(1))).map(drop)
+}
+
+/// Waits out `interval` on the monotonic clock in `poll(2)` with no
+/// descriptor, repeated until the interval has passed: a signal ends one
+/// `poll` early, and the next follows it. The wait takes no path through
+/// the standard library's sleep, which panics on an error answer of its
+/// system call, as a host's system call policy can give one.
+///
+/// # Errors
+///
+/// The `poll` error, with which the wait ends ahead of its interval: a
+/// `poll` that fails is not repeated. `InvalidInput` for an interval that
+/// ends past what the clock holds.
+pub(crate) fn idle(interval: Duration) -> io::Result<()> {
+    let until = Instant::now()
+        .checked_add(interval)
+        .ok_or(io::ErrorKind::InvalidInput)?;
+    loop {
+        let left = until.saturating_duration_since(Instant::now());
+        if left.is_zero() {
+            return Ok(());
+        }
+        poll::<0>([], left)?;
+    }
 }
 
 /// Why a capture ended before the tool's pipes closed.
@@ -1223,6 +1263,11 @@ thread_local! {
     /// The cases' hook on the calling thread: the error number each `poll` fails with, with no
     /// call made, once the runner has recorded a signal.
     static UNPOLLED: std::cell::Cell<Option<libc::c_int>> = const { std::cell::Cell::new(None) };
+    /// The cases' hook on the calling thread: the error number each pause between two waits
+    /// fails with, with no `poll` made, once the runner has recorded a signal.
+    static UNPAUSED: std::cell::Cell<Option<libc::c_int>> = const { std::cell::Cell::new(None) };
+    /// How many pauses between two waits the runner began on the calling thread.
+    static PAUSES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
 #[cfg(test)]
@@ -1255,6 +1300,29 @@ pub(crate) fn refuse_polls_behind_signal(errno: Option<libc::c_int>) {
 #[cfg(test)]
 fn refused_poll() -> Option<libc::c_int> {
     UNPOLLED.get().filter(|_| HELD.get().1)
+}
+
+/// Makes each pause between two of the runner's waits on the calling
+/// thread fail with `errno`, with no `poll` made, from the next signal
+/// [`hold_behind_signal`] counts from, and leaves every other `poll` to the
+/// kernel. `None` leaves the pauses to the kernel again.
+#[cfg(test)]
+pub(crate) fn refuse_pauses_behind_signal(errno: Option<libc::c_int>) {
+    UNPAUSED.set(errno);
+}
+
+/// How many pauses between two waits the runner began on the calling
+/// thread since the last call, a pause the hooks fail among them.
+#[cfg(test)]
+pub(crate) fn pauses() -> usize {
+    PAUSES.take()
+}
+
+/// Counts this pause, and gives the error number the hook answers it with.
+#[cfg(test)]
+fn paused() -> Option<libc::c_int> {
+    PAUSES.set(PAUSES.get() + 1);
+    UNPAUSED.get().filter(|_| HELD.get().1)
 }
 
 /// Whether the hook answers this wait, and counts the wait where it does.

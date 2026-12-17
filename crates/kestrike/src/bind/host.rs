@@ -14,7 +14,7 @@ use std::time::{Duration, Instant};
 #[cfg(test)]
 use super::identity::ControllerIdentity;
 use super::identity::{IDENTITIES, IdentityRow, Mounts};
-use super::tool::Running;
+use super::tool::{Running, idle};
 
 /// The search path of every tool the bind runs, as root.
 const TOOL_PATH: &str = "/usr/sbin:/usr/bin:/sbin:/bin";
@@ -84,7 +84,8 @@ pub trait Kernel {
     ///
     /// # Errors
     ///
-    /// As [`run`](Self::run).
+    /// As [`run`](Self::run), and `Other` where the wait ended ahead of
+    /// `at`: the program then got no input.
     fn run_at(&self, program: &str, args: &[&str], input: &str, at: Instant) -> io::Result<String> {
         finish_at(self, self.start(program, args)?, input, at)
     }
@@ -164,7 +165,8 @@ pub trait Kernel {
     ///
     /// # Errors
     ///
-    /// As [`list`](Self::list).
+    /// As [`list`](Self::list), and as [`run_at`](Self::run_at) for a
+    /// wait that ended ahead of `at`.
     fn list_at(
         &self,
         program: &str,
@@ -269,7 +271,14 @@ pub trait Started {
 }
 
 /// Waits on `kernel` until `at`, then feeds `started` its `input` and
-/// finishes it.
+/// finishes it. A wait that ends ahead of `at`, as [`SysfsKernel`]'s does
+/// where its `poll` fails, gives the program no input ahead of the
+/// instant: the program reads an empty input and is finished inside its
+/// bounds, and the run fails.
+///
+/// # Errors
+///
+/// As [`Fed::finish`], and `Other` for a wait that ended ahead of `at`.
 fn finish_at<K: Kernel + ?Sized>(
     kernel: &K,
     started: Box<dyn Started + '_>,
@@ -279,6 +288,12 @@ fn finish_at<K: Kernel + ?Sized>(
     let wait = at.saturating_duration_since(kernel.now());
     if !wait.is_zero() {
         kernel.settle(wait);
+        if kernel.now() < at {
+            let _ended = started.feed("").finish();
+            return Err(io::Error::other(
+                "the wait for the run's instant ended ahead of it, and the run got no input",
+            ));
+        }
     }
     started.feed(input).finish()
 }
@@ -471,8 +486,16 @@ impl Kernel for SysfsKernel {
         socket.send_to(&[], (hop, DISCARD)).map(drop)
     }
 
+    /// Waits in `poll(2)` with no descriptor until `interval` has passed
+    /// (`tool::idle`), on no path through the standard library's sleep,
+    /// which panics where the host's system call policy answers its call
+    /// with an error. A `poll` that fails ends the wait ahead of its
+    /// interval, with no further `poll` and no panic: the lookups of a
+    /// restore then follow one another with no wait between them, inside
+    /// their count, and a run with an instant fails with no input given
+    /// (`finish_at`).
     fn settle(&self, interval: Duration) {
-        std::thread::sleep(interval);
+        let _ended = idle(interval);
     }
 
     fn now(&self) -> Instant {
