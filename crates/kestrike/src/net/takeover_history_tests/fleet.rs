@@ -173,7 +173,7 @@ mod serving_tests;
 #[cfg(test)]
 mod successive_tests;
 #[cfg(test)]
-mod tests;
+pub(super) mod tests;
 #[cfg(test)]
 mod volume_tests;
 #[cfg(test)]
@@ -1488,7 +1488,8 @@ pub(crate) fn standby_extra_index(reader: usize, read: usize) -> u32 {
 pub(crate) const BOOT_INVALIDATE: u8 = 1;
 
 /// The format tag [`Config::identity`] hashes first.
-pub(crate) const IDENTITY_TAG: &[u8] = b"fleet-v106-a-tenure-with-a-recorded-drop-owes-no-sweep";
+pub(crate) const IDENTITY_TAG: &[u8] =
+    b"fleet-v107-a-transfer-s-row-holds-the-directory-state-of-its-target-and-a-tenure-with-a-recorded-drop-owes-no-sweep";
 
 /// One tenure that started, loaded from the source it carried and opened its client session: warm from the
 /// checkpoint its shard record named, or cold where the record named none, as on a replacement volume.
@@ -1501,7 +1502,8 @@ pub(crate) struct Recovered {
     /// The interval runs from recovery start until the client session becomes active. After a crash, the
     /// interval starts at the crash.
     pub(crate) rounds: u64,
-    /// The objects the sweep requested and how many of them it received with exact bytes.
+    /// The objects the sweep counted eligible and how many of them it received with exact bytes. The sweep sends a
+    /// GET of every object of the shard's world.
     pub(crate) sweep: Option<(u32, u32)>,
     pub(crate) share: HostShare,
     pub(crate) peak_bytes: u64,
@@ -1694,10 +1696,14 @@ pub(crate) struct DutyLog {
     pub(crate) exits: Vec<(u32, Tenure, crate::host::Exit, ExitRecords)>,
     /// The faulted boot tenure of a store-result scenario, as the run ended.
     pub(crate) faulted: Option<FaultedDuty>,
-    /// Each tenure that `serve::teardown` closed, with its shard and whether the owner shut down with its parts
-    /// returned, in close order: a tenure whose turn named a `Rerun` or a `Deposed` exit, and a deposed tenure that
-    /// withdrew in a slot past the cells. Only a tenure whose exit is `Rerun` and whose owner shut down reruns, and
-    /// only while the record still names its host owner; a kept owner keeps its process from rerunning.
+    /// Each tenure that `serve::teardown` closed (`Fleet::tear_down`), with its shard and whether the owner shut down
+    /// with its parts returned, in close order: a tenure whose turn named a `Rerun`, a `Deposed` or a `Retire` exit, a
+    /// tenure that the scripted handoff's episode tore down, which commits the transfer itself and reads the tenure
+    /// `Stopped` by `serve::ended` (`Fleet::hand_off`), a tenure whose serving duties stopped on a transfer and that
+    /// the fleet then ended (`Fleet::end_transferred`), and a deposed tenure that withdrew in a slot past the cells.
+    /// Only a tenure whose
+    /// exit is `Rerun` and whose owner shut down reruns, and only while the record still names its host owner; a kept
+    /// owner keeps its process from rerunning.
     pub(crate) torn: Vec<(u32, Tenure, bool)>,
     /// The tenures whose recovery line the serving turn read, by shard.
     pub(crate) lines: Vec<(u32, Tenure)>,
@@ -2673,7 +2679,8 @@ impl Drop for IgnoredShare {
 /// Panics by name when one of these thread-local test controls is armed on the calling thread, each read by a
 /// fleet run's recoveries, warm loads, serving tenures, host agents or zone loop: `checkpoint::PLANT`, the recovery
 /// helpers' `PARK`, the zone loop's `LOST_PROBERS_COUNTED`, the fencer's `KEEPS_COMMAND`, the write guard, the host
-/// agent and serving duties plants, the coverage plants `ACK_ON_UNKNOWN`, `UNBOUND_REPLIES` and `SHRINKS`, the
+/// agent, serving duties, planned exit machine and restart plants, the coverage plants `ACK_ON_UNKNOWN`,
+/// `UNBOUND_REPLIES` and `SHRINKS`, the
 /// recovery share's `IGNORE` and `NO_RESERVE`, the warm load's `HOLD_SKIPS_RESTORE`, `REFUSE_ABSENT`,
 /// `RETAIN_ABSENT` and `OVER_RESERVE`, the suffix's `NO_QUEUE` and `FLOORLESS`, the delta replay's `PLANT`, and the
 /// checkpoint jobs' `PER_WINDOW`, `KEEP_SUPERSEDED`, `SKIP_UNCLASSIFIED`, `PANIC`, `WINDOW_PANIC`, `REPLAY_PANIC`,
@@ -2734,6 +2741,10 @@ fn refuse_armed_controls() {
     assert!(!planted, "a host agent plant is armed: {planted}");
     let planted = crate::host::duties::tests::armed();
     assert!(!planted, "a serving duties plant is armed: {planted}");
+    let planted = crate::failover::planned::machine::tests::armed();
+    assert!(!planted, "a planned exit machine plant is armed: {planted}");
+    let planted = crate::failover::restart::tests::armed();
+    assert!(!planted, "a restart plant is armed: {planted}");
     use crate::storage::page_coverage::{ACK_ON_UNKNOWN, SHRINKS, UNBOUND_REPLIES};
     let planted =
         ACK_ON_UNKNOWN.with(std::cell::Cell::get) || UNBOUND_REPLIES.with(std::cell::Cell::get);
@@ -3874,6 +3885,11 @@ struct Fleet<'c> {
     /// a checkpoint of its own at its open, a tenure that loaded a named checkpoint included, and its World records
     /// that capture as a cut of its own ([`World::note_capture`]). Empty unless a case sets it.
     capturing: Vec<usize>,
+    /// The hosts the directory lists `Draining` from each loop's first tick ([`Fleet::directory`]), unless the run
+    /// retires one. Empty unless a case names them, and a case names them before any loop ticks: the listing's
+    /// version counts a retirement alone, and a loop refuses a listing that changed at an unchanged version
+    /// (`Directory::succeeds`).
+    draining: Vec<u64>,
     /// The cells whose tenures' serving duties are built with no capture policy and no roll cap, a build no deployed
     /// host has: such a tenure publishes no checkpoint and starts no roll at its bound. Empty unless a case that
     /// needs such an owner names its cell.
@@ -4122,6 +4138,7 @@ impl<'c> Fleet<'c> {
             witnessed: std::collections::BTreeMap::new(),
             rerun_first: false,
             capturing: Vec::new(),
+            draining: Vec::new(),
             plain,
             also_invalidated: Vec::new(),
             horizon: hosts::HORIZON_ROUNDS,

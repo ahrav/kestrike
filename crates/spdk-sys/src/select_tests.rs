@@ -995,7 +995,7 @@ fn pinned(name: &str) -> String {
 /// `build_stubs` stubs the programs `native/install.sh build` invokes through its install step.
 /// The `git` stub reports the script's pinned commits, so the build's commit check passes. When
 /// `STUB_WORDS` is nonempty, it appends a `sha256sum` line for the final operand of each
-/// `git apply --index` call to `$STUB_WORDS/applied`.
+/// `git apply` call to `$STUB_WORDS/applied`.
 fn build_stubs(stub: &Path, configure: &str, make: &str) {
     let (spdk, dpdk) = (pinned("SPDK_COMMIT"), pinned("DPDK_COMMIT"));
     executable(
@@ -1005,7 +1005,7 @@ fn build_stubs(stub: &Path, configure: &str, make: &str) {
             "[ -z \"${{STUB_WORDS-}}\" ] || printf '%s\\n' \"$*\" >> \"$STUB_WORDS/git\"\n\
              case \"$*\" in\n  clone*) touch \"$(dirname \"$0\")/cloned\"; mkdir -p \"${{@: -1}}\"; \
              cp \"$(dirname \"$0\")/configure\" \"${{@: -1}}/configure\" ;;\n  \
-             *\\ apply\\ --index\\ *) [ -z \"${{STUB_WORDS-}}\" ] \
+             *\\ apply\\ *) [ -z \"${{STUB_WORDS-}}\" ] \
              || sha256sum \"${{@: -1}}\" >> \"$STUB_WORDS/applied\" ;;\n  \
              *dpdk\\ rev-parse*) echo {dpdk} ;;\n  *rev-parse*) echo {spdk} ;;\nesac\n"
         ),

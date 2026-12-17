@@ -298,11 +298,20 @@ pub(crate) fn reread<T>(mut read: impl FnMut() -> T, accepted: impl Fn(&T) -> bo
 /// Runs `op` with `observe` called at each step it reaches, as another
 /// controller acting at that moment would, and no scripted fault.
 pub(crate) fn observed<T>(observe: impl FnMut(Step) + 'static, op: impl FnOnce() -> T) -> T {
+    traced(observe, op).0
+}
+
+/// `traced` runs `op` as [`observed`] does and returns the result of `op`
+/// with every step `op` reached, in order.
+pub(crate) fn traced<T>(
+    observe: impl FnMut(Step) + 'static,
+    op: impl FnOnce() -> T,
+) -> (T, Vec<Step>) {
     let script = Script {
         observe: Some(Box::new(observe)),
         ..Script::default()
     };
-    under(script, op).0
+    under(script, op)
 }
 
 /// [`observed`] with `changed` as the status-change time every identity
