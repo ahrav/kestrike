@@ -1,6 +1,7 @@
 //! `Scratch` is the one checked scratch directory of the tools crate's test code: a directory the
 //! test process made itself, with mode 0700, under a parent whose lineage it has checked, which it
-//! removes by name on drop. Under that check no other account renames the entry or one above it.
+//! removes by name on drop. Under that check only this user and root rename the entry or one above
+//! it.
 //!
 //! Two builds compile this text. The library's unit tests include it from `src/paths_tests.rs`,
 //! which re-exports its names, and the `tools` test executable declares it in `tests/paths/mod.rs`,
@@ -22,8 +23,7 @@ use super::{SHARED, shared_directories_for};
 pub(crate) struct Scratch(pub(crate) PathBuf);
 
 fn real_uid() -> u32 {
-    // SAFETY: `getuid` takes no argument, touches no memory of the caller and always succeeds.
-    unsafe { libc::getuid() }
+    rustix::process::getuid().as_raw()
 }
 
 /// `root_id` returns the id under which this process reads the initial user namespace's root: the
@@ -73,8 +73,8 @@ impl Scratch {
         Self::checked(parent, label, "the scratch parent", "use")
     }
 
-    /// `checked` is [`Scratch::within`] with the words its two refusals name `parent` by and begin
-    /// their advice with.
+    /// `checked` is [`Scratch::within`] with the words its panics name `parent` by and the words its
+    /// two refusals begin their advice with.
     fn checked(parent: &Path, label: &str, named: &str, advice: &str) -> Self {
         let parent = parent
             .canonicalize()

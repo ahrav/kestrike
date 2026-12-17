@@ -550,7 +550,7 @@ fn replay_rows(document: &Object, jobs: &[Value], rows: &[Value]) -> Result<usiz
     let committed = raws(&scratch.0, &jobs[..runs]);
     let mut executed = 0;
     for row in rows.iter().map(object) {
-        let row_root = Scratch::under(&scratch.0, "test");
+        let row_root = Scratch::within(&scratch.0, "test");
         let out = replay(&row_root.0, &scratch.0.join("raw"), document, row, jobs)
             .map_err(|error| format!("{}: {error}", word(row, "id")))?;
         compare_published(&out, row, jobs, &committed)?;
@@ -608,7 +608,7 @@ fn loss_writer_replay_rejects_missing_rows_output_and_wrong_provenance() {
     let scratch = Scratch::within(scratch_root(), "test");
     let committed = raws(&scratch.0, jobs);
     let first = object(&rows[0]);
-    let row_root = Scratch::under(&scratch.0, "test");
+    let row_root = Scratch::within(&scratch.0, "test");
     let out = replay(&row_root.0, &scratch.0.join("raw"), &original, first, jobs).unwrap();
     compare_published(&out, first, jobs, &committed).unwrap();
     fs::remove_file(out.join(format!("{}.itf.json", word(object(&jobs[1]), "name")))).unwrap();

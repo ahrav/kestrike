@@ -994,7 +994,7 @@ fn a_temporary_directory_whose_path_holds_the_path_separator_is_refused_before_m
     let scratch = Scratch::new("paths-separator");
     let parent = scratch.0.join("prefix:suffix");
     DirBuilder::new()
-        .mode(0o700)
+        .mode(0o500)
         .create(&parent)
         .expect("the directory is made");
     let output = std::process::Command::new(std::env::current_exe().expect("the executable"))
@@ -1020,41 +1020,66 @@ fn a_temporary_directory_whose_path_holds_the_path_separator_is_refused_before_m
 }
 
 /// A parent the caller names gets the check of the temporary directory. In a private parent
-/// `within` resolves the parent's links and makes a directory of mode 0700 with the helper's name,
-/// which the drop removes. A parent that group and others can write with no sticky bit is refused
-/// before `mkdir`, by the sentence that names it as the scratch parent.
+/// reached through a link, `within` makes a directory of mode 0700 with the helper's name in the
+/// directory the link resolves to, and the drop removes it with its entry. A parent is judged by
+/// the lineage it resolves to: one that a link reaches below a directory that group and others can
+/// write with no sticky bit is refused by the sentence that names both, and one whose path holds
+/// `:` by the sentence on `PATH`. Neither refused parent has its owner's write bit, so for an
+/// unprivileged user a `mkdir` ahead of a check would panic with another text.
 #[test]
 fn a_parent_the_caller_names_is_checked_as_the_temporary_directory_is() {
     let scratch = Scratch::new("paths-named");
-    let parent = scratch.0.join("parent");
+    let private = scratch.0.join("private");
     DirBuilder::new()
         .mode(0o700)
-        .create(&parent)
+        .create(&private)
         .expect("the directory is made");
-    symlink("parent", scratch.0.join("link")).expect("the link is made");
+    symlink("private", scratch.0.join("link")).expect("the link is made");
     let made = Scratch::within(&scratch.0.join("link"), "paths-within");
-    assert_eq!(made.0.parent(), Some(parent.as_path()));
+    assert_eq!(made.0.parent(), Some(private.as_path()));
     let name = made.0.file_name().expect("a scratch has a name");
     let name = name.to_str().expect("the name is UTF-8");
     assert!(name.starts_with("kestrike-tools-paths-within-"), "{name}");
     let mode = fs::metadata(&made.0).expect("the directory reads").mode();
     assert_eq!(mode & 0o7777, 0o700);
+    fs::File::create_new(made.0.join("entry")).expect("an entry is made");
     drop(made);
-    assert_eq!(names_in(&parent), Vec::<String>::new());
-    fs::set_permissions(&parent, fs::Permissions::from_mode(0o777)).expect("the mode is set");
-    let refused = std::panic::catch_unwind(|| Scratch::within(&parent, "paths-within"));
-    fs::set_permissions(&parent, fs::Permissions::from_mode(0o700)).expect("set to 0700");
-    let panic = refused
-        .err()
-        .expect("a parent that others can write is refused");
+    assert_eq!(names_in(&private), Vec::<String>::new());
+
+    let refusal = |parent: &Path| {
+        let refused = std::panic::catch_unwind(|| Scratch::within(parent, "paths-within"));
+        let panic = refused.err().expect("the parent is refused");
+        let said = panic.downcast_ref::<String>();
+        said.expect("the refusal is a formatted text").clone()
+    };
+    let (open, split) = (scratch.0.join("open"), scratch.0.join("left:right"));
+    let inner = open.join("inner");
+    for (path, mode) in [(&open, 0o700), (&inner, 0o500), (&split, 0o500)] {
+        DirBuilder::new()
+            .mode(mode)
+            .create(path)
+            .expect("the directory is made");
+    }
+    symlink("open/inner", scratch.0.join("via")).expect("the link is made");
+    fs::set_permissions(&open, fs::Permissions::from_mode(0o777)).expect("the mode is set");
+    let said = refusal(&scratch.0.join("via"));
+    fs::set_permissions(&open, fs::Permissions::from_mode(0o700)).expect("set to 0700");
     let sentence = format!(
-        "the scratch parent {0} lies in {0}, which another account owns or which group or others \
+        "the scratch parent {} lies in {}, which another account owns or which group or others \
          can write without the sticky bit; use a private directory, one that you own and only you \
          can write",
-        parent.display()
+        inner.display(),
+        open.display()
     );
-    assert_eq!(panic.downcast_ref::<String>(), Some(&sentence));
-    assert_eq!(names_in(&parent), Vec::<String>::new());
+    assert_eq!(said, sentence);
+    assert_eq!(names_in(&inner), Vec::<String>::new());
+    let sentence = format!(
+        "the scratch parent {} holds ':', which splits a PATH value into two entries; use a \
+         directory whose path holds no ':'",
+        split.display()
+    );
+    assert_eq!(refusal(&split), sentence);
+    assert_eq!(names_in(&split), Vec::<String>::new());
 }
 
 #[test]
