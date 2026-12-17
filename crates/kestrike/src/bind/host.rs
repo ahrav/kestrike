@@ -97,6 +97,8 @@ pub trait Kernel {
     /// of the kernel's state. Where the implementation captures a run's
     /// standard error, a listing run that ends with status 0 fails where
     /// `ip` wrote there that the kernel flagged the listing as interrupted.
+    /// A listing run of `SysfsKernel` also fails where its standard output
+    /// is no valid UTF-8, since its caller compares the listing's words.
     /// A run of `ip` that writes is no listing run. `stdout` is the most
     /// standard output the run captures, in the place of the
     /// implementation's own bound, where the implementation bounds a run's
@@ -406,7 +408,8 @@ impl Fed for Running {
     /// or the error of a failed read of the tool's output; or, for a
     /// listing run that ends with status 0, `InvalidData` where its
     /// standard error holds the sentence `ip` prints for a listing the
-    /// kernel flagged as interrupted, and the error of a failed read of
+    /// kernel flagged as interrupted, and where its standard output is no
+    /// valid UTF-8, and the error of a failed read of
     /// its standard error.
     fn finish(mut self: Box<Self>) -> io::Result<String> {
         self.run()

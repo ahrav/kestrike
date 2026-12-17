@@ -398,7 +398,10 @@ impl Running {
     /// output the caller judges as a listing of the kernel's state. Such a
     /// run that ends with status 0 fails where its standard error holds
     /// [`DUMP_INTERRUPTED`], and where the read of its standard error
-    /// failed, which leaves that sentence unread if `ip` printed it. A run
+    /// failed, which leaves that sentence unread if `ip` printed it. It
+    /// also fails where its standard output is no valid UTF-8: the caller
+    /// compares the listing's words, and a decode that replaced such bytes
+    /// would make one word of two names `ip` printed apart. A run
     /// of `ip` that writes is no listing run: the sentence behind its
     /// commands does not undo them.
     pub(crate) fn listing(mut self) -> Self {
@@ -460,8 +463,11 @@ impl Running {
     /// an output past its bound, or a [`pidfd`], `poll`, `fcntl`, output
     /// read, wait or signal error. For a [listing](Self::listing) run that
     /// ends with status 0, the error of a failed read of its standard
-    /// error, and `InvalidData` naming [`DUMP_INTERRUPTED`] where its
-    /// captured standard error holds that sentence.
+    /// error, `InvalidData` naming [`DUMP_INTERRUPTED`] where its
+    /// captured standard error holds that sentence, and `InvalidData` where
+    /// its standard output is no valid UTF-8. Every other run returns such
+    /// an output with the replacement character in the place of each byte
+    /// sequence that is no UTF-8.
     pub(crate) fn run(&mut self) -> io::Result<String> {
         let deadline = self.started + LIMITS.total;
         let tool = self.tool.as_mut().ok_or(io::ErrorKind::Other)?;
@@ -510,8 +516,16 @@ impl Running {
             }
         }
         self.input.written()?;
-        Ok(String::from_utf8(stdout)
-            .unwrap_or_else(|invalid| String::from_utf8_lossy(invalid.as_bytes()).into_owned()))
+        match String::from_utf8(stdout) {
+            Ok(output) => Ok(output),
+            // A lossy decode puts one character in the place of each byte sequence that is no UTF-8,
+            // so two names `ip` prints as different bytes would read as one word of the listing.
+            Err(_) if self.listing => Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "the listing run printed bytes that are no UTF-8",
+            )),
+            Err(invalid) => Ok(String::from_utf8_lossy(invalid.as_bytes()).into_owned()),
+        }
     }
 
     /// Kills the tool for passing `bound`, awaits its reap for the cleanup

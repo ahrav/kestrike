@@ -698,8 +698,10 @@ fn the_eni_s_routes_in_the_complete_listing_are_told_by_its_link_line_s_name() {
 /// An ENI has no lower device, so `ip` prints its link word as its name
 /// alone. A word with `@` is a name that holds one or a name with a lower
 /// device behind it, and a word with the replacement character stands for
-/// each name that differs from it in bytes that are no UTF-8, which the
-/// tool's runner decodes to that character. A device the link lines do not
+/// each name that differs from it in bytes that are no UTF-8, where a
+/// decode put that character in their place; the tool's runner fails a
+/// listing run with such bytes, and the read judges the character in
+/// whatever output it is given. A device the link lines do not
 /// show, as a listing that was cut and carries no flag leaves one out, may
 /// hold the name such a word reads as, and its route under a recorded key
 /// would read as the ENI's and be written over by a replace. The read

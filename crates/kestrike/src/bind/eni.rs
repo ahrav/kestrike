@@ -2888,8 +2888,11 @@ pub(crate) fn replay_order(route: &str) -> u8 {
 ///   An ENI has no lower device, so `ip` prints its link word as its name
 ///   alone. A word with `@` is a name that holds one or a name with a
 ///   lower device behind it, which `ip` prints in one form
-///   ([`link_name`]), and the tool's runner puts the replacement character
-///   in the place of each byte sequence that is no UTF-8. A device the
+///   ([`link_name`]), and a decode that keeps going puts the replacement
+///   character in the place of each byte sequence that is no UTF-8. The
+///   tool's runner fails a listing run whose output holds such bytes, and
+///   this read judges the character in the output of whatever kernel
+///   listed it. A device the
 ///   link lines do not show may hold the name such a word reads as, and
 ///   its routes would read as the ENI's, so the read takes no name out of
 ///   such a word. An ENI under such a name is released once it is renamed.
@@ -3223,8 +3226,9 @@ impl<'o> HostRoutes<'o> {
                 }
                 // An ENI has no lower device, so `ip` prints its link word as its name alone. A word with
                 // `@` is a name that holds one or a name with a lower device behind it, and one with the
-                // replacement character stands for each name that differs from it in bytes that are no
-                // UTF-8. A device the link lines do not show may hold the name such a word reads as, so
+                // replacement character stands, in a decode that keeps going, for each name that differs
+                // from it in bytes that are no UTF-8; the tool's runner fails a listing run with such
+                // bytes. A device the link lines do not show may hold the name such a word reads as, so
                 // the read takes no name out of it.
                 if name.contains(['@', char::REPLACEMENT_CHARACTER]) {
                     return Err(unreadable(

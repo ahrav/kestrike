@@ -208,6 +208,60 @@ fn a_listing_run_that_prints_ip_s_interrupted_dump_sentence_fails_in_each_listin
     assert_eq!(children(), before, "each tool is reaped");
 }
 
+/// A listing's caller compares the words of its output, so a listing run
+/// whose standard output is no valid UTF-8 fails as `InvalidData`: a
+/// decode that put one character in the place of such bytes would make one
+/// word of two names the tool printed apart. The tool here prints two
+/// names that differ in one byte, each no UTF-8, through the real runner:
+/// each of the four listing forms fails, and each of the four forms for
+/// every other run returns the output with the replacement character in
+/// the place of each such byte, the two names alike. A listing of valid
+/// UTF-8, an accented name among it, is returned as printed.
+#[test]
+fn a_listing_run_whose_output_is_no_valid_utf8_fails_and_every_other_run_decodes_it() {
+    let raw = "cat >/dev/null; printf 'proto na\\377me\\nproto na\\376me\\n'";
+    let valid = "cat >/dev/null; printf 'proto n\\303\\244me\\n'";
+    let kernel = SysfsKernel;
+    let before = children();
+    let answers = |script: &str| {
+        let args = ["-c", script];
+        let now = Instant::now();
+        let kind = |run: io::Result<String>| run.map_err(|error| error.kind());
+        let listings = [
+            kernel.list("sh", &args, "show\n"),
+            kernel.list_within("sh", &args, "show\n", 2 << 20),
+            kernel.list_at("sh", &args, "show\n", now),
+            (kernel.start_listing("sh", &args, None)).and_then(|run| run.feed("show\n").finish()),
+        ];
+        let others = [
+            kernel.run("sh", &args, "set\n"),
+            kernel.run_within("sh", &args, "set\n", 2 << 20),
+            kernel.run_at("sh", &args, "set\n", now),
+            (kernel.start("sh", &args)).and_then(|run| run.feed("set\n").finish()),
+        ];
+        (listings.map(kind), others.map(kind))
+    };
+    let refused = || Err(io::ErrorKind::InvalidData);
+    let replaced = || Ok("proto na\u{fffd}me\nproto na\u{fffd}me\n".to_owned());
+    let printed = || Ok("proto n\u{e4}me\n".to_owned());
+    assert_eq!(
+        [answers(raw), answers(valid)],
+        [
+            (
+                [refused(), refused(), refused(), refused()],
+                [replaced(), replaced(), replaced(), replaced()]
+            ),
+            (
+                [printed(), printed(), printed(), printed()],
+                [printed(), printed(), printed(), printed()]
+            ),
+        ],
+        "(the four listing forms, the four forms for every other run) for an output with two bytes \
+         that are no UTF-8 and for an output of valid UTF-8"
+    );
+    assert_eq!(children(), before, "each tool is reaped");
+}
+
 /// A kernel that forwards its two starts to the real runner, with every
 /// listing form the trait's own: what an implementation holds that wraps
 /// a kernel and overrides the listing primitive alone.
