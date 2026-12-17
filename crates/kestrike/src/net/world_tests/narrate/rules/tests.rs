@@ -1111,6 +1111,37 @@ fn a_block_import_named_for_a_module_helper_fails_the_scan() {
     );
 }
 
+#[test]
+fn a_binding_after_a_conditional_block_helper_keeps_its_refusal() {
+    let helper = "mod other { pub fn send(_: &'static str) {} }\npub fn run() {\n#[cfg(unix)] fn send(rule: &'static str) { Failure::Violation(0, rule); }";
+    for (binding, place) in [
+        (
+            "#[cfg(not(unix))] const send: fn(&'static str) = ignore;",
+            "5:1",
+        ),
+        (
+            "#[cfg(not(unix))] static send: fn(&'static str) = ignore;",
+            "5:1",
+        ),
+        (
+            "extern \"C\" { #[cfg(not(unix))] static send: fn(&'static str); }",
+            "5:1",
+        ),
+        ("#[cfg(not(unix))] let send = |_: &'static str| {};", "5:1"),
+        ("#[cfg(not(unix))] let send: fn(&'static str);", "5:1"),
+        ("{\nuse crate::other::send;", "6:1"),
+    ] {
+        let close = if binding.starts_with('{') { "\n}" } else { "" };
+        let source = format!("{helper}\n{binding}\nsend(\"hidden\");{close}\n}}");
+        assert_ast_refusals(
+            &ast_scan(&source),
+            &[&format!(
+                "fixture.rs:{place}: send may name a conditional item"
+            )],
+        );
+    }
+}
+
 /// The scanner reports a failure when a block macro can declare a constant named `send` and the
 /// block references `send`. The scanner attributes `send("kept")` outside the block to the
 /// module helper. When a block's `macro_rules!` definition holds `const send` and the block

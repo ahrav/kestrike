@@ -128,16 +128,30 @@ impl<'ast, F: FnMut(&syn::PatIdent, Option<&[Slot]>)> Visit<'ast> for Names<'_, 
 
 impl Index {
     pub(super) fn bind(&mut self, ident: &Ident, binding: Binding) {
-        if let Some(scope) = self.scopes.last_mut() {
-            let names = match &binding {
-                Binding::Callable(_, Callee::Item)
+        let key = name(ident);
+        let item = matches!(
+            binding,
+            Binding::Callable(_, Callee::Item)
                 | Binding::Rule(_, true)
-                | Binding::Undetermined(_, Hiding::Import | Hiding::MacroInput | Hiding::Gated) => {
-                    &mut scope.items
-                }
-                _ => &mut scope.locals,
+                | Binding::Undetermined(_, Hiding::Import | Hiding::MacroInput | Hiding::Gated)
+        );
+        // An incoming `Binding::Undetermined(..)` or `Binding::Rule(_, true)`
+        // can leave a call to the outer conditional function possible, so the
+        // conditional function's binding stands.
+        let binding = match (self.lookup(&key), binding) {
+            (
+                Some(&Binding::Undetermined(outer, Hiding::ConditionalItem)),
+                Binding::Undetermined(..) | Binding::Rule(_, true),
+            ) => Binding::Undetermined(outer, Hiding::ConditionalItem),
+            (_, binding) => binding,
+        };
+        if let Some(scope) = self.scopes.last_mut() {
+            let names = if item {
+                &mut scope.items
+            } else {
+                &mut scope.locals
             };
-            names.insert(name(ident), binding);
+            names.insert(key, binding);
         }
     }
 
