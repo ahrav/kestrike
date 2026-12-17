@@ -1016,8 +1016,8 @@ fn prepared(
     })
 }
 
-/// Whether the records stand at the connect as the owner-only sizing checks of `prepared` read them: the shard
-/// record's reach, page count and page cap, the volume record's layout, and coverage pages inside their cap.
+/// Whether the records stand as the owner-only sizing checks of `prepared` read them: the shard record's reach,
+/// page count and page cap, the volume record's layout, and coverage pages inside their cap.
 fn sized_still(
     lock: &crate::bind::OwnerLock,
     holder: &Holder,
@@ -1029,11 +1029,15 @@ fn sized_still(
         .map_err(|error| Ending::clean(store_code(&error)))?;
     let read = (record.reach, record.pages, record.page_cap);
     if read != (sized.reach, sized.pages, sized.page_cap) || recorded.layout != *layout {
-        let why = "the records the sizing read stand otherwise at the connect".to_owned();
+        let why = "the records the sizing read stand otherwise".to_owned();
         return Err(Ending::named("sizing")(why));
     }
     pages_hold(&mut client, &record)
 }
+
+/// The codes of a bar that read the role and the records and found them otherwise than the sizing did. A bar of
+/// another code could not read the store.
+const OUTDATED: [&str; 3] = ["role", "sizing", "sizing-pages"];
 
 /// The gated owner's control plane. It answers a listing from `listed` while `passes` holds and answers none
 /// where it does not. A fresh sequence reads the listing ahead of its first write, so a listing left unanswered
@@ -1299,26 +1303,30 @@ where
     let barred: RefCell<Option<Ending>> = RefCell::new(None);
     let (pair, lock) = (gated.pair, gated.local.lock);
     // `prepared` runs its owner-only sizing checks for the role it reads, on the records it reads. The
-    // incarnation reads the role and the records again. Where the first read sized no owner, the plane answers
-    // no listing and the connect is barred, both coded `role`: a fresh sequence the second read chose ends at
-    // its listing, ahead of its persist, its enrollment and its bump, and a restart sequence, which reads no
-    // listing, ends at the connect, its first device call, ahead of its bump. Where the records the sizing read
-    // stand otherwise by the connect, the connect is barred (code `sizing`): a record that changed under an
-    // unchanged owner role serves no tenure on checks of another record. That bar's limit: a fresh sequence
-    // reaches the connect behind its persist, its enrollment and its bump, so it has spent its bump when the
-    // bar refuses.
+    // incarnation reads the role and the records again, so a sequence is barred where the first read sized no
+    // owner (code `role`), and where the records the sizing read stand otherwise (code `sizing`, or the page
+    // check's own): a record that changed under an unchanged owner role serves no tenure on checks of another
+    // record. The bar stands in two places. The plane answers no listing under it, so a fresh sequence, which
+    // reads the listing ahead of its first write, ends with nothing persisted, enrolled or bumped. The connect
+    // refuses under it, which ends a restart sequence, whose first device call is the connect, ahead of its
+    // bump. The bar's limit: a record that changes behind a fresh sequence's listing is refused at the connect,
+    // behind that sequence's persist, its enrollment and its bump. A bar that could not read the store refuses
+    // the connect alone: at the listing the sequence goes on to its own reads and writes of that store, which
+    // refuse it by their own checks.
     let sized_as_owner = matches!(role, Role::Fresh | Role::Restart);
-    let unowned = || {
-        let why = "the role read ahead of the sizing named no owner".to_owned();
-        Ending::named("role")(why)
+    let outdated = || match sized_as_owner {
+        false => {
+            let why = "the role read ahead of the sizing named no owner".to_owned();
+            Some(Ending::named("role")(why))
+        }
+        true => sized_still(lock, &holder, &sized_on).err(),
     };
     let connect = || {
         let issued = inside.borrow().issued(&**rig.borrow(), pair);
         let barring = match LocalSource::local(lock).map(|record| record.pair()) {
             Err(error) => Some(Ending::named("local")(format!("{error:?}"))),
             Ok(held) if held != pair || issued != pair => Some(Ending::clean("pair")),
-            Ok(_) if !sized_as_owner => Some(unowned()),
-            Ok(_) => sized_still(lock, &holder, &sized_on).err(),
+            Ok(_) => outdated(),
         };
         if let Some(barring) = barring {
             *barred.borrow_mut() = Some(barring);
@@ -1352,11 +1360,12 @@ where
             listed: BTreeMap::from([(holder.volume, vec![holder.instance.as_str().to_owned()])]),
             down: 0,
         },
-        passes: || {
-            if !sized_as_owner {
-                *barred.borrow_mut() = Some(unowned());
+        passes: || match outdated() {
+            Some(barring) if OUTDATED.contains(&barring.code.as_str()) => {
+                *barred.borrow_mut() = Some(barring);
+                false
             }
-            sized_as_owner
+            _ => true,
         },
     };
     let mut status = RecoveryStatus::NO_ATTEMPT;

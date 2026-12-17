@@ -56,6 +56,9 @@ pub(super) struct Doubled {
     unstopped: Unstopped,
     issues: Cell<u32>,
     gate_refused: Option<Refused>,
+    /// Runs in the second call of `issued`, which is the first connect's where the preflight made the first,
+    /// ahead of the connect's bar.
+    at_connect: Option<Box<dyn Fn()>>,
 }
 
 impl Doubled {
@@ -67,6 +70,7 @@ impl Doubled {
             unstopped: Unstopped::Never,
             issues: Cell::new(0),
             gate_refused: None,
+            at_connect: None,
         }
     }
 }
@@ -80,6 +84,9 @@ impl<'a> Inside<'a, Sim<'a>> for Doubled {
 
     fn issued(&self, _: &Sim<'a>, caller: Pair) -> Pair {
         self.issues.set(self.issues.get() + 1);
+        if let Some(hook) = (self.at_connect.as_ref()).filter(|_| self.issues.get() == 2) {
+            hook();
+        }
         self.pinned.unwrap_or(caller)
     }
 
@@ -5670,11 +5677,14 @@ fn a_host_the_records_name_owner_behind_the_preflight_s_role_read_is_barred_at_t
     );
 }
 
-/// The bar at the connect holds the records to the ones the sizing read. The preparation sizes this host as an
-/// owner over records its checks pass; between the tenure's two reads the shard record changes under the same
-/// owner to a page cap the sizing refuses. The role is unchanged, so the role's bar passes; the connect is
-/// barred all the same, coded `sizing`, with no driver start and no serve. The fresh sequence the second read
-/// ran has spent its bump by then, which is the bar's stated limit.
+/// The bar holds the records to the ones the sizing read, at a fresh sequence's listing and at the connect. The
+/// preparation sizes this host as an owner over records its checks pass, and the role is unchanged, so the
+/// role's bar passes. Where the shard record changes between the tenure's two reads to a page cap the sizing
+/// refuses, or a coverage page saturates there, the fresh sequence is answered no listing: the tenure is coded
+/// `sizing`, or by the page check's own code, with no driver start, no attempt in the shard record, and the
+/// store's records and the host-local record as the second read found them. Where a coverage page saturates
+/// behind the listing, the connect is barred with no driver start, behind the sequence's persist and its bump,
+/// which is the bar's stated limit.
 #[test]
 fn a_record_that_changes_under_an_unchanged_owner_role_is_barred_at_the_connect() {
     let one_tenure = crate::storage::page_coverage::page_len(PATTERN.invalidations as usize);
@@ -5682,57 +5692,12 @@ fn a_record_that_changes_under_an_unchanged_owner_role_is_barred_at_the_connect(
     let twin = owner_setup();
     seeded_for(&twin, |record| record.page_cap = cap, true);
     refused_with_no_driver(&twin, Run::of(1), "sizing-pages");
-    let shard_file = |setup: &Setup| setup.state.join(crate::soak::STORE_DIR).join("shard-1");
-    let (changed, host) = (
-        std::fs::read(shard_file(&twin)).unwrap(),
+    let store_file =
+        |setup: &Setup, name: &str| setup.state.join(crate::soak::STORE_DIR).join(name);
+    let (capped, host) = (
+        std::fs::read(store_file(&twin, "shard-1")).unwrap(),
         shard_record(&twin).owner,
     );
-
-    let setup = owner_setup();
-    seeded_for(&setup, |_| {}, true);
-    let sized = shard_record(&setup);
-    assert_eq!(
-        sized.owner, host,
-        "premise: this host is the owner at both reads"
-    );
-    assert_ne!(
-        sized.page_cap, cap,
-        "premise: the sizing passes the first read's record"
-    );
-    let ours = shard_file(&setup);
-    let rewrites = Rc::new(Cell::new(0_u32));
-    let rewritten = Rc::clone(&rewrites);
-    super::owner::PREPARED.with(|hook| {
-        *hook.borrow_mut() = Some(Box::new(move || {
-            std::fs::write(&ours, &changed).unwrap();
-            rewritten.set(rewritten.get() + 1);
-        }));
-    });
-    let arena = shape().arena(TestPlatform::heap(4096));
-    let (mut rig, drivers) = rig(&arena);
-    let tenured = tenure_of(&mut rig, &mut Doubled::new(), &setup, 1);
-    super::owner::PREPARED.with(|hook| drop(hook.borrow_mut().take()));
-    assert_eq!(
-        rewrites.get(),
-        1,
-        "premise: the record changed between the two reads"
-    );
-    assert_eq!(
-        (drivers.get(), rig.stops, rig.contained),
-        (0, 0, 0),
-        "driver starts, stops and containments over a record the sizing never read: {tenured:?}"
-    );
-    assert_eq!(
-        (tenured.open, tenured.code.as_str(), &tenured.stopped),
-        (Opened::Refused, "sizing", &Stopped::Clean),
-        "{tenured:?}"
-    );
-    let record = shard_record(&setup);
-    assert_eq!((record.owner, record.page_cap), (host, cap));
-
-    // The bar's last arm: the shard record stands as the sizing read it, and a coverage page saturates between
-    // the two reads. The connect is barred with the page check's own code.
-    let page_file = |setup: &Setup| setup.state.join(crate::soak::STORE_DIR).join("page-1-0");
     let twin = owner_setup();
     seeded_for(&twin, |_| {}, true);
     {
@@ -5746,27 +5711,82 @@ fn a_record_that_changes_under_an_unchanged_owner_role_is_barred_at_the_connect(
         };
         client.replace(&read, page).unwrap();
     }
-    let saturated_page = std::fs::read(page_file(&twin)).unwrap();
+    let saturated = std::fs::read(store_file(&twin, "page-1-0")).unwrap();
+
+    let arena = shape().arena(TestPlatform::heap(4096));
+    let rows = [
+        ("shard-1", &capped, "sizing"),
+        ("page-1-0", &saturated, "sizing-pages"),
+    ];
+    for (name, bytes, code) in rows {
+        let setup = owner_setup();
+        seeded_for(&setup, |_| {}, true);
+        let sized = shard_record(&setup);
+        assert_eq!(
+            (sized.owner, sized.attempts),
+            (host, 0),
+            "premise: this host is the owner at both reads, of a fresh sequence"
+        );
+        assert_ne!(
+            sized.page_cap, cap,
+            "premise: the sizing passes the first read's record"
+        );
+        let ours = store_file(&setup, name);
+        assert_ne!(&std::fs::read(&ours).unwrap(), bytes, "premise: {name}");
+        let local = local_file(&setup);
+        let found = Rc::new(std::cell::RefCell::new(None));
+        let (finds, state, written) = (Rc::clone(&found), setup.state.clone(), bytes.clone());
+        super::owner::PREPARED.with(|hook| {
+            *hook.borrow_mut() = Some(Box::new(move || {
+                std::fs::write(&ours, &written).unwrap();
+                let twice = finds.borrow_mut().replace(store_in(&state));
+                assert!(twice.is_none(), "the tenure prepares once");
+            }));
+        });
+        let (mut rig, drivers) = rig(&arena);
+        let tenured = tenure_of(&mut rig, &mut Doubled::new(), &setup, 1);
+        super::owner::PREPARED.with(|hook| drop(hook.borrow_mut().take()));
+        let found = (found.take()).expect("premise: the record changed between the two reads");
+        assert_eq!(
+            (drivers.get(), rig.stops, rig.contained),
+            (0, 0, 0),
+            "{name}: driver starts, stops and containments over a record the sizing never read: {tenured:?}"
+        );
+        assert_eq!(
+            (tenured.open, tenured.code.as_str(), &tenured.stopped),
+            (Opened::Refused, code, &Stopped::Clean),
+            "{name}: {tenured:?}"
+        );
+        let record = shard_record(&setup);
+        assert_eq!(
+            (record.owner, record.attempts),
+            (host, 0),
+            "{name}: the fresh sequence ends at its listing, ahead of its bump"
+        );
+        assert_eq!(
+            store_records(&setup),
+            found,
+            "{name}: the store's records behind the second read, the volume record's enrollment among them"
+        );
+        assert_eq!(
+            local_file(&setup),
+            local,
+            "{name}: the host-local record's file, which a persist installs anew"
+        );
+    }
+
+    // The bar's limit: the records stand as the sizing read them at the listing, and a coverage page saturates
+    // behind it, at the connect. The connect is barred with the page check's own code, behind the persist and
+    // the bump.
     let setup = owner_setup();
     seeded_for(&setup, |_| {}, true);
-    let ours = page_file(&setup);
-    assert_ne!(std::fs::read(&ours).unwrap(), saturated_page, "premise");
-    let saturations = Rc::new(Cell::new(0_u32));
-    let saturated = Rc::clone(&saturations);
-    super::owner::PREPARED.with(|hook| {
-        *hook.borrow_mut() = Some(Box::new(move || {
-            std::fs::write(&ours, &saturated_page).unwrap();
-            saturated.set(saturated.get() + 1);
-        }));
-    });
-    let (mut rig, drivers) = super::owner_tests::rig(&arena);
-    let tenured = tenure_of(&mut rig, &mut Doubled::new(), &setup, 1);
-    super::owner::PREPARED.with(|hook| drop(hook.borrow_mut().take()));
-    assert_eq!(
-        saturations.get(),
-        1,
-        "premise: the page saturated between the two reads"
-    );
+    let (ours, local) = (store_file(&setup, "page-1-0"), local_file(&setup));
+    let mut doubled = Doubled {
+        at_connect: Some(Box::new(move || std::fs::write(&ours, &saturated).unwrap())),
+        ..Doubled::new()
+    };
+    let (mut rig, drivers) = rig(&arena);
+    let tenured = tenure_of(&mut rig, &mut doubled, &setup, 1);
     assert_eq!(
         (drivers.get(), rig.stops, rig.contained),
         (0, 0, 0),
@@ -5776,6 +5796,16 @@ fn a_record_that_changes_under_an_unchanged_owner_role_is_barred_at_the_connect(
         (tenured.open, tenured.code.as_str(), &tenured.stopped),
         (Opened::Refused, "sizing-pages", &Stopped::Clean),
         "{tenured:?}"
+    );
+    assert_eq!(
+        shard_record(&setup).attempts,
+        1,
+        "the connect stands behind the fresh sequence's bump"
+    );
+    assert_ne!(
+        local_file(&setup).0,
+        local.0,
+        "the connect stands behind the fresh sequence's persist, which installs the host-local record anew"
     );
 }
 
