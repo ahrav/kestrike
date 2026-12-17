@@ -370,7 +370,7 @@ fn the_sums_are_the_workload_s_bodies_and_their_whole_block_lengths_at_its_weigh
     );
 }
 
-/// A class table that gives no conversion gives no sums: no class, no class with a weight, a weighted body of no byte, a sum past the type, and weights at which the classes of one whole-block length hold no whole percent of the weights, since the tools hand fio whole percents and the raw jobs would draw another mix than the cache's requests. Classes that share a length share its percent. A raw rate line that is no three whole numbers refuses every line.
+/// A class table that gives no conversion gives no sums: no class, no class with a weight, a weighted body of no byte, a body whose whole blocks pass the type, a product or a sum of the bodies, of the blocks or of the weights that passes it, and weights at which the classes of one whole-block length hold no whole percent of the weights, since the tools hand fio whole percents and the raw jobs would draw another mix than the cache's requests. Classes that share a length share its percent. A raw rate line that is no three whole numbers refuses every line.
 #[test]
 fn a_class_table_or_a_rate_line_that_gives_no_conversion_is_refused() {
     assert_eq!(Sums::of(&[]), None, "no class");
@@ -637,7 +637,7 @@ fn a_run_over_a_recorded_fio_output_prints_the_eight_lines_and_its_record() {
     assert_eq!(String::from_utf8(out).unwrap(), text);
 }
 
-/// A run that a tool or a check behind it ends prints `RECORD` and no line, with exit 1 and what ended it under `cut`: a `fio-run` that exits otherwise than 0, behind which no judge starts; a judge that exits otherwise than 0, that prints a line the cell refuses, or that prints no line of a row's counterpart; a `fio-run` that left no receipt, a receipt of another workload file, one of another output, one of a regular file, one of a block device of another number and one that states a member twice, the second time as the run's, each read behind `fio-run` with no judge started; fio's file changed behind its digest, ahead of the judge; tools whose image was refused; and a name of the run that stands, which `fio-run` refuses with nothing removed. None of them states a fio left running or the limit.
+/// A run that a tool or a check behind it ends prints `RECORD` and no line, with exit 1 and what ended it under `cut`: a `fio-run` that exits otherwise than 0, behind which no judge starts; a judge that exits otherwise than 0, that prints a line the cell refuses, or that prints no line of a row's counterpart; a `fio-run` that left no receipt, a receipt of another workload file, one of another output, one of a regular file, one of a block device of another number and one that states a member twice, the second time as the run's, each read behind `fio-run` with no judge started; fio's file changed behind its digest, ahead of the judge; tools whose image was refused; and each of the run's four names that stands, alone in a directory of its own, a link that leads nowhere among them, which `fio-run` refuses with nothing removed and nothing else made. None of them states a fio left running or the limit.
 #[test]
 fn a_run_that_a_tool_ends_prints_its_record_and_no_line_with_exit_1() {
     let lacking: String = (RAW_LINES.lines())
@@ -845,7 +845,9 @@ fn a_run_that_a_tool_ends_prints_its_record_and_no_line_with_exit_1() {
         let limit_us = clock_us().unwrap() + 600_000_000;
         let (tools, digest) = (tools(), fio_sha256());
         let run = raw(&inputs, &tools, (&fio, &digest), limit_us);
-        let ended = run.marked(&stated(), &mut clock_us).expect("the mark");
+        let ended = run
+            .marked(&stated(), &mut clock_us, &loaded)
+            .expect("the mark");
         assert_eq!(ended.exit, 1, "{name}, a link: {link}");
         unprinted(&ended, "measure-judge fio-run exited 1");
         assert_eq!(words(state.path()).len(), 1, "{name}: no judge started");
