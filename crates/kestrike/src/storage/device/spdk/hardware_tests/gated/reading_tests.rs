@@ -5277,3 +5277,53 @@ fn a_writes_record_whose_writer_stands_behind_an_entered_tenure_is_not_replayed(
     assert_eq!((report.writer, report.observed.read), (Some(2), 9));
     assert_eq!(check(), (json!(true), json!("Warm")));
 }
+
+/// A shorter completed write at a piece of an unresolved qualified write that no completed write stood
+/// under takes that write's image of the piece with it. The record is a completed write of one piece over
+/// the second piece, a qualified write of two pieces over both with no terminal, or with a completion that
+/// states a failure, and a completed write of 512 bytes at the first piece. Compared alone, the second piece
+/// would pass as it stood or as the qualified write's. The medium holds the last write's bytes at the first
+/// piece and, at the second, the bytes the device held ahead of the first write, which the qualified write
+/// states again: the completed first write is lost, and the piece reads as if the qualified write landed.
+/// The record does not replay, the reading states nothing read and the check reads `check:reading`. The
+/// same record with the last write over the whole first piece does not replay either.
+#[test]
+fn a_shorter_completed_write_at_a_fresh_piece_of_an_unresolved_unit_refuses_the_replay() {
+    let (old, fresh, short) = (piece(0xa5), piece(0x21), [0xc3_u8; 512]);
+    let unit = [&fresh[..], &old[..]].concat();
+    assert!(
+        qualified(0, unit.len() as u64),
+        "a write the profile qualifies"
+    );
+    let stood = piece(0x5a);
+    for terminal in [None, Some(completed(1, false))] {
+        let mut lines = vec![
+            write(0, UNIT, &stood),
+            completed(0, true),
+            write(1, 0, &unit),
+        ];
+        lines.extend(terminal.clone());
+        lines.extend([write(2, 0, &short), completed(2, true)]);
+        let scratch = Scratch::new();
+        tenured(scratch.path(), 1);
+        started(scratch.path(), 2);
+        std::fs::write(scratch.path().join(WRITES), record(&lines)).unwrap();
+        let image = [&short[..], &[0xee; PIECE - 512][..], &old[..]].concat();
+        let (report, (ok, reason)) = read_back(scratch.path(), (0, &image), None);
+        assert_eq!(
+            (ok, reason.as_str()),
+            (false, UNREAD),
+            "the first write lost under the unit, terminal {terminal:?}: {report:?}"
+        );
+        assert_eq!((report.writer, report.observed.read), (None, 0));
+        let why = report.observed.unread.unwrap();
+        assert!(why.contains("a shorter piece over a settled one"), "{why}");
+        // The last write as a whole piece: the unit's first piece is replaced, its second still unresolved.
+        let whole = piece(0x33);
+        let len = lines.len();
+        lines[len - 2] = write(2, 0, &whole);
+        let refused = replayed(&record(&lines)).unwrap_err();
+        let part = "a write over part of a qualified write that is not resolved";
+        assert!(refused.contains(part), "terminal {terminal:?}: {refused}");
+    }
+}
