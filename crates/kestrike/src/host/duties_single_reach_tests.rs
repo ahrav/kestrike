@@ -38,19 +38,21 @@ pub(super) fn forget_other() {
     OTHER.with(|other| other.replace(None));
 }
 
-fn other_device() -> Media {
+pub(super) fn other_device() -> Media {
     if let Some(media) = OTHER.with(|other| other.borrow().clone()) {
         return copied_media(&media);
     }
-    let left = tenure(
-        (single_store(instance()), blank()),
-        &Held::new(),
-        &mut Choices::of(0x07e4),
-        &mut 0,
-        PLAIN,
-        &Start::Single,
-        None,
-    )
+    let left = crate::host::recover_reach_tests::as_own(|| {
+        tenure(
+            (single_store(instance()), blank()),
+            &Held::new(),
+            &mut Choices::of(0x07e4),
+            &mut 0,
+            PLAIN,
+            &Start::Single,
+            None,
+        )
+    })
     .expect("another enrollment's tenure");
     OTHER.with(|other| other.replace(Some(copied_media(&left.media))));
     left.media

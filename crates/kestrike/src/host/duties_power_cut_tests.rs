@@ -40,6 +40,8 @@ mod full_volume_tests;
 #[path = "duties_single_reach_tests.rs"]
 mod single_reach_tests;
 
+#[path = "duties_generation_tests.rs"]
+mod generation_tests;
 #[path = "duties_roll_cut_tests.rs"]
 mod roll_cut_tests;
 
@@ -206,6 +208,8 @@ thread_local! {
     static EXPIRES: Cell<Option<u64>> = const { Cell::new(None) };
     /// The refused reservations of the tenure that runs, by the refusal's name.
     static RESERVES: RefCell<BTreeMap<String, u64>> = const { RefCell::new(BTreeMap::new()) };
+    /// The FILL publications refused `Superseded` since the map was last taken, by object.
+    static SUPERSEDED: RefCell<BTreeMap<u8, u64>> = const { RefCell::new(BTreeMap::new()) };
 }
 
 /// Runs `body` with [`HALT`] set to `halt`.
@@ -729,6 +733,9 @@ fn tenure(
             let roll = ROLL.get();
             let policy = Some(policy_every(roll.map_or(1_000_000, |(_, ceiling)| ceiling)));
             let mut duties = step_duties_bounded(&stage, faulty, policy, (STEP_US, bounds));
+            if let Some(volume) = crate::host::recover_reach_tests::succeeding() {
+                duties.records.holder.volume = volume;
+            }
             if roll.is_some() {
                 duties = duties.rolling(super::super::roll_tests::deadline());
             }
@@ -1115,6 +1122,9 @@ fn tenure(
                                         refusal @ (FillPublishError::History | FillPublishError::Superseded),
                                     )) => {
                                         last.replace(format!("fill of {n}: {refusal:?}"));
+                                        if refusal == FillPublishError::Superseded {
+                                            SUPERSEDED.with_borrow_mut(|refused| *refused.entry(n).or_default() += 1);
+                                        }
                                         if refusal == FillPublishError::History {
                                             histories.set(histories.get() + 1);
                                             let mut pool = pool.borrow_mut();

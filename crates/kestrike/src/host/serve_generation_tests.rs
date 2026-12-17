@@ -1,29 +1,22 @@
-use std::cell::{Cell, RefCell};
-use std::rc::Rc;
-
 use super::super::Tenure;
 use super::{enrolled, held_short, live_from, live_then};
-use crate::failover::admission::AdmissionError;
-use crate::failover::fresh::LocalRecords;
 use crate::failover::fresh::tests as fresh_tests;
 use crate::failover::loss::Evidence;
-use crate::failover::poll::Holder;
 use crate::failover::reconcile::{Reconciler, Successor, Supersession};
-use crate::failover::record::{Binding, LocalRecord};
-use crate::failover::records::{LabelState, Reach, ShardRecord, VolumeId};
+use crate::failover::records::{LabelState, Reach, ShardRecord};
 use crate::failover::restart::tests::shard_now;
-use crate::failover::restart::{Local, LocalSource};
 use crate::failover::retire::Target;
 use crate::failover::single_reach::tests::{fenced_under, fresh_store, single};
-use crate::failover::single_reach::{HoldRecords, HoldSource};
 use crate::failover::supersede_tests::assert_started;
+use crate::host::Exit;
 use crate::host::recover::{Role, survey};
-use crate::host::recover_reach_tests::{recovered, recovered_as, tenure};
+use crate::host::recover_reach_tests::{
+    Locals, recovered, recovered_as, successor_inputs, successor_volume, tenure,
+};
 use crate::host::serve::Rising;
-use crate::host::{Exit, Inputs};
 use crate::net::ownership::ShardGeneration;
 use crate::storage::device::sim::{Media, SimControl, SimDisk, media};
-use crate::storage::gate_fixture::{arena_with, bounds_of, limits};
+use crate::storage::gate_fixture::arena_with;
 use crate::storage::page_coverage::{Interval, Progress};
 use crate::storage::store::sim::{AsReconciler, MemLog, Shared};
 use crate::storage::store::{Client, Key};
@@ -32,87 +25,7 @@ use crate::storage::test_platform::TestPlatform;
 use crate::storage::volume_fixture::MEDIA;
 use crate::storage::{CacheVersion, FormatId, MetadataOutcome};
 
-#[derive(Default, Clone)]
-struct Locals(Rc<RefCell<Option<LocalRecord>>>, Rc<Cell<bool>>);
-
-impl LocalRecords for Locals {
-    fn persist(
-        &mut self,
-        holder: &Holder,
-        attempt: u32,
-        key: crate::failover::identity::Key,
-    ) -> Result<LocalRecord, AdmissionError> {
-        if let Some(record) = self.0.borrow().clone() {
-            return match record.binding().volume == holder.volume.as_str() {
-                true => Ok(record),
-                false => Err(AdmissionError::Binding),
-            };
-        }
-        if attempt > 0 {
-            return Err(AdmissionError::AttemptConsumed);
-        }
-        let issued = fresh_tests::local_record();
-        let binding = Binding {
-            volume: holder.volume.as_str().to_owned(),
-            ..issued.binding().clone()
-        };
-        let record =
-            LocalRecord::fresh(binding, key, || Some(issued.pair().exhid.bytes())).unwrap();
-        *self.0.borrow_mut() = Some(record.clone());
-        Ok(record)
-    }
-
-    fn retain_refusal(&mut self, _: &LocalRecord) -> Result<(), AdmissionError> {
-        Ok(())
-    }
-
-    fn release_refusal(&mut self, _: &LocalRecord) -> Result<(), AdmissionError> {
-        Ok(())
-    }
-}
-
-impl LocalSource for Locals {
-    fn local(&self) -> Result<LocalRecord, Local> {
-        self.0.borrow().clone().ok_or(Local::Absent)
-    }
-}
-
-impl HoldSource for Locals {
-    fn held(&self, _: &LocalRecord) -> Result<bool, Local> {
-        Ok(self.1.get())
-    }
-
-    fn release_held(&self, _: &LocalRecord) -> Result<(), AdmissionError> {
-        self.1.set(false);
-        Ok(())
-    }
-}
-
-impl HoldRecords for Locals {
-    fn hold(&mut self, _: &LocalRecord) -> Result<(), AdmissionError> {
-        self.1.set(true);
-        Ok(())
-    }
-
-    fn release_hold(&mut self, _: &LocalRecord) -> Result<(), AdmissionError> {
-        self.1.set(false);
-        Ok(())
-    }
-}
-
 type Owned<'a> = Tenure<'a, TestPlatform, SimDisk>;
-
-fn successor_volume() -> VolumeId {
-    VolumeId::new("vol-0c0ffee").unwrap()
-}
-
-fn successor_inputs() -> Inputs {
-    let holder = Holder {
-        volume: successor_volume(),
-        ..*crate::host::recover_tests::inputs().holder()
-    };
-    Inputs::new(shard(), holder, bounds_of(limits()), limits(), 4).unwrap()
-}
 
 fn successor(held: &ShardRecord) -> Successor {
     let attached = fresh_tests::volume_record();

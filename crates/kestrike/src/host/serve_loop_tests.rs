@@ -356,14 +356,22 @@ pub(crate) fn staged_restart_made_as<R>(
 /// commits, and the step that runs at that write.
 pub(crate) type WriteStop = (u64, bool, Box<dyn FnMut()>);
 
+/// The count of writes ahead of a raced write, and the step that runs ahead of that write.
+pub(crate) type WriteRace = (u64, Box<dyn FnMut()>);
+
 thread_local! {
     /// The stop the single-reach stage's store clients take, once.
     pub(crate) static WRITE_STOP: RefCell<Option<WriteStop>> = const { RefCell::new(None) };
+    /// The step the single-reach stage's store clients run, once, ahead of the write whose number counts down to
+    /// zero here. The write is then sent as the client issued it.
+    pub(crate) static WRITE_RACE: RefCell<Option<WriteRace>> = const { RefCell::new(None) };
 }
 
 /// The store of a single-reach stage's sequence, label writes and fallback. It forwards each request to the shared
 /// store. Under a [`WRITE_STOP`] it counts the writes down, forwards the stopped write where the stop commits it,
-/// runs the stop's step and unwinds, as a process that ends at that write.
+/// runs the stop's step and unwinds, as a process that ends at that write. Under a [`WRITE_RACE`] it counts the
+/// writes down and runs the race's step ahead of the write that reaches zero, as another writer that commits
+/// between this client's read and its write.
 #[derive(Clone)]
 pub(crate) struct Stopping(pub(crate) Shared);
 
@@ -380,6 +388,20 @@ impl crate::storage::store::Store for Stopping {
         key: &Key,
         write: &crate::storage::store::Write,
     ) -> crate::storage::store::Outcome {
+        let race = WRITE_RACE.with(|race| {
+            let mut race = race.borrow_mut();
+            match race.as_mut() {
+                Some((0, _)) => race.take(),
+                Some((left, _)) => {
+                    *left -= 1;
+                    None
+                }
+                None => None,
+            }
+        });
+        if let Some((_, mut ahead)) = race {
+            ahead();
+        }
         let stop = WRITE_STOP.with(|stop| {
             let mut stop = stop.borrow_mut();
             match stop.as_mut() {

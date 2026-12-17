@@ -5,16 +5,19 @@ use super::recover::{Reached, Recovery, Role, Sources, Tenure, recover, survey};
 use super::recover_tests::{inputs, role_pair};
 use super::{Exit, HostGate, Rerun};
 use crate::bind::DeviceKind;
+use crate::failover::admission::AdmissionError;
+use crate::failover::fresh::LocalRecords;
 use crate::failover::fresh::Refusals;
 use crate::failover::fresh::tests as fresh_tests;
 use crate::failover::poll::Holder;
-use crate::failover::records::ShardRecord;
+use crate::failover::record::{Binding, LocalRecord};
+use crate::failover::records::{ShardRecord, VolumeId};
 use crate::failover::report::{RecoveryCheck, RecoveryKind, RecoveryNext};
-use crate::failover::restart::{self, Check};
-use crate::failover::single_reach::SingleReachCheck;
+use crate::failover::restart::{self, Check, Local, LocalSource};
 use crate::failover::single_reach::tests::{
     execution_bytes, fenced_under, fresh_store, instance, reaches, restart_store, single,
 };
+use crate::failover::single_reach::{HoldRecords, HoldSource, SingleReachCheck};
 use crate::storage::BufferArena;
 use crate::storage::device::sim::{Media, SimControl, SimDisk, media, sim_attached};
 use crate::storage::gate_fixture::{ZeroClock, arena_with, limits, medium};
@@ -22,6 +25,179 @@ use crate::storage::store::sim::Shared;
 use crate::storage::store_tests::{client, shard};
 use crate::storage::test_platform::TestPlatform;
 use crate::storage::volume_fixture::{BUFFER, MEDIA, config_for, facts};
+
+/// One host's local record and its single-reach hold, kept across the starts that share a clone. `persist` keeps a
+/// stored record bound to the holder's volume, refuses `Binding` over one bound to another volume, and issues the
+/// fresh fixture's record under the holder's volume where none is stored.
+#[derive(Default, Clone)]
+pub(crate) struct Locals(
+    Rc<std::cell::RefCell<Option<LocalRecord>>>,
+    Rc<std::cell::Cell<bool>>,
+);
+
+impl LocalRecords for Locals {
+    fn persist(
+        &mut self,
+        holder: &Holder,
+        attempt: u32,
+        key: crate::failover::identity::Key,
+    ) -> Result<LocalRecord, AdmissionError> {
+        if let Some(record) = self.0.borrow().clone() {
+            return match record.binding().volume == holder.volume.as_str() {
+                true => Ok(record),
+                false => Err(AdmissionError::Binding),
+            };
+        }
+        if attempt > 0 {
+            return Err(AdmissionError::AttemptConsumed);
+        }
+        let issued = fresh_tests::local_record();
+        let binding = Binding {
+            volume: holder.volume.as_str().to_owned(),
+            ..issued.binding().clone()
+        };
+        let record =
+            LocalRecord::fresh(binding, key, || Some(issued.pair().exhid.bytes())).unwrap();
+        *self.0.borrow_mut() = Some(record.clone());
+        Ok(record)
+    }
+
+    fn retain_refusal(&mut self, _: &LocalRecord) -> Result<(), AdmissionError> {
+        Ok(())
+    }
+
+    fn release_refusal(&mut self, _: &LocalRecord) -> Result<(), AdmissionError> {
+        Ok(())
+    }
+}
+
+impl LocalSource for Locals {
+    fn local(&self) -> Result<LocalRecord, Local> {
+        self.0.borrow().clone().ok_or(Local::Absent)
+    }
+}
+
+impl HoldSource for Locals {
+    fn held(&self, _: &LocalRecord) -> Result<bool, Local> {
+        Ok(self.1.get())
+    }
+
+    fn release_held(&self, _: &LocalRecord) -> Result<(), AdmissionError> {
+        self.1.set(false);
+        Ok(())
+    }
+}
+
+impl HoldRecords for Locals {
+    fn hold(&mut self, _: &LocalRecord) -> Result<(), AdmissionError> {
+        self.1.set(true);
+        Ok(())
+    }
+
+    fn release_hold(&mut self, _: &LocalRecord) -> Result<(), AdmissionError> {
+        self.1.set(false);
+        Ok(())
+    }
+}
+
+/// The volume name of the successor generation's device.
+pub(crate) fn successor_volume() -> VolumeId {
+    VolumeId::new("vol-0c0ffee").unwrap()
+}
+
+/// This host's inputs over the successor generation's volume name.
+pub(crate) fn successor_inputs() -> super::Inputs {
+    inputs_on(successor_volume())
+}
+
+/// This host's inputs over the volume name `volume`.
+fn inputs_on(volume: VolumeId) -> super::Inputs {
+    let holder = Holder {
+        volume,
+        ..*inputs().holder()
+    };
+    super::Inputs::new(
+        shard(),
+        holder,
+        crate::storage::gate_fixture::bounds_of(limits()),
+        limits(),
+        4,
+    )
+    .unwrap()
+}
+
+/// The successor generation a staged single-reach recovery runs as: its host-local records and, where the host
+/// carries one, the watermark log of its recovery sequence's client. With no log each recovery's client opens over
+/// an empty one.
+#[derive(Default, Clone)]
+pub(crate) struct Staged {
+    pub(crate) local: Locals,
+    pub(crate) log: Option<crate::storage::store::sim::MemLog>,
+    /// The generation's volume name, [`successor_volume`] where none is given.
+    pub(crate) volume: Option<VolumeId>,
+}
+
+thread_local! {
+    /// While set, [`single_role`] and [`recovered_serving`] run as this host over the successor generation's volume
+    /// name, with the host-local records and the sequence client's watermark log the value holds.
+    static SUCCESSOR: std::cell::RefCell<Option<Staged>> = const { std::cell::RefCell::new(None) };
+    /// While set, the recovery sequence's client of [`recovered_serving`] opens over a clone of this log.
+    static SEQUENCE_LOG: std::cell::RefCell<Option<crate::storage::store::sim::MemLog>> =
+        const { std::cell::RefCell::new(None) };
+}
+
+/// Runs `body` with each staged single-reach recovery running as the successor generation's host `staged`.
+pub(crate) fn as_successor<R>(staged: &Staged, body: impl FnOnce() -> R) -> R {
+    struct Cleared(Option<Staged>);
+    impl Drop for Cleared {
+        fn drop(&mut self) {
+            SUCCESSOR.with(|cell| cell.replace(self.0.take()));
+        }
+    }
+    let _cleared = Cleared(SUCCESSOR.with(|cell| cell.replace(Some(staged.clone()))));
+    body()
+}
+
+/// Runs `body` with each staged single-reach recovery running as the fixture's own host, inside [`as_successor`]
+/// as well.
+pub(crate) fn as_own<R>(body: impl FnOnce() -> R) -> R {
+    struct Restored(Option<Staged>);
+    impl Drop for Restored {
+        fn drop(&mut self) {
+            SUCCESSOR.with(|cell| cell.replace(self.0.take()));
+        }
+    }
+    let _restored = Restored(SUCCESSOR.with(|cell| cell.replace(None)));
+    body()
+}
+
+/// The volume name a staged single-reach recovery runs over as a successor generation's host.
+pub(crate) fn succeeding() -> Option<VolumeId> {
+    SUCCESSOR.with(|cell| {
+        let staged = cell.borrow();
+        let staged = staged.as_ref()?;
+        Some(staged.volume.unwrap_or_else(successor_volume))
+    })
+}
+
+/// Runs `body` with the recovery sequence's client of each staged single-reach recovery opened over `log`.
+pub(crate) fn logged<R>(log: &crate::storage::store::sim::MemLog, body: impl FnOnce() -> R) -> R {
+    struct Cleared(Option<crate::storage::store::sim::MemLog>);
+    impl Drop for Cleared {
+        fn drop(&mut self) {
+            SEQUENCE_LOG.with(|cell| cell.replace(self.0.take()));
+        }
+    }
+    let _cleared = Cleared(SEQUENCE_LOG.with(|cell| cell.replace(Some(log.clone()))));
+    body()
+}
+
+fn staged_inputs() -> super::Inputs {
+    match succeeding() {
+        Some(volume) => inputs_on(volume),
+        None => inputs(),
+    }
+}
 
 /// The mapped device of the mappings fixture, recorded as `kind` with the PCI identity of that kind's first
 /// single-reach row: `Instance` for `nvme` and `Attached` for `hdd`.
@@ -180,7 +356,7 @@ pub(crate) fn single_role(
     crate::failover::evidence::Pair,
     crate::failover::records::Reach,
 ) {
-    let (role, _, record) = survey(&mut client(store), shard(), inputs().holder()).unwrap();
+    let (role, _, record) = survey(&mut client(store), shard(), staged_inputs().holder()).unwrap();
     (role, role_pair(role, store), record.reach)
 }
 
@@ -194,11 +370,9 @@ pub(crate) fn recovered_serving<'a, D: crate::storage::Disk>(
     arena: &'a BufferArena<TestPlatform>,
     serving: Box<dyn crate::storage::ServingClock>,
 ) -> Recovery<'a, TestPlatform, D> {
-    let inputs = inputs();
+    let inputs = staged_inputs();
     let (role, _, record) = survey(&mut client(store), shard(), inputs.holder()).unwrap();
     let own = role_pair(role, store);
-    let log = fresh_tests::Log::default();
-    let mut local = local_for(role, store, &log);
     let connect = super::fencer::Admitted(move |_| Ok((disk, own, compared())));
     let gate = HostGate::qualified();
     let fencer = single_fencer(
@@ -208,18 +382,69 @@ pub(crate) fn recovered_serving<'a, D: crate::storage::Disk>(
         arena,
     )
     .expect("the record's reach is single");
+    let successor = SUCCESSOR.with(|cell| cell.borrow().clone());
+    let carried = match &successor {
+        Some(staged) => staged.log.clone().unwrap_or_default(),
+        None => SEQUENCE_LOG
+            .with(|cell| cell.borrow().clone())
+            .unwrap_or_default(),
+    };
     let mut sequence = crate::storage::store::Client::open(
         crate::host::serve::loop_tests::Stopping(store.clone()),
-        crate::storage::store::sim::MemLog::default(),
+        carried,
     )
     .expect("a client of the store");
+    let reached = (role, Reached::of(&record, execution_bytes()));
+    match successor {
+        Some(mut staged) => recover_serving(
+            &gate,
+            reached,
+            (&inputs, &mut sequence),
+            &mut staged.local,
+            fencer,
+            serving,
+        ),
+        None => {
+            let log = fresh_tests::Log::default();
+            let mut local = local_for(role, store, &log);
+            recover_serving(
+                &gate,
+                reached,
+                (&inputs, &mut sequence),
+                &mut local,
+                fencer,
+                serving,
+            )
+        }
+    }
+}
+
+fn recover_serving<'a, D, C, R>(
+    gate: &HostGate,
+    reached: (Role, Reached),
+    (inputs, sequence): (
+        &super::Inputs,
+        &mut crate::storage::store::Client<
+            crate::host::serve::loop_tests::Stopping,
+            crate::storage::store::sim::MemLog,
+        >,
+    ),
+    local: &mut R,
+    fencer: Fencer<'a, TestPlatform, D, C>,
+    serving: Box<dyn crate::storage::ServingClock>,
+) -> Recovery<'a, TestPlatform, D>
+where
+    D: crate::storage::Disk,
+    C: super::fencer::Connect<D>,
+    R: HoldSource + HoldRecords,
+{
     recover(
-        &gate,
-        (role, Reached::of(&record, execution_bytes())),
-        (&inputs, &[]),
+        gate,
+        reached,
+        (inputs, &[]),
         Sources {
-            client: &mut sequence,
-            local: &mut local,
+            client: sequence,
+            local,
             plane: &mut fresh_tests::plane(),
             refusals: &mut Refusals::default(),
         },
