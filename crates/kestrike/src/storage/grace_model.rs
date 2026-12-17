@@ -147,9 +147,10 @@
 //!   release or take `Relaxed`, and the service sighting `Relaxed`, each
 //!   one substitution; the reader's right released `Relaxed` with the
 //!   anchor-last reuse left to a later sighting, so the race lands on the
-//!   reader-last reuse; and a service visit that reports the slot's return
-//!   and skips its reuse, so a later gate-held visit reports incarnation
-//!   one's return again. Loom reports each ordering control as a causality
+//!   reader-last reuse; and a service visit that releases the anchor last,
+//!   reports the slot's return and skips its reuse, so a later gate-held
+//!   visit reuses the slot and reports incarnation one's return a second
+//!   time. Loom reports each ordering control as a causality
 //!   violation on the report, the table or the payload; the last control
 //!   fails the assertion on the table cell's count,
 //!   `protection violated: the slot returned twice`.
@@ -433,8 +434,10 @@ enum Fault {
     /// reclaimer's or the pass after the joins, performs the reuse an
     /// anchor-last exchange would.
     RelaxedRightReaderLast,
-    /// Service reports the slot's return and skips the reuse, so the word
-    /// stays at incarnation one with no right and no anchor.
+    /// A service visit that releases the anchor last reports the slot's
+    /// return and skips the reuse, so the word stays at incarnation one
+    /// with no right and no anchor; a later visit reuses the slot and
+    /// reports the same incarnation's return a second time.
     ReturnWithoutReuse,
 }
 
@@ -582,9 +585,10 @@ fn release_if_releasable(
 /// the count the anchor's exchange left or the one the sighting read. The
 /// word's count holds the anchor until its release and the next
 /// incarnation's anchor after a reuse, so a zero count is incarnation one's
-/// last release. The return-without-reuse control reports the return and
-/// skips the reuse, so a later visit reads the same zero count at
-/// incarnation one.
+/// last release. In the return-without-reuse control a visit that releases
+/// the anchor last reports the return and skips the reuse, so a later
+/// visit reads the same zero count at incarnation one, reuses the slot
+/// and reports the return again.
 fn service(slot: &Slot, certified: u64, fault: Fault) -> Reclaimed {
     let sighting = if fault == Fault::RelaxedSighting {
         Ordering::Relaxed
@@ -598,7 +602,7 @@ fn service(slot: &Slot, certified: u64, fault: Fault) -> Reclaimed {
     };
     let deferred = fault == Fault::RelaxedRightReaderLast && last == Last::Anchor;
     let reuse = left == 0 && word::incarnation(sighted) == 1 && !deferred;
-    if reuse && fault != Fault::ReturnWithoutReuse {
+    if reuse && !(fault == Fault::ReturnWithoutReuse && last == Last::Anchor) {
         slot.record.reuse();
     }
     Reclaimed {
