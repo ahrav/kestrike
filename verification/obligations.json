@@ -4517,6 +4517,7 @@
         "host::incarnation::tests::the_open_line_of_a_refused_volume_attach_is_exact",
         "host::incarnation::tests::the_open_line_of_an_accepted_cold_open_is_exact",
         "host::incarnation::tests::the_open_lines_of_a_warm_and_a_fresh_open_are_exact",
+        "host::incarnation::tests::the_open_line_s_pair_is_the_generation_and_the_activated_epoch_of_the_tenure_s_session",
         "host::incarnation::tests::the_open_line_prints_the_incarnation_the_generation_and_the_epoch_each_in_its_place",
         "host::incarnation::tests::each_open_writes_exactly_one_open_line",
         "host::incarnation::tests::a_writer_that_refuses_the_open_line_is_offered_it_once_and_the_tenure_serves",

@@ -2461,6 +2461,29 @@ fn the_open_lines_of_a_warm_and_a_fresh_open_are_exact() {
     );
 }
 
+/// The pair the line prints is the tenure's session pair: the generation and the activated epoch the tenure's
+/// session is derived from, which the result's opening carries, and not the attempt counter. The restart bumps
+/// the record to attempt 5, so the session's epoch is 10 and a line that printed the counter would read 3.5.
+#[test]
+fn the_open_line_s_pair_is_the_generation_and_the_activated_epoch_of_the_tenure_s_session() {
+    let world = World::warm(false);
+    let ran = incarnation(&world, &Link::default(), Drive::plain());
+    let ending = ran.ending.as_ref().expect("a restart role runs");
+    let Opening::Warm(generation, epoch) = ending.open else {
+        panic!("the open ended {:?}", ending.open);
+    };
+    let record = shard_now(&world.store);
+    assert_eq!(
+        (generation, epoch.get()),
+        (record.generation, 2 * record.attempts),
+        "the session pair: the record's generation and the activated epoch of its attempt"
+    );
+    let lines = open_lines(&ran);
+    let (_, pair) = lines[0].rsplit_once("tenure=").expect("an accepted open");
+    assert_eq!(pair, format!("{}.{}", generation.get(), epoch.get()));
+    assert_ne!(pair, format!("{}.{}", generation.get(), record.attempts));
+}
+
 /// The line names the run's incarnation ahead of the tenure's generation and activated epoch. The fixtures'
 /// incarnation and generation are both 3, so this line is built from three numbers that differ.
 #[test]
