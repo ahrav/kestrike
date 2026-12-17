@@ -33,7 +33,7 @@ use kestrike::storage::store::dynamo::{Dynamo, Exchange};
 use kestrike::storage::store::{Client, WatermarkLog};
 
 use crate::config::Service;
-use crate::sources::{NoReports, Sources};
+use crate::sources::{Failures, NoReports, Sources};
 use crate::state::{State, StateError, Watermarks};
 use crate::{cli, directory, signal, status};
 
@@ -131,6 +131,7 @@ pub fn serve<X, I, V>(
     table: impl FnOnce() -> Result<X, String>,
     instances: I,
     volumes: V,
+    failures: &Failures,
     clock: impl FnMut() -> io::Result<u64>,
 ) -> Exit
 where
@@ -168,7 +169,15 @@ where
         instances,
         volumes,
     };
-    run(service, &directory, log, exchange, &mut sources, clock)
+    run(
+        service,
+        &directory,
+        log,
+        exchange,
+        &mut sources,
+        failures,
+        clock,
+    )
 }
 
 /// The store client uses `log` for its watermark. The loop publishes each tick's status to the state directory
@@ -176,13 +185,15 @@ where
 /// `LISTING_GAP_TICKS` tick periods, its duration exceeds one tick period, or the loop refused its directory by
 /// succession. The loop checks each reread against the directory it last admitted, so a refused file that stays
 /// unchanged fails the same check on every tick. A tick refused by succession ends its observation before the
-/// store reads.
+/// store reads. Each tick, the loop writes the cause of each source's first failed store call or zone listing read
+/// to standard error.
 fn run<X, I, V>(
     service: &Service,
     state: &File,
     log: Watermarks,
     exchange: X,
     sources: &mut Sources<NoReports, I, V>,
+    failures: &Failures,
     mut clock: impl FnMut() -> io::Result<u64>,
 ) -> Exit
 where
@@ -229,6 +240,9 @@ where
         previous = Some(now_us);
         let wall_us = wall_us();
         let tick = zone_loop.tick(read_directory(&directory_path, zone), sources, now_us);
+        for line in failures.take() {
+            cli::report(format_args!("tick {}: {line}", tick.survey.status().tick));
+        }
         let sealed = writer.seal(std::slice::from_ref(&tick.part), wall_us, now_us);
         if let Err(error) = &sealed {
             cli::report(format_args!("the tick's status did not seal: {error:?}"));

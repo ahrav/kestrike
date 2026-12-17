@@ -7,6 +7,7 @@ use kestrike::failover::zone_loop::evidence::{Instance, InstanceState, StatusChe
 use kestrike::failover::zone_loop::sources::InstanceSource;
 
 use super::Instances;
+use crate::client::{Cause, Failed, Stage};
 use crate::credentials::Role;
 use crate::ec2::replay::{
     Answer, Replay, ZONE, adverse, answers, assert_each_fault_unlisted, assert_paged,
@@ -14,6 +15,7 @@ use crate::ec2::replay::{
     prepended, unusable,
 };
 use crate::loopback::{Credentials, Manual, metadata, origin, refused};
+use crate::wire::LostAt;
 
 const DEADLINE: Duration = Duration::from_secs(1);
 
@@ -743,4 +745,75 @@ fn the_pages_of_one_read_share_one_refresh_attempt() {
     assert_eq!(instances.instances(ZONE), Err(Unlisted));
     assert_eq!(service.served.await_requests(6), 6);
     assert_eq!(replay.sent().len(), 7);
+}
+
+/// A failed read leaves its cause for `Instances::failed`: the code of an error reply at any status, `Cause::Reply`
+/// for a reply that holds no listing and no code, the lost call's stage and kind, and `Cause::Pages` for a page set
+/// past the bound. A read that lists the zone clears it.
+#[test]
+fn an_instance_listing_keeps_the_cause_of_its_latest_failed_read_until_a_read_lists() {
+    let action = "DescribeInstanceStatus";
+    let mut script = vec![
+        Answer::Reply(403, fixture("unauthorized-operation.xml")),
+        Answer::Reply(503, fixture("request-limit-exceeded.xml")),
+        Answer::Reply(500, "<html>500</html>".to_owned()),
+        Answer::Lost(LostAt::Connect, std::io::ErrorKind::ConnectionRefused),
+    ];
+    script.extend(pages());
+    script.extend(pages());
+    let replay = Replay::new(script);
+    let mut instances =
+        Instances::new(client(replay.clone(), "fake", DEADLINE), listing(3)).unwrap();
+    assert_eq!(instances.failed(), None, "before the first read");
+    let mut failed = || {
+        assert_eq!(instances.instances(ZONE), Err(Unlisted));
+        let failed = instances.failed().cloned().unwrap();
+        assert_eq!(failed.action, action);
+        (failed.to_string(), failed.cause)
+    };
+    let code = |code: &str| {
+        (
+            format!("{action} returned {code}"),
+            Cause::Code(code.to_owned()),
+        )
+    };
+    assert_eq!(failed(), code("UnauthorizedOperation"));
+    assert_eq!(failed(), code("RequestLimitExceeded"));
+    assert_eq!(
+        failed(),
+        (format!("{action} reply is unusable"), Cause::Reply)
+    );
+    let (text, cause) = failed();
+    let Cause::Call(fault) = cause else {
+        panic!("{cause:?}");
+    };
+    assert_eq!(
+        (fault.action, fault.stage, fault.kind),
+        (
+            action,
+            Stage::Connect,
+            std::io::ErrorKind::ConnectionRefused
+        )
+    );
+    assert_eq!(text, fault.to_string());
+    assert_eq!(instances.instances(ZONE), Ok(authored()));
+    assert_eq!(
+        instances.failed(),
+        None,
+        "a read that lists clears the cause"
+    );
+
+    let mut bounded = Instances::new(client(replay.clone(), "fake", DEADLINE), listing(2)).unwrap();
+    assert_eq!(bounded.instances(ZONE), Err(Unlisted));
+    assert_eq!(
+        bounded.failed(),
+        Some(&Failed {
+            action,
+            cause: Cause::Pages
+        })
+    );
+    assert_eq!(
+        bounded.failed().unwrap().to_string(),
+        format!("{action} passed the listing's page bound")
+    );
 }

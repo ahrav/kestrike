@@ -57,7 +57,7 @@ use kestrike::storage::store::dynamo::{Exchange, Fault};
 use kestrike::storage::store::{ITEM_LIMIT, Item, Version, Write};
 use serde_json::{Map, Value, json};
 
-use crate::client::{Call, Client, Fault as CallFault, Stage};
+use crate::client::{Call, Cause, Client, Failed, Fault as CallFault, Stage};
 use crate::clock::{Clock, SystemClock};
 use crate::wire::{Reply, Wire};
 
@@ -91,6 +91,8 @@ pub struct Table<W, C = SystemClock> {
     namespace: Namespace,
     nonce: [u8; 8],
     writes: u64,
+    /// The cause of the latest `get` or `write` while that call failed; a call that succeeds clears it.
+    failed: Option<Failed>,
 }
 
 impl<W, C> fmt::Debug for Table<W, C> {
@@ -157,6 +159,16 @@ impl From<Failure> for Fault {
     }
 }
 
+impl Failure {
+    fn cause(&self) -> Cause {
+        match self {
+            Self::Call(fault) => Cause::Call(*fault),
+            Self::Code(code) | Self::Server(code) => Cause::Code(code.clone()),
+            Self::Unparsed => Cause::Reply,
+        }
+    }
+}
+
 impl From<Failure> for OpenError {
     fn from(failure: Failure) -> Self {
         match failure {
@@ -216,7 +228,27 @@ impl<W: Wire, C: Clock> Table<W, C> {
             namespace,
             nonce,
             writes: 0,
+            failed: None,
         })
+    }
+
+    /// The cause of the latest `get` or `write`, `None` once such a call succeeded and before the first one.
+    pub fn failed(&self) -> Option<&Failed> {
+        self.failed.as_ref()
+    }
+
+    /// Runs one call of `action`, keeps its cause when it fails and clears the kept cause when it succeeds.
+    fn noted<T>(
+        &mut self,
+        action: &'static str,
+        call: impl FnOnce(&mut Self) -> Result<T, Failure>,
+    ) -> Result<T, Fault> {
+        let result = call(self);
+        self.failed = result
+            .as_ref()
+            .err()
+            .map(|failure| Failed::new(action, failure.cause()));
+        result.map_err(Fault::from)
     }
 
     /// The next write ID: the nonce, then the count of write requests
@@ -239,8 +271,10 @@ impl<W: Wire, C: Clock> Exchange for Table<W, C> {
             "Key": { "pk": { "S": key } },
             "ConsistentRead": true,
         });
-        let reply = call(&mut self.client, "GetItem", "Item", &request)?;
-        member(&reply, "Item", key)
+        self.noted("GetItem", |table| {
+            let reply = call(&mut table.client, "GetItem", "Item", &request)?;
+            member(&reply, "Item", key).map_err(|_| Failure::Unparsed)
+        })
     }
 
     /// A write whose next version overflows, whose value exceeds the key's
@@ -265,6 +299,7 @@ impl<W: Wire, C: Clock> Exchange for Table<W, C> {
             .filter(|_| budget(key).is_some_and(|budget| value.len() <= budget))
             .and_then(|version| Some((version, self.next_wid()?)))
         else {
+            self.failed = Some(Failed::new("PutItem", Cause::Code(REFUSED.to_owned())));
             return Err(Fault::Error(REFUSED.to_owned()));
         };
         let mut request = json!({
@@ -281,11 +316,13 @@ impl<W: Wire, C: Clock> Exchange for Table<W, C> {
         if let Some(values) = values {
             request["ExpressionAttributeValues"] = values;
         }
-        let reply = call(&mut self.client, "PutItem", "Attributes", &request)?;
-        match member(&reply, "Attributes", key)? {
-            Some(old) => old.version.next().ok_or(Fault::Transport),
-            None => Ok(Version::FIRST),
-        }
+        self.noted("PutItem", |table| {
+            let reply = call(&mut table.client, "PutItem", "Attributes", &request)?;
+            match member(&reply, "Attributes", key).map_err(|_| Failure::Unparsed)? {
+                Some(old) => old.version.next().ok_or(Failure::Unparsed),
+                None => Ok(Version::FIRST),
+            }
+        })
     }
 
     fn namespace(&self) -> Namespace {

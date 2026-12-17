@@ -8,11 +8,12 @@
 use std::io::Write;
 use std::process::ExitCode;
 
-use kestrike_reconciler::aws;
+use kestrike_reconciler::aws::{self, Noted};
 use kestrike_reconciler::cli::{self, Command};
 use kestrike_reconciler::config::{self, Service};
 use kestrike_reconciler::run::{self, Exit};
 use kestrike_reconciler::signal;
+use kestrike_reconciler::sources::Failures;
 use kestrike_reconciler::state::State;
 
 fn main() -> ExitCode {
@@ -65,13 +66,15 @@ fn init(service: &Service) -> u8 {
 }
 
 fn run(service: &Service) -> u8 {
+    let failures = Failures::default();
     let (instances, volumes) =
         aws::listings(service).expect("config::load accepted the zone's listings");
     let exit = run::serve(
         service,
-        || aws::table(service),
-        instances,
-        volumes,
+        || aws::table(service).map(|table| Noted::new(table, &failures)),
+        Noted::new(instances, &failures),
+        Noted::new(volumes, &failures),
+        &failures,
         signal::boot_us,
     );
     if !matches!(exit, Exit::Stopped) {

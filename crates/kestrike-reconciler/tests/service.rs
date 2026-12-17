@@ -29,6 +29,7 @@ use kestrike::failover::zone_loop::status::Blocker;
 use kestrike::net::ownership::{Shard, ShardGeneration};
 use kestrike::storage::store::dynamo::{Exchange, Fault};
 use kestrike::storage::store::{Item, Version, Watermark, Write};
+use kestrike_reconciler::sources::Failures;
 use kestrike_reconciler::{config, run, signal};
 use serde_json::{Value, json};
 
@@ -42,6 +43,12 @@ const PAUSED_TICK: usize = 3;
 const NAMESPACE: Namespace = Namespace::new([7; 16]).unwrap();
 /// The largest backward step of the wall clock during a run that the cases accept, in microseconds.
 const WALL_STEP_US: u64 = 60_000_000;
+
+/// The code the `failed` scenario's store reads return.
+const DENIED: &str = "com.amazon.coral.service#AccessDeniedException";
+
+/// The text the `failed` scenario's instance listing counts.
+const THROTTLED: &str = "DescribeInstanceStatus returned RequestLimitExceeded";
 
 fn binary(args: &[&std::ffi::OsStr]) -> Output {
     Command::new(env!("CARGO_BIN_EXE_kestrike-reconciler"))
@@ -63,17 +70,25 @@ fn stderr(output: &Output) -> String {
 type Log = Rc<RefCell<Vec<String>>>;
 
 /// A store table holding `items`; a key in `once` is read once and then reads absent. A write is logged and
-/// returns a transport fault.
+/// returns a transport fault. With `failing` set, every read of a shard record is logged, counted into the tally
+/// under `store` as a denied `GetItem`, and returned as that code.
 struct FakeTable {
     log: Log,
     items: BTreeMap<String, Item>,
     once: Vec<String>,
     link: Option<(PathBuf, PathBuf)>,
+    failing: Option<Failures>,
 }
 
 impl Exchange for FakeTable {
     fn get(&mut self, key: &str) -> Result<Option<Item>, Fault> {
         self.log.borrow_mut().push(format!("GetItem {key}"));
+        if let Some(failures) = &self.failing
+            && key.starts_with("shard#")
+        {
+            failures.note("store", &format_args!("GetItem returned {DENIED}"));
+            return Err(Fault::Error(DENIED.to_owned()));
+        }
         if let Some((file, name)) = self.link.take() {
             fs::hard_link(file, name).unwrap();
         }
@@ -94,14 +109,22 @@ impl Exchange for FakeTable {
     }
 }
 
-struct FakeInstances(Log);
+/// The zone's instance listing. With a tally, every read counts into it under `instances` as a throttled
+/// `DescribeInstanceStatus` and is unlisted.
+struct FakeInstances(Log, Option<Failures>);
 
 impl InstanceSource for FakeInstances {
     fn instances(&mut self, _: Zone) -> Result<Vec<Instance>, Unlisted> {
         self.0
             .borrow_mut()
             .push("DescribeInstanceStatus".to_owned());
-        Ok(Vec::new())
+        match &self.1 {
+            Some(failures) => {
+                failures.note("instances", &THROTTLED);
+                Err(Unlisted)
+            }
+            None => Ok(Vec::new()),
+        }
     }
 }
 
@@ -382,7 +405,9 @@ mod runs {
             items: BTreeMap::new(),
             once: Vec::new(),
             link: None,
+            failing: None,
         };
+        let failures = Failures::default();
         let record = Item {
             version: Version::FIRST,
             value: shard_record().encode(),
@@ -414,6 +439,10 @@ mod runs {
                 table.items.clear();
                 Some(2)
             }
+            "failed" => {
+                table.failing = Some(failures.clone());
+                Some(3)
+            }
             "malformed" => {
                 fs::write(state.join("watermark"), b"not a watermark").unwrap();
                 None
@@ -441,7 +470,8 @@ mod runs {
             block,
             relist: scenario == "relisted",
         };
-        let instances = FakeInstances(log.clone());
+        let failing = (scenario == "failed").then(|| failures.clone());
+        let instances = FakeInstances(log.clone(), failing);
         let opener = || {
             log.borrow_mut().push("DescribeTable".to_owned());
             match scenario.as_str() {
@@ -469,7 +499,7 @@ mod runs {
             }
             signal::boot_us()
         };
-        let exit = run::serve(&service, opener, instances, volumes, clock);
+        let exit = run::serve(&service, opener, instances, volumes, &failures, clock);
         let record = json!({ "exit": format!("{exit:?}"), "calls": *log.borrow() });
         fs::write(scratch.join("calls.json"), record.to_string()).unwrap();
         std::process::exit(i32::from(exit.code()));
@@ -1004,6 +1034,50 @@ mod runs {
             let count = calls.iter().filter(|logged| *logged == call).count();
             assert_eq!(count, 1, "{call} in {calls:?}");
         }
+    }
+
+    /// A tick whose two shard record reads and whose instance listing fail names each source once on standard
+    /// error: the tick, the source, the first failed call's cause, and the count of the store's two failed calls.
+    /// The volume listing, which lists, has no line, and each tick's status still publishes.
+    #[test]
+    fn a_tick_names_each_source_whose_calls_failed_with_the_first_cause_and_the_count() {
+        let scratch = Scratch::new("failed");
+        let mut child = spawn(&scratch, "failed");
+        let log = || fs::read_to_string(scratch.path().join("stderr")).unwrap();
+        await_pause(&scratch, &mut child);
+        child.signal(libc::SIGTERM);
+        assert_eq!(exit_code(&mut child), Some(0), "{}", log());
+        let (exit, calls) = calls(&scratch);
+        assert_eq!(exit, json!("Stopped"));
+        let reads = |tick: usize| {
+            let mut ticks = calls.split(|call| call == "DescribeVolumes").skip(tick);
+            let tick = ticks.next().unwrap();
+            let failed = tick
+                .iter()
+                .filter(|call| call.starts_with("GetItem shard#"));
+            failed.count()
+        };
+        assert_eq!([reads(1), reads(2), reads(3)], [2; 3], "{calls:?}");
+        let logged = log();
+        let lines: Vec<&str> = logged
+            .lines()
+            .filter_map(|line| {
+                line.find("kestrike-reconciler: tick ")
+                    .map(|at| &line[at..])
+            })
+            .collect();
+        let mut expected = Vec::new();
+        for tick in 1..=3 {
+            expected.push(format!(
+                "kestrike-reconciler: tick {tick}: instances: {THROTTLED}"
+            ));
+            expected.push(format!(
+                "kestrike-reconciler: tick {tick}: store: GetItem returned {DENIED}; 2 calls of this source failed"
+            ));
+        }
+        assert_eq!(lines, expected, "{logged}");
+        assert!(!logged.contains("volumes:"), "{logged}");
+        assert_eq!(status_lines(&scratch).len(), 3);
     }
 
     /// The zone part of each sealed status the child published, in tick order, each accepted by one reader: the

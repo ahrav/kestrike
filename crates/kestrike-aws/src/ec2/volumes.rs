@@ -65,7 +65,7 @@ use kestrike::failover::zone_loop::evidence::{ListedVolumeState, VolumeCondition
 use kestrike::failover::zone_loop::sources::{ListedVolume, VolumeSource};
 use kestrike::storage::IO_UNIT;
 
-use crate::client::Client;
+use crate::client::{Client, Failed};
 use crate::clock::{Clock, SystemClock};
 use crate::ec2::actions::{LAYOUT_TAG, tagged_layout};
 use crate::ec2::pages::{Describe, ZoneListing};
@@ -112,6 +112,8 @@ const ZONE_STATUSES: Describe = Describe {
 pub struct Volumes<W, C = SystemClock, Z = ()> {
     client: Client<W, C>,
     listing: Z,
+    /// The cause of the latest `volumes` read while that read failed; a read that lists the zone clears it.
+    failed: Option<Failed>,
 }
 
 impl<W: Wire, C: Clock> Volumes<W, C> {
@@ -120,6 +122,7 @@ impl<W: Wire, C: Clock> Volumes<W, C> {
         client.is_ec2().then_some(Self {
             client,
             listing: (),
+            failed: None,
         })
     }
 
@@ -131,6 +134,7 @@ impl<W: Wire, C: Clock> Volumes<W, C> {
         listing.served_by(&self.client).then(|| Volumes {
             client: self.client,
             listing,
+            failed: None,
         })
     }
 }
@@ -153,6 +157,13 @@ impl<W: Wire, C: Clock, Z> ControlPlane for Volumes<W, C, Z> {
     }
 }
 
+impl<W, C> Volumes<W, C, ZoneListing> {
+    /// The cause of the latest `volumes` read, `None` once a read listed the zone and before the first one.
+    pub fn failed(&self) -> Option<&Failed> {
+        self.failed.as_ref()
+    }
+}
+
 impl<W: Wire, C: Clock> VolumeSource for Volumes<W, C, ZoneListing> {
     fn volumes(&mut self, zone: Zone) -> Result<Vec<ListedVolume>, Unlisted> {
         self.listing.check(zone)?;
@@ -160,7 +171,8 @@ impl<W: Wire, C: Clock> VolumeSource for Volumes<W, C, ZoneListing> {
         let mut listed: Vec<(VolumeId, Row)> = Vec::new();
         let mut rows = BTreeMap::new();
         let mut stated = BTreeMap::new();
-        self.listing
+        let read = self
+            .listing
             .read(&mut self.client, &ZONE_VOLUMES, deadline, |item| {
                 let volume = volume_id(item)?;
                 let state = item.text_of("status").and_then(volume_state);
@@ -180,9 +192,14 @@ impl<W: Wire, C: Clock> VolumeSource for Volumes<W, C, ZoneListing> {
                 }
                 listed.push((volume, row));
                 Ok(())
-            })?;
+            });
+        self.failed = read.err();
+        if self.failed.is_some() {
+            return Err(Unlisted);
+        }
         let mut statuses = BTreeMap::new();
-        self.listing
+        let read = self
+            .listing
             .read(&mut self.client, &ZONE_STATUSES, deadline, |item| {
                 let volume = volume_id(item)?;
                 let reported = item
@@ -193,7 +210,11 @@ impl<W: Wire, C: Clock> VolumeSource for Volumes<W, C, ZoneListing> {
                     Some(prior) if prior != status => Err(Unlisted),
                     _ => Ok(()),
                 }
-            })?;
+            });
+        self.failed = read.err();
+        if self.failed.is_some() {
+            return Err(Unlisted);
+        }
         let unread: BTreeSet<VolumeId> = (listed.iter().filter(|row| row.1.tags.unread))
             .map(|(volume, _)| *volume)
             .collect();

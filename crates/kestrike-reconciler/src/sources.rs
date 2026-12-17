@@ -4,6 +4,14 @@
 //! reaches it: each host the directory lists as active or draining reads `Unknown`, which no rule reads as lost, a
 //! retired host reads `Lost` from its retirement alone, and the report source reads complete only when the directory
 //! lists no host in the reconciler's zone.
+//!
+//! [`Failures`] is the tally of the provider calls that failed during a tick. The store table and the zone listings
+//! count into it with the cause each call kept, and the run prints and empties it once per tick.
+
+use std::cell::RefCell;
+use std::collections::BTreeMap;
+use std::fmt;
+use std::rc::Rc;
 
 use kestrike::failover::attachments::Unlisted;
 use kestrike::failover::records::Host;
@@ -20,6 +28,36 @@ pub struct NoReports;
 impl ReportSource for NoReports {
     fn latest(&mut self, _: Host) -> Result<Option<Vec<u8>>, Unreachable> {
         Err(Unreachable)
+    }
+}
+
+/// The failed provider calls since the last [`Failures::take`], by source name: the count, and the text of the
+/// first one. Clones share one tally, so the run reads what the store table and the zone listings counted.
+#[derive(Debug, Clone, Default)]
+pub struct Failures(Rc<RefCell<BTreeMap<&'static str, (usize, String)>>>);
+
+impl Failures {
+    /// Counts one failed call of `source` and keeps `failed`'s text when it is the source's first since the last
+    /// [`Failures::take`].
+    pub fn note(&self, source: &'static str, failed: &dyn fmt::Display) {
+        let mut tally = self.0.borrow_mut();
+        let entry = tally
+            .entry(source)
+            .or_insert_with(|| (0, failed.to_string()));
+        entry.0 = entry.0.saturating_add(1);
+    }
+
+    /// Empties the tally and returns one line per source, in name order: the source, the first failed call's
+    /// text, and the count where more than one call failed.
+    pub fn take(&self) -> Vec<String> {
+        let tally = std::mem::take(&mut *self.0.borrow_mut());
+        tally
+            .into_iter()
+            .map(|(source, (count, first))| match count {
+                1 => format!("{source}: {first}"),
+                _ => format!("{source}: {first}; {count} calls of this source failed"),
+            })
+            .collect()
     }
 }
 
@@ -48,3 +86,7 @@ impl<R, I, V: VolumeSource> VolumeSource for Sources<R, I, V> {
         self.volumes.volumes(zone)
     }
 }
+
+#[cfg(test)]
+#[path = "sources_tests.rs"]
+mod tests;

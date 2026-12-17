@@ -9,7 +9,7 @@ use kestrike::failover::zone_loop::evidence::{ListedVolumeState, VolumeCondition
 use kestrike::failover::zone_loop::sources::{ListedVolume, VolumeSource};
 
 use super::{Volumes, ZONE_VOLUMES};
-use crate::client::Client;
+use crate::client::{Cause, Client, Failed};
 use crate::config::EC2;
 use crate::ec2::LAYOUT_TAG;
 use crate::ec2::error_code;
@@ -2098,5 +2098,46 @@ fn an_item_with_an_unreadable_key_leaves_the_row_s_layout_unstated() {
     assert!(
         view[0].layout.is_some(),
         "the control row states its layout"
+    );
+}
+
+/// A failed zone read leaves its cause for `Volumes::failed` under the action whose page failed: `DescribeVolumes`
+/// for the volume listing and `DescribeVolumeStatus` for the status listing that follows it. A read that lists the
+/// zone clears it.
+#[test]
+fn a_volume_listing_keeps_the_cause_of_its_latest_failed_read_under_the_failed_action() {
+    let denied = || Answer::Reply(403, fixture("unauthorized-operation.xml"));
+    let bodies = zone_bodies();
+    let mut script = vec![denied()];
+    script.extend(answers(&bodies[..3]));
+    script.push(denied());
+    script.extend(zone_pages());
+    script.extend(answers(&bodies[2..]));
+    let replay = Replay::new(script);
+    let mut volumes = zoned(client(replay.clone(), "fake", DEADLINE), 3);
+    assert_eq!(volumes.failed(), None, "before the first read");
+    let code = |action: &'static str| Failed {
+        action,
+        cause: Cause::Code("UnauthorizedOperation".to_owned()),
+    };
+    assert_eq!(volumes.volumes(ZONE), Err(Unlisted));
+    assert_eq!(volumes.failed(), Some(&code("DescribeVolumes")));
+    assert_eq!(volumes.volumes(ZONE), Err(Unlisted));
+    assert_eq!(volumes.failed(), Some(&code("DescribeVolumeStatus")));
+    assert_eq!(
+        volumes.failed().unwrap().to_string(),
+        "DescribeVolumeStatus returned UnauthorizedOperation"
+    );
+    assert_eq!(volumes.volumes(ZONE), Ok(authored()));
+    assert_eq!(volumes.failed(), None, "a read that lists clears the cause");
+
+    let mut bounded = zoned(client(replay.clone(), "fake", DEADLINE), 1);
+    assert_eq!(bounded.volumes(ZONE), Err(Unlisted));
+    assert_eq!(
+        bounded.failed(),
+        Some(&Failed {
+            action: "DescribeVolumeStatus",
+            cause: Cause::Pages
+        })
     );
 }

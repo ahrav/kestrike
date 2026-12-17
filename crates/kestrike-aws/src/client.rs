@@ -65,6 +65,41 @@ impl fmt::Display for Fault {
 
 impl error::Error for Fault {}
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Cause {
+    /// The call ended before a complete reply.
+    Call(Fault),
+    /// The service answered with an error reply that carries this code.
+    Code(String),
+    /// The caller cannot use the service reply as a result.
+    Reply,
+    /// The zone listing exceeded its page bound.
+    Pages,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Failed {
+    pub action: &'static str,
+    pub cause: Cause,
+}
+
+impl Failed {
+    pub(crate) fn new(action: &'static str, cause: Cause) -> Self {
+        Self { action, cause }
+    }
+}
+
+impl fmt::Display for Failed {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match &self.cause {
+            Cause::Call(fault) => write!(f, "{fault}"),
+            Cause::Code(code) => write!(f, "{} returned {code}", self.action),
+            Cause::Reply => write!(f, "{} reply is unusable", self.action),
+            Cause::Pages => write!(f, "{} passed the listing's page bound", self.action),
+        }
+    }
+}
+
 /// `Client` sends calls to one AWS service endpoint, signed with the
 /// instance role's credentials and dated by its `Clock`.
 pub struct Client<W, C> {

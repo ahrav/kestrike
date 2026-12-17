@@ -22,7 +22,7 @@ use kestrike::failover::standbys::Zone;
 use kestrike::failover::zone_loop::evidence::{Instance, InstanceState, StatusCheck};
 use kestrike::failover::zone_loop::sources::InstanceSource;
 
-use crate::client::Client;
+use crate::client::{Client, Failed};
 use crate::clock::{Clock, SystemClock};
 use crate::ec2::pages::{Describe, ZoneListing};
 use crate::ec2::xml::Element;
@@ -46,6 +46,8 @@ const ZONE_INSTANCES: Describe = Describe {
 pub struct Instances<W, C = SystemClock> {
     client: Client<W, C>,
     listing: ZoneListing,
+    /// The cause of the latest `instances` read while that read failed; a read that lists the zone clears it.
+    failed: Option<Failed>,
 }
 
 impl<W: Wire, C: Clock> Instances<W, C> {
@@ -54,9 +56,16 @@ impl<W: Wire, C: Clock> Instances<W, C> {
     /// The check reads names only; it does not show that the account has
     /// the zone.
     pub fn new(client: Client<W, C>, listing: ZoneListing) -> Option<Self> {
-        listing
-            .served_by(&client)
-            .then_some(Self { client, listing })
+        listing.served_by(&client).then_some(Self {
+            client,
+            listing,
+            failed: None,
+        })
+    }
+
+    /// The cause of the latest `instances` read, `None` once a read listed the zone and before the first one.
+    pub fn failed(&self) -> Option<&Failed> {
+        self.failed.as_ref()
     }
 }
 
@@ -66,7 +75,8 @@ impl<W: Wire, C: Clock> InstanceSource for Instances<W, C> {
         let deadline = self.client.deadline_from_now();
         let mut listed = Vec::new();
         let mut rows = BTreeMap::new();
-        self.listing
+        let read = self
+            .listing
             .read(&mut self.client, &ZONE_INSTANCES, deadline, |item| {
                 let instance = instance(item).ok_or(Unlisted)?;
                 match rows.insert(instance.instance, instance) {
@@ -76,7 +86,11 @@ impl<W: Wire, C: Clock> InstanceSource for Instances<W, C> {
                         Ok(())
                     }
                 }
-            })?;
+            });
+        self.failed = read.err();
+        if self.failed.is_some() {
+            return Err(Unlisted);
+        }
         Ok(listed)
     }
 }

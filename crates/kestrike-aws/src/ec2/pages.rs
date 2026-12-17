@@ -21,7 +21,7 @@ use kestrike::failover::attachments::Unlisted;
 use kestrike::failover::standbys::Zone;
 use kestrike::failover::zone_loop::config::ZoneBounds;
 
-use crate::client::Client;
+use crate::client::{Cause, Client, Failed};
 use crate::clock::Clock;
 use crate::ec2::query::{self, next_token};
 use crate::ec2::xml::Element;
@@ -137,7 +137,8 @@ impl ZoneListing {
         describe: &Describe,
         deadline: Instant,
         mut each: impl FnMut(&Element) -> Result<(), Unlisted>,
-    ) -> Result<(), Unlisted> {
+    ) -> Result<(), Failed> {
+        let failed = |cause| Failed::new(describe.action, cause);
         let mut followed: Vec<String> = Vec::new();
         loop {
             let mut params = vec![
@@ -149,16 +150,16 @@ impl ZoneListing {
             if let Some(token) = followed.last() {
                 params.push(("NextToken", token));
             }
-            let page = query::exchange(client, describe.action, &params, deadline)?;
-            for item in page.items(describe.set).ok_or(Unlisted)? {
-                each(item)?;
+            let page = query::page(client, describe.action, &params, deadline).map_err(failed)?;
+            for item in (page.items(describe.set)).ok_or_else(|| failed(Cause::Reply))? {
+                each(item).map_err(|Unlisted| failed(Cause::Reply))?;
             }
-            let Some(token) = next_token(&page)? else {
+            let Some(token) = next_token(&page).map_err(|Unlisted| failed(Cause::Reply))? else {
                 return Ok(());
             };
             let sent = followed.len() + 1;
             if sent >= usize::from(self.pages.get()) || followed.iter().any(|seen| seen == token) {
-                return Err(Unlisted);
+                return Err(failed(Cause::Pages));
             }
             followed.push(token.to_owned());
         }

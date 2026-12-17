@@ -440,6 +440,39 @@ evaluator's receive clock. Keep `tick_us`, plus the tick's own duration and
 the collection delay, below that window, or deploy the evaluator with that
 row's window raised to match.
 
+## Failed store and EC2 calls
+
+A tick names on standard error each source whose calls failed in it, once
+per source, behind the tick's reads and ahead of its status line:
+
+```text
+kestrike-reconciler: tick 4: store: GetItem returned com.amazon.coral.service#AccessDeniedException; 5 calls of this source failed
+kestrike-reconciler: tick 4: volumes: DescribeVolumeStatus returned UnauthorizedOperation
+kestrike-reconciler: tick 4: instances: DescribeInstanceStatus failed at Exchange after 10.000312s: timed out
+```
+
+The source is `store`, `instances` or `volumes`, the word that the same
+tick's `complete=` leaves out. The text is the first call of that source
+that failed in the tick, by its action:
+
+- `returned <code>`: the service answered with an error reply, and the code
+  is the reply's own, such as `UnauthorizedOperation`, `RequestLimitExceeded`
+  or `com.amazonaws.dynamodb.v20120810#ResourceNotFoundException`;
+- `failed at <stage> after <time>: <kind>`: the call ended before a complete
+  reply, at `Credentials` (the read of the instance role's credentials),
+  `Connect` (the name lookup, the connection or the TLS handshake) or
+  `Exchange` (the request or the reply), with the error kind of that stage;
+- `reply is unusable`: a reply that holds no error code and no result the
+  service can use;
+- `passed the listing's page bound`: a zone listing of more pages than
+  `pages`, or a page token the service repeated.
+
+A count follows where more than one call of the source failed in the tick;
+the line names the first of them. A line holds the action and its cause, and
+no record key, request parameter or reply body. The status files hold no
+cause: `status.json` reads a failed store read as `Unavailable` and a failed
+listing as its source absent from `complete`, as before.
+
 ## Deployment
 
 `crates/kestrike-reconciler/kestrike-reconciler.service` runs `run`

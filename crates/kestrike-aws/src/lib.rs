@@ -26,7 +26,7 @@ mod wire;
 
 pub mod ec2;
 
-pub use client::{Call, Client, Fault, Stage};
+pub use client::{Call, Cause, Client, Failed, Fault, Stage};
 pub use clock::{Clock, SystemClock};
 pub use config::{Config, DYNAMODB, EC2, MAX_DEADLINE, Service};
 pub use credentials::{REFRESH_MARGIN, REFRESH_WAIT, Role};

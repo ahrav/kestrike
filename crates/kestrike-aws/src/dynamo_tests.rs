@@ -26,7 +26,7 @@ use serde_json::{Value, json};
 
 use super::{OpenError, Table};
 use crate::DYNAMODB;
-use crate::client::Stage;
+use crate::client::{Cause, Failed, Stage};
 use crate::config::Config;
 use crate::fake_table::{FakeTable, ITEM_BYTES, Plant, TABLE_ID};
 use crate::loopback::{
@@ -68,6 +68,7 @@ fn table_at<W: Wire>(wire: W, host: &str, deadline: Duration) -> Table<W, Manual
         namespace: Namespace::new([0x5a; 16]).unwrap(),
         nonce: NONCE,
         writes: 0,
+        failed: None,
     }
 }
 
@@ -1793,6 +1794,7 @@ fn a_put_item_whose_credential_refresh_fails_reads_not_sent_with_no_send() {
             namespace: Namespace::new([0x5a; 16]).unwrap(),
             nonce: NONCE,
             writes: 0,
+            failed: None,
         };
         (table, sends)
     };
@@ -1801,7 +1803,22 @@ fn a_put_item_whose_credential_refresh_fails_reads_not_sent_with_no_send() {
     let fault = table.client.send(&crate::loopback::call()).unwrap_err();
     assert_eq!(fault.stage, Stage::Credentials);
     assert_eq!(table.write("shard#7", &create), Err(Fault::Unsent));
+    let kept = |table: &Table<_, _>| match table.failed() {
+        Some(Failed {
+            action,
+            cause: Cause::Call(fault),
+        }) => Some((*action, fault.action, fault.stage)),
+        _ => None,
+    };
+    assert_eq!(
+        kept(&table),
+        Some(("PutItem", "PutItem", Stage::Credentials))
+    );
     assert_eq!(table.get("shard#7"), Err(Fault::Unsent));
+    assert_eq!(
+        kept(&table),
+        Some(("GetItem", "GetItem", Stage::Credentials))
+    );
     assert_eq!(sends.get(), 0, "the wire sent nothing");
     let (table, sends) = unwarmed();
     let mut store = Dynamo(table);
@@ -1987,4 +2004,67 @@ fn a_volume_record_read_through_the_table_reads_equal_bytes_until_a_write_change
         "a rewrite of the equal record stores equal bytes at a later version"
     );
     assert_eq!(written.version().get(), 3);
+}
+
+/// A failed `get` or `write` leaves its cause for `Table::failed`: the code of a coded reply at 4xx and at 5xx, and
+/// `Cause::Reply` for a reply without a well-formed code. The next call that succeeds clears it.
+#[test]
+fn a_table_keeps_the_cause_of_its_latest_failed_call_until_a_call_succeeds() {
+    let denied = "com.amazon.coral.service#AccessDeniedException";
+    let server = "com.amazonaws.dynamodb.v20120810#InternalServerError";
+    let fake = FakeTable::new();
+    let mut table = opened(&fake);
+    assert_eq!(table.failed(), None, "before the first call");
+    let coded = |code: &str| json!({ "__type": code, "message": "refused" }).to_string();
+    let plant = |status: u16, body: String| {
+        fake.plant(Plant::Reply {
+            apply: false,
+            status,
+            body,
+        });
+    };
+    let failed = |action: &'static str, cause: Cause| Some(Failed { action, cause });
+
+    plant(400, coded(denied));
+    assert_eq!(table.get("shard#7"), Err(Fault::Error(denied.to_owned())));
+    assert_eq!(
+        table.failed().cloned(),
+        failed("GetItem", Cause::Code(denied.to_owned()))
+    );
+    assert_eq!(
+        table.failed().unwrap().to_string(),
+        format!("GetItem returned {denied}")
+    );
+
+    plant(500, coded(server));
+    let create = Write::Create(Vec::new());
+    assert_eq!(table.write("shard#7", &create), Err(Fault::Transport));
+    assert_eq!(
+        table.failed().cloned(),
+        failed("PutItem", Cause::Code(server.to_owned()))
+    );
+
+    plant(503, "<html>503 Service Unavailable</html>".to_owned());
+    assert_eq!(table.get("shard#7"), Err(Fault::Transport));
+    assert_eq!(table.failed().cloned(), failed("GetItem", Cause::Reply));
+    assert_eq!(
+        table.failed().unwrap().to_string(),
+        "GetItem reply is unusable"
+    );
+
+    assert_eq!(table.get("shard#7"), Ok(None));
+    assert_eq!(
+        table.failed(),
+        None,
+        "a call that succeeds clears the cause"
+    );
+
+    plant(400, coded(denied));
+    assert!(table.get("shard#7").is_err());
+    assert!(table.write("shard#7", &create).is_ok());
+    assert_eq!(
+        table.failed(),
+        None,
+        "a write that commits clears the cause"
+    );
 }

@@ -12,7 +12,7 @@ use std::time::Instant;
 
 use kestrike::failover::attachments::Unlisted;
 
-use crate::client::{Call, Client, Fault};
+use crate::client::{Call, Cause, Client, Fault};
 use crate::clock::Clock;
 use crate::ec2::xml::{self, Element};
 use crate::wire::{Reply, Wire};
@@ -73,8 +73,21 @@ pub(crate) fn exchange<W: Wire, C: Clock>(
     params: &[(&str, &str)],
     deadline: Instant,
 ) -> Result<Element, Unlisted> {
-    let reply = send(client, action, params, deadline).map_err(|_| Unlisted)?;
-    document(&reply, action).ok_or(Unlisted)
+    page(client, action, params, deadline).map_err(|_| Unlisted)
+}
+
+/// Sends `action` with `params` as one request and returns the root of its
+/// reply's document, or the cause of its failure: the call's fault, the
+/// code of an error reply, or `Cause::Reply` for every other reply.
+pub(crate) fn page<W: Wire, C: Clock>(
+    client: &mut Client<W, C>,
+    action: &'static str,
+    params: &[(&str, &str)],
+    deadline: Instant,
+) -> Result<Element, Cause> {
+    let reply = send(client, action, params, deadline).map_err(Cause::Call)?;
+    document(&reply, action)
+        .ok_or_else(|| error_code(&reply.body).map_or(Cause::Reply, Cause::Code))
 }
 
 /// The root of `reply`'s document when `reply` is an HTTP 200 whose body
