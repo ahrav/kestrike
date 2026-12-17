@@ -65,7 +65,7 @@ pub(super) const ENTRY: &str = "--test-program-runner";
 /// waits for no reader, and it holds a regular file of the entry's effective user with one name. The
 /// file `appended` returns is an open of the file that the look holds, made through the look's entry
 /// in the calling thread's descriptor table and held to the look's device and inode.
-fn appended(file: &Path) -> io::Result<File> {
+pub(super) fn appended(file: &Path) -> io::Result<File> {
     let named = |name: &OsStr| {
         CString::new(name.as_bytes()).map_err(|_| io::Error::other("its path holds a NUL byte"))
     };

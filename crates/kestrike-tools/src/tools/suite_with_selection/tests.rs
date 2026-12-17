@@ -1,0 +1,115 @@
+//! Unit cases of the tool's two opens that go through a descriptor's entry: [`read_of`], which opens a
+//! work file for reading through the descriptor the tool made it with, and the runner's entry's
+//! [`appended`], which opens the file its look holds. Each open names its descriptor in the calling
+//! thread's own table, `/proc/thread-self/fd`, and holds the opened file to the device and inode of
+//! the descriptor.
+
+use std::fs::{self, File};
+use std::io::{Read, Write};
+use std::os::fd::AsRawFd;
+use std::path::Path;
+
+use super::linux::read_of;
+use super::runner::appended;
+use crate::paths::tests::Scratch;
+
+/// The count of the descriptors under which [`apart`] has the leader hold the decoy: more than the
+/// descriptors that a case's thread holds open at once.
+const DECOYS: usize = 8;
+
+/// Runs `work` on a thread with a descriptor table of its own and returns what it returns. The
+/// thread group's leader holds the file `decoy` open under [`DECOYS`] numbers, and in the thread's
+/// table those numbers are free and every lower number is taken, so each descriptor that `work`
+/// opens, up to that count at once, takes a number under which the leader holds the decoy. `work`
+/// gets those numbers.
+///
+/// The calling thread shares its table with the leader and opens the decoy there. The new thread
+/// takes a copy of that table with `unshare(CLONE_FILES)`, fills each free number below the highest
+/// of the decoy's in its copy with the null device, and closes the decoy's numbers in its copy
+/// alone.
+fn apart<T: Send + 'static>(decoy: &Path, work: impl FnOnce(&[i32]) -> T + Send + 'static) -> T {
+    let held: Vec<File> = (0..DECOYS)
+        .map(|_| File::open(decoy).expect("the decoy opens"))
+        .collect();
+    let numbers: Vec<i32> = held.iter().map(AsRawFd::as_raw_fd).collect();
+    let top = numbers.iter().copied().max().expect("a decoy is held");
+    let returned = std::thread::spawn(move || {
+        // SAFETY: `unshare` takes one flag word, and `CLONE_FILES` gives the calling thread a copy
+        // of the descriptor table.
+        let unshared = unsafe { libc::unshare(libc::CLONE_FILES) };
+        assert_eq!(unshared, 0, "{}", std::io::Error::last_os_error());
+        let mut filled = Vec::new();
+        loop {
+            let null = File::open("/dev/null").expect("the null device opens");
+            if null.as_raw_fd() > top {
+                break;
+            }
+            filled.push(null);
+        }
+        for &number in &numbers {
+            // SAFETY: `close` takes a descriptor's number. The table is this thread's own since the
+            // `unshare`, no value of this thread owns the number, and the leader's descriptor of
+            // the same number stays open.
+            let closed = unsafe { libc::close(number) };
+            assert_eq!(closed, 0, "{}", std::io::Error::last_os_error());
+        }
+        let returned = work(&numbers);
+        drop(filled);
+        returned
+    })
+    .join()
+    .unwrap_or_else(|panic| std::panic::resume_unwind(panic));
+    drop(held);
+    returned
+}
+
+/// The text of the file that [`read_of`] opens for the work file `path` that `made` holds open.
+fn read_through(made: &File, path: &Path) -> String {
+    let mut text = String::new();
+    read_of(made, path)
+        .expect("the work file opens for reading")
+        .read_to_string(&mut text)
+        .expect("the opened file is read");
+    text
+}
+
+/// A thread with a descriptor table of its own reads its work file and appends to its stream's file,
+/// where the thread group's leader holds another file under the same descriptor numbers. The thread
+/// makes a work file, whose descriptor takes a number under which the leader holds the decoy, as
+/// the case reads from the leader's entry of that number, and writes a line to it. [`read_of`] then
+/// reads that line, and a line written to the file that [`appended`] opens stands in the stream's
+/// file: the decoy holds its bytes and no other. An open through `/proc/self/fd`, the leader's
+/// table, reads the decoy's bytes in the first and appends to the decoy in the second.
+#[test]
+fn a_thread_with_its_own_descriptor_table_reads_and_appends_to_its_own_files() {
+    let scratch = Scratch::new("suite-unshared");
+    let [decoy, work, errors] =
+        ["decoy", "work.txt", "stream.err"].map(|name| scratch.0.join(name));
+    let other = "the bytes of another file\n";
+    fs::write(&decoy, other).unwrap();
+    fs::write(&errors, "").unwrap();
+    let (written, line) = ("a line of the work file\n", "a line of a test program\n");
+    let (leader_s, stream) = (decoy.clone(), errors.clone());
+    let read = apart(&decoy, move |numbers| {
+        let mut made = File::options()
+            .write(true)
+            .create_new(true)
+            .open(&work)
+            .expect("the work file is made");
+        let number = made.as_raw_fd();
+        assert!(numbers.contains(&number), "{number} is none of {numbers:?}");
+        let under_the_number = fs::read_link(format!("/proc/self/fd/{number}"))
+            .expect("the leader holds a descriptor of the number");
+        assert_eq!(under_the_number, leader_s);
+        made.write_all(written.as_bytes()).unwrap();
+        let read = read_through(&made, &work);
+        appended(&stream)
+            .expect("the stream's file opens for appending")
+            .write_all(line.as_bytes())
+            .unwrap();
+        read
+    });
+    assert_eq!(read, written);
+    assert_eq!(fs::read_to_string(&errors).unwrap(), line);
+    assert_eq!(fs::read_to_string(&decoy).unwrap(), other);
+}

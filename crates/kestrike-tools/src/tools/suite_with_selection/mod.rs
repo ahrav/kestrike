@@ -278,6 +278,8 @@ pub const NAME: &str = "suite-with-selection";
 mod calls;
 #[cfg(target_os = "linux")]
 mod runner;
+#[cfg(all(test, target_os = "linux"))]
+mod tests;
 
 #[cfg(target_os = "linux")]
 pub use linux::{refused, run};
@@ -321,7 +323,7 @@ mod linux {
 
     /// Why the tool ends ahead of its last line.
     #[derive(Debug)]
-    enum End {
+    pub(super) enum End {
         /// A stop signal arrived, and each command that ran then has ended or no command ran.
         Stop(i32),
         /// A write to a caller's stream failed; a command did not start, or the look at a running command
@@ -769,7 +771,7 @@ mod linux {
     /// same file, with a position of its own, whatever stands at the name by then. The crate's
     /// `verify_receipts::reopened` makes the open and holds the opened file to the device and inode of
     /// `made`.
-    fn read_of(made: &File, path: &Path) -> Result<File, End> {
+    pub(super) fn read_of(made: &File, path: &Path) -> Result<File, End> {
         made.metadata()
             .and_then(|entry| {
                 crate::verify_receipts::reopened(made, &entry).map_err(io::Error::from)
