@@ -46,6 +46,10 @@ fn an_armed_standby_ends_the_tenure_that_serves_the_retired_volume() {
         let fenced = row.fenced.expect("the wait ran the sequence");
         assert!((0..=3).contains(&fenced), "{fenced}: one view period");
         assert_eq!(row.unserving, Some((fenced, HELD.to_owned())));
+        assert_eq!(
+            row.unlisted, None,
+            "the listing keeps the standby's attachment"
+        );
         assert!(!row.fired.contains_key("stale-serving/page"));
         let paged = row.fired.contains_key("registrant-foreign/page");
         assert_eq!(paged, case.reported);

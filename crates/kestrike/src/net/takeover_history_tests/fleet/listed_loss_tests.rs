@@ -85,6 +85,9 @@ struct Run {
     fenced: Option<u64>,
     /// The first round the tenure's authority reads a state other than serving, and its withdrawal cause.
     unserving: Option<(u64, String)>,
+    /// The first round the zone double's listing of the volume omits the instance of the standby that the record
+    /// named at the listing.
+    unlisted: Option<u64>,
 }
 
 fn run(case: Case) -> (Run, Report) {
@@ -134,6 +137,9 @@ fn run(case: Case) -> (Run, Report) {
         LISTED.with(|listed| listed.set(true));
         let since = fleet.round;
         out.since = since;
+        let standby = fleet.record_now(at).standby;
+        let standby = standby.and_then(|host| fleet.member_of(host));
+        let standby = standby.map(|member| fleet.topology.members[member].instance);
         let n = (fleet.cells[at].world.objects.first()).map(|object| object.n);
         let n = n.expect("a seeded object");
         let mut sent = None;
@@ -179,6 +185,15 @@ fn run(case: Case) -> (Run, Report) {
             }
             if !fleet.store.0.borrow().flips.is_empty() {
                 out.flip.get_or_insert(round);
+            }
+            if let Some(instance) = &standby {
+                let double = fleet.double(zone).expect("the zone's double");
+                let mut rows = double.volumes.iter().filter(|row| row.volume == volume);
+                let listed =
+                    rows.any(|row| row.attachments.iter().any(|id| id == instance.as_str()));
+                if !listed {
+                    out.unlisted.get_or_insert(round);
+                }
             }
             let ran = crate::failover::flip_fence::OUTCOMES.with_borrow(|ran| !ran.is_empty());
             if ran {
@@ -244,6 +259,7 @@ struct Row {
     failed: Vec<&'static str>,
     fenced: Option<i64>,
     unserving: Option<(i64, String)>,
+    unlisted: Option<i64>,
 }
 
 fn row(case: Case) -> Row {
@@ -321,6 +337,7 @@ fn row(case: Case) -> Row {
         failed: failed.collect(),
         fenced: run.fenced.map(rel),
         unserving: run.unserving.map(|(round, cause)| (rel(round), cause)),
+        unlisted: run.unlisted.map(rel),
     }
 }
 
