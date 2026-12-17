@@ -149,10 +149,10 @@
 //!   anchor-last reuse left to a later sighting, so the race lands on the
 //!   reader-last reuse; and a service visit that releases the anchor last,
 //!   reports the slot's return and skips its reuse, so a later gate-held
-//!   visit reuses the slot and reports incarnation one's return a second
-//!   time. Loom reports each ordering control as a causality
-//!   violation on the report, the table or the payload; the last control
-//!   fails the assertion on the table cell's count,
+//!   visit in the failing execution reuses the slot and reports incarnation
+//!   one's return a second time. Loom reports each ordering control as a
+//!   causality violation on the report, the table or the payload; the last
+//!   control fails the assertion on the table cell's count,
 //!   `protection violated: the slot returned twice`.
 //!
 //! Bounds: loom `0.7.2`, preemption bound 3 for the grace kernel and its
