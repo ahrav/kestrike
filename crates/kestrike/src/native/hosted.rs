@@ -88,11 +88,14 @@
 //!   staging names `ready.tmp` and `end.tmp`, and the lock's `bind.lock`. A
 //!   reader takes only a record the writer can have made: a regular file
 //!   that root or the process's user owns and no other user can write,
-//!   each key once, each count as the writer spells it, and a verdict
+//!   each key once, each count as the writer spells it, each pair ended
+//!   by the writer's line feed, the last among them, and a verdict
 //!   that agrees with the record's own facts, its page size and backing
 //!   pages among them, and no backing of zero pages, which no valid
 //!   configuration gives. An end record's verdict is
-//!   its last pair, so a record cut short holds none and reads as no
+//!   its last pair, so a record cut at a pair's end holds none, and one
+//!   cut inside a pair, its last line feed alone included, does not end
+//!   as the writer ends it: each reads as no
 //!   record. No step judges the stages' times, which are for the record's
 //!   reader. The mappings file is held to the same rule of owner and
 //!   mode, on the descriptor its bytes are read from. The names of the bring-up's stages and release
@@ -664,7 +667,9 @@ impl Record {
     /// The pairs of `state`'s record `name` and the key of its last pair;
     /// `None` for an absent or unreadable record, for one whose owner
     /// `trusted` does not admit or that another user can write, for one
-    /// that gives a key twice and for one of another format.
+    /// that gives a key twice, for one of another format and for one that
+    /// does not end with the line feed its writer ends every pair with, as
+    /// a record cut inside its last pair.
     fn read(
         state: &HeldDirectory,
         name: &str,
@@ -676,7 +681,8 @@ impl Record {
         let text = String::from_utf8(bytes).ok()?;
         let mut pairs = BTreeMap::new();
         let mut last = None;
-        for line in text.lines() {
+        // RECORDS: the writer ends each pair, the last among them, with one line feed, and the lines are taken as it wrote them.
+        for line in text.strip_suffix('\n')?.split('\n') {
             let (key, value) = line.split_once('=')?;
             if pairs.insert(key.to_owned(), value.to_owned()).is_some() {
                 return None;

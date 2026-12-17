@@ -392,7 +392,8 @@ fn lowered(count: &str) -> Option<String> {
 /// is true; where this host has no free hugepage of 2 MiB, so that no
 /// arena's stage can have taken one, the same record reads a start that
 /// did not meet its rule. A first count that differs from the host's makes it false with
-/// its reason. A host that shows no readable count answers every record
+/// its reason, and the record that lost its last line feed alone is no
+/// record. A host that shows no readable count answers every record
 /// with `check:count`, and a state directory that is absent or that
 /// another user can write answers `check:state`.
 #[test]
@@ -445,6 +446,11 @@ fn check_prints_one_result_line_and_exits_zero() {
     let line = check();
     let moved = result(false, "\"check:unequal\"");
     assert!(line == expected || line == moved, "{line}");
+    // The same record without its last line feed is no record, whatever the host's count reads.
+    let cut = fs::read_to_string(&end).unwrap();
+    written(&end, cut.strip_suffix('\n').unwrap());
+    let unended = check();
+    assert_eq!(unended, result(false, "\"check:record\""), "cut: {cut:?}");
     let _ = fs::remove_dir_all(&root);
 }
 
@@ -496,10 +502,13 @@ fn check_refuses_a_lock_file_that_is_a_second_name_of_the_end_record_and_leaves_
 /// a served start whose release ran to its end, whose third count equals
 /// the first and whose second is lower, of the run that ready record
 /// named. No ready record ahead of the words, or one the program cannot
-/// have written, a ready record cut behind its run and another record in
+/// have written, a ready record cut behind its run, one cut inside the
+/// digits of its `start_us` or behind them, one without its last line
+/// feed and another record in
 /// its place among them, an end record
 /// that stands ahead of the words, another run's end record, words that
-/// end otherwise or cannot run, no end record behind them, a failed
+/// end otherwise or cannot run, no end record behind them, an end record
+/// without its last line feed, a failed
 /// start's record, a start that reported no ready, a held release, counts
 /// that did not return, an end entry the step cannot look up and a state
 /// directory another user can write each end it at 1.
@@ -566,6 +575,11 @@ fn stop_runs_its_words_and_reads_the_end_record_they_left() {
         other("run=a\n", "run=\n"),
         // Cut behind its run.
         "format=1\nword=serve\nrun=a\n".to_owned(),
+        // Cut inside the digits of `start_us`, and behind them: each ends without the writer's line feed.
+        format!("format=1\nword=serve\nrun=a\nfirst={ten}\nsecond={six}\nstart_us=15"),
+        format!("format=1\nword=serve\nrun=a\nfirst={ten}\nsecond={six}\nstart_us=1500"),
+        // The whole record without its last line feed.
+        whole("a").strip_suffix('\n').unwrap().to_owned(),
         other("word=serve", "word=start-fail"),
         other(&format!("first={ten}\n"), ""),
         other(&format!("second={six}\n"), "second=some\n"),
@@ -636,6 +650,16 @@ fn stop_runs_its_words_and_reads_the_end_record_they_left() {
     fs::write(&planted, unready).unwrap();
     let unreported = stop(&ended).0;
     assert_eq!(unreported, Some(1), "a start that reported no ready");
+    fs::remove_file(&end).unwrap();
+    plant("a");
+    // The end record without its last line feed, and with nothing else lost, is no record the writer ended. The control: the same record whole.
+    assert_eq!(stop(&ended).0, Some(0), "the control: the whole end record");
+    fs::remove_file(&end).unwrap();
+    let cut = fs::read_to_string(&planted).unwrap();
+    fs::write(&planted, cut.strip_suffix('\n').unwrap()).unwrap();
+    let (status, said) = stop(&ended);
+    assert_eq!(status, Some(1), "an end record without its last line feed");
+    assert!(said.contains("no whole end record"), "{said}");
     fs::remove_file(&end).unwrap();
     plant("a");
     // A pair behind the verdict, which the writer puts last: no record the program wrote.

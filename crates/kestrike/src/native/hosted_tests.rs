@@ -1373,18 +1373,24 @@ fn check_prints_ok_only_for_an_equal_count_and_a_complete_release() {
         let line = line(&served, free(10));
         assert_eq!(line, result(false, "\"check:record\""), "{what}");
     }
-    // A record cut short reads as no record. The verdict is the writer's last pair, so no cut at a line's end keeps it, and a cut inside it leaves no verdict.
+    // A record cut short reads as no record. The verdict is the writer's last pair, so no cut at a line's end keeps it, a cut inside it leaves no verdict, and a cut of the record's last line feed alone leaves a record that does not end as the writer ends it.
     let pairs: Vec<&str> = whole.lines().collect();
     let last = pairs.last().expect("the record holds pairs");
     assert!(last.starts_with("ok="), "the verdict is the last pair");
+    assert!(
+        whole.ends_with("ok=true\n"),
+        "the writer ends its last pair"
+    );
     let cuts = (0..pairs.len()).map(|kept| pairs[..kept].join("\n") + "\n");
-    for (kept, cut) in cuts
-        .chain([whole[..whole.len() - 2].to_owned()])
-        .enumerate()
-    {
-        std::fs::write(served.join("end"), cut).unwrap();
+    let inside = [2, 1].map(|bytes| whole[..whole.len() - bytes].to_owned());
+    for (kept, cut) in cuts.chain(inside).enumerate() {
+        std::fs::write(served.join("end"), &cut).unwrap();
         let line = line(&served, free(10));
-        let cut = format!("a record cut behind {kept} of its {} pairs", pairs.len());
+        let cut = format!(
+            "cut {kept} of a record of {} pairs: {:?}",
+            pairs.len(),
+            cut.lines().last()
+        );
         assert_eq!(line, result(false, "\"check:record\""), "{cut}");
     }
     // A reader takes a record that root or this user owns only where no other user can write it.
