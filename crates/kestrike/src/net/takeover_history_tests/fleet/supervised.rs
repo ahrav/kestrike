@@ -572,8 +572,10 @@ impl Fleet<'_> {
 
     /// Kills the owner process of cell `at`'s tenure, as a SIGKILL ends it: once the GETs in flight settled, the
     /// tenure drops with no quiesce and no teardown, and the cell closes it as a host's crash closes a tenure.
-    /// The supervisor of the process reads the end at once, under no label, with the status the tenure's last
-    /// turn left as the final status it holds unpublished ([`Fleet::end_child`]). The kill opens a loss of the
+    /// The supervisor of the process reads the end at once, under no label, with a status the fleet samples from
+    /// the tenure at the kill as the final status the process left unpublished ([`Fleet::end_child`]). A process
+    /// that a signal ends returns no status: the sample is the fleet's own input, which gives the kill a
+    /// hand-over for the next start to follow. The kill opens a loss of the
     /// cell that a serving tenure ends, and queues the cell's restart, which the host loop runs as the process's
     /// next incarnation with the start its supervisor's core gives. A cell that holds no tenure is not killed.
     ///
