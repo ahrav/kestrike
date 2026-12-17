@@ -30,7 +30,7 @@ use crate::storage::store::sim::{MemLog, Shared};
 use crate::storage::warm_sim::{object_key, region};
 use crate::storage::{CacheVersion, EngineBudget, WorkBudget};
 
-fn printing() -> bool {
+pub(super) fn printing() -> bool {
     std::env::var_os("OUTSIDE_FLOOD").is_some()
 }
 
@@ -41,23 +41,23 @@ const LIMIT: u64 = 18_000;
 const FLOODED: std::ops::RangeInclusive<u8> = 5..=20;
 
 #[derive(Debug, Clone, Copy)]
-struct Shape {
-    tenures: usize,
+pub(super) struct Shape {
+    pub(super) tenures: usize,
     /// The flood offers a mutation every `pace` turns starting at the first admission. With `pace == 0`, the flood
     /// offers the next mutation as soon as the previous one ends.
-    pace: u64,
-    flush_ns: u64,
-    round_trip: u64,
+    pub(super) pace: u64,
+    pub(super) flush_ns: u64,
+    pub(super) round_trip: u64,
     /// The chain offers this many wire INVALIDATEs each turn, from the turn `From` names.
-    covers: (u32, From),
+    pub(super) covers: (u32, From),
     /// `None` uses `deadline()` as the bound roll's cap; `Some` specifies the cap in microseconds.
-    deadline_us: Option<u64>,
-    limit: u64,
+    pub(super) deadline_us: Option<u64>,
+    pub(super) limit: u64,
 }
 
 /// The turn a chain's wire INVALIDATEs start at in each tenure.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum From {
+pub(super) enum From {
     /// The tenure's first turn.
     Start,
     /// The turn the tenure's roll is due.
@@ -65,7 +65,7 @@ enum From {
 }
 
 impl Shape {
-    fn plain(tenures: usize, pace: u64, round_trip: u64) -> Self {
+    pub(super) fn plain(tenures: usize, pace: u64, round_trip: u64) -> Self {
         Self {
             tenures,
             pace,
@@ -132,7 +132,11 @@ impl Chain {
     }
 }
 
-fn flood_duties<'w>(stage: &Stage<'w>, shape: Shape, identity: Identity) -> CaptureDuties<'w> {
+pub(super) fn flood_duties<'w>(
+    stage: &Stage<'w>,
+    shape: Shape,
+    identity: Identity,
+) -> CaptureDuties<'w> {
     let limits = SuffixLimits {
         flush_ns: shape.flush_ns,
         ..wide().limits
@@ -161,7 +165,7 @@ fn flood_duties<'w>(stage: &Stage<'w>, shape: Shape, identity: Identity) -> Capt
 
 /// Wire INVALIDATE `n` names one of sixteen cold keys on page `n % pages`. The version rises by one each time the
 /// chain has named all `16 * pages` keys.
-fn absent(n: u64, pages: u64) -> Entry {
+pub(super) fn absent(n: u64, pages: u64) -> Entry {
     let head = n % pages + pages * (1 + (n / pages) % 16);
     let mut key = [0x5a; 32];
     key[..8].copy_from_slice(&head.to_le_bytes());

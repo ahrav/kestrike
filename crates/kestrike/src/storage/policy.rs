@@ -399,6 +399,37 @@ impl<'a, S: PolicySlot> Queue<'a, S> {
         self.domain.members -= 1;
     }
 
+    /// `tail_first` lists `(slot, visited)` pairs from tail to head. Each flag specifies the slot's final
+    /// `VISITED` bit.
+    ///
+    /// # Panics
+    ///
+    /// `relink` panics unless the slot indices in `tail_first` form a permutation of the members.
+    #[cfg(test)]
+    pub(crate) fn relink(&mut self, tail_first: &[(usize, bool)], hand: u32) {
+        let mut listed: Vec<usize> = tail_first.iter().map(|(slot, _)| *slot).collect();
+        let mut members = self.members();
+        listed.sort_unstable();
+        members.sort_unstable();
+        assert_eq!(listed, members, "the order names the members");
+        let mut toward_tail = POLICY_NONE;
+        for &(slot, visited) in tail_first {
+            self.next[slot] = toward_tail;
+            match toward_tail {
+                POLICY_NONE => self.domain.tail = slot as u32,
+                neighbour => self.slots[neighbour as usize].set_prev(slot as u32),
+            }
+            self.slots[slot].set_prev(POLICY_NONE);
+            match visited {
+                true => self.slots[slot].set_bits(super::word::VISITED),
+                false => self.slots[slot].clear_bits(super::word::VISITED),
+            }
+            toward_tail = slot as u32;
+        }
+        self.domain.head = toward_tail;
+        self.domain.hand = hand;
+    }
+
     /// Members from head to tail, for oracles and structural checks.
     #[cfg(test)]
     pub(crate) fn members(&self) -> Vec<usize> {

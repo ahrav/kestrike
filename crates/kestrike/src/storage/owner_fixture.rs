@@ -501,6 +501,57 @@ pub(crate) fn expiry_cursor(storage: &Storage<TestPlatform>) -> usize {
     access.tables().state.cursor_expiry
 }
 
+pub(crate) type QueueMember = (usize, [u8; 32], bool);
+
+/// The eviction queue from its head to its tail, each member with its slot, its key and whether its visited mark
+/// is set, and the slot the hand names.
+pub(crate) fn eviction_queue(storage: &Storage<TestPlatform>) -> (Vec<QueueMember>, Option<usize>) {
+    let live = storage.live_pool().unwrap();
+    let mut access = live.lock().unwrap();
+    let mut tables = access.tables();
+    let hand = tables.domain.hand;
+    let members = tables.queue().members();
+    let listed = members
+        .into_iter()
+        .map(|slot| {
+            let visited = tables.word(slot) & super::word::VISITED != 0;
+            (slot, *tables.key(slot), visited)
+        })
+        .collect();
+    let hand = (hand != super::policy::POLICY_NONE).then_some(hand as usize);
+    (listed, hand)
+}
+
+pub(crate) fn carry_eviction_queue(
+    storage: &Storage<TestPlatform>,
+    tail_first: &[([u8; 32], bool)],
+    hand: Option<[u8; 32]>,
+) {
+    let live = storage.live_pool().unwrap();
+    let mut access = live.lock().unwrap();
+    let mut tables = access.tables();
+    let members = tables.queue().members();
+    let slot_of = |key: &[u8; 32]| {
+        members
+            .iter()
+            .copied()
+            .find(|slot| tables.key(*slot) == key)
+    };
+    let mut order: Vec<(usize, bool)> = tail_first
+        .iter()
+        .filter_map(|(key, visited)| Some((slot_of(key)?, *visited)))
+        .collect();
+    for slot in members.iter().rev() {
+        if !order.iter().any(|(listed, _)| listed == slot) {
+            order.push((*slot, false));
+        }
+    }
+    let hand = hand
+        .and_then(|key| slot_of(&key))
+        .map_or(super::policy::POLICY_NONE, |slot| slot as u32);
+    tables.queue().relink(&order, hand);
+}
+
 pub(crate) fn residents(storage: &Storage<TestPlatform>) -> usize {
     storage
         .pool_report()
