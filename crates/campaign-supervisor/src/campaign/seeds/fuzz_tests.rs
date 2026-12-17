@@ -97,8 +97,9 @@ pub(super) fn started<'a>(
     plan: &'a Plan,
     worker: &'a Worker,
     limits: Limits,
+    claimed: &'a crate::store::PrivateDir,
 ) -> Result<Session<'a>, Error> {
-    let session = opened(plan, worker, limits)?;
+    let session = opened(plan, worker, limits, claimed)?;
     session.advance(None)?;
     Ok(session)
 }
@@ -123,8 +124,8 @@ pub(super) fn names(dir: &Path) -> Vec<String> {
 /// which equals the record the run returned.
 pub(super) fn run(plan: &Plan, worker: &Worker, host: &Delegation, bounds: Bounds) -> Value {
     crate::sys::block_interruptions().unwrap();
-    let _claimed = claim(&plan.root).unwrap();
-    let mut session = started(plan, worker, PEN).unwrap();
+    let locked = claim(&plan.root).unwrap();
+    let mut session = started(plan, worker, PEN, &locked).unwrap();
     session.bounds = bounds;
     let stored = session.directory.join("run.json");
     let ran = session.fuzzed(&host.root()).unwrap();
@@ -146,6 +147,32 @@ pub(super) fn awaited(paths: &[PathBuf], stop: &OnceLock<&'static str>) {
         }
         std::thread::sleep(Duration::from_millis(10));
     }
+}
+
+#[test]
+fn a_start_reads_the_record_of_the_directory_its_claim_holds() {
+    let _processes = processes();
+    let case = Case::new();
+    let plan = plan(&case, 1);
+    let worker = worker(&case, "worker.sh", PASSING, COPYING);
+    let locked = claim(&plan.root).unwrap();
+    let alarmed = Record {
+        next: 7,
+        alarm: true,
+        ..Record::default()
+    };
+    store(locked.dir(), &alarmed).unwrap();
+    let aside = case.root.join("aside");
+    std::fs::rename(&plan.root, &aside).unwrap();
+    std::fs::create_dir_all(plan.root.join("corpus")).unwrap();
+    let before = std::fs::read(aside.join("fuzz.json")).unwrap();
+    let next = opened(&plan, &worker, PEN, &locked).map(|session| session.number);
+    assert_eq!(std::fs::read(aside.join("fuzz.json")).unwrap(), before);
+    assert!(!plan.root.join("fuzz.json").exists());
+    assert!(
+        matches!(&next, Err(Error::Held(reason)) if reason.contains("control was missed")),
+        "{next:?}"
+    );
 }
 
 /// The merge's line holds the paths unquoted, so a root or an archive
@@ -740,7 +767,7 @@ fn a_start_recovers_a_cut_swap_before_it_counts_the_corpus() {
     let case = Case::new();
     let plan = plan(&case, 1);
     let worker = worker(&case, "worker.sh", PASSING, COPYING);
-    let _claimed = claim(&plan.root).unwrap();
+    let locked = claim(&plan.root).unwrap();
     let layouts = [
         ([("corpus.old", "old"), ("corpus.new", "merged")], "old"),
         ([("corpus", "merged"), ("corpus.old", "old")], "merged"),
@@ -751,7 +778,7 @@ fn a_start_recovers_a_cut_swap_before_it_counts_the_corpus() {
             std::fs::create_dir_all(plan.root.join(name)).unwrap();
             std::fs::write(plan.root.join(name).join(file), file).unwrap();
         }
-        let session = started(&plan, &worker, PEN).unwrap();
+        let session = started(&plan, &worker, PEN, &locked).unwrap();
         assert_eq!(session.before.into_inner(), 1, "{kept}");
         assert_eq!(snapshot(&plan.root.join("corpus")), corpus(kept));
         assert!(!plan.root.join("corpus.old").exists(), "{kept}");
@@ -778,14 +805,14 @@ fn a_corpus_past_its_bound_is_held_before_any_worker() {
         case.root.join("worker.sh").display()
     );
     worker.program = executable(&case, "noting.sh", &script).into();
-    let _claimed = claim(&plan.root).unwrap();
+    let locked = claim(&plan.root).unwrap();
     let corpus = plan.root.join("corpus");
     std::fs::create_dir(&corpus).unwrap();
     for file in 0..3 {
         std::fs::File::create(corpus.join(file.to_string())).unwrap();
     }
     let (started_past, _) = bounded(2, || {
-        started(&plan, &worker, PEN).map(|session| session.number)
+        started(&plan, &worker, PEN, &locked).map(|session| session.number)
     });
     assert!(
         matches!(&started_past, Err(Error::Held(reason)) if reason.contains("3 files, past the 2")),
@@ -796,7 +823,7 @@ fn a_corpus_past_its_bound_is_held_before_any_worker() {
     std::fs::remove_file(corpus.join("0")).unwrap();
     std::fs::create_dir_all(corpus.join("nested/inner")).unwrap();
     let (nested, _) = bounded(2, || {
-        started(&plan, &worker, PEN).map(|session| session.number)
+        started(&plan, &worker, PEN, &locked).map(|session| session.number)
     });
     assert!(
         matches!(&nested, Err(Error::Held(reason)) if reason.contains("invalid data")),
@@ -806,7 +833,7 @@ fn a_corpus_past_its_bound_is_held_before_any_worker() {
     assert!(!noted.exists());
     std::fs::remove_dir_all(corpus.join("nested")).unwrap();
     let (number, _) = bounded(2, || {
-        started(&plan, &worker, PEN).map(|session| session.number)
+        started(&plan, &worker, PEN, &locked).map(|session| session.number)
     });
     assert_eq!(number.unwrap(), 0);
     assert!(noted.exists());
@@ -842,7 +869,7 @@ fn the_new_run_is_among_the_sixteen_kept() {
     let case = Case::new();
     let plan = plan(&case, 1);
     let worker = worker(&case, "worker.sh", PASSING, COPYING);
-    let _claimed = claim(&plan.root).unwrap();
+    let locked = claim(&plan.root).unwrap();
     for number in 0..16 {
         std::fs::create_dir_all(plan.root.join("runs").join(number.to_string())).unwrap();
     }
@@ -851,8 +878,8 @@ fn the_new_run_is_among_the_sixteen_kept() {
         failed_merges: 0,
         ..Record::default()
     };
-    store(&plan.root, &record).unwrap();
-    assert_eq!(started(&plan, &worker, PEN).unwrap().number, 16);
+    store(locked.dir(), &record).unwrap();
+    assert_eq!(started(&plan, &worker, PEN, &locked).unwrap().number, 16);
     let mut kept: Vec<String> = (1..=16).map(|number: u64| number.to_string()).collect();
     kept.sort();
     assert_eq!(names(&plan.root.join("runs")), kept);
@@ -868,7 +895,7 @@ fn a_start_whose_seeds_fail_keeps_sixteen_run_directories() {
     let plan = plan(&case, 1);
     let mut worker = worker(&case, "worker.sh", PASSING, COPYING);
     worker.program = executable(&case, "failing.sh", "#!/bin/sh\nexit 1\n").into();
-    let _claimed = claim(&plan.root).unwrap();
+    let locked = claim(&plan.root).unwrap();
     for number in 0..16 {
         std::fs::create_dir_all(plan.root.join("runs").join(number.to_string())).unwrap();
     }
@@ -877,9 +904,9 @@ fn a_start_whose_seeds_fail_keeps_sixteen_run_directories() {
         failed_merges: 0,
         ..Record::default()
     };
-    store(&plan.root, &record).unwrap();
+    store(locked.dir(), &record).unwrap();
     for _ in 0..2 {
-        let failed = started(&plan, &worker, PEN).map(|session| session.number);
+        let failed = started(&plan, &worker, PEN, &locked).map(|session| session.number);
         assert!(
             matches!(&failed, Err(Error::Held(reason)) if reason.contains("seeds")),
             "{failed:?}"
@@ -1014,9 +1041,9 @@ fn a_killed_runs_number_is_not_taken_again() {
     let case = Case::new();
     let plan = plan(&case, 1);
     let worker = worker(&case, "worker.sh", PASSING, COPYING);
-    let _claimed = claim(&plan.root).unwrap();
+    let locked = claim(&plan.root).unwrap();
     assert!(std::env::var_os("CARGO_MANIFEST_DIR").is_some());
-    let killed = started(&plan, &worker, PEN).unwrap();
+    let killed = started(&plan, &worker, PEN, &locked).unwrap();
     assert_eq!(killed.number, 0);
     assert_eq!(killed.bounds.grace, BOUNDS.grace);
     assert_eq!(killed.bounds.merge, BOUNDS.merge);
@@ -1032,7 +1059,7 @@ fn a_killed_runs_number_is_not_taken_again() {
     ];
     assert_eq!(argv.lines().collect::<Vec<_>>(), expected);
     drop(killed);
-    let next = started(&plan, &worker, PEN);
+    let next = started(&plan, &worker, PEN, &locked);
     assert_eq!(
         next.as_ref().map(|next| next.number).ok(),
         Some(1),
@@ -1062,13 +1089,13 @@ fn the_run_number_is_stored_before_its_directory_is_made() {
     let case = Case::new();
     let plan = plan(&case, 1);
     let worker = worker(&case, "worker.sh", PASSING, COPYING);
-    let _claimed = claim(&plan.root).unwrap();
+    let locked = claim(&plan.root).unwrap();
     std::fs::create_dir_all(plan.root.join("runs/0")).unwrap();
-    let cut = started(&plan, &worker, PEN).map(|session| session.number);
+    let cut = started(&plan, &worker, PEN, &locked).map(|session| session.number);
     assert!(matches!(cut, Err(Error::Held(_))), "{cut:?}");
     assert_eq!(read(&plan.root).unwrap().unwrap().next, 1);
     assert!(names(&plan.root.join("runs/0")).is_empty());
-    let next = started(&plan, &worker, PEN).unwrap();
+    let next = started(&plan, &worker, PEN, &locked).unwrap();
     assert_eq!(next.number, 1);
     assert_eq!(
         names(&next.directory.join("seeds")),
@@ -1087,7 +1114,7 @@ fn an_unreadable_record_holds_the_start_and_stays() {
     let case = Case::new();
     let plan = plan(&case, 1);
     let worker = worker(&case, "worker.sh", PASSING, COPYING);
-    let _claimed = claim(&plan.root).unwrap();
+    let locked = claim(&plan.root).unwrap();
     let path = plan.root.join("fuzz.json");
     let mut padded = br#"{"next": 1, "failed_merges": 0}"#.to_vec();
     padded.resize(usize::try_from(RECORD_BOUND).unwrap(), b' ');
@@ -1101,7 +1128,7 @@ fn an_unreadable_record_holds_the_start_and_stays() {
     };
     for (bytes, oversized) in [(b"{\"next\": -1}".to_vec(), false), (padded, true)] {
         std::fs::write(&path, &bytes).unwrap();
-        let refused = started(&plan, &worker, PEN).map(|session| session.number);
+        let refused = started(&plan, &worker, PEN, &locked).map(|session| session.number);
         assert!(expected(&refused, oversized), "{refused:?}");
         let status = status(&plan.root).map(|_| 0);
         assert!(expected(&status, oversized), "{status:?}");
@@ -1118,7 +1145,7 @@ fn an_unreadable_record_holds_the_start_and_stays() {
 fn the_status_reads_fuzz_json_and_writes_nothing_while_a_run_holds_the_root() {
     let case = Case::new();
     let root = case.root.join("fuzz");
-    let _claimed = claim(&root).unwrap();
+    let locked = claim(&root).unwrap();
     assert_eq!(status(&root).unwrap(), None);
     assert!(names(&root).is_empty());
     let record = Record {
@@ -1126,7 +1153,7 @@ fn the_status_reads_fuzz_json_and_writes_nothing_while_a_run_holds_the_root() {
         failed_merges: 2,
         ..Record::default()
     };
-    store(&root, &record).unwrap();
+    store(locked.dir(), &record).unwrap();
     for directory in ["corpus.old", "corpus.new/x"] {
         std::fs::create_dir_all(root.join(directory)).unwrap();
     }
@@ -1178,8 +1205,8 @@ fn a_runs_record_takes_its_corpus_count_and_start_after_the_leftover_intake() {
     let done = case.root.join("done");
     let seeds = format!("#!/bin/sh\nsleep 1.1\ndate +%s > '{}'\n", done.display());
     slow.program = executable(&case, "seeds.sh", &seeds).into();
-    let _claimed = claim(&plan.root).unwrap();
-    let killed = started(&plan, &worker, PEN).unwrap();
+    let locked = claim(&plan.root).unwrap();
+    let killed = started(&plan, &worker, PEN, &locked).unwrap();
     let artifacts = killed.directory.join("w0");
     std::fs::create_dir(&artifacts).unwrap();
     std::fs::write(artifacts.join("first-failure.input"), "i").unwrap();
@@ -1187,7 +1214,7 @@ fn a_runs_record_takes_its_corpus_count_and_start_after_the_leftover_intake() {
     std::fs::write(plan.root.join("corpus/same"), "i").unwrap();
     std::fs::write(plan.root.join("corpus/other"), "o").unwrap();
     drop(killed);
-    let session = opened(&plan, &slow, PEN).unwrap();
+    let session = opened(&plan, &slow, PEN, &locked).unwrap();
     session.advance(None).unwrap();
     let directory = session.directory.clone();
     let ran = Ran {
@@ -1217,8 +1244,8 @@ fn a_failed_closing_check_is_recorded_and_the_root_stays_usable() {
     let case = Case::new();
     let plan = plan(&case, 1);
     let worker = worker(&case, "worker.sh", PASSING, COPYING);
-    let _claimed = claim(&plan.root).unwrap();
-    let session = started(&plan, &worker, PEN).unwrap();
+    let locked = claim(&plan.root).unwrap();
+    let session = started(&plan, &worker, PEN, &locked).unwrap();
     let directory = session.directory.clone();
     let ran = Ran {
         ending: "deadline",
@@ -1235,7 +1262,7 @@ fn a_failed_closing_check_is_recorded_and_the_root_stays_usable() {
     assert_eq!(record["archive"], "the archive after the run: changed");
     assert_eq!(record["build"], build().as_str());
     assert_eq!(read(&plan.root).unwrap().unwrap().failed_merges, 1);
-    assert_eq!(started(&plan, &worker, PEN).unwrap().number, 1);
+    assert_eq!(started(&plan, &worker, PEN, &locked).unwrap().number, 1);
 }
 
 /// The count of failed merges in a row, from two: an adopted merge sets
@@ -1257,14 +1284,14 @@ fn the_failed_merge_count_follows_each_merge_end() {
         let case = Case::new();
         let plan = plan(&case, 1);
         let worker = worker(&case, "worker.sh", PASSING, COPYING);
-        let _claimed = claim(&plan.root).unwrap();
+        let locked = claim(&plan.root).unwrap();
         let two = Record {
             next: 0,
             failed_merges: 2,
             ..Record::default()
         };
-        store(&plan.root, &two).unwrap();
-        let session = started(&plan, &worker, PEN).unwrap();
+        store(locked.dir(), &two).unwrap();
+        let session = started(&plan, &worker, PEN, &locked).unwrap();
         let cause = merged.as_ref().map(|merged| merged.cause.clone());
         let ran = Ran {
             ending,
@@ -1295,11 +1322,11 @@ fn the_last_counts_line_is_kept() {
     )
     .unwrap();
     assert_eq!(
-        counts(&log).as_deref(),
+        counts(&crate::store::open_host(&log).unwrap()).as_deref(),
         Some("fuzz: campaign executed=9 pass=8")
     );
     std::fs::write(&log, "#2 NEW cov: 3\n").unwrap();
-    assert_eq!(counts(&log), None);
+    assert_eq!(counts(&crate::store::open_host(&log).unwrap()), None);
 }
 
 /// The counts line is read from the last 64 KiB of the output: a later
@@ -1315,15 +1342,21 @@ fn the_counts_line_is_read_from_the_last_64_kib() {
         format!("fuzz: campaign executed=1\n{filler}fuzz: campaign executed=2\n"),
     )
     .unwrap();
-    assert_eq!(counts(&log).as_deref(), Some("fuzz: campaign executed=2"));
+    assert_eq!(
+        counts(&crate::store::open_host(&log).unwrap()).as_deref(),
+        Some("fuzz: campaign executed=2")
+    );
     std::fs::write(&log, format!("fuzz: campaign executed=1\n{filler}")).unwrap();
-    assert_eq!(counts(&log), None);
+    assert_eq!(counts(&crate::store::open_host(&log).unwrap()), None);
     let line = "fuzz: campaign executed=3\n";
     let edge = format!("{line}{}", "x".repeat(65_536 - line.len()));
     std::fs::write(&log, &edge).unwrap();
-    assert_eq!(counts(&log).as_deref(), Some("fuzz: campaign executed=3"));
+    assert_eq!(
+        counts(&crate::store::open_host(&log).unwrap()).as_deref(),
+        Some("fuzz: campaign executed=3")
+    );
     std::fs::write(&log, format!("{edge}x")).unwrap();
-    assert_eq!(counts(&log), None);
+    assert_eq!(counts(&crate::store::open_host(&log).unwrap()), None);
 }
 
 /// A FIFO with no writer at a log's name reads as no counts line, and
@@ -1340,7 +1373,10 @@ fn a_fifo_at_a_logs_name_reads_as_no_counts_line() {
     assert!(made.success());
     let (sent, received) = std::sync::mpsc::channel();
     let path = log.clone();
-    std::thread::spawn(move || sent.send(counts(&path)).unwrap());
+    std::thread::spawn(move || {
+        let log = crate::store::open_host(&path).ok();
+        sent.send(log.and_then(|log| counts(&log))).unwrap()
+    });
     let read = received.recv_timeout(Duration::from_secs(10));
     assert_eq!(read, Ok(None));
 }
@@ -1662,8 +1698,8 @@ fn a_stop_during_the_run_reaches_each_worker_and_no_merge_follows() {
          printf x > \"$artifacts/up\"\nwhile :; do sleep 0.05; done",
         COPYING,
     );
-    let _claimed = claim(&plan.root).unwrap();
-    let mut session = started(&plan, &worker, PEN).unwrap();
+    let locked = claim(&plan.root).unwrap();
+    let mut session = started(&plan, &worker, PEN, &locked).unwrap();
     session.bounds.grace = Duration::from_secs(1);
     let ran = std::thread::scope(|scope| {
         scope.spawn(|| {
@@ -1681,7 +1717,7 @@ fn a_stop_during_the_run_reaches_each_worker_and_no_merge_follows() {
     }
     assert!(!session.directory.join("merge.stderr").exists());
     assert!(!session.directory.join("merge").exists());
-    let late = started(&plan, &quick, PEN).unwrap();
+    let late = started(&plan, &quick, PEN, &locked).unwrap();
     late.stop.set("signal").unwrap();
     let pen = Arc::new(Pen::create(&host.root(), 7, PEN).unwrap());
     let artifacts = late.directory.join("w0");
@@ -1689,18 +1725,20 @@ fn a_stop_during_the_run_reaches_each_worker_and_no_merge_follows() {
     let job = Job {
         arguments: super::bounded(&artifacts, PEN.memory, []),
         log: late.directory.join("w0.stderr"),
+        beside: &crate::store::HeldDir::open(&late.directory).unwrap(),
         limit: Instant::now() + Duration::from_secs(30),
     };
     let withheld = late.waited(&pen, &job, &Mutex::new(None)).unwrap();
     assert!(withheld.is_none());
     assert!(!late.directory.join("w0.argv").exists());
     assert!(!late.directory.join("w0.stderr").exists());
-    let raced = started(&plan, &quick, PEN).unwrap();
+    let raced = started(&plan, &quick, PEN, &locked).unwrap();
     let artifacts = raced.directory.join("w0");
     crate::store::create_dir(&artifacts).unwrap();
     let job = Job {
         arguments: super::bounded(&artifacts, PEN.memory, []),
         log: raced.directory.join("w0.stderr"),
+        beside: &crate::store::HeldDir::open(&raced.directory).unwrap(),
         limit: Instant::now() + Duration::from_secs(30),
     };
     let (reached, wake) = std::sync::mpsc::channel();
@@ -1758,8 +1796,8 @@ fn a_signal_during_the_run_stops_the_workers_and_no_merge_follows() {
         COPYING,
     );
     crate::sys::block_interruptions().unwrap();
-    let _claimed = claim(&plan.root).unwrap();
-    let mut session = started(&plan, &worker, PEN).unwrap();
+    let locked = claim(&plan.root).unwrap();
+    let mut session = started(&plan, &worker, PEN, &locked).unwrap();
     session.bounds.grace = Duration::from_secs(1);
     let monitor = crate::sys::this_thread();
     let up = [0, 1].map(|index| session.directory.join(format!("w{index}/up")));
@@ -1871,14 +1909,14 @@ fn a_stop_during_the_merge_keeps_the_corpus_and_the_failed_merge_count() {
         "printf m > \"$new/merged\"\ntrap 'exit 0' TERM\n\
          printf x > \"$artifacts.up\"\nwhile :; do sleep 0.05; done",
     );
-    let _claimed = claim(&plan.root).unwrap();
+    let locked = claim(&plan.root).unwrap();
     let failed = Record {
         next: 0,
         failed_merges: 2,
         ..Record::default()
     };
-    store(&plan.root, &failed).unwrap();
-    let session = started(&plan, &worker, PEN).unwrap();
+    store(locked.dir(), &failed).unwrap();
+    let session = started(&plan, &worker, PEN, &locked).unwrap();
     let up = session.directory.join("merge.up");
     let ran = std::thread::scope(|scope| {
         scope.spawn(|| {
@@ -1927,8 +1965,8 @@ fn a_failed_worker_stops_the_others_within_the_grace() {
          esac",
         COPYING,
     );
-    let _claimed = claim(&plan.root).unwrap();
-    let mut session = started(&plan, &worker, PEN).unwrap();
+    let locked = claim(&plan.root).unwrap();
+    let mut session = started(&plan, &worker, PEN, &locked).unwrap();
     session.bounds.grace = Duration::from_secs(1);
     let started = Instant::now();
     let ran = session.fuzzed(&host.root());
@@ -1958,8 +1996,8 @@ fn a_fuzz_worker_whose_gate_failed_holds_the_run() {
     let worker = worker(&case, "worker.sh", PASSING, COPYING);
     std::fs::write(&worker.gate, failing_gate("*-max_total_time=*")).unwrap();
     crate::sys::block_interruptions().unwrap();
-    let _claimed = claim(&plan.root).unwrap();
-    let session = started(&plan, &worker, PEN).unwrap();
+    let locked = claim(&plan.root).unwrap();
+    let session = started(&plan, &worker, PEN, &locked).unwrap();
     let ran = session.fuzzed(&host.root());
     assert!(
         matches!(&ran, Err(Error::Held(reason)) if reason.contains("os error 2")),
@@ -2142,8 +2180,8 @@ fn a_failed_listing_of_the_merge_output_holds_the_run() {
     let adding = format!("printf x > \"$corpus/added\"\n{PASSING}");
     let worker = worker(&case, "worker.sh", &adding, COPYING);
     crate::sys::block_interruptions().unwrap();
-    let _claimed = claim(&plan.root).unwrap();
-    let session = started(&plan, &worker, PEN).unwrap();
+    let locked = claim(&plan.root).unwrap();
+    let session = started(&plan, &worker, PEN, &locked).unwrap();
     let prior = crate::step::install(Some(crate::step::Script {
         nth: Some((Step::List, 1, Outcome::Errno(libc::EIO))),
         ..Default::default()
@@ -2163,9 +2201,9 @@ fn a_start_makes_its_seeds_in_the_run_directory_it_made() {
     let case = Case::new();
     let plan = plan(&case, 1);
     let worker = worker(&case, "worker.sh", PASSING, COPYING);
-    let _claimed = claim(&plan.root).unwrap();
+    let locked = claim(&plan.root).unwrap();
     std::fs::create_dir_all(plan.root.join("runs")).unwrap();
-    let session = opened(&plan, &worker, PEN).unwrap();
+    let session = opened(&plan, &worker, PEN, &locked).unwrap();
     let (run, aside) = (session.directory.clone(), case.root.join("aside"));
     let substitute = case.root.join("substitute");
     std::fs::create_dir(&substitute).unwrap();

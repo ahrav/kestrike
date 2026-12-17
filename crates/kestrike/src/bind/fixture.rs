@@ -872,6 +872,70 @@ pub(super) fn host_at(root: &Path) -> Host {
     }
 }
 
+/// A `StandInOverflow` selects an overflow user ID file for the calling thread while the guard lives. Dropping the
+/// guard clears the selection and removes a file that [`holding`](Self::holding) made. The guard stays on the thread
+/// that made it.
+#[must_use]
+pub(crate) struct StandInOverflow {
+    made: Option<PathBuf>,
+    _one_thread: std::marker::PhantomData<*const ()>,
+}
+
+impl StandInOverflow {
+    /// `reading` selects `path` as the calling thread's overflow user ID file. The guard leaves the file as it finds
+    /// it.
+    ///
+    /// # Panics
+    ///
+    /// When another guard of the calling thread lives.
+    pub(crate) fn reading(path: &Path) -> Self {
+        super::lock::STAND_IN_OVERFLOW.with_borrow_mut(|standing| {
+            assert!(
+                standing.is_none(),
+                "a thread reads one stand-in overflow file at a time"
+            );
+            *standing = Some(path.to_owned());
+        });
+        Self {
+            made: None,
+            _one_thread: std::marker::PhantomData,
+        }
+    }
+
+    /// `holding` creates `overflowuid` exclusively in `dir` with mode `0o600`, writes `text` to it and selects it as
+    /// the calling thread's overflow user ID file. The guard's drop removes that file.
+    ///
+    /// # Panics
+    ///
+    /// When another guard of the calling thread lives, or when the file's creation or write fails.
+    pub(crate) fn holding(dir: &Path, text: &str) -> Self {
+        use std::io::Write;
+        let path = dir.join("overflowuid");
+        let mut guard = Self::reading(&path);
+        let mut file = fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .mode(0o600)
+            .open(&path)
+            .unwrap();
+        guard.made = Some(path);
+        file.write_all(text.as_bytes()).unwrap();
+        guard
+    }
+}
+
+impl Drop for StandInOverflow {
+    fn drop(&mut self) {
+        drop(super::lock::STAND_IN_OVERFLOW.try_with(|standing| standing.replace(None)));
+        if let Some(made) = &self.made {
+            let removed = fs::remove_file(made);
+            if !std::thread::panicking() {
+                removed.unwrap();
+            }
+        }
+    }
+}
+
 impl Drop for Fixture {
     fn drop(&mut self) {
         use std::io::Write;

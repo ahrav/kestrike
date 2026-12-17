@@ -1,3 +1,16 @@
+//! The run of the tool `lane-supervise`. `supervised` starts one command and polls it for up to
+//! `request.limit`. Where [`settled`] reads the limit, a recorded signal or a failed state reading,
+//! `supervised` clears the group through [`stopped`], and under `request.drain` it clears the group
+//! behind the command's exit through [`clear`]. It reaps the command behind its last signal. It
+//! exits 125 where the probe of the state reading fails, where a reading of the command's state
+//! fails, where a clearing or the wait behind it is incomplete, where another waiter or no wait
+//! reaps the command, and where it cuts the launch at its bound or on a failed wait for its start.
+//!
+//! Invariant: [`sent`] calls `kernel.signal(group, signal)` only where `kernel.held(pid)` has just
+//! answered `Held::Running` or `Held::Ended`: the leader is unreaped, so `pid` names its group.
+//! The caller of `supervised` is the command's only waiter, and `supervised` reaps it only behind
+//! its last signal.
+
 use std::cell::Cell;
 use std::ffi::OsString;
 use std::fs::File;
@@ -43,7 +56,7 @@ const SAID: Duration = Duration::from_secs(1);
 /// `READS` caps `waitid` attempts per state read.
 pub(crate) const READS: usize = 32;
 
-const PROBE: Duration = Duration::from_secs(10);
+pub const PROBE: Duration = Duration::from_secs(10);
 
 /// The calls a run makes for its child and its lines. The tool passes [`Kernel::REAL`], and a
 /// case replaces a call to script its answers.

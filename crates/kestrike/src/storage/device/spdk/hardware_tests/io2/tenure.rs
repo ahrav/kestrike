@@ -30,7 +30,7 @@ pub(crate) const OWNED: &str = "open: an owner file stands behind the capture te
 /// The cut of a capture tenure whose open came back live and is not a cold open that read no owner file and fell back from none.
 pub(crate) const UNFRESH: &str = "open: not a cold open behind the capture tenure's zeroing";
 
-/// The cut of a capture tenure whose stand states, ahead of a stretch, no owner lock where it stated one at the admission, or a lock of another directory than the admitted one.
+/// The cut of a capture tenure whose stand states, ahead of the zeroing, of the draw or of the serving stretch, no owner lock where it stated one at the admission, a lock of another directory than the admitted one, or a lock where it stated none at the admission. A lock whose directory gives no numbers at the admission is cut with the same words.
 pub(crate) const UNHELD: &str =
     "state-directory: the stand's owner lock does not hold the admitted directory";
 
@@ -48,7 +48,7 @@ pub(crate) enum Stretch {
 pub(crate) trait Stand<'a> {
     /// The owner lock of the state directory, where this stand holds one. The tenure then zeroes and opens in [`held_form`] of that lock and does not ask [`admits`](Self::admits), so each step of the zeroing and the open acts in the directory the lock holds, whatever that directory's name leads to by then.
     ///
-    /// The stand keeps that one lock alive and in place from the tenure's admission until [`captured`] returns: the held form leads through the lock's descriptor, and a descriptor that is closed gives its number to the next one opened. The tenure holds the stand to that ahead of each stretch and no finer: it reads the directory's device and inode numbers through the lock at the admission, and ahead of each stretch reads them again through the lock the stand states then and takes the stretch's path from that lock. A stand that states no lock there, or a lock of another directory, cuts the tenure with [`UNHELD`]. A lock that is replaced inside a stretch is not seen.
+    /// The stand keeps that one lock alive and in place from the tenure's admission until [`captured`] returns: the held form leads through the lock's descriptor, and a descriptor that is closed gives its number to the next one opened. The tenure holds the stand to that at three places and no finer, ahead of the zeroing, ahead of the draw and ahead of the serving stretch: at the admission it opens a descriptor of its own on the directory the lock holds and keeps it open until it returns, and at each of the three it reads the directory's device and inode numbers from that descriptor and through the lock the stand states then, and takes the next step's path from that lock where the two agree. While the tenure's descriptor stands open the file system hands that directory's inode to no other, so a lock that reads the same numbers holds the admitted directory and no later one; no case can make a file system hand an inode out again, so the cases hold that the descriptor stands open and not what it prevents. A stand that states no lock there, or a lock of another directory, cuts the tenure with [`UNHELD`]. A stand that states no lock at the admission is asked again at the same three places and states none there: the tenure admitted its directory by [`admits`](Self::admits) and holds no lock to it, so a stand that states a lock then is cut with [`UNHELD`] as well. A lock that is replaced or taken inside a stretch or inside the draw is not seen.
     fn lock(&self) -> Option<&OwnerLock>;
 
     /// The directory the tenure zeroes and opens in for the state directory `dir`, over a stand that holds no owner lock: `dir` itself unless the stand says otherwise. The zeroing and the open go by this name and resolve it again at each of their steps, so the stand keeps it leading to one directory through both stretches.
@@ -71,7 +71,7 @@ pub(crate) trait Stand<'a> {
 ///
 /// `dir` first passes the cell's admission for the lock, and its name must still lead to the directory the lock holds: a name that leads to another is refused with the cell's words and nothing changed. The cell's admission reads the owner and the mode of the entry at the name, and the name is then read again against the lock, so the two reads can be of two directories where the name changes between them. The owner and the mode are therefore read once more through the path the lock holds, behind the read of the name against the lock: the directory judged private is the one the lock holds and the path returned leads to, whatever stood at the name when the cell's admission read it. The path returned leads through the descriptor and not through the name. The zeroing and the open resolve the path they are handed again at each of their steps: the zeroing at its admission of the store, its retirement of the owner file and its removal of the store, the open at its read and its retirement of the owner file. Through this path each of those steps acts in the directory the lock holds, whatever takes that directory's name behind this call. Its closing `.` makes the directory itself the path's last component, so the owner's check of the entry at the path reads the directory and not the descriptor's link.
 ///
-/// The path leads to that directory while `lock` lives, on a thread that holds the lock's descriptor at its number: a lock that is released gives that number up, and the path then leads wherever the number's next descriptor does. This function checks nothing of that behind its return. [`captured`] reads the directory's numbers through the lock at its admission and holds the lock its stand states to them ahead of each stretch, as [`Stand::lock`] says. The path rests on the cell's `held_state` being the path of that descriptor, as the binding file's head form, `cell/binding.rs`, gives it. Its start form, `cell/binding_start.rs`, gives the lock's state path, a name, and this module is built in no tree that takes the start form.
+/// The path leads to that directory while `lock` lives, on a thread that holds the lock's descriptor at its number: a lock that is released gives that number up, and the path then leads wherever the number's next descriptor does. This function checks nothing of that behind its return. [`captured`] opens a descriptor of its own on the directory at its admission and holds the lock its stand states to that descriptor's numbers at the three places [`Stand::lock`] names. The path rests on the cell's `held_state` being the path of that descriptor, as the binding file's head form, `cell/binding.rs`, gives it. Its start form, `cell/binding_start.rs`, gives the lock's state path, a name, and this module is built in no tree that takes the start form.
 pub(crate) fn held_form(lock: &OwnerLock, dir: &Path) -> Result<PathBuf, Cut> {
     held_form_with(lock, dir, || ())
 }
@@ -97,6 +97,13 @@ pub(crate) fn identity(lock: &OwnerLock) -> Option<(u64, u64)> {
     Some((held.dev(), held.ino()))
 }
 
+/// The device and inode numbers of the directory behind the open descriptor `dir`, read from that descriptor and by no name: none where the read fails or the descriptor is of no directory. While `dir` stands open its directory's inode passes to no other directory, so for as long as a caller holds or borrows `dir` the numbers name that directory and no other.
+pub(super) fn numbers_of(dir: &std::fs::File) -> Option<(u64, u64)> {
+    use std::os::unix::fs::MetadataExt;
+    let held = dir.metadata().ok()?;
+    held.is_dir().then(|| (held.dev(), held.ino()))
+}
+
 /// The path of [`held_form`] with no admission of a name: the lock's own descriptor of its directory, closed by `.`. A caller that admits the name by another check of the cell, as a bench of the cell does, takes the directory by this.
 pub(crate) fn held_path(lock: &OwnerLock) -> PathBuf {
     binding::held_state(lock).join(".")
@@ -104,19 +111,27 @@ pub(crate) fn held_path(lock: &OwnerLock) -> PathBuf {
 
 /// The directory the tenure zeroes and opens in over `stand`, for the state directory `dir`: [`held_form`] of the stand's owner lock where it holds one, so that no stand with a lock goes by the name, and what the stand admits where it holds none.
 pub(crate) fn admitted<'a, S: Stand<'a>>(stand: &S, dir: &Path) -> Result<PathBuf, Cut> {
-    admitted_numbered(stand, dir).map(|(dir, _)| dir)
+    admitted_pinned(stand, dir).map(|(dir, _)| dir)
 }
 
-/// [`admitted`] with the numbers of the directory the stand's owner lock holds, where it holds one. The directory and the numbers are read from one lock, at one ask of the stand: a stand that stated another lock at a second ask would have its tenure hold itself to a directory that passed no admission. A lock whose directory gives no numbers is cut with [`UNHELD`].
-fn admitted_numbered<'a, S: Stand<'a>>(
-    stand: &S,
-    dir: &Path,
-) -> Result<(PathBuf, Option<(u64, u64)>), Cut> {
+/// A descriptor of the tenure's own on the directory it admitted through its stand's owner lock, opened by the path that lock holds. The numbers the tenure holds its stand's lock to are read from this descriptor at each check, and while it stands open the directory's inode passes to no other directory, whatever the stand does with its lock.
+struct Pin(std::fs::File);
+
+impl Pin {
+    /// The device and inode numbers of the pinned directory, read from the descriptor ([`numbers_of`]).
+    fn numbers(&self) -> Option<(u64, u64)> {
+        numbers_of(&self.0)
+    }
+}
+
+/// [`admitted`] with the tenure's [`Pin`] on the directory the stand's owner lock holds, where it holds one. The directory and the pin are taken from one lock, at one ask of the stand: a stand that stated another lock at a second ask would have its tenure hold itself to a directory that passed no admission. A lock whose directory cannot be opened, or gives no numbers by that descriptor or by the lock's own, is cut with [`UNHELD`].
+fn admitted_pinned<'a, S: Stand<'a>>(stand: &S, dir: &Path) -> Result<(PathBuf, Option<Pin>), Cut> {
     match stand.lock() {
         Some(lock) => {
             let dir = held_form(lock, dir)?;
-            let numbers = identity(lock).ok_or_else(|| Cut::new(UNHELD))?;
-            Ok((dir, Some(numbers)))
+            let pin = std::fs::File::open(&dir).ok().map(Pin);
+            let pin = pin.filter(|pin| pin.numbers().is_some() && pin.numbers() == identity(lock));
+            Ok((dir, Some(pin.ok_or_else(|| Cut::new(UNHELD))?)))
         }
         None => Ok((stand.admits(dir)?, None)),
     }
@@ -451,10 +466,8 @@ impl<C: FnMut() -> Option<u64>> Arm<'_, C> {
         steady.extend(prefix.iter().filter(hits).copied());
         let begin_us = self.now()?;
         self.left.samples.begin("steady", begin_us, None)?;
-        pass.borrow_mut().start(begin_us)?;
-        // The pass is in flight from its start, which lies behind the span's opening reading: the span counts from the clock's first reading behind the start's return, and the time up to that reading is credited to no word.
-        let live_us = self.now()?;
-        pass.borrow_mut().live(live_us)?;
+        // The pass is in flight from its start, which lies behind the span's opening reading: the pass reads the clock once more, directly behind the storage's start, and the span counts from that reading, with the time up to it credited to no word.
+        pass.borrow_mut().start(begin_us, || self.now())?;
         let replay = Mode::Open {
             begin_us,
             until_us: None,
@@ -627,11 +640,13 @@ fn ordered<'a, S: Stand<'a>, C: FnMut() -> Option<u64>>(
     staged(arm.plan, arm.slots)?;
     within_clock(arm.plan)?;
     outlast_us(arm.plan)?;
-    // The directory the tenure admits and the numbers it holds its stand's lock to are read from one lock, at one ask of the stand.
-    let (dir, held) = admitted_numbered(stand, &arm.dir)?;
+    // The directory the tenure admits and the descriptor it holds its stand's lock to are taken from one lock, at one ask of the stand; the descriptor stands open until this function returns.
+    let (dir, pin) = admitted_pinned(stand, &arm.dir)?;
     arm.dir = dir;
-    let holding = |stand: &S, arm: &mut Arm<'_, C>| match held {
-        Some(held) => still_held(stand, held).map(|dir| arm.dir = dir),
+    let holding = |stand: &S, arm: &mut Arm<'_, C>| match &pin {
+        Some(pin) => still_held(stand, pin).map(|dir| arm.dir = dir),
+        // A stand with no lock at the admission was admitted by its own word for the directory: a lock it states later is one the tenure admitted nothing through.
+        None if stand.lock().is_some() => Err(Cut::new(UNHELD)),
         None => Ok(()),
     };
     holding(stand, arm)?;
@@ -642,10 +657,10 @@ fn ordered<'a, S: Stand<'a>, C: FnMut() -> Option<u64>>(
     stand.over(arm, Stretch::Serve)
 }
 
-/// The held path of the owner lock `stand` states now, where that lock holds the directory of the numbers `held`, which the tenure read through the stand's lock at its admission. A stand that states no lock, or a lock whose directory reads other numbers, is cut with [`UNHELD`]: its lock was released behind the admission, and the path taken there can lead to another directory by now.
-fn still_held<'a, S: Stand<'a>>(stand: &S, held: (u64, u64)) -> Result<PathBuf, Cut> {
-    match stand.lock() {
-        Some(lock) if identity(lock) == Some(held) => Ok(held_path(lock)),
+/// The held path of the owner lock `stand` states now, where that lock holds the directory of `pin`, the descriptor the tenure opened at its admission: the numbers read through the lock are those read from the descriptor. A stand that states no lock, or a lock whose directory reads other numbers, is cut with [`UNHELD`]: its lock was released behind the admission, and the path taken there can lead to another directory by now.
+fn still_held<'a, S: Stand<'a>>(stand: &S, pin: &Pin) -> Result<PathBuf, Cut> {
+    match (stand.lock(), pin.numbers()) {
+        (Some(lock), Some(held)) if identity(lock) == Some(held) => Ok(held_path(lock)),
         _ => Err(Cut::new(UNHELD)),
     }
 }

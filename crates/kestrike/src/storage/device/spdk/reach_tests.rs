@@ -1271,8 +1271,15 @@ struct Sighting {
     now: u64,
 }
 
-/// Step b calls `release_driver` only when `released` is true.
-fn relock(bdf: &str, released: bool) {
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum StepB {
+    /// `release_driver` returns a closed volume that refuses the read at 30 as `ReadRefusal::Closed`.
+    Releases,
+    /// The open volume admits the read at 30: the negative control.
+    SkipsRelease,
+}
+
+fn relock(bdf: &str, step_b: StepB) {
     use std::cell::Cell;
     use std::rc::Rc;
 
@@ -1380,7 +1387,7 @@ fn relock(bdf: &str, released: bool) {
         "step a: the serving volume's driver holds the device lock"
     );
 
-    if released {
+    if step_b == StepB::Releases {
         let Err(returned) = volume.release_driver() else {
             panic!("step b: a release whose stop is unproven returns the volume")
         };
@@ -1391,16 +1398,16 @@ fn relock(bdf: &str, released: bool) {
     }
     now.set(30);
     assert!(!volume.is_lost(), "step b: the volume is not lost");
-    let read = volume.read_raw(&request, u64::MAX).map(drop);
-    if !released {
+    let behind_release = volume.read_raw(&request, u64::MAX).map(drop);
+    if step_b == StepB::SkipsRelease {
         assert_eq!(
-            read,
+            behind_release,
             Ok(()),
             "control: the volume that skipped its release admits the read at 30"
         );
     }
     assert_eq!(
-        read,
+        behind_release,
         Err(ReadRefusal::Closed),
         "step b: behind the first release the volume refuses a read as closed"
     );
@@ -1411,9 +1418,9 @@ fn relock(bdf: &str, released: bool) {
         "step b: the serving authority admits a read at 30, so the close refused it: {admitted:?}"
     );
     crate::host::renewal::read_naming(&mut volume);
-    let read = volume.read_raw(&request, u64::MAX).map(drop);
+    let behind_renewal = volume.read_raw(&request, u64::MAX).map(drop);
     assert_eq!(
-        read,
+        behind_renewal,
         Err(ReadRefusal::Closed),
         "step b: a further naming read reopens no admission"
     );
@@ -1525,13 +1532,13 @@ fn relock(bdf: &str, released: bool) {
 
 #[test]
 fn a_single_reach_volume_admits_no_read_behind_its_release_and_its_detach_frees_the_device_lock() {
-    relock("0000:5d:1b.4", true);
+    relock("0000:5d:1b.4", StepB::Releases);
 }
 
 #[test]
 #[should_panic(expected = "step b: behind the first release the volume refuses a read as closed")]
 fn negative_control_a_volume_that_skips_its_release_admits_the_read_of_step_b() {
-    relock("0000:5d:1b.5", false);
+    relock("0000:5d:1b.5", StepB::SkipsRelease);
 }
 
 #[test]
@@ -2044,20 +2051,32 @@ fn a_fresh_sequence_over_a_function_its_connect_refuses_ends_at_its_admission_wi
     use crate::host::fencer::{Admitted, Fencer, Kept, Release};
     use crate::storage::store_tests::client;
     let cases = [
-        ("the kernel driver", Some(SpdkAttachError::KernelBinding)),
-        ("a held address", Some(SpdkAttachError::AlreadyAttached)),
-        ("control", None),
+        (
+            "the kernel driver",
+            (true, false),
+            Some(SpdkAttachError::KernelBinding),
+        ),
+        (
+            "a held address",
+            (false, true),
+            Some(SpdkAttachError::AlreadyAttached),
+        ),
+        (
+            "a held address under the kernel driver",
+            (true, true),
+            Some(SpdkAttachError::AlreadyAttached),
+        ),
+        ("control", (false, false), None),
     ];
-    for (index, (case, refusal)) in cases.into_iter().enumerate() {
+    for (index, (case, (kernel, held), refusal)) in cases.into_iter().enumerate() {
         let bdf = format!("0000:5d:15.{index}");
         let setup = super::attach_tests::recorded_owner_attach(3, &bdf);
-        match &refusal {
-            Some(SpdkAttachError::KernelBinding) => {
-                std::fs::remove_file(setup.host().pci(&bdf).join("driver")).unwrap();
-                bind_driver(setup.host(), &bdf, "nvme");
-            }
-            Some(_) => assert!(attached().insert(bdf.clone()), "{case}: premise"),
-            None => {}
+        if kernel {
+            std::fs::remove_file(setup.host().pci(&bdf).join("driver")).unwrap();
+            bind_driver(setup.host(), &bdf, "nvme");
+        }
+        if held {
+            assert!(attached().insert(bdf.clone()), "{case}: premise");
         }
         let _assumed = assume_supplies(DeviceKind::Hdd);
         let store = fresh_store(single(
@@ -2753,9 +2772,7 @@ fn each_single_reach_entry_point_refuses_a_namespace_id_of_zero_or_the_all_names
  {
     for supplied in [false, true] {
         entry_points_refuse_namespace(0, supplied, ["0000:5e:12.1", "0000:5e:12.2"]);
-        SCRIPT.take();
         entry_points_refuse_namespace(u32::MAX, supplied, ["0000:5e:13.6", "0000:5e:13.7"]);
-        SCRIPT.take();
     }
 }
 

@@ -76,7 +76,7 @@ use crate::storage::portable::scripted::ScriptedClock;
 use crate::storage::recovery::suffix::SuffixLimits;
 use crate::storage::store::{Client, ITEM_LIMIT, Key, Store, StoreError, WatermarkLog};
 use crate::storage::{
-    BootClock, BufferArena, CaptureConfig, CapturePolicy, CpuSet, Disk, DomainReport, EngineBudget,
+    BootClock, BufferArena, CaptureConfig, CapturePolicy, Disk, DomainReport, EngineBudget,
     OpenReason, PoolKind, QuiesceProgress, ReservationLimits, ServingAuthority, ServingClock,
     SpdkAttachError, Storage,
 };
@@ -255,6 +255,9 @@ pub(crate) struct Gated<'g> {
     /// When `requested` is set, the owner closes request intake, drains pending work, then sets `stop`.
     pub(crate) requested: &'g AtomicBool,
     pub(crate) stop: &'g AtomicBool,
+    /// The unit's live stop: whether a stop of the unit is asked at the call. The tenure's tick copies it into
+    /// `requested`, and a hold of the tenure's watch reads it at its decision, behind that tick.
+    pub(crate) stop_asked: &'g dyn Fn() -> bool,
     /// The command's limit in seconds, which sets the drain window and the checkpoint deadline.
     pub(crate) limit_s: u64,
     pub(crate) patience_us: u64,
@@ -267,6 +270,15 @@ pub(crate) struct Gated<'g> {
     pub(crate) timed: &'g dyn Fn() -> bool,
     pub(crate) publish: &'g Publisher<'g>,
     pub(crate) launch: Option<String>,
+}
+
+impl Gated<'_> {
+    /// Whether the unit's stop is asked, or a stop of the tenure is requested or raised, at the call. It reads
+    /// the unit's live stop first, so that read is taken at every call.
+    pub(super) fn stopped(&self) -> bool {
+        let asked = (self.stop_asked)();
+        asked || self.requested.load(Ordering::Acquire) || self.stop.load(Ordering::Acquire)
+    }
 }
 
 #[derive(Debug)]
@@ -433,7 +445,6 @@ struct Scope<'d> {
     /// `accepted` sets `foreign` when `state::replaced` or `state::foreign_staging` matches the publication error, or
     /// when `failed.foreign` is true.
     foreign: AtomicBool,
-    /// `accepted` sets `spared` where `commands::published` linked the spare at the record name.
     spared: AtomicBool,
     /// `offered` holds the accepted line and the spare from the start of `accepted`.
     offered: OnceLock<(String, String)>,
@@ -1436,8 +1447,7 @@ where
             Ok(()) => Write::Idle,
             Err(error) => Write::Done(Err(format!("open record writer {:?}", error.kind()))),
         };
-        let lane = CpuSet::current()
-            .and_then(|cpus| Lane::start(&gate, threads, client, storage, cpus))
+        let lane = Lane::start(&gate, threads, client, storage, storage.recovery.cpus)
             .map_err(|error| format!("lane {:?}", error.kind()));
         let mut duties = lane.and_then(|lane| {
             let read = turns.read().ok_or_else(|| "capture clock".to_owned())?;
@@ -1473,6 +1483,7 @@ where
         });
         let mut recovery = Vec::new();
         let dutied = Cell::new(true);
+        let published = |name: &str, bytes: &[u8]| scope.written(name, bytes, Put::Replacing);
         let served = crate::host::serve(
             &gate,
             owner,
@@ -1502,6 +1513,19 @@ where
                 if let Err(why) = serving.turn(&gated, storage, now) {
                     return Some(turned(exit, why));
                 }
+                let stopped = || gated.stopped() || crate::host::serve::ended(owner).is_some();
+                super::instants::turned(|| super::instants::Turn {
+                    now_us: now,
+                    acts: serving.wire.counts(),
+                    report: owner.volume_report(),
+                    table_commands: u64::from(owner.report().retained.commands),
+                    storage,
+                    session: session.1,
+                    ending: exit.is_some() || serving.drain.is_some(),
+                    stopped: &stopped,
+                    dir: &scope.dir,
+                    publish: &published,
+                });
                 match write {
                     Write::Idle => {
                         let checkpoint = (duties.open() == Open::Opened)

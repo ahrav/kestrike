@@ -1,0 +1,11 @@
+{
+  "id": "contract-change-successive-owner-scenarios-pass-on-their-scheduled-roots",
+  "kind": "contract-change",
+  "changed": "The invariant of successive-owner-scenarios-pass-on-their-scheduled-roots in verification/obligations.json gains a clause naming Reservation Conflict and unchanged media for a new device command after the successor's fence (NEW-EXCLUSION). It refers to the reservation-conflict witness of successive-owners-of-a-retained-volume-keep-one-winner-and-the-deposed-tenure-acknowledges-nothing. In the isolated-old-owner cell on root 2, for each deposed tenure offered its FILL first, the witness requires at least one command token that the reservation script marked for Reservation Conflict during the offer. The test also requires that no deposed tenure published its FILL or acknowledged its INVALIDATE and that the volume's media digests before and after each offer match. It does not compare the status delivered for the FILL's write token with Reservation Conflict. This checks an offer made after the preempt, not a landing after the fence of an attempt submitted before it (END-foreign). The held-write takeover histories issue no such post-fence command. The clause adds no successive-owner test or control.",
+  "property_action": {
+    "action": "added",
+    "place": "obligation",
+    "reference": "successive-owner-scenarios-pass-on-their-scheduled-roots",
+    "reason": "Its invariant now states the clause in its own words. The record's one test, net::takeover_history_tests::fleet::repair_tests::the_repair_and_host_scenarios_pass_on_their_scheduled_roots, runs the successive-owner cells on root 2, where the fleet's judgment needs the witness reservation-conflict, each deposed tenure that offered its FILL first meeting Reservation Conflict on its device command, and passes the rule a deposed tenure's device command after its successor's preempt changed the volume's media; on root 1 the live control StaleDeviceEffect, whose deposed devices meet no Reservation Conflict, fails that rule, as the record's invariant already says. The clause adds no assertion and no case; it names the one that covers a command behind the fence, so that a record of a write held ahead of the fence can cite it."
+  }
+}

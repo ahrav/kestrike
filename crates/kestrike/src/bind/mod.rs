@@ -113,7 +113,11 @@
 //!   reads as the calling thread's effective user, with all group and other
 //!   permission bits cleared. That user must differ from the kernel's
 //!   overflow user ID, and the caller must be able to read
-//!   `/proc/sys/kernel/overflowuid`. A bind refuses a device
+//!   `/proc/sys/kernel/overflowuid`. [`prepare_state_dir`] and
+//!   [`private_state_dir`] reject a state directory when the reported owner
+//!   of any checked entry matches the overflow user ID, or when reading
+//!   `/proc/sys/kernel/overflowuid` fails to yield a user ID. A bind refuses
+//!   a device
 //!   that another owner's directory, when given, records. A release takes
 //!   every recorded device's lock, then refuses when a given other owner's
 //!   directory records one of those devices, before it restores anything.
@@ -330,7 +334,7 @@ pub use authority::FreshRecords;
 pub(crate) use authority::private_read;
 pub(crate) use authority::{
     ASSIGNMENT_NAME, AUTHORITY_NAME, AttachAuthority, HOST_KEY_NAME, REFUSAL_PREFIX,
-    UNCONFIRMED_PREFIX, authority_directory,
+    UNCONFIRMED_PREFIX, authority_directory, named_volatile,
 };
 pub use binder::{
     BindError, BindRequest, Binder, DeviceState, EniRequest, RELEASE_SCOPE, VfioPosture,
@@ -351,7 +355,7 @@ pub(crate) use identity::{
 };
 pub(crate) use kind::SERIAL_MAX;
 pub use kind::{DeviceKind, DeviceRequest, is_serial};
-pub(crate) use lock::{DEVICE_LOCKS, open_directory};
+pub(crate) use lock::{DEVICE_LOCKS, open_directory, overflow_uid};
 pub use lock::{DeviceLock, OverflowUserRefusal, OwnerLock};
 pub(crate) use mappings::FORMAT_VERSION as MAPPINGS_VERSION;
 pub use mappings::{EniBinding, Mappings, MappingsError, NvmeBinding};

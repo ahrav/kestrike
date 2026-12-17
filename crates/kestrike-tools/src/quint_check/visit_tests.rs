@@ -1,5 +1,6 @@
 //! `visit_recorded.json` records the expected cases, texts, commands and refusals from the visit family's Python module.
 
+use super::super::dispatch::WitnessModel;
 use super::super::extent::tests::{cases_follow, refusals_follow, source};
 use super::super::{DISPATCH, forms};
 use super::*;
@@ -8,7 +9,7 @@ use crate::paths::tests::Scratch;
 const DOCUMENT: &str = include_str!("visit_recorded.json");
 
 #[test]
-fn the_visit_cases_texts_and_commands_are_the_recorded_rows() {
+fn the_visit_cases_texts_and_commands_follow_the_recorded_rows() {
     cases_follow("visit", DOCUMENT, 25, "8");
 }
 
@@ -29,7 +30,7 @@ fn the_visit_cases_list_with_no_model_text_and_from_a_source_without_the_model()
     assert_eq!(DISPATCH.family_cases(&any, None).unwrap().len(), 25);
     let scratch = Scratch::new("visit-no-model");
     for (_, family) in DISPATCH.0 {
-        if let Some(model) = family.module.witness_model
+        if let Some(WitnessModel { file: model, .. }) = family.module.witness_model
             && model != "visit.qnt"
         {
             std::fs::copy(source().join(model), scratch.0.join(model)).unwrap();

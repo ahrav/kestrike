@@ -15,7 +15,9 @@ use crate::json::{Object, Value};
 use crate::measure::sha256::hex;
 use crate::paths::tests::Scratch;
 use crate::quint_check::case_tests::{array, fields, object, pairs, text, texts};
-use crate::quint_check::recorded_tests::{self, blobs, frozen_modules_hold, other_blob, rows};
+use crate::quint_check::recorded_tests::{
+    self, blobs, changed_copy, frozen_modules_hold, other_blob, rows,
+};
 use crate::quint_check::standbys::reduce::{Names, entries, prune};
 use crate::quint_check::{Case, DISPATCH, InputTexts, Refusal};
 use crate::red_green::tree::blob_id;
@@ -473,6 +475,31 @@ fn a_missing_run_mutation_mutant_or_action_is_refused_with_no_case() {
     assert_eq!(cases(&*RUNS, &RUN_MUTATIONS, &MUTANTS).unwrap().len(), 482);
 }
 
+fn emptied(name: &str) -> Vec<ModelMutant> {
+    let mut mutants = MUTANTS.to_vec();
+    let row = mutants.iter_mut().find(|m| m.name() == name).unwrap();
+    *row = mutant(row.name(), row.invariant(), &[]);
+    mutants
+}
+
+#[test]
+fn cases_refuses_a_restart_drops_report_2_mutant_that_holds_no_replacement() {
+    let built = cases(&*RUNS, &RUN_MUTATIONS, &emptied("restart-drops-report-2"));
+    assert_eq!(
+        built.unwrap_err().to_string(),
+        "tenure-run-midTenureReset-drop-report-2: the model mutant restart-drops-report-2 holds no replacement"
+    );
+}
+
+#[test]
+fn cases_refuses_a_target_activates_on_read_mutant_that_holds_no_replacement() {
+    let built = cases(&*RUNS, &RUN_MUTATIONS, &emptied("target-activates-on-read"));
+    assert_eq!(
+        built.unwrap_err().to_string(),
+        "tenure-run-armPreemptsBeforeBump: the model mutant target-activates-on-read holds no replacement"
+    );
+}
+
 #[test]
 fn cases_builds_from_the_rows_it_is_given() {
     const MADE: &[Replacement] = &[("made old", "made new"), ("second old", "second new")];
@@ -765,7 +792,7 @@ fn a_changed_model_that_lacks_a_mutation_s_target_still_holds_the_row_s_case_tex
 }
 
 #[test]
-fn the_model_gate_reads_true_on_the_recorded_model_and_false_with_one_byte_changed() {
+fn the_model_gate_reads_true_on_the_recorded_model_and_false_on_a_changed_copy() {
     let tree = fs::read_to_string(source().join("tenure.qnt")).unwrap();
     let recorded = blobs(RECORDED).unwrap();
     let recorded = &recorded.iter().find(|(path, _)| path == MODEL).unwrap().1;
@@ -774,7 +801,7 @@ fn the_model_gate_reads_true_on_the_recorded_model_and_false_with_one_byte_chang
         (*RECORDED_MODEL, model_gate(RECORDED, &source())),
         (holds, holds)
     );
-    let changed = format!("{tree}\n");
+    let changed = changed_copy(&tree, recorded);
     let copy = made_source("tenure-gate", &changed);
     assert!(!model_gate(RECORDED, &copy.0));
     let other = blob_id::<sha1::Sha1>(changed.as_bytes());

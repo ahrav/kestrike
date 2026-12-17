@@ -1,6 +1,6 @@
 //! The capture tenure over the cell's simulated rig.
 
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
 use std::collections::VecDeque;
 use std::path::{Path, PathBuf};
 
@@ -15,10 +15,11 @@ use super::super::cell::shape::Planner;
 use super::super::cell::sim::Sim;
 use super::super::cell::state;
 use super::super::cell::tape::Tape;
+use super::cell_form;
 use super::pass::{Flight, GAP_S, pace_us};
 use super::tenure::{
     Arm, Captured, Counted, OWNED, SHARE_PERCENT, Spanned, Stand, Stretch, UNFRESH, UNHELD,
-    captured, held_form, held_form_with, thread_cpu_us,
+    captured, held_form, held_form_with, identity, thread_cpu_us,
 };
 use crate::storage::owner_fixture::TestPlatform;
 use crate::storage::warm_cycle::{Captured as Checkpointed, Patience, Rig, RigVolume};
@@ -29,7 +30,7 @@ pub(super) const TAPE: &str =
 pub(super) const FIRST_US: u64 = 5_000_000;
 pub(super) const STEP_US: u64 = 250;
 
-/// A state directory of the calling case alone, in a root of the case's own that never moves. The root is a directory of mode 0700 that this value makes in the temporary directory, and the state directory is its one child at first: a case that renames the state directory away vacates a name inside that root, which no other user can take, and the drop removes the root, by the root's name, with what stands in it.
+/// A state directory of the calling case alone, in a root of the case's own. The root is a directory that this value makes under a base that `cell_form::scratch_checked` takes: only root and the cases' own user can rename an entry on the way to such a base, so under it the root's name stays the root's and the root never moves. The state directory is the root's one child at first: a case that renames the state directory away vacates a name inside that root, which no other user can take, and the drop removes the root, by the root's name, with what stands in it. Both directories are set to mode 0700 behind their making, whatever a base that hands its group down adds to it.
 pub(super) struct Dir {
     root: PathBuf,
     dir: PathBuf,
@@ -37,12 +38,26 @@ pub(super) struct Dir {
 
 impl Dir {
     pub(super) fn new() -> Self {
-        use std::os::unix::fs::DirBuilderExt;
-        let root = crate::scratch::own_dir(&std::env::temp_dir(), "io2", 0o700);
+        let base = cell_form::scratch_base();
+        Self::rooted(&base).unwrap_or_else(|entry| {
+            let (base, entry) = (base.display(), entry.display());
+            panic!("the cases' base {base} is refused at {entry}")
+        })
+    }
+
+    /// A state directory in a root made under `base`, or the entry at which `cell_form::scratch_checked` refuses `base`, with nothing made under it. A root whose state directory cannot be made is removed again by the drop.
+    fn rooted(base: &Path) -> Result<Self, PathBuf> {
+        use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
+        let private = || std::fs::Permissions::from_mode(0o700);
+        let base = cell_form::scratch_checked(base)?;
+        let root = crate::scratch::own_dir(&base, "io2", 0o700);
         let dir = root.join("state");
-        let made = std::fs::DirBuilder::new().mode(0o700).create(&dir);
+        let own = Self { root, dir };
+        std::fs::set_permissions(&own.root, private()).expect("the root's mode");
+        let made = std::fs::DirBuilder::new().mode(0o700).create(&own.dir);
         made.expect("the state directory in the case's root");
-        Self { root, dir }
+        std::fs::set_permissions(&own.dir, private()).expect("the state directory's mode");
+        Ok(own)
     }
 
     pub(super) fn path(&self) -> &Path {
@@ -1193,10 +1208,10 @@ fn the_capture_tenure_zeroes_and_opens_in_the_directory_its_stand_admits() {
 }
 
 /// One entry below a directory: its path from there, its inode number, its mode and, for a file, its bytes.
-pub(super) type Entry = (PathBuf, u64, u32, Option<Vec<u8>>);
+pub(in super::super) type Entry = (PathBuf, u64, u32, Option<Vec<u8>>);
 
 /// Every entry below `dir`, in path order.
-pub(super) fn entries(dir: &Path) -> Vec<Entry> {
+pub(in super::super) fn entries(dir: &Path) -> Vec<Entry> {
     use std::os::unix::fs::MetadataExt;
     let (mut found, mut levels) = (Vec::new(), vec![dir.to_owned()]);
     while let Some(level) = levels.pop() {
@@ -1216,7 +1231,7 @@ pub(super) fn entries(dir: &Path) -> Vec<Entry> {
 }
 
 /// The names in `dir`, in order.
-fn names(dir: &Path) -> Vec<String> {
+pub(in super::super) fn names(dir: &Path) -> Vec<String> {
     let listed = std::fs::read_dir(dir).unwrap();
     let mut names: Vec<String> = listed
         .map(|entry| entry.unwrap().file_name().into_string().unwrap())
@@ -1226,7 +1241,7 @@ fn names(dir: &Path) -> Vec<String> {
 }
 
 /// Gives `dir` what a cell's state directory holds between two runs: an owner file, which is no canonical one, and a soak store of one record, each with `word` in its bytes.
-pub(super) fn furnished(dir: &Path, word: &str) {
+pub(in super::super) fn furnished(dir: &Path, word: &str) {
     use std::os::unix::fs::PermissionsExt;
     std::fs::write(dir.join(state::OWNER), format!("{word}: an owner file\n")).unwrap();
     let store = dir.join(crate::soak::STORE_DIR);
@@ -1588,13 +1603,15 @@ fn a_swap_that_fails_at_either_move_leaves_the_held_directory_at_its_name() {
     assert!(other.path().is_dir(), "the other directory stayed");
 }
 
-/// A stand over a simulated rig that owns the owner lock of its state directory and replaces it at its draw: it releases that lock, opens the directory `other` until a descriptor of it stands at the number the lock's directory stood at, and takes the owner lock of `other`. `renumbered` tells whether a descriptor of `other` took that number; another thread's descriptor can take it first.
+/// A stand over a simulated rig that owns the owner lock of its state directory and replaces it at its draw: it releases that lock, opens the directory `other` until a descriptor of it stands at the number the lock's directory stood at, and takes the owner lock of `other`. `renumbered` tells whether a descriptor of `other` took that number; another thread's descriptor can take it first. `pinned` holds the count of descriptors that stood open on the directory of the numbers `admitted`, the first lock's, at the draw behind that lock's release.
 struct Replacing<'a> {
     sim: Sim<'a>,
     lock: Option<OwnerLock>,
     other: PathBuf,
     opened: Vec<std::fs::File>,
     renumbered: bool,
+    admitted: (u64, u64),
+    pinned: Option<usize>,
 }
 
 impl<'a> Stand<'a> for Replacing<'a> {
@@ -1618,6 +1635,7 @@ impl<'a> Stand<'a> for Replacing<'a> {
             .and_then(|number| number.to_str()?.parse::<i32>().ok())
             .expect("premise: the held state is a descriptor's path");
         drop(released);
+        self.pinned = Some(descriptors_on(self.admitted));
         // An open takes the lowest free number, so the opens come to the released one unless another thread took it.
         while (self.opened.last()).is_none_or(|last| last.as_raw_fd() < number) {
             self.opened.push(std::fs::File::open(&self.other).unwrap());
@@ -1629,7 +1647,7 @@ impl<'a> Stand<'a> for Replacing<'a> {
     }
 }
 
-/// A stand that replaces its owner lock behind the tenure's admission is seen ahead of the next stretch. The stand here releases its lock at its draw and takes the lock of another private directory, with a descriptor of that directory at the number the first lock's directory stood at, so the path the tenure took at its admission leads to the other directory. The tenure is cut ahead of its open, by the words of a lock that does not hold the admitted directory, and the other directory keeps every entry and gains none: no store is made in it and no session is drawn over it.
+/// A stand that replaces its owner lock behind the tenure's admission is seen ahead of the next stretch. The stand here releases its lock at its draw and takes the lock of another private directory, with a descriptor of that directory at the number the first lock's directory stood at, so the path the tenure took at its admission leads to the other directory. The tenure is cut ahead of its open, by the words of a lock that does not hold the admitted directory, and the other directory keeps every entry and gains none: no store is made in it and no session is drawn over it. At the draw, behind the lock's release, one descriptor still stands open on the first directory, the tenure's own.
 #[test]
 fn a_stand_that_replaces_its_lock_behind_the_admission_cuts_the_tenure_ahead_of_its_open() {
     let plan = plan();
@@ -1639,14 +1657,19 @@ fn a_stand_that_replaces_its_lock_behind_the_admission_cuts_the_tenure_ahead_of_
         drop(OwnerLock::acquire(elsewhere.path()).unwrap());
         let before = entries(elsewhere.path());
         let arena = plan.shape.arena(TestPlatform::heap(4096));
+        let lock = OwnerLock::acquire(dir.path()).unwrap();
+        let admitted = identity(&lock).expect("premise: the lock's directory");
         let mut stand = Replacing {
             sim: Sim::shaped(&arena, &plan.shape),
-            lock: Some(OwnerLock::acquire(dir.path()).unwrap()),
+            lock: Some(lock),
             other: elsewhere.path().to_owned(),
             opened: Vec::new(),
             renumbered: false,
+            admitted,
+            pinned: None,
         };
         let ran = clocked(&mut stand, &plan, dir.path(), &Cell::new(FIRST_US));
+        assert_eq!(stand.pinned, Some(1), "the tenure's own descriptor");
         if !stand.renumbered {
             continue;
         }
@@ -1659,10 +1682,10 @@ fn a_stand_that_replaces_its_lock_behind_the_admission_cuts_the_tenure_ahead_of_
     panic!("premise: in no run of sixteen did the stand's descriptor take the released number");
 }
 
-/// A stand over a simulated rig that states the owner lock of one directory at the first ask and the owner lock of another at every later ask, and names each stretch and each draw it is asked for in `calls`.
+/// A stand over a simulated rig that states one owner lock, or none, at the first ask and another at every later ask, and names each stretch and each draw it is asked for in `calls`.
 struct Changing<'a> {
     sim: Sim<'a>,
-    locks: [OwnerLock; 2],
+    locks: [Option<OwnerLock>; 2],
     asked: Cell<u32>,
     calls: Vec<&'static str>,
 }
@@ -1670,7 +1693,7 @@ struct Changing<'a> {
 impl<'a> Stand<'a> for Changing<'a> {
     fn lock(&self) -> Option<&OwnerLock> {
         let asked = self.asked.replace(self.asked.get() + 1);
-        Some(&self.locks[usize::from(asked > 0)])
+        self.locks[usize::from(asked > 0)].as_ref()
     }
 
     fn over<C: FnMut() -> Option<u64>>(
@@ -1697,7 +1720,8 @@ fn a_stand_that_states_another_lock_behind_the_admission_s_read_is_cut_ahead_of_
     let plan = plan();
     let (dir, elsewhere) = (Dir::new(), Dir::new());
     furnished(elsewhere.path(), "another cell");
-    let locks = [dir.path(), elsewhere.path()].map(|path| OwnerLock::acquire(path).unwrap());
+    let locks = [dir.path(), elsewhere.path()].map(|path| OwnerLock::acquire(path).ok());
+    assert!(locks.iter().all(Option::is_some), "premise: both locks");
     let before = entries(elsewhere.path());
     let arena = plan.shape.arena(TestPlatform::heap(4096));
     let mut stand = Changing {
@@ -1714,15 +1738,136 @@ fn a_stand_that_states_another_lock_behind_the_admission_s_read_is_cut_ahead_of_
     assert!(before.len() >= 3, "premise: a furnished directory");
 }
 
-/// A case's state directory stands in a root of the case's own, of mode 0700, in the temporary directory, so a case that moves the directory away vacates a name that no other user can take. The drop removes that root by its name: with the state directory moved into another case's root, the first root goes and the moved directory stays where it was put.
+/// A stand over a simulated rig whose owner lock the case changes on the stand's return from the zeroing: it states `lock`, names each stretch and each draw it is asked for in `calls`, and behind its zeroing runs `zeroed` on that lock.
+struct Turned<'a, F: FnMut(&mut Option<OwnerLock>)> {
+    sim: Sim<'a>,
+    lock: Option<OwnerLock>,
+    zeroed: F,
+    calls: Vec<&'static str>,
+}
+
+impl<'a, F: FnMut(&mut Option<OwnerLock>)> Stand<'a> for Turned<'a, F> {
+    fn lock(&self) -> Option<&OwnerLock> {
+        self.lock.as_ref()
+    }
+
+    fn over<C: FnMut() -> Option<u64>>(
+        &mut self,
+        arm: &mut Arm<'_, C>,
+        stretch: Stretch,
+    ) -> Result<(), Cut> {
+        self.calls.push(match stretch {
+            Stretch::Zero => "zero",
+            Stretch::Serve => "serve",
+        });
+        arm.stretch(&mut self.sim, stretch)?;
+        if stretch == Stretch::Zero {
+            (self.zeroed)(&mut self.lock);
+        }
+        Ok(())
+    }
+
+    fn draw(&mut self) -> Result<(), Cut> {
+        self.calls.push("draw");
+        Ok(())
+    }
+}
+
+/// A stand that states no owner lock at the tenure's admission states none until the tenure returns. One that states the lock of another directory at its second ask is cut ahead of the zeroing and is asked for no stretch and no draw; one that takes that lock on its return from the zeroing is cut ahead of the draw. Each is cut by the words of a lock that does not hold the admitted directory, and the other directory, furnished as a cell's own, keeps every entry.
+#[test]
+fn a_stand_with_no_lock_at_the_admission_that_states_one_later_is_cut_ahead_of_its_next_step() {
+    let plan = plan();
+    let (dirs, elsewhere) = ([Dir::new(), Dir::new()], Dir::new());
+    furnished(elsewhere.path(), "another cell");
+    let lock = OwnerLock::acquire(elsewhere.path()).ok();
+    assert!(lock.is_some(), "premise: the other directory's lock");
+    let before = entries(elsewhere.path());
+    let arena = plan.shape.arena(TestPlatform::heap(4096));
+    let mut stand = Changing {
+        sim: Sim::shaped(&arena, &plan.shape),
+        locks: [None, lock],
+        asked: Cell::new(0),
+        calls: Vec::new(),
+    };
+    let ran = clocked(&mut stand, &plan, dirs[0].path(), &Cell::new(FIRST_US));
+    assert_eq!(ran.cut, Some(Cut::new(UNHELD)), "at the second ask");
+    assert!(stand.calls.is_empty(), "{:?}", stand.calls);
+    assert!(ran.open.is_none() && ran.spans.is_empty());
+    let Changing {
+        locks: [_, mut lock],
+        ..
+    } = stand;
+
+    let arena = plan.shape.arena(TestPlatform::heap(4096));
+    let mut stand = Turned {
+        sim: Sim::shaped(&arena, &plan.shape),
+        lock: None,
+        zeroed: |held: &mut Option<OwnerLock>| *held = lock.take(),
+        calls: Vec::new(),
+    };
+    let ran = clocked(&mut stand, &plan, dirs[1].path(), &Cell::new(FIRST_US));
+    assert_eq!(ran.cut, Some(Cut::new(UNHELD)), "behind the zeroing");
+    assert_eq!(stand.calls, ["zero"]);
+    assert!(stand.lock.is_some(), "premise: the lock was taken");
+    assert!(ran.open.is_none() && ran.spans.is_empty());
+    assert!(entries(elsewhere.path()) == before, "the other directory");
+    assert!(before.len() >= 3, "premise: a furnished directory");
+}
+
+/// The count of this process's descriptors that stand open on the directory of the device and inode numbers `held`.
+fn descriptors_on(held: (u64, u64)) -> usize {
+    use std::os::unix::fs::MetadataExt;
+    let open = std::fs::read_dir("/proc/self/fd").expect("the process's descriptors");
+    open.filter_map(|entry| std::fs::metadata(entry.ok()?.path()).ok())
+        .filter(|meta| (meta.dev(), meta.ino()) == held)
+        .count()
+}
+
+/// The tenure holds a descriptor of its own on the directory it admitted through its stand's lock, from the admission until it returns. The stand here, on its return from the zeroing, releases its lock, removes the admitted directory and takes the lock of a directory made behind that removal: at that point one descriptor still stands open on the removed directory, the tenure's, so the file system hands that directory's inode to no new one. The tenure is cut ahead of the draw by the words of a lock that does not hold the admitted directory, and the new directory keeps every entry.
+#[test]
+fn the_tenure_keeps_a_descriptor_of_its_own_on_the_directory_it_admitted_through_a_lock() {
+    let plan = plan();
+    let dir = Dir::new();
+    let lock = OwnerLock::acquire(dir.path()).ok();
+    let admitted = lock.as_ref().and_then(identity);
+    let admitted = admitted.expect("premise: the lock's directory");
+    let (made, pinned) = (RefCell::new(None), Cell::new(None));
+    let arena = plan.shape.arena(TestPlatform::heap(4096));
+    let mut stand = Turned {
+        sim: Sim::shaped(&arena, &plan.shape),
+        lock,
+        zeroed: |held: &mut Option<OwnerLock>| {
+            drop(held.take());
+            std::fs::remove_dir_all(dir.path()).unwrap();
+            pinned.set(Some(descriptors_on(admitted)));
+            let fresh = Dir::new();
+            furnished(fresh.path(), "another cell");
+            *held = OwnerLock::acquire(fresh.path()).ok();
+            let before = entries(fresh.path());
+            made.replace(Some((fresh, before)));
+        },
+        calls: Vec::new(),
+    };
+    let ran = clocked(&mut stand, &plan, dir.path(), &Cell::new(FIRST_US));
+    assert_eq!(ran.cut, Some(Cut::new(UNHELD)));
+    assert_eq!(stand.calls, ["zero"]);
+    assert_eq!(pinned.get(), Some(1), "the tenure's own descriptor");
+    assert!(stand.lock.is_some(), "premise: the new directory's lock");
+    let (fresh, before) = made.take().expect("premise: the zeroing returned");
+    assert!(entries(fresh.path()) == before, "the new directory");
+    assert!(ran.open.is_none() && ran.spans.is_empty());
+}
+
+/// A case's state directory stands in a root of the case's own, of mode 0700, under the base the cases' directories are given, which the check of such a base takes, so a case that moves the directory away vacates a name that no other user can take. The drop removes that root by its name: with the state directory moved into another case's root, the first root goes and the moved directory stays where it was put.
 #[test]
 fn a_case_s_state_directory_stands_in_a_root_of_its_own_that_the_drop_removes() {
     use std::os::unix::fs::MetadataExt;
     let (dir, park) = (Dir::new(), Dir::new());
     let state = dir.path().to_owned();
     let root = state.parent().expect("a root").to_owned();
-    let shared = std::env::temp_dir();
-    assert_eq!(root.parent(), Some(shared.as_path()), "the root's place");
+    let base = cell_form::scratch_base();
+    assert_eq!(root.parent(), Some(base.as_path()), "the root's place");
+    assert_eq!(cell_form::scratch_checked(&base), Ok(base.clone()));
     for own in [&root, &state] {
         let meta = std::fs::symlink_metadata(own).unwrap();
         assert!(meta.is_dir() && meta.mode() & 0o7777 == 0o700, "{own:?}");
@@ -1735,6 +1880,57 @@ fn a_case_s_state_directory_stands_in_a_root_of_its_own_that_the_drop_removes() 
     assert!(!root.exists(), "the root is removed with the name vacated");
     let kept = std::fs::read_to_string(moved.join("kept")).unwrap();
     assert_eq!(kept, "the case's\n", "the directory that was moved away");
+}
+
+/// A directory of mode `mode` named `name` in the state directory `own`, for a case that hands it to [`Dir::rooted`] as a base.
+fn moded(own: &Dir, name: &str, mode: u32) -> PathBuf {
+    use std::os::unix::fs::PermissionsExt;
+    let made = own.path().join(name);
+    std::fs::create_dir(&made).unwrap();
+    std::fs::set_permissions(&made, std::fs::Permissions::from_mode(mode)).unwrap();
+    made
+}
+
+/// A case's root is made only under a base on whose way no other user can rename an entry. A base with a write bit for others or for its group, and a private directory under such a base, are refused at the entry the bit stands on, with nothing made under either; a private directory of the case's own is taken, and the root stands in it.
+#[test]
+fn a_base_that_another_user_can_write_is_refused_with_no_root_made_under_it() {
+    let own = Dir::new();
+    let listed = |dir: &Path| std::fs::read_dir(dir).unwrap().count();
+    for (name, mode) in [("others", 0o777), ("group", 0o770)] {
+        let open = moded(&own, name, mode);
+        let under = open.join("private");
+        std::fs::create_dir(&under).unwrap();
+        assert_eq!(Dir::rooted(&open).err(), Some(open.clone()), "{name}");
+        let refused = Dir::rooted(&under).err();
+        assert_eq!(
+            refused,
+            Some(open.clone()),
+            "{name}: an entry above the base"
+        );
+        assert_eq!((listed(&open), listed(&under)), (1, 0), "{name}");
+    }
+    let private = moded(&own, "private", 0o700);
+    let Ok(taken) = Dir::rooted(&private) else {
+        panic!("a private base is taken");
+    };
+    let root = taken.path().parent().expect("a root");
+    assert_eq!(root.parent(), Some(private.as_path()), "the root's place");
+    assert_eq!(listed(&private), 1);
+}
+
+/// The root and the state directory hold mode 0700 and no bit more under a base that hands its group down, where a directory is made with the set-group-ID bit of the one it is made in.
+#[test]
+fn a_case_s_two_directories_hold_mode_0700_under_a_base_that_hands_its_group_down() {
+    use std::os::unix::fs::MetadataExt;
+    let own = Dir::new();
+    let handing = moded(&own, "handing", 0o2700);
+    let mode = |dir: &Path| std::fs::symlink_metadata(dir).unwrap().mode() & 0o7777;
+    assert_eq!(mode(&handing), 0o2700, "premise: the base holds the bit");
+    let Ok(under) = Dir::rooted(&handing) else {
+        panic!("a private base is taken");
+    };
+    let root = under.path().parent().expect("a root");
+    assert_eq!((mode(root), mode(under.path())), (0o700, 0o700));
 }
 
 /// A span holds where the pass stood in flight for 95 percent of it or more and released for none of it, and a span of no length holds no share: it is not held, where a span of one microsecond with the pass in flight for that microsecond and released for none is.

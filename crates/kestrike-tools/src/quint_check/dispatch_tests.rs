@@ -58,6 +58,16 @@ const MADE_ROWS: Dispatch = Dispatch(&[
 ]);
 const EMPTY: Dispatch = Dispatch(&[]);
 
+const fn prefixed(file: &'static str) -> Option<WitnessModel> {
+    let bare_names = false;
+    Some(WitnessModel { file, bare_names })
+}
+
+const fn bare(file: &'static str) -> Option<WitnessModel> {
+    let bare_names = true;
+    Some(WitnessModel { file, bare_names })
+}
+
 fn fields(family: &str) -> CaseFields {
     let mut f = CaseFields::new("stray");
     f.family = family.into();
@@ -354,7 +364,7 @@ fn all_model_reads_precede_generation_and_join_starts_with_typecheck() {
             "allowance",
             &Family {
                 module: &Module {
-                    witness_model: Some("first.qnt"),
+                    witness_model: prefixed("first.qnt"),
                     cases: |model| {
                         assert_eq!(model, Some("a\nb\nc"));
                         CALLS.update(|n| n + 1);
@@ -368,7 +378,7 @@ fn all_model_reads_precede_generation_and_join_starts_with_typecheck() {
             "join",
             &Family {
                 module: &Module {
-                    witness_model: Some("last.qnt"),
+                    witness_model: prefixed("last.qnt"),
                     cases: |model| {
                         CALLS.update(|n| n + 1);
                         assert_eq!(model, Some("last"));
@@ -389,17 +399,16 @@ fn all_model_reads_precede_generation_and_join_starts_with_typecheck() {
             .contains("first.qnt")
     );
     std::fs::write(root.0.join("first.qnt"), "a\r\nb\rc").unwrap();
-    assert!(
-        READS
-            .cases(&root.0)
-            .unwrap_err()
-            .to_string()
-            .contains("last.qnt")
-    );
-    let failed_close = || {
+    let named = ["allowance-safety", "join-safety"];
+    for chosen in [&[][..], &named] {
+        let refusal = READS.load_chosen(&root.0, chosen).err().unwrap();
+        assert!(refusal.to_string().contains("last.qnt"), "{chosen:?}");
+        assert_eq!(CALLS.get(), 0, "{chosen:?}");
+    }
+    let failed_close = |chosen: &[&str]| {
         let mut closed = 0;
         let error = READS
-            .load_closing(&root.0, |file| {
+            .load_closing(&root.0, chosen, |file| {
                 crate::fixtures::close(file)?;
                 closed += 1;
                 if closed == 2 {
@@ -427,7 +436,8 @@ fn all_model_reads_precede_generation_and_join_starts_with_typecheck() {
     assert_eq!(CALLS.get(), 0);
     std::fs::remove_dir(&path).unwrap();
     std::fs::write(&path, [0xff]).unwrap();
-    failed_close();
+    failed_close(&[]);
+    failed_close(&named);
     let expected = std::fs::read_to_string(&path).unwrap_err();
     assert_eq!(
         READS.cases(&root.0).unwrap_err().to_string(),
@@ -435,7 +445,8 @@ fn all_model_reads_precede_generation_and_join_starts_with_typecheck() {
     );
     assert_eq!(CALLS.get(), 0);
     std::fs::write(root.0.join("last.qnt"), "last").unwrap();
-    failed_close();
+    failed_close(&[]);
+    failed_close(&named);
     assert_eq!(
         READS.cases(&root.0).unwrap(),
         [
@@ -527,7 +538,7 @@ fn simulation_arguments_use_the_witnesses_of_their_listing() {
         "session",
         &Family {
             module: &Module {
-                witness_model: Some("model.qnt"),
+                witness_model: prefixed("model.qnt"),
                 cases: |model| {
                     let mut cases = vec![Case::try_from(CaseFields {
                         command: Command::Simulate,
@@ -631,7 +642,7 @@ fn callback_refusals_reach_the_caller_including_join_generation() {
 #[test]
 fn a_load_gives_each_member_of_a_group_the_witness_text_it_read() {
     static SHARED: Module = Module {
-        witness_model: Some("model.qnt"),
+        witness_model: prefixed("model.qnt"),
         cases: |_| Ok(Vec::new()),
     };
     const TABLE: Dispatch = Dispatch(&[
@@ -756,4 +767,481 @@ fn a_sized_read_takes_a_file_of_its_size_and_refuses_one_byte_more_or_fewer() {
     }
     let error = read(size + 1).unwrap_err();
     assert_eq!(error.kind(), io::ErrorKind::UnexpectedEof);
+}
+
+fn lines(family: &str, model: Option<&str>) -> Result<Vec<Case>, Refusal> {
+    let named = |name: &str| {
+        let mut f = fields(family);
+        f.name = name.into();
+        Case::try_from(f)
+    };
+    model.unwrap_or_default().lines().map(named).collect()
+}
+
+const WITNESSED: Dispatch = Dispatch(&[
+    ("allowance", &MADE),
+    (
+        "extent",
+        &Family {
+            module: &Module {
+                witness_model: bare("extent.qnt"),
+                cases: |model| lines("extent", model),
+            },
+            ..MADE
+        },
+    ),
+    (
+        "grace",
+        &Family {
+            module: &Module {
+                witness_model: prefixed("grace.qnt"),
+                cases: |model| lines("grace", model),
+            },
+            ..MADE
+        },
+    ),
+    (
+        "pool",
+        &Family {
+            module: &Module {
+                witness_model: prefixed("pool.qnt"),
+                cases: |model| lines("pool", model),
+            },
+            ..MADE
+        },
+    ),
+]);
+
+fn names<'l>(loaded: &'l LoadedCases<'_>) -> Vec<&'l str> {
+    let name = |case: &'l Case| case.fields().name.as_str();
+    loaded.cases().iter().map(name).collect()
+}
+
+#[test]
+fn a_named_load_reads_the_witness_models_its_names_need_and_no_other() {
+    let root = Scratch::new("dispatch-chosen");
+    let write = |file: &str, text: &str| std::fs::write(root.0.join(file), text).unwrap();
+    let remove = |file: &str| std::fs::remove_file(root.0.join(file)).unwrap();
+    let load = |chosen: &[&str]| WITNESSED.load_chosen(&root.0, chosen);
+    let absent = |file: &str| {
+        let path = root.0.join(file);
+        let error = std::fs::read(&path).unwrap_err();
+        format!("{}: {error}", path.display())
+    };
+    let refused = |chosen: &[&str]| load(chosen).err().map(|refusal| refusal.to_string());
+
+    // The directory holds no witness model, so a load that opens one is refused by its name.
+    let free = load(&["allowance-safety"]).unwrap();
+    assert_eq!(names(&free), ["allowance-safety"]);
+    for family in ["extent", "grace", "pool"] {
+        assert_eq!(free.model(family), None, "{family}");
+    }
+    assert_eq!(refused(&[]), Some(absent("pool.qnt")));
+
+    write("grace.qnt", "grace-a\ngrace-b\n");
+    for chosen in [&["grace-b"][..], &["allowance-safety", "grace-b"]] {
+        let loaded = load(chosen).unwrap();
+        assert_eq!(names(&loaded), ["grace-a", "grace-b", "allowance-safety"]);
+        assert_eq!(loaded.model("grace"), Some("grace-a\ngrace-b\n"));
+        assert_eq!(loaded.model("pool"), None);
+    }
+
+    // A request for `bare` selects `extent.qnt` because `extent`, last in module order, is the only module that declares bare names.
+    assert_eq!(refused(&["bare"]), Some(absent("extent.qnt")));
+    write("extent.qnt", "bare\nextent-a\n");
+    // `pool.qnt` is absent, so a load that opens it is refused.
+    for chosen in [&["bare"][..], &["nope"], &["allowance-safety", "nope"]] {
+        let loaded = load(chosen).unwrap();
+        let listed = ["bare", "extent-a", "allowance-safety"];
+        assert_eq!(names(&loaded), listed, "{chosen:?}");
+        assert_eq!(loaded.models.len(), 1, "{chosen:?}");
+        assert_eq!(loaded.model("grace"), None, "{chosen:?}");
+    }
+
+    remove("grace.qnt");
+    // The `extent-` prefix limits the witness-model read to `extent.qnt`, even when the file omits `extent-zz`.
+    for chosen in [&["extent-zz"][..], &["allowance-safety", "extent-zz"]] {
+        let loaded = load(chosen).unwrap();
+        let listed = ["bare", "extent-a", "allowance-safety"];
+        assert_eq!(names(&loaded), listed, "{chosen:?}");
+        assert_eq!(
+            loaded.model("extent"),
+            Some("bare\nextent-a\n"),
+            "{chosen:?}"
+        );
+    }
+    let loaded = load(&["allowance-zz"]).unwrap();
+    assert_eq!(names(&loaded), ["allowance-safety"]);
+    assert_eq!(loaded.model("extent"), None);
+
+    write("pool.qnt", "pool-a\n");
+    write("grace.qnt", "grace-a\ngrace-b\n");
+    let every = WITNESSED.load_cases(&root.0).unwrap();
+    let whole = [
+        "pool-a",
+        "grace-a",
+        "grace-b",
+        "bare",
+        "extent-a",
+        "allowance-safety",
+    ];
+    assert_eq!(names(&every), whole);
+    let loaded = load(&[]).unwrap();
+    assert_eq!(loaded.cases(), every.cases());
+    for family in ["extent", "grace", "pool"] {
+        assert_eq!(loaded.model(family), every.model(family), "{family}");
+    }
+    // `grace-zz` and `bare` limit the witness-model reads to `grace.qnt` and `extent.qnt`, respectively.
+    let loaded = load(&["grace-zz", "bare"]).unwrap();
+    assert_eq!(names(&loaded), whole[1..]);
+    assert_eq!(loaded.model("pool"), None);
+}
+
+const LENT: Dispatch = Dispatch(&[
+    (
+        "allowance",
+        &Family {
+            module: &Module {
+                witness_model: None,
+                cases: |_| {
+                    let mut lent = fields("extent");
+                    lent.name = "lent".into();
+                    Ok(vec![forms::safety("allowance")?, Case::try_from(lent)?])
+                },
+            },
+            ..MADE
+        },
+    ),
+    (
+        "extent",
+        &Family {
+            module: &Module {
+                witness_model: prefixed("extent.qnt"),
+                cases: |model| lines("extent", model),
+            },
+            argv: |_, _, _, _, model| Ok(vec![model.unwrap_or("absent").into()]),
+            ..MADE
+        },
+    ),
+    (
+        "pool",
+        &Family {
+            module: &Module {
+                witness_model: prefixed("pool.qnt"),
+                cases: |model| lines("pool", model),
+            },
+            ..MADE
+        },
+    ),
+]);
+
+#[test]
+fn a_named_load_reads_the_witness_model_of_a_chosen_case_s_owner_family() {
+    let root = Scratch::new("dispatch-owner");
+    std::fs::write(root.0.join("extent.qnt"), "extent-a\n").unwrap();
+    let argv = |loaded: &LoadedCases<'_>| {
+        let lent = |case: &&Case| case.fields().name == "lent";
+        let lent = loaded
+            .cases()
+            .iter()
+            .find(lent)
+            .expect("the load lists lent");
+        let argv = loaded.command(lent, OsStr::new("quint"), Path::new("."), None);
+        argv.expect("the owner builds the command")
+    };
+    // The module of `allowance` generates `lent` for the family `extent`.
+    let named = LENT.load_chosen(&root.0, &["lent"]).unwrap();
+    assert_eq!(names(&named), ["extent-a", "allowance-safety", "lent"]);
+    assert_eq!(named.model("extent"), Some("extent-a\n"));
+    assert_eq!(argv(&named), ["extent-a\n"]);
+    let free = LENT.load_chosen(&root.0, &["allowance-safety"]).unwrap();
+    assert_eq!(names(&free), ["allowance-safety", "lent"]);
+    assert_eq!(free.model("extent"), None);
+
+    std::fs::write(root.0.join("pool.qnt"), "pool-a\n").unwrap();
+    let every = LENT.load_cases(&root.0).unwrap();
+    assert_eq!(named.model("extent"), every.model("extent"));
+    assert_eq!(argv(&named), argv(&every));
+}
+
+#[test]
+fn a_named_load_tests_a_name_s_prefix_over_the_registered_members_of_a_group() {
+    static PAIR: Module = Module {
+        witness_model: prefixed("pair.qnt"),
+        cases: |model| lines("route", model),
+    };
+    const SHARED: Family = Family {
+        module: &PAIR,
+        ..MADE
+    };
+    const LENDER: Family = Family {
+        module: &Module {
+            witness_model: bare("extent.qnt"),
+            cases: |model| lines("extent", model),
+        },
+        ..MADE
+    };
+    const ROUTE: Dispatch = Dispatch(&[("extent", &LENDER), ("route", &SHARED)]);
+    const BOTH: Dispatch =
+        Dispatch(&[("detect", &SHARED), ("extent", &LENDER), ("route", &SHARED)]);
+    let root = Scratch::new("dispatch-partial-group");
+    std::fs::write(root.0.join("pair.qnt"), "route-a\n").unwrap();
+    std::fs::write(root.0.join("extent.qnt"), "detect-lent\n").unwrap();
+    // `ROUTE` registers `route` of the group of `detect` and `route`, so `detect-lent` is a bare name there.
+    let every = ROUTE.load_cases(&root.0).unwrap();
+    assert_eq!(names(&every), ["route-a", "detect-lent"]);
+    let named = ROUTE.load_chosen(&root.0, &["detect-lent"]).unwrap();
+    assert_eq!(names(&named), ["detect-lent"]);
+    assert_eq!(named.model("extent"), every.model("extent"));
+    assert_eq!(named.model("route"), None);
+    // `BOTH` registers both members, and each prefix selects the pair's one slot.
+    for chosen in ["detect-zz", "route-zz"] {
+        let loaded = BOTH.load_chosen(&root.0, &[chosen]).unwrap();
+        assert_eq!(names(&loaded), ["route-a"], "{chosen}");
+        assert_eq!(loaded.model("detect"), Some("route-a\n"), "{chosen}");
+        assert_eq!(loaded.model("extent"), None, "{chosen}");
+    }
+}
+
+#[test]
+fn a_named_load_generates_the_modules_without_a_model_ahead_of_its_first_read() {
+    const REFUSING: Dispatch = Dispatch(&[
+        (
+            "allowance",
+            &Family {
+                module: &Module {
+                    witness_model: None,
+                    cases: |_| Err(Refusal("allowance: refused".into())),
+                },
+                ..MADE
+            },
+        ),
+        (
+            "extent",
+            &Family {
+                module: &Module {
+                    witness_model: prefixed("extent.qnt"),
+                    cases: |model| lines("extent", model),
+                },
+                ..MADE
+            },
+        ),
+    ]);
+    let root = Scratch::new("dispatch-order");
+    let load = |chosen: &[&str]| REFUSING.load_chosen(&root.0, chosen);
+    let refused = |chosen: &[&str]| load(chosen).err().map(|refusal| refusal.to_string());
+    let path = root.0.join("extent.qnt");
+    let error = std::fs::read(&path).unwrap_err();
+    assert_eq!(refused(&[]), Some(format!("{}: {error}", path.display())));
+    assert_eq!(
+        refused(&["extent-a"]).as_deref(),
+        Some("allowance: refused")
+    );
+}
+
+const LIMITED: Dispatch = Dispatch(&[(
+    "extent",
+    &Family {
+        module: &Module {
+            witness_model: prefixed("extent.qnt"),
+            cases: |_| Ok(Vec::new()),
+        },
+        ..MADE
+    },
+)]);
+
+fn past_bound(path: &Path) -> String {
+    format!(
+        "{}: the file holds more bytes than its bound",
+        path.display()
+    )
+}
+
+#[test]
+fn a_witness_model_past_the_limit_is_refused_with_its_name() {
+    use crate::quint_check::FIXTURE_LIMIT;
+    let root = Scratch::new("dispatch-limit");
+    let path = root.0.join("extent.qnt");
+    let file = File::create_new(&path).unwrap();
+    file.set_len(FIXTURE_LIMIT).unwrap();
+    let loaded = LIMITED.load_cases(&root.0).unwrap();
+    let length = loaded.model("extent").map(str::len);
+    assert_eq!(length, usize::try_from(FIXTURE_LIMIT).ok());
+    file.set_len(FIXTURE_LIMIT + 1).unwrap();
+    let refusal = LIMITED.load_cases(&root.0).err();
+    assert_eq!(refusal.map(|r| r.to_string()), Some(past_bound(&path)));
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn a_witness_model_that_does_not_end_is_refused_once_its_read_passes_the_limit() {
+    use crate::quint_check::FIXTURE_LIMIT;
+    let root = Scratch::new("dispatch-endless");
+    let path = root.0.join("extent.qnt");
+    std::os::unix::fs::symlink("/dev/zero", &path).unwrap();
+    // The heap limit ends a read that passes twice the limit with `OutOfMemory`.
+    let twice = usize::try_from(2 * FIXTURE_LIMIT).unwrap();
+    let refusal = crate::heap::limited(twice, || {
+        let loaded = LIMITED.load_cases(&root.0);
+        loaded.err().map(|refusal| refusal.to_string())
+    });
+    assert_eq!(refusal, Some(past_bound(&path)));
+}
+
+#[cfg(target_pointer_width = "64")]
+#[test]
+fn a_load_checks_a_session_model_s_step_block_and_builds_no_list_of_its_words() {
+    use crate::quint_check::FIXTURE_LIMIT;
+    const SESSION: Dispatch = Dispatch(&[(
+        "session",
+        &Family {
+            module: &Module {
+                witness_model: prefixed("session.qnt"),
+                cases: |_| Ok(Vec::new()),
+            },
+            ..MADE
+        },
+    )]);
+    let root = Scratch::new("dispatch-step");
+    let path = root.0.join("session.qnt");
+    let words = 6_000_000;
+    let text = format!("  action step = any {{\n{}  }}\n", "a\n".repeat(words));
+    assert!(u64::try_from(text.len()).unwrap() < FIXTURE_LIMIT);
+    // The heap limit refuses the buffer of a `Vec<String>` that holds the block's words.
+    let twice = usize::try_from(2 * FIXTURE_LIMIT).unwrap();
+    assert!(words * size_of::<String>() > twice);
+    std::fs::write(&path, &text).unwrap();
+    let (read, read_asked) = crate::heap::asked(|| read_model(&path).map(|text| text.len()));
+    assert_eq!(read.ok(), Some(text.len()));
+    let (loaded, load_asked) = crate::heap::limited(twice, || {
+        crate::heap::asked(|| {
+            let loaded = SESSION.load_cases(&root.0);
+            let length = loaded.map(|loaded| loaded.model("session").map(str::len));
+            length.map_err(|refusal| refusal.to_string())
+        })
+    });
+    assert_eq!(loaded, Ok(Some(text.len())));
+    let check_asked = load_asked.saturating_sub(read_asked);
+    assert!(
+        check_asked < text.len(),
+        "the check asked for {check_asked} bytes"
+    );
+
+    std::fs::write(&path, "module session {\n}\n").unwrap();
+    let refusal = SESSION.load_cases(&root.0).err();
+    let refusal = refusal.map(|refusal| refusal.to_string());
+    assert_eq!(refusal.as_deref(), Some("the model has no `step` action"));
+}
+
+fn committed() -> std::path::PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("../../quint")
+}
+
+fn witness_families() -> Vec<&'static str> {
+    let named = |(name, family): &(&'static str, &Family)| {
+        family.module.witness_model.is_some().then_some(*name)
+    };
+    DISPATCH.0.iter().filter_map(named).collect()
+}
+
+fn read_families(loaded: &LoadedCases<'_>) -> Vec<&'static str> {
+    let read = |family: &&str| loaded.model(family).is_some();
+    witness_families().into_iter().filter(read).collect()
+}
+
+#[test]
+fn each_committed_witness_module_declares_the_bare_names_it_lists() {
+    let loaded = DISPATCH.load_cases(&committed()).unwrap();
+    let registered = |name: &&str| DISPATCH.registered(name).is_some();
+    let mut declared = Vec::new();
+    for group in ORDER {
+        let Some(name) = group.iter().copied().find(registered) else {
+            continue;
+        };
+        let family = DISPATCH.registered(name).expect("the group's family");
+        let Some(model) = family.module.witness_model else {
+            continue;
+        };
+        let cases = module_cases(name, family, loaded.model(name)).unwrap();
+        assert!(!cases.is_empty(), "{name}");
+        let names = cases.iter().map(|case| case.fields().name.as_str());
+        let prefixed = |case: &&str| {
+            let starts = |family: &str| case.starts_with(&format!("{family}-"));
+            family_names().filter(registered).any(starts)
+        };
+        let bare: Vec<&str> = names.filter(|case| !prefixed(case)).collect();
+        assert_eq!(!bare.is_empty(), model.bare_names, "{name}: {bare:?}");
+        if model.bare_names {
+            declared.push(name);
+        }
+    }
+    assert_eq!(declared, ["session"]);
+}
+
+#[test]
+fn each_committed_case_name_that_a_family_s_prefix_starts_comes_from_that_family_s_module() {
+    let loaded = DISPATCH.load_cases(&committed()).unwrap();
+    let registered = |name: &&str| DISPATCH.registered(name).is_some();
+    let mut generated = 0;
+    for group in ORDER {
+        let Some(name) = group.iter().copied().find(registered) else {
+            continue;
+        };
+        let family = DISPATCH.registered(name).expect("the group's family");
+        for case in module_cases(name, family, loaded.model(name)).unwrap() {
+            let case = &case.fields().name;
+            let starts = |family: &&str| case.starts_with(&format!("{family}-"));
+            let prefixes = family_names().filter(registered).filter(starts);
+            let other: Vec<&str> = prefixes.filter(|f| !group.contains(f)).collect();
+            assert!(
+                other.is_empty(),
+                "{case} of the module of {name}: {other:?}"
+            );
+            generated += 1;
+        }
+    }
+    assert!(generated >= loaded.cases().len());
+}
+
+#[test]
+fn a_named_load_of_the_committed_models_reads_the_named_family_s_model_alone() {
+    let every = DISPATCH.load_cases(&committed()).unwrap();
+    let first = |family: &str| {
+        let own = |case: &&Case| case.fields().family == family;
+        let case = every
+            .cases()
+            .iter()
+            .find(own)
+            .expect("the family has a case");
+        case.fields().name.clone()
+    };
+    let read = |chosen: &[String]| {
+        let loaded = DISPATCH.load_chosen(&committed(), chosen).unwrap();
+        read_families(&loaded)
+    };
+    assert_eq!(read(&[]), witness_families());
+    assert_eq!(read(&[first("tenure"), first("standbys")]), [""; 0]);
+    for family in witness_families() {
+        assert_eq!(read(&[first(family)]), [family], "{family}");
+        assert_eq!(read(&[first("tenure"), first(family)]), [family]);
+    }
+    assert_eq!(read(&[first("extent"), first("mint")]), ["extent", "mint"]);
+}
+
+#[test]
+fn a_bare_name_that_the_committed_models_leave_unlisted_reads_the_session_model_alone() {
+    let every = DISPATCH.load_cases(&committed()).unwrap();
+    let tenure = |case: &&Case| case.fields().family == "tenure";
+    let tenure = every.cases().iter().find(tenure);
+    let tenure = &tenure.expect("tenure has a case").fields().name;
+    let bare = ["nope", "saftey", "reach-witnessNope", "sesion-typecheck"];
+    for name in bare {
+        assert!(!names(&every).contains(&name), "{name}");
+        for chosen in [&[name][..], &[tenure, name]] {
+            let loaded = DISPATCH.load_chosen(&committed(), chosen).unwrap();
+            assert_eq!(read_families(&loaded), ["session"], "{chosen:?}");
+            assert_eq!(loaded.models.len(), 1, "{chosen:?}");
+            assert!(!names(&loaded).contains(&name), "{chosen:?}");
+        }
+    }
 }

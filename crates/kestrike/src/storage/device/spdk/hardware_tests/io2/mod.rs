@@ -20,4 +20,4 @@ mod relay_tests;
 pub(super) mod stand;
 mod stand_tests;
 pub(super) mod tenure;
-mod tenure_tests;
+pub(super) mod tenure_tests;

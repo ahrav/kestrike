@@ -1,3 +1,5 @@
+//! The rule scan records events from one source file's syntax tree.
+//!
 //! Each rule expression resolves against the bindings in scope at that use.
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -13,12 +15,15 @@ use syn::{
 };
 
 use super::{
-    Arc, Bound, Call, Event, File, Function, Hiding, Owner, Site, Value, config,
+    Arc, Bound, Call, Event, File, Function, Hiding, MACRO_CONSTANT, Owner, Site, Value, config,
     config::Attributes, modules,
 };
 
 mod bindings;
-use bindings::{peel, single_name};
+use bindings::{borrows_mut, peel, single_name};
+
+const CONDITIONAL: &str = "conditional rule binding";
+const QUALIFIER: &str = "a block item can rebind the module of the rule path";
 
 macro_rules! attrs {
     ($node:expr, $kind:ident, $($variant:ident),+ $(,)?) => {
@@ -107,13 +112,23 @@ fn item_attrs(item: &Item) -> &[Attribute] {
 #[derive(Clone)]
 enum Binding {
     Rule(Arc<Bound>, bool),
-    Callable(usize, bool),
+    Callable(usize, Callee),
     /// The name may refer to an unresolved binding or to the callable it
     /// shadows. If the callable is local, the index identifies it.
     Undetermined(Option<usize>, Hiding),
 }
 
+#[derive(Clone, Copy)]
+enum Callee {
+    /// A `fn` item that a block declares.
+    Item,
+    /// A closure that a `let` binds.
+    Closure { mutable: bool },
+}
+
 impl Binding {
+    /// A rule binding declared `mut` starts changed, whether or not a write reaches it.
+    /// A sink that reads a changed binding reports "rule binding can be changed".
     fn rule(value: Value, mutable: bool) -> Self {
         Self::bound(value, mutable, false)
     }
@@ -166,6 +181,9 @@ struct Index {
     /// The names of the macros whose parsed inputs enclose the visited
     /// node, outermost first.
     macro_names: Vec<String>,
+    /// Each set holds the constant names of one enclosing block's macros and each name in the
+    /// tokens of that block's macro definitions.
+    macro_defined: Vec<BTreeSet<String>>,
 }
 
 pub(super) fn parse(path: &str, text: &str) -> File {
@@ -176,6 +194,7 @@ pub(super) fn parse(path: &str, text: &str) -> File {
             owners: vec![Owner::default()],
             functions: Vec::new(),
             modules: Vec::new(),
+            guarded: Vec::new(),
         },
         owner: 0,
         function: None,
@@ -189,6 +208,7 @@ pub(super) fn parse(path: &str, text: &str) -> File {
         is_failure_impl: false,
         is_trait_impl: false,
         macro_names: Vec::new(),
+        macro_defined: Vec::new(),
     };
     match syn::parse_file(text) {
         Ok(file) if index.active(&file.attrs) => index.visit_file(&file),
@@ -207,6 +227,14 @@ fn rule_name(word: &str) -> bool {
         && word
             .bytes()
             .all(|b| b.is_ascii_uppercase() || b.is_ascii_digit() || b == b'_')
+}
+
+fn macro_constant(name: &str) -> Value {
+    if rule_name(name) {
+        Value::Declared(name.to_owned())
+    } else {
+        Value::Unknown(MACRO_CONSTANT)
+    }
 }
 
 /// A `use` alias for `self`, `crate` or `super` binds only in the type
@@ -475,6 +503,9 @@ impl Index {
         if !self.macro_names.is_empty() {
             return self.quoted(ident);
         }
+        if self.macro_defines(ident) {
+            return self.possible("macro definition".to_owned(), ident, None);
+        }
         let value = literal(expr);
         let string_type = matches!(ty, syn::Type::Reference(ty) if matches!(&*ty.elem, syn::Type::Path(path) if path.path.is_ident("str")));
         self.push(
@@ -513,21 +544,7 @@ impl<'ast> Visit<'ast> for Index {
 
     fn visit_expr(&mut self, expr: &'ast Expr) {
         if self.active(expr_attrs(expr)) {
-            match expr {
-                Expr::Assign(assign) => self.mark_written(&assign.left),
-                Expr::Binary(binary) if compound_write(&binary.op) => {
-                    self.mark_place_written(&binary.left)
-                }
-                Expr::RawAddr(reference)
-                    if matches!(reference.mutability, syn::PointerMutability::Mut(_)) =>
-                {
-                    self.mark_written(&reference.expr)
-                }
-                Expr::Reference(reference) if reference.mutability.is_some() => {
-                    self.mark_place_written(&reference.expr)
-                }
-                _ => {}
-            }
+            self.mark_place(expr);
             if let Expr::Verbatim(tokens) = expr {
                 if self.verbatim_active(tokens) {
                     self.opaque(expr.span(), "unparsed expression", tokens);
@@ -583,6 +600,9 @@ impl<'ast> Visit<'ast> for Index {
             self.inline.pop();
         } else {
             let label = format!("{}{}/", self.inline_name(), part.name);
+            if self.macro_defined.iter().any(|names| !names.is_empty()) {
+                self.file.guarded.push(label.clone());
+            }
             self.file.modules.push(modules::Declaration {
                 inline: self.inline.iter().map(|(part, _)| part.clone()).collect(),
                 external: part,
@@ -812,6 +832,12 @@ impl<'ast> Visit<'ast> for Index {
                 let (local, undetermined) = match binding {
                     Some(Binding::Callable(id, _)) => (Some(*id), None),
                     Some(Binding::Undetermined(id, hiding)) => (*id, Some(*hiding)),
+                    _ if path.len() > 1
+                        && callee.path.leading_colon.is_none()
+                        && self.rebound(&path[0]) =>
+                    {
+                        (None, Some(Hiding::Rebound))
+                    }
                     _ => (None, None),
                 };
                 let generic = callee.qself.is_some()
@@ -923,11 +949,15 @@ impl<'ast> Visit<'ast> for Index {
         if let Some(init) = &local.init {
             if !attrs.conditional
                 && let Expr::Closure(closure) = peel(&init.expr)
-                && let Some(ident) = single_name(&local.pat)
+                && let Some(pat) = single_name(&local.pat)
                 && self.active(&closure.attrs)
             {
-                let id = self.named_closure(ident, closure);
-                self.bind(ident, Binding::Callable(id, false));
+                let id = self.named_closure(&pat.ident, closure);
+                let mutable = pat.mutability.is_some();
+                self.bind(
+                    &pat.ident,
+                    Binding::Callable(id, Callee::Closure { mutable }),
+                );
                 return;
             }
             self.visit_expr(&init.expr);
@@ -938,11 +968,12 @@ impl<'ast> Visit<'ast> for Index {
                 self.bind_expr(&local.pat, &init.expr);
                 return;
             }
+            if borrows_mut(&local.pat) {
+                self.mark_place_written(&init.expr);
+            }
         }
         if attrs.conditional {
-            self.bind_pattern(&local.pat, |_, _| {
-                Value::Unknown("conditional rule binding")
-            });
+            self.bind_pattern(&local.pat, |_, _| Value::Unknown(CONDITIONAL));
         } else {
             self.mask(&local.pat);
         }
@@ -990,8 +1021,23 @@ impl<'ast> Visit<'ast> for Index {
 
     fn visit_stmt_macro(&mut self, node: &'ast syn::StmtMacro) {
         if self.active(&node.attrs) {
+            self.mark_named(&node.mac.tokens);
             visit::visit_stmt_macro(self, node);
         }
+    }
+
+    fn visit_impl_item_macro(&mut self, node: &'ast syn::ImplItemMacro) {
+        if self.active(&node.attrs) {
+            self.item_macro(&node.mac);
+        }
+        visit::visit_impl_item_macro(self, node);
+    }
+
+    fn visit_trait_item_macro(&mut self, node: &'ast syn::TraitItemMacro) {
+        if self.active(&node.attrs) {
+            self.item_macro(&node.mac);
+        }
+        visit::visit_trait_item_macro(self, node);
     }
 
     fn visit_ident(&mut self, ident: &'ast Ident) {
@@ -1021,6 +1067,11 @@ impl<'ast> Visit<'ast> for Index {
 
     fn visit_pat(&mut self, pat: &'ast Pat) {
         if self.active(pat_attrs(pat)) {
+            // An unparsed pattern can introduce a binding such as `box mut name`.
+            if let Pat::Verbatim(tokens) = pat {
+                self.error(pat.span(), "unparsed pattern can bind a rule name");
+                self.mark_named(tokens);
+            }
             visit::visit_pat(self, pat);
         }
     }
@@ -1043,6 +1094,10 @@ impl<'ast> Visit<'ast> for Index {
     }
 
     fn visit_item_macro(&mut self, item: &'ast syn::ItemMacro) {
+        self.mark_named(&item.mac.tokens);
+        if self.scopes.is_empty() {
+            self.item_macro(&item.mac);
+        }
         for attr in &item.attrs {
             self.visit_attribute(attr);
         }
@@ -1201,13 +1256,23 @@ impl Index {
     /// A name that a macro's parsed input declares is a possible declaration:
     /// the expansion determines whether it emits that declaration.
     fn quoted(&mut self, ident: &Ident) {
+        let origin = self.macro_names.last().cloned().unwrap_or_default();
+        self.possible(origin, ident, self.block);
+    }
+
+    fn possible(
+        &mut self,
+        origin: String,
+        ident: &Ident,
+        block: Option<(super::Place, super::Place)>,
+    ) {
         let event = Event::Opaque {
-            name: self.macro_names.last().cloned().unwrap_or_default(),
+            name: origin,
             words: BTreeSet::new(),
             constants: BTreeSet::from([name(ident)]),
             sink: false,
             item: false,
-            block: self.block,
+            block,
         };
         self.push(ident.span(), event);
     }
@@ -1266,9 +1331,39 @@ impl Index {
         let outer = match self.lookup(&key) {
             Some(Binding::Callable(id, _)) => Some(*id),
             Some(Binding::Undetermined(id, _)) => *id,
-            _ => return self.unavailable(ident),
+            Some(Binding::Rule(..)) => return self.unavailable(ident),
+            None => None,
         };
         self.bind(ident, Binding::Undetermined(outer, Hiding::Import));
+    }
+
+    /// An item macro of an inline module, an `impl` or a trait can declare each constant that
+    /// a macro of an enclosing block names.
+    fn item_macro(&mut self, mac: &syn::Macro) {
+        let constants: BTreeSet<String> = self.macro_defined.iter().flatten().cloned().collect();
+        if !constants.is_empty() {
+            let event = Event::Opaque {
+                name: path_names(&mac.path).join("::"),
+                words: BTreeSet::new(),
+                constants,
+                sink: false,
+                item: false,
+                block: None,
+            };
+            self.push(mac.path.span(), event);
+        }
+    }
+
+    fn rebound(&self, segment: &str) -> bool {
+        match self.lookup(segment) {
+            Some(Binding::Undetermined(_, Hiding::Import)) => true,
+            Some(Binding::Rule(bound, true)) => match &bound.value {
+                Value::Unknown(reason) => *reason == MACRO_CONSTANT,
+                Value::Declared(_) => true,
+                _ => false,
+            },
+            _ => false,
+        }
     }
 
     fn hides_binding(&self, ident: &Ident) -> bool {
@@ -1293,7 +1388,7 @@ impl Index {
             UseTree::Rename(alias) => {
                 let original = name(&alias.ident);
                 let local = match self.lookup(&original) {
-                    Some(Binding::Callable(id, true)) if prefix.is_empty() => Some(*id),
+                    Some(Binding::Callable(id, Callee::Item)) if prefix.is_empty() => Some(*id),
                     _ => None,
                 };
                 let mut path = prefix.clone();
@@ -1316,6 +1411,14 @@ impl Index {
                 if leaf.ident == "self" {
                     return;
                 }
+                // A value import can select a module-level callable where an enclosing scope
+                // binds the leaf's name.
+                let leaf_name = name(&leaf.ident);
+                if !self.scopes.is_empty() && self.lookup(&leaf_name).is_some() {
+                    let mut path = prefix.clone();
+                    path.push(leaf_name);
+                    self.push(leaf.span(), Event::Reference(path, None));
+                }
                 false
             }
             UseTree::Glob(_) => false,
@@ -1332,21 +1435,37 @@ impl Index {
         ));
         self.scopes.push(Scope::default());
         let trait_items = std::mem::replace(&mut self.is_trait_impl, false);
+        let mut gated = BTreeSet::new();
+        // Items bind before macros are read, since a block's items are in scope for the whole block.
         for stmt in &block.stmts {
             match stmt {
                 Stmt::Item(Item::Const(item)) => {
                     if let Some(attrs) = self.checked_attrs(&item.attrs) {
-                        let value = if !self.macro_names.is_empty() {
-                            Value::Unknown("a macro's input declares the rule constant")
+                        let key = name(&item.ident);
+                        let binding = if !self.macro_names.is_empty() {
+                            Binding::item(Value::Unknown(MACRO_CONSTANT))
                         } else if attrs.conditional {
-                            Value::Unknown("conditional rule binding")
+                            // Opposing `cfg` predicates can select another item of the block or an
+                            // enclosing binding for this name.
+                            let fallback = match self.lookup(&key) {
+                                Some(&Binding::Callable(id, _)) => Some(Some(id)),
+                                Some(&Binding::Undetermined(id, _)) => Some(id),
+                                Some(Binding::Rule(..)) => None,
+                                None => Some(None),
+                            };
+                            gated.insert(key);
+                            fallback.map_or(Binding::item(Value::Unknown(CONDITIONAL)), |id| {
+                                Binding::Undetermined(id, Hiding::Gated)
+                            })
+                        } else if self.macro_defines(&item.ident) {
+                            Binding::item(macro_constant(&key))
                         } else {
-                            literal(&item.expr).map_or(
+                            Binding::item(literal(&item.expr).map_or(
                                 Value::Unknown("unsupported local constant initializer"),
                                 Value::Text,
-                            )
+                            ))
                         };
-                        self.bind(&item.ident, Binding::item(value));
+                        self.bind(&item.ident, binding);
                     }
                 }
                 Stmt::Item(Item::Static(item)) if self.active(&item.attrs) => {
@@ -1364,11 +1483,89 @@ impl Index {
                     let id = self.register(&item.sig, !matches!(item.vis, Visibility::Inherited));
                     let offset = item.sig.ident.span().byte_range().start;
                     self.block_functions.insert(offset, id);
-                    self.bind(&item.sig.ident, Binding::Callable(id, true));
+                    self.bind(&item.sig.ident, Binding::Callable(id, Callee::Item));
                 }
                 _ => {}
             }
         }
+        let mut declared = BTreeSet::new();
+        let mut defined = BTreeSet::new();
+        let mut words = BTreeSet::new();
+        let mut invokes = false;
+        for stmt in &block.stmts {
+            match stmt {
+                Stmt::Item(Item::Macro(node)) if self.active(&node.attrs) => {
+                    defined.extend(self.macro_constants(&node.mac.tokens));
+                    words.extend(token_names(&node.mac.tokens));
+                }
+                Stmt::Macro(node) if self.active(&node.attrs) => {
+                    invokes = true;
+                    let constants = self.macro_constants(&node.mac.tokens);
+                    let names = token_names(&node.mac.tokens);
+                    if names.iter().any(|name| name == "macro_rules") {
+                        defined.extend(constants);
+                        words.extend(names);
+                    } else {
+                        declared.extend(constants);
+                    }
+                }
+                _ => {}
+            }
+        }
+        // A statement macro can introduce item names from a macro defined in the same block or an
+        // enclosing scope.
+        if invokes {
+            declared.extend(self.macro_defined.iter().flatten().cloned());
+            declared.extend(words.iter().cloned());
+        }
+        let mut hidden = Vec::new();
+        let mut unbound = BTreeSet::new();
+        for name in declared.iter().chain(&defined) {
+            match self.lookup(name) {
+                Some(&Binding::Callable(id, _) | &Binding::Undetermined(Some(id), _)) => {
+                    hidden.push(id)
+                }
+                Some(Binding::Rule(..)) => {}
+                Some(Binding::Undetermined(None, _)) | None => {
+                    unbound.insert(name.clone());
+                }
+            }
+        }
+        for id in hidden {
+            self.mark_reassigned(id);
+        }
+        if !unbound.is_empty() {
+            let event = Event::Opaque {
+                name: "block macro".to_owned(),
+                words: unbound,
+                constants: BTreeSet::new(),
+                sink: false,
+                item: false,
+                block: None,
+            };
+            self.push(block.brace_token.span.open(), event);
+        }
+        if let Some(scope) = self.scopes.last_mut() {
+            // Redeclaring an unconditional constant produces E0428. A `cfg` can remove a gated
+            // constant, so the expansion may supply the binding instead.
+            for constant in &declared {
+                let unknown = Binding::item(macro_constant(constant));
+                if gated.contains(constant) {
+                    scope.items.insert(constant.clone(), unknown);
+                } else {
+                    scope.items.entry(constant.clone()).or_insert(unknown);
+                }
+            }
+            for constant in &defined {
+                let unknown = Binding::item(macro_constant(constant));
+                scope.items.insert(constant.clone(), unknown);
+            }
+        }
+        defined.extend(declared);
+        // A macro invocation in a nested scope can declare a constant whose name comes from the
+        // tokens of a macro definition of this block.
+        defined.extend(words);
+        self.macro_defined.push(defined);
         if let Some((last, preceding)) = block.stmts.split_last() {
             for stmt in preceding {
                 self.visit_stmt(stmt);
@@ -1387,6 +1584,7 @@ impl Index {
                 self.visit_stmt(last);
             }
         }
+        self.macro_defined.pop();
         self.is_trait_impl = trait_items;
         self.scopes.pop();
         self.block = enclosing_block;
@@ -1517,9 +1715,9 @@ impl Index {
         }
     }
 
-    /// A mutable borrow, `&mut` or a `ref mut` binding, and a compound
-    /// assignment are possible writes to the place each names: a path, or a
-    /// dereference, field or index of a place.
+    /// `&mut` borrows, `&raw mut` pointer expressions, `ref mut` bindings, and
+    /// compound assignments count as possible writes to the place they name: a
+    /// path, or a dereference, field, or index of a place.
     fn mark_place_written(&mut self, expr: &Expr) {
         match peel(expr) {
             place @ Expr::Path(_) => self.mark_written(place),
@@ -1534,18 +1732,11 @@ impl Index {
 
     fn mark_written(&mut self, expr: &Expr) {
         match peel(expr) {
-            Expr::Path(path) => match path
-                .path
-                .get_ident()
-                .and_then(|ident| self.lookup(&name(ident)))
-            {
-                Some(Binding::Rule(bound, _)) => bound.changed.store(true, Relaxed),
-                Some(Binding::Callable(id, false)) => {
-                    let id = *id;
-                    self.file.functions[id].changed = true;
+            Expr::Path(path) => {
+                if let Some(ident) = path.path.get_ident() {
+                    self.mark_name(&name(ident));
                 }
-                Some(Binding::Callable(_, true) | Binding::Undetermined(..)) | None => {}
-            },
+            }
             Expr::Tuple(tuple) => {
                 for part in &tuple.elems {
                     if !disabled(expr_attrs(part)) {
@@ -1560,6 +1751,11 @@ impl Index {
                     }
                 }
             }
+            Expr::Call(call) => {
+                for part in &call.args {
+                    self.mark_written(part);
+                }
+            }
             Expr::Struct(node) => {
                 for field in &node.fields {
                     if !disabled(&field.attrs) && !disabled(expr_attrs(&field.expr)) {
@@ -1571,6 +1767,118 @@ impl Index {
                 self.mark_written(&node.expr)
             }
             _ => {}
+        }
+    }
+
+    fn mark_name(&mut self, name: &str) {
+        if let Some(Binding::Rule(bound, _)) = self.lookup(name) {
+            bound.changed.store(true, Relaxed);
+        } else if let Some((id, _)) = self.bound_closure(name) {
+            self.mark_reassigned(id);
+        }
+    }
+
+    fn bound_closure(&self, name: &str) -> Option<(usize, bool)> {
+        let id = match *self.lookup(name)? {
+            Binding::Callable(id, Callee::Closure { mutable }) => return Some((id, mutable)),
+            Binding::Undetermined(Some(id), _) => id,
+            _ => return None,
+        };
+        self.scopes
+            .iter()
+            .flat_map(|scope| scope.locals.values().chain(scope.items.values()))
+            .find_map(|binding| match binding {
+                &Binding::Callable(found, Callee::Closure { mutable }) if found == id => {
+                    Some((id, mutable))
+                }
+                _ => None,
+            })
+    }
+
+    fn mark_reassigned(&mut self, id: usize) {
+        self.file.functions[id].changed = true;
+    }
+
+    fn macro_defines(&self, ident: &Ident) -> bool {
+        let name = name(ident);
+        self.macro_defined.iter().any(|names| names.contains(&name))
+    }
+
+    fn macro_constants(&self, tokens: &TokenStream) -> Vec<String> {
+        let mut names: Vec<String> = token_names(tokens)
+            .into_iter()
+            .filter(|name| {
+                rule_name(name)
+                    || matches!(
+                        self.lookup(name),
+                        Some(
+                            Binding::Rule(_, true)
+                                | Binding::Undetermined(None, Hiding::Import | Hiding::Gated)
+                        )
+                    )
+            })
+            .collect();
+        names.extend(header_names(tokens));
+        names
+    }
+
+    fn mark_place(&mut self, expr: &Expr) {
+        match expr {
+            Expr::Assign(node) => self.mark_written(&node.left),
+            Expr::Binary(node) if compound_write(&node.op) => self.mark_place_written(&node.left),
+            Expr::Reference(node) if node.mutability.is_some() => {
+                self.mark_place_written(&node.expr)
+            }
+            Expr::RawAddr(node) if matches!(node.mutability, syn::PointerMutability::Mut(_)) => {
+                self.mark_place_written(&node.expr)
+            }
+            Expr::Let(node) if borrows_mut(&node.pat) => self.mark_place_written(&node.expr),
+            Expr::Match(node) if node.arms.iter().any(|arm| borrows_mut(&arm.pat)) => {
+                self.mark_place_written(&node.expr)
+            }
+            Expr::MethodCall(node) => self.mark_receiver(&node.receiver),
+            Expr::Macro(node) => self.mark_closures(&node.mac.tokens),
+            _ => {}
+        }
+    }
+
+    fn mark_receiver(&mut self, receiver: &Expr) {
+        match peel(receiver) {
+            Expr::Path(path) => {
+                if let Some(ident) = path.path.get_ident() {
+                    self.mark_closure(&name(ident));
+                }
+            }
+            Expr::Unary(node) if matches!(node.op, syn::UnOp::Deref(_)) => {
+                self.mark_receiver(&node.expr)
+            }
+            _ => {}
+        }
+    }
+
+    /// A method call or an expression macro can replace a closure that a `let mut` binds.
+    fn mark_closure(&mut self, name: &str) {
+        if let Some((id, true)) = self.bound_closure(name) {
+            self.mark_reassigned(id);
+        }
+    }
+
+    fn mark_closures(&mut self, stream: &TokenStream) {
+        for name in token_names(stream) {
+            self.mark_closure(&name);
+        }
+    }
+
+    /// A macro's expansion can assign or rebind each local name its tokens hold.
+    fn mark_named(&mut self, stream: &TokenStream) {
+        for name in token_names(stream) {
+            match self.lookup(&name) {
+                Some(Binding::Rule(_, true) | Binding::Undetermined(None, _)) | None => {}
+                Some(Binding::Rule(bound, false)) => bound.changed.store(true, Relaxed),
+                Some(&Binding::Callable(id, _) | &Binding::Undetermined(Some(id), _)) => {
+                    self.mark_reassigned(id)
+                }
+            }
         }
     }
 
@@ -1676,24 +1984,8 @@ impl Index {
                     continue;
                 }
                 sink |= keyword == "type" && violation_alias(&tokens[index + 1..]);
-                let header = match &tokens[index + 1..] {
-                    [TokenTree::Ident(word), rest @ ..] if keyword == "static" && word == "mut" => {
-                        rest
-                    }
-                    rest if keyword == "const" || keyword == "static" => rest,
-                    _ => continue,
-                };
-                // A path separator joins its two colons. A header's colon
-                // stands alone ahead of a type that opens with `::`, as in
-                // `NAME: ::path`.
-                if let [TokenTree::Ident(ident), TokenTree::Punct(colon), rest @ ..] = header
-                    && colon.as_char() == ':'
-                    && !(colon.spacing() == Spacing::Joint
-                        && matches!(rest.first(), Some(TokenTree::Punct(next)) if next.as_char() == ':'))
-                {
-                    constants.insert(name(ident));
-                }
             }
+            headers(&tokens, &mut constants);
         }
         self.push(
             span,
@@ -1707,6 +1999,74 @@ impl Index {
             },
         );
     }
+}
+
+/// `const NAME` counts as a header even in untyped syntax. For `static NAME` and
+/// `static mut NAME`, colon spacing distinguishes the type annotation in `NAME: ::path`
+/// from the path separator in `NAME::path`. A preceding apostrophe marks `static` as a
+/// lifetime.
+fn headers(tokens: &[TokenTree], names: &mut BTreeSet<String>) {
+    for (index, token) in tokens.iter().enumerate() {
+        let TokenTree::Ident(keyword) = token else {
+            continue;
+        };
+        let header = match &tokens[index + 1..] {
+            [TokenTree::Ident(ident), ..] if keyword == "const" => {
+                names.insert(name(ident));
+                continue;
+            }
+            _ if index > 0
+                && matches!(&tokens[index - 1], TokenTree::Punct(tick) if tick.as_char() == '\'') =>
+            {
+                continue;
+            }
+            [TokenTree::Ident(word), rest @ ..] if keyword == "static" && word == "mut" => rest,
+            rest if keyword == "static" => rest,
+            _ => continue,
+        };
+        if let [TokenTree::Ident(ident), TokenTree::Punct(colon), rest @ ..] = header
+            && colon.as_char() == ':'
+            && !(colon.spacing() == Spacing::Joint
+                && matches!(rest.first(), Some(TokenTree::Punct(next)) if next.as_char() == ':'))
+        {
+            names.insert(name(ident));
+        }
+    }
+}
+
+fn header_names(stream: &TokenStream) -> BTreeSet<String> {
+    let mut names = BTreeSet::new();
+    for tokens in token_levels(stream) {
+        headers(&tokens, &mut names);
+    }
+    names
+}
+
+fn token_names(stream: &TokenStream) -> Vec<String> {
+    let mut names = Vec::new();
+    for tokens in token_levels(stream) {
+        for token in tokens {
+            if let TokenTree::Ident(ident) = token {
+                names.push(name(&ident));
+            }
+        }
+    }
+    names
+}
+
+fn token_levels(stream: &TokenStream) -> Vec<Vec<TokenTree>> {
+    let mut levels = Vec::new();
+    let mut groups = vec![stream.clone()];
+    while let Some(group) = groups.pop() {
+        let tokens: Vec<_> = group.into_iter().collect();
+        for token in &tokens {
+            if let TokenTree::Group(group) = token {
+                groups.push(group.stream());
+            }
+        }
+        levels.push(tokens);
+    }
+    levels
 }
 
 fn declared_ending_group(header: &[TokenTree], delimiter: proc_macro2::Delimiter) -> bool {

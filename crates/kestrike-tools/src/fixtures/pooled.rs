@@ -14,8 +14,9 @@ use std::time::Duration;
 
 use super::args::{PooledOptions, parse_pooled};
 use super::write::{self, Model, Trace, at, close};
-use crate::json::{self, Integer, Object, Value};
+use crate::json::{self, Integer, Object, Text, Value};
 use crate::paths;
+use crate::python::{FLOAT_TEXT_BYTES, with_float_text};
 use crate::quint_check::FIXTURE_LIMIT;
 
 #[derive(Clone, Copy)]
@@ -354,7 +355,7 @@ impl Job<'_> {
         };
         write::check_length(trace, states.len())?;
         (self.validate)(&data, trace).map_err(|error| format!("{}: {error}", trace.name()))?;
-        let states = json::line_sorted(data.get("states").expect("read_trace checked the states"));
+        let path = directory.join(format!("{}.new", leaf(trace)));
         let mut meta = Object::new();
         meta.insert("format", format);
         meta.insert(
@@ -362,8 +363,18 @@ impl Job<'_> {
             Value::Object(record(self.pool.style, &self.digest, trace)),
         );
         data.insert("#meta", Value::Object(meta));
-        let path = directory.join(format!("{}.new", leaf(trace)));
-        let text = encoded(data).map_err(at(&path))?;
+        let data = Value::Object(data);
+        // The trace's text embeds the text of `states`, and sorting members preserves its byte length.
+        // A trace within the limit therefore has a sorted states text within the limit.
+        admitted(&data).map_err(at(&path))?;
+        let states = match &data {
+            Value::Object(members) => members.get("states"),
+            _ => None,
+        };
+        let states = states.expect("read_trace checked the states");
+        let states = json::try_text_sorted(states).map_err(at(&path))?;
+        let text = json::dump(&data);
+        check_size(text.len()).map_err(at(&path))?;
         write::stage(&path, mode, &text)?;
         Ok(Staged {
             states,
@@ -372,7 +383,9 @@ impl Job<'_> {
     }
 }
 
-fn encoded(data: Object) -> Result<String, String> {
+/// `admitted` counts the trailing line feed toward `FIXTURE_LIMIT`.
+/// The finiteness check runs first, so a trace with both faults gets the non-finite refusal.
+fn admitted(data: &Value) -> Result<(), String> {
     fn finite(value: &Value) -> bool {
         match value {
             Value::Float(number) => number.is_finite(),
@@ -381,18 +394,65 @@ fn encoded(data: Object) -> Result<String, String> {
             _ => true,
         }
     }
-    let data = Value::Object(data);
-    if !finite(&data) {
+    if !finite(data) {
         return Err("the trace contains a non-finite number".into());
     }
-    let text = json::dump(&data);
-    check_size(text.len())?;
-    Ok(text)
+    check_size(text_bytes(data).saturating_add(1))
+}
+
+/// `text_bytes` returns the byte count of the text `json::text` and `json::text_sorted` write for `value`.
+/// The count saturates at `usize::MAX`, and the call allocates nothing.
+fn text_bytes(value: &Value) -> usize {
+    let listed = |count: usize, items: usize| items.saturating_add(count.max(1) + 1);
+    match value {
+        Value::Object(object) => {
+            let member = |(key, value): &(Text, Value)| {
+                let key = string_bytes(key).saturating_add(1);
+                key.saturating_add(text_bytes(value))
+            };
+            let members = object.iter().map(member);
+            listed(object.len(), members.fold(0, usize::saturating_add))
+        }
+        Value::Array(items) => {
+            let sum = items.iter().map(text_bytes);
+            listed(items.len(), sum.fold(0, usize::saturating_add))
+        }
+        Value::String(text) => string_bytes(text),
+        Value::Integer(integer) => {
+            let (negative, digits) = integer.parts();
+            digits.len() + usize::from(negative)
+        }
+        Value::Float(float) if float.is_finite() => {
+            with_float_text(*float, str::len).unwrap_or(FLOAT_TEXT_BYTES)
+        }
+        Value::Float(float) if float.is_nan() => "NaN".len(),
+        Value::Float(float) if *float > 0.0 => "Infinity".len(),
+        Value::Float(_) => "-Infinity".len(),
+        Value::Bool(false) => "false".len(),
+        Value::Bool(true) | Value::Null => "null".len(),
+    }
+}
+
+/// `string_bytes` counts the bytes in the writers' ASCII encoding of `text`, including both quotes.
+/// A quote, a backslash and the five short escapes take two bytes.
+/// Every other code point outside U+0020 to U+007E takes one `\uXXXX` escape of six bytes, or two from U+10000.
+fn string_bytes(text: &Text) -> usize {
+    let width = |code: u32| match code {
+        0x22 | 0x5c | 0x08 | 0x09 | 0x0a | 0x0c | 0x0d => 2,
+        0x20..=0x7e => 1,
+        ..0x1_0000 => 6,
+        _ => 12,
+    };
+    text.code_points().map(width).fold(2, usize::saturating_add)
+}
+
+fn oversize() -> String {
+    format!("the file exceeds {FIXTURE_LIMIT} bytes")
 }
 
 fn check_size(size: usize) -> Result<(), String> {
     if size as u64 > FIXTURE_LIMIT {
-        return Err(format!("the file exceeds {FIXTURE_LIMIT} bytes"));
+        return Err(oversize());
     }
     Ok(())
 }
@@ -409,7 +469,7 @@ fn bounded_file(path: &Path) -> Result<(Vec<u8>, u32), String> {
             return Err("the file is no regular file".into());
         }
         if status.len() > FIXTURE_LIMIT {
-            return Err(format!("the file exceeds {FIXTURE_LIMIT} bytes"));
+            return Err(oversize());
         }
         let mut bytes = Vec::new();
         (&mut opened)

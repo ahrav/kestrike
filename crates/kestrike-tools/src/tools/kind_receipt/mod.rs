@@ -6,40 +6,47 @@ mod receipt;
 mod tests;
 
 #[cfg(target_os = "linux")]
-const USAGE: &str =
-    "usage: kind-receipt check KIND | kind-receipt seed KIND COMMIT LOCK-SHA256 LISTING-SHA256";
+const USAGE: &str = "usage: kind-receipt check KIND | kind-receipt lock KIND | kind-receipt listing KIND | kind-receipt seed KIND COMMIT LOCK-SHA256 LISTING-SHA256";
 
-/// `run` catches SIGXFSZ ahead of its first write. It returns 0 when `check` or `seed` succeeds, 1
-/// after one line on standard error for a refusal, 2 after the usage line for invalid arguments, and
-/// 120 if writing either line to standard error fails. Where SIGXFSZ cannot be caught, `run` writes
-/// one line on standard error and returns 2, or 120 where that write returns an error; SIGXFSZ then
-/// keeps the action the process started with, so that write past the soft file size limit can end
-/// the process by the signal.
+/// After receipt validation, `lock` writes `start-form.lock` to standard output; `listing` writes `closure.txt`.
 #[cfg(target_os = "linux")]
 pub fn run(_top: &std::path::Path, args: &[std::ffi::OsString]) -> u8 {
-    use std::io;
+    use std::ffi::OsStr;
+    use std::io::{self, Write};
     use std::os::fd::AsFd;
     use std::path::Path;
 
-    use crate::stream::{catch_file_size_signal, emit};
+    use crate::stream::{Unbuffered, catch_file_size_signal, emit};
 
     if let Err(error) = catch_file_size_signal() {
         let line = format!("{NAME}: SIGXFSZ cannot be caught: {error}\n");
         return emit(io::stderr().as_fd(), &line).map_or(120, |()| 2);
     }
     let word = |at: usize| args.get(at).and_then(|arg| arg.to_str());
+    let refused = |refusal: String| (refusal, 1);
+    let printed = |kind: &OsStr, kept: receipt::Kept| {
+        let bytes = receipt::judged(Path::new(kind), kept).map_err(refused)?;
+        Unbuffered(io::stdout().as_fd())
+            .write_all(&bytes)
+            .map_err(|error| (format!("standard output: {:?}", error.kind()), 120))
+    };
     let judged = match (word(0), args.len()) {
-        (Some("check"), 2) => Some(receipt::check(Path::new(&args[1]))),
+        (Some("check"), 2) => Some(receipt::check(Path::new(&args[1])).map_err(refused)),
+        (Some("lock"), 2) => Some(printed(&args[1], receipt::Kept::Lock)),
+        (Some("listing"), 2) => Some(printed(&args[1], receipt::Kept::Listing)),
         (Some("seed"), 5) => word(2)
             .zip(word(3))
             .zip(word(4))
             .and_then(|((commit, lock), listing)| receipt::Receipt::new(commit, lock, listing))
-            .map(|text| receipt::seed(Path::new(&args[1]), &text)),
+            .map(|text| receipt::seed(Path::new(&args[1]), &text).map_err(refused)),
         _ => None,
     };
     let (line, code) = match judged {
         Some(Ok(())) => return 0,
-        Some(Err(refusal)) => (format!("{NAME}: {}\n", crate::text::escaped(&refusal)), 1),
+        Some(Err((refusal, code))) => (
+            format!("{NAME}: {}\n", crate::text::escaped(&refusal)),
+            code,
+        ),
         None => (format!("{USAGE}\n"), 2),
     };
     emit(io::stderr().as_fd(), &line).map_or(120, |()| code)

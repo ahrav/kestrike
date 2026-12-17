@@ -5,6 +5,8 @@ pub mod cleared;
 #[cfg(target_os = "linux")]
 mod command;
 #[cfg(target_os = "linux")]
+pub mod digest;
+#[cfg(target_os = "linux")]
 pub mod prefix;
 #[cfg(target_os = "linux")]
 pub mod register;

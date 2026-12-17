@@ -8,7 +8,7 @@ use std::sync::LazyLock;
 
 use regex::Regex;
 
-use super::dispatch::{Family, Module};
+use super::dispatch::{Family, Module, WitnessModel};
 use super::{Case, CaseFields, Depth, Expected, Refusal, Settings, Traces, forms};
 use crate::fixtures::case::turned;
 use crate::json::{Integer, Value};
@@ -25,7 +25,10 @@ const CONSTANTS: &[(&str, &str)] = &[("BOUND", BOUND), ("CONFIG", "\"L\""), ("WA
 pub(super) const FAMILY: Family = Family {
     constants: CONSTANTS,
     module: &Module {
-        witness_model: Some("overlap.qnt"),
+        witness_model: Some(WitnessModel {
+            file: "overlap.qnt",
+            bare_names: false,
+        }),
         cases,
     },
     inputs: |case, source| {

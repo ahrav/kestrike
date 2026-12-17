@@ -926,7 +926,8 @@ pub(super) fn run_cycle(
 }
 
 /// [`run_cycle`] by the host `identity` names, over the reservation table `registry`, which the cycle leaves as its
-/// tenure left it.
+/// tenure left it. A tenure whose teardown keeps its owner, or shuts it down on another proof than every device
+/// command returned, fails the cycle.
 pub(super) fn run_cycle_as(
     (identity, registry): (
         crate::host::recover_tests::Identity,
@@ -1122,6 +1123,23 @@ pub(super) fn run_cycle_as(
         };
         if served.exit != ending {
             return Err(format!("the tenure ended {:?}", served.exit));
+        }
+        match &served.teardown {
+            Ok(shutdown) if shutdown.proof == crate::storage::Quiesced::AllReturned => {}
+            Ok(shutdown) => {
+                return Err(format!("the tenure shut down on {:?}", shutdown.proof));
+            }
+            Err(kept) => {
+                return Err(format!("the teardown kept the owner under {:?}", kept.1));
+            }
+        }
+        // `AllReturned` is the owner's proof; the device double counts the commands it still holds.
+        let device = &stage.rounds.control;
+        let (pending, outstanding) = (device.pending(), device.outstanding());
+        if (pending, outstanding) != (0, 0) {
+            return Err(format!(
+                "the tenure shut down over {pending} pending and {outstanding} outstanding device commands"
+            ));
         }
         if roll.is_some_and(|roll| roll != super::roll_tests::Trigger::Abrupt) {
             let Some((withdrawn, session, durable)) = exited.take() else {

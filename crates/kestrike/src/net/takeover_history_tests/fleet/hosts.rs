@@ -1770,6 +1770,9 @@ pub(crate) const OTHER_ZONE: &str =
     "a zone loss changed another zone's shard record, volume record, census or tenure";
 pub(crate) const DEPOSED_SERVED: &str = "a deposed host served after its zone returned";
 pub(crate) const NO_BUMP: &str = "a returning owner restarted without an attempt bump";
+pub(crate) const RESTART_TWICE: &str = "a zone log holds one returning restart twice";
+pub(crate) const UNROWED: &str =
+    "a zone restart, a lost volume or a stalled volume names a shard that holds no shard row";
 pub(crate) const COLD_RETURN: &str = "a returning owner did not serve its retained set warm";
 pub(crate) const HANDED_OFF: &str = "witness handoff-committed missing";
 pub(crate) const TARGET_SERVED: &str = "witness target-lineage-served missing";
@@ -1808,16 +1811,22 @@ pub(crate) fn zone_outcome(report: &super::Report) -> Option<super::Verdict> {
         );
         return Some(Verdict::Fail(OTHER_ZONE, at));
     }
+    let mut restarted = BTreeSet::new();
     for &(shard, host, tenure, from) in &zones.restarts {
         let rows = report.shards.iter();
         let named = |row: &super::ShardReport| row.placement.shard.get() == shard;
         let Some(row) = rows.into_iter().position(named) else {
-            let at = format!("shard {shard} host {host}");
-            return Some(Verdict::Fail(NO_BUMP, at));
+            let at = format!("a zone restart of shard {shard} host {host}");
+            return Some(Verdict::Fail(UNROWED, at));
         };
+        if !restarted.insert((shard, host, tenure.g, tenure.a)) {
+            let at = format!("shard {shard} host {host}");
+            return Some(Verdict::Fail(RESTART_TWICE, at));
+        }
         let recoveries = &report.shards[row].recoveries;
         let at = recoveries.iter().rposition(|r| r.tenure == tenure);
-        let bump = bump_of(report, shard, tenure);
+        let at = at.filter(|&at| recoveries[at].host.get() == host && recoveries[at].after_crash);
+        let bump = bump_of(report, shard, tenure).filter(|bump| bump.owner.get() == host);
         let (Some(at), Some(bump)) = (at, bump) else {
             return Some(Verdict::Fail(NO_BUMP, format!("shard {shard} host {host}")));
         };
@@ -2799,6 +2808,10 @@ fn outcome(report: &super::Report) -> Result<Vec<(bool, &'static str)>, super::V
     let displaced = match scenario {
         Scenario::Replace(cell) if cell.strands() => match volumes.lost.first() {
             Some(&shard) => {
+                if shard_row(report, shard).is_none() {
+                    let at = format!("a lost volume of shard {shard}");
+                    return Err(Verdict::Fail(UNROWED, at));
+                }
                 let Some(versions) = filed(shard) else {
                     let at = format!("shard {shard} holds no single history");
                     return Err(Verdict::Fail(DISPLACED_STRANDED, at));
@@ -2825,8 +2838,8 @@ fn outcome(report: &super::Report) -> Result<Vec<(bool, &'static str)>, super::V
     let mut stalled_rows = Vec::with_capacity(volumes.stalled.len());
     for &shard in &volumes.stalled {
         let Some(row) = shard_row(report, shard) else {
-            let at = format!("shard {shard} names no shard row");
-            return Err(Verdict::Fail(VOLUME_STALLED, at));
+            let at = format!("a stalled volume of shard {shard}");
+            return Err(Verdict::Fail(UNROWED, at));
         };
         stalled_rows.push(row);
     }
@@ -3446,11 +3459,11 @@ pub(super) fn fallback_witnesses(
         let reopened = drop.zip(last).is_some_and(|(at, last)| {
             let cleared = &versions[at + 1];
             let (g, a) = tenure(cleared);
-            let bumped = (versions[at + 2..].iter()).any(|record| {
-                tenure(record) == (g, a + 2)
-                    && record.checkpoint.is_none()
-                    && record.owner == last.host
-                    && (record.owner, record.active) == (cleared.owner, cleared.active)
+            // A cold restart must reopen `cleared` with only the attempt incremented by one.
+            let reopening = crate::failover::flip::bumped(cleared).ok();
+            let bumped = versions.get(at + 2).is_some_and(|record| {
+                let whole = Some(*record) == reopening;
+                whole && record.owner == last.host
             });
             let ended = versions.last().is_some_and(|record| {
                 tenure(record) == (last.tenure.g, last.tenure.a) && record.owner == last.host

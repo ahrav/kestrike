@@ -33,18 +33,21 @@
 //! 2 for a usage or composition error, and 3 when the write or the flush of
 //! its standard output returns an error or the write outlasts its bound.
 //! The mode ignores `SIGXFSZ`, so a nonempty file write starting at or beyond
-//! the process's file size limit returns `EFBIG`.
+//! the process's file size limit returns `EFBIG`. The mode prints the record or
+//! the refusal ahead of the stop and the teardown, so the process can still
+//! run and hold the device behind a printed verdict. The attach and the
+//! stop each run under a deadline of 30 seconds, and the teardown (the
+//! unregistration, the detach and the environment finish) under a third.
 
 use std::env::VarError;
-use std::io::Write;
 use std::path::Path;
 use std::process::ExitCode;
 use std::time::Duration;
 
 use kestrike::bind::OwnerLock;
 use kestrike::soak::{
-    BoundConfig, SMOKE, SMOKE_BOUND, SoakConfig, allows_no_iommu, device_acceptance, exit_status,
-    limits_as_errors, names_mappings, open_receipt, soak_bound,
+    BoundConfig, SMOKE, SMOKE_BOUND, SoakConfig, allows_no_iommu, complain, device_acceptance,
+    exit_status, limits_as_errors, names_mappings, open_receipt, soak_bound,
 };
 
 const ACCEPTANCE_USAGE: &str = "kestrike-soak: the device acceptance mode runs with KESTRIKE_DEVICE_ACCEPTANCE=1 and KESTRIKE_MAPPINGS naming the state directory's `mappings` file";
@@ -59,10 +62,6 @@ fn number(name: &str, default: u64) -> Option<u64> {
 
 fn allow_no_iommu() -> bool {
     allows_no_iommu(std::env::var("KESTRIKE_ALLOW_NO_IOMMU"))
-}
-
-fn complain(line: impl std::fmt::Display) {
-    let _ = writeln!(std::io::stderr().lock(), "{line}");
 }
 
 fn acceptance(selector: &std::ffi::OsStr) -> ExitCode {
