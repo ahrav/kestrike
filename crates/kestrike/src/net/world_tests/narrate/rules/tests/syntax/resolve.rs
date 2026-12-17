@@ -609,6 +609,18 @@ impl Corpus {
             .collect()
     }
 
+    /// An included file shares its includer's module, so a module-scope
+    /// import in either file makes the imported name visible in both.
+    fn imported_beside(&self, file: usize, site: &Site, name: &str) -> bool {
+        let group = self.group(file, &site.inline);
+        self.events().any(|(other, at, event)| {
+            matches!(event, Event::PathImport { name: imported, block: None, .. } if imported == name)
+                && other != file
+                && self.same_root(file, other)
+                && self.group(other, &at.inline) == group
+        })
+    }
+
     fn imported(&self, file: usize, site: &Site, name: &str, include_block: bool) -> bool {
         self.imports(file, site, name, include_block, false)
             .next()
@@ -856,6 +868,20 @@ impl<'a> Solver<'a> {
         // A block's glob import stands nearer than the module's items and an
         // outer named import, so its module's declaration ties the module's
         // own, and a named import beside it fails the scan.
+        if prefix.is_empty() && self.corpus.imported_beside(file, site, name) {
+            return self.error(
+                file,
+                sink,
+                &format!("cannot resolve imported rule constant {name}"),
+            );
+        }
+        if prefix.is_empty() && self.corpus.imported_beside(file, site, "*") {
+            return self.error(
+                file,
+                sink,
+                &format!("cannot resolve glob-imported rule constant {name}"),
+            );
+        }
         if prefix.is_empty() && self.corpus.conditional_import(file, site, name) {
             return self.error(file, sink, &format!("conditional rule import {name}"));
         }
@@ -1379,6 +1405,18 @@ impl<'a> Solver<'a> {
                 {
                     self.error(file, site, &format!("conditional import of {last}"));
                     continue;
+                }
+                if !method && in_group && !function.associated {
+                    if self.corpus.imported_beside(file, site, last) {
+                        self.error(file, site, &format!("an import can rebind {last}"));
+                        continue;
+                    }
+                    if self.corpus.group(file, &site.inline) != group
+                        && self.corpus.imported_beside(file, site, "*")
+                    {
+                        self.error(file, site, &format!("a glob import can rebind {last}"));
+                        continue;
+                    }
                 }
                 let mut imports = self
                     .corpus

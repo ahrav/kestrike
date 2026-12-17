@@ -6428,6 +6428,45 @@ fn a_constant_another_file_of_the_module_declares_ties_every_other_reading() {
 }
 
 #[test]
+fn an_import_another_file_of_the_module_holds_fails_a_bare_read() {
+    let fragment = (
+        "frag.rs",
+        "pub fn run() { Failure::Violation(0, RULE_TEXT); }",
+    );
+    for (import, failure) in [
+        (
+            "use external::RULE_TEXT;",
+            "frag.rs:1:16: cannot resolve imported rule constant RULE_TEXT",
+        ),
+        (
+            "#[cfg(unix)] use external::RULE_TEXT;",
+            "frag.rs:1:16: cannot resolve imported rule constant RULE_TEXT",
+        ),
+        (
+            "use external::*;",
+            "frag.rs:1:16: cannot resolve glob-imported rule constant RULE_TEXT",
+        ),
+    ] {
+        let root = format!(
+            "{import}\nmod m {{ pub const RULE_TEXT: &str = \"decoy\"; }}\ninclude!(\"frag.rs\");"
+        );
+        assert_ast_refusals(
+            &ast_fixture(&[("lib.rs", &root), fragment], false).scan(),
+            &[failure],
+        );
+    }
+    let root = "fn send(rule: &'static str) { Failure::Violation(0, rule); }\nmod inner {\nuse crate::other::send;\ninclude!(\"frag.rs\");\n}\nmod other { pub fn send(_: &'static str) {} }";
+    let caller = (
+        "frag.rs",
+        "use super::*;\npub fn run() { send(\"hidden\"); }",
+    );
+    assert_ast_refusals(
+        &ast_fixture(&[("lib.rs", root), caller], false).scan(),
+        &["frag.rs:2:16: an import can rebind send"],
+    );
+}
+
+#[test]
 fn an_include_cycle_fails_the_scan() {
     let root = (
         "lib.rs",
