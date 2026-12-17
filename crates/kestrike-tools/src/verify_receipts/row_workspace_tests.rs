@@ -9,14 +9,16 @@ use std::path::Path;
 
 use super::super::admit::WORKFLOW;
 use super::super::row_copy::Scratch;
-use super::{JOBS, RECIPE, STREAM_LIMIT, THREADS, child, halt, stored};
+use super::{Ended, Held, JOBS, RECIPE, STREAM_LIMIT, THREADS, child, halt, held, stored};
 use crate::environ;
 use crate::measurement_frame::tracked_tree::{self, commit, repository};
 use crate::ownership::foreign_toolchain_paths;
 use crate::paths::tests::Scratch as Directory;
 use crate::red_green::evidence::STREAMS;
-use crate::red_green::runner::{INTERRUPTED, NOT_REPRODUCED, REPRODUCED, WATCHDOG};
+use crate::red_green::runner::{INTERRUPTED, NOT_REPRODUCED, REJECTED, REPRODUCED, WATCHDOG};
 use crate::temp_dir::make_temp_dir;
+use crate::test_run::{Stop, Supervised};
+use crate::text::Text;
 
 /// The reproducer's interruption and its watchdog end a rerun as incomplete, each under its
 /// own code; a passed and a failed test are its verdicts, and every other exit is none.
@@ -161,4 +163,80 @@ fn a_stream_past_the_bound_or_behind_a_link_is_no_output_the_arm_searches() {
     let refused = stored(&artifacts, &tree, test, expect).expect_err("a link in a stream's place");
     let reason = refused.reason().to_string();
     assert!(reason.contains("is a symbolic link"), "{reason}");
+}
+
+/// The arm reads the supervisor's outcome for a child as one of three: the child ran and is
+/// gone (its exit, or the signal that stopped it and its group), no child ran (a failed spawn,
+/// a refusal ahead of it), or the child was not seen to stop, which is every fault of the
+/// supervisor, a failed stop of the group among them. A copy in which a child was not seen to
+/// stop is kept: the run ends as a refusal that names the directory, the copy holds its files
+/// and stays a worktree, and the refusal's own words clear it. Where the build's directory is
+/// one another user can write, no copy is made, and the case ends behind the outcomes.
+#[test]
+fn a_child_not_seen_to_stop_keeps_its_copy_and_one_that_never_ran_does_not() {
+    let ended = held(Ok(Supervised::Exited(3)), None);
+    assert_eq!(ended, Held::Ended(Ended::Exit(3)));
+    let spawn = std::io::Error::from_raw_os_error(libc::ENOENT);
+    let unstarted = held(Ok(Supervised::Unstarted(spawn)), None);
+    assert!(matches!(unstarted, Held::Unstarted(_)), "{unstarted:?}");
+    let refused = |code: i32, reason: &str| Stop::Refused {
+        code,
+        reason: Text::from(reason),
+    };
+    let interrupted = held(
+        Err(refused(INTERRUPTED, "interrupted by signal 15")),
+        Some(15),
+    );
+    assert_eq!(interrupted, Held::Ended(Ended::Signal(15)));
+    let ahead = held(
+        Err(refused(REJECTED, "the artifact directory refused a")),
+        None,
+    );
+    assert!(matches!(ahead, Held::Unstarted(_)), "{ahead:?}");
+    let fault = Stop::Fault(Text::from("supervise: the group of 7 cannot be stopped"));
+    let Held::Unconfirmed(why) = held(Err(fault), Some(15)) else {
+        panic!("a fault of the supervisor does not show that the child is gone");
+    };
+
+    let repository = repository("row-kept", &[("a.txt", b"a\n")]);
+    let top = repository.0.as_path();
+    let head = commit(top, "a commit");
+    let beside = std::env::current_exe().expect("the test executable's path");
+    let beside = beside.parent().expect("the executable's directory");
+    let scratch = make_temp_dir("row-kept-tmp-", beside).expect("a directory beside it");
+    let scratch = Directory(scratch);
+    let mut environ = tracked_tree::environ();
+    environ::set(&mut environ, "TMPDIR", scratch.0.clone().into());
+    let shared = foreign_toolchain_paths(&scratch.0).expect("the directory's owners read");
+    if !shared.is_empty() {
+        return;
+    }
+    let mut made = None;
+    let ended = Scratch::within(top, &environ, &head, |copy| {
+        made = Some(copy.tree());
+        Err::<(), _>(copy.kept("lane-0", &why))
+    });
+    let tree = made.expect("the copy was made");
+    let reason = ended.expect_err("the run ends as a refusal");
+    let reason = reason.reason().to_string();
+    let directory = tree.parent().expect("the copy's directory");
+    assert!(
+        reason.starts_with("lane-0 was not seen to stop: ")
+            && reason.contains(&format!("the scratch copy {} is kept", directory.display())),
+        "{reason}"
+    );
+    assert!(
+        tree.join("a.txt").is_file(),
+        "the kept copy holds its files"
+    );
+    let listed = |top: &Path| {
+        let listed = tracked_tree::git(top, &["worktree", "list", "--porcelain"]).stdout;
+        String::from_utf8_lossy(&listed)
+            .matches("worktree ")
+            .count()
+    };
+    assert_eq!(listed(top), 2, "the kept copy stays a worktree");
+    let place = tree.to_str().expect("the copy's path is UTF-8");
+    tracked_tree::git(top, &["worktree", "remove", "--force", "--force", place]);
+    assert_eq!(listed(top), 1, "the refusal's own words clear the copy");
 }

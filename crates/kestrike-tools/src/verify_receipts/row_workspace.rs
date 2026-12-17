@@ -71,9 +71,39 @@ pub(super) struct Workspace;
 
 /// How a child of the arm ended: its exit status, or the signal recorded for this process
 /// that stopped it.
+#[derive(Debug, PartialEq, Eq)]
 enum Ended {
     Exit(i32),
     Signal(i32),
+}
+
+/// What the arm makes of the supervisor's outcome for a child.
+#[derive(Debug, PartialEq, Eq)]
+enum Held {
+    /// The child ran and is gone, with its group.
+    Ended(Ended),
+    /// No child ran: the spawn failed, or the supervisor refused the run ahead of it.
+    Unstarted(String),
+    /// The supervisor ended in a fault, which says nothing certain of the child: it may still
+    /// run, as where the stop of its group failed.
+    Unconfirmed(String),
+}
+
+/// `held` reads the supervisor's outcome for a child, with `signal` as the signal recorded for
+/// this process. A spawn that failed and a refusal other than the interruption stand ahead of
+/// any child. An interruption comes behind the stop of the child's group. A fault is every
+/// other end of the supervisor, a stop that failed among them, and none of them shows that
+/// the child is gone.
+fn held(outcome: Result<Supervised, Stop>, signal: Option<i32>) -> Held {
+    match outcome {
+        Ok(Supervised::Exited(status)) => Held::Ended(Ended::Exit(status)),
+        Ok(Supervised::Unstarted(error)) => Held::Unstarted(error.to_string()),
+        Err(Stop::Refused { code, .. }) if code == INTERRUPTED => {
+            Held::Ended(Ended::Signal(signal.unwrap_or_default()))
+        }
+        Err(refused @ Stop::Refused { .. }) => Held::Unstarted(refused.to_string()),
+        Err(fault @ Stop::Fault(_)) => Held::Unconfirmed(fault.to_string()),
+    }
 }
 
 /// `child` runs `argv` in the worktree of `copy` as the leader of a session of its own with
@@ -85,8 +115,9 @@ enum Ended {
 ///
 /// # Errors
 ///
-/// The temporary directory cannot be made, the child cannot start, or its group cannot be
-/// stopped.
+/// The temporary directory cannot be made or the child cannot start. Where the supervisor
+/// ends in a fault, the child was not seen to stop: the copy is kept, through
+/// [`Scratch::kept`], and the refusal names it.
 fn child(
     copy: &Scratch<'_>,
     name: &str,
@@ -101,13 +132,11 @@ fn child(
     fs::create_dir_all(&tmp).map_err(|error| Fault::system(&tmp, &error))?;
     let mut environ = environ.clone();
     environ::set(&mut environ, "TMPDIR", tmp.into());
-    match supervise(&INTERRUPT, &argv, &stdout, &stderr, Some(&tree), &environ) {
-        Ok(Supervised::Exited(status)) => Ok(Ended::Exit(status)),
-        Ok(Supervised::Unstarted(error)) => Err(unstarted(&error)),
-        Err(Stop::Refused { code, .. }) if code == INTERRUPTED => {
-            Ok(Ended::Signal(INTERRUPT.recorded().unwrap_or_default()))
-        }
-        Err(stop) => Err(unstarted(&stop)),
+    let outcome = supervise(&INTERRUPT, &argv, &stdout, &stderr, Some(&tree), &environ);
+    match held(outcome, INTERRUPT.recorded()) {
+        Held::Ended(ended) => Ok(ended),
+        Held::Unstarted(why) => Err(unstarted(&why)),
+        Held::Unconfirmed(why) => Err(copy.kept(name, &why)),
     }
 }
 
