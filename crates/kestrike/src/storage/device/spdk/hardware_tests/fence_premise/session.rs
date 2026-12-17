@@ -2,6 +2,7 @@
 //! record, the holder's taking of the reservation and its stamped writes. The cases on hardware and the cases
 //! without it run these same steps.
 
+use std::ffi::OsString;
 use std::path::PathBuf;
 
 use serde_json::{Value, json};
@@ -9,31 +10,109 @@ use serde_json::{Value, json};
 use super::pace::Pace;
 use super::reading::Trial;
 use super::record::Record;
-use super::reserve::{STEP, Steps, Table};
+use super::reserve::{STEP, Steps, Table, named};
 use super::stamp::{Form, LAYOUT, UNIT};
-use super::writer::Writer;
+use super::writer::{BUDGET, Writer};
 use crate::failover::evidence::{Holding, Pair};
 use crate::failover::identity::{Epoch, Exhid, Incarnation, Key};
-use crate::failover::report::tests::hex;
 use crate::storage::owner_fixture::TestPlatform;
 use crate::storage::{BufferArena, CommandTable, Disk, ReservationCommand, ReservationLimits};
 
 /// A side's inputs: the `KESTRIKE_FENCE_` variables of the module documentation, with times in nanoseconds.
 #[derive(Debug, Clone)]
 pub(super) struct Inputs {
+    /// The directory of the side's record.
     pub(super) record: PathBuf,
+    /// The first byte of trial 0's region on the device, a whole count of [`UNIT`] bytes.
     pub(super) region: u64,
+    /// The seed of the run, the same on both hosts: it enters the side's nonce.
     pub(super) seed: u64,
+    /// The bytes of each trial's region, a positive whole count of [`UNIT`] bytes.
     pub(super) region_bytes: u64,
     pub(super) trials: u32,
+    /// The time behind a fence through which the fencing side scans. A holder waits the window and a minute for
+    /// its fence, and starts its next trial no sooner than the window and five seconds behind the last.
     pub(super) window: u64,
+    /// The time between two planned scans of the fencing side; a writer's steps read it nowhere.
     pub(super) interval: u64,
 }
 
 impl Inputs {
-    /// The first byte of trial `trial`'s region: two region lengths past the trial before it.
+    /// The inputs `lookup` holds under the names of the module documentation, with its defaults.
+    ///
+    /// # Errors
+    ///
+    /// In words that name the variable: one that is missing and has no default; one that is set to other than a
+    /// whole number, text that is no UTF-8 among it, whether or not it has a default; a count of milliseconds
+    /// whose nanoseconds pass 63 bits; a region that is no positive count of whole units; an interval or a trial
+    /// count of zero; and trials whose regions end past 64 bits.
+    pub(super) fn read(lookup: impl Fn(&str) -> Option<OsString>) -> Result<Self, String> {
+        let number = |name: &str, default: Option<u64>| {
+            let name = format!("KESTRIKE_FENCE_{name}");
+            match (lookup(&name), default) {
+                (Some(text), _) => {
+                    let number = text.to_str().and_then(|text| text.parse::<u64>().ok());
+                    number.ok_or(format!("{name} is a whole number"))
+                }
+                (None, Some(default)) => Ok(default),
+                (None, None) => Err(format!("set {name}; see the module documentation")),
+            }
+        };
+        let nanos = |name: &str, default: u64| {
+            let nanos = number(name, Some(default))?.checked_mul(1_000_000);
+            let nanos = nanos.filter(|nanos| *nanos <= u64::MAX / 2);
+            nanos.ok_or(format!(
+                "KESTRIKE_FENCE_{name} is a count of milliseconds whose nanoseconds fit 63 bits"
+            ))
+        };
+        let record = lookup("KESTRIKE_FENCE_RECORD");
+        let trials = u32::try_from(number("TRIALS", Some(1))?);
+        let inputs = Self {
+            record: record
+                .ok_or("set KESTRIKE_FENCE_RECORD; see the module documentation")?
+                .into(),
+            region: number("REGION", None)?,
+            seed: number("SEED", None)?,
+            region_bytes: number("REGION_BYTES", Some(1 << 20))?,
+            trials: trials
+                .map_err(|_| "KESTRIKE_FENCE_TRIALS is a count of trials that fits 32 bits")?,
+            window: nanos("WINDOW_MS", 120_000)?,
+            interval: nanos("INTERVAL_MS", 100)?,
+        };
+        let whole = |bytes: u64| bytes.is_multiple_of(u64::from(UNIT));
+        if !whole(inputs.region) || !whole(inputs.region_bytes) || inputs.region_bytes == 0 {
+            let unit = "KESTRIKE_FENCE_REGION and KESTRIKE_FENCE_REGION_BYTES are whole counts of";
+            return Err(format!("{unit} {UNIT} bytes, the second above zero"));
+        }
+        if inputs.interval == 0 || inputs.trials == 0 {
+            return Err(
+                "KESTRIKE_FENCE_INTERVAL_MS and KESTRIKE_FENCE_TRIALS are above zero".to_owned(),
+            );
+        }
+        if inputs.end_of(inputs.trials - 1).is_none() {
+            return Err("the trials' regions of KESTRIKE_FENCE_REGION end past 64 bits".to_owned());
+        }
+        Ok(inputs)
+    }
+
+    /// The first byte of trial `trial`'s region: two region lengths past the trial before it. It is read for a
+    /// trial whose region [`fits`](Self::fits).
     pub(super) fn region_of(&self, trial: u32) -> u64 {
         self.region + 2 * u64::from(trial) * self.region_bytes
+    }
+
+    /// The byte behind trial `trial`'s region; `None` where it passes 64 bits.
+    fn end_of(&self, trial: u32) -> Option<u64> {
+        let lengths = u64::from(trial) * 2 + 1;
+        self.region
+            .checked_add(lengths.checked_mul(self.region_bytes)?)
+    }
+
+    /// Whether the region of every trial of the run, and of trial `trial`, lies whole on a volume of `capacity`
+    /// bytes: the whole region and not the units a writer keeps in flight, since the fencing side scans it whole.
+    pub(super) fn fits(&self, trial: u32, capacity: u64) -> bool {
+        let last = trial.max(self.trials.saturating_sub(1));
+        self.end_of(last).is_some_and(|end| end <= capacity)
     }
 
     /// The nanoseconds a side waits for the other side's step: the window and a minute.
@@ -78,20 +157,26 @@ const LIMITS: [&str; 4] = [
     "zero landings do not establish the premise; a bound from them assumes independent trials of one rate, unchecked",
 ];
 
-/// The realtime clock beside the side's monotonic clock, in nanoseconds.
-fn clocks(pace: &dyn Pace) -> Value {
-    let realtime = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH);
-    json!({"realtime_ns": realtime.map_or(0, |since| since.as_nanos() as u64), "monotonic_ns": pace.now()})
+/// The realtime clock in nanoseconds since 1970; `None` where the host's clock reads earlier.
+fn realtime() -> Option<u64> {
+    let since = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH);
+    since.ok().map(|since| since.as_nanos() as u64)
+}
+
+/// `realtime` beside the side's monotonic clock, in nanoseconds. The realtime is decimal text, since it passes
+/// the 53 bits a reader that holds numbers as doubles keeps, and null where the clock gave none.
+fn clocks(pace: &dyn Pace, realtime: Option<u64>) -> Value {
+    json!({"realtime_ns": realtime.map(|at| at.to_string()), "monotonic_ns": pace.now()})
 }
 
 impl<'p> Side<'p> {
     /// Opens the side `name` of `form` with a new nonce: creates its record in the inputs' directory, with the
-    /// form, nonce, seed, `boot`, both clocks, each pair of `pairs` as key and host identifier, the inputs and the
-    /// stated limits in its header, and sends its lines to `lines`.
+    /// form, nonce, seed, `boot`, both clocks, each pair of `pairs` as key and host identifier, the inputs, the
+    /// budget of writes a trial and the stated limits in its header, and sends its lines to `lines`.
     ///
     /// # Panics
     ///
-    /// When the record cannot be created.
+    /// When the realtime clock reads ahead of 1970, or the record cannot be created.
     pub(super) fn open(
         (form, name): (Form, &str),
         inputs: Inputs,
@@ -99,11 +184,11 @@ impl<'p> Side<'p> {
         (boot, pairs): (&str, &[(&str, Pair)]),
         lines: Box<dyn std::io::Write>,
     ) -> Self {
-        let start = clocks(steps.pace);
-        let nonce = start["realtime_ns"].as_u64().unwrap_or(0) ^ inputs.seed.rotate_left(32);
+        let started = realtime().expect("a realtime clock behind 1970");
+        let nonce = started ^ inputs.seed.rotate_left(32);
         let pair = |(role, pair): &(&str, Pair)| {
-            let host = hex(&pair.exhid.bytes());
-            json!({"role": role, "key": format!("{:#018x}", pair.key.encode()), "host": host})
+            let (key, host) = named(*pair);
+            json!({"role": role, "key": key, "host": host})
         };
         let header = json!({
             "record": "fence-premise",
@@ -112,13 +197,14 @@ impl<'p> Side<'p> {
             "nonce": format!("{nonce:#018x}"),
             "seed": format!("{:#018x}", inputs.seed),
             "boot_id": boot,
-            "start": start,
+            "start": clocks(steps.pace, Some(started)),
             "pairs": pairs.iter().map(pair).collect::<Vec<_>>(),
             "region": inputs.region,
             "region_bytes": inputs.region_bytes,
             "trials": inputs.trials,
             "window_ns": inputs.window,
             "interval_ns": inputs.interval,
+            "write_budget": BUDGET,
             "stamp": LAYOUT,
             "limits": LIMITS,
         });
@@ -157,13 +243,15 @@ impl<'p> Side<'p> {
     /// Ends the side: its record's end line with both clocks, then `RESULT`. Returns whether the side ends at
     /// status 0.
     pub(super) fn end(&mut self) -> bool {
-        self.record.close(&clocks(self.steps.pace))
+        self.record.close(&clocks(self.steps.pace, realtime()))
     }
 }
 
 /// The holder's first step of a trial: it reads the table and takes the reservation, by an Acquire where nobody
 /// holds and by the hand-back where `issuer` holds, a Preempt-and-Abort of the issuer's key with no write
-/// outstanding, which is no counted fence. It then opens its medium as [`held`] does.
+/// outstanding, which is no counted fence. It then opens its medium as [`held`] does. A first Report that shows
+/// the side's own pair holding is another table: a trial starts from the table the cell cleared or the issuer's
+/// fence left, and a form that starts under a reservation its pair holds opens its medium by [`held`] alone.
 ///
 /// # Errors
 ///
@@ -177,21 +265,18 @@ pub(super) fn take<D: Disk>(
     let (own, bounds) = (side.steps.own, side.steps.bounds);
     let seen = side.report(table, trial, "first")?;
     let taking = match seen.holding(&bounds) {
-        Holding::One(holder) if holder == own => None,
-        Holding::One(holder) if holder == issuer => Some(seen.preempt_of(issuer, own, &bounds)?),
-        Holding::Nobody => Some(ReservationCommand::Acquire { current: own.key }),
+        Holding::One(holder) if holder == issuer => seen.preempt_of(issuer, own, &bounds)?,
+        Holding::Nobody => ReservationCommand::Acquire { current: own.key },
         other => return Err(format!("the first Report shows another table: {other:?}")),
     };
-    if let Some(taking) = taking {
-        if !seen.lists(own) {
-            let register = ReservationCommand::Register { new: own.key };
-            side.steps.change(table, register)?;
-        }
-        let taken = side.steps.change(table, taking);
-        let note = format!("the reservation was taken by {taking:?}: {taken:?}");
-        trial.notes.push((side.steps.pace.now(), note));
-        taken?;
+    if !seen.lists(own) {
+        let register = ReservationCommand::Register { new: own.key };
+        side.steps.change(table, register)?;
     }
+    let taken = side.steps.change(table, taking);
+    let note = format!("the reservation was taken by {taking:?}: {taken:?}");
+    trial.notes.push((side.steps.pace.now(), note));
+    taken?;
     held(side, table, trial)
 }
 
@@ -212,11 +297,14 @@ pub(super) fn held<D: Disk>(
 }
 
 /// Keeps the trial's writes going, round by round, until `done` holds, and says `READY` behind the first write
-/// that ended with success.
+/// that ended with success. It lets the device move only behind a round that took no terminal: a round's poll
+/// is what hands the device the writes the round before set up, so a round that took a terminal is followed at
+/// once, and the first round runs ahead of the first wait.
 ///
 /// # Errors
 ///
-/// In words: a terminal that is no write's, or `within` nanoseconds passed first.
+/// In words: the errors of [`Writer::round`], a `READY` the side's output refused, or `within` nanoseconds passed
+/// first.
 pub(super) fn write_until<'a, D: Disk>(
     side: &mut Side<'_>,
     writer: &mut Writer,
@@ -226,22 +314,29 @@ pub(super) fn write_until<'a, D: Disk>(
 ) -> Result<(), String> {
     let pace = side.steps.pace;
     let (deadline, trial) = (pace.now() + within, writer.trial());
+    let mut took = 1;
     while !done(writer) {
         if pace.now() > deadline {
             return Err("the writer passed its deadline".to_owned());
         }
-        pace.turn();
+        if took == 0 {
+            pace.turn();
+        }
         let ready = writer.ready.is_some();
-        writer.round(table, arena, pace.now())?;
+        took = writer.round(table, arena, pace)?;
         if !ready && writer.ready.is_some() {
-            side.record.ready(trial);
+            side.record.ready(trial)?;
         }
     }
     Ok(())
 }
 
 /// One trial of the holder: [`take`], then stamped writes in flight on `in_flight` units until the fence meets
-/// the writer at its first refused completion, then the collection of every terminal still owed.
+/// the writer at its first refused completion, then the collection of every terminal still owed. A trial whose
+/// writing ended by a fault collects its terminals the same way, with no further write set up, so the record
+/// holds the end of every write the device answers within the collection's bound. A run whose regions do not
+/// lie whole on the volume takes no step: its trial reads `failure` with neither the reservation nor the medium
+/// touched.
 pub(super) fn hold<'a, D: Disk>(
     side: &mut Side<'_>,
     table: &mut CommandTable<'a, D>,
@@ -249,17 +344,54 @@ pub(super) fn hold<'a, D: Disk>(
     (number, in_flight): (u32, usize),
     issuer: Pair,
 ) -> Trial {
+    if !side.inputs.fits(number, table.geometry().capacity()) {
+        let mut trial = Trial::new(number, side.inputs.region);
+        trial.fault = Some("the trials' regions do not lie whole on the volume".to_owned());
+        return trial;
+    }
     let mut trial = Trial::new(number, side.inputs.region_of(number));
     let mut writer = side.writer(number, in_flight);
     let patience = side.inputs.patience();
     let held = take(side, table, &mut trial, issuer).and_then(|()| {
-        writer.start(table, arena, side.steps.pace.now());
+        writer.start(table, arena, side.steps.pace);
         let met = |writer: &Writer| writer.met.is_some();
-        write_until(side, &mut writer, (&mut *table, arena), met, patience)?;
+        let met = write_until(side, &mut writer, (&mut *table, arena), met, patience);
+        writer.close();
         let collected = |writer: &Writer| writer.tokens().is_empty();
-        write_until(side, &mut writer, (table, arena), collected, STEP)
+        met.and(write_until(
+            side,
+            &mut writer,
+            (table, arena),
+            collected,
+            STEP,
+        ))
     });
     trial.fault = held.err();
     trial.writes = Some(writer);
     trial
+}
+
+/// The holder's trials, one behind the other: each is recorded at its end, the next starts no sooner than the
+/// window and five seconds behind the fence's meeting, and none follows a landing, a failure or a line the
+/// record refused.
+pub(super) fn holding<'a, D: Disk>(
+    side: &mut Side<'_>,
+    table: &mut CommandTable<'a, D>,
+    arena: &'a BufferArena<TestPlatform>,
+    in_flight: usize,
+    issuer: Pair,
+) {
+    for number in 0..side.inputs.trials {
+        let trial = hold(side, table, arena, (number, in_flight), issuer);
+        let met = trial.writes.as_ref().and_then(|writer| writer.met);
+        let word = side.record.trial(&trial);
+        let goes_on = !word.stops() && side.record.refused().is_none();
+        let Some(met) = met.filter(|_| goes_on) else {
+            break;
+        };
+        if number + 1 < side.inputs.trials {
+            let pace = side.steps.pace;
+            pace.until(met.at + side.inputs.window + 5_000_000_000);
+        }
+    }
 }

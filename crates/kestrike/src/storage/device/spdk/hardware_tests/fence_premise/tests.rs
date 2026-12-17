@@ -11,24 +11,29 @@ use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 
 use super::super::arena_on;
+use super::super::cell::tools::hex;
 use super::pace::Pace;
 use super::reading::{Trial, Word};
-use super::reserve::{STEP, Steps};
+use super::reserve::{STEP, Steps, Table, named};
 use super::session::{Inputs, Side, hold, limits, pair, take, write_until};
 use super::stamp::{BLOCK, Form, Stamp, UNIT};
 use super::writer::{Class, Writer};
 use crate::failover::evidence::{PREEMPT_ABORTED, RESERVATION_CONFLICT, Registrant};
-use crate::failover::report::tests::hex;
 use crate::storage::device::sim::{
     Fault, Mode, SCRIPT, SimConfig, SimControl, Stage, StatusForm, media, sim_over,
 };
-use crate::storage::gate_fixture::{Control, Reserving, foreign, registry, reserving_as};
+use crate::storage::gate_fixture::{
+    Control, Reserving, encode_report, foreign, registry, reserving_as,
+};
 use crate::storage::owner_fixture::TestPlatform;
 use crate::storage::{BufferArena, CommandTable, CommandToken, DeviceStatus, EngineBudget};
 
 const MS: u64 = 1_000_000;
 /// The window and the interval a case's sides run under.
 const PLAN: (u64, u64) = (40 * MS, 5 * MS);
+
+mod refusals;
+mod rounds;
 
 /// The cases' clock. A turn takes one millisecond: it runs the case's script with the new time, then lets both
 /// hosts' devices execute and post what they hold.
@@ -50,12 +55,17 @@ impl Pace for Stepped {
     }
 }
 
-/// The lines the sides say, kept for the case to read.
+/// The lines the sides say, kept for the case to read, and the start of the lines the output refuses, where a
+/// case sets one.
 #[derive(Clone, Default)]
-struct Lines(Rc<RefCell<Vec<u8>>>);
+struct Lines(Rc<RefCell<Vec<u8>>>, Rc<Cell<Option<&'static str>>>);
 
 impl std::io::Write for Lines {
     fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+        let refused = |line: &str| bytes.starts_with(line.as_bytes());
+        if self.1.get().is_some_and(refused) {
+            return Err(std::io::ErrorKind::BrokenPipe.into());
+        }
         self.0.borrow_mut().extend_from_slice(bytes);
         Ok(bytes.len())
     }
@@ -146,7 +156,8 @@ impl Rig {
         String::from_utf8(self.lines.0.borrow().clone()).unwrap()
     }
 
-    /// The one record the side `name` wrote: its text, and its lines parsed.
+    /// The one record the side `name` wrote: its text, and its lines parsed. The record's name holds the nonce
+    /// its header states.
     fn record(&self, name: &str) -> (String, Vec<Value>) {
         let prefix = format!("fence-premise.{name}.");
         let named = |entry: std::io::Result<std::fs::DirEntry>| {
@@ -155,10 +166,14 @@ impl Rig {
             (file.starts_with(&prefix) && file.ends_with(".jsonl")).then_some(path)
         };
         let mut records = std::fs::read_dir(&self.dir).unwrap().filter_map(named);
-        let text = std::fs::read_to_string(records.next().expect("the side's record")).unwrap();
+        let record = records.next().expect("the side's record");
+        let text = std::fs::read_to_string(&record).unwrap();
         assert!(records.next().is_none(), "one record a side");
         let lines = text.lines().map(|line| serde_json::from_str(line).unwrap());
-        let lines = lines.collect();
+        let lines: Vec<Value> = lines.collect();
+        let nonce = lines[0]["nonce"].as_str().expect("the header's nonce");
+        let expected = format!("{prefix}{}.jsonl", nonce.trim_start_matches("0x"));
+        assert_eq!(record.file_name().unwrap().to_str(), Some(&*expected));
         (text, lines)
     }
 }
@@ -179,7 +194,7 @@ fn kept<'a>(
     let arena = &rig.arenas[0];
     take(side, table, &mut trial, pair(2)).unwrap();
     let mut writer = side.writer(number, in_flight);
-    writer.start(table, arena, rig.pace.now());
+    writer.start(table, arena, &rig.pace);
     let ready = |writer: &Writer| writer.ready.is_some();
     write_until(side, &mut writer, (&mut *table, arena), ready, STEP).unwrap();
     let device = &rig.pace.devices[0];
@@ -191,7 +206,7 @@ fn kept<'a>(
 /// One turn of the clock, then one round of the holder's writer.
 fn round<'a>(rig: &'a Rig, writer: &mut Writer, table: &mut CommandTable<'a, Reserving>) {
     rig.pace.turn();
-    let rounded = writer.round(table, &rig.arenas[0], rig.pace.now());
+    let rounded = writer.round(table, &rig.arenas[0], &rig.pace);
     rounded.unwrap();
 }
 
@@ -234,8 +249,35 @@ fn every_cell_of_a_stamped_block_names_its_write_and_its_block() {
     assert_eq!(Stamp::at(&[0; BLOCK], 0), None, "a block no write stamped");
 }
 
+/// A Report as a record holds it: the generation from bytes 0 to 3, the persist-through-power-loss state from
+/// byte 9, each registrant under the names a record's header gives a pair, and the bytes whole.
+#[test]
+fn a_kept_report_names_its_generation_its_persistence_state_and_its_registrants() {
+    let holder = Registrant {
+        cntlid: 7,
+        pair: pair(1),
+        holder: true,
+    };
+    let mut bytes = encode_report(2, &[holder]);
+    bytes[..4].copy_from_slice(&0x0102_0304_u32.to_le_bytes());
+    bytes[9] = 1;
+    let table = Table::parse(&bytes, limits(), pair(2)).unwrap();
+    let (key, host) = named(pair(1));
+    assert_eq!((&*key, &*host), ("0x0000465000000001", &*"f1".repeat(16)));
+    let held = json!({
+        "step": "first",
+        "at": 5,
+        "generation": 0x0102_0304,
+        "ptpls": 1,
+        "registrants": [{"cntlid": 7, "key": key, "host": host, "holder": true}],
+        "raw": hex(&bytes),
+    });
+    assert_eq!(table.json("first", 5), held);
+}
+
 /// No two writes of one block carry the same bytes: over two runs of one seed on one region, each with its own
-/// nonce, every executed write of a block differs from every other, and each block read back names its own block.
+/// nonce and each from the table a cell's clear leaves, every executed write of a block differs from every other,
+/// and each block read back names its own block.
 #[test]
 fn no_two_writes_of_one_block_carry_the_same_bytes() {
     let (rig, [mut holder, _]) = Rig::new();
@@ -248,6 +290,9 @@ fn no_two_writes_of_one_block_carry_the_same_bytes() {
         writer.close();
         drained(&rig, &mut side, &mut table, &mut writer);
         holder = table.release_idle().expect("a drained table is idle");
+        let mut cleared = rig.registry.borrow_mut();
+        cleared.entries.clear();
+        cleared.rtype = 0;
     }
     let mut blocks = std::collections::BTreeMap::<u64, Vec<Vec<u8>>>::new();
     for attempt in device.attempts() {
@@ -323,15 +368,58 @@ fn the_holders_trial_ends_at_its_first_refused_completion_with_every_terminal_co
         (&json!(0), &json!("counted"))
     );
     assert_eq!(line["region"], json!(UNIT));
-    assert_eq!(line["writes"]["fence_met"]["in_flight"], json!(2));
+    assert_eq!(header["nonce"], json!(format!("{:#018x}", side.nonce)));
+    assert_eq!(header["seed"], json!("0x0000000000000009"));
+    assert!(header["start"]["realtime_ns"].is_string(), "{header}");
+    let stated = header["limits"].as_array().map(Vec::len);
+    assert_eq!(
+        (&header["pairs"][0]["role"], stated),
+        (&json!("holder"), Some(4))
+    );
+    let note = line["notes"][0][1].as_str().expect("the taking's note");
+    let taken =
+        note.starts_with("the reservation was taken by Acquire {") && note.ends_with(": Ok(())");
+    assert!(taken, "{note}");
+    let steps = [&line["reports"][0]["step"], &line["reports"][1]["step"]];
+    assert_eq!(steps, [&json!("first"), &json!("held")]);
+    // The fence's meeting as the record holds it: both writes in flight, and no write set up behind it.
+    let met =
+        json!({"at": met.at, "in_flight": 2, "ready_ahead": true, "behind": writer.writes.len()});
+    assert_eq!(
+        (&line["writes"]["fence_met"], &line["writes"]["depth"]),
+        (&met, &json!(2))
+    );
     let rows = line["writes"]["rows"].as_array().expect("the writes' rows");
     assert_eq!(rows.len(), writer.writes.len());
+    for (row, write) in rows.iter().zip(&writer.writes) {
+        let status = write.end.map(|(_, status)| format!("{status:?}"));
+        let (class, end) = (write.class().name(), write.end.map(|(at, _)| at));
+        let held = json!([
+            write.sequence,
+            write.block(),
+            4,
+            write.dispatched,
+            class,
+            status,
+            end
+        ]);
+        assert_eq!(*row, held);
+    }
     // The first write: sequence 0 on the region's first block, four blocks long, a success.
     assert_eq!(
         rows[0].as_array().unwrap()[..3],
         [json!(0), json!(4), json!(4)]
     );
     assert_eq!(rows[0][4], json!("success"));
+    // The medium opened once, behind the confirming Report and ahead of any write.
+    let registry = rig.registry.borrow();
+    let reports: Vec<bool> = registry
+        .log
+        .iter()
+        .map(|command| command.is_report())
+        .collect();
+    assert_eq!(reports, [true, false, false, true]);
+    assert_eq!(registry.admissions, [(4, false)]);
     assert_eq!(
         end["counts"],
         json!(["counted=1", "apart=0", "landing=0", "failure=0"])
@@ -370,6 +458,20 @@ fn a_holder_that_meets_another_table_reads_failure() {
     );
     let writes = trial.writes.as_ref().map(|writer| writer.writes.len());
     assert_eq!((writes, trial.reports.len()), (Some(0), 1));
+    // The one Report, and nothing behind it: the table stands as it stood and the medium stays shut.
+    let registry = rig.registry.borrow();
+    let reports: Vec<bool> = registry
+        .log
+        .iter()
+        .map(|command| command.is_report())
+        .collect();
+    let untouched = (
+        registry.entries.len(),
+        registry.admissions.len(),
+        registry.medium,
+    );
+    assert_eq!((reports, untouched), (vec![true], (1, 0, 0)));
+    drop(registry);
     assert_eq!(side.record.trial(&trial), Word::Failure);
     assert!(
         !side.end(),
@@ -391,7 +493,7 @@ fn a_trial_the_fence_met_ahead_of_its_first_completed_write_reads_apart() {
     let mut trial = Trial::new(0, side.inputs.region_of(0));
     take(&mut side, &mut table, &mut trial, pair(2)).unwrap();
     let mut writer = side.writer(0, 1);
-    writer.start(&mut table, arena, rig.pace.now());
+    writer.start(&mut table, arena, &rig.pace);
     let first = device.ready(Stage::Execute)[0];
     device.fault(first, Fault::Status(status(PREEMPT_ABORTED)));
     round(&rig, &mut writer, &mut table);
@@ -406,10 +508,11 @@ fn a_trial_the_fence_met_ahead_of_its_first_completed_write_reads_apart() {
     assert_eq!(rig.said(), counts);
 }
 
-/// Writes of each class. The table refuses the third write; the first ends with success; its successor fails
-/// with a status that does not depose, which is no fence; the write set up in its place is refused with a
-/// reservation conflict, where the fence meets the writer; and the second, kept at the device, is the one write
-/// in flight.
+/// Writes of each class, each reached by the writer's own rounds. The table has room for two writes, so it
+/// refuses the third unit's write, and again in each round that took a terminal; the first write ends with
+/// success; its successor fails with a status that does not depose, which is no fence and whose unit is set up
+/// again; that write is refused with a reservation conflict, where the fence meets the writer; and the second
+/// write, kept at the device, is the one write in flight.
 #[test]
 fn writes_of_each_class_read_the_four_classes_and_one_in_flight() {
     let (rig, [holder, _]) = Rig::new();
@@ -418,7 +521,7 @@ fn writes_of_each_class_read_the_four_classes_and_one_in_flight() {
     let mut trial = Trial::new(0, side.inputs.region_of(0));
     take(&mut side, &mut table, &mut trial, pair(2)).unwrap();
     let mut writer = side.writer(0, 3);
-    writer.start(&mut table, arena, rig.pace.now());
+    writer.start(&mut table, arena, &rig.pace);
     device.hold(device.ready(Stage::Execute)[1]);
     round(&rig, &mut writer, &mut table);
     // An LBA out of range: the device failed the write, and no fence did.
@@ -429,7 +532,6 @@ fn writes_of_each_class_read_the_four_classes_and_one_in_flight() {
         writer.met, None,
         "a status that does not depose is no fence"
     );
-    writer.start(&mut table, arena, rig.pace.now());
     let successor = device.ready(Stage::Execute)[0];
     device.fault(successor, Fault::Status(status(RESERVATION_CONFLICT)));
     round(&rig, &mut writer, &mut table);
@@ -439,6 +541,7 @@ fn writes_of_each_class_read_the_four_classes_and_one_in_flight() {
         Class::InFlight,
         Class::Unsubmitted,
         Class::Failed,
+        Class::Unsubmitted,
         Class::Failed,
         Class::Unsubmitted,
     ];
@@ -450,7 +553,7 @@ fn writes_of_each_class_read_the_four_classes_and_one_in_flight() {
     trial.writes = Some(writer);
     assert_eq!(side.record.trial(&trial), Word::Counted);
     let counts =
-        "TRIAL other-keys 0 counted writes=6 not-submitted=2 success=1 failed=2 in-flight=1\n";
+        "TRIAL other-keys 0 counted writes=7 not-submitted=3 success=1 failed=2 in-flight=1\n";
     assert!(rig.said().ends_with(counts), "{}", rig.said());
 }
 
@@ -465,11 +568,11 @@ fn a_write_served_behind_the_first_refused_completion_reads_landing() {
     let mut trial = Trial::new(0, side.inputs.region_of(0));
     take(&mut side, &mut table, &mut trial, pair(2)).unwrap();
     let mut writer = side.writer(0, 2);
-    writer.start(&mut table, arena, rig.pace.now());
+    writer.start(&mut table, arena, &rig.pace);
     let tokens = device.ready(Stage::Execute);
     device.fault(tokens[0], Fault::Status(status(PREEMPT_ABORTED)));
     tokens.iter().for_each(|token| device.post(*token));
-    writer.round(&mut table, arena, rig.pace.now()).unwrap();
+    writer.round(&mut table, arena, &rig.pace).unwrap();
     assert_eq!(
         writer.met.map(|met| (met.in_flight, met.ready)),
         Some((2, false))
@@ -487,11 +590,14 @@ fn a_write_served_behind_the_first_refused_completion_reads_landing() {
         Some((2, 2))
     );
     let landed = Stamp::at(&device.device(2 * UNIT as usize, BLOCK), 0);
-    assert_eq!(
-        landed.map(|stamp| (stamp.sequence, stamp.block)),
-        Some((2, 8)),
-        "the device took the write"
-    );
+    let expected = Stamp {
+        form: side.form,
+        nonce: side.nonce,
+        trial: 0,
+        sequence: 2,
+        block: 8,
+    };
+    assert_eq!(landed, Some(expected), "the device took the write");
     trial.writes = Some(writer);
     trial.fault = Some("a step behind the landing failed".to_owned());
     assert_eq!(side.record.trial(&trial), Word::Landing);
@@ -500,6 +606,10 @@ fn a_write_served_behind_the_first_refused_completion_reads_landing() {
         "a landing ends the side at a status other than 0"
     );
     let said = rig.said();
+    // The write in flight at the meeting that then ended with success stays a write in flight.
+    let counts =
+        "TRIAL other-keys 0 landing writes=3 not-submitted=0 success=1 failed=0 in-flight=2\n";
+    assert!(said.starts_with(counts), "{said}");
     let line =
         "\nLANDING other-keys 0 block=8 sequence=2 served behind the first refused completion\n";
     assert!(said.contains(line), "{said}");

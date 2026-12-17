@@ -846,26 +846,26 @@ fn dispatch_of<'a, N: Native>(
         .collect();
     let fill = |block: u64, bytes: &mut [u8]| bytes.fill(block as u8);
     let written = dispatch_writes(table, arena, READS..READS + writes, fill);
-    tokens.extend(written.into_iter().map(Result::unwrap));
+    tokens.extend(written.map(Result::unwrap));
     tokens
 }
 
 /// Submits one write of [`SPAN`] bytes at each block of `blocks`, in order, each after `fill` wrote its bytes from
-/// the block's number, and returns each write's token or the table's refusal of it.
+/// the block's number, and yields each write's token or the table's refusal of it. A write is submitted as its
+/// result is taken, so a caller that stops at a refusal submits no write behind it.
 fn dispatch_writes<'a, D: Disk>(
     table: &mut CommandTable<'a, D>,
     arena: &'a BufferArena<TestPlatform>,
     blocks: impl IntoIterator<Item = u64>,
     mut fill: impl FnMut(u64, &mut [u8]),
-) -> Vec<Result<CommandToken, Refusal>> {
+) -> impl Iterator<Item = Result<CommandToken, Refusal>> {
     let range = |block: u64| DeviceRange::new(block * u64::from(SPAN), SPAN).unwrap();
-    let write = |block: u64| {
+    blocks.into_iter().map(move |block| {
         let mut buffer = arena.acquire(PoolKind::ReceiveWrite).unwrap();
         fill(block, &mut buffer.bytes_mut()[..SPAN as usize]);
         let sent = table.submit_write(buffer, range(block));
         sent.map_err(|rejected| rejected.refusal)
-    };
-    blocks.into_iter().map(write).collect()
+    })
 }
 
 /// One pick, whose completion poll rings the submission doorbell, so the

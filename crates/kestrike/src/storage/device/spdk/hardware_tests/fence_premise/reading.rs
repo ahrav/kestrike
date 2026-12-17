@@ -64,11 +64,14 @@ impl Trial {
         }
     }
 
-    /// The trial's word. A landing stands whatever failed behind it, and a failure is a faulted step.
+    /// The trial's word. A landing stands whatever failed behind it. A failure is a faulted step, or a writer the
+    /// fence never met: a writer's trial counts by the meeting its record holds, and none reads `counted` without
+    /// one.
     pub(super) fn word(&self) -> Word {
         let writes = self.writes.as_ref();
         let landed = writes.is_some_and(|writes| writes.served_behind().is_some());
-        let failed = self.fault.is_some();
+        let unmet = writes.is_some_and(|writes| writes.met.is_none());
+        let failed = self.fault.is_some() || unmet;
         let apart = writes
             .and_then(|writes| writes.met)
             .is_some_and(|met| met.in_flight == 0 || !met.ready);
@@ -84,15 +87,17 @@ impl Trial {
     pub(super) fn json(&self) -> Value {
         let note = |(at, note): &(u64, String)| json!([at, note]);
         let report = |(step, at, table): &(&'static str, u64, Table)| table.json(step, *at);
-        json!({
+        let mut line = json!({
             "trial": self.number,
             "word": self.word().name(),
             "region": self.region,
             "fault": self.fault,
             "notes": self.notes.iter().map(note).collect::<Vec<_>>(),
             "reports": self.reports.iter().map(report).collect::<Vec<_>>(),
-            "writes": self.writes.as_ref().map(Writer::json),
-        })
+        });
+        // The writer's rows move into the line: as a member of `json!` they would be built once more.
+        line["writes"] = self.writes.as_ref().map_or(Value::Null, Writer::json);
+        line
     }
 
     /// The side's counts of the trial's `TRIAL` line.

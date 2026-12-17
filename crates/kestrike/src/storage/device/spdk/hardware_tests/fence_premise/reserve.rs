@@ -3,10 +3,10 @@
 
 use serde_json::{Value, json};
 
+use super::super::cell::tools::hex;
 use super::pace::Pace;
 use crate::failover::bounds::Bounds;
 use crate::failover::evidence::{Holding, Pair, Registrant, Report, ReservationType};
-use crate::failover::report::tests::hex;
 use crate::storage::{
     Classification, CommandTable, CommandToken, DeviceStatus, Disk, Fenced, ReportError,
     ReservationCommand, ReservationLimits, Terminal, parse_extended_report,
@@ -14,6 +14,13 @@ use crate::storage::{
 
 /// The nanoseconds one command may take, and the collection of a fenced writer's terminals.
 pub(super) const STEP: u64 = 30_000_000_000;
+
+/// A pair as every line of a record names it: its key as sixteen hex digits behind `0x`, and its host identifier
+/// in hex.
+pub(super) fn named(pair: Pair) -> (String, String) {
+    let key = format!("{:#018x}", pair.key.encode());
+    (key, hex(&pair.exhid.bytes()))
+}
 
 /// One extended Report: its bytes as the device wrote them, with the generation in bytes 0 to 3 and the
 /// persist-through-power-loss state in byte 9, and the registrants they list.
@@ -79,12 +86,8 @@ impl Table {
     /// persist-through-power-loss state, each registrant, and the bytes whole.
     pub(super) fn json(&self, step: &str, at: u64) -> Value {
         let row = |row: &Registrant| {
-            json!({
-                "cntlid": row.cntlid,
-                "key": format!("{:#018x}", row.pair.key.encode()),
-                "host": hex(&row.pair.exhid.bytes()),
-                "holder": row.holder,
-            })
+            let (key, host) = named(row.pair);
+            json!({"cntlid": row.cntlid, "key": key, "host": host, "holder": row.holder})
         };
         json!({
             "step": step,
@@ -143,32 +146,54 @@ impl<'p> Steps<'p> {
     }
 
     /// Submits `command` and polls `table` until its terminal, and returns its token and the status it ended
-    /// with. The table holds no other command while a step runs.
+    /// with.
     ///
     /// # Errors
     ///
-    /// The step in words: a refused submit, a terminal of another command or of a proven stop, or no terminal
-    /// within [`STEP`], which closes the table's admission with the command outstanding.
+    /// The errors of [`ended`](Self::ended).
     pub(super) fn run<D: Disk>(
         &mut self,
         table: &mut CommandTable<'_, D>,
         command: ReservationCommand,
     ) -> Result<(CommandToken, DeviceStatus), String> {
+        let ended = self.ended(table, command);
+        ended.map(|(token, status, _)| (token, status))
+    }
+
+    /// [`run`](Self::run), with the refusal of the driver's own check of a Report's bytes where it refused them.
+    /// A step runs on a table that holds no other command, so every terminal a step's polls return is its own.
+    ///
+    /// # Errors
+    ///
+    /// The step in words: a table that holds another command, with nothing submitted; a refused submit; a
+    /// terminal of another command or of a proven stop; or no terminal within [`STEP`], which closes the table's
+    /// admission with the command outstanding.
+    fn ended<D: Disk>(
+        &mut self,
+        table: &mut CommandTable<'_, D>,
+        command: ReservationCommand,
+    ) -> Result<(CommandToken, DeviceStatus, Option<ReportError>), String> {
+        let held = table.report();
+        if held.pending != 0 || held.abandoned != 0 {
+            return Err(format!(
+                "{command:?} met a table that holds another command"
+            ));
+        }
         let ordinal = self.ordinal;
         self.ordinal += 1;
         let token = table
             .submit_reservation(command, ordinal)
             .map_err(|refusal| format!("{command:?} was refused: {refusal:?}"))?;
         let start = self.pace.now();
-        let mut out = Vec::with_capacity(usize::from(table.report().depth));
+        let mut out = Vec::with_capacity(usize::from(held.depth));
         loop {
             table.poll(&mut out);
             match out.pop() {
                 Some(Terminal::Reservation {
                     token: ended,
                     status: Some(status),
-                    ..
-                }) if ended == token => return Ok((token, status)),
+                    report_error,
+                }) if ended == token => return Ok((token, status, report_error)),
                 Some(other) => return Err(format!("{command:?} met {other:?}")),
                 None if self.pace.now() - start > STEP => {
                     table.close();
@@ -179,27 +204,31 @@ impl<'p> Steps<'p> {
         }
     }
 
-    /// Takes a Report and returns the table it shows.
+    /// Takes a Report and returns the table it shows. Only bytes the driver's own check passed make a table: a
+    /// Report that check refused, one with the own host identifier on two rows or under another key among them,
+    /// names no table a reservation command may follow, and its bytes go into the error whole.
     ///
     /// # Errors
     ///
-    /// The failed step in words: the errors of [`run`](Self::run), a status other than success, or bytes that
-    /// refuse their parse.
+    /// The failed step in words: the errors of [`ended`](Self::ended), a status other than success, bytes the
+    /// driver's check refused, or bytes that refuse their parse, each of the last two with the bytes in hex.
     pub(super) fn report<D: Disk>(
         &mut self,
         table: &mut CommandTable<'_, D>,
     ) -> Result<Table, String> {
         let command = ReservationCommand::Report { not_before: 0 };
-        let (token, status) = self.run(table, command)?;
+        let (token, status, refused) = self.ended(table, command)?;
         if status.classify(command.len(self.limits)) != Classification::Success {
             return Err(format!("the Report ended {status:?}"));
         }
-        let bytes = table
-            .reservation_report(token)
-            .or_else(|| table.refused_report(token))
-            .ok_or("the Report left no bytes")?;
+        let Some(bytes) = table.reservation_report(token) else {
+            let bytes = table.refused_report(token);
+            let bytes = bytes.ok_or("the Report left no bytes")?;
+            let refused = format!("the driver's check refused the Report, {refused:?}");
+            return Err(format!("{refused}: {}", hex(bytes)));
+        };
         Table::parse(bytes, self.limits, self.own)
-            .map_err(|refusal| format!("the Report refused its parse: {refusal:?}"))
+            .map_err(|refusal| format!("the Report refused its parse, {refusal:?}: {}", hex(bytes)))
     }
 
     /// Runs a Register, an Acquire or a preempt to its end.

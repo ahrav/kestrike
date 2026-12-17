@@ -19,7 +19,8 @@ pub(super) trait Pace {
     }
 }
 
-/// The wall clock of a side on hardware, from the instant it holds.
+/// The clock of a side on hardware: the host's monotonic clock, in real elapsed time from the instant it holds.
+/// It is not the realtime clock a record's header and end line hold beside it.
 pub(super) struct Wall(pub(super) Instant);
 
 impl Wall {
@@ -36,5 +37,10 @@ impl Pace for Wall {
 
     fn turn(&self) {
         std::thread::sleep(Duration::from_micros(10));
+    }
+
+    /// One sleep for the time that is left: a wait between two trials looks at no device.
+    fn until(&self, at: u64) {
+        std::thread::sleep(Duration::from_nanos(at.saturating_sub(self.now())));
     }
 }
