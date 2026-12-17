@@ -13,7 +13,8 @@
 //! The text is the reader's. A root holds each included sibling that the reader splices in the
 //! place of its `include!` call, with no mark of where the file starts or ends: an attribute on
 //! the call reads as one of the file's first function where no other code stands between them,
-//! the file's own interpreter line stands as a line of the root and at no file's head, and a
+//! the file's own interpreter line stands as a line of the root and at no file's head, so an
+//! attribute spelled on it is read and a comment it opens runs on, and a
 //! line comment that ends the file with no line feed runs on
 //! through the rest of the call's line. A carriage return with no line feed behind it, of a root
 //! or a module file, stands in the text as a line feed, where the compiler ends no line comment
@@ -21,7 +22,8 @@
 //! `no_rust_source_of_the_workspace_s_crates_holds_a_lone_carriage_return`, which fails where a
 //! Rust source below `crates` holds such a byte. The case also fails where a `#[path]` attribute
 //! of such a source names another file than a `.rs` file below `crates` or spells its path with
-//! a backslash, which the compiler can decode and the reader takes as written, and where a link
+//! a backslash, which the compiler can decode and the reader takes as written, where a Rust
+//! source other than the root of a crate opens with an interpreter line, and where a link
 //! to a directory stands there, so a root or a module file that those sources name is a source
 //! the case reads. Two kinds of module file stay outside it: one that a `#[path]` attribute of
 //! an included sibling of another extension names, and one below an inline module whose own
@@ -83,7 +85,10 @@ static SHAPE: LazyLock<Regex> = LazyLock::new(|| {
 /// discards the interpreter line of a file's head ahead of its lexer, where the reader's mask
 /// reads the line, so a comment or a literal that the line opens runs on through the lines
 /// below in that mask alone. Behind such a line the read masks the text again and blanks the
-/// line, which then holds no attribute and ends the run. It gives what the one
+/// line, which then holds no attribute and ends the run. The interpreter line of an included
+/// file stands at no file's head in its root, so the read takes it for a line of the root; the
+/// case of the workspace's sources fails where a Rust source that is no root of a crate opens
+/// with one. It gives what the one
 /// outer attribute that names `should_panic` says, [`ExpectedPanic::NoText`] where none names
 /// it, and [`ExpectedPanic::Unreadable`] where two name it or an inner attribute does.
 pub(super) fn expected_panic(source: &str, code: &str, item: Range<usize>) -> ExpectedPanic {

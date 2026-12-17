@@ -12,6 +12,7 @@ use super::declarations::PATH;
 use super::{ExpectedPanic, Reader};
 use crate::paths::tests::Scratch;
 use crate::rust_text;
+use crate::rust_tokens::shebang_end;
 
 /// A checkout that holds each of `files`, a path of plain names below `crates` and its text.
 ///
@@ -570,7 +571,9 @@ fn stays_below(depth: usize, path: &str) -> bool {
 /// the read of an expected panic text rests on the absence of, in the lines' order: a source
 /// that holds a carriage return with no line feed behind it, with the offset of the first; a
 /// `#[path]` attribute that names no `.rs` file below `directory`, through which a source
-/// outside this scan would come under the reader; and a link to a directory, which the scan
+/// outside this scan would come under the reader; a source other than the root of a crate that
+/// opens with an interpreter line, which stands at no file's head where a root includes the
+/// source; and a link to a directory, which the scan
 /// does not enter. Each line opens with the path below `directory`. A link to a file is read.
 fn unread_sources(directory: &Path) -> (usize, Vec<String>) {
     let mut pending = vec![directory.to_owned()];
@@ -593,7 +596,14 @@ fn unread_sources(directory: &Path) -> (usize, Vec<String>) {
                     held.push(format!("{shown}: byte {offset}"));
                 }
                 let depth = below.components().count() - 1;
-                for named in path_overrides(&String::from_utf8_lossy(&bytes)) {
+                let text = String::from_utf8_lossy(&bytes);
+                let root = depth == 2
+                    && below.parent().is_some_and(|source| source.ends_with("src"))
+                    && (below.ends_with("lib.rs") || below.ends_with("main.rs"));
+                if !root && text[..shebang_end(&text)].contains('#') {
+                    held.push(format!("{shown}: an interpreter line"));
+                }
+                for named in path_overrides(&text) {
                     if !stays_below(depth, named) {
                         held.push(format!("{shown}: #[path = {named:?}]"));
                     }
@@ -610,9 +620,13 @@ fn unread_sources(directory: &Path) -> (usize, Vec<String>) {
 /// comment at such a byte, so behind one the two would part: the reader's text would show the
 /// comment's tail as code, a `should_panic` spelled there as an attribute, and a comment between
 /// an attribute and its `fn` as the end of the run. The read rests on what this case holds: no
-/// Rust source below `crates` of this checkout holds such a byte, and every root and every
-/// module file of the workspace's crates is such a source, since no `#[path]` attribute that
-/// the reader follows names another file and no link to a directory stands there.
+/// Rust source below `crates` of this checkout holds such a byte, and a root or a module file
+/// that those sources name is such a source, since no `#[path]` attribute of theirs names
+/// another file and no link to a directory stands there. The read also takes the interpreter
+/// line of an included file for a line of its root, so the case holds that no Rust source there
+/// but the root of a crate opens with one. A module file that a `#[path]` attribute of an
+/// included sibling of another extension names, and one below an inline module whose own
+/// `#[path]` names a directory, stay outside the case.
 #[test]
 fn no_rust_source_of_the_workspace_s_crates_holds_a_lone_carriage_return() {
     let crates = super::recorded_tests::checkout().join("crates");
@@ -627,7 +641,9 @@ fn no_rust_source_of_the_workspace_s_crates_holds_a_lone_carriage_return() {
 /// not read. A `#[path]` attribute is named where its path climbs out of the scanned directory,
 /// starts at the root or names no file of the extension `rs`, which a file named `.rs` alone is
 /// not, and where it holds an escape; one that names a `.rs` file of another crate below
-/// the directory is not, and neither is one spelled in a comment or in a string. A link to a
+/// the directory is not, and neither is one spelled in a comment or in a string. A source that
+/// opens with an interpreter line is named where it is no root of a crate; an inner attribute at
+/// a file's head is no such line. A link to a
 /// directory is named and not entered, and a link to a file is read as the file.
 #[test]
 fn a_source_the_read_rests_on_the_absence_of_is_named_with_its_file() {
@@ -645,6 +661,9 @@ fn a_source_the_read_rests_on_the_absence_of_is_named_with_its_file() {
                      const QUOTED: &str = r#\"#[path = \"../../../quoted.rs\"]\"#;\n";
     for (name, text) in [
         ("lib.rs", commented),
+        ("main.rs", "#!/usr/bin/env tool\nfn main() {}\n"),
+        ("tool.rs", "#!/usr/bin/env tool\nfn t() {}\n"),
+        ("inner.rs", "#![allow(unused)]\nfn t() {}\n"),
         ("paired.rs", "// a note\r\nfn t() {}\r\n"),
         ("last.rs", "fn t() {}\r"),
         ("notes.txt", "a note\r"),
@@ -663,10 +682,11 @@ fn a_source_the_read_rests_on_the_absence_of_is_named_with_its_file() {
         "k/src/overrides.rs: #[path = \"/rooted.rs\"]",
         "k/src/overrides.rs: #[path = \"c\\\\x61ses.rs\"]",
         "k/src/overrides.rs: #[path = \"notes.txt\"]",
+        "k/src/tool.rs: an interpreter line",
         "linked: a link to a directory",
     ];
     assert_eq!(
         unread_sources(&top.0),
-        (5, held.map(str::to_owned).to_vec())
+        (8, held.map(str::to_owned).to_vec())
     );
 }
