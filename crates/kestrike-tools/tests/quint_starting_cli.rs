@@ -9,12 +9,13 @@
 use std::fs;
 use std::os::unix::process::CommandExt;
 use std::process::Stdio;
+use std::time::Duration;
 
 use kestrike_tools::json::{self, Object, Value};
 use kestrike_tools::python::hexdigest;
 
 use crate::quint_check::{Outcome, ended, scratch, tool, tree};
-use crate::restart::waitable;
+use crate::restart::{bounded, waitable};
 
 /// The Quint stand-in that ends each command at once with an empty log, after it writes its arguments to
 /// `argv` beside itself.
@@ -177,4 +178,188 @@ fn the_family_s_mutant_checks_one_changed_line_of_the_model_under_its_invariant_
     let invariant = words.iter().position(|word| *word == "--invariant");
     assert_eq!(invariant.and_then(|at| words.get(at + 1)), Some(&"safety"));
     assert_eq!(safety.files["out/starting-safety/starting.qnt"], tracked);
+}
+
+/// `CASES` records each case's expected outcome in the family's declaration order. An `unreached`
+/// violation confirms that a witness is reachable. A `runWitness` violation in a `-reached` case
+/// confirms that the directed run reaches its end.
+const CASES: [(&str, &str); 33] = [
+    ("starting-typecheck", "ok"),
+    ("starting-safety", "ok safety"),
+    ("starting-reach-witnessFirstStart", "violation unreached"),
+    ("starting-reach-witnessZeroTick", "violation unreached"),
+    ("starting-reach-witnessWake", "violation unreached"),
+    ("starting-reach-witnessTickKeeps", "violation unreached"),
+    ("starting-reach-witnessAnnounced", "violation unreached"),
+    ("starting-reach-witnessServed", "violation unreached"),
+    ("starting-reach-witnessTaken", "violation unreached"),
+    ("starting-reach-witnessKilled", "violation unreached"),
+    ("starting-reach-witnessLeftPublished", "violation unreached"),
+    (
+        "starting-reach-witnessLeftUnpublished",
+        "violation unreached",
+    ),
+    ("starting-reach-witnessAccepted", "violation unreached"),
+    ("starting-reach-witnessRetried", "violation unreached"),
+    ("starting-reach-witnessAbandoned", "violation unreached"),
+    (
+        "starting-reach-witnessRestartBehindKill",
+        "violation unreached",
+    ),
+    (
+        "starting-reach-witnessStartingBehindHandOver",
+        "violation unreached",
+    ),
+    (
+        "starting-reach-witnessUntakenReplaced",
+        "violation unreached",
+    ),
+    ("starting-reach-witnessForwarded", "violation unreached"),
+    ("starting-reach-witnessStopKeeps", "violation unreached"),
+    ("starting-reach-witnessStoppedAtOnce", "violation unreached"),
+    (
+        "starting-reach-witnessStoppedBehindKill",
+        "violation unreached",
+    ),
+    (
+        "starting-reach-witnessStoppedBehindLeave",
+        "violation unreached",
+    ),
+    ("starting-run-kill-restart", "ok runSafety"),
+    ("starting-run-kill-restart-reached", "violation runWitness"),
+    ("starting-run-hand-over-then-start", "ok runSafety"),
+    (
+        "starting-run-hand-over-then-start-reached",
+        "violation runWitness",
+    ),
+    ("starting-run-abandoned-hand-over", "ok runSafety"),
+    (
+        "starting-run-abandoned-hand-over-reached",
+        "violation runWitness",
+    ),
+    (
+        "starting-mutant-hand-over-after-start",
+        "violation finalNeverReplacesSuccessor",
+    ),
+    (
+        "starting-mutant-final-status-taken-late",
+        "violation takenInOrder",
+    ),
+    (
+        "starting-mutant-start-over-a-running-incarnation",
+        "violation oneAtATime",
+    ),
+    (
+        "starting-mutant-serve-before-starting",
+        "violation startingFirst",
+    ),
+];
+
+fn listing(operands: &[&str]) -> (Option<i32>, String, String) {
+    let mut command = tool(&tree());
+    command.arg("cases").args(operands).stdin(Stdio::null());
+    let ended = bounded(command, Duration::from_secs(300));
+    let text = |bytes: Vec<u8>| String::from_utf8(bytes).expect("the tool writes UTF-8");
+    (ended.status.code(), text(ended.stdout), text(ended.stderr))
+}
+
+fn declared(case: &Object) -> String {
+    let word = |key: &str| match member(case, key) {
+        Value::String(text) => text.to_string(),
+        other => panic!("{key} is a text: {other:?}"),
+    };
+    if word("command") == "tlc" {
+        format!("{} {}", word("expected"), word("invariant"))
+    } else {
+        word("expected")
+    }
+}
+
+/// The built tool lists the 33 cases of [`CASES`] in order, each with its outcome, and the registry pins
+/// that outcome. The registry's `starting-` names match the names in [`CASES`]. The registry pins state
+/// counts for the four passing model checks. In the full listing, the family and the `starting-` prefix
+/// select the same 33 cases.
+#[test]
+fn the_tool_lists_each_case_of_the_family_with_the_outcome_its_design_and_the_registry_give() {
+    let pairs: Vec<&str> = (CASES.iter())
+        .flat_map(|(name, _)| ["--case", *name])
+        .collect();
+    let (code, out, err) = listing(&pairs);
+    assert_eq!((code, err.as_str()), (Some(0), ""));
+    let Ok(Value::Array(listed)) = json::parse_unique(&out) else {
+        panic!("the listing is an array");
+    };
+    let registry = fs::read_to_string(tree().join("verification/quint/expected.json"))
+        .expect("the registry reads");
+    let Ok(Value::Object(registry)) = json::parse_unique(&registry) else {
+        panic!("the registry is an object");
+    };
+    let Value::Object(pins) = member(&registry, "cases") else {
+        panic!("the registry holds its cases");
+    };
+    assert_eq!(listed.len(), CASES.len());
+    for (case, (name, outcome)) in listed.iter().zip(CASES) {
+        let Value::Object(case) = case else {
+            panic!("a listed case is an object");
+        };
+        assert_eq!(json::text(member(case, "name")), format!("\"{name}\""));
+        assert_eq!(
+            json::text(member(case, "family")),
+            r#""starting""#,
+            "{name}"
+        );
+        assert_eq!(declared(case), outcome, "{name}");
+        let Value::Object(pin) = member(pins, name) else {
+            panic!("the registry pins {name}");
+        };
+        let pinned = format!("\"{outcome}\"");
+        assert_eq!(json::text(member(pin, "outcome")), pinned, "{name}");
+        let counted = outcome.starts_with("ok ");
+        assert_eq!(pin.get("distinct").is_some(), counted, "{name}");
+        assert_eq!(pin.len(), 1 + usize::from(counted), "{name}");
+    }
+    let prefixed = |name: &&str| name.starts_with("starting-");
+    let named: Vec<&str> = CASES.iter().map(|(name, _)| *name).collect();
+    let pinned: Vec<&str> = pins.iter().filter_map(|(name, _)| name.to_str()).collect();
+    let mut sorted = named.clone();
+    sorted.sort_unstable();
+    assert_eq!(
+        pinned.into_iter().filter(prefixed).collect::<Vec<_>>(),
+        sorted
+    );
+    let Value::Array(tests) = member(&registry, "tests") else {
+        panic!("the registry holds its tests");
+    };
+    let tests = tests.iter().filter_map(|name| match name {
+        Value::String(name) => name.to_str(),
+        _ => None,
+    });
+    assert_eq!(tests.filter(prefixed).collect::<Vec<_>>(), named);
+
+    let (code, out, err) = listing(&["--fields"]);
+    assert_eq!((code, err.as_str()), (Some(0), ""));
+    let Ok(Value::Array(fields)) = json::parse_unique(&out) else {
+        panic!("the fields are an array");
+    };
+    let own: Vec<String> = (fields.iter())
+        .filter_map(|case| match case {
+            Value::Object(case) => Some(case),
+            _ => None,
+        })
+        .filter(|case| {
+            let name = json::text(member(case, "name"));
+            let family = json::text(member(case, "family"));
+            name.starts_with("\"starting-") || family == r#""starting""#
+        })
+        .map(|case| json::text(member(case, "name")))
+        .collect();
+    let quoted: Vec<String> = named.iter().map(|name| format!("\"{name}\"")).collect();
+    assert_eq!(own, quoted);
+
+    let (code, out, err) = listing(&["--case", "starting-typecheck", "--case", "starting-absent"]);
+    assert_eq!((code, out.as_str()), (Some(2), ""));
+    assert_eq!(
+        err,
+        "quint-check: error: unknown cases: ['starting-absent']\n"
+    );
 }
