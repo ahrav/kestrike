@@ -231,6 +231,10 @@ pub(super) struct File {
     /// pathless declaration of such a label leaves its file a possible live
     /// route.
     pub(super) possible_modules: BTreeSet<String>,
+    /// `item_macros` maps each inline module path that holds a module-level
+    /// item macro to one such macro's path. The macro's expansion can
+    /// declare a pathless module there.
+    pub(super) item_macros: BTreeMap<String, String>,
     /// The scan treats matching library macro names as potentially
     /// shadowed.
     pub(super) macros: BTreeSet<String>,

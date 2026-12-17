@@ -5051,6 +5051,54 @@ fn a_dead_route_contributes_no_owner_and_drops_its_children() {
     }
 }
 
+#[test]
+fn an_item_macro_beside_a_dead_module_fails_the_scan() {
+    let hidden = (
+        "hidden.rs",
+        "pub fn raise() { Failure::Violation(0, \"hidden\"); }",
+    );
+    let macros = (
+        "macros.rs",
+        "#[macro_export] macro_rules! declare { () => { mod hidden; }; }",
+    );
+    for (root, refused) in [
+        (
+            "#[macro_use] mod macros;\ndeclare!();\n#[cfg(any())] mod hidden;",
+            Some("declare"),
+        ),
+        (
+            "mod macros;\ncrate::declare!();\n#[cfg(any())] mod hidden;",
+            Some("crate::declare"),
+        ),
+        (
+            "#[cfg(any())] mod hidden;\nouter::declare! {}",
+            Some("outer::declare"),
+        ),
+        (
+            "#[macro_use] mod macros;\nmod inner { declare!(); }\n#[cfg(any())] mod hidden;",
+            None,
+        ),
+        (
+            "#[macro_use] mod macros;\n#[cfg(any())] declare!();\n#[cfg(any())] mod hidden;",
+            None,
+        ),
+    ] {
+        let report = ast_fixture(&[("lib.rs", root), macros, hidden], false).scan();
+        match refused {
+            Some(name) => assert_ast_refusal(
+                &report,
+                &format!("opaque {name} can hide a module declaration"),
+            ),
+            None => assert_ast_rules(report, &[]),
+        }
+    }
+    // The expansion can write the inline module that holds the declaration.
+    let nested = ("outer/hidden.rs", hidden.1);
+    let root = "declare!();\n#[cfg(any())] mod outer { mod hidden; }";
+    let report = ast_fixture(&[("lib.rs", root), nested], false).scan();
+    assert_ast_refusal(&report, "opaque declare can hide a module declaration");
+}
+
 /// A block's glob import adds names beside the module's and outer globs:
 /// each enclosing glob stays in the read, a block glob's module ties the
 /// module's own constant, and a named import beside a block glob fails
@@ -5174,6 +5222,30 @@ fn a_diverging_macro_is_the_library_macro_alone() {
     let library =
         format!("{helper}\npub fn run() {{ send(::core::panic!()); send(unreachable!()); }}");
     assert_ast_rules(ast_scan(&library), &[]);
+}
+
+/// An `extern crate` item renaming a crate to `core` or `std` rebinds that
+/// name for rooted paths, so `::core::panic!()` can name the renamed
+/// crate's macro. The scan fails on the item.
+#[test]
+fn an_extern_crate_renamed_to_a_library_crate_fails_the_scan() {
+    let custom = "#[macro_export] macro_rules! panic { () => { \"uncataloged\" }; }";
+    let sink = "pub fn run() { Failure::Violation(0, ::core::panic!()); }";
+    for (alias, name) in [
+        ("extern crate self as core;", "core"),
+        ("extern crate other as r#std;", "std"),
+    ] {
+        let ending = format!("extern crate renames a crate to {name}");
+        let single = format!("{alias}\n{custom}\n{sink}");
+        assert_ast_refusal(&ast_scan(&single), &ending);
+        let root = format!("{alias}\n{custom}\nmod user;");
+        let report = ast_fixture(&[("lib.rs", &root), ("user.rs", sink)], false).scan();
+        assert_ast_refusal(&report, &ending);
+    }
+    let plain = format!(
+        "extern crate alloc;\nextern crate self as this;\n#[cfg(any())] extern crate self as core;\n{sink}"
+    );
+    assert_ast_rules(ast_scan(&plain), &[]);
 }
 
 /// An inherent impl's item macro writes associated functions of the impl's
@@ -5663,29 +5735,44 @@ fn member_macros_of_macro_input_and_unread_includes_fail_closed() {
         "child.rs",
         "pub fn run() { Failure::Violation(0, \"child\"); }",
     );
-    for (root, ending) in [
-        ("wrap! { include!(\"child.rs\"); }", "unsupported include"),
+    for (root, ending, item_macro) in [
+        (
+            "wrap! { include!(\"child.rs\"); }",
+            "unsupported include",
+            Some("wrap"),
+        ),
         (
             "include!(concat!(\"chi\", \"ld.rs\"));",
             "unsupported include",
+            Some("include"),
         ),
         (
             "pub fn run() { include!(\"child.rs\"); }",
             "unsupported include",
+            None,
         ),
         (
             "cfg_if! { if #[cfg(unix)] { include!(\"child.rs\"); } }",
             "opaque cfg_if can hide an include",
+            Some("cfg_if"),
         ),
-        ("core::include!(\"child.rs\");", "unsupported include"),
+        (
+            "core::include!(\"child.rs\");",
+            "unsupported include",
+            Some("core::include"),
+        ),
         (
             "use ::core::include;\ninclude!(\"child.rs\");",
             "unsupported include",
+            Some("include"),
         ),
     ] {
+        let report = ast_fixture(&[("lib.rs", root), child], false).scan();
+        assert_failure_contains(&report, ending);
         let root = format!("{root}\n#[cfg(any())] mod child;");
         let report = ast_fixture(&[("lib.rs", &root), child], false).scan();
-        assert_ast_refusal(&report, ending);
+        let refusal = item_macro.map(|name| format!("opaque {name} can hide a module declaration"));
+        assert_ast_refusal(&report, refusal.as_deref().unwrap_or(ending));
     }
     let used = (
         "lib.rs",
@@ -6815,12 +6902,13 @@ fn a_renamed_include_fails_the_scan() {
         "child.rs",
         "pub fn raise() { Failure::Violation(0, \"child\"); }",
     );
-    for root in [
-        "use core::include as inc;\ninc!(\"child.rs\");\n#[cfg(any())] mod child;",
-        "use ::std::{include as inc};\ninc!(\"child.rs\");\n#[cfg(any())] mod child;",
-    ] {
-        let report = ast_fixture(&[("lib.rs", root), child], true).scan();
+    for import in ["use core::include as inc;", "use ::std::{include as inc};"] {
+        let root = format!("{import}\ninc!(\"child.rs\");");
+        let report = ast_fixture(&[("lib.rs", &root), child], true).scan();
         assert_failure_contains(&report, "unsupported include");
+        let root = format!("{root}\n#[cfg(any())] mod child;");
+        let report = ast_fixture(&[("lib.rs", &root), child], true).scan();
+        assert_ast_refusal(&report, "opaque inc can hide a module declaration");
     }
 }
 
