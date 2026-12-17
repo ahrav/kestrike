@@ -3229,6 +3229,12 @@ fn a_miss_fails_behind_a_last_binding_fill_and_passes_behind_an_invalidation_or_
     );
     let kept = [(fill, 0, 1, SESSION), (fill, 3, 1, later)];
     assert_eq!(
+        cut(&kept, [1, 1]),
+        (0, 1),
+        "the invalidation in flight stands behind the pattern's one row and ahead of a later session's \
+         row of another key: it binds there, behind the owed fill of its key"
+    );
+    assert_eq!(
         cut_twice(&kept, [1, 1]),
         (1, 0),
         "a fill owed at the first interruption binds behind the second"
