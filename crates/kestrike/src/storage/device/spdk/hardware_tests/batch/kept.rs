@@ -1,0 +1,242 @@
+//! The entries of the state directory that a run removes or replaces, and the walk that keeps an input apart from them.
+//!
+//! An admitted run unlinks entries of the state directory: the record that an earlier run of its run and cycle left, the cell's record and samples, and the soak store's files. [`Kept`] is what one gate of the command reads of that directory through one descriptor: the directory's own device and inode, and those of each entry the directory keeps, with the entries below a directory it keeps. [`Kept::opened`] walks an input's path from the root under held descriptors and hands out the file at its last name, opened for reading, only where no level of the route is such an entry or takes a kept name in the state directory.
+//!
+//! The module owns two rules. A listed entry is judged by its name alone, through [`kept_name`], and its device and inode are taken with no link followed: no entry of the state directory is resolved, whatever it links to, but the names at which the command or a step of the cell removes or replaces an entry, which [`Kept::read`] looks up. And both gates read an input through [`Kept::opened`], so the second gate refuses every route that the first refuses, and an input is known at both by the device and inode of the descriptor it was opened by.
+//!
+//! The walk's loop is this module's, since what it judges at each level is another rule than the cell's walk holds, which refuses every route that enters the state directory. Its two steps are the cell's: `entry` opens one name under a held descriptor with no link followed, and `queued` lays a route's names out.
+
+use std::cell::RefCell;
+use std::collections::HashSet;
+use std::ffi::OsStr;
+use std::fs::{File, Metadata, OpenOptions};
+use std::io;
+use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
+use std::path::Path;
+
+use super::super::cell::commands::{LINKS, within};
+use super::super::cell::measure::owned;
+use super::super::cell::workload::{entry, queued};
+use super::record;
+
+/// The device and inode of a file.
+pub(super) type Identity = (u64, u64);
+
+fn identity(meta: &Metadata) -> Identity {
+    (meta.dev(), meta.ino())
+}
+
+/// The levels of directories that a listing reads below the state directory, 4: a directory at a kept name of the state directory is the first level, and a directory at a fifth refuses the listing. The directories the cell keeps there, the soak stores and the handoff directory, hold files and no tree that deep.
+pub(super) const DEPTH: usize = 4;
+
+/// The most entries one listing reads, 4096: the state directory's own, kept and free, and those below the directories it keeps.
+pub(super) const ENTRIES: usize = 4096;
+
+/// A case's step inside [`Kept::read`], which is handed the name of an entry of the state directory.
+pub(super) type Step = Box<dyn FnMut(&OsStr)>;
+
+thread_local! {
+    /// The step runs behind each entry of the state directory whose device and inode the listing took, with that entry's name, and ahead of the entry's judgement.
+    pub(super) static LISTED: RefCell<Option<Step>> = const { RefCell::new(None) };
+    /// The step runs ahead of the read of the device and inode of each entry of the state directory, with that entry's name.
+    pub(super) static READING: RefCell<Option<Step>> = const { RefCell::new(None) };
+}
+
+/// Runs a case's step of `hook`, where the thread holds one, with `name`.
+fn stepped(hook: &'static std::thread::LocalKey<RefCell<Option<Step>>>, name: &OsStr) {
+    hook.with_borrow_mut(|step| {
+        if let Some(step) = step {
+            step(name);
+        }
+    });
+}
+
+/// Whether the state directory keeps an entry of the name `name`: a name that starts as this module's records do, compared byte for byte, or a name that the cell's `owned` rule reserves with the tree below it. The predicate reads the name and no file.
+fn kept_name(name: &OsStr) -> bool {
+    let starts = name
+        .as_encoded_bytes()
+        .starts_with(record::PREFIX.as_bytes());
+    starts || owned(Path::new(""), Path::new(name))
+}
+
+/// A path descriptor of the directory at `path`. A symbolic link at the last name is followed.
+pub(super) fn directory(path: &Path) -> io::Result<File> {
+    let flags = libc::O_PATH | libc::O_DIRECTORY;
+    OpenOptions::new().read(true).custom_flags(flags).open(path)
+}
+
+/// Why [`Kept::read`] gives no listing of a state directory. Its text names the bound that the directory passes, for the command's refusal of the state directory.
+#[derive(Debug, PartialEq, Eq)]
+pub(super) enum Unlisted {
+    /// The directory holds more than [`ENTRIES`] entries, its own and those below the directories it keeps.
+    Entries,
+    /// A directory at a kept name holds a tree deeper than [`DEPTH`] levels of directories.
+    Depth,
+    /// The directory, an entry of it or a lookup in it gave an error of this kind. A kept directory that another directory replaced between its listing and its open gives `InvalidData`.
+    Unread(io::ErrorKind),
+}
+
+impl From<io::Error> for Unlisted {
+    fn from(error: io::Error) -> Self {
+        Self::Unread(error.kind())
+    }
+}
+
+impl std::fmt::Display for Unlisted {
+    fn fmt(&self, out: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Entries => write!(
+                out,
+                "it holds more than {ENTRIES} entries, its own and those below the directories it keeps"
+            ),
+            Self::Depth => write!(
+                out,
+                "a directory it keeps holds more than {DEPTH} levels of directories"
+            ),
+            Self::Unread(kind) => write!(out, "it cannot be listed: {kind:?}"),
+        }
+    }
+}
+
+/// What a gate holds of the state directory: the directory's own device and inode, and those of every entry that a route of an input must not pass.
+///
+/// A state directory that is yet to be made gives [`Kept::default`], which holds neither: no entry is listed and no level of a route is that directory, so the first gate then refuses an input by the input's own last name alone. The second gate, behind the admission that makes the directory, is the one that lists it.
+#[derive(Debug, Default)]
+pub(super) struct Kept {
+    own: Option<Identity>,
+    reserved: HashSet<Identity>,
+}
+
+impl Kept {
+    /// `read` lists the state directory that `dir` holds and reserves the device and inode of each entry whose name [`kept_name`] accepts, read with no link followed. Below such an entry that is a directory it reserves every entry, and descends each directory among them, to [`DEPTH`] levels of directories, 4, the entry itself being the first. It reads at most [`ENTRIES`] entries, 4096, in all.
+    ///
+    /// `acted` are the names at which the command, or a step of the cell that it calls, removes or replaces an entry. Each is also looked up in the directory through any link at it, and the file it resolves to is reserved: a directory that folds case resolves such a name to an entry it lists under another spelling, which the comparison of bytes in [`kept_name`] passes.
+    ///
+    /// # Errors
+    ///
+    /// [`Unlisted::Entries`] and [`Unlisted::Depth`] where the listing passes a bound, and [`Unlisted::Unread`] with the kind of the error of the directory's read, of an entry's or of a lookup's. An entry that the directory's read gave and that is gone by the time its device and inode are read is `Unread` with `NotFound` where the listing would reserve it, at a kept name of the state directory or below a directory it keeps: such an entry moved aside inside the listing and put back behind it would stand unreserved. At a free name of the state directory an entry that is gone is no entry, and a name of `acted` that resolves to none adds none.
+    pub(super) fn read(dir: &File, acted: &[String]) -> Result<Self, Unlisted> {
+        let own = identity(&dir.metadata()?);
+        let mut kept = Self {
+            own: Some(own),
+            reserved: HashSet::new(),
+        };
+        let mut left = ENTRIES;
+        kept.listed(dir, 1, &mut left)?;
+        for name in acted {
+            match std::fs::metadata(within(dir).join(name)) {
+                Ok(meta) => {
+                    kept.reserved.insert(identity(&meta));
+                }
+                Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+                Err(error) => return Err(error.into()),
+            }
+        }
+        Ok(kept)
+    }
+
+    /// Reserves the entries of `dir`: of the state directory, at `level` 1, those of a kept name, and of a directory below it every entry. A directory among the reserved entries is the `level`th level of directories below the state directory, and is listed in turn. `left` counts the entries the listing may still read.
+    fn listed(&mut self, dir: &File, level: usize, left: &mut usize) -> Result<(), Unlisted> {
+        for listed in std::fs::read_dir(within(dir))? {
+            let listed = listed?;
+            *left = left.checked_sub(1).ok_or(Unlisted::Entries)?;
+            let name = listed.file_name();
+            if level == 1 {
+                stepped(&READING, &name);
+            }
+            let reserves = level > 1 || kept_name(&name);
+            let meta = match listed.metadata() {
+                Ok(meta) => meta,
+                Err(error) if error.kind() == io::ErrorKind::NotFound && !reserves => continue,
+                Err(error) => return Err(error.into()),
+            };
+            if level == 1 {
+                stepped(&LISTED, &name);
+            }
+            if !reserves {
+                continue;
+            }
+            self.reserved.insert(identity(&meta));
+            if meta.is_dir() {
+                if level > DEPTH {
+                    return Err(Unlisted::Depth);
+                }
+                let below = entry(dir, &name)?;
+                // The directory listed next is the entry whose device and inode were reserved.
+                if identity(&below.metadata()?) != identity(&meta) {
+                    return Err(Unlisted::Unread(io::ErrorKind::InvalidData));
+                }
+                self.listed(&below, level + 1, left)?;
+            }
+        }
+        Ok(())
+    }
+
+    /// `opened` walks the absolute path `path` from the root, one name at a time under held descriptors, and returns the file at its last name, opened for reading without blocking, with the device and inode of that descriptor. A symbolic link on the way is followed, at most `LINKS` of them, an absolute target from the root and a relative one from the link's directory; `..` opens the held directory's parent.
+    ///
+    /// The walk returns `None` for a route that the state directory keeps an entry of. At a level that is the state directory by device and inode, by whatever path, link or mount the walk reached it, the next name is judged by [`kept_name`], and the rest of the route goes on along the walk. And at every level the entry, read with no link followed, is held against the reserved entries: a hard link of a kept file or of a kept link, and a kept directory under another mount.
+    ///
+    /// It returns `None` as well for a path whose last name starts as this module's records do, in whatever directory, for a path that is relative or goes on past its last name, for a last name that is a symbolic link or no regular file, and for a level that is absent or cannot be read.
+    pub(super) fn opened(&self, path: &Path) -> Option<(File, Identity)> {
+        self.walked(path).ok().flatten()
+    }
+
+    fn walked(&self, path: &Path) -> io::Result<Option<(File, Identity)>> {
+        let Some(last) = path.file_name().map(OsStr::as_encoded_bytes) else {
+            return Ok(None);
+        };
+        let whole = path.as_os_str().as_encoded_bytes().ends_with(last);
+        if !path.is_absolute() || !whole || last.starts_with(record::PREFIX.as_bytes()) {
+            return Ok(None);
+        }
+        let root = || directory(Path::new("/"));
+        let mut names = Vec::new();
+        queued(&mut names, path);
+        let (mut at, mut links) = (root()?, 0);
+        while let Some(name) = names.pop() {
+            if name == ".." {
+                at = directory(&within(&at).join(".."))?;
+                continue;
+            }
+            let inside = self.own == Some(identity(&at.metadata()?));
+            if inside && kept_name(&name) {
+                return Ok(None);
+            }
+            let next = entry(&at, &name)?;
+            let meta = next.metadata()?;
+            let found = identity(&meta);
+            if self.reserved.contains(&found) {
+                return Ok(None);
+            }
+            if meta.is_symlink() {
+                links += 1;
+                if names.is_empty() || links > LINKS {
+                    return Ok(None);
+                }
+                let target = std::fs::read_link(within(&at).join(&name))?;
+                // The target is read at the name, so the name is looked up again behind the read and held to the link that was judged.
+                if identity(&entry(&at, &name)?.metadata()?) != found {
+                    return Ok(None);
+                }
+                if target.is_absolute() {
+                    at = root()?;
+                }
+                queued(&mut names, &target);
+            } else if !names.is_empty() {
+                if !meta.is_dir() {
+                    return Ok(None);
+                }
+                at = next;
+            } else if meta.is_file() {
+                let mut read = OpenOptions::new();
+                let read = read.read(true).custom_flags(libc::O_NONBLOCK);
+                let read = read.open(within(&next))?;
+                let read_of = identity(&read.metadata()?);
+                return Ok(Some((read, read_of)));
+            } else {
+                return Ok(None);
+            }
+        }
+        Ok(None)
+    }
+}
