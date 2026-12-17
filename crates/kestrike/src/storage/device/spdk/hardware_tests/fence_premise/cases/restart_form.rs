@@ -18,7 +18,7 @@ use super::super::session::{Side, held, write_until};
 use super::super::stamp::Form;
 use super::super::tap::Taps;
 use super::super::writer::Writer;
-use super::{DEPTH, POLICY, STOP, finish, open, writing};
+use super::{DEPTH, POLICY, STOP, finish, open, say_refused, writing};
 use crate::bind::{Host, OwnerLock};
 use crate::failover::restart::LocalSource;
 use crate::host::fencer::Release;
@@ -125,6 +125,10 @@ fn tapped(side: &Side<'_>, pace: &Wall, trial: &mut Trial, taps: &Taps) {
 
 pub(in super::super) fn restart() {
     let (lock, env) = bound();
+    assert!(
+        connect::file_size_signal_blocked(),
+        "the case blocks the file size signal on its thread"
+    );
     let host = Host::system();
     let local = lock.local();
     let own = local
@@ -169,7 +173,7 @@ pub(in super::super) fn restart() {
         }
         let word = side.record.trial(&trial);
         watched.extend(trial.scans.take().map(|scans| (number, scans)));
-        if word.stops() {
+        if word.stops() || side.record.refused().is_some() {
             break;
         }
     }
@@ -178,6 +182,7 @@ pub(in super::super) fn restart() {
         unsafe { close(&mut side, disk, &arena, &watched) };
     }
     let clean = side.end();
+    let refused = side.record.refused().map(str::to_owned);
     if let Some((disk, registration)) = successor {
         drop(connect::stop(disk, registration, STOP).unwrap());
     }
@@ -192,5 +197,6 @@ pub(in super::super) fn restart() {
         }
         None => {}
     }
+    say_refused(refused);
     finish(env, guard, clean);
 }
