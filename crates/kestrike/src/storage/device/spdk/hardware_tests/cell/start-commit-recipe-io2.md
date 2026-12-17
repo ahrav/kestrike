@@ -161,7 +161,10 @@ echo "measure-io2-$start-$head sha256 $digest codegen-units=1 $(rustc --version)
   its `warm.install_run` reads 1048576.
 - The copy is the executable a measured run of the baseline starts, by the ignored case
   `storage::device::spdk::hardware_tests::io2::measure::measure`. The cases `characterize` and `judged` of
-  the module are in the same executable.
+  the module are in the same executable. A characterization whose `fio-run` the runner did not read as
+  ended with exit 0 leaves the entry `cell-unstopped` in the state directory, under which every command
+  that binds the volume is refused in that boot: a reboot of the host lifts it, or the operator's removal
+  of the entry once `fio-run` and every fio process it started have exited and no process holds the node.
 - The block copies the executable once, to a fresh name in `into` that opens with `.measure-io2.`, and sets
   that staged file's mode to 0755 itself, whatever the caller's mask. It lists the cases, runs the probe
   and takes the digest on the staged file, and publishes it as a hard link under the copy's name. The link

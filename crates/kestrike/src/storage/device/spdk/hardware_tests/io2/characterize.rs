@@ -1,4 +1,4 @@
-//! The ignored case `characterize` of the kind `io2`: the raw volume's figures under the kind's own workload, each printed under the id of the target row it bounds. Under the class `characterization` it starts `measure-judge fio-run` on the volume's kernel node and then `measure-judge fio` with that run's receipt, both through the cell's tools runner from the sealed tools, and prints eight `MEASURE` lines and a `RECORD`. It measures no cache and binds no device: the volume stands on the kernel's driver, and the run holds the state directory's owner lock to its end, so no command of the cell binds the volume while the run lives. The lock does not outlast the run: where the runner ends `fio-run` in an error, the fio it started is not ended with it, and `RECORD` says so.
+//! The ignored case `characterize` of the kind `io2`: the raw volume's figures under the kind's own workload, each printed under the id of the target row it bounds. Under the class `characterization` it starts `measure-judge fio-run` on the volume's kernel node and then `measure-judge fio` with that run's receipt, both through the cell's tools runner from the sealed tools, and prints eight `MEASURE` lines and a `RECORD`. It measures no cache and binds no device: the volume stands on the kernel's driver, and the run holds the state directory's owner lock to its end, so no command of the cell that is given the same state directory binds the volume while the run lives. The lock does not outlast the run, and the runner's kill of the tools program ends no fio. So the run stands under the cell's mark of an unproven stop, the entry `cell-unstopped` of the state directory, from ahead of `fio-run` to an end of `fio-run` that the runner read as exit 0: where that end is not proven the mark stays, the cell's probe refuses under it every command that binds the volume in this boot, and `RECORD` says so.
 
 use std::ffi::{OsStr, OsString};
 use std::io::Write;
@@ -11,8 +11,8 @@ use super::super::cell::binding::{self, Host, OwnerLock};
 use super::super::cell::inputs::{Inputs, Reader, USAGE, Workload};
 use super::super::cell::json;
 use super::super::cell::measure::{
-    Checked, Reads, checked, clock_us, collides, device, fits, inside, queued, regular, settled,
-    shown_attribute, tagged, unrecorded_read,
+    Checked, Reads, Stopped as Custody, checked, clock_us, collides, custody_begun, custody_ended,
+    device, fits, inside, queued, regular, settled, shown_attribute, tagged, unrecorded_read,
 };
 use super::super::cell::owner::FORM;
 use super::super::cell::record::{Binding, Ended, LOAD_SOURCE, membered};
@@ -52,9 +52,25 @@ const RAW_BYTES: usize = 1 << 24;
 
 const LIMIT_NOTE: &str = "the command passed its limit and ended in process with exit 1";
 
-const FIO_LEFT_NOTE: &str = "the runner ended its capture of fio-run in an error: where it ended the tools program, the fio \
-                             that program started can still write the volume; confirm that no fio uses the node ahead \
-                             of the next command";
+/// What both notes on the mark say of it: where it stands, what is refused under it, and what lifts it.
+macro_rules! mark_words {
+    () => {
+        "the entry cell-unstopped stands in the state directory, and under it every command of the kind and of the \
+         cell that binds the volume is refused in this boot, in the cell's words on an unproven stop, though no \
+         driver was stopped; a reboot of the host lifts the mark, or the operator's removal of the entry once \
+         fio-run and every fio process it started have exited and no process holds the node"
+    };
+}
+
+const FIO_LEFT_NOTE: &str = concat!(
+    "the runner ended its capture of fio-run in an error: its kill of the tools program is an attempt and ends \
+     no fio, so fio-run and every fio it started can still write the volume; ",
+    mark_words!()
+);
+
+/// What the mark's lift is handed where the end of `fio-run` is not proven, and what `RECORD` states of a mark that stays.
+const UNPROVEN: &str = "the end of fio-run is unproven";
+const UNSTOPPED_NOTE: &str = concat!("the end of fio-run is unproven: ", mark_words!());
 
 const NOTE: &str = "\
 The shared usage text names the case of kind ebs. This entry characterizes the raw volume of the kind io2: it
@@ -100,12 +116,29 @@ Behind fio-run this entry reads O and R once, through the directory its lock hol
 read: P and Q are those sealed copies. The receipt is held to the digests of W and of P ahead of the judge,
 the judge is handed P and Q, and RECORD states their digests, so the lines are of the bytes the digests
 name. A change of O or R behind that read reaches neither the judge nor RECORD.
-The runner ends a tool at the command's limit, or where it cannot capture the tool's output, by ending the
-tools program alone. The fio that fio-run started is not ended with it and can still write the volume while
-this entry returns and releases its lock: RECORD's fio_left says where that can be, and whoever starts the
-next command first confirms that no fio uses the node. fio_left stays null behind an exit of fio-run other
-than 0, which is the tool's own end: fio-run ends so where it cannot read fio's exit, with its own words on
-its error stream that fio may have written the device.
+Ahead of fio-run this entry writes cell-unstopped in the state directory, the cell's mark of an unproven
+stop, with this boot's id. It removes the mark behind the two commands, still under its lock, only where the
+runner read the exit of fio-run as 0 or where no tool was started. At every other end the mark stays: a
+runner's error or the limit in fio-run, an exit of fio-run other than 0, and an exit the runner could not
+read. The runner ends a tool at the command's limit, or where it cannot capture the tool's output, by a kill
+of the tools program alone. That kill is an attempt and ends no fio: fio-run and every fio it started can
+still write the volume while this entry returns and releases its lock.
+Under the mark every command of the kind and of the cell that binds the volume is refused in this boot, in
+the cell's words on an unproven stop, though no driver was stopped: this entry, the case measure of this
+module, and the cell's measure, start, tenure and release. A reboot of the host lifts the mark, or the
+operator's removal of the entry once fio-run and every fio process it started have exited and no process
+holds the node. This entry is refused with exit 2 where the mark stands with this boot's id at its start,
+and where the file at its name holds no boot's id; a mark of another boot is removed and written anew.
+What the mark does not cover: a command given another state directory for the same volume reads no mark;
+the cell's fill and check do not read it; a pass that empties the state directory removes it; and the runner
+ends one process and no process group. The owner lock likewise excludes the commands given this state
+directory alone: the operator keeps every other state directory, and every other host the volume is
+attached to, off the volume while the run lives.
+RECORD's unstopped states that the mark stands behind the run, and fio_left that the runner ended its
+capture of fio-run in an error. fio_left stays null behind an exit of fio-run other than 0, which is the
+tool's own end: fio-run ends so where it cannot read fio's exit, with its own words on its error stream that
+fio may have written the device; the mark stays there as well. A mark that cannot be removed at a proven end
+is stated under unstopped, and the run ends with exit 1 and no line.
 The run prints eight MEASURE lines, each under the id of the target row its raw line bounds, with
 members.warm_install_run: raw-read-p50 as hit-latency-p50 and hit-latency-p50-capture, raw-read-p99 as
 hit-latency-p99 and hit-latency-p99-capture, raw-write-p99 as fill-latency-p99, raw-read-rate as
@@ -126,11 +159,13 @@ printed ones for each of the two rate lines. The digests and the lines are null 
 and each check this entry makes around their runs held; they stand in a run that the limit ended behind the
 judge or whose raw lines lack a row's counterpart. rates is null in a run that printed no line. measures is
 the count of the lines printed, cut states what ended a run early, limit that the run passed its limit,
-fio_left that the runner ended its capture of fio-run in an error, and exit the run's status. The record is
-printed and not published in the state directory.
+fio_left that the runner ended its capture of fio-run in an error, unstopped that the mark cell-unstopped
+stands behind the run or could not be removed, and exit the run's status. The record is printed and not
+published in the state directory.
 Exit 0 with the eight lines and RECORD; exit 1 with RECORD and no MEASURE line for a run that a tool, a
 check or the limit ended, and where standard output refuses a line; exit 2 with this text for a refused
-variable, class, kind, state or device, and for a caller that is not root in the host's PID namespace.";
+variable, class, kind, state or device, for a mark of an unproven stop that stands at the start, and for a
+caller that is not root in the host's PID namespace.";
 
 fn usage(why: &str) -> i32 {
     said::said(format_args!("characterize: {why}\n{USAGE}\n{NOTE}"));
@@ -358,6 +393,8 @@ pub(super) struct Raw<'r> {
     pub(super) fio_sha256: &'r str,
     /// The device number of the volume's kernel node, as [`node_of`] read it ahead of the run, which the receipt's device is held to.
     pub(super) rdev: u64,
+    /// The host's boot id, as the cell's probe read it, which the run's mark of an unproven stop holds.
+    pub(super) boot: &'r str,
     /// The sealed copy of the workload file's bytes as the input check read them. Both tools are handed its path, so the span `fio-run` writes and the rows the judge reads come from the bytes the input check admitted, whatever stands at the file's name by then, and the run's receipt is held to its digest.
     pub(super) workload: &'r Pinned,
     /// The owner lock of the state directory, which the run holds to its end; `None` in a case that takes none.
@@ -385,16 +422,27 @@ pub(super) struct Collected {
     pub(super) receipt_sha256: String,
 }
 
-/// What ended the two tool runs early. `fio_left` says that the runner ended its capture of `fio-run` in an error: where it ended the tools program, the fio that program started was not ended with it.
+/// What a run that ended early knows of the writer it started, which decides whether the run's mark leaves.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Writer {
+    /// No tool was started, or the runner read the exit of `fio-run` as 0: no writer of this run is left.
+    Ended,
+    /// `fio-run` exited otherwise than 0. That is the tool's own end, and its text names ends at which fio or a job of it can live behind its exit, which this case cannot tell from a refusal that started no fio.
+    Exited,
+    /// The runner ended its capture of `fio-run` in an error: its kill of the tools program is an attempt and ends no fio.
+    Left,
+}
+
+/// What ended the two tool runs early, with what that end knows of the writer.
 pub(super) struct Stopped {
     why: String,
-    pub(super) fio_left: bool,
+    writer: Writer,
 }
 
 impl From<String> for Stopped {
     fn from(why: String) -> Self {
-        let fio_left = false;
-        Self { why, fio_left }
+        let writer = Writer::Ended;
+        Self { why, writer }
     }
 }
 
@@ -405,13 +453,17 @@ impl Raw<'_> {
         [JOB, OUTPUT, RECEIPT].map(|name| format!("{name}.{run}.{cycle}"))
     }
 
-    /// The bytes of the regular file `name` in the directory the run's lock holds, read once with no link followed at the name. A file above [`RAW_BYTES`] is refused, as the judge refuses an output of that length.
-    fn read(&self, name: &str) -> Result<Vec<u8>, String> {
-        let held = match self.sealing {
+    /// The directory the run's lock holds, or the state directory of a case that takes no lock.
+    fn held(&self) -> PathBuf {
+        match self.sealing {
             Some(lock) => binding::held_state(lock),
             None => self.inputs.state.clone(),
-        };
-        let read = state::read_bounded(&held, name, RAW_BYTES);
+        }
+    }
+
+    /// The bytes of the regular file `name` in the directory the run's lock holds, read once with no link followed at the name. A file above [`RAW_BYTES`] is refused, as the judge refuses an output of that length.
+    fn read(&self, name: &str) -> Result<Vec<u8>, String> {
+        let read = state::read_bounded(&self.held(), name, RAW_BYTES);
         match read.map_err(|error| format!("{name}: {:?}", error.kind()))? {
             Some(bytes) if bytes.len() <= RAW_BYTES => Ok(bytes),
             Some(_) => Err(format!("{name}: above {RAW_BYTES} bytes")),
@@ -431,7 +483,7 @@ impl Raw<'_> {
             tools.unchanged((clock, limit_us))
         };
         binding::state_held(self.sealing, &inputs.state)?;
-        // A run whose limit has passed starts no tool, so no fio is left where the runner's own refusal of a late start would read as an ended capture.
+        // A run whose limit has passed starts no tool, so no writer is left where the runner's own refusal of a late start would read as an ended capture.
         if !inside(clock(), limit_us) {
             return Err("the limit passed ahead of fio-run".to_owned().into());
         }
@@ -454,12 +506,20 @@ impl Raw<'_> {
         ];
         let run: Clock<'_> = (&mut *clock, limit_us);
         let ran = tool((inputs, tools), &words, (RUN, MEASURES_BYTES), run);
-        let (code, _) = ran.map_err(|why| Stopped {
-            why,
-            fio_left: true,
+        let (code, _) = ran.map_err(|why| {
+            // The runner reads the clock itself ahead of its start and refuses a late one in these words, with no tool started: that refusal leaves no writer, as the one above leaves none. Every other error of the runner can stand behind a start.
+            let unstarted = why == format!("{RUN}: the limit passed ahead of its start");
+            let writer = match unstarted {
+                true => Writer::Ended,
+                false => Writer::Left,
+            };
+            Stopped { why, writer }
         })?;
         if code != 0 {
-            return Err(format!("measure-judge fio-run exited {code}").into());
+            return Err(Stopped {
+                why: format!("measure-judge fio-run exited {code}"),
+                writer: Writer::Exited,
+            });
         }
         held(&mut *clock)?;
         let mut late = false;
@@ -537,7 +597,41 @@ impl Raw<'_> {
         })
     }
 
-    /// The run's end: the two tool runs, a reading of `clock` behind them, the host's load, and what [`concluded`](Self::concluded) makes of them.
+    /// The run under the cell's mark of an unproven stop: the mark is installed in the directory the lock holds, with the probe's boot id, ahead of the first tool's start, and [`ended`](Self::ended) lifts or keeps it behind the two tool runs. A mark that stands with this boot's id, a file at its name that holds no boot's id, and an entry that another writer put at the name refuse the run by the device's variable, with no tool started and the entry left as it stands.
+    pub(super) fn marked(
+        &self,
+        stated: &Stated<'_>,
+        clock: &mut dyn FnMut() -> Option<u64>,
+    ) -> Result<Ended, String> {
+        custody_begun(&self.held(), self.boot, true)
+            .map_err(|refused| format!("KESTRIKE_CELL_DEVICE: {}", refused.why()))?;
+        Ok(self.ended(stated, clock))
+    }
+
+    /// The mark behind the two tool runs, still under the lock: it leaves where no writer of this run is left, which is where `collected` holds the runs' yield or an end that knows the writer as [`Writer::Ended`], and it stays at every other end. `Ok(None)` is a mark that left, `Ok(Some(_))` what `RECORD` states of a mark that stays, and `Err` a mark that could not be removed at a proven end, which another writer's entry at the name gives.
+    fn lifted(&self, collected: &Result<Collected, Stopped>) -> Result<Option<String>, String> {
+        let proven = match collected {
+            Ok(_) => true,
+            Err(stopped) => stopped.writer == Writer::Ended,
+        };
+        let stop = match proven {
+            true => Custody::Clean,
+            false => Custody::Unproven(UNPROVEN.to_owned()),
+        };
+        match custody_ended(&self.held(), self.boot, true, Ok(((), stop))) {
+            Ok(((), Custody::Clean)) => Ok(None),
+            Ok(((), Custody::Unproven(what))) if what == UNPROVEN => {
+                Ok(Some(UNSTOPPED_NOTE.to_owned()))
+            }
+            Ok(((), Custody::Unproven(what))) => Ok(Some(format!(
+                "{what}: the mark could not be written again, and fio-run or a fio it started can still write the volume"
+            ))),
+            Ok(((), Custody::Unfinished(what))) => Err(what),
+            Err(refused) => Err(refused.why().to_owned()),
+        }
+    }
+
+    /// The run's end: the two tool runs, a reading of `clock` behind them, the mark's lift, the host's load, and what [`concluded`](Self::concluded) makes of them.
     pub(super) fn ended(
         &self,
         stated: &Stated<'_>,
@@ -545,25 +639,31 @@ impl Raw<'_> {
     ) -> Ended {
         let collected = self.collected(clock);
         let late = !inside(clock(), self.limit_us);
-        self.concluded(stated, collected, (late, load()))
+        let mark = self.lifted(&collected);
+        self.concluded(stated, collected, (late, load()), mark)
     }
 
-    /// The run's end from `collected`, what the two tool runs left or what ended them, `late`, whether the reading behind them lies at or past the limit, and `load_end`, the host's load behind them. The run prints the eight lines where both tools ended with exit 0, the judge's lines hold a counterpart of every row, and the run is not late. `RECORD` holds the members of [`record`](Self::record), under `raw` the names of the run's three files, the digests and the judge's lines where the two tool runs and the checks behind them held and null otherwise, and `rates` where the run printed its lines and null otherwise, and `measures`, `cut`, `limit`, `fio_left`, `load_end` and `exit`. A run that prints no line ends with exit 1 and states in `cut` what ended it.
+    /// The run's end from `collected`, what the two tool runs left or what ended them, `late`, whether the reading behind them lies at or past the limit, `load_end`, the host's load behind them, and `mark`, what [`lifted`](Self::lifted) gave. The run prints the eight lines where both tools ended with exit 0, the judge's lines hold a counterpart of every row, the run is not late and its mark left. `RECORD` holds the members of [`record`](Self::record), under `raw` the names of the run's three files, the digests and the judge's lines where the two tool runs and the checks behind them held and null otherwise, and `rates` where the run printed its lines and null otherwise, and `measures`, `cut`, `limit`, `fio_left`, `unstopped`, `load_end` and `exit`. A run that prints no line ends with exit 1 and states in `cut` what ended it.
     pub(super) fn concluded(
         &self,
         stated: &Stated<'_>,
         collected: Result<Collected, Stopped>,
         (late, load_end): (bool, Option<String>),
+        mark: Result<Option<String>, String>,
     ) -> Ended {
         let mut record = self.record(stated);
-        let fio_left = collected.as_ref().is_err_and(|stopped| stopped.fio_left);
-        let converted = match (&collected, late) {
-            (Err(stopped), _) => Err(stopped.why.clone()),
-            (Ok(_), true) => Err("the limit passed behind the judge's run".to_owned()),
-            (Ok(collected), false) => {
+        let fio_left = (collected.as_ref()).is_err_and(|stopped| stopped.writer == Writer::Left);
+        let unremoved = (mark.as_ref().err())
+            .map(|kept| format!("{kept}: the run's mark was not removed at its proven end"));
+        let converted = match (&collected, late, &unremoved) {
+            (Err(stopped), _, _) => Err(stopped.why.clone()),
+            (Ok(_), true, _) => Err("the limit passed behind the judge's run".to_owned()),
+            (Ok(_), false, Some(unremoved)) => Err(unremoved.clone()),
+            (Ok(collected), false, None) => {
                 under_targets(&collected.lines, self.kind, self.sums, self.install_run)
             }
         };
+        let unstopped = unremoved.or(mark.ok().flatten());
         let (measures, rates, cut) = match converted {
             Ok((lines, rates)) => (lines, Some(rates), None),
             Err(why) => (Vec::new(), None, Some(why)),
@@ -583,6 +683,7 @@ impl Raw<'_> {
         record["cut"] = json!(cut.as_deref().map(clipped));
         record["limit"] = json!(late.then_some(LIMIT_NOTE));
         record["fio_left"] = json!(fio_left.then_some(FIO_LEFT_NOTE));
+        record["unstopped"] = json!(unstopped);
         record["load_end"] = json!(load_end);
         let exit = i32::from(cut.is_some());
         record["exit"] = exit.into();
@@ -714,7 +815,7 @@ fn characterized(var: &dyn Fn(&str) -> Option<OsString>) -> i32 {
         Ok(fio) => fio,
         Err(reason) => return usage(&reason),
     };
-    // The guard of this module's runs is taken ahead of the owner lock, as the case `measure` takes it, so a run of either case that lives in the directory refuses this one with no lock taken. The lock is held to the run's end and to the guarded directory: no command of the cell binds the volume while fio runs on its kernel node.
+    // The guard of this module's runs is taken ahead of the owner lock, as the case `measure` takes it, so a run of either case that lives in the directory refuses this one with no lock taken. The lock is held to the run's end and to the guarded directory: no command of the cell that is given this state directory binds the volume while fio runs on its kernel node. A command given another state directory is not held off by it, which the usage text leaves to the operator.
     let guard = match AdmittedDir::at(&inputs.state) {
         Ok(guard) => guard,
         Err(reason) => return usage(&reason),
@@ -759,14 +860,17 @@ fn characterized(var: &dyn Fn(&str) -> Option<OsString>) -> i32 {
         fio: &fio,
         fio_sha256: &fio_sha256,
         rdev,
+        boot: &device.boot,
         workload: &admitted_workload,
         sealing: Some(&lock),
         limit_us: plan.limit_us,
         sums,
         install_run: warm_cycle::install_run(),
     };
-    let ended = raw.ended(&stated, &mut clock_us);
-    printed(&ended, &mut Printed)
+    match raw.marked(&stated, &mut clock_us) {
+        Ok(ended) => printed(&ended, &mut Printed),
+        Err(reason) => usage(&reason),
+    }
 }
 
 /// The characterization of the raw volume on its kernel node; it ends the process with the command's status, since libtest's own failure status is 101.

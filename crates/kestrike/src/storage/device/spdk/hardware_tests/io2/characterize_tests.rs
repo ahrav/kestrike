@@ -14,7 +14,7 @@ use super::super::cell::record::{Binding, Ended};
 use super::super::cell::tools::{Pinned, Tools, sha256_of};
 use super::admission::admitted;
 use super::characterize::{
-    Collected, JOB, OUTPUT, RAW, RAW_BLOCK, RECEIPT, Raw, Stated, Stopped, Sums, class_admitted,
+    Collected, JOB, OUTPUT, RAW, RAW_BLOCK, RECEIPT, Raw, Stated, Sums, class_admitted,
     executable_sha256, fio_of, limit_admitted, node_of, printed, unbound, under_targets,
     volume_admitted,
 };
@@ -55,6 +55,9 @@ fn workload_sha256() -> String {
 
 /// The device number a case states for the volume's kernel node, which the stand-in's receipt names as a block device's.
 const NODE: u64 = 66_305;
+
+/// The entry of the state directory that holds the run's mark of an unproven stop, by the name the cell's probe reads it under.
+const MARK: &str = "cell-unstopped";
 
 /// The tools' golden workload file, whose recorded fio output [`OUTPUT_RECORDED`] is.
 const WORKLOAD_GOLDEN: &str =
@@ -107,7 +110,7 @@ impl StandIn<'_> {
         }
     }
 
-    /// Writes the stand-in at `inputs.top` and a stand-in for fio beside it, and returns fio's path. Each run of the tools adds its words to `words`, a line a run, and the digest of each file it was handed to `handed`, a line a file: as `fio-run` the workload's, and as `fio` the workload's, the output's and the receipt's. As `fio-run` it refuses a name that stands, the receipt's staging name among them and a link that leads nowhere, as the tool does, and otherwise writes a job text, the recorded output and its receipt under the three names it was handed, and exits `statuses.0`. As `fio` it prints `lines` and exits `statuses.1`.
+    /// Writes the stand-in at `inputs.top` and a stand-in for fio beside it, and returns fio's path. Each run of the tools adds its words to `words`, a line a run, and the digest of each file it was handed to `handed`, a line a file: as `fio-run` the workload's, and as `fio` the workload's, the output's and the receipt's. As `fio-run` it first copies the run's mark, as it stands at its start, to `marked`, then refuses a name that stands, the receipt's staging name among them and a link that leads nowhere, as the tool does, and otherwise writes a job text, the recorded output and its receipt under the three names it was handed, and exits `statuses.0`. As `fio` it prints `lines` and exits `statuses.1`.
     fn written(&self, inputs: &Inputs) -> PathBuf {
         let state = &inputs.state;
         std::fs::write(state.join("recorded.json"), OUTPUT_RECORDED).unwrap();
@@ -115,6 +118,7 @@ impl StandIn<'_> {
         let named = |name: &str| quoted(&state.join(name));
         let (words, recorded, judge) = (named("words"), named("recorded.json"), named("judge.out"));
         let handed = named("handed");
+        let (mark, marked) = (named(MARK), named("marked"));
         let receipt = match &self.receipt {
             Some(receipt) => {
                 std::fs::write(state.join("receipt.json"), receipt).unwrap();
@@ -127,7 +131,7 @@ impl StandIn<'_> {
             "#!/bin/sh\necho \"$*\" >> {words}\nword=\"$2\"\nworkload=; job=; output=; receipt=\n\
              while [ $# -gt 1 ]; do\n  case \"$1\" in --workload) workload=\"$2\";; --job) job=\"$2\";; --output) output=\"$2\";; --receipt) receipt=\"$2\";; esac\n  shift\ndone\n\
              digest() {{ sha256sum < \"$1\" | cut -d' ' -f1 >> {handed}; }}\n\
-             case \"$word\" in\n  fio-run)\n    digest \"$workload\"\n    \
+             case \"$word\" in\n  fio-run)\n    cat {mark} > {marked} 2> /dev/null\n    digest \"$workload\"\n    \
              for name in \"$job\" \"$output\" \"$receipt\" \"$receipt.part\"; do {{ [ -e \"$name\" ] || [ -L \"$name\" ]; }} && exit 1; done\n    \
              echo '[prefill]' > \"$job\"; cat {recorded} > \"$output\"; {receipt}\n    exit {run};;\n  \
              fio) digest \"$workload\"; digest \"$output\"; digest \"$receipt\"; cat {judge}; exit {judged};;\n  *) exit 2;;\nesac\n"
@@ -196,6 +200,7 @@ fn raw<'r>(
         fio: fio.0,
         fio_sha256: fio.1,
         rdev: NODE,
+        boot: BOOT,
         workload: &WORKLOAD,
         sealing: None,
         limit_us,
@@ -204,11 +209,13 @@ fn raw<'r>(
     }
 }
 
-/// The run's end over `inputs` with the stand-in `tool`, the real clock and a limit ten minutes ahead.
+/// The run's end over `inputs` with the stand-in `tool`, the real clock and a limit ten minutes ahead, under the run's mark, which the state directory of a new case admits.
 fn ended(inputs: &Inputs, tool: &StandIn<'_>) -> Ended {
     let fio = tool.written(inputs);
     let limit_us = clock_us().unwrap() + 600_000_000;
-    raw(inputs, &tools(), (&fio, &fio_sha256()), limit_us).ended(&stated(), &mut clock_us)
+    let (tools, digest) = (tools(), fio_sha256());
+    let run = raw(inputs, &tools, (&fio, &digest), limit_us);
+    run.marked(&stated(), &mut clock_us).expect("the mark")
 }
 
 /// Each raw figure is printed under the id of the row it bounds, with its own value, low and high and with the member: the five rows of the arm "none" in the order the judge prints that arm's measures, then the three rows of the capture arm with the figures of their twins. The two raw lines that bound no row of the kind are dropped: with the figures of `raw-read-p90` changed, which the recorded output holds equal to those of `raw-read-p99`, the eight lines stand as they stood. A judge that printed no line of a row's counterpart gives no line at all.
@@ -500,11 +507,21 @@ fn a_run_over_a_recorded_fio_output_prints_the_eight_lines_and_its_record() {
         "cut": null,
         "limit": null,
         "fio_left": null,
+        "unstopped": null,
         "exit": 0,
     });
     record["load_end"] = ended.record["load_end"].clone();
     assert!(ended.record.get("load_end").is_some(), "{}", ended.record);
     assert_eq!((ended.exit, &ended.record), (0, &record));
+    let marked = std::fs::read_to_string(state.path().join("marked")).unwrap();
+    assert_eq!(
+        marked, BOOT,
+        "the mark stood with the boot's id when fio-run started"
+    );
+    assert!(
+        !state.path().join(MARK).exists(),
+        "and it left at the proven end"
+    );
 
     let mut out = Vec::new();
     assert_eq!(printed(&ended, &mut out), 0);
@@ -637,6 +654,8 @@ fn a_run_that_a_tool_ends_prints_its_record_and_no_line_with_exit_1() {
             [&json!(1), &json!(0), &Value::Null, &Value::Null],
             "{why}"
         );
+        let unproven = why == "measure-judge fio-run exited 1";
+        assert_eq!(record["unstopped"].is_string(), unproven, "{why}");
         let raw = ["output_sha256", "receipt_sha256", "lines"].map(|member| &record["raw"][member]);
         let collected = why.starts_with("measure-judge printed no line of ");
         assert!(
@@ -654,6 +673,12 @@ fn a_run_that_a_tool_ends_prints_its_record_and_no_line_with_exit_1() {
         let inputs = characterizing(state.path());
         unprinted(&ended(&inputs, &tool), why);
         assert_eq!(words(state.path()).len(), runs, "{why}");
+        let mark = std::fs::read_to_string(state.path().join(MARK)).ok();
+        let kept = (why == "measure-judge fio-run exited 1").then(|| BOOT.to_owned());
+        assert_eq!(
+            mark, kept,
+            "{why}: the mark stays behind an exit of fio-run other than 0 alone"
+        );
     }
 
     let state = Dir::new();
@@ -711,6 +736,7 @@ fn a_run_at_or_past_its_limit_prints_no_line_and_states_the_limit() {
         &stated(),
         Ok(collected()),
         (false, Some("0.40 0.50 0.60".to_owned())),
+        Ok(None),
     );
     assert_eq!(
         (inside.exit, &inside.measures[..]),
@@ -719,7 +745,7 @@ fn a_run_at_or_past_its_limit_prints_no_line_and_states_the_limit() {
     assert_eq!(inside.record["limit"], Value::Null, "the control");
     assert_eq!(inside.record["load_end"], "0.40 0.50 0.60");
     assert!(inside.record["raw"]["rates"].is_object(), "the control");
-    let late = run.concluded(&stated(), Ok(collected()), (true, None));
+    let late = run.concluded(&stated(), Ok(collected()), (true, None), Ok(None));
     assert_eq!((late.exit, late.measures.len()), (1, 0));
     assert_eq!(
         late.record["cut"],
@@ -745,10 +771,12 @@ fn ended_stalled(inputs: &Inputs, (arm, starts): (&str, usize)) -> Ended {
         true => Some(u64::MAX),
         false => clock_us(),
     };
-    raw(inputs, &tools, (&fio, &digest), limit_us).ended(&stated(), &mut clock)
+    raw(inputs, &tools, (&fio, &digest), limit_us)
+        .marked(&stated(), &mut clock)
+        .expect("the mark")
 }
 
-/// Where the runner ends its capture of `fio-run` in an error, here at a limit that passes while the tool still runs, the run ends with exit 1 and `RECORD` states that the fio it started can still write the volume. The runner's error in the judge's run states no fio left running, since `fio-run` ended by itself ahead of it, and neither does an exit of `fio-run` other than 0.
+/// Where the runner ends its capture of `fio-run` in an error, here at a limit that passes while the tool still runs, the run ends with exit 1, the run's mark stays in the state directory with the boot's id, and `RECORD` states both: that the runner's kill ends no fio, and that the mark stands, what is refused under it and what lifts it. The runner's error in the judge's run states no fio left running and leaves no mark, since the runner read the exit of `fio-run` as 0 ahead of it.
 #[test]
 fn a_runner_s_error_in_fio_run_states_that_fio_may_be_left_running() {
     let state = Dir::new();
@@ -761,10 +789,17 @@ fn a_runner_s_error_in_fio_run_states_that_fio_may_be_left_running() {
         cut.starts_with("cell-raw: ") && cut.contains("limit"),
         "{cut}"
     );
-    let left = "the runner ended its capture of fio-run in an error: where it ended the tools program, the fio that program started can still write the volume; confirm that no fio uses the node ahead of the next command";
-    assert_eq!(record["fio_left"], left);
+    let mark = "the entry cell-unstopped stands in the state directory, and under it every command of the kind and of the cell that binds the volume is refused in this boot, in the cell's words on an unproven stop, though no driver was stopped; a reboot of the host lifts the mark, or the operator's removal of the entry once fio-run and every fio process it started have exited and no process holds the node";
+    let left = format!(
+        "the runner ended its capture of fio-run in an error: its kill of the tools program is an attempt and ends no fio, so fio-run and every fio it started can still write the volume; {mark}"
+    );
+    assert_eq!(record["fio_left"], json!(left));
+    let unstopped = format!("the end of fio-run is unproven: {mark}");
+    assert_eq!(record["unstopped"], json!(unstopped));
     assert!(record["limit"].is_string(), "{record}");
     assert_eq!(words(state.path()).len(), 1, "no judge behind it");
+    let kept = std::fs::read_to_string(state.path().join(MARK)).unwrap();
+    assert_eq!(kept, BOOT, "the mark stays with the boot's id");
 
     let state = Dir::new();
     let inputs = characterizing(state.path());
@@ -777,11 +812,10 @@ fn a_runner_s_error_in_fio_run_states_that_fio_may_be_left_running() {
         "{cut}"
     );
     assert_eq!(record["fio_left"], Value::Null, "fio-run ended by itself");
+    assert_eq!(record["unstopped"], Value::Null, "fio-run ended by itself");
     assert!(record["limit"].is_string(), "{record}");
     assert_eq!(words(state.path()).len(), 2);
-
-    let stopped = Stopped::from("measure-judge fio-run exited 1".to_owned());
-    assert!(!stopped.fio_left);
+    assert!(!state.path().join(MARK).exists(), "the mark left");
 }
 
 /// A run holds its two tools and its reads to the directory its owner lock holds. Under the lock a whole run prints its eight lines. With the state directory parked and another directory at its name ahead of the run, the run starts no tool, ends with exit 1 and the cell's words for a name that leads elsewhere, and leaves the directory at the name empty. The name is read again behind each tool: a tool that parks the directory and makes another at its name ends the run with those words, behind `fio-run` with no judge started.
@@ -1051,4 +1085,109 @@ fn a_node_that_the_host_shows_as_no_block_device_of_the_probed_volume_is_refused
         refused,
         "KESTRIKE_CELL_DEVICE: the node at the device's name is no block device of the volume the probe read"
     );
+}
+
+/// The run's mark at its install. With this boot's id at the mark's name the run is refused by the device's variable, in the cell's words on an unproven stop, and starts no tool. With a file at the name that holds no boot's id it is refused as well, starts no tool and leaves the file as it stands. With the well-formed id of another boot at the name the run is admitted: it prints its eight lines, and the entry is gone behind it.
+#[test]
+fn a_mark_of_this_boot_refuses_the_run_and_a_mark_of_another_boot_does_not() {
+    let other_boot = "6f2a9a1c-0000-4000-8000-000000000003";
+    assert_ne!(other_boot, BOOT);
+    let under = |held: &str| {
+        let state = Dir::new();
+        let inputs = characterizing(state.path());
+        let fio = StandIn::whole().written(&inputs);
+        std::fs::write(state.path().join(MARK), held).unwrap();
+        let limit_us = clock_us().unwrap() + 600_000_000;
+        let (tools, digest) = (tools(), fio_sha256());
+        let run = raw(&inputs, &tools, (&fio, &digest), limit_us);
+        let ended = run.marked(&stated(), &mut clock_us);
+        let left = std::fs::read_to_string(state.path().join(MARK)).ok();
+        (ended, words(state.path()).len(), left)
+    };
+    let (ended, started, left) = under(BOOT);
+    let refused = ended.err().expect("this boot's mark");
+    assert_eq!(
+        refused,
+        "KESTRIKE_CELL_DEVICE: a driver's stop was unproven in this boot: reboot the host before the next bind"
+    );
+    assert_eq!((started, left.as_deref()), (0, Some(BOOT)));
+
+    let (ended, started, left) = under("another writer's words");
+    let refused = ended.err().expect("a file of no boot's id");
+    assert!(refused.starts_with("KESTRIKE_CELL_DEVICE: "), "{refused}");
+    assert_eq!(
+        (started, left.as_deref()),
+        (0, Some("another writer's words"))
+    );
+
+    let (ended, started, left) = under(other_boot);
+    let ended = ended.expect("a mark of another boot");
+    assert_eq!((ended.exit, ended.measures.len()), (0, 8));
+    assert_eq!((started, left), (2, None));
+}
+
+/// A mark that another writer replaces during the run is not this run's to remove: `fio-run` ends with exit 0, the entry at the mark's name stays as the other writer left it, and the run ends with exit 1 and no line, with the removal's refusal under `cut` and `unstopped`.
+#[test]
+fn a_mark_replaced_during_the_run_is_not_removed_and_ends_the_run_with_exit_1() {
+    let state = Dir::new();
+    let inputs = characterizing(state.path());
+    let fio = StandIn::whole().written(&inputs);
+    let (mark, aside) = (state.path().join(MARK), state.path().join("aside"));
+    let replace = format!(
+        "  fio-run)\n    mv {} {}; printf %s {BOOT} > {}",
+        quoted(&mark),
+        quoted(&aside),
+        quoted(&mark)
+    );
+    let script = std::fs::read_to_string(&inputs.top).unwrap();
+    let replacing = script.replacen("  fio-run)", &replace, 1);
+    assert_ne!(replacing, script);
+    std::fs::write(&inputs.top, replacing).unwrap();
+    let limit_us = clock_us().unwrap() + 600_000_000;
+    let (tools, digest) = (tools(), fio_sha256());
+    let run = raw(&inputs, &tools, (&fio, &digest), limit_us);
+    let ended = run.marked(&stated(), &mut clock_us).expect("the mark");
+    assert_eq!((ended.exit, ended.measures.len()), (1, 0));
+    assert_eq!(words(state.path()).len(), 2, "both tools ran");
+    let unremoved = ended.record["unstopped"]
+        .as_str()
+        .expect("the removal's refusal");
+    assert!(
+        unremoved.starts_with("cell-unstopped: ")
+            && unremoved.ends_with(": the run's mark was not removed at its proven end"),
+        "{unremoved}"
+    );
+    assert_eq!(ended.record["cut"], json!(unremoved));
+    assert_eq!(ended.record["raw"]["lines"], json!(raw_lines()));
+    assert_eq!(std::fs::read_to_string(&mark).unwrap(), BOOT);
+}
+
+/// The runner reads the clock itself ahead of its start. A limit that passes between this case's reading and the runner's is the runner's refusal of a late start, with no tool started: the run states no fio left running, and its mark leaves.
+#[test]
+fn a_runner_s_refusal_of_a_late_start_states_no_fio_left_running() {
+    let state = Dir::new();
+    let inputs = characterizing(state.path());
+    let fio = StandIn::whole().written(&inputs);
+    let limit_us = clock_us().unwrap() + 600_000_000;
+    let (tools, digest) = (tools(), fio_sha256());
+    let mut readings = 0;
+    let mut clock = || {
+        readings += 1;
+        match readings {
+            1 => clock_us(),
+            _ => Some(u64::MAX),
+        }
+    };
+    let run = raw(&inputs, &tools, (&fio, &digest), limit_us);
+    let ended = run.marked(&stated(), &mut clock).expect("the mark");
+    assert_eq!((ended.exit, ended.measures.len()), (1, 0));
+    assert_eq!(
+        ended.record["cut"],
+        "cell-raw: the limit passed ahead of its start"
+    );
+    assert_eq!(words(state.path()).len(), 0, "no tool started");
+    assert_eq!(ended.record["fio_left"], Value::Null);
+    assert_eq!(ended.record["unstopped"], Value::Null);
+    assert!(ended.record["limit"].is_string(), "{}", ended.record);
+    assert!(!state.path().join(MARK).exists(), "the mark left");
 }
