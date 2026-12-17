@@ -6,10 +6,10 @@ use std::path::{Path, PathBuf};
 
 use serde_json::Value;
 
-use super::super::cell::binding::{self, HeldLog, Host, Manifest, OwnerLock, Recorded};
+use super::super::cell::binding::{self, Binder, HeldLog, Host, Manifest, OwnerLock, Recorded};
 use super::super::cell::inputs::{Base, Inputs, USAGE, Workload};
 use super::super::cell::measure::{
-    Admitted, Checked, Concluded, Device, IDENTITY_UNSYNCED, MARK_PAUSE, Standing, Steps,
+    Admitted, Checked, Concluded, Device, IDENTITY_UNSYNCED, MARK_PAUSE, Reads, Standing, Steps,
     Untenured, admit, approved, bind, checked, clock_us, collides, concluded, device,
     finished_held, generator, handed_back, handed_serial, held_to, inside, load_of, mark_written,
     parted, queued, regular, release, retired, runnable, sealing_inputs, settled, shed, staged,
@@ -616,7 +616,7 @@ pub(super) fn admitted_held(
 pub(crate) const HELD_BY_A_RUN: &str =
     "KESTRIKE_CELL_STATE: another run of this entry holds the state directory";
 
-/// The directory a run was admitted in, held open from ahead of its admission to its end. While it lives, the directory's device and inode numbers cannot pass to another directory, so the numbers it reads hold the locks the run compares with them to that directory: the admission's lock, the tenure's lock and the sealing lock taken again behind a tenure, a directory removed and made again at the name among the others. The bind takes the binder's lock by the state directory's name and is not compared. The release and the hand-back of an unfinished bind go by that name as well, and are started only where it still leads to this directory ([`released_in`]). It also holds the run's guard, an exclusive lock on the open directory that no owner lock of the bind takes. A run takes the guard ahead of its admission, so a second run of this entry in that directory is refused while the first lives with no owner lock taken by it: the first run's own attempts at the owner lock never find it held by a run the guard refuses, and no run of this entry seals over the files of another run of this entry admitted behind it. The guard excludes runs of this entry alone: the cell's own measure and its other commands take the owner lock by the state directory's name and never the guard, so one of them that runs where this run holds no owner lock writes the names this run seals. A run that retired those names at its admission then publishes nothing under the lock it ends with ([`publishing`]), and the seal behind a lock taken again is refused for a mappings record as well ([`resealed`]); a run whose retirement was refused is held to neither.
+/// The directory a run was admitted in, held open from ahead of its admission to its end. While it lives, the directory's device and inode numbers cannot pass to another directory, so the numbers it reads hold the locks the run compares with them to that directory: the admission's lock, the tenure's lock and the sealing lock taken again behind a tenure, a directory removed and made again at the name among the others. The bind takes the binder's lock by the path the admission's lock resolved, which the cell's bind checks under that lock, and is not compared. The release and the hand-back of an unfinished bind go by that path as well, and are started only where it still leads to this directory ([`released_in`]). It also holds the run's guard, an exclusive lock on the open directory that no owner lock of the bind takes. A run takes the guard ahead of its admission, so a second run of this entry in that directory is refused while the first lives with no owner lock taken by it: the first run's own attempts at the owner lock never find it held by a run the guard refuses, and no run of this entry seals over the files of another run of this entry admitted behind it. The guard excludes runs of this entry alone: the cell's own measure and its other commands take the owner lock by the state directory's name and never the guard, so one of them that runs where this run holds no owner lock writes the names this run seals. A run that retired those names at its admission then publishes nothing under the lock it ends with ([`publishing`]), and the seal behind a lock taken again is refused for a mappings record as well ([`resealed`]); a run whose retirement was refused is held to neither.
 pub(crate) struct AdmittedDir(std::fs::File);
 
 impl AdmittedDir {
@@ -808,7 +808,7 @@ pub(super) fn publishing_as<'l>(
 /// The refusal of a release or a hand-back where the entry at the binder's state path is not read as the directory the run was admitted in: another entry stands there, nothing does, or the admitted directory's numbers were not read.
 pub(crate) const RELEASED_ELSEWHERE: &str = "the state directory's path is not read as the directory the run was admitted in: nothing was released through it, and the binding stands for stop";
 
-/// The cell's release of the device of `serial`, started only where the binder's state path still leads to the directory the run was admitted in. The binder takes its lock, reads its record and restores the device through that path, a name it saved ahead of the admission, so a release behind a name that leads elsewhere would consult and change another directory. The entry at the path is read directly ahead of the release, with no link followed, against `admitted`, the admitted directory's numbers: where it is another entry, or the numbers were not read, nothing is released and nothing at the path is touched. The name can still change between this read and the binder's own open of the path. The bind and the tenure's bind go by the same saved name and are not held to it ahead of their work: the tenure is refused behind its bind where its lock holds another directory.
+/// The cell's release of the device of `serial`, started only where the binder's state path still leads to the directory the run was admitted in. The binder takes its lock, reads its record and restores the device through that path, the one the admission's owner lock resolved ([`steps_behind`]), so a release behind a path that leads elsewhere would consult and change another directory. The entry at the path is read directly ahead of the release, with no link followed, against `admitted`, the admitted directory's numbers: where it is another entry, or the numbers were not read, nothing is released and nothing at the path is touched. The name can still change between this read and the binder's own open of the path. The bind and the tenure's bind go by the same path: the cell's bind checks it under the admission's lock ahead of the binder's work, and the tenure is refused behind its bind where its lock holds another directory.
 pub(super) fn released_in(
     serial: &str,
     whole: Option<&Recorded>,
@@ -1167,6 +1167,11 @@ pub(super) fn gate(
     admitted(var, host, state, word).map_err(|reason| usage(&reason))
 }
 
+/// The kind's steps for the bind, the tenure, the release and the hand-back of a run behind its admission: the steps of `gated`, the kind's gate, over `resolved`, the state path that the admission's owner lock resolved, in place of the operator's spelling that the gate was built from. The cell's bind checks that path under the admission's lock ahead of the binder's work, the tenure takes its lock by it, and the release reads it against the admitted directory's numbers ([`released_in`]): the path that is checked and the path the binder opens are one, where the operator's spelling can lead to another directory by then. The kind gate and the admission ahead of it keep the operator's spelling.
+pub(super) fn steps_behind(gated: &Io2, resolved: &Path) -> Io2 {
+    Io2::over(Binder::new(Reads::host(gated).clone(), resolved.to_owned()))
+}
+
 /// The workload file's bytes, read again behind the input check, where they are the bytes `first` read ahead of that check and parse to the workload the check read. The parsed workload keeps less than the file holds (a miss share as whether it is nonzero, for one), and the tape is made from the file, so the two reads are held to each other byte for byte: the check's own read stood between them.
 pub(crate) fn reread(
     inputs: &Inputs,
@@ -1274,6 +1279,8 @@ fn measured(var: &dyn Fn(&str) -> Option<std::ffi::OsString>) -> i32 {
         state: lock.0.state_dir().to_owned(),
         ..inputs
     };
+    // Behind the admission the bind, the tenure, the release and the hand-back go through the path the admission's lock resolved, which the inputs now hold, and not through the operator's spelling the gate was built from.
+    let binder = steps_behind(&binder, &inputs.state);
     let workload_sha256 = sha256_of(&bytes);
     let mut provenance = Provenance {
         executable_sha256: Some(executable_sha256),
@@ -1385,7 +1392,7 @@ fn measured(var: &dyn Fn(&str) -> Option<std::ffi::OsString>) -> i32 {
                 spans = arms.spans;
                 (arms.none, stopped)
             });
-            // The release goes through the binder's saved state path, so it is held to the admitted directory directly ahead of its start.
+            // The release goes through the binder's state path, the one the admission's lock resolved, so it is held to the admitted directory directly ahead of its start.
             let held: (&dyn Steps, _) = (&binder, admitted.identity());
             concluded(ran, || {
                 released_in(&device.serial, Some(&binding), held, limit_us)

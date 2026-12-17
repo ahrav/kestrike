@@ -3446,6 +3446,97 @@ fn a_release_through_a_state_name_that_leads_elsewhere_is_refused_ahead_of_the_b
     assert!(state.path().join("released").exists());
 }
 
+/// Behind the admission the driver builds the steps of the bind, the tenure, the release and the hand-back over the path the admission's lock resolved (`steps_behind`), so a directory that takes the given state path behind the admission is neither bound nor released in. The given path here leads through a link, which is pointed at another private directory behind the admission: the bind, the release and the hand-back take their lock in the admitted directory, the bind writes no mapping, and the other directory keeps every entry, where the gate's own steps, built from the given path, are refused the release and take their lock in the other directory. The driver's source holds the order: the gate, the admission, the resolved path, the steps behind it, and each use of them.
+#[test]
+fn a_directory_at_the_given_state_path_behind_the_admission_is_neither_bound_nor_released_in() {
+    use super::super::cell::binding::mappings_path;
+    use super::measure::{RELEASED_ELSEWHERE, released_in, steps_behind, unwound};
+    use std::os::unix::fs::{PermissionsExt, symlink};
+    let (root, sys) = (Dir::new(), Dir::new());
+    let private = |path: &Path| {
+        std::fs::create_dir_all(path).unwrap();
+        std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o700)).unwrap();
+    };
+    let (first, second) = (root.path().join("first"), root.path().join("second"));
+    let (state, other) = (first.join("state"), second.join("state"));
+    private(&state);
+    private(&other);
+    let above = root.path().join("above");
+    symlink(&first, &above).unwrap();
+    let given = inputs(&above.join("state"), false);
+    let host = Host::rooted(sys.path(), INSTANCE, BOOT);
+    let gated = gate(&unset, host, &given.state, "io2").expect("the kind's gate");
+    let entry = entered(&given.base(), owner(&state), |_| Ok(probed(&given)));
+    let (admitted, Admission { lock, .. }) = entry.expect("the admission");
+    let behind = steps_behind(&gated, lock.0.state_dir());
+    drop(lock);
+    let numbers = admitted.identity();
+
+    std::fs::remove_file(&above).unwrap();
+    symlink(&second, &above).unwrap();
+    std::fs::write(other.join("mappings"), "another cell's\n").unwrap();
+    let before = entries(&other);
+    assert!(
+        numbers.is_some(),
+        "premise: the admitted directory was read"
+    );
+    assert_ne!(named(&gated), numbers, "premise: the given path");
+
+    // Removing `bind.lock` before each step makes its reappearance evidence that the step acquired the admitted directory's lock.
+    let lock_file = state.join("bind.lock");
+    let made = |step: &dyn Fn() -> bool| {
+        let _ = std::fs::remove_file(&lock_file);
+        step() && lock_file.is_file()
+    };
+    let (binding, _) = Record::sample().standing(Check::Current).unwrap();
+    let device = Device {
+        step: Binding::Reuse,
+        bound: Some(binding.clone()),
+        ..probed(&given)
+    };
+    let manifest = Record::sample().manifest();
+    let unrecorded = Err("release: the mappings file: mappings".to_owned());
+    let bound = made(&|| Steps::bind(&behind, &device.serial, &manifest, false).is_err());
+    let released = made(&|| {
+        let held: (&dyn Steps, _) = (&behind, numbers);
+        released_in(&device.serial, Some(&binding), held, u64::MAX) == unrecorded
+    });
+    let handed = made(&|| {
+        let held: (&dyn Steps, _) = (&behind, numbers);
+        unwound(&device, Standing::Unrestored, held, u64::MAX) == unrecorded
+    });
+    assert_eq!(entries(&other), before, "the other directory");
+    assert_eq!(named(&behind), numbers, "the steps' path");
+    assert!(bound, "the bind takes its lock in the admitted directory");
+    assert!(released, "the release reads the admitted directory");
+    assert!(handed, "the hand-back reads the admitted directory");
+    assert!(!mappings_path(&state).exists(), "no record is written");
+
+    let gate_s: (&dyn Steps, _) = (&gated, numbers);
+    let refused = released_in(&device.serial, Some(&binding), gate_s, u64::MAX);
+    assert_eq!(refused, Err(RELEASED_ELSEWHERE.to_owned()));
+    let elsewhere = Steps::bind(&gated, &device.serial, &manifest, false);
+    assert!(elsewhere.is_err() && other.join("bind.lock").is_file());
+
+    let source = include_str!("measure.rs");
+    let driver = source.split("\nfn measured(").nth(1).expect("the driver");
+    let driver = driver.split("\n}\n").next().unwrap();
+    let built = "let binder = steps_behind(&binder, &inputs.state);";
+    assert_eq!(driver.matches(built).count(), 1, "the steps behind");
+    let at = |text: &str| driver.find(text).expect(text);
+    let steps = [
+        at("let binder = match gate("),
+        at("= entered("),
+        at("state: lock.0.state_dir().to_owned(),"),
+        at(built),
+        at("unwound(&device, standing, (&binder, "),
+        at("bind(&device, manifest, &binder, "),
+        at("&binder,\n                );"),
+        at("let held: (&dyn Steps, _) = (&binder, admitted.identity());"),
+    ];
+    assert!(steps.is_sorted(), "{steps:?}");
+}
+
 /// With a targets file each arm's judge inputs name a sealed copy of that arm's rows and are the run's inputs otherwise; with none both are the run's inputs. A targets file that cannot be read or split refuses both.
 #[test]
 fn the_judge_runs_inputs_name_a_sealed_targets_copy_for_each_arm() {
