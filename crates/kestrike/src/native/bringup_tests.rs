@@ -14,14 +14,14 @@ use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::time::Duration;
 
 use super::bringup::{
     CallerStage, Cause, Dataplane, DataplaneConfig, Ended, Held, ReleaseStage, Returned, Stage,
     Stages, StartError, run,
 };
-use super::burst::{Burst, BurstError, BurstRefusal, Link, Port, Unproven};
+use super::burst::{Burst, BurstError, BurstRefusal, BurstReport, Link, Port, Unproven};
 use super::dataplane::{
     DataplaneError, SOURCE_PORTS, StartupReport, allowed_devices, current, stations, stop_port,
 };
@@ -29,7 +29,7 @@ use super::dataplane_tests::{host, mappings};
 use super::dma::{DmaPolicy, DmaReport};
 use super::ena::{EnaPort, PortError};
 use super::env::{EnvConfig, EnvError, Environment, Reservation, Unfinished};
-use super::hosted::{self, Free, Given, Locked, Record, Streams};
+use super::hosted::{self, Counts, Given, Locked, Ran, Record, Streams};
 use super::mempool::{MempoolError, OpsState, PacketMempool, Role};
 use super::mock::{self, MockPool};
 use super::pci::{BUS_MASTER, Function};
@@ -175,12 +175,29 @@ const CORE: u32 = 5;
 /// The code the planted unmap refusals return.
 const KEPT: OsCode = OsCode(libc::EBUSY);
 
+/// How many acquisition and release steps a script has recorded, for a case on another thread than the script's own: a hosted start's stages run on its polling thread.
+#[derive(Default)]
+pub(super) struct Steps {
+    ups: AtomicUsize,
+    downs: AtomicUsize,
+}
+
+impl Steps {
+    /// The acquisition and release steps recorded so far.
+    pub(super) fn read(&self) -> (usize, usize) {
+        let read = |count: &AtomicUsize| count.load(Ordering::SeqCst);
+        (read(&self.ups), read(&self.downs))
+    }
+}
+
 /// What a start's stages and its caller's stage share: the faults and the calls in order.
 #[derive(Default)]
 pub(super) struct Script {
     /// The acquisition stage that refuses.
     pub(super) fail: Cell<Option<Stage>>,
     pub(super) plant: Cell<Option<Plant>>,
+    /// The count of the steps [`up`](Self::up) and [`down`](Self::down) recorded, which a case may keep past the script's own thread.
+    pub(super) counted: Arc<Steps>,
     /// The receive ring's bound and the reserve of a start whose case sizes them otherwise than the bring-up cases' configuration.
     pub(super) sized: Cell<Option<(u32, u32)>>,
     log: RefCell<Vec<Step>>,
@@ -202,12 +219,14 @@ impl Script {
     /// Records the acquisition `stage` and tells whether the script fails it.
     fn up(&self, stage: Stage) -> bool {
         self.log.borrow_mut().push(Step::Up(stage));
+        self.counted.ups.fetch_add(1, Ordering::SeqCst);
         self.fail.get() == Some(stage)
     }
 
     /// Records the release `stage` and tells whether the script refuses it.
     fn down(&self, stage: ReleaseStage) -> bool {
         self.log.borrow_mut().push(Step::Down(stage));
+        self.counted.downs.fetch_add(1, Ordering::SeqCst);
         self.plants(Plant::Refuse(stage)) || self.plants(Plant::Late(stage))
     }
 
@@ -227,12 +246,6 @@ impl Script {
     /// The receive ring's bound and the reserve the stages are to be given: the case's own where it set them, else the bring-up cases' configuration's.
     fn sizes(&self) -> (u32, u32) {
         (self.sized.get()).unwrap_or((config().receive, config().reserve))
-    }
-
-    /// How many acquisition and release steps the script has recorded so far.
-    pub(super) fn steps(&self) -> (usize, usize) {
-        let log = self.log.borrow();
-        (ups(&log).len(), downs(&log).len())
     }
 }
 
@@ -1024,58 +1037,6 @@ impl Process {
         self.stages.latch.load(Ordering::Acquire)
     }
 
-    /// Whether the script holds a receive mock over a start's arena, and
-    /// whether it holds the state of a late release.
-    pub(super) fn cached(&self) -> [bool; 2] {
-        [self.stages.receive.is_some(), self.stages.late.is_some()]
-    }
-
-    /// The hosted program's [`hosted::started`] over this process's stages
-    /// and its supervisor, on a fresh heap platform, with what that
-    /// function returns. The script keeps no mock over the start's arena
-    /// behind the call, however the call ends.
-    pub(super) fn started(
-        &mut self,
-        given: Given<'_>,
-        counts: &mut dyn FnMut() -> Option<Free>,
-        at_ready: impl FnOnce(&Record) -> Result<(), String>,
-    ) -> (Record, bool, Vec<String>) {
-        let (platform, supervisor) = (TestPlatform::heap(4096), self.supervisor.clone());
-        let stages = Uncached(&mut self.stages);
-        hosted::started(
-            given,
-            &mut *stages.0,
-            platform,
-            supervisor,
-            counts,
-            at_ready,
-        )
-    }
-
-    /// The hosted program's [`hosted::guarded`] over this process's stages
-    /// and its supervisor, on a fresh heap platform, with the status that
-    /// function returns. The script keeps no mock over the start's arena
-    /// behind the call, however the call ends.
-    pub(super) fn guarded(
-        &mut self,
-        locked: Locked<'_>,
-        counts: &mut dyn FnMut() -> Option<Free>,
-        notify: Option<&OsStr>,
-        streams: Streams,
-    ) -> u8 {
-        let (platform, supervisor) = (TestPlatform::heap(4096), self.supervisor.clone());
-        let stages = Uncached(&mut self.stages);
-        hosted::guarded(
-            locked,
-            &mut *stages.0,
-            platform,
-            supervisor,
-            counts,
-            notify,
-            streams,
-        )
-    }
-
     /// One start whose `fail` stage refuses, under `plant`, with `body`: how it ended and the calls it made, in order.
     fn start<R>(
         &mut self,
@@ -1146,6 +1107,59 @@ impl Drop for Uncached<'_> {
     }
 }
 
+/// What a case of the hosted program runs on its start's polling thread: between two turns, with the time the thread waits to, and where the body ends, with the port's own report and what crossed the silent transport.
+pub(super) struct Hooks {
+    pub(super) between: Box<dyn FnMut(u64)>,
+    pub(super) crossed: Box<dyn FnMut(BurstReport, Option<hosted::runtime::Tally>)>,
+}
+
+impl Default for Hooks {
+    fn default() -> Self {
+        Self {
+            between: Box::new(|_| {}),
+            crossed: Box::new(|_, _| {}),
+        }
+    }
+}
+
+/// What the polling thread of a hosted program's start builds for itself in a case: a fresh scripted process, its stages on a fresh heap platform and its supervisor. `prepare` runs on that thread ahead of the stages, with the process, where a case plants its faults and takes what it reads back across threads. The stages are the start's own and drop with its polling thread, behind the release, so no mock stays cached over the start's arena.
+fn bench(
+    prepare: impl FnOnce(&Process) -> Hooks + Send + 'static,
+) -> impl FnOnce() -> hosted::Bench<Scripted, TestPlatform> + Send + 'static {
+    move || {
+        let process = Process::new();
+        let Hooks { between, crossed } = prepare(&process);
+        hosted::Bench {
+            stages: process.stages,
+            platform: TestPlatform::heap(4096),
+            supervisor: process.supervisor,
+            between,
+            crossed,
+        }
+    }
+}
+
+/// The hosted program's [`hosted::started`] over the scripted stages of a fresh process, which the start's polling thread builds and `prepare` scripts, with what that function returns.
+pub(super) fn hosted_started(
+    given: Given<'_>,
+    prepare: impl FnOnce(&Process) -> Hooks + Send + 'static,
+    counts: &Counts,
+    at_ready: impl FnOnce(&Record) -> Result<(), String>,
+) -> Ran {
+    hosted::started(given, bench(prepare), counts, at_ready)
+}
+
+/// The hosted program's [`hosted::guarded`] over the scripted stages of a fresh process, which the start's polling thread builds and `prepare` scripts, with the status that function returns.
+pub(super) fn hosted_guarded(
+    locked: Locked<'_>,
+    prepare: impl FnOnce(&Process) -> Hooks + Send + 'static,
+    counts: &Counts,
+    notify: Option<&OsStr>,
+    streams: Streams,
+) -> u8 {
+    hosted::guarded(locked, bench(prepare), counts, notify, streams)
+}
+
 /// A latch of a scripted process that several hosted starts share, as the
 /// starts of one process share its one environment.
 pub(super) fn process_latch() -> &'static AtomicBool {
@@ -1173,7 +1187,11 @@ pub(super) fn hosted_start(
             supervisor: process.supervisor,
             mappings: process.inventory,
             guard: None,
+            // The scripted stages' port has no device behind it, and a service of it calls into native libraries that never started.
+            wire: hosted::runtime::Wire::Silent,
+            observer: Box::new(()),
             between,
+            crossed: Box::new(|_, _| {}),
         })
     })
 }

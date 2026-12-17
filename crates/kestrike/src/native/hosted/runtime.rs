@@ -7,6 +7,7 @@
 //! - ONE ANSWER A START, UNDER THE START'S KEY: the table hands each start out with its key, the entry and the entry's generation, and the polling side reports the admission, the terminal and the retirement of that start under that key, each once. The table refuses a report under any other key and a second one, and hands a refused terminal back; the turn adds the count of what the table refused to the shell's, which reads zero while this invariant holds. A cancel reaches the driver only for the start whose key it carries.
 //! - NO LOCK ACROSS A TURN OR A STOP: a turn takes the table's lock for its first section and its last, and calls the driver between them; the stop ends the requests behind the thread's join.
 //! - THE TRANSPORT IS ON LOAN: the driver gets the transport by a mutable borrow, [`OnLoan`], so the port returns to the bring-up's ordered release whatever the driver's construction answers and whatever the driver holds when the runtime stops. The driver has no closing call and needs none: it is dropped, and the body hands the port back.
+//! - THE PUBLIC START LENDS THE PORT: which transport the driver is lent is a member of the polling thread's rig, [`Wire`], visible in this crate alone. [`start`] builds the one rig whose wire is the port, and no field of [`Config`] and no public call selects another. The other wire, [`Silent`], sends and receives nothing: the client program's rig lends it, since the program proves a host's lifecycle and is to open no session on an owner, and so do the cases over the scripted stages.
 //! - A START AWAITS NO SESSION: [`start`] returns once the bring-up lent the transport and the driver stands over it. A stage that refuses returns behind the thread's join, with the release's outcome.
 //! - ONE START IN A PROCESS: a second start whose configuration passes returns [`StartError::Started`] from the bring-up's own reservation of the process's one environment, on a thread it joins, and takes no native step; this module keeps no latch of its own.
 //! - THE TABLE'S BUFFERS ARE CHARGED FIRST: the budget the bring-up's stages charge is the one the configuration's checks built and charged the completion table's buffers to, ahead of the table's allocation, the thread's spawn and every stage.
@@ -22,6 +23,8 @@ use super::super::bringup::{
     self, CallerStage, Dataplane, Ended, Release, ReleaseReport, ReleaseStage, Returned, Stages,
     run,
 };
+#[cfg(test)]
+use super::super::burst::BurstReport;
 use super::super::registration::{ArenaRegistration, DeviceStopped, Unregistered};
 use super::super::watchdog::Supervisor;
 use super::config::{Config, ConfigError, Valid};
@@ -233,16 +236,64 @@ pub(crate) fn spawn(
     }
 }
 
-/// What a start's polling thread works with, built on that thread: the bring-up's stages, the arena's platform, the supervisor, the bound devices, and the lock of their state directory where the start took one.
+/// What a start's polling thread works with, built on that thread: the bring-up's stages, the arena's platform, the supervisor, the bound devices, the lock of their state directory where the start took one, the transport the thread lends its driver, and the start's observer.
 pub(crate) struct Rig<S, P> {
     pub(crate) stages: S,
     pub(crate) platform: P,
     pub(crate) supervisor: Arc<dyn Supervisor>,
     pub(crate) mappings: Mappings,
     pub(crate) guard: Option<OwnerLock>,
+    pub(crate) wire: Wire,
+    pub(crate) observer: Box<dyn Observer>,
     /// What a case runs on the polling thread between two turns, with the time the thread waits to.
     #[cfg(test)]
     pub(crate) between: Box<dyn FnMut(u64)>,
+    /// What a case reads where the body ends: the port's own report, and what crossed the silent transport where the rig lent it.
+    #[cfg(test)]
+    pub(crate) crossed: Box<dyn FnMut(BurstReport, Option<Tally>)>,
+}
+
+/// The transport a start's polling thread lends its driver. The choice is the rig's alone: [`Config`] has no field for it, and [`start`] builds the one rig whose wire is the port.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Wire {
+    /// The port's own transport, the burst the bring-up lends. The public start lends this one, always.
+    Port,
+    /// A transport no datagram crosses, [`Silent`], for a start that is to open no session on an owner: the client program's, which proves a host's lifecycle and serves no request, and the cases over the scripted stages, whose port has no device behind it.
+    Silent,
+}
+
+/// What a start's caller in this crate watches on the polling thread. The public start watches nothing.
+pub(crate) trait Observer {
+    /// Behind each acquisition stage of the bring-up that completed, in the start's order, behind the read of that stage's time and ahead of the clock read the next stage's time runs from.
+    fn completed(&mut self, _stage: bringup::Stage) {}
+
+    /// Where the release begins, with everything the start acquired still held; only a start that got behind the caller's attach is told.
+    fn release_begins(&mut self) {}
+
+    /// Behind the release, with the environment's native log where the stages kept it for their caller.
+    fn released(&mut self, _native_log: Option<String>) {}
+}
+
+/// The observer of a start nobody watches.
+impl Observer for () {}
+
+impl Rig<bringup::Native, LinuxPlatform> {
+    /// The rig of the public start over the process's native stages: the parking supervisor, no observer, and the port's own transport lent to the driver.
+    pub(crate) fn public(stages: bringup::Native, mappings: Mappings, guard: OwnerLock) -> Self {
+        Self {
+            stages,
+            platform: LinuxPlatform,
+            supervisor: Arc::new(super::Parked),
+            mappings,
+            guard: Some(guard),
+            wire: Wire::Port,
+            observer: Box::new(()),
+            #[cfg(test)]
+            between: Box::new(|_| {}),
+            #[cfg(test)]
+            crossed: Box::new(|_, _| {}),
+        }
+    }
 }
 
 /// The process's native rig: the native stages, the parking supervisor, the lock of the mappings' directory and the mappings read under it. A process whose one environment is reserved or spent is told so ahead of the lock, which its own earlier start may hold.
@@ -259,15 +310,7 @@ fn native(config: &Config) -> Result<Rig<bringup::Native, LinuxPlatform>, StartE
     let mappings = guard
         .mappings()
         .map_err(|error| refused(format!("{:?}: {error:?}", config.mappings)))?;
-    Ok(Rig {
-        stages,
-        platform: LinuxPlatform,
-        supervisor: Arc::new(super::Parked),
-        mappings,
-        guard: Some(guard),
-        #[cfg(test)]
-        between: Box::new(|_| {}),
-    })
+    Ok(Rig::public(stages, mappings, guard))
 }
 
 /// Starts one hosted client from `config` and returns once its polling thread holds the dataplane and the driver stands over it. It awaits no session: a request submitted while no owner answers ends `OwnerUnavailable`.
@@ -323,13 +366,15 @@ where
     let mut timed = Timed {
         clock: Instant::now(),
         times: Vec::new(),
+        observer: rig.observer,
     };
     // The one budget of the one build of the runtime's life: it holds the table's buffers, and the stages, the client's memory and the driver charge it behind them.
     let mut budget = valid.budget;
     #[cfg(test)]
-    let mut between = rig.between;
+    let (mut between, mut crossed) = (rig.between, rig.crossed);
     #[cfg(not(test))]
     let between = |_: u64| {};
+    let wire = rig.wire;
     let Ended { body, release } = run(
         &mut rig.stages,
         &valid.config.dataplane.config(),
@@ -360,21 +405,44 @@ where
                     };
                     let between = |until_us| between(until_us);
                     let nonce = crate::entropy::os_entropy;
-                    #[cfg(not(test))]
-                    let loan = &mut burst;
-                    // The scripted stages' port has no device behind it, and a service of it calls into native libraries that never started: the cases lend the driver a transport no datagram crosses, and the burst stands in this frame untouched.
-                    #[cfg(test)]
-                    let loan = {
-                        let _unserviced = &mut burst;
-                        &mut Dark
-                    };
-                    serve(valid, shell, loan, parts, budget, nonce, lent, between)
+                    match wire {
+                        Wire::Port => {
+                            let served = serve(
+                                valid, shell, &mut burst, parts, budget, nonce, lent, between,
+                            );
+                            #[cfg(test)]
+                            crossed(burst.report(), None);
+                            served
+                        }
+                        // The burst stands in this frame untouched: no datagram of this driver reaches the port, and none of the port's reaches the driver.
+                        Wire::Silent => {
+                            #[cfg(not(test))]
+                            let mut silent = Silent;
+                            #[cfg(test)]
+                            let mut silent = Tallied::over(Silent);
+                            let served = serve(
+                                valid,
+                                shell,
+                                &mut silent,
+                                parts,
+                                budget,
+                                nonce,
+                                lent,
+                                between,
+                            );
+                            #[cfg(test)]
+                            crossed(burst.report(), Some(silent.tally));
+                            served
+                        }
+                    }
                 }
                 Err(exceeded) => Err((Stage::Memory, Failure::Budget(*exceeded))),
             };
             (Returned::Port(burst.into_port()), served)
         },
     );
+    // The release ran, or holds: the stages' native log, where they kept one, goes to the start's observer ahead of what the thread tells.
+    (timed.observer).released(Stages::<P>::native_log(&mut rig.stages));
     let failed = match body {
         Ok(Ok(())) => None,
         Ok(Err(failed)) => Some(failed),
@@ -403,10 +471,11 @@ where
     release
 }
 
-/// The runtime's own stage beside the port: it leases no device and reads its clock behind each acquisition stage.
+/// The runtime's own stage beside the port: it leases no device, reads its clock behind each acquisition stage, and tells the start's observer of each stage and of the release's beginning.
 struct Timed {
     clock: Instant,
     times: Vec<(bringup::Stage, u64)>,
+    observer: Box<dyn Observer>,
 }
 
 impl<P: Platform> CallerStage<P> for Timed {
@@ -421,6 +490,7 @@ impl<P: Platform> CallerStage<P> for Timed {
     }
 
     fn stop(&mut self) -> Result<Option<DeviceStopped>, Infallible> {
+        self.observer.release_begins();
         Ok(None)
     }
 
@@ -432,7 +502,9 @@ impl<P: Platform> CallerStage<P> for Timed {
         let now = Instant::now();
         let took = u64::try_from((now - self.clock).as_micros()).unwrap_or(u64::MAX);
         self.times.push((stage, took));
-        self.clock = now;
+        self.observer.completed(stage);
+        // The next stage's time runs from behind what the observer did.
+        self.clock = Instant::now();
     }
 }
 
@@ -471,12 +543,11 @@ fn one_slot(_: &[u8; 32], _: u32) -> u32 {
     0
 }
 
-/// A transport no datagram crosses: it receives none and takes none. The cases over the bring-up's scripted stages lend it to the driver, so every owner is dark there.
-#[cfg(test)]
-struct Dark;
+/// A transport no datagram crosses: its receive hands in none, and its send takes none of what it is offered, which stays with the driver. A driver over it speaks to no peer and hears none, so its session never opens and each request it is given ends `OwnerUnavailable` or at its deadline.
+#[derive(Debug, Clone, Copy, Default)]
+pub(crate) struct Silent;
 
-#[cfg(test)]
-impl<'a> Datagrams<'a> for Dark {
+impl<'a> Datagrams<'a> for Silent {
     fn receive<'p>(
         &mut self,
         _: &'p PacketPool<'a>,
@@ -494,6 +565,65 @@ impl<'a> Datagrams<'a> for Dark {
 
     fn send(&mut self, _: &[Outgoing<'_, 'a>]) -> Result<usize, DatagramError> {
         Ok(0)
+    }
+}
+
+/// What a case counted across a transport: the datagrams its sends were offered and took, and the datagrams its receives handed in.
+#[cfg(test)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(crate) struct Tally {
+    pub(crate) offered: u64,
+    pub(crate) taken: u64,
+    pub(crate) handed_in: u64,
+}
+
+/// A transport with a case's tally of what crosses it: every call goes to the transport as it is, and the tally reads what the transport answered.
+#[cfg(test)]
+struct Tallied<D> {
+    transport: D,
+    tally: Tally,
+}
+
+#[cfg(test)]
+impl<D> Tallied<D> {
+    fn over(transport: D) -> Self {
+        Self {
+            transport,
+            tally: Tally::default(),
+        }
+    }
+}
+
+#[cfg(test)]
+impl<'a, D: Datagrams<'a>> Datagrams<'a> for Tallied<D> {
+    fn receive<'p>(
+        &mut self,
+        pool: &'p PacketPool<'a>,
+        into: &mut [Option<PacketLease<'p>>],
+        meta: &mut [Received],
+    ) -> Result<usize, DatagramError> {
+        let handed_in = self.transport.receive(pool, into, meta)?;
+        self.tally.handed_in += handed_in as u64;
+        Ok(handed_in)
+    }
+
+    fn rx_ring(&self) -> u32 {
+        self.transport.rx_ring()
+    }
+
+    fn reclaim(&mut self) {
+        self.transport.reclaim();
+    }
+
+    fn egress_exceeded(&mut self) -> Option<u64> {
+        self.transport.egress_exceeded()
+    }
+
+    fn send(&mut self, batch: &[Outgoing<'_, 'a>]) -> Result<usize, DatagramError> {
+        self.tally.offered += batch.len() as u64;
+        let taken = self.transport.send(batch)?;
+        self.tally.taken += taken as u64;
+        Ok(taken)
     }
 }
 

@@ -56,7 +56,12 @@
 //! `stop` takes it, and a start that finds it held is refused at once.
 //!
 //! The size words, each required, give every field of the dataplane's
-//! configuration and the limit of what its stages charge:
+//! configuration and the limit of what the start charges. A start is a
+//! hosted client's start, so its words meet the hosted configuration's
+//! checks, ahead of every stage: one `--peer`, and a `read-response` pool
+//! of at least one buffer of 8,192 bytes or more beside the two packet
+//! pools. Words those checks refuse end the start at 1 with an `end`
+//! record whose `failed` reads `unstarted`.
 //!
 //! ```text
 //! --pool <kind>:<count>x<bytes>   once for each pool of the arena: packet-receive,
@@ -70,11 +75,13 @@
 //!                                 up to 65535
 //! --port <UDP port>               this host's base UDP port
 //! --hugepage-dir <dir>            the hugepage mount of the environment
-//! --engine-bytes <bytes>          the bytes the start's stages may charge: the
-//!                                 arena's page-rounded hugepage backing and its
-//!                                 pool records, then the heap state the transport
-//!                                 retains; a stage whose charge passes it refuses
-//!                                 the start
+//! --engine-bytes <bytes>          the bytes the start may charge: the arena's
+//!                                 page-rounded hugepage backing and its pool
+//!                                 records, then the heap state the transport
+//!                                 retains, then the program's own client, whose
+//!                                 charge grows with the count of read-response
+//!                                 buffers; a stage whose charge passes it
+//!                                 refuses the start
 //! --recovery-ms <n>               the deadline of an in-place recovery of the port
 //! --teardown-ms <n>               the deadline of the release's watched steps
 //! --no-iommu allowed|refused      whether this host may run without an IOMMU
@@ -82,13 +89,21 @@
 //!
 //! The receive ring's bound is the count of the `packet-receive` pool.
 //!
+//! `serve` proves a client host's lifecycle: the bring-up, the `ready`
+//! record, the park, the stop and the return of the host's pages. It is a
+//! start of the hosted client the library's `start` gives a service, with
+//! the program's own client in the place of a service's: it opens no
+//! session on an owner, sends no datagram to its peer and serves no
+//! request, and its parked process runs no serving loop over its port.
+//!
 //! `serve` takes the locks, removes the state directory's `end` and `ready`
 //! records, reads
-//! the free hugepages of each page size, brings the dataplane up, reads
+//! the free hugepages of each page size, brings the dataplane up on the
+//! polling thread of its client's runtime, reads
 //! them again, publishes the `ready` record with each stage's time, prints
 //! its `READY` line and, where the variable `NOTIFY_SOCKET` names the
 //! service manager's socket, sends `READY=1` there. It then waits for
-//! SIGTERM, releases the dataplane in order, reads the free hugepages a
+//! SIGTERM, stops its runtime, whose polling thread releases the dataplane in order, reads the free hugepages a
 //! third time, publishes the `end` record and prints its `END` line. It
 //! exits 0 only where it reported ready, the release ran to its end, the
 //! count behind the arena's stage is the first count less the arena's
@@ -213,6 +228,8 @@
 //! start's identity, which no other start has), `first`, `second`,
 //! `start_us` and `us.<Stage>` for each stage, in microseconds. `start_us`
 //! runs from behind the first count to the last stage's end and holds the
+//! start's checks of its configuration and the start of its polling thread
+//! ahead of the first stage, and the
 //! two count reads behind the arena's and the environment's stages; each
 //! `us.<Stage>` is the time since the stage before it, or since the end of
 //! the count read before it, so no stage's time holds a read:
@@ -221,7 +238,11 @@
 //! so neither is the time from the process's start to `READY=1`.
 //! The `end` record holds `format`, `word`, `run`, `ready` (whether ready
 //! was reported), `failed` (the stage that refused, `none`, or
-//! `unstarted`), `held` (the release stage that held, or `none`), `page`
+//! `unstarted`; beside the bring-up's stages a start names `Thread`,
+//! `Memory` and `Driver`, the stages of its client's runtime around
+//! them: the polling thread the system refused, the client's memory
+//! and the client's driver, which a budget that holds the bring-up's
+//! stages and not the client fails at), `held` (the release stage that held, or `none`), `page`
 //! (the `--page` size, `2048kB` or `1048576kB`), `backing` (the pages of
 //! that size the `--pool` words back the arena with, or `none` where the
 //! words give the arena no valid configuration), `first`,

@@ -9,14 +9,16 @@ use std::time::{Duration, Instant};
 
 use super::super::bringup::{self, ReleaseReport, ReleaseStage};
 use super::super::bringup_tests::{self, hosted_start, process_latch};
+use super::super::dataplane_tests::mappings;
 use super::super::ena::{CAUSE_TURNS, Cadence};
 use super::config::{Config, ConfigError};
 use super::config_tests::{self, config};
 use super::handle::{Completion, Handle, Refusal, Shell, Taken, Ticket};
 use super::runtime::{
-    Failure, PLANT, Parts, Plant, Runtime, Stage, StageRefusal, StartError, serve, source_slots,
-    spawn,
+    Failure, PLANT, Parts, Plant, Rig, Runtime, Stage, StageRefusal, StartError, Wire, serve,
+    source_slots, spawn,
 };
+use crate::bind::OwnerLock;
 use crate::net::driver::{DriverError, INVALIDATED_INBOX, Outcome, Request};
 use crate::net::driver_tests::{Linked, heap_arena, linked, linked_client, scenario};
 use crate::net::{ClientError, EntropyError, FRAGMENT_LEN, Status};
@@ -1210,4 +1212,21 @@ fn an_acknowledged_invalidate_fences_version_zero_and_its_interval_and_two_early
     drop(read);
     assert_eq!(handle.counters().late_results, 0);
     assert_eq!(runtime.stop().outcome, Some(Outcome::Stopped));
+}
+
+/// The public start lends the port: the one rig it builds over the process's native stages names the port's own transport, with the parking supervisor's place and the lock of its mappings' directory, and the silent transport is the other wire, which that rig does not name. The case builds the rig's value alone: it reserves no environment and calls no stage.
+#[test]
+fn the_public_start_s_rig_lends_the_port_s_own_transport() {
+    let base = crate::bind::fixture::temp_base();
+    let directory = crate::scratch::own_dir(&base, "hosted-public-rig", 0o700);
+    let guard = OwnerLock::acquire(&directory).expect("the case's own directory");
+    let rig = Rig::public(bringup::Native::default(), mappings(false), guard);
+    assert_eq!(rig.wire, Wire::Port);
+    assert_ne!(Wire::Port, Wire::Silent);
+    assert!(
+        rig.guard.is_some(),
+        "the public start holds the lock itself"
+    );
+    drop(rig);
+    let _ = std::fs::remove_dir_all(&directory);
 }

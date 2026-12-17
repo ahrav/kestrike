@@ -18,15 +18,16 @@ use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt, PermissionsE
 use std::os::unix::net::{SocketAddr, UnixDatagram};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
-use std::sync::{Arc, Mutex, mpsc};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, OnceLock, mpsc};
 use std::time::{Duration, Instant};
 
 use super::bringup::{Native, ReleaseStage, Stage};
-use super::bringup_tests::{self, Plant, Process};
+use super::bringup_tests::{self, Hooks, Plant, Process, Steps, hosted_guarded, hosted_started};
 use super::dataplane_tests::mappings;
 use super::hosted::{
-    Free, Given, Kind, Locked, START_WORDS, Start, Step, Stream, Streams, check, free_hugepages,
-    native, native_stages, notified, parse, run_client, served_run,
+    Counts, Free, Given, Kind, Locked, START_WORDS, Start, Step, Stream, Streams, check,
+    free_hugepages, native, native_stages, notified, parse, run_client, served_run,
 };
 use crate::bind::fixture::{Live, StandInOverflow};
 use crate::bind::{HeldDirectory, Host, Mappings, OwnerLock, Trusted};
@@ -60,9 +61,11 @@ const UNROUTED: &str = "10.0.3.3:9000";
 const RUN: &str = "run-of-the-case";
 
 /// The acquisition and release steps the scripted stages record for a
-/// start that came up and stopped; the program's own stage records none.
+/// start that came up and stopped; the runtime's own stage records none.
+/// The runtime takes its port out of the transport itself where its body
+/// ends, so the release records no step for that.
 const UPS: usize = 14;
-const DOWNS: usize = 10;
+const DOWNS: usize = 9;
 
 /// A fresh directory of this user's own, mode 0700, as an entry of the
 /// crate's checked scratch base.
@@ -92,10 +95,15 @@ const POOLS: [&str; 3] = [
     "packet-header:8x4096",
 ];
 /// The pools a client host's unit is started with, as the command-line
-/// cases' words give them: 1,024 receive buffers of 16,384 bytes and 512
-/// header buffers of 4,096 bytes, which back the arena with nine pages of
-/// 2 MiB.
-const UNIT_POOLS: [&str; 2] = ["packet-receive:1024x16384", "packet-header:512x4096"];
+/// cases' words give them: 1,024 receive buffers of 16,384 bytes, 508
+/// header buffers of 4,096 bytes and, since a start is a hosted client's
+/// and needs a source buffer, one response buffer of 16,384 bytes, which
+/// together back the arena with nine pages of 2 MiB.
+const UNIT_POOLS: [&str; 3] = [
+    "packet-receive:1024x16384",
+    "packet-header:508x4096",
+    "read-response:1x16384",
+];
 /// Pools that back the arena with nine pages of 2 MiB, as the unit's do,
 /// over the packet pools of the bring-up cases' configuration, which the
 /// scripted stages hold their ring's bound and their mocks to: 1,024
@@ -242,8 +250,47 @@ struct Shown {
     reads: Vec<(usize, usize)>,
     /// The lines the start returned for the error stream, in order.
     said: Vec<String>,
-    /// Whether the scripted stages held a receive mock or a late release's state behind the start.
-    cached: [bool; 2],
+    /// Whether the scripted process, and with it any mock its stages made over the start's arena, outlived the start.
+    kept: bool,
+}
+
+/// What a case keeps of the scripted process its start's polling thread builds: the count of the steps its script records, and its supervisor.
+#[derive(Default)]
+struct Scene {
+    steps: OnceLock<Arc<Steps>>,
+    supervisor: OnceLock<Arc<super::registration_tests::Recorder>>,
+}
+
+impl Scene {
+    /// Takes what the case keeps of `process`, on the polling thread that built it.
+    fn keep(&self, process: &Process) {
+        let _ = self.steps.set(Arc::clone(&process.script.counted));
+        let _ = self.supervisor.set(Arc::clone(&process.supervisor));
+    }
+
+    /// The acquisition and release steps the scripted stages have recorded; none ahead of the polling thread's first stage.
+    fn steps(&self) -> (usize, usize) {
+        self.steps.get().map_or((0, 0), |steps| steps.read())
+    }
+
+    /// Whether the scripted process outlived its start: the script, which its stages and its caller's stage hold, still holds the count the case keeps.
+    fn kept(&self) -> bool {
+        self.steps
+            .get()
+            .is_some_and(|steps| Arc::strong_count(steps) > 1)
+    }
+
+    /// The containments the start asked its supervisor for.
+    fn contained(&self) -> u32 {
+        self.supervisor
+            .get()
+            .map_or(0, |supervisor| supervisor.requests())
+    }
+}
+
+/// A count reader for a start's two threads over `read`, the case's own reader.
+fn reader(read: impl FnMut() -> Option<Free> + Send + 'static) -> Counts {
+    Arc::new(Mutex::new(read))
 }
 
 /// One start of `step` over fresh scripted stages with `fail` and `plant`,
@@ -283,15 +330,25 @@ fn run_over(
     counts: &[Option<Free>],
     ready: bool,
 ) -> Shown {
-    let mut process = Process::new();
-    process.script.fail.set(fail);
-    process.script.plant.set(plant);
-    let script = Rc::clone(&process.script);
-    let mut counts = VecDeque::from(counts.to_vec());
-    let mut reads = Vec::new();
-    let mut read = || {
-        reads.push(script.steps());
-        counts.pop_front().expect("a count the case scripted")
+    let scene = Arc::new(Scene::default());
+    // The scripted counts and, for each read, the steps the stages had recorded: the two threads of the start read in one order.
+    let script = Arc::new(Mutex::new((VecDeque::from(counts.to_vec()), Vec::new())));
+    let read = {
+        let (scene, script) = (Arc::clone(&scene), Arc::clone(&script));
+        reader(move || {
+            let mut script = script.lock().unwrap();
+            script.1.push(scene.steps());
+            script.0.pop_front().expect("a count the case scripted")
+        })
+    };
+    let prepare = {
+        let scene = Arc::clone(&scene);
+        move |process: &Process| {
+            process.script.fail.set(fail);
+            process.script.plant.set(plant);
+            scene.keep(process);
+            Hooks::default()
+        }
     };
     let mut ready_at = None;
     let given = Given {
@@ -301,20 +358,21 @@ fn run_over(
         state,
         mappings: inventory,
     };
-    let (_, ok, said) = process.started(given, &mut read, |_| {
-        ready_at = Some(script.steps());
+    let ran = hosted_started(given, prepare, &read, |_| {
+        ready_at = Some(scene.steps());
         ready
             .then_some(())
             .ok_or_else(|| "the case's ready step reports none".to_owned())
     });
-    assert!(counts.is_empty(), "the start read every scripted count");
+    let (unread, reads) = std::mem::take(&mut *script.lock().unwrap());
+    assert!(unread.is_empty(), "the start read every scripted count");
     Shown {
-        ok,
+        ok: ran.ok,
         reported: ready_at.is_some(),
         ready_at,
         reads,
-        said,
-        cached: process.cached(),
+        said: ran.unsaid,
+        kept: scene.kept(),
     }
 }
 
@@ -768,9 +826,9 @@ fn a_start_whose_peer_has_no_next_hop_fails_at_its_stations_and_ends_at_zero() {
     let counts = no_share(free(10), free(6), free(10));
     let shown = run_start("start-fail", &state, UNROUTED, (None, None), &counts, true);
     assert!(shown.ok && !shown.reported);
-    // Twelve acquisition steps through the stations' refusal; the burst
-    // never stood, so the release records one step fewer.
-    let reads = [(0, 0), (1, 0), (2, 0), (12, 0), (12, DOWNS - 1)];
+    // Twelve acquisition steps through the stations' refusal; the release
+    // records as many steps as that of a start that came up.
+    let reads = [(0, 0), (1, 0), (2, 0), (12, 0), (12, DOWNS)];
     assert_eq!(shown.reads, reads);
     assert!(
         !state.join("ready").exists(),
@@ -939,7 +997,7 @@ fn a_start_through_the_scripted_process_leaves_no_mock_cached_over_its_arena() {
         assert!(!shown.ok && !shown.reported, "{fail:?}");
         let failed = value(&record(&state, "end"), "failed");
         assert_eq!(failed, format!("{fail:?}"));
-        assert_eq!(shown.cached, [false; 2], "{fail:?}");
+        assert!(!shown.kept, "{fail:?}");
         let _ = std::fs::remove_dir_all(&state);
     }
 }
@@ -1026,9 +1084,11 @@ fn a_start_that_leaves_only_the_environment_s_share_out_ends_at_zero() {
 }
 
 /// The size words a client host's unit is started with back the arena with
-/// nine pages of 2 MiB: 1,024 receive buffers of 16,384 bytes and 512
-/// header buffers of 4,096 bytes are 18,874,368 bytes, and 18,874,368 over
-/// 2,097,152 is 9 with nothing left. The pools the scripted starts read a
+/// nine pages of 2 MiB: 1,024 receive buffers of 16,384 bytes, 508
+/// header buffers of 4,096 bytes and one response buffer of 16,384 bytes
+/// are 18,874,368 bytes, and 18,874,368 over
+/// 2,097,152 is 9 with nothing left. Those words pass the hosted
+/// configuration's checks, which a start runs ahead of every stage. The pools the scripted starts read a
 /// nine-page drop over back nine pages too. The cases' own pools
 /// back one page, the same pools on 1 GiB pages one page of that size, and
 /// words that give the arena no valid configuration back none.
@@ -1069,11 +1129,16 @@ fn a_client_unit_s_size_words_back_the_arena_with_nine_pages_of_two_mebibytes() 
         panic!("the unit's words name a start");
     };
     let arena = start.config().arena.validate().expect("a valid arena");
-    assert_eq!(1024 * 16_384 + 512 * 4096, 18_874_368);
+    assert_eq!(1024 * 16_384 + 508 * 4096 + 16_384, 18_874_368);
     assert_eq!(arena.backing_len(), 18_874_368);
     assert_eq!(arena.hugepage().bytes(), 2_097_152);
     assert_eq!(18_874_368 % 2_097_152, 0);
     assert_eq!(start.backing(), Some(9));
+    let valid = start.hosted().validate();
+    assert!(
+        valid.is_ok(),
+        "the unit's words start a hosted client: {valid:?}"
+    );
 
     let nine = start_over("serve", state, ROUTED, &NINE_PAGES, &[]).1;
     assert_eq!(nine.backing(), Some(9));
@@ -1862,10 +1927,11 @@ impl Client {
             listener.borrow_mut().push(line.to_owned());
         })));
         let ((out, printed), (err, _)) = (Kept::over(&self.state), Kept::over(&self.state));
-        let mut counts =
-            || -> Option<Free> { panic!("a start that ends ahead of its first count reads none") };
+        let counts = reader(|| -> Option<Free> {
+            panic!("a start that ends ahead of its first count reads none")
+        });
         let streams = Streams { out, err };
-        let status = native(self.kind, &self.start, wait, None, &mut counts, streams);
+        let status = native(self.kind, &self.start, wait, None, &counts, streams);
         super::hosted::HEARD.set(None);
         let heard = heard.borrow().clone();
         let printed = printed.lock().unwrap();
@@ -2206,11 +2272,11 @@ fn lines_of(taken: &Taken) -> Vec<(String, bool)> {
 /// output: its status. Each caller runs in a process of its own.
 fn serve_over(
     state: &Path,
-    read: &mut dyn FnMut() -> Option<Free>,
+    read: impl FnMut() -> Option<Free> + Send + 'static,
     notify: Option<&str>,
     streams: Streams,
 ) -> u8 {
-    let mut process = Process::new();
+    let scene = Arc::new(Scene::default());
     let (kind, start) = start_of("serve", state, ROUTED);
     let locked = Locked {
         kind,
@@ -2219,9 +2285,17 @@ fn serve_over(
         mappings: &mappings(false),
         locks: (OwnerLock::acquire(state).unwrap(), None),
     };
-    let status = process.guarded(locked, read, notify.map(AsRef::as_ref), streams);
-    assert_eq!(process.supervisor.requests(), 0);
-    assert_eq!(process.cached(), [false; 2], "the script keeps no mock");
+    let prepare = {
+        let scene = Arc::clone(&scene);
+        move |process: &Process| {
+            scene.keep(process);
+            Hooks::default()
+        }
+    };
+    let notify = notify.map(AsRef::as_ref);
+    let status = hosted_guarded(locked, prepare, &reader(read), notify, streams);
+    assert_eq!(scene.contained(), 0);
+    assert!(!scene.kept(), "the scripted process ended with its start");
     status
 }
 
@@ -2237,7 +2311,7 @@ struct Served {
 /// [`serve_over`] with streams that keep what the start writes.
 fn serve_guarded(
     state: &Path,
-    read: &mut dyn FnMut() -> Option<Free>,
+    read: impl FnMut() -> Option<Free> + Send + 'static,
     notify: Option<&str>,
 ) -> Served {
     let ((out, printed), (err, said)) = (Kept::over(state), Kept::over(state));
@@ -2285,14 +2359,14 @@ fn the_service_manager_s_ready_and_stop_reach_a_served_start() {
             stop_the_unit();
         });
         let mut counts = VecDeque::from(no_share(free(10), free(6), free(10)));
-        let mut read = || {
+        let read = move || {
             if counts.len() == 1 {
                 // The third read stands behind the release.
                 let _ = released.send(());
             }
             counts.pop_front().expect("a count the case scripted")
         };
-        let served = serve_guarded(&state, &mut read, Some(&format!("@{name}")));
+        let served = serve_guarded(&state, read, Some(&format!("@{name}")));
         stop.join()
             .expect("the manager's thread saw ready, the wait and sent the stop");
         let lines = served.lines;
@@ -2322,7 +2396,7 @@ fn a_stop_asked_for_ahead_of_ready_ends_a_served_start_behind_its_ready_line() {
     crate::exact_child::run(EARLY, DEADLINE, || {
         let state = scratch("early");
         let mut counts = VecDeque::from(no_share(free(10), free(6), free(10)));
-        let mut read = || {
+        let read = move || {
             // The first read stands under the guard, ahead of the first stage, and the start then waits for the stop's flag. The third stands behind the release, where the guard still holds the signal: it is raised on this thread, so that its handler has run before the guard ends.
             match counts.len() {
                 5 => stop_the_unit(),
@@ -2332,7 +2406,7 @@ fn a_stop_asked_for_ahead_of_ready_ends_a_served_start_behind_its_ready_line() {
             }
             counts.pop_front().expect("a count the case scripted")
         };
-        let Served { status, lines, .. } = serve_guarded(&state, &mut read, None);
+        let Served { status, lines, .. } = serve_guarded(&state, read, None);
         assert_eq!(status, 0);
         assert_eq!(lines.len(), 2, "{lines:?}");
         assert!(
@@ -2355,10 +2429,10 @@ fn a_stop_asked_for_ahead_of_ready_ends_a_served_start_behind_its_ready_line() {
 fn a_served_start_that_cannot_tell_the_service_manager_releases_and_ends_at_one() {
     crate::exact_child::run(UNTOLD, DEADLINE, || {
         let state = scratch("untold");
-        let mut counts = VecDeque::from(no_share(free(10), free(6), free(10)));
-        let mut read = || counts.pop_front().expect("a count the case scripted");
+        let counts = served_counts();
+        let read = scripted(&counts);
         let absent = state.join("no-socket");
-        let served = serve_guarded(&state, &mut read, absent.to_str());
+        let served = serve_guarded(&state, read, absent.to_str());
         let lines = served.lines;
         assert_eq!(served.status, 1);
         assert_eq!(
@@ -2397,8 +2471,8 @@ fn a_start_the_signal_guard_refuses_gives_its_locks_back() {
     crate::exact_child::run(UNGUARDED, DEADLINE, || {
         let state = scratch("unguarded");
         let standing = Serving::try_installed().expect("the case's own guard");
-        let mut read = || -> Option<Free> { panic!("a start its guard refuses reads no count") };
-        let Served { status, lines, .. } = serve_guarded(&state, &mut read, None);
+        let read = || -> Option<Free> { panic!("a start its guard refuses reads no count") };
+        let Served { status, lines, .. } = serve_guarded(&state, read, None);
         drop(standing);
         assert_eq!(status, 1);
         assert!(lines.is_empty(), "{lines:?}");
@@ -2518,9 +2592,22 @@ impl std::io::Write for Unflushed {
     }
 }
 
+/// A start's scripted counts, which the case keeps while the start's two threads read them.
+type Scripted = Arc<Mutex<VecDeque<Option<Free>>>>;
+
+/// A reader that takes `counts` in order.
+fn scripted(counts: &Scripted) -> impl FnMut() -> Option<Free> + Send + 'static {
+    let counts = Arc::clone(counts);
+    move || {
+        let mut counts = counts.lock().unwrap();
+        counts.pop_front().expect("a count the case scripted")
+    }
+}
+
 /// The scripted counts of a served start that came up and released.
-fn served_counts() -> VecDeque<Option<Free>> {
-    VecDeque::from(no_share(free(10), free(6), free(10)))
+fn served_counts() -> Scripted {
+    let counts = no_share(free(10), free(6), free(10));
+    Arc::new(Mutex::new(VecDeque::from(counts)))
 }
 
 /// The three facts of `state`'s end record a stalled stream is held to.
@@ -2559,11 +2646,11 @@ fn unreported_at_the_ready_line(name: &str, out: Stream) {
     let (returned, start) = mpsc::channel();
     let served = state.clone();
     let thread = std::thread::spawn(move || {
-        let mut counts = served_counts();
-        let mut read = || counts.pop_front().expect("a count the case scripted");
-        let status = serve_over(&served, &mut read, Some(&socket), Streams { out, err });
+        let counts = served_counts();
+        let read = scripted(&counts);
+        let status = serve_over(&served, read, Some(&socket), Streams { out, err });
         // The case has gone on where it stopped waiting: its end of the channel is closed then.
-        let _ = returned.send((status, counts.len()));
+        let _ = returned.send((status, counts.lock().unwrap().len()));
     });
     let (status, unread) = match start.recv_timeout(UNSTOPPED) {
         Ok(ended) => ended,
@@ -2649,12 +2736,13 @@ fn ends_over_a_stalled_error_stream(name: &str, unpublished: bool) {
     let notify = absent.to_str().filter(|_| !unpublished);
     let (err, probe) = stalled();
     let (out, printed) = Kept::over(&state);
-    let mut counts = served_counts();
-    let mut read = || counts.pop_front().expect("a count the case scripted");
+    let counts = served_counts();
+    let read = scripted(&counts);
     let err: Stream = Box::new(err);
-    let status = serve_over(&state, &mut read, notify, Streams { out, err });
+    let status = serve_over(&state, read, notify, Streams { out, err });
     assert_eq!(status, 1);
-    assert!(counts.is_empty(), "the release ran to the third count");
+    let unread = counts.lock().unwrap().len();
+    assert_eq!(unread, 0, "the release ran to the third count");
     assert_eq!(ended(&state), ["false", "none", "false"]);
     let printed = lines_of(&printed);
     assert_eq!(printed.len(), usize::from(!unpublished), "{printed:?}");
@@ -2717,14 +2805,15 @@ fn a_served_start_ends_at_zero_though_its_stream_takes_no_end_line() {
             stop_the_unit();
             filler
         });
-        let mut counts = served_counts();
-        let mut read = || counts.pop_front().expect("a count the case scripted");
+        let counts = served_counts();
+        let read = scripted(&counts);
         let (err, said) = Kept::over(&state);
         let out: Stream = Box::new(out);
-        let status = serve_over(&state, &mut read, Some(&socket), Streams { out, err });
+        let status = serve_over(&state, read, Some(&socket), Streams { out, err });
         let probe = stop.join().expect("the manager's thread saw ready");
         assert_eq!(status, 0);
-        assert!(counts.is_empty(), "the release ran to the third count");
+        let unread = counts.lock().unwrap().len();
+        assert_eq!(unread, 0, "the release ran to the third count");
         assert_eq!(ended(&state), ["true", "none", "true"]);
         assert_eq!(
             lines_of(&said),
@@ -2761,11 +2850,11 @@ fn a_served_start_over_a_pipe_that_is_read_prints_both_lines_and_ends_at_zero() 
             assert_eq!(&datagram[..read], b"READY=1");
             stop_the_unit();
         });
-        let mut counts = served_counts();
-        let mut read = || counts.pop_front().expect("a count the case scripted");
+        let counts = served_counts();
+        let read = scripted(&counts);
         let (err, said) = Kept::over(&state);
         let out: Stream = Box::new(out);
-        let status = serve_over(&state, &mut read, Some(&socket), Streams { out, err });
+        let status = serve_over(&state, read, Some(&socket), Streams { out, err });
         stop.join().expect("the manager's thread saw ready");
         assert_eq!(status, 0);
         assert_eq!(ended(&state), ["true", "none", "true"]);
@@ -2800,12 +2889,12 @@ fn a_served_start_over_a_pipe_that_is_read_prints_both_lines_and_ends_at_zero() 
 fn the_environment_s_native_log_goes_out_behind_the_end_record() {
     crate::exact_child::run(LOGGED, DEADLINE, || {
         let state = scratch("logged");
-        let mut process = Process::new();
         let probe = ["EAL: probe line one", "EAL: probe line two"];
-        process
-            .script
-            .probe
-            .set(Some("EAL: probe line one\nEAL: probe line two\n"));
+        let prepare = |process: &Process| {
+            let log = "EAL: probe line one\nEAL: probe line two\n";
+            process.script.probe.set(Some(log));
+            Hooks::default()
+        };
         let (kind, start) = start_of("start-fail", &state, UNROUTED);
         let locked = Locked {
             kind,
@@ -2814,10 +2903,9 @@ fn the_environment_s_native_log_goes_out_behind_the_end_record() {
             mappings: &mappings(false),
             locks: (OwnerLock::acquire(&state).unwrap(), None),
         };
-        let mut counts = VecDeque::from(no_share(free(10), free(6), free(10)));
-        let mut read = || counts.pop_front().expect("a count the case scripted");
+        let read = reader(scripted(&served_counts()));
         let ((out, _), (err, said)) = (Kept::over(&state), Kept::over(&state));
-        let status = process.guarded(locked, &mut read, None, Streams { out, err });
+        let status = hosted_guarded(locked, prepare, &read, None, Streams { out, err });
         assert_eq!(status, 0, "a start that failed at its stations and freed");
         let said = lines_of(&said);
         assert_eq!(said.len(), 3, "{said:?}");
@@ -2844,5 +2932,192 @@ fn the_stages_a_native_start_hands_its_guard_keep_the_environment_s_native_log()
     assert!(
         !Native::default().keeps_log(),
         "the premise: the plain form keeps no log"
+    );
+}
+
+/// The program's `serve` opens no session on an owner: its rig lends the
+/// client's driver the silent transport. Over a served start's life, from
+/// its ready step to its end record, the driver offers its opening and the
+/// silent transport takes none of it and hands in none, and the port's own
+/// transport sends and receives no datagram. The ready step waits for two
+/// turns of the polling thread, so the driver has had its turns when the
+/// start is stopped.
+#[cfg_attr(
+    miri,
+    ignore = "the packet layout comes from a native size computation"
+)]
+#[test]
+fn a_served_start_sends_and_receives_nothing_from_ready_to_its_end_record() {
+    let state = scratch("silent");
+    let (kind, start) = start_of("serve", &state, ROUTED);
+    let turns = Arc::new(AtomicU64::new(0));
+    let crossed = Arc::new(Mutex::new(None));
+    let prepare = {
+        let (turns, crossed) = (Arc::clone(&turns), Arc::clone(&crossed));
+        move |_: &Process| Hooks {
+            between: Box::new(move |_| {
+                turns.fetch_add(1, Ordering::SeqCst);
+            }),
+            crossed: Box::new(move |port, silent| {
+                *crossed.lock().unwrap() = Some((port, silent));
+            }),
+        }
+    };
+    let given = Given {
+        kind,
+        words: &start,
+        run: RUN,
+        state: &held(&state),
+        mappings: &mappings(false),
+    };
+    let read = reader(scripted(&served_counts()));
+    let ran = hosted_started(given, prepare, &read, |_| {
+        let began = Instant::now();
+        while turns.load(Ordering::SeqCst) < 2 {
+            assert!(began.elapsed() < DEADLINE, "the polling thread turns");
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        Ok(())
+    });
+    assert!(ran.ok, "{:?}", ran.unsaid);
+    let (port, silent) = crossed.lock().unwrap().take().expect("the body ended");
+    assert_eq!(
+        (port.sent, port.received),
+        (0, 0),
+        "the port's own transport carried no datagram"
+    );
+    let silent = silent.expect("the program's rig lends the silent transport");
+    assert!(silent.offered > 0, "the driver offered its opening");
+    assert_eq!((silent.taken, silent.handed_in), (0, 0));
+    let end = record(&state, "end");
+    assert_eq!(
+        ["ready", "failed", "ok"].map(|key| value(&end, key)),
+        ["true", "none", "true"]
+    );
+    let _ = std::fs::remove_dir_all(&state);
+}
+
+/// A start runs the hosted configuration's checks ahead of every stage, so
+/// words those checks refuse end the start with its first and third count
+/// alone and an end record that reads no stage: more than one peer, no
+/// `read-response` pool, and a reserve at the receive pool's count, which
+/// the bring-up's own view stage refused behind the first stages. Words
+/// that give the arena no valid configuration read the arena's stage, as
+/// the bring-up names an invalid arena, with no stage called either.
+#[cfg_attr(
+    miri,
+    ignore = "the packet layout comes from a native size computation"
+)]
+#[test]
+fn words_the_hosted_configuration_refuses_end_a_start_ahead_of_every_stage() {
+    let peers = |state: &Path| {
+        let mut words = words("serve", state, ROUTED);
+        words.extend(["--peer", "10.0.2.8:9000"].map(OsString::from));
+        match parse(words) {
+            Ok(Step::Start(kind, start)) => (kind, start),
+            other => panic!("the words name a start: {other:?}"),
+        }
+    };
+    type Words = Box<dyn Fn(&Path) -> (Kind, Start)>;
+    let rows: [(&str, Words, &str, &str); 4] = [
+        ("two peers", Box::new(peers), "unstarted", "Config(Clients)"),
+        (
+            "no read-response pool",
+            Box::new(|state| start_over("serve", state, ROUTED, &POOLS[1..], &[])),
+            "unstarted",
+            "Config(Sources)",
+        ),
+        (
+            "a reserve at the receive pool's count",
+            Box::new(|state| start_with("serve", state, ROUTED, &[("--reserve", "8")])),
+            "unstarted",
+            "Config(Endpoint(Receive(Reserve)))",
+        ),
+        (
+            "no valid arena",
+            Box::new(|state| start_over("serve", state, ROUTED, &["packet-receive:0x16384"], &[])),
+            "Arena",
+            "Config(Arena(",
+        ),
+    ];
+    for (bound, words, failed, refusal) in rows {
+        let state = scratch("refused");
+        let (kind, start) = words(&state);
+        let two = [free(10), free(10)];
+        let shown = run_in(kind, &start, &held(&state), (None, None), &two, true);
+        assert!(!shown.ok && !shown.reported, "{bound}");
+        assert_eq!(shown.reads, [(0, 0), (0, 0)], "{bound}: no stage called");
+        let end = record(&state, "end");
+        let facts = ["ready", "failed", "held", "second", "ok"].map(|key| value(&end, key));
+        assert_eq!(
+            facts,
+            ["false", failed, "none", "unasked", "false"],
+            "{bound}"
+        );
+        let said = shown.said.iter().any(|line| line.contains(refusal));
+        assert!(said, "{bound}: {:?}", shown.said);
+        let _ = std::fs::remove_dir_all(&state);
+    }
+}
+
+/// The value of `failed` in the end record of a `serve` over the cases'
+/// words with `budget` as its engine budget, whatever its counts read.
+fn failed_under(budget: usize) -> String {
+    let state = scratch("funded");
+    let budget = budget.to_string();
+    let (kind, start) = start_with("serve", &state, ROUTED, &[("--engine-bytes", &budget)]);
+    let given = Given {
+        kind,
+        words: &start,
+        run: RUN,
+        state: &held(&state),
+        mappings: &mappings(false),
+    };
+    let read = reader(|| free(10));
+    let _ran = hosted_started(given, |_: &Process| Hooks::default(), &read, |_| Ok(()));
+    let failed = value(&record(&state, "end"), "failed");
+    let _ = std::fs::remove_dir_all(&state);
+    failed
+}
+
+/// The words' budget holds the program's own client behind the stages:
+/// the release board, the source slots, the routes and the driver with its
+/// engine client charge it too. The least budget that takes a start
+/// behind the bring-up's stages fails it at the runtime's `Memory` stage,
+/// the budget one byte below the least that comes up fails it at
+/// `Driver`, and the bytes between the two, the client's whole charge,
+/// stay below 64 KiB for the cases' eight source buffers.
+#[cfg_attr(
+    miri,
+    ignore = "the packet layout comes from a native size computation"
+)]
+#[test]
+fn a_budget_that_holds_the_stages_and_not_the_client_s_memory_fails_at_the_runtime_s_own_stages() {
+    // The least budget whose start's `failed` meets `met`, which holds for every larger budget too.
+    let least = |met: &dyn Fn(&str) -> bool| {
+        let (mut low, mut high) = (1_usize, 1 << 24);
+        while low < high {
+            let mid = low + (high - low) / 2;
+            if met(&failed_under(mid)) {
+                high = mid;
+            } else {
+                low = mid + 1;
+            }
+        }
+        low
+    };
+    let stages = least(&|failed| ["Memory", "Driver", "none"].contains(&failed));
+    let whole = least(&|failed| failed == "none");
+    assert_eq!(failed_under(stages), "Memory", "a budget of {stages}");
+    assert_eq!(
+        failed_under(whole - 1),
+        "Driver",
+        "a budget of {}",
+        whole - 1
+    );
+    let client = whole - stages;
+    assert!(
+        (1..1 << 16).contains(&client),
+        "the program's own client charges {client} bytes behind the stages"
     );
 }

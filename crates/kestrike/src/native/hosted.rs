@@ -25,10 +25,20 @@
 //!   records through that descriptor.
 //! - COUNTS: a start reads the free hugepages of each page size ahead of
 //!   its first stage (first), with everything it acquired still held
-//!   (second: in its body for a start that came up, where the release
-//!   begins for every other start that got behind the caller's attach), and
-//!   behind the release (third). A start refused ahead of the caller's attach holds no
-//!   device and asks for no second count. The counts are the host's: they
+//!   (second: behind the start's return for a start that came up, with its
+//!   runtime up and no release step run; where the release begins for every
+//!   other start that got behind the caller's attach), and behind the
+//!   release (third: behind the stop's return, or the failed start's). The
+//!   starter's thread reads the first count, the second of a start that
+//!   came up and the third. The polling thread of the start's runtime,
+//!   which runs the stages, reads the count behind the arena's and the
+//!   environment's stage, and the second where the release begins. The
+//!   starter is inside the start's call or the stop's whenever the polling
+//!   thread reads, so the reads stand in one order.
+//!   A start refused ahead of the caller's attach holds no
+//!   device and asks for no second count; a start the hosted
+//!   configuration's checks refuse calls no stage and reads its first and
+//!   third count alone. The counts are the host's: they
 //!   are evidence of this start only while no other user of hugepages
 //!   takes, returns or reserves a page between the first read and the
 //!   check, and only on a host whose pools hold and allow no surplus page
@@ -101,13 +111,23 @@
 //!   as the writer ends it: each reads as no
 //!   record. No step judges the stages' times, which are for the record's
 //!   reader. The mappings file is held to the same rule of owner and
-//!   mode, on the descriptor its bytes are read from. The names of the bring-up's stages and release
+//!   mode, on the descriptor its bytes are read from. The program holds both
+//!   locks itself, to its process's exit, and gives its start's runtime the
+//!   mappings it read under them and no lock. The names of the bring-up's stages and release
 //!   stages are part of the format: `failed`, `held` and the `us.` keys
-//!   spell them.
+//!   spell them. `failed` also spells the three stages the hosted start
+//!   adds around the bring-up's own, `Thread`, `Memory` and `Driver`, and
+//!   reads `unstarted` for a start that reached no stage, one the hosted
+//!   configuration's checks refused among them; an arena the words give no
+//!   valid configuration reads the arena's stage. `start_us` runs from
+//!   behind the first count to the end of the bring-up's last stage, and so
+//!   holds the configuration's checks, the table's allocation and the
+//!   polling thread's start ahead of the first stage.
 //! - SIGNAL: a start holds SIGTERM through [`Serving`] from ahead of its
 //!   first count until its end line is written or its wait for that line
-//!   has ended, so the service manager's
-//!   stop ends the body and the one release path runs. The guard stands
+//!   has ended, on its starter's thread, so the service manager's
+//!   stop ends the starter's wait, the starter stops its runtime, and the
+//!   one release path runs on the runtime's polling thread. The guard stands
 //!   behind the locks: a stop that arrives ahead of it, and behind the
 //!   start's own set of SIGTERM's action, ends the process by
 //!   the signal, with no count read and no record written, and the kernel
@@ -128,18 +148,21 @@
 //!   start in a process where a start's guard stands is refused at once,
 //!   ahead of the change and of every lock, and takes no live start's
 //!   handler away.
-//!   The thread that holds the port releases it and publishes the end
-//!   record inside a bound that no reader of the start's two output
-//!   streams can extend: each wait of that thread on a stream is bounded.
+//!   The polling thread of the start's runtime holds the port, runs the
+//!   stages and the release, and writes no line and no record. The
+//!   starter's thread publishes both records, and the release and the end
+//!   record's publication stand inside a bound that no reader of the
+//!   start's two output streams can extend: each wait of the starter on a
+//!   stream is bounded.
 //!   Between its first stage and its end record's
 //!   publication a start writes no line on the error stream, and its one
 //!   line on the output stream there, the ready line of a `serve`, goes
 //!   out with its flush on a helper thread that the start waits on for at
 //!   most [`TOLD`]. A line that did not go out whole in that time leaves
 //!   ready unreported: the start tells the service manager nothing, waits
-//!   for no stop and releases. The notify behind a line that went out
-//!   waits at most [`TOLD`] too, so the two waits keep that thread from
-//!   its wait for the stop, or from its release, for at most twice
+//!   for no stop and stops its runtime. The notify behind a line that went out
+//!   waits at most [`TOLD`] too, so the two waits keep the starter from
+//!   its wait for the stop, or from the stop of its runtime, for at most twice
 //!   [`TOLD`] behind the ready record's publication. Behind the end
 //!   record's publication the start's lines for the error stream and its
 //!   end line go out on one helper thread, which the start waits on for at
@@ -163,11 +186,21 @@
 //!   step ends at 1 or at 2. A `stop` that runs keeps the disposition and
 //!   the mask it was started with, which its words inherit.
 //!
-//! The start runs the bring-up's coordinator over the native stages and
-//! builds no client: its body reports ready and waits. Asked to contain,
-//! its supervisor parks the asking thread with the process's memory held.
-//! The cases run the same steps over scripted stages and a scripted count
-//! reader.
+//! A start is a hosted client's start: `serve` and `start-fail` call the
+//! runtime's start over the native stages and hold its [`Runtime`], a
+//! served start ends in [`Runtime::stop`], and the program has no other
+//! way to start. The program proves a client host's lifecycle, the
+//! bring-up, the ready record, the park, the stop and the return of its
+//! pages: it opens no session on an owner and serves no request. So its
+//! client is its own, [`Start::hosted`], with the program's values for
+//! what the words do not give, and its rig lends that client's driver a
+//! transport that sends and receives nothing. The service of an idle port
+//! is the polling thread's of a service that links the library's start;
+//! the parked program owes its port no serving loop. Asked to contain,
+//! the start's supervisor parks the asking thread, the polling thread,
+//! with the process's memory held, and the starter waits on it for good.
+//! The cases run the same steps over scripted stages, built on the polling
+//! thread, and a scripted count reader.
 
 use std::collections::BTreeMap;
 use std::convert::Infallible;
@@ -183,19 +216,18 @@ use std::os::unix::fs::MetadataExt;
 use std::os::unix::net::{SocketAddr, UnixDatagram};
 use std::path::{Path, PathBuf};
 use std::process::Command;
-use std::sync::{Arc, mpsc};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError, mpsc};
 use std::time::{Duration, Instant};
 
-use super::bringup::{self, CallerStage, DataplaneConfig, Ended, Held, Native, Returned, Stages};
+use super::bringup::{self, DataplaneConfig, Held, Native, ReleaseReport, Stages};
 use super::dma::DmaPolicy;
-use super::registration::{ArenaRegistration, DeviceStopped, Unregistered};
 use super::watchdog::Supervisor;
 use crate::bind::{HeldDirectory, Host, MAPPINGS_NAME, Mappings, OwnerLock, Trusted};
 use crate::net::serving::Serving;
+use crate::net::{CONFIRM_REPEATS, Caps, ClientConfig, FetchConfig, UploadConfig};
 use crate::storage::device::connect::{file_size_signal_blocked, hold};
 use crate::storage::{
-    BufferArena, BufferConfig, EngineBudget, HugepageSize, LinuxPlatform, NodeMask, Platform,
-    PoolKind, PoolSpec,
+    BufferConfig, HugepageSize, LinuxPlatform, NodeMask, Platform, PoolKind, PoolSpec,
 };
 
 mod config;
@@ -218,6 +250,7 @@ pub use handle::{
 pub use runtime::{
     Failure, OUTSTANDING_PERIOD_US, Runtime, Stage, StageRefusal, StartError, StopReport, start,
 };
+use runtime::{Observer, Rig, Wire};
 
 /// The usage line of every refused command line.
 pub(crate) const USAGE: &str = "usage: kestrike-client serve|start-fail --state <dir> --mappings <bind dir>/mappings --peer <IPv4>:<port>... --pool <kind>:<count>x<bytes>... --page 2M|1G --node <n> --reserve <buffers> --descriptors <count> --batch <datagrams> --port <UDP port> --hugepage-dir <dir> --engine-bytes <bytes> --recovery-ms <n> --teardown-ms <n> --no-iommu allowed|refused\n       kestrike-client stop --state <dir> -- <words>\n       kestrike-client check --state <dir>\n       --state and --mappings take absolute paths that read no entry of a proc file system; <bind dir> is the directory kestrike-bind wrote; <kind> is packet-receive, packet-header, read-response, receive-write, maintenance or reservation; --batch takes at most 65535";
@@ -257,6 +290,22 @@ const LOCK_TURN: Duration = Duration::from_millis(10);
 /// The record value of an arena's backing where the words give the arena no
 /// valid configuration.
 const UNBACKED: &str = "none";
+/// The principal of the program's own client, with its key and the key's
+/// epoch. The words name none of the three, and the program needs none:
+/// its rig lends the client's driver a transport no datagram crosses, so
+/// this key signs no frame that leaves the process and is no credential.
+/// These values are the program's alone and no default of the library's
+/// configuration.
+const PRINCIPAL: u32 = 0;
+const KEY: [u8; 32] = [0; 32];
+const KEY_EPOCH: u32 = 0;
+/// The request slots of the program's own client, and with them the
+/// entries of its table: the least a hosted client starts with. The table's
+/// two caps are zero, so its buffers charge the words' budget nothing.
+const SLOTS: u32 = 1;
+/// The retry time of the program's own client, in microseconds. Its
+/// resends reach the silent transport alone.
+const RETRY_US: u64 = 1_000_000;
 
 /// The words a start takes.
 pub(crate) const START_WORDS: [&str; 15] = [
@@ -347,9 +396,11 @@ pub(crate) struct Start {
     pub batch: usize,
     pub port: u16,
     pub hugepage_dir: PathBuf,
-    /// The bytes the start's stages may charge: the arena's page-rounded
+    /// The bytes the start may charge: the arena's page-rounded
     /// hugepage backing and its pool records first, then the heap state
-    /// the pools, the wire, the station table and the burst retain. A
+    /// the pools, the wire, the station table and the burst retain, and
+    /// behind the stages the program's own client, its release board, its
+    /// source slots, its routes and its driver. A
     /// stage whose charge passes it refuses, and the one release runs. It
     /// bounds neither DPDK's own hugepage use nor uncharged allocations.
     pub budget: usize,
@@ -388,6 +439,62 @@ impl Start {
             recovery: self.recovery,
             teardown: self.teardown,
             peers: &self.peers,
+        }
+    }
+
+    /// The hosted client's configuration of these words, with the program's
+    /// own values for what the words do not give: its principal, key and
+    /// epoch, one engine client of one request slot and a batch of one, a
+    /// table of that one entry with both caps zero, and [`TURN`] as the
+    /// period of the polling thread's idle turns. The words' budget is the
+    /// limit of the start's one budget.
+    pub(crate) fn hosted(&self) -> Config {
+        let client = ClientConfig {
+            endpoint: 0,
+            principal: PRINCIPAL,
+            caps: Caps {
+                slots: SLOTS,
+                window: 1,
+            },
+            fetch: FetchConfig {
+                retry_us: RETRY_US,
+                attempts: 1,
+                window: 1,
+                boxes: 1,
+            },
+            upload: UploadConfig {
+                retry_us: RETRY_US,
+                attempts: 1,
+            },
+            bootstrap_retry_us: RETRY_US,
+            bootstrap_attempts: CONFIRM_REPEATS + 1,
+            batch: 1,
+        };
+        Config {
+            dataplane: Dataplane {
+                pools: self.pools.clone(),
+                page: self.page,
+                nodes: self.nodes,
+                reserve: self.reserve,
+                descriptors: self.descriptors,
+                batch: self.batch,
+                port: self.port,
+                hugepage_dir: self.hugepage_dir.clone(),
+                dma: self.dma,
+                recovery: self.recovery,
+                teardown: self.teardown,
+                peers: self.peers.clone(),
+                engine_bytes: self.budget,
+            },
+            mappings: self.mappings.clone(),
+            principal: PRINCIPAL,
+            key: KEY,
+            key_epoch: KEY_EPOCH,
+            clients: vec![client],
+            entries: SLOTS,
+            metadata_cap: 0,
+            body_cap: 0,
+            idle_sleep_us: u64::try_from(TURN.as_micros()).unwrap_or(u64::MAX),
         }
     }
 }
@@ -681,9 +788,9 @@ impl Record {
     }
 
     /// The record with each stage's time in microseconds, in the start's order.
-    fn timed(mut self, times: &[(bringup::Stage, Duration)]) -> Self {
+    fn timed(mut self, times: &[(bringup::Stage, u64)]) -> Self {
         for (stage, took) in times {
-            self = self.with(format!("us.{stage:?}"), took.as_micros());
+            self = self.with(format!("us.{stage:?}"), took);
         }
         self
     }
@@ -895,7 +1002,7 @@ impl End {
         remainder(self.first.as_ref(), self.third.as_ref())
     }
 
-    fn record(&self, times: &[(bringup::Stage, Duration)]) -> Record {
+    fn record(&self, times: &[(bringup::Stage, u64)]) -> Record {
         let asked = |count: &Option<Option<Free>>| match count {
             Some(count) => counted(count.as_ref()),
             None => "unasked".to_owned(),
@@ -959,65 +1066,78 @@ impl End {
     }
 }
 
-/// The program's own stage beside the port. It leases no device: it reads
-/// its clock behind each acquisition stage, and the second count where it
-/// is first asked for.
-struct Probe<'c> {
-    clock: Instant,
-    times: Vec<(bringup::Stage, Duration)>,
-    counts: &'c mut dyn FnMut() -> Option<Free>,
+/// A start's reader of the host's free hugepages, which its two threads
+/// share. COUNTS says which thread reads which count: the starter is
+/// inside the start's call or the stop's whenever the polling thread
+/// reads, so the reads stand in one order.
+pub(crate) type Counts = Arc<Mutex<dyn FnMut() -> Option<Free> + Send>>;
+
+/// A value the start's two threads share, as it stands. A thread that
+/// unwound while it held the value changed nothing a reader misreads.
+fn shared<T: ?Sized>(value: &Mutex<T>) -> MutexGuard<'_, T> {
+    value.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// One read of `counts`.
+fn count(counts: &Counts) -> Option<Free> {
+    (shared(counts))()
+}
+
+/// What a start's polling thread saw and left for its starter.
+#[derive(Default)]
+struct Seen {
     /// `Some(None)` marks an unreadable arena count.
     arena: Option<Option<Free>>,
     /// `Some(None)` marks an unreadable environment count.
     environment: Option<Option<Free>>,
     /// The second count once asked for; an unreadable count reads `Some(None)`.
     second: Option<Option<Free>>,
+    /// The time from behind the first count to the end of the last stage that completed.
+    took: Option<Duration>,
+    /// The environment's native log, where the stages kept it and the release has run or holds.
+    native: Option<String>,
 }
 
-impl Probe<'_> {
-    /// COUNTS: the second count, read at the first call.
-    fn held(&mut self) -> Option<&Free> {
-        if self.second.is_none() {
-            self.second = Some((self.counts)());
-        }
-        self.second.as_ref().and_then(Option::as_ref)
+/// COUNTS: the second count, read at the first call, by whichever thread asks first.
+fn second_count(seen: &Mutex<Seen>, counts: &Counts) -> Option<Free> {
+    let mut seen = shared(seen);
+    if seen.second.is_none() {
+        seen.second = Some(count(counts));
     }
+    seen.second.clone().flatten()
 }
 
-impl<P: Platform> CallerStage<P> for Probe<'_> {
-    type Error = Infallible;
+/// The program's observer of its start, on the polling thread. It reads
+/// the start's clock behind each acquisition stage, the count behind the
+/// arena's and the environment's stage, and the second count where the
+/// release begins, for a start whose starter read none.
+struct Probe {
+    /// The starter's clock read behind its first count.
+    began: Instant,
+    counts: Counts,
+    seen: Arc<Mutex<Seen>>,
+}
 
-    fn attach(&mut self, _: &mut ArenaRegistration<'_>) -> Result<(), Infallible> {
-        Ok(())
-    }
-
-    fn check(&mut self, _: &ArenaRegistration<'_>, _: &BufferArena<P>) -> Result<(), Infallible> {
-        Ok(())
+impl Observer for Probe {
+    /// The arena maps its hugepages first, so the drop in free pages from `Stage::Arena` to `Stage::Environment` measures the environment's share.
+    fn completed(&mut self, stage: bringup::Stage) {
+        let mut seen = shared(&self.seen);
+        seen.took = Some(self.began.elapsed());
+        let read = match stage {
+            bringup::Stage::Arena => &mut seen.arena,
+            bringup::Stage::Environment => &mut seen.environment,
+            _ => return,
+        };
+        *read = Some(count(&self.counts));
     }
 
     /// Where the release begins, everything the start acquired is still held.
-    fn stop(&mut self) -> Result<Option<DeviceStopped>, Infallible> {
-        self.held();
-        Ok(None)
+    fn release_begins(&mut self) {
+        second_count(&self.seen, &self.counts);
     }
 
-    fn detach(&mut self, _: &Unregistered<'_>) -> Result<(), Infallible> {
-        Ok(())
-    }
-
-    /// The arena maps its hugepages first, so the drop in free pages from `Stage::Arena` to `Stage::Environment` measures the environment's share.
-    fn completed(&mut self, stage: bringup::Stage) {
-        let now = Instant::now();
-        self.times.push((stage, now - self.clock));
-        self.clock = now;
-        let count = match stage {
-            bringup::Stage::Arena => &mut self.arena,
-            bringup::Stage::Environment => &mut self.environment,
-            _ => return,
-        };
-        *count = Some((self.counts)());
-        // The next stage's timing starts after the count read.
-        self.clock = Instant::now();
+    fn released(&mut self, native_log: Option<String>) {
+        shared(&self.seen).native = native_log;
     }
 }
 
@@ -1165,24 +1285,67 @@ pub(crate) struct Given<'a> {
     pub(crate) mappings: &'a Mappings,
 }
 
-/// One start over `stages`: COUNTS around the start and its release, then
-/// the end record. `at_ready` gets the ready record of a `serve` that came
-/// up, once it is published, and returns when the stop was asked for; its
-/// error says why ready went unreported. SIGNAL: this writes no line on
-/// the error stream. What the start has to say, an unpublished ready
-/// record and an unreported ready among it, is kept and returned behind
-/// the end record's publication, so a reader that takes no more of that
-/// stream delays no release and no record. Returns the end record, whether
-/// it is published and reads `ok`, and the start's lines for the error
-/// stream, in the order its caller writes them.
+/// What a start's polling thread builds for itself, on that thread: the
+/// bring-up's stages, the arena's platform and the supervisor. A case adds
+/// what it runs between two turns and what it reads where the body ends.
+pub(crate) struct Bench<S, P> {
+    pub(crate) stages: S,
+    pub(crate) platform: P,
+    pub(crate) supervisor: Arc<dyn Supervisor>,
+    #[cfg(test)]
+    pub(crate) between: Box<dyn FnMut(u64)>,
+    #[cfg(test)]
+    pub(crate) crossed: Box<dyn FnMut(super::burst::BurstReport, Option<runtime::Tally>)>,
+}
+
+/// What one start showed: its end record, whether that record is
+/// published and reads `ok`, the start's lines for the error stream, in
+/// the order its caller writes them, and the environment's native log
+/// where the stages kept it.
+pub(crate) struct Ran {
+    pub(crate) end: Record,
+    pub(crate) ok: bool,
+    pub(crate) unsaid: Vec<String>,
+    pub(crate) native: Option<String>,
+}
+
+/// The value an end record's `failed` holds for a start `refused`: the
+/// bring-up's stage, by its name; `Thread`, `Memory` or `Driver` for a
+/// stage the hosted start adds around the bring-up's; and `unstarted` for
+/// a start that reached no stage.
+fn failed_at(refused: &StartError) -> String {
+    match refused {
+        // An invalid arena belongs to the arena's stage, though it is refused ahead of that stage's call, as the bring-up itself names it.
+        StartError::Config(ConfigError::Arena(_)) => format!("{:?}", bringup::Stage::Arena),
+        StartError::Config(_) | StartError::Started => "unstarted".to_owned(),
+        StartError::Stage(refusal) => match (&refusal.stage, &refusal.cause) {
+            (Stage::Dataplane(stage), _) => format!("{stage:?}"),
+            // A refusal of the bring-up that belongs to none of its stages, an unreadable core, reached no stage.
+            (Stage::Thread, Failure::Dataplane(_)) => "unstarted".to_owned(),
+            (stage, _) => format!("{stage:?}"),
+        },
+    }
+}
+
+/// One start of a hosted client over the stages `bench` builds on the
+/// start's polling thread: COUNTS around the start and its stop, then the
+/// end record. The client is the program's own, [`Start::hosted`], and its
+/// driver is lent the silent transport, so the start opens no session and
+/// sends nothing. `at_ready` gets the ready record of a `serve` that came
+/// up, once it is published, on the calling thread, and returns when the
+/// stop was asked for; its error says why ready went unreported. The
+/// calling thread then stops the runtime, whose polling thread runs the
+/// one release path. SIGNAL: this writes no line on the error stream.
+/// What the start has to say, an unpublished ready record and an
+/// unreported ready among it, is kept and returned behind the end
+/// record's publication, so a reader that takes no more of that stream
+/// delays no release and no record.
 pub(crate) fn started<P: Platform, S: Stages<P>>(
     given: Given<'_>,
-    stages: &mut S,
-    platform: P,
-    supervisor: Arc<dyn Supervisor>,
-    counts: &mut dyn FnMut() -> Option<Free>,
+    bench: impl FnOnce() -> Bench<S, P> + Send + 'static,
+    counts: &Counts,
     at_ready: impl FnOnce(&Record) -> Result<(), String>,
-) -> (Record, bool, Vec<String>) {
+) -> Ran {
     let Given {
         kind,
         words,
@@ -1190,75 +1353,100 @@ pub(crate) fn started<P: Platform, S: Stages<P>>(
         state,
         mappings,
     } = given;
-    let first = counts();
+    let first = count(counts);
     let began = Instant::now();
-    let mut probe = Probe {
-        clock: began,
-        times: Vec::new(),
-        counts,
-        arena: None,
-        environment: None,
-        second: None,
+    let seen = Arc::new(Mutex::new(Seen::default()));
+    let probe = Probe {
+        began,
+        counts: Arc::clone(counts),
+        seen: Arc::clone(&seen),
     };
-    let (config, mut budget) = (words.config(), EngineBudget::new(words.budget));
+    // RECORDS: the program holds its locks itself, to its process's exit, so the rig gets the mappings read under them and no lock.
+    let mappings = mappings.clone();
+    let rig = move |_: &Config| {
+        let bench = bench();
+        Ok(Rig {
+            stages: bench.stages,
+            platform: bench.platform,
+            supervisor: bench.supervisor,
+            mappings,
+            guard: None,
+            wire: Wire::Silent,
+            observer: Box::new(probe),
+            #[cfg(test)]
+            between: bench.between,
+            #[cfg(test)]
+            crossed: bench.crossed,
+        })
+    };
     let mut unready = None;
-    let Ended { body, release } = bringup::run(
-        stages,
-        &config,
-        mappings,
-        supervisor,
-        platform,
-        &mut budget,
-        &mut probe,
-        |dataplane, probe| {
-            let took = began.elapsed();
-            // COUNTS: every start that came up reads its second count here, with no release step run.
-            let second = counted(probe.held());
-            let transport = Returned::Transport(dataplane.transport);
-            if kind != Kind::Serve {
-                return (transport, false);
-            }
-            let record = Record::default()
-                .with("format", FORMAT)
-                .with("word", kind.word())
-                .with("run", run)
-                .with("first", counted(first.as_ref()))
-                .with("second", second)
-                .with("start_us", took.as_micros())
-                .timed(&probe.times);
-            let ready = record
-                .publish(state, READY)
-                .and_then(|()| at_ready(&record));
-            unready = ready.as_ref().err().cloned();
-            (transport, ready.is_ok())
-        },
-    );
-    let third = (probe.counts)();
-    let unstarted = |error: &bringup::StartError<Infallible>| match error.stage() {
-        Some(stage) => format!("{stage:?}"),
-        None => "unstarted".to_owned(),
+    let (ready, refused, release, times) = match runtime::start_over(words.hosted(), rig) {
+        Ok(runtime) => {
+            // COUNTS: every start that came up reads its second count here, behind the start's return, with no release step run.
+            let second = counted(second_count(&seen, counts).as_ref());
+            let times = runtime.stages().to_vec();
+            let ready = kind == Kind::Serve && {
+                let took = shared(&seen).took.unwrap_or_else(|| began.elapsed());
+                let record = Record::default()
+                    .with("format", FORMAT)
+                    .with("word", kind.word())
+                    .with("run", run)
+                    .with("first", counted(first.as_ref()))
+                    .with("second", second)
+                    .with("start_us", took.as_micros())
+                    .timed(&times);
+                let ready = record
+                    .publish(state, READY)
+                    .and_then(|()| at_ready(&record));
+                unready = ready.as_ref().err().cloned();
+                ready.is_ok()
+            };
+            // The stop returns behind the release, which its polling thread runs.
+            (ready, None, runtime.stop().release, times)
+        }
+        Err(refused) => {
+            let (release, times) = match &refused {
+                StartError::Stage(refusal) => (refusal.release.clone(), refusal.times.clone()),
+                // A start refused ahead of every stage acquired nothing.
+                StartError::Config(_) | StartError::Started => {
+                    (Ok(ReleaseReport::default()), Vec::new())
+                }
+            };
+            (false, Some(refused), release, times)
+        }
     };
-    let held = |held: &Held<Infallible>| format!("{:?}", held.stage);
+    let third = count(counts);
+    let holds = |held: &Held<Infallible>| format!("{:?}", held.stage);
+    let seen = std::mem::take(&mut *shared(&seen));
     let end = End {
         kind,
         run: run.to_owned(),
-        ready: body.as_ref().is_ok_and(|ready| *ready),
-        failed: body.as_ref().err().map_or("none".to_owned(), unstarted),
-        held: release.as_ref().err().map_or("none".to_owned(), held),
+        ready,
+        failed: refused.as_ref().map_or("none".to_owned(), failed_at),
+        held: release.as_ref().err().map_or("none".to_owned(), holds),
         page: words.page,
         backing: words.backing(),
         first,
-        arena: probe.arena,
-        environment: probe.environment,
-        second: probe.second,
+        arena: seen.arena,
+        environment: seen.environment,
+        second: seen.second,
         third,
     };
-    let record = end.record(&probe.times);
+    let record = end.record(&times);
     let published = record.publish(state, END);
     let mut unsaid: Vec<String> = unready.into_iter().collect();
     unsaid.extend(published.as_ref().err().cloned());
-    if let Err(error) = &body {
-        unsaid.push(format!("the start failed: {error:?}"));
+    match &refused {
+        // The bring-up's own error, as it reads.
+        Some(StartError::Stage(refusal)) => match &refusal.cause {
+            Failure::Dataplane(error) => unsaid.push(format!("the start failed: {error:?}")),
+            cause => unsaid.push(format!(
+                "the start failed at {:?}: {cause:?}",
+                refusal.stage
+            )),
+        },
+        Some(error) => unsaid.push(format!("the start failed: {error:?}")),
+        None => {}
     }
     if let Err(held) = &release {
         unsaid.push(format!("the release held: {held:?}"));
@@ -1266,7 +1454,12 @@ pub(crate) fn started<P: Platform, S: Stages<P>>(
     if let Some(unmet) = end.unmet() {
         unsaid.push(format!("the start ended otherwise than at 0: {unmet}"));
     }
-    (record, published.is_ok() && end.ok(), unsaid)
+    Ran {
+        end: record,
+        ok: published.is_ok() && end.ok(),
+        unsaid,
+        native: seen.native,
+    }
 }
 
 /// Tells the service manager's notify socket `socket` that the unit is
@@ -1324,20 +1517,22 @@ pub(crate) struct Locked<'a> {
 /// stop. Writes the start's lines for the error stream and then the end
 /// record's line, under the guard, and returns the step's status.
 ///
-/// The thread that runs this holds the port, so it writes no line itself.
-/// The ready line and its flush run on a helper thread, which this thread
-/// waits on for at most [`TOLD`]; only this thread tells the service
-/// manager, and only behind a line that went out whole. A line that did
-/// not is the error of a ready that went unreported: no notify, no wait
-/// for a stop, the transport back to the release and an end record that
-/// reads `ready=false`. The ready record published ahead of the line is no
-/// proof that the line went out. The last lines run on one helper thread
-/// behind the end record's publication, as a best effort this thread
+/// The thread that runs this is the start's starter. The polling thread
+/// of the start's runtime holds the port and writes no line; the starter
+/// writes none itself while that thread holds the port. The ready line
+/// and its flush run on a helper thread, which the starter waits on for
+/// at most [`TOLD`]; only the starter tells the service manager, and only
+/// behind a line that went out whole. A line that did not is the error of
+/// a ready that went unreported: no notify, no wait for a stop, the
+/// runtime stopped and an end record that reads `ready=false`. The ready
+/// record published ahead of the line is no proof that the line went
+/// out. The last lines run on one helper thread
+/// behind the end record's publication, as a best effort the starter
 /// waits on for at most [`SAID`]: a stream the ready line's helper still
 /// holds gets no end line, a helper that has not returned is left behind
 /// unjoined, and a line no reader took changes no status. The
-/// environment's native log, which `stages` kept for this, goes out first
-/// among them, line by line.
+/// environment's native log, which the polling thread's stages kept for
+/// this, goes out first among them, line by line.
 ///
 /// The guard is the last thing that can refuse a start ahead of its first
 /// count. A start it refuses gives its locks back as this returns. Behind
@@ -1345,10 +1540,8 @@ pub(crate) struct Locked<'a> {
 /// the start: behind a held release the port keeps its device.
 pub(crate) fn guarded<P: Platform, S: Stages<P>>(
     locked: Locked<'_>,
-    stages: &mut S,
-    platform: P,
-    supervisor: Arc<dyn Supervisor>,
-    counts: &mut dyn FnMut() -> Option<Free>,
+    bench: impl FnOnce() -> Bench<S, P> + Send + 'static,
+    counts: &Counts,
     notify: Option<&OsStr>,
     streams: Streams,
 ) -> u8 {
@@ -1389,10 +1582,13 @@ pub(crate) fn guarded<P: Platform, S: Stages<P>>(
         }
         Ok(())
     };
-    let (end, ok, unsaid) = started(given, stages, platform, supervisor, counts, at_ready);
-    // SIGNAL: the environment's native log, where the stages kept it off the error stream while the start held its port and its locks.
-    let native = stages.native_log();
-    // The status is the rule's; the lines repeat the record and its reasons for the unit's journal.
+    let Ran {
+        end,
+        ok,
+        unsaid,
+        native,
+    } = started(given, bench, counts, at_ready);
+    // The status is the rule's; the lines repeat the record and its reasons for the unit's journal. SIGNAL: the environment's native log goes out with them, where the stages kept it off the error stream while the start held its port and its locks.
     let last = format!("{}\n", end.line("END"));
     let _ = within(SAID, move || {
         let mut err = err;
@@ -1616,7 +1812,7 @@ pub(crate) fn admitted_on(
 
 /// A start over the process's native stages: what [`admitted`] gives, with
 /// `wait` as the bound of its wait for the state directory's lock, then
-/// the guarded start with the parking supervisor and `streams` as its
+/// the guarded start over [`native_bench`] with `streams` as its
 /// output. A start refused ahead of its first count, the guard's refusal
 /// included, gives its locks back ahead of its line on the error stream.
 pub(crate) fn native(
@@ -1624,7 +1820,7 @@ pub(crate) fn native(
     words: &Start,
     wait: Duration,
     notify: Option<&OsStr>,
-    counts: &mut dyn FnMut() -> Option<Free>,
+    counts: &Counts,
     streams: Streams,
 ) -> u8 {
     let (locks, mappings, run) = match admitted(words, wait) {
@@ -1638,19 +1834,25 @@ pub(crate) fn native(
         mappings: &mappings,
         locks,
     };
-    let supervisor = Arc::new(Parked);
-    guarded(
-        locked,
-        &mut native_stages(),
-        LinuxPlatform,
-        supervisor,
-        counts,
-        notify,
-        streams,
-    )
+    guarded(locked, native_bench, counts, notify, streams)
 }
 
-/// SIGNAL: the stages [`native`] hands to [`guarded`], the process's
+/// What the polling thread of a start over the process's native stages
+/// builds for itself: [`native_stages`], the running host's platform and
+/// the parking supervisor.
+fn native_bench() -> Bench<Native, LinuxPlatform> {
+    Bench {
+        stages: native_stages(),
+        platform: LinuxPlatform,
+        supervisor: Arc::new(Parked),
+        #[cfg(test)]
+        between: Box::new(|_| {}),
+        #[cfg(test)]
+        crossed: Box::new(|_, _| {}),
+    }
+}
+
+/// SIGNAL: the stages [`native`] has its polling thread build, the process's
 /// native calls in the form that keeps the environment's native log: their
 /// environment stage puts that log aside for the start's last lines and
 /// writes none of it to the error stream while the start holds its arena
@@ -1830,7 +2032,6 @@ pub fn run_client(args: impl IntoIterator<Item = OsString>, notify: Option<OsStr
             return 2;
         }
     };
-    let mut counts = || free_hugepages(Path::new(HUGEPAGES));
     match step {
         Step::Start(kind, words) => {
             // SIGNAL: a write at the process's file size limit comes back to the start as that write's error, so the start ends by its record and status. Set ahead of the streams and of every lock.
@@ -1847,7 +2048,8 @@ pub fn run_client(args: impl IntoIterator<Item = OsString>, notify: Option<OsStr
                 Err(error) => return failed(format_args!("the output streams: {error}")),
             };
             let notify = notify.as_deref();
-            native(kind, &words, LOCK_WAIT, notify, &mut counts, streams)
+            let counts: Counts = Arc::new(Mutex::new(|| free_hugepages(Path::new(HUGEPAGES))));
+            native(kind, &words, LOCK_WAIT, notify, &counts, streams)
         }
         Step::Stop {
             state,
@@ -1861,6 +2063,7 @@ pub fn run_client(args: impl IntoIterator<Item = OsString>, notify: Option<OsStr
             }
             // STATUS: the line goes out through a duplicate of standard output, taken ahead of the lock. The process's own handle reports a write that fails with a bad descriptor, as on a descriptor open for reading alone, as done; a write through the duplicate returns its error.
             let out = std::io::stdout().as_fd().try_clone_to_owned();
+            let mut counts = || free_hugepages(Path::new(HUGEPAGES));
             match out {
                 Ok(out) => checked(&state, &mut counts, &mut File::from(out)),
                 Err(error) => failed(format_args!("standard output: {error}")),
