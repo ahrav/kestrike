@@ -860,7 +860,6 @@ pub(crate) struct OpenReport<'r> {
 }
 
 impl<'r> OpenReport<'r> {
-    /// `attached` is the result of `SpdkDisk::inspect` for `device` under `provenance`.
     /// An inspection connects with a zero host identifier, which the record's line `host_id=unset` states.
     pub(crate) fn of(
         device: Named<'r>,
