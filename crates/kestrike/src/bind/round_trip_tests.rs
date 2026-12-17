@@ -1198,9 +1198,20 @@ fn a_name_that_spells_a_refused_word_is_a_value_and_binds() {
 }
 
 /// A word outside the attributes release replays refuses the bind, and so
-/// does an attribute whose value is missing or malformed.
+/// does an attribute whose value is missing or malformed. A `dev` word is
+/// none of the listing by device, which prints no route's device: a route
+/// line that names its device is the complete listing's, where a route of
+/// the ENI's device is one the listing by device holds, and the capture
+/// records nothing of it.
 #[test]
 fn a_route_word_outside_the_replayed_attributes_refuses_the_bind() {
+    let listed = format!("{PREFIX_ROUTE}10.8.0.0/16 via 10.0.1.1 dev ens6 \n");
+    let batch = released_batch(PRIMARY, &listed).expect("a route line that names its device");
+    assert_eq!(
+        route_commands(&batch),
+        [PREFIX_ROUTE.trim_end()],
+        "the route line that names its device is none the capture records: {batch:?}"
+    );
     for route in [
         "10.8.0.0/16 via 10.0.1.1 pervasive",
         "10.8.0.0/16 via 10.0.1.1 mark 5",
@@ -1220,7 +1231,6 @@ fn a_route_word_outside_the_replayed_attributes_refuses_the_bind() {
         "10.8.0.0/16 scope uplink",
         "10.8.0.0/16 scope 256",
         "multicast default via inet6 fe80::1 scope link",
-        "10.8.0.0/16 via 10.0.1.1 dev ens6",
         "10.8.0.0/16 nexthop via 10.0.1.1 weight 1",
         "10.8.0.0/16 via 10.0.1.1 proto zebra\u{a0}tos 0x10",
         "10.8.0.0/16 via 10.0.1.1 proto zebra\u{2003}onlink",

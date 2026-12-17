@@ -769,7 +769,7 @@ fn release_restores_what_the_record_holds() {
     let mut outputs = binder.kernel.outputs.borrow_mut();
     outputs.insert(ROUTE_READ[0].into(), Some(other_table.outputs[0].1.into()));
     outputs.insert(
-        ROUTE_READ[2].into(),
+        ROUTE_READ[1].into(),
         Some(
             "10.30.0.0/16 \\\tnexthop via 10.0.1.1 dev ens6 weight 1 \\\tnexthop via 10.0.2.1 dev ens5 weight 1 \n\
              10.40.0.0/16 nhid 7 via 10.0.2.1 \n"

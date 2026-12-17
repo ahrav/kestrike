@@ -40,9 +40,9 @@ const CAPTURED_ROUTES: &str = "ip -4 -o route show table all dev ens6";
 /// The ENI's own routes at a release, listed by its interface index.
 const OWN_ROUTES: &str = ROUTE_READ[0];
 /// The host's links at a release.
-const LINKS: &str = ROUTE_READ[1];
+const LINKS: &str = ROUTE_READ[2];
 /// Every IPv4 route of the host, at a capture and at a release.
-const HOST_ROUTES: &str = ROUTE_READ[2];
+const HOST_ROUTES: &str = ROUTE_READ[1];
 /// The local-table entries the kernel derives from the ENI's address, as
 /// the listing by device prints them.
 const OWN_LOCAL: &str = "local 10.0.1.5 table local proto kernel scope host src 10.0.1.5 \n\
@@ -561,7 +561,7 @@ fn the_route_read_alone_runs_within_twice_the_bound_of_a_tool_run() {
 /// The verb [`HostRoutes`] gives each of `recorded` for a route read that
 /// printed `own`, the fixture's link lines and `complete`.
 fn verbs(own: &str, complete: &str, recorded: &[&str]) -> Vec<Option<&'static str>> {
-    let output = format!("{own}{LINK_LINES}{complete}");
+    let output = format!("{own}{complete}{LINK_LINES}");
     let host = HostRoutes::read(&output, 6).expect("the route read reads");
     recorded.iter().map(|route| host.verb(route)).collect()
 }
@@ -668,7 +668,7 @@ fn another_route_holds_a_recorded_key_by_its_destination_type_of_service_and_met
 #[test]
 fn the_eni_s_routes_in_the_complete_listing_are_told_by_its_link_line_s_name() {
     let read = |links: &str, complete: &str| {
-        let output = format!("{links}{complete}");
+        let output = format!("{complete}{links}");
         HostRoutes::read(&output, 6)
             .map(|host| host.verb(PREFIX_ROUTE))
             .map_err(|error| error.kind())
@@ -716,7 +716,7 @@ fn a_route_read_whose_link_line_of_the_eni_holds_an_at_sign_or_an_undecoded_byte
         .collect();
     let read = |word: &str, route: &str| {
         let links = shown.replace("6: ens6:", &format!("6: {word}:"));
-        HostRoutes::read(&format!("{links}{route}"), 6)
+        HostRoutes::read(&format!("{route}{links}"), 6)
             .map(|host| host.verb(GATEWAY_ROUTE))
             .map_err(|error| error.kind())
     };
@@ -774,7 +774,8 @@ const OTHER_LOCAL: &str =
 /// table's route, alone and beside a route whose encapsulation block
 /// lists a `table`: the release fails at its `network` step behind the
 /// addresses and ahead of every route command, with the record kept, and
-/// its error names the two listings. The controls hold one route that
+/// its error names the two listings. A main-table route of the ENI in its
+/// own listing lists no table and changes nothing. The controls hold one route that
 /// lists its table, in the complete listing and in the ENI's own: the
 /// release replaces the recorded route and removes the record.
 #[test]
@@ -792,23 +793,127 @@ fn a_release_beside_route_listings_with_no_table_word_fails_ahead_of_every_route
         )
     };
     let both = format!("{NAMED_TABLE_ROUTE}{NAMED_TABLE_ENCAP}");
+    let own_main = format!("{PREFIX_ROUTE} \n10.77.0.0/16 via 10.0.1.1 proto table \n");
     assert_eq!(
         [
             released("", NAMED_TABLE_ROUTE),
             released("", &both),
+            released(&own_main, NAMED_TABLE_ROUTE),
+            released(&own_main, &both),
             released("", &format!("{NAMED_TABLE_ROUTE}{OTHER_LOCAL}")),
             released(OWN_LOCAL, NAMED_TABLE_ROUTE),
+            released(&format!("{own_main}{OWN_LOCAL}"), NAMED_TABLE_ROUTE),
         ],
         [
             (true, false, 0),
             (true, false, 0),
+            (true, false, 0),
+            (true, false, 0),
             (false, true, 1),
-            (false, true, 1)
+            (false, true, 1),
+            (false, true, 1),
         ],
         "(failed at the network step ahead of the routes with the record kept and the listings named, \
          ended Ok with the record removed, the route commands) beside the named table's route, beside it \
-         and a route whose encapsulation lists a table, beside it and a local-table entry of another \
-         device, and beside it with the ENI's local-table entries in its own listing"
+         and a route whose encapsulation lists a table, each with the ENI's own listing empty and with \
+         two main-table routes in it, one of a protocol named `table`; beside the named table's route \
+         and a local-table entry of another device, beside it with the ENI's local-table entries in its \
+         own listing, and with those behind the two main-table routes"
+    );
+}
+
+/// `ip` prints a link's alias as it stands, so the words behind a newline
+/// in one print on a line of their own. No route command printed such a
+/// line. The route read asks for both route listings ahead of the link
+/// lines, takes a line for a route only ahead of the first line an index
+/// leads, and refuses a line behind that one that no index leads: it
+/// reads no route and no witness of the tables out of it. Here the second
+/// interface gains an alias behind the release's first listing, whose
+/// second line reads as a local-table entry of the loopback device, and
+/// the route listings hold the one route of the table a host names `all`,
+/// with no word `table`: the release fails at its `network` step behind
+/// the addresses and ahead of every route command, with the record kept,
+/// and its error names the line. It fails the same way beside a route
+/// that lists its table. The controls print no such alias: the listings
+/// alone fail the release for their tables, and beside another device's
+/// local-table entry the release replaces the recorded route.
+///
+/// A second line of the alias that is blank, or that an index leads, is a
+/// line the link listing could print. Both listings of the release read it
+/// as nothing, or as a link line of that index: it stops no release, and
+/// no word of it is a route's. With such an alias in the first listing and
+/// in the read's link lines the release ends as it does without it, for
+/// its tables beside the named table's route alone and `Ok` beside a route
+/// that lists its table.
+#[test]
+fn a_release_reads_no_route_and_no_table_witness_behind_an_alias_s_newline() {
+    let aliased = |behind: &str| {
+        let alias = format!("\\    alias x\n{behind}\\    altname enp0s7\n");
+        let lines = LINK_LINES.replace("\\    altname enp0s7\n", &alias);
+        assert_ne!(lines, LINK_LINES, "premise: the alias stands on ens7");
+        lines
+    };
+    // The first interface has no altname, so its listing ends with its alias.
+    let ending = |behind: &str| {
+        let alias = format!("brd ff:ff:ff:ff:ff:ff\\    alias x\n{behind}\n6: ens6:");
+        let lines = LINK_LINES.replace("brd ff:ff:ff:ff:ff:ff\n6: ens6:", &alias);
+        assert_ne!(lines, LINK_LINES, "premise: the alias stands on ens5");
+        lines
+    };
+    let entry = "local 10.9.9.9 dev lo table local proto kernel scope host src 10.9.9.9";
+    let released = |links: Option<String>, first: bool, host: &str| {
+        let seen = released_after("", |outputs| {
+            outputs.insert(OWN_ROUTES.into(), Some(String::new()));
+            outputs.insert(HOST_ROUTES.into(), Some(host.into()));
+            if let Some(links) = links {
+                if first {
+                    outputs.insert("ip -o link show".into(), Some(links.clone()));
+                }
+                outputs.insert(LINKS.into(), Some(links));
+            }
+        });
+        let named = |what: &str| {
+            (seen.answer.as_ref())
+                .is_err_and(|error| error.contains("InvalidData") && error.contains(what))
+        };
+        let ahead = seen.failed_ahead_of_the_routes();
+        (
+            ahead && named("a line behind the first link line that no index leads"),
+            ahead && named("neither the device's own listing nor the complete listing"),
+            seen.answer.is_ok() && !seen.kept,
+            seen.route_commands().len(),
+        )
+    };
+    let witnessed = format!("{NAMED_TABLE_ROUTE}{OTHER_LOCAL}");
+    let line = (true, false, false, 0);
+    let tables = (false, true, false, 0);
+    let restored = (false, false, true, 1);
+    assert_eq!(
+        [
+            released(Some(aliased(entry)), false, NAMED_TABLE_ROUTE),
+            released(Some(aliased(entry)), false, &witnessed),
+            released(None, false, NAMED_TABLE_ROUTE),
+            released(None, false, &witnessed),
+        ],
+        [line, line, tables, restored],
+        "(failed ahead of the routes for the line behind the alias's newline, failed ahead of the routes \
+         for the tables, ended Ok with the record removed, the route commands) with the word `table` \
+         behind the alias's newline beside the named table's route alone and beside a route that lists \
+         its table; the controls, the same listings with no alias"
+    );
+    let blank = || Some(ending(""));
+    let led = || Some(ending("8: y: table local"));
+    assert_eq!(
+        [
+            released(blank(), true, NAMED_TABLE_ROUTE),
+            released(led(), true, NAMED_TABLE_ROUTE),
+            released(blank(), true, &witnessed),
+            released(led(), true, &witnessed),
+        ],
+        [tables, tables, restored, restored],
+        "(the same four) with an alias whose second line is blank and one whose second line an index \
+         leads, in the first listing and in the read's link lines, beside the named table's route alone \
+         and beside a route that lists its table"
     );
 }
 
@@ -853,16 +958,17 @@ fn a_release_whose_record_holds_no_route_succeeds_beside_route_listings_with_no_
 /// another table nor another device's route under a key of the ENI's. A
 /// bind whose IPv4 listings no route shows to be of every table is
 /// refused with `tables`, before any driver write and with no record:
-/// here the ENI's own listing is empty and the complete listing holds the
-/// named table's route. The control lists the same route beside the
+/// here the ENI's own listing is empty, or holds the ENI's main-table
+/// prefix route alone, and the complete listing holds the
+/// named table's route. The control lists the same routes beside the
 /// local-table entry of the second interface's address, and binds.
 #[test]
 fn a_bind_beside_route_listings_with_no_table_word_is_refused_before_any_driver_write() {
-    let bound = |host: &str| {
+    let bound = |own: &str, host: &str| {
         let (fixture, metadata) = with_secondary();
         let binder = new_binder(&fixture);
         let mut outputs = binder.kernel.outputs.borrow_mut();
-        outputs.insert(CAPTURED_ROUTES.into(), Some(String::new()));
+        outputs.insert(CAPTURED_ROUTES.into(), Some(own.to_owned()));
         outputs.insert(HOST_ROUTES.into(), Some(host.to_owned()));
         drop(outputs);
         let answer = bind_eni(&binder, None, &metadata)
@@ -874,17 +980,25 @@ fn a_bind_beside_route_listings_with_no_table_word_is_refused_before_any_driver_
             mappings_path(&fixture.state_dir()).exists(),
         )
     };
+    let own = format!("{PREFIX_ROUTE} \n");
+    let refused = || (Err("Eni(Unverifiable(\"tables\"))".to_owned()), true, false);
+    let witnessed = format!("{NAMED_TABLE_ROUTE}{OTHER_LOCAL}");
     assert_eq!(
         [
-            bound(NAMED_TABLE_ROUTE),
-            bound(&format!("{NAMED_TABLE_ROUTE}{OTHER_LOCAL}")),
+            bound("", NAMED_TABLE_ROUTE),
+            bound(&own, NAMED_TABLE_ROUTE),
+            bound("", &witnessed),
+            bound(&own, &witnessed),
         ],
         [
-            (Err("Eni(Unverifiable(\"tables\"))".to_owned()), true, false),
+            refused(),
+            refused(),
             (Ok(Some(vec![])), false, true),
+            (Ok(Some(vec![PREFIX_ROUTE.to_owned()])), false, true),
         ],
         "(the bind's answer with the routes it recorded, no driver write, a record) beside the named \
-         table's route alone and beside it with a local-table entry"
+         table's route alone, with the ENI's own listing empty and with its prefix route in it, and \
+         beside the named table's route with a local-table entry, the same two"
     );
 }
 
@@ -1014,7 +1128,7 @@ fn a_route_with_an_encapsulation_holds_every_key_of_its_destination_and_is_not_t
     // is marked, and the read refuses it as a route with a program's annotation. A block that ends at
     // the word names nothing and is no line the reader can read.
     let read = |complete: &str| {
-        HostRoutes::read(&format!("{LINK_LINES}{complete}"), 6)
+        HostRoutes::read(&format!("{complete}{LINK_LINES}"), 6)
             .map(drop)
             .map_err(|error| (error.kind(), error.to_string().contains(ANNOTATED)))
     };
@@ -1212,7 +1326,7 @@ fn a_multipath_route_is_the_eni_s_only_with_every_next_hop_on_the_eni() {
 #[test]
 fn a_word_spelled_nexthop_that_is_an_attribute_s_value_counts_as_no_next_hop() {
     let read = |links: &str, complete: &str| {
-        let output = format!("{links}{complete}");
+        let output = format!("{complete}{links}");
         let host = HostRoutes::read(&output, 6).expect("the route read reads");
         host.verb("10.9.0.0/16 via 10.0.1.1 metric 5")
     };
@@ -1277,7 +1391,7 @@ fn a_word_spelled_nexthop_that_is_an_attribute_s_value_counts_as_no_next_hop() {
 #[test]
 fn a_name_another_link_line_can_spell_tells_no_route_as_the_eni_s() {
     let read = |links: &str, complete: &str| {
-        let output = format!("{links}{complete}");
+        let output = format!("{complete}{links}");
         HostRoutes::read(&output, 6)
             .map(|host| host.verb(PREFIX_ROUTE))
             .map_err(|error| error.kind())
@@ -1346,7 +1460,7 @@ fn a_name_another_link_line_can_spell_tells_no_route_as_the_eni_s() {
 #[test]
 fn a_route_read_whose_link_lines_show_another_device_under_the_eni_s_word_is_refused() {
     let read = |links: &str| {
-        HostRoutes::read(&format!("{links}{OTHER_PREFIX}"), 6)
+        HostRoutes::read(&format!("{OTHER_PREFIX}{links}"), 6)
             .map(drop)
             .map_err(|error| error.kind())
     };
@@ -1387,7 +1501,7 @@ fn an_altname_that_ends_in_a_backslash_of_its_own_is_not_the_word_without_it() {
     let read = |altnames: &str| {
         let links = LINK_LINES.replace("altname enp0s7", altnames);
         assert_ne!(links, LINK_LINES, "premise: the altnames stand on ens7");
-        HostRoutes::read(&format!("{links}{OTHER_PREFIX}"), 6)
+        HostRoutes::read(&format!("{OTHER_PREFIX}{links}"), 6)
             .map(drop)
             .map_err(|error| error.kind())
     };
@@ -1411,7 +1525,7 @@ fn an_altname_that_ends_in_a_backslash_of_its_own_is_not_the_word_without_it() {
 #[test]
 fn a_refusal_of_the_route_read_names_the_read_the_index_and_the_head_of_its_line() {
     let unreadable = format!("10.0.9.0/24 {}metric", "proto x ".repeat(100));
-    let output = format!("{LINK_LINES}{unreadable}\n");
+    let output = format!("{OTHER_PREFIX}{unreadable}\n{LINK_LINES}");
     let error = (HostRoutes::read(&output, 6).map(drop)).expect_err("a metric with no value");
     let text = error.to_string();
     assert_eq!(error.kind(), std::io::ErrorKind::InvalidData, "{text}");
@@ -1431,16 +1545,17 @@ fn a_refusal_of_the_route_read_names_the_read_the_index_and_the_head_of_its_line
     );
 }
 
-/// The read takes its output as the ENI's own routes, then the link lines,
-/// then the complete listing, and the ENI's name from the one link line its
-/// index leads. `ip` prints a link's alias as it stands, so a newline in
+/// The read takes its output as the ENI's own routes, then the complete
+/// listing, then the link lines, and the ENI's name from the one link line
+/// its index leads. `ip` prints a link's alias as it stands, so a newline in
 /// one starts a line of the alias's own words. A second line led by the
-/// ENI's index, ahead of the ENI's own or behind it, a line led by an
-/// index behind a route of the complete listing, and a line led by an index
-/// that names no device, the ENI's own or the first of the complete
-/// listing, each fail the read as
+/// ENI's index, ahead of the ENI's own or behind it, a line behind the
+/// first link line that no index leads, as a route line there is, and a
+/// line led by an index
+/// that names no device, the ENI's own or one behind the link lines, each
+/// fail the read as
 /// `InvalidData`, where the first would name another device as the ENI and
-/// the others would pass for link lines. A link line whose name is empty,
+/// the others would pass for link lines or for routes. A link line whose name is empty,
 /// `6: :`, names no device either, the ENI's own or another device's: the
 /// kernel gives no device an empty name.
 #[test]
@@ -1456,44 +1571,44 @@ fn a_route_read_out_of_its_three_sections_or_with_two_link_lines_of_the_eni_is_r
     );
     assert_ne!(aliased, LINK_LINES, "premise: the alias stands on ens5");
     for (output, answer) in [
-        (format!("{LINK_LINES}{OTHER_PREFIX}"), Ok(())),
+        (format!("{OTHER_PREFIX}{LINK_LINES}"), Ok(())),
         (
-            format!("{LINK_LINES}6: ens7: y\n{OTHER_PREFIX}"),
+            format!("{OTHER_PREFIX}{LINK_LINES}6: ens7: y\n"),
             Err(std::io::ErrorKind::InvalidData),
         ),
         (
-            format!("{aliased}{OTHER_PREFIX}"),
+            format!("{OTHER_PREFIX}{aliased}"),
             Err(std::io::ErrorKind::InvalidData),
         ),
         (
-            format!("{LINK_LINES}{OTHER_PREFIX}9: ens9: <BROADCAST> mtu 1500\n"),
+            format!("{LINK_LINES}{OTHER_PREFIX}"),
             Err(std::io::ErrorKind::InvalidData),
         ),
         (
-            format!("{LINK_LINES}{OTHER_PREFIX}9: 10.0.9.0/24 metric\n"),
+            format!("{OTHER_PREFIX}{LINK_LINES}{OTHER_PREFIX}"),
             Err(std::io::ErrorKind::InvalidData),
         ),
         (
-            format!("{LINK_LINES}9: 10.0.9.0/24 metric\n{OTHER_PREFIX}"),
+            format!("{OTHER_PREFIX}{LINK_LINES}9: 10.0.9.0/24 metric\n"),
             Err(std::io::ErrorKind::InvalidData),
         ),
         (
             format!(
-                "{}{OTHER_PREFIX}",
+                "{OTHER_PREFIX}{}",
                 LINK_LINES.replace("6: ens6: <", "6: ens6 <")
             ),
             Err(std::io::ErrorKind::InvalidData),
         ),
         (
             format!(
-                "{}{OTHER_PREFIX}",
+                "{OTHER_PREFIX}{}",
                 LINK_LINES.replace("6: ens6: <", "6: : <")
             ),
             Err(std::io::ErrorKind::InvalidData),
         ),
         (
             format!(
-                "{}{OTHER_PREFIX}",
+                "{OTHER_PREFIX}{}",
                 LINK_LINES.replace("7: ens7: <", "7: : <")
             ),
             Err(std::io::ErrorKind::InvalidData),

@@ -3941,6 +3941,9 @@ fn listed(routes: &str) -> Vec<String> {
 /// The controls hold one route that lists its table: a local-table entry
 /// of another device in the complete listing, the local-table entry of the
 /// ENI's address in its own listing, and a `blackhole` route of table 7.
+/// A main-table route of the ENI in its own listing is no witness, and
+/// neither is the word `table` as a name: of a device, in the complete
+/// listing, and of a protocol, in either listing.
 #[test]
 fn the_capture_refuses_route_listings_in_which_no_route_lists_a_table() {
     const NAMED: &str = "10.200.0.0/16 via 10.2.64.1 dev ens5\n";
@@ -3949,6 +3952,7 @@ fn the_capture_refuses_route_listings_in_which_no_route_lists_a_table() {
     const OTHER_LOCAL: &str =
         "local 10.2.64.5 dev ens5 table local proto kernel scope host src 10.2.64.5\n";
     const OWN_LOCAL: &str = "local 10.0.1.5 table local proto kernel scope host src 10.0.1.5\n";
+    const OWN_MAIN: &str = "10.0.1.0/24 proto kernel scope link src 10.0.1.5 metric 1003\n";
     let captured = |own: &str, complete: &str| {
         let fixture = Fixture::new(512);
         let kernel = FakeKernel::new(&fixture.host);
@@ -3980,6 +3984,105 @@ fn the_capture_refuses_route_listings_in_which_no_route_lists_a_table() {
         "(the routes recorded, or the refusal) beside the named table's route, beside it and a route whose \
          encapsulation lists a table, beside empty listings; beside a local-table entry of another \
          device, beside the ENI's own local-table entry, and beside a blackhole route of table 7"
+    );
+    assert_eq!(
+        [
+            captured(OWN_MAIN, NAMED),
+            captured(OWN_MAIN, &format!("{NAMED}{ENCAP}")),
+            captured("", "10.200.0.0/16 via 10.2.64.1 dev table\n"),
+            captured("", "10.200.0.0/16 dev ens5 proto table scope link\n"),
+            captured("10.0.9.0/24 proto table scope link\n", NAMED),
+            captured(OWN_MAIN, &format!("{NAMED}{OTHER_LOCAL}")),
+        ],
+        [
+            refused(),
+            refused(),
+            refused(),
+            refused(),
+            refused(),
+            Ok(listed(OWN_MAIN)),
+        ],
+        "(the routes recorded, or the refusal) with a main-table route in the ENI's own listing beside \
+         the named table's route and beside it and the encapsulation's table; beside a route of a device \
+         named `table`, beside one of a protocol named `table`, and with such a protocol's route in the \
+         ENI's own listing; the control, the main-table route beside another device's local-table entry"
+    );
+}
+
+/// `ip` prints an address's label and a link's alias as they stand, so the
+/// words behind a newline in one print on a line of their own. No route
+/// command printed such a line. The capture asks for both route listings
+/// ahead of every listing that prints such a text, takes a line for a
+/// route only ahead of the first line an index leads, and refuses with
+/// `text` a line behind that one that no index leads: it reads no route
+/// and no witness of the tables out of it. Here the listings hold the one
+/// route of the table a host names `all`, and the only word `table`
+/// stands behind the newline of the address's label, `ens6` and the line
+/// `nat 1 table 1`, or behind the newline of the link's alias, as a
+/// local-table entry of the loopback device. Each refuses, also beside a
+/// route that lists its table. The controls print neither text: the
+/// listings alone refuse with `tables`, and beside another device's
+/// local-table entry the capture succeeds. A second line of the alias
+/// that is blank, or that an index leads, is a line the link listing
+/// could print: the capture reads it as nothing, or as a rule, and takes
+/// no witness from a word `table` on it.
+#[test]
+fn the_capture_reads_no_route_and_no_table_witness_behind_a_label_s_or_an_alias_s_newline() {
+    const NAMED: &str = "10.200.0.0/16 via 10.2.64.1 dev ens5\n";
+    const OTHER_LOCAL: &str =
+        "local 10.2.64.5 dev ens5 table local proto kernel scope host src 10.2.64.5\n";
+    const LABELLED: &str = "3: ens6    inet 10.0.1.5/24 metric 1003 brd 10.0.1.255 scope global dynamic ens6\nnat 1 table 1\\       valid_lft 3000sec preferred_lft 3000sec\n";
+    let aliased = |behind: &str| format!("{}\\    alias x\n{behind}\n", ENS6_LINK.trim_end());
+    let entry = "local 10.9.9.9 dev lo table local proto kernel scope host src 10.9.9.9";
+    let captured = |address: Option<&str>, link: Option<String>, complete: &str| {
+        let fixture = Fixture::new(512);
+        let kernel = FakeKernel::new(&fixture.host);
+        let mut outputs = kernel.outputs.borrow_mut();
+        outputs.insert(format!("ip -4 -o {ROUTES}"), Some(String::new()));
+        outputs.insert(format!("ip -4 -o {COMPLETE}"), Some(complete.to_owned()));
+        if let Some(address) = address {
+            outputs.insert(format!("ip -4 -o {ADDRESSES}"), Some(address.to_owned()));
+        }
+        if let Some(link) = link {
+            for family in ["-4", "-6"] {
+                outputs.insert(
+                    format!("ip {family} -o link show dev ens6"),
+                    Some(link.clone()),
+                );
+            }
+        }
+        drop(outputs);
+        let host: &Host = &fixture.host;
+        host.net_state(&kernel, "ens6").map(|state| state.routes)
+    };
+    let text = || Err(EniError::Unverifiable("text"));
+    let tables = || Err(EniError::Unverifiable("tables"));
+    let witnessed = format!("{NAMED}{OTHER_LOCAL}");
+    assert_eq!(
+        [
+            captured(Some(LABELLED), None, NAMED),
+            captured(None, Some(aliased(entry)), NAMED),
+            captured(Some(LABELLED), None, &witnessed),
+            captured(None, Some(aliased(entry)), &witnessed),
+            captured(None, None, NAMED),
+            captured(None, None, &witnessed),
+        ],
+        [text(), text(), text(), text(), tables(), Ok(vec![])],
+        "(the routes recorded, or the refusal) with the word `table` behind the label's newline and \
+         behind the alias's, each beside the named table's route alone and beside a route that lists its \
+         table; the controls, the same listings with neither text"
+    );
+    assert_eq!(
+        [
+            captured(None, Some(aliased("")), NAMED),
+            captured(None, Some(aliased("7: from all lookup table")), NAMED),
+            captured(None, Some(aliased("")), &witnessed),
+            captured(None, Some(aliased("7: from all lookup table")), &witnessed),
+        ],
+        [tables(), tables(), Ok(vec![]), Ok(vec![])],
+        "(the routes recorded, or the refusal) with an alias whose second line is blank and one whose \
+         second line an index leads, beside the named table's route alone and beside a route that lists \
+         its table"
     );
 }
 

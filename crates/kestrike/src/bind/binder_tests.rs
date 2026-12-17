@@ -5831,7 +5831,7 @@ fn released_processes_beside(routes: &str, host: &str) -> Vec<Vec<String>> {
     bind_eni(&binder, None, &FakeMetadata::new()).expect("the bind");
     if !host.is_empty() {
         let mut outputs = binder.kernel.outputs.borrow_mut();
-        outputs.insert(ROUTE_READ[2].into(), Some(host.to_owned()));
+        outputs.insert(ROUTE_READ[1].into(), Some(host.to_owned()));
     }
     binder.kernel.runs.borrow_mut().clear();
     binder.kernel.processes.borrow_mut().clear();

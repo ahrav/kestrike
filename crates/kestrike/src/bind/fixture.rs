@@ -1083,13 +1083,13 @@ pub(super) const ENS6_ADDRESS: &str = "3: ens6    inet 10.0.1.5/24 metric 1003 b
 pub(super) const ENS6_LINK: &str = "3: ens6: <BROADCAST,MULTICAST,UP,LOWER_UP> mtu 9001 qdisc mq state UP mode DEFAULT group default qlen 1000\\    link/ether 0a:11:22:33:44:55 brd ff:ff:ff:ff:ff:ff\n";
 
 /// The command lines of the route read a restore of the fixture's ENI runs
-/// between its addresses and its routes: the ENI's routes by its interface
-/// index, the host's links and every IPv4 route of the host. The last two
-/// name no device.
+/// between its addresses and its routes, in the order it runs them: the
+/// ENI's routes by its interface index, every IPv4 route of the host and
+/// the host's links. The last two name no device.
 pub(super) const ROUTE_READ: [&str; 3] = [
     "ip -4 -o route show table all dev if6",
-    "ip -4 -o link show",
     "ip -4 -o route show table all",
+    "ip -4 -o link show",
 ];
 
 /// The local-table entry the kernel derives from the ENI's address, as the
@@ -1232,7 +1232,7 @@ impl FakeKernel {
             // The local-table entry of the ENI's address, as the listing of every table prints it: a
             // route outside the main table lists its table.
             (
-                ROUTE_READ[2].to_owned(),
+                ROUTE_READ[1].to_owned(),
                 Some(ENS6_LOCAL.to_owned()),
             ),
             (
