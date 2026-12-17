@@ -534,7 +534,10 @@ fn link_of(listener: i32) -> std::io::Result<std::path::PathBuf> {
 /// new error with the OS error's kind and leaves the descriptor open. If
 /// the filesystem differs from procfs or the file type differs from
 /// `S_IFREG`, `status_file` returns `InvalidData` and leaves the
-/// descriptor open.
+/// descriptor open. A filter that answers the `open` in the kernel's place
+/// can return the number of a regular procfs file that another value owns;
+/// that number passes both probes, and the returned `File` then closes that
+/// descriptor when it drops.
 fn status_file() -> std::io::Result<File> {
     // SAFETY: `open` reads the NUL-terminated path, which is static.
     let number = unsafe {

@@ -38,7 +38,10 @@ use crate::bind::STATUS_BYTES;
 /// only where `fstatfs` reports the
 /// process file system and `fstat` a regular file, and it refuses any other
 /// number ahead of the `seccomp` call. An owned number is the open's new
-/// descriptor where the kernel answered the open.
+/// descriptor where the kernel answered the open. A filter in force that
+/// answers a status `open` in the kernel's place can return the number of a
+/// regular procfs file that another value owns; that number passes both
+/// probes, and `install` then reads through the descriptor and closes it.
 ///
 /// When a listener install fails the count or link check, `install` writes
 /// the premise and each read's result
