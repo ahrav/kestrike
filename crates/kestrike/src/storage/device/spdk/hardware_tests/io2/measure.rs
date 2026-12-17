@@ -82,7 +82,9 @@ RECORD's arms states for each arm whether its lines were printed and, where not,
 first_recovered_hit and refill_time are the values of the lines of those names among the lines the run took
 from the arm none's judge, in seconds as that judge wrote them, or null where the run took no line of the
 name: a run with a targets file states null for both, since the
-arm none's copy of that file holds no row of either measure. A value stated is the judge's own: where the
+arm none's copy of that file holds no row of either measure. A figure is stated only where its number restates
+the judge's digits: one that a double would round, of sixteen digits or more, is stated as null. A value stated
+is the judge's own: where the
 restart holds no recovered hit inside its span, the judge's line reads the restart span's seconds, so a value
 of first_recovered_hit does not by itself show a recovered hit.
 RECORD's saturation states the arm none's saturation span: completed, the rows the span sampled, which hold
