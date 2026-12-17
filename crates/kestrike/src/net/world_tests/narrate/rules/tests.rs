@@ -7345,19 +7345,27 @@ fn a_module_of_macro_input_the_scan_cannot_place_fails_the_scan() {
         "child.rs",
         "pub fn raise() { Failure::Violation(0, \"child\"); }",
     );
-    for input in [
-        "wrap! { #[cfg(any())] mod child; }",
-        "wrap! { mod wrapper { mod child; } }",
-        "wrap! { mod wrapper { inner!(+ mod child); } }",
+    for (input, alone) in [
+        (
+            "wrap! { #[cfg(any())] mod child; }",
+            "lib.rs:1:27: opaque wrap can hide a module declaration",
+        ),
+        (
+            "wrap! { mod wrapper { mod child; } }",
+            "lib.rs:1:27: opaque wrap can hide a module declaration",
+        ),
+        (
+            "wrap! { mod wrapper { inner!(+ mod child); } }",
+            "lib.rs:1:23: opaque inner can hide a module declaration",
+        ),
     ] {
+        let report = ast_fixture(&[("lib.rs", input), child], true).scan();
+        assert_eq!(report.failures, [alone], "{input}");
         let root = format!("#[cfg(any())] mod child;\n{input}");
         let report = ast_fixture(&[("lib.rs", &root), child], true).scan();
-        assert!(
-            report
-                .failures
-                .iter()
-                .any(|failure| failure.ends_with("can hide a module declaration")),
-            "{input}: {report:?}"
+        assert_ast_refusals(
+            &report,
+            &["lib.rs:1:19: opaque wrap can hide a module declaration"],
         );
     }
     let dead = ast_fixture(&[("lib.rs", "#[cfg(any())] mod child;"), child], true).scan();
