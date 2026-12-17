@@ -10,10 +10,11 @@ use super::binding::{
     handoff_cleared_with, handoff_opened, held, mappings_path, moved, output_quiet, private_to,
     requests_a_volume_alone, reusable, spawn_quiet, without_eni,
 };
+use super::device_tests::Opens;
 use super::inputs::Inputs;
 use super::measure::{
-    Device, SHIPPED_INSTALL_RUN, Standing, approved, as_admitted, bind, device as probed, finished,
-    handed_back, held_to, release, returned,
+    Device, Left, SHIPPED_INSTALL_RUN, Standing, approved, as_admitted, bind, device as probed,
+    finished, handed_back, held_to, release, returned,
 };
 use super::measure_steps_tests::{freed, made_host};
 use super::measure_tests::{clock, inputs, provenance};
@@ -28,6 +29,8 @@ pub(crate) const THIRD_SERIAL: &str = "vol0123456789abcdef2";
 pub(crate) const BDF: &str = "0000:00:1f.0";
 const OTHER_BDF: &str = "0000:00:1e.0";
 const HANDOFF: &str = "cell-release";
+const AMPLE: Left<'static> = &|| std::time::Duration::from_secs(10);
+const BRIEF: Left<'static> = &|| std::time::Duration::from_millis(100);
 pub(crate) const EBS: (&str, &str) = ("Amazon Elastic Block Store", "0x8061");
 const INSTANCE_STORAGE: (&str, &str) = ("Amazon EC2 NVMe Instance Storage", "0xcd01");
 
@@ -514,6 +517,41 @@ fn the_crate_s_seccomp_module_is_named_in_the_binding_file_alone() {
 }
 
 #[test]
+fn the_fixture_s_volume_on_a_cpu_set_is_named_in_the_binding_file_alone() {
+    let entry = concat!("test_volume", "_on");
+    let cell = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("src/storage/device/spdk/hardware_tests/cell");
+    let mut tree = Vec::new();
+    crate::oracle::guard_tests::sources(&cell, &cell, &mut tree);
+    for read in ["binding_start.rs", "owner.rs", "binding_tests.rs"] {
+        let found = tree.iter().filter(|(path, _)| path == read).count();
+        assert_eq!(found, 1, "premise: the scan reads {read}");
+    }
+    let start_form = include_str!("binding.rs") == include_str!("binding_start.rs");
+    let forwards = include_str!("binding.rs").contains(entry);
+    assert_eq!(forwards, !start_form, "the head form alone forwards to it");
+    let naming = tree
+        .iter()
+        .filter(|(path, text)| path != "binding.rs" && text.contains(entry));
+    let naming: Vec<&str> = naming.map(|(path, _)| path.as_str()).collect();
+    assert_eq!(naming, Vec::<&str>::new());
+}
+
+/// In both binding forms, `volume_on` matches `test_volume_with` when `cpus` is the calling thread's affinity mask.
+#[test]
+fn the_volume_on_the_thread_s_own_cpus_is_the_fixture_s_volume() {
+    let cpus = crate::storage::CpuSet::current().unwrap();
+    for (payload, units, slots) in [(1 << 20, 64, 4), (1 << 30, 4096, 1025)] {
+        let on = super::binding::volume_on(cpus, payload, units, slots);
+        let fixture = crate::storage::test_volume_with(payload, units, slots);
+        assert_eq!(on, fixture, "{payload} {units} {slots}");
+    }
+    let spare = crate::storage::CpuSet::from_cpus(&[3, 200]).unwrap();
+    let placed = super::binding::volume_on(spare, 1 << 20, 64, 4);
+    assert_eq!(placed.recovery.cpus, spare);
+}
+
+#[test]
 fn the_shim_s_log_functions_and_the_environment_s_latch_are_named_in_the_hold_s_two_files_alone() {
     let shim = concat!("spdk_sys", "_log_");
     let latch = [
@@ -597,6 +635,7 @@ const REFUSAL: &str = "refusal";
 const VERDICT: &str = "verdict";
 const SOAK: &str = "soak";
 const INSTALL: &str = "install";
+const FIXTURE: &str = "fixture";
 const HELD: &str = "held";
 
 /// The start form supplies stand-ins for the soak items the head form re-exports.
@@ -688,8 +727,43 @@ const INSTALL_START: &str = concat!(
     "    );\n",
 );
 
-/// Each `(category, head_text, start_text)` entry replaces one or more complete lines of `binding.rs` with `start_text` to produce `binding_start.rs`. Entries follow file order. `adapter` covers `bind` API differences; `attach` covers driver attachment and detachment; `verdict` covers block-write verdicts in checkpoint seals, metadata areas, and their tests; `forward` covers the capped driver's single-reach forward and its test; `install` covers the install of a thread's seccomp filter; `soak` covers the soak items the start commit lacks and the head form's macro; `refusal` covers the macro around the cases that arm the test allocator's refusal; `held` covers the hold on the lines SPDK and DPDK log, which the start form declares as a type with no value, and the owner's SIGTERM guard and banner, which the start form takes from `Serving::start`.
-const REPLACEMENTS: [(&str, &str, &str); 52] = [
+const FIXTURE_START: &str = concat!(
+    "    use crate::storage::{HostShare, IO_UNIT, NodeMask, RecordConfig, RecoveryLimits};\n",
+    "    crate::storage::VolumeConfig {\n",
+    "        raw_bytes: payload + units as usize * IO_UNIT,\n",
+    "        metadata_units: units,\n",
+    "        slot_count: slots,\n",
+    "        alloc_search_words: crate::storage::work_bound((payload / IO_UNIT) as u64, slots, 1),\n",
+    "        read_ops: 2,\n",
+    "        read_commands: 2,\n",
+    "        read_ahead: 0,\n",
+    "        metadata_commands: 1,\n",
+    "        metadata_retries: 2,\n",
+    "        clock: crate::storage::TEST_CLOCK,\n",
+    "        feed: crate::storage::TEST_FEED,\n",
+    "        block_roots: 0,\n",
+    "        reserve_units: 1,\n",
+    "        record: RecordConfig { chunk_len: 8192 },\n",
+    "        nodes: NodeMask::from_nodes(&[0]).expect(\"node zero fits\"),\n",
+    "        maintenance: None,\n",
+    "        recovery: RecoveryLimits {\n",
+    "            cpus,\n",
+    "            helpers: 2,\n",
+    "            jobs: 4,\n",
+    "            input_bytes: 4 * 4096,\n",
+    "            output_bytes: 4 * 4096 * 24,\n",
+    "            adopt: 4,\n",
+    "            io: HostShare {\n",
+    "                bytes: 1 << 40,\n",
+    "                interval: 1,\n",
+    "                owners: 1,\n",
+    "            },\n",
+    "        },\n",
+    "    }\n",
+);
+
+/// Each `(category, head_text, start_text)` entry replaces one or more complete lines of `binding.rs` with `start_text` to produce `binding_start.rs`. Entries follow file order. `adapter` covers `bind` API differences; `attach` covers driver attachment and detachment; `verdict` covers block-write verdicts in checkpoint seals, metadata areas, and their tests; `forward` covers the capped driver's single-reach forward and its test; `install` covers the install of a thread's seccomp filter; `fixture` covers the fixture volume built on a given CPU set, whose fixture entry the start commit lacks; `soak` covers the soak items the start commit lacks and the head form's macro; `refusal` covers the macro around the cases that arm the test allocator's refusal; `held` covers the hold on the lines SPDK and DPDK log, which the start form declares as a type with no value, and the owner's SIGTERM guard and banner, which the start form takes from `Serving::start`.
+const REPLACEMENTS: [(&str, &str, &str); 53] = [
     (
         ADAPTER,
         "//! Cell commands check the recorded EBS volume against the admitted serial through the owner lock, and name an EBS volume in each resolution and bind request.\n",
@@ -697,8 +771,8 @@ const REPLACEMENTS: [(&str, &str, &str); 52] = [
     ),
     (
         ADAPTER,
-        "use super::measure::{MODEL, PAIR, Unlocated, marked};\n",
-        "use super::measure::{CONTROLLERS, MODEL_OR_PAIR, Unlocated, marked};\n",
+        "use super::measure::{Left, MODEL, NODE_POLL, PAIR, Unlocated, marked};\n",
+        "use super::measure::{CONTROLLERS, Left, MODEL_OR_PAIR, NODE_POLL, Unlocated, marked};\n",
     ),
     (
         ADAPTER,
@@ -1462,6 +1536,14 @@ const REPLACEMENTS: [(&str, &str, &str); 52] = [
         INSTALL_START,
     ),
     (
+        FIXTURE,
+        concat!(
+            "    crate::storage::test_volume",
+            "_on(cpus, payload, units, slots)\n",
+        ),
+        FIXTURE_START,
+    ),
+    (
         SOAK,
         concat!(
             "pub(crate) use crate::failover::records::Reach;\n",
@@ -1862,17 +1944,45 @@ const BINDER: &str = concat!("bind-", trees!());
 const PAIR: &str = concat!("pair-", trees!(), ".sha256");
 const COUNT: &str = concat!("measure-", trees!(), ".units");
 const FOUND: &str = "install_run found ";
-/// The filters of a later block's listing in their order, each a whole line of the block; [`COMPARE`]
-/// follows the last of them.
+macro_rules! tool {
+    ($words:literal) => {
+        concat!(
+            "env -u CARGO_RESOLVER_LOCKFILE_PATH bash \"$root/scripts/tool.sh\" kind-receipt ",
+            $words
+        )
+    };
+}
 const FILTERS: [&str; 6] = [
-    "LC_ALL=C command grep -v -x -F 'unit-test-attribute v0.1.0 (proc-macro) (crates/unit-test-attribute)' <<<\"$listed\" \\",
+    "compared=\"$(LC_ALL=C command grep -v -x -F 'unit-test-attribute v0.1.0 (proc-macro) (crates/unit-test-attribute)' <<<\"$listed\" \\",
     "  | LC_ALL=C command grep -v -x -F 'kept-threads v0.1.0 (crates/kept-threads) child' \\",
     "  | LC_ALL=C command grep -v -x -F 'litrs v1.1.0' \\",
     "  | LC_ALL=C command grep -v -x -F 'proc-macro2 v1.0.107 default,proc-macro,span-locations' \\",
     "  | LC_ALL=C command grep -v -x -F 'quote v1.0.47 proc-macro' \\",
-    "  | LC_ALL=C command grep -v -x -F 'syn v2.0.119 clone-impls,default,derive,full,parsing,printing,proc-macro,visit' \\",
+    "  | LC_ALL=C command grep -v -x -F 'syn v2.0.119 clone-impls,default,derive,full,parsing,printing,proc-macro,visit')\"",
 ];
-const COMPARE: &str = r#"  | cmp - "$kind/closure.txt""#;
+macro_rules! listed {
+    () => {
+        r#"test -n "$compared" || { echo "no listing of this tree was taken" >&2; false; }"#
+    };
+}
+macro_rules! compare {
+    () => {
+        tool!(r#"listing "$kind" | cmp - /dev/fd/3 3<<<"$compared""#)
+    };
+}
+const LISTED: &str = listed!();
+const LISTED_IN: &str = concat!("  ", listed!());
+const COMPARE: &str = compare!();
+const COMPARE_IN: &str = concat!("  ", compare!());
+const COPIED_IN: &str = concat!("  (set -C; ", tool!(r#"lock "$kind" > Cargo.lock)"#));
+const TREE_LISTED_IN: &str = r#"  compared="$(listing)""#;
+const HELD_COPY: &str = tool!(r#"lock "$kind" | cmp Cargo.lock -"#);
+const LOCKSUM: &str = concat!("locksum=\"$(", tool!(r#"lock "$kind" | sha256sum)""#));
+const LISTSUM: &str = concat!("listsum=\"$(", tool!(r#"listing "$kind" | sha256sum)""#));
+const TREESUM: &str = r#"treesum="$(sha256sum Cargo.lock)""#;
+const DIGESTED: &str = r#"test "${#locksum}:${#treesum}:${#listsum}" = 67:76:67 || { printf 'no digest was taken of a kept file of %s or of Cargo.lock\n' "$kind" >&2; false; }"#;
+const SUMS: &str = r#"sums="${locksum%% *}  $kind/start-form.lock"$'\n'"$treesum"$'\n'"${listsum%% *}  $kind/closure.txt""#;
+const DIGESTS: [&str; 5] = [LOCKSUM, LISTSUM, TREESUM, DIGESTED, SUMS];
 const CONTINUED: &str = "  --message-format=json-render-diagnostics | bound)\"";
 const DEPENDS: [&str; 2] = [
     "depends unit-test-attribute ''",
@@ -1887,7 +1997,7 @@ const MEASURED_TAIL: &str = "  2>&1 | units)\"";
 const CLEARED: [&str; 8] = [
     "set -- IFS name exported names start head cell measure volume parent overlay probe root tree kind seeded closure sown noted \\",
     "  listed whole lane held release program measured copy kept pair staged paired earlier summed counted made mated aside blank filed tallied \\",
-    "  digest binder second sums counts mask CARGO_TARGET_DIR CARGO_BUILD_BUILD_DIR CARGO_RESOLVER_LOCKFILE_PATH CARGO_TERM_COLOR \\",
+    "  digest binder second sums locksum listsum treesum compared counts mask CARGO_TARGET_DIR CARGO_BUILD_BUILD_DIR CARGO_RESOLVER_LOCKFILE_PATH CARGO_TERM_COLOR \\",
     "  CARGO_TERM_QUIET CARGO_TERM_VERBOSE LC_ALL",
     "unset -n \"$@\" GIT_NO_REPLACE_OBJECTS KESTRIKE_MEASURE_INSTALL_RUN CARGO_PROFILE_DEV_OPT_LEVEL \\",
     "  CARGO_PROFILE_DEV_DEBUG CARGO_PROFILE_RELEASE_CODEGEN_UNITS ROOT",
@@ -1933,10 +2043,9 @@ const UNSEEDED: &str = r#"    if owned "$kind/start-form.lock" "$sown"; test "$?
 const STANDING: &str = r#"  test ! -e "$kind.seed" && test ! -L "$kind.seed" || { printf '%s stands, the receipt of an earlier seeding\n' "$kind.seed" >&2; false; }"#;
 macro_rules! hold {
     () => {
-        "env -u CARGO_RESOLVER_LOCKFILE_PATH bash \"$root/scripts/tool.sh\" kind-receipt check \"$kind\""
+        tool!("check \"$kind\"")
     };
 }
-const HOLD: &str = hold!();
 const HOLD_IN: &str = concat!("  ", hold!());
 const SEEDING: &str = r#"  env -u CARGO_RESOLVER_LOCKFILE_PATH bash "$root/scripts/tool.sh" kind-receipt seed "$kind" "$head" "${whole%% *}" "${listed%% *}""#;
 const LAUNCHER: &str = concat!(
@@ -1944,6 +2053,7 @@ const LAUNCHER: &str = concat!(
     "printf '%s\\0' \"$#\" \"$@\" \"${CARGO_RESOLVER_LOCKFILE_PATH+a lock file path}\" >> \"$0.calls\"\n",
     "if test -e \"$0.refuses\" && test \"$(cat \"$0.refuses\")\" = \"$2\"; then\n",
     "  echo \"kind-receipt: the row's refusal\" >&2\n  exit 1\nfi\n",
+    "case \"$2\" in lock) cat -- \"$3/start-form.lock\" ;; listing) cat -- \"$3/closure.txt\" ;; esac\n",
 );
 const RESOLVING: &str = "  cargo metadata --format-version 1 > /dev/null";
 const LISTING: &str = concat!(
@@ -2348,8 +2458,10 @@ fn sequenced(block: &str, first: bool) -> Result<(), String> {
         keys.extend(held_kind);
         keys.extend([
             r#"  regular "$kind/start-form.lock" "$kind/closure.txt""#,
-            HOLD_IN,
-            r#"  (set -C; cat "$kind/start-form.lock" > Cargo.lock)"#,
+            COPIED_IN,
+            TREE_LISTED_IN,
+            LISTED_IN,
+            COMPARE_IN,
             STANDING,
             r#"  (set -C; git -C "$root" cat-file blob "$head:Cargo.lock" > Cargo.lock)"#,
             "  adapted",
@@ -2371,9 +2483,9 @@ fn sequenced(block: &str, first: bool) -> Result<(), String> {
             r#"printf '%s  the whole listing of %s\n' "${whole%% *}" "$head""#,
         ]);
         keys.extend(DEPENDS);
-        keys.extend([r#"regular "$kind/closure.txt""#, HOLD]);
+        keys.push(both);
         keys.extend(FILTERS);
-        keys.push(COMPARE);
+        keys.extend([LISTED, COMPARE]);
     }
     keys.extend([
         "lane=\"$(CARGO_PROFILE_DEV_OPT_LEVEL=1 CARGO_PROFILE_DEV_DEBUG=line-tables-only \\",
@@ -2398,18 +2510,12 @@ fn sequenced(block: &str, first: bool) -> Result<(), String> {
     keys.extend(measure_copy);
     keys.extend(binder_copy);
     if first {
-        keys.extend([
-            both,
-            "overlaid",
-            held_tree,
-            r#"cmp Cargo.lock "$kind/start-form.lock""#,
-        ]);
+        keys.extend([both, "overlaid", held_tree, HELD_COPY]);
     } else {
         keys.extend(["locked", held_tree, both]);
     }
+    keys.extend(DIGESTS);
     keys.extend([
-        r#"sums="$(sha256sum "$kind/start-form.lock" Cargo.lock "$kind/closure.txt")""#,
-        HOLD,
         r#"if regular "$copy" "$kept" "$pair"; then"#,
         "  (cd \"$kind\" && sha256sum -- \"${copy##*/}\" \"${kept##*/}\" | cmp -s -- - \"${pair##*/}\") \\",
         r#"    && echo "the earlier pair passes its check" >&2 || echo "the earlier pair fails its check" >&2"#,
@@ -2493,7 +2599,7 @@ fn sequenced(block: &str, first: bool) -> Result<(), String> {
     if (follows.iter()).any(|(line, before)| prior(line) != Some(*before)) {
         return Err("a command stands between a build, its digest hold and its probe".to_owned());
     }
-    let windows = [measure_copy, binder_copy]
+    let windows = [measure_copy, binder_copy, &DIGESTS[..]]
         .into_iter()
         .chain(first.then_some(seeding));
     let raw: Vec<&str> = block.split('\n').collect();
@@ -2516,11 +2622,11 @@ fn sequenced(block: &str, first: bool) -> Result<(), String> {
         return Err("a command stands between the lines of the tail".to_owned());
     }
     let counting = |line: &&str| line.contains("codegen-units=1");
-    let summed = |line: &&str| line.starts_with("sums=\"$(sha256sum ");
+    let summed = |line: &&str| *line == SUMS;
     if lines.iter().position(counting) < lines.iter().position(summed) {
         return Err("a count line stands ahead of the end of the second read".to_owned());
     }
-    let chain: Vec<&str> = FILTERS.into_iter().chain([COMPARE]).collect();
+    let chain: Vec<&str> = FILTERS.into_iter().chain([LISTED, COMPARE]).collect();
     if !first && chain.windows(2).any(|pair| prior(pair[1]) != Some(pair[0])) {
         return Err("a command stands between a filter and the compare".to_owned());
     }
@@ -2534,6 +2640,7 @@ fn sequenced(block: &str, first: bool) -> Result<(), String> {
         let line = line.trim_start();
         line.contains("cargo ")
             || line.contains("scripts/tool.sh")
+            || line.contains("$(listing)")
             || line.starts_with("listing ")
             || line.starts_with("depends ")
     };
@@ -2544,13 +2651,70 @@ fn sequenced(block: &str, first: bool) -> Result<(), String> {
     let second = lines.iter().rposition(|line| *line == read);
     let end_of_read = lines.iter().position(summed);
     let behind = |(at, line): (usize, &&str)| {
-        let final_check = *line == HOLD && at.checked_sub(1) == end_of_read;
+        let final_check = [HELD_COPY, LOCKSUM, LISTSUM].contains(line) && Some(at) < end_of_read;
         cargo(line) && Some(at) > second && !final_check
     };
     if lines.iter().enumerate().any(behind) {
         return Err("a Cargo command stands behind the second read".to_owned());
     }
+    let further = [COPIED_IN, TREE_LISTED_IN, LISTED_IN, COMPARE_IN, "else"];
+    if first
+        && further
+            .windows(2)
+            .any(|pair| prior(pair[1]) != Some(pair[0]))
+    {
+        return Err("a command stands between the further tree's copy and its compare".to_owned());
+    }
+    if first && prior(LOCKSUM) != Some(HELD_COPY) {
+        return Err(
+            "a command stands between the working copy's compare and the digests".to_owned(),
+        );
+    }
     Ok(())
+}
+
+#[test]
+fn a_publishing_block_names_a_kept_file_in_its_tests_its_seeding_and_its_record_alone() {
+    fn named(block: &str) -> Vec<&str> {
+        (block.lines().map(str::trim))
+            .filter(|line| line.contains("start-form.lock") || line.contains("closure.txt"))
+            .collect()
+    }
+    let both = r#"regular "$kind/start-form.lock" "$kind/closure.txt""#;
+    let first_names = [
+        r#"test -e "$kind/start-form.lock" || mkdir "$kind""#,
+        r#"if test -e "$kind/start-form.lock"; then"#,
+        both,
+        r#"mv -T "$closure" "$kind/closure.txt"; closure="#,
+        r#"mv -T "$seeded" "$kind/start-form.lock" || {"#,
+        r#"if owned "$kind/start-form.lock" "$sown"; test "$?" = 1 && owned "$kind/closure.txt" "$noted"; then rm -f -- "$kind/closure.txt"; fi"#,
+        r#"printf 'start-form.lock is seeded from the tracked Cargo.lock of %s\n' "$head""#,
+        both,
+        SUMS,
+    ];
+    let later_names = [both, both, SUMS];
+    let [first, later] = blocks();
+    let plain = "\nplain \"$copy\" \"$kept\" \"$pair\"";
+    let by_name = "\nsha256sum \"$kind/start-form.lock\" Cargo.lock \"$kind/closure.txt\"";
+    for (block, is_first, names) in [
+        (first, true, &first_names[..]),
+        (later, false, &later_names[..]),
+    ] {
+        assert_eq!(
+            named(block),
+            names,
+            "each line that names a kept file tests its entry, renames or removes a staged file, \
+             tells of the seeding or composes the record; the scan reads the literal names alone"
+        );
+        let planted = block.replacen(plain, &[by_name, plain].concat(), 1);
+        assert_ne!(planted, block, "the line ahead of the earlier pair's test");
+        assert_eq!(sequenced(&planted, is_first), Ok(()), "the key lines stand");
+        assert_ne!(
+            named(&planted),
+            names,
+            "a read by name behind the second read"
+        );
+    }
 }
 
 #[test]
@@ -2601,9 +2765,74 @@ fn each_block_of_the_recipe_sets_the_variable_on_the_measure_build_alone_and_pro
             "a Cargo command carries",
         ),
         (
-            "\nsums=\"$(sha256sum",
-            "\ncargo build --locked \nsums=\"$(sha256sum",
+            "\nlocksum=\"$(",
+            "\ncargo build --locked \nlocksum=\"$(",
             "a Cargo command stands behind",
+        ),
+        (
+            "\ntreesum=\"$(",
+            "\ncargo build --locked \ntreesum=\"$(",
+            between,
+        ),
+        (
+            "\nsums=\"${locksum%% *}",
+            "\ncargo build --locked \nsums=\"${locksum%% *}",
+            between,
+        ),
+        (format!("{LOCKSUM}\n").as_str(), "", key),
+        (format!("{LISTSUM}\n").as_str(), "", key),
+        (format!("{TREESUM}\n").as_str(), "", key),
+        (format!("{DIGESTED}\n").as_str(), "", key),
+        (
+            format!("{LOCKSUM}\n{LISTSUM}\n").as_str(),
+            format!("{LOCKSUM} {LISTSUM}\n").as_str(),
+            key,
+        ),
+        (
+            format!("{LOCKSUM}\n{LISTSUM}\n").as_str(),
+            format!("{LOCKSUM} && {LISTSUM}\n").as_str(),
+            key,
+        ),
+        ("\" = 67:76:67 || {", "\" = 67:76:67 || true || {", key),
+        (
+            "test \"${#locksum}:${#treesum}:${#listsum}\" = 67:76:67 ",
+            "test \"${#locksum}:${#listsum}\" = 67:67 ",
+            key,
+        ),
+        (
+            "$'\\n'\"$treesum\"$'\\n'",
+            "$'\\n'\"$(sha256sum Cargo.lock)\"$'\\n'",
+            key,
+        ),
+        (
+            "\nlocksum=\"$(env -u CARGO_RESOLVER_LOCKFILE_PATH bash \"$root/scripts/tool.sh\" kind-receipt lock \"$kind\" | sha256sum)\"\n",
+            "\nlocksum=\"$(sha256sum < \"$kind/start-form.lock\")\"\n",
+            key,
+        ),
+        (
+            "\nlistsum=\"$(env -u CARGO_RESOLVER_LOCKFILE_PATH bash \"$root/scripts/tool.sh\" kind-receipt listing \"$kind\" | sha256sum)\"\n",
+            "\nlistsum=\"$(sha256sum < \"$kind/closure.txt\")\"\n",
+            key,
+        ),
+        (
+            "\nlocksum=\"$(env -u CARGO_RESOLVER_LOCKFILE_PATH bash ",
+            "\nlocksum=\"$(bash ",
+            key,
+        ),
+        (
+            "\nlistsum=\"$(env -u CARGO_RESOLVER_LOCKFILE_PATH bash ",
+            "\nlistsum=\"$(bash ",
+            key,
+        ),
+        (
+            "kind-receipt lock \"$kind\" | sha256sum)\"\n",
+            "kind-receipt lock \"$kind\")\"\n",
+            key,
+        ),
+        (
+            "\nlocksum=\"$(env -u CARGO_RESOLVER_LOCKFILE_PATH bash \"$root/scripts/tool.sh\" kind-receipt lock \"$kind\" | sha256sum)\"\n",
+            "\nlocksum=\"$(sha256sum < <(env -u CARGO_RESOLVER_LOCKFILE_PATH bash \"$root/scripts/tool.sh\" kind-receipt lock \"$kind\"))\"\n",
+            key,
         ),
         (
             "  CARGO_RESOLVER_LOCKFILE_PATH=",
@@ -2924,8 +3153,8 @@ fn each_block_of_the_recipe_sets_the_variable_on_the_measure_build_alone_and_pro
             "a command stands between",
         ),
         (
-            "\nsums=\"$(sha256sum",
-            "\nprintf '%s  codegen-units=1\\n' \"${digest%% *}\"\nsums=\"$(sha256sum",
+            "\nlocksum=\"$(",
+            "\nprintf '%s  codegen-units=1\\n' \"${digest%% *}\"\nlocksum=\"$(",
             "a count line stands ahead",
         ),
         (format!("{PROBED}\n").as_str(), "", key),
@@ -3049,10 +3278,27 @@ fn each_block_of_the_recipe_sets_the_variable_on_the_measure_build_alone_and_pro
         refused.starts_with("a Cargo command stands ahead"),
         "{refused}"
     );
-    let listing = "  listing | cmp - \"$kind/closure.txt\"\n";
-    let filtered = "  listing | grep -v -x -F 'a line' | cmp - \"$kind/closure.txt\"\n";
-    let compare = "  | cmp - \"$kind/closure.txt\"\n";
-    let further = "  | grep -v -x -F 'a line' \\\n  | cmp - \"$kind/closure.txt\"\n";
+    let listing = [TREE_LISTED_IN, "\n"].concat();
+    let listing = listing.as_str();
+    let filtered = "  compared=\"$(listing | grep -v -x -F 'a line')\"\n";
+    let guarded = format!("{}\n{LISTED}\n", FILTERS[5]);
+    let staged_ahead = format!(
+        "{}\ncompared=\"$(sed -e 's/ child$//' <<<\"$compared\")\"\n{LISTED}\n",
+        FILTERS[5]
+    );
+    let compared = format!("{LISTED}\n{COMPARE}\n");
+    let staged_behind =
+        format!("{LISTED}\ncompared=\"$(sed -e 's/ child$//' <<<\"$compared\")\"\n{COMPARE}\n");
+    let by_name = "cmp - \"$kind/closure.txt\" <<<\"$compared\"";
+    let digests = format!("{LOCKSUM}\n{LISTSUM}\n");
+    let digests_by_name = concat!(
+        hold!(),
+        "\nlocksum=\"$(sha256sum < \"$kind/start-form.lock\")\"\n",
+        "listsum=\"$(sha256sum < \"$kind/closure.txt\")\"\n",
+    );
+    let copy_by_name = "  (set -C; cat \"$kind/start-form.lock\" > Cargo.lock)";
+    let further_by_name = "  listing | cmp - \"$kind/closure.txt\"\n";
+    let further_read = format!("{TREE_LISTED_IN}\n{LISTED_IN}\n{COMPARE_IN}\n");
     let placed = "  mv -T \"$closure\" \"$kind/closure.txt\"; closure=\n  mv -T \"$seeded\" \"$kind/start-form.lock\" ||";
     let swapped = "  mv -T \"$seeded\" \"$kind/start-form.lock\"\n  mv -T \"$closure\" \"$kind/closure.txt\" ||";
     let made = "test -e \"$kind/start-form.lock\" || mkdir \"$kind\"\n";
@@ -3162,8 +3408,8 @@ fn each_block_of_the_recipe_sets_the_variable_on_the_measure_build_alone_and_pro
         (
             later,
             false,
-            "regular \"$kind/closure.txt\"\n",
-            "regular \"$kind/closure.txt\"\ngrep -v -x -F 'a line' <<<\"$listed\" > /dev/null\n",
+            "\ncompared=\"$(LC_ALL=C command grep ",
+            "\ngrep -v -x -F 'a line' <<<\"$listed\" > /dev/null\ncompared=\"$(LC_ALL=C command grep ",
             "a filter of the listing",
         ),
         (
@@ -3202,35 +3448,132 @@ fn each_block_of_the_recipe_sets_the_variable_on_the_measure_build_alone_and_pro
             "\nlocked\nregular",
             key,
         ),
-        (later, false, "regular \"$kind/closure.txt\"\n", "", key),
         (
             later,
             false,
-            concat!("regular \"$kind/closure.txt\"\n", hold!(), "\n"),
-            "regular \"$kind/closure.txt\"\n",
+            "regular \"$kind/start-form.lock\" \"$kind/closure.txt\"\nlocksum=",
+            "locksum=",
             key,
         ),
         (
             later,
             false,
-            concat!("\")\"\n", hold!(), "\nif regular "),
-            "\")\"\nif regular ",
+            "\nregular \"$kind/start-form.lock\" \"$kind/closure.txt\"\ncompared=\"$(LC_ALL=C command grep ",
+            "\ncompared=\"$(LC_ALL=C command grep ",
+            key,
+        ),
+        (later, false, COMPARE, by_name, key),
+        (
+            later,
+            false,
+            COMPARE,
+            concat!(hold!(), "\ncmp - \"$kind/closure.txt\" <<<\"$compared\""),
+            key,
+        ),
+        (
+            later,
+            false,
+            COMPARE,
+            concat!("cmp - <(", tool!("listing \"$kind\""), ") <<<\"$compared\""),
+            key,
+        ),
+        (
+            later,
+            false,
+            COMPARE,
+            "bash \"$root/scripts/tool.sh\" kind-receipt listing \"$kind\" | cmp - /dev/fd/3 3<<<\"$compared\"",
+            key,
+        ),
+        (
+            later,
+            false,
+            guarded.as_str(),
+            [FILTERS[5], "\n"].concat().as_str(),
+            key,
+        ),
+        (
+            later,
+            false,
+            "\" || { echo \"no listing of this tree was taken\" >&2; false; }",
+            "\" || true || { echo \"no listing of this tree was taken\" >&2; false; }",
+            key,
+        ),
+        (later, false, digests.as_str(), digests_by_name, key),
+        (first, true, digests.as_str(), digests_by_name, key),
+        (
+            first,
+            true,
+            HELD_COPY,
+            "cmp Cargo.lock \"$kind/start-form.lock\"",
+            key,
+        ),
+        (first, true, [HELD_COPY, "\n"].concat().as_str(), "", key),
+        (
+            first,
+            true,
+            [HELD_COPY, "\n"].concat().as_str(),
+            [HELD_COPY, "\nsync\n"].concat().as_str(),
+            "a command stands between the working copy's compare",
+        ),
+        (first, true, COPIED_IN, copy_by_name, key),
+        (
+            first,
+            true,
+            COPIED_IN,
+            ["  ", hold!(), "\n", copy_by_name].concat().as_str(),
             key,
         ),
         (
             first,
             true,
-            concat!("\")\"\n", hold!(), "\nif regular "),
-            "\")\"\nif regular ",
-            key,
+            [COPIED_IN, "\n"].concat().as_str(),
+            [COPIED_IN, "\n  sync\n"].concat().as_str(),
+            "a command stands between the further tree's copy",
         ),
         (
             first,
             true,
-            concat!("  ", hold!(), "\n  (set -C; cat "),
-            "  (set -C; cat ",
+            [TREE_LISTED_IN, "\n"].concat().as_str(),
+            [TREE_LISTED_IN, "\n  sync\n"].concat().as_str(),
+            "a command stands between the further tree's copy",
+        ),
+        (
+            first,
+            true,
+            [LISTED_IN, "\n"].concat().as_str(),
+            [LISTED_IN, "\n  sync\n"].concat().as_str(),
+            "a command stands between the further tree's copy",
+        ),
+        (
+            first,
+            true,
+            [COMPARE_IN, "\nelse\n"].concat().as_str(),
+            [COMPARE_IN, "\n  sync\nelse\n"].concat().as_str(),
+            "a command stands between the further tree's copy",
+        ),
+        (
+            first,
+            true,
+            [LOCKSUM, "\n"].concat().as_str(),
+            [LOCKSUM, "\nsync\n"].concat().as_str(),
+            "a command stands between the 5 lines of the run that opens with `locksum=",
+        ),
+        (
+            later,
+            false,
+            [LOCKSUM, "\n"].concat().as_str(),
+            [LOCKSUM, "\nsync\n"].concat().as_str(),
+            "a command stands between the 5 lines of the run that opens with `locksum=",
+        ),
+        (first, true, further_read.as_str(), further_by_name, key),
+        (
+            first,
+            true,
+            further_read.as_str(),
+            ["  ", hold!(), "\n", further_by_name].concat().as_str(),
             key,
         ),
+        (first, true, [LISTED_IN, "\n"].concat().as_str(), "", key),
         (
             first,
             true,
@@ -3262,15 +3605,8 @@ fn each_block_of_the_recipe_sets_the_variable_on_the_measure_build_alone_and_pro
         (
             first,
             true,
-            "\")\"\nenv -u CARGO_RESOLVER_LOCKFILE_PATH bash \"$root/scripts/tool.sh\" kind-receipt check ",
-            "\")\"\nbash \"$root/scripts/tool.sh\" kind-receipt check ",
-            key,
-        ),
-        (
-            later,
-            false,
-            "\")\"\nenv -u CARGO_RESOLVER_LOCKFILE_PATH bash \"$root/scripts/tool.sh\" kind-receipt check ",
-            "\")\"\nbash \"$root/scripts/tool.sh\" kind-receipt check ",
+            "\n  env -u CARGO_RESOLVER_LOCKFILE_PATH bash \"$root/scripts/tool.sh\" kind-receipt check \"$kind\"\n",
+            "\n  bash \"$root/scripts/tool.sh\" kind-receipt check \"$kind\"\n",
             key,
         ),
         (
@@ -3372,8 +3708,15 @@ fn each_block_of_the_recipe_sets_the_variable_on_the_measure_build_alone_and_pro
         (
             first,
             true,
-            "  (set -C; cat \"$kind/start-form.lock\" > Cargo.lock)\n",
-            "  cp \"$kind/start-form.lock\" Cargo.lock\n",
+            COPIED_IN,
+            concat!("  ", tool!("lock \"$kind\" > Cargo.lock")),
+            key,
+        ),
+        (
+            first,
+            true,
+            COPIED_IN,
+            "  (set -C; bash \"$root/scripts/tool.sh\" kind-receipt lock \"$kind\" > Cargo.lock)",
             key,
         ),
         (
@@ -3474,18 +3817,37 @@ fn each_block_of_the_recipe_sets_the_variable_on_the_measure_build_alone_and_pro
         (
             later,
             false,
-            compare,
-            further,
+            guarded.as_str(),
+            staged_ahead.as_str(),
             "a command stands between a filter",
         ),
         (
             later,
             false,
-            compare,
-            "  | sed -e 's/ child$//' \\\n  | cmp - \"$kind/closure.txt\"\n",
+            compared.as_str(),
+            staged_behind.as_str(),
             "a command stands between a filter",
         ),
-        (first, true, listing, filtered, "a filter of the listing"),
+        (
+            later,
+            false,
+            "visit')\"\n",
+            "visit' | sed -e 's/ child$//')\"\n",
+            key,
+        ),
+        (first, true, listing, filtered, key),
+        (
+            first,
+            true,
+            [LISTED_IN, "\n"].concat().as_str(),
+            [
+                LISTED_IN,
+                "\n  compared=\"$(grep -v -x -F 'a line' <<<\"$compared\")\"\n",
+            ]
+            .concat()
+            .as_str(),
+            "a filter of the listing",
+        ),
         (
             first,
             true,
@@ -3644,14 +4006,17 @@ fn each_block_of_the_recipe_sets_the_variable_on_the_measure_build_alone_and_pro
         }
     }
     let tail = |block: &'static str| &block[block.find("\nlane=\"$(").expect("the lane build")..];
-    let second =
-        "overlaid\nconfigured \"$tree\" \"$start\"\ncmp Cargo.lock \"$kind/start-form.lock\"\n";
+    let second = "overlaid\nconfigured \"$tree\" \"$start\"\n";
+    let copy = [HELD_COPY, "\n"].concat();
+    let copy = copy.as_str();
     assert_eq!(tail(first).matches(LISTING).count(), 1);
     assert_eq!(tail(first).matches(second).count(), 1);
+    assert_eq!(tail(first).matches(copy).count(), 1);
     let own = "\nlocked\nconfigured \"$root\" \"$head\"\n";
     assert_eq!(tail(later).matches(own).count(), 1);
     assert_eq!(tail(first).matches(UNITS).count(), 4);
     let folded = (tail(first).replacen(LISTING, "", 1).replacen(second, "", 1))
+        .replacen(copy, "", 1)
         .replace("$start-$head", "$head-$head")
         .replace(UNITS, "");
     assert_eq!(folded, tail(later).replacen(own, "\n", 1));
@@ -5298,9 +5663,11 @@ fn undecodable(dir: &std::path::Path) -> Vec<(&'static str, Vec<u8>)> {
 #[test]
 fn a_later_block_s_filters_take_the_named_lines_whole_and_leave_every_other_line_to_the_compare() {
     let [_, later] = blocks();
-    let check = "regular \"$kind/closure.txt\"\n";
+    let check = "regular \"$kind/start-form.lock\" \"$kind/closure.txt\"\n";
     let build = [BUILT, "\n"].concat();
-    let from = later.find(check).expect("the check of the kind's listing");
+    let from = later
+        .find(check)
+        .expect("the check of the kind's two files");
     let to = later[from..].find(&build).expect("the first build") + from + build.len();
     let script = [
         "set -e -o pipefail\nkind=\"$PWD\"\nroot=\"$PWD\"\nlisted=\"$LISTED\"\n",
@@ -5329,6 +5696,7 @@ fn a_later_block_s_filters_take_the_named_lines_whole_and_leave_every_other_line
     executable(&dir.join("bin/cargo"), cargo);
     let kind = ["anyhow v1.0.105 default,std", "zmij v1.0.23"];
     std::fs::write(dir.join("closure.txt"), kind.join("\n") + "\n").unwrap();
+    std::fs::write(dir.join("start-form.lock"), "adapted-lock\n").unwrap();
     let found = |script: &str, added: &[&[u8]], set: &[(&str, &std::ffi::OsStr)]| {
         let mut listed: Vec<&[u8]> = kind.iter().map(|line| line.as_bytes()).collect();
         listed.extend(added);
@@ -5339,7 +5707,7 @@ fn a_later_block_s_filters_take_the_named_lines_whole_and_leave_every_other_line
         all.extend([("LISTED", listed.as_os_str()), ("MARK", mark.as_os_str())]);
         let _ = std::fs::remove_file(&mark);
         let (code, output) = ran(dir, script, &all);
-        let differ = output.contains("closure.txt differ: ");
+        let differ = output.contains("- /dev/fd/3 differ: ");
         ((code, differ, mark.exists()), output)
     };
     let judged = |row: &str, added: &[&[u8]], passes: bool, set: &[(&str, &std::ffi::OsStr)]| {
@@ -6025,11 +6393,13 @@ fn the_recipe_s_functions_run_on_stand_ins_pass_what_a_block_admits_and_end_at_w
 
     let renames = dir.join("units.bind.measure.renames");
     let kind = renames.join("kind");
-    let from = later.find("regular \"$kind/start-form.lock\" \"$kind/closure.txt\"\nsums=");
+    let from = later.find("regular \"$kind/start-form.lock\" \"$kind/closure.txt\"\nlocksum=\"$(");
     let segment = &later[from.expect("the tail's first read of the kind")..];
     let segment = segment.strip_suffix("\n)").expect("the block's end");
     let tails = [first, later].map(|block| {
-        let from = block.find("\nsums=\"$(sha256sum").expect("the tail") + 1;
+        let held = block.find(&format!("\n{HELD_COPY}\n"));
+        let from = held.or_else(|| block.find(&format!("\n{LOCKSUM}\n")));
+        let from = from.expect("the tail") + 1;
         block[from..].strip_suffix("\n)").expect("the block's end")
     });
     let from = later.find("test ! -L \"$kind\"\n").expect("the lock");
@@ -7882,7 +8252,7 @@ fn the_recipe_s_functions_run_on_stand_ins_pass_what_a_block_admits_and_end_at_w
                 "\noverlaid --ignored\n",
                 "test ! -L \"$tree/target\"",
             ),
-            ("its second read", "\noverlaid\n", "cmp Cargo.lock "),
+            ("its second read", "\noverlaid\n", HELD_COPY),
         ] {
             let from = first
                 .find(from)
@@ -7956,12 +8326,16 @@ fn the_recipe_s_functions_run_on_stand_ins_pass_what_a_block_admits_and_end_at_w
     );
     assert_eq!(found, (Some(1), pair("old"), false), "{output}");
     assert!(verifies(&linked.join("kind")) && quiet(&output), "{output}");
-    let copied = "  (set -C; cat \"$kind/start-form.lock\" > Cargo.lock)\n";
+    let copied = [COPIED_IN, "\n"].concat();
+    let copied = copied.as_str();
     assert_eq!(first.matches(copied).count(), 1);
     let kept_form = dir.join("kept-form");
     std::fs::create_dir(&kept_form).unwrap();
     std::fs::write(kept_form.join("start-form.lock"), "kept-form\n").unwrap();
-    let from_kept = [strict, "kind=\"$KIND\"\n"].concat();
+    let printing = dir.join("kept-form-launcher");
+    std::fs::create_dir_all(printing.join("scripts")).unwrap();
+    std::fs::write(printing.join("scripts/tool.sh"), LAUNCHER).unwrap();
+    let from_kept = [strict, "kind=\"$KIND\" root=\"$LAUNCHED\"\n"].concat();
     let from_blob = raw.strip_suffix(write).expect("the raw write's lines");
     for (name, lead, line, bytes) in [
         ("the kept file", from_kept.as_str(), copied, "kept-form\n"),
@@ -7980,7 +8354,11 @@ fn the_recipe_s_functions_run_on_stand_ins_pass_what_a_block_admits_and_end_at_w
             let start = dir.join("writes").join(name).join(row).join("tree");
             std::fs::create_dir_all(&start).unwrap();
             let script = [lead, setup, "\n", line].concat();
-            let set = [("KIND", kept_form.as_os_str()), ("ROOT", tree.as_os_str())];
+            let set = [
+                ("KIND", kept_form.as_os_str()),
+                ("ROOT", tree.as_os_str()),
+                ("LAUNCHED", printing.as_os_str()),
+            ];
             let (code, output) = ran(&start, &script, &set);
             let written = start.join("Cargo.lock");
             let plain = std::fs::symlink_metadata(&written).is_ok_and(|meta| meta.is_file());
@@ -8000,13 +8378,16 @@ fn the_recipe_s_functions_run_on_stand_ins_pass_what_a_block_admits_and_end_at_w
             assert!(!start.with_file_name("nowhere").exists(), "{name}, {row}");
         }
     }
-    let start = dir.join("writes").join("a plain cp").join("tree");
+    let start = dir.join("writes").join("a plain redirect").join("tree");
     std::fs::create_dir_all(&start).unwrap();
     let plain = concat!(
         "echo other > ../other\nln -s ../other Cargo.lock\n",
-        "cp \"$kind/start-form.lock\" Cargo.lock\n",
+        tool!("lock \"$kind\" > Cargo.lock\n"),
     );
-    let set = [("KIND", kept_form.as_os_str())];
+    let set = [
+        ("KIND", kept_form.as_os_str()),
+        ("LAUNCHED", printing.as_os_str()),
+    ];
     let (code, output) = ran(&start, &[from_kept.as_str(), plain].concat(), &set);
     let other = std::fs::read_to_string(start.with_file_name("other")).ok();
     assert_eq!(
@@ -8768,9 +9149,12 @@ pub(crate) fn on_driver(host: &Host, bdf: &str, driver: &str) -> PathBuf {
 
 impl Bound {
     pub(crate) fn on(driver: &str) -> Self {
-        let scratch = Scratch::new();
+        Self::under(Scratch::new(), driver)
+    }
+
+    pub(crate) fn under(scratch: Scratch, driver: &str) -> Self {
         let state = scratch.path().join("state");
-        std::fs::create_dir(scratch.held_at(&state)).unwrap();
+        super::owner_tests::private(&scratch.held_at(&state));
         let sample = Record::sample();
         let pair = sample.pair();
         let host = made_host(scratch.path(), pair.0, pair.1);
@@ -8867,7 +9251,7 @@ fn a_second_writer_is_held_out_from_the_release_s_admission_to_the_removal_of_th
     let observe = move |step: RecordStep| {
         let free = OwnerLock::acquire(&state).is_ok();
         let refused = (!free).then(|| {
-            let released = second.release(SERIAL, None);
+            let released = second.release(SERIAL, None, AMPLE);
             let bound = second.bind(OTHER_SERIAL, &manifest, false);
             (released, bound.map_err(|unbound| unbound.why))
         });
@@ -8875,7 +9259,7 @@ fn a_second_writer_is_held_out_from_the_release_s_admission_to_the_removal_of_th
         let record = std::fs::read(&path).ok();
         noted.borrow_mut().push((step, refused, record, copy));
     };
-    let release = || freed(|| binder.release(SERIAL, None));
+    let release = || freed(|| binder.release(SERIAL, None, AMPLE));
     let (released, reached) = scripted(Vec::new(), Box::new(observe), release);
     assert_eq!(released.as_ref(), Ok(&bound.recorded));
     let seen = seen.take();
@@ -8925,7 +9309,7 @@ fn a_record_put_at_the_mappings_name_behind_the_admission_is_refused_and_stands_
             }
         };
         let binder = bound.binder();
-        let release = || freed(|| binder.release(SERIAL, None));
+        let release = || freed(|| binder.release(SERIAL, None, AMPLE));
         let (released, reached) = scripted(Vec::new(), Box::new(observe), release);
         let replaced = "release: the mappings file: mappings-replaced".to_owned();
         assert_eq!(released, Err(replaced), "{reached:?}");
@@ -8944,7 +9328,7 @@ fn a_record_put_at_the_mappings_name_behind_the_admission_is_refused_and_stands_
             std::fs::remove_file(&target).unwrap();
         }
     };
-    let release = || freed(|| binder.release(SERIAL, None));
+    let release = || freed(|| binder.release(SERIAL, None, AMPLE));
     let (released, _) = scripted(Vec::new(), Box::new(observe), release);
     let unread = released.unwrap_err();
     assert!(
@@ -8961,7 +9345,7 @@ fn a_refused_release_leaves_the_record_in_place_the_handoff_removed_and_the_owne
     let _quiet = spawn_quiet();
     let bound = Bound::on("uio_pci_generic");
     let before = (bound.record(), listing(&bound.state));
-    let refused = freed(|| bound.binder().release(SERIAL, None)).unwrap_err();
+    let refused = freed(|| bound.binder().release(SERIAL, None, AMPLE)).unwrap_err();
     assert!(refused.starts_with("release: NotRecorded("), "{refused}");
     assert_eq!((bound.record(), listing(&bound.state)), before);
     assert_eq!(bound.overrides(), overrides(UNRESTORED, UNRESTORED));
@@ -8970,7 +9354,7 @@ fn a_refused_release_leaves_the_record_in_place_the_handoff_removed_and_the_owne
     let failing = |outcomes: Vec<(RecordStep, Scripted)>| {
         let bound = Bound::on("nvme");
         let binder = bound.binder();
-        let release = || freed(|| binder.release(SERIAL, None));
+        let release = || freed(|| binder.release(SERIAL, None, AMPLE));
         let (released, _) = scripted(outcomes, Box::new(|_| {}), release);
         drop(locked(&bound.state));
         let left = (bound.record() == before.0, listing(&bound.state));
@@ -8990,7 +9374,7 @@ fn a_refused_release_leaves_the_record_in_place_the_handoff_removed_and_the_owne
         }
     };
     let binder = foreign.binder();
-    let release = || freed(|| binder.release(SERIAL, None));
+    let release = || freed(|| binder.release(SERIAL, None, AMPLE));
     let unwritten = vec![(RecordStep::Rename, denied)];
     let (released, _) = scripted(unwritten, Box::new(entered), release);
     let standing =
@@ -9033,7 +9417,7 @@ fn a_handoff_directory_of_a_cut_run_is_removed_by_the_next_release_and_a_foreign
     let binder = bound.binder();
     let cut = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
         let at_the_unlink = |step| assert!(step != RecordStep::Unlink, "the run is cut");
-        let release = || freed(|| binder.release(SERIAL, None));
+        let release = || freed(|| binder.release(SERIAL, None, AMPLE));
         scripted(Vec::new(), Box::new(at_the_unlink), release)
     }));
     assert!(cut.is_err());
@@ -9047,7 +9431,7 @@ fn a_handoff_directory_of_a_cut_run_is_removed_by_the_next_release_and_a_foreign
     std::fs::write(&bound.restored, UNRESTORED).unwrap();
     bound.other_at(&handoff);
     written(handoff.join("mappings.tmp"), "");
-    let released = freed(|| binder.release(SERIAL, None));
+    let released = freed(|| binder.release(SERIAL, None, AMPLE));
     assert_eq!(released.as_ref(), Ok(&bound.recorded));
     assert_eq!(listing(&bound.state), names(&["bind.lock"]));
     assert_eq!(bound.overrides(), overrides(RESTORED, UNRESTORED));
@@ -9064,7 +9448,7 @@ fn a_handoff_directory_of_a_cut_run_is_removed_by_the_next_release_and_a_foreign
     }
     let before = (bound.record(), listing(&bound.state));
     let stands = |refusal: &str, entries: &[&str]| {
-        let refused = freed(|| binder.release(SERIAL, None));
+        let refused = freed(|| binder.release(SERIAL, None, AMPLE));
         assert_eq!(
             refused,
             Err(format!("release: the handoff directory: {refusal}"))
@@ -9107,7 +9491,7 @@ fn a_handoff_directory_of_a_cut_run_is_removed_by_the_next_release_and_a_foreign
     let aside = bound.scratch.path().join("aside");
     let other = bound.other_at(&aside);
     symlink(&aside, &handoff).unwrap();
-    let refused = freed(|| binder.release(SERIAL, None));
+    let refused = freed(|| binder.release(SERIAL, None, AMPLE));
     let linked = "release: the handoff directory: NotADirectory".to_owned();
     assert_eq!(refused, Err(linked));
     assert!(std::fs::symlink_metadata(&handoff).unwrap().is_symlink());
@@ -9123,7 +9507,7 @@ fn a_handoff_directory_of_a_cut_run_is_removed_by_the_next_release_and_a_foreign
             std::fs::write(&kept, "").unwrap();
         }
     };
-    let release = || freed(|| binder.release(SERIAL, None));
+    let release = || freed(|| binder.release(SERIAL, None, AMPLE));
     let (released, _) = scripted(Vec::new(), Box::new(entered), release);
     let standing =
         "release: the handoff directory behind the product's release: DirectoryNotEmpty".to_owned();
@@ -9165,7 +9549,7 @@ fn a_handoff_swapped_between_its_create_and_the_write_keeps_the_release_in_the_c
             let held = std::fs::read(&copy).ok();
             noted.borrow_mut().push((step, held, listing(&linked)));
         };
-        let release = || freed(|| binder.release(SERIAL, None));
+        let release = || freed(|| binder.release(SERIAL, None, AMPLE));
         let (released, _) = handing(swap, || scripted(Vec::new(), Box::new(observe), release));
         assert!(std::fs::symlink_metadata(&handoff).unwrap().is_symlink());
         assert_eq!(std::fs::read(mappings_path(&aside)).unwrap(), other);
@@ -9219,7 +9603,7 @@ fn a_directory_that_replaces_the_created_handoff_ahead_of_its_open_is_held_only_
                 std::fs::rename(&replacement, &name).unwrap();
             }
         };
-        let release = || freed(|| binder.release(SERIAL, None));
+        let release = || freed(|| binder.release(SERIAL, None, AMPLE));
         let (released, reached) = handing(swap, || scripted(Vec::new(), Box::new(|_| {}), release));
         assert_eq!(listing(&created), names(&[]), "{with_a_record}");
         match other {
@@ -9258,7 +9642,7 @@ fn a_handoff_that_another_user_owns_or_that_others_can_write_is_refused_ahead_of
                 std::fs::set_permissions(&name, mode).unwrap();
             }
         };
-        let release = || freed(|| binder.release(SERIAL, None));
+        let release = || freed(|| binder.release(SERIAL, None, AMPLE));
         let (released, reached) =
             handing(widen, || scripted(Vec::new(), Box::new(|_| {}), release));
         let refused = "release: the handoff directory: PermissionDenied";
@@ -9320,7 +9704,7 @@ fn the_cleanup_leaves_an_entry_that_took_the_handoff_s_name_and_empties_the_held
                 _ => {}
             }
         };
-        let release = || freed(|| binder.release(SERIAL, None));
+        let release = || freed(|| binder.release(SERIAL, None, AMPLE));
         let (released, _) = scripted(Vec::new(), Box::new(swap), release);
         let kind = match planted {
             "nothing" => "NotFound",
@@ -9423,7 +9807,7 @@ fn a_mounted_handoff_is_refused() -> Result<(), String> {
             done.set(Some((result == 0, io::Error::last_os_error().kind())));
         }
     };
-    let release = || binder.release(SERIAL, None);
+    let release = || binder.release(SERIAL, None, AMPLE);
     let (released, reached) = handing(bind, || scripted(Vec::new(), Box::new(|_| {}), release));
     match bound_over.get() {
         Some((true, _)) => {}
@@ -9474,7 +9858,7 @@ fn the_release_of_either_form_runs_the_product_s_release_on_the_handoff_under_on
     assert!(built == start || discard(built).contains(held));
     let order = [
         "let lock = OwnerLock::acquire(&self.state_dir)",
-        "self.release_under(lock, serial, whole)",
+        "self.release_under(lock, serial, whole, left)",
         "pub(crate) fn release_under(\n        &self,\n        lock: OwnerLock,",
         "let state = held_state(&lock);",
         "if !fs::canonicalize(&self.state_dir).is_ok_and(|own| own == lock.0.state_dir()) {",
@@ -9485,7 +9869,7 @@ fn the_release_of_either_form_runs_the_product_s_release_on_the_handoff_under_on
         "let handoff = handed(&lock, &record)",
         "let dir = handoff.anchored();",
         "let copy = bind::mappings_path(&dir);",
-        "let restoring = Restoring::of(&self.host, &admitted)",
+        "let restoring = Restoring::of(&self.host, &admitted, left)",
         "self.product_at(dir.clone(), restoring).release(&[])",
         "fs::symlink_metadata(&copy)",
         "discarded(&lock, &record)",
@@ -9574,7 +9958,9 @@ fn a_bind_that_moved_the_controller_is_released_by_the_record_it_wrote_and_not_t
 
     let label = |released: Result<Recorded, String>| released.map(|_| "released".to_owned());
     let by_stale = handed_back(standing.clone(), |_| {
-        label(freed(|| binder.release(SERIAL, admitted.bound.as_ref())))
+        label(freed(|| {
+            binder.release(SERIAL, admitted.bound.as_ref(), AMPLE)
+        }))
     });
     let refusal = "release: the mappings file: mappings-volume";
     assert_eq!(by_stale, Err(refusal.to_owned()));
@@ -9591,7 +9977,7 @@ fn a_bind_that_moved_the_controller_is_released_by_the_record_it_wrote_and_not_t
     let cleanup = |wrote: Option<&Recorded>| {
         let whole = held_to(admitted.step, admitted.bound.as_ref(), wrote);
         assert_eq!(whole, Some(&bound.recorded));
-        label(freed(|| binder.release(SERIAL, whole)))
+        label(freed(|| binder.release(SERIAL, whole, AMPLE)))
     };
     planted(&bound.host, "nvme3", "0000:00:1d.0", SERIAL, EBS);
     let third = on_driver(&bound.host, "0000:00:1d.0", "nvme");
@@ -9638,7 +10024,7 @@ fn a_record_left_over_a_restored_controller_is_refused_at_the_admission_and_remo
         }
     };
     let cut = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        let release = || freed(|| binder.release(SERIAL, None));
+        let release = || freed(|| binder.release(SERIAL, None, AMPLE));
         scripted(Vec::new(), Box::new(at_the_record), release)
     }));
     assert!(cut.is_err() && unlinks.get() == 2);
@@ -9666,7 +10052,7 @@ fn a_record_left_over_a_restored_controller_is_refused_at_the_admission_and_remo
     assert_eq!(refused, Err(off));
     assert_eq!((bound.record(), listing(&bound.state)), (admitted, before));
 
-    let released = freed(|| binder.release(SERIAL, None));
+    let released = freed(|| binder.release(SERIAL, None, AMPLE));
     assert_eq!(released.as_ref(), Ok(&bound.recorded));
     assert_eq!(listing(&bound.state), names(&["bind.lock"]));
     assert_eq!(bound.overrides(), overrides(RESTORED, UNRESTORED));
@@ -9680,7 +10066,7 @@ fn a_release_refuses_a_record_with_an_eni_and_removes_a_fifo_a_cut_run_left_at_t
     let binder = bound.binder();
     bound.mappings.with_eni().write(&bound.held());
     let before = (bound.record(), listing(&bound.state));
-    let refused = freed(|| binder.release(SERIAL, None));
+    let refused = freed(|| binder.release(SERIAL, None, AMPLE));
     let refusal = "release: the mappings file: mappings";
     assert_eq!(refused, Err(refusal.to_owned()));
     assert_eq!((bound.record(), listing(&bound.state)), before);
@@ -9696,7 +10082,7 @@ fn a_release_refuses_a_record_with_an_eni_and_removes_a_fifo_a_cut_run_left_at_t
     let name = std::ffi::CString::new(name).unwrap();
     // SAFETY: `name` is a NUL-terminated string that outlives the call.
     assert_eq!(unsafe { libc::mkfifo(name.as_ptr(), 0o600) }, 0);
-    let released = freed(|| binder.release(SERIAL, None));
+    let released = freed(|| binder.release(SERIAL, None, AMPLE));
     assert_eq!(released.as_ref(), Ok(&bound.recorded));
     assert_eq!(bound.overrides(), overrides(RESTORED, UNRESTORED));
     assert_eq!(bound.record(), None);
@@ -9718,7 +10104,7 @@ fn a_record_that_restores_to_another_driver_than_the_kernel_s_is_refused_and_sta
     let lock = locked(&bound.state);
     assert_eq!(held(&lock, bound.mappings.pair()), Err(refusal));
     drop(lock);
-    let refused = freed(|| bound.binder().release(SERIAL, None));
+    let refused = freed(|| bound.binder().release(SERIAL, None, AMPLE));
     assert_eq!(
         refused,
         Err("release: the mappings file: mappings".to_owned())
@@ -9746,7 +10132,7 @@ fn a_release_under_a_stop_mark_of_this_boot_is_refused_with_the_mark_the_record_
     for (mark, refusal) in rows {
         std::fs::write(&marker, mark).unwrap();
         let before = (bound.record(), listing(&bound.state));
-        let refused = freed(|| binder.release(SERIAL, Some(&bound.recorded))).unwrap_err();
+        let refused = freed(|| binder.release(SERIAL, Some(&bound.recorded), AMPLE)).unwrap_err();
         assert!(refused.starts_with(refusal), "{refused}");
         assert!(refused.contains("reboot the host before the next bind"));
         assert_eq!((bound.record(), listing(&bound.state)), before, "{mark}");
@@ -9756,7 +10142,7 @@ fn a_release_under_a_stop_mark_of_this_boot_is_refused_with_the_mark_the_record_
     }
     assert_ne!(boot, BOOT);
     std::fs::write(&marker, BOOT).unwrap();
-    let released = freed(|| binder.release(SERIAL, Some(&bound.recorded)));
+    let released = freed(|| binder.release(SERIAL, Some(&bound.recorded), AMPLE));
     assert_eq!(released.as_ref(), Ok(&bound.recorded));
     assert_eq!(std::fs::read(&marker).unwrap(), BOOT.as_bytes());
     assert_eq!(
@@ -9785,7 +10171,7 @@ fn a_release_reads_the_stop_mark_of_the_directory_its_lock_holds_and_refuses_a_l
     let another = "release: the owner lock is of another state directory".to_owned();
     let configured = bound.binder();
     for whole in [None, Some(&bound.recorded)] {
-        let released = configured.release_under(locked(&other), SERIAL, whole);
+        let released = configured.release_under(locked(&other), SERIAL, whole, AMPLE);
         assert_eq!(released, Err(another.clone()));
         assert_eq!(stood(), before);
     }
@@ -9800,11 +10186,11 @@ fn a_release_reads_the_stop_mark_of_the_directory_its_lock_holds_and_refuses_a_l
     let lock = locked(&spelled);
     assert_eq!(lock.0.state_dir(), std::fs::canonicalize(&aside).unwrap());
     let marked = owner
-        .release_under(lock, SERIAL, Some(&bound.recorded))
+        .release_under(lock, SERIAL, Some(&bound.recorded), AMPLE)
         .unwrap_err();
     let unproven = "release: a driver's stop was unproven in this boot";
     assert!(marked.starts_with(unproven), "{marked}");
-    let at_path = owner.release_under(locked(&bound.state), SERIAL, Some(&bound.recorded));
+    let at_path = owner.release_under(locked(&bound.state), SERIAL, Some(&bound.recorded), AMPLE);
     assert_eq!(at_path, Err(another), "a lock taken at the configured path");
     let record = std::fs::read(mappings_path(&aside)).ok();
     assert_eq!(record, before.0, "the record in the held directory");
@@ -9830,7 +10216,7 @@ fn a_release_under_a_lock_whose_directory_left_the_configured_path_reads_the_loc
     std::fs::write(aside.join("cell-unstopped"), boot).unwrap();
     let released = bound
         .binder()
-        .release_under(lock, SERIAL, Some(&bound.recorded));
+        .release_under(lock, SERIAL, Some(&bound.recorded), AMPLE);
     let refused = released.unwrap_err();
     let unproven = "release: a driver's stop was unproven in this boot";
     let another = "release: the owner lock is of another state directory";
@@ -10142,7 +10528,7 @@ fn a_handoff_copy_replaced_or_removed_ahead_of_the_product_s_read_keeps_the_reco
                 pending = false;
             }
         };
-        let release = || freed(|| binder.release(SERIAL, None));
+        let release = || freed(|| binder.release(SERIAL, None, AMPLE));
         let (released, _) = scripted(Vec::new(), Box::new(swapped), release);
         let refused = released.expect_err(row);
         assert!(refused.starts_with(why), "{row}: {refused}");
@@ -10155,7 +10541,7 @@ fn a_handoff_copy_replaced_or_removed_ahead_of_the_product_s_read_keeps_the_reco
         drop(locked(&bound.state));
         std::fs::remove_file(&links[0]).unwrap();
         symlink(bound.host.sys().join("bus/pci/drivers/nvme"), &links[0]).unwrap();
-        let released = freed(|| binder.release(SERIAL, None));
+        let released = freed(|| binder.release(SERIAL, None, AMPLE));
         assert_eq!(released.as_ref(), Ok(&bound.recorded), "{row}");
         assert_eq!(bound.record(), None, "{row}");
         assert_eq!(bound.overrides(), overrides(RESTORED, UNRESTORED), "{row}");
@@ -10199,7 +10585,7 @@ fn a_record_whose_serial_names_another_volume_than_its_volume_id_is_refused_at_e
     drop(lock);
     let binder = bound.binder();
     for serial in [SERIAL, OTHER_SERIAL] {
-        let unreleased = freed(|| binder.release(serial, None));
+        let unreleased = freed(|| binder.release(serial, None, AMPLE));
         let unadmitted = "release: the mappings file: mappings".to_owned();
         assert_eq!(unreleased, Err(unadmitted), "{serial}");
     }
@@ -10246,7 +10632,7 @@ fn a_record_of_a_malformed_or_empty_boot_id_is_refused_and_stands_with_its_volum
         let admitted = admitted_volume(&lock, pair, SERIAL, None);
         assert_eq!(admitted, Err(Refused::new("mappings")), "{boot:?}");
         drop(lock);
-        let released = freed(|| binder.release(SERIAL, None));
+        let released = freed(|| binder.release(SERIAL, None, AMPLE));
         let refused = "release: the mappings file: mappings".to_owned();
         assert_eq!(released, Err(refused), "{boot:?}");
         assert_eq!(unmoved(), before, "{boot:?}");
@@ -10306,7 +10692,7 @@ fn a_release_leaves_the_override_of_a_controller_on_the_kernel_driver_that_is_no
             std::fs::write(sys.join(path), text).unwrap();
         }
         let before = (bound.record(), listing(&bound.state));
-        let refused = freed(|| binder.release(SERIAL, Some(&bound.recorded))).unwrap_err();
+        let refused = freed(|| binder.release(SERIAL, Some(&bound.recorded), AMPLE)).unwrap_err();
         assert!(refused.starts_with(why), "{row}: {refused}");
         assert_eq!((bound.record(), listing(&bound.state)), before, "{row}");
         let unwritten = overrides(UNRESTORED, UNRESTORED);
@@ -10316,7 +10702,7 @@ fn a_release_leaves_the_override_of_a_controller_on_the_kernel_driver_that_is_no
         for (path, text) in kept {
             std::fs::write(path, text).unwrap();
         }
-        let released = freed(|| binder.release(SERIAL, Some(&bound.recorded)));
+        let released = freed(|| binder.release(SERIAL, Some(&bound.recorded), AMPLE));
         assert_eq!(released.as_ref(), Ok(&bound.recorded), "{row}");
         assert_eq!(bound.overrides(), overrides(RESTORED, UNRESTORED));
         assert_eq!(bound.record(), None, "{row}");
@@ -10347,7 +10733,7 @@ fn a_release_is_refused_where_the_admitted_serial_shows_at_another_address_than_
         let refused_as = |why: &str| {
             let before = stood();
             for whole in [None, Some(&bound.recorded)] {
-                let released = freed(|| binder.release(SERIAL, whole));
+                let released = freed(|| binder.release(SERIAL, whole, AMPLE));
                 assert_eq!(released, Err(why.to_owned()), "{driver:?}");
                 assert_eq!(stood(), before, "{driver:?}: {why}");
             }
@@ -10372,7 +10758,7 @@ fn a_release_is_refused_where_the_admitted_serial_shows_at_another_address_than_
 
         std::fs::remove_dir_all(class.join("nvme2")).unwrap();
         assert_eq!(bound.host.resolved(SERIAL), Err("NotFound".to_owned()));
-        let refused = freed(|| binder.release(SERIAL, Some(&bound.recorded))).unwrap_err();
+        let refused = freed(|| binder.release(SERIAL, Some(&bound.recorded), AMPLE)).unwrap_err();
         let unfit = "release: override failed: the override does not fit the driver link of the recorded address";
         let (reached, restored) = match driver {
             Some(_) => ("release: VfioGroup(", UNRESTORED),
@@ -10398,7 +10784,7 @@ fn a_release_writes_the_admitted_record_s_saved_override_and_its_guard_passes_no
     let (saved, current) = held(&lock, bound.mappings.pair()).unwrap().unwrap();
     assert!(current && saved != bound.recorded);
     drop(lock);
-    let guard = Restoring::of(&bound.host, &saved);
+    let guard = Restoring::of(&bound.host, &saved, AMPLE);
     for value in [RESTORED, "nvme", "pci-stubs"] {
         let refused = guard.written(&bound.restored, value).unwrap_err();
         assert_eq!(refused.kind(), io::ErrorKind::InvalidData, "{value:?}");
@@ -10409,7 +10795,7 @@ fn a_release_writes_the_admitted_record_s_saved_override_and_its_guard_passes_no
         );
     }
     let binder = bound.binder();
-    let released = freed(|| binder.release(SERIAL, None));
+    let released = freed(|| binder.release(SERIAL, None, AMPLE));
     assert_eq!(released.as_ref(), Ok(&saved));
     assert_eq!(bound.record(), None);
     assert_eq!(bound.overrides(), overrides("pci-stub", UNRESTORED));
@@ -10420,7 +10806,7 @@ fn through_a_release_from_vfio(moved: &Bound, last: &str) -> io::Result<()> {
     let bdf = moved.recorded.bdf();
     let link = moved.restored.with_file_name("driver");
     let files = moved.host.sys().join("bus/pci/drivers");
-    let guard = Restoring::of(&moved.host, &moved.recorded);
+    let guard = Restoring::of(&moved.host, &moved.recorded, AMPLE);
     guard.written(&files.join("vfio-pci/unbind"), bdf).unwrap();
     std::fs::remove_file(&link).unwrap();
     guard.written(&moved.restored, "nvme").unwrap();
@@ -10430,10 +10816,10 @@ fn through_a_release_from_vfio(moved: &Bound, last: &str) -> io::Result<()> {
     guard.written(&moved.restored, last)
 }
 
-fn unbound_by_its_guard(moved: &Bound) -> (Restoring<'_>, PathBuf, PathBuf) {
+fn unbound_by_its_guard<'m>(moved: &'m Bound, left: Left<'m>) -> (Restoring<'m>, PathBuf, PathBuf) {
     let drivers = moved.host.sys().join("bus/pci/drivers");
     let link = moved.restored.with_file_name("driver");
-    let guard = Restoring::of(&moved.host, &moved.recorded);
+    let guard = Restoring::of(&moved.host, &moved.recorded, left);
     let unbind = drivers.join("vfio-pci/unbind");
     guard.written(&unbind, moved.recorded.bdf()).unwrap();
     std::fs::remove_file(&link).unwrap();
@@ -10444,12 +10830,13 @@ fn unbound_by_its_guard(moved: &Bound) -> (Restoring<'_>, PathBuf, PathBuf) {
 #[test]
 fn a_driver_substituted_behind_the_guard_s_own_unbind_is_refused_behind_the_admitted_record_s_restore()
  {
-    use std::sync::atomic::{AtomicBool, Ordering};
-    use std::time::{Duration, Instant};
     let _quiet = spawn_quiet();
     let unfit = "the override does not fit the driver link of the recorded address";
     let untaken = format!(
         "{unfit}; the kernel driver's bind behind the guard's unbind does not show on the driver link, and the saved override stays unwritten"
+    );
+    let unshown = format!(
+        "{unfit}; the recorded address does not show the admitted volume inside the 100 ms its caller had left behind the release's own bind: the last read answered no controller of the admitted serial, and the saved override stays unwritten"
     );
     let refusal = |refused: io::Error| (refused.kind(), refused.to_string());
     let unfit = (io::ErrorKind::InvalidData, unfit.to_owned());
@@ -10460,34 +10847,9 @@ fn a_driver_substituted_behind_the_guard_s_own_unbind_is_refused_behind_the_admi
 
     let moved = Bound::on("vfio-pci");
     let (record, bdf) = (moved.record(), moved.recorded.bdf());
-    let (guard, link, bind) = unbound_by_its_guard(&moved);
-    let mut mkfifo = std::process::Command::new("mkfifo");
-    let made = mkfifo.arg(&bind).output().unwrap();
-    assert!(made.status.success());
-    let returned = AtomicBool::new(false);
-    let (refused, taken) = std::thread::scope(|scope| {
-        let kernel = scope.spawn(|| {
-            let began = Instant::now();
-            let named = loop {
-                if std::fs::read_to_string(&moved.restored).is_ok_and(|held| held == "nvme") {
-                    break true;
-                }
-                if returned.load(Ordering::SeqCst) {
-                    return None;
-                }
-                if began.elapsed() > Duration::from_secs(60) {
-                    break false;
-                }
-                std::thread::sleep(Duration::from_millis(1));
-            };
-            if named {
-                symlink("../../../../bus/pci/drivers/nvme", &link).unwrap();
-            }
-            std::fs::read_to_string(&bind).ok()
-        });
-        let refused = guard.written(&moved.restored, "pci-stub").unwrap_err();
-        returned.store(true, Ordering::SeqCst);
-        (refused, kernel.join().unwrap())
+    let (guard, link, _) = unbound_by_its_guard(&moved, AMPLE);
+    let (refused, taken) = beside_a_kernel_bind(&moved, || {
+        guard.written(&moved.restored, "pci-stub").unwrap_err()
     });
     assert_eq!(refusal(refused), unfit);
     assert_eq!(taken.as_deref(), Some(bdf), "the bind's one write");
@@ -10497,8 +10859,22 @@ fn a_driver_substituted_behind_the_guard_s_own_unbind_is_refused_behind_the_admi
     assert!(record.is_some() && moved.record() == record);
 
     let moved = Bound::on("vfio-pci");
+    stated(&moved.host, "nvme1", THIRD_SERIAL);
     let (record, bdf) = (moved.record(), moved.recorded.bdf());
-    let (guard, link, bind) = unbound_by_its_guard(&moved);
+    let (guard, link, _) = unbound_by_its_guard(&moved, BRIEF);
+    let (refused, taken) = beside_a_kernel_bind(&moved, || {
+        guard.written(&moved.restored, "pci-stub").unwrap_err()
+    });
+    assert_eq!(refusal(refused), (io::ErrorKind::InvalidData, unshown));
+    assert_eq!(taken.as_deref(), Some(bdf), "the bind's one write");
+    let shown = std::fs::read_link(&link).unwrap();
+    assert_eq!(shown.file_name(), Some("nvme".as_ref()));
+    assert_eq!(moved.overrides(), overrides("nvme", UNRESTORED));
+    assert!(record.is_some() && moved.record() == record);
+
+    let moved = Bound::on("vfio-pci");
+    let (record, bdf) = (moved.record(), moved.recorded.bdf());
+    let (guard, link, bind) = unbound_by_its_guard(&moved, AMPLE);
     let refused = guard.written(&moved.restored, "pci-stub").unwrap_err();
     assert_eq!(refusal(refused), (io::ErrorKind::InvalidData, untaken));
     assert_eq!(std::fs::read_to_string(&bind).unwrap(), bdf);
@@ -10507,7 +10883,7 @@ fn a_driver_substituted_behind_the_guard_s_own_unbind_is_refused_behind_the_admi
     assert!(record.is_some() && moved.record() == record);
 
     let moved = Bound::on("vfio-pci");
-    let (guard, link, bind) = unbound_by_its_guard(&moved);
+    let (guard, link, bind) = unbound_by_its_guard(&moved, AMPLE);
     guard.written(&moved.restored, "nvme").unwrap();
     guard.written(&bind, moved.recorded.bdf()).unwrap();
     std::fs::write(&bind, "").unwrap();
@@ -10518,7 +10894,7 @@ fn a_driver_substituted_behind_the_guard_s_own_unbind_is_refused_behind_the_admi
     assert_eq!(moved.overrides(), overrides("nvme", UNRESTORED));
 
     let moved = Bound::on("vfio-pci");
-    let (guard, link, bind) = unbound_by_its_guard(&moved);
+    let (guard, link, bind) = unbound_by_its_guard(&moved, AMPLE);
     std::fs::write(&link, "").unwrap();
     let refused = guard.written(&moved.restored, "pci-stub").unwrap_err();
     assert_eq!(refusal(refused), unfit, "a link that cannot be read");
@@ -10529,7 +10905,7 @@ fn a_driver_substituted_behind_the_guard_s_own_unbind_is_refused_behind_the_admi
     let link = moved.restored.with_file_name("driver");
     let bind = moved.host.sys().join("bus/pci/drivers/nvme/bind");
     std::fs::remove_file(&link).unwrap();
-    let guard = Restoring::of(&moved.host, &moved.recorded);
+    let guard = Restoring::of(&moved.host, &moved.recorded, AMPLE);
     let refused = guard.written(&moved.restored, "pci-stub").unwrap_err();
     assert_eq!(refusal(refused), unfit, "unbound ahead of the guard");
     assert!(absent(&bind) && absent(&link));
@@ -10549,7 +10925,7 @@ fn the_release_s_writes_reach_the_recorded_address_alone_and_its_override_takes_
     through_a_release_from_vfio(&moved, RESTORED).unwrap();
     assert_eq!(moved.overrides(), overrides(RESTORED, UNRESTORED));
 
-    let found = Restoring::of(&bound.host, &bound.recorded);
+    let found = Restoring::of(&bound.host, &bound.recorded, BRIEF);
     let refused = found.written(&bound.restored, "\n").unwrap_err();
     assert_eq!(refused.kind(), io::ErrorKind::InvalidData);
     let address = "the write names another address than the record's";
@@ -10575,19 +10951,26 @@ fn the_release_s_writes_reach_the_recorded_address_alone_and_its_override_takes_
     assert_eq!(std::fs::read_to_string(&unbind).unwrap(), bdf);
     found.written(&bind, bdf).unwrap();
     assert_eq!(std::fs::read_to_string(&bind).unwrap(), bdf);
-    for value in ["nvme", "pci-stub", UNRESTORED] {
-        std::fs::write(&bound.restored, UNRESTORED).unwrap();
+    let record = bound.record();
+    let unfit = "the override does not fit the driver link of the recorded address";
+    let unshown = "the recorded address does not show the admitted volume inside the 100 ms its caller had left behind the release's own bind: the last read answered no controller of the admitted serial";
+    let unwritten = format!("{unfit}; {unshown}, and the saved override stays unwritten");
+    for (value, why) in [
+        ("nvme", unwritten.as_str()),
+        ("pci-stub", unwritten.as_str()),
+        (UNRESTORED, unwritten.as_str()),
+        (RESTORED, unshown),
+    ] {
         let refused = found.written(&bound.restored, value).unwrap_err();
         assert_eq!(refused.kind(), io::ErrorKind::InvalidData, "{value:?}");
+        assert_eq!(refused.to_string(), why, "{value:?}");
         assert_eq!(
             bound.overrides(),
-            overrides(RESTORED, UNRESTORED),
+            overrides(UNRESTORED, UNRESTORED),
             "{value:?}"
         );
     }
-    std::fs::write(&bound.restored, UNRESTORED).unwrap();
-    found.written(&bound.restored, RESTORED).unwrap();
-    assert_eq!(bound.overrides(), overrides(RESTORED, UNRESTORED));
+    assert!(record.is_some() && bound.record() == record);
 
     #[derive(Debug, Clone, Copy, PartialEq)]
     enum Link {
@@ -10595,7 +10978,6 @@ fn the_release_s_writes_reach_the_recorded_address_alone_and_its_override_takes_
         On(&'static str),
         Unreadable,
     }
-    let unfit = "the override does not fit the driver link of the recorded address";
     let driver = bound.restored.with_file_name("driver");
     let states = [
         Link::On("vfio-pci"),
@@ -10614,7 +10996,7 @@ fn the_release_s_writes_reach_the_recorded_address_alone_and_its_override_takes_
             }
             Link::Unreadable => std::fs::write(&driver, "").unwrap(),
         }
-        let fresh = Restoring::of(&bound.host, &bound.recorded);
+        let fresh = Restoring::of(&bound.host, &bound.recorded, AMPLE);
         let refused = |value: &str| {
             let row = format!("{standing:?} {value:?}");
             let refused = fresh.written(&bound.restored, value).expect_err(&row);
@@ -10641,7 +11023,7 @@ fn the_release_s_writes_reach_the_recorded_address_alone_and_its_override_takes_
     }
     std::fs::remove_file(&driver).unwrap();
     symlink("../../../../bus/pci/drivers/nvme", &driver).unwrap();
-    let fresh = Restoring::of(&bound.host, &bound.recorded);
+    let fresh = Restoring::of(&bound.host, &bound.recorded, AMPLE);
     assert!(fresh.written(&bound.restored, RESTORED).is_err());
     stated(&bound.host, "nvme1", SERIAL);
     fresh.written(&bound.restored, RESTORED).unwrap();
@@ -10650,7 +11032,7 @@ fn the_release_s_writes_reach_the_recorded_address_alone_and_its_override_takes_
     let another = "the recorded address holds another volume than the recorded one";
     let held_back = |row: &str| {
         std::fs::write(&bound.restored, UNRESTORED).unwrap();
-        let found = Restoring::of(&bound.host, &bound.recorded);
+        let found = Restoring::of(&bound.host, &bound.recorded, AMPLE);
         let refused = found.written(&bound.restored, RESTORED).expect_err(row);
         assert_eq!(refused.to_string(), another, "{row}");
         assert_eq!(
@@ -10673,9 +11055,251 @@ fn the_release_s_writes_reach_the_recorded_address_alone_and_its_override_takes_
     held_back("the serial at another address");
     std::fs::remove_dir_all(bound.host.sys().join("class/nvme/nvme3")).unwrap();
     stated(&bound.host, "nvme1", SERIAL);
-    let found = Restoring::of(&bound.host, &bound.recorded);
+    let found = Restoring::of(&bound.host, &bound.recorded, AMPLE);
     found.written(&bound.restored, RESTORED).unwrap();
     assert_eq!(bound.overrides(), overrides(RESTORED, UNRESTORED));
+}
+
+fn beside_a_kernel_bind<T>(bound: &Bound, act: impl FnOnce() -> T) -> (T, Option<String>) {
+    use std::io::Read;
+    use std::os::unix::fs::OpenOptionsExt;
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::time::{Duration, Instant};
+    struct Returned<'r>(&'r AtomicBool);
+    impl Drop for Returned<'_> {
+        fn drop(&mut self) {
+            self.0.store(true, Ordering::SeqCst);
+        }
+    }
+    let (restored, link) = (&bound.restored, bound.restored.with_file_name("driver"));
+    let bind = bound.host.sys().join("bus/pci/drivers/nvme/bind");
+    let name = bind.clone().into_os_string().into_encoded_bytes();
+    let name = std::ffi::CString::new(name).unwrap();
+    // SAFETY: `name` is a NUL-terminated string that outlives the call.
+    assert_eq!(unsafe { libc::mkfifo(name.as_ptr(), 0o600) }, 0);
+    let returned = AtomicBool::new(false);
+    std::thread::scope(|scope| {
+        let kernel = scope.spawn(|| {
+            let began = Instant::now();
+            let ended =
+                || returned.load(Ordering::SeqCst) || began.elapsed() > Duration::from_secs(60);
+            let named = || std::fs::read_to_string(restored).is_ok_and(|held| held == "nvme");
+            while !named() && !ended() {
+                std::thread::sleep(Duration::from_millis(1));
+            }
+            if named() {
+                symlink("../../../../bus/pci/drivers/nvme", &link).unwrap();
+            }
+            let mut open = std::fs::OpenOptions::new();
+            let mut fifo = (open.read(true).custom_flags(libc::O_NONBLOCK))
+                .open(&bind)
+                .ok()?;
+            let mut taken = Vec::new();
+            loop {
+                let last = returned.load(Ordering::SeqCst);
+                let mut chunk = [0u8; 64];
+                match fifo.read(&mut chunk) {
+                    Ok(0) | Err(_) if last => break,
+                    Ok(read) => taken.extend_from_slice(&chunk[..read]),
+                    Err(_) => {}
+                }
+                std::thread::sleep(Duration::from_millis(1));
+            }
+            String::from_utf8(taken)
+                .ok()
+                .filter(|taken| !taken.is_empty())
+        });
+        let acted = {
+            let _returned = Returned(&returned);
+            act()
+        };
+        (acted, kernel.join().unwrap())
+    })
+}
+
+#[test]
+fn the_bind_file_s_reader_holds_its_descriptor_until_its_act_ends_and_takes_each_bind_write() {
+    use std::io::Write;
+    use std::os::unix::fs::OpenOptionsExt;
+    use std::time::Duration;
+    let unbound = || {
+        let bound = Bound::on("vfio-pci");
+        std::fs::remove_file(bound.restored.with_file_name("driver")).unwrap();
+        let bind = bound.host.sys().join("bus/pci/drivers/nvme/bind");
+        (bound, bind)
+    };
+
+    let (bound, bind) = unbound();
+    let bdf = bound.recorded.bdf();
+    let (second, taken) = beside_a_kernel_bind(&bound, || {
+        std::fs::write(&bound.restored, "nvme").unwrap();
+        std::fs::write(&bind, bdf).unwrap();
+        std::thread::sleep(Duration::from_millis(50));
+        let mut again = std::fs::OpenOptions::new();
+        let again = again.write(true).custom_flags(libc::O_NONBLOCK).open(&bind);
+        again.and_then(|mut file| file.write_all(bdf.as_bytes()))
+    });
+    let row = "a bind write 50 ms behind the first writer's close finds the reader";
+    assert!(second.is_ok(), "{row}: {second:?}");
+    assert_eq!(taken, Some(format!("{bdf}{bdf}")), "{row}");
+    let shown = std::fs::read_link(bound.restored.with_file_name("driver")).unwrap();
+    assert_eq!(shown.file_name(), Some("nvme".as_ref()));
+
+    let (bound, _) = unbound();
+    let named = || std::fs::write(&bound.restored, "nvme").unwrap();
+    let ((), taken) = beside_a_kernel_bind(&bound, named);
+    assert_eq!(taken, None, "an act that writes no bind");
+
+    let (ended, end) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let (bound, _) = unbound();
+        let unwound = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            beside_a_kernel_bind::<()>(&bound, || panic!("the act unwinds"))
+        }));
+        ended.send(unwound.is_err()).unwrap();
+    });
+    let unwound = end.recv_timeout(Duration::from_secs(30));
+    assert_eq!(
+        unwound,
+        Ok(true),
+        "the reader ends with an act that unwinds"
+    );
+}
+
+/// After the guard's own bind, the guard accepts the saved override if the first read or a later read within the wait finds the admitted serial at the recorded address.
+#[test]
+fn the_release_s_override_behind_its_own_bind_passes_once_the_admitted_serial_shows_at_the_recorded_address()
+ {
+    let _quiet = spawn_quiet();
+    let moved = Bound::on("vfio-pci");
+    through_a_release_from_vfio(&moved, RESTORED).unwrap();
+    assert_eq!(moved.overrides(), overrides(RESTORED, UNRESTORED));
+
+    let late = Bound::on("vfio-pci");
+    stated(&late.host, "nvme1", THIRD_SERIAL);
+    let (guard, link, bind) = unbound_by_its_guard(&late, AMPLE);
+    guard.written(&late.restored, "nvme").unwrap();
+    guard.written(&bind, late.recorded.bdf()).unwrap();
+    symlink("../../../../bus/pci/drivers/nvme", &link).unwrap();
+    let serial = late.host.sys().join("class/nvme/nvme1/serial");
+    let mut read = Opens::with(&[serial.as_path()], libc::IN_CLOSE_NOWRITE);
+    std::thread::scope(|scope| {
+        scope.spawn(|| {
+            let began = std::time::Instant::now();
+            while read.taken() == 0 {
+                let waited = began.elapsed();
+                assert!(
+                    waited < AMPLE.remaining(),
+                    "the guard reads the third serial"
+                );
+                std::thread::sleep(std::time::Duration::from_millis(1));
+            }
+            std::fs::write(&serial, format!("{SERIAL:<20}\n")).unwrap();
+        });
+        guard.written(&late.restored, RESTORED).unwrap();
+    });
+    assert_eq!(late.overrides(), overrides(RESTORED, UNRESTORED));
+
+    let bound = Bound::on("nvme");
+    let binder = bound.binder();
+    std::fs::remove_file(bound.restored.with_file_name("driver")).unwrap();
+    let (released, taken) = beside_a_kernel_bind(&bound, || binder.release(SERIAL, None, AMPLE));
+    assert_eq!(released.as_ref(), Ok(&bound.recorded));
+    assert_eq!(taken.as_deref(), Some(bound.recorded.bdf()));
+    assert_eq!(bound.overrides(), overrides(RESTORED, UNRESTORED));
+    assert_eq!(bound.record(), None);
+    drop(locked(&bound.state));
+}
+
+#[test]
+fn a_release_whose_own_bind_is_answered_by_another_volume_refuses_the_saved_override_and_keeps_the_record()
+ {
+    let _quiet = spawn_quiet();
+    let bound = Bound::on("nvme");
+    stated(&bound.host, "nvme1", THIRD_SERIAL);
+    let (binder, record) = (bound.binder(), bound.record());
+    std::fs::remove_file(bound.restored.with_file_name("driver")).unwrap();
+    let (refused, taken) = beside_a_kernel_bind(&bound, || {
+        let lock = locked(&bound.state);
+        super::commands::Owner::release_under(&binder, lock, SERIAL, None, BRIEF)
+    });
+    let named = "release: override failed: the recorded address does not show the admitted volume inside the 100 ms its caller had left behind the release's own bind: the last read answered no controller of the admitted serial; device now";
+    let refused = refused.unwrap_err();
+    assert!(refused.starts_with(named), "{refused}");
+    assert_eq!(taken.as_deref(), Some(bound.recorded.bdf()));
+    assert_eq!(bound.overrides(), overrides("nvme", UNRESTORED));
+    assert!(record.is_some() && bound.record() == record);
+    assert!(!bound.state.join(HANDOFF).exists());
+    drop(locked(&bound.state));
+}
+
+#[test]
+fn behind_its_own_bind_the_guard_refuses_the_saved_override_at_a_passed_end_another_address_and_a_link_off_the_kernel_driver()
+ {
+    use std::time::Duration;
+    fn bound_by<'m>(moved: &'m Bound, left: Left<'m>) -> Restoring<'m> {
+        let (guard, link, bind) = unbound_by_its_guard(moved, left);
+        guard.written(&moved.restored, "nvme").unwrap();
+        guard.written(&bind, moved.recorded.bdf()).unwrap();
+        symlink("../../../../bus/pci/drivers/nvme", &link).unwrap();
+        guard
+    }
+    let refused = |moved: &Bound, guard: &Restoring<'_>, why: &str| {
+        let refused = guard.written(&moved.restored, RESTORED).unwrap_err();
+        assert_eq!(refused.kind(), io::ErrorKind::InvalidData, "{why}");
+        assert_eq!(refused.to_string(), why);
+        assert_eq!(moved.overrides(), overrides("nvme", UNRESTORED), "{why}");
+    };
+
+    let ended = "the wait's end has passed behind the read that showed the admitted volume";
+    let lefts: [(Left<'static>, &str); 2] = [
+        (&|| Duration::ZERO, "no time"),
+        (&|| Duration::MAX, "a time the clock cannot add"),
+    ];
+    for (left, row) in lefts {
+        let moved = Bound::on("vfio-pci");
+        let guard = bound_by(&moved, left);
+        assert!(moved.host.resolved(SERIAL).is_ok(), "{row}");
+        refused(&moved, &guard, ended);
+    }
+
+    let moved = Bound::on("vfio-pci");
+    let guard = bound_by(&moved, AMPLE);
+    stated(&moved.host, "nvme1", THIRD_SERIAL);
+    planted(&moved.host, "nvme3", "0000:00:1d.0", SERIAL, EBS);
+    let elsewhere =
+        "the recorded address does not show the admitted volume: the read answered another address";
+    refused(&moved, &guard, elsewhere);
+
+    let unshown = "the recorded address does not show the admitted volume inside the 100 ms its caller had left behind the release's own bind: the last read answered";
+    let answers = [
+        (false, "another namespace or geometry"),
+        (true, "Namespaces(0)"),
+    ];
+    for (removed, answer) in answers {
+        let moved = Bound::on("vfio-pci");
+        let guard = bound_by(&moved, BRIEF);
+        let namespace = moved.host.sys().join("class/nvme/nvme1/nvme1n1");
+        match removed {
+            true => std::fs::remove_dir_all(&namespace).unwrap(),
+            false => std::fs::write(namespace.join("nsid"), "2\n").unwrap(),
+        }
+        refused(&moved, &guard, &format!("{unshown} {answer}"));
+    }
+
+    let unlinked =
+        "the driver link of the recorded address shows no kernel driver behind the identity's read";
+    for serial in [THIRD_SERIAL, SERIAL] {
+        let moved = Bound::on("vfio-pci");
+        let link = moved.restored.with_file_name("driver");
+        let parted = || {
+            std::fs::remove_file(&link).unwrap();
+            AMPLE.remaining()
+        };
+        let guard = bound_by(&moved, &parted);
+        stated(&moved.host, "nvme1", serial);
+        refused(&moved, &guard, unlinked);
+    }
 }
 
 #[test]
@@ -12784,6 +13408,7 @@ fn the_seeding_and_each_later_read_start_the_kind_s_receipt_tool_and_end_where_i
         )
     };
     let checked = |kind: &std::path::Path| format!("kind-receipt check {} ", kind.display());
+    let started = |word: &str| format!("kind-receipt {word} {} ", kind.display());
 
     let staging = between(
         first,
@@ -13064,8 +13689,8 @@ fn the_seeding_and_each_later_read_start_the_kind_s_receipt_tool_and_end_where_i
 
     let compared = between(
         later,
-        "regular \"$kind/closure.txt\"\n",
-        "  | cmp - \"$kind/closure.txt\"\n",
+        "regular \"$kind/start-form.lock\" \"$kind/closure.txt\"\n",
+        concat!(compare!(), "\n"),
     );
     let at_first = [
         &set_up(later),
@@ -13075,10 +13700,9 @@ fn the_seeding_and_each_later_read_start_the_kind_s_receipt_tool_and_end_where_i
         "echo passed\n",
     ]
     .concat();
-    let summed =
-        "sums=\"$(sha256sum \"$kind/start-form.lock\" Cargo.lock \"$kind/closure.txt\")\"\n";
+    let summed = [SUMS, "\n"].concat();
     let at_second = |block: &'static str| {
-        let held = between(block, summed, concat!(hold!(), "\n"));
+        let held = between(block, &[LOCKSUM, "\n"].concat(), &summed);
         [
             &set_up(block),
             &named,
@@ -13092,12 +13716,22 @@ fn the_seeding_and_each_later_read_start_the_kind_s_receipt_tool_and_end_where_i
         at_second(later),
         "the second read's lines are the same text in both publishing blocks"
     );
+    assert!(at_second(later).contains(&DIGESTS.join("\n")));
     let further = between(
         first,
         "if test -e \"$kind/start-form.lock\"; then\n",
-        concat!("  ", hold!(), "\n"),
+        concat!("  ", compare!(), "\n"),
     );
-    let at_copy = [&set_up(first), &named, further, "  echo passed\nfi\n"].concat();
+    let relisting = "listing() { printf '%s' \"$LISTING\"; }\n";
+    let at_copy = [
+        &set_up(first),
+        &named,
+        relisting,
+        "rm -f Cargo.lock\n",
+        further,
+        "  echo passed\nfi\ncmp Cargo.lock \"$kind/start-form.lock\"\n",
+    ]
+    .concat();
     let digests = {
         let kind = kind.display();
         format!(
@@ -13109,34 +13743,54 @@ fn the_seeding_and_each_later_read_start_the_kind_s_receipt_tool_and_end_where_i
     };
     let listed = [("LISTED", os(listing.trim_end()))];
     let set = [&set[..], &listed[..]].concat();
-    for (read, script, passed) in [
-        ("a later build's first read", &at_first, "passed\n"),
+    let unfed = "cmp: EOF on - which is empty\n";
+    type Row<'a> = (&'a str, &'a String, &'a str, &'a [&'a str], &'a [&'a str]);
+    let rows: [Row; 3] = [
+        (
+            "a later build's first read",
+            &at_first,
+            "passed\n",
+            &["listing"],
+            &[unfed],
+        ),
         (
             "a publishing block's second read",
             &at_second(later),
             digests.as_str(),
+            &["lock", "listing"],
+            &["", ""],
         ),
         (
-            "a further tree's copy of the kept lock",
+            "a further tree's copy of the kept lock and its compare",
             &at_copy,
             "passed\n",
+            &["lock", "listing"],
+            &["", unfed],
         ),
-    ] {
+    ];
+    for (read, script, passed, words, unread) in rows {
+        let starts = |count: usize| -> Vec<String> {
+            words[..count].iter().map(|word| started(word)).collect()
+        };
         let (code, output) = ran(&tree, script, &set);
         assert_eq!(
             (code, output.as_str(), calls(dir)),
-            (Some(0), passed, vec![checked(&kind)]),
-            "{read}, where the tool passes"
+            (Some(0), passed, starts(words.len())),
+            "{read}, where the tool passes: it starts the tool once for each kept file it takes, \
+             with no lock file path set"
         );
-        std::fs::write(&refuses, "check\n").unwrap();
-        let (code, output) = ran(&tree, script, &set);
-        std::fs::remove_file(&refuses).unwrap();
-        assert_eq!(
-            (code, output.as_str(), calls(dir)),
-            (Some(1), refusal, vec![checked(&kind)]),
-            "{read}, where the tool refuses"
-        );
+        for (at, word) in words.iter().enumerate() {
+            std::fs::write(&refuses, format!("{word}\n")).unwrap();
+            let (code, output) = ran(&tree, script, &set);
+            std::fs::remove_file(&refuses).unwrap();
+            assert_eq!(
+                (code, output, calls(dir)),
+                (Some(1), format!("{refusal}{}", unread[at]), starts(at + 1)),
+                "{read}, where the tool refuses its word {word}"
+            );
+        }
     }
+    std::fs::write(tree.join("Cargo.lock"), lock).unwrap();
 
     let kept = dir.join("receipt");
     let mut pair = String::new();
@@ -13468,7 +14122,7 @@ fn the_first_block_ends_where_target_in_the_recipe_s_checkout_is_a_link_ahead_of
     let commands = commands(first);
     let at = |wanted: &str| commands.iter().position(|found| *found == wanted);
     assert!(
-        at(line) < at(HOLD_IN) && at(line) < at(SEEDING),
+        at(line) < at(HOLD_IN) && at(line) < at(SEEDING) && at(line) < at(COPIED_IN),
         "the test stands ahead of each start of the launcher"
     );
     let scratch = Scratch::new();
