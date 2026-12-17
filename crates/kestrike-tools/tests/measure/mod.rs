@@ -18,7 +18,7 @@ use kestrike_tools::measure::workload::Workload;
 use kestrike_tools::python::hexdigest;
 use kestrike_tools::rust_tokens::{self, Bracket, Kind};
 
-use crate::paths::tests::Scratch;
+use crate::paths::tests::{Scratch, shared_above};
 use crate::pre_push_checks::file_size;
 use above::Above;
 
@@ -98,7 +98,7 @@ fn scratch() -> Scratch {
     let parent = Path::new(env!("CARGO_TARGET_TMPDIR"));
     fs::create_dir_all(parent).expect("the build tree's temporary directory is made");
     let parent = fs::canonicalize(parent).expect("the build tree's temporary directory resolves");
-    let shared = kestrike_tools::ownership::shared_directories(&parent).expect("the lineage reads");
+    let shared = shared_above(&parent);
     assert!(
         shared.is_empty(),
         "another user owns or can write {shared:?}; build under a target directory of your own"

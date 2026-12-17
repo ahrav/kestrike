@@ -2,10 +2,11 @@
 //! `crates/`, leaves out the files that `frozen_paths` of `chaos/project.yaml` covers, and holds the
 //! files that define a type of that name to the checked helper's file and the files of
 //! `EXCEPTIONS`. Each listed file says at each such definition, in one sentence of the comment above
-//! it, why the type stays apart from the helper. A case file of the `tools` test executable that
-//! defines no such type makes the helper's directory through an entry that checks the parent. The
-//! scan reads lines of text: a definition is a line that starts, behind its indentation and an
-//! optional visibility, with `struct`, `enum`, `union` or `type` and the name.
+//! it, why the type stays apart from the helper. The helper's own text alone builds its type, its
+//! entries that the `tools` test executable sees check the parent, and its drop removes the
+//! directory that was made, so the case reads definitions and their sentences and no use of the
+//! type. The scan reads lines of text: a definition is a line that starts, behind its indentation
+//! and an optional visibility, with `struct`, `enum`, `union` or `type` and the name.
 
 use std::fs;
 use std::path::Path;
@@ -20,13 +21,6 @@ const HELPER: &str = "crates/kestrike-tools/tests/paths/scratch.rs";
 
 /// The words that open an exception's sentence. The reason follows them and ends with a full stop.
 const OPENING: &str = "This `Scratch` stays apart from the tools crate's checked helper: ";
-
-/// The directory of the `tools` test executable's case files, below the repository's top.
-const CASES: &str = "crates/kestrike-tools/tests/";
-
-/// The helper's place. The look for a value built with no check passes over it, since this file
-/// holds such lines as samples.
-const PLACE: &str = "crates/kestrike-tools/tests/paths/";
 
 /// The files outside the frozen paths that keep a type named `Scratch` of their own, below the
 /// repository's top, in ascending order.
@@ -92,27 +86,6 @@ fn defines(line: &str) -> bool {
     })
 }
 
-/// `builds` holds where `line`, a line of code, holds one of the three spellings the scan knows
-/// for a value of the helper's type with no check of a parent: `Scratch(..)` built from its field,
-/// `Scratch::under`, and an import of the type under another name. A variant `Scratch(..)` of an
-/// enum, named behind its type, is none of them. The type's field is public to the crate, so a
-/// write of the field or a literal in braces reaches the same end and passes this scan.
-fn builds(line: &str) -> bool {
-    let line = line.trim_start();
-    let literal = |at: usize| {
-        let before = &line[..at];
-        let variant = before.strip_suffix("::").is_some_and(|path| {
-            let owner = path.rsplit(|letter| !names(letter)).next();
-            owner.is_some_and(|owner| owner.starts_with(char::is_uppercase))
-        });
-        !before.ends_with(names) && !before.trim_end().ends_with("struct") && !variant
-    };
-    !line.starts_with("//")
-        && (line.contains("Scratch::under")
-            || line.contains("Scratch as ")
-            || line.match_indices("Scratch(").any(|(at, _)| literal(at)))
-}
-
 /// `reason` returns the reason of the exception's sentence in the comment that stands directly
 /// above line `at` of `lines`, attributes passed over, one that wraps over lines included: the
 /// text between `OPENING` and the full stop that ends the sentence. It returns `None` where the
@@ -144,8 +117,7 @@ fn reason(lines: &[&str], at: usize) -> Option<String> {
 
 /// `judged` reads the text of the file `path`: whether it defines a type named `Scratch`, and each
 /// failure it holds as `<path>:<line>: <what>`. A definition fails in a file that is not `listed`,
-/// and in a listed file where no sentence stands above it. A case file that defines none fails for
-/// each line that [`builds`] holds for.
+/// and in a listed file where no sentence stands above it.
 fn judged(path: &str, text: &str, listed: bool) -> (bool, Vec<String>) {
     let lines: Vec<&str> = text.lines().collect();
     let own: Vec<usize> = (0..lines.len()).filter(|&at| defines(lines[at])).collect();
@@ -160,21 +132,12 @@ fn judged(path: &str, text: &str, listed: bool) -> (bool, Vec<String>) {
             ));
         }
     }
-    if own.is_empty() && path.starts_with(CASES) && !path.starts_with(PLACE) {
-        for at in (0..lines.len()).filter(|&at| builds(lines[at])) {
-            failures.push(format!(
-                "{path}:{}: a `Scratch` built with no check of its parent",
-                at + 1
-            ));
-        }
-    }
     (!own.is_empty(), failures)
 }
 
 /// The case fails for a definition in a file that is neither the helper's nor listed, for a listed
-/// file that holds no definition outside the frozen paths, for a definition in a listed file with
-/// no sentence above it, and for a case file that reaches the helper's type with no check of a
-/// parent. Its failure states the rule and the sentence's form.
+/// file that holds no definition outside the frozen paths, and for a definition in a listed file
+/// with no sentence above it. Its failure states the rule and the sentence's form.
 #[test]
 fn a_private_type_named_scratch_stands_in_a_listed_file_alone_and_says_why() {
     let top = top();
@@ -213,10 +176,7 @@ fn a_private_type_named_scratch_stands_in_a_listed_file_alone_and_says_why() {
          crates/kestrike-tools/tests/paths/count.rs lists, and nowhere else. Test code of the tools \
          crate takes `crate::paths::tests::Scratch`. A definition that stays is listed there, and the \
          comment directly above it holds one sentence that begins \"{OPENING}\", gives the \
-         reason and ends with a full stop. A case file under {CASES} that defines no such type makes \
-         the helper's directory by `Scratch::new` or `Scratch::within`, which check the parent: it \
-         holds no `Scratch(..)` built from a path, no `Scratch::under` and no import of the type \
-         under another name.",
+         reason and ends with a full stop.",
         failures.join("\n")
     );
     assert!(
@@ -280,58 +240,24 @@ fn the_scan_finds_each_form_of_a_definition_and_the_sentence_above_it() {
     }
 }
 
-/// The scan takes the three spellings of a value built with no check of its parent, and passes
-/// over a comment, the checked entries, a type that holds the helper and a variant of an enum.
+/// One file is judged by its definitions and their sentences: each failure the count's case can
+/// give for a file, by its line, and the texts that give none.
 #[test]
-fn the_scan_finds_a_value_built_with_no_check_of_its_parent() {
-    for line in [
-        "let scratch = Scratch(fresh(scratch_root(), \"label-\"));",
-        "    let outer = crate::fis_support::Scratch(made);",
-        "let nested = Scratch::under(&scratch.0, \"label\");",
-        "let make = Scratch::under;",
-        "use crate::paths::tests::Scratch as Owned;",
-    ] {
-        assert!(builds(line), "{line}");
-    }
-    for line in [
-        "// let scratch = Scratch(path);",
-        "let scratch = Scratch::within(scratch_root(), \"label\");",
-        "let scratch = Scratch::new(\"label\");",
-        "struct Tree(Scratch);",
-        "pub(crate) struct Scratch(pub(crate) PathBuf);",
-        "let made = BuildScratch(path);",
-        "Err(Stopped::Scratch(sentence))",
-    ] {
-        assert!(!builds(line), "{line}");
-    }
-}
-
-/// One file is judged by its definitions, their sentences and its place: each failure the count's
-/// case can give for a file, by its line, and the texts that give none.
-#[test]
-fn a_file_is_judged_by_its_definitions_their_sentences_and_its_place() {
+fn a_file_is_judged_by_its_definitions_and_their_sentences() {
     let sentence =
         "/// This `Scratch` stays apart from the tools crate's checked helper: a reason.";
     let defined = "use std::path::PathBuf;\n\nstruct Scratch(PathBuf);\n";
     let said = format!("{sentence}\nstruct Scratch(PathBuf);\n");
-    let built = "fn made() -> Scratch {\n    Scratch(path())\n}\n";
+    let used = "fn moved(scratch: &mut Scratch) {\n    scratch.0 = PathBuf::new();\n}\n";
     let case = "crates/kestrike-tools/tests/suite.rs";
     let other = "crates/kestrike/src/suite_tests.rs";
     let unlisted = format!("{other}:3: an unlisted definition");
     let unsaid = format!("{other}:3: no sentence above the definition");
-    let unchecked = format!("{case}:2: a `Scratch` built with no check of its parent");
     for (path, text, listed, expected) in [
         (other, defined, false, (true, vec![unlisted])),
         (other, defined, true, (true, vec![unsaid])),
         (other, said.as_str(), true, (true, vec![])),
-        (case, built, false, (false, vec![unchecked])),
-        (
-            "crates/kestrike-tools/tests/paths/suite.rs",
-            built,
-            false,
-            (false, vec![]),
-        ),
-        (other, built, false, (false, vec![])),
+        (case, used, false, (false, vec![])),
         (case, said.as_str(), true, (true, vec![])),
     ] {
         assert_eq!(judged(path, text, listed), expected, "{path}: {text}");
