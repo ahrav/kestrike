@@ -22,11 +22,14 @@ const UNIT: usize = 4096;
 #[path = "../src/scratch.rs"]
 mod scratch;
 
+#[path = "../src/bind/local_fs.rs"]
+mod local_fs;
+
 fn scratch(name: &str) -> PathBuf {
     // SAFETY: `geteuid` has no caller-side safety preconditions.
     let owner = unsafe { libc::geteuid() };
     scratch::own_dir(
-        &scratch::temp_base(owner, kestrike::bind::prepare_state_dir),
+        &scratch::temp_base(owner),
         &format!("inspect-cli-{name}"),
         0o700,
     )

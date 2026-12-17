@@ -19,7 +19,7 @@ use crate::host::{Exit, HostGate};
 use crate::net::link::{Faults, LinkEnd, network};
 use crate::net::owner_tests::{Mux, OWNER, PRINCIPALS, entries, packet_arena};
 use crate::net::{Keys, Owner, OwnerConfig, PacketPool};
-use crate::storage::device::sim::{Media, SimControl, sim_attached};
+use crate::storage::device::sim::{Captured, Media, SimControl, sim_attached};
 use crate::storage::gate_fixture::Ticking;
 use crate::storage::gate_fixture::{Control, Reserving, arena_with, foreign};
 use crate::storage::portable::scripted::ScriptedClock;
@@ -560,15 +560,26 @@ pub(crate) fn release<'a>(
     custody: Custody<'_, 'a, '_, TestPlatform, Reserving, Mux<'a>>,
     control: &SimControl,
 ) -> Reserving {
-    release_from(custody, control, 1_000_000)
+    let mut at = None;
+    release_from(custody, || {
+        let next = match at {
+            None => 1_000_000,
+            Some(last) => {
+                control.tick(64);
+                last + 100
+            }
+        };
+        at = Some(next);
+        next
+    })
 }
 
-/// For `Custody::Owner`, [`release_from`] starts teardown at `start_us` and panics if blockers remain at the
-/// one-second deadline.
+/// For `Custody::Owner`, [`release_from`] closes the owner at the first reading of `now` and polls it at each later
+/// reading while blockers remain. If a reading reaches or exceeds the first poll reading plus 1_000_000 (saturating
+/// at `u64::MAX`), [`release_from`] panics before polling.
 pub(super) fn release_from<'a>(
     custody: Custody<'_, 'a, '_, TestPlatform, Reserving, Mux<'a>>,
-    control: &SimControl,
-    start_us: u64,
+    mut now: impl FnMut() -> u64,
 ) -> Reserving {
     match custody {
         Custody::Driver { disk, .. } => disk,
@@ -579,15 +590,12 @@ pub(super) fn release_from<'a>(
             disk
         }
         Custody::Owner(mut owner) => {
-            let mut at = start_us;
-            owner.close(at);
+            owner.close(now());
+            let mut first = None;
             while owner.blockers().is_some() {
-                assert!(
-                    at < start_us.saturating_add(1_000_000),
-                    "the owner's teardown never drained"
-                );
-                control.tick(64);
-                at += 100;
+                let at = now();
+                let bound = first.get_or_insert(at).saturating_add(1_000_000);
+                assert!(at < bound, "the owner's teardown never drained");
                 owner.poll(at);
             }
             owner
@@ -937,6 +945,15 @@ pub(crate) fn restart_over(
     store: &Shared,
     media: &Media,
 ) -> (Exit, Target, Option<MetadataOutcome>, usize) {
+    let (exit, target, outcome, control) = restart_observed(store, media);
+    (exit, target, outcome, control.accepted(Operation::Write))
+}
+
+/// `restart_observed` returns the device control used during restart bring-up as its fourth field.
+fn restart_observed(
+    store: &Shared,
+    media: &Media,
+) -> (Exit, Target, Option<MetadataOutcome>, SimControl) {
     let registry = own_holds();
     let (arena, clock) = (arena_with(16, 9), Ticking::default());
     let (acquired, control) = restarted((store, &registry, media), &arena, &clock);
@@ -948,7 +965,45 @@ pub(crate) fn restart_over(
         (OWNER, DEPTH),
         (&control, turns(&control)),
     );
-    (exit, target, outcome, control.accepted(Operation::Write))
+    (exit, target, outcome, control)
+}
+
+/// `accepted_reads` returns `(start, byte length)` pairs in acceptance order. It panics if the capture overflows or its read count differs from `control.accepted(Operation::Read)`.
+fn accepted_reads(control: &SimControl) -> Vec<(u64, u32)> {
+    let capture = control.capture();
+    assert!(
+        !capture.overflow,
+        "the capture holds every accepted command"
+    );
+    let reads: Vec<(u64, u32)> = capture
+        .events
+        .iter()
+        .filter_map(|event| match *event {
+            Captured::Submitted {
+                operation: Operation::Read,
+                device,
+                ..
+            } => Some((device.start(), device.byte_len())),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(reads.len(), control.accepted(Operation::Read));
+    reads
+}
+
+fn cold_store() -> Shared {
+    use crate::failover::records::VolumeRecord;
+    use crate::failover::takeover::tests::{c_host, with_c};
+    let record = crate::failover::records::ShardRecord {
+        standby: Some(c_host()),
+        ..crate::failover::restart::tests::shard_record(4)
+    };
+    assert_eq!(record.checkpoint, None, "the attach starts cold");
+    let volume = VolumeRecord {
+        layout: crate::storage::warm_sim::layout(),
+        ..with_c()
+    };
+    crate::failover::restart::tests::store(record, volume)
 }
 
 /// A warm restart over a volume an earlier build formatted, whose record names a checkpoint with a data unit, reads
@@ -978,18 +1033,7 @@ fn a_warm_restart_over_a_volume_an_earlier_build_formatted_requests_its_retireme
 /// `0x8003` root, refuses `ForeignFormat` and parks as `Retire` at the tenure's `(g, owner, E)`, with no write.
 #[test]
 fn a_cold_restart_over_a_volume_an_earlier_build_formatted_requests_its_retirement() {
-    use crate::failover::records::VolumeRecord;
-    use crate::failover::takeover::tests::{c_host, with_c};
-    let record = crate::failover::records::ShardRecord {
-        standby: Some(c_host()),
-        ..crate::failover::restart::tests::shard_record(4)
-    };
-    assert_eq!(record.checkpoint, None, "the attach starts cold");
-    let volume = VolumeRecord {
-        layout: crate::storage::warm_sim::layout(),
-        ..with_c()
-    };
-    let store = crate::failover::restart::tests::store(record, volume);
+    let store = cold_store();
     let (_, media) = warm_volume();
     earlier_format(&media);
     let before = media.borrow().clone();
@@ -1008,22 +1052,68 @@ fn a_cold_restart_over_a_volume_an_earlier_build_formatted_requests_its_retireme
     assert!(*media.borrow() == before, "the media is unchanged");
 }
 
+#[test]
+fn a_cold_restart_over_a_foreign_root_at_slot_b_alone_requests_its_retirement_and_writes_nothing() {
+    use crate::storage::device::BlockWrite;
+    use crate::storage::volume_fixture::{OneBlock, root_formats};
+    let media = {
+        let _facts = OneBlock::hold(BlockWrite::Sealed);
+        warm_volume().1
+    };
+    let [Some(a), Some(b)] = root_formats(&media, IO_UNIT as u32) else {
+        panic!("premise: the volume written on the sealed area holds two sealed roots");
+    };
+    assert_eq!(a, b, "premise: one format");
+    for slot in [0, IO_UNIT] {
+        assert_eq!(
+            media.borrow()[slot + 8..slot + 10],
+            crate::storage::RECOVERY_SEALED_VERSION.to_le_bytes(),
+            "premise: the root at byte {slot} records the sealed version"
+        );
+    }
+    media.borrow_mut()[..IO_UNIT].fill(0);
+    assert_eq!(
+        root_formats(&media, IO_UNIT as u32),
+        [None, Some(b)],
+        "premise: slot B alone holds a sealed root"
+    );
+    assert_eq!(
+        facts(BUFFER).block_write,
+        BlockWrite::Atomic,
+        "premise: the restart reads the media under the atomic verdict"
+    );
+    let store = cold_store();
+    let before = media.borrow().clone();
+    let (exit, target, outcome, control) = restart_observed(&store, &media);
+    let (reads, writes) = (accepted_reads(&control), control.accepted(Operation::Write));
+    assert_eq!(
+        outcome,
+        Some(MetadataOutcome::ForeignFormat {
+            slot: crate::storage::Slot::B,
+            version: crate::storage::RECOVERY_SEALED_VERSION,
+        }),
+        "the cold probe refuses the root of another format at slot B"
+    );
+    assert_eq!(
+        exit,
+        Exit::Retire(target),
+        "a stored-format refusal requests the retirement"
+    );
+    assert_eq!(writes, 0, "the device accepts no write");
+    assert_eq!(
+        reads,
+        [(0, IO_UNIT as u32), (IO_UNIT as u64, IO_UNIT as u32)],
+        "the two root probes, slot A then slot B, are the attach's reads"
+    );
+    assert!(*media.borrow() == before, "the media is unchanged");
+}
+
 /// The control of STORED-FORMAT-RETIRES: a cold restart over a volume this build formatted whose two roots' version
 /// fields are damaged reads `Unsupported`, which shows no other format, and holds at the tenure's `(g, owner, E)`
 /// with no retirement request and no write.
 #[test]
 fn a_cold_restart_over_a_damaged_root_version_holds_with_no_retirement_request() {
-    use crate::failover::records::VolumeRecord;
-    use crate::failover::takeover::tests::{c_host, with_c};
-    let record = crate::failover::records::ShardRecord {
-        standby: Some(c_host()),
-        ..crate::failover::restart::tests::shard_record(4)
-    };
-    let volume = VolumeRecord {
-        layout: crate::storage::warm_sim::layout(),
-        ..with_c()
-    };
-    let store = crate::failover::restart::tests::store(record, volume);
+    let store = cold_store();
     let (_, media) = warm_volume();
     for slot in [0, IO_UNIT] {
         media.borrow_mut()[slot + 8] ^= 0x07;

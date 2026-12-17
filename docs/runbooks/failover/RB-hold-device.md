@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 36 |
+| Revision | 37 |
 | Status | DRAFT |
 | Outcome | The volume stays active and retained, nothing is provisioned on host or impairment evidence, a provider case is open for an impaired volume, and the hold ends by the event the code names, or the procedure ends at an act marked `TBD - BLOCKS EXECUTION` or at an escalation. |
 | Applies to / excludes | A restart held at a device step (DEVICE-FAILURE-HOLD), a refusal of the restart's lineage arm, a full registrant table, and an active volume EC2 reports impaired, alone or beside other impaired volumes of its zone: an impaired volume is retained and gets no replacement receipt (`loss::decide`). Excludes a volume EC2 reports lost: the device route's row `volume-lost`, and [RB-correlated-hold](RB-correlated-hold.md) where another volume of the zone reads impaired or lost beside it, which holds the lost volume's replacement. |
@@ -112,7 +112,21 @@ the device acceptance record, so no hold stands on that record's refusal.
   `S4 SupplyRefusal::NoMechanism` is the cause of no `driver` hold. The soak's acceptance mode (`KESTRIKE_DEVICE_ACCEPTANCE=1` of
   `kestrike-soak`) forms and prints a record of the mapped device by an attach of its own, with slot lines `S1`
   to `S4`, each starting with its verdict. Running it beside a held owner reads `TBD - BLOCKS EXECUTION`: no step
-  names its target proof and lock order there. The mode's standard output is one report of that attach
+  names its target proof and lock order there. The mode prints the record, or its attach's refusal, ahead of its
+  stop and its teardown, so a printed record can stand while the mode still runs and holds the device. The mode
+  has ended once its process exits: with status 0 behind a record that accepts every supply, 1 behind a refused
+  attach or supply, 2 behind an error and 3 behind a failed print (`device_acceptance` in `soak/acceptance.rs`).
+  The attach, the stop and the teardown each run under a deadline of 30 seconds, and one that outlives its
+  deadline keeps the process parked with no exit status and with the custody its owner thread holds where it
+  stops, which can be the device lock and the attached controller. The watchdog thread writes its notice at the
+  expiry, and the owner thread stops at its next check of the deadline or stays inside a native call that does not
+  return, so a notice does not show the device lock free. A parked thread makes at most one attempt at a notice on
+  standard error, a line that ends `custody stays held until the host is contained` (`hold` in
+  `storage/device/spdk/connect.rs`), and a standard error that refuses the notice drops it, so a missing notice
+  shows no exit. While the process behind a printed record has not exited, read the device as held by that
+  process: what ends a parked process reads `TBD - BLOCKS EXECUTION`, since no step names the host's containment;
+  escalate to `{escalation_owner}` with the record, the notice where one was read and the process's state.
+  The mode's standard output is one report of that attach
   (`OpenReport` in `storage/device/acceptance.rs`), and the report's last line is the device line:
   `device kind=<kind> serial=<serial> volume=<volume> verdict=<accepted|refused>`, then the reasons. Use an
   output only with the exit status of the run that printed it (`exit_status` in `soak/acceptance.rs`). The run
@@ -343,7 +357,8 @@ its checks admit every row, and asks for the retirement again on every other suc
 issuer only where a serving owner past its fencing boundary holds alone at `N_reg` or below, and no ruling or
 operator act stands in for one. On this tree no production binary issues it on any path: the owner's poll
 submits it (`Volume::owner_reclaim` in `storage/volume/authority.rs`) only with a `StandbyGate`, whose
-constructor is test-only ([RB-activation](RB-activation.md)). The takeover's Register
+constructors compile in test builds and, under the lab cfg `kestrike_lab`, in a lab build, which no shipped binary
+is ([RB-activation](RB-activation.md)). The takeover's Register
 has no room check (`failover/takeover.rs`, step 6): a takeover at a full table registers, leaves `N_reg + 1` until
 its preempt removes the holder's registration, and completes when its preempt follows. The Report buffer holds one
 row above `N_reg`, and a takeover that registered and then stopped before its preempt leaves its own registration,

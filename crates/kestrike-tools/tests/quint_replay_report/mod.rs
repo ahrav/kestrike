@@ -195,6 +195,8 @@ struct Row<'a> {
     stderr: &'a str,
     /// The class and the sentence of the script's refusal.
     refusal: Option<(&'a str, &'a str)>,
+    /// [`checked`] sets `native` to [`probes::Probe::native`] for each row of a probe.
+    native: Option<String>,
     files: BTreeMap<&'a str, Entry<'a>>,
 }
 
@@ -263,6 +265,7 @@ impl<'a> Row<'a> {
             stdout: text(row, "stdout")?,
             stderr: text(row, "stderr")?,
             refusal,
+            native: None,
             files,
         })
     }
@@ -536,7 +539,7 @@ fn checked<'a>(family: &Family, document: &'a Value) -> Result<Corpus<'a>, Strin
     if entries.is_empty() {
         return Err(format!("{name}: the document holds no row"));
     }
-    let rows = entries
+    let mut rows = entries
         .iter()
         .map(Row::read)
         .collect::<Result<Vec<_>, _>>()?;
@@ -629,6 +632,10 @@ fn checked<'a>(family: &Family, document: &'a Value) -> Result<Corpus<'a>, Strin
         }
         row.recorded(name, rule == "stopped runner")?;
     }
+    let probed = rows.iter_mut().skip(passing.len() + 1);
+    for (row, probe) in probed.zip(&probes) {
+        row.native = Some(probe.native.clone());
+    }
     Ok(Corpus {
         family: name,
         model: text(head, "model")?,
@@ -688,6 +695,34 @@ fn the_tool_gives_the_script_s_exit_streams_and_files_on_every_saturation_row() 
 #[test]
 fn the_tool_gives_the_script_s_exit_streams_and_files_on_every_watermark_row() {
     whole(&FAMILIES[2]);
+}
+
+#[test]
+fn the_tool_s_sentence_departs_from_the_script_s_on_the_two_trace_length_rows_of_a_watermark_twin()
+{
+    let mut departed = Vec::new();
+    for family in &FAMILIES {
+        let document = parsed(family);
+        let corpus = checked(family, &document).expect("the document is the family's corpus");
+        for row in &corpus.rows {
+            match (row.native.as_deref(), row.refusal) {
+                (Some(native), Some((_, sentence))) if native != sentence => {
+                    departed.push((row.label.to_owned(), native.to_owned(), sentence.to_owned()));
+                }
+                (None, Some(_)) => panic!("{}: a refusing row holds no native sentence", row.label),
+                _ => (),
+            }
+        }
+    }
+    let twin = "watermark-run-older-behind-the-clear-reached";
+    let wanted = [("late", 11), ("early", 9)].map(|(probe, states)| {
+        let native = format!(
+            "{twin}: the violation's trace holds {states} states, not states 1 to 10 in order"
+        );
+        let script = format!("{native}, which end at its recipe's last action");
+        (format!("{twin}/{probe}"), native, script)
+    });
+    assert_eq!(departed, wanted);
 }
 
 #[test]

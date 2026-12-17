@@ -7,8 +7,8 @@ use std::path::PathBuf;
 use super::binding::{
     BOOT, Binder, Check, HANDING, Handing, Host, INSTANCE, Manifest, OwnerLock, Record, RecordStep,
     Recorded, Restoring, SCRIPT, Scripted, admitted_volume, attached, boot_id, controller_of,
-    handoff_cleared_with, handoff_opened, held, mappings_path, moved, output_quiet, private_to,
-    requests_a_volume_alone, reusable, spawn_quiet, without_eni,
+    eio_on, handoff_cleared_with, handoff_opened, held, mappings_path, moved, output_quiet,
+    private_to, requests_a_volume_alone, reusable, spawn_quiet, without_eni,
 };
 use super::device_tests::Opens;
 use super::inputs::Inputs;
@@ -1944,17 +1944,45 @@ const BINDER: &str = concat!("bind-", trees!());
 const PAIR: &str = concat!("pair-", trees!(), ".sha256");
 const COUNT: &str = concat!("measure-", trees!(), ".units");
 const FOUND: &str = "install_run found ";
-/// The filters of a later block's listing in their order, each a whole line of the block; [`COMPARE`]
-/// follows the last of them.
+macro_rules! tool {
+    ($words:literal) => {
+        concat!(
+            "env -u CARGO_RESOLVER_LOCKFILE_PATH bash \"$root/scripts/tool.sh\" kind-receipt ",
+            $words
+        )
+    };
+}
 const FILTERS: [&str; 6] = [
-    "LC_ALL=C command grep -v -x -F 'unit-test-attribute v0.1.0 (proc-macro) (crates/unit-test-attribute)' <<<\"$listed\" \\",
+    "compared=\"$(LC_ALL=C command grep -v -x -F 'unit-test-attribute v0.1.0 (proc-macro) (crates/unit-test-attribute)' <<<\"$listed\" \\",
     "  | LC_ALL=C command grep -v -x -F 'kept-threads v0.1.0 (crates/kept-threads) child' \\",
     "  | LC_ALL=C command grep -v -x -F 'litrs v1.1.0' \\",
     "  | LC_ALL=C command grep -v -x -F 'proc-macro2 v1.0.107 default,proc-macro,span-locations' \\",
     "  | LC_ALL=C command grep -v -x -F 'quote v1.0.47 proc-macro' \\",
-    "  | LC_ALL=C command grep -v -x -F 'syn v2.0.119 clone-impls,default,derive,full,parsing,printing,proc-macro,visit' \\",
+    "  | LC_ALL=C command grep -v -x -F 'syn v2.0.119 clone-impls,default,derive,full,parsing,printing,proc-macro,visit')\"",
 ];
-const COMPARE: &str = r#"  | cmp - "$kind/closure.txt""#;
+macro_rules! listed {
+    () => {
+        r#"test -n "$compared" || { echo "no listing of this tree was taken" >&2; false; }"#
+    };
+}
+macro_rules! compare {
+    () => {
+        tool!(r#"listing "$kind" | cmp - /dev/fd/3 3<<<"$compared""#)
+    };
+}
+const LISTED: &str = listed!();
+const LISTED_IN: &str = concat!("  ", listed!());
+const COMPARE: &str = compare!();
+const COMPARE_IN: &str = concat!("  ", compare!());
+const COPIED_IN: &str = concat!("  (set -C; ", tool!(r#"lock "$kind" > Cargo.lock)"#));
+const TREE_LISTED_IN: &str = r#"  compared="$(listing)""#;
+const HELD_COPY: &str = tool!(r#"lock "$kind" | cmp Cargo.lock -"#);
+const LOCKSUM: &str = concat!("locksum=\"$(", tool!(r#"lock "$kind" | sha256sum)""#));
+const LISTSUM: &str = concat!("listsum=\"$(", tool!(r#"listing "$kind" | sha256sum)""#));
+const TREESUM: &str = r#"treesum="$(sha256sum Cargo.lock)""#;
+const DIGESTED: &str = r#"test "${#locksum}:${#treesum}:${#listsum}" = 67:76:67 || { printf 'no digest was taken of a kept file of %s or of Cargo.lock\n' "$kind" >&2; false; }"#;
+const SUMS: &str = r#"sums="${locksum%% *}  $kind/start-form.lock"$'\n'"$treesum"$'\n'"${listsum%% *}  $kind/closure.txt""#;
+const DIGESTS: [&str; 5] = [LOCKSUM, LISTSUM, TREESUM, DIGESTED, SUMS];
 const CONTINUED: &str = "  --message-format=json-render-diagnostics | bound)\"";
 const DEPENDS: [&str; 2] = [
     "depends unit-test-attribute ''",
@@ -1969,7 +1997,7 @@ const MEASURED_TAIL: &str = "  2>&1 | units)\"";
 const CLEARED: [&str; 8] = [
     "set -- IFS name exported names start head cell measure volume parent overlay probe root tree kind seeded closure sown noted \\",
     "  listed whole lane held release program measured copy kept pair staged paired earlier summed counted made mated aside blank filed tallied \\",
-    "  digest binder second sums counts mask CARGO_TARGET_DIR CARGO_BUILD_BUILD_DIR CARGO_RESOLVER_LOCKFILE_PATH CARGO_TERM_COLOR \\",
+    "  digest binder second sums locksum listsum treesum compared counts mask CARGO_TARGET_DIR CARGO_BUILD_BUILD_DIR CARGO_RESOLVER_LOCKFILE_PATH CARGO_TERM_COLOR \\",
     "  CARGO_TERM_QUIET CARGO_TERM_VERBOSE LC_ALL",
     "unset -n \"$@\" GIT_NO_REPLACE_OBJECTS KESTRIKE_MEASURE_INSTALL_RUN CARGO_PROFILE_DEV_OPT_LEVEL \\",
     "  CARGO_PROFILE_DEV_DEBUG CARGO_PROFILE_RELEASE_CODEGEN_UNITS ROOT",
@@ -2015,10 +2043,9 @@ const UNSEEDED: &str = r#"    if owned "$kind/start-form.lock" "$sown"; test "$?
 const STANDING: &str = r#"  test ! -e "$kind.seed" && test ! -L "$kind.seed" || { printf '%s stands, the receipt of an earlier seeding\n' "$kind.seed" >&2; false; }"#;
 macro_rules! hold {
     () => {
-        "env -u CARGO_RESOLVER_LOCKFILE_PATH bash \"$root/scripts/tool.sh\" kind-receipt check \"$kind\""
+        tool!("check \"$kind\"")
     };
 }
-const HOLD: &str = hold!();
 const HOLD_IN: &str = concat!("  ", hold!());
 const SEEDING: &str = r#"  env -u CARGO_RESOLVER_LOCKFILE_PATH bash "$root/scripts/tool.sh" kind-receipt seed "$kind" "$head" "${whole%% *}" "${listed%% *}""#;
 const LAUNCHER: &str = concat!(
@@ -2026,6 +2053,7 @@ const LAUNCHER: &str = concat!(
     "printf '%s\\0' \"$#\" \"$@\" \"${CARGO_RESOLVER_LOCKFILE_PATH+a lock file path}\" >> \"$0.calls\"\n",
     "if test -e \"$0.refuses\" && test \"$(cat \"$0.refuses\")\" = \"$2\"; then\n",
     "  echo \"kind-receipt: the row's refusal\" >&2\n  exit 1\nfi\n",
+    "case \"$2\" in lock) cat -- \"$3/start-form.lock\" ;; listing) cat -- \"$3/closure.txt\" ;; esac\n",
 );
 const RESOLVING: &str = "  cargo metadata --format-version 1 > /dev/null";
 const LISTING: &str = concat!(
@@ -2430,8 +2458,10 @@ fn sequenced(block: &str, first: bool) -> Result<(), String> {
         keys.extend(held_kind);
         keys.extend([
             r#"  regular "$kind/start-form.lock" "$kind/closure.txt""#,
-            HOLD_IN,
-            r#"  (set -C; cat "$kind/start-form.lock" > Cargo.lock)"#,
+            COPIED_IN,
+            TREE_LISTED_IN,
+            LISTED_IN,
+            COMPARE_IN,
             STANDING,
             r#"  (set -C; git -C "$root" cat-file blob "$head:Cargo.lock" > Cargo.lock)"#,
             "  adapted",
@@ -2453,9 +2483,9 @@ fn sequenced(block: &str, first: bool) -> Result<(), String> {
             r#"printf '%s  the whole listing of %s\n' "${whole%% *}" "$head""#,
         ]);
         keys.extend(DEPENDS);
-        keys.extend([r#"regular "$kind/closure.txt""#, HOLD]);
+        keys.push(both);
         keys.extend(FILTERS);
-        keys.push(COMPARE);
+        keys.extend([LISTED, COMPARE]);
     }
     keys.extend([
         "lane=\"$(CARGO_PROFILE_DEV_OPT_LEVEL=1 CARGO_PROFILE_DEV_DEBUG=line-tables-only \\",
@@ -2480,18 +2510,12 @@ fn sequenced(block: &str, first: bool) -> Result<(), String> {
     keys.extend(measure_copy);
     keys.extend(binder_copy);
     if first {
-        keys.extend([
-            both,
-            "overlaid",
-            held_tree,
-            r#"cmp Cargo.lock "$kind/start-form.lock""#,
-        ]);
+        keys.extend([both, "overlaid", held_tree, HELD_COPY]);
     } else {
         keys.extend(["locked", held_tree, both]);
     }
+    keys.extend(DIGESTS);
     keys.extend([
-        r#"sums="$(sha256sum "$kind/start-form.lock" Cargo.lock "$kind/closure.txt")""#,
-        HOLD,
         r#"if regular "$copy" "$kept" "$pair"; then"#,
         "  (cd \"$kind\" && sha256sum -- \"${copy##*/}\" \"${kept##*/}\" | cmp -s -- - \"${pair##*/}\") \\",
         r#"    && echo "the earlier pair passes its check" >&2 || echo "the earlier pair fails its check" >&2"#,
@@ -2575,7 +2599,7 @@ fn sequenced(block: &str, first: bool) -> Result<(), String> {
     if (follows.iter()).any(|(line, before)| prior(line) != Some(*before)) {
         return Err("a command stands between a build, its digest hold and its probe".to_owned());
     }
-    let windows = [measure_copy, binder_copy]
+    let windows = [measure_copy, binder_copy, &DIGESTS[..]]
         .into_iter()
         .chain(first.then_some(seeding));
     let raw: Vec<&str> = block.split('\n').collect();
@@ -2598,11 +2622,11 @@ fn sequenced(block: &str, first: bool) -> Result<(), String> {
         return Err("a command stands between the lines of the tail".to_owned());
     }
     let counting = |line: &&str| line.contains("codegen-units=1");
-    let summed = |line: &&str| line.starts_with("sums=\"$(sha256sum ");
+    let summed = |line: &&str| *line == SUMS;
     if lines.iter().position(counting) < lines.iter().position(summed) {
         return Err("a count line stands ahead of the end of the second read".to_owned());
     }
-    let chain: Vec<&str> = FILTERS.into_iter().chain([COMPARE]).collect();
+    let chain: Vec<&str> = FILTERS.into_iter().chain([LISTED, COMPARE]).collect();
     if !first && chain.windows(2).any(|pair| prior(pair[1]) != Some(pair[0])) {
         return Err("a command stands between a filter and the compare".to_owned());
     }
@@ -2616,6 +2640,7 @@ fn sequenced(block: &str, first: bool) -> Result<(), String> {
         let line = line.trim_start();
         line.contains("cargo ")
             || line.contains("scripts/tool.sh")
+            || line.contains("$(listing)")
             || line.starts_with("listing ")
             || line.starts_with("depends ")
     };
@@ -2626,13 +2651,70 @@ fn sequenced(block: &str, first: bool) -> Result<(), String> {
     let second = lines.iter().rposition(|line| *line == read);
     let end_of_read = lines.iter().position(summed);
     let behind = |(at, line): (usize, &&str)| {
-        let final_check = *line == HOLD && at.checked_sub(1) == end_of_read;
+        let final_check = [HELD_COPY, LOCKSUM, LISTSUM].contains(line) && Some(at) < end_of_read;
         cargo(line) && Some(at) > second && !final_check
     };
     if lines.iter().enumerate().any(behind) {
         return Err("a Cargo command stands behind the second read".to_owned());
     }
+    let further = [COPIED_IN, TREE_LISTED_IN, LISTED_IN, COMPARE_IN, "else"];
+    if first
+        && further
+            .windows(2)
+            .any(|pair| prior(pair[1]) != Some(pair[0]))
+    {
+        return Err("a command stands between the further tree's copy and its compare".to_owned());
+    }
+    if first && prior(LOCKSUM) != Some(HELD_COPY) {
+        return Err(
+            "a command stands between the working copy's compare and the digests".to_owned(),
+        );
+    }
     Ok(())
+}
+
+#[test]
+fn a_publishing_block_names_a_kept_file_in_its_tests_its_seeding_and_its_record_alone() {
+    fn named(block: &str) -> Vec<&str> {
+        (block.lines().map(str::trim))
+            .filter(|line| line.contains("start-form.lock") || line.contains("closure.txt"))
+            .collect()
+    }
+    let both = r#"regular "$kind/start-form.lock" "$kind/closure.txt""#;
+    let first_names = [
+        r#"test -e "$kind/start-form.lock" || mkdir "$kind""#,
+        r#"if test -e "$kind/start-form.lock"; then"#,
+        both,
+        r#"mv -T "$closure" "$kind/closure.txt"; closure="#,
+        r#"mv -T "$seeded" "$kind/start-form.lock" || {"#,
+        r#"if owned "$kind/start-form.lock" "$sown"; test "$?" = 1 && owned "$kind/closure.txt" "$noted"; then rm -f -- "$kind/closure.txt"; fi"#,
+        r#"printf 'start-form.lock is seeded from the tracked Cargo.lock of %s\n' "$head""#,
+        both,
+        SUMS,
+    ];
+    let later_names = [both, both, SUMS];
+    let [first, later] = blocks();
+    let plain = "\nplain \"$copy\" \"$kept\" \"$pair\"";
+    let by_name = "\nsha256sum \"$kind/start-form.lock\" Cargo.lock \"$kind/closure.txt\"";
+    for (block, is_first, names) in [
+        (first, true, &first_names[..]),
+        (later, false, &later_names[..]),
+    ] {
+        assert_eq!(
+            named(block),
+            names,
+            "each line that names a kept file tests its entry, renames or removes a staged file, \
+             tells of the seeding or composes the record; the scan reads the literal names alone"
+        );
+        let planted = block.replacen(plain, &[by_name, plain].concat(), 1);
+        assert_ne!(planted, block, "the line ahead of the earlier pair's test");
+        assert_eq!(sequenced(&planted, is_first), Ok(()), "the key lines stand");
+        assert_ne!(
+            named(&planted),
+            names,
+            "a read by name behind the second read"
+        );
+    }
 }
 
 #[test]
@@ -2683,9 +2765,74 @@ fn each_block_of_the_recipe_sets_the_variable_on_the_measure_build_alone_and_pro
             "a Cargo command carries",
         ),
         (
-            "\nsums=\"$(sha256sum",
-            "\ncargo build --locked \nsums=\"$(sha256sum",
+            "\nlocksum=\"$(",
+            "\ncargo build --locked \nlocksum=\"$(",
             "a Cargo command stands behind",
+        ),
+        (
+            "\ntreesum=\"$(",
+            "\ncargo build --locked \ntreesum=\"$(",
+            between,
+        ),
+        (
+            "\nsums=\"${locksum%% *}",
+            "\ncargo build --locked \nsums=\"${locksum%% *}",
+            between,
+        ),
+        (format!("{LOCKSUM}\n").as_str(), "", key),
+        (format!("{LISTSUM}\n").as_str(), "", key),
+        (format!("{TREESUM}\n").as_str(), "", key),
+        (format!("{DIGESTED}\n").as_str(), "", key),
+        (
+            format!("{LOCKSUM}\n{LISTSUM}\n").as_str(),
+            format!("{LOCKSUM} {LISTSUM}\n").as_str(),
+            key,
+        ),
+        (
+            format!("{LOCKSUM}\n{LISTSUM}\n").as_str(),
+            format!("{LOCKSUM} && {LISTSUM}\n").as_str(),
+            key,
+        ),
+        ("\" = 67:76:67 || {", "\" = 67:76:67 || true || {", key),
+        (
+            "test \"${#locksum}:${#treesum}:${#listsum}\" = 67:76:67 ",
+            "test \"${#locksum}:${#listsum}\" = 67:67 ",
+            key,
+        ),
+        (
+            "$'\\n'\"$treesum\"$'\\n'",
+            "$'\\n'\"$(sha256sum Cargo.lock)\"$'\\n'",
+            key,
+        ),
+        (
+            "\nlocksum=\"$(env -u CARGO_RESOLVER_LOCKFILE_PATH bash \"$root/scripts/tool.sh\" kind-receipt lock \"$kind\" | sha256sum)\"\n",
+            "\nlocksum=\"$(sha256sum < \"$kind/start-form.lock\")\"\n",
+            key,
+        ),
+        (
+            "\nlistsum=\"$(env -u CARGO_RESOLVER_LOCKFILE_PATH bash \"$root/scripts/tool.sh\" kind-receipt listing \"$kind\" | sha256sum)\"\n",
+            "\nlistsum=\"$(sha256sum < \"$kind/closure.txt\")\"\n",
+            key,
+        ),
+        (
+            "\nlocksum=\"$(env -u CARGO_RESOLVER_LOCKFILE_PATH bash ",
+            "\nlocksum=\"$(bash ",
+            key,
+        ),
+        (
+            "\nlistsum=\"$(env -u CARGO_RESOLVER_LOCKFILE_PATH bash ",
+            "\nlistsum=\"$(bash ",
+            key,
+        ),
+        (
+            "kind-receipt lock \"$kind\" | sha256sum)\"\n",
+            "kind-receipt lock \"$kind\")\"\n",
+            key,
+        ),
+        (
+            "\nlocksum=\"$(env -u CARGO_RESOLVER_LOCKFILE_PATH bash \"$root/scripts/tool.sh\" kind-receipt lock \"$kind\" | sha256sum)\"\n",
+            "\nlocksum=\"$(sha256sum < <(env -u CARGO_RESOLVER_LOCKFILE_PATH bash \"$root/scripts/tool.sh\" kind-receipt lock \"$kind\"))\"\n",
+            key,
         ),
         (
             "  CARGO_RESOLVER_LOCKFILE_PATH=",
@@ -3006,8 +3153,8 @@ fn each_block_of_the_recipe_sets_the_variable_on_the_measure_build_alone_and_pro
             "a command stands between",
         ),
         (
-            "\nsums=\"$(sha256sum",
-            "\nprintf '%s  codegen-units=1\\n' \"${digest%% *}\"\nsums=\"$(sha256sum",
+            "\nlocksum=\"$(",
+            "\nprintf '%s  codegen-units=1\\n' \"${digest%% *}\"\nlocksum=\"$(",
             "a count line stands ahead",
         ),
         (format!("{PROBED}\n").as_str(), "", key),
@@ -3131,10 +3278,27 @@ fn each_block_of_the_recipe_sets_the_variable_on_the_measure_build_alone_and_pro
         refused.starts_with("a Cargo command stands ahead"),
         "{refused}"
     );
-    let listing = "  listing | cmp - \"$kind/closure.txt\"\n";
-    let filtered = "  listing | grep -v -x -F 'a line' | cmp - \"$kind/closure.txt\"\n";
-    let compare = "  | cmp - \"$kind/closure.txt\"\n";
-    let further = "  | grep -v -x -F 'a line' \\\n  | cmp - \"$kind/closure.txt\"\n";
+    let listing = [TREE_LISTED_IN, "\n"].concat();
+    let listing = listing.as_str();
+    let filtered = "  compared=\"$(listing | grep -v -x -F 'a line')\"\n";
+    let guarded = format!("{}\n{LISTED}\n", FILTERS[5]);
+    let staged_ahead = format!(
+        "{}\ncompared=\"$(sed -e 's/ child$//' <<<\"$compared\")\"\n{LISTED}\n",
+        FILTERS[5]
+    );
+    let compared = format!("{LISTED}\n{COMPARE}\n");
+    let staged_behind =
+        format!("{LISTED}\ncompared=\"$(sed -e 's/ child$//' <<<\"$compared\")\"\n{COMPARE}\n");
+    let by_name = "cmp - \"$kind/closure.txt\" <<<\"$compared\"";
+    let digests = format!("{LOCKSUM}\n{LISTSUM}\n");
+    let digests_by_name = concat!(
+        hold!(),
+        "\nlocksum=\"$(sha256sum < \"$kind/start-form.lock\")\"\n",
+        "listsum=\"$(sha256sum < \"$kind/closure.txt\")\"\n",
+    );
+    let copy_by_name = "  (set -C; cat \"$kind/start-form.lock\" > Cargo.lock)";
+    let further_by_name = "  listing | cmp - \"$kind/closure.txt\"\n";
+    let further_read = format!("{TREE_LISTED_IN}\n{LISTED_IN}\n{COMPARE_IN}\n");
     let placed = "  mv -T \"$closure\" \"$kind/closure.txt\"; closure=\n  mv -T \"$seeded\" \"$kind/start-form.lock\" ||";
     let swapped = "  mv -T \"$seeded\" \"$kind/start-form.lock\"\n  mv -T \"$closure\" \"$kind/closure.txt\" ||";
     let made = "test -e \"$kind/start-form.lock\" || mkdir \"$kind\"\n";
@@ -3244,8 +3408,8 @@ fn each_block_of_the_recipe_sets_the_variable_on_the_measure_build_alone_and_pro
         (
             later,
             false,
-            "regular \"$kind/closure.txt\"\n",
-            "regular \"$kind/closure.txt\"\ngrep -v -x -F 'a line' <<<\"$listed\" > /dev/null\n",
+            "\ncompared=\"$(LC_ALL=C command grep ",
+            "\ngrep -v -x -F 'a line' <<<\"$listed\" > /dev/null\ncompared=\"$(LC_ALL=C command grep ",
             "a filter of the listing",
         ),
         (
@@ -3284,35 +3448,132 @@ fn each_block_of_the_recipe_sets_the_variable_on_the_measure_build_alone_and_pro
             "\nlocked\nregular",
             key,
         ),
-        (later, false, "regular \"$kind/closure.txt\"\n", "", key),
         (
             later,
             false,
-            concat!("regular \"$kind/closure.txt\"\n", hold!(), "\n"),
-            "regular \"$kind/closure.txt\"\n",
+            "regular \"$kind/start-form.lock\" \"$kind/closure.txt\"\nlocksum=",
+            "locksum=",
             key,
         ),
         (
             later,
             false,
-            concat!("\")\"\n", hold!(), "\nif regular "),
-            "\")\"\nif regular ",
+            "\nregular \"$kind/start-form.lock\" \"$kind/closure.txt\"\ncompared=\"$(LC_ALL=C command grep ",
+            "\ncompared=\"$(LC_ALL=C command grep ",
+            key,
+        ),
+        (later, false, COMPARE, by_name, key),
+        (
+            later,
+            false,
+            COMPARE,
+            concat!(hold!(), "\ncmp - \"$kind/closure.txt\" <<<\"$compared\""),
+            key,
+        ),
+        (
+            later,
+            false,
+            COMPARE,
+            concat!("cmp - <(", tool!("listing \"$kind\""), ") <<<\"$compared\""),
+            key,
+        ),
+        (
+            later,
+            false,
+            COMPARE,
+            "bash \"$root/scripts/tool.sh\" kind-receipt listing \"$kind\" | cmp - /dev/fd/3 3<<<\"$compared\"",
+            key,
+        ),
+        (
+            later,
+            false,
+            guarded.as_str(),
+            [FILTERS[5], "\n"].concat().as_str(),
+            key,
+        ),
+        (
+            later,
+            false,
+            "\" || { echo \"no listing of this tree was taken\" >&2; false; }",
+            "\" || true || { echo \"no listing of this tree was taken\" >&2; false; }",
+            key,
+        ),
+        (later, false, digests.as_str(), digests_by_name, key),
+        (first, true, digests.as_str(), digests_by_name, key),
+        (
+            first,
+            true,
+            HELD_COPY,
+            "cmp Cargo.lock \"$kind/start-form.lock\"",
+            key,
+        ),
+        (first, true, [HELD_COPY, "\n"].concat().as_str(), "", key),
+        (
+            first,
+            true,
+            [HELD_COPY, "\n"].concat().as_str(),
+            [HELD_COPY, "\nsync\n"].concat().as_str(),
+            "a command stands between the working copy's compare",
+        ),
+        (first, true, COPIED_IN, copy_by_name, key),
+        (
+            first,
+            true,
+            COPIED_IN,
+            ["  ", hold!(), "\n", copy_by_name].concat().as_str(),
             key,
         ),
         (
             first,
             true,
-            concat!("\")\"\n", hold!(), "\nif regular "),
-            "\")\"\nif regular ",
-            key,
+            [COPIED_IN, "\n"].concat().as_str(),
+            [COPIED_IN, "\n  sync\n"].concat().as_str(),
+            "a command stands between the further tree's copy",
         ),
         (
             first,
             true,
-            concat!("  ", hold!(), "\n  (set -C; cat "),
-            "  (set -C; cat ",
+            [TREE_LISTED_IN, "\n"].concat().as_str(),
+            [TREE_LISTED_IN, "\n  sync\n"].concat().as_str(),
+            "a command stands between the further tree's copy",
+        ),
+        (
+            first,
+            true,
+            [LISTED_IN, "\n"].concat().as_str(),
+            [LISTED_IN, "\n  sync\n"].concat().as_str(),
+            "a command stands between the further tree's copy",
+        ),
+        (
+            first,
+            true,
+            [COMPARE_IN, "\nelse\n"].concat().as_str(),
+            [COMPARE_IN, "\n  sync\nelse\n"].concat().as_str(),
+            "a command stands between the further tree's copy",
+        ),
+        (
+            first,
+            true,
+            [LOCKSUM, "\n"].concat().as_str(),
+            [LOCKSUM, "\nsync\n"].concat().as_str(),
+            "a command stands between the 5 lines of the run that opens with `locksum=",
+        ),
+        (
+            later,
+            false,
+            [LOCKSUM, "\n"].concat().as_str(),
+            [LOCKSUM, "\nsync\n"].concat().as_str(),
+            "a command stands between the 5 lines of the run that opens with `locksum=",
+        ),
+        (first, true, further_read.as_str(), further_by_name, key),
+        (
+            first,
+            true,
+            further_read.as_str(),
+            ["  ", hold!(), "\n", further_by_name].concat().as_str(),
             key,
         ),
+        (first, true, [LISTED_IN, "\n"].concat().as_str(), "", key),
         (
             first,
             true,
@@ -3344,15 +3605,8 @@ fn each_block_of_the_recipe_sets_the_variable_on_the_measure_build_alone_and_pro
         (
             first,
             true,
-            "\")\"\nenv -u CARGO_RESOLVER_LOCKFILE_PATH bash \"$root/scripts/tool.sh\" kind-receipt check ",
-            "\")\"\nbash \"$root/scripts/tool.sh\" kind-receipt check ",
-            key,
-        ),
-        (
-            later,
-            false,
-            "\")\"\nenv -u CARGO_RESOLVER_LOCKFILE_PATH bash \"$root/scripts/tool.sh\" kind-receipt check ",
-            "\")\"\nbash \"$root/scripts/tool.sh\" kind-receipt check ",
+            "\n  env -u CARGO_RESOLVER_LOCKFILE_PATH bash \"$root/scripts/tool.sh\" kind-receipt check \"$kind\"\n",
+            "\n  bash \"$root/scripts/tool.sh\" kind-receipt check \"$kind\"\n",
             key,
         ),
         (
@@ -3454,8 +3708,15 @@ fn each_block_of_the_recipe_sets_the_variable_on_the_measure_build_alone_and_pro
         (
             first,
             true,
-            "  (set -C; cat \"$kind/start-form.lock\" > Cargo.lock)\n",
-            "  cp \"$kind/start-form.lock\" Cargo.lock\n",
+            COPIED_IN,
+            concat!("  ", tool!("lock \"$kind\" > Cargo.lock")),
+            key,
+        ),
+        (
+            first,
+            true,
+            COPIED_IN,
+            "  (set -C; bash \"$root/scripts/tool.sh\" kind-receipt lock \"$kind\" > Cargo.lock)",
             key,
         ),
         (
@@ -3556,18 +3817,37 @@ fn each_block_of_the_recipe_sets_the_variable_on_the_measure_build_alone_and_pro
         (
             later,
             false,
-            compare,
-            further,
+            guarded.as_str(),
+            staged_ahead.as_str(),
             "a command stands between a filter",
         ),
         (
             later,
             false,
-            compare,
-            "  | sed -e 's/ child$//' \\\n  | cmp - \"$kind/closure.txt\"\n",
+            compared.as_str(),
+            staged_behind.as_str(),
             "a command stands between a filter",
         ),
-        (first, true, listing, filtered, "a filter of the listing"),
+        (
+            later,
+            false,
+            "visit')\"\n",
+            "visit' | sed -e 's/ child$//')\"\n",
+            key,
+        ),
+        (first, true, listing, filtered, key),
+        (
+            first,
+            true,
+            [LISTED_IN, "\n"].concat().as_str(),
+            [
+                LISTED_IN,
+                "\n  compared=\"$(grep -v -x -F 'a line' <<<\"$compared\")\"\n",
+            ]
+            .concat()
+            .as_str(),
+            "a filter of the listing",
+        ),
         (
             first,
             true,
@@ -3726,14 +4006,17 @@ fn each_block_of_the_recipe_sets_the_variable_on_the_measure_build_alone_and_pro
         }
     }
     let tail = |block: &'static str| &block[block.find("\nlane=\"$(").expect("the lane build")..];
-    let second =
-        "overlaid\nconfigured \"$tree\" \"$start\"\ncmp Cargo.lock \"$kind/start-form.lock\"\n";
+    let second = "overlaid\nconfigured \"$tree\" \"$start\"\n";
+    let copy = [HELD_COPY, "\n"].concat();
+    let copy = copy.as_str();
     assert_eq!(tail(first).matches(LISTING).count(), 1);
     assert_eq!(tail(first).matches(second).count(), 1);
+    assert_eq!(tail(first).matches(copy).count(), 1);
     let own = "\nlocked\nconfigured \"$root\" \"$head\"\n";
     assert_eq!(tail(later).matches(own).count(), 1);
     assert_eq!(tail(first).matches(UNITS).count(), 4);
     let folded = (tail(first).replacen(LISTING, "", 1).replacen(second, "", 1))
+        .replacen(copy, "", 1)
         .replace("$start-$head", "$head-$head")
         .replace(UNITS, "");
     assert_eq!(folded, tail(later).replacen(own, "\n", 1));
@@ -5380,9 +5663,11 @@ fn undecodable(dir: &std::path::Path) -> Vec<(&'static str, Vec<u8>)> {
 #[test]
 fn a_later_block_s_filters_take_the_named_lines_whole_and_leave_every_other_line_to_the_compare() {
     let [_, later] = blocks();
-    let check = "regular \"$kind/closure.txt\"\n";
+    let check = "regular \"$kind/start-form.lock\" \"$kind/closure.txt\"\n";
     let build = [BUILT, "\n"].concat();
-    let from = later.find(check).expect("the check of the kind's listing");
+    let from = later
+        .find(check)
+        .expect("the check of the kind's two files");
     let to = later[from..].find(&build).expect("the first build") + from + build.len();
     let script = [
         "set -e -o pipefail\nkind=\"$PWD\"\nroot=\"$PWD\"\nlisted=\"$LISTED\"\n",
@@ -5411,6 +5696,7 @@ fn a_later_block_s_filters_take_the_named_lines_whole_and_leave_every_other_line
     executable(&dir.join("bin/cargo"), cargo);
     let kind = ["anyhow v1.0.105 default,std", "zmij v1.0.23"];
     std::fs::write(dir.join("closure.txt"), kind.join("\n") + "\n").unwrap();
+    std::fs::write(dir.join("start-form.lock"), "adapted-lock\n").unwrap();
     let found = |script: &str, added: &[&[u8]], set: &[(&str, &std::ffi::OsStr)]| {
         let mut listed: Vec<&[u8]> = kind.iter().map(|line| line.as_bytes()).collect();
         listed.extend(added);
@@ -5421,7 +5707,7 @@ fn a_later_block_s_filters_take_the_named_lines_whole_and_leave_every_other_line
         all.extend([("LISTED", listed.as_os_str()), ("MARK", mark.as_os_str())]);
         let _ = std::fs::remove_file(&mark);
         let (code, output) = ran(dir, script, &all);
-        let differ = output.contains("closure.txt differ: ");
+        let differ = output.contains("- /dev/fd/3 differ: ");
         ((code, differ, mark.exists()), output)
     };
     let judged = |row: &str, added: &[&[u8]], passes: bool, set: &[(&str, &std::ffi::OsStr)]| {
@@ -6107,11 +6393,13 @@ fn the_recipe_s_functions_run_on_stand_ins_pass_what_a_block_admits_and_end_at_w
 
     let renames = dir.join("units.bind.measure.renames");
     let kind = renames.join("kind");
-    let from = later.find("regular \"$kind/start-form.lock\" \"$kind/closure.txt\"\nsums=");
+    let from = later.find("regular \"$kind/start-form.lock\" \"$kind/closure.txt\"\nlocksum=\"$(");
     let segment = &later[from.expect("the tail's first read of the kind")..];
     let segment = segment.strip_suffix("\n)").expect("the block's end");
     let tails = [first, later].map(|block| {
-        let from = block.find("\nsums=\"$(sha256sum").expect("the tail") + 1;
+        let held = block.find(&format!("\n{HELD_COPY}\n"));
+        let from = held.or_else(|| block.find(&format!("\n{LOCKSUM}\n")));
+        let from = from.expect("the tail") + 1;
         block[from..].strip_suffix("\n)").expect("the block's end")
     });
     let from = later.find("test ! -L \"$kind\"\n").expect("the lock");
@@ -7964,7 +8252,7 @@ fn the_recipe_s_functions_run_on_stand_ins_pass_what_a_block_admits_and_end_at_w
                 "\noverlaid --ignored\n",
                 "test ! -L \"$tree/target\"",
             ),
-            ("its second read", "\noverlaid\n", "cmp Cargo.lock "),
+            ("its second read", "\noverlaid\n", HELD_COPY),
         ] {
             let from = first
                 .find(from)
@@ -8038,12 +8326,16 @@ fn the_recipe_s_functions_run_on_stand_ins_pass_what_a_block_admits_and_end_at_w
     );
     assert_eq!(found, (Some(1), pair("old"), false), "{output}");
     assert!(verifies(&linked.join("kind")) && quiet(&output), "{output}");
-    let copied = "  (set -C; cat \"$kind/start-form.lock\" > Cargo.lock)\n";
+    let copied = [COPIED_IN, "\n"].concat();
+    let copied = copied.as_str();
     assert_eq!(first.matches(copied).count(), 1);
     let kept_form = dir.join("kept-form");
     std::fs::create_dir(&kept_form).unwrap();
     std::fs::write(kept_form.join("start-form.lock"), "kept-form\n").unwrap();
-    let from_kept = [strict, "kind=\"$KIND\"\n"].concat();
+    let printing = dir.join("kept-form-launcher");
+    std::fs::create_dir_all(printing.join("scripts")).unwrap();
+    std::fs::write(printing.join("scripts/tool.sh"), LAUNCHER).unwrap();
+    let from_kept = [strict, "kind=\"$KIND\" root=\"$LAUNCHED\"\n"].concat();
     let from_blob = raw.strip_suffix(write).expect("the raw write's lines");
     for (name, lead, line, bytes) in [
         ("the kept file", from_kept.as_str(), copied, "kept-form\n"),
@@ -8062,7 +8354,11 @@ fn the_recipe_s_functions_run_on_stand_ins_pass_what_a_block_admits_and_end_at_w
             let start = dir.join("writes").join(name).join(row).join("tree");
             std::fs::create_dir_all(&start).unwrap();
             let script = [lead, setup, "\n", line].concat();
-            let set = [("KIND", kept_form.as_os_str()), ("ROOT", tree.as_os_str())];
+            let set = [
+                ("KIND", kept_form.as_os_str()),
+                ("ROOT", tree.as_os_str()),
+                ("LAUNCHED", printing.as_os_str()),
+            ];
             let (code, output) = ran(&start, &script, &set);
             let written = start.join("Cargo.lock");
             let plain = std::fs::symlink_metadata(&written).is_ok_and(|meta| meta.is_file());
@@ -8082,13 +8378,16 @@ fn the_recipe_s_functions_run_on_stand_ins_pass_what_a_block_admits_and_end_at_w
             assert!(!start.with_file_name("nowhere").exists(), "{name}, {row}");
         }
     }
-    let start = dir.join("writes").join("a plain cp").join("tree");
+    let start = dir.join("writes").join("a plain redirect").join("tree");
     std::fs::create_dir_all(&start).unwrap();
     let plain = concat!(
         "echo other > ../other\nln -s ../other Cargo.lock\n",
-        "cp \"$kind/start-form.lock\" Cargo.lock\n",
+        tool!("lock \"$kind\" > Cargo.lock\n"),
     );
-    let set = [("KIND", kept_form.as_os_str())];
+    let set = [
+        ("KIND", kept_form.as_os_str()),
+        ("LAUNCHED", printing.as_os_str()),
+    ];
     let (code, output) = ran(&start, &[from_kept.as_str(), plain].concat(), &set);
     let other = std::fs::read_to_string(start.with_file_name("other")).ok();
     assert_eq!(
@@ -8850,9 +9149,13 @@ pub(crate) fn on_driver(host: &Host, bdf: &str, driver: &str) -> PathBuf {
 
 impl Bound {
     pub(crate) fn on(driver: &str) -> Self {
-        let scratch = Scratch::new();
+        Self::under(Scratch::new(), driver)
+    }
+
+    /// `under` sets the state directory to mode 0700, which clears an inherited set-group-ID bit, so `release` creates its handoff directory at mode 0700.
+    pub(crate) fn under(scratch: Scratch, driver: &str) -> Self {
         let state = scratch.path().join("state");
-        std::fs::create_dir(scratch.held_at(&state)).unwrap();
+        super::owner_tests::private(&scratch.held_at(&state));
         let sample = Record::sample();
         let pair = sample.pair();
         let host = made_host(scratch.path(), pair.0, pair.1);
@@ -8933,6 +9236,42 @@ fn names(entries: &[&str]) -> Vec<std::ffi::OsString> {
 
 fn overrides(restored: &str, untouched: &str) -> (String, String) {
     (restored.to_owned(), untouched.to_owned())
+}
+
+/// A scratch root made in a set-group-ID directory inherits the bit. The fixture sets its state directory to mode 0700, so `release` creates its handoff directory at mode 0700 and admits it.
+#[test]
+fn a_release_under_a_set_group_id_scratch_root_admits_the_handoff_it_creates() {
+    let _quiet = spawn_quiet();
+    let outer = Scratch::new();
+    let parent = outer.path().join("set-group-id");
+    super::owner_tests::private(&parent);
+    let mode = |dir: &std::path::Path| {
+        let meta = std::fs::symlink_metadata(dir).unwrap();
+        std::os::unix::fs::MetadataExt::mode(&meta) & 0o7777
+    };
+    if mode(&parent) & 0o2000 == 0 {
+        std::fs::set_permissions(&parent, PermissionsExt::from_mode(0o2700)).unwrap();
+    }
+    let bound = Bound::under(Scratch::under(&parent), "nvme");
+    let root = mode(bound.scratch.path());
+    assert_eq!(root, 0o2700, "premise: the scratch root inherits the bit");
+    let created = std::rc::Rc::new(std::cell::Cell::new(None));
+    let (noted, handoff) = (created.clone(), bound.state.join(HANDOFF));
+    let at_the_write = move |reached: Handing| {
+        if reached == Handing::Held {
+            noted.set(Some(mode(&handoff)));
+        }
+    };
+    let binder = bound.binder();
+    let released = handing(at_the_write, || {
+        freed(|| binder.release(SERIAL, None, AMPLE))
+    });
+    assert_eq!(released.as_ref(), Ok(&bound.recorded));
+    assert_eq!(created.get(), Some(0o700), "the handoff directory's mode");
+    assert_eq!(mode(&bound.state), 0o700, "the state directory's mode");
+    assert_eq!(listing(&bound.state), names(&["bind.lock"]));
+    assert_eq!(bound.overrides(), overrides(RESTORED, UNRESTORED));
+    drop(locked(&bound.state));
 }
 
 /// A second cell command finds the owner lock taken at every record step of a release, from the write of the handoff copy behind the admission to the sync behind the removal of the cell's record, so its release and its bind are refused and the record stands as admitted until the release removes it.
@@ -9437,24 +9776,20 @@ fn the_cleanup_leaves_an_entry_that_took_the_handoff_s_name_and_empties_the_held
 
 const UNSHARE: [&str; 3] = ["--user", "--map-root-user", "--mount"];
 
-#[test]
-fn a_handoff_on_another_mount_than_the_state_directory_is_refused_ahead_of_any_write() {
+/// `unshare` starts a child for case `id` in its own user and mount namespaces. The child runs `body`. If the `unshare` probe fails or `body` returns `Err(premise)`, the parent prints `skipped: <what>: <premise>` to stderr and the test passes.
+pub(super) fn in_namespaces(id: &str, what: &str, body: impl FnOnce() -> Result<(), String>) {
     use crate::exact_child::{Outcome, entered, is_child, report};
-    let id = concat!(
-        "storage::device::spdk::hardware_tests::cell::binding_tests::",
-        "a_handoff_on_another_mount_than_the_state_directory_is_refused_ahead_of_any_write",
-    );
     let passed = format!("passed {id}");
     if is_child(id) {
         report(&entered(id));
-        match a_mounted_handoff_is_refused() {
+        match body() {
             Ok(()) => report(&passed),
             Err(premise) => report(&format!("skipped {premise}")),
         }
         return;
     }
     assert_eq!(super::tools::children_awaited(), Ok(()));
-    let skipped = |premise: &str| eprintln!("skipped: a handoff on another mount: {premise}");
+    let skipped = |premise: &str| eprintln!("skipped: {what}: {premise}");
     let mut probe = std::process::Command::new("unshare");
     probe.args(UNSHARE).arg("true");
     match output_quiet(&mut probe) {
@@ -9479,6 +9814,16 @@ fn a_handoff_on_another_mount_than_the_state_directory_is_refused_ahead_of_any_w
         }
         _ => panic!("{id} in a namespace child: {outcome:?}"),
     }
+}
+
+#[test]
+fn a_handoff_on_another_mount_than_the_state_directory_is_refused_ahead_of_any_write() {
+    let id = concat!(
+        "storage::device::spdk::hardware_tests::cell::binding_tests::",
+        "a_handoff_on_another_mount_than_the_state_directory_is_refused_ahead_of_any_write",
+    );
+    let what = "a handoff on another mount";
+    in_namespaces(id, what, a_mounted_handoff_is_refused);
 }
 
 fn a_mounted_handoff_is_refused() -> Result<(), String> {
@@ -9560,6 +9905,7 @@ fn the_release_of_either_form_runs_the_product_s_release_on_the_handoff_under_on
         "pub(crate) fn release_under(\n        &self,\n        lock: OwnerLock,",
         "let state = held_state(&lock);",
         "if !fs::canonicalize(&self.state_dir).is_ok_and(|own| own == lock.0.state_dir()) {",
+        "handing(Handing::Checked);",
         "marked(&state, &boot)",
         "admitted_record(&lock, (&instance, &boot), serial, whole)",
         "let live = (self.host.shown(serial))",
@@ -9581,6 +9927,14 @@ fn the_release_of_either_form_runs_the_product_s_release_on_the_handoff_under_on
             rest = &rest[at + step.len()..];
         }
         assert_eq!(release.matches("let lock").count(), 1);
+        let saved = "the check is the release's one read of the lock's saved path";
+        assert_eq!(release.matches("lock.0.state_dir()").count(), 1, "{saved}");
+        let named = "the acquire and the check name the release's state paths";
+        assert_eq!(release.matches("state_dir").count(), 3, "{named}");
+        let fields = "the check is the release's one access to the lock's fields";
+        assert_eq!(release.matches("lock.0.").count(), 1, "{fields}");
+        let hooked = "the hook at `Checked` is the release's one hook call";
+        assert_eq!(release.matches("handing(").count(), 1, "{hooked}");
         assert_eq!(release.matches("drop(").count(), 0);
         assert_eq!(source.matches(".release(&[])").count(), 1);
         assert_eq!(source.matches("bind::Binder {").count(), 1);
@@ -9614,6 +9968,11 @@ fn the_release_of_either_form_runs_the_product_s_release_on_the_handoff_under_on
             rest = &rest[at + step.len()..];
         }
         assert_eq!(helpers.matches("held_state(lock)").count(), 1);
+        let unnamed = "the helpers take the state directory from the lock";
+        assert_eq!(helpers.matches("state_dir").count(), 0, "{unnamed}");
+        let reads = "the helpers read the lock through its two record reads";
+        assert_eq!(helpers.matches("lock.0.mappings()").count(), 2, "{reads}");
+        assert_eq!(helpers.matches("lock.0.").count(), 2, "{reads}");
         assert_eq!(helpers.matches(".join(HANDOFF)").count(), 3);
         assert_eq!(
             helpers
@@ -9929,6 +10288,479 @@ fn a_release_under_a_lock_whose_directory_left_the_configured_path_reads_the_loc
         "the directory at the path"
     );
     assert_eq!(bound.overrides(), overrides);
+}
+
+/// After the state-path check, `release` uses the locked directory for the stop-mark read, handoff operations, and record removal. A replacement at the state path retains its entries and contents.
+#[test]
+fn a_state_path_re_pointed_behind_the_release_s_check_hands_off_and_releases_in_the_locked_directory()
+ {
+    if include_str!("binding.rs") == include_str!("binding_start.rs") {
+        eprintln!("skipped: the start form hands off and reads the mark by the lock's state path");
+        return;
+    }
+    let _quiet = spawn_quiet();
+    re_pointed_at_the_write();
+    re_pointed_at_the_unlink_with_its_sync_failing();
+    re_pointed_to_a_link_ahead_of_the_mark();
+    re_pointed_ahead_of_the_clear(true, false);
+    re_pointed_ahead_of_the_clear(false, false);
+    re_pointed_ahead_of_the_clear(false, true);
+    re_pointed_at_a_refused_write();
+    re_pointed_at_a_failed_unlink();
+    re_pointed_at_a_failed_unlink_of_an_unread_copy();
+    vacated(Handing::Checked, false);
+    vacated(Handing::Checked, true);
+    vacated(Handing::Created, false);
+}
+
+fn re_point(
+    state: &std::path::Path,
+    aside: &std::path::Path,
+    put: impl Fn(&std::path::Path) + 'static,
+) -> impl FnMut() + 'static {
+    let (state, aside) = (state.to_owned(), aside.to_owned());
+    move || {
+        if !aside.exists() {
+            std::fs::rename(&state, &aside).unwrap();
+            put(&state);
+        }
+    }
+}
+
+fn released_in(bound: &Bound, aside: &std::path::Path) {
+    assert_eq!(
+        listing(aside),
+        names(&["bind.lock"]),
+        "the locked directory"
+    );
+    assert_eq!(bound.overrides(), overrides(RESTORED, UNRESTORED));
+    drop(locked(aside));
+}
+
+fn clearable(bound: &Bound, dir: &std::path::Path) -> Vec<u8> {
+    let copy = bound.other_at(dir);
+    std::fs::set_permissions(dir, PermissionsExt::from_mode(0o700)).unwrap();
+    copy
+}
+
+const STAGED: &str = "a staging file planted at the path\n";
+const EIO_AT_MAPPINGS: &str =
+    "release: mappings failed: Input/output error (os error 5); device now ";
+
+fn re_pointed_at_the_write() {
+    let bound = Bound::on("nvme");
+    let aside = bound.state.with_file_name("aside");
+    let mut moved = re_point(&bound.state, &aside, super::owner_tests::private);
+    let at_the_write = move |reached: Handing| {
+        if reached == Handing::Held {
+            moved();
+        }
+    };
+    let binder = bound.binder();
+    let released = handing(at_the_write, || {
+        freed(|| binder.release(SERIAL, None, AMPLE))
+    });
+    assert_eq!(released.as_ref(), Ok(&bound.recorded));
+    let at_the_path = listing(&bound.state);
+    assert_eq!(at_the_path, names(&[]), "the directory at the path");
+    released_in(&bound, &aside);
+}
+
+fn re_pointed_at_the_unlink_with_its_sync_failing() {
+    let bound = Bound::on("nvme");
+    let aside = bound.state.with_file_name("aside");
+    let planted = bound.scratch.path().join("planted");
+    let other = clearable(&bound, &planted.join(HANDOFF));
+    let mut moved = re_point(&bound.state, &aside, move |path| {
+        std::fs::rename(&planted, path).unwrap();
+    });
+    let at_the_unlink = move |step: RecordStep| {
+        if step == RecordStep::Unlink {
+            moved();
+        }
+    };
+    let sync = RecordStep::DirectorySync;
+    let handoff = bound.state.join(HANDOFF);
+    let failing = std::rc::Rc::new(std::cell::Cell::new(None));
+    let scripted_for = failing.clone();
+    let at_the_write = move |reached: Handing| {
+        if reached == Handing::Held {
+            let failing = eio_on(&handoff);
+            scripted_for.set(Some(failing));
+            let unsynced = [(sync, Scripted::Pass), (sync, failing)];
+            SCRIPT.with_borrow_mut(|script| {
+                let script = script.as_mut().expect("the row's script");
+                script.outcomes.extend(unsynced);
+            });
+        }
+    };
+    let binder = bound.binder();
+    let release = || freed(|| binder.release(SERIAL, None, AMPLE));
+    let run = || scripted(Vec::new(), Box::new(at_the_unlink), release);
+    let (released, reached) = handing(at_the_write, run);
+    let refused = released.as_ref().err();
+    assert!(
+        refused.is_some_and(|refused| refused.starts_with(EIO_AT_MAPPINGS)),
+        "the failed sync of the handoff directory: {released:?}"
+    );
+    let unlinks: Vec<usize> = (reached.iter().enumerate())
+        .filter_map(|(at, (step, _))| (*step == RecordStep::Unlink).then_some(at))
+        .collect();
+    let &[product, cell] = unlinks.as_slice() else {
+        panic!("the product's unlink and the cell's: {reached:?}");
+    };
+    let failing = failing.get().expect("the outcome scripted at the write");
+    let unsynced = (reached.iter()).position(|entry| *entry == (sync, Some(failing)));
+    assert!(
+        unsynced.is_some_and(|at| product < at && at < cell),
+        "the handoff directory's failed sync behind the product's unlink: {reached:?}"
+    );
+    let at_the_path = listing(&bound.state);
+    assert_eq!(at_the_path, names(&[HANDOFF]), "the directory at the path");
+    let copy = std::fs::read(mappings_path(&bound.state.join(HANDOFF))).unwrap();
+    assert_eq!(copy, other, "the copy planted at the path");
+    assert_eq!(listing(&bound.state.join(HANDOFF)), names(&["mappings"]));
+    released_in(&bound, &aside);
+}
+
+fn re_pointed_to_a_link_ahead_of_the_mark() {
+    let bound = Bound::on("nvme");
+    let (_, boot) = bound.mappings.pair();
+    std::fs::write(bound.state.join("cell-unstopped"), boot).unwrap();
+    let stale = clearable(&bound, &bound.state.join(HANDOFF));
+    let aside = bound.state.with_file_name("aside");
+    let linked = bound.scratch.path().join("linked");
+    super::owner_tests::private(&linked);
+    let (listed, record, devices) = (listing(&bound.state), bound.record(), bound.overrides());
+    let target = linked.clone();
+    let mut moved = re_point(&bound.state, &aside, move |path| {
+        symlink(&target, path).unwrap();
+    });
+    let at_the_mark = move |reached: Handing| {
+        if reached == Handing::Checked {
+            moved();
+        }
+    };
+    let binder = bound.binder();
+    let release = || freed(|| binder.release(SERIAL, Some(&bound.recorded), AMPLE));
+    let run = || scripted(Vec::new(), Box::new(|_| {}), release);
+    let (released, reached) = handing(at_the_mark, run);
+    let refused = released.unwrap_err();
+    let unproven = "release: a driver's stop was unproven in this boot";
+    assert!(refused.starts_with(unproven), "{refused}");
+    assert_eq!(reached, Vec::new(), "a record step ran");
+    assert!(aside.is_dir(), "the re-point ahead of the mark");
+    assert_eq!(listing(&aside), listed, "the locked directory");
+    assert_eq!(std::fs::read(mappings_path(&aside)).ok(), record);
+    assert_eq!(
+        std::fs::read(aside.join("cell-unstopped")).unwrap(),
+        boot.as_bytes()
+    );
+    let handoff = aside.join(HANDOFF);
+    assert_eq!(listing(&handoff), names(&["mappings"]), "the stale handoff");
+    let copy = std::fs::read(mappings_path(&handoff)).unwrap();
+    assert_eq!(copy, stale, "the stale handoff's copy");
+    assert!(
+        std::fs::symlink_metadata(&bound.state)
+            .unwrap()
+            .is_symlink()
+    );
+    assert_eq!(listing(&linked), names(&[]), "the directory the path links");
+    assert_eq!(bound.overrides(), devices);
+}
+
+fn re_pointed_ahead_of_the_clear(stale: bool, admitted: bool) {
+    let bound = Bound::on("nvme");
+    let (_, boot) = bound.mappings.pair();
+    if stale {
+        clearable(&bound, &bound.state.join(HANDOFF));
+    }
+    let aside = bound.state.with_file_name("aside");
+    let planted = bound.scratch.path().join("planted");
+    super::owner_tests::private(&planted);
+    std::fs::write(planted.join("cell-unstopped"), boot).unwrap();
+    let record = match admitted {
+        true => {
+            bound.mappings.write(&planted);
+            std::fs::read(mappings_path(&planted)).unwrap()
+        }
+        false => bound.other_at(&planted),
+    };
+    let equal = bound.record().as_ref() == Some(&record);
+    assert_eq!(equal, admitted, "premise: the record planted at the path");
+    let other = clearable(&bound, &planted.join(HANDOFF));
+    let mut moved = re_point(&bound.state, &aside, move |path| {
+        std::fs::rename(&planted, path).unwrap();
+    });
+    let ahead_of_the_clear = move |reached: Handing| {
+        if reached == Handing::Checked {
+            moved();
+        }
+    };
+    let binder = bound.binder();
+    let released = handing(ahead_of_the_clear, || {
+        freed(|| binder.release(SERIAL, None, AMPLE))
+    });
+    let row = format!("stale {stale}, admitted {admitted}");
+    assert_eq!(released.as_ref(), Ok(&bound.recorded), "{row}");
+    let at_the_path = listing(&bound.state);
+    let kept = names(&[HANDOFF, "cell-unstopped", "mappings"]);
+    assert_eq!(at_the_path, kept, "at the path, {row}");
+    assert_eq!(
+        bound.record(),
+        Some(record),
+        "the record planted at the path, {row}"
+    );
+    let copy = std::fs::read(mappings_path(&bound.state.join(HANDOFF))).unwrap();
+    assert_eq!(copy, other, "the copy planted at the path");
+    assert_eq!(listing(&bound.state.join(HANDOFF)), names(&["mappings"]));
+    let mark = std::fs::read(bound.state.join("cell-unstopped")).unwrap();
+    assert_eq!(mark, boot.as_bytes(), "the mark planted at the path");
+    released_in(&bound, &aside);
+}
+
+fn re_pointed_at_a_refused_write() {
+    let bound = Bound::on("nvme");
+    let (record, devices) = (bound.record(), bound.overrides());
+    let aside = bound.state.with_file_name("aside");
+    let planted = bound.scratch.path().join("planted");
+    super::owner_tests::private(&planted);
+    let other = clearable(&bound, &planted.join(HANDOFF));
+    written(planted.join(HANDOFF).join("mappings.tmp"), STAGED);
+    let mut moved = re_point(&bound.state, &aside, move |path| {
+        std::fs::rename(&planted, path).unwrap();
+    });
+    let at_the_write = move |reached: Handing| {
+        if reached == Handing::Held {
+            moved();
+        }
+    };
+    let denied = (RecordStep::Rename, Scripted::Errno(libc::EACCES));
+    let binder = bound.binder();
+    let release = || freed(|| binder.release(SERIAL, None, AMPLE));
+    let run = || scripted(vec![denied], Box::new(|_| {}), release);
+    let (released, reached) = handing(at_the_write, run);
+    let unwritten = "release: the handoff directory: PermissionDenied";
+    assert_eq!(released, Err(unwritten.to_owned()));
+    let refused = (denied.0, Some(denied.1));
+    assert!(
+        reached.contains(&refused),
+        "the refused rename: {reached:?}"
+    );
+    assert!(aside.is_dir(), "the re-point at the write");
+    let locked_names = names(&["bind.lock", "mappings"]);
+    assert_eq!(listing(&aside), locked_names, "the locked directory");
+    assert_eq!(std::fs::read(mappings_path(&aside)).ok(), record);
+    let at_the_path = listing(&bound.state);
+    assert_eq!(at_the_path, names(&[HANDOFF]), "the directory at the path");
+    let entries = names(&["mappings", "mappings.tmp"]);
+    let planted = listing(&bound.state.join(HANDOFF));
+    assert_eq!(planted, entries, "the handoff planted at the path");
+    let copy = std::fs::read(mappings_path(&bound.state.join(HANDOFF))).unwrap();
+    assert_eq!(copy, other, "the copy planted at the path");
+    let staged = std::fs::read(bound.state.join(HANDOFF).join("mappings.tmp")).unwrap();
+    assert_eq!(staged, STAGED.as_bytes(), "the staging file at the path");
+    assert_eq!(bound.overrides(), devices);
+    drop(locked(&aside));
+}
+
+fn re_pointed_at_a_failed_unlink() {
+    let bound = Bound::on("nvme");
+    let record = bound.record();
+    let aside = bound.state.with_file_name("aside");
+    let mut moved = re_point(&bound.state, &aside, super::owner_tests::private);
+    let copied = std::rc::Rc::new(std::cell::Cell::new(false));
+    let (seen, copy) = (copied.clone(), mappings_path(&aside.join(HANDOFF)));
+    let at_the_unlink = move |step: RecordStep| {
+        if step == RecordStep::Unlink {
+            moved();
+            seen.set(copy.is_file());
+        }
+    };
+    let failed = (RecordStep::Unlink, Scripted::Errno(libc::EIO));
+    let binder = bound.binder();
+    let release = || freed(|| binder.release(SERIAL, None, AMPLE));
+    let (released, reached) = scripted(vec![failed], Box::new(at_the_unlink), release);
+    let refused = released.unwrap_err();
+    assert!(refused.starts_with(EIO_AT_MAPPINGS), "{refused}");
+    let unlinked = (failed.0, Some(failed.1));
+    assert!(
+        reached.contains(&unlinked),
+        "the failed unlink: {reached:?}"
+    );
+    assert!(
+        copied.get(),
+        "the copy in the locked directory at the unlink"
+    );
+    let locked_names = names(&["bind.lock", "mappings"]);
+    assert_eq!(listing(&aside), locked_names, "the locked directory");
+    assert_eq!(std::fs::read(mappings_path(&aside)).ok(), record);
+    let at_the_path = listing(&bound.state);
+    assert_eq!(at_the_path, names(&[]), "the directory at the path");
+    assert_eq!(bound.overrides(), overrides(RESTORED, UNRESTORED));
+    drop(locked(&aside));
+}
+
+/// `Reopened` sets its directory to mode 0700 on drop, so the scratch cleanup can list and remove a directory that an unwinding row left at mode 0o000.
+struct Reopened(PathBuf);
+
+impl Drop for Reopened {
+    fn drop(&mut self) {
+        let reopened = std::fs::set_permissions(&self.0, PermissionsExt::from_mode(0o700));
+        if let Err(error) = reopened.as_ref()
+            && error.kind() != io::ErrorKind::NotFound
+        {
+            use std::io::Write;
+            let at = self.0.display();
+            let _ = writeln!(io::stderr(), "the reopen of {at}: {error}");
+        }
+    }
+}
+
+/// `closed_directories_refuse_lookups` returns whether this process's lookup in a mode-0o000 directory fails with `PermissionDenied`. A process of any UID can bypass the directory's search permission check when its effective `CAP_DAC_READ_SEARCH` or `CAP_DAC_OVERRIDE` covers the directory.
+fn closed_directories_refuse_lookups() -> bool {
+    let scratch = Scratch::new();
+    let closed = scratch.path().join("closed");
+    super::owner_tests::private(&closed);
+    super::owner_tests::put(&closed.join("entry"), b"").unwrap();
+    let _reopened = Reopened(closed.clone());
+    std::fs::set_permissions(&closed, PermissionsExt::from_mode(0o000)).unwrap();
+    match std::fs::symlink_metadata(closed.join("entry")) {
+        Ok(_) => false,
+        Err(error) if error.kind() == io::ErrorKind::PermissionDenied => true,
+        Err(error) => panic!("the lookup in a directory of mode 0o000: {error}"),
+    }
+}
+
+fn re_pointed_at_a_failed_unlink_of_an_unread_copy() {
+    unread_copy(|_| {});
+}
+
+/// At the unlink, the row's hook sets the handoff directory to mode 0o000, then calls `closed` with its path.
+fn unread_copy(closed: impl Fn(&std::path::Path) + 'static) {
+    if !closed_directories_refuse_lookups() {
+        eprintln!(
+            "not run: the unread copy's row; this process searches a directory of mode 0o000, so its lookup of the copy succeeds"
+        );
+        return;
+    }
+    let bound = Bound::on("nvme");
+    let record = bound.record();
+    let aside = bound.state.with_file_name("aside");
+    let handoff = aside.join(HANDOFF);
+    let _reopened = Reopened(handoff.clone());
+    let mut moved = re_point(&bound.state, &aside, super::owner_tests::private);
+    let looked = std::rc::Rc::new(std::cell::Cell::new(None));
+    let (seen, shut) = (looked.clone(), handoff.clone());
+    let at_the_unlink = move |step: RecordStep| {
+        if step == RecordStep::Unlink {
+            moved();
+            std::fs::set_permissions(&shut, PermissionsExt::from_mode(0o000)).unwrap();
+            let copy = std::fs::symlink_metadata(mappings_path(&shut));
+            seen.set(Some(copy.map(drop).map_err(|error| error.kind())));
+            closed(&shut);
+        }
+    };
+    let failed = (RecordStep::Unlink, Scripted::Errno(libc::EIO));
+    let binder = bound.binder();
+    let release = || freed(|| binder.release(SERIAL, None, AMPLE));
+    let (released, reached) = scripted(vec![failed], Box::new(at_the_unlink), release);
+    std::fs::set_permissions(&handoff, PermissionsExt::from_mode(0o700)).unwrap();
+    assert_eq!(
+        looked.get(),
+        Some(Err(io::ErrorKind::PermissionDenied)),
+        "the lookup of the copy in the closed handoff directory at the unlink"
+    );
+    let refused = released.unwrap_err();
+    assert!(refused.starts_with(EIO_AT_MAPPINGS), "{refused}");
+    let closed = "; the handoff directory behind the product's release: PermissionDenied";
+    assert!(refused.ends_with(closed), "{refused}");
+    let unlinks: Vec<_> = (reached.iter())
+        .filter(|(step, _)| *step == RecordStep::Unlink)
+        .collect();
+    assert_eq!(
+        unlinks,
+        [&(failed.0, Some(failed.1))],
+        "the product's failed unlink alone: {reached:?}"
+    );
+    let locked_names = names(&["bind.lock", HANDOFF, "mappings"]);
+    assert_eq!(listing(&aside), locked_names, "the locked directory");
+    assert_eq!(std::fs::read(mappings_path(&aside)).ok(), record);
+    let held = names(&["bind.lock", "mappings"]);
+    assert_eq!(listing(&handoff), held, "the handoff directory");
+    let copy = std::fs::read(mappings_path(&handoff)).ok();
+    assert_eq!(copy, record, "the copy in the locked directory");
+    let at_the_path = listing(&bound.state);
+    assert_eq!(at_the_path, names(&[]), "the directory at the path");
+    assert_eq!(bound.overrides(), overrides(RESTORED, UNRESTORED));
+    drop(locked(&aside));
+}
+
+/// If the `unread_copy` callback panics with the handoff directory closed, `unread_copy` reopens the directory during unwinding so fixture cleanup can remove the scratch root.
+#[test]
+fn the_unread_copy_s_row_reopens_its_handoff_directory_when_it_unwinds() {
+    if !closed_directories_refuse_lookups() {
+        eprintln!("not run: this process searches a directory of mode 0o000");
+        return;
+    }
+    let _quiet = spawn_quiet();
+    let closed = std::rc::Rc::new(std::cell::RefCell::new(None));
+    let noted = closed.clone();
+    let row = std::panic::AssertUnwindSafe(move || {
+        unread_copy(move |handoff| {
+            *noted.borrow_mut() = Some(handoff.to_owned());
+            panic!("the row unwinds with its handoff directory closed");
+        })
+    });
+    let unwound = std::panic::catch_unwind(row);
+    assert!(unwound.is_err(), "premise: the row unwound");
+    let handoff = closed.take().expect("premise: the row closed its handoff");
+    let root = handoff.parent().and_then(|aside| aside.parent()).unwrap();
+    let left = std::fs::symlink_metadata(root).map(drop);
+    assert_eq!(
+        left.map_err(|error| error.kind()),
+        Err(io::ErrorKind::NotFound),
+        "the scratch root behind the unwound row"
+    );
+}
+
+fn vacated(at: Handing, marked: bool) {
+    let bound = Bound::on("nvme");
+    let (_, boot) = bound.mappings.pair();
+    if marked {
+        std::fs::write(bound.state.join("cell-unstopped"), boot).unwrap();
+    }
+    let stood = marked.then(|| (listing(&bound.state), bound.record(), bound.overrides()));
+    let aside = bound.state.with_file_name("aside");
+    let mut moved = re_point(&bound.state, &aside, |_| {});
+    let vacated = move |reached: Handing| {
+        if reached == at {
+            moved();
+        }
+    };
+    let binder = bound.binder();
+    let released = handing(vacated, || freed(|| binder.release(SERIAL, None, AMPLE)));
+    assert!(aside.is_dir(), "the re-point at {at:?}");
+    let at_the_path = std::fs::symlink_metadata(&bound.state).map(|_| ());
+    let at_the_path = at_the_path.map_err(|error| error.kind());
+    assert_eq!(at_the_path, Err(io::ErrorKind::NotFound), "the path");
+    if !marked {
+        assert_eq!(released.as_ref(), Ok(&bound.recorded));
+        released_in(&bound, &aside);
+        return;
+    }
+    let unproven = "release: a driver's stop was unproven in this boot";
+    let refused = released.as_ref().err();
+    assert!(
+        refused.is_some_and(|refused| refused.starts_with(unproven)),
+        "the locked directory's mark: {released:?}"
+    );
+    let record = std::fs::read(mappings_path(&aside)).ok();
+    let held = (listing(&aside), record, bound.overrides());
+    assert_eq!(Some(held), stood, "the locked directory");
+    let mark = std::fs::read(aside.join("cell-unstopped")).unwrap();
+    assert_eq!(mark, boot.as_bytes(), "the locked directory's mark");
+    drop(locked(&aside));
 }
 
 #[test]
@@ -13106,6 +13938,7 @@ fn the_seeding_and_each_later_read_start_the_kind_s_receipt_tool_and_end_where_i
         )
     };
     let checked = |kind: &std::path::Path| format!("kind-receipt check {} ", kind.display());
+    let started = |word: &str| format!("kind-receipt {word} {} ", kind.display());
 
     let staging = between(
         first,
@@ -13386,8 +14219,8 @@ fn the_seeding_and_each_later_read_start_the_kind_s_receipt_tool_and_end_where_i
 
     let compared = between(
         later,
-        "regular \"$kind/closure.txt\"\n",
-        "  | cmp - \"$kind/closure.txt\"\n",
+        "regular \"$kind/start-form.lock\" \"$kind/closure.txt\"\n",
+        concat!(compare!(), "\n"),
     );
     let at_first = [
         &set_up(later),
@@ -13397,10 +14230,9 @@ fn the_seeding_and_each_later_read_start_the_kind_s_receipt_tool_and_end_where_i
         "echo passed\n",
     ]
     .concat();
-    let summed =
-        "sums=\"$(sha256sum \"$kind/start-form.lock\" Cargo.lock \"$kind/closure.txt\")\"\n";
+    let summed = [SUMS, "\n"].concat();
     let at_second = |block: &'static str| {
-        let held = between(block, summed, concat!(hold!(), "\n"));
+        let held = between(block, &[LOCKSUM, "\n"].concat(), &summed);
         [
             &set_up(block),
             &named,
@@ -13414,12 +14246,22 @@ fn the_seeding_and_each_later_read_start_the_kind_s_receipt_tool_and_end_where_i
         at_second(later),
         "the second read's lines are the same text in both publishing blocks"
     );
+    assert!(at_second(later).contains(&DIGESTS.join("\n")));
     let further = between(
         first,
         "if test -e \"$kind/start-form.lock\"; then\n",
-        concat!("  ", hold!(), "\n"),
+        concat!("  ", compare!(), "\n"),
     );
-    let at_copy = [&set_up(first), &named, further, "  echo passed\nfi\n"].concat();
+    let relisting = "listing() { printf '%s' \"$LISTING\"; }\n";
+    let at_copy = [
+        &set_up(first),
+        &named,
+        relisting,
+        "rm -f Cargo.lock\n",
+        further,
+        "  echo passed\nfi\ncmp Cargo.lock \"$kind/start-form.lock\"\n",
+    ]
+    .concat();
     let digests = {
         let kind = kind.display();
         format!(
@@ -13431,34 +14273,54 @@ fn the_seeding_and_each_later_read_start_the_kind_s_receipt_tool_and_end_where_i
     };
     let listed = [("LISTED", os(listing.trim_end()))];
     let set = [&set[..], &listed[..]].concat();
-    for (read, script, passed) in [
-        ("a later build's first read", &at_first, "passed\n"),
+    let unfed = "cmp: EOF on - which is empty\n";
+    type Row<'a> = (&'a str, &'a String, &'a str, &'a [&'a str], &'a [&'a str]);
+    let rows: [Row; 3] = [
+        (
+            "a later build's first read",
+            &at_first,
+            "passed\n",
+            &["listing"],
+            &[unfed],
+        ),
         (
             "a publishing block's second read",
             &at_second(later),
             digests.as_str(),
+            &["lock", "listing"],
+            &["", ""],
         ),
         (
-            "a further tree's copy of the kept lock",
+            "a further tree's copy of the kept lock and its compare",
             &at_copy,
             "passed\n",
+            &["lock", "listing"],
+            &["", unfed],
         ),
-    ] {
+    ];
+    for (read, script, passed, words, unread) in rows {
+        let starts = |count: usize| -> Vec<String> {
+            words[..count].iter().map(|word| started(word)).collect()
+        };
         let (code, output) = ran(&tree, script, &set);
         assert_eq!(
             (code, output.as_str(), calls(dir)),
-            (Some(0), passed, vec![checked(&kind)]),
-            "{read}, where the tool passes"
+            (Some(0), passed, starts(words.len())),
+            "{read}, where the tool passes: it starts the tool once for each kept file it takes, \
+             with no lock file path set"
         );
-        std::fs::write(&refuses, "check\n").unwrap();
-        let (code, output) = ran(&tree, script, &set);
-        std::fs::remove_file(&refuses).unwrap();
-        assert_eq!(
-            (code, output.as_str(), calls(dir)),
-            (Some(1), refusal, vec![checked(&kind)]),
-            "{read}, where the tool refuses"
-        );
+        for (at, word) in words.iter().enumerate() {
+            std::fs::write(&refuses, format!("{word}\n")).unwrap();
+            let (code, output) = ran(&tree, script, &set);
+            std::fs::remove_file(&refuses).unwrap();
+            assert_eq!(
+                (code, output, calls(dir)),
+                (Some(1), format!("{refusal}{}", unread[at]), starts(at + 1)),
+                "{read}, where the tool refuses its word {word}"
+            );
+        }
     }
+    std::fs::write(tree.join("Cargo.lock"), lock).unwrap();
 
     let kept = dir.join("receipt");
     let mut pair = String::new();
@@ -13790,7 +14652,7 @@ fn the_first_block_ends_where_target_in_the_recipe_s_checkout_is_a_link_ahead_of
     let commands = commands(first);
     let at = |wanted: &str| commands.iter().position(|found| *found == wanted);
     assert!(
-        at(line) < at(HOLD_IN) && at(line) < at(SEEDING),
+        at(line) < at(HOLD_IN) && at(line) < at(SEEDING) && at(line) < at(COPIED_IN),
         "the test stands ahead of each start of the launcher"
     );
     let scratch = Scratch::new();
@@ -13961,8 +14823,11 @@ fn the_pairs_reader_holds_its_checkout_and_its_target_and_starts_the_launcher_un
             (Some(0), taken.clone(), 1),
             "a launcher that builds under a umask of {mask}: {output}"
         );
-        let made = std::fs::metadata(&built).unwrap().permissions().mode() & 0o7777;
-        assert_eq!(made, mode, "the build's directory under a umask of {mask}");
+        let bits = |dir: &std::path::Path| std::fs::metadata(dir).unwrap().permissions().mode();
+        let inherited = bits(built.parent().unwrap()) & 0o2000;
+        let made = bits(&built) & 0o7777;
+        let stated = "the build's directory under a umask of";
+        assert_eq!(made, mode | inherited, "{stated} {mask}");
         assert!(
             output.ends_with(copying),
             "the copy runs under the caller's umask of {mask}: {output}"

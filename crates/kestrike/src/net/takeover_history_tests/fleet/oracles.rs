@@ -18,6 +18,7 @@ use crate::oracle::Tenure;
 use crate::storage::HostShare;
 
 use super::super::cycles::Verdict;
+use super::roster::Roster;
 
 pub(crate) const TWO_OWNERS: &str = "two hosts own one attempt of a shard";
 pub(crate) const TWIN_TENURE: &str = "two hosts activated one tenure";
@@ -208,8 +209,8 @@ pub(crate) fn keeps_volume(
 pub(crate) struct Retention {
     pub(crate) shard: Shard,
     pub(crate) activations: usize,
-    /// Each tenure that reached its sweep has one entry, `None` for a skipped sweep. A sweep result counts
-    /// requested objects and exact-byte matches.
+    /// Each tenure that reached its sweep has one entry, `None` for a skipped sweep. A sweep result counts the
+    /// objects the sweep held eligible and the exact-byte matches among them.
     pub(crate) sweeps: Vec<Option<(u32, u32)>>,
     pub(crate) judged: Judged,
 }
@@ -1316,9 +1317,9 @@ fn drawn_anew(config: &super::Config) -> Result<Anew, String> {
     let undrawn = || "the root draws no rounds".to_owned();
     let mut draws = super::draws::Draws::record(config.root);
     let topology = super::topology::Topology::draw(shape, &mut draws).map_err(|_| undrawn())?;
-    let of = (&topology, shape.reconcilers);
-    let (episodes, rounds) =
-        super::cycles::draw(of, &mut draws, config.drawn).map_err(|_| undrawn())?;
+    let roster = Roster::of(config);
+    let (episodes, rounds) = super::cycles::draw((&topology, &roster), &mut draws, config.drawn)
+        .map_err(|_| undrawn())?;
     Ok((topology, episodes, rounds))
 }
 
@@ -1640,7 +1641,7 @@ enum Held {
 fn holds_from(report: &super::Report, held: Held) -> Option<u64> {
     use super::degraded::Kind;
     let degraded = &report.degraded;
-    let shape = &report.config.shape;
+    let shape = &Roster::of(&report.config);
     let ticks = ticks_in_order(degraded);
     match held {
         Held::Reserved => {
@@ -2001,9 +2002,9 @@ pub(super) fn unplanned(report: &super::Report) -> Option<Verdict> {
 /// without this rule a step that an outage forbids its zone's loop passed every judgment in a tick of that loop
 /// that names another zone.
 fn stray_tick(report: &super::Report) -> Option<Verdict> {
-    let shape = &report.config.shape;
+    let roster = Roster::of(&report.config);
     let mut ticks = report.degraded.ticks.iter();
-    let stray = ticks.find(|tick| loop_zone(shape, tick.actor) != Some(tick.zone))?;
+    let stray = ticks.find(|tick| loop_zone(&roster, tick.actor) != Some(tick.zone))?;
     let at = format!(
         "round {} actor {} zone {}",
         stray.round, stray.actor, stray.zone
@@ -2021,22 +2022,17 @@ fn stray_tick(report: &super::Report) -> Option<Verdict> {
 /// the actor of a reconciler the shape runs ([`loop_zone`]), and the rule counts those ticks: [`stray_tick`], read
 /// ahead of it on both paths of [`degraded`], fails a row under another actor.
 fn twice_ticked(report: &super::Report) -> Option<Verdict> {
-    let shape = &report.config.shape;
+    let roster = Roster::of(&report.config);
     let mut ticked = BTreeSet::new();
     let ticks = report.degraded.ticks.iter();
-    let mut ticks = ticks.filter(|tick| loop_zone(shape, tick.actor).is_some());
+    let mut ticks = ticks.filter(|tick| loop_zone(&roster, tick.actor).is_some());
     let again = ticks.find(|tick| !ticked.insert((tick.round, tick.actor)))?;
     let at = format!("round {} actor {}: logged twice", again.round, again.actor);
     Some(fail(TICKED_TWICE, at))
 }
 
-/// The zone of the reconciler whose store actor is `actor`, as the fleet starts the reconcilers of `shape`:
-/// `Shape::reconcilers` a zone, zone by zone from zone 1, under the actors that follow the members'. `None` for an
-/// actor of no reconciler of the shape.
-pub(crate) fn loop_zone(shape: &super::Shape, actor: u32) -> Option<u16> {
-    let index = actor.checked_sub(shape.members())?;
-    let zone = index.checked_div(u32::from(shape.reconcilers))?;
-    (zone < u32::from(shape.zones)).then(|| zone as u16 + 1)
+pub(crate) fn loop_zone(roster: &Roster, actor: u32) -> Option<u16> {
+    roster.zone(actor)
 }
 
 /// The first of `ticks`, given in the order they ran, that its reconciler ran less than a tick period
@@ -2120,8 +2116,8 @@ fn plane_verdict(plane: &super::degraded::Plane, report: &super::Report) -> Opti
     }
     // The outage's ticks are those of the zone's loops that the log holds inside it, a tick period apart for each
     // loop: each has one status row, and each allows one listing.
-    let shape = &report.config.shape;
-    let looped = |tick: &&super::degraded::Tick| loop_zone(shape, tick.actor) == Some(plane.zone);
+    let roster = Roster::of(&report.config);
+    let looped = |tick: &&super::degraded::Tick| loop_zone(&roster, tick.actor) == Some(plane.zone);
     let ordered = ticks_in_order(log);
     let ticking = || ordered.iter().copied().filter(looped);
     if let Some((tick, before)) = crowded(ticking(), |tick| inside(&tick)) {
@@ -2301,7 +2297,7 @@ fn scoped(report: &super::Report, tick: &super::degraded::Tick) -> bool {
             });
         placement.volume == *volume || recorded
     };
-    of_loop(&report.config.shape, tick, tick.zone)
+    of_loop(&Roster::of(&report.config), tick, tick.zone)
         && shards.eq(tick.shards.iter().copied())
         && (tick.volumes.iter()).all(|(volume, shard)| named(volume, *shard))
 }
@@ -2610,11 +2606,11 @@ pub(crate) fn named(
         let mut cells = report.shards.iter().map(|cell| &cell.placement);
         cells.find(|cell| cell.shard.get() == shard)
     };
+    let roster = Roster::of(&report.config);
     let runs = report.recon.runs.iter();
     let inside = runs.filter(|(shard, of, from, to)| {
         let row = |tick: &&super::degraded::Tick| {
-            let looped =
-                placed(*shard).is_some_and(|cell| of_loop(&report.config.shape, tick, cell.zone.0));
+            let looped = placed(*shard).is_some_and(|cell| of_loop(&roster, tick, cell.zone.0));
             let of_shard = looped && tick.actuated && tick.shards.contains(shard);
             let in_run = tick.round >= *from && to.is_none_or(|to| tick.round < to);
             of_shard && in_run && rounds.contains(&tick.round)
@@ -2631,11 +2627,11 @@ fn healed(log: &super::degraded::DegradedLog) -> bool {
     !(log.planes.is_empty() && log.windows.is_empty()) && planes && windows
 }
 
-/// Whether `tick` is a tick of a loop of `zone`: it names that zone under the actor of a reconciler `shape` runs
-/// in it ([`loop_zone`]). A tick that names the zone under a host's actor, under an actor past the shape's
-/// reconcilers or under another zone's reconciler is no tick of the zone's loops, whatever its plan holds.
-pub(crate) fn of_loop(shape: &super::Shape, tick: &super::degraded::Tick, zone: u16) -> bool {
-    tick.zone == zone && loop_zone(shape, tick.actor) == Some(zone)
+/// Whether `tick` is a tick of a loop of `zone`: it names that zone under the actor of a reconciler
+/// in it ([`loop_zone`]). A tick that names the zone under a host's actor
+/// or under another zone's reconciler is no tick of the zone's loops, whatever its plan holds.
+pub(crate) fn of_loop(roster: &Roster, tick: &super::degraded::Tick, zone: u16) -> bool {
+    tick.zone == zone && loop_zone(roster, tick.actor) == Some(zone)
 }
 
 /// Whether the loop designated a host after a loss, for one of `shards` when given, at or after round `from`, by a
@@ -2644,6 +2640,7 @@ pub(crate) fn of_loop(shape: &super::Shape, tick: &super::degraded::Tick, zone: 
 /// row's host standby after a version that names another host or none.
 fn designated(report: &super::Report, shards: Option<&BTreeSet<u32>>, from: u64) -> bool {
     use super::degraded::Kind;
+    let roster = Roster::of(&report.config);
     let planned = |shard: u32, round: u64| {
         let step = (Kind::Designate, shard);
         let mut placed = report.shards.iter().map(|of| &of.placement);
@@ -2651,7 +2648,7 @@ fn designated(report: &super::Report, shards: Option<&BTreeSet<u32>>, from: u64)
         let mut ticks = report.degraded.ticks.iter();
         placed.is_some_and(|placement| {
             ticks.any(|tick| {
-                let of_zone = of_loop(&report.config.shape, tick, placement.zone.0);
+                let of_zone = of_loop(&roster, tick, placement.zone.0);
                 of_zone && tick.round == round && tick.steps.contains(&step)
             })
         })
@@ -2766,11 +2763,11 @@ pub(crate) fn plane_witnesses(report: &super::Report) -> Vec<(bool, &'static str
     use crate::failover::zone_loop::status::Blocker;
     let planes = &report.degraded.planes;
     // A tick of the zone's loop that the log holds inside the outage.
+    let roster = Roster::of(&report.config);
     let ticked = planes.iter().all(|plane| {
         let outage = plane.fired..plane.healed.unwrap_or(report.degraded.end);
         let mut ticks = report.degraded.ticks.iter();
-        let shape = &report.config.shape;
-        ticks.any(|tick| of_loop(shape, tick, plane.zone) && outage.contains(&tick.round))
+        ticks.any(|tick| of_loop(&roster, tick, plane.zone) && outage.contains(&tick.round))
     });
     // A takeover inside the outage moves a shard of the zone to another owner between the outage's two readings,
     // and the shard's record history holds that owner after the one it had at the firing.
@@ -2937,9 +2934,9 @@ pub(crate) fn enroll_outage_witnesses(report: &super::Report) -> Vec<(bool, &'st
     let zone = stuck.zone.0;
     // The ticks in the order they ran, so the release's tick is later than the detach's by round.
     let ordered = ticks_in_order(log);
+    let roster = Roster::of(&report.config);
     let plans = |kind: Kind| {
-        let shape = &report.config.shape;
-        let mut ticks = (ordered.iter()).filter(|tick| of_loop(shape, tick, zone));
+        let mut ticks = (ordered.iter()).filter(|tick| of_loop(&roster, tick, zone));
         let tick = ticks.find(|tick| tick.steps.contains(&(kind, shard)))?;
         Some(tick.round)
     };

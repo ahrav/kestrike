@@ -52,10 +52,32 @@ impl std::fmt::Display for IdentityPart {
 }
 
 pub(crate) fn attaches_binding(binding: &NvmeBinding) -> bool {
-    crate::storage::device::attaches_kind(binding.kind, binding.pci)
-        && recorded_identity(binding).is_ok()
-        && recorded_namespace(binding).is_ok()
-        && recorded_geometry(binding)
+    unattached(binding).is_none()
+}
+
+/// A rule of [`attaches_binding`] that a recorded binding breaks.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Unattached {
+    Kind,
+    Identity,
+    Namespace,
+    Geometry,
+}
+
+/// If `binding` breaks multiple rules, [`unattached`] reports the first in this order: `Kind`, `Identity`,
+/// `Namespace`, `Geometry`.
+pub(crate) fn unattached(binding: &NvmeBinding) -> Option<Unattached> {
+    if !crate::storage::device::attaches_kind(binding.kind, binding.pci) {
+        Some(Unattached::Kind)
+    } else if recorded_identity(binding).is_err() {
+        Some(Unattached::Identity)
+    } else if recorded_namespace(binding).is_err() {
+        Some(Unattached::Namespace)
+    } else if !recorded_geometry(binding) {
+        Some(Unattached::Geometry)
+    } else {
+        None
+    }
 }
 
 /// The NVMe broadcast namespace ID addresses all namespaces.
@@ -81,7 +103,7 @@ fn individual(nsid: u32) -> bool {
 pub(crate) fn recorded_geometry(binding: &NvmeBinding) -> bool {
     let unit = IO_UNIT as u32;
     binding.sector_size >= SMALLEST_SECTOR
-        && unit.is_multiple_of(binding.sector_size)
+        && super::limits::divides_unit(binding.sector_size)
         && binding.capacity >= u64::from(unit)
         && binding
             .capacity

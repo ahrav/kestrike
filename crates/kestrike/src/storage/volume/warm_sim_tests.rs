@@ -746,8 +746,41 @@ pub(crate) fn sealed_suffix_block(
     blocks[0].to_vec()
 }
 
+/// Feeds `bytes`, one unit, to `assembler` as delta block `lsn` of `session`. The result says whether the block ends
+/// at a record's end; the records the block completes join `records`.
+///
+/// # Errors
+///
+/// The step that refused the block, with its hole: the block's decode, its continuation of the assembler's records,
+/// or the assembly of one of its parts.
+fn block_fed(
+    assembler: &mut super::super::super::recovery::delta::Assembler,
+    records: &mut Vec<super::super::super::recovery::delta::Record>,
+    bytes: &[u8],
+    (session, lsn): (u64, u64),
+) -> Result<bool, String> {
+    use super::super::super::recovery::delta::{Block, decode};
+    let expected = Block {
+        shard: shard(),
+        session,
+        lsn,
+    };
+    let parts = decode(Crc32c::detect(), expected, session, bytes, Vec::new())
+        .map_err(|hole| format!("a written block decodes: {hole:?}"))?;
+    let closed = (parts.last()).is_some_and(|(head, _)| head.index + 1 == head.count);
+    assembler
+        .admit(&parts)
+        .map_err(|hole| format!("the block continues the assembler's records: {hole:?}"))?;
+    for part in parts {
+        let fed = super::super::super::recovery::delta_tests::fed(assembler, part)
+            .map_err(|hole| format!("a part assembles: {hole:?}"))?;
+        records.extend(fed);
+    }
+    Ok(closed)
+}
+
 /// `unit` is a prefix-unit index into `media`. The result says whether the block ends at a record's end; the records
-/// the block completes join `records`.
+/// the block completes join `records`. A block [`block_fed`] refuses panics with the refusing step.
 fn block_into(
     assembler: &mut super::super::super::recovery::delta::Assembler,
     records: &mut Vec<super::super::super::recovery::delta::Record>,
@@ -755,23 +788,21 @@ fn block_into(
     unit: usize,
     (session, lsn): (u64, u64),
 ) -> bool {
-    use super::super::super::recovery::delta::{Block, decode};
     let bytes = &media[unit * IO_UNIT..(unit + 1) * IO_UNIT];
-    let expected = Block {
-        shard: shard(),
-        session,
-        lsn,
-    };
-    let parts = decode(Crc32c::detect(), expected, session, bytes, Vec::new())
-        .expect("a written block decodes");
-    let closed = (parts.last()).is_some_and(|(head, _)| head.index + 1 == head.count);
-    assembler
-        .admit(&parts)
-        .expect("the block continues the assembler's records");
-    records.extend(parts.into_iter().filter_map(|part| {
-        super::super::super::recovery::delta_tests::fed(assembler, part).expect("a part assembles")
-    }));
-    closed
+    block_fed(assembler, records, bytes, (session, lsn))
+        .unwrap_or_else(|refused| panic!("{refused}"))
+}
+
+/// The records that `block`, the bytes of one unit, holds whole as delta block `lsn` of `session`: `None` when the
+/// bytes do not decode as that block, or the block opens or ends inside a record.
+pub(crate) fn whole_block_records(
+    block: &[u8],
+    session: u64,
+    lsn: u64,
+) -> Option<Vec<SuffixRecord>> {
+    let (mut assembler, mut records) = Default::default();
+    let closed = block_fed(&mut assembler, &mut records, block, (session, lsn)).ok()?;
+    closed.then_some(records)
 }
 
 /// `block_records_at` panics if decoding fails or the block starts or ends inside a record.
@@ -1052,6 +1083,20 @@ pub(crate) type Successor<'s, 'a> = Volume<'s, 'a, TestPlatform, Reserving>;
 pub(super) fn takeover<R>(
     records: &Shared,
     store: &Media,
+    successor: (
+        crate::failover::records::Host,
+        &mut Card,
+        &restart_tests::Stored,
+    ),
+    body: impl for<'s> FnOnce(&'s Storage<TestPlatform>, &mut Successor<'s, '_>, &SimControl) -> R,
+) -> R {
+    takeover_with(1, records, store, successor, body)
+}
+
+pub(crate) fn takeover_with<R>(
+    commands: u32,
+    records: &Shared,
+    store: &Media,
     (host, card, local): (
         crate::failover::records::Host,
         &mut Card,
@@ -1070,8 +1115,16 @@ pub(super) fn takeover<R>(
     let (authority, fencing) =
         crate::storage::ServingAuthority::restarted(bounds, Box::new(ZeroClock), taken);
     assert!(fencing.coverage().is_some(), "every page is fenced");
-    let storage = storage(1);
-    let buffers = super::super::gate_fixture::arena_with(4, 9);
+    let storage = storage_shaped(commands, None, None, (65, [32, 32]), |config| {
+        config.volume.read_commands -= commands - 1;
+    });
+    let buffers = crate::storage::volume_fixture::pools_maintained(
+        TestPlatform::heap(4096),
+        (4, crate::storage::volume_fixture::BUFFER),
+        (9, crate::storage::volume_fixture::BUFFER),
+        (commands, 4096),
+        2,
+    );
     let (mut volume, control, _) = attach_successor(&storage, &buffers, store, authority, own);
     PARK.with(|park| park.set(true));
     let result = body(&storage, &mut volume, &control);

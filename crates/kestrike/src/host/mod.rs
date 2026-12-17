@@ -25,8 +25,12 @@
 //!
 //! Invariants:
 //!
-//! - HOST-GATE: every entry point that drives a device or a store write for an owner process takes a [`HostGate`],
-//!   and only test builds construct one, so no production path reaches the composition.
+//! - HOST-GATE: every entry point that drives a device or a store write for an owner process takes a [`HostGate`].
+//!   Test builds construct one, and so does a build under the lab cfg from a qualification, which names the
+//!   instance and the volume of an assignment that verified under the key its caller passed ([`gate`]). The gate
+//!   binds no host and no volume: that the key is the host's own and the names are the running host's is the
+//!   caller's to show. No manifest, Cargo configuration, workflow or unit file sets that cfg, so no
+//!   production path reaches the composition.
 //! - ROLE-LICENSES-NOTHING (`NoEpochReuse`, `RecordsBeforeDevice`): the role read issues at most two store reads and
 //!   no store write, and touches no device; its shard read may persist a raised watermark to the client's local log.
 //!   Each sequence rereads its own records at its step 1 and mints its session only from its own acknowledged write,
@@ -63,13 +67,17 @@ pub mod recover;
 pub mod renewal;
 pub mod serve;
 pub mod supervise;
-#[cfg(test)]
+#[cfg(kani)]
+mod supervise_kani;
+#[cfg(any(test, kani))]
 mod supervise_rules;
 
 pub use agent::Agent;
 pub use duties::Duties;
 pub use exit::{Exit, Refusal, Rerun};
 pub use gate::HostGate;
+#[cfg(kestrike_lab)]
+pub use gate::LabQualification;
 pub use inputs::Inputs;
 pub use lane::{Done, Job, Lane};
 pub use link::{Inbound, Incarnation, Link, Status};
