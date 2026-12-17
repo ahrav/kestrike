@@ -41,10 +41,9 @@
 //! `slots`, the request slots of the cell's client, which admits a GET only into a free slot
 //! and frees the slot behind the GET's end.
 //!
-//! The rules on a samples file's stamps that hold a line to its loop are witnesses: each names
-//! a turn or a pass that the file's own stamps show and holds one line to it. They do not
-//! decide whether a run could have written the file, and a file that passes them is read as
-//! its stamps state.
+//! The checks on a samples file's stamps are conditions that every file of a run meets. They
+//! are not a replay of the run: they do not decide whether one run could have written the
+//! whole file, and a file that passes them is read as its stamps state.
 //!
 //! Line 1 reaches [`read`] behind the command's reading of it, which picks the file's form
 //! with `measure::reader` and refuses, as no JSON object, a first line that opens with a byte
