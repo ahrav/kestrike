@@ -17,7 +17,11 @@
 //! A latency is a sample's end less its intended send, a quantile the nearest rank
 //! `ceil(q * n)` of `measure::bounds` with the two ranks of its 95 percent interval as `low` and
 //! `high`, and a line the text `measure::judge` writes, with the run's members as its last
-//! member where the run names any. With `--targets` a line is printed only for a row the
+//! member where the run names any. A latency line's value is the sample quantile of the one
+//! run, and its `low` and `high` are binomial rank bounds within that run: their nominal
+//! coverage assumes a binomial count of the run's samples at or below the quantile, as
+//! independent draws from one continuous distribution give, and they do not predict the
+//! quantile of the next run. With `--targets` a line is printed only for a row the
 //! targets file holds, and each row left out gives a note. A refused input prints no line.
 //! With `--record FILE` the command creates one JSON object of the run's counts at `FILE`, which
 //! no line reads, and refuses an entry that stands there; `record` states its members.
