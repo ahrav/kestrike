@@ -234,7 +234,7 @@ pub struct Unbegun<'a, D: Disk> {
 /// A role read that fails ends [`Rerun::Records`], and one that unwinds ends [`Rerun::Unwound`], each with
 /// no device touched. So does an unwind of the caller's own code ahead of the sequence: the reading of `now_us`
 /// that dates the start, ahead of the `Starting` status, and behind that status a reading of the wait for the
-/// take, the lookup of `instance`, which a restart role alone asks, and the vetting step.
+/// take, the lookup of `instance`, which a restart role alone asks, behind its reach check, and the vetting step.
 ///
 /// `vet` is the caller's vetting step. For a restart or fresh role whose record passed the reach check it is
 /// called once, with the store client the sequence then reads and writes through and with the role, the volume
@@ -309,18 +309,10 @@ where
         Ok(Err(_)) => return ended(Exit::Rerun(Rerun::Records)),
         Err(_) => return unwound(),
     };
-    // The peers are the restart sequence's: no other role's recovery reads them, so no other role asks the
-    // caller's lookup, and a lookup that unwinds ends a restart role alone. A volume read that returned another
-    // volume's record is refused for every role.
-    let peers = match role {
-        _ if volume.volume != holder.volume => return ended(Exit::Fault(MISREAD.to_owned())),
-        Role::Restart => match contain(|| inputs::peers(&holder, &volume, instance)) {
-            Ok(Some(peers)) => peers,
-            Ok(None) => return ended(Exit::Fault(MISREAD.to_owned())),
-            Err(_) => return unwound(),
-        },
-        Role::Fresh | Role::Retired | Role::Standby { .. } | Role::Unnamed => Vec::new(),
-    };
+    // A volume read that returned another volume's record is refused for every role.
+    if volume.volume != holder.volume {
+        return ended(Exit::Fault(MISREAD.to_owned()));
+    }
     // The fencer below is the reserving one. A record of another reach selects a sequence of single reach, whose
     // fresh arm persists its local record and writes the volume's records ahead of the statement check that
     // would refuse this fencer, so such a record is refused here, ahead of every write and of the connect.
@@ -336,6 +328,17 @@ where
             unpublished: None,
         }));
     }
+    // The peers are the restart sequence's: no other role's recovery reads them, and a restart role the reach
+    // check refused runs no sequence. So only a restart role behind that check asks the caller's lookup, and a
+    // lookup that unwinds ends that role alone.
+    let peers = match role {
+        Role::Restart => match contain(|| inputs::peers(&holder, &volume, instance)) {
+            Ok(Some(peers)) => peers,
+            Ok(None) => return ended(Exit::Fault(MISREAD.to_owned())),
+            Err(_) => return unwound(),
+        },
+        Role::Fresh | Role::Retired | Role::Standby { .. } | Role::Unnamed => Vec::new(),
+    };
     // The caller's vetting step stands behind the role read and the reach check and ahead of the sequence: it
     // reads through the client the sequence holds from here on, so a refusal is ahead of every write and of
     // the connect, and an unwind of it ends as an unwind of the lookup does.

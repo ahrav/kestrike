@@ -3570,6 +3570,16 @@ fn started<R: HoldSource + HoldRecords>(
     local: &mut R,
     refused: SpdkAttachError,
 ) -> Unstarted {
+    started_under(store, local, refused, false)
+}
+
+/// [`started`] under a lookup of a host's instance that unwinds where `lookup_unwinds` says so.
+fn started_under<R: HoldSource + HoldRecords>(
+    store: impl crate::storage::store::Store,
+    local: &mut R,
+    refused: SpdkAttachError,
+    lookup_unwinds: bool,
+) -> Unstarted {
     use crate::storage::device::connect::Connected;
     let (arena, steps) = (arena_with(16, 9), Ticking::default());
     let mut plane = fresh_tests::plane();
@@ -3582,7 +3592,12 @@ fn started<R: HoldSource + HoldRecords>(
         tries: NonZeroU32::MIN,
         taken_us: 0,
     };
-    let unbound = |_| None;
+    let unbound = |_| {
+        if lookup_unwinds {
+            std::panic::resume_unwind(Box::new("the lookup unwound"));
+        }
+        None
+    };
     let (reads, connects) = (Cell::new(0_u32), Cell::new(0_u32));
     let connect = || -> Connected<Reserving> {
         connects.set(connects.get() + 1);
@@ -3683,16 +3698,22 @@ enum Ahead {
 /// Gives the volume record of `world` the attach of another host, which binds no instance, by a raw
 /// exact-version write: a role read's record then names a host the caller's lookup is asked for.
 fn another_host_attaches(world: &World) {
+    attached_by_another(&world.store);
+}
+
+/// Records an attach of another host in the volume record `store` holds, so a role that reads its peers has a
+/// host to ask the caller's lookup about.
+fn attached_by_another(store: &Shared) {
     use crate::failover::records::{ERA, EventKind, Record};
     let key = Key::Volume(inputs().holder().volume);
-    let item = world.store.0.borrow().current(&key).cloned().unwrap();
+    let item = store.0.borrow().current(&key).cloned().unwrap();
     let mut record = VolumeRecord::decode(&item.value).unwrap();
     record.push(EventKind::Attach, c_host(), ERA).unwrap();
     let write = Write::Exact {
         expect: item.version,
         value: record.encode(),
     };
-    let committed = Store::write(&mut world.store.clone(), &key, &write);
+    let committed = Store::write(&mut store.clone(), &key, &write);
     assert!(matches!(committed, Outcome::Committed(_)));
 }
 
@@ -3801,8 +3822,8 @@ fn a_clock_reading_or_an_instance_lookup_that_unwinds_ahead_of_the_sequence_ends
 }
 
 /// The peers are the restart sequence's, so no other role asks the caller's lookup. Over a volume record that
-/// holds another host's attach, which a lookup would be asked for, a fresh role, a retired one and one that
-/// waits each end with a lookup that unwinds as they end with one that answers.
+/// holds another host's attach, which a lookup would be asked for, a fresh role, a retired one, a standby and
+/// an unnamed one each end with a lookup that unwinds as they end with one that answers.
 #[test]
 fn a_role_whose_recovery_reads_no_peers_asks_no_lookup_of_an_instance() {
     let world = |role: &str| {
@@ -3811,17 +3832,25 @@ fn a_role_whose_recovery_reads_no_peers_asks_no_lookup_of_an_instance() {
             "retired" => World::retired(),
             _ => World::warm(false),
         };
-        if role == "unnamed" {
-            rewrite(&world.store, |record| ShardRecord {
+        let own = inputs().holder().host;
+        match role {
+            "unnamed" => rewrite(&world.store, |record| ShardRecord {
                 owner: c_host(),
                 standby: None,
                 ..record
-            });
+            }),
+            "standby" => rewrite(&world.store, |record| ShardRecord {
+                owner: c_host(),
+                standby: Some(own),
+                ..record
+            }),
+            _ => {}
         }
         another_host_attaches(&world);
         world
     };
-    for role in ["fresh", "retired", "unnamed"] {
+    let mut differing = Vec::new();
+    for role in ["fresh", "retired", "standby", "unnamed"] {
         let [answers, unwinds] = [false, true].map(|lookup_unwinds| {
             let (world, link) = (world(role), Link::default());
             let drive = Drive {
@@ -3838,10 +3867,17 @@ fn a_role_whose_recovery_reads_no_peers_asks_no_lookup_of_an_instance() {
                 answers.0.as_ref().map(|ending| &ending.0),
                 Some(&Exit::Retired)
             ),
+            "standby" => assert!(
+                matches!(answers.1, Some(Role::Standby { .. })),
+                "{answers:?}"
+            ),
             _ => assert_eq!(answers.1, Some(Role::Unnamed)),
         }
-        assert_eq!(unwinds, answers, "{role}");
+        if unwinds != answers {
+            differing.push((role, unwinds, answers));
+        }
     }
+    assert!(differing.is_empty(), "{differing:?}");
 }
 
 /// Through the driver, an unwind of the caller's code ahead of the sequence is a refused open: the caller is
@@ -4123,7 +4159,9 @@ fn the_statuses_of_a_run_carry_the_exit_label_its_starter_gave_it() {
 /// A restart role over a record of another reach than `Shared` is refused ahead of its sequence: the reserving
 /// fencer serves no single reach, and the sequence of single reach would write ahead of the check that refuses
 /// it. The incarnation ends with a refusal that parks, the record's reach as its cause, no store write and no
-/// connect.
+/// connect. The refusal stands ahead of the lookup of the peers, which a refused role does not ask: under a
+/// lookup that unwinds, over volume records that hold another host's attach to ask it about, each record ends
+/// in the same refusal.
 #[test]
 fn a_record_of_another_reach_is_refused_ahead_of_its_sequence_with_no_write_and_no_connect() {
     use crate::failover::single_reach::SingleReachCheck;
@@ -4132,33 +4170,39 @@ fn a_record_of_another_reach_is_refused_ahead_of_its_sequence_with_no_write_and_
     };
     let restarting = single(restart::tests::shard_record(3), instance());
     let fresh = single(fresh_tests::shard_record(0), Reach::Attached);
-    let holding = Locals::holding(crate::failover::assignment_tests::record(), false);
-    for (record, store, mut local) in [
-        (restarting, restart_store(restarting), holding),
-        (fresh, fresh_store(fresh), Locals::default()),
-    ] {
-        let recorder = Recorder::new(&store);
-        let start = started(recorder.clone(), &mut local, SpdkAttachError::Connect);
-        let reach = record.reach;
-        assert_eq!(
-            (local.persists, local.markers, local.stands()),
-            (0, 0, false),
-            "{reach:?}: the local record and the hold stay unwritten"
-        );
-        let check = SingleReachCheck::Reach(reach);
-        assert_eq!(
-            start.exit,
-            Exit::Refused(Refusal::SingleReach(check.clone())),
-            "{reach:?}"
-        );
-        assert!(start.exit.parks());
-        assert_eq!(start.cause, Cause::Open(OpenReason::SingleReach(check)));
-        assert_eq!((start.connects, start.unconnected), (0, true), "{reach:?}");
-        let requests = recorder.take();
-        let reads = requests
-            .iter()
-            .all(|request| matches!(request, Request::Read(_)));
-        assert!(reads && !requests.is_empty(), "{reach:?}: {requests:?}");
+    for lookup_unwinds in [false, true] {
+        let holding = Locals::holding(crate::failover::assignment_tests::record(), false);
+        for (record, store, mut local) in [
+            (restarting, restart_store(restarting), holding),
+            (fresh, fresh_store(fresh), Locals::default()),
+        ] {
+            let recorder = Recorder::new(&store);
+            if lookup_unwinds {
+                attached_by_another(&store);
+            }
+            let refused = SpdkAttachError::Connect;
+            let start = started_under(recorder.clone(), &mut local, refused, lookup_unwinds);
+            let reach = (record.reach, lookup_unwinds);
+            assert_eq!(
+                (local.persists, local.markers, local.stands()),
+                (0, 0, false),
+                "{reach:?}: the local record and the hold stay unwritten"
+            );
+            let check = SingleReachCheck::Reach(record.reach);
+            assert_eq!(
+                start.exit,
+                Exit::Refused(Refusal::SingleReach(check.clone())),
+                "{reach:?}"
+            );
+            assert!(start.exit.parks());
+            assert_eq!(start.cause, Cause::Open(OpenReason::SingleReach(check)));
+            assert_eq!((start.connects, start.unconnected), (0, true), "{reach:?}");
+            let requests = recorder.take();
+            let reads = requests
+                .iter()
+                .all(|request| matches!(request, Request::Read(_)));
+            assert!(reads && !requests.is_empty(), "{reach:?}: {requests:?}");
+        }
     }
 }
 
