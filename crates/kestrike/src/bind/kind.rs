@@ -44,7 +44,7 @@ impl fmt::Debug for DeviceKind {
 
 /// The width of the NVMe Identify serial field, the longest serial an
 /// operator may state.
-const SERIAL_MAX: usize = 20;
+pub(crate) const SERIAL_MAX: usize = 20;
 
 /// `is_serial` rejects `=` because the mappings file uses it as the
 /// key-value separator.

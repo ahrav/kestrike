@@ -6,9 +6,11 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fs::{self, DirBuilder};
 use std::os::unix::fs::{DirBuilderExt, MetadataExt, PermissionsExt};
 use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
 
 use super::*;
-use crate::bind::fixture::Live;
+use crate::bind::configfs_pin_tests::in_a_copy_by;
+use crate::bind::fixture::{Live, run_body};
 use crate::failover::records::Record;
 use crate::storage::store::Tracked;
 
@@ -2043,6 +2045,61 @@ fn a_draw_over_a_damaged_record_panics_with_its_records_refusal_whatever_standar
     });
 }
 
+#[test]
+fn the_soak_store_refuses_a_binding_that_breaks_several_rules_by_the_first_of_kind_volume_id_identity_namespace_geometry()
+ {
+    let sample = crate::bind::mappings_tests::sample(None).nvme.unwrap();
+    let rows = [
+        (
+            NvmeBinding {
+                pci: (0x1d0f, 0xcd01),
+                volume: "not-a-volume".into(),
+                ..sample.clone()
+            },
+            "the mappings record kind ebs, which the driver does not attach",
+        ),
+        (
+            NvmeBinding {
+                volume: "not-a-volume".into(),
+                serial: "vol0fedcba9876543210".into(),
+                ..sample.clone()
+            },
+            "soak store: the mappings' volume ID",
+        ),
+        (
+            NvmeBinding {
+                serial: "vol0fedcba9876543210".into(),
+                nsid: 0,
+                ..sample.clone()
+            },
+            "the mappings record kind ebs with serial \"vol0fedcba9876543210\", whose identity row the driver refuses for volume vol-0123456789abcdef0",
+        ),
+        (
+            NvmeBinding {
+                nsid: 0,
+                sector_size: 0,
+                ..sample.clone()
+            },
+            "the mappings record namespace ID 0x0, which names no single namespace",
+        ),
+        (
+            NvmeBinding {
+                sector_size: 0,
+                ..sample.clone()
+            },
+            "the mappings record sector size 0 and capacity 68719476736, which no attach accepts",
+        ),
+    ];
+    for (binding, text) in rows {
+        assert_eq!(
+            attachable(&binding).map(|_| ()),
+            Err(text.to_owned()),
+            "{binding:?}"
+        );
+    }
+    assert!(attachable(&sample).is_ok(), "control: the sample attaches");
+}
+
 const NO_LOCK: i32 = 20;
 const SAME_MOUNT_REFUSED: i32 = 21;
 const NO_STORE_DIRECTORY: i32 = 22;
@@ -2053,6 +2110,13 @@ const ONE_MOUNT: i32 = 26;
 const SECOND_MOUNT_REFUSED: i32 = 27;
 const STORE_ON_THE_PATHS_MOUNT: i32 = 28;
 const SPLIT_VIEW_ADMITTED: i32 = 29;
+const STORE_STANDS: i32 = 30;
+const NOT_THE_STORE_ON_ANOTHER_MOUNT: i32 = 31;
+
+const MOUNT_DEADLINE: Duration = Duration::from_secs(60);
+/// Both forked copies of the mount case share one cutoff: `MOUNT_DEADLINE - MOUNT_STOP` from the start of the
+/// child's body.
+const MOUNT_STOP: Duration = Duration::from_secs(10);
 
 /// The forked process uses `root` as its filesystem root.
 fn locked_under(root: &Path) -> Result<OwnerLock, i32> {
@@ -2097,21 +2161,26 @@ fn stores_behind_a_bind_of_the_state_directory_over_itself(root: &Path) -> Resul
     use crate::bind::configfs_pin_tests::mount_code;
     let lock = locked_under(root)?;
     let state = Path::new("/state");
+    let store = state.join(STORE_DIR);
+    match fs::symlink_metadata(&store) {
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+        _ => return Err(STORE_STANDS),
+    }
     mount_code(state, state, c"", libc::MS_BIND)?;
     let named = HeldDir::open(state).unwrap();
     if lock.directory().shares_mount(&named.0).unwrap() {
         return Err(ONE_MOUNT);
     }
-    let (store, _) = store_dir(&lock).map_err(|_| SECOND_MOUNT_REFUSED)?;
-    if !lock.directory().shares_mount(&store.0).unwrap() {
+    let (held, _) = store_dir(&lock).map_err(|_| SECOND_MOUNT_REFUSED)?;
+    if !lock.directory().shares_mount(&held.0).unwrap() {
         return Err(STORE_ON_THE_PATHS_MOUNT);
     }
-    mount_code(
-        Path::new("/beside"),
-        &state.join(STORE_DIR),
-        c"",
-        libc::MS_BIND,
-    )?;
+    mount_code(&store, &store, c"", libc::MS_BIND)?;
+    let seen = HeldDir::open(&store).unwrap();
+    let [above, seen, held] = [&named, &seen, &held].map(|dir| Place::of(&dir.0).unwrap());
+    if seen.mount == above.mount || (seen.dev, seen.ino) != (held.dev, held.ino) {
+        return Err(NOT_THE_STORE_ON_ANOTHER_MOUNT);
+    }
     refused_on_another_mount(&lock, SPLIT_VIEW_ADMITTED)
 }
 
@@ -2140,58 +2209,80 @@ fn skipped(copy: &str, code: i32) -> bool {
             "the returned store stands on another mount than the lock's descriptor"
         }
         SPLIT_VIEW_ADMITTED => {
-            "a directory bound at the store's path in the state path's view alone is admitted"
+            "a bind of the store directory over itself at its path in the state path's view alone is admitted"
+        }
+        STORE_STANDS => {
+            "premise: a lookup ahead of the copy's first call finds no entry at the store's path"
+        }
+        NOT_THE_STORE_ON_ANOTHER_MOUNT => {
+            "premise: behind a bind of the store directory over itself, the state path leads to the held store \
+             directory on another mount than the state path's"
         }
         _ => panic!("{copy} exited {code}"),
     };
     panic!("{copy}: {failed}");
 }
 
+/// Each forked copy of the mount case gets a fresh root.
+fn mount_root(name: &str) -> PathBuf {
+    let root = state(name);
+    fs::set_permissions(&root, fs::Permissions::from_mode(0o755)).unwrap();
+    for (name, mode) in [("state", 0o700), ("beside", 0o700), ("proc", 0o755)] {
+        DirBuilder::new()
+            .mode(mode)
+            .create(root.join(name))
+            .unwrap();
+    }
+    root
+}
+
+fn remove_mount_root(root: &Path) {
+    fs::remove_dir(root.join("proc")).unwrap();
+    fs::remove_dir(root.join("beside")).unwrap();
+    remove(&root.join("state"));
+    fs::remove_dir(root).unwrap();
+}
+
 /// A dedicated child isolates the fork from the test runner.
 #[test]
 fn a_store_directory_on_another_mount_than_the_state_directory_is_refused() {
-    use crate::bind::configfs_pin_tests::in_a_copy;
-    let id = "soak::store::tests::a_store_directory_on_another_mount_than_the_state_directory_is_refused";
-    crate::exact_child::run(id, std::time::Duration::from_secs(60), || {
-        let root = state("mounts");
-        fs::set_permissions(&root, fs::Permissions::from_mode(0o755)).unwrap();
-        for (name, mode) in [("state", 0o700), ("beside", 0o700), ("proc", 0o755)] {
-            DirBuilder::new()
-                .mode(mode)
-                .create(root.join(name))
-                .unwrap();
-        }
-        let code = |outcome: Result<(), i32>| outcome.err().unwrap_or(0);
-        let other = in_a_copy(|| code(stores_on_other_mounts(&root)));
-        let made = fs::symlink_metadata(root.join("state").join(STORE_DIR))
-            .map(|meta| meta.is_dir())
-            .map_err(|error| error.kind());
-        let behind = in_a_copy(|| {
-            code(stores_behind_a_bind_of_the_state_directory_over_itself(
-                &root,
-            ))
-        });
-        fs::remove_dir(root.join("proc")).unwrap();
-        fs::remove_dir(root.join("beside")).unwrap();
-        remove(&root.join("state"));
-        fs::remove_dir(&root).unwrap();
-        let skips = [
-            skipped("the copy with mounts at the store's path", other),
-            skipped("the copy behind a bind of the state directory", behind),
-        ];
-        if other == 0 {
-            assert_eq!(
-                made,
-                Ok(true),
-                "the store directory the same-mount call made stands in the state directory"
-            );
-        }
-        if skips.contains(&true) {
-            crate::bind::fixture::not_run(
-                "this host refuses a mount in a user and mount namespace",
-            );
-        }
-    });
+    run_body(
+        "soak::store::tests::a_store_directory_on_another_mount_than_the_state_directory_is_refused",
+        MOUNT_DEADLINE,
+        || {
+            let until = Instant::now() + (MOUNT_DEADLINE - MOUNT_STOP);
+            let code = |outcome: Result<(), i32>| outcome.err().unwrap_or(0);
+            let mounts = mount_root("mounts");
+            let other = in_a_copy_by(until, || code(stores_on_other_mounts(&mounts)));
+            let made = fs::symlink_metadata(mounts.join("state").join(STORE_DIR))
+                .map(|meta| meta.is_dir())
+                .map_err(|error| error.kind());
+            remove_mount_root(&mounts);
+            let split = mount_root("split-view");
+            let behind = in_a_copy_by(until, || {
+                code(stores_behind_a_bind_of_the_state_directory_over_itself(
+                    &split,
+                ))
+            });
+            remove_mount_root(&split);
+            let skips = [
+                skipped("the copy with mounts at the store's path", other),
+                skipped("the copy behind a bind of the state directory", behind),
+            ];
+            if other == 0 {
+                assert_eq!(
+                    made,
+                    Ok(true),
+                    "the store directory the same-mount call made stands in the state directory"
+                );
+            }
+            if skips.contains(&true) {
+                crate::bind::fixture::not_run(
+                    "this host refuses a mount in a user and mount namespace",
+                );
+            }
+        },
+    );
 }
 
 #[test]

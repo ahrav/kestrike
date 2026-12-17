@@ -308,15 +308,16 @@ fn tool(scratch: &Path, path: &str, args: &[&str]) -> Command {
     command
 }
 
-/// `limited` starts `command` under an address space limit of `space` bytes.
-pub(super) fn limited(mut command: Command, space: u64) -> Child {
+/// `under` registers the forked child's `setrlimit64` call for `RLIMIT_AS`, with both limits in
+/// bytes.
+pub(super) fn under(command: &mut Command, soft: u64, hard: u64) {
     // SAFETY: between fork and `execve`, the closure calls the async-signal-safe `setrlimit64` with
     // a stack-local `rlimit64`; on failure, it returns `io::Error::last_os_error()`.
     unsafe {
         command.pre_exec(move || {
             let limit = libc::rlimit64 {
-                rlim_cur: space,
-                rlim_max: space,
+                rlim_cur: soft,
+                rlim_max: hard,
             };
             if libc::setrlimit64(libc::RLIMIT_AS, &limit) != 0 {
                 return Err(io::Error::last_os_error());
@@ -324,6 +325,11 @@ pub(super) fn limited(mut command: Command, space: u64) -> Child {
             Ok(())
         });
     }
+}
+
+/// `limited` starts `command` under an address space limit of `space` bytes.
+pub(super) fn limited(mut command: Command, space: u64) -> Child {
+    under(&mut command, space, space);
     command.spawn().expect("the tool starts")
 }
 

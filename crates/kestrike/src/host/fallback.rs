@@ -71,7 +71,8 @@ pub fn decide(account: &Account) -> Verdict {
     }
 }
 
-/// Only code in this module or its descendants can assign directly to the `verdict` field:
+/// `Decided::verdict` returns the verdict to every holder. Only code in this module or its descendants can assign
+/// directly to the `verdict` field:
 ///
 /// ```compile_fail,E0616
 /// use kestrike::host::fallback::{Decided, Verdict};
@@ -130,7 +131,10 @@ pub fn identity(record: &ShardRecord, format: Option<FormatId>) -> bool {
 /// [`Client::drop_checkpoint`] call conditioned on that read's version. That call requires an owner in custody,
 /// [`Exit::Held`] at the owner's tenure, and a stored read that names a checkpoint under the owner's shard, active
 /// volume and `(g, owner, E)`; every other input, and an `unbrought` with no verdict, returns [`Fallback::Kept`]. A
-/// committed drop records the load's refusal and cause in `recovery` with [`RecoveryStatus::fell_back`].
+/// drop whose `Client::drop_checkpoint` call returns `Ok` or `Err(StoreError::Log)` records the refusal, the cause
+/// and the owner's tenure in `recovery` with [`RecoveryStatus::fell_back`] when the owner reports a refused load and
+/// its cause. Both results follow a clear that the store acknowledged and the client adopted in memory, and
+/// `Err(StoreError::Log)` reports that the client's log write failed after that adoption.
 pub fn fall_back<'a, P, D, T, S, L>(
     gate: &HostGate,
     unbrought: &mut Unbrought<'_, 'a, '_, P, D, T>,

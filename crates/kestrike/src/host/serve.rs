@@ -8,6 +8,9 @@
 //!   fencing covers every FILL and INVALIDATE the tenure admits.
 //! - ONE-ATTACH: an incarnation attaches its volume once and reaches `Live` only through the bootstrap of that
 //!   attach.
+//! - SHAPE-BEFORE-ATTACH: [`bring_up`] calls `HostGate::admit` on the storage, the arena, the driver and the table
+//!   depth before [`Volume::attach`]. A refusal yields [`Exit::Fault`] and returns the driver in
+//!   [`Custody::Driver`].
 //! - CUSTODY-RETURNS: a bring-up that ends short of `Live` returns the transport and the value that holds the
 //!   driver, in [`Custody`], so the caller can stop the driver.
 //! - HOST-LOSS-KEEPS-VOLUME: a bring-up that ends short of `Live` requests a flip only where the tenure's authority
@@ -268,9 +271,10 @@ pub type BringUp<'s, 'a, 'm, P, D, T> =
 ///
 /// # Errors
 ///
-/// `bring_up` returns [`Exit::Fault`] when the storage's facade is already issued, or when [`Volume::attach`], the
-/// facade, its registration, [`Owner::start`] or [`Owner::install_coverage`] refuses. A refused attach and an
-/// issued facade return the driver and leave the storage's facade and attach untouched.
+/// `bring_up` returns [`Exit::Fault`] when the storage's facade is already issued, or when `HostGate::admit`,
+/// [`Volume::attach`], the facade, its registration, [`Owner::start`] or [`Owner::install_coverage`] refuses. A
+/// refused shape, a refused attach and an issued facade return the driver and leave the storage's facade and
+/// attach untouched.
 ///
 /// When the bootstrap or the replay ends short of `Live`:
 /// - a withdrawal that requested the flip parks as [`Exit::Retire`] at its target;
@@ -391,10 +395,8 @@ pub(crate) fn turn_up<'a, P: Platform, D: Disk, T: Datagrams<'a>>(
     now_us: impl FnOnce() -> u64,
 ) -> Rising {
     let mut records = records;
-    let enrolled = records
-        .as_deref()
-        .and_then(Renewal::enrolled)
-        .is_some_and(|read| read.names_tenure(owner.tenure()));
+    let enrolled =
+        (records.as_deref()).is_some_and(|records| enrollment(records, owner.tenure()).is_some());
     let labeled = owner.volume_label() != Labeled::Shared;
     if labeled && records.is_none() {
         return Rising::Short(Exit::Fault(NO_STORE_HANDLE.to_owned()));
@@ -514,7 +516,8 @@ fn labeled_format<'a, P: Platform, D: Disk, T: Datagrams<'a>>(
     }
     let target = owner.tenure().target();
     let held = Formatted::Held(Exit::Held { recovery: target });
-    let Some(records) = records.filter(|records| records.enrolled().is_some()) else {
+    let Some(records) = records.filter(|records| enrollment(records, owner.tenure()).is_some())
+    else {
         return held;
     };
     let id = match nonce_from(os_entropy) {
@@ -553,7 +556,9 @@ fn commit_label<'a, P: Platform, D: Disk, T: Datagrams<'a>>(
     let Some(records) = records else {
         return Err(held);
     };
-    let Some(Label { state, id }) = records.enrolled().and_then(|read| read.value().label) else {
+    let Some(Label { state, id }) =
+        enrollment(records, owner.tenure()).and_then(|read| read.value().label)
+    else {
         return Err(held);
     };
     if owner.volume_format_id() != Some(id) {
@@ -572,6 +577,15 @@ enum Formatted {
     Accepted,
     Refused,
     Held(Exit),
+}
+
+/// `enrollment` requires the enrolled record to match `tenure` on shard, `(g, owner, E)`, and active volume, for
+/// every `sent_at` value.
+fn enrollment<'r>(
+    records: &'r Renewal<'_>,
+    tenure: &crate::storage::Session,
+) -> Option<&'r Read<ShardRecord>> {
+    records.enrolled().filter(|read| read.names_tenure(tenure))
 }
 
 #[cfg(test)]
@@ -606,8 +620,7 @@ fn short_of_live(authority: &AuthorityReport, metadata: MetadataOutcome, target:
 pub const SINGLE_REACH_FOREIGN: &str =
     "serve: a single-reach tenure found a foreign format and requests no flip";
 
-/// The bring-up's steps before the owner's first poll: the attach over the tenure's arena, the facade and its
-/// registration, the owner's start and the coverage fencing's install. Returns the owner unpolled; [`turn_up`]
+/// Returns the owner unpolled; [`turn_up`]
 /// judges an end short of `Live` by the `(g, owner, E)` of the owner's tenure. A storage whose facade is already
 /// issued refuses before the attach, and a refused attach leaves the storage's facade unissued.
 ///
@@ -647,7 +660,7 @@ where
 ///
 /// As [`start_up`].
 pub(crate) fn start_up_with_nonce<'s, 'a, 'm, P, D, T>(
-    _gate: &HostGate,
+    gate: &HostGate,
     tenure: Tenure<'a, P, D>,
     attachment: Attachment<'s, P>,
     endpoint: Endpoint<'_, 'm, 'a, T>,
@@ -692,6 +705,12 @@ where
     if storage.is_issued() {
         return Err(fault(
             "storage: the facade is already issued".to_owned(),
+            Custody::Driver { disk, transport },
+        ));
+    }
+    if let Err(refused) = gate.admit(storage, arena, &disk, depth) {
+        return Err(fault(
+            format!("attach shape: {refused:?}"),
             Custody::Driver { disk, transport },
         ));
     }

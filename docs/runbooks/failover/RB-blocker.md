@@ -1176,10 +1176,8 @@ While the remedy is open, the operator does not:
   the builds that attached a device of the zone ahead of its comparison and ends the rollback there, and step 2
   reads it again ahead of each send. Those reads cover nothing behind the gate's decision: an accepted rollback
   admits and delivers restarts on later ticks with no read of that list, and the controller's hold on attaches by
-  builds that declare writes of `0x8005`, taken before step 2's last read of the list and standing until the wave
-  reads `Done` with no host of its color left for the controller to move outside the gate, or is stopped with no
-  restart toward the artifact left unreleased, and in both cases each abandoned restart toward the artifact holds
-  a proof of [RB-emergency-stop](RB-emergency-stop.md) step 4, is `TBD - BLOCKS EXECUTION`. Do not roll
+  builds that declare writes of `0x8005`, taken before step 2's last read of the list and standing until the end
+  that step 2's action states for it, is `TBD - BLOCKS EXECUTION`. Do not roll
   the zone back to a build whose declared read range leaves `0x8005` out while the zone retains a device that a
   build declaring writes of `0x8005` attached, and escalate to
   `{escalation_owner}`. A build that meets volumes a newer

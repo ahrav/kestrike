@@ -234,12 +234,12 @@ fn unrun(case: &str, exit: i32) -> String {
 
 fn cases() -> Vec<String> {
     let cases = listed(&lane_script());
-    assert_eq!(cases.len(), 5, "{cases:?}");
+    assert_eq!(cases.len(), 7, "{cases:?}");
     cases
 }
 
 #[test]
-fn the_five_cases_run_once_with_the_body_required_and_the_lines_behind_the_run_start() {
+fn the_seven_cases_run_once_with_the_body_required_and_the_lines_behind_the_run_start() {
     let cases = cases();
     let green = output(&passing(&cases), &cases);
     let lane = lane(&Plan::printing(green.clone()));
@@ -351,15 +351,30 @@ fn the_lane_sets_the_variable_on_the_run_outside_the_hold_alone_and_places_that_
 fn each_listed_case_is_a_library_test_that_mounts_and_runs_through_run_body() {
     for case in cases() {
         let (module, name) = case.rsplit_once("::").expect("a case is a path");
-        let file = format!("crates/kestrike/src/{}.rs", module.replace("::", "/"));
+        let file = format!("crates/kestrike/src/{}.rs", source_file(module));
         let source =
             fs::read_to_string(top().join(&file)).unwrap_or_else(|error| panic!("{file}: {error}"));
         let head = format!("\n#[test]\nfn {name}() {{\n    run_body(\n        \"{case}\",\n");
         assert_eq!(source.matches(&head).count(), 1, "{case}");
         assert!(
-            source.contains("libc::mount(") || source.contains("mounted("),
+            source.contains("libc::mount(")
+                || source.contains("mounted(")
+                || source.contains("mount_code("),
             "{case}"
         );
+    }
+}
+
+/// The file of `module` below `crates/kestrike/src`, without `.rs`: the module's own file, or, for a module
+/// `tests` with no file of its own, `<parent>_tests.rs` beside its parent's, where a `#[path]` attribute of
+/// the parent places it.
+pub(crate) fn source_file(module: &str) -> String {
+    let own = module.replace("::", "/");
+    match module.strip_suffix("::tests") {
+        Some(parent) if !top().join(format!("crates/kestrike/src/{own}.rs")).exists() => {
+            format!("{}_tests", parent.replace("::", "/"))
+        }
+        _ => own,
     }
 }
 
@@ -433,7 +448,7 @@ fn a_listed_case_whose_passing_line_or_body_line_stands_twice_fails_the_lane_wit
 }
 
 #[test]
-fn a_run_that_fails_behind_five_passing_cases_fails_the_lane_with_its_exit() {
+fn a_run_that_fails_behind_seven_passing_cases_fails_the_lane_with_its_exit() {
     let cases = cases();
     let plan = Plan {
         exit: 101,
@@ -444,7 +459,7 @@ fn a_run_that_fails_behind_five_passing_cases_fails_the_lane_with_its_exit() {
 }
 
 #[test]
-fn a_run_that_changes_a_listing_fails_the_lane_with_five_passing_cases() {
+fn a_run_that_changes_a_listing_fails_the_lane_with_seven_passing_cases() {
     let cases = cases();
     let green = output(&passing(&cases), &cases);
     let plan = Plan {
@@ -516,23 +531,23 @@ fn behind_the_run(gap: &str) -> String {
 }
 
 /// The lane's `bash` and the tool read one declaration: each row's list stands in the lane's
-/// program and in the script the tool reads. The stand-in `cargo` prints the lines of the five
+/// program and in the script the tool reads. The stand-in `cargo` prints the lines of the seven
 /// cases of the checkout's list for every row, so a row fails by its list alone, with the tool's
 /// line, behind the run and ahead of the suite.
 #[test]
-fn a_list_that_is_not_five_test_paths_each_once_fails_the_lane_with_the_tool_s_line() {
+fn a_list_that_is_not_seven_test_paths_each_once_fails_the_lane_with_the_tool_s_line() {
     let cases = cases();
     let green = output(&passing(&cases), &cases);
-    let with = |last: &str| [&cases[..4], &[last.to_owned()]].concat();
-    let quoted = format!("'{}'", cases[4]);
+    let with = |last: &str| [&cases[..6], &[last.to_owned()]].concat();
+    let quoted = format!("'{}'", cases[6]);
     let rows = [
         (
-            cases[..4].to_vec(),
-            "MOUNT_CASE lists 4 cases that mount, not five".to_owned(),
+            cases[..6].to_vec(),
+            "MOUNT_CASE lists 6 cases that mount, not seven".to_owned(),
         ),
         (
             [&cases[..], &["bind::another::case".to_owned()]].concat(),
-            "MOUNT_CASE lists 6 cases that mount, not five".to_owned(),
+            "MOUNT_CASE lists 8 cases that mount, not seven".to_owned(),
         ),
         (
             with(&cases[1]),
@@ -562,7 +577,7 @@ fn a_list_that_is_not_five_test_paths_each_once_fails_the_lane_with_the_tool_s_l
 }
 
 /// A tool that exits other than 0 with no line, as the launcher does where it cannot build the
-/// tools, fails the lane behind five passing cases.
+/// tools, fails the lane behind seven passing cases.
 #[test]
 fn a_tool_that_fails_with_no_line_fails_the_lane_ahead_of_the_suite() {
     let cases = cases();
@@ -1085,6 +1100,63 @@ fn refusing_behind(
     ran_within(&mut command, scratch, Duration::from_secs(20))
 }
 
+fn refusing_with_an_owned_summary(scratch: &Path, evidence: &Path, reason: &str) -> Ran {
+    let prelude = "OWN_SUMMARY=$EVIDENCE/summary.md\n";
+    refusing_behind(scratch, evidence, reason, prelude, None).expect("fail ended within 20 seconds")
+}
+
+#[track_caller]
+fn assert_summary_line(line: Option<&str>, lead: &str, evidence: &Path) {
+    let named = evidence.join("summary.md").display().to_string();
+    assert!(
+        line.is_some_and(|line| line.starts_with(lead) && line.contains(&named)),
+        "{line:?}"
+    );
+}
+
+#[test]
+fn a_fifo_at_an_owned_summary_that_the_unlink_leaves_ends_fail_with_its_line_and_no_write() {
+    // SAFETY: `geteuid` takes no argument and cannot fail.
+    if unsafe { libc::geteuid() } == 0 {
+        eprintln!("skipped: uid 0 unlinks an entry of a directory of mode 0500");
+        return;
+    }
+    let scratch = Scratch::new();
+    let evidence = scratch.0.join("evidence");
+    fs::create_dir(&evidence).expect("the evidence directory is made");
+    let fifo = evidence.join("summary.md");
+    mknodat(CWD, &fifo, FileType::Fifo, Mode::from_raw_mode(0o600), 0).expect("the FIFO is made");
+    fs::set_permissions(&evidence, fs::Permissions::from_mode(0o500))
+        .expect("the evidence directory loses its write bit");
+    let reason = "a refusal of the lane";
+    let Ran { code, out, err } = refusing_with_an_owned_summary(&scratch.0, &evidence, reason);
+    fs::set_permissions(&evidence, fs::Permissions::from_mode(0o700))
+        .expect("the evidence directory takes its write bit back");
+    assert_eq!((code, out), (Some(1), format!("::error::{reason}\n")));
+    assert_eq!(err.lines().count(), 2, "{err}");
+    let lead = "rust-lane.sh: the lane could not unlink summary.md in the evidence and wrote no \
+                line there: ";
+    assert_summary_line(err.lines().nth(1), lead, &evidence);
+    let status = fs::symlink_metadata(&fifo).expect("the FIFO stands");
+    assert!(status.file_type().is_fifo(), "{:?}", status.file_type());
+    assert!(!scratch.0.join("summary.md").exists(), "{err}");
+}
+
+#[test]
+fn an_owned_summary_that_fail_cannot_create_ends_fail_with_its_line() {
+    let scratch = Scratch::new();
+    let evidence = scratch.0.join("absent");
+    let reason = "a refusal of the lane";
+    let Ran { code, out, err } = refusing_with_an_owned_summary(&scratch.0, &evidence, reason);
+    assert_eq!((code, out), (Some(1), format!("::error::{reason}\n")));
+    assert_eq!(err.lines().count(), 2, "{err}");
+    let lead = "rust-lane.sh: the lane could not create summary.md in the evidence for its \
+                refusal: ";
+    assert_summary_line(err.lines().nth(1), lead, &evidence);
+    assert!(!evidence.exists(), "the evidence directory was made");
+    assert!(!scratch.0.join("summary.md").exists(), "{err}");
+}
+
 pub(crate) fn entry(path: &Path) -> String {
     match fs::symlink_metadata(path) {
         Err(error) => format!("no entry ({})", error.kind()),
@@ -1250,9 +1322,10 @@ fn an_entry_put_at_failure_txt_behind_fail_s_unlink_stays_and_fail_ends_with_the
 /// 5.2 searches the standard path. The stand-in `rm` on `PATH` appends its arguments to
 /// rm-calls.txt. Invoking the stand-in by name before `fail` caches its path under `rm` in Bash's
 /// command hash. If `fail` resolves `rm` to the cached stand-in, the stale `failure.txt` remains,
-/// and rm-calls.txt names that file.
-#[test]
-fn a_path_rm_the_shell_ran_by_name_ahead_of_fail_unlinks_no_failure_txt() {
+/// and rm-calls.txt names that file. With `owned`, `fail` owns `summary.md` in the evidence
+/// directory. If `fail` resolves `rm` to the cached stand-in for `summary.md`, the stale
+/// `summary.md` remains, and rm-calls.txt names that file.
+fn assert_fail_unlinks_by_the_standard_path_s_rm(owned: bool) {
     let scratch = Scratch::new();
     let evidence = scratch.0.join("evidence");
     fs::create_dir(&evidence).expect("the evidence directory is made");
@@ -1265,9 +1338,14 @@ fn a_path_rm_the_shell_ran_by_name_ahead_of_fail_unlinks_no_failure_txt() {
         "#!/bin/sh\nprintf '%s\\n' \"$*\" >> \"$PWD/rm-calls.txt\"\n",
     );
     let reason = "a refusal of the lane";
-    let prelude = "rm -f -- \"$EVIDENCE/primed\"\n";
+    let mut prelude = "rm -f -- \"$EVIDENCE/primed\"\n".to_owned();
+    if owned {
+        fs::write(evidence.join("summary.md"), "- a stale line\n")
+            .expect("the stale summary is written");
+        prelude.push_str("OWN_SUMMARY=$EVIDENCE/summary.md\n");
+    }
     let Ran { code, out, err } =
-        refusing_behind(&scratch.0, &evidence, reason, prelude, Some(&bin))
+        refusing_behind(&scratch.0, &evidence, reason, &prelude, Some(&bin))
             .expect("fail ended within 20 seconds");
     assert_eq!(
         (code, out, err),
@@ -1281,6 +1359,25 @@ fn a_path_rm_the_shell_ran_by_name_ahead_of_fail_unlinks_no_failure_txt() {
         entry(&evidence.join("failure.txt")),
         format!("a file of 1 links holding {:?}", format!("{reason}\n"))
     );
+    if owned {
+        assert_eq!(
+            entry(&evidence.join("summary.md")),
+            format!(
+                "a file of 1 links holding {:?}",
+                format!("- red: {reason}\n")
+            )
+        );
+    }
+}
+
+#[test]
+fn a_path_rm_the_shell_ran_by_name_ahead_of_fail_unlinks_no_failure_txt() {
+    assert_fail_unlinks_by_the_standard_path_s_rm(false);
+}
+
+#[test]
+fn a_path_rm_the_shell_ran_by_name_ahead_of_fail_unlinks_no_owned_summary() {
+    assert_fail_unlinks_by_the_standard_path_s_rm(true);
 }
 
 /// `staging` is a `command` function for `refusing_behind`: it records in staged.txt the name

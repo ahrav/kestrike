@@ -201,7 +201,8 @@ deploy controller served goes back to `Controller::Absent` only while the
 controller's record holds no standing move. A loop under
 `Controller::Serves` gives no host a new role and flips no replacement
 until its controller has opened the deploy phase and rebuilt it from its
-action log and standing moves (SERVED in
+action log, its standing moves, its record of the gate's kept owners and the
+whole last `ZoneLoop::members` reading (SERVED in
 `crates/kestrike/src/failover/zone_loop/deploy.rs`). The change that gives
 the service a deploy controller adds the field to the file.
 `calls_per_tick` must be above `enroll_inflight_max` (the defaults are 8
@@ -483,8 +484,9 @@ other:
 
 The run sends those five actions only. The loop calls `ZoneLoop::tick`
 and `ZoneLoop::deadline`, whose survey reads, and its zone listings send
-the three describe actions. The reconciler's gated steps take a gate the
-crate cannot construct, and the run calls none of its ungated write steps.
+the three describe actions. The reconciler's gated steps take a gate that
+no default build of the crate can construct, and the run calls none of its
+ungated write steps.
 Three checks back this: that call path, the service test's check that its
 fake table receives no `PutItem`, and the role's limits, which refuse every
 other action at the deployment.

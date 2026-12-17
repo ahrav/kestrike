@@ -333,6 +333,10 @@ impl Units for Manager {
             std::thread::sleep(TICK);
         }
     }
+
+    fn launched_over(&mut self, _: &str, _: (u64, u64), _: u64) -> Result<(), String> {
+        Ok(())
+    }
 }
 
 fn file_size_limit() -> libc::rlimit {
@@ -389,8 +393,9 @@ fn owner_held(root: &Path) {
         early: false,
         clock: &clock_us,
         read: &super::measure::kernel_node,
+        wait: &crate::storage::device::spdk::hardware_tests::cell::measure::read_inline,
         stop_asked: &|| false,
-        pause: &std::thread::sleep,
+        pause: &|delay, _| std::thread::sleep(delay),
     };
     let unproven = super::measure::Stopped::Unproven("a driver's stop is unproven".to_owned());
     assert!(!hand.parted(boot.to_owned(), &binding, unproven, (lock, None)));
@@ -421,9 +426,10 @@ fn started_on_record() -> (Bound, super::inputs::Base) {
     let mut base = base(state);
     base.limit_s = LIMIT_S;
     let identity = super::record::identity(&base, SERIAL, "nvme1n1");
-    state::publish(state, super::record::IDENTITY, identity.as_bytes()).unwrap();
+    let held = bound.held();
+    state::publish(&held, super::record::IDENTITY, identity.as_bytes()).unwrap();
     let start = start_record(&base, 1, boot, (1, None, None), true);
-    state::publish(state, &record_name("start", 1), start.as_bytes()).unwrap();
+    state::publish(&held, &record_name("start", 1), start.as_bytes()).unwrap();
     (bound, base)
 }
 
@@ -444,11 +450,21 @@ fn held_through_a_stop_of_its_unit(by: By) {
     let held = |manager: &mut Manager| told_held(&manager.said.text);
     manager.awaited(held, "the owner reaches its hand-back");
     let custody = (Some(boot), false);
+    let dir = std::fs::File::open(state).unwrap();
     let mut clock = hasty();
     let stopped = match by {
         By::Start => {
             let serial = admitted.serial();
-            let release = |limit| released(&binder, serial, Some(&admitted), (&mut clock, limit));
+            let release = |limit| {
+                released(
+                    &binder,
+                    serial,
+                    Some(&admitted),
+                    (&mut clock, limit),
+                    base.limit_s,
+                )
+                .0
+            };
             unwound(
                 Ok(Unit::Own),
                 (&mut manager, &base, 1),
@@ -457,9 +473,17 @@ fn held_through_a_stop_of_its_unit(by: By) {
             )
         }
         By::Stop => {
-            let release =
-                |serial: &str, limit| released(&binder, serial, None, (&mut clock, limit));
-            let exit = stop_run(&base, &mut manager, &mut clock_us, release, custody);
+            let release = |serial: &str, limit| {
+                released(&binder, serial, None, (&mut clock, limit), base.limit_s)
+            };
+            let exit = stop_run(
+                &base,
+                &dir,
+                &mut manager,
+                &mut clock_us,
+                || Ok(release),
+                custody,
+            );
             Err(format!("stop exits {exit}"))
         }
     };
@@ -498,8 +522,16 @@ fn held_through_a_stop_of_its_unit(by: By) {
     assert!(custody_held(state, boot), "{by:?}: the mark stands");
     drop(locked(state));
     let mut clock = hasty();
-    let release = |serial: &str, limit| released(&binder, serial, None, (&mut clock, limit));
-    let exit = stop_run(&base, &mut manager, &mut clock_us, release, custody);
+    let release =
+        |serial: &str, limit| released(&binder, serial, None, (&mut clock, limit), base.limit_s);
+    let exit = stop_run(
+        &base,
+        &dir,
+        &mut manager,
+        &mut clock_us,
+        || Ok(release),
+        custody,
+    );
     assert_eq!(exit, 1, "{by:?}: stop behind the mark");
     assert!(
         bound.record() == record,
