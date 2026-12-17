@@ -1,4 +1,5 @@
 //! Git discovers the fixture repository from its working directory. A stop targets the child PID after the marker becomes nonempty.
+//! [`stop_at`] returns after the stopped command and every process that carries the lane's marker have ended.
 
 use std::fs;
 use std::path::Path;
@@ -8,7 +9,7 @@ use std::time::{Duration, Instant};
 
 use crate::pre_push_checks::push::{Run, signal};
 use crate::restart::shell_word;
-use crate::rust_lane::{LIMIT, Lane, scanned};
+use crate::rust_lane::{LIMIT, Lane};
 use crate::rust_lane_hosts::{lane_copy, new_file};
 
 pub(crate) fn copy_with_cpu(lane: &Lane, root: &Path, cpuinfo: &str, swaps: &[(&str, &str)]) {
@@ -97,7 +98,7 @@ pub(crate) fn stop_at(lane: &Lane, command: Command, marker: &Path, stop: libc::
         assert!(started.elapsed() < LIMIT, "lane did not end after the stop");
         thread::sleep(Duration::from_millis(10));
     }
-    assert_quiet(lane, started);
+    lane.assert_no_remaining_processes(LIMIT.saturating_sub(started.elapsed()), "the stopped lane");
     let (status, stdout, stderr) = child.wait(LIMIT.saturating_sub(started.elapsed()));
     Run {
         code: status.code(),
@@ -106,22 +107,35 @@ pub(crate) fn stop_at(lane: &Lane, command: Command, marker: &Path, stop: libc::
     }
 }
 
-#[track_caller]
-fn assert_quiet(lane: &Lane, started: Instant) {
-    loop {
-        let found = scanned(lane.marker()).expect("process scan succeeds");
-        if found.is_empty() {
-            return;
-        }
-        assert!(started.elapsed() < LIMIT, "lane left processes {found:?}");
-        thread::sleep(Duration::from_millis(10));
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::rust_lane::scanned;
     use crate::rust_lane_hosts::{new_dir, new_file};
+
+    #[test]
+    fn stop_at_returns_after_a_process_the_stopped_command_left_in_another_session_has_ended() {
+        let lane = Lane::new();
+        let marker = lane.path("ready");
+        let mut command = lane.command("bash");
+        command
+            .arg("-c")
+            .arg(concat!(
+                "setsid sleep 3 < /dev/null > /dev/null 2>&1 &\n",
+                "trap 'exit 143' TERM\n",
+                "echo ready > \"$1\"\n",
+                "while :; do sleep 0.05; done\n",
+            ))
+            .arg("bash")
+            .arg(&marker);
+        let run = stop_at(&lane, command, &marker, libc::SIGTERM);
+        assert_eq!(run.code, Some(143), "{run:?}");
+        assert_eq!(
+            scanned(lane.marker()).expect("/proc lists the lane's processes"),
+            Vec::<libc::pid_t>::new(),
+            "the sleeper ended before the stop returned"
+        );
+    }
 
     #[test]
     fn a_host_template_does_not_reach_the_fixture_repository() {

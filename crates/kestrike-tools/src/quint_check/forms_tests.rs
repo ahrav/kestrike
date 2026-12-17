@@ -1,10 +1,13 @@
 //! Shared declarations bind the selected property, action count and scheduler to the same case.
 
-use super::case_tests::{array, object, text};
+use super::case_tests::{array, object, text, violation};
 use super::dispatch::DETECT_WITNESS_REPLAY;
-use super::{Case, CaseFields, Command, Expected, forms::*, recorded_tests};
+use super::{
+    Case, CaseFields, Command, DISPATCH, Expected, Refused, SessionModel, forms::*, judge,
+    recorded_tests,
+};
 use crate::fixtures::case::{grouped, module, turned};
-use crate::json::Integer;
+use crate::json::{Integer, Value};
 use crate::paths::tests::Scratch;
 use std::ffi::{OsStr, OsString};
 use std::fs;
@@ -60,9 +63,28 @@ fn family_templates_declare_the_exact_cases_in_recipe_order() {
             name: "path-reached".into(),
             invariant: Some("runWitness".into()),
             expected: Expected::Violation,
+            trace: Some(Integer::from(4usize)),
             extra: "  val runWitness = not(turn == 3 and (done))\n".into(),
             ..base
         }
+    );
+}
+
+/// An empty recipe would place the `runWitness` check at turn 0, where a true outcome would violate the
+/// invariant in the initial state.
+#[test]
+fn a_directed_run_refuses_an_empty_recipe_by_name_and_takes_a_recipe_of_one_action() {
+    let refused = directed("f", "f-run-idle", &[], "done").unwrap_err();
+    assert_eq!(
+        refused.to_string(),
+        "f-run-idle: a directed run takes a recipe of one action or more"
+    );
+    let [run, reached] = directed("f", "f-run-one", &["a"], "done").unwrap();
+    assert_eq!(run.fields().recipe, ["a"]);
+    assert_eq!(reached.fields().trace, Some(Integer::from(2usize)));
+    assert_eq!(
+        reached.fields().extra,
+        "  val runWitness = not(turn == 1 and (done))\n"
     );
 }
 
@@ -182,6 +204,120 @@ fn declared(name: &str) -> CaseFields {
         invariant: Some("safety".into()),
         ..CaseFields::new(name)
     }
+}
+
+/// The count of directed reach twins the runner lists for each of the 30 families whose frozen rows hold a
+/// null trace for them: 150 twins.
+const REACH_TWINS: [(&str, usize); 30] = [
+    ("allowance", 2),
+    ("board", 2),
+    ("burst", 2),
+    ("claims", 2),
+    ("creation", 3),
+    ("custody", 5),
+    ("episode", 4),
+    ("escrow", 4),
+    ("extent", 4),
+    ("fill", 2),
+    ("gate", 4),
+    ("grace", 4),
+    ("identity", 2),
+    ("keyops", 8),
+    ("lookup", 3),
+    ("loss", 10),
+    ("marklog", 3),
+    ("mempool", 4),
+    ("parked", 6),
+    ("pool", 5),
+    ("put", 3),
+    ("read", 9),
+    ("reclaim", 4),
+    ("register", 3),
+    ("report", 10),
+    ("settle", 5),
+    ("visit", 2),
+    ("watchdog", 2),
+    ("watermark", 26),
+    ("window", 7),
+];
+
+/// The count of directed reach twins for each family whose frozen rows hold a twin's trace length: every
+/// twin of three families and four of the suffix family's 30.
+const TRACED_TWINS: [(&str, usize); 4] = [
+    ("mint", 3),
+    ("standbys", 25),
+    ("suffix", 30),
+    ("tenure", 76),
+];
+
+/// A directed reach twin's witness holds the initial state and one state for each action of its recipe, so
+/// a shorter trace ends before the recipe's last action. Each family lists a twin of two actions or more,
+/// which the judge refuses on a two-state trace.
+#[test]
+fn the_judge_passes_each_directed_reach_twin_on_its_recipe_s_whole_trace_and_on_no_other() {
+    let listed = DISPATCH.cases(&checkout_quint()).unwrap();
+    let session = SessionModel::no_session();
+    let failed = Value::Integer(Integer::from(1u64));
+    let mut twins = std::collections::BTreeMap::new();
+    for case in &listed {
+        let f = case.fields();
+        if !recorded_tests::reach_twin(f) {
+            continue;
+        }
+        let name = &f.name;
+        let whole = f.recipe.len() + 1;
+        let judged = |states: usize| judge(&DISPATCH, case, &violation(states), &failed, &session);
+        let counted = Value::Integer(Integer::from(whole));
+        assert_eq!(
+            judged(whole).unwrap().get("trace"),
+            Some(&counted),
+            "{name}"
+        );
+        for states in [2, whole - 1, whole + 1] {
+            let refusal = match states {
+                1 => format!("{name}: the violation holds in the initial state"),
+                states if states == whole => continue,
+                _ => format!(
+                    "{name}: the violation's trace holds {states} states, not states 1 to {whole} in order"
+                ),
+            };
+            assert_eq!(judged(states), Err(Refused::Mismatch(refusal)), "{name}");
+        }
+        assert_eq!(f.trace, Some(Integer::from(whole)), "{name}");
+        let (count, refused_on_two) = twins.entry(f.family.as_str()).or_insert((0, false));
+        *count += 1;
+        *refused_on_two |= whole > 2;
+    }
+    let mut families: Vec<_> = REACH_TWINS.iter().chain(&TRACED_TWINS).copied().collect();
+    families.sort_unstable();
+    let found = twins.iter().map(|(family, (count, _))| (*family, *count));
+    assert_eq!(found.collect::<Vec<_>>(), families);
+    assert!(twins.values().all(|(_, refused_on_two)| *refused_on_two));
+    let changed: usize = REACH_TWINS.iter().map(|(_, count)| count).sum();
+    assert_eq!(changed, 150);
+    let mut outside: Vec<_> = listed
+        .iter()
+        .map(Case::fields)
+        .filter(|f| f.name.ends_with("-reached") && !recorded_tests::reach_twin(f))
+        .map(|f| (f.name.as_str(), f.trace.is_some(), f.after.is_some()))
+        .collect();
+    outside.sort_unstable();
+    assert_eq!(
+        outside,
+        [
+            ("loss-guard-flip-refuses-foreign-spare-reached", false, true),
+            (
+                "tenure-mutant-reclaim-takeover-refuses-ended-holder-reached",
+                true,
+                false
+            ),
+            (
+                "tenure-takeover-afterSupersededPreempt-reached",
+                true,
+                false
+            ),
+        ]
+    );
 }
 
 #[test]
