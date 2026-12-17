@@ -1,7 +1,8 @@
 //! `kestrike-client` refuses its words before any effect, answers `check`
 //! with one line, runs the stop's words whatever the records read and
 //! judges the end record behind them, ends a start that cannot run
-//! ahead of any stage, and waits for the state directory's lock where
+//! ahead of any stage, ends a start whose writes meet the file size limit
+//! by its status, and waits for the state directory's lock where
 //! another holder has it. These tests spawn
 //! the built binary through `CARGO_BIN_EXE_kestrike-client`; a start that
 //! comes up needs a device, and runs in the host exercise.
@@ -68,16 +69,19 @@ fn alone<R>(body: impl FnOnce() -> R) -> R {
 }
 
 fn client(args: &[&OsStr]) -> Output {
+    let mut command = Command::new(env!("CARGO_BIN_EXE_kestrike-client"));
+    ran(command.env_clear().args(args))
+}
+
+/// Runs `command` to its end and returns its output, with [`CHILDREN`] in
+/// this thread's hands for that time.
+fn ran(command: &mut Command) -> Output {
     let _children = (!ALONE.get()).then(|| {
         CHILDREN
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
     });
-    Command::new(env!("CARGO_BIN_EXE_kestrike-client"))
-        .env_clear()
-        .args(args)
-        .output()
-        .unwrap()
+    command.output().unwrap()
 }
 
 /// Starts the program with `args` and its output streams piped, and
@@ -679,6 +683,132 @@ fn a_start_that_cannot_run_ends_at_one_ahead_of_any_stage() {
         fs::remove_file(state.join("ready")).unwrap();
     }
     let _ = fs::remove_dir_all(&dir);
+}
+
+/// Gives the child a file size limit of zero with SIGXFSZ at its default:
+/// a write that would grow a regular file ends a process that keeps that
+/// disposition.
+fn limited(command: &mut Command) -> &mut Command {
+    use std::os::unix::process::CommandExt;
+    // SAFETY: between `fork` and `exec` the closure calls `signal` and, where that succeeds, `setrlimit`, which change the child's disposition of SIGXFSZ and its file size limit and nothing of this process.
+    unsafe {
+        command.pre_exec(|| {
+            let limit = libc::rlimit {
+                rlim_cur: 0,
+                rlim_max: 0,
+            };
+            if libc::signal(libc::SIGXFSZ, libc::SIG_DFL) == libc::SIG_ERR
+                || libc::setrlimit(libc::RLIMIT_FSIZE, &raw const limit) != 0
+            {
+                return Err(std::io::Error::last_os_error());
+            }
+            Ok(())
+        })
+    }
+}
+
+/// Writes at `path` the mappings of an instance no host is, with one
+/// dataplane ENI: a start reads them whole, finds an inventory that is not
+/// this host's and ends ahead of every stage, with its end record.
+fn foreign_mappings(path: &Path) {
+    use kestrike::bind::{Eni, EniBinding, Mappings, NetState, WcManifest};
+    let eni = Eni {
+        id: "eni-0123".into(),
+        mac: [0x0a, 0x11, 0x22, 0x33, 0x44, 0x55],
+        ipv4: [10, 0, 1, 5].into(),
+        subnet: "subnet-0123".into(),
+        cidr: ([10, 0, 1, 0].into(), 24),
+        device_number: 1,
+        network_card: 0,
+        netdev: "ens6".into(),
+        bdf: "0000:00:06.0".into(),
+    };
+    let net = NetState {
+        mtu: std::num::NonZeroU32::new(9001).unwrap(),
+        up: true,
+        addresses: Vec::new(),
+        routes: Vec::new(),
+    };
+    let mappings = Mappings {
+        instance: "i-0123456789abcdef0".into(),
+        boot: "boot".into(),
+        wc: WcManifest {
+            kernel: "6.1.0-wc".into(),
+            config_sha256: "aa".into(),
+            patch: "wc-1".into(),
+            modules: Vec::new(),
+        },
+        nvme: None,
+        eni: Some(EniBinding {
+            eni,
+            original_driver: "ena".into(),
+            original_override: None,
+            net,
+            next_hops: vec![([10, 0, 2, 7].into(), [0x0a, 0, 0, 0, 1, 1])],
+        }),
+    };
+    mappings.write(path).unwrap();
+}
+
+/// A start whose output streams are regular files and whose process stands
+/// at its file size limit ends by its status, not by SIGXFSZ, for `serve`
+/// and for `start-fail` alike. The start is one over another instance's
+/// mappings, which ends ahead of every stage and publishes its end record:
+/// with no limit it exits 1 with that record and its `END` line. Under a
+/// limit of zero the end record's write and both streams' lines each fail
+/// as a write: the start exits 1 all the same, publishes no end record and
+/// leaves both streams' files empty.
+#[test]
+fn a_start_at_the_file_size_limit_ends_by_its_status_and_not_by_the_signal() {
+    let root = scratch("limit");
+    let [state, bound] = ["state", "bound"].map(|name| root.join(name));
+    for made in [&state, &bound] {
+        fs::create_dir(made).unwrap();
+        mode(made, 0o700);
+    }
+    let mappings = bound.join("mappings");
+    foreign_mappings(&mappings);
+    let taken = |name: &str| fs::File::create(root.join(name)).unwrap();
+    let mut shell = Command::new("/bin/sh");
+    shell
+        .args(["-c", "echo line >&2"])
+        .env_clear()
+        .stderr(taken("shell"));
+    let premise = ran(limited(&mut shell));
+    assert_eq!(
+        premise.status.signal(),
+        Some(libc::SIGXFSZ),
+        "the premise: under the limit, a write to a regular file ends a process that keeps the default disposition: {premise:?}"
+    );
+    for step in ["serve", "start-fail"] {
+        // The control: with no limit, the start writes its end record and its lines.
+        let output = client(&start(step, &state, &mappings));
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert_eq!(output.status.code(), Some(1), "{step}: {stderr}");
+        assert!(stderr.contains("the start failed: "), "{step}: {stderr}");
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        assert!(stdout.starts_with("END format=1 "), "{step}: {stdout}");
+        let end = fs::read_to_string(state.join("end")).unwrap();
+        assert!(end.contains("\nfailed=unstarted\n"), "{step}: {end}");
+
+        let mut command = Command::new(env!("CARGO_BIN_EXE_kestrike-client"));
+        command
+            .env_clear()
+            .args(start(step, &state, &mappings))
+            .stdin(Stdio::null())
+            .stdout(taken("out"))
+            .stderr(taken("err"));
+        let output = ran(limited(&mut command));
+        assert_eq!(output.status.signal(), None, "{step}: {output:?}");
+        assert_eq!(output.status.code(), Some(1), "{step}: {output:?}");
+        // The start removed the control's end record under its locks, and its own met the limit.
+        assert!(!state.join("end").exists(), "{step}: no end record");
+        for stream in ["out", "err"] {
+            let took = fs::read(root.join(stream)).unwrap();
+            assert_eq!(took, b"", "{step}: the limit refused the lines of {stream}");
+        }
+    }
+    let _ = fs::remove_dir_all(&root);
 }
 
 /// One client's directories for the cases of the state directory's lock:

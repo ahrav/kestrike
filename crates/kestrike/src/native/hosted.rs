@@ -106,7 +106,11 @@
 //!   most [`SAID`]: a line no reader takes is lost, changes no status and
 //!   holds the process and its locks no longer than that. These bounds
 //!   cover the lines this module writes for a start under its guard, and
-//!   nothing the native libraries write to the process's streams.
+//!   nothing the native libraries write to the process's streams. A start
+//!   ignores SIGXFSZ from ahead of its streams and locks, so a write of a
+//!   line or a record that meets the process's file size limit fails as
+//!   a write and ends no start by a signal; `stop` and `check` keep the
+//!   disposition they were started with.
 //!
 //! The start runs the bring-up's coordinator over the native stages and
 //! builds no client: its body reports ready and waits. Asked to contain,
@@ -1555,6 +1559,10 @@ pub fn run_client(args: impl IntoIterator<Item = OsString>, notify: Option<OsStr
     let mut counts = || free_hugepages(Path::new(HUGEPAGES));
     match step {
         Step::Start(kind, words) => {
+            // SIGNAL: a write at the process's file size limit comes back to the start as that write's error, so the start ends by its record and status. Set ahead of the streams and of every lock.
+            if let Err(error) = crate::soak::limits_as_errors() {
+                return failed(format_args!("the file size limit's signal: {error}"));
+            }
             // SIGNAL: the start writes through duplicates of its own, taken here, ahead of every lock and stage.
             let streams = match Streams::standard() {
                 Ok(streams) => streams,

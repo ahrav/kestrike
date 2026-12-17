@@ -214,6 +214,10 @@
 //! guard ends the process by the signal, with no `end` record written, and
 //! one inside the wait for the state directory's lock finds the records as
 //! the start found them.
+//! A start ignores SIGXFSZ from ahead of its output streams and its locks:
+//! a write of a line or of a record that meets the process's file size
+//! limit fails as a write, and the start ends by its exit status. `stop`
+//! and `check` keep the disposition they were started with.
 //! For a stop asked for ahead of ready: the rest of the bring-up,
 //! the `ready` record's publication, up to two seconds for the `READY`
 //! line and up to two seconds of notify, four seconds at most for the two,
