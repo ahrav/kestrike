@@ -1914,10 +1914,26 @@ pub(super) enum Retained {
     /// The history records the existence of a second cut, which captured no
     /// entry; T1 activates from it and restores C from it.
     RecordedCutRestored,
+    /// B, published on A's key before A, and C each carry the provider
+    /// witness, and A's publication carries none; T1 restores nothing. A
+    /// witness names its own publication's key and label, so A stays
+    /// required.
+    WitnessOnOtherPublications,
+    /// A's publication carries the provider witness and times out, and a
+    /// second fill's publication of A, which carries none, times out ahead
+    /// of the capture; T1 restores C. Either publication may be the one the
+    /// cut captured, so the one without the witness keeps A required.
+    WitnessOnOneOfTwoLandings,
+    /// A's publication carries no witness and times out, and the cut
+    /// captures A; T1 restores C and then publishes A from a second fill,
+    /// acknowledged and with the provider witness. That publication takes
+    /// hold in the activated tenure, so it is not the one the cut captured,
+    /// and A stays required.
+    WitnessOnALaterPublication,
 }
 
 impl Retained {
-    pub(super) const ALL: [Self; 73] = [
+    pub(super) const ALL: [Self; 76] = [
         Self::Restored,
         Self::Lost,
         Self::EvictedBefore,
@@ -1991,6 +2007,9 @@ impl Retained {
         Self::UnrecordedCutRestored,
         Self::RecordedCutLost,
         Self::RecordedCutRestored,
+        Self::WitnessOnOtherPublications,
+        Self::WitnessOnOneOfTwoLandings,
+        Self::WitnessOnALaterPublication,
     ];
 }
 
@@ -2019,6 +2038,10 @@ pub(super) fn retained(retained: Retained) -> History {
     )
     .then_some(5);
     if retained == Retained::DuplicatePending {
+        s.publish(K, B, BODY);
+    }
+    if retained == Retained::WitnessOnOtherPublications {
+        s.untrusted_next(K);
         s.publish(K, B, BODY);
     }
     if retained == Retained::EarlierPendingTwinOmitted {
@@ -2058,6 +2081,9 @@ pub(super) fn retained(retained: Retained) -> History {
         invalidation
     });
     let mut spanning_invalidation = None;
+    if retained == Retained::WitnessOnOneOfTwoLandings {
+        s.untrusted_next(K);
+    }
     let mut publication = s.begin_publish(K, A, BODY, deadline);
     if versioned {
         publication.set_version(1);
@@ -2084,8 +2110,14 @@ pub(super) fn retained(retained: Retained) -> History {
         Retained::PendingPublicationCovered
         | Retained::PendingPublicationPendingCover
         | Retained::PublishedAgainAfterInvalidation
-        | Retained::PublishedAgainAfterInvalidationRestored => {
+        | Retained::PublishedAgainAfterInvalidationRestored
+        | Retained::WitnessOnALaterPublication => {
             s.close_custody(publication, TIMED_OUT);
+        }
+        Retained::WitnessOnOneOfTwoLandings => {
+            s.close_custody(publication, TIMED_OUT);
+            let again = s.begin_publish(K, A, BODY, None);
+            s.close_custody(again, TIMED_OUT);
         }
         Retained::OpenPublicationThenPendingInvalidation => {
             s.close(publication, Some(TIMED_OUT));
@@ -2145,6 +2177,9 @@ pub(super) fn retained(retained: Retained) -> History {
     }
     if retained == Retained::ReleasedBefore {
         s.hold_slot(3, (K, A));
+    }
+    if retained == Retained::WitnessOnOtherPublications {
+        s.untrusted_next(J);
     }
     s.publish(J, C, BODY);
     if retained == Retained::RecordedCutLost {
@@ -2362,12 +2397,18 @@ pub(super) fn retained(retained: Retained) -> History {
         | Retained::RangeMissesVersion
         | Retained::RangeCoversVersion
         | Retained::PendingPublicationCovered
-        | Retained::DamagedAfterServing => {
+        | Retained::DamagedAfterServing
+        | Retained::WitnessOnOneOfTwoLandings => {
             s.restore(J, C, CUT);
         }
         Retained::LaterDuplicate => {
             s.restore(J, C, CUT);
             s.publish(K, B, BODY);
+        }
+        Retained::WitnessOnALaterPublication => {
+            s.restore(J, C, CUT);
+            s.untrusted_next(K);
+            s.publish(K, A, BODY);
         }
         Retained::LaterDuplicateThenPendingInvalidation => {
             s.restore(J, C, CUT);
@@ -2510,7 +2551,8 @@ pub(super) fn retained(retained: Retained) -> History {
         | Retained::ColdStartDamagedAfterServing
         | Retained::UnrecordedCut
         | Retained::AllCapturesRefused
-        | Retained::RecordedCutLost => {}
+        | Retained::RecordedCutLost
+        | Retained::WitnessOnOtherPublications => {}
     }
     s.lookup(K, MISSING, None);
     s.lookup(J, MISSING, None);

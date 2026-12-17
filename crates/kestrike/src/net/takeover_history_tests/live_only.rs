@@ -1,0 +1,220 @@
+//! A takeover history with one live-only member, judged by the history oracle on the script's own witness, and its
+//! two controls.
+//!
+//! The property is the retention the takeover histories judge by the oracle's restart obligation, for the class the
+//! retention module states: a captured entry is live-only at an activation when one publication or more of its key
+//! and label may take hold below the activated tenure and each of them carries the script's provider witness. No
+//! load can honor the deadline of such an entry, since its publication stored no portable expiry, and the warm
+//! load's rule RETAINED-OR-REFUSED omits it at every reading the load accepts. The oracle leaves a live-only entry
+//! out of the set a successor must restore, passes its omission, and fails a successor that restores it by the rule
+//! "a recovery restored a live-only entry".
+//!
+//! The history. Tenure A publishes objects 1 to 3 under a trusted reading of its scripted provider and object 4, a
+//! millisecond of its monotonic clock later, under one untrusted reading, captures the four and writes its
+//! checkpoint, whose row of object 4 holds the absent pair. A is lost. C takes the shard over, loads warm under a
+//! trusted provider and reads every object. The history holds the witness as [`Event::Untrusted`] ahead of object
+//! 4's publication: the test records it from the reading it queued, and no report, counter, stored pair or omitted
+//! count of the product feeds it.
+//!
+//! It is one seeded takeover over the simulated device and the store double, serial, with recovery inline. It
+//! shows no planned handoff and no expiry across the host loss.
+
+use super::*;
+use crate::storage::warm_sim::{RETAIN_ABSENT, tenure_a_untrusted};
+
+/// The objects tenure A publishes.
+const COUNT: u8 = 4;
+/// The object A publishes last, under the untrusted reading.
+const LIVE_ONLY: u8 = COUNT;
+
+/// What one run of the history saw behind tenure A.
+struct Seen {
+    /// The entries the successor's load installed and the entries it omitted, by its owner's report.
+    load: (u64, u64),
+    /// The objects the successor restored, ascending.
+    restored: Vec<u8>,
+    /// Each complete read's object and the bytes the client received, ascending by object.
+    hits: Vec<(u8, Vec<u8>)>,
+    /// Whether the GET of [`LIVE_ONLY`] answered missing.
+    missed: bool,
+    /// The oracle's verdict on the history.
+    judged: Result<Vec<Preserved>, Verdict>,
+}
+
+/// The objects A published under the trusted reading, each with the bytes its label names.
+fn trusted() -> Vec<(u8, Vec<u8>)> {
+    (1..LIVE_ONLY).map(|n| (n, content(n, first(n)))).collect()
+}
+
+/// Disarms the plant `RETAIN_ABSENT` of its thread when dropped, so a bring-up that unwinds leaves no later load
+/// of the thread planted.
+struct Disarm;
+
+impl Drop for Disarm {
+    fn drop(&mut self) {
+        RETAIN_ABSENT.with(|armed| armed.set(false));
+    }
+}
+
+/// Runs the module's history: with the witness in the history when `witness`, and with the warm load's plant
+/// `RETAIN_ABSENT` armed around the successor's bring-up when `plant`.
+///
+/// # Panics
+///
+/// When A's checkpoint does not hold the absent pair in the row of [`LIVE_ONLY`] and a present pair in every other
+/// row, when A's volume counted other than one publication with no pair, and when the successor's load does not
+/// open: each is a premise of every arm.
+fn run(witness: bool, plant: bool) -> Seen {
+    let a = tenure_a_untrusted(COUNT, LIVE_ONLY, |n| content(n, first(n)));
+    assert_eq!(
+        a.absent, 1,
+        "premise: the writer counted one publication with no portable pair"
+    );
+    let records = shard_store(a.named, false);
+    let mut world = World::over(a, records, false, |_| None);
+    // Zero in both fields is the absent pair; a present pair holds zero in neither.
+    let rows = checkpoint_entries(&storage(1), &world.a.media, (world.shard, world.a.named));
+    let mut pairs: Vec<(u8, bool, bool)> = (rows.iter())
+        .map(|row| {
+            let n = (1..=COUNT).find(|&n| object_key(n) == row.key);
+            let n = n.expect("premise: a row of an object A published");
+            (n, row.deadline_ns == 0, row.lifetime_ms == 0)
+        })
+        .collect();
+    pairs.sort_unstable();
+    let stored: Vec<(u8, bool, bool)> = (1..=COUNT)
+        .map(|n| (n, n == LIVE_ONLY, n == LIVE_ONLY))
+        .collect();
+    assert_eq!(
+        pairs, stored,
+        "premise: the checkpoint's row of object {LIVE_ONLY} alone holds the absent pair"
+    );
+    if witness {
+        let published =
+            |event: &Event| matches!(event, Event::Publish { n, .. } if *n == LIVE_ONLY);
+        let at = world.events.iter().position(published);
+        let at = at.expect("premise: the object's publication");
+        world.events.insert(at, Event::Untrusted { n: LIVE_ONLY });
+    }
+    let (taken, _) = world.takeover(c_host());
+    let taken = taken.expect("premise: C's takeover");
+    RETAIN_ABSENT.with(|armed| armed.set(plant));
+    let _disarm = Disarm;
+    let load = serve(
+        &mut world,
+        taken,
+        Source::Named,
+        |world, serving, outcome| {
+            // The bring-up has ended: no later load of this thread reads the plant.
+            RETAIN_ABSENT.with(|armed| armed.set(false));
+            assert_eq!(
+                outcome,
+                MetadataOutcome::Open,
+                "premise: the successor's load installs"
+            );
+            serving.read_all(world);
+            let account = owner_entry(world, serving).retention;
+            let account = account.expect("premise: the owner reports its load's account");
+            (account.installed, account.omitted)
+        },
+    );
+    let mut hits: Vec<(u8, Vec<u8>)> = (world.events.iter())
+        .filter_map(|event| match event {
+            Event::Read {
+                n,
+                answer: Answer::Hit(_, bytes),
+                ..
+            } => Some((*n, bytes.clone())),
+            _ => None,
+        })
+        .collect();
+    hits.sort_unstable();
+    Seen {
+        load,
+        restored: world.restored(),
+        hits,
+        missed: world.missed(LIVE_ONLY),
+        judged: world.judged(),
+    }
+}
+
+/// The successor of a takeover serves the members of the trusted publications and omits the live-only one. Its
+/// load installs three entries and omits one, it restores and serves objects 1 to 3, each with its exact bytes, and
+/// object 4 answers missing. With the witness in the history the oracle passes: its account reads three members,
+/// all served and none excused, so the omitted object is no member of the retained set.
+#[test]
+fn a_takeover_omits_a_live_only_member_and_serves_the_trusted_publications_exactly() {
+    let seen = run(true, false);
+    let members = usize::from(LIVE_ONLY - 1);
+    assert_eq!(
+        seen.load,
+        (members as u64, 1),
+        "the load installs all but one and omits one"
+    );
+    let published: Vec<u8> = trusted().into_iter().map(|(n, _)| n).collect();
+    assert_eq!(
+        seen.restored, published,
+        "the restored set is the trusted publications"
+    );
+    assert_eq!(
+        seen.hits,
+        trusted(),
+        "each trusted publication is served its exact bytes, and no other object is served"
+    );
+    assert!(seen.missed, "the live-only object answers missing");
+    let account = account(seen.judged);
+    assert_eq!(
+        (account.members as usize, account.served as usize),
+        (members, members)
+    );
+    assert_eq!(account.served_bytes, bytes_of(members));
+    assert!(account.excused.is_empty(), "{:?}", account.excused);
+}
+
+/// Control: a successor that serves the live-only member fails the restart obligation. The same run with the
+/// standing test-only plant `RETAIN_ABSENT` armed around the successor's bring-up, under which the load restores
+/// an entry whose pair is absent as a member whose deadline lies far past every reading of the run. The successor
+/// serves object 4, which shows that its load read the plant, and the oracle fails the restore of the object by
+/// its rule for a live-only entry.
+#[test]
+fn control_a_successor_that_serves_a_live_only_member_fails_the_restart_obligation() {
+    let seen = run(true, true);
+    assert!(
+        (seen.hits.iter()).any(|(n, bytes)| *n == LIVE_ONLY && *bytes == content(*n, first(*n))),
+        "the planted load restores and serves the live-only object: {:?}",
+        seen.restored
+    );
+    assert_eq!(
+        violated(seen.judged),
+        (Obligation::Restart, "a recovery restored a live-only entry")
+    );
+}
+
+/// Control: an omission with no witness fails as lost. The same run with the witness left out of the history, so
+/// the oracle holds object 4 to the rules of every other captured entry: the successor restores and serves objects
+/// 1 to 3 as in the passing run and omits object 4, the one captured entry it leaves out, and the restart
+/// obligation fails. The failure is the plain loss text and not the text of a stale refusal standing in for a
+/// recorded eviction, since the history records no eviction and no visibility end of the object in the successor's
+/// tenure.
+#[test]
+fn control_an_omitted_member_with_no_witness_fails_as_lost_on_host_loss() {
+    let seen = run(false, false);
+    let published: Vec<u8> = trusted().into_iter().map(|(n, _)| n).collect();
+    assert_eq!(
+        seen.restored, published,
+        "the successor restores the trusted publications, as in the passing run"
+    );
+    assert_eq!(
+        seen.hits,
+        trusted(),
+        "each trusted publication is served its exact bytes, so object 4 is the one captured entry left out"
+    );
+    assert!(seen.missed, "the object with no witness answers missing");
+    assert_eq!(
+        violated(seen.judged),
+        (
+            Obligation::Restart,
+            "a retained entry outside every damage set was lost on host loss"
+        )
+    );
+}

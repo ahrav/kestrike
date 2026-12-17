@@ -413,7 +413,7 @@ fn a_cut_record_names_no_key_and_passes_the_ledger() {
 /// recovery-time eviction or visibility end before any restore cannot stand
 /// in for one recorded before the loss, damage recorded after the tenure
 /// serves excuses nothing, a restore of an entry the cut never captured
-/// fails while one the retained set leaves unrequired passes, an effect
+/// fails while one of an entry that a removal leaves unrequired passes, an effect
 /// bound to a later tenure excuses nothing in an earlier recovery, and a
 /// cold start, or an activation naming a cut no capture recorded, replaces
 /// a captured cut only after whole-volume damage before the first lookup.
@@ -422,7 +422,11 @@ fn a_cut_record_names_no_key_and_passes_the_ledger() {
 /// a recorded cut still owes each entry it captured and restores no entry
 /// it never captured. A record of another cut, a record after the
 /// activation, a record whose outcome carries no information and an earlier
-/// activation from the cut each record nothing.
+/// activation from the cut each record nothing. A provider witness on a
+/// publication of another key or of another label excuses no entry, a
+/// second publication of an entry's label that may take hold without the
+/// witness keeps the entry required, and a witnessed publication that takes
+/// hold in the activated tenure excuses nothing the cut captured.
 #[test]
 fn retained_set_after_host_loss() {
     use super::tenure_golden::{
@@ -616,6 +620,21 @@ fn retained_set_after_host_loss() {
         ),
         (Retained::UnrecordedCut, Obligation::Restart, unrecorded),
         (Retained::RecordedCutLost, Obligation::Restart, lost),
+        (
+            Retained::WitnessOnOtherPublications,
+            Obligation::Restart,
+            lost,
+        ),
+        (
+            Retained::WitnessOnOneOfTwoLandings,
+            Obligation::Restart,
+            lost,
+        ),
+        (
+            Retained::WitnessOnALaterPublication,
+            Obligation::Restart,
+            lost,
+        ),
     ] {
         assert_eq!(
             assert_violates(&retained(case), obligation),
