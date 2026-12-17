@@ -563,8 +563,8 @@ fn a_step_outside_the_committed_frame_is_refused() {
         "{posted}        working-directory: ${{{{ github.event.pull_request.head.ref }}}}\n"
     );
     let twice = format!("{listing}        id: one\n{listing}");
-    let base = "          BASE_SHA: ${{ github.event.pull_request.base.sha }}\n";
-    let other = "          # BASE_SHA: ${{ github.event.pull_request.base.sha }}\n          BASE_SHA: ${{ github.event.pull_request.head.sha }}\n";
+    let base = "          BASE_REF: ${{ github.event.pull_request.base.ref }}\n";
+    let other = "          # BASE_REF: ${{ github.event.pull_request.base.ref }}\n          BASE_REF: ${{ github.event.pull_request.head.ref }}\n";
     refuses(
         generated_diff,
         &[
@@ -602,6 +602,35 @@ fn a_step_outside_the_committed_frame_is_refused() {
         &[
             (&[(summary, &no_summary)], FRAMED),
             (&[(posted, &behind)], FRAMED),
+        ],
+    );
+}
+
+/// One run reads one base. A compare by the ref's name asks the code host for the tip a second time,
+/// a body without the tip's file leaves the run's base unwritten, and a fallback to the event's base
+/// commit brings back a base that can lag the base branch.
+#[test]
+fn a_second_read_of_the_base_or_a_read_of_the_events_base_commit_is_refused() {
+    let read = "--jq .object.sha)\n";
+    let fallback = format!("{read}          base_tip=${{base_tip:-$BASE_SHA}}\n");
+    refuses(
+        generated_diff,
+        &[
+            (
+                &[("compare/$base_tip...", "compare/$BASE_REF...")],
+                "the body reads the tip of the base ref once and compares that id with the head",
+            ),
+            (
+                &[(
+                    "          printf '%s\\n' \"$base_tip\" > \"$RUNNER_TEMP/review/base-tip\"\n",
+                    "",
+                )],
+                "the body writes base-tip",
+            ),
+            (
+                &[(read, &fallback)],
+                "the step reads the event's base commit or takes another way to the merge base",
+            ),
         ],
     );
 }

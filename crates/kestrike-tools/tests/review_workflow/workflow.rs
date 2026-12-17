@@ -25,8 +25,8 @@ pub const REPO: &str = "ahrav/kestrike";
 pub const NUMBER: &str = "574";
 pub const HEAD_SHA: &str = "414eae0afb864a912c79455ca4c85341214c507e";
 pub const HEAD_SHA_EXPR: &str = "${{ github.event.pull_request.head.sha }}";
-pub const BASE_SHA: &str = "bd835fdb85c6521a5a1558c7209c5fe6360d8575";
-pub const BASE_SHA_EXPR: &str = "${{ github.event.pull_request.base.sha }}";
+pub const BASE_REF: &str = "main";
+pub const BASE_REF_EXPR: &str = "${{ github.event.pull_request.base.ref }}";
 pub const STABLE: &str = "1.99.0";
 pub const RUNNER_TEMP: &str = "/home/runner/work/_temp";
 pub const ACTION: &str = "anthropics/claude-code-action@";
@@ -77,7 +77,7 @@ pub const FRAME: [&str; 54] = [
     "      - name: Diff of the reviewed commits",
     "        env:",
     "          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}",
-    "          BASE_SHA: ${{ github.event.pull_request.base.sha }}",
+    "          BASE_REF: ${{ github.event.pull_request.base.ref }}",
     "          HEAD_SHA: ${{ github.event.pull_request.head.sha }}",
     "        run: |",
     "      - name: Existing review comments",
@@ -148,7 +148,6 @@ pub fn render(text: &str) -> String {
     text.replace("${{ github.repository }}", REPO)
         .replace("${{ github.event.pull_request.number }}", NUMBER)
         .replace(HEAD_SHA_EXPR, HEAD_SHA)
-        .replace(BASE_SHA_EXPR, BASE_SHA)
         .replace("${{ env.STABLE }}", STABLE)
         .replace("${{ runner.temp }}", RUNNER_TEMP)
         .replace("${{ github.event.action }}", "synchronize")

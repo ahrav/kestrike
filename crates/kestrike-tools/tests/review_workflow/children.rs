@@ -17,18 +17,33 @@ use crate::pre_push_checks::push::Run;
 use crate::restart::{bounded, executable};
 use crate::scratch_support::executable_on;
 
-use super::workflow::{BASE_SHA, HEAD_SHA, REPO};
+use super::workflow::{BASE_REF, HEAD_SHA, REPO};
 use super::{Scratch, directory, write};
 
 /// The longest run of a child, on the monotonic clock.
-const LIMIT: Duration = Duration::from_secs(120);
+pub const LIMIT: Duration = Duration::from_secs(120);
 
-/// The commit id that the `gh` stand-in prints as the merge base. It differs from `BASE_SHA` and
+/// The commit id that the `gh` stand-in prints as the tip of the base branch. It differs from
+/// `MERGE_BASE` and `HEAD_SHA`, and the stand-in answers the compare of this id alone, so a compare
+/// that got its answer took its base from the stand-in's first answer.
+pub const BASE_TIP: &str = "3f8a6c1d9e2b47050a1c8e6f4b2d9073c5e1a8f6";
+
+/// The commit id that the `gh` stand-in prints as the merge base. It differs from `BASE_TIP` and
 /// `HEAD_SHA`, so a `git` call that names it took it from the stand-in's output.
 pub const MERGE_BASE: &str = "7c9e1f4a2b6d8035e7a1c4f9b2d6083a5e7c1f49";
 
+/// The `gh` stand-in answers by its arguments, joined with spaces: `BASE_TIP` for the reference of the
+/// branch `BASE_REF` by its full name, `MERGE_BASE` for the compare of `BASE_TIP` and `HEAD_SHA`, each
+/// with the filter the diff step passes. For any other arguments it prints nothing and exits 1.
 fn gh() -> String {
-    format!("#!/bin/sh\nprintf '%s\\n' {MERGE_BASE}\n")
+    format!(
+        "#!/bin/sh\n\
+         case \"$*\" in\n\
+         'api repos/{REPO}/git/ref/heads/{BASE_REF} --jq .object.sha') printf '%s\\n' {BASE_TIP} ;;\n\
+         'api repos/{REPO}/compare/{BASE_TIP}...{HEAD_SHA} --jq .merge_base_commit.sha') printf '%s\\n' {MERGE_BASE} ;;\n\
+         *) exit 1 ;;\n\
+         esac\n"
+    )
 }
 
 /// The `git` stand-in first appends one byte to `$GIT_CALLS.started` with the shell's builtin `printf`,
@@ -100,7 +115,7 @@ pub struct Call {
 /// # Panics
 ///
 /// `decoded` panics where a stream holds bytes outside UTF-8.
-fn decoded(output: std::process::Output) -> Run {
+pub fn decoded(output: std::process::Output) -> Run {
     let text = |bytes: Vec<u8>, name: &str| {
         let text = String::from_utf8(bytes);
         newlines(text.unwrap_or_else(|error| panic!("the child's {name} is no UTF-8: {error}")))
@@ -271,7 +286,7 @@ pub fn fetch(body: &str, token: &str) -> (Run, Transcript) {
         .env("GH_TOKEN", token)
         .env("GITHUB_REPOSITORY", REPO)
         .env("GITHUB_SERVER_URL", "https://github.com")
-        .env("BASE_SHA", BASE_SHA)
+        .env("BASE_REF", BASE_REF)
         .env("HEAD_SHA", HEAD_SHA)
         .env("RUNNER_TEMP", root)
         .env("GIT_CALLS", &record)
