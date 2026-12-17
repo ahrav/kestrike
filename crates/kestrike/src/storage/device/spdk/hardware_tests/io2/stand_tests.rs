@@ -439,6 +439,22 @@ fn both_forms_of_the_cell_s_calls_hold_the_forward_that_the_kind_s_reads_impl_ex
     assert_eq!(kind.matches("forward_located!").count(), 1);
 }
 
+/// The start commit's form of the scratch rule takes its trusted user from `libc::geteuid()`, the calling thread's effective user, which the form this build compiles hands the crate's rule, and reads no status file of the process: that file states the users of the thread group's leader, which can be other than the calling thread's, and its text can hold bytes outside UTF-8. No build of this tree compiles that form, so the case holds it by its text: the body of its `scratch_checked` binds `owner` once, to that call, and no code line of the file names `/proc/self/status`. A comment may name the path, so the lines that are comments are left out.
+#[test]
+fn the_start_form_s_scratch_rule_takes_its_owner_from_the_calling_thread_s_effective_user() {
+    let start = include_str!("cell_form.start.rs");
+    let opened = "\npub(super) fn scratch_checked(";
+    let body = &start[start.find(opened).expect("the rule")..];
+    let body = &body[..body.find("\n}\n").expect("the rule's end")];
+    let owned = "\n    let owner = unsafe { libc::geteuid() };\n";
+    assert_eq!(body.matches(owned).count(), 1, "{body}");
+    assert_eq!(body.matches(" owner = ").count(), 1, "{body}");
+    let code = |line: &&str| !line.trim_start().starts_with("//");
+    let status = |line: &&str| line.contains("/proc/self/status");
+    let named: Vec<&str> = start.lines().filter(code).filter(status).collect();
+    assert!(named.is_empty(), "a code line names the file: {named:?}");
+}
+
 /// The steps of the tenure's setup and end that take a directory act in the one the stand's owner lock holds, given the directory the stand admits. Behind a swap the store's recovery puts the held directory's kept store back at its name, the stop mark is lodged there, taken off there behind a clean end and left there behind an unproven one, and the directory at the path, which holds a kept store of its own, keeps every entry and byte.
 #[test]
 fn the_setup_s_recovery_and_stop_mark_act_in_the_held_directory_when_another_takes_its_path() {
