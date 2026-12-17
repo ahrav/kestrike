@@ -1727,12 +1727,23 @@ fn the_cases_take_dev_shm_only_where_it_is_a_writable_tmpfs_directory() {
     )));
     assert!(!on_writable_tmpfs(Path::new("/proc")));
     let fallback = || PathBuf::from("/the-fallback");
-    assert!(
-        crate::scratch::checked(Path::new("/proc"), euid()).is_ok(),
-        "premise: /proc passes the base rule"
+    assert_eq!(
+        crate::scratch::checked(Path::new("/proc"), euid()),
+        Err(PathBuf::from("/proc")),
+        "procfs is no file system type the base rule accepts"
     );
     assert_eq!(
         tmpfs_or(Path::new("/proc"), fallback),
+        fallback(),
+        "a refused base gives the fallback"
+    );
+    let other = Path::new("/");
+    assert!(
+        crate::scratch::checked(other, euid()).is_ok() && !on_writable_tmpfs(other),
+        "premise: / passes the base rule and is no writable tmpfs directory"
+    );
+    assert_eq!(
+        tmpfs_or(other, fallback),
         fallback(),
         "a checked base on no tmpfs gives the fallback"
     );

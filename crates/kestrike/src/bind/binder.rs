@@ -22,7 +22,8 @@ use std::fmt;
 use std::fs::{self, File};
 use std::io;
 use std::net::Ipv4Addr;
-use std::os::unix::fs::MetadataExt;
+use std::os::fd::{AsFd, BorrowedFd};
+use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
 use std::path::{Component, Path, PathBuf};
 use std::thread;
 use std::time::Duration;
@@ -35,6 +36,7 @@ use super::held_directory::HeldDirectory;
 use super::host::{Host, Kernel, batch, rereads_name_after_number, volume_id_of};
 use super::identity::{Controller, IdentityError, LINKS_FOLLOWED, Mounts};
 use super::kind::DeviceRequest;
+use super::local_fs;
 use super::lock::{DEVICE_LOCKS, DeviceLock, OwnerLock};
 use super::mappings::{EniBinding, MAPPINGS_NAME, Mappings, MappingsError, NvmeBinding};
 use super::metadata::Metadata;
@@ -249,20 +251,6 @@ pub fn mappings_path(state_dir: &Path) -> PathBuf {
 /// that the caller's user namespace leaves unmapped as the overflow user ID
 /// of `/proc/sys/kernel/overflowuid`, so the check rejects an owner that
 /// reads as that ID even when the ID equals root or `owner`.
-///
-/// # Errors
-///
-/// `state_dir` itself when `/proc/sys/kernel/overflowuid` cannot be read or
-/// holds text other than decimal digits and one line feed; then the first
-/// path, walking up the ancestors of `state_dir` as given and then those of
-/// its canonical form, whose `lstat` fails or reports an owner other than
-/// root or `owner`, an owner equal to the overflow user ID, or a non-link
-/// with a group or other write bit; `state_dir` itself when its canonical
-/// form or, for a relative path, the working directory cannot be resolved;
-/// otherwise the first such entry the resolution reads, from the root down,
-/// spelled by the link-free path that reaches it. A final component spelled
-/// with a trailing `/`, `//` or `/.` makes `lstat` read the entry that a
-/// final link names.
 pub fn private_state_dir(state_dir: &Path, owner: u32) -> Result<(), PathBuf> {
     private_canonical(state_dir, owner).map(drop)
 }
@@ -316,12 +304,18 @@ impl Trusted {
         canonical_where(state_dir, |component| self.private(component))
     }
 
-    /// The check returns the metadata from `lstat` when it reports a trusted
-    /// owner and the component is a symlink or has both group and other
-    /// write bits clear. On failure, the check returns `component`.
+    /// The descriptor pins the final component, including a symlink, so the
+    /// file system and metadata checks examine the same object even if the
+    /// path changes. `fstatfs` on a symlink's `O_PATH` descriptor reports the
+    /// file system of the directory that holds the link.
     fn private(self, component: &Path) -> Result<fs::Metadata, PathBuf> {
-        fs::symlink_metadata(component)
+        fs::OpenOptions::new()
+            .read(true)
+            .custom_flags(libc::O_PATH | libc::O_NOFOLLOW)
+            .open(component)
             .ok()
+            .filter(|held| file_system_type(held.as_fd()).is_ok_and(local_fs::local))
+            .and_then(|held| held.metadata().ok())
             .filter(|meta| {
                 self.admits(meta.uid())
                     && (meta.file_type().is_symlink() || meta.mode() & 0o022 == 0)
@@ -334,13 +328,33 @@ impl Trusted {
     }
 }
 
+#[cfg(test)]
+thread_local! {
+    /// Each test thread can override file-system detection independently.
+    pub(super) static STAND_IN_TYPE: Cell<Option<TypeReader>> = const { Cell::new(None) };
+}
+
+#[cfg(test)]
+pub(super) type TypeReader = fn(BorrowedFd<'_>) -> io::Result<local_fs::Magic>;
+
+/// `file_system_type` reads the type of the file system that holds `held`'s object with `fstatfs`; on a test
+/// thread with [`STAND_IN_TYPE`] set, the stand-in answers in its place.
+pub(super) fn file_system_type(held: BorrowedFd<'_>) -> io::Result<local_fs::Magic> {
+    #[cfg(test)]
+    if let Some(stand_in) = STAND_IN_TYPE.get() {
+        return stand_in(held);
+    }
+    local_fs::type_of(held)
+}
+
 fn canonical_where(
     state_dir: &Path,
     check: impl Fn(&Path) -> Result<fs::Metadata, PathBuf>,
 ) -> Result<PathBuf, PathBuf> {
     // In such a path every entry it names is one of its ancestors, each
-    // spelled without a trailing separator, so each lstat reports the entry
-    // itself, whether link, directory or file.
+    // spelled without a trailing separator, so the `O_PATH | O_NOFOLLOW`
+    // descriptor that `Trusted::private` opens holds the entry itself,
+    // whether link, directory or file.
     let plain = state_dir.is_absolute()
         && !state_dir.components().any(|c| c == Component::ParentDir)
         && state_dir.components().collect::<PathBuf>().as_os_str() == state_dir.as_os_str();
@@ -414,6 +428,8 @@ fn canonical_where(
 /// `prepare_state_dir` returns `PermissionDenied` with a message naming the
 /// failing component. `prepare_state_dir` propagates unhandled directory
 /// creation errors.
+/// The message states the owner, write bits and file system type that the
+/// rule requires of the failing component.
 pub fn prepare_state_dir(state_dir: &Path, owner: u32) -> io::Result<()> {
     use std::os::unix::fs::DirBuilderExt;
     let trusted = Trusted::read(owner)?;
@@ -421,7 +437,7 @@ pub fn prepare_state_dir(state_dir: &Path, owner: u32) -> io::Result<()> {
         io::Error::new(
             io::ErrorKind::PermissionDenied,
             format!(
-                "{} must be a root-owned directory only root can write",
+                "{} must be root's or the owner's, writable by them alone, on a local file system type",
                 component.display()
             ),
         )
