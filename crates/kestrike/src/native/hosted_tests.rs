@@ -29,7 +29,7 @@ use super::hosted::{
     native, notified, parse,
 };
 use crate::bind::fixture::{Live, StandInOverflow};
-use crate::bind::{HeldDirectory, Mappings, OwnerLock, Trusted};
+use crate::bind::{HeldDirectory, Host, Mappings, OwnerLock, Trusted};
 use crate::net::serving::Serving;
 use crate::storage::{HugepageSize, PoolKind};
 
@@ -1923,6 +1923,57 @@ fn a_start_is_refused_where_a_holder_keeps_the_state_directory_s_lock_past_the_b
         assert!(out.is_empty(), "{what}");
         assert_eq!(files(&client.state), stood, "{what}: the records stand");
     }
+}
+
+/// A start refuses a state directory, and a mappings' directory, whose path
+/// reads an entry of a proc file system of the host's mount table, ahead
+/// of every lock: it takes no lock and the records stand. The stand-in
+/// mount tables name the client's own directories as proc mounts, so the
+/// rule of owner admits every directory of each path and the refusal is
+/// the mount's alone; under a table that names neither, the same start is
+/// admitted and goes on to its mappings.
+#[test]
+fn a_start_refuses_a_directory_under_a_proc_mount_of_the_host_s_mount_table() {
+    let client = Client::new("serve", false);
+    let own = "25 1 0:24 / /proc rw,nosuid,nodev,noexec,relatime - proc proc rw\n";
+    let host = |name: &str, mount: Option<&Path>| {
+        let proc = client.root.join(name);
+        std::fs::create_dir_all(proc.join("thread-self")).unwrap();
+        let mount = mount.map(|at| {
+            let at = at.to_str().expect("a scratch path of plain text");
+            assert!(!at.contains([' ', '\\', '\t', '\n']), "no escape: {at}");
+            format!("26 25 0:25 / {at} rw,relatime - proc proc rw\n")
+        });
+        let table = format!("{own}{}", mount.unwrap_or_default());
+        std::fs::write(proc.join("thread-self/mountinfo"), table).unwrap();
+        Host {
+            proc,
+            ..Host::system()
+        }
+    };
+    let admit = |host: &Host| super::hosted::admitted_on(host, &client.start, Duration::ZERO);
+    let proc =
+        "is an entry of a proc file system, which names another directory to another process";
+    let stood = files(&client.state);
+    for (name, mount, said) in [
+        ("proc-state", &client.state, "--state"),
+        ("proc-bound", &client.bound, "the mappings' directory"),
+    ] {
+        let refused = admit(&host(name, Some(mount.as_path()))).map(drop);
+        assert_eq!(refused, Err(format!("{said}: {mount:?} {proc}")));
+        assert_eq!(files(&client.state), stood, "{said}: the records stand");
+        assert_eq!(names(&client.bound), [""; 0], "{said}: no lock");
+    }
+    let admitted = admit(&host("proc-plain", None)).map(drop);
+    let went_on = admitted
+        .as_ref()
+        .is_err_and(|said| said.starts_with("the mappings: "));
+    assert!(went_on, "{admitted:?}");
+    assert_eq!(
+        names(&client.state),
+        ["bind.lock"],
+        "the start took its locks"
+    );
 }
 
 /// The mappings file's rule of owner and mode judges the file whose bytes

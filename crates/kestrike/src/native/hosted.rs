@@ -1367,10 +1367,11 @@ fn trust() -> Result<Trusted, String> {
 
 /// Refuses `directory` unless only owners `trusted` admits own and can
 /// write it and every directory above it, and unless its path reads no
-/// entry of a proc file system: such an entry, as `/proc/self/cwd`, names
-/// another directory to each process that reads it.
-fn private(directory: &Path, trusted: Trusted) -> Result<(), String> {
-    let mounts = Host::system().proc_mounts();
+/// entry of a proc file system of `host`'s mount table: such an entry, as
+/// `/proc/self/cwd`, names another directory to each process that reads
+/// it.
+fn private(host: &Host, directory: &Path, trusted: Trusted) -> Result<(), String> {
+    let mounts = host.proc_mounts();
     let mounts = mounts.map_err(|error| format!("the mount table: {error}"))?;
     let admitted = trusted.canonical_outside_proc(directory, &mounts);
     admitted.map(drop).map_err(|entry| {
@@ -1388,7 +1389,7 @@ fn private(directory: &Path, trusted: Trusted) -> Result<(), String> {
 /// with the rule of trust it was admitted by.
 fn held(state: &Path) -> Result<(HeldDirectory, Trusted), String> {
     let trusted = trust()?;
-    private(state, trusted)?;
+    private(&Host::system(), state, trusted)?;
     let held = HeldDirectory::open(state).map_err(|error| error.to_string())?;
     Ok((held, trusted))
 }
@@ -1450,14 +1451,25 @@ fn stoppable() -> std::io::Result<()> {
 /// Why the start cannot run, as a line for the error stream. The locks the
 /// refused start took are given back as this returns, ahead of that line.
 pub(crate) fn admitted(words: &Start, wait: Duration) -> Result<(Locks, Mappings, String), String> {
+    admitted_on(&Host::system(), words, wait)
+}
+
+/// [`admitted`] with `host` as the host whose mount table names the proc
+/// file systems that neither directory's path may read an entry of.
+pub(crate) fn admitted_on(
+    host: &Host,
+    words: &Start,
+    wait: Duration,
+) -> Result<(Locks, Mappings, String), String> {
     if !words.state.is_dir() {
         return Err(format!("--state names no directory: {:?}", words.state));
     }
     let trusted = trust()?;
-    private(&words.state, trusted).map_err(|refused| format!("--state: {refused}"))?;
+    private(host, &words.state, trusted).map_err(|refused| format!("--state: {refused}"))?;
     let directory = words.mappings.parent();
     let directory = directory.ok_or("--mappings names no directory")?;
-    private(directory, trusted).map_err(|refused| format!("the mappings' directory: {refused}"))?;
+    private(host, directory, trusted)
+        .map_err(|refused| format!("the mappings' directory: {refused}"))?;
     // RECORDS: a `check` holds the state directory's lock and a `stop` holds none, so only the state directory's lock is waited for. A mappings' directory that is another directory has a lock neither of them takes, and a holder of it, a binding or another client's start, refuses this start at once; where the two are one directory its lock is the state directory's.
     let one = std::fs::metadata(&words.state)
         .map_err(|error| format!("the state directory: {error}"))
@@ -1660,7 +1672,7 @@ pub(crate) fn check(
 fn checked(state: &Path, counts: &mut dyn FnMut() -> Option<Free>, out: &mut dyn Write) -> u8 {
     // STATUS: a start keeps the state directory's lock until its process exits, so the lock in this step's hands puts the host's count behind that exit. The lock is tried once: the step answers at once, and a start beside it waits for the lock in its place.
     let lock = trust()
-        .and_then(|trusted| private(state, trusted).map(|()| trusted))
+        .and_then(|trusted| private(&Host::system(), state, trusted).map(|()| trusted))
         .map_err(|refused| (refused, "check:state"))
         .and_then(|trusted| {
             let lock = OwnerLock::acquire(state).map_err(|error| match error.kind() {
