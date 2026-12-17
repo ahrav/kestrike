@@ -508,6 +508,31 @@ fn differing(name: &str, ran: &Outcome, recorded: &Outcome) -> Result<(), String
     Ok(())
 }
 
+/// `manifests` writes a package manifest for each crate directory of `top` that holds
+/// `src/lib.rs` and no `Cargo.toml`. The frozen script read no manifest, so a recorded checkout
+/// holds none, and the verifier reads a record of a lane that runs one crate's library from
+/// that library by the crate's manifest. [`ran`] writes the files behind a row's base commit, so
+/// each commit id of a recorded result is that of the recorded files alone.
+pub(crate) fn manifests(top: &Path) -> Result<(), String> {
+    let Ok(crates) = fs::read_dir(top.join("crates")) else {
+        return Ok(());
+    };
+    for entry in crates.flatten() {
+        let package = entry.path();
+        let manifest = package.join("Cargo.toml");
+        if !package.join("src/lib.rs").is_file() || manifest.exists() {
+            continue;
+        }
+        let name = entry.file_name();
+        let name = name.to_str().ok_or("a crate's name is no text")?;
+        let text =
+            format!("[package]\nname = \"{name}\"\nversion = \"0.0.0\"\nedition = \"2024\"\n");
+        fs::write(&manifest, text)
+            .map_err(|error| format!("the manifest of {name} cannot be written: {error}"))?;
+    }
+    Ok(())
+}
+
 fn planted(root: &Path, holder: &Object, name: &str, what: &str) -> Result<(), String> {
     match holder.get(name) {
         Some(files) => plant(root, members(files, what)?),
@@ -519,7 +544,9 @@ fn planted(root: &Path, holder: &Object, name: &str, what: &str) -> Result<(), S
 /// it, and runs the row's `args` through the seam under the row's `env`, `PATH` as [`SEARCH`]
 /// and the row's `results` as `RESULTS`. A row with a `base` member first commits the checkout
 /// with the `base` files over it and then writes the checkout's files again, so a `base` file
-/// that replaced a file of the checkout stands in that commit alone. A run that changes the
+/// that replaced a file of the checkout stands in that commit alone. A crate of the checkout
+/// that holds a library root and no manifest gets one by [`manifests`], behind that commit. A
+/// run that changes the
 /// checkout triggers an error.
 fn ran(
     seam: &dyn Seam,
@@ -543,6 +570,7 @@ fn ran(
         plant(&places.top, checkout)?;
     }
     planted(&places.top, row, "files", name)?;
+    manifests(&places.top).map_err(|error| format!("{name}: {error}"))?;
     planted(&places.work, row, "work", name)?;
     let (held, before) = (snapshot(&places.top), snapshot(&places.work));
     let mut environ: Vec<(OsString, OsString)> = vec![("PATH".into(), SEARCH.into())];

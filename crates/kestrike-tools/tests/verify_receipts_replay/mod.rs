@@ -22,6 +22,7 @@ use kestrike_tools::{json, python};
 use crate::pre_push_checks::push::{BINARY, Tool, finished};
 
 mod runner;
+pub(crate) use runner::manifests;
 use runner::{Seam, control, document, escaping, planting, refusing, replayed};
 
 /// Removes its directory on drop.
