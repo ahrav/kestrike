@@ -2325,8 +2325,9 @@ fn a_tenure_whose_duties_are_not_built_is_a_refused_open_told_once_ahead_of_the_
 
 /// STOP-BEFORE-WAIT behind a lane that started and no duties were built over: the reading the duties are built
 /// at unwinds, or the lane came from its start with a job outstanding. The tenure ends through the owner's
-/// teardown and the caller's stop with the started lane kept, so the lane ends behind the stop, as every lane
-/// does, and returns its client. The hook runs in no turn.
+/// teardown and the caller's stop with the started lane kept, so the lane ends behind the stop, as every started
+/// lane does but the one a build of the duties that unwound took with it, and returns its client. The hook runs
+/// in no turn.
 #[test]
 fn a_started_lane_no_duties_were_built_over_ends_behind_the_stop() {
     let unwound = Exit::Rerun(Rerun::Unwound);
