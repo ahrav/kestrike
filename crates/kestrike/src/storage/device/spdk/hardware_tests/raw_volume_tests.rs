@@ -2138,13 +2138,66 @@ fn a_refusal_behind_the_attach_leaves_no_samples_file_and_no_command_outstanding
 /// The sentence by which the rig refuses the range of `len` bytes of the class `class`: it ends the case ahead of
 /// the clock's read, with no submit recorded, no row opened and no queue entry taken.
 fn refused_range(rig: &mut Rig<'_, '_, ScriptedDisk>, class: usize, len: u32) -> String {
+    refused_at(rig, (false, class), 0, len)
+}
+
+/// [`refused_range`] for the read, or the write where `write` is set, of the range at `start`.
+fn refused_at(
+    rig: &mut Rig<'_, '_, ScriptedDisk>,
+    (write, class): (bool, usize),
+    start: u64,
+    len: u32,
+) -> String {
     let (base, free) = (submitted().len(), rig.free.len());
     let clock = || -> u64 { panic!("the clock is read for a range outside the form") };
-    let submit = std::panic::AssertUnwindSafe(|| rig.submit(false, class, 0, len, &clock));
+    let submit = std::panic::AssertUnwindSafe(|| rig.submit(write, class, start, len, &clock));
     let ended = std::panic::catch_unwind(submit).unwrap_err();
     assert_eq!(submitted().len(), base, "a range of {len} bytes");
     assert_eq!((rig.rows.len(), rig.live, rig.free.len()), (0, 0, free));
     *ended.downcast::<String>().unwrap()
+}
+
+/// EXTENT at the submit: the rig holds a range's end to the shape's span ahead of the clock's read and of the
+/// first command, whatever its caller derived the start from. The scripted volume holds eight blocks above the
+/// plan's span, so the device itself would take a write there. A write that ends one block behind the span is
+/// refused with no command submitted, as is a range whose end passes the last byte a start counts, and the
+/// write that ends at the span is taken.
+#[test]
+fn a_range_that_ends_behind_the_span_is_refused_ahead_of_its_first_command() {
+    let (arena, mut disk) = scripted("spanned", 256 << 10);
+    let mut rig = rigged(&mut disk, &arena, 8);
+    let span = rig.shape.span;
+    assert_eq!((span, rig.shape.sector), (GIB, 512));
+    assert!(
+        span + 512 <= VOLUME,
+        "the device holds the block behind the span"
+    );
+    assert_eq!(
+        refused_at(&mut rig, (true, 0), span - 4096 + 512, 4096),
+        format!(
+            "a range of 4096 bytes at {} ends behind the span of {span} bytes",
+            span - 4096 + 512
+        )
+    );
+    assert_eq!(
+        refused_at(&mut rig, (true, 0), span, 512),
+        format!("a range of 512 bytes at {span} ends behind the span of {span} bytes")
+    );
+    assert_eq!(
+        refused_at(&mut rig, (false, 0), u64::MAX - 511, 1024),
+        format!(
+            "a range of 1024 bytes at {} ends behind the span of {span} bytes",
+            u64::MAX - 511
+        )
+    );
+    let clock = stepped();
+    rig.submit(true, 0, span - 4096, 4096, &clock);
+    assert_eq!(submitted(), [(true, (span - 4096) / 512, 8)]);
+    assert_eq!((rig.rows.len(), rig.live, rig.free.len()), (1, 1, 7));
+    while rig.live > 0 {
+        rig.poll(clock(), &clock);
+    }
+    assert!(idle() && !rig.rows[0].failed);
 }
 
 /// The rig submits a range only in its form, and judges it ahead of the clock's read and of the first command, so

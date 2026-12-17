@@ -28,7 +28,8 @@
 //!   measuring volume holds blocks above the span that a run must not write. So a plan whose span is above 95 GiB
 //!   is refused, and so is a span that reaches the volume's last whole block: a span ends one logical block below
 //!   the capacity the device layer validates, or lower. Both refusals stand where the span is fixed, ahead of the
-//!   prefill and of the samples header.
+//!   prefill and of the samples header. The rig holds each range to the span once more where it submits it,
+//!   ahead of the range's first command, and ends the case on a range that ends behind the span.
 //! - SPAN: a row's `start_us` is the clock read at the submit of its first command, and its `end_us` the clock read
 //!   behind the pick that returned its last completion. A row the queue cannot take whole waits and keeps its
 //!   intended send. The buffers are reserved and touched before a part starts, and a part runs inside that memory
@@ -748,8 +749,9 @@ impl<'d, 'a, D: Disk> Rig<'d, 'a, D> {
     ///
     /// Ahead of the clock's read and of the first command: when `len` is no positive multiple of the device's
     /// block, when the range takes more commands than the 255 a row counts, when `class` is above the 255 a row
-    /// names, and when the queue has no [`room`](Self::room) for the range. Behind them: when a command is
-    /// outside the driver's form or the driver refuses a command it has a free entry for.
+    /// names, when the range ends behind the shape's span, which the prefill wrote and above which the volume
+    /// holds blocks a run must not write, and when the queue has no [`room`](Self::room) for the range. Behind
+    /// them: when a command is outside the driver's form or the driver refuses a command it has a free entry for.
     fn submit(
         &mut self,
         write: bool,
@@ -769,6 +771,13 @@ impl<'d, 'a, D: Disk> Rig<'d, 'a, D> {
         let Ok(class) = u8::try_from(class) else {
             panic!("the class {class} is above the 255 a row names")
         };
+        // EXTENT: the whole range lies in the span, whatever the caller derived its start from.
+        let span = self.shape.span;
+        let ended = start.checked_add(u64::from(len));
+        assert!(
+            ended.is_some_and(|end| end <= span),
+            "a range of {len} bytes at {start} ends behind the span of {span} bytes"
+        );
         assert!(
             self.room(len),
             "the queue has no free entry for each command of a range of {len} bytes"
