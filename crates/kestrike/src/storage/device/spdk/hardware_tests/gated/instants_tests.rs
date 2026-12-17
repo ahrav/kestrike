@@ -16,8 +16,8 @@ use super::commands_tests::{
     remote, unhooked,
 };
 use super::instants::{
-    ASK_PERIOD_US, ASKED, Armed, Flight, Given, Instant, MAX_PACE_MS, Record, Reuse, Turn, Watch,
-    ask, earlier, turned, watching,
+    ASK_PERIOD_US, ASKED, Armed, Flight, Given, Instant, LISTED, MAX_PACE_MS, Record, Reuse, Turn,
+    Watch, ask, earlier, turned, watching,
 };
 use super::ops::{Counts, Link, PLANT, Plant};
 use super::owner::Tenured;
@@ -620,6 +620,59 @@ fn a_start_behind_a_refused_open_alone_stands_behind_no_earlier_start_and_arms_i
     assert!(
         watch.armed(KEYS / 2) && !watch.armed(KEYS / 2 - 1),
         "the start behind the refused open arms at half of the first fills"
+    );
+}
+
+#[test]
+fn an_open_record_that_leaves_its_name_between_the_listing_and_its_read_refuses_the_lookup_of_an_earlier_start()
+ {
+    use super::super::cell::state;
+    let setup = owner_setup();
+    let arena = shape().arena(TestPlatform::heap(4096));
+    let (mut rig, _) = rig(&arena);
+    let tenured = tenured_by(&mut rig, &mut Doubled::new(), &setup, Run::of(1));
+    assert_eq!(tenured.open, Opened::Cold, "{tenured:?}");
+    let (dir, base) = (setup.state.clone(), based(&setup.state));
+    // The open record of a start 2 that was refused: the first start's record under the second ordinal.
+    let first = state::read(&dir, "cell-open.1").unwrap();
+    let first = first.expect("the open record of start 1");
+    let mut open: serde_json::Value = serde_json::from_str(first.trim_end()).unwrap();
+    open["ordinal"] = 2.into();
+    (open["open"], open["reason_code"]) = ("refused".into(), "custody".into());
+    (open["generation"], open["session"]) = (serde_json::Value::Null, serde_json::Value::Null);
+    let refused = format!("{open}\n");
+    state::publish(&dir, "cell-open.2", refused.as_bytes()).unwrap();
+    let found = || earlier(&dir, &base, 3).map(|found| found.map(|(before, _)| before));
+    assert_eq!(
+        found(),
+        Ok(Some(1)),
+        "an open record that stands and reads refused is passed over"
+    );
+    let listed = Rc::new(Cell::new(0));
+    let (counted, gone) = (Rc::clone(&listed), dir.join("cell-open.2"));
+    let leaving = move |reader: &str| {
+        assert_eq!(reader, "earlier");
+        counted.set(counted.get() + 1);
+        std::fs::remove_file(&gone).unwrap();
+    };
+    LISTED.with(|hook| *hook.borrow_mut() = Some(Box::new(leaving)));
+    let left = found();
+    LISTED.with(|hook| hook.borrow_mut().take());
+    assert_eq!(
+        listed.get(),
+        1,
+        "the hook runs once, between the listing and the first read"
+    );
+    let refusal =
+        left.expect_err("an open record that the listing named and the read does not find");
+    assert!(
+        refusal.contains("cell-open.2 left its name behind the listing"),
+        "{refusal}"
+    );
+    assert_eq!(
+        found(),
+        Ok(Some(1)),
+        "with the record gone ahead of the listing, the lookup names the start whose open stands"
     );
 }
 

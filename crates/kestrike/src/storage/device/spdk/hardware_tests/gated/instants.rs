@@ -300,17 +300,38 @@ pub(crate) fn line(record: &impl Serialize) -> String {
     line
 }
 
+/// A case's hook of a reader of the open records, which takes the reader's name.
+type Listed = Box<dyn FnMut(&str)>;
+
+thread_local! {
+    /// `LISTED` runs in a reader of the open records between its listing of them and its read of the first, with
+    /// the reader's name: `earlier` in [`earlier`], and `interruptions` in the crash commands' list of a cycle's
+    /// interrupted starts. It holds nothing unless a case installed a hook on the reading thread.
+    pub(super) static LISTED: RefCell<Option<Listed>> = const { RefCell::new(None) };
+}
+
+/// `listed` runs the calling thread's [`LISTED`] hook for the reader `reader`, where one is installed.
+pub(super) fn listed(reader: &str) {
+    LISTED.with(|hook| {
+        if let Some(hook) = hook.borrow_mut().as_mut() {
+            hook(reader);
+        }
+    });
+}
+
 /// `earlier` finds the start that `ordinal` stands behind: the latest start below it whose open record reads warm
 /// or cold, with that record. Such a start ran a tenure of the cycle, so the start behind it arms no hold. It reads
 /// the open records the directory lists, so its cost follows the directory's bounded entries and not the ordinal.
 /// An entry named `cell-open.<ordinal>` that is no regular file, and an entry under `cell-open.` whose name holds
 /// no ordinal and is neither a staging name nor a removal name, refuse the lookup at any ordinal, as the cell's
-/// scan of its own records does.
+/// scan of its own records does. Between the listing and its first read it runs the thread's [`LISTED`] hook.
 ///
 /// # Errors
 ///
 /// `earlier` returns the failure of the directory's scan and the refusal of an open record below `ordinal` that
-/// the cell's reader refuses.
+/// the cell's reader refuses. It returns an error for an open record that the listing named and that is absent at
+/// its read: an older start would then answer for a start whose open the lookup never read. An open record that
+/// stands and reads refused is passed over.
 pub(crate) fn earlier(
     dir: &Path,
     base: &Base,
@@ -324,10 +345,15 @@ pub(crate) fn earlier(
         ordinals(dir, "open").map_err(|error| format!("the open records: {:?}", error.kind()))?;
     opens.retain(|before| *before < ordinal);
     opens.sort_unstable();
+    listed("earlier");
     for before in opens.into_iter().rev() {
-        if let Some((opening, _)) = opening(dir, before, &any_launch)?
-            && opening.open != Opened::Refused
-        {
+        let Some((opening, _)) = opening(dir, before, &any_launch)? else {
+            return Err(format!(
+                "{} left its name behind the listing of the open records",
+                record_name("open", before)
+            ));
+        };
+        if opening.open != Opened::Refused {
             return Ok(Some((before, opening)));
         }
     }
