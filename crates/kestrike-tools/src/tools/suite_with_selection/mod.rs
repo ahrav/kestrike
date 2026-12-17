@@ -95,7 +95,8 @@
 //! states the entry. The text of such a call in its stream's file is therefore Cargo's two streams and
 //! the test programs' standard output: its `Running` lines stand among the outcome lines in the order
 //! of the writes, and what a test program, or a process that inherits its standard error, writes to
-//! standard error stands in FILE. libtest writes an outcome's word and its line end in two writes, and a
+//! standard error stands in FILE, each program's from a line's start: the entry ends with a line
+//! feed a last line that an earlier program left open there. libtest writes an outcome's word and its line end in two writes, and a
 //! line written between the two into the same file leaves an outcome that the judge cannot read, so the
 //! judge would refuse a sound run. Of what stands in FILE the judge still reads one kind of line. With
 //! one command, a cancel or timeout marker that a test program wrote to standard error stood in the

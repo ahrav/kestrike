@@ -4207,6 +4207,103 @@ fn the_runner_s_entry_takes_no_file_under_a_link_or_under_a_directory_others_can
     );
 }
 
+/// The runner's entry starts each program's standard error at a line's start: where the stream's
+/// file holds a byte and its last is no line feed, the entry appends one ahead of the start. The
+/// stream's file takes every test program of its stream, and a marker that a program writes first,
+/// such as `Terminated`, is a marker only as a whole line. This case starts a program through the
+/// entry four times over one file. The first leaves `.` with no line end; the second writes
+/// `Terminated` and its line end, which then stands on a line of its own; the third writes a line
+/// behind that line end, and the fourth nothing behind the third's, and neither gains a byte. Each
+/// program records the signals it ignores, and each record equals that of the program started
+/// with no entry: the entry, which writes its line feed with SIGXFSZ ignored, hands the program the
+/// disposition it was started with.
+#[test]
+fn a_program_started_through_the_entry_writes_its_standard_error_from_a_line_s_start() {
+    let case = Case::new();
+    let file = case.dir.join("stream.err");
+    fs::write(&file, "").expect("the stream's file is made");
+    let [writer, record] = ["writer", "record"].map(|name| case.dir.join(name));
+    crate::stand_in::executable(
+        &writer,
+        "#!/bin/sh\ngrep '^SigIgn:' \"/proc/$$/status\" > \"$2\"\nprintf '%s' \"$1\" >&2\n",
+    );
+    // The signals that the program ignores, started behind the words `ahead` with `text` to write.
+    let ignored = |ahead: Option<&Path>, text: &str| {
+        let mut command = match ahead {
+            Some(file) => {
+                let mut command = Command::new(BINARY);
+                command
+                    .arg(tree())
+                    .args(["suite-with-selection", "--test-program-runner"])
+                    .arg(file)
+                    .arg(&writer);
+                command
+            }
+            None => Command::new(&writer),
+        };
+        command.arg(text).arg(&record);
+        let (status, printed, errors) = ran(command, "the program did not end");
+        let through = ahead.is_some();
+        assert_eq!(
+            (status.code(), printed.as_str(), errors.as_str()),
+            (Some(0), "", if through { "" } else { text }),
+            "{text:?}"
+        );
+        let ignored = fs::read_to_string(&record).expect("the program's record is read");
+        fs::remove_file(&record).expect("the program's record is removed");
+        ignored
+    };
+    let stands = || fs::read_to_string(&file).expect("the stream's file is read");
+    let direct = ignored(None, ".");
+    assert!(direct.starts_with("SigIgn:"), "{direct:?}");
+    assert_eq!(ignored(Some(&file), "."), direct);
+    assert_eq!(stands(), ".");
+    assert_eq!(ignored(Some(&file), "Terminated\n"), direct);
+    assert_eq!(stands(), ".\nTerminated\n");
+    assert_eq!(ignored(Some(&file), "a later line\n"), direct);
+    assert_eq!(stands(), ".\nTerminated\na later line\n");
+    assert_eq!(ignored(Some(&file), ""), direct);
+    assert_eq!(stands(), ".\nTerminated\na later line\n");
+}
+
+/// An entry that cannot end its file's open last line starts no program. The stream's file stands
+/// at the file size limit of the entry's process and its last byte is no line feed, so the entry's
+/// line feed is a write past the limit. The write fails and no signal ends the entry: it ends 1
+/// behind its one line, the program has made no file, and the stream's file holds its bytes.
+#[test]
+fn an_entry_that_cannot_end_its_file_s_open_last_line_starts_no_program() {
+    let case = Case::new();
+    let file = case.dir.join("stream.err");
+    File::create(&file)
+        .and_then(|made| made.set_len(FILE_LIMIT))
+        .expect("the file at the limit is made");
+    let [maker, started] = ["maker", "started"].map(|name| case.dir.join(name));
+    crate::stand_in::executable(&maker, "#!/bin/sh\n: > \"$1\"\n");
+    let mut command = Command::new(BINARY);
+    command
+        .arg(tree())
+        .args(["suite-with-selection", "--test-program-runner"])
+        .args([&file, &maker, &started]);
+    // SAFETY: `limit_file_size` makes async-signal-safe system calls alone and touches no memory the
+    // parent shares.
+    unsafe { command.pre_exec(limit_file_size) };
+    let (status, printed, errors) = ran(command, "the entry did not end");
+    let said = format!(
+        "suite-with-selection: cannot open {} for the standard error of {}: its last line cannot be \
+         ended: File too large (os error 27)\n",
+        file.display(),
+        maker.display()
+    );
+    assert_eq!(
+        (status.code(), printed.as_str(), errors),
+        (Some(1), "", said),
+        "{status:?}"
+    );
+    assert!(!started.exists(), "the program started");
+    let length = fs::metadata(&file).expect("the file is read").len();
+    assert_eq!(length, FILE_LIMIT);
+}
+
 /// The tool makes each work file once, under a name that holds no entry, and an entry at such a name is
 /// a fault: the tool neither follows nor cuts it. Here the build step's first call leaves, beside its
 /// file, a link of a later work file's name to a file of the case's: the standard-error file of the

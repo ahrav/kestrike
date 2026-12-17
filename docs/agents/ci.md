@@ -541,7 +541,8 @@ Each call of a stream that starts test programs through Cargo, which is each
 but the two `--doc` calls, carries a Cargo runner word that names the tools
 binary and the tool's own first word `--test-program-runner`. Cargo then
 starts each test program of the call through that entry of the tool, which
-makes a file of the stream the program's standard error and replaces itself
+makes a file of the stream the program's standard error, behind a line feed
+where the file's last line stands open, and replaces itself
 with the program, by `execve` alone and through no shell, with the program's
 environment, arguments and working
 directory as Cargo gave them. A start of the tool with that first word is

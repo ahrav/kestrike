@@ -3,7 +3,8 @@
 //! A call of a stream that starts test programs carries a runner word that names this binary, so Cargo
 //! starts each test program of the call as
 //! `kestrike-tools TOP suite-with-selection --test-program-runner FILE PROGRAM [ARGUMENT...]`. The entry
-//! opens FILE, the stream's standard-error file, for appending, makes it the program's standard error and
+//! opens FILE, the stream's standard-error file, for appending, ends a last line of it that stands
+//! open, makes it the program's standard error and
 //! replaces itself with the program. The program keeps the process id that Cargo waits for, and it gets
 //! its environment, the names in their order and the values, its arguments, its working directory, its
 //! standard input and its standard output as Cargo gave them to the entry: the entry sets, removes and
@@ -28,9 +29,20 @@
 //! tie FILE to the run that named it: where a directory of the entry's user that passes them stands
 //! at the directory's name, with such a file under FILE's last name, the entry appends to that file.
 //!
+//! FILE takes the standard error of every test program of its stream, one program's behind another's.
+//! Where FILE holds a byte and its last byte is no line feed, the entry appends one line feed ahead
+//! of the start, so each program's standard error starts at a line's start: the judge's markers
+//! are whole lines, and a marker that a program writes first would else stand glued to the open last
+//! line of the program before it, where with one command a line of libtest's or of Cargo's stood
+//! between the two. The entry reads FILE's last byte once: a process that an earlier program left running
+//! can write to FILE behind that read. Where the line feed cannot be written, the program does not
+//! start. The entry writes it with SIGXFSZ ignored, so a write past the file size limit fails, and
+//! then sets that signal's disposition back, so the program gets the one Cargo gave the entry.
+//!
 //! The program is started by one `execve` of its path, or of each candidate path of a bare name, through
 //! the crate's `process::exec_last`: a file that the kernel refuses to run is a failed start, and no shell
-//! reads it. Where FILE is refused or cannot be opened, or the program cannot be started, the entry
+//! reads it. Where FILE is refused or cannot be opened, its open last line cannot be ended, or the
+//! program cannot be started, the entry
 //! writes one line to the standard error it was started with and returns above 0, so Cargo reports the
 //! test program as failed and its call ends above 0. It writes that line with SIGXFSZ caught and
 //! SIGPIPE ignored, so a standard error that takes no byte fails the write and the entry still returns
@@ -42,7 +54,7 @@ use std::fs::{File, OpenOptions};
 use std::io::{self, Write};
 use std::os::fd::{AsFd, AsRawFd};
 use std::os::unix::ffi::OsStrExt;
-use std::os::unix::fs::MetadataExt;
+use std::os::unix::fs::{FileExt, MetadataExt};
 use std::os::unix::process::CommandExt;
 use std::path::Path;
 use std::process::Command;
@@ -51,7 +63,7 @@ use super::NAME;
 use crate::ownership::SHARED;
 use crate::process::{Environment, exec_last};
 use crate::stream::catch_file_size_signal;
-use crate::verify_receipts::open_at;
+use crate::verify_receipts::{open_at, reopened};
 
 /// The tool's first word that marks the runner's entry. `cargo test` takes no such word, so no word
 /// that a caller gives the tool for Cargo reads as it.
@@ -112,10 +124,50 @@ pub(super) fn appended(file: &Path) -> io::Result<File> {
     Ok(again)
 }
 
+/// Ends the last line of the stream's file `errors`, which is open for appending, where that line
+/// stands open: where the file holds a byte and its last byte is no line feed, `line_ended` appends
+/// one. It reads the last byte once, at the file's length as it stands at the call, through an open
+/// of the file for reading that the crate's `verify_receipts::reopened` makes through the
+/// descriptor's entry and holds to the file's device and inode.
+///
+/// The write runs with SIGXFSZ ignored, so a write past the soft file size limit fails with `EFBIG`
+/// and no signal ends the entry. Behind the write, failed or not, `line_ended` sets the signal's
+/// disposition back to what it was.
+///
+/// # Errors
+///
+/// The file's status, the open for reading, the read or the write fails, or `signal` refuses one of
+/// the two changes of the disposition.
+fn line_ended(mut errors: &File) -> io::Result<()> {
+    let entry = errors.metadata()?;
+    let Some(last) = entry.len().checked_sub(1) else {
+        return Ok(());
+    };
+    let mut byte = [0];
+    reopened(errors, &entry)?.read_exact_at(&mut byte, last)?;
+    if byte == *b"\n" {
+        return Ok(());
+    }
+    // SAFETY: `signal` sets the disposition of SIGXFSZ to ignore, which runs no handler, and returns
+    // the disposition that stood.
+    let earlier = unsafe { libc::signal(libc::SIGXFSZ, libc::SIG_IGN) };
+    if earlier == libc::SIG_ERR {
+        return Err(io::Error::last_os_error());
+    }
+    let written = errors.write_all(b"\n");
+    // SAFETY: `signal` sets the disposition of SIGXFSZ to `earlier`, the one the call above returned
+    // for this process.
+    if unsafe { libc::signal(libc::SIGXFSZ, earlier) } == libc::SIG_ERR {
+        return Err(io::Error::last_os_error());
+    }
+    written
+}
+
 /// Runs the entry over the words behind [`ENTRY`]: FILE, PROGRAM and the program's arguments. It
 /// returns only where the program did not start, behind one line on the standard error the entry was
-/// started with: 2 where the words name no file and program, 1 where FILE is refused or cannot be
-/// opened for appending, and 126 where the program cannot be started, a program that is not found
+/// started with: 2 where the words name no file and program, 1 where FILE is refused, cannot be
+/// opened for appending or holds an open last line that cannot be ended, and 126 where the program
+/// cannot be started, a program that is not found
 /// among them.
 pub(super) fn run(words: &[OsString]) -> u8 {
     // The entry's own standard error, held apart: where the replacement fails, descriptor 2 may by
@@ -153,7 +205,12 @@ pub(super) fn entered(words: &[OsString], inherited: io::Result<File>) -> u8 {
         return 2;
     };
     let shown = Path::new(program).display();
-    let errors = match appended(Path::new(file)) {
+    let opened = appended(Path::new(file)).and_then(|errors| {
+        line_ended(&errors)
+            .map_err(|error| io::Error::other(format!("its last line cannot be ended: {error}")))?;
+        Ok(errors)
+    });
+    let errors = match opened {
         Ok(errors) => errors,
         Err(error) => {
             say(format!(
