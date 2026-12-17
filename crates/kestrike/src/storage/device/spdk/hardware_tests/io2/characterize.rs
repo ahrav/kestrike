@@ -992,17 +992,21 @@ pub(super) fn held_admitted(held: &Path, owner: u32) -> Result<(), String> {
     )
 }
 
-/// The guard of this module's runs on the directory at `state` and the state directory's owner lock, taken as the measure case's seal takes its lock: through the guarded directory's own descriptor, by its held form ([`AdmittedDir::held`]), and not by the name, so the lock file is made and the lock taken in the guarded directory, whatever stands at the name, and no other directory has a lock taken or a lock file made in it. The name is then held to the guarded directory by its numbers, with no link followed, and so is the lock's own directory: a name that leads to another directory or to none refuses the run with [`NAMED_ELSEWHERE`], and numbers of the guard or of the lock's own directory that cannot be read, or a lock whose own directory states other numbers, with [`GUARDED_ELSEWHERE`]; each refusal releases both.
-pub(super) fn guarded_lock(state: &Path) -> Result<(AdmittedDir, OwnerLock), String> {
-    guarded_lock_by(state, OwnerLock::acquire)
+/// The guard of this module's runs on the directory at `state` and the state directory's owner lock, taken as the measure case's seal takes its lock: through the guarded directory's own descriptor, by its held form ([`AdmittedDir::held`]), and not by the name, so the lock file is made and the lock taken in the guarded directory, whatever stands at the name, and no other directory has a lock taken or a lock file made in it. Ahead of the acquisition the guarded directory is held to the cell's rule of a state directory, mode 0700 and `owner` as its owner, read through the guard's descriptor: a directory that the rule refuses is refused by the state's variable with no lock taken and no lock file made in it; the rule is read again under the lock ([`held_admitted`]), and a change of the directory's mode between the two reads is not prevented. The name is then held to the guarded directory by its numbers, with no link followed, and so is the lock's own directory: a name that leads to another directory or to none refuses the run with [`NAMED_ELSEWHERE`], and numbers of the guard or of the lock's own directory that cannot be read, or a lock whose own directory states other numbers, with [`GUARDED_ELSEWHERE`]; each refusal releases both.
+pub(super) fn guarded_lock(state: &Path, owner: u32) -> Result<(AdmittedDir, OwnerLock), String> {
+    guarded_lock_by(state, owner, OwnerLock::acquire)
 }
 
 /// [`guarded_lock`] with `acquire` as the acquisition of the owner lock at the path it is handed, which is the guard's held form: a case changes inside it what stands at the state directory's name.
 pub(super) fn guarded_lock_by(
     state: &Path,
+    owner: u32,
     acquire: impl FnOnce(&Path) -> std::io::Result<OwnerLock>,
 ) -> Result<(AdmittedDir, OwnerLock), String> {
     let guard = AdmittedDir::at(state)?;
+    // The rule of mode and owner comes ahead of the acquisition, which makes the lock file: a directory the rule refuses gains no entry.
+    state_rule(&guard.held().join("."), owner)
+        .map_err(|why| format!("KESTRIKE_CELL_STATE: {why}"))?;
     let lock = acquire(&guard.held())
         .map_err(|error| format!("KESTRIKE_CELL_STATE: the owner lock: {:?}", error.kind()))?;
     let guarded = guard.identity();
@@ -1022,7 +1026,7 @@ pub(super) fn guarded_lock_by(
 pub(super) const NAMED_ELSEWHERE: &str =
     "KESTRIKE_CELL_STATE: the path leads to another directory than the run's guard";
 
-/// The admission of a characterization over `var`: each refusal in its order, and behind them what the run holds. The refusals of a variable's form and of the workload stand ahead of the state directory's creation, the read of fio's file behind it, and the guard, the owner lock, the directory's rule, the probe and the node's check behind that; no tool is started and the volume is not written here.
+/// The admission of a characterization over `var`: each refusal in its order, and behind them what the run holds. The refusals of a variable's form and of the workload stand ahead of the state directory's creation, the read of fio's file behind it, and the guard, the directory's rule ahead of the owner lock and again under it, the probe and the node's check behind that; no tool is started and the volume is not written here.
 fn admission(var: &dyn Fn(&str) -> Option<OsString>) -> Result<Admission, String> {
     limits_as_errors().and_then(|()| children_awaited())?;
     if let Some(refusal) = stepped(var) {
@@ -1066,7 +1070,7 @@ fn admission(var: &dyn Fn(&str) -> Option<OsString>) -> Result<Admission, String
     let mut now = clock_us;
     let (fio, fio_sha256) = fio_of(var, &inputs.state, (&mut now, plan.limit_us))?;
     // The guard of this module's runs is taken ahead of the owner lock, as the case `measure` takes it, so a run of either case that lives in the directory refuses this one with no lock taken. The lock is held to the run's end and to the guarded directory: no command of the cell that is given this state directory binds the volume while fio runs on its kernel node. A command given another state directory is not held off by it, which the usage text leaves to the operator.
-    let (guard, lock) = guarded_lock(&inputs.state)?;
+    let (guard, lock) = guarded_lock(&inputs.state, 0)?;
     held_admitted(&binding::held_state(&lock), 0)?;
     // The inputs and fio's program are held against the admitted directory as well, through the lock's own descriptor: the checks ahead of the lock read the state path as it led then.
     let held_inputs = Inputs {

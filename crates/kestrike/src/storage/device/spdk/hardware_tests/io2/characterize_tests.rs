@@ -1880,7 +1880,9 @@ fn a_collection_that_held_is_ended_by_a_reading_at_the_limit_and_states_the_load
 /// If `state.path()` names a replacement directory during acquisition, `OwnerLock::acquire(held)` creates `bind.lock` in the guarded directory, the replacement directory stays empty, and `guarded_lock_by` returns `NAMED_ELSEWHERE`, the refusal that names the path: the lock holds the guarded directory there.
 #[test]
 fn a_directory_put_at_the_state_s_name_inside_the_admission_gets_no_lock_and_no_lock_file() {
+    use std::os::unix::fs::MetadataExt;
     let state = Dir::new();
+    let owner = std::fs::metadata(state.path()).unwrap().uid();
     let (park, second) = (Dir::new(), Dir::new());
     let moved = park.path().join("held");
     let pair = Restored::of(state.path(), second.path(), &moved);
@@ -1888,7 +1890,7 @@ fn a_directory_put_at_the_state_s_name_inside_the_admission_gets_no_lock_and_no_
         pair.swap();
         OwnerLock::acquire(held)
     };
-    let refused = guarded_lock_by(state.path(), swapped).map(drop);
+    let refused = guarded_lock_by(state.path(), owner, swapped).map(drop);
     let other = entries(state.path());
     let parked: Vec<PathBuf> = (entries(&moved).into_iter().map(|entry| entry.0)).collect();
     drop(pair);
@@ -1898,7 +1900,7 @@ fn a_directory_put_at_the_state_s_name_inside_the_admission_gets_no_lock_and_no_
     // If another test forks while the descriptors are open, its child can keep the locks held until `exec`. The `guarded_lock` retries accommodate that delay.
     let asked = std::time::Instant::now();
     let admitted = loop {
-        match guarded_lock(state.path()) {
+        match guarded_lock(state.path(), owner) {
             Err(_) if asked.elapsed() < std::time::Duration::from_secs(10) => {
                 std::thread::sleep(std::time::Duration::from_millis(1));
             }
@@ -1907,6 +1909,42 @@ fn a_directory_put_at_the_state_s_name_inside_the_admission_gets_no_lock_and_no_
     };
     let (guard, lock) = admitted.expect("the guarded directory, back at its name");
     assert!(guard.identity().is_some() && identity(&lock) == guard.identity());
+}
+
+/// The guarded directory is held to the rule of a state directory ahead of the owner lock's acquisition, which makes the lock file: a directory of mode 0755 that the command's user owns is refused by the state's variable and holds no entry behind the refusal, where the same directory at mode 0700 gives the guard and the lock and holds the lock file; a directory of another owner is refused the same way.
+#[test]
+fn a_guarded_directory_that_the_rule_refuses_gets_no_lock_file() {
+    use std::os::unix::fs::MetadataExt;
+    let state = Dir::new();
+    let owner = std::fs::metadata(state.path()).unwrap().uid();
+    let mode = |mode: u32| {
+        let mode = std::fs::Permissions::from_mode(mode);
+        std::fs::set_permissions(state.path(), mode).unwrap();
+    };
+    let rule = "KESTRIKE_CELL_STATE: a directory of mode 0700 that the command's user owns";
+    let named =
+        |dir: &Path| -> Vec<PathBuf> { (entries(dir).into_iter().map(|entry| entry.0)).collect() };
+    mode(0o755);
+    let refused = guarded_lock_by(state.path(), owner, OwnerLock::acquire).map(drop);
+    assert_eq!(refused, Err(rule.to_owned()));
+    assert_eq!(named(state.path()), Vec::<PathBuf>::new(), "no lock file");
+    mode(0o700);
+    let another = guarded_lock_by(state.path(), owner.wrapping_add(1), OwnerLock::acquire);
+    assert_eq!(another.map(drop), Err(rule.to_owned()));
+    assert_eq!(named(state.path()), Vec::<PathBuf>::new(), "no lock file");
+    // If another test forks while the descriptors are open, its child can keep the guard held until `exec`: the acquisition is asked again inside ten seconds.
+    let asked = std::time::Instant::now();
+    let admitted = loop {
+        match guarded_lock_by(state.path(), owner, OwnerLock::acquire) {
+            Err(_) if asked.elapsed() < std::time::Duration::from_secs(10) => {
+                std::thread::sleep(std::time::Duration::from_millis(1));
+            }
+            answered => break answered,
+        }
+    };
+    let (guard, lock) = admitted.expect("the directory of mode 0700");
+    assert!(guard.identity().is_some() && identity(&lock) == guard.identity());
+    assert_eq!(named(state.path()), [PathBuf::from("bind.lock")]);
 }
 
 /// The driver's admission holds each of its refusals once and in this order, ahead of the run: the signals, the step gate, the shared input check, the class, the names of the measure case's capture samples, the form of fio's variable, the limit's floor, the sums, the second read of the workload and its sealed copy, the caller, the kind, the state directory's creation, the read of fio's file under the limit, the guard, the owner lock and their one directory, the held directory's rule, the shared inputs and fio's program against the held directory, the cell's probe, the volume's span and the node. The driver gives the usage text for a refusal of the admission and of the mark, and hands the run the lock, the timed jobs' length and the host's load.
@@ -1933,7 +1971,7 @@ fn the_admission_holds_each_refusal_once_and_in_its_order() {
         "admitted(var, host, &inputs.state, &workload.kind)?;",
         "settled(&inputs.state, 0)?;",
         "fio_of(var, &inputs.state, (&mut now, plan.limit_us))?;",
-        "guarded_lock(&inputs.state)?;",
+        "guarded_lock(&inputs.state, 0)?;",
         "held_admitted(&binding::held_state(&lock), 0)?;",
         "reserved_input(var, &held_inputs).or_else(|| colliding_input(var, &held_inputs));",
         "fio_placed(&held_inputs.state, &fio)?;",
@@ -1955,6 +1993,7 @@ fn the_admission_holds_each_refusal_once_and_in_its_order() {
     let (guarded, _) = guarded.split_once("\n}\n").expect("its end");
     let taken = [
         "AdmittedDir::at(state)?;",
+        "state_rule(&guard.held().join(\".\"), owner)",
         "acquire(&guard.held())",
         "std::fs::symlink_metadata(state)",
         "guarded.is_some() && identity(&lock) == guarded,",
