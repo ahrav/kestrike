@@ -8,7 +8,7 @@ use std::fs;
 use std::io::ErrorKind;
 use std::os::unix::ffi::OsStringExt;
 use std::os::unix::fs::symlink;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use super::{GENERATED, KEYWORDS, LIMIT, Module, list_within, spliced, spliced_with};
 use crate::control_text::declarations::nested;
@@ -724,8 +724,7 @@ fn the_splice_reads_the_delimiter_groups_once_and_for_an_include_in_code_alone()
 /// the file's text with those declarations in place of each include stays within the bound of a
 /// root with its sibling includes. The splice charges the whole text ahead of appending an
 /// include's declarations and refuses the first include that passes the bound, with the
-/// including file's path; the list of entry names and the declarations are charged the same
-/// way. Two includes within the bound are both declared.
+/// including file's path.
 #[test]
 fn the_generated_declarations_are_charged_against_a_root_s_bound() {
     let top = planted("generated-bound");
@@ -750,8 +749,67 @@ fn the_generated_declarations_are_charged_against_a_root_s_bound() {
     let listed = package.join(cases.directory);
     let names = |ceiling| list_within(&listed, cases.skip, cases.taken, &includer, ceiling);
     assert_eq!(names(LIMIT).unwrap().len(), 3);
-    too_large(names(64).unwrap_err());
     let declared = |ceiling| cases.declarations(&package, &includer, ceiling);
     assert_eq!(declared(LIMIT).unwrap(), one);
-    too_large(declared(64).unwrap_err());
+}
+
+#[test]
+fn the_entry_names_and_the_declarations_are_each_refused_one_byte_past_their_ceiling() {
+    type Refusal = (PathBuf, ErrorKind, String);
+    fn answer<T>(found: Result<T, crate::ownership::PathError>) -> Result<T, Refusal> {
+        found.map_err(|error| {
+            let io = error.error();
+            (error.path().to_owned(), io.kind(), io.to_string())
+        })
+    }
+    let top = planted("generated-ceilings");
+    let package = top.0.join("crates").join(TOOLS);
+    let includer = package.join("tests/tools.rs");
+    let cases = &GENERATED[1];
+    let listed = package.join(cases.directory);
+    let names = |ceiling| {
+        let modules = list_within(&listed, cases.skip, cases.taken, &includer, ceiling);
+        answer(modules).map(|modules| modules.len())
+    };
+    let declared = |ceiling| answer(cases.declarations(&package, &includer, ceiling));
+    let charge = |entries: &[&str]| -> u64 {
+        let slots = entries
+            .iter()
+            .map(|name| size_of::<OsString>() + name.len());
+        slots.sum::<usize>() as u64
+    };
+    let refused = |words: String| (includer.clone(), ErrorKind::FileTooLarge, words);
+    let prefix = listed.to_str().unwrap();
+    let by_names = |ceiling: u64| {
+        refused(format!(
+            "the entry names of {prefix} hold more than {ceiling} bytes as a list"
+        ))
+    };
+    let by_text = |ceiling: u64| {
+        refused(format!(
+            "the declarations of tests hold more than {ceiling} bytes"
+        ))
+    };
+
+    let held = charge(&["grouped", "recorded.json", "single.rs"]);
+    let text = "#[path = \"grouped/mod.rs\"]\nmod grouped;\n#[path = \"single.rs\"]\nmod single;\n";
+    assert!((text.len() as u64) < held, "{held}");
+    assert_eq!(names(held), Ok(2));
+    assert_eq!(names(held - 1), Err(by_names(held - 1)));
+    assert_eq!(declared(held), Ok(text.to_owned()));
+    assert_eq!(declared(held - 1), Err(by_names(held - 1)));
+
+    let long = "a".repeat(200);
+    let file = format!("crates/kestrike-tools/tests/{long}.rs");
+    written(&top.0, &[(&file, "")]);
+    let held = held + charge(&[&format!("{long}.rs")]);
+    let text = format!("#[path = \"{long}.rs\"]\nmod {long};\n{text}");
+    let size = text.len() as u64;
+    assert!(held < size, "{held}");
+    assert_eq!(declared(size), Ok(text));
+    assert_eq!(declared(size - 1), Err(by_text(size - 1)));
+    assert_eq!(names(held), Ok(3));
+    assert_eq!(names(held - 1), Err(by_names(held - 1)));
+    assert_eq!(declared(held), Err(by_text(held)));
+    assert_eq!(declared(held - 1), Err(by_names(held - 1)));
 }
