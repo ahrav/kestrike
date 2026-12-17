@@ -44,7 +44,8 @@ The gated start and its owner also read:
                              word of a crash's instant, since it then judges a state's reading and takes no pass
                              on such a word; a crash exercise's check runs with the word unset, or under control
 With an instant, the cycle's first tenure writes cell-writes in the state directory: a header line, then a
-line behind each driver's attach that states the persistence profile the cache derived for it, a
+line behind each driver's attach that states the attach's facts and the persistence profile the cache
+derives from them, a
 synced line ahead of each write it passes to the device and of each write completion it hands to the cache, a
 line ahead of each read of the cache's that starts in the root area and a line behind each write the device
 refused. The gated attach makes no read of its own ahead of the cache, so each such read has a line. A

@@ -276,11 +276,19 @@ is compared with nothing. The reading then reads each piece from the device
 and holds its SHA-256 to the digests the record admits for it. A short read counts as a piece the device does
 not hold; a read is short where it gives fewer bytes than the longest image the record admits for the piece,
 so the shorter last piece of a completed write under a later write's whole piece is read at the whole piece.
+Every piece is due at the most bytes a write of the record named there, whatever that write's fate but a
+refusal: a read that holds the piece's images and gives fewer bytes than that is no read of the piece, and
+leaves the reading unmade as a piece with no image that reads short does. So a completed write of a part of
+a piece that an unqualified write failed over is held to its own bytes, and the device still owes the
+rest of the piece. The reads take the pieces the reading compares first, in the device's order, and the
+pieces it holds no image of behind them, so a piece with other bytes than the record admits is found
+ahead of any piece with no image that the road cannot give.
 
 Every piece that the record names under a write the device took or may have taken is read, also where the
 record holds no image of it: only a write the device refused names no piece. The record holds no image of an
-open piece, of a piece under one unresolved write that no completed write stands under, outside a judged
-unit, and of a piece under two or more unresolved writes of differing images. The first write of a fill to
+open piece, of a piece under unresolved writes that no completed write stands under, outside a judged
+unit, and of a piece under two or more unresolved writes of which one is not qualified and one states another
+image than the piece stood as. The first write of a fill to
 fresh space, in flight at the cut, is the ordinary such write. The reading asks the device for each of these
 pieces, at the most bytes a write named there, and judges it by nothing: read whole, its bytes fail no
 verdict whatever they are, since a first touch read whole is no proof of a write unit and no trial of one.
@@ -328,43 +336,66 @@ together; the replay does not refuse a record that does. Where the replaced piec
 unresolved qualified write's, the reading has lost what told whether that write landed, which it tells by
 all of the write's pieces together: a record in which another piece of that write is still unresolved at
 its end does not replay, and neither does one in which an unqualified write failed over such a piece and
-opened it. Writes that complete over each remaining piece of the qualified write settle them again. An
-unresolved write
-that covers a settled piece is compared whole, as one unit, only where its line states it qualified: all of its
+opened it. The write's shorter last piece lies under it as its other pieces do, so a later write over that
+piece is such a write too. Writes that complete over each remaining piece of the qualified write settle them
+again.
+
+The plan of the reading is built on one principle. The reading passes a medium only where some history
+that the record admits gives it: every completed write landed; every unresolved qualified write landed
+whole or not at all; an unresolved write that the profile does not qualify may have left each of its pieces
+in any state. And a qualified write is judged by all of its pieces together or not at all: where the
+comparison cannot see what the write left at one of its pieces, a remaining piece that reads as the write's
+no longer shows that the write landed, a completed write lost under it would pass as the write's image, and
+the record does not replay.
+
+An unresolved write
+that covers a settled piece is compared whole, as one unit, only where the profile derived for its attach
+qualifies it: all of its
 pieces read as that write's, or all read as they stood under it. A third image fails, and so does a mix of
 pieces that each read as one of the two writes'. The unit's pieces that no completed write stands under are
 read with it. They must read as that write's beside settled pieces that do, and pass with any bytes beside
 settled pieces that read as they stood, where the read gave the piece whole: the record states no earlier
 content for them, so the reading cannot
-tell that write's bytes there from bytes an earlier cycle left. Every other write with no recorded terminal,
-whatever its length, is judged at each settled piece alone, and so is a write that shares a piece with
-another unresolved write, at its pieces under no other: the piece reads as its completed write's bytes
+tell that write's bytes there from bytes an earlier cycle left. Unresolved qualified writes that are
+identical, by their start, their length and their digests, are one unit together, a failed write and its
+retry: the unit landed where one of them did. Every other write with no recorded terminal,
+whatever its length, is judged at each settled piece alone: the piece reads as its completed write's bytes
 or as that write's. Under a write with no recorded terminal that the profile does not qualify, a
 piece that read whole as neither of those images is no failure. The cache's landing rule (the head of
 `crates/kestrike/src/storage/device/profile.rs`) gives all old or all new bytes only for a write whose range
 qualifies, and lets any other write leave arbitrary bytes in its range until a successful completion, so
 such bytes are no evidence of a lost completed write: the reading counts the piece as unjudged, and the
-report's `neither` states how many it found. A piece that read short fails under any write. A qualified
-write keeps its rule: as one unit, old or new, and a third image or a mix fails; where it shares a piece with
-another unresolved write it is no unit, its pieces under no other write are judged one by one, a mix of them
-passes, and a third image at one of them still fails.
+report's `neither` states how many it found. A piece that read short fails under any write.
 A range so judged is the application's verdict on its bytes and no trial of a
 write unit. The report lists the unresolved writes it compared by the rule that judged each, the whole ones
 apart from those judged by piece. An unresolved write that covers no settled piece settles nothing: its pieces
-are read, judged by nothing and counted as unjudged.
+are read, judged by nothing and counted as unjudged. A piece that no completed write stands under has no
+image of what it stood as, so outside a unit it stays read with no image, as the first touch of a fill does.
 
 The record states the order in which the wrapper stated its writes, and no order in which the device took two
-writes that were both unresolved. A piece under two unresolved writes is therefore no trial of anything: what
-it may hold is not the record's to say. The reading reads such a piece and judges it by nothing, whether or
-not a completed
-write stands under it; the piece leaves `settled`, the count of the pieces the reading judges, and the report
-counts it apart, in `overlapped`, as the reading's told line does. The pieces of either write that lie under
-no other unresolved write are judged one by one, since a write that shares a piece is no unit, and that
-write stands in `by_piece`; a write all of whose pieces lie under another stands in neither list. One such
-piece is the record's to say: where a completed write stands under it and each of the unresolved writes over
-it states that write's image, by its length and its digest, no order of landing changes what the piece holds.
-The reading reads that piece and holds it to the one image, `overlapped` does not count it, and its writes
-stand in `by_piece`.
+writes that were both unresolved. A piece under unresolved writes that are not one unit is therefore held to
+what every order of their landing can leave there, where the record can say it:
+
+- Where a completed write stands under the piece and each of the unresolved writes over it states that
+  write's image, by its length and its digest, no order of landing changes what the piece holds. The
+  reading holds the piece to that one image, and each of those writes keeps its unit judgment over its
+  other pieces.
+- Where a completed write stands under the piece and each of the unresolved writes over it is qualified, the
+  piece holds the image it stood as or one of theirs. It is compared against that set and never read with
+  no image: other bytes there read `check:completed-write`. This is the whole judgment only for writes of
+  that one piece.
+- Where one of the writes is not qualified, or no completed write stands under the piece, the record holds
+  no image of the piece. The reading reads it, behind the compared pieces, and judges it by nothing, and
+  the report counts it apart, in `overlapped`, as the reading's told line does. The pieces of an
+  unqualified write that lie under no other unresolved write are judged one by one.
+
+Where a qualified write's unit cannot be judged whole, the record does not replay: the report's `unread`
+names the rule and `check` reads `check:reading`, never a pass. That is an unresolved qualified write of
+more than one piece, over a settled piece, that shares a piece with another unresolved write that is no
+identical write, qualified or not, unless every write over that piece states the image it stood as: the
+shared piece may hold the other write's bytes whether or not the unit landed. And it is, as stated above, a
+qualified write from under which a later write of any fate took a piece. A finer rule, by the images that
+each order of landing gives, could judge some of these records; the reading refuses them.
 
 A record replays for a reading only where the device can hold no later tenure's writes: its header states an
 earlier start than the reading's, at most 64 starts back, and no start between the two entered a tenure. A
@@ -495,16 +526,16 @@ that could not be made.
 | `due` | the count of the pieces the record has the reading read: every piece it names under a write the device took or may have taken. It is `settled` with the pieces the record holds no image of, which are `unjudged` less `neither`, with `overlapped` |
 | `settled` | of those, the count of the pieces the reading compares with an image: the settled pieces, and the pieces of a judged unit that no completed write stands under |
 | `unjudged` | the count of the pieces that the reading does not judge: the pieces a failed write opened, the pieces under one unresolved write that no completed write stands under, outside a judged unit, and the pieces `neither` counts. The first two kinds are read and compared with nothing |
-| `overlapped` | the count of the pieces under two or more unresolved writes of differing images. The reading reads them and compares them with nothing: they are no trial, and are counted apart from `settled` and from `unjudged`. A piece whose unresolved writes all state the image the completed write under it settled is held to that image and counted in `settled` |
-| `whole` | the numbers of the unresolved writes that the reading compared as one unit, each qualified by the profile of its attach. Where the reading read every piece (`read` equals `settled`), `whole` less the writes `same` lists is the most trials of a write unit the cycle can hold, and no exact count of them: a write outside `same` is still no trial where the record cannot tell its two images apart, as where one of its pieces has no completed write under it and its other pieces state the bytes that stood, since the reading passes any bytes at such a piece beside pieces that read as they stood. The lists state the rule the replay gives each write, and `read`, `failed` and `unread` state what the road read |
+| `overlapped` | the count of the pieces under two or more unresolved writes that the record holds no image of: one of the writes is not qualified and one states another image than the piece stood as, or no completed write stands under the piece outside a judged unit. The reading reads them and compares them with nothing: they are no trial, and are counted apart from `settled` and from `unjudged`. A piece whose unresolved writes all state the image the completed write under it settled is held to that image, one whose unresolved writes are all qualified is held to the set of that image and theirs, and both are counted in `settled` |
+| `whole` | the numbers of the unresolved writes that the reading compared as one unit, each qualified by the profile of its attach; identical writes, a failed write and its retry, are one unit and each is listed. Where the reading read every piece (`read` equals `settled`), `whole` less the writes `same` lists is the most trials of a write unit the cycle can hold, and no exact count of them: a write outside `same` is still no trial where the record cannot tell its two images apart, as where one of its pieces has no completed write under it and its other pieces state the bytes that stood, since the reading passes any bytes at such a piece beside pieces that read as they stood. The lists state the rule the replay gives each write, and `read`, `failed` and `unread` state what the road read |
 | `same` | of the writes in `whole`, the numbers of those whose old and new image are equal at every piece the reading reads for the write: under each of those pieces a completed write's piece of the same length and digest stands, as where the capture of a checkpoint writes a unit again with the bytes it holds. The list is computed over those pieces alone, from the record: a write with a piece that no completed write stands under is not listed, whatever its other pieces state. Such a comparison checks integrity, that the unit's bytes stand, and is no trial of the atomic unit |
-| `by_piece` | the numbers of the unresolved writes that the reading compared at each settled piece alone: a write the profile does not qualify, and one that shares a piece with another unresolved write, for its pieces under no other. Such a range is the application's verdict on its bytes and no trial of a write unit |
+| `by_piece` | the numbers of the unresolved writes that the reading compared at a settled piece alone: a write the profile does not qualify, and a qualified write at a piece it shares with another unresolved write that is no identical write, where the piece is held to one image or to the set of the images. Such a range is the application's verdict on its bytes and no trial of a write unit |
 | `profiles` | the summary of the profile of each attach of the recorded tenure, in the record's order, as the attach's line states it and as the replay derived it again from that line's facts: null, or the profile's summary |
 | `read` | the count of the compared pieces, those `settled` counts, that the road gave a read of |
 | `touched` | the count of the other pieces due, those the record holds no image of, that the road read whole. The reading is whole only where `read` equals `settled` and `settled` with `touched` equals `due` |
 | `neither` | the count of the pieces read whole as neither what they stood as nor an unresolved write's, under a write with no recorded terminal that the profile does not qualify. They fail nothing and are among `unjudged` |
 | `failed` | null, or the first piece that read short or as no image the record admits: `write` (the number of the completed write over the piece, or of the later write where none stands under it), `start` and `len` (the piece's place on the device and its extent, the most bytes an image the record admits for it holds) and `given` (the bytes of the piece the road gave; `len` for a piece that read whole with other bytes). For a unit that read as a mix it is the first piece that read as other than it stood |
-| `unread` | null, or the reason the reads ended ahead of the last piece, or the reason the record did not replay: no `cell-writes` stands; it does not read, passes 256 MiB or opens with no header; it is of another run or cycle; a whole line of it is no line of its table or passes 1 MiB, or its last line with no line feed passes 1 MiB; a write's line names no attach's line ahead of it, names an attach whose line states no facts, or states another `qualified` than the profile derived from its attach's facts gives; a read's line has no attach's line ahead of it; a refusal's line names another write than the one stated just ahead of it; a write's or a read's line states a byte past `KESTRIKE_CELL_BYTES`; on the second road it is not the record the first road's report states; it states more than 1,048,576 pieces of writes, a write the driver refused not counted, more than 65,536 attaches or more than 1,048,576 write lines, the most the replay retains; a shorter piece lies over a settled one, or over an unresolved write's longer one, at the record's end, with no later whole write over the piece; a later write took a piece out from under an unresolved qualified write that another piece still lies under; or it states no earlier start than the reading's, one more than 64 starts back, or a start between the two entered a tenure or left a tenure record that does not read; or the start record that stands at its writer's ordinal does not read or is not the one its header states; or a start ahead of its writer entered a tenure or left a tenure record that does not read. A report that was cut to its readers' bound states the cut here, ahead of the reason its reads ended where they gave one |
+| `unread` | null, or the reason the reads ended ahead of the last piece, or the reason the record did not replay: no `cell-writes` stands; it does not read, passes 256 MiB or opens with no header; it is of another run or cycle; a whole line of it is no line of its table or passes 1 MiB, or its last line with no line feed passes 1 MiB; a write's line names no attach's line ahead of it, names an attach whose line states no facts, or states another `qualified` than the profile derived from its attach's facts gives; a read's line has no attach's line ahead of it; a refusal's line names another write than the one stated just ahead of it; a write's or a read's line states a byte past `KESTRIKE_CELL_BYTES`; on the second road it is not the record the first road's report states; it states more than 1,048,576 pieces of writes, a write the driver refused not counted, more than 65,536 attaches or more than 1,048,576 write lines, the most the replay retains; a shorter piece lies over a settled one, or over an unresolved write's longer one, at the record's end, with no later whole write over the piece; a later write took a piece out from under an unresolved qualified write that another piece still lies under; an unresolved qualified write of more than one piece over a settled piece shares a piece with another unresolved write, where that piece need not hold what it stood as; or it states no earlier start than the reading's, one more than 64 starts back, or a start between the two entered a tenure or left a tenure record that does not read; or the start record that stands at its writer's ordinal does not read or is not the one its header states; or a start ahead of its writer entered a tenure or left a tenure record that does not read. A report that was cut to its readers' bound states the cut here, ahead of the reason its reads ended where they gave one |
 
 A record that settles no piece gives the reading no piece to compare, and leaves a report whose `settled` is
 0. The check passes such a report where every piece the record names was read: the record gives the reading
@@ -561,8 +592,8 @@ the case prints `ok` false with that fact as `reason_code`:
 
 | Code | The fact that fails |
 | --- | --- |
-| `check:reading` | the state directory is not one the cell's rule admits; the cell's own invocation was not seen, by the note of its seams, to judge the held directory and its last start; the cell's check left no report of the held directory's last start with its printed result since the case opened the directory, as a check that judged another directory or another start does not, or a later start stands there; no report stands; the entry is no report's line; the report is of another run, cycle or start, or does not state the digest of the start record that stands for its start, as a report that another start of the same ordinal left does not; the record did not replay for the reading, or does not replay for the check, or is not, byte for byte, the record the report states the reading replayed, or states another start or count of pieces than the report, or does not replay to the count of the pieces due, the count of pieces under two unresolved writes, the lists of the writes compared whole, of those among them over one image and of those compared by piece, and the profiles the report states, or to its count of unjudged pieces less the pieces it read as neither image, of which it states more than the pieces it read hold under a write the profile does not qualify, or states as failed a piece that is none of the pieces of the replay's plan that it counts read (a report cut to its readers' bound is held to none of these lists and counts, and instead to its failed piece being one the replay has the reading read), or another instant than the check's words name, or a writer that left no start record or no tenure record, or whose start record is not the one the record's header states; or neither road gave a read of a piece the reading must read |
-| `check:completed-write` | a piece the reading reads, a settled one or one of a judged unit that no completed write stands under, read short; a settled piece read with other bytes than the record admits for it; or a judged unit read as a mix of its two writes' pieces; also where the report passed its readers' bound and was published cut to it with that piece. A piece read whole as neither image under a write with no recorded terminal that the profile does not qualify is no such piece: it is unjudged |
+| `check:reading` | the state directory is not one the cell's rule admits; the cell's own invocation was not seen, by the note of its seams, to judge the held directory and its last start; the cell's check left no report of the held directory's last start with its printed result since the case opened the directory, as a check that judged another directory or another start does not, or a later start stands there; no report stands; the entry is no report's line; the report is of another run, cycle or start, or does not state the digest of the start record that stands for its start, as a report that another start of the same ordinal left does not; the record did not replay for the reading, or does not replay for the check, or is not, byte for byte, the record the report states the reading replayed, or states another start or count of pieces than the report, or does not replay to the count of the pieces due, the count of pieces under two unresolved writes, the lists of the writes compared whole, of those among them over one image and of those compared by piece, and the profiles the report states, or to its count of unjudged pieces less the pieces it read as neither image, of which it states more than the pieces it read hold under a write the profile does not qualify, or states as failed a piece that is none of the pieces of the replay's plan that it counts read (a report cut to its readers' bound is held to none of these lists and counts, and instead to its failed piece being one the replay has the reading read), or another instant than the check's words name, or a writer that left no start record or no tenure record, or whose start record is not the one the record's header states; or neither road gave a read of a piece the reading must read, at the most bytes a write of the record named there |
+| `check:completed-write` | a piece the reading reads, a settled one or one of a judged unit that no completed write stands under, read short of the longest image the record admits for it; a settled piece read with other bytes than the record admits for it; or a judged unit read as a mix of its two writes' pieces; also where the report passed its readers' bound and was published cut to it with that piece. A piece read whole as neither image under a write with no recorded terminal that the profile does not qualify is no such piece: it is unjudged |
 
 The facts are judged in that order, except that a piece that failed is stated ahead of a piece that stayed
 unread. Where the cell's `ok` is false, the cell's `reason_code` stands. Under `control`, and with no instant,

@@ -316,7 +316,7 @@ fn read(held: &Held, instant: Instant, result: &Value) -> Read {
                 && launch.is_some()
                 && report.started == *launch
         })
-        .map(|replay| (replay.header.ordinal, replay.judged.len() as u64));
+        .map(|replay| (replay.header.ordinal, replay.compared as u64));
     Read::Stands {
         line: report.line(),
         fact: report.fact(by, declared),
