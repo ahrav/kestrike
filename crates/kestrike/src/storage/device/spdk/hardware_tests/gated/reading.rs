@@ -469,7 +469,7 @@ pub(crate) fn replayed(record: &[u8]) -> Result<(Header, Vec<Judged>, u64), Stri
 /// reading reads back, in the device's order, the count of the pieces under a write of the record that it
 /// leaves unjudged, the count of the pieces under two or more unresolved writes, the profile each attach's
 /// line states, in the record's order, and the digest of the bytes. A last line without its line feed reads
-/// as absent. It is [`replay_within`] under the budget of [`PIECES_LIMIT`] and [`ATTACHES_LIMIT`].
+/// as absent where it is no longer than a line the wrapper appends. It is [`replay_within`] under the budget of [`PIECES_LIMIT`] and [`ATTACHES_LIMIT`].
 ///
 /// # Errors
 ///
@@ -491,7 +491,9 @@ const ATTACHES_LIMIT: usize = 1 << 16;
 /// # Errors
 ///
 /// The reason, for a first line that is no header of the record, for a whole line that passes
-/// [`LINE_LIMIT`] bytes, that is not the one text of its value or that [`lined`] refuses, for a record that
+/// [`LINE_LIMIT`] bytes, that is not the one text of its value or that [`lined`] refuses, for a last line
+/// with no line feed that passes [`LINE_LIMIT`] bytes, which is no torn line of the wrapper's, for a record
+/// that
 /// states more pieces of writes or more attaches than the budget, and for a shorter piece over a settled one,
 /// which [`settled`] refuses.
 pub(crate) fn replay_within(
@@ -509,6 +511,14 @@ pub(crate) fn replay_within(
     let mut reach: Option<(u64, usize)> = None;
     for (at, line) in lines.enumerate() {
         let Some(line) = line.strip_suffix(b"\n") else {
+            // A last line with no line feed is an append the tenure's end cut. The wrapper appends no line
+            // of more than the bound, so a longer tail is no torn line of its own.
+            if line.len() > LINE_LIMIT {
+                let line = at + 2;
+                return Err(format!(
+                    "line {line} of {WRITES} passes {LINE_LIMIT} bytes with no line feed"
+                ));
+            }
             break;
         };
         if line.len() > LINE_LIMIT {

@@ -531,6 +531,38 @@ fn a_whole_line_that_is_no_line_of_the_record_refuses_the_replay() {
     }
 }
 
+/// A last line with no line feed is an append that the tenure's end cut, and reads as absent. The wrapper
+/// appends no line of more than its bound, so the longest torn line it can leave is one of the bound's bytes
+/// with its line feed missing: a tail of that length reads as absent, and the record replays as its whole
+/// lines state.
+#[test]
+fn a_torn_tail_inside_the_bound_of_a_line_reads_as_absent() {
+    let whole = [write(0, 0, &piece(7)), completed(0, true)];
+    let mut torn = record(&whole);
+    torn.extend_from_slice(&vec![b'x'; hold::LINE_LIMIT]);
+    let (stated, judged, unjudged) = replayed(&torn).unwrap();
+    assert_eq!((stated, unjudged), (header(1), 0));
+    assert_eq!(judged, [settled_as(0, 0, &piece(7))]);
+}
+
+/// A tail with no line feed that is longer than a line the wrapper appends is no torn line of its own: the
+/// record does not replay. Taken as absent, a header and such a tail would replay to no piece, and a passing
+/// result of the cell would stand with nothing read.
+#[test]
+fn a_tail_past_the_bound_of_a_line_with_no_line_feed_refuses_the_replay() {
+    let whole = [write(0, 0, &piece(7)), completed(0, true)];
+    for (lines, line) in [(&whole[..], 4), (&[][..], 2)] {
+        let mut past = record(lines);
+        past.extend_from_slice(&vec![b'x'; hold::LINE_LIMIT + 1]);
+        let refused = replayed(&past).unwrap_err();
+        let stated = format!("line {line} of {WRITES} passes");
+        assert!(
+            refused.contains(&stated) && refused.contains("with no line feed"),
+            "{refused}"
+        );
+    }
+}
+
 /// A medium of bytes for the read function. `short` cuts the read of the unit at its offset to its count, and
 /// `refused` gives no read of the unit at its offset.
 struct Stored {

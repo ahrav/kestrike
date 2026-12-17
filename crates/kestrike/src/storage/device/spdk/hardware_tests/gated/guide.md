@@ -194,7 +194,9 @@ A reader takes the record by these rules.
   and a record with no `write` line states that the tenure passed no write to the device.
 - A last line without its line feed is an append the cut tore, and reads as absent: the write's submission or the
   completion's hand-over it would state did not happen. A torn `refused` line leaves its write reading as one
-  with no recorded terminal, and a torn `read` line says nothing of its read.
+  with no recorded terminal, and a torn `read` line says nothing of its read. The wrapper appends no line of
+  more than 1 MiB, so a last line without its line feed that is longer is no torn line of its own, and the
+  record does not replay.
 - The submission or hand-over of the last whole line may not have happened. One pick states a completion and
   hands it over for each completion in turn, ahead of the cache's reading of any, so the cache may have acted on
   none of the `completed` lines that end the record in a run.
