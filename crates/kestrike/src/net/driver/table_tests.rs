@@ -1210,54 +1210,116 @@ fn a_start_whose_admission_was_reported_does_not_go_back() {
     assert_eq!(table.counters(), counters(0, 0, 0));
 }
 
-/// A returned start is held to its entry's own request. Two starts returned under each other's keys are both refused, and so is a submit that differs from the entry's request in its key, its request, one of its three instants or the length of its buffer; each comes back whole and nothing changes. Each start then returns under its own key, and its put starts again with its own bytes.
+/// A returned start is held to its entry's own request and buffer. Two puts of one key, request and instants differ in their bytes alone, and each start returned under the other's key is refused: its buffer is not the one that entry's turn handed out. A submit that carries the entry's own buffer and differs in its key, its request or one of its three instants is refused as well, and so is one that carries a copy of the buffer. Each comes back whole and nothing changes; each start then returns under its own key, and its put starts again with its own bytes.
 #[test]
 fn a_start_returned_as_another_request_s_is_refused() {
     let mut table = Table::new(2, LIMITS);
-    let mut lent = table.lend(10).unwrap();
-    lent.buffer()[0] = 0xA;
-    let first = table.put(lent, [1; 32], put(1, 0, 1), 1, 100, 11).unwrap();
-    let mut lent = table.lend(12).unwrap();
-    lent.buffer()[0] = 0xB;
-    let second = table.put(lent, [2; 32], put(1, 0, 1), 2, 100, 13).unwrap();
+    let _tickets = [0xA, 0xB].map(|byte| {
+        let mut lent = table.lend(10).unwrap();
+        lent.buffer()[0] = byte;
+        table.put(lent, KEY, put(1, 0, 1), 1, 100, 11).unwrap()
+    });
     let (a, of_a) = begin(&mut table, 20);
     let (b, of_b) = begin(&mut table, 20);
-    assert_eq!((a.entry, b.entry), (first.entry, second.entry));
+    assert_eq!((of_a.buffer[0], of_b.buffer[0]), (0xA, 0xB));
 
     let of_b =
-        (table.unstarted(a, of_b)).expect_err("the second request's start under the first's key");
-    let of_a =
-        (table.unstarted(b, of_a)).expect_err("the first request's start under the second's key");
-    assert_eq!((of_a.key, of_a.buffer[0]), ([1; 32], 0xA));
-    assert_eq!((of_b.key, of_b.buffer[0]), ([2; 32], 0xB));
+        (table.unstarted(a, of_b)).expect_err("the second request's buffer under the first's key");
+    let mut of_a =
+        (table.unstarted(b, of_a)).expect_err("the first request's buffer under the second's key");
+    assert_eq!(
+        (of_a.buffer[0], of_b.buffer[0]),
+        (0xA, 0xB),
+        "each comes back whole"
+    );
 
-    let changes: [(&str, fn(&mut Submit)); 6] = [
+    let changes: [(&str, fn(&mut Submit)); 5] = [
         ("key", |submit| submit.key = [9; 32]),
         ("request", |submit| submit.request = put(1, 1, 1)),
         ("intended_us", |submit| submit.intended_us += 1),
         ("attempted_us", |submit| submit.attempted_us += 1),
         ("deadline_us", |submit| submit.deadline_us += 1),
-        ("room", |submit| {
-            submit.buffer = vec![0; 15].into_boxed_slice()
-        }),
     ];
     for (field, change) in changes {
         let mut other = Submit {
-            buffer: vec![0; 16].into_boxed_slice(),
+            buffer: std::mem::take(&mut of_a.buffer),
             ..of_a
         };
         change(&mut other);
-        assert!(table.unstarted(a, other).is_err(), "{field}");
+        of_a.buffer = (table.unstarted(a, other)).expect_err(field).buffer;
     }
+    let copy = Submit {
+        buffer: of_a.buffer.clone(),
+        ..of_a
+    };
+    assert!(
+        table.unstarted(a, copy).is_err(),
+        "a copy of the buffer is not the buffer"
+    );
     assert!(!table.waiting(), "no refused return queued a request");
     assert_eq!(table.counters(), counters(2, 0, 0));
 
     assert!(table.unstarted(a, of_a).is_ok());
     assert!(table.unstarted(b, of_b).is_ok());
     let (again, submit) = begin(&mut table, 21);
-    assert_eq!((again, submit.key, submit.buffer[0]), (b, [2; 32], 0xB));
+    assert_eq!((again, submit.buffer[0]), (b, 0xB));
     let (again, submit) = begin(&mut table, 21);
-    assert_eq!((again, submit.key, submit.buffer[0]), (a, [1; 32], 0xA));
+    assert_eq!((again, submit.buffer[0]), (a, 0xA));
+}
+
+/// A published terminal is held to the buffer its request was started with. With three requests with the polling side, a result published under another request's key is refused and handed back whole, also under the key of a cancelled request, where a publication is dropped: nothing is counted and no request gets a terminal. Each result then goes in under its own key, and each ticket reads its own.
+#[test]
+fn a_terminal_published_under_another_live_request_s_key_is_refused() {
+    let mut table = Table::new(3, LIMITS);
+    let first = get(&mut table, 1, 10, 100).unwrap();
+    let second = get(&mut table, 2, 11, 100).unwrap();
+    let cancelled = get(&mut table, 3, 12, 100).unwrap();
+    let (a, of_a) = start(&mut table, 20, Outcome::Complete);
+    let (b, of_b) = start(&mut table, 20, Outcome::Missing);
+    let (c, of_c) = start(&mut table, 20, Outcome::Complete);
+    assert!(table.cancel(cancelled));
+    let before = table.counters();
+
+    let of_b = (table.publish(a, of_b, 22))
+        .expect_err("the second request's result under the first's key");
+    let of_a = (table.publish(b, of_a, 22))
+        .expect_err("the first request's result under the second's key");
+    let of_a = (table.publish(c, of_a, 22))
+        .expect_err("a live request's result under a cancelled one's key");
+    assert_eq!(
+        (of_a.intended_us, of_b.intended_us),
+        (1, 2),
+        "each comes back whole"
+    );
+    assert_eq!(
+        table.counters(),
+        before,
+        "no refused publication was counted"
+    );
+    for ticket in [first, second] {
+        assert!(
+            matches!(table.take(ticket, 23), Taken::Pending { .. }),
+            "no refused publication wrote a terminal"
+        );
+    }
+
+    assert_eq!(table.publish(a, of_a, 24), Ok(true));
+    assert_eq!(table.publish(b, of_b, 24), Ok(true));
+    assert_eq!(table.publish(c, of_c, 24), Ok(false));
+    for (ticket, own) in [
+        (first, (Outcome::Complete, 1)),
+        (second, (Outcome::Missing, 2)),
+    ] {
+        let read = done(table.take(ticket, 25));
+        let terminal = read.terminal();
+        assert_eq!((terminal.outcome, terminal.intended_us), own);
+        table.release(read);
+    }
+    assert_eq!(
+        table.counters().late_results,
+        1,
+        "the cancelled request's own result is the one late result"
+    );
 }
 
 /// A start that returns waits in its entry for the next terminal writer, also where it returns at or after its deadline. A put that returned ends `NotStarted` at the stop: the driver did not take it. A get that returned past its deadline ends `Expired` at the next turn of the open table. A start that returns behind the stop leaves the stop's terminal as written, readable, and its entry in use until that terminal is taken and released.

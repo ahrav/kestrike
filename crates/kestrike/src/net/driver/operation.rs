@@ -252,6 +252,11 @@ impl Terminal {
     pub fn into_buffer(self) -> Box<[u8]> {
         self.buffer
     }
+
+    /// Whether the terminal's buffer stands at `address`. A buffer moves from holder to holder and is never copied, so the address it had when its operation began names it among the buffers that hold a byte; buffers that hold none share one address.
+    pub(super) fn stands_at(&self, address: usize) -> bool {
+        self.buffer.as_ptr().addr() == address
+    }
 }
 
 /// What a take of an operation's terminal found.
