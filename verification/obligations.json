@@ -4388,7 +4388,7 @@
           "violation": "violation startingFirst"
         }
       ],
-      "reference": "quint/starting.qnt at BOUND 16, which crates/kestrike-tools/src/quint_check/starting.rs states, with each run's BOUND its recipe length; each mutant is one text replacement of the model's copy in crates/kestrike-tools/src/quint_check/starting.rs; a passing case covers every schedule of the model's step up to its bound, and a witness case finds one schedule that reaches its state"
+      "reference": "quint/starting.qnt at BOUND 16, which crates/kestrike-tools/src/quint_check/starting.rs states, with each run's BOUND its recipe length; each mutant is one text replacement of the model's copy in crates/kestrike-tools/src/quint_check/starting.rs; starting-safety covers every schedule of the model's step up to BOUND 16; each directed run holds safety on its recipe alone, at the recipe's length, and its reached case finds that recipe's stated end; a reach case finds one schedule that reaches its witness; the typecheck checks the model's types and no schedule"
     },
     {
       "id": "a-starting-model-replays-on-the-core",
