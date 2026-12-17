@@ -8,8 +8,10 @@ use std::ffi::OsStr;
 use std::fs;
 use std::path::{Component, Path};
 
+use super::declarations::PATH;
 use super::{ExpectedPanic, Reader};
 use crate::paths::tests::Scratch;
+use crate::rust_text;
 
 /// A checkout that holds each of `files`, a path of plain names below `crates` and its text.
 ///
@@ -463,25 +465,68 @@ fn lone_return(bytes: &[u8]) -> Option<usize> {
     (0..bytes.len()).find(|&at| bytes[at] == b'\r' && bytes.get(at + 1) != Some(&b'\n'))
 }
 
-/// The count of the `.rs` files below `directory`, and each of them that holds a carriage
-/// return with no line feed behind it, as its path below `directory` and the offset of the
-/// first such byte, in the paths' order. A link to a file is read, and a link to a directory is
-/// not entered, since its files are read where they stand.
-fn lone_returns(directory: &Path) -> (usize, Vec<String>) {
+/// The path of each `#[path]` attribute of `source` that the reader follows: each match of its
+/// own pattern whose `#` stands in the code, outside every comment and literal.
+fn path_overrides(source: &str) -> Vec<&str> {
+    if !PATH.is_match(source) {
+        return Vec::new();
+    }
+    let code = rust_text::code(source);
+    let found = PATH.captures_iter(source);
+    let real = found.filter(|found| code.as_bytes()[found.get_match().start()] == b'#');
+    real.filter_map(|found| found.get(1))
+        .map(|path| path.as_str())
+        .collect()
+}
+
+/// Whether `path`, the path of a `#[path]` attribute in a source whose directory stands `depth`
+/// names below the scanned one, names a `.rs` file below the scanned directory by its names
+/// alone. The reader joins such a path to the directory of the source or to one below it, so a
+/// path that stays below from the source's own directory stays below from either.
+fn stays_below(depth: usize, path: &str) -> bool {
+    let mut depth = Some(depth);
+    for part in Path::new(path).components() {
+        depth = match part {
+            Component::Normal(_) => depth.map(|depth| depth + 1),
+            Component::CurDir => depth,
+            Component::ParentDir => depth.and_then(|depth| depth.checked_sub(1)),
+            Component::RootDir | Component::Prefix(_) => None,
+        };
+    }
+    depth.is_some() && path.ends_with(".rs")
+}
+
+/// The count of the `.rs` files below `directory`, and one line for each thing among them that
+/// the read of an expected panic text rests on the absence of, in the lines' order: a source
+/// that holds a carriage return with no line feed behind it, with the offset of the first; a
+/// `#[path]` attribute that names no `.rs` file below `directory`, through which a source
+/// outside this scan would come under the reader; and a link to a directory, which the scan
+/// does not enter. Each line opens with the path below `directory`. A link to a file is read.
+fn unread_sources(directory: &Path) -> (usize, Vec<String>) {
     let mut pending = vec![directory.to_owned()];
     let (mut read, mut held) = (0, Vec::new());
     while let Some(listed) = pending.pop() {
         for entry in fs::read_dir(&listed).unwrap() {
             let path = entry.unwrap().path();
+            let below = path.strip_prefix(directory).unwrap();
+            let shown = below.display();
             if path.is_dir() {
-                if !path.is_symlink() {
+                if path.is_symlink() {
+                    held.push(format!("{shown}: a link to a directory"));
+                } else {
                     pending.push(path);
                 }
             } else if path.extension() == Some(OsStr::new("rs")) && path.is_file() {
                 read += 1;
-                if let Some(offset) = lone_return(&fs::read(&path).unwrap()) {
-                    let below = path.strip_prefix(directory).unwrap();
-                    held.push(format!("{}: byte {offset}", below.display()));
+                let bytes = fs::read(&path).unwrap();
+                if let Some(offset) = lone_return(&bytes) {
+                    held.push(format!("{shown}: byte {offset}"));
+                }
+                let depth = below.components().count() - 1;
+                for named in path_overrides(&String::from_utf8_lossy(&bytes)) {
+                    if !stays_below(depth, named) {
+                        held.push(format!("{shown}: #[path = {named:?}]"));
+                    }
                 }
             }
         }
@@ -495,33 +540,56 @@ fn lone_returns(directory: &Path) -> (usize, Vec<String>) {
 /// comment at such a byte, so behind one the two would part: the reader's text would show the
 /// comment's tail as code, a `should_panic` spelled there as an attribute, and a comment between
 /// an attribute and its `fn` as the end of the run. The read rests on what this case holds: no
-/// Rust source below `crates` of this checkout, the directory that every root and every module
-/// file of the workspace's crates is read from, holds such a byte.
+/// Rust source below `crates` of this checkout holds such a byte, and every root and every
+/// module file of the workspace's crates is such a source, since no `#[path]` attribute that
+/// the reader follows names another file and no link to a directory stands there.
 #[test]
 fn no_rust_source_of_the_workspace_s_crates_holds_a_lone_carriage_return() {
     let crates = super::recorded_tests::checkout().join("crates");
-    let (read, held) = lone_returns(&crates);
+    let (read, held) = unread_sources(&crates);
     assert!(read > 0, "no source was read below {}", crates.display());
     assert_eq!(held, [] as [String; 0]);
 }
 
-/// The judgment of the case above names a real byte with its file and its offset: one that a
-/// line comment runs through, and one that ends a file. A carriage return ahead of a line feed
-/// is no such byte, and a file that is no Rust source is not read.
+/// The judgment of the case above names each thing it rests on the absence of. A carriage
+/// return that a line comment runs through and one that ends a file are named with the file and
+/// the offset; one ahead of a line feed is no such byte, and a file that is no Rust source is
+/// not read. A `#[path]` attribute is named where its path climbs out of the scanned directory,
+/// starts at the root or names no `.rs` file; one that names a `.rs` file of another crate below
+/// the directory is not, and neither is one spelled in a comment or in a string. A link to a
+/// directory is named and not entered.
 #[test]
-fn a_lone_carriage_return_of_a_rust_source_is_named_with_its_file_and_offset() {
-    let top = Scratch::new("lone-return");
+fn a_source_the_read_rests_on_the_absence_of_is_named_with_its_file() {
+    let top = Scratch::new("unread-sources");
     let source = top.0.join("k/src");
     fs::create_dir_all(&source).unwrap();
     let commented = "// a note\r#[should_panic(expected = \"a text\")]\n#[test]\nfn t() {}\n";
+    let overrides = "#[path = \"../../j/src/shared.rs\"]\nmod shared;\n\
+                     #[path = \"../../../outside.rs\"]\nmod outside;\n\
+                     #[path = \"/rooted.rs\"]\nmod rooted;\n\
+                     #[path = \"notes.txt\"]\nmod notes;\n\
+                     // #[path = \"../../../commented.rs\"]\n\
+                     const QUOTED: &str = r#\"#[path = \"../../../quoted.rs\"]\"#;\n";
     for (name, text) in [
         ("lib.rs", commented),
         ("paired.rs", "// a note\r\nfn t() {}\r\n"),
         ("last.rs", "fn t() {}\r"),
         ("notes.txt", "a note\r"),
+        ("overrides.rs", overrides),
     ] {
         fs::write(source.join(name), text).unwrap();
     }
-    let held = ["k/src/last.rs: byte 9", "k/src/lib.rs: byte 9"].map(str::to_owned);
-    assert_eq!(lone_returns(&top.0), (3, held.to_vec()));
+    std::os::unix::fs::symlink(top.0.join("k"), top.0.join("linked")).unwrap();
+    let held = [
+        "k/src/last.rs: byte 9",
+        "k/src/lib.rs: byte 9",
+        "k/src/overrides.rs: #[path = \"../../../outside.rs\"]",
+        "k/src/overrides.rs: #[path = \"/rooted.rs\"]",
+        "k/src/overrides.rs: #[path = \"notes.txt\"]",
+        "linked: a link to a directory",
+    ];
+    assert_eq!(
+        unread_sources(&top.0),
+        (4, held.map(str::to_owned).to_vec())
+    );
 }

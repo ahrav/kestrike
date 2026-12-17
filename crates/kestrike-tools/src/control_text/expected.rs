@@ -17,8 +17,10 @@
 //! or a module file, stands in the text as a line feed, where the compiler ends no line comment
 //! at one. The read rests on the case
 //! `no_rust_source_of_the_workspace_s_crates_holds_a_lone_carriage_return`, which fails where a
-//! Rust source below `crates` holds such a byte. An offset of a scope's masked code is the same
-//! offset of its text.
+//! Rust source below `crates` holds such a byte. The case also fails where a `#[path]` attribute
+//! that the reader follows names another file than a `.rs` file below `crates`, and where a link
+//! to a directory stands there, so every root and module file the reader takes is a source the
+//! case reads. An offset of a scope's masked code is the same offset of its text.
 
 use std::ops::Range;
 use std::sync::LazyLock;
