@@ -144,10 +144,13 @@ struct Placement {
 /// slot of each by a lookup. It then answers one GET of each object it holds and stops once the record certifies its
 /// suffix to the log's durable end with the log idle, so the next tenure's load restores every placed key.
 ///
-/// A FILL whose publish the storage refuses ends the tenure on that turn with a fault that names the object and the
-/// refusal, unless the duties ended it on the same turn. A fill whose begin or reservation the storage refuses is
-/// tried again on the next turn and counted, and a tenure that neither settles nor is refused runs into the stage's
-/// round bound, which panics.
+/// A FILL whose publish the storage refuses ends the tenure on that turn. The tenure's exit is then a fault that
+/// names the object and the refusal, unless an exit of the same turn takes precedence: the exit `serve` reads from
+/// the owner's own state, and behind it the exit the duties returned. A fill whose begin or reservation the storage
+/// refuses is tried again on the next turn and counted. A tenure that neither settles nor is refused runs into the
+/// stage's round bound, whose panic `serve` contains: the tenure ends with a rerun for a turn that unwound, the
+/// function returns its readings, and the case fails at a premise of [`assert_placed`], which holds the tenure's
+/// end to a stop.
 fn placement_tenure(keys: &[u8]) -> Placement {
     let mut held = warm_objects();
     held.extend(keys.iter().map(|&n| (n, content(n, n))));
@@ -444,15 +447,18 @@ fn next_holds(target: &AtTarget, asked: &Held, holds: &Held) -> bool {
     })
 }
 
-/// Whether the target's next incarnation opened cold and served nothing of `held`, the owner's set: nothing
-/// installed, no resident, and the GET of each key of `held` answered missing with no byte.
+/// Whether the target's next incarnation opened cold and served nothing of `held`, the owner's set, as [`next_holds`]
+/// reads a tenure that holds no object: it is live and open, nothing installed, no resident, the GET of each key of
+/// `held` answered missing with no byte, and the tenure stopped behind the GETs and shut down with every accepted
+/// command returned.
 fn cold(target: &AtTarget, held: &Held) -> bool {
     next_holds(target, held, &Held::new())
 }
 
 /// Whether the target loaded and served exactly `held`: its load installed one entry for each object, the stored
-/// record still names the checkpoint the transfer left, and its next incarnation installed as many, held as many
-/// residents and answered the GET of each with the object's exact bytes.
+/// record still names the checkpoint the transfer left, and its next incarnation holds exactly `held` as
+/// [`next_holds`] reads it: it is live and open, installed as many, held as many residents, answered the GET of each
+/// with the object's exact bytes, stopped behind the GETs and shut down with every accepted command returned.
 fn loaded(target: &AtTarget, held: &Held) -> bool {
     target.load == Load::Installed(held.len() as u64)
         && target.record.checkpoint == Some(target.named)
@@ -508,10 +514,11 @@ fn rows(left: &Requested) -> Vec<Row> {
     rows
 }
 
-/// The rows of the checkpoint the owner's requested tenure published, with the premise both cases rest on asserted
-/// before any target runs over the shared media: the tenure shut down with every accepted command returned, its
-/// drain published a checkpoint other than `before`, the one the record named ahead of the tenure, and that
-/// checkpoint holds one row for each object of `held` and no other.
+/// The rows of the checkpoint the record names behind the owner's requested tenure, with the premise both cases
+/// rest on asserted before any target runs over the shared media: the tenure shut down with every accepted command
+/// returned, the record names a checkpoint other than `before`, the one it named ahead of the tenure, and that
+/// checkpoint holds one row for each object of `held` and no other. The comparison with `before` shows that the
+/// record's checkpoint changed across the tenure, and not that the tenure's drain published it.
 fn drained(left: &Requested, before: Option<NamedCheckpoint>, held: &Held) -> Vec<Row> {
     let shut = Some(Quiesced::AllReturned);
     assert_eq!(
@@ -605,8 +612,9 @@ fn assert_placed(placement: &Placement, last: usize) {
 /// landed; the target's load was refused `Slot` with the cause `Limit`, its bring-up ended held and stored a verdict
 /// of drop; the fallback cleared the shard record and the status reports what it fell back on, for the tenure of the
 /// target's next incarnation and not for the refused bring-up's own, as [`cleared`] reads it; the target's next
-/// incarnation opened cold and answered missing for every key the owner held. `Err` holds the first that fails; a
-/// history whose requested tenure did not transfer ran no target and fails the first.
+/// incarnation opened cold, answered missing for every key the owner held, stopped behind its GETs and shut down
+/// with every accepted command returned, as [`cold`] reads it. `Err` holds the first that fails; a history whose
+/// requested tenure did not transfer ran no target and fails the first.
 fn readings(handed: &Handed) -> Result<(), &'static str> {
     let Some(target) = &handed.target else {
         return Err("the owner's exit did not pass the cut rule and transfer the shard");
