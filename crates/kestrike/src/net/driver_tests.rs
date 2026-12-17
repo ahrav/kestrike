@@ -138,7 +138,7 @@ struct Scene<'s, 'm> {
     routes: Arc<ShardRoutes>,
     /// The driver's receive view, whose leases a drained driver holds none of.
     receive: &'m PacketPool<'m>,
-    /// The first owner's fenced coverage; an owner launched later holds none.
+    /// The first owner's fenced coverage; an owner launched later holds none until [`fence`](Self::fence) gives it one.
     coverage: Option<StoreClient<Shared, MemLog>>,
     /// What each later owner starts over, the last first: a storage of its own and its device.
     spares: Vec<(&'s Storage<TestPlatform>, Device<'s, 'm>)>,
@@ -293,12 +293,7 @@ fn scene_of(
     )
     .map_err(|(refused, _)| refused)
     .expect("the owner starts");
-    let store = crate::storage::store_tests::seeded_under(owner.tenure());
-    let (fencing, coverage) = super::put_tests::fenced_coverage(&store, owner.tenure());
-    assert!(
-        owner.install_coverage(fencing).is_ok(),
-        "the coverage installs"
-    );
+    let coverage = fenced(&mut owner);
     let memory = DriverMemory {
         receive: &receive,
         releases: &releases,
@@ -349,6 +344,17 @@ fn scene_of(
         in_flight: 0,
     };
     afresh(|| body(scene));
+}
+
+/// Installs in `owner` a fenced coverage of its tenure, over a store seeded under that tenure, so the owner acknowledges an INVALIDATE. Returns the coverage's store client, which each round's cover call takes.
+fn fenced(owner: &mut TestOwner<'_, '_, '_>) -> StoreClient<Shared, MemLog> {
+    let store = crate::storage::store_tests::seeded_under(owner.tenure());
+    let (fencing, coverage) = super::put_tests::fenced_coverage(&store, owner.tenure());
+    assert!(
+        owner.install_coverage(fencing).is_ok(),
+        "the coverage installs"
+    );
+    coverage
 }
 
 /// [`scene_with`] with every key routed to the one slot and an empty volume.
@@ -567,6 +573,12 @@ impl<'m> Scene<'_, 'm> {
         .map_err(|(refused, _)| refused)
         .expect("the owner starts");
         (self.owner, self.control) = (Some(owner), control);
+    }
+
+    /// Gives the standing owner a fenced coverage of its tenure ([`fenced`]), which an owner launched later holds only from this call.
+    fn fence(&mut self) {
+        let owner = self.owner.as_mut().expect("an owner stands");
+        self.coverage = Some(fenced(owner));
     }
 
     /// Drops every datagram toward the driver but the handshake's CHALLENGE and READY, so a request stays in flight while a session can still open.

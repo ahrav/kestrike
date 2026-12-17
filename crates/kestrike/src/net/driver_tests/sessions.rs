@@ -1,7 +1,8 @@
-//! The session policy of the request driver: its decision against its table, the two link cases of its bounds, and the histories in which the driver serves again after an owner is relaunched in place.
+//! The session policy of the request driver: its decision against its table, the two link cases of its bounds, the histories in which the driver serves again after an owner is relaunched in place, and the history in which invalidates alone behind such a relaunch open no session.
 //!
 //! No case here opens a session: the driver's policy makes every opening, the first at its first turn. An owner is relaunched in place by [`Scene::kill`] and [`Scene::launch`]: the standing owner stops, and a new one starts at the same address from a boot nonce of its own, over a storage of its own, holding no session.
 
+use crate::failover::route::HighWater;
 use crate::net::client::{ClientConfig, SessionState};
 use crate::net::driver::{
     Action, Bounds, DriverConfig, DriverError, Outcome, Record, Request, SessionPolicy, Signal,
@@ -625,6 +626,98 @@ fn negative_control_with_the_silence_trigger_held_to_gets_puts_alone_open_no_ses
 fn negative_control_with_an_exponent_never_reset_the_second_relaunch_backs_off_above_its_floor() {
     let _planted = plant(Plant::ExponentKept);
     the_driver_serves_after_each_of_two_relaunches(false);
+}
+
+/// The limit of a client that only invalidates, with its control. An expired invalidate is no silence. The owner is relaunched in place, its successor up at once with a coverage of its own, while the session reads up at the driver, the route still binds that session's tenure and no get or put is admitted. Three invalidates of one key follow, one behind the other, each with a wait above the silence floor: the transport takes each one's INVALIDATE, the successor's session table refuses every frame and the successor answers none, and each ends `Expired` at its deadline. Through the silence floor and two opening times behind the last expiry the record stays up with no silence deadline, the session generation stays 1 and no HELLO leaves. The control is a get of that key in the same scene: the engine's wait ends it with its first GET frame taken, its silence opens the next session with one HELLO, and an invalidate under that session is acknowledged.
+#[test]
+fn invalidates_alone_behind_an_owners_relaunch_open_no_session_and_a_get_of_their_key_opens_one() {
+    let wait_us = 4_000;
+    scene_built(0x1A11, slot_zero, &[], 1, |mut scene| {
+        scene.open(1);
+        let first = scene.owner.as_ref().expect("an owner stands");
+        let shard = first.tenure().shard();
+        let route = scene.routes.route(shard);
+        assert!(
+            matches!(route, Some(HighWater::Bound(_))),
+            "premise: the route binds the session's tenure"
+        );
+        scene.kill();
+        scene.launch();
+        scene.fence();
+        let read = |scene: &Scene<'_, '_>| {
+            (
+                scene.driver.record().standing,
+                scene.driver.session_generation(),
+                scene.driver.client().state(),
+                scene.hellos.len(),
+            )
+        };
+        let up = (
+            Standing::Up { silence_us: None },
+            1,
+            SessionState::Active,
+            1,
+        );
+        let asked = Request::Invalidate { low: 0, high: 9 };
+        let mut expired_us = 0;
+        for _ in 0..3 {
+            let admitted_us = scene.now();
+            let id = scene.submit(key(1), asked, &[], wait_us);
+            let ended = scene.end(id, wait_us / ROUND_US + 1);
+            assert_eq!(
+                (ended.outcome, ended.admitted_us, ended.decided_us),
+                (Outcome::Expired, Some(admitted_us), admitted_us + wait_us),
+                "premise: the transport took the INVALIDATE, and the deadline ended its invalidate"
+            );
+            expired_us = ended.decided_us;
+            assert_eq!(read(&scene), up, "an expired invalidate showed silence");
+        }
+        while scene.now() <= expired_us + POLICY.silence_floor_us + 2 * OPEN_US + ROUND_US {
+            scene.round();
+            assert_eq!(read(&scene), up, "invalidates alone opened a session");
+        }
+        let report = (scene.owner.as_ref()).expect("an owner stands").report();
+        let refused = report.dropped_by[crate::net::owner::DropReason::Session as usize];
+        assert!(
+            report.received >= 3,
+            "premise: each invalidate's frame arrived"
+        );
+        assert_eq!(
+            (refused, report.handled, report.sent),
+            (report.received, 0, 0),
+            "premise: the session table refused every frame, and the owner answered none"
+        );
+        assert_eq!(
+            scene.routes.route(shard),
+            route,
+            "premise: the route still binds the session's tenure"
+        );
+        let sent = |scene: &Scene<'_, '_>| {
+            let fetch = scene.driver.counters().fetch;
+            (
+                fetch.outcomes.timed_out,
+                fetch.first_sends.iter().sum::<u64>(),
+            )
+        };
+        let before = sent(&scene);
+        let get = scene.submit(key(1), Request::Get, &[], wait_us);
+        let ended = scene.end(get, wait_us / ROUND_US + 1).outcome;
+        let (waited, taken) = sent(&scene);
+        assert_eq!(
+            (ended, waited - before.0, taken - before.1),
+            (Outcome::Expired, 1, 1),
+            "the control's get ends by the engine's wait with its first GET frame taken"
+        );
+        scene.open(2);
+        assert_eq!(scene.hellos.len(), 2, "one HELLO opened the session");
+        let fresh = scene.submit(key(1), asked, &[], 40_000);
+        assert_eq!(
+            scene.end(fresh, 100).outcome,
+            Outcome::Acknowledged,
+            "the control's invalidate is acknowledged under the session its get opened"
+        );
+        scene.drain();
+    });
 }
 
 /// The distinguishing history. A get is admitted while the port refuses every send and cancelled before a frame of it is taken, and a second ends by the engine's wait behind the same port, also with no frame taken: neither shows silence, and the client's lifetime counts hold two GETs decided unsent from then on. The owner is relaunched in place, its successor up at once. A third get is taken by the transport and ends by the engine's wait, with no datagram since its admission. The request's own bit says it was sent, so the driver opens: one HELLO, and the next session generation.
