@@ -366,7 +366,9 @@ fn body_of(code: &str, named: usize) -> Option<(usize, usize)> {
 /// name for its test status and for its text, where a function that matches `name` stands
 /// behind a run that [`placed_run`] does not read: no later line of that run and no bare
 /// header behind it is read as the item, and no other function of the name answers in its
-/// place. A function of another name behind such a run is passed over whole.
+/// place. A function of another name behind such a run is passed over whole. The same refusal
+/// holds for a function of the name whose body opens with an inner attribute: an attribute
+/// there can take the function out of a build, and the reader weighs none.
 pub(super) fn placed_items(
     source: &str,
     code: &str,
@@ -397,9 +399,12 @@ pub(super) fn placed_items(
         if !owned {
             return None;
         }
-        if let Some((_, end)) = body
+        if let Some((open, end)) = body
             && !disabled(&code[start..header])
         {
+            if inner_attributed(code, open) {
+                return None;
+            }
             items.push(Placed {
                 span: start..end,
                 test,
@@ -407,4 +412,12 @@ pub(super) fn placed_items(
         }
     }
     Some(items)
+}
+
+/// Whether the first tokens behind the brace at `open` in masked `code`, blanks aside, open an
+/// inner attribute: `#` and `!`, with blanks between them.
+fn inner_attributed(code: &str, open: usize) -> bool {
+    let rest = code[open + 1..].trim_start_matches(spaces);
+    let marked = rest.strip_prefix('#');
+    marked.is_some_and(|rest| rest.trim_start_matches(spaces).starts_with('!'))
 }

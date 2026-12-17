@@ -97,6 +97,9 @@ fn leaf(test: &str) -> Option<&str> {
 ///   the id's name behind a run in another form is refused for its test status and for its
 ///   text: the lookup reads no later line of the run and no bare header as the item, and no
 ///   other function of the name answers in its place.
+/// - A function of the id's name whose body opens with an inner attribute is refused the
+///   same way. An inner attribute at the head of a file or of a module is not one of a
+///   function's body.
 /// - `#[cfg(any())]` and `#[cfg(false)]` disable the annotated function in every build. The
 ///   lookup answers for such a function as for an absent one.
 pub struct Reader<'a> {

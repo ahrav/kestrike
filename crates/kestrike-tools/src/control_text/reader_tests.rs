@@ -698,6 +698,32 @@ fn a_read_from_one_root_takes_no_part_of_an_attribute_run_for_the_whole() {
     assert_eq!(placed_read(&top.0, "after"), (true, after.to_owned()));
 }
 
+const BODIES: &str = concat!(
+    "#![allow(dead_code)]\n\n",
+    "#[test]\nfn gated() {\n    #![cfg(any())]\n    inner()\n}\n\n",
+    "#[test]\nfn spaced() { // note\n    # ! [cfg(any())]\n    inner()\n}\n\n",
+    "#[test]\nfn linted() {\n    #![allow(unused)]\n    inner()\n}\n\n",
+    "mod below {\n    #![allow(unused)]\n    #[test]\n    fn kept() {\n        live()\n    }\n}\n\n",
+    "#[test]\nfn later() {\n    let x = 1;\n    #[allow(unused)]\n    let y = x;\n}\n",
+);
+
+/// An inner attribute at the head of a function's body can take the function out of a build,
+/// and the run above its header does not hold it. A function whose body opens with one, with
+/// or without blanks and a comment between the tokens, is refused for its test status and for
+/// its text. An inner attribute at the head of the file or of a module, and an outer attribute
+/// on a later statement of a body, leave their functions tests.
+#[test]
+fn a_read_from_one_root_refuses_a_function_whose_body_opens_with_an_inner_attribute() {
+    let top = placed_sources("reader-bodies", BODIES);
+    for id in ["gated", "spaced", "linted"] {
+        assert_eq!(placed_read(&top.0, id), (false, String::new()), "{id}");
+    }
+    let (declared, text) = placed_read(&top.0, "below::kept");
+    assert!(declared && text.contains("live()"), "{text}");
+    let (declared, text) = placed_read(&top.0, "later");
+    assert!(declared && text.contains("let y = x;"), "{text}");
+}
+
 const NAMES: &str = concat!(
     "mod keyword {\n    #[test]\n    fn r#type() {\n        raw_keyword()\n    }\n}\n\n",
     "mod word {\n    #[test]\n    fn r#probe() {\n        raw_word()\n    }\n}\n\n",
