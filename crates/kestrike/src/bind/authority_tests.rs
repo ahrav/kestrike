@@ -3432,8 +3432,7 @@ fn a_write_back_whose_exclusive_create_fails_behind_its_create_leaves_an_entry_t
 /// `ENOENT`. The probe behind the failed unlink finds no entry, so the release writes the hold back with its record
 /// and returns `DurableWrite`.
 #[test]
-fn a_release_whose_entry_another_actor_removes_ahead_of_its_unlink_writes_the_hold_back_and_fails()
-{
+fn a_release_that_fails_with_an_absent_entry_behind_its_unlink_writes_the_hold_back() {
     let setup = owner_setup();
     let own = crate::failover::fresh::tests::local_record();
     let path = hold_path(&setup, &own);
@@ -3657,6 +3656,8 @@ fn a_restart_over_the_owner_lock_refuses_unreadable_where_the_hold_s_read_cannot
     }
 }
 
+/// If `DirectoryOpen`, `Unlink` or `DirectorySync` returns `EIO` or `ENOENT` during the release, the restart stops
+/// at `Release`.
 #[test]
 fn a_restart_whose_release_fails_at_the_directory_open_the_unlink_or_the_directory_sync_ends_release_with_the_hold_standing()
  {

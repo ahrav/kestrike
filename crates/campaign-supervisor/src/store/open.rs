@@ -1,10 +1,13 @@
-//! Opening a store: the lock, the filesystem contract, the startup barrier,
-//! the state marker and the staging sweep; and the guard every mutation
-//! runs under.
+//! [`Store::open`] checks the directory against the ancestor rule and the
+//! filesystem contract, takes its lock, and under that lock runs the
+//! startup barrier, the state marker check and the staging sweep. Either
+//! check's error takes precedence over [`Error::Busy`]. [`Store::guard`]
+//! runs each mutation between two checks of the directory's path, owner
+//! and mode.
 
 use std::cell::Cell;
 use std::ffi::{CStr, CString};
-use std::fs::{OpenOptions, TryLockError};
+use std::fs::{File, Metadata, OpenOptions, TryLockError};
 use std::io;
 use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
@@ -61,7 +64,8 @@ impl Store {
     /// world-writable without the sticky bit, for an unmarked directory
     /// that holds entries other than what an interrupted startup leaves,
     /// and for a marker of other bytes;
-    /// [`Error::Busy`] while another controller holds the directory;
+    /// [`Error::Busy`] if the directory passes the ancestor rule and the
+    /// filesystem contract but another controller holds its lock;
     /// [`Error::ScanBound`] for a staging directory past its sweep bound;
     /// [`Error::Unreadable`] for a `.state` or `.staging` entry of the
     /// wrong kind or a symlink; [`Error::Replaced`] when the path stops
@@ -264,6 +268,18 @@ fn marked(root: &Dir) -> Result<bool, Error> {
     }
 }
 
+/// `locked` reports ancestor-rule and filesystem-contract errors before
+/// attempting the lock, so they take precedence over [`Error::Busy`]. It
+/// repeats both checks once it holds the lock and then compares the
+/// resolved path's device and inode with the locked directory's,
+/// returning [`Error::Replaced`] on a mismatch.
+///
+/// With `expected`, `locked` compares the opened directory's device and
+/// inode with it before either check and before attempting the lock, and
+/// reports [`Error::Replaced`] for a directory of another identity. It
+/// reports [`Error::Replaced`] as well for a path or an ancestor that a
+/// lookup finds missing, and for a path that resolves to another spelling
+/// than its lexical one.
 fn locked(path: &Path, expected: Option<(u64, u64)>) -> Result<(Lock, PathBuf), Error> {
     // The path is made absolute once, so a later working-directory
     // change leaves the identity check on the same directory, and its
@@ -290,6 +306,21 @@ fn locked(path: &Path, expected: Option<(u64, u64)>) -> Result<(Lock, PathBuf), 
             return Err(Error::Replaced);
         }
     }
+    let missing = |error: io::Error| {
+        if expected.is_some() && error.kind() == io::ErrorKind::NotFound {
+            Error::Replaced
+        } else {
+            Error::Io(error)
+        }
+    };
+    let ancestors = || {
+        super::view::ancestors(&path).map_err(|error| match error {
+            Error::Io(error) => missing(error),
+            error => error,
+        })
+    };
+    ancestors()?;
+    contract(&file)?;
     let locked = step::call(Step::Lock, || match file.try_lock() {
         Ok(()) => Ok(true),
         Err(TryLockError::WouldBlock) => Ok(false),
@@ -298,31 +329,28 @@ fn locked(path: &Path, expected: Option<(u64, u64)>) -> Result<(Lock, PathBuf), 
     if !locked {
         return Err(Error::Busy);
     }
-    let missing = |error: io::Error| {
-        if expected.is_some() && error.kind() == io::ErrorKind::NotFound {
-            Error::Replaced
-        } else {
-            Error::Io(error)
-        }
-    };
-    super::view::ancestors(&path).map_err(|error| match error {
-        Error::Io(error) => missing(error),
-        error => error,
-    })?;
+    ancestors()?;
     let resolved = step::call(Step::Open, || path.canonicalize()).map_err(missing)?;
     if expected.is_some() && resolved != super::lexical(&path) {
         return Err(Error::Replaced);
     }
-    let path = resolved;
-    let status = step::call(Step::Stat, || file.metadata())?;
-    mount::check(&file, &status)?;
+    let status = contract(&file)?;
     let pinned = (status.dev(), status.ino());
+    if !names(&resolved, pinned)? {
+        return Err(Error::Replaced);
+    }
     let root = Dir {
         file,
         ino: status.ino(),
         state: pinned,
     };
-    Ok((Lock(root), path))
+    Ok((Lock(root), resolved))
+}
+
+fn contract(file: &File) -> Result<Metadata, Error> {
+    let status = step::call(Step::Stat, || file.metadata())?;
+    mount::check(file, &status)?;
+    Ok(status)
 }
 
 fn sync_root(root: &Dir) -> Result<(), Error> {
