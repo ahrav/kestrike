@@ -350,6 +350,11 @@ fn the_expected_text_is_read_from_the_attributes_of_the_selected_fn() {
             NoText,
         ),
         (
+            "in an inner attribute of the function behind a declaration that ends with no body",
+            "#[test]\nfn t() where [(); { 1 }]: Sized;\nfn other() {\n    #![should_panic]\n}\n",
+            NoText,
+        ),
+        (
             "in an inner attribute of a body behind a const argument of the return type",
             "#[test]\nfn t() -> Result<(), Fault<{ 1 }>> {\n    #![should_panic]\n}\n",
             Unreadable,

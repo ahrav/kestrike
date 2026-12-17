@@ -113,7 +113,8 @@ fn blank(c: char) -> bool {
 /// behind no macro's name. A `{` inside one of those groups, as the block of an array's length
 /// or of a const argument, and the input of a macro call are passed over with what they hold.
 /// The item's span ends at the first `{` of all, so the body can open behind its end. `None`
-/// where the text ends first.
+/// where a `;` outside those groups ends a declaration with no body, and where the text ends
+/// first.
 fn body_open(code: &str, from: usize) -> Option<usize> {
     let bytes = code.as_bytes();
     let (mut groups, mut angles) = (0_usize, 0_usize);
@@ -122,6 +123,7 @@ fn body_open(code: &str, from: usize) -> Option<usize> {
         match *bytes.get(at)? {
             b'(' | b'[' => groups += 1,
             b')' | b']' => groups = groups.saturating_sub(1),
+            b';' if groups == 0 => return None,
             b'<' if groups == 0 => angles += 1,
             // The `>` of the arrow ahead of a return type closes no `<`.
             b'>' if groups == 0 && !code[..at].ends_with('-') => angles = angles.saturating_sub(1),
