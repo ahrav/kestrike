@@ -183,7 +183,8 @@ echo "measure-io2-$start-$head sha256 $digest codegen-units=1 $(rustc --version)
 - The block builds no tools. Every run of the kind, a characterization, a baseline run and a candidate's,
   starts the `kestrike-tools` binary built in the checkout of `head`, from the thirteen tool files that
   `workload-io2.json` names under `inputs`. The start tree keeps its own tool sources, and no run starts a
-  binary built from them. Whoever compares runs holds each run's `RECORD` `tools_sha256` equal across them.
+  binary built from them. Whoever compares runs holds each run's `RECORD` `tools_sha256` equal across them,
+  and the characterization run's `workload_sha256` to the digest of the workload file the first seal holds.
 - The block ends, with a message that names the step, where `tree` or `into` is unset or relative, where
   `tree` stands or `into` is no directory, where the environment's names or git's list of its local
   variables cannot be read, where the environment holds one of the build variables the block names or one
