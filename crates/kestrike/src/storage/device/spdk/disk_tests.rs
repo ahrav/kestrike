@@ -121,6 +121,7 @@ pub(super) struct Script {
     pub(super) detaching: Option<Box<dyn FnOnce()>>,
     /// The next connect runs the callback once it has recorded its options, before it answers.
     connecting: Option<Box<dyn FnOnce()>>,
+    entering: Option<(Call, Box<dyn FnOnce()>)>,
     /// Raw NVMe status words for the next completions; an empty queue answers success.
     pub(super) status: VecDeque<u16>,
     /// Accepted log-page commands awaiting an admin poll: callback, argument and payload.
@@ -289,10 +290,20 @@ pub(super) fn namespace_handle(nsid: u32) -> usize {
 
 /// Logs `call` with the address of the controller, namespace or qpair handle it named.
 fn record(call: Call, handle: usize) {
-    SCRIPT.with_borrow_mut(|script| {
+    let entering = SCRIPT.with_borrow_mut(|script| {
         script.calls.push(call);
         script.handles.push(handle);
+        match script.entering.take() {
+            Some((at, hook)) if at == call => Some(hook),
+            other => {
+                script.entering = other;
+                None
+            }
+        }
     });
+    if let Some(hook) = entering {
+        hook();
+    }
 }
 
 /// Logs `answer` for the call recorded last and returns it.
@@ -447,6 +458,10 @@ impl Scripted {
     /// poll answers. A hook that never returns models a poll that stays inside the native layer.
     pub(crate) fn on_admin_poll(hook: Box<dyn FnOnce()>) {
         SCRIPT.with_borrow_mut(|script| script.polling = Some(hook));
+    }
+
+    pub(crate) fn entering(call: Call, hook: Box<dyn FnOnce()>) {
+        SCRIPT.with_borrow_mut(|script| script.entering = Some((call, hook)));
     }
 }
 

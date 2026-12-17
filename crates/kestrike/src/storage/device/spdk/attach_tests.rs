@@ -220,7 +220,7 @@ pub(super) fn configure_binding<'l>(
             config,
             Some(limits),
             Some(own()),
-            registration,
+            (registration, None),
         )
     }
 }
