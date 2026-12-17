@@ -1245,11 +1245,15 @@ fn a_reading_that_is_missing_foreign_or_unreadable_reads_check_reading_and_never
     );
 }
 
-/// The sequence behind a writes record that opens with no header, end to end over one directory. The cycle's
-/// second start refuses the record as its input: its kind's refusal ends the start with 2 ahead of its launch,
-/// the start draws no ordinal and leaves no report. The gated check behind it then prints the cell's passing
-/// result with `ok` false and `check:reading`, and no `READING` line: a start that refused its record never
-/// reads as a pass. The start's own command runs where the case stands in the host's PID namespace; elsewhere
+/// Two things over one directory behind a writes record that opens with no header. First a refusal: the
+/// cycle's second start refuses the record as its input, its kind's refusal ends the start with 2 ahead of
+/// its launch, and the start draws no ordinal and leaves no report. Then the check's printing under a result
+/// the case supplies: where the cell's check prints a passing result over that directory, the gated check
+/// prints it with `ok` false and `check:reading`, and no `READING` line, so a start that refused its record
+/// never reads as a pass. The case supplies the cell's result and its check report by hand. It claims no
+/// sequence that a killed cycle reaches by itself: behind the refusal no owner serves, and the cell's own
+/// check over such a directory is the cell's to judge. The start's own command runs where the case stands in
+/// the host's PID namespace; elsewhere
 /// the cell's start ends ahead of its kind, and the case holds the kind's refusal, which that command turns
 /// into its exit.
 #[test]
