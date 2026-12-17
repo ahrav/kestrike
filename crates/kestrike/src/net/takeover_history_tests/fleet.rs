@@ -157,6 +157,8 @@ mod handoff_tests;
 #[cfg(test)]
 mod host_tests;
 #[cfg(test)]
+mod listed_loss_tests;
+#[cfg(test)]
 mod owner_tests;
 #[cfg(test)]
 mod park_tests;

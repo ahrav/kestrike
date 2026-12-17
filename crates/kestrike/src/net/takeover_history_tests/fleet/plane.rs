@@ -79,6 +79,8 @@ impl ControlPlane for FleetPlane {
     fn attachments(&mut self, volume: &VolumeId) -> Result<Vec<String>, Unlisted> {
         let mut listed = self.listings.lock();
         let out = (self.holder).is_some_and(|holder| listed.out.contains(&holder));
+        #[cfg(test)]
+        let out = out && !super::listed_loss_tests::plane_answers();
         let answer = match out {
             true => Err(Unlisted),
             false => (listed.volumes.get(volume).cloned()).unwrap_or(Err(Unlisted)),

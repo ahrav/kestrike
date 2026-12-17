@@ -4071,6 +4071,20 @@ impl<'c> Fleet<'c> {
             ..
         } = out;
         for (volume, message) in messages {
+            #[cfg(test)]
+            if let Inbound::Peer { read_at } = &message
+                && super::listed_loss_tests::peers_delivered()
+            {
+                let held =
+                    |cell: &super::Cell| cell.placement.volume == volume && cell.holder == member;
+                let at = self.cells.iter().position(held);
+                if let Some(serving) = at.and_then(|at| live[at].as_mut()) {
+                    let now = serving.turn * ROUND_US;
+                    let read_at = read_at.map(|at| now.saturating_sub(t.saturating_sub(at)));
+                    let event = crate::failover::serving::Event::Peer { read_at };
+                    serving.owner.authority_event(event, now);
+                }
+            }
             let Inbound::Nominate(witness) = message else {
                 continue;
             };
@@ -4081,6 +4095,11 @@ impl<'c> Fleet<'c> {
             self.witness(member, witness.shard.get(), witness.target);
             self.deliver(member, volume, witness, t);
         }
+        #[cfg(test)]
+        let report = report.filter(|_| {
+            let out = self.faults.store.borrow().out(member as u32);
+            !(out && super::listed_loss_tests::unreported(member))
+        });
         if let Some(bytes) = report {
             let at_us = self.round * ROUND_US;
             (self.alarms).receive(super::alarms::Source::Report, at_us, &bytes);
