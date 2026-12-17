@@ -124,6 +124,35 @@ impl<'w> Host<'w> {
         drop(release(custody, &control));
         result
     }
+
+    /// One restart of this host over `store` and `media` with its pair holding the shared reservation, its bring-up
+    /// over `storage`, and the fallback under a qualified gate over the bring-up's result. Returns how the load ended,
+    /// the cause its report names and how the fallback ended.
+    ///
+    /// # Panics
+    ///
+    /// When the bring-up reaches `Live`: a fallback runs only over a bring-up that ended short of it.
+    pub(crate) fn fallen(
+        (store, media): (&Shared, &Media),
+        storage: &Storage<TestPlatform>,
+    ) -> (MetadataOutcome, Option<LoadCause>, Fallback) {
+        let registry = own_holds();
+        Host::over((store, &registry, media), storage).run(|brought, _, _| {
+            let Err(unbrought) = brought else {
+                panic!("the load reached Live");
+            };
+            let owner = owner(unbrought);
+            let ended = owner.volume_metadata_outcome();
+            let cause = owner.recovery_report().warm.cause;
+            let fallen = fall_back(
+                &HostGate::qualified(),
+                unbrought,
+                &mut client(store),
+                &mut { crate::failover::report::RecoveryStatus::NO_ATTEMPT },
+            );
+            (ended, cause, fallen)
+        })
+    }
 }
 
 fn shard_key() -> Key {

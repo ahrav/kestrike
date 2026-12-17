@@ -52,6 +52,15 @@
 //! The last two histories are known defects of pools of different slot counts on one volume. Each breaks
 //! ONE-SLOT-COUNT of `storage::recovery::suffix`, the deployment's obligation, and its test pins the outcome.
 //!
+//! Two more histories register a known defect of the unit capacity, a pool's payload units less its reserve: 65
+//! units under a reserve of one here, so 64. They run a storage whose body cap admits one extent of 16 units, under
+//! an entry cap of 82, which covers the pool's 64 slots, so the entry cap refuses none of their fills. In each, the
+//! second tenure's load leaves out one entry of one unit that the stored record names, an entry its conversion
+//! omitted for the tenure's coverage or one in a suffix block the load misread, and the tenure acknowledges a fill
+//! of 16 units beside its 48 restored entries of one unit each. The next load counts the left-out entry's unit
+//! again, 65 units in all, and refuses `Units` for a limit, and the fallback of a restarting host, whose load meets
+//! no fault, drops the checkpoint. Each test pins that end.
+//!
 //! The sibling histories run the same steps and end within the entry cap: 41 fills and none after the checkpoint;
 //! 40 fills and one through the suffix; a successor that omits an entry and publishes nothing; a successor that
 //! publishes a checkpoint of its own members, runs one store step of its suffix and then fills to the cap; a
@@ -77,7 +86,7 @@
 //! device accepts no write command from the close to the crash, and the successor's warm load restores the removed
 //! entry, whose REMOVE never became durable, and serves its exact published bytes.
 
-use super::super::sim_tests::{PREFIX, storage, storage_of};
+use super::super::sim_tests::{PREFIX, storage, storage_changed, storage_of};
 use super::super::tests::{live, tick, units};
 use crate::failover::records::{Layout, NamedCheckpoint, ShardRecord, UNIT_ENTRIES, VolumeRecord};
 use crate::failover::restart::tests as restart_tests;
@@ -108,8 +117,8 @@ use crate::storage::volume_fixture::{
     Device, MEDIA, arena_with, attach_under, bootstrap, fenced, read_back,
 };
 use crate::storage::{
-    CaptureError, FillPublishError, FillReserveError, InvalidateError, MetadataOutcome, ReadStatus,
-    RetireOutcome, ServingAuthority, Storage, WarmSource, WorkBudget,
+    CaptureError, FillPublishError, FillReserveError, InvalidateError, LoadCause, MetadataOutcome,
+    ReadStatus, RetireOutcome, ServingAuthority, Storage, WarmSource, WorkBudget,
 };
 
 thread_local! {
@@ -148,6 +157,62 @@ fn body(n: u8) -> [u8; 40] {
     [n; 40]
 }
 
+/// The units of the one extent a wide fill holds, the widest record [`capacity_storage`] admits.
+const WIDE: u32 = 16;
+
+/// The body a wide fill of `key(n)` publishes: with its record's header it spans [`WIDE`] units.
+fn wide_body(n: u8) -> Vec<u8> {
+    vec![n; (WIDE as usize - 1) * crate::storage::IO_UNIT]
+}
+
+/// The fixture's storage, a pool of 65 payload units under a reserve of one, so a unit capacity of 64, whose body
+/// cap admits [`wide_body`] as one extent.
+fn capacity_storage() -> Storage<TestPlatform> {
+    storage_changed(|config| {
+        config.body_cap = wide_body(0).len();
+        config.volume.alloc_search_words =
+            crate::storage::extent::work_bound(65, 64, u64::from(WIDE));
+    })
+}
+
+/// Where a pool holds a key: the slot whose record stores the key's fingerprint, and the device units of that
+/// slot's extent.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Located {
+    key: u8,
+    slot: usize,
+    units: std::ops::Range<u64>,
+}
+
+impl Located {
+    /// Whether the two placements name one key, one slot or a common unit.
+    fn shares(&self, other: &Self) -> bool {
+        let apart = self.units.end <= other.units.start || other.units.end <= self.units.start;
+        self.key == other.key || self.slot == other.slot || !apart
+    }
+}
+
+/// Where `storage`'s pool holds `key(n)`, read from the pool's slot records: `None` when no resident slot stores
+/// the key's fingerprint.
+fn located(storage: &Storage<TestPlatform>, n: u8) -> Option<Located> {
+    let owner = storage.index().expect("premise: an indexed storage");
+    let route = (owner.hasher)
+        .route_unpaid(&key(n), &owner.geometry, crate::index::Prefetch::NONE)
+        .expect("premise: an enabled shard");
+    let mut facts = Vec::new();
+    (storage.slot_facts_into(&mut facts)).expect("premise: a live pool");
+    let held = |fact: &crate::storage::lenses::SlotFact| {
+        fact.resident && fact.fingerprint == route.fingerprint()
+    };
+    let slot = facts.iter().position(held)?;
+    let first = facts[slot].device_unit;
+    Some(Located {
+        key: n,
+        slot,
+        units: first..first + u64::from(facts[slot].len_units),
+    })
+}
+
 /// Attempts the fill of `key(n)`, services both shards' fill tables and returns whether the fill was acknowledged.
 fn acknowledged<'s>(storage: &'s Storage<TestPlatform>, dev: &mut Device<'s, '_>, n: u8) -> bool {
     attempted(storage, dev, n).is_ok()
@@ -160,7 +225,17 @@ fn attempted<'s>(
     dev: &mut Device<'s, '_>,
     n: u8,
 ) -> Result<(), FillPublishError> {
-    let published = fill(storage, dev, &key(n), &body(n)).map(drop);
+    attempted_with(storage, dev, n, &body(n))
+}
+
+/// [`attempted`] for a fill that publishes `body`.
+fn attempted_with<'s>(
+    storage: &'s Storage<TestPlatform>,
+    dev: &mut Device<'s, '_>,
+    n: u8,
+    body: &[u8],
+) -> Result<(), FillPublishError> {
+    let published = fill(storage, dev, &key(n), body).map(drop);
     for shard in 0..2 {
         storage
             .service_fills(
@@ -317,17 +392,31 @@ pub(super) struct First {
     /// The tenure starts a second capture pass, attempts fills for this many keys following every earlier key
     /// while the pass is in flight, and publishes the pass. Its checkpoint holds every member at its cut.
     second: u8,
+    /// A fill of [`HELD`] is reserved ahead of the first fill and dropped, never published, once the suffix is open:
+    /// the checkpoint's members lie above its unit, and the first fill through the suffix takes that unit.
+    hole: bool,
 }
+
+/// The key of the fill a first tenure with a [`hole`](First::hole) reserves and never publishes.
+const HELD: u8 = 51;
 
 /// The returned keys are every key whose fill the tenure acknowledged and that no invalidation removed.
 pub(super) fn first_tenure(before: u8, plan: First) -> (Shared, Media, Vec<u8>) {
-    let storage = storage(1);
+    first_tenure_on(&storage(1), before, plan)
+}
+
+/// [`first_tenure`] over `storage`, whose pool the caller reads once the tenure is lost.
+fn first_tenure_on(
+    storage: &Storage<TestPlatform>,
+    before: u8,
+    plan: First,
+) -> (Shared, Media, Vec<u8>) {
     let buffers = arena_with(4, 9);
     let medium = media(MEDIA);
     let session = session_at(3, 3).get();
     let authority = ServingAuthority::fixture_under(session_at(3, 3));
     let (mut volume, control) =
-        attach_under(&storage, &buffers, &medium, authority).expect("premise: the cold attach");
+        attach_under(storage, &buffers, &medium, authority).expect("premise: the cold attach");
     bootstrap(&mut volume, &control);
     let mut dev = Device { volume, control };
     assert_eq!(
@@ -348,25 +437,28 @@ pub(super) fn first_tenure(before: u8, plan: First) -> (Shared, Media, Vec<u8>) 
     let own = Own::of(read.value());
     let mut possible = PossiblyNamed::new((shard(), session), layout(), None);
 
+    let held = plan.hole.then(|| {
+        reserved(storage, &key(HELD), &body(HELD)).expect("premise: the held fill reserves")
+    });
     let mut kept = Vec::new();
     for n in 1..=before {
         assert!(
-            acknowledged(&storage, &mut dev, n),
+            acknowledged(storage, &mut dev, n),
             "premise: the fill of key {n} before the checkpoint is acknowledged"
         );
         kept.push(n);
     }
-    let counter = start_pass(&storage);
+    let counter = start_pass(storage);
     for n in before + 1..=before + plan.unrecorded {
         assert!(
-            acknowledged(&storage, &mut dev, n),
+            acknowledged(storage, &mut dev, n),
             "premise: the fill of key {n} while the capture pass is in flight is acknowledged"
         );
         kept.push(n);
     }
-    let counter = replaced(&storage, counter);
+    let counter = replaced(storage, counter);
     let committed = publish_pass(
-        &storage,
+        storage,
         &mut dev,
         (&mut host, &mut possible),
         (&read, own, None),
@@ -380,43 +472,44 @@ pub(super) fn first_tenure(before: u8, plan: First) -> (Shared, Media, Vec<u8>) 
         &mut host,
         &mut possible,
         (committed, own),
-        (&storage, &[]),
+        (storage, &[]),
         BOUNDS,
     )
     .expect("premise: the tenure's suffix is recorded");
     assert!(opened, "premise: the tenure's suffix log opens");
+    drop(held);
     if let Some(n) = plan.removed {
         assert!(
-            invalidated(&storage, n),
+            invalidated(storage, n),
             "premise: the first tenure's invalidation of key {n} removes its entry"
         );
         kept.retain(|&k| k != n);
     }
     for n in before + 1..=before + plan.after {
-        if acknowledged(&storage, &mut dev, n) && !kept.contains(&n) {
+        if acknowledged(storage, &mut dev, n) && !kept.contains(&n) {
             kept.push(n);
         }
     }
     if plan.second > 0 {
         let named = read.value().checkpoint;
-        let counter = start_pass(&storage);
+        let counter = start_pass(storage);
         let last = before + plan.unrecorded.max(plan.after);
         for n in last + 1..=last + plan.second {
-            if acknowledged(&storage, &mut dev, n) {
+            if acknowledged(storage, &mut dev, n) {
                 kept.push(n);
             }
         }
         // The writes of an acknowledged fill land before the pass stages its units.
-        landed(&storage, &mut dev);
+        landed(storage, &mut dev);
         publish_pass(
-            &storage,
+            storage,
             &mut dev,
             (&mut host, &mut possible),
             (&read, own, named),
             (session, counter),
         );
     }
-    landed(&storage, &mut dev);
+    landed(storage, &mut dev);
     drop(dev);
     (records, medium, kept)
 }
@@ -474,18 +567,28 @@ struct Warm {
     /// The tenure runs the storage with a sequence arena of `sequence_storage`, whose pool is fixed, in place of the
     /// fixture's storage; a plan that sets it names no `slots`.
     arena: bool,
+    /// The tenure runs [`capacity_storage`] in place of the fixture's storage; a plan that sets it names no `slots`
+    /// and no `arena`.
+    capacity: bool,
+    /// The tenure attempts the fill of this key with [`wide_body`] and no other fill held, after `alone`.
+    wide: Option<u8>,
 }
 
-/// How a warm tenure ended: the outcome of its load, the keys it does not serve, those of them its lookup did not
-/// find, the entries its load installed, and whether its invalidation removed an entry and its fill was acknowledged.
+/// How a warm tenure ended: the outcome of its load and the loss record of its report, the keys it does not serve,
+/// those of them its lookup did not find, the entries its load installed, whether its invalidation removed an entry
+/// and its fill was acknowledged, the records its wide fill appended to its suffix, and where its pool holds the key
+/// of that fill.
 #[derive(Debug)]
 struct Tenure {
     outcome: MetadataOutcome,
+    report: crate::storage::volume::report::WarmReport,
     lost: Vec<u8>,
     missing: Vec<u8>,
     installed: u64,
     removed: bool,
     published: bool,
+    recorded: u64,
+    placed: Option<Located>,
 }
 
 /// The device unit of the first block of the first tenure's suffix: the first unit behind the checkpoint slots.
@@ -534,6 +637,12 @@ fn warm_tenure(
             "premise: a plan names the storage with a sequence arena or a pool of slots, and not both"
         );
         super::super::sim_tests::sequence_storage()
+    } else if plan.capacity {
+        assert!(
+            plan.slots.is_none(),
+            "premise: a plan names the storage of the unit capacity or a pool of slots, and not both"
+        );
+        capacity_storage()
     } else {
         plan.slots
             .map_or_else(|| storage(1), |(slots, shards)| storage_of(slots, shards))
@@ -582,11 +691,14 @@ fn warm_tenure(
     );
     let mut tenure = Tenure {
         outcome,
+        report,
         lost: keys.to_vec(),
         missing: keys.to_vec(),
         installed: report.installed,
         removed: false,
         published: false,
+        recorded: 0,
+        placed: None,
     };
     if outcome != MetadataOutcome::Open {
         return tenure;
@@ -613,7 +725,10 @@ fn warm_tenure(
         }
     }
     drop(reader);
-    let idle = plan.remove.is_none() && plan.fill.is_none() && plan.alone.is_none();
+    let idle = [plan.remove, plan.alone, plan.wide]
+        .iter()
+        .all(Option::is_none)
+        && plan.fill.is_none();
     if !plan.checkpoint && !plan.foreign_step && idle {
         return tenure;
     }
@@ -683,6 +798,13 @@ fn warm_tenure(
     if let Some(n) = plan.alone {
         tenure.published = acknowledged(&storage, &mut dev, n);
         landed(&storage, &mut dev);
+    }
+    if let Some(n) = plan.wide {
+        let before = membership(&storage).2;
+        tenure.published = attempted_with(&storage, &mut dev, n, &wide_body(n)).is_ok();
+        landed(&storage, &mut dev);
+        tenure.recorded = membership(&storage).2 - before;
+        tenure.placed = located(&storage, n);
     }
     drop(dev);
     tenure
@@ -1993,4 +2115,172 @@ fn a_successor_of_fewer_slots_refuses_a_wider_writers_history() {
             "the tail key in slot {slot}"
         );
     }
+}
+
+/// The key of the wide fill the second tenure of a history of the unit capacity attempts.
+const WIDE_KEY: u8 = 50;
+
+/// What a history of the unit capacity showed: where the first tenure's pool held the key whose entry the second
+/// tenure's load left out, the second and the third tenure, and the store's records and the media they ran over.
+struct Capacity {
+    absent: Located,
+    second: Tenure,
+    third: Tenure,
+    records: Shared,
+    medium: Media,
+}
+
+/// A history of the unit capacity, three tenures over [`capacity_storage`] under an entry cap of 82, which covers
+/// the pool's 64 slots, so no bound on entries refuses a fill. The first tenure publishes a checkpoint of `before`
+/// fills of one unit each and runs `first`. The second loads under a coverage that holds `covered`, misreads
+/// `misread` blocks of the first tenure's suffix and attempts the wide fill of [`WIDE_KEY`]. The third loads the same
+/// record under the same coverage and meets no fault. `absent` is the key whose entry the second tenure's load
+/// leaves out, which the first tenure's pool holds in one unit; the second tenure's load ends `Open`, installs an
+/// entry for every other key the first tenure acknowledged, and the tenure serves each of them.
+fn capacity_history(
+    (before, first): (u8, First),
+    (covered, misread): (&[u8], u32),
+    absent: u8,
+) -> Capacity {
+    ENTRIES.with(|entries| entries.set(2 * UNIT_ENTRIES as u32));
+    let storage = capacity_storage();
+    let (records, medium, kept) = first_tenure_on(&storage, before, first);
+    let absent = located(&storage, absent).expect(
+        "premise: the first tenure's pool holds the key the second tenure's load leaves out",
+    );
+    drop(storage);
+    assert_eq!(
+        absent.units.end - absent.units.start,
+        1,
+        "premise: the absent entry holds one unit"
+    );
+    let judged: Vec<u8> = kept.into_iter().filter(|&n| n != absent.key).collect();
+    let plan = Warm {
+        capacity: true,
+        misread,
+        wide: Some(WIDE_KEY),
+        ..Warm::default()
+    };
+    let second = warm_tenure(&records, &medium, (4, covered), &judged, plan);
+    assert_eq!(
+        (second.outcome, &second.lost, second.installed),
+        (MetadataOutcome::Open, &Vec::new(), judged.len() as u64),
+        "premise: the second tenure's load ends Open without the absent entry, and the tenure serves every other \
+         key the first tenure acknowledged"
+    );
+    let plan = Warm {
+        capacity: true,
+        ..Warm::default()
+    };
+    let third = warm_tenure(&records, &medium, (5, covered), &judged, plan);
+    ENTRIES.with(|entries| entries.set(UNIT_ENTRIES as u32));
+    Capacity {
+        absent,
+        second,
+        third,
+        records,
+        medium,
+    }
+}
+
+/// Judges a history of the unit capacity that registers the defect, in the order of its steps. The second tenure
+/// acknowledged the wide fill and its one record landed in the tenure's suffix. The fill took a key, a slot and
+/// units that the absent entry never held, so a replay of the record keeps both. The third tenure's load refused
+/// the record `Units` for a limit. A host that then restarts over the same record refuses its load the same way,
+/// its fallback drops the checkpoint, and the record names no checkpoint, cut 0 and no suffix. The load of the
+/// third tenure is judged before the host restarts, so its end is reported whatever the restart does.
+fn judge_registered(seen: &Capacity) {
+    use crate::host::fallback::{Fallback, reach_tests::Host};
+    let refused = (
+        MetadataOutcome::Unloadable(crate::storage::recovery::LoadRefusal::Units),
+        Some(LoadCause::Limit),
+    );
+    assert_eq!(
+        (seen.second.published, seen.second.recorded),
+        (true, 1),
+        "the second tenure acknowledges the wide fill, and its one record lands in the tenure's suffix"
+    );
+    let taken = (seen.second.placed.as_ref())
+        .expect("the second tenure's pool holds the key of the wide fill");
+    assert!(
+        taken.units.end - taken.units.start == u64::from(WIDE) && !taken.shares(&seen.absent),
+        "the wide fill holds {WIDE} units, and its key, its slot and its units are none the absent entry held: \
+         {taken:?} beside {:?}",
+        seen.absent
+    );
+    assert_eq!(
+        (seen.third.outcome, seen.third.report.cause),
+        refused,
+        "the third tenure's load counts the absent entry's unit beside the wide fill's {WIDE} and refuses the \
+         record for its units"
+    );
+    let (ended, cause, fallen) = Host::fallen((&seen.records, &seen.medium), &capacity_storage());
+    assert_eq!(
+        (ended, cause),
+        refused,
+        "a host that restarts over the same record refuses its load as the third tenure did"
+    );
+    assert!(
+        matches!(fallen, Fallback::Dropped(_)),
+        "the host's fallback drops the checkpoint: {fallen:?}"
+    );
+    let record = restart_tests::shard_now(&seen.records);
+    assert_eq!(
+        (record.checkpoint, record.cut, record.ancestry),
+        (None, 0, crate::failover::records::Ancestry::default()),
+        "behind the drop the record names no checkpoint, cut 0 and no suffix"
+    );
+}
+
+/// Known defect, registered: a tenure whose load omitted an entry acknowledges a fill that takes the next load of
+/// its record past the unit capacity, and the host's fallback then drops the checkpoint with no device fault. The
+/// property this history breaks refuses that fill `History` ahead of its acknowledgement, so the last successor
+/// loads warm and serves every acknowledged fill.
+///
+/// The first tenure publishes a checkpoint of 49 fills of one unit each. The second loads under a coverage that
+/// holds key 1, so its conversion omits that entry and frees its unit while the stored record still names it, and
+/// acknowledges a wide fill of 16 units. A later load counts 49 + 16 units against the capacity of 64.
+#[test]
+fn a_successor_that_omitted_an_entry_acknowledges_a_fill_the_next_load_refuses_for_its_units() {
+    let seen = capacity_history((49, First::default()), (&[1], 0), 1);
+    assert_eq!(
+        seen.second.report.omitted, 1,
+        "the second tenure's conversion omits the covered entry"
+    );
+    judge_registered(&seen);
+}
+
+/// Known defect, registered: a tenure whose load took a suffix block it misread for the unflushed tail
+/// acknowledges a fill that takes the next load of its record past the unit capacity, and the host's fallback then
+/// drops the checkpoint. The property this history breaks refuses that fill `History` ahead of its acknowledgement,
+/// so the last successor loads warm and serves every judged key.
+///
+/// The first tenure holds the lowest unit reserved, publishes a checkpoint of 48 fills of one unit each above it,
+/// opens its suffix, returns the reserved unit and acknowledges the fill of key 49 into that one-unit hole; the
+/// fill's record lands in the first block of the suffix, above its certified end. The second tenure's read of that
+/// block gets `Fault::CorruptSuccess`: its load reads the block as the suffix's tail, reports no damage, omits
+/// nothing and installs 48 entries, and the tenure acknowledges a wide fill of 16 units. A later load, with no
+/// fault, reads the block and counts 48 + 1 + 16 units against the capacity of 64.
+#[test]
+fn a_successor_that_misread_a_suffix_block_acknowledges_a_fill_the_next_load_refuses_for_its_units()
+{
+    let first = First {
+        hole: true,
+        after: 1,
+        ..First::default()
+    };
+    let seen = capacity_history((48, first), (&[], 1), 49);
+    let load = seen.second.report;
+    assert_eq!(
+        (
+            load.suffix_tails,
+            load.suffix_damage,
+            load.failed_units,
+            load.omitted
+        ),
+        (1, 0, 0, 0),
+        "the second tenure's load reads the misread block as the one suffix's tail, reports no damage and omits \
+         no entry"
+    );
+    judge_registered(&seen);
 }
