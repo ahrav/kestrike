@@ -48,6 +48,8 @@ const UNPUBLISHED: &str = "native::hosted_tests::an_unpublished_ready_ends_and_e
 const UNENDED: &str =
     "native::hosted_tests::a_served_start_ends_at_zero_though_its_stream_takes_no_end_line";
 const DRAINED: &str = "native::hosted_tests::a_served_start_over_a_pipe_that_is_read_prints_both_lines_and_ends_at_zero";
+const LOGGED: &str =
+    "native::hosted_tests::the_environment_s_native_log_goes_out_behind_the_end_record";
 const DEADLINE: Duration = Duration::from_secs(60);
 
 /// A peer the fixture's inventory records a next hop for, and one it records none for.
@@ -2546,6 +2548,49 @@ fn a_served_start_over_a_pipe_that_is_read_prints_both_lines_and_ends_at_zero() 
         let end = format!("END format=1 word=serve run={RUN} ready=true failed=none held=none");
         assert!(printed[1].starts_with(&end), "{printed:?}");
         assert!(printed[1].ends_with(" ok=true"), "{printed:?}");
+        let _ = std::fs::remove_dir_all(&state);
+    });
+}
+
+/// In a process of its own, a start whose environment stage kept its
+/// native log for it writes that log on the error stream behind its end
+/// record's publication, line by line and ahead of its own lines, and
+/// writes none of it before: here a `start-fail`, which also says which
+/// stage refused.
+#[cfg_attr(
+    miri,
+    ignore = "the packet layout comes from a native size computation"
+)]
+#[test]
+fn the_environment_s_native_log_goes_out_behind_the_end_record() {
+    crate::exact_child::run(LOGGED, DEADLINE, || {
+        let state = scratch("logged");
+        let mut process = Process::new();
+        let probe = ["EAL: probe line one", "EAL: probe line two"];
+        process
+            .script
+            .probe
+            .set(Some("EAL: probe line one\nEAL: probe line two\n"));
+        let (kind, start) = start_of("start-fail", &state, UNROUTED);
+        let locked = Locked {
+            kind,
+            words: &start,
+            run: RUN,
+            mappings: &mappings(false),
+            locks: (OwnerLock::acquire(&state).unwrap(), None),
+        };
+        let mut counts = VecDeque::from(no_share(free(10), free(6), free(10)));
+        let mut read = || counts.pop_front().expect("a count the case scripted");
+        let ((out, _), (err, said)) = (Kept::over(&state), Kept::over(&state));
+        let status = process.guarded(locked, &mut read, None, Streams { out, err });
+        assert_eq!(status, 0, "a start that failed at its stations and freed");
+        let said = lines_of(&said);
+        assert_eq!(said.len(), 3, "{said:?}");
+        for (line, logged) in said.iter().zip(probe) {
+            assert_eq!(*line, (logged.to_owned(), true), "{said:?}");
+        }
+        let (failed, stood) = &said[2];
+        assert!(failed.contains("the start failed: ") && *stood, "{said:?}");
         let _ = std::fs::remove_dir_all(&state);
     });
 }

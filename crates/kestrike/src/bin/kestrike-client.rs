@@ -103,9 +103,14 @@
 //! `end` record nor the exit status. A start whose `READY` line was still
 //! waiting at its bound writes no `END` line, and that `READY` line can
 //! still go out where its reader takes it before the process exits: the
-//! `end` record's `ready=false` is the start's verdict. These bounds cover the
+//! `end` record's `ready=false` is the start's verdict. The native log of
+//! the environment's initialization, which holds each device driver's
+//! probe report, is among the lines held back: the start keeps it while
+//! the dataplane is up and writes it on the error stream behind the `end`
+//! record, ahead of its reasons and inside the same two seconds, so a
+//! start that is killed or that parks writes none of it. These bounds cover the
 //! program's own lines, not what the native libraries write to the same
-//! streams while the dataplane comes up and while it is released, and
+//! streams themselves while the dataplane comes up and while it is released, and
 //! they do not bound the stop as a
 //! whole, which the last part of this text sizes.
 //!

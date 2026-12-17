@@ -40,6 +40,8 @@ struct Script {
     core: u32,
     steps: Vec<Step>,
     options: Option<Options>,
+    /// Each native log the coordinator had these steps replay.
+    replayed: Vec<String>,
 }
 
 impl Script {
@@ -52,6 +54,7 @@ impl Script {
             core,
             steps: Vec::new(),
             options: None,
+            replayed: Vec::new(),
         }
     }
 
@@ -112,6 +115,10 @@ impl EnvSteps for Script {
         (self.init, "probe report\n".into())
     }
 
+    fn replay(&mut self, log: &str) {
+        self.replayed.push(log.to_owned());
+    }
+
     unsafe fn init_timers(&mut self) -> i32 {
         self.step(Step::Timers);
         self.timers
@@ -161,7 +168,7 @@ struct Observed {
 
 fn attempt(config: &EnvConfig<'_>, latch: &Arc<AtomicBool>, script: &mut Script) -> Observed {
     script.latch = Arc::clone(latch);
-    let result = Environment::initialize_with(config, script, None).map(|env| {
+    let result = Environment::initialize_with(config, script, None, None).map(|env| {
         assert_eq!(env.probe_log(), "probe report\n");
     });
     Observed {
@@ -450,7 +457,7 @@ fn a_reservation_holds_the_latch_until_it_is_spent_or_dropped() {
     };
     let mut reserved = Reservation::of(&latch);
     assert!(reserved.is_some());
-    let refused = Environment::initialize_with(&invalid, &mut script, Some(&mut reserved));
+    let refused = Environment::initialize_with(&invalid, &mut script, Some(&mut reserved), None);
     assert_eq!(refused.err(), Some(EnvError::Config));
     assert!(
         script.steps.is_empty(),
@@ -468,7 +475,8 @@ fn a_reservation_holds_the_latch_until_it_is_spent_or_dropped() {
 
     let mut reserved = Reservation::of(&latch);
     assert!(reserved.is_some());
-    let started = Environment::initialize_with(&config(&[]), &mut script, Some(&mut reserved));
+    let started =
+        Environment::initialize_with(&config(&[]), &mut script, Some(&mut reserved), None);
     assert!(started.is_ok(), "{started:?}");
     assert!(
         reserved.is_none(),
@@ -518,4 +526,42 @@ fn the_judges_reject_a_reset_latch_a_skipped_finalizer_and_a_reversed_order() {
         matches!(judge(wrong_core, &reversed, &[]), Err(Mismatch::Steps(_))),
         "the environment finalized before the timers"
     );
+}
+
+/// An initialization has its steps replay the init's native log on the
+/// error stream, once, unless its caller keeps the log: the caller's text
+/// then gets the log and no step replays it. Both hold for an init that
+/// succeeded and for one that failed, whose log says why.
+#[test]
+fn an_initialization_replays_its_native_log_unless_its_caller_keeps_it() {
+    for init in [0, -libc::ENOMEM] {
+        let script = || Script {
+            init,
+            ..Script::healthy(CORE)
+        };
+        let came_up = |result: Result<Environment, EnvError>| match result {
+            Ok(env) => {
+                assert_eq!(env.probe_log(), "probe report\n");
+                Ok(())
+            }
+            Err(error) => Err(error),
+        };
+        let expected = match init {
+            0 => Ok(()),
+            rc => Err(EnvError::Init(rc)),
+        };
+
+        let mut replaying = script();
+        let result = Environment::initialize_with(&config(&[]), &mut replaying, None, None);
+        assert_eq!(came_up(result), expected, "init {init}");
+        assert_eq!(replaying.replayed, ["probe report\n"], "init {init}");
+
+        let mut keeping = script();
+        let mut kept = String::from("ahead\n");
+        let caller = Some(&mut kept);
+        let result = Environment::initialize_with(&config(&[]), &mut keeping, None, caller);
+        assert_eq!(came_up(result), expected, "init {init}");
+        assert_eq!(keeping.replayed, [""; 0], "init {init}: no replay");
+        assert_eq!(kept, "ahead\nprobe report\n", "init {init}: the kept log");
+    }
 }

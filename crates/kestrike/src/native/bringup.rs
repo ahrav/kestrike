@@ -600,10 +600,35 @@ pub(crate) trait Stages<P: Platform> {
         reason = "a refused release hands the arena back by value, as the arena's own release does"
     )]
     fn release_arena(&mut self, arena: BufferArena<P>) -> Result<Released, ReleaseBlocked<P>>;
+    /// The environment's native log of initialization, taken once, where
+    /// the stages kept it for their caller in place of its write to the
+    /// process's error stream; `None` where they wrote it there or made
+    /// none.
+    fn native_log(&mut self) -> Option<String> {
+        None
+    }
 }
 
 /// The process's native calls, over the running host's sysfs.
-pub(crate) struct Native;
+#[derive(Debug, Default)]
+pub(crate) struct Native {
+    /// `Some` for a start that keeps the environment's native log to
+    /// itself: the environment's stage puts the log here and writes none of
+    /// it to standard error.
+    log: Option<String>,
+}
+
+impl Native {
+    /// The native calls for a start that writes the environment's native
+    /// log itself, behind its release, and takes it through
+    /// [`Stages::native_log`]: its environment stage waits on no reader of
+    /// standard error while the start holds its arena and its locks.
+    pub(crate) fn keeping_log() -> Self {
+        Self {
+            log: Some(String::new()),
+        }
+    }
+}
 
 impl<P: Platform> Stages<P> for Native {
     fn current(&mut self, mappings: &Mappings) -> Result<(), DataplaneError> {
@@ -632,7 +657,7 @@ impl<P: Platform> Stages<P> for Native {
         config: &EnvConfig<'_>,
         reservation: &mut Option<Reservation<'static>>,
     ) -> Result<Environment, EnvError> {
-        Environment::initialize_reserved(config, reservation)
+        Environment::initialize_reserved(config, reservation, self.log.as_mut())
     }
 
     fn register<'a>(
@@ -799,6 +824,10 @@ impl<P: Platform> Stages<P> for Native {
     fn release_arena(&mut self, arena: BufferArena<P>) -> Result<Released, ReleaseBlocked<P>> {
         arena.release()
     }
+
+    fn native_log(&mut self) -> Option<String> {
+        self.log.take().filter(|log| !log.is_empty())
+    }
 }
 
 /// Brings the dataplane up from `config` over the devices `mappings` records,
@@ -867,7 +896,7 @@ where
     B: for<'b, 'e> FnOnce(Dataplane<'b, 'e, P>, &mut C) -> (Returned<'b, 'e>, R),
 {
     run(
-        &mut Native,
+        &mut Native::default(),
         config,
         mappings,
         supervisor,

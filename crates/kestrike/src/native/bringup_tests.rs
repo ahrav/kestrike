@@ -176,6 +176,10 @@ pub(super) struct Script {
     caller: Cell<Option<DeviceId>>,
     /// This host's station and the peers', as the last wire stage got them.
     addressed: RefCell<Option<(Station, Vec<Station>)>>,
+    /// The native log the environment stage keeps for its start, where a
+    /// case scripts one, and the log that stage kept and no caller took.
+    pub(super) probe: Cell<Option<&'static str>>,
+    kept: RefCell<Option<String>>,
 }
 
 impl Script {
@@ -381,6 +385,8 @@ impl Stages<TestPlatform> for Scripted {
         assert_eq!(config.hugepage_dir, self::config().hugepage_dir);
         assert_eq!(config.allowed, allowed_devices(&mappings(false)));
         let refused = self.script.up(Stage::Environment);
+        // The stage keeps the scripted native log for its start, whatever its outcome.
+        *self.script.kept.borrow_mut() = self.script.probe.get().map(str::to_owned);
         let unconfigured = [Plant::Unconfigured, Plant::UnconfiguredUnmappable];
         if refused
             && unconfigured
@@ -755,6 +761,10 @@ impl Stages<TestPlatform> for Scripted {
             self.script.down(ReleaseStage::PayloadPool);
         }
         released
+    }
+
+    fn native_log(&mut self) -> Option<String> {
+        self.script.kept.take()
     }
 }
 

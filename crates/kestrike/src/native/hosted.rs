@@ -123,7 +123,12 @@
 //!   record's publication the start's lines for the error stream and its
 //!   end line go out on one helper thread, which the start waits on for at
 //!   most [`SAID`]: a line no reader takes is lost, changes no status and
-//!   holds the process and its locks no longer than that. These bounds
+//!   holds the process and its locks no longer than that. The
+//!   environment's native log of its initialization goes out there too,
+//!   ahead of the start's own lines: the start has its environment stage
+//!   keep that log in place of the stage's write of it to the error
+//!   stream, which waits on its reader without bound while the start
+//!   holds its arena and its locks. These bounds
 //!   cover the lines this module writes for a start under its guard, and
 //!   nothing the native libraries write to the process's streams. A start
 //!   ignores SIGXFSZ from ahead of its streams and locks, so a write of a
@@ -1270,7 +1275,9 @@ pub(crate) struct Locked<'a> {
 /// behind the end record's publication, as a best effort this thread
 /// waits on for at most [`SAID`]: a stream the ready line's helper still
 /// holds gets no end line, a helper that has not returned is left behind
-/// unjoined, and a line no reader took changes no status.
+/// unjoined, and a line no reader took changes no status. The
+/// environment's native log, which `stages` kept for this, goes out first
+/// among them, line by line.
 ///
 /// The guard is the last thing that can refuse a start ahead of its first
 /// count. A start it refuses gives its locks back as this returns. Behind
@@ -1323,10 +1330,15 @@ pub(crate) fn guarded<P: Platform, S: Stages<P>>(
         Ok(())
     };
     let (end, ok, unsaid) = started(given, stages, platform, supervisor, counts, at_ready);
+    // SIGNAL: the environment's native log, where the stages kept it off the error stream while the start held its port and its locks.
+    let native = stages.native_log();
     // The status is the rule's; the lines repeat the record and its reasons for the unit's journal.
     let last = format!("{}\n", end.line("END"));
     let _ = within(SAID, move || {
         let mut err = err;
+        for line in native.iter().flat_map(|log| log.lines()) {
+            let _ = err.write_all(format!("{line}\n").as_bytes());
+        }
         for line in unsaid {
             let _ = err.write_all(format!("{PROGRAM}: {line}\n").as_bytes());
         }
@@ -1504,9 +1516,10 @@ pub(crate) fn native(
         locks,
     };
     let supervisor = Arc::new(Parked);
+    // SIGNAL: the environment's stage keeps its native log for the start's last lines and writes none of it to the error stream under the locks.
     guarded(
         locked,
-        &mut Native,
+        &mut Native::keeping_log(),
         LinuxPlatform,
         supervisor,
         counts,

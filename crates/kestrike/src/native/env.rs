@@ -5,7 +5,7 @@
 //! subsystem, and checks that the calling thread runs as the configured
 //! core. The native log of initialization, which carries each device
 //! driver's probe report, is captured and kept, then written to standard
-//! error. [`Environment::finish`] refuses while a registration made through
+//! error, or handed to a caller that keeps it in place of that write. [`Environment::finish`] refuses while a registration made through
 //! the environment is live, then finalizes the timers and the environment
 //! under the caller's watchdog. A refusal returns the live environment; a
 //! watchdog expiry after the timer finalizer returns a [`Contained`] value
@@ -237,6 +237,10 @@ trait EnvSteps {
     /// call, and the reservation that set [`latch`](Self::latch) admitted
     /// this init.
     unsafe fn init(&mut self, opts: &sys::spdk_env_opts) -> (i32, String);
+    /// Writes `log`, the native log an init returned, to the process's
+    /// error stream. The write waits on that stream's reader without
+    /// bound.
+    fn replay(&mut self, log: &str);
     /// Runs DPDK's timer subsystem init and returns its result.
     ///
     /// # Safety
@@ -274,12 +278,14 @@ impl EnvSteps for Native {
 
     unsafe fn init(&mut self, opts: &sys::spdk_env_opts) -> (i32, String) {
         // SAFETY: the caller's contract.
-        let (rc, probe_log) = capture(|| unsafe {
+        capture(|| unsafe {
             sys::spdk_sys_log_disable_syslog();
             sys::spdk_env_init(opts)
-        });
-        echo(&probe_log);
-        (rc, probe_log)
+        })
+    }
+
+    fn replay(&mut self, log: &str) {
+        echo(log);
     }
 
     unsafe fn init_timers(&mut self) -> i32 {
@@ -515,14 +521,17 @@ impl Environment {
     /// - `Core` returns after the timers and then the environment are
     ///   finalized.
     pub fn initialize(config: &EnvConfig<'_>) -> Result<Self, EnvError> {
-        Self::initialize_with(config, &mut Native, None)
+        Self::initialize_with(config, &mut Native, None, None)
     }
 
     /// [`initialize`](Self::initialize) under the reservation in
     /// `reservation`, which the caller took from
     /// [`reserve`](Self::reserve) ahead of what it acquired before this
     /// call. The call takes the reservation out of its slot and spends it
-    /// once the configuration checks pass.
+    /// once the configuration checks pass. `kept`, where the caller gives
+    /// one, gets the init's native log in place of its write to standard
+    /// error, whatever the init returned, so a caller that holds locks and
+    /// mapped memory waits on no reader of that stream here.
     ///
     /// # Errors
     ///
@@ -533,8 +542,9 @@ impl Environment {
     pub(crate) fn initialize_reserved(
         config: &EnvConfig<'_>,
         reservation: &mut Option<Reservation<'static>>,
+        kept: Option<&mut String>,
     ) -> Result<Self, EnvError> {
-        Self::initialize_with(config, &mut Native, Some(reservation))
+        Self::initialize_with(config, &mut Native, Some(reservation), kept)
     }
 
     /// [`initialize`](Self::initialize) with the native steps supplied,
@@ -547,11 +557,15 @@ impl Environment {
     /// configuration leaves the caller's reservation in its slot.
     /// The steps run in order: pre-init, environment init, timer init, core
     /// identity. A timer failure finalizes the environment, and a wrong
-    /// core finalizes the timers and then the environment.
+    /// core finalizes the timers and then the environment. Behind the
+    /// environment init, whatever it returned, its native log is replayed
+    /// on the error stream, or appended to `kept` where the caller gives
+    /// one, with no replay.
     fn initialize_with(
         config: &EnvConfig<'_>,
         steps: &mut impl EnvSteps,
         reserved: Option<&mut Option<Reservation<'_>>>,
+        kept: Option<&mut String>,
     ) -> Result<Self, EnvError> {
         let dir = config
             .hugepage_dir
@@ -609,6 +623,10 @@ impl Environment {
         // `opts` points to live to the end of this function, and the
         // reservation spent above set the steps' latch.
         let (rc, probe_log) = unsafe { steps.init(&opts) };
+        match kept {
+            Some(kept) => kept.push_str(&probe_log),
+            None => steps.replay(&probe_log),
+        }
         if rc != 0 {
             return Err(EnvError::Init(rc));
         }
