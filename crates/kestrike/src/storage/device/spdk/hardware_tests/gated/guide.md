@@ -350,7 +350,9 @@ staging name, renamed over `cell-reading`, and the directory is synced, each ahe
 reading whose publish fails at any of those steps removes `cell-reading`, so neither a new report whose entry
 may be unsynced nor the report of an earlier reading stands, and `check` reads `check:reading`: a report
 passes only where it was synced ahead of the cache's open. An entry stays at the name only where that
-removal fails as well, and `check` then judges it.
+removal fails as well; the reading then tells both failures, and `check` judges the entry that stands, whose
+bytes are what the reading observed. A report whose line would pass the 1 MiB that its readers take is not
+published: the reading tells the two counts and removes `cell-reading`, and `check` reads `check:reading`.
 
 `cell-reading` is one line, a JSON object:
 

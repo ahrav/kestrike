@@ -1802,8 +1802,60 @@ fn a_report_stands_only_behind_its_file_s_sync_and_a_reading_that_cannot_sync_le
     let (result, tags) = checked(&dir, None, &passing_cell());
     assert_eq!(verdict(&result), (false, UNREAD));
     assert_eq!(tags, ["RESULT", "CLOCK"]);
+    // The removal can fail as the publish did. The entry then stays at the name with its directory unsynced,
+    // and the reading's error holds both failures, so its told line claims no removal.
+    let (stuck, _) = scripted(vec![
+        (RecordStep::DirectorySync, Scripted::Errno(libc::EIO)),
+        (RecordStep::Unlink, Scripted::Errno(libc::EACCES)),
+    ]);
+    let stuck = stuck.expect_err("the directory's sync failed");
+    let kept = stuck.removed.as_ref().map_err(io::Error::kind);
+    assert_eq!(kept, Err(io::ErrorKind::PermissionDenied), "{stuck:?}");
+    let stands = standing(&dir).map(|report| report.is_some());
+    assert_eq!(stands, Ok(true), "the entry whose removal failed stands");
     let (whole, _) = scripted(Vec::new());
     assert_eq!(standing(&dir), Ok(Some(whole.unwrap())));
+}
+
+/// A report that its readers cannot read back is none. The start's owner and the check read `cell-reading`
+/// through the cell's reader of a record's text, which takes 1 MiB; the report repeats each attach's profile,
+/// so a record of many attaches gives a longer line. The reading publishes no such report: its error names the
+/// two counts, the name is taken away, an earlier report with it, and the check reads `check:reading`. The
+/// same record with fewer attaches publishes its report.
+#[test]
+fn a_report_past_the_bytes_its_readers_take_is_not_published() {
+    let scratch = Scratch::new();
+    let dir = scratch.path();
+    tenured(dir, 1);
+    started(dir, 2);
+    let bytes = piece(3);
+    let attach = json!({ "profile": {
+        "sector": 512, "unit": 8, "granularity": 1, "boundary": null, "vendor_boundary": null,
+        "stripe": 0,
+    }});
+    let recorded = |attaches: usize| {
+        let mut lines = vec![attach.clone(); attaches];
+        lines.extend([write(0, 0, &bytes), completed(0, true)]);
+        std::fs::write(dir.join(WRITES), record(&lines)).unwrap();
+    };
+    let read = |settled: &[Judged]| observed(&mut Stored::of(&bytes), settled);
+    recorded(100);
+    let short = taken(dir, &start(2), Road::Kernel, read).unwrap();
+    assert_eq!((short.profiles.len(), short.observed.read), (100, 1));
+    assert_eq!(standing(dir), Ok(Some(short)));
+    recorded(13_000);
+    let refused = taken(dir, &start(2), Road::Kernel, read).expect_err("a line past the limit");
+    let why = refused.publish.to_string();
+    assert!(why.contains("passes the 1048576 its readers take"), "{why}");
+    assert!(refused.removed.is_ok(), "{refused:?}");
+    assert_eq!(
+        standing(dir),
+        Ok(None),
+        "neither the long report nor the earlier one"
+    );
+    let (result, tags) = checked(dir, None, &passing_cell());
+    assert_eq!(verdict(&result), (false, UNREAD));
+    assert_eq!(tags, ["RESULT", "CLOCK"]);
 }
 
 /// The bytes of `pieces` pieces, each filled with its own byte from `first` on.

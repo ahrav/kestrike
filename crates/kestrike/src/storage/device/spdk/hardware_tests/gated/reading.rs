@@ -9,7 +9,10 @@
 //!   On either road the reading precedes every write of the start and passes through no serving owner. Its
 //!   report is written and synced under a staging name, renamed over the report's name, and the directory is
 //!   synced, each before the cache opens; a reading whose publish fails at any of those steps takes the
-//!   report's name away, so only a report that was synced ahead of the cache's open stands.
+//!   report's name away, so only a report that was synced ahead of the cache's open stands. Where that
+//!   removal fails too, an entry whose sync did not return can stand at the name: the reading tells both
+//!   failures, and the check judges the bytes that stand, which are what the reading observed. A report
+//!   whose line passes the bytes its readers take is not published.
 //! - ONE-READ: The kernel's node, the attached driver and the simulated medium are each a [`Medium`], and one
 //!   function reads the record's pieces through it: [`observed`], which the kernel's road runs as [`watched`]
 //!   so that the start's wait keeps what the reads had observed.
@@ -941,6 +944,14 @@ pub(crate) fn launched(dir: &Path, ordinal: u64) -> Option<String> {
     Some(sha256_of(record.as_bytes()))
 }
 
+/// A reading whose report does not stand as published: why its publish did not happen or failed, and what
+/// the removal of the report's name behind it gave. The name is away where `removed` is `Ok`.
+#[derive(Debug)]
+pub(crate) struct Unpublished {
+    pub(crate) publish: io::Error,
+    pub(crate) removed: io::Result<()>,
+}
+
 /// `taken` makes one reading for the start `by`: it replays the writes record of `dir`, has `read` read the
 /// pieces the record has it read, and replaces the report in one synced act, the cell's publish, which syncs
 /// the report's file ahead of its rename and the directory behind it. A record with no such piece asks `read`
@@ -948,15 +959,18 @@ pub(crate) fn launched(dir: &Path, ordinal: u64) -> Option<String> {
 ///
 /// # Errors
 ///
-/// The publish's error. Behind it the reading removes the report's name, so neither the new report, whose
-/// entry may be unsynced, nor the report of an earlier reading stands, and the check reads no report. An
-/// entry stays at the name only where that removal fails as well.
+/// [`Unpublished`], with the publish's error, and for a report whose line passes the bytes its readers take
+/// ([`state::TEXT_LIMIT`]), which is not published: a report that no reader can read back is none. Behind
+/// either the reading removes the report's name, so neither the new report, whose entry may be unsynced, nor
+/// the report of an earlier reading stands, and the check reads no report. An entry stays at the name only
+/// where that removal fails as well; the error then holds the removal's own, and the check judges what stands
+/// there.
 pub(crate) fn taken(
     dir: &Path,
     by: &Start,
     road: Road,
     read: impl FnOnce(&[Judged]) -> Observed,
-) -> io::Result<Report> {
+) -> Result<Report, Unpublished> {
     let (stated, counts, ((whole, by_piece), same), profiles, observed) = match record(dir, by) {
         Ok(replay) => {
             let observed = match replay.judged.is_empty() {
@@ -995,17 +1009,36 @@ pub(crate) fn taken(
         profiles,
         observed,
     };
-    if let Err(error) = state::publish(dir, READING, report.line().as_bytes()) {
+    let line = report.line();
+    // The start's owner and the check read the report through the cell's reader of a record's text, which
+    // takes no more than its limit: a longer line would publish and read back to neither.
+    let published = match line.len() > state::TEXT_LIMIT {
+        true => Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            format!(
+                "the report's line of {} bytes passes the {} its readers take",
+                line.len(),
+                state::TEXT_LIMIT
+            ),
+        )),
+        false => state::publish(dir, READING, line.as_bytes()),
+    };
+    if let Err(publish) = published {
         // A report passes the check only where it was synced ahead of the cache's open, so behind a publish that
-        // failed none may stand: not the new one, and not an earlier one in its place.
-        let _ = state::remove(dir, READING);
-        return Err(error);
+        // failed none may stand: not the new one, and not an earlier one in its place. The removal can fail
+        // as the publish did, and its outcome is the caller's to tell.
+        let removed = match state::remove(dir, READING) {
+            Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
+            removed => removed,
+        };
+        return Err(Unpublished { publish, removed });
     }
     Ok(report)
 }
 
-/// `told_of` tells one line of a reading: what it read, or that its report did not publish.
-fn told_of(taken: &io::Result<Report>) {
+/// `told_of` tells one line of a reading: what it read, or that its report did not publish and whether its
+/// name came away.
+fn told_of(taken: &Result<Report, Unpublished>) {
     match taken {
         Ok(report) => {
             let (read, settled, road) = (report.observed.read, report.settled, report.road);
@@ -1028,9 +1061,19 @@ fn told_of(taken: &io::Result<Report>) {
                  {by_piece} by piece{failed}{unread}"
             ));
         }
-        Err(error) => told(format_args!(
-            "{READING} did not publish: {:?}; the reading removed the report's name, and check reads {UNREAD}",
-            error.kind()
+        Err(Unpublished {
+            publish,
+            removed: Ok(()),
+        }) => told(format_args!(
+            "{READING} did not publish: {publish}; the reading removed the report's name, and check reads {UNREAD}"
+        )),
+        Err(Unpublished {
+            publish,
+            removed: Err(removal),
+        }) => told(format_args!(
+            "{READING} did not publish: {publish}; the removal of its name failed too: {:?}; an entry that \
+             was not synced may stand there, and check judges what stands",
+            removal.kind()
         )),
     }
 }
