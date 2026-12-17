@@ -756,7 +756,8 @@ pub struct Composition<'r, 's, 'a, 'm, 'l, P: Platform, C, T, S: Store, L: Water
     /// write that starts at or past the process's file size limit is answered with `SIGXFSZ`, and a write to a
     /// pipe whose reader closed with `SIGPIPE`; the default action of each ends the process with its custody
     /// held, outside every unwind boundary. A caller whose writer reaches a descriptor sets those signals
-    /// ignored for the process, or blocks them on the thread that writes, ahead of the incarnation, so that
+    /// ignored for the process, or blocks them on each thread that writes to it, the thread that drains a
+    /// handoff among them, ahead of the incarnation, so that
     /// such a write fails as a write. A block stays on its thread for the thread's life, since the kernel keeps
     /// a refused write's signal pending there and an unblock would deliver it. `record` and `sink` are written
     /// on the owner's thread too, and a caller that passes a descriptor for one owes it the same.
