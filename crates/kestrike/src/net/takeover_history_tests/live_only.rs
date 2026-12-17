@@ -2,11 +2,12 @@
 //! two controls.
 //!
 //! The property is the retention the takeover histories judge by the oracle's restart obligation, for the class the
-//! retention module states: a captured entry is live-only when each publication of its label that may take hold
-//! carries the script's provider witness. No load can honor the deadline of such an entry, since its publication
-//! stored no portable expiry, and the warm load's rule RETAINED-OR-REFUSED omits it at every reading. The oracle
-//! leaves a live-only entry out of the set a successor must restore, passes its omission, and fails a successor
-//! that restores it by the rule "a recovery restored a live-only entry".
+//! retention module states: a captured entry is live-only at an activation when one publication or more of its key
+//! and label may take hold below the activated tenure and each of them carries the script's provider witness. No
+//! load can honor the deadline of such an entry, since its publication stored no portable expiry, and the warm
+//! load's rule RETAINED-OR-REFUSED omits it at every reading. The oracle leaves a live-only entry out of the set a
+//! successor must restore, passes its omission, and fails a successor that restores it by the rule "a recovery
+//! restored a live-only entry".
 //!
 //! The history. Tenure A publishes objects 1 to 3 under a trusted reading of its scripted provider and object 4, a
 //! millisecond of its monotonic clock later, under one untrusted reading, captures the four and writes its

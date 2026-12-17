@@ -261,8 +261,9 @@ enum Event {
         answer: Answer,
     },
     /// The history's witness that the clock provider the test gave the publishing tenure read untrusted at the
-    /// publication of an object's label: the object's next `Publish` in the list carries it. The test records it
-    /// from the reading it queued for that tenure; no report, counter or stored pair of the product feeds it.
+    /// publication of an object's label: the object's next `Publish` in the list carries it, and building the
+    /// history of a list that holds none behind the witness panics. The test records it from the reading it
+    /// queued for that tenure; no report, counter or stored pair of the product feeds it.
     Untrusted { n: u8 },
 }
 
@@ -371,7 +372,7 @@ impl Event {
                 }
                 script.by_client(None);
             }
-            Self::Untrusted { .. } => script.untrusted_next(),
+            Self::Untrusted { n } => script.untrusted_next(KeyId(*n)),
         }
         script.in_tenure(None);
     }

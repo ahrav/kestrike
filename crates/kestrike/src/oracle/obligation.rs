@@ -513,7 +513,7 @@ pub(crate) static OBLIGATIONS: [ObligationSpec; 8] = [
             "a miss after cold restart",
             "a withheld recovered candidate missing freshness or clock authority",
             "B or a miss after stated exclusion evidence, under its hypothesis or any qualified profile",
-            "the omission of a captured live-only entry, each of whose publications that may take hold carries the script's witness of an untrusted provider reading",
+            "the omission of a captured live-only entry, each of whose publications that may take hold below the activated tenure carries the script's witness of an untrusted provider reading",
         ],
         forbidden: &[
             "durable eligibility derived from a write completion",

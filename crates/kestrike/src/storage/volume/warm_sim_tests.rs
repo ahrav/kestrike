@@ -287,8 +287,8 @@ pub(crate) fn tenure_a_with(count: u8, content: impl Fn(u8) -> Vec<u8>) -> Tenur
     tenure_replacing(predecessor_session(), count, content, None).0
 }
 
-/// [`tenure_a_with`] whose object `untrusted` is published last, under an untrusted reading of A's provider, so
-/// its slot and its checkpoint row hold the absent pair.
+/// [`tenure_a_with`] whose object `untrusted`, one of two or more, is published last, under an untrusted reading of
+/// A's provider, so its slot and its checkpoint row hold the absent pair.
 pub(crate) fn tenure_a_untrusted(
     count: u8,
     untrusted: u8,
@@ -381,6 +381,10 @@ fn tenure_on(
     }
     if let Some(n) = untrusted {
         use super::super::super::portable::{Reading, Untrusted};
+        assert!(
+            count > 1,
+            "an earlier publication reads the trusted reading"
+        );
         // Publications inside one millisecond of the monotonic clock share one provider reading, so the sample
         // steps a millisecond before this publication reads the queued one.
         let sample = storage.platform.last_sample();

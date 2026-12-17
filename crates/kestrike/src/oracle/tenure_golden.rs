@@ -1920,14 +1920,20 @@ pub(super) enum Retained {
     /// required.
     WitnessOnOtherPublications,
     /// A's publication carries the provider witness and times out, and a
-    /// second fill's publication of A, which carries none, times out before
-    /// the host loss; T1 restores C. Either publication may be the one the
+    /// second fill's publication of A, which carries none, times out ahead
+    /// of the capture; T1 restores C. Either publication may be the one the
     /// cut captured, so the one without the witness keeps A required.
     WitnessOnOneOfTwoLandings,
+    /// A's publication carries no witness and times out, and the cut
+    /// captures A; T1 restores C and then publishes A from a second fill,
+    /// acknowledged and with the provider witness. That publication takes
+    /// hold in the activated tenure, so it is not the one the cut captured,
+    /// and A stays required.
+    WitnessOnALaterPublication,
 }
 
 impl Retained {
-    pub(super) const ALL: [Self; 75] = [
+    pub(super) const ALL: [Self; 76] = [
         Self::Restored,
         Self::Lost,
         Self::EvictedBefore,
@@ -2003,6 +2009,7 @@ impl Retained {
         Self::RecordedCutRestored,
         Self::WitnessOnOtherPublications,
         Self::WitnessOnOneOfTwoLandings,
+        Self::WitnessOnALaterPublication,
     ];
 }
 
@@ -2034,7 +2041,7 @@ pub(super) fn retained(retained: Retained) -> History {
         s.publish(K, B, BODY);
     }
     if retained == Retained::WitnessOnOtherPublications {
-        s.untrusted_next();
+        s.untrusted_next(K);
         s.publish(K, B, BODY);
     }
     if retained == Retained::EarlierPendingTwinOmitted {
@@ -2075,7 +2082,7 @@ pub(super) fn retained(retained: Retained) -> History {
     });
     let mut spanning_invalidation = None;
     if retained == Retained::WitnessOnOneOfTwoLandings {
-        s.untrusted_next();
+        s.untrusted_next(K);
     }
     let mut publication = s.begin_publish(K, A, BODY, deadline);
     if versioned {
@@ -2104,8 +2111,13 @@ pub(super) fn retained(retained: Retained) -> History {
         | Retained::PendingPublicationPendingCover
         | Retained::PublishedAgainAfterInvalidation
         | Retained::PublishedAgainAfterInvalidationRestored
-        | Retained::WitnessOnOneOfTwoLandings => {
+        | Retained::WitnessOnALaterPublication => {
             s.close_custody(publication, TIMED_OUT);
+        }
+        Retained::WitnessOnOneOfTwoLandings => {
+            s.close_custody(publication, TIMED_OUT);
+            let again = s.begin_publish(K, A, BODY, None);
+            s.close_custody(again, TIMED_OUT);
         }
         Retained::OpenPublicationThenPendingInvalidation => {
             s.close(publication, Some(TIMED_OUT));
@@ -2167,7 +2179,7 @@ pub(super) fn retained(retained: Retained) -> History {
         s.hold_slot(3, (K, A));
     }
     if retained == Retained::WitnessOnOtherPublications {
-        s.untrusted_next();
+        s.untrusted_next(J);
     }
     s.publish(J, C, BODY);
     if retained == Retained::RecordedCutLost {
@@ -2319,10 +2331,6 @@ pub(super) fn retained(retained: Retained) -> History {
             let again = s.begin_publish(K, A, BODY, None);
             s.close_custody(again, TIMED_OUT);
         }
-        Retained::WitnessOnOneOfTwoLandings => {
-            let again = s.begin_publish(K, A, BODY, None);
-            s.close_custody(again, TIMED_OUT);
-        }
         _ => {}
     }
     let cut = match retained {
@@ -2396,6 +2404,11 @@ pub(super) fn retained(retained: Retained) -> History {
         Retained::LaterDuplicate => {
             s.restore(J, C, CUT);
             s.publish(K, B, BODY);
+        }
+        Retained::WitnessOnALaterPublication => {
+            s.restore(J, C, CUT);
+            s.untrusted_next(K);
+            s.publish(K, A, BODY);
         }
         Retained::LaterDuplicateThenPendingInvalidation => {
             s.restore(J, C, CUT);

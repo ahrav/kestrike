@@ -73,7 +73,9 @@ pub(crate) struct Script {
     high_water: HashMap<ClientId, Tenure>,
     reject: bool,
     uninformed: bool,
-    untrusted: bool,
+    /// The key whose next publication or replacement carries the provider
+    /// witness.
+    untrusted: Option<KeyId>,
     observed: Option<Acceptance>,
 }
 
@@ -87,12 +89,23 @@ impl Script {
             high_water: HashMap::new(),
             reject: false,
             uninformed: false,
-            untrusted: false,
+            untrusted: None,
             observed: None,
         }
     }
 
+    /// The sealed history of the rows recorded so far.
+    ///
+    /// # Panics
+    ///
+    /// When a provider witness still waits for its key's publication
+    /// ([`Script::untrusted_next`]): the history would hold no witness.
     pub(crate) fn finish(mut self) -> History {
+        assert!(
+            self.untrusted.is_none(),
+            "a provider witness waits for a publication of {:?} that the script never opened",
+            self.untrusted
+        );
         self.history.seal();
         self.history
     }
@@ -137,11 +150,12 @@ impl Script {
         self.uninformed = true;
     }
 
-    /// The next publication or replacement the script opens carries the
-    /// witness that the provider the script gave its tenure read untrusted
-    /// there.
-    pub(crate) fn untrusted_next(&mut self) {
-        self.untrusted = true;
+    /// The next publication or replacement of `key` the script opens carries
+    /// the witness that the provider the script gave its tenure read
+    /// untrusted there. A publication of another key leaves the witness
+    /// waiting.
+    pub(crate) fn untrusted_next(&mut self, key: KeyId) {
+        self.untrusted = Some(key);
     }
 
     /// The current client rejects its next tagged answer, which leaves its
@@ -196,9 +210,9 @@ impl Script {
     ) -> Open {
         let mut row = Self::row(op, kind, key, label);
         self.stamp(&mut row);
-        if matches!(kind, ActionKind::Publish | ActionKind::Replace)
-            && std::mem::take(&mut self.untrusted)
+        if matches!(kind, ActionKind::Publish | ActionKind::Replace) && self.untrusted == Some(key)
         {
+            self.untrusted = None;
             row.provider = Some(UntrustedReading);
         }
         row.invoked = Some(self.history.tick());
