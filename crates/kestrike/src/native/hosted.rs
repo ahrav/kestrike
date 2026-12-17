@@ -130,7 +130,9 @@
 //!   ahead of the start's own lines: the start has its environment stage
 //!   keep that log in place of the stage's write of it to the error
 //!   stream, which waits on its reader without bound while the start
-//!   holds its arena and its locks. These bounds
+//!   holds its arena and its locks. A start whose supervisor is asked to
+//!   contain publishes no end record and none of the lines behind it, so
+//!   a contained start writes none of that log. These bounds
 //!   cover the lines this module writes for a start under its guard, and
 //!   nothing the native libraries write to the process's streams. A start
 //!   ignores SIGXFSZ from ahead of its streams and locks, so a write of a
@@ -966,8 +968,9 @@ impl<P: Platform> CallerStage<P> for Probe<'_> {
 
 /// The start's supervisor. Asked to contain, by the port behind an unproven
 /// stop, by a recovery of the transport or by the teardown watchdog, it
-/// parks the asking thread for good: the process keeps its memory held and
-/// publishes no end record.
+/// parks the asking thread for good: the process keeps its memory held,
+/// publishes no end record and writes none of the environment's native log,
+/// which the start keeps for the lines behind that record.
 struct Parked;
 
 impl Supervisor for Parked {

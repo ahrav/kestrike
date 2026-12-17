@@ -225,7 +225,10 @@
 //!
 //! Asked to contain, by the port behind a stop the device does not prove or
 //! by a watchdog whose deadline passed, the program parks with its memory
-//! held and publishes no `end` record. Under the unit that park ends at the
+//! held, publishes no `end` record and writes none of the native log of
+//! the environment's initialization, which it holds back for the lines
+//! behind that record: the drivers' probe report of a contained start
+//! reaches no journal. Under the unit that park ends at the
 //! service manager's stop timeout; a `start-fail`, which runs under no
 //! unit, parks until it is killed.
 //!
