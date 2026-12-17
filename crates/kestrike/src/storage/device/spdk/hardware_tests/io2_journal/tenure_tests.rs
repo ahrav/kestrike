@@ -7,13 +7,15 @@ use std::rc::Rc;
 use std::sync::atomic::Ordering;
 
 use super::super::cell::binding::{OwnerLock, Records};
-use super::super::cell::ops::Class;
+use super::super::cell::ops::{Class, Op, Ops, Outcome, Request};
 use super::super::cell::owner::{CellRig, Cut, Refused, Shape, entry};
 use super::super::cell::shape::Planner;
 use super::super::cell::sim::Sim;
 use super::super::cell::state;
+use super::super::io2::tenure::held_path;
 use super::layout::{Planned, blocks};
-use super::tenure::{Logged, logged, open, shut, tenured};
+use super::ops::Journaled;
+use super::tenure::{Journal, Logged, Tenure, drained, journal, logged, open, shut, tenured};
 use crate::failover::records::{ShardRecord, VolumeId};
 use crate::storage::owner_fixture::TestPlatform;
 use crate::storage::store::Client;
@@ -21,7 +23,8 @@ use crate::storage::store::sim::{MemLog, Shared};
 use crate::storage::store_tests::record;
 use crate::storage::warm_cycle::{Captured as Checkpointed, Patience, Rig, RigVolume};
 use crate::storage::{
-    BufferArena, CaptureError, MetadataOutcome, ReadEvent, ServingAuthority, Session, Storage,
+    BufferArena, CaptureError, MetadataOutcome, ReadEvent, Readiness, ServingAuthority, Session,
+    Storage,
 };
 
 /// The fill records the cases' plan holds journal blocks for.
@@ -82,19 +85,39 @@ fn admitted() -> Result<(), Cut> {
     Ok(())
 }
 
-/// A rig over a simulated rig that reads a read failure a case latches: `failed` is its read failure, which its step `latch_at` sets, and while `held` its steps step no device.
-struct Latching<'r, 'a> {
-    sim: &'r mut Sim<'a>,
-    steps: usize,
-    latch_at: usize,
-    held: bool,
-    failed: Option<String>,
+/// A rig over a simulated rig that a case steers, with a patience of `POLLS` polls, or the simulated rig's where `POLLS` is 0. `failed` is its read failure, which its step `latch_at` sets. While `held` its steps step no device, and its step `free_at` ends that. `seen` is the log as its last step over a live volume left it.
+pub(super) struct Latching<'r, 'a, const POLLS: usize> {
+    pub(super) sim: &'r mut Sim<'a>,
+    pub(super) steps: usize,
+    pub(super) latch_at: usize,
+    pub(super) held: bool,
+    pub(super) free_at: usize,
+    pub(super) failed: Option<String>,
+    pub(super) seen: Option<Logged>,
 }
 
-impl<'a> Rig<'a> for Latching<'_, 'a> {
+impl<'r, 'a, const POLLS: usize> Latching<'r, 'a, POLLS> {
+    /// The rig over `sim` with no step taken, no failure latched and its device stepped.
+    pub(super) fn over(sim: &'r mut Sim<'a>) -> Self {
+        Self {
+            sim,
+            steps: 0,
+            latch_at: 0,
+            held: false,
+            free_at: 0,
+            failed: None,
+            seen: None,
+        }
+    }
+}
+
+impl<'a, const POLLS: usize> Rig<'a> for Latching<'_, 'a, POLLS> {
     type Disk = <Sim<'a> as Rig<'a>>::Disk;
 
-    const PATIENCE: Patience = <Sim<'a> as Rig<'a>>::PATIENCE;
+    const PATIENCE: Patience = match POLLS {
+        0 => <Sim<'a> as Rig<'a>>::PATIENCE,
+        polls => Patience::Polls(polls),
+    };
 
     fn attach<'s>(
         &mut self,
@@ -109,8 +132,12 @@ impl<'a> Rig<'a> for Latching<'_, 'a> {
         if self.steps == self.latch_at {
             self.failed = Some("latched".to_owned());
         }
+        self.held &= self.steps != self.free_at;
         if !self.held {
             self.sim.step(volume, out);
+        }
+        if volume.readiness() == Readiness::Live {
+            self.seen = logged(volume.storage());
         }
     }
 
@@ -127,7 +154,7 @@ impl<'a> Rig<'a> for Latching<'_, 'a> {
     }
 }
 
-impl<'a> CellRig<'a> for Latching<'_, 'a> {
+impl<'a, const POLLS: usize> CellRig<'a> for Latching<'_, 'a, POLLS> {
     fn arena(&self) -> &'a BufferArena<TestPlatform> {
         self.sim.arena()
     }
@@ -192,7 +219,40 @@ impl Drop for Unwinds {
     }
 }
 
-/// The cold open leaves no log open and seeds no store. Behind the first pass and its Publish the store's record names a checkpoint of the volume's session and one suffix of that session, reserved from the cut over the layout's journal blocks and certified nowhere past its start, the pass is ended in the storage, and the log reads open with no record and no block. The record names the session's active volume, which the case draws as another than the store fixture's, and no spare. The plan's journal blocks are twice the units of the cell's whole prefix, so the reservation fits the plan's layout and not the cell's. A second opening is refused.
+/// Fills key 0 of the small class through the module's operations, holds the fill to `Acked` and seals its record's block, with no poll behind the seal: the log reads one record, one block sealed and none written, and the block's write is not yet staged.
+pub(super) fn sealed<'a, R: CellRig<'a>>(
+    rig: &mut R,
+    tenure: &mut Tenure<'_, 'a, R::Disk>,
+    classes: &[Class],
+) {
+    let storage = tenure.volume.storage();
+    let mut ops = Journaled::new(rig, tenure, 6, classes).unwrap();
+    let request = Request {
+        op: Op::Fill,
+        key: 0,
+        version: 1,
+        class: 0,
+    };
+    let mut ended: Vec<(u64, Outcome)> = Vec::new();
+    ended.extend(ops.start(0, request).map(|outcome| (0, outcome)));
+    for _ in 0..65536 {
+        if !ended.is_empty() {
+            break;
+        }
+        ops.step(&mut ended);
+    }
+    assert_eq!(ended, [(0, Outcome::Acked)]);
+    drop(ops);
+    storage.with_suffix(|log| log.seal_cut()).unwrap();
+    let unwritten = Logged {
+        records: 1,
+        sealed: 1,
+        written: 0,
+    };
+    assert_eq!(logged(storage), Some(unwritten));
+}
+
+/// The cold open leaves no log open and seeds no store. Behind the first pass and its Publish the store's record names a checkpoint of the volume's session and one suffix of that session, reserved from the cut over the layout's journal blocks and certified nowhere past its start, the pass is ended in the storage, and the log reads open with no record and no block. The record names the session's active volume, which the case draws as another than the store fixture's, and no spare. The plan asks for twice the units of the cell's whole prefix in journal blocks, and the reservation spans the journal of the rounded layout, [`Planned::journal`] blocks, so it fits the plan's layout and not the cell's. A second opening is refused.
 #[test]
 fn the_log_reads_open_behind_the_first_publish() {
     let dir = Dir::new();
@@ -325,63 +385,84 @@ fn the_open_retires_the_owner_file_ahead_of_its_attach() {
     shut(&mut rig, tenure.unwrap().volume).unwrap();
 }
 
-/// Under the owner lock of its state directory the open acts in the directory that lock holds. Another private directory takes the state directory's path inside the open's reading of its gate, between the admission and the owner file's retirement: that directory keeps its owner file byte for byte, the owner file retired is the held directory's, and the tenure's directory leads to the held one. A directory the lock does not hold is refused by the cell's words with no session drawn. The case does not run where the cell's binding file stands in its start form, in which every act goes by name.
+/// Under the owner lock of its state directory the open acts in the directory that lock holds. Another private directory takes the state directory's path inside the open's reading of its gate, between the admission and the owner file's retirement: that directory keeps its owner file byte for byte, the owner file retired is the held directory's, and the tenure's directory is the path through the lock's descriptor, closed by the directory itself, which still leads to the held directory once that directory is renamed again. A directory the lock does not hold is refused by the cell's words with no session drawn, by the open and through the frame, which hands the lock on. The held directory, the other one and the names they move to are children of one directory that stays in place and that the case's guard removes, whatever names they stand at when the case ends. The case does not run where the cell's binding file stands in its start form, in which every act goes by name.
 #[test]
 fn a_directory_that_takes_the_path_behind_the_open_s_admission_keeps_its_owner_file() {
-    use std::os::unix::fs::MetadataExt;
+    use std::os::unix::fs::{DirBuilderExt, MetadataExt};
     if include_str!("../cell/binding.rs") == include_str!("../cell/binding_start.rs") {
         return;
     }
-    let (dir, other) = (Dir::new(), Dir::new());
+    let root = Dir::new();
+    let private = |name: &str| {
+        let path = root.path().join(name);
+        std::fs::DirBuilder::new()
+            .mode(0o700)
+            .create(&path)
+            .unwrap();
+        path
+    };
+    let (held, other) = (private("held"), private("other"));
+    let (moved, again) = (root.path().join("moved"), root.path().join("again"));
     let plan = plan(RECORDS);
     let arena = plan.shape.arena(TestPlatform::heap(4096));
     let mut rig = Sim::new(&arena, plan.shape.bytes);
     let storage = plan.storage().unwrap();
-    state::publish(dir.path(), state::OWNER, b"the held cell's owner line\n").unwrap();
-    state::publish(other.path(), state::OWNER, b"another cell's owner line\n").unwrap();
-    let lock = OwnerLock::acquire(dir.path()).unwrap();
+    state::publish(&held, state::OWNER, b"the held cell's owner line\n").unwrap();
+    state::publish(&other, state::OWNER, b"another cell's owner line\n").unwrap();
+    let lock = OwnerLock::acquire(&held).unwrap();
     let elsewhere = Cut::new("state-directory: the owner lock holds another");
     let (session, opened) = open(
         &mut rig,
         Some(&lock),
-        other.path(),
+        &other,
         &plan,
         &storage,
         &mut admitted,
     );
-    assert_eq!((session, opened.err()), (None, Some(elsewhere)));
-
-    let moved = PathBuf::from(format!("{}.moved", dir.path().display()));
-    let mut swap = || {
-        std::fs::rename(dir.path(), &moved).unwrap();
-        std::fs::rename(other.path(), dir.path()).unwrap();
-        Ok(())
-    };
-    let (_, tenure) = open(
+    assert_eq!((session, opened.err()), (None, Some(elsewhere.clone())));
+    let mut calls = 0;
+    let ended = tenured(
         &mut rig,
         Some(&lock),
-        dir.path(),
+        &other,
         &plan,
-        &storage,
-        &mut swap,
+        &mut admitted,
+        |_, _| {
+            calls += 1;
+            Ok(())
+        },
     );
+    assert_eq!((ended.session, ended.cut), (None, Some(elsewhere)));
+    assert_eq!((calls, rig.attached(), rig.stops), (0, false, 0));
+
+    let identity = |path: &Path| {
+        let meta = std::fs::metadata(path).unwrap();
+        (meta.dev(), meta.ino())
+    };
+    let locked = identity(&held);
+    let mut swap = || {
+        let vacant = std::fs::symlink_metadata(&moved).is_err();
+        assert!(vacant, "premise: nothing stands at the move's target");
+        std::fs::rename(&held, &moved).unwrap();
+        std::fs::rename(&other, &held).unwrap();
+        Ok(())
+    };
+    let (_, tenure) = open(&mut rig, Some(&lock), &held, &plan, &storage, &mut swap);
     let tenure = tenure.unwrap();
-    assert!(moved.exists(), "premise: the swap ran");
-    let kept = std::fs::read(dir.path().join(state::OWNER)).map_err(|error| error.kind());
+    assert_eq!(identity(&moved), locked, "premise: the swap ran");
+    let kept = std::fs::read(held.join(state::OWNER)).map_err(|error| error.kind());
     assert_eq!(
         kept.as_deref(),
         Ok(&b"another cell's owner line\n"[..]),
         "the directory at the path"
     );
     assert_eq!(state::read(&moved, state::OWNER).unwrap(), None, "the held");
-    let identity = |path: &Path| {
-        let meta = std::fs::metadata(path).unwrap();
-        (meta.dev(), meta.ino())
-    };
-    assert_eq!(identity(tenure.dir()), identity(&moved));
+    assert_eq!(tenure.dir(), held_path(&lock), "the pinned form");
+    let last = std::fs::symlink_metadata(tenure.dir()).unwrap();
+    assert!(last.is_dir(), "the path's last entry is the directory");
+    std::fs::rename(&moved, &again).unwrap();
+    assert_eq!(identity(tenure.dir()), locked, "behind a second rename");
     shut(&mut rig, tenure.volume).unwrap();
-    std::fs::rename(dir.path(), other.path()).unwrap();
-    std::fs::rename(&moved, dir.path()).unwrap();
 }
 
 /// A state directory that is no absolute path, a capacity other than the shape's, a storage whose metadata prefix is another plan's, narrower or wider, a storage that is finalized, a refusing gate and a store that gives no session each end the open with no session drawn and no driver attached; the three checks of the storage stand ahead of the gate, which they do not read. An open refused behind its draw hands back the session it drew.
@@ -457,7 +538,7 @@ fn the_open_refuses_ahead_of_the_sessions_draw() {
     assert!(session.is_some() && rig.sessions() == sessions + 1 && !rig.attached());
 }
 
-/// A gate that refuses ahead of the log's first pass or at its first unit ends the opening with that cut, with the pass it started ended in the storage, and a later opening is refused. Through the frame, a gate that refuses the open ends with that cut, exit 1 and no driver stopped; an open refused behind its draw ends with exit 1 and the session it drew; a run that returns a cut ends with it and exit 1 behind the shut; and a shut that fails keeps what the run returned and still exits 1. A run that returns `Ok` over a volume it closed, whose metadata still reads open, ends with the readiness as its cut, exit 1 and no run value; a read failure the rig latched inside such a run is the cut ahead of the readiness.
+/// A gate that refuses ahead of the log's first pass or at its first unit ends the opening with that cut, with the pass it started ended in the storage, and a later opening is refused. Through the frame, a gate that refuses the open ends with that cut, exit 1 and no driver stopped; an open refused behind its draw ends with exit 1 and the session it drew; a run that returns a cut ends with it and exit 1 behind the shut; and a shut that fails keeps what the run returned and still exits 1. A run that returns `Ok` over a volume it closed, whose metadata still reads open and whose log holds a sealed block that no poll staged, ends with the readiness as its cut, exit 1 and no run value, with no step taken behind the run: the frame does not wait its patience out for a block that a closed volume does not write. A read failure the rig latched inside such a run is the cut ahead of the readiness.
 #[test]
 fn a_cut_inside_the_frame_shuts_the_tenure_and_ends_with_exit_1() {
     let dir = Dir::new();
@@ -522,13 +603,8 @@ fn a_cut_inside_the_frame_shuts_the_tenure_and_ends_with_exit_1() {
 
     for latches in [false, true] {
         let mut sim = Sim::new(&arena, plan.shape.bytes);
-        let mut rig = Latching {
-            sim: &mut sim,
-            steps: 0,
-            latch_at: 0,
-            held: false,
-            failed: None,
-        };
+        let mut rig = Latching::<0>::over(&mut sim);
+        let mut returned = 0;
         let ended = tenured(
             &mut rig,
             None,
@@ -536,10 +612,12 @@ fn a_cut_inside_the_frame_shuts_the_tenure_and_ends_with_exit_1() {
             &plan,
             &mut admitted,
             |rig, tenure| {
+                sealed(rig, tenure, &plan.shape.classes);
                 let _ = tenure.volume.close();
                 let open = tenure.volume.metadata_outcome() == MetadataOutcome::Open;
                 assert!(open, "premise: the metadata reads open behind the close");
                 rig.failed = latches.then(|| "made".to_owned());
+                returned = rig.steps;
                 Ok(7)
             },
         );
@@ -549,11 +627,12 @@ fn a_cut_inside_the_frame_shuts_the_tenure_and_ends_with_exit_1() {
         };
         assert_eq!((ended.exit(), ended.ran), (1, None), "{latches}");
         assert_eq!(ended.cut, Some(Cut::new(cut)));
+        assert_eq!(rig.steps, returned, "steps behind the run");
         assert_eq!((sim.attached(), sim.stops), (false, 1));
     }
 }
 
-/// A run value the frame does not hand back is dropped behind the shut: where its drop unwinds out of the frame, the tenure is shut and its driver stopped.
+/// A run value the frame does not hand back is dropped behind the shut: its drop unwinds out of the frame, which so hands back no value, and the tenure is shut and its driver stopped.
 #[test]
 fn a_run_value_whose_drop_unwinds_leaves_the_tenure_shut() {
     let dir = Dir::new();
@@ -561,7 +640,7 @@ fn a_run_value_whose_drop_unwinds_leaves_the_tenure_shut() {
     let arena = plan.shape.arena(TestPlatform::heap(4096));
     let mut rig = Sim::new(&arena, plan.shape.bytes);
     let unwound = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        let ended = tenured(
+        tenured(
             &mut rig,
             None,
             dir.path(),
@@ -571,10 +650,52 @@ fn a_run_value_whose_drop_unwinds_leaves_the_tenure_shut() {
                 let _ = tenure.volume.close();
                 Ok(Unwinds)
             },
-        );
-        ended.exit()
+        )
     }));
-    assert!(unwound.is_err(), "premise: the value's drop unwound");
+    let payload = match unwound {
+        Err(payload) => payload,
+        Ok(ended) => panic!("the frame handed a value back, with {:?}", ended.cut),
+    };
+    assert_eq!(
+        payload.downcast_ref::<&str>(),
+        Some(&"the run value's drop")
+    );
+    assert_eq!((rig.attached(), rig.stops), (false, 1));
+}
+
+/// A run the frame does not call is dropped behind the shut. The log's opening is refused, by bounds that admit no block, and the run holds a value whose drop unwinds: the run's body does not run, the unwind leaves the frame, and the tenure is shut and its driver stopped.
+#[test]
+fn a_run_that_is_not_called_is_dropped_behind_the_shut() {
+    let dir = Dir::new();
+    let mut closed_plan = plan(RECORDS);
+    closed_plan.bounds.limits.queue_blocks = 0;
+    let arena = closed_plan.shape.arena(TestPlatform::heap(4096));
+    let mut rig = Sim::new(&arena, closed_plan.shape.bytes);
+    let (calls, held) = (Cell::new(0), Unwinds);
+    let called = &calls;
+    let unwound = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        tenured(
+            &mut rig,
+            None,
+            dir.path(),
+            &closed_plan,
+            &mut admitted,
+            move |_, _| {
+                let _held = &held;
+                called.set(called.get() + 1);
+                Ok(())
+            },
+        )
+    }));
+    let payload = match unwound {
+        Err(payload) => payload,
+        Ok(ended) => panic!("the frame returned, with {:?}", ended.cut),
+    };
+    assert_eq!(
+        payload.downcast_ref::<&str>(),
+        Some(&"the run value's drop")
+    );
+    assert_eq!(calls.get(), 0, "the run's body");
     assert_eq!((rig.attached(), rig.stops), (false, 1));
 }
 
@@ -591,17 +712,144 @@ fn a_read_failure_latched_on_a_unit_commands_last_poll_ends_the_opening_with_it(
     let Patience::Polls(last) = <Sim<'_> as Rig<'_>>::PATIENCE else {
         panic!("premise: the simulated rig waits by polls");
     };
-    let mut latching = Latching {
-        sim: &mut rig,
-        steps: 0,
-        latch_at: last,
-        held: true,
-        failed: None,
-    };
+    let mut latching = Latching::<0>::over(&mut rig);
+    (latching.latch_at, latching.held) = (last, true);
     let cut = tenure.log(&mut latching, plan.bounds, &mut admitted);
     let latched = Cut::new("checkpoint-unit 0: write read-step latched");
     assert_eq!((cut, latching.steps), (Err(latched), last));
     shut(&mut rig, tenure.volume).unwrap();
+}
+
+/// A read failure that the rig latches on the poll that delivers the end of the last read-back of the log's first checkpoint ends the opening with that failure, ahead of the Publish: the record the tenure keeps names no checkpoint and no suffix. A first opening, with no failure, counts the polls up to that end, which is its last poll; a second, over a rig and a tenure of its own, latches the failure on that poll.
+#[test]
+fn a_read_failure_latched_beside_the_last_read_backs_end_ends_the_opening_unpublished() {
+    let plan = plan(RECORDS);
+    let arena = plan.shape.arena(TestPlatform::heap(4096));
+    // One opening of the log over a rig that latches a read failure on its poll `latch_at`: what the opening returned, the polls it took and the record the tenure keeps.
+    let opening = |latch_at: usize| {
+        let dir = Dir::new();
+        let mut rig = Sim::new(&arena, plan.shape.bytes);
+        let storage = plan.storage().unwrap();
+        let (_, tenure) = open(&mut rig, None, dir.path(), &plan, &storage, &mut admitted);
+        let mut tenure = tenure.unwrap();
+        let mut latching = Latching::<0>::over(&mut rig);
+        latching.latch_at = latch_at;
+        let opened = tenure.log(&mut latching, plan.bounds, &mut admitted);
+        let (polls, record) = (latching.steps, *tenure.record().unwrap());
+        shut(&mut rig, tenure.volume).unwrap();
+        (opened, polls, record)
+    };
+    let (opened, polls, record) = opening(usize::MAX);
+    let units = record.checkpoint.expect("the first checkpoint").units;
+    assert_eq!((opened, polls > 0, units > 0), (Ok(()), true, true));
+
+    let (cut, latched_at, record) = opening(polls);
+    let last = units - 1;
+    let latched = Cut::new(format!("checkpoint-unit {last}: read read-step latched"));
+    assert_eq!((cut, latched_at), (Err(latched), polls));
+    assert_eq!(
+        (record.checkpoint, record.ancestry.as_slice()),
+        (None, &[][..])
+    );
+}
+
+/// The drain reads the tenure behind the step its patience allowed last. Over one sealed block, whose write is staged on the drain's first step and counted on its second, a rig with a patience of one poll ends the drain with the journal's cut behind one step, and a rig with a patience of two polls ends it `Ok` behind two, as a rig of three polls does.
+#[test]
+fn the_drain_reads_the_step_its_patience_allowed_last() {
+    let plan = plan(RECORDS);
+    let arena = plan.shape.arena(TestPlatform::heap(4096));
+    let blocks = plan.bounds.limits.queue_blocks;
+    let read = |written| {
+        Some(Logged {
+            records: 1,
+            sealed: 1,
+            written,
+        })
+    };
+    let unwritten = Cut::new("journal: a sealed block stands unwritten behind the run");
+    let (ended, steps, log) = drained_under::<1>(&plan, &arena, blocks);
+    assert_eq!((ended, steps, log), (Err(unwritten), 1, read(0)));
+    let (ended, steps, log) = drained_under::<2>(&plan, &arena, blocks);
+    assert_eq!((ended, steps, log), (Ok(()), 2, read(1)));
+    let (ended, steps, log) = drained_under::<3>(&plan, &arena, blocks);
+    assert_eq!((ended, steps, log), (Ok(()), 2, read(1)));
+}
+
+/// Seals one block in a tenure of `plan` with its log open and drains it over a rig with a patience of `POLLS` polls: what the drain returned, the steps it took and the log behind it.
+fn drained_under<const POLLS: usize>(
+    plan: &Planned,
+    arena: &BufferArena<TestPlatform>,
+    blocks: usize,
+) -> (Result<(), Cut>, usize, Option<Logged>) {
+    let dir = Dir::new();
+    let mut sim = Sim::new(arena, plan.shape.bytes);
+    let storage = plan.storage().unwrap();
+    let (_, tenure) = open(&mut sim, None, dir.path(), plan, &storage, &mut admitted);
+    let mut tenure = tenure.unwrap();
+    tenure.log(&mut sim, plan.bounds, &mut admitted).unwrap();
+    sealed(&mut sim, &mut tenure, &plan.shape.classes);
+    let mut short = Latching::<POLLS>::over(&mut sim);
+    let ended = drained(&mut short, &mut tenure.volume, blocks);
+    let (steps, log) = (short.steps, logged(&storage));
+    shut(&mut sim, tenure.volume).unwrap();
+    (ended, steps, log)
+}
+
+/// Through the frame, over a rig with a patience of `FRAME` polls: a run returns with one sealed block unstaged and the rig's device held until the last two polls the frame's steps are allowed, so the block's write is counted on the last of them, and the frame ends with exit 0, the run's value and the log reading the block written. Where the rig latches a read failure on that last poll instead, with the device held, the frame ends with that failure as its cut and not with the journal's.
+#[test]
+fn the_frame_keeps_a_run_whose_last_block_is_counted_on_its_last_permitted_step() {
+    const FRAME: usize = 256;
+    let plan = plan(RECORDS);
+    let arena = plan.shape.arena(TestPlatform::heap(4096));
+    for latches in [false, true] {
+        let dir = Dir::new();
+        let mut sim = Sim::new(&arena, plan.shape.bytes);
+        let mut rig = Latching::<FRAME>::over(&mut sim);
+        let ended = tenured(
+            &mut rig,
+            None,
+            dir.path(),
+            &plan,
+            &mut admitted,
+            |rig, tenure| {
+                sealed(rig, tenure, &plan.shape.classes);
+                let last = rig.steps + FRAME;
+                rig.held = true;
+                match latches {
+                    true => (rig.latch_at, rig.free_at) = (last, last + 1),
+                    false => rig.free_at = last - 1,
+                }
+                Ok(last)
+            },
+        );
+        let written = Logged {
+            records: 1,
+            sealed: 1,
+            written: 1,
+        };
+        match latches {
+            true => {
+                assert_eq!(ended.cut, Some(Cut::new("read-step latched")));
+                assert_eq!((ended.exit(), ended.ran), (1, None));
+            }
+            false => {
+                assert_eq!((ended.exit(), ended.cut), (0, None));
+                assert_eq!(ended.ran, Some(rig.steps), "the last permitted step");
+                assert_eq!(rig.seen, Some(written));
+            }
+        }
+        assert_eq!((sim.attached(), sim.stops), (false, 1));
+    }
+}
+
+/// On a storage that is no longer live the two readings of the log answer `None`, and the state reads unopened on a live storage that opened no log.
+#[test]
+fn a_storage_that_is_no_longer_live_reads_no_log() {
+    let mut storage = plan(RECORDS).storage().unwrap();
+    assert_eq!(journal(&storage), Some(Journal::Unopened));
+    crate::storage::test_platform::finalize(&mut storage).unwrap();
+    assert!(storage.live_pool().is_none(), "premise: finalized");
+    assert_eq!((journal(&storage), logged(&storage)), (None, None));
 }
 
 /// A reading of the log leaves the word that tells the volume's writer when to look at the log as it found it.

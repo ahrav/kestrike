@@ -8,12 +8,13 @@ use super::super::cell::owner::{Cut, Opened, Shape, Storages, open as cell_open,
 use super::super::cell::sim::Sim;
 use super::layout::{Planned, blocks};
 use super::ops::Journaled;
-use super::tenure::{Logged, Tenure, logged, open, shut, tenured};
-use super::tenure_tests::{Dir, RECORDS, plan, shape};
+use super::tenure::{Journal, Logged, Tenure, first_pass, journal, logged, open, shut, tenured};
+use super::tenure_tests::{Dir, Latching, RECORDS, plan, shape};
+use crate::storage::checkpoint::PossiblyNamed;
 use crate::storage::device::sim::{Capture, Fault, SimControl, Stage};
 use crate::storage::owner_fixture::TestPlatform;
 use crate::storage::warm_cycle::Rig;
-use crate::storage::{DeviceStatus, EXTENT_PAYLOAD, IO_UNIT, MetadataOutcome};
+use crate::storage::{CaptureError, DeviceStatus, EXTENT_PAYLOAD, IO_UNIT, MetadataOutcome};
 
 const SEED: u64 = 6;
 
@@ -338,7 +339,44 @@ fn the_frame_reads_the_volume_behind_the_end_of_the_last_block_write() {
     assert_eq!((exit, cut, ran, none), (0, None, unwritten, 0));
 }
 
-/// A log that was opened and reads closed ends a published fill with `Error`, refuses the fills behind it, and cuts the frame behind a run that returned. A fill is published in the first half of a settle; the capture mutex is then poisoned, which closes the log and drops its open block with the fill's record; the second half of that settle reads the fill `Error` where the cell's rule would acknowledge it on a settled journal cell.
+/// The frame's steps behind a run count each sealed block, also one whose write the run left unstaged. A run seals a first block and holds its write in the device, seals a second, which waits behind the first for the journal cell, releases the first write and returns with no poll more, both blocks unwritten. The frame exits 0 with the run's value, and the log read at the last step ahead of the close, which the rig keeps, reads both blocks written.
+#[test]
+fn the_frame_counts_each_sealed_block_ahead_of_the_close() {
+    let (dir, plan) = (Dir::new(), &plan(RECORDS));
+    let arena = plan.shape.arena(TestPlatform::heap(4096));
+    let mut sim = Sim::new(&arena, plan.shape.bytes);
+    let mut rig = Latching::<0>::over(&mut sim);
+    let ended = tenured(
+        &mut rig,
+        None,
+        dir.path(),
+        plan,
+        &mut || Ok(()),
+        |rig, tenure| {
+            let control = rig.sim.control().unwrap().clone();
+            let storage = tenure.volume.storage();
+            let mut ops = Journaled::new(rig, tenure, SEED, &plan.shape.classes).unwrap();
+            assert_eq!(sent(&mut ops, &[fill(0, 1)]), [Outcome::Acked]);
+            storage.with_suffix(|log| log.seal_cut()).unwrap();
+            let write = (0..64).find_map(|_| {
+                ops.step(&mut Vec::new());
+                control.ready(Stage::Execute).first().copied()
+            });
+            let write = write.expect("the first block's write reaches the device");
+            control.hold(write);
+            assert_eq!(sent(&mut ops, &[fill(2, 1)]), [Outcome::Acked]);
+            storage.with_suffix(|log| log.seal_cut()).unwrap();
+            control.release(write);
+            Ok(ops.logged())
+        },
+    );
+    let handed = Some(Some(read(2, 2, 0)));
+    assert_eq!((ended.exit(), ended.cut, ended.ran), (0, None, handed));
+    assert_eq!(rig.seen, Some(read(2, 2, 2)), "ahead of the close");
+    assert_eq!((sim.attached(), sim.stops), (false, 1));
+}
+
+/// A log that was opened and reads closed ends a published fill with `Error`, refuses the fills behind it, and cuts the frame behind a run that returned. A fill is published in the first half of a settle. While a holder that did not poison it has the capture mutex, the second half of a settle leaves the fill pending. The capture mutex is then poisoned, which closes the log and drops its open block with the fill's record, and the second half of a settle reads the fill `Error` where the cell's rule would acknowledge it on a settled journal cell.
 #[test]
 fn a_log_that_closes_behind_a_fills_publication_ends_the_fill_and_the_frame() {
     let (dir, plan) = (Dir::new(), &plan(RECORDS));
@@ -368,7 +406,11 @@ fn a_log_that_closes_behind_a_fills_publication_ends_the_fill_and_the_frame() {
                 (ops.logged(), ended.as_slice()),
                 (Some(read(2, 0, 0)), &[][..])
             );
-            storage.pool().capture_membership_lock().unwrap().poison();
+            let mut capture = storage.pool().capture_membership_lock().unwrap();
+            ops.acknowledged(&mut ended);
+            assert!(ended.is_empty(), "under a held capture mutex: {ended:?}");
+            capture.poison();
+            drop(capture);
             ops.acknowledged(&mut ended);
             assert_eq!(ended, [(7, Outcome::Error)]);
             assert_eq!(sent(&mut ops, &[fill(4, 1)]), [Outcome::Refused]);
@@ -384,6 +426,91 @@ fn a_log_that_closes_behind_a_fills_publication_ends_the_fill_and_the_frame() {
         (ended.exit(), ended.cut, ended.ran),
         (1, Some(closed), None)
     );
+}
+
+/// With no log opened a published fill waits for the journal cell, as the cell's fills do. A checkpoint unit's read is staged and held in the device, so the journal cell holds a command; a fill is then published, which a get of its key shows by its hit, and stays pending through 64 settles. Once the read is released the fill reads `Acked`, once.
+#[test]
+fn with_no_log_a_published_fill_waits_for_the_journal_cell() {
+    let (dir, plan) = (Dir::new(), plan(RECORDS));
+    let arena = plan.shape.arena(TestPlatform::heap(4096));
+    let mut rig = Sim::new(&arena, plan.shape.bytes);
+    let storage = plan.storage().unwrap();
+    let (_, tenure) = open(&mut rig, None, dir.path(), &plan, &storage, &mut || Ok(()));
+    let mut tenure = tenure.unwrap();
+    let control = rig.control().expect("the tenure's driver").clone();
+    let pair = (tenure.volume.tenure().shard(), tenure.volume.session());
+    let set = PossiblyNamed::new(pair, plan.layout, None);
+    let slot = set.free_slot().expect("a free checkpoint slot");
+    tenure.volume.stage_unit_read(&set, (slot, 0)).unwrap();
+    let mut out = Vec::with_capacity(16);
+    let read = (0..64).find_map(|_| {
+        rig.step(&mut tenure.volume, &mut out);
+        out.clear();
+        control.ready(Stage::Execute).first().copied()
+    });
+    let read = read.expect("the unit's read reaches the device");
+    control.hold(read);
+    assert!(!tenure.volume.journal_settled(), "premise: a held command");
+    assert_eq!(journal(&storage), Some(Journal::Unopened));
+
+    let mut ops = Journaled::new(&mut rig, &mut tenure, SEED, &plan.shape.classes).unwrap();
+    let mut ended = Vec::new();
+    assert_eq!(ops.start(7, fill(0, 1)), None);
+    (0..64).for_each(|_| ops.step(&mut ended));
+    assert_eq!(ops.start(8, get(0)), None, "the fill is published");
+    (0..64).for_each(|_| ops.step(&mut ended));
+    assert_eq!(ended, [(8, Outcome::Hit)], "the fill is pending");
+    control.release(read);
+    (0..64).for_each(|_| ops.step(&mut ended));
+    assert_eq!(ended, [(8, Outcome::Hit), (7, Outcome::Acked)]);
+    drop(ops);
+    shut(&mut rig, tenure.volume).unwrap();
+}
+
+/// With no log opened a fill is settled by the cell's rule, also under a capture pass that holds the log required for its own length. A fill is published inside a first pass, which its unrecorded publication releases, and that pass ends; a second pass starts and holds the log required, with the log never opened. The fill's settle under that pass reads `Acked`. A fill started under the hold is refused, and one started behind the pass's end is acknowledged.
+#[test]
+fn with_no_log_a_fill_published_in_one_pass_is_acknowledged_under_the_next() {
+    let (dir, plan) = (Dir::new(), plan(RECORDS));
+    let arena = plan.shape.arena(TestPlatform::heap(4096));
+    let mut rig = Sim::new(&arena, plan.shape.bytes);
+    let storage = plan.storage().unwrap();
+    let (_, tenure) = open(&mut rig, None, dir.path(), &plan, &storage, &mut || Ok(()));
+    let mut tenure = tenure.unwrap();
+    let mut ops = Journaled::new(&mut rig, &mut tenure, SEED, &plan.shape.classes).unwrap();
+    // Starts a capture pass as the log's opening starts its first, and returns its policy and counter.
+    let started = || {
+        let mut policy = first_pass(&storage, plan.layout).unwrap();
+        let pass = storage.try_start_capture(&mut policy, 0, false, false, true);
+        (policy, pass.unwrap().expect("a pass is due").counter)
+    };
+    let allowed = || storage.pool().capture_lock().unwrap().submission_allowed();
+    let required = || storage.pool().capture_lock().unwrap().suffix.required();
+
+    let (mut policy, first) = started();
+    assert_eq!((allowed(), required()), (Ok(()), false));
+    let mut ended = Vec::new();
+    assert_eq!(ops.start(7, fill(0, 1)), None);
+    for _ in 0..4096 {
+        if allowed().is_err() {
+            break;
+        }
+        ops.poll();
+        ops.published(&mut ended);
+    }
+    assert_eq!(allowed(), Err(CaptureError::Released), "the fill published");
+    assert!(ended.is_empty(), "the fill is not yet settled: {ended:?}");
+    storage.finish_capture(&mut policy, first).unwrap();
+
+    let (mut policy, second) = started();
+    assert_eq!((allowed(), required()), (Ok(()), true));
+    assert_eq!(journal(&storage), Some(Journal::Unopened));
+    ops.acknowledged(&mut ended);
+    assert_eq!(ended, [(7, Outcome::Acked)], "under the second pass");
+    assert_eq!(sent(&mut ops, &[fill(2, 1)]), [Outcome::Refused]);
+    storage.finish_capture(&mut policy, second).unwrap();
+    assert_eq!(sent(&mut ops, &[fill(2, 1)]), [Outcome::Acked]);
+    drop(ops);
+    shut(&mut rig, tenure.volume).unwrap();
 }
 
 /// With the log open, a hit hands back the bytes of the pattern of the version last filled, in both classes, and a get whose bytes are another seed's pattern reads `Error`.

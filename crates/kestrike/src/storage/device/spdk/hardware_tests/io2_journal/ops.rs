@@ -1,7 +1,7 @@
 //! The operations of a journal tenure: gets and fills over the tenure's open volume, made as the cell's operations make them, with a settle that holds for an open suffix log.
 //!
-//! - ACK-AT-PUBLICATION: with the log open, a fill reads `Acked` in the settle that published it, while the volume is live, its metadata is open and one try of the capture mutex reads the log open; a settle whose try does not take the mutex leaves the fill for the next settle. The publication appended the fill's record under the capture mutex ahead of its return. The record's block is queued for the volume's writer when it seals, and the acknowledgment does not wait for its write. A published fill whose settle reads a log that was required and is not open reads `Error`: a log that closed dropped the records of its open block.
-//! - AS-THE-CELL: where no opening required the log, a fill is acknowledged once its publication returned and the journal cell settled, as the cell's operations acknowledge it, so over a plan whose layout is the cell's a sequence of gets and fills ends with the cell's outcomes over the cell's device commands.
+//! - ACK-AT-PUBLICATION: with the log open, a fill reads `Acked` in the settle that published it, while the volume is live, its metadata is open and one try of the capture mutex reads the log open; a settle whose try does not take the mutex leaves the fill for the next settle. The publication appended the fill's record under the capture mutex ahead of its return. The record's block is queued for the volume's writer when it seals, and the acknowledgment does not wait for its write. A published fill whose settle reads a log that opened and is no longer open reads `Error`: a log that closed dropped the records of its open block.
+//! - AS-THE-CELL: where the log never opened, a fill is acknowledged once its publication returned and the journal cell settled, as the cell's operations acknowledge it, also under a capture pass that holds the log required for its own length, so over a plan whose layout is the cell's a sequence of gets and fills ends with the cell's outcomes over the cell's device commands.
 //! - HIT-IS-THE-PATTERN: a get reads `Hit` only on a complete read under the requested key whose every byte is the pattern's.
 //!
 //! The module sends no invalidation: one ends `Error` at its start, ahead of every storage call. A fill's body is the pattern's bytes, allocated when the fill is prepared; an allocation that fails there aborts the process.
@@ -429,7 +429,7 @@ fn unread(refusal: ReadRefusal) -> Outcome {
     }
 }
 
-/// The outcome of the published fills at one settle, or `None` while they wait: `live` is the volume unlost and at `Live`, `journal` the log's state at this settle's try, and `cell` the journal cell settled. A log that is open acknowledges, a log that was required and is not open ends the fills with `Error`, and where no opening required the log the fills wait for the journal cell, as the cell's do.
+/// The outcome of the published fills at one settle, or `None` while they wait: `live` is the volume unlost and at `Live`, `journal` the log's state at this settle's try, and `cell` the journal cell settled. A log that is open acknowledges, a log that opened and is no longer open ends the fills with `Error`, and where the log never opened the fills wait for the journal cell, as the cell's do.
 fn settled(live: bool, journal: Journal, cell: bool, metadata: MetadataOutcome) -> Option<Outcome> {
     match (live, journal, metadata) {
         (false, ..) | (_, Journal::Closed, _) => Some(Outcome::Error),
