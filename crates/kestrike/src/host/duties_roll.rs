@@ -634,7 +634,15 @@ impl<S: Store, L: WatermarkLog, P: Platform> Duties<'_, S, L, P> {
             return None;
         }
         let record = roll.viewed.take()?;
-        let publish = !self.roll_unpublished && !self.open_again;
+        let session = owner.tenure().get();
+        let stands = self.due.is_some_and(|due| due.handoff)
+            && (record.checkpoint).is_some_and(|named| named.session == session)
+            && (owner.storage())
+                .with_suffix(|log| {
+                    log.idle() && log.head() == log.durable() && log.durable() == record.cut
+                })
+                .unwrap_or(false);
+        let publish = !self.roll_unpublished && !self.open_again && !stands;
         #[cfg(test)]
         super::roll_tests::started(crate::failover::planned::ExitKind::Roll { publish });
         roll.attempt += 1;
