@@ -821,15 +821,20 @@ impl Interrupted {
         self.armed.as_ref().map(|armed| armed.instant)
     }
 
-    fn ranges(&self) -> u64 {
-        (self.record.as_ref()).map_or(0, |record| record.ranges.len() as u64)
+    /// The count of the ranges that the start's hold names: 0 for a start whose record is an answer to an ask,
+    /// whatever range that answer names. The owner of the recovery adopts the ranges of a hold's record alone, as
+    /// [`instants::Watch::of`] reads them, and its answers count those, so `reuse` and `check` count the same
+    /// ranges: an answer is a snapshot of a tenure that served on, and its range is none for a reuse to cover.
+    pub(super) fn ranges(&self) -> u64 {
+        let hold = (self.record.as_ref()).filter(|record| record.ask.is_none());
+        hold.map_or(0, |record| record.ranges.len() as u64)
     }
 }
 
 /// The record `cell-reuse.<ordinal>` of a `reuse` behind start `ordinal`: the interrupted start, the count of
 /// keys read (those whose last ledger row is a fill), the count of hits with the pattern's exact bytes, the keys
-/// whose hit held other bytes, the keys that missed, and the counts of the interrupted start's recorded ranges
-/// and of those the owner states covered.
+/// whose hit held other bytes, the keys that missed, and the counts of the ranges that the interrupted start's
+/// hold recorded, as [`Interrupted::ranges`] counts them, and of those the owner states covered.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct Reused {
@@ -949,8 +954,9 @@ pub(crate) fn reuse_command(var: Var<'_>) -> i32 {
 /// interrupted start is taken so whatever it names, a hit with other bytes that `check` fails the cycle on
 /// among them: there the one run behind one start alone keeps the record.
 ///
-/// It asks the owner for the covered ranges only where the interrupted start's record names a range and that
-/// start was armed with a held instant; else it tries each key once. It exits 2 for a state directory it cannot
+/// It asks the owner for the covered ranges only where the interrupted start's record is a hold's and names a
+/// range, as [`Interrupted::ranges`] counts them; else it tries each key once, also behind an answer that names
+/// a range, of which the recovery's owner adopts none. It exits 2 for a state directory it cannot
 /// hold and for a refused input or record of the cycle: behind a serving owner also for an absent pattern
 /// record, a ledger that cannot be opened, a ledger whose rows are not the pattern's acts and refills of them,
 /// a ledger that holds a row under a session above the last open's, and a ledger that holds a row under a

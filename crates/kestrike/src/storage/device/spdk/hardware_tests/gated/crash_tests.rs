@@ -505,6 +505,61 @@ fn a_fill_at_each_held_instant_relays_the_hold_and_the_reuse_behind_the_kill_cov
     }
 }
 
+#[test]
+fn a_range_in_the_answer_of_an_armed_watch_that_ended_ahead_of_its_hold_is_none_for_the_reuse_to_cover()
+ {
+    let given = Given {
+        instant: Some(Instant::PayloadWrite),
+        ..Given::default()
+    };
+    let cycle = Cycle::new();
+    let exercise = &cycle.exercise;
+    let arena = shape().arena(TestPlatform::heap(4096));
+    let (mut rig, _) = rig(&arena);
+    let mut doubled = Doubled::new();
+    let (_, ((exit, out), _), _) = tenure(&cycle, (&mut rig, &mut doubled), (1, &given), |kill| {
+        driven(exercise, &given, kill)
+    });
+    assert_eq!(exit, 0, "the fill at the held instant: {out}");
+    // The record of start 1 as its armed watch answers an ask on a turn ahead of its hold: the fill in flight,
+    // the extent that fill holds and the count of acknowledged acts are the hold's own, under an ask's number
+    // and with no payload write outstanding yet, so the watch held at nothing on that turn.
+    let hold = cycle.record(1).expect("the owner's record");
+    assert_eq!(
+        hold.ranges.len(),
+        1,
+        "the fill in flight held one extent: {hold:?}"
+    );
+    let mut answer = hold.clone();
+    (answer.instant, answer.ask) = (super::instants::ASKED.to_owned(), Some(1));
+    answer.outstanding.payload_writes = 0;
+    let name = record_name("instant", 1);
+    state::publish(cycle.dir(), &name, line(&answer).as_bytes()).unwrap();
+    let written = cycle.ledger();
+    let fresh = shape().arena(TestPlatform::heap(4096));
+    let mut rig = rebooted(&rig, &fresh);
+    let (second, reused, _) = tenure(&cycle, (&mut rig, &mut doubled), (2, &given), |_| {
+        reusing(exercise, own_euid(), commands::remote, &mut clock_us)
+    });
+    assert_eq!(second.open, Opened::Warm, "{second:?}");
+    let tally: Reused = recorded(cycle.dir(), "reuse", 2, cycle.base())
+        .unwrap()
+        .unwrap();
+    let keys = filled(&written).len() as u64;
+    assert_eq!(
+        (
+            reused,
+            tally.earlier,
+            tally.ranges,
+            tally.covered,
+            tally.read
+        ),
+        (0, Some(1), 0, 0, keys),
+        "the recovery's owner adopts the ranges of a hold alone and counts none behind this answer, so the \
+         reuse expects none, tries each filled key once and exits 0: {tally:?}"
+    );
+}
+
 /// A connection that passes each call through and counts in `late` the calls it is handed while the owner's
 /// record of the start `of` names states each recorded range of the earlier start covered.
 struct Past<'p, C> {
@@ -2073,7 +2128,7 @@ fn an_answer_that_names_a_range_refuses_the_reuse_and_the_check_unless_its_start
             let all = Interrupted::all(dir, base, (last, &opening));
             all.map(|all| {
                 all.iter()
-                    .map(|start| (start.ordinal, ranges(start)))
+                    .map(|start| (start.ordinal, ranges(start), start.ranges()))
                     .collect::<Vec<_>>()
             })
         };
@@ -2119,8 +2174,9 @@ fn an_answer_that_names_a_range_refuses_the_reuse_and_the_check_unless_its_start
     }
     assert_eq!(
         held,
-        Ok(vec![(1, Some(1))]),
-        "the same answer beside the armed record of a held instant is read with its range"
+        Ok(vec![(1, Some(1), 0)]),
+        "the same answer beside the armed record of a held instant is read with its range, which counts as \
+         none: the recovery's owner adopts the ranges of a hold alone"
     );
 }
 
