@@ -117,7 +117,9 @@
 //! its stop. It exits 0 only where the words ended at 0, a whole `ready`
 //! record stood ahead of them and no `end` record did, and the `end`
 //! record they left reads a `serve` that ended as above, of the `run` that
-//! `ready` record named. A stop that finds no whole `ready` record ahead
+//! `ready` record named. A `ready` record is whole where it holds the
+//! word `serve`, a `run`, `first`, `second` and `start_us`: one cut behind
+//! its `run`, and another record under its name, bind no start. A stop that finds no whole `ready` record ahead
 //! of its words, as for a unit that is still coming up, runs them and
 //! exits 1: the `end` record they leave is bound to no start. The words
 //! run ahead of every line the step writes on the error stream. The state

@@ -48,7 +48,9 @@
 //!   only where they ended at 0, a whole ready record stood ahead of them
 //!   and no end record did, and the end record behind them reads a
 //!   `serve` that ended so, of the run that ready record named: a stop
-//!   that finds no run to bind its end record to ends at 1. `check`
+//!   that finds no run to bind its end record to ends at 1. A ready
+//!   record is whole where it holds the word `serve`, a run, both counts
+//!   and `start_us`. `check`
 //!   prints `ok` true only where it held the state directory's lock,
 //!   which a start keeps until its process exits, for its two reads, the
 //!   host's count, read
@@ -679,6 +681,22 @@ impl Record {
 /// holds the directories to, for the file a step takes its facts from.
 fn owned(entry: &std::fs::Metadata, trusted: Trusted) -> bool {
     trusted.admits(entry.uid()) && entry.mode() & 0o022 == 0
+}
+
+/// The run `state`'s ready record names, where the record is one a `serve`
+/// published: it holds the word `serve`, a run, the first and second
+/// counts and `start_us`, each as the writer spells it. `None` for every
+/// other record, so a ready record cut behind its run, and another record
+/// that holds a run, name no start.
+fn served_run(state: &HeldDirectory, trusted: Trusted) -> Option<String> {
+    let (pairs, _) = Record::read(state, READY, trusted)?;
+    let text = |key: &str| pairs.get(key).map(String::as_str);
+    let served = text("word")? == Kind::Serve.word();
+    let run = text("run").filter(|run| !run.is_empty())?;
+    let counted = count_of(text("first")?).is_some() && count_of(text("second")?).is_some();
+    let took = text("start_us")?;
+    let timed = number::<u128>(took).is_some_and(|micros| micros.to_string() == took);
+    (served && counted && timed).then(|| run.to_owned())
 }
 
 /// How one start ended, as its end record holds it.
@@ -1464,7 +1482,7 @@ pub(crate) fn native(
 /// of the unit, whatever the state directory and its records read, so a
 /// unit that is still coming up gets its stop too, then reads the end
 /// record by STATUS. Ahead of the words it notes the run a whole ready
-/// record names and whether an end record stands; only an entry the
+/// record names, by [`served_run`], and whether an end record stands; only an entry the
 /// lookup finds absent counts as absent. A stop that found no run ahead of
 /// its words has no start to bind the end record to and ends at 1. The
 /// words run ahead of every line the step writes on the error stream, so a
@@ -1475,9 +1493,7 @@ pub(crate) fn native(
 fn stop(state: &Path, program: &OsStr, arguments: &[OsString]) -> u8 {
     let state = held(state);
     let before = state.as_ref().map(|(state, trusted)| {
-        let named = |(ready, _): (BTreeMap<String, String>, String)| ready.get("run").cloned();
-        let run = Record::read(state, READY, *trusted).and_then(named);
-        let run = run.filter(|run| !run.is_empty());
+        let run = served_run(state, *trusted);
         (state, *trusted, run, state.link_metadata(OsStr::new(END)))
     });
     let ran = Command::new(program).args(arguments).status();

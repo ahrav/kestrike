@@ -423,7 +423,8 @@ fn check_prints_one_result_line_and_exits_zero() {
 /// a served start whose release ran to its end, whose third count equals
 /// the first and whose second is lower, of the run that ready record
 /// named. No ready record ahead of the words, or one the program cannot
-/// have written, an end record
+/// have written, a ready record cut behind its run and another record in
+/// its place among them, an end record
 /// that stands ahead of the words, another run's end record, words that
 /// end otherwise or cannot run, no end record behind them, a failed
 /// start's record, a start that reported no ready, a held release, counts
@@ -459,7 +460,13 @@ fn stop_runs_its_words_and_reads_the_end_record_they_left() {
     );
     let good = [ten, six, ten];
     let plant = |run: &str| end_record(&planted, ("serve", run), good, "none", true);
-    let is_ready = |run: &str| written(&ready, &format!("format=1\nword=serve\nrun={run}\n"));
+    // A ready record as a `serve` publishes it: its word, its run, both counts, its start's time and a stage's time.
+    let whole = |run: &str| {
+        format!(
+            "format=1\nword=serve\nrun={run}\nfirst={ten}\nsecond={six}\nstart_us=1500\nus.Arena=700\n"
+        )
+    };
+    let is_ready = |run: &str| written(&ready, &whole(run));
     plant("a");
     // No ready record: the unit is still coming up and its stop reaches it, and the end record the words leave is bound to no start.
     let unbound = |what: &str| {
@@ -473,15 +480,29 @@ fn stop_runs_its_words_and_reads_the_end_record_they_left() {
         fs::remove_file(&end).unwrap();
     };
     unbound("no ready record");
-    // A ready record the program cannot have written names no run either.
+    // A ready record the program cannot have written names no run either: each row changes the whole record in one place, or stands in its place.
+    let other = |from: &str, to: &str| {
+        let changed = whole("a").replacen(from, to, 1);
+        assert_ne!(changed, whole("a"), "{from}");
+        changed
+    };
     for unmade in [
-        "format=2\nword=serve\nrun=a\n",
-        "format=1\nword=serve\nrun=a\nrun=a\n",
-        "format=1\nword=serve\n",
-        "format=1\nword=serve\nrun=\n",
+        other("format=1", "format=2"),
+        whole("a") + "run=a\n",
+        other("run=a\n", ""),
+        other("run=a\n", "run=\n"),
+        // Cut behind its run.
+        "format=1\nword=serve\nrun=a\n".to_owned(),
+        other("word=serve", "word=start-fail"),
+        other(&format!("first={ten}\n"), ""),
+        other(&format!("second={six}\n"), "second=some\n"),
+        other("start_us=1500\n", ""),
+        other("start_us=1500", "start_us=01500"),
+        // Another record that holds a run: the end record of that start.
+        fs::read_to_string(&planted).unwrap(),
     ] {
-        written(&ready, unmade);
-        unbound(unmade);
+        written(&ready, &unmade);
+        unbound(&unmade);
     }
     is_ready("a");
     mode(&ready, 0o602);
