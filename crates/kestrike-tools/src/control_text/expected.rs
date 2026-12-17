@@ -4,12 +4,18 @@
 //! see a `should_panic` that only an expansion adds. It reaches the attributes of the reader's
 //! item and those directly above the item's first line, and the inner attributes at the head of
 //! the function's body, which opens at the first `{` behind the header that stands outside the
-//! brackets of the signature. Among those, a `should_panic` in
-//! a form the read does not take gives [`ExpectedPanic::Unreadable`] and never reads as no
-//! attribute. Other code between an attribute and the `fn` line, such as a qualifier on a line
-//! of its own, ends the run, and an attribute above it is not read. The text is the reader's:
-//! a carriage return with no line feed behind it, of a root or a module file, stands in it as a
-//! line feed, where the compiler ends no line comment at one. The read rests on the case
+//! brackets of the signature. Among those, a `should_panic` in a form the read does not take
+//! gives [`ExpectedPanic::Unreadable`] and never reads as no attribute. Other code between an
+//! attribute and the function's header ends the run, and an attribute above it is not read.
+//! `const` or `extern "C"` on a line of its own is such code; `pub` and `async` on a line of
+//! their own belong to the header, so the attributes above them are read.
+//!
+//! The text is the reader's. A root holds each included file in the place of its `include!`
+//! call, with no mark of where the file starts or ends: an attribute on the call reads as one of
+//! the file's first function, and a line comment that ends the file with no line feed runs on
+//! through the rest of the call's line. A carriage return with no line feed behind it, of a root
+//! or a module file, stands in the text as a line feed, where the compiler ends no line comment
+//! at one. The read rests on the case
 //! `no_rust_source_of_the_workspace_s_crates_holds_a_lone_carriage_return`, which fails where a
 //! Rust source below `crates` holds such a byte. An offset of a scope's masked code is the same
 //! offset of its text.
@@ -30,7 +36,9 @@ use crate::rust_tokens::shebang_end;
 /// What the attributes of a test's `fn` say of the text its panic must hold.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ExpectedPanic {
-    /// The `fn` carries no `should_panic`, or the bare `#[should_panic]`, which names no text.
+    /// The read finds no `should_panic` among the attributes it reaches, or the bare
+    /// `#[should_panic]`, which names no text. A reader also gives this answer for an id that
+    /// selects no `fn`.
     NoText,
     /// The text of the one `#[should_panic(expected = "...")]`, as the compiler decodes its
     /// literal.

@@ -373,9 +373,11 @@ impl<'a> Catalog<'a> {
         Ok(&self.runners[job])
     }
 
-    /// `control_text` returns the text a control's violation is judged against: a TLC or Quint
-    /// runner case's declared outcome, or the attributes, signature and body of the one `fn` the
-    /// test's module path reaches in `krate`, `*` for any crate. An unmatched name yields an
+    /// `control_text` returns the text of a control's test: a TLC or Quint runner case's
+    /// declared outcome, or the attributes, signature and body of the one `fn` the test's module
+    /// path reaches in `krate`, `*` for any crate. A control's violation is judged against that
+    /// text where its test names no expected panic text, and [`unmet`] states the judgment of a
+    /// test that names one. An unmatched name yields an
     /// empty string. So does a `test` that holds a lone surrogate: behind the listing of the
     /// runner's cases for a `tlc` or `quint` job, whatever `krate` holds, and with no read of an
     /// item for another job, where a `krate` that holds one yields the empty string as well.
@@ -408,7 +410,7 @@ impl<'a> Catalog<'a> {
     }
 
     /// `expected_panic` returns what the attributes of a control's test say of the panic the
-    /// test expects, for a control whose violation is judged against [`Self::control_text`]:
+    /// test expects, for a control whose test [`Self::control_text`] reads from a source:
     /// the answer of [`Reader::expected_panic`] for the `fn` that text is the source of. The
     /// text of a `tlc` control is its runner case's outcome, and a test id or a crate name that
     /// holds a lone surrogate names no item, so each has no expected text. A `quint` control is
@@ -473,8 +475,9 @@ fn lane_name(job: &Text, module: Option<&Text>) -> Text {
 }
 
 /// `unmet` is the reason a control of `test` is refused for its violation `written`, or `None`
-/// where the violation is admitted. `stands` says whether the text the control is judged
-/// against holds the violation, and `expected` is what the test's attributes say of its panic.
+/// where the violation is admitted. `stands` says whether the text of the control's test holds
+/// the violation, or for a tag comparison the flags of its site, and `expected` is what the
+/// test's attributes say of its panic.
 /// With no expected text the violation is admitted where it stands. With one, it is admitted
 /// where the expected text holds it, whole or as a part, also where the function's text as
 /// written lacks it: the test passes on a panic whose message holds the expected text, so a
