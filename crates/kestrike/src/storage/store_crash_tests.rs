@@ -40,7 +40,7 @@ fn nothing_adopted(
     log: &MemLog,
     behind: Option<(Version, ShardRecord)>,
 ) {
-    let mark = behind.map(|(version, read)| (version, (read.generation.get(), read.attempts)));
+    let mark = behind.map(|(version, item)| (version, (item.generation.get(), item.attempts)));
     let logged = log.held();
     assert_eq!(
         logged.shard_mark(shard()),

@@ -160,6 +160,7 @@ fn page(named: &Value) -> Option<Key> {
 }
 
 /// The pages of a call's argument as keys, in page order, or `None` where a member is no page of the model's.
+/// Panics on an argument that is no list.
 fn pages(argument: &Value) -> Option<Vec<Key>> {
     let listed = argument.as_array().expect("a list of pages").iter();
     listed.map(page).collect()
@@ -367,7 +368,7 @@ fn a_marklog_that_loses_a_returned_raise_fails_at_the_restart() {
     );
 }
 
-/// A trace with one recorded value changed fails at the changed state.
+/// A trace with one recorded value changed, or with a call given to its first state, fails at the changed state.
 #[test]
 fn a_perturbed_marklog_trace_fails_at_the_changed_state() {
     let (name, trace) = trace("partly_landed");
@@ -391,7 +392,8 @@ fn a_perturbed_marklog_trace_fails_at_the_changed_state() {
             |store| store["#map"][1][1] = 1.into(),
             "store at 4",
         ),
-        // State 1 records the call `read(Set(1))` under the event `read`, and state 2 the call `read(Set(2))`.
+        // State 0 records no call under the event `init`, state 1 the call `read(Set(1))` under the event `read`,
+        // and state 2 the call `read(Set(2))`.
         (1, "call", |call| call[0] = "crash".into(), "call at 1"),
         (2, "call", |call| *call = Value::Null, "call at 2"),
         (0, "call", |call| *call = vec!["write"].into(), "call at 0"),
@@ -438,8 +440,8 @@ fn a_perturbed_marklog_trace_fails_at_the_changed_state() {
 }
 
 /// A page slot of another shard than the replay's fails the reading of a file's slots. The file is the watermark of
-/// a client that read one page, as the log writes it whole, with one byte of its one slot's shard changed and no
-/// other byte; each of the shard's four bytes is changed in turn.
+/// a client that read one page, as the log writes it whole, with one byte of its one page slot's shard changed and
+/// no other byte; each of the shard's four bytes is changed in turn.
 #[test]
 fn a_slot_of_another_shard_fails_the_reading_of_the_file() {
     let mut reader = client(&seeded());
@@ -471,6 +473,6 @@ fn a_marklog_trace_short_of_its_steps_is_refused() {
     }
 }
 
-/// A state, its `call` or one of its model variables, a change to the recorded value and the comparison that fails
-/// on it.
+/// A state, its `call` or one of its model variables, a change to what the state records there and the comparison
+/// that fails on it.
 type Perturbation = (usize, &'static str, fn(&mut Value), &'static str);

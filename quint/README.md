@@ -9224,16 +9224,23 @@ its arguments. They are committed under
 `crates/kestrike/src/storage/marklog_replay_fixtures`, each naming the
 model's sha256 and its number of steps; the replay refuses a trace of
 another model text, or one whose state count differs from its named steps
-plus one, before any state replays.
+plus one, before any state replays. It fails a trace whose `init` stands
+anywhere but at the first state, a state whose call names another action
+than its event's, the first state alone standing without a call, a `read`
+or a `crash` whose batch is empty, and a page in a batch, among a crash's
+landed pages or of a `write` that is none of the model's pages 1 to 3,
+each at its state.
 `storage::store_crash_tests::marklog_replay` replays
 them against `Client::read_all` over the simulated store and a `FileLog` on
-a file of the replay's own directory, each replay on one thread. A `read` is one
+a file of the replay's own directory, which the replay makes with mode
+`0o700`, each replay on one thread. A `read` is one
 `read_all` of the batch's pages. A `crash` makes the same call and then
 writes the file a crash in its log write leaves, composed from the file's
 bytes before and after the call: the landed pages' slots new and the others
 previous for an in-place raise, and the previous or the new file for a whole
 replacement. The next client opens on that file. After every action the
-replay compares the file's slots with the model's, requires the client's
+replay compares the file's slots with the model's, requires each page slot
+to hold the replay's own shard, requires the client's
 watermark to equal the one the file loads, and requires each page's version
 in the store to equal the model's `store`; after a `read` and a `crash` it
 tells an in-place raise from a whole replacement by the file's inode. The crash images are the ones the
