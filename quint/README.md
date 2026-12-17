@@ -9224,14 +9224,14 @@ its arguments. They are committed under
 `crates/kestrike/src/storage/marklog_replay_fixtures`, each naming the
 model's sha256 and its number of steps; the replay refuses a trace of
 another model text, or one whose state count differs from its named steps
-plus one, before any state replays. It fails a trace whose `init` stands
-anywhere but at the first state, a state whose call names another action
-than its event's, the first state alone standing without a call, a `read`
-or a `crash` whose batch is empty, and a page in a batch, among a crash's
-landed pages or of a `write` that is none of the model's pages 1 to 3,
-each at its state.
+plus one, before any state replays. It fails a first state whose event is
+not `init`, an `init` at a later state, a state whose call names another
+action than its event's, a state after the first that holds no call, a
+`read` or a `crash` whose batch is empty, and a page that is none of the
+model's pages 1 to 3, in a batch, among a crash's landed pages or named by
+a `write`, each at its state.
 `storage::store_crash_tests::marklog_replay` replays
-them against `Client::read_all` over the simulated store and a `FileLog` on
+the traces against `Client::read_all` over the simulated store and a `FileLog` on
 a file of the replay's own directory, which the replay makes with mode
 `0o700`, each replay on one thread. A `read` is one
 `read_all` of the batch's pages. A `crash` makes the same call and then
