@@ -29,13 +29,13 @@ pub(super) fn rows(member: &str) -> Vec<Value> {
 }
 
 /// `Born` represents one `families` entry in `tests/quint_starts/born_in_rust.json`.
-pub(super) struct Born {
-    pub(super) family: String,
-    pub(super) cases: usize,
-    pub(super) models: Vec<String>,
+pub(crate) struct Born {
+    pub(crate) family: String,
+    pub(crate) cases: usize,
+    pub(crate) models: Vec<String>,
 }
 
-pub(super) fn born() -> Vec<Born> {
+pub(crate) fn born() -> Vec<Born> {
     let list = include_str!("../../tests/quint_starts/born_in_rust.json");
     let list = json::parse_unique(list).unwrap();
     let row = |row: &Value| {
