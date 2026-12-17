@@ -38,7 +38,8 @@ judged:capture-withheld where the capture arm's lines were withheld with the wor
 and judged:lines where the record states an arm's lines as withheld for another cause. Where ok is true,
 reason_code is the reason code of the open named next.
 open and format_version are the word and the format version of the record's second open, the restart's, which
-follows the run's clean stop: warm, cold or refused, and null for both where the record holds no second open.
+follows the run's clean stop: warm, cold or refused. Where the record holds no second open both are null, and
+so is reason_code where ok is true.
 first_hit_ms is the record's first_recovered_hit in whole milliseconds, and refill_s its refill_time in seconds,
 each null where the record states null, as it does for a run with a targets file. No figure is compared with a
 target.
@@ -113,7 +114,7 @@ fn restart(record: &Value) -> Result<Option<(&str, &str, u16)>, String> {
     }
 }
 
-/// The `RESULT` object of the measure run whose record is `text`, where that record is of the cell's form and of `run`, `cycle` and `kind`; otherwise what kept the record from being read as that run's. `text` must match the measure case's serialized form, with an optional trailing line feed. Comparing the parsed value's serialization with `text` detects a member stated twice at any depth, because the parser keeps only the last value of each name. `ok` is true where the record states exit 0, no cut and, for each arm, that one line or more of it was relayed. It does not say that an arm relayed a line of every row it owes, which the record does not state. The reasons stand in this order: [`CUT`] where the record states a cut or an exit other than 0, [`CAPTURE_WITHHELD`] where the capture arm's word is `share`, and [`LINES`] for every other word of either arm. Where `ok` is true, `reason_code` is the restart open's own code. The object holds the six members of the cell's `check` and is built by one `json!` expression, as that command builds its own, so both print their members in one order.
+/// The `RESULT` object of the measure run whose record is `text`, where that record is of the cell's form and of `run`, `cycle` and `kind`; otherwise what kept the record from being read as that run's. `text` must match the measure case's serialized form, with an optional trailing line feed. Comparing the parsed value's serialization with `text` detects a member stated twice at any depth, because the parser keeps only the last value of each name. `ok` is true where the record states exit 0, no cut and, for each arm, that one line or more of it was relayed. It does not say that an arm relayed a line of every row it owes, which the record does not state. The reasons stand in this order: [`CUT`] where the record states a cut or an exit other than 0, [`CAPTURE_WITHHELD`] where the capture arm's word is `share`, and [`LINES`] for every other word of either arm. Where `ok` is true, `reason_code` is the restart open's own code. For a record with no second open, `open` and `format_version` are null, and so is `reason_code` where `ok` is true. The object holds the six members of the cell's `check` and is built by one `json!` expression, as that command builds its own, so both print their members in one order.
 pub(super) fn resulted(text: &str, (run, cycle): (&str, u64), kind: &str) -> Result<Value, String> {
     let record: Value =
         serde_json::from_str(text).map_err(|_| "the record is no JSON text".to_owned())?;
