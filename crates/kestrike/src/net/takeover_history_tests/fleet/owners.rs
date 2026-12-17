@@ -259,9 +259,10 @@ pub(super) fn unread<S: Store, L: WatermarkLog>(
 }
 
 /// [`incarnate`], with the role its role read returned, none for a role read that failed, and the tenure that read
-/// named for the host as owner ahead of a restart's bump: the tenure of the shard record the store held at the
-/// call, read with no request, when the role is `Role::Restart`, which is the record a role read that passes
-/// returns. A fresh role names none, since its record holds no attempt of the host for a restart to bump, and
+/// named for the host as owner ahead of a restart's bump: the tenure of the shard record the role read returned,
+/// as `begin` hands it to its vetting step, when the role is `Role::Restart`. A restart that ends ahead of the
+/// vetting step names none; the fleet's records are of shared reach, so none does. A fresh role names none,
+/// since its record holds no attempt of the host for a restart to bump, and
 /// neither does a waiting or retired role or a role read that failed.
 ///
 /// The incarnation publishes its `Starting` status to a link of its own and waits one reading of its turn clock
@@ -289,7 +290,6 @@ where
     let volume = cell.placement.volume;
     let holder = crate::failover::takeover::tests::holder_on(volume, of.host, of.instance);
     let shard = cell.placement.shard;
-    let stored = cell.record_read();
     let before = read_state(client);
     let inputs = host::Inputs::new(shard, holder, cell.world.bounds, limits(), 4)
         .expect("limits that agree with the bounds");
@@ -347,8 +347,15 @@ where
     };
     let mut recovery = cell.marked(of.host);
     let execution = crate::failover::single_reach::execution(b"fleet");
-    // The fleet's owners vet nothing beside the role read: the vetting step passes every record.
-    let vet = |_: &mut Client<S, L>, _: Role, _: &VolumeRecord, _: &ShardRecord| Ok(());
+    // The fleet's owners vet nothing beside the role read: the vetting step passes every record. It keeps the
+    // tenure a restart's role read named, from the shard record that read returned.
+    let named = std::cell::Cell::new(None);
+    let vet = |_: &mut Client<S, L>, role: Role, _: &VolumeRecord, record: &ShardRecord| {
+        if matches!(role, Role::Restart) {
+            named.set(Some(tenure_at(Target::of(record))));
+        }
+        Ok(())
+    };
     let (begun, kept) = keeping(cell, || {
         host::incarnation::begin(
             &gate,
@@ -371,13 +378,11 @@ where
         commands: commands - from.1,
     };
     cell.supervised.borrow_mut().push(recovered);
-    let named = |role| matches!(role, Role::Restart).then(|| tenure_at(Target::of(&stored)));
+    let named = named.get();
     match begun {
-        Begun::Tenure { tenure, role } => (
-            Incarnation::Tenure(tenure, control, now),
-            Some(role),
-            named(role),
-        ),
+        Begun::Tenure { tenure, role } => {
+            (Incarnation::Tenure(tenure, control, now), Some(role), named)
+        }
         Begun::Waits(role) => (Incarnation::Waits(role), Some(role), None),
         Begun::Ended(ended) => {
             let host::incarnation::Unbegun {
@@ -409,7 +414,7 @@ where
                 return (Incarnation::Unread(error), None, None);
             };
             assert!(!unwound, "the {role:?} sequence unwound");
-            (Incarnation::Ended(exit, refusal), Some(role), named(role))
+            (Incarnation::Ended(exit, refusal), Some(role), named)
         }
     }
 }
