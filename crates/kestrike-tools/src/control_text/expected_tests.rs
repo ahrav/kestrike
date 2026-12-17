@@ -76,6 +76,11 @@ fn the_expected_text_is_read_from_the_attributes_of_the_selected_fn() {
             text("a text"),
         ),
         (
+            "attributes of the item's run that tabs indent",
+            "\t#[should_panic(expected = \"a text\")]\n\t#[test]\n\tfn t() {}\n",
+            text("a text"),
+        ),
+        (
             "comments between the attributes and at the literal",
             "# [ should_panic ( expected = /* why */ \"a text\" ) ] // above\n/// A doc line.\n\n#[test]\nfn t() {}\n",
             text("a text"),
@@ -143,6 +148,11 @@ fn the_expected_text_is_read_from_the_attributes_of_the_selected_fn() {
             Unreadable,
         ),
         (
+            "above a space that is no white space to the compiler, which ends the run",
+            "#[should_panic(expected = \"a text\")]\u{a0}\n#[test]\nfn t() {}\n",
+            NoText,
+        ),
+        (
             "above `const` on a line of its own, which ends the run",
             "#[test]\n#[should_panic(expected = \"a text\")]\nconst\nfn t() {}\n",
             NoText,
@@ -161,6 +171,16 @@ fn the_expected_text_is_read_from_the_attributes_of_the_selected_fn() {
             "the word at the end of a longer word",
             "#[my_should_panic]\n#[test]\nfn t() {}\n",
             NoText,
+        ),
+        (
+            "the word at the end of a longer word, behind a letter outside ASCII",
+            "#[\u{e9}should_panic]\n#[test]\nfn t() {}\n",
+            NoText,
+        ),
+        (
+            "the word alone behind a longer word that holds it, in one attribute",
+            "#[cfg_attr(should_panic_free, should_panic)]\n#[test]\nfn t() {}\n",
+            Unreadable,
         ),
         (
             "a path that starts with the word",
@@ -388,6 +408,11 @@ fn the_expected_text_is_read_from_the_attributes_of_the_selected_fn() {
             Unreadable,
         ),
         (
+            "in an inner attribute of a body behind the input of a macro whose mark stands apart",
+            "#[test]\nfn t() -> unit ! { u8 } {\n    #![should_panic]\n}\n",
+            Unreadable,
+        ),
+        (
             "in an inner attribute of a body behind the never type",
             "#[test]\nfn t() -> ! {\n    #![should_panic]\n}\n",
             Unreadable,
@@ -411,6 +436,11 @@ fn the_expected_text_is_read_from_the_attributes_of_the_selected_fn() {
             "in the input of a macro whose name is a raw identifier, ahead of the body",
             "#[test]\nfn t() -> r#const! {\n    #![should_panic]\n} {}\n",
             NoText,
+        ),
+        (
+            "in an inner attribute of a body behind the braces of a pattern in the parameter list",
+            "#[test]\nfn t(Wrap { inner: _ }: Wrap) {\n    #![should_panic]\n}\n",
+            Unreadable,
         ),
         (
             "in an inner attribute of a body behind a shift in the length of a parameter's array",
@@ -642,14 +672,15 @@ fn no_rust_source_of_the_workspace_s_crates_holds_a_lone_carriage_return() {
 /// starts at the root or names no file of the extension `rs`, which a file named `.rs` alone is
 /// not, and where it holds an escape; one that names a `.rs` file of another crate below
 /// the directory is not, and neither is one spelled in a comment or in a string. A source that
-/// opens with an interpreter line is named where it is no root of a crate; an inner attribute at
+/// opens with an interpreter line is named where it is no root of a crate, also one that bears
+/// a root's name in a directory `src` deeper below the crate; an inner attribute at
 /// a file's head is no such line. A link to a
 /// directory is named and not entered, and a link to a file is read as the file.
 #[test]
 fn a_source_the_read_rests_on_the_absence_of_is_named_with_its_file() {
     let top = Scratch::new("unread-sources");
     let source = top.0.join("k/src");
-    fs::create_dir_all(&source).unwrap();
+    fs::create_dir_all(source.join("nested/src")).unwrap();
     let commented = "// a note\r#[should_panic(expected = \"a text\")]\n#[test]\nfn t() {}\n";
     let overrides = "#[path = \"../../j/src/shared.rs\"]\nmod shared;\n\
                      #[path = \"../../../outside.rs\"]\nmod outside;\n\
@@ -662,6 +693,7 @@ fn a_source_the_read_rests_on_the_absence_of_is_named_with_its_file() {
     for (name, text) in [
         ("lib.rs", commented),
         ("main.rs", "#!/usr/bin/env tool\nfn main() {}\n"),
+        ("nested/src/main.rs", "#!/usr/bin/env tool\nfn main() {}\n"),
         ("tool.rs", "#!/usr/bin/env tool\nfn t() {}\n"),
         ("inner.rs", "#![allow(unused)]\nfn t() {}\n"),
         ("paired.rs", "// a note\r\nfn t() {}\r\n"),
@@ -677,6 +709,7 @@ fn a_source_the_read_rests_on_the_absence_of_is_named_with_its_file() {
         "k/src/again.rs: byte 9",
         "k/src/last.rs: byte 9",
         "k/src/lib.rs: byte 9",
+        "k/src/nested/src/main.rs: an interpreter line",
         "k/src/overrides.rs: #[path = \"../../../outside.rs\"]",
         "k/src/overrides.rs: #[path = \".rs\"]",
         "k/src/overrides.rs: #[path = \"/rooted.rs\"]",
@@ -687,6 +720,6 @@ fn a_source_the_read_rests_on_the_absence_of_is_named_with_its_file() {
     ];
     assert_eq!(
         unread_sources(&top.0),
-        (8, held.map(str::to_owned).to_vec())
+        (9, held.map(str::to_owned).to_vec())
     );
 }

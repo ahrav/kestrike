@@ -356,7 +356,7 @@ fn a_control_s_test_id_that_holds_a_lone_surrogate_names_no_item() {
 const PANICS_INVENTORY: &str = r#"{"baseline": "b1", "loom": {}, "qualified": {},
   "ordinary": {"k": {"ignored": {}, "required": {
     "lib": {"catalog": true, "tests": ["m::expects", "m::plain", "m::bare", "m::escaped",
-                                       "m::continued", "m::conditional"]},
+                                       "m::continued", "m::conditional", "m::empty"]},
     "other": {"tests": ["m::several"]}}}}}"#;
 
 const PANICS: &str = r#"mod m {
@@ -398,6 +398,12 @@ const PANICS: &str = r#"mod m {
     #[test]
     #[cfg_attr(not(miri), should_panic(expected = "a text under a condition"))]
     fn conditional() {}
+
+    #[test]
+    #[should_panic(expected = "")]
+    fn empty() {
+        panic!("a panic under the empty text");
+    }
 }
 "#;
 
@@ -448,6 +454,8 @@ const ADMITTED: [&str; 0] = [];
 /// expected text in its reason. A text in neither keeps the reason of a text the function lacks:
 /// here one that holds the expected text and more, so the expected text is held to hold the
 /// violation and not the reverse. Both are refused behind an admitted control of their record.
+/// The empty expected text of `m::empty` is a text as well, and it holds no violation: a message
+/// of that function's body is refused with the empty text in its reason.
 #[test]
 fn a_violation_is_held_to_the_expected_panic_text_of_its_test() {
     let whole = ("m::expects", "slot 7 is reused ahead of its barrier");
@@ -462,6 +470,14 @@ fn a_violation_is_held_to_the_expected_panic_text_of_its_test() {
              'slot 7 is reused ahead of its barrier' of m::expects",
             "missing-violation: 'slot 7 is reused ahead of its barrier again' is absent from the \
              attributes and body of m::expects",
+        ]
+    );
+    let under_empty = ("m::empty", "a panic under the empty text");
+    assert_eq!(
+        violations(&[part, under_empty]),
+        [
+            "missing-violation: 'a panic under the empty text' is absent from the expected panic \
+             text '' of m::empty"
         ]
     );
 }
@@ -566,6 +582,44 @@ fn a_tlc_control_is_judged_by_its_case_s_outcome_beside_a_function_of_its_name()
             no_job,
             "missing-violation: 'another text' is absent from the attributes and body of \
              NoConflict"
+        ]
+    );
+}
+
+/// A tag comparison control states a flag of its site, and the rule of an expected panic text
+/// reads no function for it. The crate holds a function of the site's name whose expected text
+/// is another text: the control draws no refusal on a flag of the site, and is refused on the
+/// function's expected text, which no flag of the site equals. The fixture's workflow holds no
+/// tag comparison job, so the record draws that one refusal in both runs, and each list names
+/// it.
+#[test]
+fn a_tag_comparison_control_is_judged_by_its_site_s_flags_beside_a_function_of_its_name() {
+    let library = "#[test]\n#[should_panic(expected = \"another text\")]\nfn early_return() {}\n";
+    let declared = (
+        "verification/tag-compare/expected.json",
+        r#"{"tests": ["early_return"], "sites": [{"site": "early_return",
+            "flags": ["a branch on a partial comparison"]}]}"#,
+    );
+    let refused = |violation: &str| {
+        let control = format!(r#"[{{"test": "early_return", "violation": "{violation}"}}]"#);
+        let record = record(
+            "a",
+            "tag-compare-aarch64",
+            r#"["early_return"]"#,
+            &control,
+            "r",
+        );
+        let catalog = format!(r#"{{"baseline": "b1", "records": [{record}]}}"#);
+        of_record_a(judged_with(INVENTORY, library, Some(declared), &catalog))
+    };
+    let no_job = "missing-job: job 'tag-compare-aarch64' is not a workflow job";
+    assert_eq!(refused("a branch on a partial comparison"), [no_job]);
+    assert_eq!(
+        refused("another text"),
+        [
+            no_job,
+            "missing-violation: 'another text' is absent from the attributes and body of \
+             early_return"
         ]
     );
 }
