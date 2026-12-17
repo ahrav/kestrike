@@ -266,15 +266,24 @@ fn every_failed_bind_step_restores_the_kernel_driver_and_reports_the_state() {
 
 #[test]
 fn a_refusal_by_the_second_check_makes_no_driver_write() {
+    use super::record_step::{RecordStep, SCRIPT, Script};
     let fixture = Fixture::new(4096);
-    // Writing the record first removes `mappings.tmp`, so a swap table
-    // linked there reads for the first check and is gone for the second.
-    let staged = fixture.state_dir().join("mappings.tmp");
-    fs::copy(fixture.host.proc.join("swaps"), &staged).unwrap();
-    fs::remove_file(fixture.host.proc.join("swaps")).unwrap();
-    symlink(&staged, fixture.host.proc.join("swaps")).unwrap();
+    // `RecordStep::Link` falls between the first and second swap-table checks.
+    let swaps = fixture.host.proc.join("swaps");
+    SCRIPT.set(Some(Script {
+        outcomes: Vec::new(),
+        reached: Vec::new(),
+        observe: Box::new(move |step| {
+            if step == RecordStep::Link {
+                fs::remove_file(&swaps).unwrap();
+            }
+        }),
+    }));
     let binder = new_binder(&fixture);
     let refused = bind_volume(&binder, VOLUME, ALLOWLISTED);
+    let reached = SCRIPT.take().unwrap().reached;
+    let links = reached.iter().filter(|(step, _)| *step == RecordStep::Link);
+    assert_eq!(links.count(), 1, "{reached:?}");
     assert!(
         matches!(
             refused,

@@ -3839,7 +3839,7 @@ fn cut_retry(dir: &Path, sessions: &mut Sessions<'_>, place: usize, staged: bool
     let before = (identity_of(&live), entries(dir));
     let seen = Rc::new(std::cell::RefCell::new(Vec::new()));
     let (state, notes) = (dir.to_owned(), Rc::clone(&seen));
-    let observe = at_steps(place - 1..=place, move || {
+    let observe = at_steps(place.saturating_sub(1)..=place, move || {
         let found = |name: &str| {
             let path = state.join(name);
             path.exists().then(|| identity_of(&path))
@@ -3855,9 +3855,10 @@ fn cut_retry(dir: &Path, sessions: &mut Sessions<'_>, place: usize, staged: bool
     let cut = Cut::new("soak-store InputOutputError");
     assert_eq!(again, Err(cut), "{fails}");
     let seen = seen.take();
-    let [(_, ahead), (names, held)] = &seen[..] else {
-        panic!("the observer read {} steps: {fails}", seen.len());
+    let (Some((_, ahead)), Some((names, held))) = (seen.first(), seen.last()) else {
+        panic!("the observer read no step: {fails}");
     };
+    assert_eq!(seen.len(), place.min(1) + 1, "the observer's reads: {fails}");
     let stored = Some(marked.to_owned());
     let expected = match staged {
         true => (None, stored),
@@ -3986,7 +3987,7 @@ fn a_marker_that_holds_one_field_of_the_live_store_s_identity_leaves_the_store_d
 }
 
 #[test]
-fn a_retry_refuses_a_link_or_a_directory_at_the_marker_s_staging_name_and_republishes_over_a_regular_file_there()
+fn a_retry_refuses_a_file_a_link_or_a_directory_at_the_marker_s_staging_name_and_republishes_once_it_is_removed()
  {
     #[derive(Debug, Clone, Copy, PartialEq, Eq)]
     enum Staging {
@@ -4010,31 +4011,39 @@ fn a_retry_refuses_a_link_or_a_directory_at_the_marker_s_staging_name_and_republ
             Staging::Link => std::os::unix::fs::symlink(RETIRING, &name).unwrap(),
         }
         let mut sessions = Sessions::new(&mut lock);
-        if staging != Staging::File {
-            let stands = entries(dir);
-            let link = std::fs::symlink_metadata(&name).unwrap();
-            for draw in 0..2 {
-                let (drawn, reached) = scripted(Vec::new(), Box::new(|_| {}), || sessions.draw(1));
-                let refused = Cut::new("the retirement marker's staging name is no file");
-                assert_eq!(drawn, Err(refused), "{staging:?} {draw}");
-                assert_eq!(reached, [], "a record step: {staging:?} {draw}");
-                assert_eq!(entries(dir), stands, "{staging:?} {draw}");
-                assert_eq!(identity_of(&live), marked, "{staging:?} {draw}");
-                let found = std::fs::symlink_metadata(&name).unwrap();
-                assert_eq!(
-                    (found.file_type(), found.ino()),
-                    (link.file_type(), link.ino()),
-                    "the entry at the staging name: {staging:?} {draw}"
-                );
-                if staging == Staging::Link {
+        let stands = entries(dir);
+        let link = std::fs::symlink_metadata(&name).unwrap();
+        for draw in 0..2 {
+            let (drawn, reached) = scripted(Vec::new(), Box::new(|_| {}), || sessions.draw(1));
+            let (refused, steps) = match staging {
+                Staging::File => ("soak-store AlreadyExists", &RETIREMENT[..=MARKER_LINK]),
+                _ => ("the retirement marker's staging name is no file", &[][..]),
+            };
+            assert_eq!(drawn, Err(Cut::new(refused)), "{staging:?} {draw}");
+            assert_eq!(steps_of(reached), steps, "{staging:?} {draw}");
+            assert_eq!(entries(dir), stands, "{staging:?} {draw}");
+            assert_eq!(identity_of(&live), marked, "{staging:?} {draw}");
+            let found = std::fs::symlink_metadata(&name).unwrap();
+            assert_eq!(
+                (found.file_type(), found.ino()),
+                (link.file_type(), link.ino()),
+                "the entry at the staging name: {staging:?} {draw}"
+            );
+            match staging {
+                Staging::Link => {
                     let target = std::fs::read_link(&name).unwrap();
                     assert_eq!(target, Path::new(RETIRING), "the link: {draw}");
                 }
+                Staging::File => {
+                    let bytes = std::fs::read(&name).unwrap();
+                    assert_eq!(bytes, b"a cut publish's file\n", "the file: {draw}");
+                }
+                Staging::Directory => {}
             }
-            match staging {
-                Staging::Directory => std::fs::remove_dir(&name).unwrap(),
-                _ => std::fs::remove_file(&name).unwrap(),
-            }
+        }
+        match staging {
+            Staging::Directory => std::fs::remove_dir(&name).unwrap(),
+            _ => std::fs::remove_file(&name).unwrap(),
         }
         let (drawn, reached) = scripted(Vec::new(), Box::new(|_| {}), || sessions.draw(1));
         assert_eq!(drawn, Ok(()), "{staging:?}");
@@ -4071,10 +4080,7 @@ fn a_retry_whose_republish_meets_another_writer_s_file_leaves_the_store_at_its_l
         (MARKER_RENAME, b"7 11\n", "soak-store Other"),
     ];
     for (place, foreign, refused) in rows {
-        // At `MARKER_FILE_SYNC`, the start form reports `soak-store Other`; the row expects `soak-store InvalidData`.
-        if place == MARKER_LINK
-            && include_str!("binding.rs") == include_str!("binding_start.rs")
-        {
+        if place == MARKER_LINK && include_str!("binding.rs") == include_str!("binding_start.rs") {
             continue;
         }
         let case = format!("step {place}, {:?}", String::from_utf8_lossy(foreign));

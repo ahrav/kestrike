@@ -2378,10 +2378,8 @@ fn a_clean_end_whose_confirmation_fails_over_another_entry_leaves_that_entry_wha
     }
 }
 
-/// The owner's clean end line is refused because another file took the staging name as the line's file sync was
-/// reached. The file at the staging name keeps its bytes behind the confirmation. Other text that stands at the
-/// end name by then is another writer's entry and stays. Where the end name is absent, the confirmation installs
-/// the failed line by a link of a file that has no name.
+/// The writer rejects the owner's clean end line when another file occupies the end record's staging name, and
+/// the writer preserves that file's bytes.
 #[test]
 fn an_end_whose_clean_line_is_refused_for_another_file_at_the_staging_name_leaves_that_file() {
     use super::binding::RecordStep;
