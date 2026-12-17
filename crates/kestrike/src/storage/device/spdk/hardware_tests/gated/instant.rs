@@ -153,7 +153,13 @@ pub(crate) fn crash_words(var: Var<'_>) -> impl Fn(&str) -> Option<OsString> + '
 /// route the one value they observed: both readers of the variable take it from here, whatever `var` gives
 /// for the name later. Every other variable reads as `var` gives it.
 pub(crate) fn observed(var: Var<'_>) -> impl Fn(&str) -> Option<OsString> + '_ {
-    let name = Reader::name(INSTANT);
+    once(var, Reader::name(INSTANT))
+}
+
+/// `once` is `var` with the variable `name` read once, at this call: every reader of that name behind it gets
+/// the value observed here, whatever `var` gives for the name later. Every other variable reads as `var`
+/// gives it.
+pub(crate) fn once(var: Var<'_>, name: String) -> impl Fn(&str) -> Option<OsString> + '_ {
     let word = var(&name);
     move |asked| match asked == name {
         true => word.clone(),

@@ -3732,6 +3732,89 @@ fn a_start_s_kind_reads_at_its_bind_step_only_beside_its_cycle_s_writes_record()
 }
 
 /// A tenure of the simulated rig through the helper the gated owner's cases run.
+/// The start reads the count of the device's bytes once, and every later reader of the variable in the
+/// command gets that value: the cell's admission of the count and the cap of the reading at the bind step
+/// are one. The provider here answers the count the cycle's words state at its first call and one piece
+/// fewer at each later one, and the record's last write ends at the count's last byte. The start admits
+/// the first answer, its reading replays the record under that count and has the piece at the cap to read,
+/// and the provider was asked once; a start that asked again would bound its reading one piece short and
+/// refuse the record's line. The cell's start runs only in the host's PID namespace; elsewhere it ends
+/// ahead of its kind and the case holds nothing.
+#[test]
+fn the_start_reads_its_bytes_once_and_bounds_its_reading_by_the_count_it_admitted() {
+    let mut cycle = Cycle::new();
+    cycle.manifested();
+    cycle.started(1);
+    let base = cycle.base();
+    let entered = tenure_record(&base, 1);
+    state::publish(&cycle.state, &record_name("tenure", 1), entered.as_bytes()).unwrap();
+    (cycle.vars).insert("KESTRIKE_CELL_INSTANT".to_owned(), HELD.name().to_owned());
+    let stated = Header {
+        run: base.run.clone(),
+        cycle: base.cycle,
+        ..header(1)
+    };
+    let admitted = base.bytes;
+    let lines = [write(0, admitted - UNIT, &piece(3)), completed(0, true)];
+    let lines: String = lines.iter().map(|line| format!("{line}\n")).collect();
+    std::fs::write(
+        cycle.state.join(WRITES),
+        format!("{}{lines}", stated.line()),
+    )
+    .unwrap();
+    let host = Host::system();
+    if host.in_initial_pid_namespace().ok() != Some(true) {
+        eprintln!("outside the host's PID namespace: the cell's start ends ahead of its kind");
+        return;
+    }
+    let (asked, given) = (Cell::new(0_u32), cycle.var());
+    let changing = |name: &str| match name {
+        "KESTRIKE_CELL_BYTES" => {
+            asked.set(asked.get() + 1);
+            let count = match asked.get() {
+                1 => admitted,
+                _ => admitted - UNIT,
+            };
+            Some(OsString::from(count.to_string()))
+        }
+        name => given(name),
+    };
+    let launched = Cell::new(None);
+    let exit = start_under(
+        &changing,
+        (own_euid(), (0, &host)),
+        |_| Lingering {
+            ran: Vec::new(),
+            stopped: Vec::new(),
+            unit: String::new(),
+        },
+        |exercise, _, manifest, _, binder, _| {
+            // The cell's launch publishes the start's record ahead of its bind step; so does this one.
+            let record = start_record(&base, 2, SECOND_BOOT, (1, None, None), true);
+            let name = record_name("start", 2);
+            state::publish(&exercise.base.state, &name, record.as_bytes()).unwrap();
+            let bound = binder.bind(SERIAL, manifest, false);
+            launched.set(Some((exercise.base.bytes, bound.is_err())));
+            7
+        },
+    );
+    assert_eq!(exit, 7, "the start ran to its launch");
+    let launched = launched.into_inner();
+    assert_eq!(
+        launched,
+        Some((admitted, true)),
+        "the count the start admits"
+    );
+    let report = standing(&cycle.state).unwrap();
+    let report = report.expect("the report of the start's bind step");
+    assert_eq!(
+        (report.writer, report.settled),
+        (Some(1), 1),
+        "the piece at the admitted cap is one the reading has to read: {report:?}"
+    );
+    assert_eq!(asked.get(), 1, "the provider is asked for the count once");
+}
+
 pub(super) struct By<'s>(pub(super) &'s Setup, pub(super) Run<'s>);
 
 impl<'a> Tenure<'a, Sim<'a>> for By<'_> {

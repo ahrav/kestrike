@@ -38,6 +38,8 @@ use crate::net::serving::Serving;
 use crate::storage::owner_fixture::TestPlatform;
 
 const VERSION_BYTES: usize = 8;
+/// The variable that states the count of the device's bytes the exercise's commands may touch.
+const BYTES: &str = "BYTES";
 
 pub(crate) const OWNER_CASE: &str = "storage::device::spdk::hardware_tests::gated::commands::owner";
 
@@ -97,7 +99,9 @@ pub(super) fn arms(var: Var<'_>, dir: &Path, scope: (&str, u64)) -> Result<hold:
 /// take a `Base` and read its run, cycle and state directory, so the other members stay empty. A start that
 /// finds its cycle's writes record also reads the device's node name, the bytes the exercise may touch on the
 /// device, which bound the reading's reads, and the limit, for the reading ahead of
-/// its bind, which waits [`READING_SHARE`] of the limit for the reading. `cased` is the binder with what the
+/// its bind, which waits [`READING_SHARE`] of the limit for the reading. A start hands this function the
+/// words in which it observed the count of bytes once ([`start_under`]), so the cap read here is the count
+/// the cell's start admits. `cased` is the binder with what the
 /// start was given of the cycle's crash.
 pub(crate) fn worded(var: Var<'_>, cased: Cased) -> Result<Box<dyn Owner>, String> {
     let reader = Reader(var);
@@ -1012,8 +1016,11 @@ pub(crate) fn tenure_served(
     ended_clean(tenured) && stopped_clean && matches!(readied, Some(Ok(_)))
 }
 
-/// The gated start's command: [`start_under`] over the host's service manager and the cell's launch.
+/// The gated start's command: [`start_under`] over the host's service manager and the cell's launch. The
+/// command observes the count of the device's bytes once, here, so that the cell's launch, which reads the
+/// owner unit's settings from the command's words, hands that unit the count [`start_under`] admitted.
 fn start_command(var: Var<'_>) -> i32 {
+    let var: Var<'_> = &instant::once(var, Reader::name(BYTES));
     let micros = |clock| crate::storage::os::clock_ticks(clock).map(|ticks| ticks / 1_000);
     let clocks = (
         clock_us(),
@@ -1046,7 +1053,10 @@ fn start_command(var: Var<'_>) -> i32 {
 /// instant's variable once ([`instant::observed`]) and routes that one value: the crash's reader takes it
 /// through [`instant::crash_words`], so a state of the write path names no crash to it, and a word neither
 /// reader takes ends the start with that reader's line and the writes record's text beside it
-/// ([`instant::beside`]). Its owner object is
+/// ([`instant::beside`]). It observes the count of the device's bytes once as well ([`instant::once`]), behind
+/// the crash's read: the cell's admission of that count against the workload and the device and the cap of
+/// the reading through the kernel's node ([`worded`]) are one value, whatever `var` gives for the name later.
+/// Its owner object is
 /// [`worded`]'s, which reads the start's words of the writes record and hands the owner's unit what `var` names.
 /// Behind the launch it exits as [`behind_launch`] does.
 pub(crate) fn start_under<U: super::super::cell::units::Units>(
@@ -1060,6 +1070,7 @@ pub(crate) fn start_under<U: super::super::cell::units::Units>(
         Ok(crash) => crash,
         Err(why) => return usage(&instant::beside(&why)),
     };
+    let var: Var<'_> = &instant::once(var, Reader::name(BYTES));
     let kind = |binder: Binder, _: Option<&str>| worded(var, Cased(binder, crash));
     commands::start_by(
         var,
