@@ -21,7 +21,8 @@
 //!   admitted; under another directory's lock it writes nothing.
 //! - KEPT-LOADS: a file that stands is kept only where a start accepts it. Ahead of the first write the key
 //!   source loads a key file that stands, for the configuration's clients and its PUT grant, and the host key
-//!   that stands verifies an assignment that stands, which names this host's instance and the volume of its
+//!   that stands verifies an assignment that stands, which names this host's instance, the zone its caller
+//!   read and the volume of its
 //!   mappings; where either refuses, the provision ends there, names the
 //!   file with the loader's own refusal and writes nothing, so a run that ends with every file written or kept
 //!   left three files a start loads.
@@ -348,7 +349,8 @@ enum Unprovisioned {
     /// KEPT-LOADS: the key source refuses the principal key file that stands, so no start loads it.
     KeptKeys(KeysError),
     /// KEPT-LOADS: the assignment that stands does not verify under the host key that stands, or verifies and
-    /// names another instance or another volume than this host's and its mappings' (`Binding`).
+    /// names another instance or another volume than this host's and its mappings' (`Binding`), or another
+    /// zone than the host's (`Az`).
     KeptAssignment(AdmissionError),
     /// The host key that stands is no private file of 32 bytes of the directory's owner.
     HostKey,
@@ -610,9 +612,12 @@ impl Provision {
                 .verified_assignment()
                 .map_err(Unprovisioned::KeptAssignment)?;
             let fields = verified.fields();
-            // An assignment of another instance or volume verifies and is one this host's start refuses.
+            // An assignment of another instance, volume or zone verifies and is one this host's start refuses.
             if &*fields.instance != instance || &*fields.volume != volume.as_str() {
                 return Err(Unprovisioned::KeptAssignment(AdmissionError::Binding));
+            }
+            if &*fields.az != signs.az {
+                return Err(Unprovisioned::KeptAssignment(AdmissionError::Az));
             }
         }
         // Every byte the writes need is made ahead of the first write, so a refusal leaves no file written.
@@ -743,8 +748,9 @@ impl LabProvision {
     /// The caller reads `instance` and `boot` in one read of the host's identity. The provision takes them as
     /// given and holds them to the instance and the boot the mappings under `lock` were written on, and to
     /// nothing else: a caller that passed the mappings' own pair would sign for a state directory carried
-    /// from another host or left by another boot. The zone is the caller's word too: admission takes the
-    /// assignment only where it names the zone the host's metadata reports.
+    /// from another host or left by another boot. The zone is the caller's word too, read from the host's
+    /// metadata: admission takes the assignment only where it names the zone that metadata reports, so an
+    /// assignment that stands for another zone is refused and never kept.
     ///
     /// # Errors
     ///

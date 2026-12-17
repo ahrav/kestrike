@@ -10,13 +10,15 @@
 //! configuration, and a state directory with mappings.
 
 use std::ffi::OsString;
-use std::io::Write;
+use std::io::{self, Write};
 use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::Ordering;
 use std::time::{Duration, Instant};
 
-use kestrike::bind::{DeviceKind, Host, Mappings, NvmeBinding, OwnerLock, WcManifest, WcModule};
+use kestrike::bind::{
+    DeviceKind, Host, Mappings, Metadata, NvmeBinding, OwnerLock, WcManifest, WcModule,
+};
 use kestrike::failover::assignment::{self, AssignmentError, AuthenticatedAssignment};
 use kestrike::failover::attachments::{ControlPlane, InstanceId, Unlisted};
 use kestrike::failover::bounds::Bounds;
@@ -385,6 +387,22 @@ fn snapshot(dirs: [&Path; 2]) -> Vec<(PathBuf, u32, Vec<u8>)> {
 /// The boot the lab host of the `init` and `reset` cases reads as its own, which its mappings name.
 const BOOT: &str = "6f2a9a1c-0000-4000-8000-000000000001";
 
+/// The zone the lab host of the `init` and `reset` cases reads from its metadata.
+const ZONE: &str = "lab-1a";
+
+/// A metadata reader that knows the zone's path alone. Its body is the zone with the line's end a service
+/// may send, and the read fails where it holds none.
+struct Reader(Option<&'static str>);
+
+impl Metadata for Reader {
+    fn get(&self, path: &str) -> io::Result<String> {
+        match (path, self.0) {
+            ("placement/availability-zone", Some(zone)) => Ok(format!("{zone}\n")),
+            _ => Err(io::ErrorKind::NotFound.into()),
+        }
+    }
+}
+
 /// The status and the text of the two streams of one invocation with `words`, on a host whose instance reads
 /// as `instance`, in the boot its mappings were written in.
 fn invoked(words: &[&str], instance: Option<&str>) -> (Option<u8>, String, String) {
@@ -393,12 +411,22 @@ fn invoked(words: &[&str], instance: Option<&str>) -> (Option<u8>, String, Strin
 
 /// As [`invoked`], on a host whose instance and boot read as `identity`.
 fn invoked_in(words: &[&str], identity: Option<(&str, &str)>) -> (Option<u8>, String, String) {
+    invoked_on(words, identity, &Reader(Some(ZONE)))
+}
+
+/// As [`invoked_in`], on a host whose metadata reads as `metadata`.
+fn invoked_on(
+    words: &[&str],
+    identity: Option<(&str, &str)>,
+    metadata: &dyn Metadata,
+) -> (Option<u8>, String, String) {
     let host = Host::system();
     let identity = || identity.map(|(instance, boot)| (instance.to_owned(), boot.to_owned()));
     let (mut out, mut err) = (Vec::new(), Vec::new());
     let mut lab = Lab {
         host: &host,
         identity: &identity,
+        metadata,
         out: &mut out,
         err: &mut err,
     };
@@ -410,7 +438,8 @@ fn invoked_in(words: &[&str], identity: Option<(&str, &str)>) -> (Option<u8>, St
 /// `init` in a temporary state directory writes the principal key file, the host key and the assignment, each
 /// closed to group and others. The key source loads the key file for the configuration's clients, and the
 /// owner lock verifies the assignment, whose qualification names this host's instance and the volume of its
-/// mappings. A second `init` keeps all three and changes no byte of either directory.
+/// mappings, and which names the zone the host's metadata reports. A second `init` keeps all three and
+/// changes no byte of either directory.
 #[test]
 fn init_writes_files_the_loaders_accept_and_a_second_init_changes_no_byte() {
     assert_eq!((DONE, FAILED, REFUSED), (0, 1, 2), "the statuses' table");
@@ -436,6 +465,7 @@ fn init_writes_files_the_loaders_accept_and_a_second_init_changes_no_byte() {
         (qualification.instance(), qualification.volume()),
         (INSTANCE, "vol-0123456789abcdef0")
     );
+    assert_eq!(&*verified.fields().az, ZONE);
     for path in [
         files.join("principals.1"),
         state.join("host.key"),
@@ -460,6 +490,54 @@ fn init_writes_files_the_loaders_accept_and_a_second_init_changes_no_byte() {
         .expect("the assignment verifies under the kept host key");
     drop(lock);
     assert_eq!(snapshot([&files, &state]), before);
+    for dir in [files, state] {
+        std::fs::remove_dir_all(dir).expect("the directory's removal");
+    }
+}
+
+/// `init` signs the assignment for the zone the host's metadata reports and publishes nothing where that zone
+/// cannot be read. A reader that fails, and one whose body is no zone's name, each end `init` with status 1
+/// ahead of the owner lock with no byte of either directory changed. A reader that names another zone than
+/// the other cases' gives an assignment of that zone. An assignment that stands for another zone than the
+/// reader names is refused, since a start's admission refuses it, and is kept as it stands.
+#[test]
+fn init_signs_for_the_zone_the_metadata_reports_and_publishes_nothing_where_it_cannot_be_read() {
+    let (files, state, config) = lab_host("zone", None);
+    let words = ["init", "--config", config.to_str().expect("a path of text")];
+    let host = Some((INSTANCE, BOOT));
+    let unread = "kestrike-owner: init: the host's zone cannot be read\n";
+    let before = snapshot([&files, &state]);
+    for reader in [Reader(None), Reader(Some("Lab 1a"))] {
+        assert_eq!(
+            invoked_on(&words, host, &reader),
+            (Some(FAILED), String::new(), unread.to_owned())
+        );
+        assert_eq!(snapshot([&files, &state]), before, "nothing is published");
+    }
+    // The refusal stands ahead of the lock: under a held lock the line is still the zone's.
+    let lock = OwnerLock::acquire(&state).expect("the owner lock");
+    assert_eq!(
+        invoked_on(&words, host, &Reader(None)),
+        (Some(FAILED), String::new(), unread.to_owned())
+    );
+    drop(lock);
+    let wrote =
+        "init: the principal key file written, the host key written, the assignment written\n";
+    assert_eq!(
+        invoked_on(&words, host, &Reader(Some("lab-1b"))),
+        (Some(DONE), wrote.to_owned(), String::new())
+    );
+    let lock = OwnerLock::acquire(&state).expect("the owner lock");
+    let verified = lock.verified_assignment().expect("the assignment verifies");
+    drop(lock);
+    assert_eq!(&*verified.fields().az, "lab-1b");
+    let before = snapshot([&files, &state]);
+    let (status, out, err) = invoked_on(&words, host, &Reader(Some(ZONE)));
+    assert_eq!((status, out.as_str()), (Some(FAILED), ""));
+    let refused =
+        "the assignment that stands is one no start of this host accepts (Az); it is kept";
+    assert!(err.contains(refused), "{err}");
+    assert_eq!(snapshot([&files, &state]), before, "the assignment stands");
     for dir in [files, state] {
         std::fs::remove_dir_all(dir).expect("the directory's removal");
     }

@@ -3,10 +3,14 @@
 //! or port.
 //!
 //! - `init --config FILE`, once a host: it loads the configuration, admits the places of the configuration
-//!   and of its key file, takes the state directory's owner lock, and writes, each only where absent, the
-//!   principal key file, the host key and the assignment the host signs for its own instance and the volume of
-//!   its mappings. A file that stands is kept only where a start accepts it: over a key file the key source
-//!   refuses, or an assignment that does not verify, `init` ends short and writes nothing. It never writes the
+//!   and of its key file, reads the host's zone from its metadata, takes the state directory's owner lock, and
+//!   writes, each only where absent, the
+//!   principal key file, the host key and the assignment the host signs for its own instance, its zone and the
+//!   volume of
+//!   its mappings. A host whose zone cannot be read is refused ahead of the lock, and nothing is written. A
+//!   file that stands is kept only where a start accepts it: over a key file the key source
+//!   refuses, or an assignment that does not verify or names another zone, `init` ends short and writes
+//!   nothing. It never writes the
 //!   configuration.
 //! - `reset --config FILE`, at the start of a cycle: it loads the configuration, admits the places of the
 //!   configuration and of its key file as `init` does, takes the owner lock, which refuses while another
@@ -30,7 +34,8 @@ use std::io::{self, Write};
 use std::path::Path;
 use std::process::ExitCode;
 
-use kestrike::bind::{Host, OwnerLock};
+use kestrike::bind::{Host, Imds, Metadata, OwnerLock};
+use kestrike::failover::identity::is_az;
 use kestrike::host::config::Config;
 use kestrike::host::lab::lab_provision;
 
@@ -45,16 +50,29 @@ pub(crate) const REFUSED: u8 = 2;
 const USAGE: &str =
     "usage: kestrike-owner init --config FILE\n       kestrike-owner reset --config FILE";
 
-/// The zone a lab host's assignment is signed for. It is a constant of the lab build and no zone a host's
-/// metadata reports, so admission refuses the assignment for its zone until the caller of `write` reads the
-/// host's zone; no word of this module runs admission.
-pub(crate) const ZONE: &str = "lab";
+/// The metadata path of the host's zone, which admission reads as well.
+const ZONE: &str = "placement/availability-zone";
+
+/// The seconds a session with the instance's metadata service lasts: one read.
+const SESSION: u32 = 60;
+
+/// The instance's metadata service, by a session opened at each read: `reset` and a refused command line
+/// open none.
+struct Service;
+
+impl Metadata for Service {
+    fn get(&self, path: &str) -> io::Result<String> {
+        Imds::connect(SESSION)?.get(path)
+    }
+}
 
 /// What a subcommand reads and writes beside its files: the host, the source of the host's instance and boot,
-/// which one read of the host's identity gives, and the two streams it prints to.
+/// which one read of the host's identity gives, the host's metadata, which names its zone, and the two
+/// streams it prints to.
 pub(crate) struct Lab<'a> {
     pub(crate) host: &'a Host,
     pub(crate) identity: &'a dyn Fn() -> Option<(String, String)>,
+    pub(crate) metadata: &'a dyn Metadata,
     pub(crate) out: &'a mut dyn Write,
     pub(crate) err: &'a mut dyn Write,
 }
@@ -68,6 +86,7 @@ pub(crate) fn invoked() -> Option<ExitCode> {
     let mut lab = Lab {
         host: &host,
         identity: &identity,
+        metadata: &Service,
         out: &mut out,
         err: &mut err,
     };
@@ -132,13 +151,20 @@ impl Lab<'_> {
         let Some((instance, boot)) = (self.identity)() else {
             return self.ended(FAILED, "init: the host's instance cannot be read");
         };
+        // The zone is read ahead of the lock, so a metadata request that waits holds no owner out. It is the
+        // zone admission reads at a start, held to the same rule of a zone's name: a host whose zone cannot
+        // be read gets no assignment, since one of another zone is one its start refuses.
+        let read = self.metadata.get(ZONE);
+        let Some(az) = read.ok().filter(|az| is_az(az.trim())) else {
+            return self.ended(FAILED, "init: the host's zone cannot be read");
+        };
         let lock = match self.locked("init", &config) {
             Ok(lock) => lock,
             Err(status) => return status,
         };
         let host = (instance.as_str(), boot.as_str());
         // The lock is released ahead of the line, so a stream that blocks holds no owner out.
-        let ended = provision.write(&lock, host, ZONE);
+        let ended = provision.write(&lock, host, az.trim());
         drop(lock);
         match ended {
             Ok(files) => self.ended(DONE, format!("init: {files}")),

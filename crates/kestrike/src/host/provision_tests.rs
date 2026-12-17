@@ -259,7 +259,8 @@ fn a_key_file_that_stands_is_kept_where_the_key_source_loads_it_and_ends_the_pro
 
 /// KEPT-LOADS: an assignment that stands and does not verify under the host key that stands ends the
 /// provision ahead of its first write, with the three files as they stood, the key file's directory unsynced
-/// and no byte changed. So does an assignment that verifies and names another volume than the mappings'.
+/// and no byte changed. So does an assignment that verifies and names another volume than the mappings', and
+/// one that names another zone than the host's.
 #[test]
 fn an_assignment_that_stands_and_does_not_verify_ends_the_provision_with_nothing_written() {
     let rig = Rig::new();
@@ -294,6 +295,16 @@ fn an_assignment_that_stands_and_does_not_verify_ends_the_provision_with_nothing
     );
     fs::write(rig.state.path("assignment"), &signed).unwrap();
     assert_eq!(provision.written(&lock, HOST, no_draw), Ok([false; 3]));
+    // The host's metadata now reports another zone than the assignment that stands was signed for: admission
+    // refuses that assignment for its zone, so it is not kept.
+    let before = rig.entries();
+    let elsewhere = Signs {
+        az: "lab-1b",
+        ..HOST
+    };
+    let zone = Unprovisioned::KeptAssignment(AdmissionError::Az);
+    assert_eq!(provision.written(&lock, elsewhere, no_draw), Err(zone));
+    assert_eq!(rig.entries(), before, "nothing is written");
     // The mappings now record another volume than the assignment that stands was signed for.
     let mut moved = sample(None);
     let bound = moved.nvme.as_mut().expect("the sample's volume");
