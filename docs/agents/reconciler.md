@@ -451,9 +451,9 @@ kestrike-reconciler: tick 4: volumes: DescribeVolumeStatus returned Unauthorized
 kestrike-reconciler: tick 4: instances: DescribeInstanceStatus failed at Exchange after 10.000312s: timed out
 ```
 
-The source is `store`, `instances` or `volumes`, the word that the same
-tick's `complete=` leaves out. The text is the first call of that source
-that failed in the tick, by its action:
+The source is `store`, `instances` or `volumes`, in the words of the status
+line's `complete=`. The text is the first call of that source that failed
+in the tick, by its action:
 
 - `returned <code>`: the service answered with an error reply, and the code
   is the reply's own, such as `UnauthorizedOperation`, `RequestLimitExceeded`
@@ -462,8 +462,9 @@ that failed in the tick, by its action:
   reply, at `Credentials` (the read of the instance role's credentials),
   `Connect` (the name lookup, the connection or the TLS handshake) or
   `Exchange` (the request or the reply), with the error kind of that stage;
-- `reply is unusable`: a reply that holds no error code and no result the
-  service can use;
+- `reply is unusable`: a reply that holds no result the service can use and
+  no error code, or a code longer than 256 characters or with a character
+  outside visible ASCII;
 - `passed the listing's page bound`: a zone listing of more pages than
   `pages`, or a page token the service repeated.
 

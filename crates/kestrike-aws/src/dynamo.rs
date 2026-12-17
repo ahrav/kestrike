@@ -394,7 +394,7 @@ fn member(reply: &Map<String, Value>, name: &str, key: &str) -> Result<Option<It
 /// A code is well formed when it holds at most `CODE_MAX` visible ASCII
 /// characters. Any other `__type` is unparsed, so a stray line break or
 /// prefix cannot turn a reply into a refusal code.
-fn well_formed(code: &str) -> bool {
+pub(crate) fn well_formed(code: &str) -> bool {
     code.len() <= CODE_MAX && code.bytes().all(|byte| byte.is_ascii_graphic())
 }
 

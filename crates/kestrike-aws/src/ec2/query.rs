@@ -14,6 +14,7 @@ use kestrike::failover::attachments::Unlisted;
 
 use crate::client::{Call, Cause, Client, Fault};
 use crate::clock::Clock;
+use crate::dynamo::well_formed;
 use crate::ec2::xml::{self, Element};
 use crate::wire::{Reply, Wire};
 
@@ -78,7 +79,8 @@ pub(crate) fn exchange<W: Wire, C: Clock>(
 
 /// Sends `action` with `params` as one request and returns the root of its
 /// reply's document, or the cause of its failure: the call's fault, the
-/// code of an error reply, or `Cause::Reply` for every other reply.
+/// code of an error reply where `dynamo::well_formed` accepts that code, or
+/// `Cause::Reply` for every other reply.
 pub(crate) fn page<W: Wire, C: Clock>(
     client: &mut Client<W, C>,
     action: &'static str,
@@ -86,8 +88,11 @@ pub(crate) fn page<W: Wire, C: Clock>(
     deadline: Instant,
 ) -> Result<Element, Cause> {
     let reply = send(client, action, params, deadline).map_err(Cause::Call)?;
-    document(&reply, action)
-        .ok_or_else(|| error_code(&reply.body).map_or(Cause::Reply, Cause::Code))
+    document(&reply, action).ok_or_else(|| {
+        error_code(&reply.body)
+            .filter(|code| well_formed(code))
+            .map_or(Cause::Reply, Cause::Code)
+    })
 }
 
 /// The root of `reply`'s document when `reply` is an HTTP 200 whose body

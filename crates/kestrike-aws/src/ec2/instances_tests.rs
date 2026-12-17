@@ -748,15 +748,19 @@ fn the_pages_of_one_read_share_one_refresh_attempt() {
 }
 
 /// A failed read leaves its cause for `Instances::failed`: the code of an error reply at any status, `Cause::Reply`
-/// for a reply that holds no listing and no code, the lost call's stage and kind, and `Cause::Pages` for a page set
-/// past the bound. A read that lists the zone clears it.
+/// for a reply that holds no listing and no code or a code with a line break or of 257 characters, the lost call's
+/// stage and kind, and `Cause::Pages` for a page set past the bound. A read that lists the zone clears it.
 #[test]
 fn an_instance_listing_keeps_the_cause_of_its_latest_failed_read_until_a_read_lists() {
     let action = "DescribeInstanceStatus";
+    let denied = fixture("unauthorized-operation.xml");
+    let recoded = |code: &str| Answer::Reply(403, denied.replace("UnauthorizedOperation", code));
     let mut script = vec![
-        Answer::Reply(403, fixture("unauthorized-operation.xml")),
+        Answer::Reply(403, denied.clone()),
         Answer::Reply(503, fixture("request-limit-exceeded.xml")),
         Answer::Reply(500, "<html>500</html>".to_owned()),
+        recoded("Unauthorized\nOperation"),
+        recoded(&"A".repeat(257)),
         Answer::Lost(LostAt::Connect, std::io::ErrorKind::ConnectionRefused),
     ];
     script.extend(pages());
@@ -779,10 +783,12 @@ fn an_instance_listing_keeps_the_cause_of_its_latest_failed_read_until_a_read_li
     };
     assert_eq!(failed(), code("UnauthorizedOperation"));
     assert_eq!(failed(), code("RequestLimitExceeded"));
-    assert_eq!(
-        failed(),
-        (format!("{action} reply is unusable"), Cause::Reply)
-    );
+    for _ in 0..3 {
+        assert_eq!(
+            failed(),
+            (format!("{action} reply is unusable"), Cause::Reply)
+        );
+    }
     let (text, cause) = failed();
     let Cause::Call(fault) = cause else {
         panic!("{cause:?}");
