@@ -1,5 +1,6 @@
 //! The rows and cases of [`Reader::expected_panic`]. Each row's source is the root of a crate
-//! `k`, and its answer is what the attributes of the `fn t` the reader selects there say. The
+//! `k`, and its answer is what the attributes of the `fn t` the reader selects there say; the
+//! row of two definitions of one name selects none, and its answer is no text for that. The
 //! cases of the scope, the crate and the module that hold the item plant crates and roots of
 //! their own, and the last two cases hold the premise of the read on a carriage return in this
 //! checkout's own sources.
@@ -53,6 +54,11 @@ fn the_expected_text_is_read_from_the_attributes_of_the_selected_fn() {
     let respelled = place("a", "a text") + &place("not(a)", "a\\u{20}text");
     let differing = place("a", "a text") + &place("not(a)", "another text");
     let one_bare = place("a", "a text") + "#[cfg(\n    not(a)\n)]\n#[test]\nfn t() {}\n";
+    let bare_first =
+        "#[cfg(\n    a\n)]\n#[test]\nfn t() {}\n".to_owned() + &place("not(a)", "a text");
+    let twice = "#[should_panic(\n    expected = \"a text\"\n)]\n";
+    let unread_last =
+        place("a", "a text") + "#[cfg(not(a))]\n" + twice + twice + "#[test]\nfn t() {}\n";
     let third_differs = agreeing.clone() + &place("b", "another text");
     let rows = [
         (
@@ -100,6 +106,16 @@ fn the_expected_text_is_read_from_the_attributes_of_the_selected_fn() {
         (
             "two places, one of which names a text and one none",
             one_bare.as_str(),
+            Unreadable,
+        ),
+        (
+            "two places, the first of which names no text and the second a text",
+            bare_first.as_str(),
+            Unreadable,
+        ),
+        (
+            "two places, the first of which names a text and the second is unreadable",
+            unread_last.as_str(),
             Unreadable,
         ),
         (
@@ -463,6 +479,11 @@ fn the_expected_text_is_read_from_the_attributes_of_the_selected_fn() {
             Unreadable,
         ),
         (
+            "in an inner attribute of a body behind a reference with no lifetime to the never type",
+            "#[test]\nfn t() -> &! {\n    #![should_panic]\n}\n",
+            Unreadable,
+        ),
+        (
             "in an inner attribute of a body behind a reference to the never type",
             "#[test]\nfn t() -> &'static ! {\n    #![should_panic]\n}\n",
             Unreadable,
@@ -519,6 +540,16 @@ fn the_expected_text_is_read_from_the_attributes_of_the_selected_fn() {
         (
             "above a sign and a list that a literal parts, which make no attribute",
             "#[should_panic(expected = \"a text\")]\n# \"cut\" [marker]\n#[test]\nfn t() {}\n",
+            NoText,
+        ),
+        (
+            "a comment between the sign and the list of the attribute, which is passed over",
+            "# /* a note */ [should_panic(expected = \"a text\")]\n#[test]\nfn t() {}\n",
+            text("a text"),
+        ),
+        (
+            "above a literal that opens the line of the function's header, which ends the run",
+            "#[should_panic(expected = \"a text\")]\n#[test]\n\"cut\" fn t() {}\n",
             NoText,
         ),
     ];

@@ -140,9 +140,9 @@ pub(super) fn expected_panic(source: &str, code: &str, item: Range<usize>) -> Ex
 /// behind no macro's name. A `{` inside one of those groups, as the block of an array's length
 /// or of a const argument, and the input of a macro call are passed over with what they hold.
 /// The item's span ends with the first block of all, so the body can open behind its end. `None`
-/// where a `;` outside those groups ends a declaration with no body, where a `)`, a `]` or a
-/// `}` that the header did not open closes what holds the declaration, as the input of a macro
-/// call, and where the text ends first.
+/// where a `;` outside every `(..)` and `[..]` ends a declaration with no body, where a `)`, a
+/// `]` or a `}` that the header did not open closes what holds the declaration, as the input of
+/// a macro call, and where the text ends first.
 fn body_open(code: &str, from: usize) -> Option<usize> {
     let bytes = code.as_bytes();
     let (mut groups, mut angles) = (0_usize, 0_usize);
@@ -171,8 +171,8 @@ fn body_open(code: &str, from: usize) -> Option<usize> {
 
 /// Whether `head` ends in the name and the `!` of a macro call, whose input follows. The name
 /// is an identifier, plain or raw. The `!` of the never type follows none: it stands behind an
-/// arrow, behind a lifetime, plain or raw, or behind the `const` or `mut` of a pointer or a
-/// reference.
+/// arrow, behind the `&` of a reference, behind a lifetime, plain or raw, or behind the `const`
+/// or `mut` of a pointer or a reference.
 fn macro_call(head: &str) -> bool {
     let Some(path) = head.trim_end_matches(is_white).strip_suffix('!') else {
         return false;
