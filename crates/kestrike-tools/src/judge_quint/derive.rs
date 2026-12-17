@@ -312,7 +312,7 @@ fn second_turn(
         let saved = reads.digest(below).filter(|_| name != "pins.txt");
         let digest = match saved {
             Some(digest) => digest.to_owned(),
-            None if !regular(&evidence.join(below))? => continue,
+            None if !regular_below(evidence, below)? => continue,
             None if name == "pins.txt" => {
                 let read = read_below(evidence, below)?;
                 let digest = read.digest().to_owned();
@@ -328,7 +328,7 @@ fn second_turn(
     let listing = bound.listing()?;
     for record in RECORDS {
         let below = Path::new(record);
-        if regular(&top.join(below))? {
+        if regular_below(top, below)? {
             let digest = read_below(top, below)?.digest().to_owned();
             taken
                 .inputs
@@ -360,13 +360,13 @@ fn second_turn(
                     .inputs
                     .insert(name.clone(), Value::String(Text::from(digest)));
             }
-            Err(error) if regular(&top.join(path))? => return Err(rebuilt(error)),
+            Err(error) if regular_below(top, &path)? => return Err(rebuilt(error)),
             Err(_) => {}
         }
     }
     for path in judge_files() {
         let name = Text::from_os(path.as_os_str());
-        if !listing.holds(&name) && regular(&top.join(&path))? {
+        if !listing.holds(&name) && regular_below(top, &path)? {
             let digest = read_below(top, &path)?.digest().to_owned();
             taken.inputs.insert(name, Value::String(Text::from(digest)));
         }
