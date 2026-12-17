@@ -228,8 +228,8 @@ thread_local! {
 /// The planned request a tenure under [`HANDOFF`] receives.
 #[derive(Clone, Copy, Debug)]
 struct Handoff {
-    /// The acknowledged mutations after which the request is delivered; at zero it arrives at the tenure's first
-    /// read of its record, ahead of its open.
+    /// The acknowledged mutations after which the request is delivered; at zero it arrives in the tenure's first
+    /// serving turn, whatever its open has reached.
     at: usize,
     /// The serving rounds after which the request is delivered whatever the tenure acknowledged.
     by: u64,
@@ -1118,14 +1118,19 @@ fn tenure(
                         let before = floors.get().1;
                         floors.set((done, if own.certified == durable { done } else { before }));
                     }
-                    // A request due at no mutation arrives at the tenure's first read, ahead of its open.
+                    // A request due at no mutation arrives in the tenure's first serving turn, sealed for the
+                    // store's record, whatever the open has reached.
+                    let sealed_for = match handoff {
+                        Some(Handoff { at: 0, .. }) => Some(stored_record(&store)),
+                        _ => duties.read.as_ref().map(|read| *read.value()),
+                    };
                     if let Some(handoff) = handoff
                         && delivered.is_none()
                         && (handoff.at == 0 || duties.open == Open::Opened)
                         && !ended.get()
                         && (mutations >= handoff.at
                             || span.get().1 >= span.get().0.saturating_add(handoff.by))
-                        && let Some(record) = duties.read.as_ref().map(|read| *read.value())
+                        && let Some(record) = sealed_for
                     {
                         use crate::failover::planned::Kind;
                         let kind = match (handoff.restart, record.standby) {

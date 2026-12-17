@@ -855,7 +855,7 @@ fn a_handoff_back_from_the_target_holds_under_cuts_stops_and_covered_invalidates
         cover: true,
         ..PLAIN
     };
-    // `early` arrives by the twelfth serving round, and `first` at the tenure's first read of its record.
+    // `early` arrives by the twelfth serving round, and `first` in the tenure's first serving turn.
     let early = Handoff { by: 12, ..TRANSFER };
     let first = Handoff { at: 0, ..TRANSFER };
     for (depth, shape, request) in [
