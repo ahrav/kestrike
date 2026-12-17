@@ -732,6 +732,55 @@ fn the_watch_lasts_to_the_windows_end_behind_its_last_slot() {
     assert_eq!(trial.word(), Word::Counted);
 }
 
+/// The issuer's trial on a window and an interval of four milliseconds, so the last slot, slot 1, is planned at
+/// the window's end. The doubles deliver the issuer's first Report, its Register and its preempt, and keep the
+/// confirming Report until `behind` nanoseconds behind the fence's end, where the first scan's wake then stands.
+fn woken(behind: u64) -> Issued {
+    issued_after((4 * MS, 4 * MS), |rig| {
+        rig.registry.borrow_mut().budget = Some(3);
+        let (registry, mut kept) = (Rc::clone(&rig.registry), None);
+        *rig.pace.script.borrow_mut() = Box::new(move |now| {
+            let mut registry = registry.borrow_mut();
+            // The first turn behind the fence's end is one millisecond behind it.
+            if registry.budget == Some(0) && now + MS >= *kept.get_or_insert(now) + behind {
+                registry.budget = None;
+            }
+        });
+    })
+}
+
+/// A scan is admitted by its slot and not by the window's end. A first wake six milliseconds behind the fence's
+/// end stands inside the last slot's span, two milliseconds behind the window's end: it scans, is credited to
+/// the last slot with slot 0 missed, and its row holds its own start and end. A first wake ten milliseconds
+/// behind the fence's end stands past that span: it scans nothing, both slots are missed, and a window with no
+/// scan reads `failure`.
+#[test]
+fn a_wake_inside_the_last_slots_span_scans_on_it_and_a_wake_past_it_scans_nothing() {
+    let inside = woken(6 * MS);
+    let trial = &inside.trial;
+    let (fence, scans) = (trial.fence.as_ref().unwrap(), trial.scans.as_ref().unwrap());
+    let spans = scans.scans.iter();
+    let spans: Vec<_> = spans
+        .map(|scan| (scan.slot, scan.start - fence.end, scan.end - fence.end))
+        .collect();
+    assert_eq!(spans, [(Some(1), 6 * MS, 8 * MS)]);
+    assert_eq!((&scans.missed, &scans.failure), (&vec![0], &None));
+    assert_eq!((trial.word(), inside.clean), (Word::Counted, true));
+    let row = &inside.record[1]["scans"]["rows"][0];
+    let times = (fence.end + 6 * MS, fence.end + 8 * MS);
+    assert_eq!(
+        (&row[0], &row[1], &row[2]),
+        (&json!(1), &json!(times.0), &json!(times.1))
+    );
+
+    let past = woken(10 * MS);
+    let scans = past.trial.scans.as_ref().unwrap();
+    let none = Some("the window passed ahead of the first scan");
+    assert_eq!((scans.scans.len(), scans.failure.as_deref()), (0, none));
+    assert_eq!((&scans.missed, scans.last.is_none()), (&vec![0, 1], true));
+    assert_eq!((past.trial.word(), past.clean), (Word::Failure, false));
+}
+
 /// The holder's take of trial 0 and the issuer's counted trial 0 over it: the rig, both sides, the holder's
 /// table, the issuer's double and the trial, its line written.
 fn counted(rig: &Rig, [holder, issuer]: [Reserving; 2]) -> Counted<'_> {

@@ -262,6 +262,14 @@ impl Scans {
     /// where the interval does not divide the window, and the window's last image is then saved as a file of its
     /// own.
     ///
+    /// A scan is admitted by its slot: one that wakes on a slot up to the last is taken, and a slot has passed
+    /// when the next slot's time has come. The last slot is planned at the window's end wherever the interval
+    /// divides the window, so its scan starts at or behind the window's end by construction, at most one
+    /// interval behind it, and a wake later than that scans nothing. Each scan's row carries its own start and
+    /// end. A scan submits its reads behind its own start, so it reads every block as it stands then: a block
+    /// that landed inside the window is still seen by a scan that starts behind the window's end, and a late
+    /// last scan can turn a pass into a landing and never a landing into a pass.
+    ///
     /// # Safety
     ///
     /// As for [`scan`](Self::scan), with a returned `halted` as the failed read.
