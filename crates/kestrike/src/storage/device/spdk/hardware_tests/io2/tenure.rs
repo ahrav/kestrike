@@ -429,7 +429,7 @@ impl<C: FnMut() -> Option<u64>> Arm<'_, C> {
         self.left.samples.end(end_us)
     }
 
-    /// Runs the two capture spans and the pass's end, and keeps what the pass left whether or not a span was cut. A cut can end a span's loop at the clock's first reading behind the pass's last step, with no later step to hand that reading to the pass, so it is handed over here: where that step encoded the cut, the encode's time is stated from the two readings that were taken.
+    /// Runs the two capture spans and the pass's end, and keeps what the pass left whether or not a span was cut. A cut can end a span's loop at the clock's first reading behind the pass's last step, with no later step to hand that reading to the pass, so it is handed over here: where that step encoded the cut, the encode's time is stated from the two readings that were taken. A cut inside the spans, the one at the clock's reading behind the pass's start among them, leaves a pass that started short of its end: that pass is ended ahead of the cut's handing on ([`cut_off`](Self::cut_off)), so the tenure's stop finds no pass in flight.
     fn passed<'s, 'a, R: CellRig<'a>>(
         &mut self,
         rig: &mut R,
@@ -439,6 +439,9 @@ impl<C: FnMut() -> Option<u64>> Arm<'_, C> {
         let layout = plan.shape.admitted().map_err(Cut::new)?;
         let pass = RefCell::new(Pass::new(tenure.volume(), layout, outlast_us(plan)?)?);
         let ended = self.spans(rig, tenure, &pass);
+        if ended.is_err() {
+            self.cut_off(rig, tenure, &pass);
+        }
         let mut pass = pass.into_inner();
         if let Some(behind_us) = self.behind_us.take() {
             pass.polled(behind_us);
@@ -448,6 +451,35 @@ impl<C: FnMut() -> Option<u64>> Arm<'_, C> {
         left.encode_us = pass.encode_us();
         left.cut = pass.ended_early().cloned();
         ended
+    }
+
+    /// Ends the pass behind a cut inside the spans, through the pass's own end: the pass is cut ([`Pass::cut_off`]) and the owner's loop is stepped over the paced rig until the pass has ended. No step reads the tenure's clock: the paced rig hands the pass the clock's last reading. A pass with no unit command in the device ends at the first step where the capture mutex is free, and one with a command outstanding waits that command out first. The steps are bounded by the rig's patience, the cell's own bound of a wait on its device, and by nothing of the run's clock: a pass that has not ended inside it is left to the tenure's stop, started, as a pass that no step could end. A pass that never started, or that ended, takes no step.
+    fn cut_off<'s, 'a, R: CellRig<'a>>(
+        &mut self,
+        rig: &mut R,
+        tenure: &mut Tenure<'s, 'a, R::Disk>,
+        pass: &RefCell<Pass<'s>>,
+    ) {
+        if !pass.borrow_mut().cut_off() {
+            return;
+        }
+        let (plan, read_us, behind_us) = (self.plan, self.read_us, self.behind_us);
+        let mut paced = Paced {
+            rig,
+            pass,
+            read_us,
+            behind_us,
+        };
+        let seed = self.tape.header().seed;
+        let Some(mut ops) = Local::new(&mut paced, tenure, seed, &plan.shape.classes) else {
+            return;
+        };
+        let (began, mut steps, mut ended) = (std::time::Instant::now(), 0, Vec::new());
+        while !pass.borrow().ended() && R::PATIENCE.allows(steps, began.elapsed()) {
+            ops.step(&mut ended);
+            ended.clear();
+            steps += 1;
+        }
     }
 
     fn spans<'s, 'a, R: CellRig<'a>>(
@@ -466,7 +498,7 @@ impl<C: FnMut() -> Option<u64>> Arm<'_, C> {
         steady.extend(prefix.iter().filter(hits).copied());
         let begin_us = self.now()?;
         self.left.samples.begin("steady", begin_us, None)?;
-        // The pass is in flight from its start, which lies behind the span's opening reading: the pass reads the clock once more, directly behind the storage's start, and the span counts from that reading, with the time up to it credited to no word.
+        // The pass is in flight from its start, which lies behind the span's opening reading: the pass reads the clock once more, directly behind the storage's start, and the span counts from that reading, with the time up to it credited to no word. A cut at that reading leaves the pass started, and `passed` ends it.
         pass.borrow_mut().start(begin_us, || self.now())?;
         let replay = Mode::Open {
             begin_us,

@@ -23,7 +23,7 @@ use super::tenure::{
 };
 use crate::storage::owner_fixture::TestPlatform;
 use crate::storage::warm_cycle::{Captured as Checkpointed, Patience, Rig, RigVolume};
-use crate::storage::{BufferArena, ReadEvent, ServingAuthority, Storage};
+use crate::storage::{BufferArena, CaptureError, ReadEvent, ServingAuthority, Storage};
 
 pub(super) const TAPE: &str =
     include_str!("../../../../../../../kestrike-tools/tests/measure/tape.jsonl");
@@ -838,6 +838,55 @@ fn a_tenure_cut_at_the_reading_behind_the_encoding_poll_states_the_encode_s_time
     let cut = ran.cut.as_ref().map(|cut| cut.what.as_str());
     assert_eq!((cut, ran.spans.len()), (Some("limit"), 0));
     assert_eq!((ran.units > 0, ran.encode_us), (true, Some(STEP_US)));
+}
+
+thread_local! {
+    /// What the storage's capture slot read in the one step a case's hook ran in: `Ok` under a pass in flight and the slot's refusal otherwise. `None` where the hook ran in no step.
+    static SLOT: Cell<Option<Result<(), CaptureError>>> = const { Cell::new(None) };
+}
+
+/// A cut at the clock's reading behind the storage's start of the pass leaves no pass in flight for the tenure's stop. The clock gives no reading there, so the pass's start returns the cut with the pass started, and the tenure ends that pass ahead of the cut's handing on: the rig's first step behind the cut, which stands ahead of the stop and its teardown of the driver, reads the storage's capture slot idle. The clock is asked for no reading behind the cut. The tenure is cut with `clock` and stopped, and leaves no span and no unit.
+#[test]
+fn a_cut_at_the_clock_s_reading_behind_the_pass_s_start_ends_the_pass_ahead_of_the_stop() {
+    let (plan, tape) = (plan(), Tape::parse(TAPE).unwrap());
+    let opened_us = phases(played(&plan, &Dir::new()).0.samples.text())[1].begin_us;
+    let read: fn(&Storage<TestPlatform>) = |storage| {
+        let capture = storage.pool().capture_membership_lock().unwrap();
+        SLOT.set(Some(capture.submission_allowed()));
+    };
+    let (dir, now, cut_at) = (Dir::new(), Cell::new(FIRST_US), Cell::new(0));
+    let arena = plan.shape.arena(TestPlatform::heap(4096));
+    let mut rig = Hooked {
+        sim: Sim::shaped(&arena, &plan.shape),
+        now: &now,
+        at_us: opened_us + STEP_US,
+        hook: Some(read),
+        close_us: None,
+    };
+    // The reading directly behind the one the steady span opens with is the one behind the pass's start: the clock gives none there and none behind it, and counts how often it is asked.
+    let ran = captured(&mut rig, dir.path(), &plan, &tape, || {
+        if now.get() >= opened_us {
+            cut_at.set(cut_at.get() + 1);
+            now.set(opened_us + STEP_US);
+            return None;
+        }
+        now.set(now.get() + STEP_US);
+        Some(now.get())
+    });
+    let cut = ran.cut.as_ref().map(|cut| cut.what.as_str());
+    assert_eq!((cut, cut_at.get()), (Some("clock"), 1), "one cut reading");
+    assert_eq!(
+        SLOT.get(),
+        Some(Err(CaptureError::Idle)),
+        "the capture slot at the rig's first step behind the cut"
+    );
+    assert_eq!((ran.spans.len(), ran.units, ran.intact), (0, 0, false));
+    assert_eq!(rig.sim.stops, 2, "the tenure is stopped");
+    let steady = &phases(ran.samples.text())[1];
+    assert_eq!(
+        (steady.word.as_str(), steady.begin_us),
+        ("steady", opened_us)
+    );
 }
 
 /// An open that the rig refuses cuts the tenure with the open's refusal and keeps the open's record. A stop that fails behind a cut span is named behind that cut, and a stop that fails behind spans that ran whole is the tenure's cut, over an intact pass and a whole samples file.
