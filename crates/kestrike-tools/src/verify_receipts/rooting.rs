@@ -3,6 +3,7 @@
 //! its name, or the file Cargo infers for it. A declaration the readers take no root from is
 //! a refusal with its reason, and no file is guessed for it.
 
+use std::fs;
 use std::path::Path;
 
 use toml::Spanned;
@@ -11,7 +12,7 @@ use toml::de::{DeTable, DeValue};
 use super::fault::Fault;
 use super::shared::spelled;
 use super::witnesses::{component, manifest_text};
-use crate::ownership;
+use crate::ownership::{self, PathError};
 use crate::research_artifacts::on_stack;
 use crate::text::text;
 
@@ -29,7 +30,7 @@ pub(super) enum Rooting {
     Source(String),
     /// `tests/<target>.rs`: a `[[test]]` table of the target's name names that file, or Cargo
     /// infers it, for a table with no path or with automatic discovery on, where that file
-    /// stands and `tests/<target>/main.rs` does not.
+    /// is a regular file and discovery resolves the target to that path alone.
     Tests,
     /// The target's root is the file held here, which no reader follows: the path its table
     /// writes, or `tests/<target>/main.rs` where Cargo infers that file.
@@ -290,6 +291,88 @@ pub(super) fn names_library(krate: &str, target: &str) -> bool {
     target == krate.replace('-', "_")
 }
 
+/// `Entry` classifies the final path component itself, including symbolic links.
+enum Entry {
+    Absent,
+    File,
+    Directory,
+    Link,
+    Other,
+}
+
+impl Entry {
+    fn at(path: &Path) -> Result<Self, PathError> {
+        let kind = match fs::symlink_metadata(path) {
+            Ok(found) => found.file_type(),
+            Err(error) if ownership::ignored(&error) => return Ok(Self::Absent),
+            Err(error) => return Err(PathError::new(path, error)),
+        };
+        Ok(if kind.is_file() {
+            Self::File
+        } else if kind.is_dir() {
+            Self::Directory
+        } else if kind.is_symlink() {
+            Self::Link
+        } else {
+            Self::Other
+        })
+    }
+
+    /// `shown` supplies the entry description in a [`Rooting::Unread`] diagnostic.
+    fn shown(&self) -> &'static str {
+        match self {
+            Self::Link => "a symbolic link",
+            Self::Directory => "a directory",
+            Self::Absent | Self::File | Self::Other => "no regular file",
+        }
+    }
+}
+
+/// `inferred` returns the root that test discovery gives the name `target` in `package`,
+/// reading each entry's own type by [`Entry::at`]. The candidates are the regular file
+/// `tests/<target>.rs` and a regular `main.rs` in the directory `tests/<target>`. A name that
+/// starts with `.` yields [`Rooting::Unbuilt`]. Discovery checks `tests/<target>/main.rs`
+/// only when `tests/<target>` is a directory. A `tests/<target>.rs` or a `main.rs` that is a
+/// symbolic link, a directory or a special file yields [`Rooting::Unread`] with its path.
+///
+/// # Errors
+///
+/// `inferred` propagates a `PathError` for a failed `symlink_metadata` call on
+/// `tests/<target>`, `tests/<target>.rs`, or `tests/<target>/main.rs` when
+/// `ownership::ignored` returns `false`.
+fn inferred(package: &Path, target: &str) -> Result<Rooting, PathError> {
+    if target.starts_with('.') {
+        return Ok(Rooting::Unbuilt);
+    }
+    let tests = package.join("tests");
+    let unread = |path: String, entry: &Entry| {
+        let shown = entry.shown();
+        Rooting::Unread(format!("leaves {target} to {path}, which is {shown}"))
+    };
+    let flat = match Entry::at(&tests.join(format!("{target}.rs")))? {
+        Entry::Absent => false,
+        Entry::File => true,
+        entry => return Ok(unread(format!("tests/{target}.rs"), &entry)),
+    };
+    let directory = tests.join(target);
+    let nested = match Entry::at(&directory)? {
+        Entry::Directory => match Entry::at(&directory.join("main.rs"))? {
+            Entry::Absent => false,
+            Entry::File => true,
+            entry => return Ok(unread(format!("tests/{target}/main.rs"), &entry)),
+        },
+        Entry::Absent | Entry::File | Entry::Link | Entry::Other => false,
+    };
+    Ok(match (flat, nested) {
+        (true, false) => Rooting::Tests,
+        (false, true) => Rooting::Elsewhere(format!("tests/{target}/main.rs")),
+        (true, true) => Rooting::Unread(format!(
+            "leaves {target} to tests/{target}.rs and tests/{target}/main.rs, which both stand"
+        )),
+        (false, false) => Rooting::Unbuilt,
+    })
+}
+
 fn library(declared: &Declared, target: &str) -> Rooting {
     let Some(library) = &declared.library else {
         let clause = "turns the discovery of its library off and holds no [lib] table";
@@ -334,7 +417,7 @@ fn library(declared: &Declared, target: &str) -> Rooting {
 /// # Errors
 ///
 /// `rooting` returns the manifest's read faults and the fault of the status lookup of
-/// `tests/<target>.rs` or `tests/<target>/main.rs`; a `ValueError` fault that names the
+/// `tests/<target>.rs`, `tests/<target>` or `tests/<target>/main.rs`; a `ValueError` fault that names the
 /// manifest and the line where it holds a carriage return with no line feed behind it, which
 /// ends no line of TOML, while a line that ends in a carriage return and a line feed is read;
 /// a `ValueError` fault that names the
@@ -356,19 +439,7 @@ pub(super) fn rooting(top: &Path, krate: &str, target: &str) -> Result<Rooting, 
     if names_library(krate, target) {
         return Ok(library(&declared, target));
     }
-    let inferred = || -> Result<Rooting, Fault> {
-        let tests = package.join("tests");
-        let flat = ownership::is_file(&tests.join(format!("{target}.rs")))?;
-        let nested = ownership::is_file(&tests.join(target).join("main.rs"))?;
-        Ok(match (flat, nested) {
-            (true, false) => Rooting::Tests,
-            (false, true) => Rooting::Elsewhere(format!("tests/{target}/main.rs")),
-            (true, true) => Rooting::Unread(format!(
-                "leaves {target} to tests/{target}.rs and tests/{target}/main.rs, which both stand"
-            )),
-            (false, false) => Rooting::Unbuilt,
-        })
-    };
+    let inferred = || inferred(&package, target);
     // Cargo discovers no target at a file that a `[[test]]` table of another name roots.
     let discovered = |found: Rooting| {
         let flat = format!("{target}.rs");

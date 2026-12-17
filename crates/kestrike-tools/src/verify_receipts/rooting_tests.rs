@@ -1,5 +1,7 @@
 //! A matching `[[test]]` table takes precedence over `package.autotests`.
 
+use std::fs;
+use std::os::unix::fs::symlink;
 use std::path::Path;
 
 use super::{COMPARED, Named, Rooting, components, names_library, rooting};
@@ -23,6 +25,17 @@ fn planted(top: &Path, manifest: &str, files: &[&str]) -> Result<Rooting, Fault>
 fn rooted(manifest: &str, files: &[&str]) -> Result<Rooting, Fault> {
     let scratch = Scratch::new("rooting");
     planted(&scratch.0, manifest, files)
+}
+
+fn linked(manifest: &str, files: &[&str], links: &[(&str, &str)]) -> Result<Rooting, Fault> {
+    let scratch = Scratch::new("rooting-entries");
+    let top = &scratch.0;
+    for (name, to) in links {
+        let path = top.join("crates/far").join(name);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        symlink(to, path).unwrap();
+    }
+    planted(top, manifest, files)
 }
 
 fn table(kind: &str, path: &str) -> String {
@@ -329,6 +342,69 @@ fn a_file_that_a_test_table_of_another_name_roots_gives_no_discovered_target() {
         found.refusal("far", "probe", "a cited test").as_deref(),
         Some(words)
     );
+}
+
+#[test]
+fn discovery_takes_a_regular_flat_file_or_a_regular_main_of_a_real_directory() {
+    let pathless = format!("{CLOSED}\n[[test]]\nname = \"probe\"\n");
+    let explicit = format!("{CLOSED}{}", table("test", "\"tests/probe.rs\""));
+    let held: &[&str] = &["tests/probe.rs", "held/main.rs"];
+    let away: &[&str] = &["held/main.rs", "held/probe.rs"];
+    let directory = [("tests/probe", "../held")];
+    let flat = [("tests/probe.rs", "../held/probe.rs")];
+    let main = [("tests/probe/main.rs", "../../held/main.rs")];
+    let both: &[&str] = &["tests/probe.rs", "tests/probe/main.rs"];
+    let twice = unread("leaves probe to tests/probe.rs and tests/probe/main.rs, which both stand");
+    let link = |path: &str| unread(&format!("leaves probe to {path}, which is a symbolic link"));
+    let rows = [
+        (OPEN, held, &directory[..], Rooting::Tests),
+        (pathless.as_str(), held, &directory[..], Rooting::Tests),
+        (OPEN, away, &directory[..], Rooting::Unbuilt),
+        (OPEN, FLAT, &[][..], Rooting::Tests),
+        (OPEN, both, &[][..], twice),
+        (OPEN, away, &flat[..], link("tests/probe.rs")),
+        (pathless.as_str(), away, &flat[..], link("tests/probe.rs")),
+        (explicit.as_str(), away, &flat[..], Rooting::Tests),
+        (OPEN, away, &main[..], link("tests/probe/main.rs")),
+        (
+            OPEN,
+            &["tests/probe.rs/main.rs"][..],
+            &[][..],
+            unread("leaves probe to tests/probe.rs, which is a directory"),
+        ),
+        (
+            OPEN,
+            &["tests/probe/main.rs/mod.rs"][..],
+            &[][..],
+            unread("leaves probe to tests/probe/main.rs, which is a directory"),
+        ),
+        (
+            OPEN,
+            &["tests/probe.rs", "tests/probe/mod.rs"][..],
+            &[][..],
+            Rooting::Tests,
+        ),
+    ];
+    for (manifest, files, links, expected) in rows {
+        let found = linked(manifest, files, links);
+        assert_eq!(found, Ok(expected), "{manifest} {files:?} {links:?}");
+    }
+}
+
+#[test]
+fn a_name_that_starts_with_a_dot_is_no_discovered_target() {
+    let hidden = |files: &[&str]| {
+        let scratch = Scratch::new("rooting-hidden");
+        written(&scratch.0, &[("crates/far/Cargo.toml", OPEN.as_bytes())]);
+        for file in files {
+            let name = format!("crates/far/{file}");
+            written(&scratch.0, &[(name.as_str(), b"#[test]\nfn runs() {}\n")]);
+        }
+        rooting(&scratch.0, "far", ".probe")
+    };
+    assert_eq!(hidden(&["tests/.probe.rs"]), Ok(Rooting::Unbuilt));
+    assert_eq!(hidden(&["tests/.probe/main.rs"]), Ok(Rooting::Unbuilt));
+    assert_eq!(rooted(OPEN, FLAT), Ok(Rooting::Tests));
 }
 
 /// `rooting` returns [`Rooting::Unread`] for automatic discovery beside a `[[test]]` table of
