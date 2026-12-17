@@ -1,13 +1,49 @@
 # The objectives table of `ebs-hit-path`
 
+The row's metric is `busy_ns_per_hit`, where lower is better, and `hit_throughput`
+stands as a fourth guardrail, as `policy.md` states. The first table below gives each
+item that reads a figure of the row's metric or of a survey's runs, with the value that
+stands and the third survey's figure for it (`noise-busy.md`). The second table is the
+first survey's proposal, made for the head lead's ruling while the row's metric was
+`hit_throughput`, and it stays as the record of that proposal. `noise-cpu.md` holds the
+second survey, which read `cpu_ns_per_hit` and showed it to be the saturation interval
+divided by the hits.
+
+## The row under `busy_ns_per_hit`
+
+Session times in this table are by the third survey's times: two cold builds of 1,350
+seconds, the longer of its two, one correctness run and `4 · blocks + 2` runs of 74.34
+seconds, without the waits for a quiet host. The values `policy.md` marks provisional
+stand until the enrollment's calibration reads the paired-block noise and the
+sensitivity to `min_effect` at its own commit.
+
+| Item | Stands at | The third survey's figure |
+|---|---|---|
+| Metric and direction | `busy_ns_per_hit`, lower is better | Twenty runs read it at 59,523.6 nanoseconds at the mean run, with an `sd` of 0.000892. Its log moves with the log of the hits at a correlation of -0.805, and `busy_ns` rises 0.583 percent for each percent more hits, the limit `policy.md` states. |
+| What one run measures | The run the second table states | A run takes 74.34 seconds of wall time at the median, and its saturation holds 915,541 to 922,788 verified hits and no other get row. |
+| `min_effect` | 0.005, provisional | It is 297.6 nanoseconds a hit at the mean run. `m` is 0.005013 and `70 · (s / m)²` is 2.21, so `c` is 12. It stays 12 until `s` is 2.33 times the survey's, and passes 240 at 10.41 times. |
+| `design_effect` | 0.0075, provisional | It is 446.4 nanoseconds a hit at the mean run, 1.5 times `min_effect` and under twice it, as the unit stage requires. |
+| Guardrail `hit_throughput`, higher is better | may fall by at most 1 percent | Its `sd` is 0.001708, so the allowance is 5.9 times the noise of one run. |
+| Guardrail `fill_throughput`, higher is better | may fall by at most 1 percent, read in interleaved runs | Its `sd` is 0.000325, so the allowance is 30.9 times the noise of one run. The survey's two sets of runs, started 80 minutes apart, differ by 0.051 percent in it. |
+| Guardrail `verified_hits`, higher is better | may fall by at most 1 percent | Its `sd` is 0.001720, so the allowance is 5.8 times the noise of one run. |
+| Guardrail `hit_p99_us`, lower is better | may grow by at most 1 percent | The third survey's records hold no samples file, so it reads no figure. The first survey's `sd` of 0.002217 stands, at which the allowance is 4.5 times the noise of one run. |
+| `max_block_regression` | 0.05, provisional | It is 0.0513 on the contrast scale, 57.5 times the survey's `s`; the widest of the twenty runs stands 0.19 percent from their mean. |
+| `max_blocks` | 60 | `c` is 12 at a `min_effect` of 0.003, 0.005 and 0.01, and four times 60 is passed at 10.41 times the survey's `s` for 0.005. |
+| `spread_hours` | 8.0 | The survey's 55 minutes a set hold no drift of hours. Eight null sessions of 12 blocks take about 14.4 hours, so a spread of 8 hours adds no wait. |
+| `load_wait_seconds` | 21,600 | The longest session of the row, 60 blocks, takes 20,765 seconds, which is under it. |
+| `grade_seconds` | 172,800 | The longest null session a calibration may run, 240 blocks, takes 74,289 seconds. |
+| `build_seconds` | 3,600 | Two cold builds on c-ebs-6 took 1,343 and 1,350 seconds. |
+| `kill_seconds` | 5,700 | One run takes 74.25 to 74.48 seconds, and no run of the survey reached a limit. |
+
+The third survey reads no figure for the correctness command, the surface,
+`share.value` or the mechanism families. Those rows stand as the second table gives
+them, and `policy.md` states how the enrollment reads the share again.
+
+## The first survey's proposal
+
 The values the first survey proposed for the unit's row and the contract's keys, each
-from the figures of `noise.md` and `profile.md`, for the head lead's ruling. The rulings
-re-aimed the row: its metric is `busy_ns_per_hit`, where lower is better, and
-`hit_throughput` stands as a fourth guardrail beside the three below, as `policy.md`
-states. This table stays as the record of the proposal. The column "Working" gives the
-value `policy.md` and `project.toml` held when the table was made. `policy.md` holds the
-row's numbers as they stand now, and `noise-cpu.md` holds the second survey, which read
-`cpu_ns_per_hit` and showed it to be the saturation interval divided by the hits.
+from the figures of `noise.md` and `profile.md`. The column "Working" gives the value
+`policy.md` and `project.toml` held when the table was made.
 
 Session times in the table are by the survey's times, two cold builds of 1,267 seconds,
 one correctness run and `4 · blocks + 2` runs of 74.3 seconds, without the waits for a

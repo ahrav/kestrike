@@ -338,7 +338,9 @@ At the mean run a `design_effect` of 0.0075 is 446 nanoseconds a hit. A
 allowance of 1 percent is 5.9 times the `sd` of `hit_throughput`, 5.8 times that of
 `verified_hits` and 30.9 times that of `fill_throughput`.
 
-`policy.md` marks `min_effect` and `design_effect` working. This file sets neither.
+`policy.md` holds `min_effect`, `design_effect` and `max_block_regression` as
+provisional until the enrollment's calibration reads its own noise. This file sets none
+of them.
 
 ## Limits
 

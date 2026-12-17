@@ -5,16 +5,23 @@ that carries the unit's id and writes them into the unit's rows.
 
 The head lead ruled the row's metric in the owner's place: the unit aims at the time
 the owner's thread is busy for a verified hit, since the campaign saves every nanosecond
-it can while correctness holds. The notes under `campaign-perf/survey/` record two
+it can while correctness holds. The notes under `campaign-perf/survey/` record three
 surveys on c-ebs-6. The first was taken while the row's metric was `hit_throughput`,
 which is now a guardrail (`noise.md`, `profile.md`, `objectives.md`). The second read
 `cpu_ns_per_hit`, the process's processor time a verified hit, and showed that it is the
 saturation interval divided by the hits, because the owner's thread polls with no sleep
-(`noise-cpu.md`). The head lead then re-aimed the row at that thread's busy time.
+(`noise-cpu.md`). The head lead then re-aimed the row at that thread's busy time. The
+third read `busy_ns_per_hit` in twenty runs of the build that counts the busy turns,
+beside twenty runs of the build with no count (`noise-busy.md`).
 
 Values marked **working** stand until the head lead rules them in the owner's place.
 The ruling replaces each working value here in the head lead's words, and the row's
 numbers equal it.
+
+Values marked **provisional** are the head lead's ruling. They stand until the
+enrollment's calibration reads the paired-block noise and the sensitivity to
+`min_effect` at its own commit on c-ebs-6, as the unit's section states under "The
+provisional numbers".
 
 ## ebs-hit-path
 
@@ -115,19 +122,72 @@ The second survey's twenty runs read the measured process's processor time over 
 saturation interval at the interval itself, to one clock tick of 10 milliseconds. So
 the processor time a hit costs was the interval divided by the hits there, one quantity
 with the guardrails `verified_hits` and `hit_throughput` (`survey/noise-cpu.md`), and
-the head lead re-aimed the row at the busy time. A third survey on c-ebs-6 reads
-`busy_ns_per_hit` in twenty runs: its noise, how far it moves with the hit count, the
-processor time of the threads beside the owner's, and the hit rate with the count in
-the loop against the second survey's. `min_effect` and `design_effect` below are
-**working** until that survey stands.
+the head lead re-aimed the row at the busy time.
 
-- Smallest effect worth keeping (`min_effect`): 0.005 (**working**). The second
-  survey's twenty runs read `cpu_ns_per_hit` with a standard deviation of 0.001170 on
-  the log scale, at which a null session takes 12 blocks (`survey/noise-cpu.md`). That
-  figure is the noise of the hit count; the third survey reads the noise of
-  `busy_ns_per_hit`.
-- Design effect the judge must detect (`design_effect`): 0.0075 (**working**). It
-  stands at or below f/(1+f) for the slow factor f, and at or below twice `min_effect`.
+The third survey's twenty runs read `busy_ns_per_hit` at 59,523.6 nanoseconds at the
+mean run, with a standard deviation of 0.000892 on the log scale
+(`survey/noise-busy.md`). The count of busy turns does not move the hit rate beyond
+the noise of that survey's two sets of runs: 15,302.0 hits a second with the count and
+15,307.4 with none. The owner's thread spends the whole interval on the processor, and
+the process's other threads spend 31 microseconds beside it in 60 seconds.
+
+**The limit of what the metric reads.** `busy_ns_per_hit` stays the row's metric by the
+head lead's ruling, with this limit, which the freeze report states with the row. In
+the third survey's twenty runs of one build:
+
+- The correlation of ln `busy_ns_per_hit` with ln `hits` is -0.805, with a 95 percent
+  interval of -0.920 to -0.563. It means that the metric moves with the hit count
+  between runs of one build: a run that holds more hits reads a lower busy time a hit,
+  and 64.8 percent of the variance of ln `busy_ns_per_hit` goes with ln `hits`. For
+  `cpu_ns_per_hit` the correlation was -0.998, a near identity.
+- The slope of ln `busy_ns` on ln `hits` is 0.583, with the interval 0.430 to 0.735. It
+  means that the busy time rises 0.583 percent for each percent more hits. A slope of 1
+  is a metric that stands apart from the hit count, and a slope of 0 is a time that is
+  the same whatever the hits. So `busy_ns_per_hit` falls 0.417 percent for each percent
+  more hits: a difference of one standard deviation of ln `hits`, 0.001720, moves it by
+  0.000718 on the log scale, 0.14 of `min_effect`.
+- Both figures are of runs of one build. They do not say how the metric moves where a
+  change of the surface moves the hits.
+
+The metric takes no automatic adjustment for the hits, since a real saving may raise
+them.
+
+**The check on a block's hits.** The hits of a block differ between its arms by the
+difference of the two arms' mean ln `hits` in that block, which is the block's contrast
+of the guardrail `verified_hits`. Where that difference is more than one standard
+deviation of ln `hits` on either side, 0.001720 by the third survey, the report on the
+session gives the block's covariate-adjusted contrast beside its plain one: the
+calibration's report for a null session, and the audit of a kept change for a session
+that credits it. The adjusted contrast is the plain contrast of `busy_ns_per_hit` less
+0.417 times the contrast of `verified_hits`, each positive toward better as the judge
+records it. That is the contrast of one quantity, ln `busy_ns` less 0.583 times
+ln `hits`. The keep rule reads the plain contrast alone. The adjusted contrast is a
+check for the reader and decides no session.
+
+**The provisional numbers.** `min_effect`, `design_effect` and `max_block_regression`
+below are the head lead's ruling of the effect sizes, which the ruling on the busy time
+keeps, and each is **provisional**. The third survey's figures are their source until
+the enrollment's calibration reads two things at its own commit on c-ebs-6:
+
+- The paired-block noise: `s`, 1.4826 times the median absolute deviation of the block
+  contrasts of the calibration's null sessions, where a block holds two runs of each
+  build in turn.
+- The sensitivity to `min_effect`: the block count that `s` gives at a `min_effect` of
+  0.003, of 0.005 and of 0.01, the block count and the power the calibration records
+  for the row, and the effect two sessions keep with probability 0.8. Where 12 blocks
+  resolve 0.003 there, a later enrollment may take it.
+
+The freeze report states both readings beside the three numbers. The survey's figures
+are of twenty runs of one build inside 55 minutes, with no block and no second build.
+
+- Smallest effect worth keeping (`min_effect`): 0.005 (**provisional**). It is 297.6
+  nanoseconds a hit at the third survey's mean run. That survey's standard deviation of
+  0.000892 gives a null session the least count of 12 blocks, with `70 · (s / m)²` at
+  2.21, and the count stays 12 while the calibration's `s` stands at or under 0.002075
+  (`survey/noise-busy.md`).
+- Design effect the judge must detect (`design_effect`): 0.0075 (**provisional**). It
+  is 1.5 times `min_effect`, 446.4 nanoseconds a hit at that mean run. It stands at or
+  below f/(1+f) for the slow factor f, and at or below twice `min_effect`.
 - Slow control: under `CAMPAIGN_SLOW=f`, the driver spends `f` times the run's
   `busy_ns` of processor time on one thread of its own process, after the measure
   returns. It measures that spend by `CLOCK_PROCESS_CPUTIME_ID` and adds it to
@@ -140,14 +200,20 @@ the loop against the second survey's. `min_effect` and `design_effect` below are
   may fall by at most 1 percent.
 - Guardrail `fill_throughput`, higher is better: the body bytes a second of the load
   phase's acknowledged fills over that phase's span, as the judge computes
-  `ebs.fill-throughput`. It may fall by at most 1 percent.
+  `ebs.fill-throughput`. It may fall by at most 1 percent. It is read in interleaved
+  runs: each block of a session holds both builds' runs in turn, and the guardrail's
+  contrast is read inside a block. Two sets of runs taken one behind the other do not
+  read it: the third survey's two sets, started 80 minutes apart, differ by 0.051
+  percent in it, 4.9 standard errors, and do not say whether that difference is the
+  count's or the hour's (`survey/noise-busy.md`).
 - Guardrail `verified_hits`, higher is better: the count of the saturation phase's get
   rows that read `hit`. It may fall by at most 1 percent.
 - Guardrail `hit_p99_us`, lower is better: the 99th percentile of `end_us - start_us`
   over the saturation phase's get rows that read `hit` (closed loop: a row's intended
   time equals its start). It may grow by at most 1 percent.
-- Worst block (`max_block_regression`): no block of a session may be more than
-  5 percent worse than its baseline.
+- Worst block (`max_block_regression`): 0.05 (**provisional**). No block of a session
+  may be more than 5 percent worse than its baseline. That is 0.0513 on the contrast
+  scale, 57.5 times the third survey's standard deviation (`survey/noise-busy.md`).
 - Correctness command: `target/campaign-perf/check verify`, the check that `check build`
   publishes beside the measure, run as it stands so that every status the judge reads is
   the check's own. It makes one measure run that fails by an assertion (status
@@ -196,7 +262,12 @@ the loop against the second survey's. `min_effect` and `design_effect` below are
 - Share of attributed cost (`share.value`): 0.043, the share of the measured processor
   time's samples on c-ebs-6 that pass through the surface's files, with the comparison's
   time counted: 779 of the 18,002 samples of the first survey's saturation profile,
-  whose command and sums `survey/profile.md` holds.
+  whose command and sums `survey/profile.md` holds. That profile is of the first
+  survey's build, which holds no count, and a sample there names no turn, so no figure
+  of the surface's time inside a busy turn stands. The enrollment reads the share again
+  from a profile of its own commit: the samples through the surface's files over the
+  owner thread's samples, divided by the busy share of that run, with the surface's
+  samples in idle turns counted in.
 - Artifact: `target/campaign-perf/measure`, the measure executable `check build`
   publishes. The bench command is `target/campaign-perf/driver` followed by a run file
   under `campaign-perf/bench/`.
@@ -223,9 +294,10 @@ holds.
   another thread or process, into a turn whose poll hands the loop no read event, or
   outside the phase. The audit's lens on a kept change reads whether the change moves a
   verification out of a busy turn, and the audit refuses a change that does.
-- The owner's thread polls the volume with no sleep between polls, and the volume
-  keeps its limit of 16,000 operations a second. A change of either reopens what the
-  metric reads.
+- The owner's thread polls the volume with no sleep between polls, the volume keeps
+  its limit of 16,000 operations a second, and the count of busy turns is read in the
+  cell's harness, outside the product's code. A change of one of the three reopens what
+  the metric reads.
 - The read path verifies the checksum of each chunk before it hands the chunk to its
   caller; a change that serves unverified bytes is a wrong result even where the bytes
   match on a healthy device.
