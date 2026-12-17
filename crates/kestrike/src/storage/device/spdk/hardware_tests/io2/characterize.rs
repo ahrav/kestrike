@@ -10,7 +10,7 @@ use serde_json::{Value, json};
 use super::super::cell::binding::{self, Host, OwnerLock};
 use super::super::cell::inputs::{Inputs, Reader, USAGE, Workload};
 use super::super::cell::measure::{
-    Checked, checked, clock_us, collides, device, inside, queued, regular, settled, tagged,
+    Checked, checked, clock_us, collides, device, fits, inside, queued, regular, settled, tagged,
 };
 use super::super::cell::owner::FORM;
 use super::super::cell::record::{Binding, Ended, LOAD_SOURCE, membered};
@@ -70,8 +70,10 @@ durations.steady_s and two of durations.saturation_s; the job that fills the spa
 time on top, so set the limit well above that sum.
 KESTRIKE_CELL_DEVICE is the volume's kernel node. The run is refused where the state directory records a
 binding of the volume, bound or stale: the cell's stop, or its pass that empties the state directory, comes
-first. The run takes the guard of this module's runs on the state directory and then its owner lock, and
-holds both to its end. The entry runs as root in the host's PID namespace.
+first. It is refused by KESTRIKE_CELL_BYTES where the volume holds no block of 4096 bytes behind that span,
+as the measure case refuses such a volume. The run takes the guard of this module's runs on the state
+directory and then its owner lock, and holds both to its end. The entry runs as root in the host's PID
+namespace.
 The run writes the volume: fio's first job fills the first sizes.volume_gib GiB, and two more write there.
 It starts two commands of the sealed tools, each under the command's limit:
   measure-judge fio-run --workload W --device D --fio F --job J --output O --receipt R
@@ -189,6 +191,15 @@ pub(super) fn unbound(step: Binding) -> Result<(), String> {
             "KESTRIKE_CELL_DEVICE: the state directory records a binding of the volume, and this entry runs on the kernel node of a volume with none on record"
                 .to_owned(),
         ),
+    }
+}
+
+/// Whether this case runs on the volume the cell's probe read, by the probe's step and the volume's bytes `size`: the volume stands with no binding on record, as [`unbound`] holds it, and it holds the run's span of `bytes` with the margin the cell's measure asks of a volume, one block of 4,096 bytes behind the span. A volume with no such block is refused by the bytes' variable, as the measure case refuses it, so the raw run writes no volume under inputs that the measure case would refuse.
+pub(super) fn volume_admitted((step, size): (Binding, u64), bytes: u64) -> Result<(), String> {
+    unbound(step)?;
+    match fits(bytes, size) {
+        true => Ok(()),
+        false => Err(Reader::name("BYTES")),
     }
 }
 
@@ -644,7 +655,9 @@ fn characterized(var: &dyn Fn(&str) -> Option<OsString>) -> i32 {
     // The cell's own probe reads the volume under the lock: its node, its serial and what the state directory records of a binding.
     let probed = device(&inputs.base(), &binder, &lock)
         .map_err(|why| format!("KESTRIKE_CELL_DEVICE: {why}"))
-        .and_then(|device| unbound(device.step).map(|()| device));
+        .and_then(|device| {
+            volume_admitted((device.step, device.size), inputs.bytes).map(|()| device)
+        });
     let device = match probed {
         Ok(device) => device,
         Err(reason) => return usage(&reason),

@@ -13,7 +13,7 @@ use super::super::cell::record::{Binding, Ended};
 use super::super::cell::tools::{Tools, sha256_of};
 use super::characterize::{
     Collected, JOB, OUTPUT, RAW, RAW_BLOCK, RECEIPT, Raw, Stated, Stopped, Sums, class_admitted,
-    executable_sha256, fio_of, limit_admitted, printed, unbound, under_targets,
+    executable_sha256, fio_of, limit_admitted, printed, unbound, under_targets, volume_admitted,
 };
 use super::measure::CAPTURE_SAMPLES;
 use super::measure_tests::{inputs, quoted};
@@ -863,4 +863,27 @@ fn a_volume_with_a_binding_on_record_is_refused_by_the_device_s_variable() {
         let refused = unbound(step).unwrap_err();
         assert!(refused.starts_with("KESTRIKE_CELL_DEVICE: "), "{step:?}");
     }
+}
+
+/// The volume holds the run's span with the cell's margin, one block of 4,096 bytes behind it: a volume of exactly the span and one that lacks a byte of the block are refused by the bytes' variable, as the measure case refuses them, and a volume with the block is taken. A binding on record is refused first, by the device's variable.
+#[test]
+fn a_volume_with_no_block_behind_the_span_is_refused_by_the_bytes_variable() {
+    let bytes = 1_u64 << 30;
+    let refused = Err("KESTRIKE_CELL_BYTES".to_owned());
+    assert_eq!(
+        volume_admitted((Binding::Bind, bytes + 4096), bytes),
+        Ok(())
+    );
+    assert_eq!(volume_admitted((Binding::Bind, u64::MAX), bytes), Ok(()));
+    assert_eq!(
+        volume_admitted((Binding::Bind, bytes + 4095), bytes),
+        refused
+    );
+    assert_eq!(volume_admitted((Binding::Bind, bytes), bytes), refused);
+    assert_eq!(
+        volume_admitted((Binding::Bind, u64::MAX), u64::MAX),
+        refused
+    );
+    let bound = volume_admitted((Binding::Reuse, bytes), bytes).unwrap_err();
+    assert!(bound.starts_with("KESTRIKE_CELL_DEVICE: "), "{bound}");
 }
