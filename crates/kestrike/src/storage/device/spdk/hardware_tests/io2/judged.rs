@@ -119,11 +119,8 @@ fn consistent(record: &Value, printed: u64) -> Result<(), String> {
         let below = format!("is below the number of its printed arms, {printed}");
         return Err(format!("the record's measures, {lines}, {below}"));
     }
-    match printed > 0 && !stated(record, "verdict")?.is_null() {
-        true => {
-            return Err("the record states exit 0 and a verdict beside a printed arm".to_owned());
-        }
-        false => {}
+    if printed > 0 && !stated(record, "verdict")?.is_null() {
+        return Err("the record states exit 0 and a verdict beside a printed arm".to_owned());
     }
     // The cell's merge refuses an exit of 0 beside two more of the record's members: a null read of the kernel node behind the release, and a hit that a phase reported from draining.
     if stated(record, "kernel_read")?.is_null() {

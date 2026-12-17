@@ -530,6 +530,10 @@ impl From<String> for Stopped {
     }
 }
 
+/// What the run's end asks of the mark behind the two tool runs: `Ok(None)` for a mark that left, `Ok(Some(_))` for what `RECORD` states of a mark that stays, and `Err` for a mark that could not be removed at a proven end. The run under its mark answers with its own lift, and a case that hands the end a collection of its own with a mark that left, so no end removes a mark its caller did not install.
+pub(super) type Lift<'l> =
+    &'l dyn Fn(&Result<Collected, Stopped>) -> Result<Option<String>, String>;
+
 /// Whether the end of the run's writer is proven by what the two tool runs left: they held, or what ended them knows the writer as [`Writer::Ended`]. The mark's lift and the run's hold behind its record both read it from this value, and neither from a note's text.
 pub(super) fn proven(collected: &Result<Collected, Stopped>) -> bool {
     match collected {
@@ -791,7 +795,7 @@ impl Raw<'_> {
         collected: Result<Collected, Stopped>,
         clock: &mut dyn FnMut() -> Option<u64>,
         load: &dyn Fn() -> Option<String>,
-        lift: &dyn Fn(&Result<Collected, Stopped>) -> Result<Option<String>, String>,
+        lift: Lift<'_>,
     ) -> Ended {
         let late = !inside(clock(), self.limit_us);
         let mark = lift(&collected);
