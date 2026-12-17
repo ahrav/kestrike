@@ -40,12 +40,16 @@ the workload file: it gives a note with those counts and no line where a record 
 weight has no request that the phase started, or where more than one in a thousand of the
 requests of one record size ended otherwise than as an acknowledged fill in the load phase or a
 hit in the saturation phase.
-A driver's file is refused where its header, its rows or its counts differ from the tape of the
-workload file and the header's seed, where a row of a closed loop starts ahead of the row before
+A driver's file is refused where its header or its rows differ from the tape of the workload
+file and the header's seed, where it holds another count of load rows or of steady GETs than
+that tape gives or other counts in its closing line than its rows give, where a row of a
+closed loop starts ahead of the row before
 it or the loop holds more requests in flight than the
 workload file's concurrency, where the saturation phase spans less than its saturation_s or a
 row of it starts at or behind its begin plus saturation_s in microseconds, where
-it holds no closing line, and where it ends in a failed line, which the refusal names. A steady
+it holds no closing line, and where it ends in a failed line, which the refusal names. How many
+requests the saturation phase made is the file's word: its rows follow the tape's saturation
+section in order, from its start again where it ends. A steady
 fill is refused unless it stands directly behind a miss of its key and intended send and is
 first tried at or behind that miss's end, and a steady miss unless a fill row stands directly
 behind it. A steady GET first tried ahead of the steady GET before it is refused, since the
