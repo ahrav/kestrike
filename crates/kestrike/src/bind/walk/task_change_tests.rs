@@ -1158,8 +1158,14 @@ fn installed_walks(
     loop {
         let walked = walk_to_end(history(at), kcmp, reports_count, kcmp_lies);
         // Walks agree up to the earlier of their installs, so once a walk's
-        // rounds end before its install, so do those of every later one.
+        // rounds end before its install, so do those of every later one. A
+        // walk that failed in a round took no closing count either, and it
+        // ends no sweep: it is a walk that did not report the device.
         if walked.rounds.is_none_or(|rounds| at >= rounds) {
+            assert_eq!(
+                walked.unanswered, None,
+                "the walk with the install before read {at} failed over readable tables"
+            );
             return (at, missed);
         }
         assert_eq!(
