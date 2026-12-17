@@ -45,14 +45,18 @@ pub(super) fn drive(scene: &mut Scene<'_, '_>, turns: u64) {
 }
 
 /// Client 0's upload of a two-fragment object under key [`NAME`], prepared
-/// with its first fragment supplied, so the fill stays open until the
-/// second fragment arrives.
+/// with its first fragment supplied once the upload takes it, which a paced
+/// owner's READY holds back, so the fill stays open until the second
+/// fragment arrives.
 pub(super) fn open_upload(scene: &mut Scene<'_, '_>) -> (RequestId, Vec<u8>) {
     let object = payload(2 * FRAGMENT, 61);
     let id = upload(scene, NAME, &object, 30_000_000);
-    scene.clients[0]
-        .supply(id, 0, fragment(&object, 0))
-        .unwrap();
+    for _ in 0..400 {
+        if scene.clients[0].supply(id, 0, fragment(&object, 0)).is_ok() {
+            break;
+        }
+        drive(scene, 1);
+    }
     drive(scene, 10);
     assert_eq!(scene.clients[0].put_outcome(id), None, "the upload is open");
     (id, object)
@@ -739,7 +743,7 @@ fn a_parked_get_wakes_and_reads_with_every_lease_credit_held() {
 /// datagram moves while the owner turns. With `plant`, each turn makes one
 /// allocation of the test's own inside its bracket.
 fn counted_turns(scene: &mut Scene<'_, '_>, count: u64, held: bool, plant: bool) -> usize {
-    use crate::sim::round::{Act, round};
+    use crate::sim::round::{Act, push_each, round};
     let mut allocations = 0;
     for _ in 0..count {
         let turn = scene.turn;
@@ -774,9 +778,7 @@ fn counted_turns(scene: &mut Scene<'_, '_>, count: u64, held: bool, plant: bool)
             };
             let mut acts = Vec::new();
             if !held {
-                for link in &mut links {
-                    acts.push(Act::new(Actor::Link(0), link));
-                }
+                push_each(&mut acts, Actor::Link, &mut links);
                 acts.push(Act::new(Actor::Client(0), &mut client0));
                 acts.push(Act::new(Actor::Client(1), &mut client1));
                 acts.push(Act::new(Actor::Disk(0), &mut tick));

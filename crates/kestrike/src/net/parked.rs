@@ -63,56 +63,86 @@
 //!   owes every entry a visit. A turn that unwound owes every entry a
 //!   visit. A turn with no visit owed, no check under way or due, an
 //!   unchanged admission and no PUT departure makes no visit.
-//! - While a parked GET's request is live, the owner answers each GET frame
-//!   it takes for that request, the first and every duplicate, with one
-//!   PARKED frame at most, and starts none on a timer of its own. The
-//!   answer names the frame's request, key and session and leaves through
-//!   the peer's reply ring under its pacer. It says that the owner still
-//!   holds the GET, never that bytes are ready. A full ring drops it with
-//!   the count; a send and a drop alike change neither the request, its
-//!   deadline nor its follower. A GET frame of a request that is bound to a
-//!   read, ended or refused draws none. A peer's parked GETs that were
-//!   admitted in one turn resend in one turn. While the reader's poll and
-//!   the owner's receive step cover them and the reader sends no other
-//!   request's frame from a slot between theirs, they resend in the same
-//!   order and the owner takes their frames in one receive step. The
-//!   peer's reply ring therefore holds at least as many entries as one
-//!   peer may park (`ServeConfig::replies` against `peer_followers`),
-//!   which start does not check. With a narrower ring the same requests'
-//!   answers then drop in every round, and those GETs end
-//!   `OwnerUnavailable` by their reader's wait on a healthy owner, at
-//!   their ladder's end or one ladder behind the last answer they drew.
-//!   [`ParkedReport::answers_dropped`] counts each drop.
+//! - While a parked GET's request is live and ahead of its deadline, the
+//!   owner answers each GET frame it takes for that request, the first and
+//!   every duplicate, with one PARKED frame at most, and starts none on a
+//!   timer of its own. The answer names the frame's request, key and
+//!   session and leaves through the peer's reply ring under its pacer. It
+//!   says that the owner still holds the GET, never that bytes are ready.
+//!   The ring queues one answer at most for a request: a frame that finds
+//!   its request's answer still queued is answered by that one. A full
+//!   ring drops an answer with the count. A sent, a shared and a dropped
+//!   answer alike change neither the request, its deadline nor its
+//!   follower. A GET frame of a request that is bound to a read, ended or
+//!   refused draws none, and so does one taken at or past the deadline. A
+//!   request's wake or end empties its queued answer, so no stale answer
+//!   spends a pacing token ahead of its START or ERROR. Each GET frame the
+//!   owner takes for a request it holds parked ahead of its deadline counts
+//!   once: in [`ParkedReport::answers`] when it queued an answer, in
+//!   [`answers_shared`](ParkedReport::answers_shared) when it found one
+//!   queued, or in [`answers_dropped`](ParkedReport::answers_dropped).
+//! - The reply ring bounds that rule by its width and by its drain, and
+//!   start checks neither. The width: a peer's ring holds at least the
+//!   answers of the GETs one peer may park beside the refusals, replays and
+//!   PUT replies that peer's frames in one receive step can draw
+//!   (`ServeConfig::replies` against `peer_followers`). A peer's parked
+//!   GETs that were admitted in one turn resend in one turn. While the
+//!   reader's poll and the owner's receive step cover them and the reader
+//!   sends no other request's frame from a slot between theirs, they
+//!   resend in the same order and the owner takes their frames in one
+//!   receive step. With a narrower ring the same requests' answers then
+//!   drop in every round, and those GETs end `OwnerUnavailable` by their
+//!   reader's wait on a healthy owner, at their ladder's end or `attempts`
+//!   retries and one wait behind the last answer they drew.
+//!   [`ParkedReport::answers_dropped`] counts each drop. The drain:
+//!   answers leave under the peer's pacer, ahead of its request frames.
+//!   With `p` GETs of one peer parked and a pacer that frees `d` of the
+//!   peer's replies in a resend round, an answer leaves within
+//!   `ceil(p / d)` rounds of the frame that queued it, and a round's
+//!   answers take one pacing token at most for each parked GET. A pacer
+//!   whose rate is at or under that answer rate, `p` tokens in each capped
+//!   retry wait, leaves no token for the peer's other frames, and a START
+//!   or an ERROR of the same peer then waits behind the answers.
 //!
 //! What a parked GET holds, and how it ends:
 //!
-//! - A GET parks only behind a fill of its key that is open at its lookup.
-//!   Until it ends it holds its request-table entry, its slot of the
-//!   session's wire slots, one request of its peer's share and one place in
-//!   each of the three follower counts. Parking promises no publication.
+//! - A GET parks when its lookup proves its key missing and the join that
+//!   follows finds a joinable fill of the key. While it is parked it holds
+//!   one place in each of the three follower counts, which a wake that
+//!   acquires its read or a visit that detaches its ended request's
+//!   follower releases. Its request-table entry, its slot of the session's
+//!   wire slots and one request of its peer's share last until the request
+//!   drains. Parking promises no publication.
 //! - At the fill's end the GET reads the version the producer published, or
 //!   ends with the producer's recorded failure under its status, or ends
 //!   `Missing` when the fill left neither.
 //! - The owner ends it `TimedOut` at its deadline: the lesser of the wait
 //!   its GET named and the owner's `max_wait_us`, counted from admission.
-//! - The owner's read admission ends it: `Closed` once the owner closed,
-//!   `OwnerUnavailable` after a turn unwound or once the volume is lost, and
-//!   `Missing` while the serving authority withholds reads.
-//! - A refusal of the fill's observation, of the acquisition or of the
-//!   joined read ends it with the refusal's status, pressure among them
+//! - The owner's read admission ends it: `OwnerUnavailable` after a turn
+//!   unwound, once the volume is lost or under a denial of the serving
+//!   authority other than a withheld read, and `Missing` while the serving
+//!   authority withholds reads.
+//! - A pending fill, a busy gate or a short work budget at the fill's
+//!   observation or at the acquisition leaves the GET parked for a later
+//!   visit. Every other refusal there, and a refusal of the joined read,
+//!   ends it with the refusal's status, pressure among them
 //!   (`ObjectPressure` at the object's rights, the read's own pressure
 //!   after the acquisition); a corrupt joined read ends it
 //!   `OwnerUnavailable`.
-//! - Each of those endings reaches the reader as the owner's ERROR, so the
-//!   reader records the owner as its decider
+//! - Each of those endings but the read of the published version leaves
+//!   the owner as one ERROR. Where that ERROR reaches the reader ahead of
+//!   an ending of its own, the reader records the owner as its decider
 //!   ([`Decider::Owner`](super::Decider::Owner)), an answering owner's own
 //!   `OwnerUnavailable` included.
+//! - An owner that closes sends nothing behind its close: it ends every
+//!   session and retires each peer, and a reader whose GET was parked then
+//!   ends it by an ending of its own.
 //! - The reader's own endings name another decider: its deadline
 //!   (`TimedOut`, with a CANCEL), its caller's cancel (`Cancelled`, with a
 //!   CANCEL), its session's end (`SessionMismatch`, with none), and a spent
 //!   ladder (with a CANCEL). The ladder is spent
-//!   once the reader resent its GET `attempts` times in a row with no PARKED
-//!   answer and the wait behind the last resend passed: the GET then ends
+//!   once `attempts` retries of its GET in a row fell due with no PARKED
+//!   answer and the wait behind the last of them passed: the GET then ends
 //!   `OwnerUnavailable` by the reader's wait
 //!   ([`Decider::Wait`](super::Decider::Wait)). An owner that answers keeps
 //!   the ladder open, so the reader's own `OwnerUnavailable` means an owner
@@ -126,6 +156,7 @@ use super::datagram::PeerId;
 use super::frame::Status;
 use super::put::next_set;
 use super::requests::RequestId;
+use super::serve::Answer;
 
 /// Followed fills the parked table tracks with their followers, each place
 /// costing one slot bitset; a follower of a further fill is untracked, and
@@ -147,9 +178,10 @@ pub struct FollowConfig {
     /// Followers one fill admits.
     pub fill_followers: u32,
     /// Parked GETs one peer holds at once; its request share bounds them too.
-    /// A peer's reply ring (`ServeConfig::replies`) holds at least as many
-    /// entries as one peer may park, since each parked GET may draw one
-    /// PARKED answer in a receive step; start does not check this.
+    /// A peer's reply ring (`ServeConfig::replies`) holds at least the
+    /// answers of the GETs one peer may park, one PARKED answer each in a
+    /// receive step, beside the refusals, replays and PUT replies that
+    /// peer's frames in the step can draw; start does not check this.
     pub peer_followers: u32,
     /// Visits to parked entries and observations of checked fills one
     /// turn's wake and detach pass makes.
@@ -203,8 +235,12 @@ pub struct ParkedReport {
     /// The most GETs parked at once.
     pub high_water: u32,
     /// PARKED answers the reply rings took: one for each GET frame the owner
-    /// took for a request it held parked, less the dropped ones.
+    /// took for a request it held parked ahead of its deadline, less the
+    /// shared and the dropped ones.
     pub answers: u64,
+    /// GET frames of a parked request that found the request's PARKED answer
+    /// still queued on the ring, which answers them too.
+    pub answers_shared: u64,
     /// PARKED answers a full reply ring dropped.
     pub answers_dropped: u64,
 }
@@ -710,13 +746,17 @@ impl<'s, P: Platform> Parked<'s, P> {
     }
 
     /// Counts the PARKED answer to one GET frame the owner took for a parked
-    /// request: `queued` says whether its peer's reply ring took the answer
-    /// or, full, dropped it.
-    pub(super) fn count_answer(&mut self, queued: bool) {
-        if queued {
-            self.report.answers += 1;
-        } else {
-            self.report.answers_dropped += 1;
+    /// request: `answer` says whether its peer's reply ring took a new
+    /// answer, still queued the request's earlier one or, full, dropped it.
+    pub(super) fn count_answer(&mut self, answer: Answer) {
+        #[cfg(test)]
+        if planted(Plant::SharedUncounted) && answer == Answer::Shared {
+            return;
+        }
+        match answer {
+            Answer::Queued => self.report.answers += 1,
+            Answer::Shared => self.report.answers_shared += 1,
+            Answer::Dropped => self.report.answers_dropped += 1,
         }
     }
 
@@ -903,6 +943,12 @@ pub(super) enum Plant {
     ReleaseParked,
     /// The owner queues no PARKED answer.
     NoAnswer,
+    /// The owner queues a PARKED answer for a GET frame whose request's
+    /// answer its peer's ring still queues.
+    AnswerEach,
+    /// The owner leaves a GET frame that found its request's answer queued
+    /// out of its counts.
+    SharedUncounted,
     /// The owner answers every duplicate GET of a live request with PARKED,
     /// whether or not it holds the request parked.
     AnswerEvery,

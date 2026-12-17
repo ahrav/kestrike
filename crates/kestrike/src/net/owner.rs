@@ -3234,14 +3234,14 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
                                 now_us,
                             );
                         }
-                        if self.holds_parked(outcome, session, &header) {
-                            let queued = self.serve.queue_parked(
+                        if self.holds_parked(outcome, session, &header, now_us) {
+                            let answer = self.serve.queue_parked(
                                 session.peer,
                                 session.epoch,
                                 header.request,
                                 header.key,
                             );
-                            self.parked.count_answer(queued);
+                            self.parked.count_answer(answer);
                         }
                     }
                     Kind::Ack => {
@@ -3305,9 +3305,15 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
         }
     }
 
-    /// Whether the GET frame `header` of `session`, which the serve core took with `outcome`, names a request the owner holds parked, so the frame draws its one PARKED answer: a fresh request that its read's lookup just parked, or a duplicate of a live request in the parked table. A frame of a request bound to a read, of an ended one or of a refused one draws none. With no GET parked the answer is `false` before any table is read.
+    /// Whether the GET frame `header` of `session`, which the serve core took at `now_us` with `outcome`, names a request the owner holds parked ahead of its deadline, so the frame draws its one PARKED answer: a fresh request whose read found the key missing and joined a fill of it, or a duplicate of a live request in the parked table. A frame of a request bound to a read, of an ended one or of a refused one draws none, and neither does a frame taken at or past the request's deadline, which the same turn ends `TimedOut`. With no GET parked the answer is `false` before any table is read.
     #[inline]
-    fn holds_parked(&self, outcome: GetOutcome, session: &Admitted, header: &Header) -> bool {
+    fn holds_parked(
+        &self,
+        outcome: GetOutcome,
+        session: &Admitted,
+        header: &Header,
+        now_us: u64,
+    ) -> bool {
         #[cfg(test)]
         if super::parked::planted(super::parked::Plant::NoAnswer) {
             return false;
@@ -3333,7 +3339,10 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
             }
             GetOutcome::Replayed | GetOutcome::Dropped | GetOutcome::Refused(_) => None,
         };
-        id.is_some_and(|id| self.parked.holds(id))
+        id.is_some_and(|id| {
+            self.parked.holds(id)
+                && (self.requests.serve(id)).is_some_and(|serve| now_us < serve.deadline_us())
+        })
     }
 
     /// Answers `question`, an authenticated WHO HOLDS or PROBE: queues the HOLDER, or for a PROBE the WRONG OWNER, for its peer, or returns the reason of the first check the question failed.
@@ -3477,7 +3486,7 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
             .read_refused(&mut self.requests, id, status, now_us);
     }
 
-    /// `Ok` while the owner admits reads, else the status a read is refused with: `OwnerUnavailable` after a turn unwound while the owner is open or once its volume is lost, however the loss was seen, `Closed` once it closed.
+    /// `Ok` while the owner admits reads, else the status a read is refused with: `OwnerUnavailable` after a turn unwound while the owner is open or once its volume is lost, however the loss was seen, `Closed` once it closed, and under the serving authority's denial `Missing` while it withholds reads and `OwnerUnavailable` for every other denial.
     fn read_admission(&self) -> Result<(), Status> {
         match self.admission {
             Admission::Closed => return Err(Status::Closed),

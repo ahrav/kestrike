@@ -15,7 +15,7 @@
 //! - An ACK's receipt mask names the fragments the client holds above its base; the fragments below the highest held one that the mask leaves out are holes, and the core queues them for resending ahead of new fragments, at most once per guard interval per request, so one lost fragment costs about a round trip instead of a retry interval; the guard is [`HOLE_GUARD_US`] before a request's first round and before the first round after its receipt base advances, and doubles with each further round while the base stands, up to [`HOLE_GUARD_DOUBLINGS`] times, so a request whose holes lie on a flow that delivers nothing resends into that flow at lengthening intervals; a hole round never names an unsent fragment, and a mask that does is stale. Retries restart from the receipt base after a wait without progress that starts at `retry_us` and doubles with each retry since the request's last progress, up to [`RETRY_DOUBLINGS`](super::RETRY_DOUBLINGS) times, at most `attempts` times, and clear the queued holes; the deadline and attempt exhaustion end the request with one ERROR. A duplicate GET with the same fingerprint and session tightens the deadline and requeues the unacknowledged work of the live request and its one read, or replays the cached terminal; a duplicate from the same session with another fingerprint is refused `ConflictingRequest`, and one from another session is refused `SessionMismatch` while the request is live and dropped with no reply once it ended.
 //! - A logical end stops every send except a queued ERROR at once and drops every retained chunk no device reads. The request keeps its table slot and peer share, draining, until three conditions hold together: its ERROR, if any, was sent or cleared by a matching CANCEL or the session's retirement; every device reference to its chunks returned; and the caller's drain predicate proves its read drained.
 //! - GET, ACK and CANCEL name a peer's wire ID, which the namespace resolves. [`GetOutcome::Read`] returns the namespace's table handle for subsequent read events and drain checks.
-//! - A PARKED answer is a reply-ring entry that names its GET frame's wire request, key and session and no record. [`ServeCore::queue_parked`] queues one when its caller took a GET frame for a request it holds parked; the core starts none on a timer. It stages as every reply does, under its peer's pacer and the egress shaper, and binds no manifest: sending it, dropping it at a full ring with the count, or clearing it by a matching CANCEL or the session's retirement changes no request.
+//! - A PARKED answer is a reply-ring entry that names its GET frame's wire request, key and session and no record. [`ServeCore::queue_parked`] queues one when its caller took a GET frame for a request it holds parked, unless the peer's ring still queues that request's answer, which then answers the frame too: a ring queues one answer at most for a request. The core starts none on a timer. It stages as every reply does, under its peer's pacer and the egress shaper, and binds no manifest: sending it, dropping it at a full ring with the count, or emptying it at a matching CANCEL, at the request's end or wake or at the session's retirement changes no request.
 //! - A cached terminal answers duplicates with a matching session and fingerprint while `now_us < max(deadline_us, end_us) + linger_us`, with the expiry addition saturating. Fresh admission clears the row and advances the watermark; session retirement clears both.
 //! - Bounded idle work: every request with a frame to send has its ready bit set; each unended request's due time is at most its deadline and, while it waits on receipt, its retry time, an ended request's due time is `u64::MAX`, and `tick_due_us` is at most every due time; a slot's ended bit is set exactly while it holds an ended request; a reply round runs only while a ring entry is queued, and a peer's busy bit is set exactly while its ring queues an entry, so a round jumps from an empty ring to the next peer whose ring queues one. A poll with no ready bit set reads only the ready count, a poll whose ready requests have nothing to send clears each of their bits once, and a data round visits a request whose peer is out of pacing tokens at most once per poll; a tick before its bound returns at once, and otherwise visits only requests whose due time has passed, which includes every request whose deadline or retry is due; a drain release visits only ended requests whose holding bit is clear, since an ended request keeps a chunk exactly while its holding bit is set; a reap visits only requests whose holding bit is set, which every request keeping a passed or ended chunk a device reads has, and a reap with no holding bit set reads only the holder count.
 
@@ -71,7 +71,7 @@ pub struct ServeConfig {
     /// A full ring drops the reply and counts it. One receive step of the owner, the part of a poll that handles one receive
     /// call's datagrams, handles up to `OwnerConfig::batch * MAX_PACKED_GETS` GET frames. A peer's ring drops none of
     /// that step's replies when the step starts with the ring empty and `replies` is at least the replies that peer's
-    /// frames in the step can draw: refusals, replays, PUT replies and one PARKED answer for each GET frame of a parked
+    /// frames in the step can draw: refusals, replays, PUT replies and one queued PARKED answer for each parked
     /// request, of which one peer may hold `FollowConfig::peer_followers`. Start does not check this.
     pub replies: u32,
     /// The longest a request may run, in microseconds, whatever duration its GET names.
@@ -1131,7 +1131,7 @@ impl ServeCore {
         self.put_results += u32::from(queued);
     }
 
-    /// Queues PARKED answering a GET frame of wire request `request` for `key` under session `epoch`, and returns whether `peer`'s ring took it. The answer names no record and changes no request, whether it is sent, dropped by a full ring with the count, or cleared by a CANCEL of the same request and key or by the session's retirement.
+    /// Answers a GET frame of wire request `request` for `key` under session `epoch` with PARKED on `peer`'s ring, which holds one queued answer at most for a request: a frame that finds its request's answer still queued is answered by it, and any other frame queues one unless the ring is full. The answer names no record and changes no request, whether it is sent, dropped by a full ring with the count, or emptied by a CANCEL of the same request and key, by the request's end or wake, or by the session's retirement.
     #[inline]
     pub(super) fn queue_parked(
         &mut self,
@@ -1139,8 +1139,14 @@ impl ServeCore {
         epoch: u64,
         request: u64,
         key: [u8; 32],
-    ) -> bool {
-        self.queue_reply(Reply {
+    ) -> Answer {
+        let shared = self.parked_at(peer, request, &key).is_some();
+        #[cfg(test)]
+        let shared = shared && !super::parked::planted(super::parked::Plant::AnswerEach);
+        if shared {
+            return Answer::Shared;
+        }
+        let queued = self.queue_reply(Reply {
             table: None,
             peer,
             epoch,
@@ -1148,7 +1154,35 @@ impl ServeCore {
             key,
             terminal: Terminal::Parked,
             first: false,
-        })
+        });
+        if queued {
+            Answer::Queued
+        } else {
+            Answer::Dropped
+        }
+    }
+
+    /// The index in `replies` of the PARKED answer `peer`'s ring queues for wire request `request` and `key`. It reads the ring's queued entries from its head, at most the ring's width and none while the ring is empty; a ring's entries are all of its peer's current session.
+    fn parked_at(&self, peer: PeerId, request: u64, key: &[u8; 32]) -> Option<usize> {
+        let width = self.config.replies as usize;
+        let &(head, len) = self.reply_heads.get(usize::from(peer.0))?;
+        let ring = usize::from(peer.0) * width;
+        (head as usize..head as usize + len as usize)
+            .map(|at| ring + if at >= width { at - width } else { at })
+            .find(|&at| {
+                self.replies[at].is_some_and(|reply| {
+                    matches!(reply.terminal, Terminal::Parked)
+                        && reply.request == request
+                        && reply.key == *key
+                })
+            })
+    }
+
+    /// Empties the PARKED answer `peer`'s ring queues for wire request `request` and `key`, if it queues one, so the ring passes the entry without a send and the answer spends no pacing token ahead of the request's START or ERROR.
+    fn clear_parked(&mut self, peer: PeerId, request: u64, key: &[u8; 32]) {
+        if let Some(at) = self.parked_at(peer, request, key) {
+            self.replies[at] = None;
+        }
     }
 
     /// Queues INVALIDATED answering request `request` of key `key` under session `epoch`, for the interval `interval`.
@@ -1188,6 +1222,7 @@ impl ServeCore {
         }
     }
 
+    /// Restarts request `id`'s progress clock at `now_us`, as its parked wait ends in a read, and empties the PARKED answer its peer's ring still queues for it, if any.
     #[inline]
     pub fn restart_progress<C: Chunk, F>(
         &mut self,
@@ -1197,6 +1232,8 @@ impl ServeCore {
     ) {
         if let Some(serve) = requests.serve_mut(id) {
             serve.progress_us = now_us;
+            let (peer, request, key) = (serve.peer, serve.request, serve.fingerprint.key);
+            self.clear_parked(peer, request, &key);
         }
     }
 
@@ -1610,7 +1647,7 @@ impl ServeCore {
         }
     }
 
-    /// Ends request `id` logically: sends stop except a queued ERROR of `status`, chunks drop, and the request drains.
+    /// Ends request `id` logically: sends stop except a queued ERROR of `status`, chunks drop, the PARKED answer its peer's ring still queues for it is emptied, and the request drains.
     fn end<C: Chunk, F>(
         &mut self,
         requests: &mut Requests<C, F>,
@@ -1625,6 +1662,8 @@ impl ServeCore {
             return;
         }
         serve.error_due = status;
+        let (peer, request, key) = (serve.peer, serve.request, serve.fingerprint.key);
+        self.clear_parked(peer, request, &key);
         let terminal = Terminal::Error(status.unwrap_or(Status::Cancelled));
         self.mark(id);
         self.finish(requests, id, terminal, now_us);
@@ -2605,6 +2644,17 @@ impl ServeCore {
             assert_eq!(busy, len > 0, "peer {peer}'s busy bit matches its ring");
         }
     }
+}
+
+/// What became of the PARKED answer to one GET frame of a parked request.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Answer {
+    /// The peer's ring took a new answer.
+    Queued,
+    /// The ring still queued the request's answer, which answers this frame too.
+    Shared,
+    /// The ring was full and dropped the answer, with the count.
+    Dropped,
 }
 
 /// A bound on the reply rings' geometry that [`ServeCore::charge`] holds a start to. Past it one `u32` of the rings' arithmetic would wrap.

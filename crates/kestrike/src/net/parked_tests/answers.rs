@@ -7,14 +7,17 @@
 //! the reader waits out; a prompt fill, the control, in which the owner
 //! answers no GET frame of a request it does not hold parked; and an owner
 //! that stops answering one GET, which then ends by its reader's own wait
-//! one ladder behind its last answer. Further cases hold the owner's rule
-//! for its answers; the frames a parked GET costs each end, read from both
-//! ends' counters; an answer the link carries twice; the owner's
-//! allocations while it answers; and the reply ring's stated limit.
+//! `attempts` resends and one wait behind its last answer. Further cases
+//! hold the owner's rule for its answers; the one queued answer a request
+//! holds under a ring that drains slower than a resend round, and under a
+//! pacer of one token; the frames a parked GET costs each end, read from
+//! both ends' counters; an answer the link carries twice; the owner's
+//! allocations while it answers; a reader that takes no PARKED frame; the
+//! reply ring's stated limit; and an owner that drains under a follower.
 
 use crate::net::fetch::{Decider, FetchConfig, Outcome};
 use crate::net::frame::{Header, Kind, Status, parse};
-use crate::net::owner::OwnerConfig;
+use crate::net::owner::{DrainStage, OwnerConfig, OwnerReport};
 use crate::net::owner_tests::{OWNER, PRINCIPALS, client_config, key};
 use crate::net::parked::{PLANT, Plant};
 use crate::net::put_tests::{Scene, request, scene, scene_with};
@@ -40,49 +43,42 @@ fn ladder_us(fetch: &FetchConfig) -> u64 {
         .sum()
 }
 
-/// One turn that polls both clients before the owner, adding to `cancels`
-/// the CANCEL frames client 1 sent in it.
-fn turn(scene: &mut Scene<'_, '_>, cancels: &mut u32) {
-    let mut wire = Wire::default();
-    turn_watched(scene, &mut wire, |_| false);
-    *cancels += wire.cancels;
-}
-
 /// A healthy owner whose fill publishes behind the end of the reader's
-/// ladder and ahead of its deadline: the fill stays open for a ladder and a
-/// tenth of one from the GET's admission, and the GET then ends `Complete`
-/// with the published bytes, its reader having sent no CANCEL.
+/// ladder and ahead of its deadline: the GET parks, the fill stays open for
+/// a ladder and a tenth of one from the GET's admission, and the GET then
+/// ends `Complete` with the published bytes, its reader having sent no
+/// CANCEL and the fill's end having woken the one follower.
 fn a_slow_fill() {
     scene(&PRINCIPALS, |mut scene| {
         let (put, object) = open_upload(&mut scene);
         let id = get(&mut scene, 1, WAIT_US);
         let ladder = ladder_us(&client_config(1).fetch);
-        let mut cancels = 0;
-        for _ in 0..(ladder + ladder / 10) / TURN_US {
-            turn(&mut scene, &mut cancels);
+        let mut wire = Wire::default();
+        for turn in 0..(ladder + ladder / 10) / TURN_US {
+            turn_watched(&mut scene, &mut wire, |_| false);
+            if turn == 10 {
+                assert_eq!(parked(&scene), 1, "premise: the GET parked");
+            }
         }
         finish_upload(&mut scene, put, &object);
-        let mut bytes = Vec::new();
-        for _ in 0..2_000 {
-            if scene.clients[1].outcome(id).is_some() {
-                break;
-            }
-            turn(&mut scene, &mut cancels);
-            while let Some(fragment) = scene.clients[1].take(id) {
-                bytes.extend_from_slice(fragment.bytes());
-            }
-        }
+        let bytes = read_out(&mut scene, &mut wire, id);
         assert_eq!(
             uploaded(&mut scene, put),
             Some(UploadOutcome::Published),
             "premise: the owner is healthy and its fill publishes"
         );
         let outcome = scene.clients[1].outcome(id);
+        let cancels = wire.cancels.len();
         assert!(
             outcome == Some(Outcome::Complete) && bytes == object && cancels == 0,
             "a get parked behind a slow fill waits for it: {outcome:?} with {} of {} bytes, and {cancels} CANCEL sent",
             bytes.len(),
             object.len()
+        );
+        assert_eq!(
+            scene.owner.report().parked.woke,
+            1,
+            "the fill's end woke the one follower"
         );
     });
 }
@@ -105,8 +101,8 @@ fn negative_control_an_owner_that_queues_no_answer_fails_the_slow_fill() {
 /// the owner's sequences (`seen`) and one fault a case may set (`twice`).
 #[derive(Default)]
 struct Wire {
-    /// CANCEL frames client 1 sent.
-    cancels: u32,
+    /// The CANCEL frames client 1 sent: the request and the status of each.
+    cancels: Vec<(u64, u16)>,
     /// The PARKED frames the owner sent toward client 1 that the link kept,
     /// in send order: the turn's time and the request each names.
     answers: Vec<(u64, u64)>,
@@ -143,9 +139,12 @@ fn turn_watched(scene: &mut Scene<'_, '_>, wire: &mut Wire, lose: impl Fn(&Heade
                 let _ = clients[1].poll(now);
                 let mut at = 0;
                 nets[1].borrow_mut().retain(1, |bytes| {
-                    let cancel = parse(crc, bytes, false)
-                        .is_ok_and(|frame| frame.header().kind == Kind::Cancel);
-                    *cancels += u32::from(at >= in_flight && cancel);
+                    if let Ok(frame) = parse(crc, bytes, false)
+                        && frame.header().kind == Kind::Cancel
+                        && at >= in_flight
+                    {
+                        cancels.push((frame.header().request, frame.header().status));
+                    }
                     at += 1;
                     true
                 });
@@ -294,8 +293,8 @@ fn negative_control_an_owner_that_answers_every_duplicate_fails_the_prompt_fill(
 /// resend past their fourth resend with every frame answered, and from the
 /// cut on the link loses each PARKED frame that names the first GET, while
 /// the second goes on drawing its answers. The first GET ends
-/// `OwnerUnavailable` by its reader's own wait, one ladder behind its last
-/// answer: `attempts` resends and the wait behind the last, each of the
+/// `OwnerUnavailable` by its reader's own wait, `attempts` resends and the
+/// wait behind the last of them behind its last answer, each of the
 /// capped length its wait had reached. The second GET waits on, and ends
 /// only when the owner loses its volume and says so: an answering owner's
 /// own `OwnerUnavailable`, which the reader records as the owner's. The
@@ -324,10 +323,19 @@ fn a_silent_owner() {
         );
         let last = of_silent[of_silent.len() - 1];
         let ladder = capped * (u64::from(fetch.attempts) + 1);
+        let cut = wire.answers.len();
         let lose = |header: &Header| header.kind == Kind::Parked && header.request == silent_wire;
         while scene.turn * TURN_US <= last + ladder && scene.clients[1].outcome(silent).is_none() {
             turn_watched(&mut scene, &mut wire, lose);
         }
+        let kept = &wire.answers[cut..];
+        assert!(
+            wire.lost > 0
+                && !kept.is_empty()
+                && kept.iter().all(|(_, request)| *request != silent_wire),
+            "premise: from the cut on the link lost the first GET's answers and kept the second's alone: {} lost, kept {kept:?}",
+            wire.lost
+        );
         let ended = (scene.clients[1].terminal(silent))
             .map(|ended| (ended.outcome, ended.decided_by, ended.decided_us - last));
         assert!(
@@ -360,7 +368,11 @@ fn a_silent_owner() {
             Some((Outcome::Failed(Status::OwnerUnavailable), Decider::Owner)),
             "an answering owner's own status names the owner as its decider"
         );
-        assert_eq!(wire.cancels, 1, "the reader cancelled the first GET alone");
+        assert_eq!(
+            wire.cancels,
+            [(silent_wire, Status::TimedOut as u16)],
+            "the reader cancelled the first GET alone, as timed out"
+        );
     });
 }
 
@@ -380,26 +392,10 @@ fn negative_control_a_reader_that_restarts_on_another_requests_frame_fails_the_s
 }
 
 /// Whether `header` is the PARKED frame that names `request` for key
-/// [`NAME`]: every other object, length, fragment, grant, status and
-/// duration field is zero.
+/// [`NAME`]. The scene parsed the frame, which holds every other field of a
+/// PARKED frame to zero.
 fn answers(header: &Header, request: u64) -> bool {
-    let rest = [
-        header.allocation,
-        header.total,
-        header.offset,
-        u64::from(header.metadata_len),
-        u64::from(header.body_len),
-        u64::from(header.index),
-        u64::from(header.count),
-        u64::from(header.datagram_len),
-        u64::from(header.grant),
-        u64::from(header.status),
-        u64::from(header.remaining_ms),
-    ];
-    header.kind == Kind::Parked
-        && header.request == request
-        && header.key == key(NAME)
-        && rest == [0; 11]
+    header.kind == Kind::Parked && header.request == request && header.key == key(NAME)
 }
 
 /// `turns` turns, with every frame the owner sent toward client 1 in them
@@ -414,19 +410,23 @@ fn sent_in(scene: &mut Scene<'_, '_>, turns: u64) -> Vec<Header> {
 }
 
 /// The GET frames here are the test's own, injected on client 1's link
-/// under its session, so each frame the owner takes is counted. Under a
-/// reply ring of two entries a turn that brings five duplicates overflows
-/// the ring.
+/// under its session, so each frame the owner takes is counted, under a
+/// reply ring of two entries.
 ///
 /// The owner answers each GET frame it takes for a request it holds parked,
-/// the first and every duplicate, with one PARKED frame. A full ring drops
-/// an answer with the count and ends nothing. A GET frame of a request
-/// bound to a read draws none. In one receive step that brings a GET frame,
-/// the request's CANCEL and a further GET frame, the first draws an answer
-/// that the CANCEL clears off the ring, and the last, of a request that
-/// ended while its follower still stands in the parked table, draws none.
-#[test]
-fn the_owner_answers_each_get_frame_of_a_parked_request_once_and_no_other() {
+/// the first and every duplicate, with one PARKED frame at most. Four
+/// duplicates in one receive step share one queued answer: the first
+/// queues it and the other three find it queued. A GET frame of the parked
+/// request under another fingerprint is refused `ConflictingRequest` and
+/// draws no answer; two of them fill the ring, which then drops the answer
+/// of the duplicate behind them with the count and ends nothing. A GET
+/// frame of a request bound to a read draws its transfer and no answer. In
+/// one receive step that brings a GET frame, the request's CANCEL and a
+/// further GET frame, the first draws an answer that the CANCEL clears off
+/// the ring, and the last, of a request that ended while its follower still
+/// stands in the parked table, draws none. Every GET frame of the parked
+/// request counts once, as a queued, a shared or a dropped answer.
+fn the_owners_rule() {
     let config = OwnerConfig {
         serve: ServeConfig {
             replies: 2,
@@ -436,19 +436,7 @@ fn the_owner_answers_each_get_frame_of_a_parked_request_once_and_no_other() {
     };
     scene_with(config, &PRINCIPALS, |mut scene| {
         let _open = open_upload(&mut scene);
-        settle(&mut scene);
-        let at = request(2, 1);
-        assert_eq!(
-            (
-                scene.clients[1].outcome(scene.template_id(1)),
-                scene.clients[1].fetch_report().get_retries
-            ),
-            (Some(Outcome::Missing), 1),
-            "premise: client 1's own GET ended behind one resend, the last frame it sends"
-        );
-        // The injected frames take the session's sequences behind that resend's.
-        let _ = scene.get(1, at, NAME);
-        let _ = scene.sent(1);
+        let at = own_request(&mut scene);
         for frame in 0..4 {
             let get = scene.get(1, at, NAME);
             scene.inject(1, &get);
@@ -459,35 +447,55 @@ fn the_owner_answers_each_get_frame_of_a_parked_request_once_and_no_other() {
             );
         }
         assert_eq!(parked(&scene), 1, "the request stays parked");
-        let (before, dropped) = (
-            scene.owner.report().parked,
-            scene.owner.serve_report().dropped_replies,
-        );
-        for _ in 0..5 {
+        let before = scene.owner.report();
+        for _ in 0..4 {
             let get = scene.get(1, at, NAME);
             scene.inject(1, &get);
         }
-        let sent = sent_in(&mut scene, 3);
-        let report = scene.owner.report().parked;
-        let (taken, lost) = (
-            report.answers - before.answers,
-            report.answers_dropped - before.answers_dropped,
+        let sent = sent_in(&mut scene, 1);
+        assert_eq!(
+            counts(&scene, &before),
+            (1, 3, 0, 4),
+            "four duplicates in one receive step: one queues the answer and three find it queued"
         );
+        let sent = [sent, sent_in(&mut scene, 2)].concat();
         assert!(
-            taken + lost == 5
-                && lost > 0
-                && sent.len() as u64 == taken
-                && sent.iter().all(|frame| answers(frame, at))
-                && scene.owner.serve_report().dropped_replies == dropped + lost,
-            "five duplicates in one turn each draw one answer, which the ring of two takes or drops with the count: {sent:?}, {report:?}"
+            sent.len() == 1 && answers(&sent[0], at),
+            "the four duplicates draw one PARKED frame: {sent:?}"
         );
-        assert_eq!(parked(&scene), 1, "a dropped answer ends nothing");
+        let (before, dropped) = (
+            scene.owner.report(),
+            scene.owner.serve_report().dropped_replies,
+        );
+        for other in [1, 2, 0] {
+            let get = scene.get(1, at, NAME);
+            let body_len = get.body_len - other;
+            scene.inject(1, &Header { body_len, ..get });
+        }
+        let sent = [sent_in(&mut scene, 1), sent_in(&mut scene, 2)].concat();
+        assert!(
+            counts(&scene, &before) == (0, 0, 1, 3)
+                && scene.owner.serve_report().dropped_replies == dropped + 1
+                && sent.len() == 2
+                && (sent.iter()).all(|sent| {
+                    sent.kind == Kind::Error
+                        && sent.request == at
+                        && sent.status == Status::ConflictingRequest as u16
+                }),
+            "two GET frames under another fingerprint draw their refusals and no answer, and the full ring drops the answer of the duplicate behind them: {sent:?}, {:?}",
+            counts(&scene, &before)
+        );
+        assert_eq!(
+            parked(&scene),
+            1,
+            "a refusal and a dropped answer end nothing"
+        );
         let get = scene.get(1, at, NAME);
         scene.inject(1, &get);
         let sent = sent_in(&mut scene, 2);
         assert!(
             sent.len() == 1 && answers(&sent[0], at),
-            "a GET frame behind the drops draws its answer: {sent:?}"
+            "a GET frame behind the drop draws its answer: {sent:?}"
         );
         let hit = request(3, 1);
         for frame in 0..2 {
@@ -495,11 +503,14 @@ fn the_owner_answers_each_get_frame_of_a_parked_request_once_and_no_other() {
             scene.inject(1, &get);
             let sent = sent_in(&mut scene, 2);
             assert!(
-                !sent.is_empty()
-                    && (sent.iter()).all(|sent| sent.request == hit && sent.kind != Kind::Parked),
-                "GET frame {frame} of a request bound to a read draws its transfer and no PARKED frame: {sent:?}"
+                (sent.iter()).any(|sent| matches!(sent.kind, Kind::Start | Kind::Data))
+                    && (sent.iter()).all(|sent| {
+                        sent.request == hit && !matches!(sent.kind, Kind::Parked | Kind::Error)
+                    }),
+                "GET frame {frame} of a request bound to a read draws its transfer, no PARKED frame and no ERROR: {sent:?}"
             );
         }
+        let before = scene.owner.report();
         let first = scene.get(1, at, NAME);
         let cancel = Header {
             kind: Kind::Cancel,
@@ -515,13 +526,13 @@ fn the_owner_answers_each_get_frame_of_a_parked_request_once_and_no_other() {
             scene.inject(1, frame);
         }
         let sent = sent_in(&mut scene, 3);
-        let report = scene.owner.report().parked;
+        let detached = scene.owner.report().parked.detached - before.parked.detached;
         assert!(
             sent.iter().all(|sent| sent.kind != Kind::Parked)
-                && report.answers == 4 + taken + 2
-                && report.answers_dropped == lost
-                && report.detached == 1,
-            "a CANCEL clears its request's queued answer, and a GET frame behind the CANCEL draws none: {sent:?}, {report:?}"
+                && counts(&scene, &before) == (1, 0, 0, 2)
+                && detached == 1,
+            "a CANCEL clears its request's queued answer, and a GET frame behind the CANCEL draws none: {sent:?}, {:?}, {detached} detached",
+            counts(&scene, &before)
         );
         assert_eq!(
             parked(&scene),
@@ -531,14 +542,30 @@ fn the_owner_answers_each_get_frame_of_a_parked_request_once_and_no_other() {
     });
 }
 
+#[test]
+fn the_owner_answers_each_get_frame_of_a_parked_request_once_and_no_other() {
+    the_owners_rule();
+}
+
+/// The planted owner leaves a GET frame that found its request's answer
+/// queued out of its counts, so the three counts no longer sum to the GET
+/// frames it took for the parked request.
+#[test]
+#[should_panic(expected = "three find it queued")]
+fn negative_control_an_owner_that_counts_no_shared_answer_fails_the_owners_rule() {
+    PLANT.with(|plant| plant.set(Plant::SharedUncounted));
+    the_owners_rule();
+}
+
 /// A GET parked for 40 capped waits behind its third resend, past its
 /// ladder, with every frame answered: the reader sent its first frame,
 /// three resends 1, 2 and 4 retry times apart and one resend in each
 /// capped wait; the owner took each of those frames and sent one PARKED
 /// frame for each, dropping none; and the reader counted each answer. From
-/// the third resend on, consecutive answers leave a capped wait apart, so
-/// each end sends one frame at most in each. The GET is undecided behind
-/// them and then reads the published bytes.
+/// the third resend on the reader's retry falls due once in each capped
+/// wait, and the clean link carries consecutive answers one capped wait
+/// apart. The GET is undecided behind them and then reads the published
+/// bytes.
 #[test]
 fn a_parked_get_costs_each_end_one_frame_in_each_capped_wait() {
     scene(&PRINCIPALS, |mut scene| {
@@ -585,7 +612,11 @@ fn a_parked_get_costs_each_end_one_frame_in_each_capped_wait() {
         finish_upload(&mut scene, put, &object);
         let bytes = read_out(&mut scene, &mut wire, id);
         assert_eq!(
-            (scene.clients[1].outcome(id), bytes == object, wire.cancels),
+            (
+                scene.clients[1].outcome(id),
+                bytes == object,
+                wire.cancels.len()
+            ),
             (Some(Outcome::Complete), true, 0),
             "the GET reads the published bytes and its reader sent no CANCEL"
         );
@@ -654,6 +685,344 @@ fn the_owners_turns_allocate_nothing_while_it_answers_parked_gets() {
             "the allocations of the owner's turns, the answers it queued and dropped in them, and those the reader counted"
         );
     });
+}
+
+/// The answers queued, shared and dropped and the GET frames the owner took
+/// since `before`.
+fn counts(scene: &Scene<'_, '_>, before: &OwnerReport) -> (u64, u64, u64, u64) {
+    let now = scene.owner.report();
+    (
+        now.parked.answers - before.parked.answers,
+        now.parked.answers_shared - before.parked.answers_shared,
+        now.parked.answers_dropped - before.parked.answers_dropped,
+        now.get_frames - before.get_frames,
+    )
+}
+
+/// A reply ring that drains slower than a resend round, as wide as the two
+/// GETs one peer may park: the peer's pacer frees one reply in each 25 ms
+/// once its burst is spent, against a capped wait of 24 ms in which both
+/// GETs resend. Each request holds one queued answer at most, so the ring
+/// serves both in turn: no answer drops, each GET draws an answer within
+/// four capped waits of its last, the three rounds its queued answer may
+/// wait and the round to its next frame, and both wait on past two
+/// ladders. Each GET frame the owner took counts once.
+fn a_slow_ring() {
+    let config = OwnerConfig {
+        serve: ServeConfig {
+            replies: 2,
+            rate_per_sec: 40,
+            burst: 8,
+            ..OWNER.serve
+        },
+        ..OWNER
+    };
+    scene_with(config, &PRINCIPALS, |mut scene| {
+        let _open = open_upload(&mut scene);
+        settle(&mut scene);
+        let before = scene.owner.report();
+        let gets = [get(&mut scene, 1, WAIT_US), get(&mut scene, 1, WAIT_US)];
+        let fetch = client_config(1).fetch;
+        let capped = fetch.retry_us << 3;
+        let mut wire = Wire::default();
+        for _ in 0..2 * ladder_us(&fetch) / TURN_US {
+            turn_watched(&mut scene, &mut wire, |_| false);
+        }
+        let (queued, shared, dropped, frames) = counts(&scene, &before);
+        let outcomes = gets.map(|id| scene.clients[1].outcome(id));
+        assert!(
+            outcomes == [None, None] && dropped == 0 && shared > 0,
+            "under a ring that drains slower than a resend round both GETs wait on: {outcomes:?}, with {queued} answers queued, {shared} shared and {dropped} dropped"
+        );
+        assert_eq!(
+            queued + shared + dropped,
+            frames,
+            "each GET frame the owner took counts once"
+        );
+        for id in gets {
+            let request = scene.clients[1].get_wire(id).expect("a live request");
+            let at: Vec<u64> = (wire.answers.iter())
+                .filter(|(_, named)| *named == request)
+                .map(|(at, _)| *at)
+                .collect();
+            assert!(
+                at.len() > 4 && at.windows(2).all(|pair| pair[1] - pair[0] <= 4 * capped),
+                "each GET draws an answer within four capped waits of its last: {at:?}"
+            );
+        }
+    });
+}
+
+#[test]
+fn a_ring_that_drains_slower_than_a_resend_round_answers_each_parked_get_in_turn() {
+    a_slow_ring();
+}
+
+/// The planted owner queues an answer for each GET frame, so the GET that
+/// resends first takes every entry the slow ring frees, and the other ends
+/// by its reader's wait on a healthy owner.
+#[test]
+#[should_panic(expected = "both GETs wait on: [None, Some(Failed(OwnerUnavailable))]")]
+fn negative_control_an_owner_that_queues_an_answer_for_each_frame_fails_the_slow_ring() {
+    PLANT.with(|plant| plant.set(Plant::AnswerEach));
+    a_slow_ring();
+}
+
+/// A reader that takes no PARKED frame, as an end that lists no kind 29
+/// drops each one: the link loses every PARKED frame from the GET's
+/// admission on. The GET ends `OwnerUnavailable` by its reader's own wait
+/// at its ladder's end, where it ended before the owner answered, while the
+/// owner answered each of its frames.
+#[test]
+fn a_reader_that_takes_no_parked_frame_ends_at_its_ladders_end() {
+    scene(&PRINCIPALS, |mut scene| {
+        let _open = open_upload(&mut scene);
+        settle(&mut scene);
+        let before = scene.owner.report();
+        let admitted = scene.turn * TURN_US;
+        let id = get(&mut scene, 1, WAIT_US);
+        let fetch = client_config(1).fetch;
+        let ladder = ladder_us(&fetch);
+        let mut wire = Wire::default();
+        for _ in 0..(ladder + ladder / 10) / TURN_US {
+            turn_watched(&mut scene, &mut wire, |header| header.kind == Kind::Parked);
+        }
+        let ended = (scene.clients[1].terminal(id))
+            .map(|ended| (ended.outcome, ended.decided_by, ended.decided_us - admitted));
+        assert_eq!(
+            ended,
+            Some((
+                Outcome::Failed(Status::OwnerUnavailable),
+                Decider::Wait,
+                ladder
+            )),
+            "a GET whose reader takes no answer ends by its own wait at its ladder's end"
+        );
+        let frames = u64::from(fetch.attempts) + 1;
+        assert_eq!(
+            (counts(&scene, &before), wire.lost, wire.answers.len()),
+            ((frames, 0, 0, frames), fetch.attempts + 1, 0),
+            "the owner answered each of the GET's frames, and the link lost each answer"
+        );
+    });
+}
+
+/// An owner that drains while a follower is parked behind an open upload:
+/// the drain stops the upload ahead of its publication. The producer and
+/// the parked follower each end `Failed` with the owner's own
+/// `OwnerUnavailable`, which the follower's reader records as the owner's.
+/// A GET of another key still reads its object while the owner drains, and
+/// a new GET of the upload's key then reads `Missing`.
+#[test]
+fn a_drain_ends_an_open_upload_and_its_parked_follower_with_the_owners_status() {
+    scene(&PRINCIPALS, |mut scene| {
+        let (put, _) = open_upload(&mut scene);
+        let id = get(&mut scene, 1, WAIT_US);
+        super::drive(&mut scene, 10);
+        assert_eq!(parked(&scene), 1, "premise: the GET parked");
+        scene.owner.drain(DrainStage::Fills, scene.turn * TURN_US);
+        let _ = super::collect(&mut scene, 1, id);
+        let follower =
+            (scene.clients[1].terminal(id)).map(|ended| (ended.outcome, ended.decided_by));
+        assert_eq!(
+            (follower, uploaded(&mut scene, put), parked(&scene)),
+            (
+                Some((Outcome::Failed(Status::OwnerUnavailable), Decider::Owner)),
+                Some(UploadOutcome::Failed(Status::OwnerUnavailable)),
+                0
+            ),
+            "the parked follower's ending, by the owner, the producer's, and the GETs left parked"
+        );
+        assert_eq!(
+            scene.owner.draining(),
+            Some(DrainStage::Fills),
+            "premise: the owner drains"
+        );
+        let (hit, bytes) = scene.read(1, 1, 0);
+        assert!(
+            hit == Some(Outcome::Complete) && !bytes.is_empty(),
+            "a GET of another key reads its object while the owner drains: {hit:?}"
+        );
+        let again = get(&mut scene, 1, WAIT_US);
+        let (outcome, _) = super::collect(&mut scene, 1, again);
+        assert_eq!(
+            outcome,
+            Some(Outcome::Missing),
+            "a new GET of the stopped upload's key"
+        );
+    });
+}
+
+/// The owner under a pacer of one token a peer, refilled once in 25 turns.
+const PACED: OwnerConfig = OwnerConfig {
+    serve: ServeConfig {
+        rate_per_sec: 400,
+        burst: 1,
+        ..OWNER.serve
+    },
+    ..OWNER
+};
+
+/// Settles the scene and returns the wire ID under which a case injects
+/// GET frames of its own on client 1's link, so each frame the owner takes
+/// is counted: client 1's own GET ended behind one resend, the last frame
+/// it sends, and the injected frames take the session's sequences behind
+/// that resend's.
+fn own_request(scene: &mut Scene<'_, '_>) -> u64 {
+    settle(scene);
+    assert_eq!(
+        (
+            scene.clients[1].outcome(scene.template_id(1)),
+            scene.clients[1].fetch_report().get_retries
+        ),
+        (Some(Outcome::Missing), 1),
+        "premise: client 1's own GET ended behind one resend, the last frame it sends"
+    );
+    let at = request(2, 1);
+    let _ = scene.get(1, at, NAME);
+    let _ = scene.sent(1);
+    at
+}
+
+/// A parked request's deadline under the one-token pacer. The GET names a
+/// wait of 30 ms and is admitted in the turn that brings it. Ten
+/// duplicates, one a turn up to its deadline, leave one answer queued
+/// behind the pacer. The duplicate taken in the deadline's turn draws no
+/// answer: the owner counts it as neither queued, shared nor dropped. The
+/// request's end empties the queued answer, so the pacer's next token
+/// carries the `TimedOut` ERROR and no PARKED frame leaves behind the end.
+#[test]
+fn a_get_frame_at_the_deadline_draws_no_answer_and_the_end_empties_the_queued_one() {
+    scene_with(PACED, &PRINCIPALS, |mut scene| {
+        let _open = open_upload(&mut scene);
+        let at = own_request(&mut scene);
+        let wait_ms = 30;
+        let frame = |scene: &mut Scene<'_, '_>| Header {
+            remaining_ms: wait_ms,
+            ..scene.get(1, at, NAME)
+        };
+        let before = scene.owner.report();
+        let deadline = scene.turn + u64::from(wait_ms) * 1_000 / TURN_US;
+        let first = frame(&mut scene);
+        scene.inject(1, &first);
+        let mut sent = sent_in(&mut scene, 1);
+        assert_eq!(parked(&scene), 1, "premise: the GET parked in this turn");
+        let ahead = deadline - 10 - scene.turn;
+        sent.extend(sent_in(&mut scene, ahead));
+        for _ in 0..10 {
+            let duplicate = frame(&mut scene);
+            scene.inject(1, &duplicate);
+            sent.extend(sent_in(&mut scene, 1));
+        }
+        let (queued, shared, dropped, _) = counts(&scene, &before);
+        assert!(
+            (queued, shared, dropped) == (3, 8, 0)
+                && sent.len() == 2
+                && sent.iter().all(|sent| answers(sent, at)),
+            "premise: the third answer stands queued behind the pacer at the deadline: {queued} queued, {shared} shared, sent {sent:?}"
+        );
+        let before = scene.owner.report();
+        let duplicate = frame(&mut scene);
+        scene.inject(1, &duplicate);
+        let ended = sent_in(&mut scene, 30);
+        assert_eq!(
+            counts(&scene, &before),
+            (0, 0, 0, 1),
+            "a GET frame taken at the deadline draws no answer"
+        );
+        assert!(
+            ended.len() == 1
+                && ended[0].kind == Kind::Error
+                && ended[0].request == at
+                && ended[0].status == Status::TimedOut as u16,
+            "the pacer's next token carries the request's ERROR, and its queued answer never leaves: {ended:?}"
+        );
+    });
+}
+
+/// A parked GET's answers and its wake under the one-token pacer. Three
+/// duplicates and a GET of another key arrive in one receive step: the
+/// duplicates share one answer, which takes the pacer's token, and the
+/// other GET's START takes the next, 25 turns behind it. Then the fill
+/// publishes while a duplicate arrives in every turn, so an answer stands
+/// queued in the turn of the wake: the wake empties it, and the read's
+/// START is the next frame toward the reader, with no PARKED frame behind.
+fn a_paced_wake() {
+    scene_with(PACED, &PRINCIPALS, |mut scene| {
+        let (put, object) = open_upload(&mut scene);
+        let at = own_request(&mut scene);
+        let first = scene.get(1, at, NAME);
+        scene.inject(1, &first);
+        let sent = sent_in(&mut scene, 30);
+        assert!(
+            sent.len() == 1 && answers(&sent[0], at) && parked(&scene) == 1,
+            "premise: the GET parked and drew its answer: {sent:?}"
+        );
+        let before = scene.owner.report();
+        let hit = request(3, 1);
+        for _ in 0..3 {
+            let duplicate = scene.get(1, at, NAME);
+            scene.inject(1, &duplicate);
+        }
+        let other = scene.get(1, hit, 1);
+        scene.inject(1, &other);
+        let sent = sent_in(&mut scene, 30);
+        assert!(
+            counts(&scene, &before) == (1, 2, 0, 4)
+                && sent.len() == 2
+                && answers(&sent[0], at)
+                && (sent[1].kind, sent[1].request) == (Kind::Start, hit),
+            "a round's duplicates of a parked GET take one pacing token, and the START of the peer's other GET the next: {sent:?}, {:?}",
+            counts(&scene, &before)
+        );
+        let cancel = Header {
+            kind: Kind::Cancel,
+            status: Status::Cancelled as u16,
+            metadata_len: 0,
+            body_len: 0,
+            grant: 0,
+            remaining_ms: 0,
+            ..scene.get(1, hit, 1)
+        };
+        scene.inject(1, &cancel);
+        let _ = sent_in(&mut scene, 30);
+        finish_upload(&mut scene, put, &object);
+        let mut woke = None;
+        for _ in 0..400 {
+            let before = scene.owner.report();
+            let duplicate = scene.get(1, at, NAME);
+            scene.inject(1, &duplicate);
+            let sent = sent_in(&mut scene, 1);
+            if parked(&scene) == 0 {
+                let (queued, shared, ..) = counts(&scene, &before);
+                woke = Some((queued + shared, sent));
+                break;
+            }
+        }
+        let (held, mut sent) = woke.expect("premise: the fill published and woke the GET");
+        sent.extend(sent_in(&mut scene, 30));
+        assert!(
+            held == 1
+                && (sent.first())
+                    .is_some_and(|sent| (sent.kind, sent.request) == (Kind::Start, at))
+                && sent.iter().all(|sent| sent.kind != Kind::Parked),
+            "the wake empties the answer queued in its turn ({held}), and the read's START leaves next: {sent:?}"
+        );
+    });
+}
+
+#[test]
+fn a_parked_gets_answers_take_one_pacing_token_a_round_and_none_behind_its_wake() {
+    a_paced_wake();
+}
+
+/// The planted owner queues an answer for each of the three duplicates, so
+/// the answers take the pacer's next token ahead of the other GET's START.
+#[test]
+#[should_panic(expected = "the START of the peer's other GET the next")]
+fn negative_control_an_owner_that_queues_an_answer_for_each_frame_fails_the_paced_wake() {
+    PLANT.with(|plant| plant.set(Plant::AnswerEach));
+    a_paced_wake();
 }
 
 /// The reply ring's stated limit, under a ring of one entry and two GETs of
