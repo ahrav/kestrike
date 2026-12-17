@@ -470,7 +470,7 @@ fn a_failed_unit_command_and_an_unequal_read_back_each_end_the_pass_early() {
         (
             Unit::Written(1),
             Fault::Status(DeviceStatus::Kernel(-5)),
-            "capture-unit 1: Failed { slot: 0, unit: 1 }",
+            "capture-unit 1: Failed { slot: 0, unit: 1, count: 1 }",
         ),
         (
             Unit::Reading(1),
