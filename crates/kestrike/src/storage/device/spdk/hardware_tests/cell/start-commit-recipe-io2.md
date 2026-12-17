@@ -36,10 +36,18 @@ measure on it is no timing of a shipped build.
 The start commit's manifest holds `codegen-units = 1` under `[profile.release]`, so the release test build
 compiles the crate as one codegen unit with no override. The block builds with `-v` and ends unless that
 output holds exactly one compiler line of the library's test target (`--crate-name kestrike` with `--test`)
-and that line sets the codegen units once, as the pair `-C codegen-units=1`. The block counts every argument
-of the line that holds `codegen-units=` or `codegen_units=`, so a second setting ends it in each spelling
-the compiler takes: `-C codegen-units=N`, `-Ccodegen-units=N`, `--codegen codegen-units=N` and
-`--codegen=codegen-units=N`. The count is of the arguments Cargo prints on that line. The block also ends
+and that line sets the codegen units once, as the pair `-C codegen-units=1`. The block reads the line's
+arguments, which start behind its first ` --crate-name kestrike `, so the program's path ahead of that text
+is not read for the option. A setting counts where it opens an argument, behind a space: `-C`, `--C` or
+`--codegen` with `codegen-units=` or `codegen_units=` behind one space or one equals sign, or the short
+form with that text joined to it, and the short form may close a group of short options, as `-vC` does. A
+second setting therefore ends the block in each spelling the compiler takes, also where it repeats the
+value 1: `-C codegen-units=N`, `-Ccodegen-units=N`, `--C=codegen-units=N`, `--codegen codegen-units=N` and
+`--codegen=codegen-units=N`, each also with `codegen_units`. The same text inside a path, behind another
+character than a space, is no setting, so a `tree` or a dependency's path that holds it ends no build; a
+path that holds one of these forms directly behind a space counts as a setting and ends the block. The
+check reads the arguments Cargo displays on that line and nothing else: it sees no argument the line does
+not show, and none that a compiler wrapper passes on to the compiler. The block also ends
 unless the output names one executable, the path Cargo prints between backticks behind the word
 `Executable`.
 
@@ -125,9 +133,10 @@ KESTRIKE_MEASURE_INSTALL_RUN=shipped cargo test --locked --release -p kestrike -
   { tail -n 40 "$build_log" >&2; refused "the measure build failed"; }
 line=$(grep -- ' --crate-name kestrike .* --test ' "$build_log" || true)
 lines=$(grep -c . <<<"$line" || true)
-units=$(grep -oE -- '[^ ]* ?codegen[-_]units=[^ `]*' <<<"$line" || true)
-test "$lines" = 1 && test "$units" = "-C codegen-units=1" ||
-  refused "the library's test target was not compiled once at one codegen unit: $lines line(s), ${units//$'\n'/, }"
+args=" ${line#* --crate-name kestrike }"
+units=$(grep -oE -- ' ((-[A-Za-z]*C|--C|--codegen)[ =]|-[A-Za-z]*C)codegen[-_]units=[^ `]*' <<<"$args" || true)
+test "$lines" = 1 && test "$units" = " -C codegen-units=1" ||
+  refused "the library's test target was not compiled once at one codegen unit: $lines line(s),${units//$'\n'/,}"
 measured=$(sed -n 's/^ *Executable `\(.*\)`$/\1/p' "$build_log")
 test -n "$measured" && test "$(printf '%s\n' "$measured" | wc -l)" = 1 && test -x "$measured" ||
   refused "the build named no one executable"
