@@ -1143,7 +1143,9 @@ workspace() {
   # separator is the unit separator, and with the marker set to the empty string. The lane requires of each
   # Cargo's status for a build that failed, 101, and the build's own error line as the first error it states: the
   # line `env!` gives for an unset marker, and for the empty one the line of the assertion, which the compiler
-  # states under E0080. A build that passed compiled the lab items with no setter named, and a build whose first
+  # states under E0080. A build that passed shows no refusal: it compiled the lab items, with no setter named in
+  # the command's environment, whatever a Cargo configuration of the host gave the compiler in the marker's
+  # place. A build whose first
   # error is another one failed elsewhere. The binary is built first: a refused build leaves the kernel library
   # to build again, in this run and for the `lab-owner` of the next run in the directory.
   # The lane expects the lab line and the guard's message as the sources hold them. It takes the cfg's name from
