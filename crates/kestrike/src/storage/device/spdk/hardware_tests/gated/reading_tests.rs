@@ -4316,7 +4316,8 @@ fn a_read_or_a_record_s_line_past_the_exercise_s_bytes_is_refused_and_asks_the_n
             bytes: 2 * UNIT,
             ..fixture
         };
-        read_free(&capped, &host, &state, SERIAL);
+        let refused = read_free(&capped, &host, &state, SERIAL);
+        assert_eq!(refused, None, "{what}: the reading under the narrow cap");
         let report = standing(&state).unwrap().expect("the start's report");
         let why = report.observed.unread.clone().unwrap_or_default();
         assert!(
@@ -4334,7 +4335,8 @@ fn a_read_or_a_record_s_line_past_the_exercise_s_bytes_is_refused_and_asks_the_n
             bytes: 3 * UNIT,
             ..fixture
         };
-        read_free(&wider, &host, &state, SERIAL);
+        let refused = read_free(&wider, &host, &state, SERIAL);
+        assert_eq!(refused, None, "{what}: the reading under the wider cap");
         let report = standing(&state).unwrap().expect("the start's report");
         assert_eq!(report.writer, Some(1), "{what}: {report:?}");
         assert_eq!(asked.lock().unwrap()[..2], [0, UNIT], "{what}");
@@ -4393,12 +4395,16 @@ fn bound(setup: &Setup, scratch: &Scratch, host: &Host, prebind: Option<Prebind>
 /// node go, and for a moment behind the release, by a child that another thread of the test's process
 /// forked while the admission's file stood open, until that child's exec. A reading that finds the
 /// admission held is refused with no report written. The case waits that refusal out, for twenty seconds
-/// at most, and returns what the reading it then made returned.
+/// at most, and returns what the reading it then made returned: a caller holds the return, so a wait that
+/// ran out fails its case at the bound with the admission's denial named, and passes on no report that an
+/// earlier reading left. The wait is for a held admission alone ([`contended`]): a denial that states an
+/// exclusion that cannot be established is returned at once.
+#[must_use = "a wait that ran out returns the admission's denial, and the report that stands is an earlier reading's"]
 fn read_free(prebind: &Prebind, host: &Host, state: &Path, serial: &str) -> Option<String> {
     let until = std::time::Instant::now() + Duration::from_secs(20);
     loop {
         let refused = prebind.read(host, state, serial);
-        let held = (refused.as_deref()).is_some_and(|why| why.contains(ADMISSION));
+        let held = refused.as_deref().is_some_and(contended);
         if !held || std::time::Instant::now() >= until {
             return refused;
         }
@@ -4406,16 +4412,24 @@ fn read_free(prebind: &Prebind, host: &Host, state: &Path, serial: &str) -> Opti
     }
 }
 
-/// `unbound_free` runs the bind step of `worded` behind an earlier reading or bind step of the same state
-/// directory and returns its refusal: a host under a scratch root binds nothing. A bind step that finds
-/// the directory's admission held, as [`read_free`] says it can be, makes no reading and does not enter
-/// the binder. The case waits that refusal out, for twenty seconds at most.
-fn unbound_free(worded: &Worded, manifest: &Manifest) -> Unbound {
+/// Whether `why` is the denial of [`reading::Admission::taken`] for an admission another holder has: the
+/// lock's name, which every denial of the take carries, with the words of a held lock. The take's other
+/// denials state an exclusion that cannot be established, which no wait lifts.
+fn contended(why: &str) -> bool {
+    why.contains(ADMISSION) && why.contains(CONTENDED)
+}
+
+/// `unbound_free` runs the bind step of `step`, the owner object of a gated start of any kind, behind an
+/// earlier reading or bind step of the same state directory and returns its refusal: a host under a scratch
+/// root binds nothing. A bind step that finds the directory's admission held, as [`read_free`] says it can
+/// be, makes no reading and does not enter the binder. The case waits that refusal out, for twenty seconds
+/// at most, and waits out no other denial of the admission ([`contended`]).
+fn unbound_free<S: Steps + ?Sized>(step: &S, manifest: &Manifest) -> Unbound {
     let until = std::time::Instant::now() + Duration::from_secs(20);
     loop {
-        let bound = Steps::bind(worded, SERIAL, manifest, false);
+        let bound = Steps::bind(step, SERIAL, manifest, false);
         let unbound = bound.expect_err("a scratch host binds nothing");
-        if !unbound.why.contains(ADMISSION) || std::time::Instant::now() >= until {
+        if !contended(&unbound.why) || std::time::Instant::now() >= until {
             return unbound;
         }
         std::thread::sleep(Duration::from_millis(5));
@@ -4692,8 +4706,12 @@ fn a_node_that_is_not_the_volume_s_or_gives_no_read_leaves_the_reading_unread_an
         )
     };
     // Each row's reading stands behind an earlier reading of the directory and waits a held admission out.
+    // A reading returns no refusal but the last row's, whose thread stands inside its read at the end of
+    // the start's wait and still holds its admission to the node: no row returns the directory's denial.
     for (what, fault, serial, why) in rows {
-        read_free(&prebind(&host, &bytes, fault), &host, &state, serial);
+        let refused = read_free(&prebind(&host, &bytes, fault), &host, &state, serial);
+        let at_end = refused.is_some_and(|why| why.contains("still holds its admission"));
+        assert_eq!(at_end, fault == Fault::Held, "{what}");
         let report = standing(&state).unwrap().expect("the start's report");
         let read = (report.road, report.settled, report.observed.read);
         assert_eq!(read, (Road::Kernel, 1, 0), "{what}");
@@ -4728,29 +4746,32 @@ fn a_node_that_is_not_the_volume_s_or_gives_no_read_leaves_the_reading_unread_an
     assert!(!owes(), "a report that states no record");
     // A refused read's report is the start 2's own, with its record stated and its pieces unread. A start of
     // the same ordinal whose record states another clock reading is another start: the report owes it nothing.
-    read_free(
+    let refused = read_free(
         &prebind(&host, &bytes, Fault::Refused),
         &host,
         &state,
         SERIAL,
     );
+    assert_eq!(refused, None, "the reading of a refused read");
     let another = start_record(&base(&state), 2, SECOND_BOOT, (2, None, None), true);
     state::publish(&state, &record_name("start", 2), another.as_bytes()).unwrap();
     assert!(!owes(), "a report another start of the same ordinal left");
     started(&state, 2);
     assert!(owes(), "the report of the start whose record stands");
-    read_free(&prebind(&host, &bytes, Fault::None), &host, &state, SERIAL);
+    let refused = read_free(&prebind(&host, &bytes, Fault::None), &host, &state, SERIAL);
+    assert_eq!(refused, None, "the whole reading");
     let whole = standing(&state).unwrap().expect("the start's report");
     assert_eq!(whole.fact(&start(2), Some((1, 1))), None);
     assert!(!owes(), "a whole reading owes nothing");
     // Blanks behind the serial are the field's padding, which the cell's reading of an identity takes off:
     // the node is the volume's, and the reading is whole.
-    read_free(
+    let refused = read_free(
         &prebind(&host, &bytes, Fault::Padded),
         &host,
         &state,
         SERIAL,
     );
+    assert_eq!(refused, None, "the reading behind a padded serial");
     let padded = standing(&state).unwrap().expect("the start's report");
     assert_eq!(padded.fact(&start(2), Some((1, 1))), None, "{padded:?}");
 }
@@ -5190,6 +5211,8 @@ const ADMISSION_STATE: &str = "KESTRIKE_GATED_ADMISSION_STATE";
 const ADMISSION_MARK: &str = "KESTRIKE_GATED_ADMISSION_MARK";
 /// The name of the file whose lock is the state directory's admission, as a refusal names it.
 const ADMISSION: &str = "cell-node.lock";
+/// What a denial of the admission states where another holder has it, and no other denial of the take.
+const CONTENDED: &str = "another start's reading or bind holds the state directory's admission";
 
 /// Writes the mark `name` in `marks` in one rename, so that its reader finds it whole or not at all.
 fn mark(marks: &Path, name: &str, text: &str) {
@@ -5384,7 +5407,7 @@ fn a_retry_start_does_not_enter_the_binder_beside_an_earlier_start_s_reader_that
         assert!(completed, "{name}: {outcome:?}");
         bind_step(&marks, name)
     };
-    let held = "another start's reading or bind holds the state directory's admission";
+    let held = CONTENDED;
     let first = dir.join("state");
     // A retry behind a release: the earlier reading's thread gives the admission up just behind the node,
     // so the retry is made again, for twenty seconds at most, while the admission's refusal stands.
@@ -5487,8 +5510,10 @@ fn a_start_s_kind_reads_at_its_bind_step_only_beside_its_cycle_s_writes_record()
     let bind = |cycle: &Cycle| {
         let binder = Binder::new(cycle.host.clone(), cycle.state.clone());
         let owner = worded(&cycle.var(), Cased(binder, Given::default())).unwrap();
-        let bound = owner.bind(SERIAL, &manifest(&scratch), false);
-        assert!(bound.is_err(), "a scratch host binds nothing");
+        // Each bind step takes the state directory's admission, and the case makes three over one
+        // directory: a step straight behind another waits a held admission out, so the third makes its
+        // reading and is not denied by the admission in its place.
+        unbound_free(&*owner, &manifest(&scratch));
     };
     cycle.started(1);
     bind(&cycle);
