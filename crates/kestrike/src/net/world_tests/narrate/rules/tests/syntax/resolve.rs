@@ -1094,6 +1094,23 @@ impl<'a> Solver<'a> {
         if matches.len() > 1 && beside_file {
             return self.error(file, sink, &format!("ambiguous rule constant {name}"));
         }
+        // Where module-scope globs decide a bare read, the read is ambiguous
+        // once they name two or more modules that each declare or re-export
+        // the name. A constant of the read's own module shadows the globs.
+        if prefix.is_empty() && !imported && !matches.first().is_some_and(|matched| matched.1) {
+            let supplying: BTreeSet<String> = self
+                .corpus
+                .imports(file, site, "*", false, true)
+                .filter_map(|(at, path)| self.corpus.qualify(file, at, path))
+                .filter(|target| {
+                    matches.iter().any(|matched| &matched.2 == target)
+                        || self.corpus.reexports(target, name)
+                })
+                .collect();
+            if supplying.len() > 1 {
+                return self.error(file, sink, &format!("ambiguous rule constant {name}"));
+            }
+        }
         if matches.first().is_some_and(|matched| matched.4) {
             return self.error(file, sink, "conditional rule binding");
         }

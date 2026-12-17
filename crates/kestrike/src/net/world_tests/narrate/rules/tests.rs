@@ -5377,6 +5377,45 @@ fn a_block_glob_import_stands_nearer_than_the_module() {
     }
 }
 
+/// The scan reports an ambiguous bare read where module-scope globs name
+/// two modules that can each supply the name, one by a declaration and one
+/// by a re-export. A constant of the read's own module shadows both globs.
+#[test]
+fn two_module_scope_globs_that_can_each_supply_the_name_tie_a_bare_read() {
+    let modules = "mod decoy { const RULE_TEXT: &str = \"decoy\"; }\nmod source { pub const RULE_TEXT: &str = \"actual\"; }\nmod via { pub use crate::source::RULE_TEXT; }\nmod star { pub use crate::source::*; }\nmod empty { pub fn other() {} }";
+    for (globs, failure) in [
+        (
+            "use crate::decoy::*; use crate::via::*;",
+            "lib.rs:6:69: ambiguous rule constant RULE_TEXT",
+        ),
+        (
+            "use crate::via::*; use crate::decoy::*;",
+            "lib.rs:6:69: ambiguous rule constant RULE_TEXT",
+        ),
+        (
+            "use crate::decoy::*; use crate::star::*;",
+            "lib.rs:6:70: ambiguous rule constant RULE_TEXT",
+        ),
+    ] {
+        let root = format!(
+            "{modules}\nmod reader {{ {globs} pub fn run() {{ Failure::Violation(0, RULE_TEXT); }} }}"
+        );
+        assert_ast_refusals(&ast_fixture(&[("lib.rs", &root)], false).scan(), &[failure]);
+    }
+    for (reader, rule) in [
+        (
+            "use crate::decoy::*; use crate::via::*; const RULE_TEXT: &str = \"own\";",
+            "own",
+        ),
+        ("use crate::empty::*; use crate::source::*;", "actual"),
+    ] {
+        let root = format!(
+            "{modules}\nmod reader {{ {reader} pub fn run() {{ Failure::Violation(0, RULE_TEXT); }} }}"
+        );
+        assert_ast_rules(ast_fixture(&[("lib.rs", &root)], false).scan(), &[rule]);
+    }
+}
+
 /// A known-false item or member of a macro's input is a possible
 /// declaration of each name it holds, since the expansion decides which
 /// attributes it keeps: a member of an impl, a trait or an extern block, an
