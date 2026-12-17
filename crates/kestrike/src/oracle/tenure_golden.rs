@@ -1930,10 +1930,40 @@ pub(super) enum Retained {
     /// hold in the activated tenure, so it is not the one the cut captured,
     /// and A stays required.
     WitnessOnALaterPublication,
+    /// A's publication carries the provider witness and is acknowledged, so
+    /// A is live-only; T1 restores C and reads A. T1 records no restore of
+    /// A and no publication of it, so only the cut's live-only member
+    /// explains the hit.
+    LiveOnlyRead,
+    /// A's publication carries the provider witness and is acknowledged;
+    /// T1 restores A and C and reads neither.
+    LiveOnlyRestored,
+    /// A's publication at version one carries the provider witness and
+    /// times out, a second fill's publication of A at version two, which
+    /// carries none, times out, and after the capture T0 acknowledges an
+    /// invalidation of version two; T1 restores C, and T2, activated from
+    /// the same cut, restores A and C. The invalidation covers the
+    /// publication without the witness and the other is live-only, so
+    /// neither landing leaves A required and neither lets a restore of it
+    /// stand: T1's omission passes and T2's restore fails.
+    WitnessOnTheUncoveredLanding,
+    /// The publications and the invalidation of
+    /// [`Self::WitnessOnTheUncoveredLanding`]; T1 restores A and C, and a
+    /// third fill's publication of A at version three, which carries no
+    /// witness, times out in T1. That publication may take hold in the
+    /// activated tenure alone, so it is not the one the cut captured: it
+    /// keeps A required in no landing and lets no restore of it stand.
+    WitnessOnTheUncoveredLandingBelowALaterLanding,
+    /// A's publication carries the provider witness and times out, and the
+    /// cut captures A; T1 restores C, and a second fill's publication of A,
+    /// which carries none, times out in T1. That publication may take hold
+    /// in the activated tenure alone, so it is not the one the cut captured,
+    /// and A stays live-only.
+    WitnessBelowALaterLanding,
 }
 
 impl Retained {
-    pub(super) const ALL: [Self; 76] = [
+    pub(super) const ALL: [Self; 81] = [
         Self::Restored,
         Self::Lost,
         Self::EvictedBefore,
@@ -2010,6 +2040,11 @@ impl Retained {
         Self::WitnessOnOtherPublications,
         Self::WitnessOnOneOfTwoLandings,
         Self::WitnessOnALaterPublication,
+        Self::LiveOnlyRead,
+        Self::LiveOnlyRestored,
+        Self::WitnessOnTheUncoveredLanding,
+        Self::WitnessOnTheUncoveredLandingBelowALaterLanding,
+        Self::WitnessBelowALaterLanding,
     ];
 }
 
@@ -2029,6 +2064,8 @@ pub(super) fn retained(retained: Retained) -> History {
             | Retained::OverlappingRevokedSupersessionAcrossActivation
             | Retained::OverlappingSupersessionSampledEqual
             | Retained::OverlappingSupersessionSampledBefore
+            | Retained::WitnessOnTheUncoveredLanding
+            | Retained::WitnessOnTheUncoveredLandingBelowALaterLanding
     );
     let deadline = matches!(
         retained,
@@ -2081,7 +2118,15 @@ pub(super) fn retained(retained: Retained) -> History {
         invalidation
     });
     let mut spanning_invalidation = None;
-    if retained == Retained::WitnessOnOneOfTwoLandings {
+    if matches!(
+        retained,
+        Retained::WitnessOnOneOfTwoLandings
+            | Retained::LiveOnlyRead
+            | Retained::LiveOnlyRestored
+            | Retained::WitnessOnTheUncoveredLanding
+            | Retained::WitnessOnTheUncoveredLandingBelowALaterLanding
+            | Retained::WitnessBelowALaterLanding
+    ) {
         s.untrusted_next(K);
     }
     let mut publication = s.begin_publish(K, A, BODY, deadline);
@@ -2111,12 +2156,18 @@ pub(super) fn retained(retained: Retained) -> History {
         | Retained::PendingPublicationPendingCover
         | Retained::PublishedAgainAfterInvalidation
         | Retained::PublishedAgainAfterInvalidationRestored
-        | Retained::WitnessOnALaterPublication => {
+        | Retained::WitnessOnALaterPublication
+        | Retained::WitnessBelowALaterLanding => {
             s.close_custody(publication, TIMED_OUT);
         }
-        Retained::WitnessOnOneOfTwoLandings => {
+        Retained::WitnessOnOneOfTwoLandings
+        | Retained::WitnessOnTheUncoveredLanding
+        | Retained::WitnessOnTheUncoveredLandingBelowALaterLanding => {
             s.close_custody(publication, TIMED_OUT);
-            let again = s.begin_publish(K, A, BODY, None);
+            let mut again = s.begin_publish(K, A, BODY, None);
+            if versioned {
+                again.set_version(2);
+            }
             s.close_custody(again, TIMED_OUT);
         }
         Retained::OpenPublicationThenPendingInvalidation => {
@@ -2316,7 +2367,9 @@ pub(super) fn retained(retained: Retained) -> History {
             let invalidation = s.begin_invalidate(K);
             s.close_custody(invalidation, TIMED_OUT);
         }
-        Retained::RangeMissesVersion => invalidate_range(&mut s, 2),
+        Retained::RangeMissesVersion
+        | Retained::WitnessOnTheUncoveredLanding
+        | Retained::WitnessOnTheUncoveredLandingBelowALaterLanding => invalidate_range(&mut s, 2),
         Retained::RangeCoversVersion | Retained::PendingPublicationCovered => {
             invalidate_range(&mut s, 1);
         }
@@ -2353,7 +2406,10 @@ pub(super) fn retained(retained: Retained) -> History {
         s.close_custody(publication, TIMED_OUT);
     }
     match retained {
-        Retained::Restored | Retained::RestoredNotRequired | Retained::LateInvalidationRestored => {
+        Retained::Restored
+        | Retained::RestoredNotRequired
+        | Retained::LateInvalidationRestored
+        | Retained::LiveOnlyRestored => {
             s.restore(K, A, CUT);
             s.restore(J, C, CUT);
         }
@@ -2401,6 +2457,24 @@ pub(super) fn retained(retained: Retained) -> History {
         | Retained::WitnessOnOneOfTwoLandings => {
             s.restore(J, C, CUT);
         }
+        Retained::WitnessOnTheUncoveredLanding => {
+            s.restore(J, C, CUT);
+            s.activate(RECOVERED, Some(T2), Some(CUT));
+            s.restore(K, A, CUT);
+            s.restore(J, C, CUT);
+        }
+        Retained::WitnessOnTheUncoveredLandingBelowALaterLanding => {
+            s.restore(K, A, CUT);
+            s.restore(J, C, CUT);
+            let mut again = s.begin_publish(K, A, BODY, None);
+            again.set_version(3);
+            s.close_custody(again, TIMED_OUT);
+        }
+        Retained::WitnessBelowALaterLanding => {
+            s.restore(J, C, CUT);
+            let again = s.begin_publish(K, A, BODY, None);
+            s.close_custody(again, TIMED_OUT);
+        }
         Retained::LaterDuplicate => {
             s.restore(J, C, CUT);
             s.publish(K, B, BODY);
@@ -2415,7 +2489,7 @@ pub(super) fn retained(retained: Retained) -> History {
             s.publish(K, B, BODY);
             s.lookup(K, HIT, Some(B));
         }
-        Retained::PendingPublicationPendingCover => {
+        Retained::PendingPublicationPendingCover | Retained::LiveOnlyRead => {
             s.restore(J, C, CUT);
             s.lookup(K, HIT, Some(A));
         }

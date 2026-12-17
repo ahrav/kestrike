@@ -426,7 +426,16 @@ fn a_cut_record_names_no_key_and_passes_the_ledger() {
 /// publication of another key or of another label excuses no entry, a
 /// second publication of an entry's label that may take hold without the
 /// witness keeps the entry required, and a witnessed publication that takes
-/// hold in the activated tenure excuses nothing the cut captured.
+/// hold in the activated tenure excuses nothing the cut captured; the entry
+/// lost in the first of these is the one whose publication carries no
+/// witness. A restore of a live-only entry fails with no hit of it, and a
+/// hit of it fails with no restore row and no publication of it in the
+/// activated tenure. Where an invalidation covers the one publication
+/// without the witness and leaves the one with it, the entry is live-only:
+/// its omission passes and a restore of it fails, beside a timed-out
+/// publication without the witness in the activated tenure as well. Such a
+/// publication keeps no entry required whose publications below the
+/// activated tenure each carry the witness.
 #[test]
 fn retained_set_after_host_loss() {
     use super::tenure_golden::{
@@ -465,6 +474,7 @@ fn retained_set_after_host_loss() {
         Retained::OverlappingSupersessionSampledBefore,
         Retained::RestoredNotRequired,
         Retained::ColdStartAfterWholeLoss,
+        Retained::WitnessBelowALaterLanding,
     ] {
         let verdict = check(&retained(case));
         assert!(matches!(verdict, Verdict::Pass(_)), "{case:?}: {verdict:?}");
@@ -488,6 +498,7 @@ fn retained_set_after_host_loss() {
     let stale = "a recovery-time stale refusal stood in for a recorded eviction";
     let cold = "host loss replaced a retained cut with a cold start";
     let unrecorded = "host loss activated a cut no capture recorded";
+    let live_only = "a recovery restored a live-only entry";
     for (case, obligation, rule) in [
         (Retained::Lost, Obligation::Restart, lost),
         (Retained::RefusedEviction, Obligation::Restart, lost),
@@ -635,6 +646,18 @@ fn retained_set_after_host_loss() {
             Obligation::Restart,
             lost,
         ),
+        (Retained::LiveOnlyRead, Obligation::Restart, live_only),
+        (Retained::LiveOnlyRestored, Obligation::Restart, live_only),
+        (
+            Retained::WitnessOnTheUncoveredLanding,
+            Obligation::Restart,
+            live_only,
+        ),
+        (
+            Retained::WitnessOnTheUncoveredLandingBelowALaterLanding,
+            Obligation::Restart,
+            live_only,
+        ),
     ] {
         assert_eq!(
             assert_violates(&retained(case), obligation),
@@ -642,6 +665,18 @@ fn retained_set_after_host_loss() {
             "{case:?}"
         );
     }
+    let witnessed_elsewhere = retained(Retained::WitnessOnOtherPublications);
+    let capture_of_a = (witnessed_elsewhere.rows().iter())
+        .find(|row| row.kind == ActionKind::Captured && row.key() == Some(K))
+        .map(|row| row.op);
+    let lost_entry = match check(&witnessed_elsewhere) {
+        Verdict::Violation(violation) => Some(violation.op),
+        _ => None,
+    };
+    assert_eq!(
+        lost_entry, capture_of_a,
+        "the lost entry is A, whose publication carries no witness"
+    );
     let recorded = check(&recovered_from_a_cut_of_no_entry(CutRecord::Recorded));
     assert!(matches!(recorded, Verdict::Pass(_)), "{recorded:?}");
     for record in [
@@ -1481,4 +1516,20 @@ fn an_observed_rejection_keeps_the_high_water_it_reported() {
         "{:?}",
         check(&history)
     );
+}
+
+/// A provider witness names its key: scripted for K, it waits across a
+/// publication of J, which records none, and sits on K's next publication.
+#[test]
+fn a_provider_witness_attaches_to_a_publication_of_its_own_key_alone() {
+    let mut s = Script::new();
+    s.untrusted_next(K);
+    s.publish(J, C, BODY);
+    s.publish(K, A, BODY);
+    let history = s.finish();
+    let witnessed: Vec<_> = (history.rows().iter())
+        .filter(|row| row.provider.is_some())
+        .map(|row| (row.kind, row.key(), row.label))
+        .collect();
+    assert_eq!(witnessed, [(ActionKind::Publish, Some(K), Some(A))]);
 }

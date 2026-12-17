@@ -60,25 +60,56 @@
 //! publication stored no portable expiry and no load can honor its
 //! deadline. Such an entry is outside that activation's retained set, so its
 //! omission passes, and a restore of it in the activated tenure from the
-//! activated cut fails. A publication of the label that may take hold below
-//! the activated tenure without the witness may be the one the cut
-//! captured, so it keeps the entry under the rules above, which require it
-//! unless an effect removes it. A publication that takes hold
-//! in the activated tenure or above it is not the one that cut captured, so
-//! it counts on neither side. Two shapes follow. A witnessed publication
-//! that takes hold in the activated tenure excuses no entry the cut captured
-//! from an unwitnessed publication below it; the retained-set table
-//! registers this shape as `Retained::WitnessOnALaterPublication`. A
-//! cancelled or timed-out publication without the witness that may take
-//! hold in the activated tenure keeps no entry required whose publications
-//! below it each carry the witness; no row registers this shape. An
+//! activated cut fails.
+//!
+//! A publication of the label that may take hold below the activated tenure
+//! without the witness may be the one the cut captured, so it keeps the
+//! entry under the rules above, which require it unless an effect removes
+//! it. The witness and the removal are read on the same publication: one
+//! with the witness keeps no entry required, and an entry is live-only as
+//! well where an effect removes it under each publication without the
+//! witness and leaves it under one with it, since its omission is right
+//! and a restore of it wrong whichever of them the cut captured
+//! (`Retained::WitnessOnTheUncoveredLanding`). A hit in the activated
+//! tenure of a live-only entry's key and label fails as a restore of it
+//! when no publication of them may take hold in the activated tenure or
+//! above it: only the cut's member explains the hit, whether or not a
+//! restore row records it (`Retained::LiveOnlyRead`).
+//!
+//! A publication that takes hold in the activated tenure or above it is not
+//! the one that cut captured, so it counts on neither side: its witness
+//! makes no entry live-only, and beside a witnessed publication below the
+//! activated tenure it keeps no entry required and lets no restore of one
+//! stand. Two shapes follow. A witnessed publication that takes hold in the
+//! activated tenure excuses no entry the cut captured from an unwitnessed
+//! publication below it; the retained-set table registers this shape as
+//! `Retained::WitnessOnALaterPublication`. A cancelled or timed-out
+//! publication without the witness that may take hold in the activated
+//! tenure keeps no entry required whose publications below it each carry
+//! the witness, which the table registers as
+//! `Retained::WitnessBelowALaterLanding`, and lets no restore stand of an
+//! entry that is live-only beside a removed publication without the
+//! witness (`Retained::WitnessOnTheUncoveredLandingBelowALaterLanding`).
+//! The class reads every publication of the key and label that may take
+//! hold below the activated tenure, one invoked behind the capture among
+//! them, as the rules above read each removing effect below that tenure, so
+//! one cut can read differently at two activations.
+//!
+//! [`segments`] decides which publications may take hold. For a cancelled
+//! or timed-out one it reads the fill's segment, the landings, an
+//! acknowledged invalidation that revoked the fill and an acknowledged
+//! publication of the label, and it reads no completed hit of the label, so
+//! a retry without the witness that an earlier hit proves refused still
+//! counts as one that may take hold, and beside it the entry of a witnessed
+//! publication stays under the rules above. An
 //! acknowledged publication of the label refuses every cancelled or
-//! timed-out publication of it, in whichever tenure ([`segments`]). Beside
+//! timed-out publication of it, in whichever tenure. Beside
 //! one in the activated tenure or above it, a cancelled or timed-out
 //! publication below it may not take hold, so the entry is judged by the
 //! rules above alone, whether or not the publication below carries the
-//! witness. An entry that no witness names is judged by the rules above
-//! alone.
+//! witness. An entry none of whose publications below the activated tenure
+//! carries the witness is judged by the rules above alone, over every
+//! publication that may take hold.
 //!
 //! [`dropped_by`] counts a `Dropped` row that records its event as the drop of an activation's cut when the row carries that activation's tenure and cut, a `load_cause` of `LoadCause::Saved` or `LoadCause::Limit`, and a response ordinal after that activation and before the next activation, if there is one.
 //! [`dropped_by`] returns `None` for an activation whose tenure records a use: a restore from the activation's cut, a live lookup, eviction, expiry, visibility end, publication, replacement or invalidation, or an acknowledged live fill.
@@ -348,25 +379,48 @@ fn invalidated(
     })
 }
 
-/// Whether the activated tenure must restore captured `entry`: no earlier
-/// event removes it in any legal order. `live` holds the history's live
-/// rows and the visibility ends its slot releases imply, the evidence the
-/// key search reads. Each publication of the entry's label that may take
-/// hold is one candidate for the publication the key search lands; the
-/// entry stays required while some candidate leaves it in place.
-fn required(live: &[&Row], log: &ActivationLog, activation: &Activation, entry: &Row) -> bool {
+/// What an activated tenure owes an entry its cut captured ([`owed`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Owed {
+    /// A restore, unless a damage row excuses the entry: the entry is in
+    /// the activation's retained set.
+    Restore,
+    /// Nothing: the tenure may restore the entry or leave it out.
+    Nothing,
+    /// An omission: the entry is live-only, and a restore of it fails.
+    Omission,
+}
+
+/// What the activated tenure owes captured `entry`. `live` holds the
+/// history's live rows and the visibility ends its slot releases imply, the
+/// evidence the key search reads. Each publication of the entry's label
+/// that may take hold is one candidate for the publication the key search
+/// lands, and a candidate keeps the entry when no earlier event removes it
+/// in any legal order.
+///
+/// Where no candidate below the activated tenure carries the provider
+/// witness, the tenure must restore the entry while some candidate keeps
+/// it. Where one does, the candidates below the activated tenure alone are
+/// read, each for its witness and for its removal, since a candidate that
+/// takes hold in the activated tenure or above it is not the one the cut
+/// captured. The tenure must restore the entry while a candidate without
+/// the witness keeps it. Otherwise the entry is live-only when each
+/// candidate carries the witness or when one that carries it keeps the
+/// entry, and the tenure owes it nothing when an effect removes it under
+/// every candidate.
+fn owed(live: &[&Row], log: &ActivationLog, activation: &Activation, entry: &Row) -> Owed {
     let tenure = activation.tenure;
     let (key, label) = (entry.key(), entry.label);
     let effect = |row: &Row, kinds: &[ActionKind]| {
         kinds.contains(&row.kind) && row.key() == key && segments(live, row, log).is_some()
     };
     let publication = |row: &Row| effect(row, &[ActionKind::Publish, ActionKind::Replace]);
-    let mut candidates: Vec<&Row> = publications(live, log, entry)
+    let mut candidates: Vec<(&Row, Option<Tenure>)> = publications(live, log, entry)
         .into_iter()
-        .map(|(row, _)| row)
+        .map(|(row, segment)| (row, Some(segment)))
         .collect();
     if candidates.is_empty() {
-        candidates.push(entry);
+        candidates.push((entry, None));
     }
     let below = |row: &Row| {
         segments(live, row, log).map_or(log.place(row).tenure(), |(low, _)| low) < tenure
@@ -409,12 +463,32 @@ fn required(live: &[&Row], log: &ActivationLog, activation: &Activation, entry: 
                 && invalidated(live, row, published, tenure, first_restore, log)
         })
     };
-    candidates.iter().any(|&published| !removed(published))
+    let kept = |&(published, _): &(&Row, Option<Tenure>)| !removed(published);
+    let captured_from = |witnessed: bool| {
+        candidates.iter().filter(move |(published, segment)| {
+            segment.is_some_and(|segment| segment < tenure)
+                && published.provider.is_some() == witnessed
+        })
+    };
+    if captured_from(true).next().is_none() {
+        return if candidates.iter().any(kept) {
+            Owed::Restore
+        } else {
+            Owed::Nothing
+        };
+    }
+    if captured_from(false).any(kept) {
+        Owed::Restore
+    } else if captured_from(false).next().is_none() || captured_from(true).any(kept) {
+        Owed::Omission
+    } else {
+        Owed::Nothing
+    }
 }
 
 /// The publications of `named`'s key and label that may take hold, each
-/// with the segment it may take hold in. `named` is a captured entry or a
-/// restore of one, and `live` holds the rows [`required`] reads.
+/// with the segment it may take hold in. `named` is a captured entry, and
+/// `live` holds the rows [`owed`] reads.
 fn publications<'r>(live: &[&'r Row], log: &ActivationLog, named: &Row) -> Vec<(&'r Row, Tenure)> {
     live.iter()
         .copied()
@@ -425,20 +499,6 @@ fn publications<'r>(live: &[&'r Row], log: &ActivationLog, named: &Row) -> Vec<(
         })
         .filter_map(|row| Some((row, segments(live, row, log)?.0)))
         .collect()
-}
-
-/// Whether the entry `named` names, a captured entry or a restore of one,
-/// is live-only at `activation`: one publication or more of its key and
-/// label may take hold below the activated tenure, and each of them carries
-/// the provider witness. A publication that takes hold in the activated
-/// tenure or above it is not the one the activated cut captured, so it
-/// counts on neither side.
-fn live_only(live: &[&Row], log: &ActivationLog, activation: &Activation, named: &Row) -> bool {
-    let mut below = publications(live, log, named)
-        .into_iter()
-        .filter(|&(_, segment)| segment < activation.tenure)
-        .peekable();
-    below.peek().is_some() && below.all(|(row, _)| row.provider.is_some())
 }
 
 /// The response ordinal of the latest capture recorded before `activation`.
@@ -1755,9 +1815,8 @@ fn judge_revived(
 }
 
 /// The retained set of `activation`: the labelled entries its cut captured
-/// before it that its tenure must restore. An activation naming no cut
-/// retains nothing, and none retains an entry that is live-only at it
-/// ([`live_only`]).
+/// before it that its tenure must restore ([`Owed::Restore`]). An activation
+/// naming no cut retains nothing, and none retains a live-only entry.
 /// A drop that [`dropped_by`] identifies within the activation's span releases the activating tenure from restoring the cut's entries.
 pub(super) fn retained_set<'r>(
     rows: &[&'r Row],
@@ -1787,9 +1846,7 @@ fn required_set<'r>(
     captured_in(rows, activation, cut)
         .into_iter()
         .filter(|entry| {
-            entry.label.is_some()
-                && !live_only(&live, log, activation, entry)
-                && required(&live, log, activation, entry)
+            entry.label.is_some() && owed(&live, log, activation, entry) == Owed::Restore
         })
         .collect()
 }
@@ -1910,7 +1967,10 @@ fn judge_cold_start(
 /// Judges `captured`, the entries `cut` captured before `activation`,
 /// against the restores of `activation`'s tenure from `cut`: each entry of
 /// `retained` is restored or damaged, and no restore names an entry the cut
-/// never captured or a captured live-only entry ([`live_only`]).
+/// never captured or a captured live-only entry ([`Owed::Omission`]). A hit
+/// in the tenure of a captured live-only entry's key and label fails as a
+/// restore of it when no publication of them may take hold in that tenure
+/// or above it: only the cut's member explains the hit.
 fn judge_cut(
     rows: &[&Row],
     log: &ActivationLog,
@@ -1970,11 +2030,37 @@ fn judge_cut(
         .copied()
         .filter(|row| !row.evidence.is_recovery())
         .collect();
-    if let Some(restore) = restores
+    let witnessed = |entry: &Row| {
+        live.iter().any(|row| {
+            row.provider.is_some() && row.key() == entry.key() && row.label == entry.label
+        })
+    };
+    let live_only: Vec<&Row> = captured
         .iter()
-        .find(|restore| live_only(&live, log, activation, restore))
-    {
-        return Err(fail(restore.op, "a recovery restored a live-only entry"));
+        .copied()
+        .filter(|entry| witnessed(entry) && owed(&live, log, activation, entry) == Owed::Omission)
+        .collect();
+    let restored = restores.iter().copied().find(|restore| {
+        live_only
+            .iter()
+            .any(|entry| entry.key() == restore.key() && entry.label == restore.label)
+    });
+    let read = || {
+        live.iter().copied().find(|hit| {
+            hit.kind == ActionKind::Lookup
+                && hit.outcome == Some(Outcome::Hit)
+                && log.tag(hit) == tenure
+                && live_only.iter().any(|entry| {
+                    hit.acquired_key() == entry.key()
+                        && hit.label == entry.label
+                        && publications(&live, log, entry)
+                            .iter()
+                            .all(|&(_, segment)| segment < tenure)
+                })
+        })
+    };
+    if let Some(row) = restored.or_else(read) {
+        return Err(fail(row.op, "a recovery restored a live-only entry"));
     }
     Ok(())
 }
