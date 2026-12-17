@@ -154,6 +154,57 @@ fn a_poisoned_found_fails_the_walk_as_a_failed_walker() {
     assert_eq!(answer(found, Ok(())), Err(Unanswered::Walker));
 }
 
+/// The walkers' shared result holds each node once, however many walkers,
+/// rounds and closing passes find it: a closing pass reads again the
+/// tables an earlier pass read, and a walk makes up to 300 of them, so a
+/// result that kept every read would grow with the passes where the
+/// answer needs each node once. A node that one early pass alone found
+/// stays, and the walk's answer names each node once, in ascending order.
+#[test]
+fn the_walkers_result_keeps_each_node_once_however_many_passes_find_it() {
+    let node = |inode| Node::File {
+        major: 8,
+        minor: 1,
+        inode,
+    };
+    let found = Mutex::new(Ok(Vec::new()));
+    // One early pass alone finds the first node.
+    keep(&found, Ok(vec![node(30)]));
+    for pass in 0..300 {
+        // Each pass finds one node at two reads of a table and another at
+        // one, as a table read at its listing and at its relisting gives.
+        keep(&found, Ok(vec![node(20), node(10), node(20)]));
+        let kept = found.lock().unwrap().as_ref().map_or(0, Vec::len);
+        assert_eq!(kept, 3, "behind pass {pass}");
+    }
+    assert_eq!(
+        answer(found, Ok(())),
+        Ok(vec![node(10), node(20), node(30)])
+    );
+}
+
+/// A walker keeps the cause of its first failure: a later failure of
+/// another kind and a later failed read leave it standing, and the
+/// walker's run returns it, so the label a bind prints for that walker is
+/// the label of what it met first.
+#[test]
+fn a_walker_that_fails_twice_returns_its_first_cause() {
+    let os = Records(Vec::new());
+    let queue = Queue::<()>::default();
+    queue.listed.store(true, Ordering::Release);
+    let facts = Facts {
+        reports_count: true,
+        kcmp: true,
+        begun: None,
+        walkers: 1,
+    };
+    let mut walker = Walker::new(&os, &queue, &|_| true, facts);
+    walker.fail(Unanswered::Descriptors);
+    walker.fail(Unanswered::Threads);
+    walker.note(&io::Error::other("a read that failed"));
+    assert_eq!(walker.run(), Err(Unanswered::Descriptors));
+}
+
 /// A walk returns the cause of the first walker that failed or could not
 /// start. A walker that fails later, a walker that finds nodes and rounds
 /// or closing passes that fail behind it leave that cause standing, and a

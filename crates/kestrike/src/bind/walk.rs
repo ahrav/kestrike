@@ -1379,8 +1379,9 @@ fn started(tick: &(impl Fn(u32) -> Option<u64> + Sync), pids: &[u32]) -> Vec<Opt
     })
 }
 
-/// What the walkers of one walk have found: every node they kept, or the
-/// cause of the first walker that failed or could not start.
+/// What the walkers of one walk have found: every node they kept, once
+/// each in ascending order, or the cause of the first walker that failed
+/// or could not start.
 type Found = Mutex<Result<Vec<Node>, Unanswered>>;
 
 /// The walk's answer once every walker has finished: every node the walkers
@@ -1402,11 +1403,20 @@ fn answer(found: Found, walked: Result<(), Unanswered>) -> Result<Vec<Node>, Una
 }
 
 /// Adds a walker's result to `found`, or leaves there the cause of the
-/// first walker that failed.
+/// first walker that failed. `found` holds each node once, in ascending
+/// order: a closing pass reads again the tables an earlier pass read, so
+/// a node that every pass finds would otherwise be kept once for each
+/// read of each of up to [`CLOSINGS`] passes.
 fn keep(found: &Found, walked: Result<Vec<Node>, Unanswered>) {
     if let Ok(mut found) = found.lock() {
         match (found.as_mut(), walked) {
-            (Ok(found), Ok(mut walked)) => found.append(&mut walked),
+            (Ok(found), Ok(walked)) => {
+                for node in walked {
+                    if let Err(place) = found.binary_search(&node) {
+                        found.insert(place, node);
+                    }
+                }
+            }
             (Ok(_), Err(cause)) => *found = Err(cause),
             (Err(_), _) => {}
         }
