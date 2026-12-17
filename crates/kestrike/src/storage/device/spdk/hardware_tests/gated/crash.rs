@@ -1186,8 +1186,9 @@ pub(super) struct Stream {
 
 /// `unreached` names why a cycle behind `interrupted` is no result, where it is none: the start was armed with an
 /// instant and its owner left no record; the instant is a held one and the record names another word or 0
-/// device operations of the instant's kind; the instant is `streaming` and the record answers no ask of its
-/// fill; the reuse record covers fewer ranges than the record names and names no hit with other bytes, at which
+/// device operations of the instant's kind; the instant is `streaming` and the record does not read asked with
+/// an ask's number, a number that is not held to the fill's own ask; the reuse
+/// record covers fewer ranges than the record names and names no hit with other bytes, at which
 /// a reuse ends; or the instant is `streaming` and the interrupted session's rows behind the stream's `acts`
 /// number the stream's rounds times its `refilled` keys, so the kill interrupted no refill.
 pub(super) fn unreached(
@@ -1211,7 +1212,7 @@ pub(super) fn unreached(
     }
     if !instant.held() && (record.instant != instants::ASKED || record.ask.is_none()) {
         return Some(format!(
-            "the record of start {start} answers no ask of its fill: it reads {}",
+            "the record of start {start} is no answer to an ask with its number: it reads {}",
             record.instant
         ));
     }

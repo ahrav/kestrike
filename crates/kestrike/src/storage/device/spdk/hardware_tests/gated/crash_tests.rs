@@ -3621,7 +3621,7 @@ fn a_cycle_that_missed_its_instant_its_coverage_or_its_stream_is_no_result() {
     assert!(cut(payload, None, None, 0).contains("left no record"));
     let mut asked = held_record("asked", (1, 1), &[]);
     assert!(
-        cut("streaming", Some(asked.clone()), None, 12).contains("answers no ask"),
+        cut("streaming", Some(asked.clone()), None, 12).contains("is no answer to an ask"),
         "a record beside streaming that states no ask"
     );
     asked.ask = Some(1);
@@ -3905,7 +3905,7 @@ fn a_hit_with_other_bytes_fails_the_cycle_ahead_of_each_rule_that_withholds_a_re
             )],
             pattern,
             0,
-            "answers no ask of its fill",
+            "is no answer to an ask with its number",
         ),
         (
             vec![started(payload, Some(ranged))],
