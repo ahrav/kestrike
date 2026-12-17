@@ -1290,7 +1290,7 @@ fn the_class_characterization_is_this_case_s_alone_and_the_measure_case_takes_th
     assert!(refused.starts_with("KESTRIKE_CELL_CLASS: "), "{refused}");
 }
 
-/// A limit below the seconds of the raw run's five timed jobs is refused by the limit's variable, and a limit equal to them is taken: at the kind's durations, three steady spans of 300 s and two saturation spans of 60 s make 1,020 s.
+/// A limit below the seconds of the raw run's five timed sections is refused by the limit's variable, and a limit equal to them is taken: at the kind's durations, three steady spans of 300 s and two saturation spans of 60 s make 1,020 s.
 #[test]
 fn a_limit_below_the_seconds_of_the_timed_jobs_is_refused_by_its_variable() {
     assert_eq!(limit_admitted(1020, (300, 60)), Ok(()));

@@ -98,7 +98,7 @@ and no other, so with no KESTRIKE_CELL_TARGETS, and with
                              measure-judge fio takes the output of fio 3.32 alone, which it reads behind
                              the run: a fio of another release fills the span and yields no line
 The shared input check runs whole, so a shape or a CPU set it refuses for the cache is refused here as well.
-KESTRIKE_CELL_LIMIT_S is refused below the seconds of the raw run's five timed jobs, three of
+KESTRIKE_CELL_LIMIT_S is refused below the seconds of the raw run's five timed sections, three of
 durations.steady_s and two of durations.saturation_s; the job that fills the span ahead of them takes its own
 time on top, so set the limit well above that sum. fio-run is started only where the limit still leaves that
 sum: a run with less left ends with exit 1 and has written nothing.
@@ -200,9 +200,9 @@ second that the kind's mix carries at fio's byte rate, and it is exact where the
 classes at those weights; low and high are the converted extrema that the raw judge printed: fio's least and
 greatest window in which bytes completed, each widened where needed to hold the whole-job rate, so neither
 is promised to be the rate of one window. The conversion is the same for every run and
-adjusts no figure to a check. The tools hand fio each whole-block length's share of the jobs in whole
-percents, so a workload whose weights give a length no whole percent is refused by the workload's variable:
-its raw jobs would draw another mix.
+adjusts no figure to a check. The tools take each whole-block length's share in whole percents and pace each
+length of a paced section as a job of its own at that share, so a workload whose weights give a length no
+whole percent is refused by the workload's variable: its raw jobs would draw another mix.
 RECORD states form, the run, the cycle, the kind, the seed, the class, the commit, the digests of the test
 executable, of the sealed tools and of the workload file, rustc, the load averages with their source at the
 start and the end, under working the open-loop rate the tools pace the rated jobs from, the device's node
@@ -288,12 +288,12 @@ pub(super) fn fio_named(var: &dyn Fn(&str) -> Option<OsString>) -> Result<PathBu
     Reader(var).path("FIO")
 }
 
-/// The seconds of the raw run's five timed jobs, three of `steady_s` and two of `saturation_s`, in a width that holds the sum of any two durations of 64 bits.
+/// The seconds of the raw run's five timed sections, three of `steady_s` and two of `saturation_s`, in a width that holds the sum of any two durations of 64 bits.
 pub(super) fn timed_s((steady_s, saturation_s): (u64, u64)) -> u128 {
     u128::from(steady_s) * 3 + u128::from(saturation_s) * 2
 }
 
-/// The limit a run needs at the least: the seconds of the raw run's five timed jobs, as [`timed_s`] gives them. The job that fills the span ahead of them has no stated length, so a limit that passes this floor can still end the run. A limit below it is refused by its variable behind the signal's setting, the step gate, the reads of the workload, the shared input checks, the admission of the class, the check of the capture samples' names and the form of fio's variable, and ahead of every tool's start and every write, since a limit that ends `fio-run` can leave the fio it started running. A limit equal to the floor is admitted and then always ends at the check ahead of `fio-run`, which reads less than the floor left.
+/// The limit a run needs at the least: the seconds of the raw run's five timed sections, as [`timed_s`] gives them. The job that fills the span ahead of them has no stated length, so a limit that passes this floor can still end the run. A limit below it is refused by its variable behind the signal's setting, the step gate, the reads of the workload, the shared input checks, the admission of the class, the check of the capture samples' names and the form of fio's variable, and ahead of every tool's start and every write, since a limit that ends `fio-run` can leave the fio it started running. A limit equal to the floor is admitted and then always ends at the check ahead of `fio-run`, which reads less than the floor left.
 pub(super) fn limit_admitted(limit_s: u64, spans: (u64, u64)) -> Result<(), String> {
     let timed_s = timed_s(spans);
     match u128::from(limit_s) >= timed_s {
@@ -372,7 +372,7 @@ pub(super) struct Sums {
 }
 
 impl Sums {
-    /// The sums over `classes`, each a body's bytes with its weight. `None` where no rate could be converted by them: a sum passes `u64`, no class of a body above 0 bytes has a weight, or the weights of the classes of one whole-block length are no whole percent of all the weights. The tools hand fio each length's share in whole percents, so only at such weights do the raw jobs draw their lengths as the cache's requests draw their classes.
+    /// The sums over `classes`, each a body's bytes with its weight. `None` where no rate could be converted by them: a sum passes `u64`, no class of a body above 0 bytes has a weight, or the weights of the classes of one whole-block length are no whole percent of all the weights. The tools take each length's share in whole percents and pace each length of a paced section as a job of its own at that share, so only at such weights do the raw jobs draw their lengths as the cache's requests draw their classes.
     pub(super) fn of(classes: &[(u64, u64)]) -> Option<Self> {
         let (mut bodies, mut blocks, mut weights) = (0u64, 0u64, 0u64);
         let mut lengths: Vec<(u64, u64)> = Vec::new();
@@ -485,7 +485,7 @@ pub(super) struct Raw<'r> {
     /// The owner lock of the state directory, which the run holds to its end; `None` in a case that takes none.
     pub(super) sealing: Option<&'r OwnerLock>,
     pub(super) limit_us: u64,
-    /// The microseconds of the raw run's five timed jobs, which the limit has to leave at this case's one reading of the clock ahead of `fio-run`: a run with less left at that reading starts no tool and writes no byte of the volume. A run that passes the check can still be ended by the limit, in the job that fills the span ahead of the timed jobs, which has no stated length, or behind a delay ahead of the tool's start, and such a run has written the volume.
+    /// The microseconds of the raw run's five timed sections, which the limit has to leave at this case's one reading of the clock ahead of `fio-run`: a run with less left at that reading starts no tool and writes no byte of the volume. A run that passes the check can still be ended by the limit, in the job that fills the span ahead of the timed jobs, which has no stated length, or behind a delay ahead of the tool's start, and such a run has written the volume.
     pub(super) timed_us: u64,
     /// The sums over the kind's classes that bring a raw rate to a rate row's unit.
     pub(super) sums: Sums,
