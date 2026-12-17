@@ -307,10 +307,11 @@ fn an_indefinite_store_outage_refuses_new_history_and_keeps_the_named_checkpoint
 
 /// Two Publishes whose replies never arrive hold the two unnamed slots for as long as the tenure runs: each of 1,000
 /// later attempts finds no free slot, a capture start given the set's free-slot answer refuses before its pass, no
-/// floor is settled, and the store record stays as the held Publishes found it. The store applies both behind the
-/// tenure, and the first commits: the name the store then holds, read ahead of the reader's own write, differs from
-/// the acknowledged capture and is the name the reader confirms, and the recovery loads that checkpoint whole from the
-/// slot the set kept. Placement over the named slot alone would have given that slot to the next capture.
+/// floor is settled, and the store record stays as sampled behind both unknown replies, where it names the
+/// acknowledged capture. The store double releases both writes behind the tenure: the name the store then holds, read
+/// ahead of the reader's own write, differs from the acknowledged capture and is the name the reader confirms, the
+/// first held Publish's, and the recovery loads that checkpoint whole from the slot the set kept. Placement over the
+/// named slot alone would have given that slot to the next capture.
 #[test]
 fn unresolved_publishes_hold_their_slots_however_long_they_stay_unresolved() {
     let layout = wide();
@@ -346,6 +347,11 @@ fn unresolved_publishes_hold_their_slots_however_long_they_stay_unresolved() {
         "control: placement over the named slot alone reuses an unresolved Publish's slot"
     );
     let before = (stored(&store), bytes.clone());
+    assert_eq!(
+        before.0.1.checkpoint,
+        Some(first),
+        "a held Publish changed the stored name before the release"
+    );
     for attempt in 0..1_000u32 {
         assert_eq!(possible.free_slot(), None, "attempt {attempt}");
         assert_eq!(stage_refusal(&mut possible, 4 + attempt), NO_SLOT);
