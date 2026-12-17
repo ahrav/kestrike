@@ -27,9 +27,9 @@
 //!   `behind` read as `leave` or not, the clock, the count of incarnations that run, the running
 //!   incarnation's number and whether it published `Starting`, the publish try with the caller against
 //!   `handing`, the cell's untaken status, the agent's row of the volume, the three history flags and the
-//!   two history incarnations (`handed`, `covered`). It reads no `turn`, no `kill` apart from `none` in
-//!   `behind`, and no `served`, `triesLeft` or `until` outside the states named. `early` and `late` are the
-//!   replay's own bookkeeping of what its stand-ins published and of what the agent's turn kept.
+//!   two history incarnations (`handed`, `covered`). It reads no `turn`, tells no `kill` from `none` in
+//!   `behind`, and reads no `served`, `triesLeft` or `until` outside the states named. `early` and `late` are
+//!   the replay's own bookkeeping of what its stand-ins published and of what the agent's turn kept.
 
 use std::collections::BTreeSet;
 
@@ -153,7 +153,7 @@ struct World {
     agent: Agent,
     children: Vec<Child>,
     publish: Option<Incarnation>,
-    /// The answer the caller got to the last action, and `None` where the action reached no core event.
+    /// The last answer the caller got in the action at hand, and `None` where the action brought none.
     output: Option<Output>,
     now_us: u64,
     replaced: bool,
