@@ -90,7 +90,10 @@ pub(super) fn expected_panic(source: &str, code: &str, item: Range<usize>) -> Ex
         return ExpectedPanic::Unreadable;
     }
     let floor = shebang_end(source).min(header);
-    let mut said = outer_attributes(&source[floor..], &code[floor..], header - floor)
+    // The header's line can open with the end of a block comment, which the mask blanks. The
+    // scan starts at the header's first token, so each gap it reads holds its comments whole.
+    let token = code.len() - code[header..].trim_start_matches(blank).len();
+    let mut said = outer_attributes(&source[floor..], &code[floor..], token - floor)
         .into_iter()
         .filter_map(|span| attribute(source, code, floor + span.start..floor + span.end));
     match (said.next(), said.next()) {

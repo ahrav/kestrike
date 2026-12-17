@@ -77,6 +77,11 @@ fn the_expected_text_is_read_from_the_attributes_of_the_selected_fn() {
             "# [ should_panic ( expected = /* why */ \"a text\" ) ] // above\n/// A doc line.\n\n#[test]\nfn t() {}\n",
             text("a text"),
         ),
+        (
+            "below a block comment that closes on the line of the function's header",
+            "#[test]\n#[should_panic(expected = \"a text\")]\n/* a note\n*/ fn t() {}\n",
+            text("a text"),
+        ),
         ("two places that agree", agreeing.as_str(), text("a text")),
         ("two places that differ", differing.as_str(), Unreadable),
         (
