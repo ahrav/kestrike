@@ -4370,6 +4370,13 @@ impl<'c> Fleet<'c> {
     ///   (`HostLog::unpublished_waits`). A view period of [`Fleet::unnamed_waits`] does not pass through that check;
     /// - under the enroll-back plant, an entryless `Withdrawn` status for the hidden hold;
     /// - and an entryless `Withdrawn` status, once, for a process that published last turn and runs no more.
+    ///
+    /// Each status of a run that carries no exit label of its own takes the label its run's start carried, the
+    /// exit label of the run ahead of it, every label but `Held` ([`Fleet::behind`]); a held and a parked status
+    /// keep the label of their own exit. A final status a supervisor handed over that the host's agent has not
+    /// taken ([`Fleet::handed_over`]) is the volume's one status of the turn: it stands for the volume where no
+    /// process of it published this turn, and under the planted early start it replaces the status its
+    /// successor built.
     pub(super) fn statuses(&mut self, live: &Live<'_>, member: usize, t: u64) -> Vec<LinkStatus> {
         // The flat-progress plant freezes the counters of each tenure status the host publishes, with one command
         // pending, from its first turn.
