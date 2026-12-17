@@ -177,6 +177,12 @@ impl Rounds<'_> {
         (self.client.borrow_mut()).get(object_key(n), 1 << 16, 1 << 20, now, 30_000_000)
     }
 
+    /// A GET of the object under `key`, or the client's refusal of it.
+    pub(crate) fn try_get_key(&self, key: [u8; 32]) -> Result<RequestId, crate::net::GetRefused> {
+        let now = self.turn.get() * ROUND_US + self.skip.get();
+        (self.client.borrow_mut()).get(key, 1 << 16, 1 << 20, now, 30_000_000)
+    }
+
     /// The lines `serve` wrote to its record sink so far.
     fn lines(&self) -> Vec<String> {
         let record = String::from_utf8(self.record.borrow().clone()).unwrap();
@@ -308,14 +314,24 @@ fn staged_as<R>(
 /// A same-host restart of `identity` over the store and media of `volume` and the reservation table `registry`.
 pub(crate) fn staged_restart_as<R>(
     identity: crate::host::recover_tests::Identity,
+    world: ((Shared, Media), Control),
+    body: impl for<'w> FnOnce(Stage<'w>) -> R,
+) -> R {
+    staged_restart_made_as(identity, world, || storage(1), body)
+}
+
+/// [`staged_restart_as`] on the storage `make` builds.
+pub(crate) fn staged_restart_made_as<R>(
+    identity: crate::host::recover_tests::Identity,
     (volume, registry): ((Shared, Media), Control),
+    make: fn() -> Storage<TestPlatform>,
     body: impl for<'w> FnOnce(Stage<'w>) -> R,
 ) -> R {
     let recovered = volume.0.clone();
     staged_by(
         (registry, identity.pair, false),
         volume,
-        (|| storage(1), 0),
+        (make, 0),
         move |disk, arena, fencing_clock, serving| {
             tenure(crate::host::recover_tests::restarted_as(
                 identity,
