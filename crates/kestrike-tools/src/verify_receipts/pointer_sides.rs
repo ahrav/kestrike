@@ -11,7 +11,7 @@ use std::ffi::OsStr;
 use std::os::unix::ffi::OsStrExt;
 use std::path::Path;
 
-use super::contract::{LISTED_TWICE, bound_blob, git_ended, git_read, held_json};
+use super::contract::{LISTED_TWICE, bound_blob, git_ended, git_read, try_held_json};
 use super::fault::Fault;
 use super::pointer::{SHOWN, shown};
 use super::shared::{Crash, READ_LIMIT, bounded_read};
@@ -232,10 +232,36 @@ impl Side<'_> {
             .map_err(|unread| Fault::unread(&named, &unread))
     }
 
-    /// `json` reads the file at `path` through [`held_json`], and returns `None` for a file the
-    /// side lacks and for one that is no UTF-8 or no strict JSON.
+    /// `parsed` reads `bytes`, the bytes of the file at `path` of this side, through
+    /// [`try_held_json`], in one parse: the document, or the reason the bytes are none.
+    ///
+    /// # Errors
+    ///
+    /// `parsed` returns a crash where the parser's allocator refuses a reservation. Such a read
+    /// says nothing of what the file holds, so no caller reads it as a document the side lacks:
+    /// a credit stands outside a comparison only where its ledger or its registry is truly
+    /// absent.
+    pub(super) fn parsed(&self, path: &str, bytes: &[u8]) -> Result<Result<Value, String>, Fault> {
+        try_held_json(bytes).map_err(|unfit| {
+            let place = match self.commit {
+                Some(commit) => format!("at {commit}"),
+                None => "in the working tree".to_owned(),
+            };
+            Crash::new(Text::from(format!("unreadable {path} {place}: {unfit}"))).into()
+        })
+    }
+
+    /// `json` reads the file at `path` through [`Side::parsed`], and returns `None` for a file
+    /// the side lacks and for one that is no UTF-8 or no strict JSON.
+    ///
+    /// # Errors
+    ///
+    /// `json` returns the crash of [`Side::file`] and of [`Side::parsed`].
     pub(super) fn json(&self, path: &str) -> Result<Option<Value>, Fault> {
-        Ok(self.file(path)?.and_then(|bytes| held_json(&bytes).ok()))
+        match self.file(path)? {
+            Some(bytes) => Ok(self.parsed(path, &bytes)?.ok()),
+            None => Ok(None),
+        }
     }
 
     /// `changed` names the first file that the working tree does not hold as this side's commit

@@ -7,7 +7,6 @@
 use std::collections::HashSet;
 use std::ffi::OsString;
 
-use super::contract::held_json;
 use super::fault::Fault;
 use super::pointer::{SHOWN, shown};
 use super::pointer_links::text;
@@ -147,27 +146,35 @@ pub(super) fn olds<'a>(
     held.map(|(_, old)| old)
 }
 
-/// `kind_of` reads a ledger's bytes through [`held_json`] and tells its kind by its members:
-/// strict JSON that holds `rows` alone of the members `rows`, `targets` and `properties`, or the
-/// other two alone.
-fn kind_of(bytes: &[u8]) -> Result<(Kind, Value), String> {
-    let doc = held_json(bytes).map_err(|reason| format!("it is no strict JSON: {reason}"))?;
+/// `kind_of` reads `bytes`, the bytes of the ledger at `path` of `side`, through
+/// [`Side::parsed`] and tells its kind by its members: strict JSON that holds `rows` alone of
+/// the members `rows`, `targets` and `properties`, or the other two alone. The inner error is
+/// the reason the bytes are no ledger.
+///
+/// # Errors
+///
+/// `kind_of` returns the crash of [`Side::parsed`]: a parse that found no room is a fault of
+/// the run and no reason that the file is no ledger.
+fn kind_of(side: &Side, path: &str, bytes: &[u8]) -> Result<Result<(Kind, Value), String>, Fault> {
+    let doc = match side.parsed(path, bytes)? {
+        Ok(doc) => doc,
+        Err(reason) => return Ok(Err(format!("it is no strict JSON: {reason}"))),
+    };
     let held = |name: &str| matches!(&doc, Value::Object(doc) if doc.get(name).is_some());
     let kind = match (held("rows"), held("targets"), held("properties")) {
         (true, false, false) => Kind::Verification,
         (false, true, true) => Kind::Formal,
-        _ => return Err(NO_LEDGER.into()),
+        _ => return Ok(Err(NO_LEDGER.into())),
     };
-    Ok((kind, doc))
+    Ok(Ok((kind, doc)))
 }
 
-/// `document` reads a ledger's bytes through [`kind_of`] and holds each member of its kind to
+/// `document` holds each member of the kind of `doc`, a ledger that [`kind_of`] read, to
 /// an array of objects with a text `id`. The document holds an id once, across its members as a
 /// formal ledger's schema asks, so that an entry read by its id is the one entry of that id, and
 /// an id holds a character and no control character, so that a refusal or a notice that names it
 /// is one line.
-fn document(bytes: &[u8]) -> Result<(Kind, Value), String> {
-    let (kind, doc) = kind_of(bytes)?;
+fn document((kind, doc): (Kind, Value)) -> Result<(Kind, Value), String> {
     let member = |name: &str| match &doc {
         Value::Object(doc) => doc.get(name),
         _ => None,
@@ -199,9 +206,18 @@ fn document(bytes: &[u8]) -> Result<(Kind, Value), String> {
 
 /// `shaped` reads the file at `path` of `side` as a ledger by its kind alone, through
 /// [`kind_of`]: a base's ledger that holds an entry with no id, or an id twice, still holds its
-/// other entries, which [`entries`] reads, so the credit of none of them is shed with it.
+/// other entries, which [`entries`] reads, so the credit of none of them is shed with it. It
+/// returns `None` for a file the side lacks and for one that is no ledger.
+///
+/// # Errors
+///
+/// `shaped` returns the crash of [`Side::file`] and of [`kind_of`], so a ledger whose parse
+/// found no room is never read as a side with no ledger.
 pub(super) fn shaped(side: &Side, path: &str) -> Result<Option<(Kind, Value)>, Fault> {
-    Ok(side.file(path)?.and_then(|bytes| kind_of(&bytes).ok()))
+    match side.file(path)? {
+        Some(bytes) => Ok(kind_of(side, path, &bytes)?.ok()),
+        None => Ok(None),
+    }
 }
 
 /// `lines` reads a list file's bytes: each line is one [`plain`] path, ended by a line feed and
@@ -277,6 +293,11 @@ fn listed(
 /// the form of its entries, as a listed path that
 /// is missing where the list names it, and as an argument otherwise, as is a value that is no
 /// UTF-8. It returns the ledgers read and adds the refusals of reading them to `refusals`.
+///
+/// # Errors
+///
+/// `read` returns the crash of a file the rule cannot read and of [`kind_of`]: a ledger whose
+/// parse found no room is refused under no code, since nothing was read of what it holds.
 pub(super) fn read(
     tree: &Tree,
     base: Option<&Side>,
@@ -308,7 +329,11 @@ pub(super) fn read(
             Some(base) if found.is_none() => shaped(base, &path)?.is_some(),
             _ => false,
         };
-        let (code, reason) = match found.as_deref().map(document) {
+        let read = match found.as_deref() {
+            Some(bytes) => Some(kind_of(&tree.side, &path, bytes)?.and_then(document)),
+            None => None,
+        };
+        let (code, reason) = match read {
             Some(Ok((kind, doc))) => {
                 ledgers.push(Ledger { path, kind, doc });
                 continue;

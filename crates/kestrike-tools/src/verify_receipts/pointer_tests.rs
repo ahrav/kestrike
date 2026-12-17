@@ -973,3 +973,145 @@ fn the_frozen_paths_are_compared_with_a_base_alike_under_each_pathspec_mode() {
         assert_eq!(said(mode), [differs.as_str()], "{mode:?}");
     }
 }
+
+/// The count of the numbers in the member that makes a ledger of the case below wide: the
+/// reader keeps them in one array, which it grows by doubling up to this count of values.
+const WIDE: usize = 1 << 14;
+/// The thread's limit under which that reader finds no room: a quarter of the array's last
+/// reservation. A number takes two bytes of the ledger's text and one value of the array, so
+/// the file's bytes are read in requests below the limit, and the array's reservation is the
+/// first request of a read above it.
+const ROOM: usize = WIDE / 4 * size_of::<Value>();
+
+/// A read whose parser finds no room is a fault of the run and never a side with no document:
+/// a standing credit leaves the comparison only where its ledger is truly absent. The base
+/// holds a valid ledger with a credited row and a wide member, and the thread's limit refuses
+/// the reservation of that member's array. Under the limit the read of the file's bytes asks
+/// for nothing the allocator refuses, the typed reader returns the parser's own error on
+/// exactly one refused request, and each of the rule's two reads of that file returns a crash
+/// on exactly one refused request: the one parse found no room, a second parse would have been
+/// refused once more, and the crash's line found its room. The crash names the file, its side
+/// and the parser's error. With the limit lifted the same reads give the ledger, and the
+/// comparison is made: it refuses a head that drops the credited row and one that rewrites it,
+/// the first of which the rule passed under the limit while that read gave no ledger. The
+/// controls are three texts that are no ledger. One that is no strict JSON ahead of its wide
+/// member and one that is strict JSON of neither kind read as no ledger under the limit and
+/// without it, on no refused request. One whose fault of form stands behind its wide member
+/// reads as no ledger without the limit and is a crash under it, where the read ended before
+/// it reached the fault. The two standing readers give a refused reservation the sentence
+/// they gave: the parser's error as it writes itself.
+#[test]
+fn a_ledger_whose_parse_finds_no_room_is_a_crash_and_never_a_side_with_no_ledger() {
+    use super::contract::{held_json, try_held_json};
+    use super::pointer_ledgers::{Kind, shaped};
+    use super::register::strict_json;
+    use crate::heap::{limited, refusals};
+    const CATALOG: &str =
+        r#"{"records": [{"id": "unit-one", "job": "workspace", "tests": [], "controls": []}]}"#;
+    const NO_JSON: &str = "verification/e/no-json.json";
+    const NO_KIND: &str = "verification/e/no-kind.json";
+    const CUT: &str = "verification/e/cut.json";
+    let wide = |first: &str| format!("[{first}{}]", ",0".repeat(WIDE - 1));
+    let row = format!(
+        r#"{{"id": "r", "status": "credited", "judge": "scripts/tool.sh verify-receipts row --ledger {LINE} --row r --job workspace --record unit-one"}}"#
+    );
+    let ledger = format!(r#"{{"rows": [{row}], "samples": {}}}"#, wide("0"));
+    let no_json = format!(r#"{{"rows": [{row}], "samples": {}}}"#, wide("NaN"));
+    let cut = format!(r#"{{"rows": [{row}], "samples": {}"#, wide("0"));
+    let files: [(&str, &[u8]); 6] = [
+        (LINE, ledger.as_bytes()),
+        (NO_JSON, no_json.as_bytes()),
+        (NO_KIND, br#"{"targets": []}"#),
+        (CUT, cut.as_bytes()),
+        (
+            "verification/e/project.yaml",
+            b"frozen_paths:\n  - verification/e/statements/\n",
+        ),
+        ("verification/obligations.json", CATALOG.as_bytes()),
+    ];
+    let scratch = repository("pointer-no-room", &files);
+    let top = scratch.0.as_path();
+    let base = commit(top, "base");
+    let (environ, catalog) = (environ(), json::parse(CATALOG).unwrap());
+    let tree = Tree::new(top, &environ);
+    let then = tree.at(&base);
+    let kind =
+        |read: Result<Option<(Kind, Value)>, Fault>| read.map(|read| read.map(|(kind, _)| kind));
+    let held = |read: Result<Option<Value>, Fault>| read.map(|read| read.is_some());
+    let said = || {
+        let quint = Runner::new(Starts::own(top));
+        let named = [OsString::from(LINE)];
+        let pointed = judgment(top, &environ, &catalog, &quint, &named, Some(&base))?;
+        let said = |refusal: &Refusal| format!("{}: {}", refusal.code, refusal.reason);
+        Ok::<_, Fault>(pointed.refusals.iter().map(said).collect::<Vec<_>>())
+    };
+
+    // The file's bytes are read under the limit on no refused request, and the typed reader
+    // returns the parser's error on one.
+    let (bytes, refused) = refusals(|| limited(ROOM, || then.file(LINE)));
+    let bytes = bytes.unwrap().expect("the base holds the ledger");
+    assert_eq!((bytes.as_slice(), refused), (ledger.as_bytes(), 0));
+    assert!(2 * bytes.len() < ROOM, "a buffer of twice the file's bytes");
+    let (typed, refused) = refusals(|| limited(ROOM, || try_held_json(&bytes).map(drop)));
+    let unfit = typed.expect_err("the parser finds no room");
+    assert_eq!(refused, 1, "the parser's one refused reservation");
+    assert!(matches!(try_held_json(&bytes), Ok(Ok(Value::Object(_)))));
+    assert!(matches!(try_held_json(no_json.as_bytes()), Ok(Err(_))));
+
+    // The rule's two reads of the file: a crash under the limit, the document without it.
+    let crash = |place: &str| Fault::new("Crash", format!("unreadable {LINE} {place}: {unfit}"));
+    let at = format!("at {base}");
+    let (read, refused) = refusals(|| limited(ROOM, || kind(shaped(&then, LINE))));
+    assert_eq!((read, refused), (Err(crash(&at)), 1), "the base's ledger");
+    let (read, refused) = refusals(|| limited(ROOM, || held(then.json(LINE))));
+    assert_eq!((read, refused), (Err(crash(&at)), 1), "the base's file");
+    let (read, refused) = refusals(|| limited(ROOM, || kind(shaped(&tree.side, LINE))));
+    let working = crash("in the working tree");
+    assert_eq!((read, refused), (Err(working.clone()), 1), "the tree's");
+    assert_eq!(kind(shaped(&then, LINE)), Ok(Some(Kind::Verification)));
+    assert_eq!(held(then.json(LINE)), Ok(true));
+
+    // The controls: a text that is no ledger is none under the limit and without it, and a
+    // read that ended ahead of a text's fault says nothing of the text.
+    for control in [NO_JSON, NO_KIND] {
+        let (read, refused) = refusals(|| limited(ROOM, || kind(shaped(&then, control))));
+        assert_eq!((read, refused), (Ok(None), 0), "{control} under the limit");
+        assert_eq!(kind(shaped(&then, control)), Ok(None), "{control}");
+    }
+    let (read, refused) = refusals(|| limited(ROOM, || held(then.json(NO_JSON))));
+    assert_eq!((read, refused), (Ok(false), 0));
+    assert_eq!(held(then.json(NO_JSON)), Ok(false));
+    let (read, refused) = refusals(|| limited(ROOM, || kind(shaped(&then, CUT))));
+    assert!(read.is_err() && refused == 1, "{read:?} on {refused}");
+    assert_eq!(kind(shaped(&then, CUT)), Ok(None));
+
+    // The comparison: the head that holds the ledger as the base holds it passes, and its read
+    // under the limit is a crash; the head that drops the credited row and the head that
+    // rewrites it are refused, and under the limit the base's ledger is a crash where it read
+    // as a base with no ledger, under which the head that drops the row passed.
+    assert_eq!(said(), Ok(Vec::new()));
+    let (judged, refused) = refusals(|| limited(ROOM, said));
+    assert_eq!((judged, refused), (Err(working), 1));
+    let rewritten = row.replace(r#""id": "r""#, r#""id": "r", "statement": "another""#);
+    let heads = [
+        (r#"{"rows": []}"#.to_owned(), "the head holds no such row"),
+        (
+            format!(r#"{{"rows": [{rewritten}]}}"#),
+            "its statement differs from the base's",
+        ),
+    ];
+    for (head, gap) in heads {
+        fs::write(top.join(LINE), head).unwrap();
+        let refusal = format!(
+            "ledger-change: {LINE}: row r: {gap}, where the row reads credited, and the head's row does not read open"
+        );
+        assert_eq!(said(), Ok(vec![refusal]), "{gap}");
+        let (judged, refused) = refusals(|| limited(ROOM, said));
+        assert_eq!((judged, refused), (Err(crash(&at)), 1), "{gap}");
+    }
+
+    // The standing readers' sentence for a refused reservation is the parser's error.
+    let sentence = Err(unfit.to_string());
+    assert_eq!(limited(ROOM, || held_json(&bytes).map(drop)), sentence);
+    assert_eq!(limited(ROOM, || strict_json(&ledger).map(drop)), sentence);
+}

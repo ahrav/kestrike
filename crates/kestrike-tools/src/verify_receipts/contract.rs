@@ -16,11 +16,11 @@ use std::process::{Child, Output, Stdio};
 
 use super::fault::Fault;
 use super::records::{keyed, malformed, records_of};
-use super::register::{Files, register_rows, strict_json};
+use super::register::{Files, register_rows, try_strict_json};
 use super::report::Refusal;
 use super::shared::{Crash, READ_LIMIT};
 use crate::environ::{Environ, remove};
-use crate::json::{Object, Text, Value};
+use crate::json::{Object, Text, Unfit, Value};
 use crate::research_artifacts::{Entry, tree_entries};
 use crate::selector::qualified_lanes;
 use crate::text::{strip_str, text};
@@ -283,14 +283,29 @@ pub(super) fn bound_blob(
 }
 
 /// `held_json` reads `held`, the bytes of a file of a commit's tree or of the working tree, as
-/// UTF-8 through [`strict_json`] with the [`READ_LIMIT`] bound. Its error is the reason the file
-/// is unreadable.
+/// UTF-8 through [`strict_json`](super::register::strict_json) with the [`READ_LIMIT`] bound, by
+/// [`try_held_json`]. Its error is the reason the file is unreadable, a reservation the
+/// allocator refuses among them.
 pub(super) fn held_json(held: &[u8]) -> Result<Value, String> {
+    try_held_json(held).unwrap_or_else(|unfit| Err(unfit.to_string()))
+}
+
+/// `try_held_json` reads what [`held_json`] reads, in one parse, through [`try_strict_json`].
+/// The inner result is [`held_json`]'s for every file whose read finds room.
+///
+/// # Errors
+///
+/// The outer error is the reader's refused reservation, which says nothing of what the file
+/// holds. The pointer rule reads a file that is no strict JSON as a document its side lacks,
+/// and passes this error on as a fault of the run.
+pub(super) fn try_held_json(held: &[u8]) -> Result<Result<Value, String>, Unfit> {
     if held.len() as u64 > READ_LIMIT {
-        return Err(oversize());
+        return Ok(Err(oversize()));
     }
-    let text = str::from_utf8(held).map_err(|error| error.to_string())?;
-    strict_json(text)
+    match str::from_utf8(held) {
+        Ok(text) => try_strict_json(text),
+        Err(error) => Ok(Err(error.to_string())),
+    }
 }
 
 /// `base_invariants` returns the `invariant` of each record of `catalog`, a base's catalog, under
@@ -328,7 +343,7 @@ fn base_invariants(catalog: &Value, fuzz: &[Text]) -> Result<HashMap<Text, Value
 /// `base_contract` returns a `Crash` [`Fault`] when a Git child cannot run, when `base` names no
 /// commit, when the commit shares no history with `HEAD`, when the tree, the catalog or the
 /// inventory cannot be read, when either file exceeds [`READ_LIMIT`] bytes, contains invalid
-/// UTF-8 or fails [`strict_json`], and when the catalog fails [`records_of`] or holds an item
+/// UTF-8 or fails `strict_json`, and when the catalog fails [`records_of`] or holds an item
 /// the shape rule fails: that crash ends in `record`, the item's name and the sentence of the
 /// failed rule. It returns a `UnicodeDecodeError` [`Fault`] when Git prints a commit id
 /// containing invalid UTF-8.
