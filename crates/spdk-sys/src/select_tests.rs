@@ -6,8 +6,8 @@ use std::string::{String, ToString};
 use std::vec::Vec;
 
 use crate::select::{
-    INCLUDE_ROOT, Install, bindings_only, flags_line, include_root, matching, recorded,
-    recorded_sanitizer, sanitizer,
+    INCLUDE_ROOT, Install, bindings_only, digest_words, flags_line, include_root, matching,
+    normalized, prefixes, recorded, recorded_sanitizer, sanitizer,
 };
 
 const X86: &str = "x86_64-unknown-linux-gnu";
@@ -17,6 +17,19 @@ const PORTABLE: &str = "x86_64-unknown-linux-gnu-x86-64-v2";
 const PORTABLE_ASAN: &str = "x86_64-unknown-linux-gnu-x86-64-v2-asan";
 const ARM: &str = "aarch64-unknown-linux-gnu";
 const GRAVITON3: &str = "aarch64-unknown-linux-gnu-neoverse-v1";
+
+/// Texts that join `-lasan` to another word, or to an end of the text, by a white space other
+/// than a space. [`sanitizer`] finds no such word in them, and the link plan, which splits
+/// libdpdk's libraries at every white space, finds it: a case of `metadata_tests` gives the same
+/// texts to both.
+pub(crate) const JOINED: [&str; 6] = [
+    "-lm\t-lasan",
+    "-lasan\t-lm",
+    "-lm\n-lasan",
+    "-lm\u{a0}-lasan -lc",
+    "-lasan\r",
+    "\t-lasan",
+];
 
 fn flags(include: &str, march: &str) -> Vec<String> {
     [include, "-include", "rte_config.h", march, "-mrtm"]
@@ -286,6 +299,298 @@ fn the_install_s_flags_open_with_its_include_root_once() {
     }
 }
 
+/// The build and `native/install.sh` read one normalized text from one target line: `normalized`
+/// and `install.sh normalize` are given the same lines, and each gives the text written out here.
+/// Both replace the line's first `-I` token other than `-Inative` by the stand-in for the include
+/// root and keep every other token as written. A second include root behind the first stays, so
+/// two lines that differ in it stay apart, an `-Inative` ahead of the include root is no include
+/// root, and a line that names no include root stays whole. The script's `record` and the lane
+/// compare target lines in this form, and the word `digest-prefixes` of the tool `native-install`
+/// reads a record's include root for `record` by the same test of a word.
+#[test]
+fn the_build_and_the_install_script_normalize_one_target_line_alike() {
+    let rows = [
+        (
+            "Target: x. Flags: -I/a/include -include rte_config.h -Inative",
+            "Target: x. Flags: -I<includedir> -include rte_config.h -Inative",
+        ),
+        (
+            "Target: x. Flags: -Inative -I/a/include -I/b/include",
+            "Target: x. Flags: -Inative -I<includedir> -I/b/include",
+        ),
+        ("Target: x. Flags: -Inative", "Target: x. Flags: -Inative"),
+    ];
+    for (line, expected) in rows {
+        assert_eq!(normalized(line), expected, "{line}");
+    }
+    let run = Command::new("bash")
+        .arg(script())
+        .arg("normalize")
+        .args(rows.map(|(line, _)| line))
+        .output()
+        .unwrap();
+    let stderr = String::from_utf8_lossy(&run.stderr);
+    assert!(run.status.success(), "install.sh normalize: {stderr}");
+    let printed = String::from_utf8(run.stdout).unwrap();
+    assert!(printed.ends_with('\n'), "{printed:?}");
+    let lines: Vec<&str> = printed.lines().collect();
+    assert_eq!(lines, rows.map(|(_, expected)| expected));
+}
+
+/// The header digest is taken with the install's prefix replaced by the record's where each of
+/// the two include roots is its prefix and `/include`, and of the raw bytes otherwise: an install
+/// whose metadata names another directory than its include root's parent, that parent with a
+/// slash behind it or none, and a record whose include root ends in another name, ends in a slash
+/// or is absent, give no prefixes. The record's include root is its line's first `-I` token other
+/// than `-Inative`, also where a later token ends in `/include` and the first does not. A prefix
+/// is its include root without the final `/include` and nothing else: a record's root and an
+/// install's that hold `/include` ahead of their last name give the whole path ahead of the last,
+/// a record's root that holds `-I` inside a name keeps every byte behind the token's first two,
+/// and an install at the root, whose prefix is empty and whose include root is `/include`, gives
+/// that empty prefix and the words that name it. Each
+/// checked-in record's include root gives the prefix it was taken at, so an install at that
+/// prefix is digested with two equal prefixes. The words the build script hands the digest script
+/// ahead of the install's flags open with `--prefixes`, the install's prefix and the record's, in
+/// that order, ahead of the include root, and are the include root alone where the rule gives no
+/// prefixes. They are formed from the text `pkg-config` printed for the prefix: its final line
+/// feeds are no part of the prefix and every other byte is, so a prefix with a space, a tab or a
+/// carriage return at either end, or with a line feed ahead of it, is another path than the
+/// include root's parent, and text that
+/// is no UTF-8 names no prefix, also where its lossy reading would equal the include root's
+/// parent. The word `digest-prefixes` of the tool `native-install` holds the same rule for
+/// `native/install.sh record`, on the bytes `record` hands it; the case below gives one table of
+/// rows to both holders, and cases of the tools crate hold `record` itself over stand-in
+/// installs: `rust_lane_native::an_include_root_that_gives_no_prefix_is_compared_by_its_raw_digest`,
+/// a record's root and an install's prefix that give none, and
+/// `rust_lane_native::a_record_line_of_several_include_roots_gives_its_first_to_record`. Text
+/// that is no UTF-8 is held by this case alone.
+#[test]
+fn an_install_and_a_record_give_their_prefixes_from_include_roots_under_them() {
+    let line = |root: &str| flags_line(ARM, None, &flags(root, "-mcpu=neoverse-v2"));
+    let local = line("-I/usr/local/include");
+    let install = "/opt/spdk/include";
+    assert_eq!(
+        prefixes("/opt/spdk", install, &local),
+        Some(["/opt/spdk", "/usr/local"])
+    );
+    for printed in [&b"/opt/spdk"[..], b"/opt/spdk\n", b"/opt/spdk\n\n"] {
+        assert_eq!(
+            digest_words(printed, install, &local),
+            ["--prefixes", "/opt/spdk", "/usr/local", install],
+            "{printed:?}"
+        );
+    }
+    for printed in [
+        &b"/opt\n"[..],
+        b"/opt/spdk \n",
+        b" /opt/spdk\n",
+        b"/opt/spdk\t\n",
+        b"/opt/spdk\r\n",
+        b"/opt/spdk\n ",
+        b"\n/opt/spdk\n",
+        b"/opt/sp\xffdk\n",
+    ] {
+        assert_eq!(
+            digest_words(printed, install, &local),
+            [install],
+            "{printed:?}"
+        );
+    }
+    let lossy = "/opt/sp\u{fffd}dk/include";
+    assert_eq!(digest_words(b"/opt/sp\xffdk\n", lossy, &local), [lossy]);
+    assert_eq!(
+        prefixes("/usr/local", "/usr/local/include", &local),
+        Some(["/usr/local", "/usr/local"])
+    );
+    let after = "Target: x. Flags: -Inative -I/a/include -I/b/include";
+    assert_eq!(
+        prefixes("/opt/spdk", install, after),
+        Some(["/opt/spdk", "/a"])
+    );
+    let nested = line("-I/srv/include/spdk/include");
+    assert_eq!(
+        prefixes("/opt/spdk", install, &nested),
+        Some(["/opt/spdk", "/srv/include/spdk"])
+    );
+    let dashed = line("-I/srv/dpdk-Inc/include");
+    assert_eq!(
+        prefixes("/opt/spdk", install, &dashed),
+        Some(["/opt/spdk", "/srv/dpdk-Inc"])
+    );
+    assert_eq!(
+        prefixes("/opt/include/spdk", "/opt/include/spdk/include", &local),
+        Some(["/opt/include/spdk", "/usr/local"])
+    );
+    assert_eq!(prefixes("", "/include", &local), Some(["", "/usr/local"]));
+    assert_eq!(
+        digest_words(b"\n", "/include", &local),
+        ["--prefixes", "", "/usr/local", "/include"]
+    );
+    for prefix in ["/opt", "/opt/spdk/", "/opt/spdk/include", ""] {
+        assert_eq!(prefixes(prefix, install, &local), None, "{prefix:?}");
+    }
+    assert_eq!(prefixes("/opt/spdk", "/opt/spdk/include/", &local), None);
+    for recorded in [
+        line("-I/usr/local/headers"),
+        line("-I/usr/local/xinclude"),
+        line("-I/usr/local/include/"),
+        "Target: x. Flags: -Inative".to_string(),
+        "Target: x. Flags: -I/a/xinclude -I/b/include".to_string(),
+    ] {
+        assert_eq!(
+            prefixes("/opt/spdk", install, &recorded),
+            None,
+            "{recorded}"
+        );
+    }
+    let installs = installs();
+    let taken: Vec<&str> = installs
+        .iter()
+        .map(|record| prefixes("/opt/spdk", install, &record.target).unwrap()[1])
+        .collect();
+    let (local, asan) = ("/usr/local", "/opt/spdk-v25.05.1-asan");
+    let portable = "/opt/spdk-v25.05.1-x86-64-v2";
+    assert_eq!(taken, [local, local, local, asan, portable, asan]);
+}
+
+/// What the word `digest-prefixes` of the tool `native-install` prints for an include root, a
+/// prefix and a record's target line, started through the checkout's launcher as
+/// `native/install.sh record` starts it.
+fn answered(includedir: &str, prefix: &str, recorded: &str) -> String {
+    let launcher = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../scripts/tool.sh");
+    let output = Command::new("bash")
+        .arg(launcher)
+        .args([
+            "native-install",
+            "digest-prefixes",
+            includedir,
+            prefix,
+            recorded,
+        ])
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "native-install digest-prefixes {includedir:?} {prefix:?} {recorded:?}: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    String::from_utf8(output.stdout).unwrap()
+}
+
+/// The prefix rule has two holders: [`prefixes`] for the build script, and the word
+/// `digest-prefixes` of the tool `native-install` for `native/install.sh record`. Each row gives
+/// one prefix, include root and target line to both, with the record's prefix the rule gives for
+/// them or `None`: [`prefixes`] returns the install's prefix and that one, and the word prints
+/// `record ` and that one, or `raw`. The rows that give a prefix: an install under another prefix
+/// than the record's, one at the record's own, a record taken at the root, whose prefix is the
+/// empty one, an install at the root, a line whose `-Inative` stands ahead of two include roots,
+/// a record's root and an install's that hold `/include` ahead of their last name, a record's
+/// root with `-I` inside a name, and one with a `*` in the place of a name. The rows that give
+/// none: an install whose prefix is the directory above its include root's parent, that
+/// directory and `/*`, a directory under the parent, the parent with a slash or a space behind
+/// it or a space or a line feed ahead of it, the include root itself, or empty; an include root
+/// that a slash ends; and a record whose root ends in another name, in another case of `include`
+/// or in a slash, is absent, stands behind a first root that gives none, or has a tab and a
+/// further word behind it, which both holders read as part of the root.
+#[test]
+fn the_build_and_the_tool_s_word_give_one_answer_for_each_row_of_the_prefix_rule() {
+    let line = |root: &str| flags_line(ARM, None, &flags(root, "-mcpu=neoverse-v2"));
+    let local = line("-I/usr/local/include");
+    let install = "/opt/spdk/include";
+    let rows: [(&str, &str, String, Option<&str>); 26] = [
+        ("/opt/spdk", install, local.clone(), Some("/usr/local")),
+        (
+            "/usr/local",
+            "/usr/local/include",
+            local.clone(),
+            Some("/usr/local"),
+        ),
+        ("/opt/spdk", install, line("-I/include"), Some("")),
+        ("", "/include", local.clone(), Some("/usr/local")),
+        (
+            "/opt/spdk",
+            install,
+            "Target: x. Flags: -Inative -I/a/include -I/b/include".to_string(),
+            Some("/a"),
+        ),
+        (
+            "/opt/spdk",
+            install,
+            line("-I/srv/include/spdk/include"),
+            Some("/srv/include/spdk"),
+        ),
+        (
+            "/opt/include/spdk",
+            "/opt/include/spdk/include",
+            local.clone(),
+            Some("/usr/local"),
+        ),
+        (
+            "/opt/spdk",
+            install,
+            line("-I/srv/dpdk-Inc/include"),
+            Some("/srv/dpdk-Inc"),
+        ),
+        (
+            "/opt/spdk",
+            install,
+            line("-I/srv/*/include"),
+            Some("/srv/*"),
+        ),
+        ("/opt", install, local.clone(), None),
+        ("/opt/*", install, local.clone(), None),
+        ("/opt/spdk/usr", install, local.clone(), None),
+        ("\n/opt/spdk", install, local.clone(), None),
+        ("/opt/spdk/", install, local.clone(), None),
+        ("/opt/spdk ", install, local.clone(), None),
+        (" /opt/spdk", install, local.clone(), None),
+        ("/opt/spdk/include", install, local.clone(), None),
+        ("", install, local.clone(), None),
+        ("/opt/spdk", "/opt/spdk/include/", local.clone(), None),
+        ("/opt/spdk", install, line("-I/usr/local/headers"), None),
+        ("/opt/spdk", install, line("-I/usr/local/xinclude"), None),
+        ("/opt/spdk", install, line("-I/usr/local/INCLUDE"), None),
+        ("/opt/spdk", install, line("-I/usr/local/include/"), None),
+        (
+            "/opt/spdk",
+            install,
+            "Target: x. Flags: -Inative".to_string(),
+            None,
+        ),
+        (
+            "/opt/spdk",
+            install,
+            "Target: x. Flags: -I/a/xinclude -I/b/include".to_string(),
+            None,
+        ),
+        (
+            "/opt/spdk",
+            install,
+            "Target: x. Flags: -I/a/include\t-mrtm -Inative".to_string(),
+            None,
+        ),
+    ];
+    for (prefix, includedir, recorded, record) in rows {
+        let row = std::format!("{prefix:?} {includedir:?} {recorded:?}");
+        assert_eq!(
+            prefixes(prefix, includedir, &recorded),
+            record.map(|record| [prefix, record]),
+            "{row}"
+        );
+        let printed = match record {
+            Some(record) => std::format!("record {record}\n"),
+            None => "raw\n".to_string(),
+        };
+        assert_eq!(answered(includedir, prefix, &recorded), printed, "{row}");
+    }
+}
+
+/// An install's libdpdk links `-lasan` where that word stands between two spaces or at an end of
+/// what `pkg-config` printed, as the pattern `*" -lasan "*` of `native/install.sh record` reads
+/// the same text between two spaces: alone, at either end and behind two spaces it is read, and
+/// behind or ahead of a tab, a line feed, a no-break space or a carriage return it is part of
+/// another word, so the selection reads an ordinary install, as `record` does. The link plan
+/// then refuses the install, which a case of `metadata_tests` holds over the same texts.
 #[test]
 fn an_asan_install_needs_rust_address_and_an_ordinary_install_takes_rust_only_sanitizers() {
     let asan_libs =
@@ -319,6 +624,16 @@ fn an_asan_install_needs_rust_address_and_an_ordinary_install_takes_rust_only_sa
     )
     .unwrap_err();
     assert!(twice.contains("[\"address\", \"address\"]"), "{twice}");
+    for alone in ["-lasan", "-lasan -lm", "-lm -lasan", "-lm  -lasan "] {
+        assert_eq!(
+            sanitizer(alone, &asan_rust),
+            Ok(Some("address")),
+            "{alone:?}"
+        );
+    }
+    for joined in JOINED {
+        assert_eq!(sanitizer(joined, &plain_rust), Ok(None), "{joined:?}");
+    }
 }
 
 /// The `sha256sum` digest of each file, by file name, as the build script takes it.
@@ -680,7 +995,7 @@ fn pinned(name: &str) -> String {
 /// `build_stubs` stubs the programs `native/install.sh build` invokes through its install step.
 /// The `git` stub reports the script's pinned commits, so the build's commit check passes. When
 /// `STUB_WORDS` is nonempty, it appends a `sha256sum` line for the final operand of each
-/// `git apply --index` call to `$STUB_WORDS/applied`.
+/// `git apply` call to `$STUB_WORDS/applied`.
 fn build_stubs(stub: &Path, configure: &str, make: &str) {
     let (spdk, dpdk) = (pinned("SPDK_COMMIT"), pinned("DPDK_COMMIT"));
     executable(
@@ -690,7 +1005,7 @@ fn build_stubs(stub: &Path, configure: &str, make: &str) {
             "[ -z \"${{STUB_WORDS-}}\" ] || printf '%s\\n' \"$*\" >> \"$STUB_WORDS/git\"\n\
              case \"$*\" in\n  clone*) touch \"$(dirname \"$0\")/cloned\"; mkdir -p \"${{@: -1}}\"; \
              cp \"$(dirname \"$0\")/configure\" \"${{@: -1}}/configure\" ;;\n  \
-             *\\ apply\\ --index\\ *) [ -z \"${{STUB_WORDS-}}\" ] \
+             *\\ apply\\ *) [ -z \"${{STUB_WORDS-}}\" ] \
              || sha256sum \"${{@: -1}}\" >> \"$STUB_WORDS/applied\" ;;\n  \
              *dpdk\\ rev-parse*) echo {dpdk} ;;\n  *rev-parse*) echo {spdk} ;;\nesac\n"
         ),

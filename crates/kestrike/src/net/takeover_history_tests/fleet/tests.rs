@@ -1211,9 +1211,81 @@ fn a_retention_row_that_its_shards_row_does_not_back_fails_the_retained_set_and_
     let reopened = faulted.recoveries[0].tenure;
     let beside_a_drop: Edit<'_> =
         &|report| report.shards[hosts::FAULTED].unserved.push((reopened, 2));
+    assert!(Tenure::INITIAL < own.tenure);
+    let above_a_neighbours_drop: Edit<'_> = &|report| {
+        report.evidence.drops[0].tenure = Tenure::INITIAL;
+        report.shards[4].recoveries[0].sweep = Some((0, 1));
+        report.evidence.retention[4].sweeps[0] = Some((0, 1));
+    };
+
+    let restarts = passing(&Config::six(1));
+    let rebooted = &restarts.shards[0];
+    let first = rebooted.recoveries[0];
+    assert_eq!(
+        (first.sweep, &rebooted.unserved[..]),
+        (Some((8, 8)), &[][..])
+    );
+    assert_eq!(restarts.evidence.drops, []);
+    assert!(Tenure::INITIAL < first.tenure);
+    let planted = Dropped {
+        shard: rebooted.placement.shard,
+        tenure: Tenure::INITIAL,
+        ..dropped
+    };
+    let unlisted = Tenure {
+        a: first.tenure.a + 1,
+        ..first.tenure
+    };
+    assert!((rebooted.recoveries.iter()).all(|r| r.tenure != unlisted));
+    let beside_a_planted_drop: Edit<'_> = &|report| {
+        report.evidence.drops.push(planted);
+        report.shards[0].unserved.push((first.tenure, 2));
+    };
+    let stray_beside_a_planted_drop: Edit<'_> = &|report| {
+        report.evidence.drops.push(planted);
+        report.shards[0].unserved.push((unlisted, 2));
+    };
+
+    let cleared = super::fallback_tests::committed_drop();
+    let late = &cleared.shards[hosts::FAULTED];
+    let ([warm, behind], [recorded]) = (&late.recoveries[..], &cleared.evidence.drops[..]) else {
+        panic!(
+            "two recoveries and one drop: {late:?} {:?}",
+            cleared.evidence.drops
+        );
+    };
+    assert_eq!(recorded.shard, late.placement.shard);
+    assert!(warm.tenure < recorded.tenure && recorded.tenure < behind.tenure);
+    assert_eq!((warm.sweep, behind.sweep), (Some((7, 7)), Some((0, 0))));
+    assert_eq!(late.unserved, []);
+    assert_eq!(cleared.verdicts.retained, Verdict::Pass);
+    let exited = cleared.credit();
+    assert_eq!(exited.rule(), Some(hosts::DUTY_EXIT));
+    let ahead_of_a_drop: Edit<'_> = &|report| {
+        report.shards[hosts::FAULTED]
+            .unserved
+            .push((warm.tenure, 2))
+    };
+    let unbacked_exit = |shard: u32| (unbacked(shard).0, exited.clone());
+    let resized_behind = |report: &mut Report, sweep: (u32, u32)| {
+        report.shards[hosts::FAULTED].recoveries[1].sweep = Some(sweep);
+        report.evidence.retention[hosts::FAULTED].sweeps[1] = Some(sweep);
+    };
+    let at_a_drop: Edit<'_> = &|report| {
+        resized_behind(report, (0, 1));
+        report.shards[hosts::FAULTED].recoveries[1].tenure = recorded.tenure;
+    };
+    let over_served: Edit<'_> = &|report| resized_behind(report, (1, 2));
+    let warm_above_a_drop: Edit<'_> = &|report| {
+        resized_behind(report, (1, 1));
+        report.shards[hosts::FAULTED]
+            .unserved
+            .push((behind.tenure, 2));
+    };
+    let served_cold: Edit<'_> = &|report| resized_behind(report, (0, 1));
 
     type Arm<'e> = (&'e str, &'e Report, Edit<'e>, (Verdict, Verdict));
-    let arms: [Arm<'_>; 16] = [
+    let arms: [Arm<'_>; 24] = [
         (
             "a planned run's short boot sweep beside a copy of the next shard's passing row under its shard's id",
             &planned,
@@ -1299,10 +1371,58 @@ fn a_retention_row_that_its_shards_row_does_not_back_fails_the_retained_set_and_
             unbacked(2),
         ),
         (
-            "an unserved object listed in a shard with a recorded drop, whose cold sweep counts outside its eligible set",
+            "an unserved object listed under a tenure above a recorded drop whose sweep asked no object",
             &cold,
             beside_a_drop,
-            (Verdict::Pass, Verdict::Pass),
+            unbacked(4),
+        ),
+        (
+            "a sweep that asked no object and served one, at a tenure above another shard's recorded drop",
+            &cold,
+            above_a_neighbours_drop,
+            unbacked(5),
+        ),
+        (
+            "an unserved object listed under a restart's boot tenure beside its full sweep, above a recorded drop of its shard",
+            &restarts,
+            beside_a_planted_drop,
+            unbacked(1),
+        ),
+        (
+            "an unserved object listed under a tenure that holds no recovery, in a shard with a recorded drop",
+            &restarts,
+            stray_beside_a_planted_drop,
+            unbacked(1),
+        ),
+        (
+            "an unserved object listed under the warm boot tenure ahead of a recorded drop, beside its full sweep",
+            &cleared,
+            ahead_of_a_drop,
+            unbacked_exit(4),
+        ),
+        (
+            "the recovery behind a recorded drop refiled under the drop's tenure, with no object asked and one served",
+            &cleared,
+            at_a_drop,
+            unbacked_exit(4),
+        ),
+        (
+            "a sweep above a recorded drop that asked one object and served two",
+            &cleared,
+            over_served,
+            unbacked_exit(4),
+        ),
+        (
+            "a sweep above a recorded drop that asked and served one object, with an unserved object listed under its tenure",
+            &cleared,
+            warm_above_a_drop,
+            unbacked_exit(4),
+        ),
+        (
+            "a sweep above a recorded drop that asked no object and served one",
+            &cleared,
+            served_cold,
+            (Verdict::Pass, exited.clone()),
         ),
         (
             "a planned run's rows in the other order",
@@ -3551,7 +3671,10 @@ fn inventory_row(lane: &str, id: &str) -> serde_json::Value {
 
 /// The members of row `id` of qualified lane `lane` in the test inventory, in their order; a missing row, a missing
 /// member list or a member that is not a string panics.
-pub(super) fn inventory_members(lane: &str, id: &str) -> Vec<String> {
+pub(in crate::net::takeover_history_tests) fn inventory_members(
+    lane: &str,
+    id: &str,
+) -> Vec<String> {
     let row = inventory_row(lane, id);
     let members = row["members"].as_array();
     (members.expect("the row's members").iter())
