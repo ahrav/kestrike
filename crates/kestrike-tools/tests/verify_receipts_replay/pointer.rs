@@ -1997,6 +1997,16 @@ const CASES: &[Case] = &[
     Case { name: "a frozen file that stands as the base holds it, beside a credited row, in a repository that names its objects by SHA-256",
         falsifier: "a frozen file is held to its entry's id as a digest of 40 digits alone, so a credit in a repository of longer ids is refused over a file nobody changed",
         long: true, base: &[ROW_CREDITED], ..BASE_E },
+    Case { name: "a check at a commit whose blocked mapping the lane refuses, beside a head that repairs the mapping",
+        falsifier: "PT2: a blocked mapping that is no object at the commit a check names reads as no block there, equals the head's repaired mapping, and the held status stands over a commit whose mapping the lane refuses",
+        tip: &[&[Set(EXPECTED, "blocked", "[]")]],
+        head: &[CREDIT_TIP, &[Set(EXPECTED, "blocked", "{}")]],
+        refused: &[("ledger-held", P, "the block of the case binder-unlink-only-after-restores at the commit")], ..ON_F },
+    Case { name: "a held property over a base whose blocked mapping the lane refuses, beside a head that repairs the mapping",
+        falsifier: "PT4: a blocked mapping that is no object at the merge base reads as no block there, equals the head's repaired mapping, and the held status stands as one whose items the base holds",
+        base: &[CREDIT, &[Set(EXPECTED, "blocked", "[]")]],
+        head: &[&[Set(EXPECTED, "blocked", "{}")]],
+        refused: &[("ledger-change", P, "the block of the case binder-unlink-only-after-restores differs from the base's")], ..BASE_F },
 ];
 
 #[test]
