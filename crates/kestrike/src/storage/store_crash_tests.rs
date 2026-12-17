@@ -8,8 +8,10 @@
 //! generation. A flip in these cases is the store client's write, `Client::flip`, which `Reconciler::flip` issues
 //! behind its own checks.
 
+use std::panic::AssertUnwindSafe;
+
 use super::store::sim::{Arm, MemLog, Shared};
-use super::store::{Client, Key, Outcome, Refusal, Regression, StoreError};
+use super::store::{Client, Key, Outcome, Refusal, Regression, StoreError, Version, WatermarkLog};
 use super::store_tests::{
     OWNER, SPARE, UNKNOWN, attempt, client, committed, record, reuses, seeded, shard, stored,
     withdrawn,
@@ -29,6 +31,27 @@ fn process(store: &Shared, log: &MemLog) -> Client<Shared, MemLog> {
 /// twice.
 fn flips(store: &Shared) -> Vec<u64> {
     store.0.borrow().flips.clone()
+}
+
+#[track_caller]
+fn nothing_adopted(
+    case: &str,
+    writer: &Client<Shared, MemLog>,
+    log: &MemLog,
+    read: Option<(Version, ShardRecord)>,
+) {
+    let behind = read.map(|(version, held)| (version, (held.generation.get(), held.attempts)));
+    let held = log.held();
+    assert_eq!(
+        held.shard_mark(shard()),
+        behind,
+        "{case}: nothing adopted: the shard mark of the writer's log and the mark behind its read"
+    );
+    assert_eq!(
+        writer.watermark(),
+        &held,
+        "{case}: nothing adopted: the writer's watermark and its log's"
+    );
 }
 
 /// The reconciler's flip, which the case makes by the store write `Client::flip` alone, is acknowledged and the
@@ -78,11 +101,8 @@ fn flip_unacknowledged_then_crash() {
         let read = reconciler.read::<ShardRecord>(Key::Shard(shard())).unwrap();
         store.schedule(arm);
         assert_eq!(reconciler.flip(&read), Err(StoreError::Unknown), "{arm:?}");
-        assert_eq!(
-            log.held().shard_mark(shard()).map(|mark| mark.1.0),
-            Some(3),
-            "{arm:?}: nothing adopted"
-        );
+        let behind = Some((read.version(), *read.value()));
+        nothing_adopted(&format!("{arm:?}"), &reconciler, &log, behind);
         drop(reconciler);
 
         let mut reconciler = process(&store, &log);
@@ -138,11 +158,7 @@ fn shard_write_unknown_then_crash() {
                 let witness = attempt(&mut writer, OWNER).unwrap();
                 adopted.push((witness.generation(), witness.attempt()));
             }
-            let before = store
-                .0
-                .borrow()
-                .current(&Key::Shard(shard()))
-                .map(|item| item.version);
+            let behind = (!create).then(|| stored(&store));
             match create {
                 true => (0..record().pages.get()).for_each(|_| store.schedule(Arm::Pass)),
                 false => store.schedule(Arm::Pass),
@@ -153,11 +169,7 @@ fn shard_write_unknown_then_crash() {
                 Err(StoreError::Unknown),
                 "{name} {arm:?}"
             );
-            assert_eq!(
-                log.held().shard_mark(shard()).map(|mark| mark.0),
-                before,
-                "{name} {arm:?}: the watermark holds the read, nothing adopted"
-            );
+            nothing_adopted(&format!("{name} {arm:?}"), &writer, &log, behind);
             drop(writer);
 
             let mut next = process(&store, &log);
@@ -171,7 +183,7 @@ fn shard_write_unknown_then_crash() {
             }
             let read = next.read::<ShardRecord>(Key::Shard(shard())).unwrap();
             if name == "proof" {
-                let advanced = read.version().get() - before.unwrap().get();
+                let advanced = read.version().get() - behind.unwrap().0.get();
                 assert_eq!(advanced, u64::from(committed), "{arm:?}");
             }
             let host = read.value().owner.get();
@@ -206,6 +218,7 @@ fn create_shard_repeats_after_partial_create() {
     );
     let created = process(&store, &log).create_shard(record()).unwrap();
     assert_eq!(created.value(), &record());
+    assert_eq!(stored(&store), (created.version(), record()));
     for page in 0..record().pages.get() {
         assert!(
             store
@@ -282,4 +295,31 @@ fn flip_ledger_counts_a_double_won_flip() {
     );
     withdrawn(&mut b);
     assert_eq!(flips(&store), vec![3, 3]);
+}
+
+/// The control of the third condition. `nothing_adopted` is the comparison that `flip_unacknowledged_then_crash` and
+/// `shard_write_unknown_then_crash` make behind a write of unknown outcome and ahead of the writer's drop: the shard
+/// mark of the writer's log is the mark behind the writer's read, or absent where the store held no record, and the
+/// writer's own watermark is its log's. Here a flip times out in the arm that commits, and the comparison holds.
+/// The writer's log is then made to hold the mark of that write, as a writer that adopted from it would leave it:
+/// the watermark of another client that read the flipped record, written through the log's own `record`. The
+/// comparison then fails on the log's shard mark.
+#[test]
+fn a_log_holding_the_mark_of_an_unknown_write_fails_nothing_adopted() {
+    let store = seeded();
+    let log = MemLog::default();
+    let mut writer = process(&store, &log);
+    let read = writer.read::<ShardRecord>(Key::Shard(shard())).unwrap();
+    store.schedule(Arm::Timeout { commit: true });
+    assert_eq!(writer.flip(&read), Err(StoreError::Unknown));
+    let behind = Some((read.version(), *read.value()));
+    nothing_adopted("unplanted", &writer, &log, behind);
+
+    let mut other = client(&store);
+    other.read::<ShardRecord>(Key::Shard(shard())).unwrap();
+    log.clone().record(other.watermark()).unwrap();
+    let planted = AssertUnwindSafe(|| nothing_adopted("planted", &writer, &log, behind));
+    let message = marklog_replay::failure(planted);
+    let expected = "planted: nothing adopted: the shard mark of the writer's log";
+    assert!(message.contains(expected), "{message}");
 }
