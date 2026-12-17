@@ -33,7 +33,7 @@ fn stream(root: &Path, kind: &str) -> Stdio {
 
 fn one(row: &Object, ledger: &str) {
     let scratch = Tree(Scratch::within(scratch_root(), "stream-case"));
-    let root = &scratch.0.0;
+    let root = scratch.path();
     let field = |key| text(member(row, key));
     let flag = |key| match member(row, key) {
         Value::Bool(value) => *value,

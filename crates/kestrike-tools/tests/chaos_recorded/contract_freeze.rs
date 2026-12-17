@@ -111,17 +111,21 @@ fn name(value: &Value) -> OsString {
 struct Tree(Scratch);
 
 impl Tree {
+    fn path(&self) -> &Path {
+        &self.0.0
+    }
+
     /// `cwd` returns the row's working directory. It panics if any path component is a symbolic
     /// link.
     fn cwd(&self, row: &Object) -> PathBuf {
         let below = name(member(row, "cwd"));
         self.unlinked(Path::new(&below), true);
-        self.0.0.join(below)
+        self.path().join(below)
     }
     /// `unlinked` panics where a component of `below` above its last is a symbolic link as the
     /// tree stands at the call, and under `whole` where its last component is one.
     fn unlinked(&self, below: &Path, whole: bool) {
-        let mut at = self.0.0.clone();
+        let mut at = self.path().to_path_buf();
         let mut parts = below.components().peekable();
         while let Some(part) = parts.next() {
             at.push(part);
@@ -145,10 +149,11 @@ impl Tree {
             "{below:?} names an entry below the tree"
         );
         self.unlinked(Path::new(&below), false);
-        self.0.0.join(below)
+        self.path().join(below)
     }
 
-    /// `folder` panics if the final path component is a symbolic link.
+    /// `folder` uses [`Tree::at`] for a write directory and also panics if it finds a
+    /// symbolic link at the final component.
     fn folder(&self, entry: &Object, key: &str) -> PathBuf {
         let path = self.at(entry, key);
         self.unlinked(Path::new(&name(member(entry, key))), true);
@@ -171,7 +176,7 @@ impl Tree {
 
 impl Drop for Tree {
     fn drop(&mut self) {
-        let removed = fs::remove_dir_all(&self.0.0);
+        let removed = fs::remove_dir_all(self.path());
         if !std::thread::panicking() {
             removed.expect("the scratch directory is removed");
         }
@@ -323,7 +328,7 @@ type Arm = fn(&Object, &Tree, Option<&str>) -> Gave;
 fn tool(row: &Object, scratch: &Tree, commit: Option<&str>) -> Gave {
     let mut command = Command::new(BINARY);
     command
-        .arg(&scratch.0.0)
+        .arg(scratch.path())
         .arg(NAME)
         .args(words(row, commit))
         .current_dir(scratch.cwd(row))
@@ -586,10 +591,10 @@ fn an_entry_below_a_link_is_refused_and_the_link_s_target_stays_as_it_was() {
         scratch_root(),
         "chaos-contract-freeze-outside",
     ));
-    let sentinel = outside.0.0.join("sentinel");
+    let sentinel = outside.path().join("sentinel");
     fs::write(&sentinel, "kept").expect("the sentinel is written");
     let hex = |text: &str| -> String { text.bytes().map(|byte| format!("{byte:02x}")).collect() };
-    let to = hex(outside.0.0.to_str().expect("the scratch path is UTF-8"));
+    let to = hex(outside.path().to_str().expect("the scratch path is UTF-8"));
     let link = format!(r#"{{"link": "{}", "to": "{to}"}}"#, hex("leak"));
     let edits = [
         format!(r#"{{"file": "{}", "hex": ""}}"#, hex("leak/new")),
@@ -623,7 +628,7 @@ fn an_entry_below_a_link_is_refused_and_the_link_s_target_stays_as_it_was() {
         );
         let kept = fs::read_to_string(&sentinel).expect("the sentinel reads");
         assert_eq!(kept, "kept", "{edit}");
-        let held = fs::read_dir(&outside.0.0)
+        let held = fs::read_dir(outside.path())
             .expect("the directory lists")
             .count();
         assert_eq!(held, 1, "{edit}");

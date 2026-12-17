@@ -115,8 +115,12 @@ pub(super) fn unhex(digits: &str) -> Vec<u8> {
 pub(super) struct Tree(pub(super) Scratch);
 
 impl Tree {
+    pub(super) fn path(&self) -> &Path {
+        &self.0.0
+    }
+
     fn at(&self, name: &[u8]) -> PathBuf {
-        self.0.0.join(OsString::from_vec(name.to_vec()))
+        self.path().join(OsString::from_vec(name.to_vec()))
     }
 
     pub(super) fn write(&self, name: &[u8], data: impl AsRef<[u8]>) {
@@ -130,7 +134,7 @@ impl Tree {
     fn git(&self, words: &[&str]) -> String {
         let output = Command::new("git")
             .args(words)
-            .current_dir(&self.0.0)
+            .current_dir(self.path())
             .env_clear()
             .envs(GIT)
             .stdin(Stdio::null())
@@ -143,7 +147,7 @@ impl Tree {
 
 impl Drop for Tree {
     fn drop(&mut self) {
-        let removed = fs::remove_dir_all(&self.0.0);
+        let removed = fs::remove_dir_all(self.path());
         if !std::thread::panicking() {
             removed.expect("the scratch directory is removed");
         }
@@ -440,10 +444,10 @@ fn fixtures() -> Tree {
 fn tool(scratch: &Tree, args: &[&str]) -> Command {
     let mut command = Command::new(BINARY);
     command
-        .arg(&scratch.0.0)
+        .arg(scratch.path())
         .arg(NAME)
         .args(args)
-        .current_dir(&scratch.0.0)
+        .current_dir(scratch.path())
         .env_clear()
         .envs([("LC_ALL", "C.UTF-8"), ("PATH", "/usr/bin:/bin")])
         .stdin(Stdio::null())
@@ -501,7 +505,7 @@ fn the_tool_reads_and_writes_by_the_codec_of_its_locale_as_the_script_does() {
     );
     let mut differing = Vec::new();
     for row in &rows {
-        let (out, err, code) = ran(row, &scratch.0.0);
+        let (out, err, code) = ran(row, scratch.path());
         let streams: [(&str, &[u8]); 2] = [("stdout", &out), ("stderr", &err)];
         noted(&mut differing, row, differences(row, &streams, code));
     }
