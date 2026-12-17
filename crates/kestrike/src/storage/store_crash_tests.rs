@@ -1,8 +1,12 @@
 //! Crash cases at the shard-record writes. A crash drops the client and keeps the store and the host's durable
 //! watermark log; the next process opens a client on that log and derives `g` and `E` from the shard record alone.
-//! Every case checks the reference conditions: no two attempts adopt one `(g, n)` (`NoEpochReuse`), at most one flip
-//! commits per generation (`OneActiveVolumePerShard`), and no client adopts a value from a write whose outcome was
-//! unknown.
+//! The cases check three conditions, each in some of the cases: no two attempts adopt one `(g, n)` (`NoEpochReuse`),
+//! at most one flip of a generation commits (`OneFlipPerGeneration`, read from the store's flip ledger), and no
+//! client adopts a value from a write whose outcome was unknown. `create_shard_repeats_after_partial_create` and
+//! `restart_enforces_the_recorded_watermark` assert none of the three: they check a repeated creation and the
+//! regression alarm. `flip_ledger_counts_a_double_won_flip` shows the ledger counting a second flip of one
+//! generation. A flip in these cases is the store client's write, `Client::flip`, which `Reconciler::flip` issues
+//! behind its own checks.
 
 use super::store::sim::{Arm, MemLog, Shared};
 use super::store::{Client, Key, Outcome, Refusal, Regression, StoreError};
@@ -27,9 +31,9 @@ fn flips(store: &Shared) -> Vec<u64> {
     store.0.borrow().flips.clone()
 }
 
-/// The reconciler's flip is acknowledged and the reconciler crashes. Its next process finds the flip committed and
-/// no spare to flip to; the spare host's attempt takes `E = 0` of the next generation, and the old owner's attempt
-/// refuses on the record.
+/// The reconciler's flip, which the case makes by the store write `Client::flip` alone, is acknowledged and the
+/// reconciler crashes. Its next process finds the flip committed and no spare to flip to; the spare host's attempt
+/// takes `E = 0` of the next generation, and the old owner's attempt refuses on the record.
 #[test]
 fn flip_acknowledged_then_crash() {
     let store = seeded();
@@ -61,9 +65,10 @@ fn flip_acknowledged_then_crash() {
     assert_eq!(flips(&store), vec![3]);
 }
 
-/// The reconciler's flip times out or fails, in the arm that commits and the one that does not, and the reconciler
-/// crashes. Its next process re-reads: a committed flip leaves no spare to flip to, an uncommitted one is flipped
-/// again and acknowledged. Either way exactly one flip of the generation commits.
+/// The reconciler's flip, which the case makes by the store write `Client::flip` alone, times out or fails, in the
+/// arm that commits and the one that does not, and the reconciler crashes. Its next process re-reads: a committed
+/// flip leaves no spare to flip to, an uncommitted one is flipped again and acknowledged. Either way exactly one
+/// flip of the generation commits.
 #[test]
 fn flip_unacknowledged_then_crash() {
     for arm in UNKNOWN {
@@ -99,8 +104,8 @@ fn flip_unacknowledged_then_crash() {
     }
 }
 
-/// Every shard-record write a tenure or the reconciler makes, with every unknown-outcome arm, followed by a crash
-/// of the writer: the shard's creation, an `E` bump, a currency proof and a flip. The crashed writer's watermark
+/// Four shard-record writes of the store client, each under every arm of `UNKNOWN` and followed by a crash of the
+/// writer: the shard's creation, an `E` bump, a currency proof and a flip. The crashed writer's watermark
 /// keeps its read. The next process calls `create_shard` again after a creation, derives `g` and `E` from the shard
 /// record and adopts only from its own acknowledged bump, so each attempt adopts a distinct `(g, n)` and at most one
 /// flip commits.
