@@ -543,9 +543,10 @@ pub(crate) fn rerun_failed(
 ///
 /// # Panics
 ///
-/// `quiet` panics unless the child passes every case it runs, reports each of `cases` as passed,
-/// and leaves its standard error empty. Each assertion failure includes the stdout and stderr
-/// blocks from [`reported`].
+/// `quiet` panics unless the child passes every case it runs, prints exactly one libtest summary
+/// line and that line reports a passed run, reports each of `cases` as passed, and leaves its
+/// standard error empty. Each assertion failure includes the stdout and stderr blocks from
+/// [`reported`].
 #[cfg(target_os = "linux")]
 pub(crate) fn quiet(filter: &str, own: &str, cases: &[&str]) {
     let mut child = Command::new(std::env::current_exe().expect("the test executable"));

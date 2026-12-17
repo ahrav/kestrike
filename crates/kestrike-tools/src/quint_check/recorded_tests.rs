@@ -107,8 +107,6 @@ pub(super) fn other_blob(file: &Path, id: &str) -> Option<String> {
     (found != id).then_some(found)
 }
 
-/// `noticed` writes `line` with `eprintln!`, so libtest captures it with the output of the case
-/// that runs.
 pub(super) fn noticed(line: &str) {
     eprintln!("{line}");
 }
