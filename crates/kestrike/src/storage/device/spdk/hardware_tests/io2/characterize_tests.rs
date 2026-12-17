@@ -16,13 +16,14 @@ use super::super::cell::tools::{Hashed, Pinned, Tools, sha256_of};
 use super::admission::admitted;
 use super::characterize::{
     Collected, FIO_BYTES, JOB, OUTPUT, RAW, RAW_BLOCK, RECEIPT, Raw, Stated, Sums, class_admitted,
-    executable_sha256, fio_of, fio_placed, held_admitted, limit_admitted, node_of, node_opened,
-    printed, unbound, under_targets, volume_admitted,
+    executable_sha256, fio_of, fio_placed, guarded_lock, guarded_lock_by, held_admitted,
+    limit_admitted, node_of, node_opened, printed, unbound, under_targets, volume_admitted,
 };
-use super::measure::{CAPTURE_SAMPLES, reserved_input};
+use super::measure::{CAPTURE_SAMPLES, GUARDED_ELSEWHERE, reserved_input};
 use super::measure_tests::{inputs, quoted};
 use super::relay::{CAPTURED, NONE};
-use super::tenure_tests::Dir;
+use super::tenure::identity;
+use super::tenure_tests::{Dir, Restored, entries};
 
 /// A recorded output of fio 3.32 for the tools' golden workload, of kind `made`, and the seven lines `measure-judge fio` prints for it: both are the tools' own golden files, which that judge's cases hold to each other.
 const OUTPUT_RECORDED: &str =
@@ -1875,6 +1876,38 @@ fn a_collection_that_held_is_ended_by_a_reading_at_the_limit_and_states_the_load
     assert_eq!(inside.record["load_end"], "0.70 0.80 0.90");
 }
 
+/// If `state.path()` names a replacement directory during acquisition, `OwnerLock::acquire(held)` creates `bind.lock` in the guarded directory, the replacement directory stays empty, and `guarded_lock_by` returns `GUARDED_ELSEWHERE`.
+#[test]
+fn a_directory_put_at_the_state_s_name_inside_the_admission_gets_no_lock_and_no_lock_file() {
+    let state = Dir::new();
+    let (park, second) = (Dir::new(), Dir::new());
+    let moved = park.path().join("held");
+    let pair = Restored::of(state.path(), second.path(), &moved);
+    let swapped = |held: &Path| {
+        pair.swap();
+        OwnerLock::acquire(held)
+    };
+    let refused = guarded_lock_by(state.path(), swapped).map(drop);
+    let other = entries(state.path());
+    let parked: Vec<PathBuf> = (entries(&moved).into_iter().map(|entry| entry.0)).collect();
+    drop(pair);
+    assert_eq!(other, Vec::new(), "no lock file in the other directory");
+    assert_eq!(refused, Err(GUARDED_ELSEWHERE.to_owned()));
+    assert_eq!(parked, [PathBuf::from("bind.lock")], "the lock file");
+    // If another test forks while the descriptors are open, its child can keep the locks held until `exec`. The `guarded_lock` retries accommodate that delay.
+    let asked = std::time::Instant::now();
+    let admitted = loop {
+        match guarded_lock(state.path()) {
+            Err(_) if asked.elapsed() < std::time::Duration::from_secs(10) => {
+                std::thread::sleep(std::time::Duration::from_millis(1));
+            }
+            answered => break answered,
+        }
+    };
+    let (guard, lock) = admitted.expect("the guarded directory, back at its name");
+    assert!(guard.identity().is_some() && identity(&lock) == guard.identity());
+}
+
 /// The driver's admission holds each of its refusals once and in this order, ahead of the run: the signals, the step gate, the shared input check, the class, the names of the measure case's capture samples, the form of fio's variable, the limit's floor, the sums, the second read of the workload and its sealed copy, the caller, the kind, the state directory's creation, the read of fio's file under the limit, the guard, the owner lock and their one directory, the held directory's rule, the shared inputs and fio's program against the held directory, the cell's probe, the volume's span and the node. The driver gives the usage text for a refusal of the admission and of the mark, and hands the run the lock, the timed jobs' length and the host's load.
 #[test]
 fn the_admission_holds_each_refusal_once_and_in_its_order() {
@@ -1899,9 +1932,7 @@ fn the_admission_holds_each_refusal_once_and_in_its_order() {
         "admitted(var, host, &inputs.state, &workload.kind)?;",
         "settled(&inputs.state, 0)?;",
         "fio_of(var, &inputs.state, (&mut now, plan.limit_us))?;",
-        "AdmittedDir::at(&inputs.state)?;",
-        "OwnerLock::acquire(&inputs.state)",
-        "identity(&lock) != guarded",
+        "guarded_lock(&inputs.state)?;",
         "held_admitted(&binding::held_state(&lock), 0)?;",
         "reserved_input(var, &held_inputs).or_else(|| colliding_input(var, &held_inputs));",
         "fio_placed(&held_inputs.state, &fio)?;",
@@ -1917,8 +1948,20 @@ fn the_admission_holds_each_refusal_once_and_in_its_order() {
         from = at;
     }
     assert_eq!(driver.matches("usage(&reason)").count(), 2, "{driver}");
+    let (_, guarded) = source
+        .split_once("\npub(super) fn guarded_lock_by(")
+        .expect("the guard and the lock");
+    let (guarded, _) = guarded.split_once("\n}\n").expect("its end");
+    let taken = [
+        "AdmittedDir::at(state)?;",
+        "acquire(&guard.held())",
+        "std::fs::symlink_metadata(state)",
+        "identity(&lock) == guarded && named == guarded",
+    ];
+    let places = taken.map(|step| guarded.find(step).expect(step));
+    assert!(places.is_sorted(), "{places:?}");
     assert_eq!(
-        admission.matches("guard.identity()").count(),
+        guarded.matches("guard.identity()").count(),
         1,
         "the guard's numbers are read once, so two reads that fail never compare equal"
     );
