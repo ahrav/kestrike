@@ -7920,12 +7920,18 @@ fn a_forwarded_rule_reads_its_producer() {
     for check in [
         "if let Some(rule) = self.binding_rule() { Failure::Violation(0, rule); }",
         "let found = self.binding_rule(); if let Some(rule) = found { Failure::Violation(0, rule); }",
+        "let found = self.binding_rule(); { let found = Some(\"other\"); } if let Some(rule) = found { Failure::Violation(0, rule); }",
     ] {
         assert_ast_rules(forwarding(check), &["bound"]);
     }
     for check in [
         "if let Some(rule) = Some(\"uncataloged\") { Failure::Violation(0, rule); }",
         "for rule in [\"uncataloged\"] { Failure::Violation(0, rule); }",
+        "let found = self.binding_rule(); for found in [Some(\"uncataloged\")] { if let Some(rule) = found { Failure::Violation(0, rule); } }",
+        "let found = self.binding_rule(); let (found, _) = (Some(\"uncataloged\"), 0); if let Some(rule) = found { Failure::Violation(0, rule); }",
+        "let found = Some(\"uncataloged\"); { let found = self.binding_rule(); } if let Some(rule) = found { Failure::Violation(0, rule); }",
+        "let found = Some(\"uncataloged\"); #[cfg(unix)] let found = self.binding_rule(); if let Some(rule) = found { Failure::Violation(0, rule); }",
+        "let mut found = self.binding_rule(); found = Some(\"uncataloged\"); if let Some(rule) = found { Failure::Violation(0, rule); }",
     ] {
         let report = forwarding(check);
         assert!(!report.rules.contains("bound"), "{check}: {report:?}");

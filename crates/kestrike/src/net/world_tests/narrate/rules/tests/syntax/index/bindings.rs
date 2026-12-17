@@ -153,6 +153,7 @@ impl Index {
             if qualifier {
                 scope.qualifiers.insert(key.clone());
             }
+            scope.words.remove(&key);
             let names = if item {
                 &mut scope.items
             } else {
@@ -204,7 +205,7 @@ impl Index {
         let mut words = expr_words(scrutinee);
         let named: Vec<String> = words.iter().cloned().collect();
         for word in named {
-            if let Some(more) = self.let_words.get(&(self.function, word)) {
+            if let Some(more) = self.let_words(&word) {
                 words.extend(more.iter().cloned());
             }
         }

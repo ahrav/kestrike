@@ -288,6 +288,7 @@ struct Scope {
     modules: BTreeMap<String, String>,
     /// `types` maps bound names to type names.
     types: BTreeMap<String, String>,
+    words: BTreeMap<String, BTreeSet<String>>,
 }
 
 enum OpaqueSource {
@@ -332,9 +333,6 @@ struct Index {
     inline: Vec<(modules::Part, String)>,
     history_ending: bool,
     test_gated: bool,
-    /// The words of each single-name `let` initializer, by function and
-    /// name.
-    let_words: BTreeMap<(Option<usize>, String), BTreeSet<String>>,
     /// Whether the `use` item being read stands under an undecided `cfg`.
     conditional_import: bool,
     /// The macro names the file defines or imports.
@@ -393,7 +391,6 @@ pub(super) fn parse(path: &str, text: &str) -> File {
         inline: Vec::new(),
         history_ending: false,
         test_gated: false,
-        let_words: BTreeMap::new(),
         conditional_import: false,
         shadowed: BTreeSet::new(),
         values: BTreeSet::new(),
@@ -1042,6 +1039,21 @@ impl Index {
         if let (Some(ty), [bound]) = (ty, names) {
             scope.types.insert(bound.clone(), ty);
         }
+    }
+
+    fn reword(&mut self, words: Option<(String, BTreeSet<String>)>) {
+        if let (Some((bound, words)), Some(scope)) = (words, self.scopes.last_mut()) {
+            scope.words.insert(bound, words);
+        }
+    }
+
+    fn let_words(&self, name: &str) -> Option<&BTreeSet<String>> {
+        self.scopes
+            .iter()
+            .rev()
+            .find(|scope| scope.locals.contains_key(name) || scope.items.contains_key(name))?
+            .words
+            .get(name)
     }
 
     /// `glob_over_binding` returns true when the first relevant scope
@@ -2001,11 +2013,13 @@ impl<'ast> Visit<'ast> for Index {
             self.visit_attribute(attr);
         }
         self.visit_pat(&local.pat);
+        let words = local
+            .init
+            .as_ref()
+            .filter(|_| !attrs.conditional)
+            .zip(single_name(&local.pat).filter(|pat| pat.mutability.is_none()))
+            .map(|(init, pat)| (name(&pat.ident), expr_words(&init.expr)));
         if let Some(init) = &local.init {
-            if let Some(pat) = single_name(&local.pat) {
-                self.let_words
-                    .insert((self.function, name(&pat.ident)), expr_words(&init.expr));
-            }
             if !attrs.conditional
                 && let Expr::Closure(closure) = peel(&init.expr)
                 && let Some(pat) = single_name(&local.pat)
@@ -2018,6 +2032,7 @@ impl<'ast> Visit<'ast> for Index {
                     &pat.ident,
                     Binding::Callable(id, Callee::Closure { mutable }),
                 );
+                self.reword(words);
                 return;
             }
             self.visit_expr(&init.expr);
@@ -2029,6 +2044,7 @@ impl<'ast> Visit<'ast> for Index {
             }
             self.retype(&names, typed);
             self.bind_expr(&local.pat, &init.expr, attrs.conditional);
+            self.reword(words);
             return;
         }
         self.retype(&names, typed);
