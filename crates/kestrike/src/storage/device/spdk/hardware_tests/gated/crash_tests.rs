@@ -2705,6 +2705,7 @@ fn a_start_behind_a_failed_end_record_or_none_is_interrupted_and_one_behind_a_cl
         let report = cycle.report(2);
         if status == Some(0) {
             assert_eq!(older, Vec::<u64>::new(), "{row}: a clean stop");
+            assert_eq!(plain.0, 0, "{row}: the standing check passes: {}", plain.1);
             assert_eq!(
                 tapped, plain,
                 "{row}: behind a clean stop the check prints the standing check's lines"
@@ -2718,9 +2719,23 @@ fn a_start_behind_a_failed_end_record_or_none_is_interrupted_and_one_behind_a_cl
             (&json!(1), &json!(1)),
             "{row}: the check judged the cycle against the interrupted start 1: {report}"
         );
-        assert!(
-            report.get("missed_noted").is_some() && report.get("owed").is_some(),
-            "{row}: the report holds the judgment's counts: {report}"
+        let (exit, out) = &tapped;
+        assert_eq!(*exit, 0, "{row}: the check judges the cycle: {out}");
+        let printed = tagged(out, "RESULT").expect("a judged RESULT");
+        assert_eq!(
+            (report.get("result"), report.get("no_result")),
+            (Some(&printed), Some(&Value::Null)),
+            "{row}: the report holds the printed result and names no refusal: {report}"
+        );
+        let owed = cycle.record(1).expect("the record of start 1").owed;
+        assert_eq!(
+            (
+                printed["ok"].as_bool(),
+                &report["owed"],
+                &report["missed_noted"]
+            ),
+            (Some(true), &json!(owed), &json!(0)),
+            "{row}: every filled key is served behind the debt of start 1: {report}"
         );
     }
 }
