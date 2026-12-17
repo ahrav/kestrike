@@ -222,7 +222,7 @@ where
 
 /// What a store client shows of a failed read ahead of a role read: its alarm, and the reads of the volume and
 /// shard classes it tallied unavailable.
-fn read_state<S: Store, L: WatermarkLog>(client: &Client<S, L>) -> (Alarm, u64) {
+pub(super) fn read_state<S: Store, L: WatermarkLog>(client: &Client<S, L>) -> (Alarm, u64) {
     let tally = client.outcomes();
     let unavailable = [RecordClass::Volume, RecordClass::Shard]
         .map(|class| tally.get(class, Tallied::Unavailable));
@@ -232,10 +232,12 @@ fn read_state<S: Store, L: WatermarkLog>(client: &Client<S, L>) -> (Alarm, u64) 
 /// The error of the role read that `begin` ended `Rerun::Records` on. `begin` keeps no value of that error, so the
 /// fleet names it from what the read left on `client` since `before` ([`read_state`]): a client that was withdrawn
 /// ahead of the read refused it, an alarm the read raised names its withdrawal, and a read the client tallied
-/// unavailable returned no value. A regression is named by the shard record's key: the fleet's store faults
-/// regress no volume record. A read that left neither, an absent record or one that does not decode, fails the
-/// test, since no fleet scenario stores such a record.
-fn unread<S: Store, L: WatermarkLog>(
+/// unavailable returned no value. Each alarm names the one regression the client raises it for: `Regression` a
+/// value below the mark, named by the shard record's key, since the fleet's store faults regress no volume record,
+/// and `Checkpoint` a shard record below the checkpoint the client adopted. A read that left neither, an absent
+/// record or one that does not decode, is not rebuilt: it fails the test, since no fleet scenario stores such a
+/// record.
+pub(super) fn unread<S: Store, L: WatermarkLog>(
     client: &Client<S, L>,
     before: (Alarm, u64),
     shard: crate::net::ownership::Shard,
@@ -249,9 +251,8 @@ fn unread<S: Store, L: WatermarkLog>(
         Alarm::Clear => {
             panic!("a role read failed and left no alarm and no unavailable read on its client")
         }
-        Alarm::Regression | Alarm::Checkpoint => {
-            StoreError::Regression(Regression::Value(Key::Shard(shard)))
-        }
+        Alarm::Regression => StoreError::Regression(Regression::Value(Key::Shard(shard))),
+        Alarm::Checkpoint => StoreError::Regression(Regression::Checkpoint(shard)),
         Alarm::Namespace => StoreError::Namespace,
         Alarm::Log => StoreError::Log,
     }
