@@ -240,15 +240,15 @@ fn cold<'s, 'a, R: CellRig<'a>>(
     Err(Refused::new(refusal).behind(shut(rig, volume)))
 }
 
-/// Opens a tenure of `plan` cold over `rig`'s volume and the storage `storage`, with no log open, and returns the session the open drew beside the tenure or what refused it; the session is `None` where the open was refused ahead of the draw. The steps are those the cell's open takes with no owner file standing, in their order: the state directory `dir` is checked against the device's directory, the capacity against the shape and `storage` against the plan's layout and payload, `admit` is read once ahead of the session's draw, the owner file of `dir` and its authorization are retired, and the volume is attached, formatted and brought live. A standing owner file is retired unread.
+/// Opens a tenure of `plan` cold over `rig`'s volume and the storage `storage`, with no log open, and returns the session the open drew beside the tenure or what refused it; the session is `None` where the open was refused ahead of the draw. The steps are those the cell's open takes with no owner file standing, in their order: the state directory `dir` is checked against the device's directory, the capacity against the shape and `storage` against the plan's layout, payload and keys, `admit` is read once ahead of the session's draw, the owner file of `dir` and its authorization are retired, and the volume is attached, formatted and brought live. A standing owner file is retired unread.
 ///
-/// The check of `storage` holds the unit count of its metadata prefix to the plan's layout and the unit count of its payload to the plan's payload, the two counts the plan lays its volume out by, and reads no other figure of the storage. A storage that is no longer live is refused there as well. Each of these refusals stands ahead of the gate, the draw and the retirement.
+/// The check of `storage` holds three figures of it to the plan: the unit count of its metadata prefix to the plan's layout, the unit count of its payload to the plan's payload, and the slot count of its pool to the plan's keys and one. The caps of its classes and its command limits are not among them: a caller hands the plan's own storage, as the frame [`tenured`] does. A storage that is no longer live is refused there as well. Each of these refusals stands ahead of the gate, the draw and the retirement.
 ///
 /// A caller that holds the owner lock of `dir` hands it as `lock`, and the tenure borrows it for as long as it lives. The open then admits `dir` in the held form ahead of the overlap check, by the io2 case's [`held_form`]: the cell's admission for the lock, a name that still leads to the directory the lock holds, the owner and the mode read through the path the lock holds, and a path through the lock's own descriptor. That check and the owner file's retirement act in the directory the lock holds: a directory that takes `dir`'s name behind the admission keeps its owner file. The path leads to that directory while the lock lives, and on a thread that holds the lock's descriptor at its number. With no lock every step goes by `dir`'s name, for a rig whose state directory no other process reaches.
 ///
 /// # Errors
 ///
-/// The cell's refusal of a `dir` that `lock` does not hold, `TornDown` for a storage that is no longer live, `shape metadata units N` and `shape payload units N` for a storage whose `N` units of metadata prefix or of payload are not the plan's, the cut of `admit`, or the refusal's code with its reason and the failed step of the refused volume's shut.
+/// The cell's refusal of a `dir` that `lock` does not hold, `TornDown` for a storage that is no longer live, `shape metadata units N`, `shape payload units N` and `shape slots N` for a storage whose `N` units of metadata prefix, units of payload or slots are not the plan's, the cut of `admit`, or the refusal's code with its reason and the failed step of the refused volume's shut.
 pub(crate) fn open<'s, 'a, R: CellRig<'a>>(
     rig: &mut R,
     lock: Option<&'s OwnerLock>,
@@ -272,15 +272,20 @@ pub(crate) fn open<'s, 'a, R: CellRig<'a>>(
             return Err(Cut::new(format!("shape capacity {cap}")));
         }
         let pool = storage.live_pool().ok_or_else(|| Cut::new("TornDown"))?;
-        let geometry = pool.descriptor().geometry;
-        let units = geometry.metadata_units();
+        let descriptor = pool.descriptor();
+        let units = descriptor.geometry.metadata_units();
         if units != plan.layout.units {
             return Err(Cut::new(format!("shape metadata units {units}")));
         }
-        let payload = geometry.payload_units();
+        let payload = descriptor.geometry.payload_units();
         let planned = plan.shape.payload(&plan.layout);
         if planned.map(|bytes| (bytes / IO_UNIT) as u64) != Ok(payload) {
             return Err(Cut::new(format!("shape payload units {payload}")));
+        }
+        let slots = descriptor.slot_count;
+        let keys = usize::try_from(plan.shape.keys).ok();
+        if keys.and_then(|keys| keys.checked_add(1)) != Some(slots) {
+            return Err(Cut::new(format!("shape slots {slots}")));
         }
         admit()?;
         let authority = rig.authority().map_err(Cut::from)?;

@@ -465,7 +465,7 @@ fn a_directory_that_takes_the_path_behind_the_open_s_admission_keeps_its_owner_f
     shut(&mut rig, tenure.volume).unwrap();
 }
 
-/// A state directory that is no absolute path, a capacity other than the shape's, a storage whose metadata prefix is another plan's, narrower or wider, a storage of as many prefix units that is planned over half the plan's bytes, a storage that is finalized, a refusing gate and a store that gives no session each end the open with no session drawn and no driver attached, and the owner file of the state directory and the device's authorization stand behind them as they stood; the four checks of the storage stand ahead of the gate, which they do not read. An open refused behind its draw hands back the session it drew.
+/// A state directory that is no absolute path, a capacity other than the shape's, a storage whose metadata prefix is another plan's, narrower or wider, a storage of as many prefix units that is planned over half the plan's bytes, a storage of the plan's prefix and payload that is planned for one key more or one key fewer, a storage that is finalized, a refusing gate and a store that gives no session each end the open with no session drawn and no driver attached, and the owner file of the state directory and the device's authorization stand behind them as they stood; the checks of the storage stand ahead of the gate, which they do not read. An open refused behind its draw hands back the session it drew.
 #[test]
 fn the_open_refuses_ahead_of_the_sessions_draw() {
     let dir = Dir::new();
@@ -528,6 +528,19 @@ fn the_open_refuses_ahead_of_the_sessions_draw() {
         (session, opened.err().map(|cut| cut.what)),
         undrawn(&payload)
     );
+    for keys in [plan.shape.keys + 1, plan.shape.keys - 1] {
+        let keyed = Shape {
+            keys,
+            ..plan.shape.clone()
+        };
+        let other = Planned::new(&keyed, blocks(&keyed, RECORDS).unwrap()).unwrap();
+        let figures = |plan: &Planned| ({ plan.layout.units }, plan.shape.payload(&plan.layout));
+        assert_eq!(figures(&other), figures(&plan), "premise: {keys} keys");
+        let keyed_storage = other.storage().unwrap();
+        let (session, opened) = open(&mut rig, None, dir.path(), &plan, &keyed_storage, &mut gate);
+        let slots = format!("shape slots {}", keys + 1);
+        assert_eq!((session, opened.err().map(|cut| cut.what)), undrawn(&slots));
+    }
     let mut finalized = plan.storage().unwrap();
     crate::storage::test_platform::finalize(&mut finalized).unwrap();
     let (session, opened) = open(&mut rig, None, dir.path(), &plan, &finalized, &mut gate);
