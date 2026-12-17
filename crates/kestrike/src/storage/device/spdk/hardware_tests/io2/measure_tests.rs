@@ -1460,7 +1460,7 @@ fn resealed_once_free(state: &Path, admitted: &AdmittedDir) -> Option<OwnerLock>
     resealed_free(state, admitted, true)
 }
 
-/// [`resealed_once_free`] for a run that retired an earlier run's files at its admission, or one whose retirement was refused, by `retired`.
+/// [`resealed_once_free`] for a run that retired an earlier run's files at its admission, or one whose retirement was refused, by `retired`. The three names are pinned at this call, and not at an admission as the driver pins them: a case that holds the pin against a later write calls [`resealed_pinned`] with a pin of its own.
 fn resealed_free(state: &Path, admitted: &AdmittedDir, retired: bool) -> Option<OwnerLock> {
     let outputs = pinned_now(admitted);
     resealed_pinned(state, admitted, (retired, outputs.as_ref()))
@@ -1823,7 +1823,7 @@ fn the_driver_pins_its_three_names_behind_the_retirement_and_holds_each_final_lo
     assert_eq!(seal.matches(".then_some(lock)").count(), 1);
 }
 
-/// Under the lock taken again, the seal is refused where another run wrote in the admitted directory while this run held no owner lock. A run that retired an earlier run's files has published under none of their names, so an entry at the record's, the samples' or the capture samples' name, or a mappings record, is another's. For each of the four the lock is not handed over, the entry stays as it stands, and the lock is free behind the refusal: a run whose retirement was refused, which is not held to the names' absence, takes it at once. The clean directory seals as before.
+/// Under the lock taken again, the seal is refused where another run wrote in the admitted directory while this run held no owner lock. A run that retired an earlier run's files has published under none of their names, so an entry at the record's, the samples' or the capture samples' name, or a mappings record, is another's. For each of the four the lock is not handed over, the entry stays as it stands, and the lock is free behind the refusal: a reseal of a run whose retirement was refused, with the three names pinned behind the other's write as the case's helper pins them at its call, is held to the entries as pinned and not to the names' absence, and takes the lock at once. In the driver such a run's pin is the one of its admission, so an entry written since refuses its seal as well, which the cases of the pin hold. The clean directory seals as before.
 #[test]
 fn the_seal_is_refused_where_another_run_s_files_stand_under_the_lock_taken_again() {
     use super::super::cell::binding::mappings_path;
