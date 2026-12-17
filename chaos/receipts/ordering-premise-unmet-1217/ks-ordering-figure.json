@@ -1,0 +1,37 @@
+{
+  "key": {
+    "command": [
+      "chaos-judge-ordering-validity",
+      "ks-ordering-figure"
+    ],
+    "defect": "cluster-order-1-premise-unmet",
+    "detail": "valid: cluster-order-1 431364 runs of 1 required, 166 replays, 9850522 link faults; cluster-order-2 430067 runs of 1 required, 166 replays, 9823620 link faults; cluster-order-3 429270 runs of 1 required, 167 replays, 9802889 link faults; control cluster-order-1-premise-unmet on build adb474ceefd7ab1d1487fbedc71026d5e121a0b3a28784f88ec33c36fa2a83eb",
+    "evidence": {
+      "findings.json": "b1ad033a239efa75bd330685f46f03117f82992da1169eefe7a84f59e1c50f8d",
+      "history.jsonl": "b4877dbc3f9c9f8d3980a9f952fdf8ef82ab77491ff0b786e393990b8046b6e4",
+      "run.json": "9e434a2829625541e785cfddd1b8336444a0e612dc1d3fbeb3553cee48e88730",
+      "suspects.jsonl": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "sweep-status.json": "d5a66cc865c94c0f5ed1c4168ef3c297da3080afc98e33390b5f9e427fdfddb5"
+    },
+    "harness": {
+      "chaos-run-scenario": "91803d2351d9ff620c8eff6474d70e7746549555bf54760d8e22e19af4e01177"
+    },
+    "judge": {
+      "chaos-judge-ordering-validity": "91803d2351d9ff620c8eff6474d70e7746549555bf54760d8e22e19af4e01177"
+    },
+    "mode": "control",
+    "outcome": "held",
+    "row": "ks-ordering-figure",
+    "rows": {
+      "ks-ordering-figure": "e9d2419c7522c4113a19a809f37b867aa0fd03641452c80541b74badd3d2145f"
+    },
+    "scenario": "ks-ordering-figure",
+    "system_build": "adb474ceefd7ab1d1487fbedc71026d5e121a0b3a28784f88ec33c36fa2a83eb"
+  },
+  "run": {
+    "interpreter": "chaos-judge-ordering-validity 0.1.0",
+    "judged": "2026-12-17T15:49:37Z",
+    "run_id": "ordering-premise-unmet-1217",
+    "started": "2026-12-17T15:39:32Z"
+  }
+}
