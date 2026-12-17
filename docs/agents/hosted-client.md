@@ -451,6 +451,8 @@ The engine begins each put with the owner once. Neither the driver nor the handl
 
 A put ends `Published` or `Failed` where the owner's result settles it ahead of the deadline, `NotStarted` where no send call was offered a frame of it, `Unknown` where a frame may have reached the owner and no reply settled it, `Expired` at its deadline, `OwnerUnavailable` where admission refused it unsent, and `Stopped` at the stop. `NotStarted` still means the runtime offered no frame of the put to a send call. No outcome name, number or reserved value changes.
 
+"`NotStarted` means no frame was offered to a send call. A missing `admitted_us` does not prove that." "`NotStarted` says not published." "Writing again is a fresh decision of the service, with its own deadline." At this head a put still queued in its entry at its deadline, and one that still waits for the engine's admission there, end `Expired`, and one the stop finds queued ends `Stopped`; none of the three proves that a frame was offered.
+
 In this engine, an upload that has offered a frame can spend its retries and report `Unknown` without asking the owner for settlement.
 
 **Stated ahead of its code.** A later change of the engine seeks settlement of that same put within the caller's deadline, before it reports `Unknown`. It starts no fresh write to settle the old one, and no fixed round-trip bound holds for settlement. With that change, if settlement runs out unanswered before the deadline, the put ends `Unknown` in that turn, not `Failed` or `NotStarted`. If a timely reply confirms that the runtime's PUT CANCEL ended the live put, `Failed` carries the owner's status and endpoint. PUT CANCEL allows `TimedOut` (17) or `Cancelled` (18); there the status describes the runtime's give-up, not a cancel by the caller. The engine's settlement does not discard the caller's ticket. None of this is the behaviour of the engine this runtime turns.
@@ -542,6 +544,15 @@ Step 2 is a fenced zero and no local refusal. The put got a ticket and a complet
 
 A principal that may read and may not change gets its put ended `Failed` with status 26 (`PermissionDenied`), the owner's status for a denied change. Its invalidate ends `Expired` with no status, since the owner drops it unanswered. A service checks the principal's grant for puts and invalidates at each endpoint, apart from its credentials, its session and its route.
 
+### A purge the owner declines
+
+"READY admits a session, not a purge. A serving owner sends no reply when it declines an admitted purge. Nothing the client reads tells refusal from loss. Only `Acknowledged` on the INVALIDATED matching the session, request, full key and interval confirms application. `Missing` proves nothing. Only the service resends. An equal purge (key and interval) waits unsent behind the pending one. A repeat can evict newer bytes outside the interval."
+
+"Treat any bytes a get returns for the key as possibly the bytes you asked to remove. Where the removal matters, submit a new invalidate with a fresh deadline from your own budget, and bound how many times you resend. Put no newer version of that key that you want kept until that invalidate ends `Acknowledged`. Count only gets submitted after you read `Acknowledged` as free of the removed object. A get already in flight may still return it. Until then validate at origin, bypass or fail the read. Back off and report the unresolved purge at the bound."
+
+- "READY promises no time to purge. The duties and storage cases do not show a warm purge on the wire."
+- "Six kinds share `Declined`. Owner counts are for operators; they identify no request to the client and see no link or inbox loss." No split of that count by cause stands at this head.
+
 ### A service that only invalidates
 
 Suppose the owner restarts in place, the route still admits the old session's tenure, and the client has admitted no get or put since the restart.
@@ -576,7 +587,24 @@ The request driver opens a session on its own only from `SessionState::Idle`: it
 
 The READY that replaces a session ends what the session before it held unsettled: its gets end `Failed` with status 20, its puts end `Unknown`, or `NotStarted` where no frame of one was offered, and its sent invalidates end `Failed`. The driver counts the activations it saw (`Driver::session_generation`), under the premise stated under [Receipts](#receipts).
 
-**Stated ahead of its code.** The hosted session policy opens again with backoff after an opening ends failed, and on silence, on a lost session and on a route that stopped admitting the tenure. Its two configuration values, the backoff ceiling and the silence floor, are no fields of this `Config`. This runtime has no reopen loop, and none of the policy's triggers is this driver's. Every opening the policy calls for uses the base flow in both directions. Under its per-peer silence rule, a dead flow does not register as silence while another flow from that peer delivers datagrams.
+### A session that is replaced
+
+"Its activating READY replaces the session, not settled results. An unsettled get ends `Failed` (6), local status 20, no endpoint or bytes. A spent get ladder can give `Failed`, local 19 and no endpoint. Neither is outcome 9. An unsettled put offered to a send call ends `Unknown` (8), proving neither publication nor its absence. An admitted put not yet offered ends `NotStarted` (5). On observed activation a sent, pending invalidate ends `Failed` without status or endpoint. It may have applied. Deadline, cancel and a matching INVALIDATED accepted before READY in that poll come first. Without activation it can expire. The driver offers an eligible unsent invalidate under the new session."
+
+An opening under way refuses no work of the session that is still active: a get, a put and an invalidate are admitted while that session's route admits them. "Same-owner replacement is not shown on the wire."
+
+### Silence does not name a successor
+
+"A serving successor that lacks the old session, a loading owner, a held start and no owner all stay silent on it. A held start may have exited. Only a new READY shows the successor: another boot nonce at no lower tenure on restart. The client cannot distinguish the other three. Set your deadline. The runtime promises no time to service."
+
+The `Handle` reads no READY, boot nonce or tenure to a service, and its counters carry no session generation. "Do not rely on cancel to discover a successor."
+
+**Stated ahead of its code.** The hosted session policy opens again with backoff after an opening ends failed, and on silence, on a lost session and on a route that stopped admitting the tenure. Its two configuration values, the backoff ceiling and the silence floor, are no fields of this `Config`. This runtime has no reopen loop, and none of the policy's triggers is this driver's: a driver that only idles opens no session again. Every opening the policy calls for uses the base flow in both directions. Under its per-peer silence rule, a dead flow does not register as silence while another flow from that peer delivers datagrams.
+
+As drafted for that policy, and not at this head:
+
+- "Opening or backoff does not itself refuse work. During either, the old session can serve gets, puts and invalidates if its route admits them. Success does not cancel the retry."
+- "From the last missed HELLO of an exhausted train to the next usable HELLO, allow the bootstrap retry interval `r` plus `min(T_open × 2^k, backoff_ceiling_us)`. `T_open = (bootstrap_attempts + 1) × r`; `k` counts prior failures since activation, starting at zero. Add lateness at failure and retry and one turn to send. The handshake follows. A parked CHALLENGE echoing the last HELLO can shorten the gap after engine exhaustion; abandonment voids the echo. This is no recovery bound." No deployed value stands behind these symbols.
 
 ### Recovery in place depends on the base flow
 
