@@ -6,9 +6,11 @@
 //!
 //! - RECORD-AHEAD: A write reaches the inner driver only behind the synced line that states it, and a write's
 //!   completion reaches the caller's sink only behind the synced line that states it. A write's line states
-//!   what the persistence profile of the driver's attach gives for the write's range, which a reading that
-//!   holds no attach judges by. Behind each driver's attach, ahead of every line of that driver's, one line
-//!   states the facts of that profile, which a reading repeats in its report and judges nothing by. A read
+//!   what the persistence profile of the driver's attach gives for the write's range, and names that attach.
+//!   Behind each driver's attach, ahead of every line of that driver's, one line
+//!   states the attach's number, the facts the driver stated at the attach, whole, and the summary of the
+//!   profile the cache derives from them. A reading that holds no attach derives the profile again from those
+//!   facts, by the cache's own constructor and rule, and holds each write's line to it. A read
 //!   that starts in the root area has its line appended ahead of it, and a
 //!   write the inner driver refused has one behind the refusal.
 //! - LATCH: Behind a line that could not be appended and synced, the wrapper refuses every later submit ahead of
@@ -58,18 +60,22 @@ use super::reading::{Attached, Owed};
 use crate::bind::FreshRecords;
 use crate::failover::evidence::Pair;
 use crate::failover::records::ROOT_UNITS;
+use crate::storage::device::BlockWrite;
 use crate::storage::{
-    AttachFacts, Boundary, Classification, CommandToken, Completion, CompletionSink,
-    DeviceGeometry, DeviceRange, DeviceStatus, Disk, DmaRange, Fenced, IO_UNIT, LossWord,
-    PersistenceProfile, QuiesceStatus, RefusalReason, ReportError, ReservationCommand,
-    ReservationLimits, SingleReach, SubmitRefusal,
+    AttachFacts, AttachedIdentity, Boundary, Classification, CommandToken, Completion,
+    CompletionSink, DeviceGeometry, DeviceRange, DeviceStatus, Disk, DmaRange, Fenced, IO_UNIT,
+    IdentifyRaw, IdentifyRecord, IdentifySnapshot, LossWord, PersistenceProfile, QuiesceStatus,
+    RefusalReason, ReportError, ReservationCommand, ReservationLimits, SingleReach, SubmitRefusal,
+    TransferLimits,
 };
 
 /// The name of the writes record in the state directory.
 pub(crate) const WRITES: &str = "cell-writes";
 /// The bytes one digest of a write's line covers; a write's last piece is shorter where its length is no multiple.
 pub(crate) const PIECE: usize = IO_UNIT;
-const FORM: u64 = 1;
+/// The record's form. Form 2 states each attach's facts whole and names each write's attach; a record of
+/// form 1, which stated a profile's summary alone, is no record of this form and does not replay.
+const FORM: u64 = 2;
 const HEADER_LIMIT: usize = 4096;
 /// The most bytes of one whole line of the writes record, its line feed apart. The wrapper appends no longer
 /// line and the record's reader holds each line to it ahead of the line's decode. It is far past the longest
@@ -327,6 +333,8 @@ impl Journal for Filed {
 pub(crate) struct Writes {
     journal: Box<dyn Journal>,
     next: u64,
+    /// The number the next attach's line states: the count of the attaches' lines appended so far.
+    attaches: u64,
     latched: bool,
     limit: usize,
 }
@@ -365,18 +373,16 @@ impl Writes {
         Self {
             journal,
             next: 0,
+            attaches: 0,
             latched: false,
             limit: LINE_LIMIT,
         }
     }
 
-    /// `within` is the record with its lines held to `limit` bytes where that is below [`LINE_LIMIT`]: a case
-    /// reaches the bound with a write of a few pieces.
-    pub(crate) fn within(self, limit: usize) -> Self {
-        Self {
-            limit: limit.min(LINE_LIMIT),
-            ..self
-        }
+    /// `within` holds each line appended from here on to `limit` bytes where that is below [`LINE_LIMIT`]: a
+    /// case reaches the bound with a write of a few pieces, behind its attach's line, which is longer.
+    pub(crate) fn within(&mut self, limit: usize) {
+        self.limit = limit.min(LINE_LIMIT);
     }
 
     pub(crate) fn latched(&self) -> bool {
@@ -429,9 +435,11 @@ struct Passed {
 }
 
 /// The wrapper of one driver. Drivers of one tenure share the tenure's record, which numbers their writes in one
-/// sequence.
+/// sequence and their attaches in another.
 pub(crate) struct HoldAt<D> {
     disk: D,
+    /// The number the record states for the driver's attach, which each line of a write of the driver names.
+    attach: u64,
     /// The persistence profile the cache derives for the driver's attach: `None` where the driver states no
     /// attach facts or its facts support no profile, and then no write is qualified.
     profile: Option<PersistenceProfile>,
@@ -444,13 +452,13 @@ pub(crate) struct HoldAt<D> {
     fresh: Vec<Completion>,
 }
 
-/// The line a wrapper states behind its driver's attach: the facts of the persistence profile the cache derives
-/// for that attach, as [`PersistenceProfile::derive`] gave them, or null where the driver states no attach
-/// facts or its facts support no profile. The unit, the granularity, the two boundaries and the stripe are in
+/// `summary` states the facts of a persistence profile as [`PersistenceProfile::derive`] gave them, or null
+/// for no profile. The unit, the granularity, the two boundaries and the stripe are in
 /// logical blocks of `sector` bytes; a boundary is null where its source reports none, and the stripe, the
-/// boundary the driver splits its commands at, is 0 for none. A reader of a cycle's report holds the writes
-/// the reading compared whole against these facts and the device's own report.
-fn attached(profile: Option<&PersistenceProfile>) -> Value {
+/// boundary the driver splits its commands at, is 0 for none. A reading repeats the summary in its report,
+/// where a reader of a cycle's report holds the writes the reading compared whole against it and the
+/// device's own report.
+pub(crate) fn summary(profile: Option<&PersistenceProfile>) -> Value {
     let bounded = |boundary: Option<Boundary>| {
         boundary.map(|boundary| json!({ "offset": boundary.offset, "period": boundary.period }))
     };
@@ -464,20 +472,120 @@ fn attached(profile: Option<&PersistenceProfile>) -> Value {
             "stripe": profile.limits().boundary,
         })
     });
-    json!({ "profile": profile })
+    json!(profile)
+}
+
+/// The names of the two rules of [`BlockWrite`] as a record states them.
+const BLOCK_WRITES: [(&str, BlockWrite); 2] = [
+    ("atomic", BlockWrite::Atomic),
+    ("sealed", BlockWrite::Sealed),
+];
+
+/// `evidence` states `facts` whole, as a driver states them at its attach: the identity the attach verified
+/// (the serial, the namespace, the sector's bytes and the capacity in bytes), the namespace the Identify data
+/// describe with both structures in lowercase hexadecimal, the three transfer limits and the block-write
+/// rule. They are what [`PersistenceProfile::derive`] takes, so a reader of the line derives the profile
+/// again and takes no summary on the line's word. The line is about 16,700 bytes, far inside [`LINE_LIMIT`].
+pub(crate) fn evidence(facts: &AttachFacts) -> Value {
+    let hex = |bytes: &[u8]| -> String { bytes.iter().map(|byte| format!("{byte:02x}")).collect() };
+    let (identity, raw) = (&facts.identity, facts.identify.raw());
+    let transfer = facts.identify.transfer();
+    let rule = match facts.block_write {
+        BlockWrite::Atomic => BLOCK_WRITES[0].0,
+        BlockWrite::Sealed => BLOCK_WRITES[1].0,
+    };
+    json!({
+        "serial": identity.serial,
+        "nsid": identity.nsid,
+        "sector_size": identity.sector_size,
+        "capacity": identity.capacity,
+        "identified": raw.record().nsid,
+        "controller": hex(raw.controller()),
+        "namespace": hex(raw.namespace()),
+        "namespace_max": transfer.namespace_max,
+        "boundary": transfer.boundary,
+        "command": transfer.command,
+        "block_write": rule,
+    })
+}
+
+/// `attested` is the attach facts that `stated` holds in the form [`evidence`] writes: `None` for a value of
+/// another form, a member more or fewer, a number past its field, a structure that is not whole or not in
+/// lowercase hexadecimal, and a rule of another name. It builds the facts through the cache's own
+/// constructors, [`IdentifyRaw::from_record`] and [`IdentifySnapshot::new`], so the decoding of the
+/// structures is the one a driver's attach gives.
+pub(crate) fn attested(stated: &Value) -> Option<AttachFacts> {
+    let stated = stated.as_object()?;
+    let whole = |name: &str| stated.get(name)?.as_u64();
+    let narrow = |name: &str| u32::try_from(whole(name)?).ok();
+    let unhex = |name: &str| -> Option<Vec<u8>> {
+        let text = stated.get(name)?.as_str()?.as_bytes();
+        let lower = |digit: &u8| matches!(digit, b'0'..=b'9' | b'a'..=b'f');
+        if !text.len().is_multiple_of(2) || !text.iter().all(lower) {
+            return None;
+        }
+        let digit = |digit: u8| (digit as char).to_digit(16).map(|value| value as u8);
+        let byte = |pair: &[u8]| Some(digit(pair[0])? << 4 | digit(pair[1])?);
+        text.chunks(2).map(byte).collect()
+    };
+    let (controller, namespace) = (unhex("controller")?, unhex("namespace")?);
+    let record = IdentifyRecord {
+        nsid: narrow("identified")?,
+        controller: Some(&controller),
+        namespace: Some(&namespace),
+    };
+    let transfer = TransferLimits {
+        namespace_max: narrow("namespace_max")?,
+        boundary: narrow("boundary")?,
+        command: narrow("command")?,
+    };
+    let rule = stated.get("block_write")?.as_str()?;
+    let (_, block_write) = BLOCK_WRITES.iter().find(|(name, _)| *name == rule)?;
+    let facts = AttachFacts {
+        identity: AttachedIdentity {
+            serial: stated.get("serial")?.as_str()?.to_owned(),
+            nsid: narrow("nsid")?,
+            sector_size: narrow("sector_size")?,
+            capacity: whole("capacity")?,
+        },
+        identify: IdentifySnapshot::new(IdentifyRaw::from_record(record)?, transfer),
+        block_write: *block_write,
+    };
+    (stated.len() == 11).then_some(facts)
+}
+
+/// The line a wrapper states behind its driver's attach, the attach numbered `number` of the record: the
+/// facts the driver stated at the attach, whole ([`evidence`]), or null where the driver states none, and the
+/// [`summary`] of the persistence profile the cache derives from them, null where the driver states no facts
+/// or its facts support no profile.
+pub(crate) fn attached(number: u64, facts: Option<&AttachFacts>) -> Value {
+    let profile = facts.and_then(|facts| PersistenceProfile::derive(facts).ok());
+    json!({
+        "attach": number,
+        "facts": facts.map(evidence),
+        "profile": summary(profile.as_ref()),
+    })
 }
 
 impl<D: Disk> HoldAt<D> {
-    /// `new` wraps `disk` behind its attach and states the profile of that attach in the record's next line. A
+    /// `new` wraps `disk` behind its attach and states that attach in the record's next line: its number, its
+    /// facts and the summary of its profile. A
     /// line that does not sync latches the record, as any line does, so no write of the driver passes on
     /// behind an attach the record does not state.
     pub(crate) fn new(disk: D, writes: Rc<RefCell<Writes>>) -> Self {
         let depth = disk.geometry().queue_depth as usize;
-        let profile =
-            (disk.attach_facts()).and_then(|facts| PersistenceProfile::derive(facts).ok());
-        let _latched_where_unsynced = writes.borrow_mut().line(&attached(profile.as_ref()));
+        let facts = disk.attach_facts();
+        let profile = facts.and_then(|facts| PersistenceProfile::derive(facts).ok());
+        let attach = {
+            let mut record = writes.borrow_mut();
+            let attach = record.attaches;
+            let _latched_where_unsynced = record.line(&attached(attach, facts));
+            record.attaches += 1;
+            attach
+        };
         Self {
             disk,
+            attach,
             profile,
             writes,
             passed: Vec::new(),
@@ -526,6 +634,7 @@ impl<D: Disk> HoldAt<D> {
         let number = writes.next;
         let line = json!({
             "write": number,
+            "attach": self.attach,
             "start": device.start(),
             "len": device.byte_len(),
             "sha256": digests,

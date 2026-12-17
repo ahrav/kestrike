@@ -186,26 +186,35 @@ Each line is one JSON object, appended and synced at the point its row states:
 | Line | Members | Appended and synced |
 | --- | --- | --- |
 | header | `record` (`cell-writes`), `form`, `run`, `cycle`, `ordinal`, `started` (the SHA-256 of the start record of the start that creates the record, as it stands at the creation; the owner begins no record where that start record does not read), `authority` (`gated`), `coverage` (`store`), `instant`, `piece` (4096) | at the record's creation; its line feed follows the sync of the file and of the directory |
-| a driver's attach | `profile`: null where the driver states no attach facts or its facts support no persistence profile, else the facts of the profile the cache derives for the attach, as `PersistenceProfile::derive` gave them: `sector` (the logical block's bytes), `unit` and `granularity` (blocks), `boundary` and `vendor_boundary` (each null, or `offset` and `period` in blocks) and `stripe` (the boundary in blocks at which the driver splits its commands; 0 for none) | behind the attach, where the wrapper takes the driver, ahead of every line of that driver's |
-| a write passed on | `write` (the write's number in the tenure, from 0), `start` and `len` (bytes on the device), `sha256` (one digest for each piece of 4096 bytes; a last shorter piece has its own), `qualified` (whether the persistence profile of the driver's attach qualifies the write's start and length, so that the write lands whole or not at all; false where the attach gives no profile) | ahead of the write's submission to the device |
+| a driver's attach | `attach` (the attach's number in the tenure, from 0), `facts` and `profile`. `facts` is null where the driver states no attach facts, else what the driver stated at the attach, whole: `serial`, `nsid`, `sector_size` and `capacity` (the identity the attach verified; the capacity in bytes), `identified` (the namespace the Identify data describe), `controller` and `namespace` (the two Identify structures of 4096 bytes, each as 8192 characters of lowercase hexadecimal), `namespace_max`, `boundary` and `command` (the transfer limits) and `block_write` (`atomic` or `sealed`). `profile` is the summary of the persistence profile the cache derives from those facts, null where the driver states none or they support none: `sector` (the logical block's bytes), `unit` and `granularity` (blocks), `boundary` and `vendor_boundary` (each null, or `offset` and `period` in blocks) and `stripe` (the boundary in blocks at which the driver splits its commands; 0 for none). The line is about 16,700 bytes, under 2 per cent of the bound of a line | behind the attach, where the wrapper takes the driver, ahead of every line of that driver's |
+| a write passed on | `write` (the write's number in the tenure, from 0), `attach` (the number of the attach whose driver passes the write on), `start` and `len` (bytes on the device), `sha256` (one digest for each piece of 4096 bytes; a last shorter piece has its own), `qualified` (whether the persistence profile of that attach qualifies the write's start and length, so that the write lands whole or not at all; false where the attach gives no profile) | ahead of the write's submission to the device |
 | a refused write | `refused` (the write's number), `reason` (the driver's own name for the refusal, as `QueueFull`; a reader refuses a record that states another) | behind a submission the device refused |
 | a write's completion handed to the cache | `completed` (the write's number), `status` (the device's status as it gave it: `{"nvme": n}` or `{"kernel": n}`), `ok` (whether that status is a whole transfer of the write's `len`) | ahead of the completion's hand-over |
 | a read of the cache's that starts in the root area | `read` with `start` and `len` (bytes on the device) | ahead of the read's submission |
 
 A reader takes the record by these rules.
 
-- A `profile` line states what the cache derived for one attach, and a reader judges nothing by it: the
-  rule's answer for each write is that write's `qualified`. The reading repeats the lines in its report, in
-  their order, so that a reader of a cycle's report can hold the writes the reading compared whole against the
-  profile's facts and against the device's own report, which the exercise's `prepare` reads on the cell. A
-  `profile` line of another form than the table's refuses the record, as any line does.
-- A `write` line stands behind a `profile` line: the wrapper states each driver's attach ahead of every line
-  of that driver's, so a record with a `write` line that no `profile` line precedes does not replay. A
-  `write` line that states `qualified` true stands behind a `profile` line that states a profile and not
-  null, since the wrapper states a write as qualified by the profile of its attach alone; a record in which
-  none precedes such a line does not replay. The record does not state which attach passed a write on, so a
-  reader holds this by the order of the lines and computes no geometry of its own: an attach of a null
-  profile beside a write that states `qualified` false is no fault.
+- An attach's line states the facts of one attach, and a reader takes no word of the record on what they
+  give. It builds the attach's facts from the line through the cache's own constructors
+  (`IdentifyRaw::from_record`, `IdentifySnapshot::new`), derives the persistence profile from them with
+  `PersistenceProfile::derive`, and holds the line's `profile` to the summary of what it derived: a line
+  whose summary is another, whose `attach` is not the next number, or whose `facts` are not of the table's
+  form, a structure that is not whole among them, refuses the record. The reading repeats the summaries in
+  its report, in their order, so that a reader of a cycle's report can hold the writes the reading compared
+  whole against them and against the device's own report, which the exercise's `prepare` reads on the cell.
+- A `write` line names its attach, and its `qualified` is derived again: a reader asks the profile it
+  derived for that attach, with the cache's own rule (`PersistenceProfile::qualifies`), whether it qualifies
+  the write's start and length, and refuses a record whose line states another answer, in either direction.
+  Stated as qualified against the profile, a write would be compared as a unit that no profile states;
+  stated as not qualified against it, a torn unit would pass piece by piece. A record does not replay
+  either where a `write` line names no attach or an attach whose line does not stand ahead of it, or names
+  an attach whose line states no facts: nothing derives that write's qualification. An attach whose driver
+  stated no facts is no fault by itself, and facts that support no profile qualify no write. A `read` line
+  stands behind an attach's line too. A record of the earlier form, whose attach's line stated a summary
+  alone, states another `form` in its header and does not replay.
+- A `refused` line stands just behind the line of the write it names: the wrapper states a refusal behind
+  the driver's answer to the submit, with no line between. A refusal that names any other write refuses the
+  record: taken, it would take out of the plan the pieces of a write the device may hold.
 - The record states the tenure of its header's ordinal and no other: a reader judges that tenure's writes by it,
   and a record with no `write` line states that the tenure passed no write to the device.
 - A last line without its line feed is an append the cut tore, and reads as absent: the write's submission or the
@@ -290,13 +299,17 @@ Whether a write is one unit is the cache's own rule and no length of a buffer. T
 persistence profile from the facts of each driver attach, and that profile qualifies a write by its start
 and length: a length of whole sectors that the profile's unit admits, a start at a multiple of the length,
 no crossing of a boundary or a stripe the profile keeps, an end inside the namespace. The reading in the
-`start` command holds no attach, so the record carries the rule's answer: the wrapper asks the profile of
-the attach that passes a write on and states the answer in the write's line as `qualified`. The reading
-takes that member and holds no geometry of its own. On the cell's volume the exercise expects, from its own
+`start` command holds no attach, so the record carries the attach's facts whole and the rule's answer: the
+wrapper asks the profile of the attach that passes a write on and states the answer in the write's line as
+`qualified`, beside the attach's number. The reading takes neither on the record's word. It derives each
+attach's profile again from the facts its line states, through the cache's constructors and
+`PersistenceProfile::derive`, asks that profile for each write with `PersistenceProfile::qualifies`, and
+refuses a record in which a write's `qualified` is another answer, in either direction, or in which nothing
+derives it. It holds no second copy of the rule. On the cell's volume the exercise expects, from its own
 reading of the device's profile, that the lines state as qualified the commands of 4,096, 8,192 or 16,384
-bytes whose first byte lies at a multiple of their own length and that cross no kept boundary; that is a
-statement about the wrapper's lines, which the reading does not check: it holds a write's `qualified` to
-nothing but the attach's profile ahead of it, as the reader's rules state.
+bytes whose first byte lies at a multiple of their own length and that cross no kept boundary. What the
+derivation does not hold is the facts themselves: they are the driver's statement at its attach, as the
+wrapper recorded it, and the reading holds them to no second reading of the device.
 
 A piece under a write of the record that the reading does not judge is counted as unjudged, and the report
 states the count: an open piece, a piece under unresolved writes that no completed write stands under,
@@ -486,12 +499,12 @@ that could not be made.
 | `whole` | the numbers of the unresolved writes that the reading compared as one unit, each qualified by the profile of its attach. Where the reading read every piece (`read` equals `settled`), `whole` less the writes `same` lists is the most trials of a write unit the cycle can hold, and no exact count of them: a write outside `same` is still no trial where the record cannot tell its two images apart, as where one of its pieces has no completed write under it and its other pieces state the bytes that stood, since the reading passes any bytes at such a piece beside pieces that read as they stood. The lists state the rule the replay gives each write, and `read`, `failed` and `unread` state what the road read |
 | `same` | of the writes in `whole`, the numbers of those whose old and new image are equal at every piece the reading reads for the write: under each of those pieces a completed write's piece of the same length and digest stands, as where the capture of a checkpoint writes a unit again with the bytes it holds. The list is computed over those pieces alone, from the record: a write with a piece that no completed write stands under is not listed, whatever its other pieces state. Such a comparison checks integrity, that the unit's bytes stand, and is no trial of the atomic unit |
 | `by_piece` | the numbers of the unresolved writes that the reading compared at each settled piece alone: a write the profile does not qualify, and one that shares a piece with another unresolved write, for its pieces under no other. Such a range is the application's verdict on its bytes and no trial of a write unit |
-| `profiles` | what the record's `profile` lines state, one for each attach of the recorded tenure, in their order, as they stand: null, or the profile's facts. The reading judges nothing by them |
+| `profiles` | the summary of the profile of each attach of the recorded tenure, in the record's order, as the attach's line states it and as the replay derived it again from that line's facts: null, or the profile's summary |
 | `read` | the count of the compared pieces, those `settled` counts, that the road gave a read of |
 | `touched` | the count of the other pieces due, those the record holds no image of, that the road read whole. The reading is whole only where `read` equals `settled` and `settled` with `touched` equals `due` |
 | `neither` | the count of the pieces read whole as neither what they stood as nor an unresolved write's, under a write with no recorded terminal that the profile does not qualify. They fail nothing and are among `unjudged` |
 | `failed` | null, or the first piece that read short or as no image the record admits: `write` (the number of the completed write over the piece, or of the later write where none stands under it), `start` and `len` (the piece's place on the device and its extent, the most bytes an image the record admits for it holds) and `given` (the bytes of the piece the road gave; `len` for a piece that read whole with other bytes). For a unit that read as a mix it is the first piece that read as other than it stood |
-| `unread` | null, or the reason the reads ended ahead of the last piece, or the reason the record did not replay: no `cell-writes` stands; it does not read, passes 256 MiB or opens with no header; it is of another run or cycle; a whole line of it is no line of its table or passes 1 MiB, or its last line with no line feed passes 1 MiB; a write's line has no attach's line ahead of it, or states `qualified` true with no attach's profile ahead of it; a write's or a read's line states a byte past `KESTRIKE_CELL_BYTES`; on the second road it is not the record the first road's report states; it states more than 1,048,576 pieces of writes or 65,536 attaches, the most the replay retains, a write the driver refused not counted; a shorter piece lies over a settled one, or over an unresolved write's longer one, at the record's end, with no later whole write over the piece; a later write took a piece out from under an unresolved qualified write that another piece still lies under; or it states no earlier start than the reading's, one more than 64 starts back, or a start between the two entered a tenure or left a tenure record that does not read; or the start record that stands at its writer's ordinal does not read or is not the one its header states; or a start ahead of its writer entered a tenure or left a tenure record that does not read. A report that was cut to its readers' bound states the cut here, ahead of the reason its reads ended where they gave one |
+| `unread` | null, or the reason the reads ended ahead of the last piece, or the reason the record did not replay: no `cell-writes` stands; it does not read, passes 256 MiB or opens with no header; it is of another run or cycle; a whole line of it is no line of its table or passes 1 MiB, or its last line with no line feed passes 1 MiB; a write's line names no attach's line ahead of it, names an attach whose line states no facts, or states another `qualified` than the profile derived from its attach's facts gives; a read's line has no attach's line ahead of it; a refusal's line names another write than the one stated just ahead of it; a write's or a read's line states a byte past `KESTRIKE_CELL_BYTES`; on the second road it is not the record the first road's report states; it states more than 1,048,576 pieces of writes, a write the driver refused not counted, more than 65,536 attaches or more than 1,048,576 write lines, the most the replay retains; a shorter piece lies over a settled one, or over an unresolved write's longer one, at the record's end, with no later whole write over the piece; a later write took a piece out from under an unresolved qualified write that another piece still lies under; or it states no earlier start than the reading's, one more than 64 starts back, or a start between the two entered a tenure or left a tenure record that does not read; or the start record that stands at its writer's ordinal does not read or is not the one its header states; or a start ahead of its writer entered a tenure or left a tenure record that does not read. A report that was cut to its readers' bound states the cut here, ahead of the reason its reads ended where they gave one |
 
 A record that settles no piece gives the reading no piece to compare, and leaves a report whose `settled` is
 0. The check passes such a report where every piece the record names was read: the record gives the reading

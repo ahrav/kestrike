@@ -343,26 +343,61 @@ fn the_wrapper_changes_no_geometry_refusal_status_or_order() {
         assert_eq!((qualified(9, 1), qualified(11, 2)), (true, false));
         let write = |number: u64, at: u64| {
             json!({
-                "write": number, "start": at * UNIT, "len": UNIT, "sha256": [digest(number + 1)],
-                "qualified": qualified(at, 1),
+                "write": number, "attach": 0, "start": at * UNIT, "len": UNIT,
+                "sha256": [digest(number + 1)], "qualified": qualified(at, 1),
             })
         };
         let two = json!({
-            "write": 2, "start": 11 * UNIT, "len": 2 * UNIT, "sha256": [digest(3), digest(103)],
-            "qualified": qualified(11, 2),
+            "write": 2, "attach": 0, "start": 11 * UNIT, "len": 2 * UNIT,
+            "sha256": [digest(3), digest(103)], "qualified": qualified(11, 2),
         });
-        // Behind the attach, ahead of every other line, the record states the profile's facts as `derive`
-        // gave them: here a unit of eight blocks of 512 bytes, with no boundary and no stripe.
+        // Behind the attach, ahead of every other line, the record states the attach: its number, the facts
+        // the driver stated, whole, and the summary of the profile as `derive` gave it: here a unit of eight
+        // blocks of 512 bytes, with no boundary and no stripe.
         let derived = (
             (profile.sector_size(), profile.unit(), profile.granularity()),
             (profile.standard_boundary(), profile.vendor_boundary()),
             profile.limits().boundary,
         );
         assert_eq!(derived, ((512, 8, 1), (None, None), 0), "{member}");
-        let attach = json!({ "profile": {
-            "sector": 512, "unit": 8, "granularity": 1, "boundary": null, "vendor_boundary": null,
-            "stripe": 0,
-        } });
+        let evidence = super::hold::evidence(facts);
+        let stated = (
+            evidence["serial"].as_str(),
+            evidence["capacity"].as_u64(),
+            evidence["sector_size"].as_u64(),
+            evidence["block_write"].as_str(),
+        );
+        let identity = &facts.identity;
+        let held_as = (
+            Some(identity.serial.as_str()),
+            Some(identity.capacity),
+            Some(512),
+            Some("atomic"),
+        );
+        assert_eq!(
+            stated, held_as,
+            "{member}: the identity the attach verified"
+        );
+        for structure in ["controller", "namespace"] {
+            let text = evidence[structure]
+                .as_str()
+                .expect("a structure in hexadecimal");
+            assert_eq!(text.len(), 8192, "{member}: {structure}, whole");
+        }
+        let read_back = super::hold::attested(&evidence);
+        assert_eq!(
+            read_back.as_ref(),
+            Some(facts),
+            "{member}: as a reader takes them"
+        );
+        let attach = json!({
+            "attach": 0,
+            "facts": evidence,
+            "profile": {
+                "sector": 512, "unit": 8, "granularity": 1, "boundary": null,
+                "vendor_boundary": null, "stripe": 0,
+            },
+        });
         let expected = vec![
             attach,
             write(0, 9),
@@ -694,9 +729,11 @@ fn an_attach_whose_line_does_not_sync_latches_ahead_of_every_write() {
 fn a_write_whose_line_would_pass_the_reader_s_bound_latches_ahead_of_the_device() {
     let (disk, control) = attached(config_for(29));
     let kept = Rc::new(Kept::default());
-    let writes = Writes::over(Box::new(Journaled(Rc::clone(&kept)))).within(160);
+    let writes = Writes::over(Box::new(Journaled(Rc::clone(&kept))));
     let writes = Rc::new(RefCell::new(writes));
     let mut held = HoldAt::new(disk, Rc::clone(&writes));
+    // The bound holds the lines behind the attach's, which states the attach's facts whole and is longer.
+    writes.borrow_mut().within(160);
     assert!(!writes.borrow().latched(), "the attach's line fits");
     let arena = arena();
     let buffers: Vec<_> = (0..2)
@@ -718,8 +755,12 @@ fn a_write_whose_line_would_pass_the_reader_s_bound_latches_ahead_of_the_device(
         "the device took no command of the longer write"
     );
     let lines = kept.durable();
-    let longest = lines.iter().map(|line| line.to_string().len()).max();
-    assert!(longest <= Some(160), "no line past the bound: {lines:?}");
+    let behind = lines.iter().skip(1);
+    let longest = behind.map(|line| line.to_string().len()).max();
+    assert!(
+        longest <= Some(160),
+        "no line past the bound behind the attach's"
+    );
     assert_eq!(stated(&lines, "write").len(), 1, "{lines:?}");
     let mut record = header().line().into_bytes();
     record.extend_from_slice(&kept.bytes.borrow());
@@ -742,9 +783,11 @@ fn a_line_past_the_bound_latches_also_where_the_driver_would_refuse_the_write() 
     let (disk, control) = attached(config_for(29));
     let past = disk.geometry().capacity / UNIT;
     let kept = Rc::new(Kept::default());
-    let writes = Writes::over(Box::new(Journaled(Rc::clone(&kept)))).within(160);
+    let writes = Writes::over(Box::new(Journaled(Rc::clone(&kept))));
     let writes = Rc::new(RefCell::new(writes));
     let mut held = HoldAt::new(disk, Rc::clone(&writes));
+    // The bound holds the lines behind the attach's, which states the attach's facts whole and is longer.
+    writes.borrow_mut().within(160);
     let arena = arena();
     let buffers: Vec<_> = (0..2)
         .map(|_| arena.acquire(PoolKind::ReceiveWrite).unwrap())
@@ -1056,7 +1099,10 @@ fn a_pick_that_unwinds_behind_its_pushes_hands_them_on_ahead_of_the_unwind() {
     let mut held = HoldAt::new(inner, Rc::new(RefCell::new(writes)));
     // A driver that states no attach facts has no profile: its attach's line states null, and no write of
     // its is qualified.
-    assert_eq!(kept.durable(), [json!({ "profile": null })]);
+    assert_eq!(
+        kept.durable(),
+        [json!({ "attach": 0, "facts": null, "profile": null })]
+    );
     let lined = || {
         let durable = kept.durable();
         assert_eq!(stated(&durable, "completed"), [&json!(0)], "{durable:?}");

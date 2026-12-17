@@ -48,11 +48,13 @@
 //! - EITHER-WHOLE: A settled piece under no later write reads as its completed write's bytes. Under one
 //!   unresolved write, one with no recorded terminal or a qualified one whose completion states a failure, it
 //!   is still read: it reads as it stood or as that write's. Where the persistence profile of the attach that
-//!   passed the write on qualifies its start and length, which the write's line states, its pieces are one
+//!   passed the write on qualifies its start and length, its pieces are one
 //!   unit, which reads whole as it stood or whole as that write's; a third image and a mix of the two fail.
-//!   A record replays only where an attach's line precedes each write's line, and one that states a
-//!   profile precedes each write's line that states it qualified: the replay computes no geometry, and
-//!   takes the line's word for a write only behind the attach the wrapper states it by.
+//!   The write's line states the profile's answer and names its attach, and the replay takes neither on
+//!   the line's word: it derives each attach's profile again from the facts that attach's line states,
+//!   through the cache's own constructors, asks it for each write with the cache's own rule, and refuses a
+//!   record in which a write's line states another answer, in either direction, or names no attach that
+//!   states facts ahead of it.
 //!   Every other write with no recorded terminal is judged piece by piece, whatever its length: no length of a
 //!   buffer makes a unit. Under such a write, which the profile does not qualify, the piece passes as it stood
 //!   and as that write's, and bytes that are neither are no failure: the cache's landing rule lets such a
@@ -93,7 +95,7 @@ use super::super::cell::rules::Composition;
 use super::super::cell::state;
 use super::super::cell::tools::sha256_of;
 use super::super::cell::units::digest_formed;
-use super::hold::{Header, LINE_LIMIT, PIECE, WRITES};
+use super::hold::{Header, LINE_LIMIT, PIECE, WRITES, attested, summary};
 use super::owner::Inside;
 use crate::bind::FreshRecords;
 use crate::failover::evidence::Pair;
@@ -101,7 +103,7 @@ use crate::failover::records::ROOT_UNITS;
 use crate::storage::owner_fixture::TestPlatform;
 use crate::storage::{
     BufferArena, Classification, CommandToken, CompletionSink, DeviceRange, DeviceStatus, Disk,
-    PoolKind, RefusalReason, ReservationLimits,
+    PersistenceProfile, PoolKind, RefusalReason, ReservationLimits,
 };
 
 /// The name of the reading's report in the state directory.
@@ -193,7 +195,8 @@ struct Stated {
     len: u64,
     digests: Vec<String>,
     /// Whether the persistence profile of the attach that passed the write on qualifies its start and length:
-    /// the write then lands whole or not at all.
+    /// the write then lands whole or not at all. The line states it, and the replay takes the line only
+    /// where the profile it derives from that attach's facts gives the same ([`attributed`]).
     qualified: bool,
     fate: Fate,
 }
@@ -238,9 +241,9 @@ fn bounded(boundary: &Value) -> Option<()> {
     (stated.len() == 2 && offset.is_u64() && period.as_u64()? > 0).then_some(())
 }
 
-/// `profiled` holds what a line states of an attach's persistence profile to the form the wrapper writes:
-/// null for an attach with no profile, or the sector's bytes, the unit and the granularity, each above 0, the
-/// two boundaries and the stripe. It returns the stated value; a reading repeats it and judges nothing by it.
+/// `profiled` holds what a report states of an attach's persistence profile to the form the wrapper's
+/// summary has: null for an attach with no profile, or the sector's bytes, the unit and the granularity,
+/// each above 0, the two boundaries and the stripe. It returns the stated value.
 fn profiled(profile: &Value) -> Option<Value> {
     if profile.is_null() {
         return Some(Value::Null);
@@ -256,24 +259,89 @@ fn profiled(profile: &Value) -> Option<Value> {
     (stated.len() == 6).then(|| profile.clone())
 }
 
+/// What a replay retains of one attach's line.
+pub(crate) struct Attach {
+    /// The summary of the attach's profile as the line states it, which is the summary of `derived`: what a
+    /// report repeats.
+    stated: Value,
+    /// The persistence profile that the cache's own constructor derives from the facts the line states,
+    /// `Some(None)` where the facts support none, and `None` for an attach whose driver stated no facts.
+    derived: Option<Option<PersistenceProfile>>,
+}
+
+/// `attributed` holds a write's line to the attach it names, ahead of the line's own form: the attach's line
+/// stands ahead of the write, it states the facts of its attach, and the line's `qualified` is what the
+/// profile those facts derive gives for the write's range, by the cache's own rule
+/// ([`PersistenceProfile::qualifies`]). The line's word is taken in neither direction: a write stated as
+/// qualified that the profile does not qualify would be compared as a unit no profile states, and one stated
+/// as not qualified that the profile does qualify would pass a torn unit piece by piece. A line whose range
+/// or flag is of no form of the record's is left to [`lined`], which refuses it.
+///
+/// # Errors
+///
+/// [`Untaken::Unattached`] for a line that names no attach or one whose line does not stand ahead of it,
+/// [`Untaken::Unevidenced`] for an attach whose line states no facts, and [`Untaken::Misqualified`] for a
+/// flag that differs from the derived answer.
+fn attributed(line: &Value, attaches: &[Attach]) -> Result<(), Untaken> {
+    let named = line.get("attach").and_then(Value::as_u64);
+    let named = named.and_then(|number| usize::try_from(number).ok());
+    let attach = named.and_then(|number| attaches.get(number));
+    let attach = attach.ok_or(Untaken::Unattached)?;
+    let profile = attach.derived.as_ref().ok_or(Untaken::Unevidenced)?;
+    let ranged = || {
+        let (start, len) = (line.get("start")?.as_u64()?, line.get("len")?.as_u64()?);
+        DeviceRange::new(start, u32::try_from(len).ok()?).ok()
+    };
+    let stated = line.get("qualified").and_then(Value::as_bool);
+    let (Some(range), Some(stated)) = (ranged(), stated) else {
+        return Ok(());
+    };
+    let derived = (profile.as_ref()).is_some_and(|profile| profile.qualifies(range));
+    match stated == derived {
+        true => Ok(()),
+        false => Err(Untaken::Misqualified),
+    }
+}
+
 /// `lined` takes one whole line of the record behind its header into `writes`, and an attach's line into
-/// `profiles`: `None` for a line that is no
+/// `attaches`: `None` for a line that is no
 /// object of the record's table, for a write out of the tenure's numbering or of a range the device cannot
 /// take, for a refusal by no name of the driver's, for a `completed` line whose status is none of the
 /// device's or whose `ok` is not what that status
-/// states for its write's length, for a `completed` or `refused` line [`fated`] refuses, and for a `profile`
-/// line [`profiled`] refuses.
-fn lined(line: &Value, writes: &mut Vec<Stated>, profiles: &mut Vec<Value>) -> Option<()> {
+/// states for its write's length, for a `completed` or `refused` line [`fated`] refuses, and for an attach's
+/// line out of the record's numbering of its attaches, whose facts are not of the form
+/// [`super::hold::evidence`] writes,
+/// or whose summary of the profile is not the summary of what those facts derive.
+fn lined(line: &Value, writes: &mut Vec<Stated>, attaches: &mut Vec<Attach>) -> Option<()> {
     let object = line.as_object()?;
     let keyed = |names: &[&str]| {
         object.len() == names.len() && names.iter().all(|name| object.contains_key(*name))
     };
-    if keyed(&["profile"]) {
-        // The wrapper states, behind each driver's attach, the profile the cache derives for it.
-        profiles.push(profiled(&line["profile"])?);
+    if keyed(&["attach", "facts", "profile"]) {
+        // The wrapper states, behind each driver's attach, the attach's number in the record's order, the
+        // facts the driver stated there and the summary of the profile the cache derives from them. The
+        // replay derives that profile again from the facts, through the cache's own constructors, and
+        // takes no summary on the line's word.
+        if line["attach"].as_u64() != Some(attaches.len() as u64) {
+            return None;
+        }
+        let facts = match &line["facts"] {
+            Value::Null => None,
+            stated => Some(attested(stated)?),
+        };
+        let derived = facts.map(|facts| PersistenceProfile::derive(&facts).ok());
+        let profile = derived.as_ref().and_then(Option::as_ref);
+        if line["profile"] != summary(profile) {
+            return None;
+        }
+        attaches.push(Attach {
+            stated: line["profile"].clone(),
+            derived,
+        });
         return Some(());
     }
-    if keyed(&["write", "start", "len", "sha256", "qualified"]) {
+    if keyed(&["write", "attach", "start", "len", "sha256", "qualified"]) {
+        line["attach"].as_u64()?;
         let (start, len) = (line["start"].as_u64()?, line["len"].as_u64()?);
         let qualified = line["qualified"].as_bool()?;
         let digests: Option<Vec<String>> = line["sha256"].as_array()?.iter().map(digest).collect();
@@ -575,31 +643,38 @@ const ATTACHES_LIMIT: usize = 1 << 16;
 /// the charge of its digests back and keeps its entry, since a later line names a write by its number.
 const WRITES_LIMIT: usize = 1 << 20;
 
-/// What a replay retains of the lines it has taken: each write with its digests, and each attach's profile.
+/// What a replay retains of the lines it has taken: each write with its digests, and of each attach the
+/// summary of its profile and the profile its facts derive, not the facts.
 /// A write that a later line states the driver refused keeps no digest: it changes no piece. Its entry stays.
 #[derive(Default)]
 pub(crate) struct Retained {
     writes: Vec<Stated>,
-    profiles: Vec<Value>,
+    attaches: Vec<Attach>,
     /// The count of the digests the writes hold.
     pieces: usize,
-    /// Whether an attach's line taken so far states a profile, and not null.
-    profiled: bool,
+    /// Whether the last line taken was a write's: the one place a refusal's line stands is behind it.
+    fresh: bool,
 }
 
-/// Why a replay takes a line no further: it is no line of the record, it states a write with no attach's
-/// line, or no profile, ahead of it, or it passes the replay's budget.
+/// Why a replay takes a line no further: it is no line of the record; it states a write that names no
+/// attach's line ahead of it, or a read with no attach's line ahead of it, a write of an attach whose line
+/// states no facts, or a write whose `qualified`
+/// is not what its attach's facts derive; it states the refusal of a write whose line is not the line just
+/// ahead of it; or it passes the replay's budget.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Untaken {
     Formless,
     Unattached,
+    Unevidenced,
+    Misqualified,
+    Late,
     Over,
 }
 
 impl Retained {
     /// The counts of what is retained: the writes, the attaches' profiles and the writes' digests.
     pub(crate) fn counts(&self) -> (usize, usize, usize) {
-        (self.writes.len(), self.profiles.len(), self.pieces)
+        (self.writes.len(), self.attaches.len(), self.pieces)
     }
 
     /// `take` takes one whole decoded line of the record under the budget of `pieces` digests, `attaches`
@@ -611,19 +686,26 @@ impl Retained {
     /// lines is a budget of its own because a refused write gives its digests' charge back and keeps its
     /// entry: a record of many writes that the driver each refused stays inside any budget of digests.
     ///
-    /// A write's line is taken only behind an attach's line: the wrapper states each driver's attach ahead of
-    /// every line of that driver's, so a write that no attach's line precedes is none of its lines. And a
-    /// write's line that states `qualified` true is taken only behind an attach's line that states a profile:
-    /// the wrapper states a write as qualified by the profile of its driver's attach alone, and an attach
-    /// whose line states null gives none. The record does not state which attach passed a write on, so the
-    /// replay holds this by the attaches' lines ahead of the write and computes no geometry: an attach of a
-    /// null profile beside a write that states `qualified` false is no fault.
+    /// A write's line is taken only where it names an attach whose line stands ahead of it and states the
+    /// facts of that attach, and only where its `qualified` is what the profile those facts derive gives for
+    /// its range ([`attributed`]): the wrapper states each driver's attach ahead of every line of that
+    /// driver's and states a write as qualified by the profile of its driver's attach alone, so a line that
+    /// states another answer, in either direction, is none of its lines. An attach whose driver stated no
+    /// facts is no fault by itself; a write under it is, since nothing derives its qualification. A read's
+    /// line is the wrapper's only behind an attach's line too.
+    ///
+    /// A refusal's line is taken only for the write whose line is the line just ahead of it: the wrapper
+    /// states a refusal behind the driver's answer to the submit, with no line between. A refusal that
+    /// names an earlier write is none of its lines: taken, it would take out of the plan the pieces of a
+    /// write the device may hold.
     ///
     /// # Errors
     ///
     /// [`Untaken::Over`] for a line that passes the budget, with nothing retained of it,
-    /// [`Untaken::Unattached`] for a write's line with no attach's line ahead of it and for a qualified
-    /// one with no profile ahead of it, and [`Untaken::Formless`] for a line inside the budget that
+    /// [`Untaken::Unattached`], [`Untaken::Unevidenced`] and [`Untaken::Misqualified`] for a write's line
+    /// as [`attributed`] gives them, [`Untaken::Unattached`] for a read's line with no attach's line ahead
+    /// of it, [`Untaken::Late`] for a refusal of another write than the one just stated, and
+    /// [`Untaken::Formless`] for a line inside the budget that
     /// [`lined`] refuses.
     pub(crate) fn take(
         &mut self,
@@ -635,23 +717,28 @@ impl Retained {
         let attach = usize::from(line.get("profile").is_some());
         let write = usize::from(line.get("write").is_some());
         let over = self.pieces.saturating_add(digests) > pieces
-            || self.profiles.len().saturating_add(attach) > attaches
+            || self.attaches.len().saturating_add(attach) > attaches
             || self.writes.len().saturating_add(write) > writes;
         if over {
             return Err(Untaken::Over);
         }
         if line.get("write").is_some() {
-            let qualified = line.get("qualified").and_then(Value::as_bool) == Some(true);
-            if self.profiles.is_empty() || (qualified && !self.profiled) {
-                return Err(Untaken::Unattached);
-            }
+            attributed(line, &self.attaches)?;
         }
-        let (ahead, attached) = (self.writes.len(), self.profiles.len());
-        lined(line, &mut self.writes, &mut self.profiles).ok_or(Untaken::Formless)?;
+        if line.get("read").is_some() && self.attaches.is_empty() {
+            return Err(Untaken::Unattached);
+        }
+        let stated = self.fresh.then(|| self.writes.len() as u64 - 1);
+        let refused = line.get("refused").and_then(Value::as_u64);
+        if refused.is_some_and(|number| Some(number) != stated) {
+            return Err(Untaken::Late);
+        }
+        let ahead = self.writes.len();
+        lined(line, &mut self.writes, &mut self.attaches).ok_or(Untaken::Formless)?;
+        self.fresh = self.writes.len() > ahead;
         // A line adds at most one write, with the digests the test above counted, or one attach's profile.
         let added = self.writes[ahead..].iter();
         self.pieces += added.map(|write| write.digests.len()).sum::<usize>();
-        self.profiled |= (self.profiles[attached..].iter()).any(|profile| !profile.is_null());
         // A write the driver refused changes no piece, and the replay reads none of its digests: they are
         // let go, and the budget gets their charge back.
         let refused = line.get("refused").and_then(Value::as_u64);
@@ -673,7 +760,8 @@ impl Retained {
 /// The reason, for a first line that is no header of the record, for a whole line that passes
 /// [`LINE_LIMIT`] bytes, that is not the one text of its value or that [`lined`] refuses, for a last line
 /// with no line feed that passes [`LINE_LIMIT`] bytes, which is no torn line of the wrapper's, for a write's
-/// line that no attach's line precedes and a qualified one that no profile precedes
+/// line that names no attach's line ahead of it, that names an attach whose line states no facts, or whose
+/// `qualified` is not what its attach's facts derive
 /// ([`Retained::take`]), for a record
 /// that
 /// states more pieces of writes, more attaches or more write lines than the budget, and for a shorter piece over a settled one,
@@ -724,8 +812,29 @@ pub(crate) fn replay_within(
             Err(Untaken::Unattached) => {
                 let line = at + 2;
                 return Err(format!(
-                    "line {line} of {WRITES} states a write with no attach's line ahead of it, or a \
-                     qualified one with no profile ahead of it"
+                    "line {line} of {WRITES} states a write that names no attach's line ahead of it, \
+                     or a read with no attach's line ahead of it"
+                ));
+            }
+            Err(Untaken::Late) => {
+                let line = at + 2;
+                return Err(format!(
+                    "line {line} of {WRITES} states the refusal of a write whose line is not the \
+                     line just ahead of it"
+                ));
+            }
+            Err(Untaken::Unevidenced) => {
+                let line = at + 2;
+                return Err(format!(
+                    "line {line} of {WRITES} states a write of an attach whose line states no facts \
+                     to derive the write's qualification from"
+                ));
+            }
+            Err(Untaken::Misqualified) => {
+                let line = at + 2;
+                return Err(format!(
+                    "line {line} of {WRITES} states a write as qualified, or as not, against the \
+                     profile that its attach's facts derive"
                 ));
             }
             Err(Untaken::Over) => {
@@ -741,8 +850,9 @@ pub(crate) fn replay_within(
         }
     }
     let Retained {
-        writes, profiles, ..
+        writes, attaches, ..
     } = retained;
+    let profiles = attaches.into_iter().map(|attach| attach.stated).collect();
     let (judged, touched, overlapped) = settled(&writes)
         .map(|pieces| (pieces.judged, pieces.touched, pieces.overlapped))
         .ok_or_else(|| {
@@ -1281,8 +1391,9 @@ pub(crate) struct Replay {
     /// trial, and are counted apart from the unjudged ones. A piece whose unresolved writes all state the
     /// image it stood as is compared, and is none of them.
     pub(crate) overlapped: u64,
-    /// What each attach's line states of the persistence profile the cache derived for that attach, in the
-    /// record's order; null for an attach with none. A reading repeats them and judges nothing by them.
+    /// The summary of the persistence profile of each attach, in the record's order, as the attach's line
+    /// states it and as the replay derived it again from that line's facts; null for an attach with none. A
+    /// reading repeats them.
     pub(crate) profiles: Vec<Value>,
     /// The furthest byte a write's line or a read's line of the record states, as the byte behind it, with
     /// the number of the first line that states it; `None` for a record with no such line. The wrapper

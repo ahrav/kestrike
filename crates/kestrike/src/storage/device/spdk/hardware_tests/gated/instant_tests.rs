@@ -538,7 +538,7 @@ fn a_command_arms_first_beside_no_writes_record_and_later_beside_its_own_cycle_s
         serde_json::from_str(line.strip_suffix('\n').unwrap()).unwrap();
     let digest = sha256_of(START_RECORD);
     let stated = serde_json::json!({
-        "record": "cell-writes", "form": 1, "run": "made-run-1", "cycle": 4, "ordinal": 1,
+        "record": "cell-writes", "form": 2, "run": "made-run-1", "cycle": 4, "ordinal": 1,
         "started": digest,
         "authority": "gated", "coverage": "store", "instant": "header-landed", "piece": 4096,
     });
@@ -548,7 +548,7 @@ fn a_command_arms_first_beside_no_writes_record_and_later_beside_its_own_cycle_s
     // outside a run's name, and a run stated twice.
     let of_another = line.replace(WRITES, "cell-other");
     let altered = [
-        ("\"form\":1", "\"form\":2"),
+        ("\"form\":2", "\"form\":1"),
         ("\"gated\"", "\"fixture\""),
         ("\"store\"", "\"none\""),
         ("\"piece\":4096", "\"piece\":512"),
