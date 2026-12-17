@@ -381,7 +381,8 @@ fn an_unreadable_line_of_the_complete_listing_fails_the_network_step_ahead_of_th
     );
     assert!(
         seen.failed_ahead_of_the_routes()
-            && (seen.answer.as_ref()).is_err_and(|error| error.contains("InvalidData")),
+            && (seen.answer.as_ref()).is_err_and(|error| error.contains("InvalidData")
+                && error.contains("a line of the complete listing")),
         "{:?} behind {:?}",
         seen.answer,
         seen.runs
@@ -409,7 +410,8 @@ fn a_route_read_without_the_eni_s_link_line_fails_the_network_step_ahead_of_the_
         });
         assert!(
             seen.failed_ahead_of_the_routes()
-                && (seen.answer.as_ref()).is_err_and(|error| error.contains("NotFound")),
+                && (seen.answer.as_ref()).is_err_and(|error| error.contains("NotFound")
+                    && error.contains("no link line is led by the index")),
             "the link lines {links:?}: {:?} behind {:?}",
             seen.answer,
             seen.runs
@@ -581,12 +583,57 @@ fn the_route_read_alone_runs_within_twice_the_bound_of_a_tool_run() {
     );
 }
 
+/// The verb the read `host` gives the recorded route `route`, behind the
+/// judgment that its listings are of every table, which a case's listings
+/// pass by the local-table entry of the second interface's address.
+fn verb_of(host: &HostRoutes<'_>, route: &str) -> Option<&'static str> {
+    (host.of_every_table())
+        .expect("premise: a route of the listings lists its table")
+        .verb(route)
+}
+
+/// A read hands out a recorded route's verb only behind the judgment that
+/// its listings are of every table. Listings of the one table a host names
+/// `all` may have left out the route a replace would write over, so the
+/// read of such listings gives no verb at all: its judgment fails as
+/// `InvalidData`, here with the ENI's own listing empty and with its
+/// prefix route in it, beside the named table's route. Beside a route that
+/// lists its table the judgment passes and gives the verbs: a replace of
+/// the recorded route, and no command for it where the other device's
+/// route holds its key and the ENI's own listing holds the route.
+#[test]
+fn a_route_read_gives_a_verb_only_behind_the_judgment_that_its_listings_are_of_every_table() {
+    let judged = |own: &str, complete: &str| {
+        let output = format!("{own}{complete}{LINK_LINES}");
+        let host = HostRoutes::read(&output, 6).expect("the route read reads");
+        (host.of_every_table())
+            .map(|routes| routes.verb(PREFIX_ROUTE))
+            .map_err(|error| error.kind())
+    };
+    let own = format!("{PREFIX_ROUTE} \n");
+    let refused = Err(std::io::ErrorKind::InvalidData);
+    assert_eq!(
+        [
+            judged("", NAMED_TABLE_ROUTE),
+            judged(&own, NAMED_TABLE_ROUTE),
+            judged(&own, OTHER_PREFIX),
+            judged("", &format!("{NAMED_TABLE_ROUTE}{OTHER_LOCAL}")),
+            judged(&own, &format!("{OTHER_PREFIX}{OTHER_LOCAL}")),
+        ],
+        [refused, refused, refused, Ok(Some("replace")), Ok(None)],
+        "(the verb of the recorded prefix route, or the judgment's refusal) beside the named table's \
+         route with the ENI's listing empty and with its prefix route in it, beside the other \
+         device's route under the recorded key alone; beside the named table's route and a route \
+         that lists its table, and beside the other device's route and that route"
+    );
+}
+
 /// The verb [`HostRoutes`] gives each of `recorded` for a route read that
 /// printed `own`, the fixture's link lines and `complete`.
 fn verbs(own: &str, complete: &str, recorded: &[&str]) -> Vec<Option<&'static str>> {
-    let output = format!("{own}{complete}{LINK_LINES}");
+    let output = format!("{own}{complete}{OTHER_LOCAL}{LINK_LINES}");
     let host = HostRoutes::read(&output, 6).expect("the route read reads");
-    recorded.iter().map(|route| host.verb(route)).collect()
+    recorded.iter().map(|route| verb_of(&host, route)).collect()
 }
 
 /// A recorded route stands on the ENI only in its recorded words, as a
@@ -691,9 +738,9 @@ fn another_route_holds_a_recorded_key_by_its_destination_type_of_service_and_met
 #[test]
 fn the_eni_s_routes_in_the_complete_listing_are_told_by_its_link_line_s_name() {
     let read = |links: &str, complete: &str| {
-        let output = format!("{complete}{links}");
+        let output = format!("{complete}{OTHER_LOCAL}{links}");
         HostRoutes::read(&output, 6)
-            .map(|host| host.verb(PREFIX_ROUTE))
+            .map(|host| verb_of(&host, PREFIX_ROUTE))
             .map_err(|error| error.kind())
     };
     let renamed = LINK_LINES
@@ -741,8 +788,8 @@ fn a_route_read_whose_link_line_of_the_eni_holds_an_at_sign_or_an_undecoded_byte
         .collect();
     let read = |word: &str, route: &str| {
         let links = shown.replace("6: ens6:", &format!("6: {word}:"));
-        HostRoutes::read(&format!("{route}{links}"), 6)
-            .map(|host| host.verb(GATEWAY_ROUTE))
+        HostRoutes::read(&format!("{route}{OTHER_LOCAL}{links}"), 6)
+            .map(|host| verb_of(&host, GATEWAY_ROUTE))
             .map_err(|error| error.kind())
     };
     let refused = Err(std::io::ErrorKind::InvalidData);
@@ -767,7 +814,9 @@ fn a_route_read_whose_link_line_of_the_eni_holds_an_at_sign_or_an_undecoded_byte
     });
     assert!(
         seen.failed_ahead_of_the_routes()
-            && (seen.answer.as_ref()).is_err_and(|error| error.contains("InvalidData")),
+            && (seen.answer.as_ref())
+                .is_err_and(|error| error.contains("InvalidData")
+                    && error.contains("names its device with")),
         "{:?} behind {:?}",
         seen.answer,
         seen.runs
@@ -1351,9 +1400,9 @@ fn a_multipath_route_is_the_eni_s_only_with_every_next_hop_on_the_eni() {
 #[test]
 fn a_word_spelled_nexthop_that_is_an_attribute_s_value_counts_as_no_next_hop() {
     let read = |links: &str, complete: &str| {
-        let output = format!("{complete}{links}");
+        let output = format!("{complete}{OTHER_LOCAL}{links}");
         let host = HostRoutes::read(&output, 6).expect("the route read reads");
-        host.verb("10.9.0.0/16 via 10.0.1.1 metric 5")
+        verb_of(&host, "10.9.0.0/16 via 10.0.1.1 metric 5")
     };
     let eni_named = LINK_LINES.replace("6: ens6:", "6: nexthop:");
     let other_named = LINK_LINES.replace("7: ens7:", "7: nexthop:");
@@ -1416,9 +1465,9 @@ fn a_word_spelled_nexthop_that_is_an_attribute_s_value_counts_as_no_next_hop() {
 #[test]
 fn a_name_another_link_line_can_spell_tells_no_route_as_the_eni_s() {
     let read = |links: &str, complete: &str| {
-        let output = format!("{complete}{links}");
+        let output = format!("{complete}{OTHER_LOCAL}{links}");
         HostRoutes::read(&output, 6)
-            .map(|host| host.verb(PREFIX_ROUTE))
+            .map(|host| verb_of(&host, PREFIX_ROUTE))
             .map_err(|error| error.kind())
     };
     let under = |name: &str| OTHER_PREFIX.replace("dev ens7", &format!("dev {name}"));

@@ -1358,9 +1358,12 @@ impl<K: Kernel> Binder<K> {
         }
         // A record with no route runs no route command, so the judgment of the tables is not asked of
         // its listings. Its release still runs the route read, and fails where the read fails.
-        if !ordered.is_empty() {
-            host.of_every_table().map_err(failed)?;
+        if ordered.is_empty() {
+            return Ok(());
         }
+        // Each verb is chosen behind that judgment: listings of one table may have left out the route
+        // a replace would write over.
+        let host = host.of_every_table().map_err(failed)?;
         let routes = ordered.iter().filter_map(|route| {
             // A recorded route that stands on the device beside another route of its key gets no command.
             let verb = host.verb(route)?;

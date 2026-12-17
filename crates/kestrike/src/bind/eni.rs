@@ -2899,7 +2899,7 @@ pub(crate) fn replay_order(route: &str) -> u8 {
 /// the key's routes. A recorded route whose key a route that is not the
 /// ENI's holds is therefore left where the ENI's own listing shows it and
 /// appended where it does not, and every other recorded route is replaced
-/// ([`verb`](Self::verb)).
+/// ([`EveryTable::verb`]).
 ///
 /// The read records nothing. It refuses four states, and the release then
 /// fails at its `network` step with the record kept, on every run while
@@ -2950,7 +2950,9 @@ pub(crate) fn replay_order(route: &str) -> u8 {
 ///
 /// A listing `ip` flags as interrupted, with a warning on its standard
 /// error ahead of an exit with success, fails the read's run
-/// ([`DUMP_INTERRUPTED`](super::tool::DUMP_INTERRUPTED)), and so does a
+/// ([`DUMP_INTERRUPTED`](super::tool::DUMP_INTERRUPTED)), and so do a
+/// listing whose dump `ip` reports as ended early beside an exit with
+/// success ([`DUMP_TERMINATED`](super::tool::DUMP_TERMINATED)) and a
 /// listing whose bytes are no valid UTF-8: the replay that made the read
 /// fails at its `network` step ahead of every route command. The restore
 /// then looks the returned ENI up again, and replays from its first
@@ -3395,12 +3397,14 @@ impl<'o> HostRoutes<'o> {
         })
     }
 
-    /// Whether the read's route listings are of every table, which a
-    /// release needs before it writes a recorded route. `ip` looks the
+    /// The read's routes as of every table, which a
+    /// release needs before it writes a recorded route, and without which
+    /// the read hands out no verb ([`EveryTable::verb`]). `ip` looks the
     /// word `all` of `table all` up among the host's table names before it
     /// reads it as every table: where a names file gives a table that
     /// name, both listings hold that one table, and a main-table route of
-    /// another device under a recorded key is left out. A listing of every
+    /// another device under a recorded key is left out, so a verb chosen
+    /// among them could be a replace over that route. A listing of every
     /// table prints the `table` word on each route outside the main table,
     /// so the listings count as of every table where one route of either,
     /// with no `encap` block, lists a `table` of its own, as the
@@ -3411,9 +3415,9 @@ impl<'o> HostRoutes<'o> {
     /// `InvalidData`, naming both listings, where no such route stands in
     /// either: on a host whose word `all` names one table, and in a network
     /// namespace whose route listings hold no route outside the main table.
-    pub(crate) fn of_every_table(&self) -> io::Result<()> {
+    pub(crate) fn of_every_table(&self) -> io::Result<EveryTable<'_, 'o>> {
         if self.witnessed {
-            return Ok(());
+            return Ok(EveryTable(self));
         }
         Err(io::Error::new(
             io::ErrorKind::InvalidData,
@@ -3425,7 +3429,15 @@ impl<'o> HostRoutes<'o> {
             ),
         ))
     }
+}
 
+/// The routes of a read whose listings are of every table
+/// ([`HostRoutes::of_every_table`]): the one place a recorded route's verb
+/// is chosen, so no verb is chosen among listings that may have left a
+/// route out for being of one table.
+pub(crate) struct EveryTable<'h, 'o>(&'h HostRoutes<'o>);
+
+impl EveryTable<'_, '_> {
     /// The `ip route` verb that writes the recorded route `route` beside
     /// these routes, or `None` for a route that needs no command.
     ///
@@ -3437,13 +3449,11 @@ impl<'o> HostRoutes<'o> {
     pub(crate) fn verb(&self, route: &str) -> Option<&'static str> {
         let words: Vec<&str> = route.split_whitespace().collect();
         let held = RouteWords::read(&words, false).is_some_and(|recorded| {
-            self.others
-                .iter()
-                .any(|other| other.holds_key_of(&recorded))
+            (self.0.others.iter()).any(|other| other.holds_key_of(&recorded))
         });
         match held {
             false => Some("replace"),
-            true if self.own.contains(&words) => None,
+            true if self.0.own.contains(&words) => None,
             true => Some("append"),
         }
     }
