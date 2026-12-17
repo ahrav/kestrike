@@ -38,6 +38,8 @@ mod index_tests;
 mod locator;
 #[cfg(test)]
 mod outside_span;
+#[cfg(test)]
+mod outside_span_tests;
 mod partition;
 #[cfg(test)]
 mod partition_tests;
