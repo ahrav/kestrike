@@ -190,6 +190,13 @@ A reader takes the record by these rules.
   their order, so that a reader of a cycle's report can hold the writes the reading compared whole against the
   profile's facts and against the device's own report, which the exercise's `prepare` reads on the cell. A
   `profile` line of another form than the table's refuses the record, as any line does.
+- A `write` line stands behind a `profile` line: the wrapper states each driver's attach ahead of every line
+  of that driver's, so a record with a `write` line that no `profile` line precedes does not replay. A
+  `write` line that states `qualified` true stands behind a `profile` line that states a profile and not
+  null, since the wrapper states a write as qualified by the profile of its attach alone; a record in which
+  none precedes such a line does not replay. The record does not state which attach passed a write on, so a
+  reader holds this by the order of the lines and computes no geometry of its own: an attach of a null
+  profile beside a write that states `qualified` false is no fault.
 - The record states the tenure of its header's ordinal and no other: a reader judges that tenure's writes by it,
   and a record with no `write` line states that the tenure passed no write to the device.
 - A last line without its line feed is an append the cut tore, and reads as absent: the write's submission or the

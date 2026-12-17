@@ -65,9 +65,26 @@ fn header(ordinal: u64) -> Header {
     }
 }
 
-/// The bytes of a writes record of the start 1: its header and `lines`, each whole.
+/// The line of the cases' writing attach: the profile [`qualified`] answers by, a unit of 16,384 bytes of
+/// 512-byte sectors with no boundary. The replay takes it by its form and judges nothing by its values.
+fn attach() -> Value {
+    json!({ "profile": {
+        "sector": 512, "unit": 32, "granularity": 1, "boundary": null, "vendor_boundary": null,
+        "stripe": 0,
+    }})
+}
+
+/// The profile that [`attach`] states, as a replay and a report repeat it.
+fn attached_profile() -> Value {
+    attach()["profile"].clone()
+}
+
+/// The bytes of a writes record of the start 1: its header, the line of the cases' one attach, as the
+/// wrapper states it ahead of every line of its driver's, and `lines`, each whole. A case's first line is the
+/// record's third.
 fn record(lines: &[Value]) -> Vec<u8> {
     let mut text = header(1).line();
+    text.push_str(&format!("{}\n", attach()));
     for line in lines {
         text.push_str(&format!("{line}\n"));
     }
@@ -131,9 +148,13 @@ fn the_replay_takes_each_attach_s_profile_as_stated_and_judges_nothing_by_it() {
     ];
     let lines = [&attaches[..1], &writes[..2], &attaches[1..], &writes[2..]].concat();
     let stated = replay(&record(&lines)).unwrap();
-    assert_eq!(stated.profiles, [facts.clone(), Value::Null]);
+    let fixture = attached_profile();
+    assert_eq!(
+        stated.profiles,
+        [fixture.clone(), facts.clone(), Value::Null]
+    );
     let plain = replay(&record(&writes)).unwrap();
-    assert!(plain.profiles.is_empty(), "a record with no attach line");
+    assert_eq!(plain.profiles, [fixture.clone()], "the cases' one attach");
     assert_eq!(
         (stated.judged, stated.unjudged),
         (plain.judged, plain.unjudged),
@@ -145,10 +166,17 @@ fn the_replay_takes_each_attach_s_profile_as_stated_and_judges_nothing_by_it() {
     std::fs::write(scratch.path().join(WRITES), record(&lines)).unwrap();
     let read = |judged: &[Judged]| observed(&mut Stored::of(&piece(7)), judged);
     let report = taken(scratch.path(), &start(2), Road::Kernel, read).unwrap();
-    assert_eq!(report.profiles, [facts.clone(), Value::Null]);
+    assert_eq!(
+        report.profiles,
+        [fixture.clone(), facts.clone(), Value::Null]
+    );
     assert_eq!(standing(scratch.path()), Ok(Some(report.clone())));
     let line: Value = serde_json::from_str(report.line().trim_end()).unwrap();
-    assert_eq!(line["profiles"], json!([facts, null]), "as they stand");
+    assert_eq!(
+        line["profiles"],
+        json!([fixture, facts, null]),
+        "as they stand"
+    );
     assert_eq!(report.fact(&start(2), Some((1, 1))), None);
     let altered = |member: &str, value: Value| {
         let mut facts = facts.clone();
@@ -189,7 +217,7 @@ fn the_replay_takes_each_attach_s_profile_as_stated_and_judges_nothing_by_it() {
     ];
     for (what, line) in plants {
         let refused = replayed(&record(&[line])).unwrap_err();
-        assert!(refused.contains("line 2 of"), "{what}: {refused}");
+        assert!(refused.contains("line 3 of"), "{what}: {refused}");
     }
     let other = Report {
         profiles: vec![json!(7)],
@@ -408,7 +436,7 @@ fn a_whole_line_that_is_no_line_of_the_record_refuses_the_replay() {
     ];
     for (what, lines) in plants {
         let refused = replayed(&record(&lines)).unwrap_err();
-        let line = lines.len() + 1;
+        let line = lines.len() + 2;
         assert!(
             refused.contains(&format!("line {line} of {WRITES} is no line of the record")),
             "{what}: {refused}"
@@ -416,7 +444,7 @@ fn a_whole_line_that_is_no_line_of_the_record_refuses_the_replay() {
     }
     let mut unparsed = record(&whole);
     unparsed.extend_from_slice(b"no line\n");
-    assert!(replayed(&unparsed).unwrap_err().contains("line 4"));
+    assert!(replayed(&unparsed).unwrap_err().contains("line 5"));
     // The reader knows each refusal of the driver by the name the wrapper states it by.
     let next = |reason| match reason {
         RefusalReason::QueueFull => RefusalReason::InvalidRange,
@@ -447,7 +475,7 @@ fn a_whole_line_that_is_no_line_of_the_record_refuses_the_replay() {
         let mut bytes = record(std::slice::from_ref(&stated));
         bytes.extend_from_slice(respelled.as_bytes());
         let refused = replayed(&bytes).unwrap_err();
-        assert!(refused.contains("line 3"), "{respelled}: {refused}");
+        assert!(refused.contains("line 4"), "{respelled}: {refused}");
     }
     let shorter = [&whole[..], &[write(1, 0, &[1; 512]), completed(1, true)]].concat();
     let refused = replayed(&record(&shorter)).unwrap_err();
@@ -506,7 +534,7 @@ fn a_whole_line_that_is_no_line_of_the_record_refuses_the_replay() {
     oversized.extend_from_slice(format!("[{}0]\n", "0,".repeat(600_000)).as_bytes());
     let refused = replayed(&oversized).unwrap_err();
     assert!(
-        refused.contains(&format!("line 4 of {WRITES} passes")),
+        refused.contains(&format!("line 5 of {WRITES} passes")),
         "{refused}"
     );
     let longer = [
@@ -552,7 +580,7 @@ fn a_torn_tail_inside_the_bound_of_a_line_reads_as_absent() {
 #[test]
 fn a_tail_past_the_bound_of_a_line_with_no_line_feed_refuses_the_replay() {
     let whole = [write(0, 0, &piece(7)), completed(0, true)];
-    for (lines, line) in [(&whole[..], 4), (&[][..], 2)] {
+    for (lines, line) in [(&whole[..], 5), (&[][..], 3)] {
         let mut past = record(lines);
         past.extend_from_slice(&vec![b'x'; hold::LINE_LIMIT + 1]);
         let refused = replayed(&past).unwrap_err();
@@ -572,7 +600,7 @@ fn a_tail_past_the_bound_of_a_line_with_no_line_feed_refuses_the_replay() {
 #[test]
 fn the_first_line_past_the_replay_s_budget_is_refused_with_nothing_grown() {
     let budget = (4, 2);
-    let attach = json!({ "profile": null });
+    let attach = attach();
     let inside = [
         attach.clone(),
         write(0, 0, &pieces_of(1, 3)),
@@ -598,13 +626,98 @@ fn the_first_line_past_the_replay_s_budget_is_refused_with_nothing_grown() {
     let formless = retained.take(&json!({ "held": 0 }), budget);
     assert_eq!(formless, Err(Untaken::Formless));
     assert_eq!(retained.counts(), full);
-    // The same lines through the replay: inside the budget they replay, and a line more is the refusal.
+    // The same lines through the replay, behind the fixture record's own attach: inside the budget they
+    // replay, and a line more is the refusal.
+    let budget = (4, 3);
     let whole = replay_within(&record(&inside), budget).unwrap();
-    assert_eq!(whole.profiles.len(), 2);
+    assert_eq!(whole.profiles.len(), 3);
     let more = [&inside[..], &[write(2, 8 * UNIT, &piece(7))]].concat();
     let refused = replay_within(&record(&more), budget).err();
     let refused = refused.expect("a piece past the budget");
     assert!(refused.contains("more than 4 pieces"), "{refused}");
+}
+
+/// A write's line is the wrapper's only behind an attach's line, and a write's line that states `qualified`
+/// true only behind an attach's line that states a profile: the wrapper states each driver's attach ahead of
+/// every line of that driver's, and states a write as qualified by the profile of its attach alone. The
+/// replay holds that order and computes no geometry. A record with a qualified write under an attach whose
+/// profile is null, read over a device that holds the write's bytes, does not replay, and the check reads
+/// `check:reading`: taken by its line's word, the write would be compared as a unit that no profile states.
+/// A write with no attach's line ahead of it does not replay either. An attach of a null profile beside a
+/// write that states `qualified` false is no fault, and neither is a qualified write behind two attaches of
+/// which one states a profile: the record does not state which attach passed a write on.
+#[test]
+fn a_write_with_no_attach_ahead_of_it_and_a_qualified_one_with_no_profile_do_not_replay() {
+    let bare = |lines: &[Value]| {
+        let mut text = header(1).line();
+        for line in lines {
+            text.push_str(&format!("{line}\n"));
+        }
+        text.into_bytes()
+    };
+    let null = json!({ "profile": null });
+    let (unit, plain) = (write(0, 0, &piece(7)), write(0, 0, &pieces_of(1, 3)));
+    let stated = |line: &Value| line["qualified"].as_bool().unwrap();
+    assert!(
+        stated(&unit) && !stated(&plain),
+        "one qualified write and one that is not"
+    );
+    let scratch = Scratch::new();
+    tenured(scratch.path(), 1);
+    started(scratch.path(), 2);
+    let unprofiled = bare(&[null.clone(), unit.clone(), completed(0, true)]);
+    std::fs::write(scratch.path().join(WRITES), &unprofiled).unwrap();
+    let (report, (ok, reason)) = read_back(scratch.path(), (0, &piece(7)), None);
+    assert_eq!(
+        (ok, reason.as_str()),
+        (false, UNREAD),
+        "a qualified write under an attach of no profile: {report:?}"
+    );
+    let why = report.observed.unread.expect("the record does not replay");
+    assert!(
+        why.contains("line 3 of cell-writes states a write with no attach's line ahead of it"),
+        "{why}"
+    );
+    let refused = [
+        ("a write with no attach ahead of it", vec![plain.clone()], 2),
+        ("a qualified write with none", vec![unit.clone()], 2),
+        (
+            "a qualified write ahead of its attach",
+            vec![unit.clone(), attach()],
+            2,
+        ),
+        (
+            "a qualified write behind two attaches of no profile",
+            vec![null.clone(), null.clone(), unit.clone()],
+            4,
+        ),
+    ];
+    for (what, lines, line) in refused {
+        let refused = replayed(&bare(&lines)).unwrap_err();
+        let stated = format!("line {line} of cell-writes states a write with no attach's line");
+        assert!(refused.contains(&stated), "{what}: {refused}");
+    }
+    let taken = [
+        (
+            "a qualified write behind an attach of a profile",
+            vec![attach(), unit.clone(), completed(0, true)],
+            1,
+        ),
+        (
+            "an attach of no profile and a write that is not qualified",
+            vec![null.clone(), plain, completed(0, true)],
+            3,
+        ),
+        (
+            "a qualified write behind an attach of a profile and one of none",
+            vec![attach(), null, unit, completed(0, true)],
+            1,
+        ),
+    ];
+    for (what, lines, pieces) in taken {
+        let (_, judged, _) = replayed(&bare(&lines)).unwrap_or_else(|why| panic!("{what}: {why}"));
+        assert_eq!(judged.len(), pieces, "{what}");
+    }
 }
 
 /// A medium of bytes for the read function. `short` cuts the read of the unit at its offset to its count, and
@@ -742,7 +855,7 @@ fn observing(read: u64, failed: Option<Failed>, unread: Option<&str>) -> Report 
         whole: Vec::new(),
         by_piece: Vec::new(),
         same: Vec::new(),
-        profiles: Vec::new(),
+        profiles: vec![attached_profile()],
         observed: Observed {
             read,
             neither: 0,
@@ -834,7 +947,7 @@ fn a_report_passes_only_its_own_start_with_every_settled_piece_read_back() {
         "started": launch(2),
         "authority": "gated", "coverage": "store", "road": "kernel", "writer": 1, "writes": record,
         "settled": 9, "unjudged": 0, "overlapped": 0, "whole": [], "by_piece": [], "same": [],
-        "profiles": [],
+        "profiles": [attached_profile()],
         "read": 9,
         "neither": 0, "failed": null, "unread": null,
     });
@@ -860,7 +973,7 @@ fn a_report_passes_only_its_own_start_with_every_settled_piece_read_back() {
         ("\"settled\":9", "\"settled\":\"9\""),
         ("\"gated\"", "\"fixture\""),
         (record.as_str(), "00"),
-        ("{", "{\"held\":null,"),
+        ("{\"authority\"", "{\"held\":null,\"authority\""),
         ("\n", ""),
     ];
     for (from, to) in altered {
@@ -2045,7 +2158,7 @@ fn a_report_past_the_bytes_its_readers_take_is_not_published() {
     let read = |settled: &[Judged]| observed(&mut Stored::of(&bytes), settled);
     recorded(100);
     let short = taken(dir, &start(2), Road::Kernel, read).unwrap();
-    assert_eq!((short.profiles.len(), short.observed.read), (100, 1));
+    assert_eq!((short.profiles.len(), short.observed.read), (101, 1));
     assert_eq!(standing(dir), Ok(Some(short)));
     recorded(13_000);
     let refused = taken(dir, &start(2), Road::Kernel, read).expect_err("a line past the limit");
@@ -2119,28 +2232,29 @@ fn a_record_past_the_replay_s_budget_of_pieces_or_attaches_does_not_replay() {
     ];
     let judged = |budget| replay_within(&record(&lines), budget).map(|replay| replay.judged.len());
     assert_eq!(
-        judged((3, 0)),
+        judged((3, 1)),
         Ok(3),
         "three pieces inside a budget of three"
     );
-    let past = judged((2, 0)).expect_err("a third piece past a budget of two");
+    let past = judged((2, 1)).expect_err("a third piece past a budget of two");
     assert!(past.contains("more than 2 pieces of writes"), "{past}");
+    // The fixture record states its own attach ahead of a case's lines, so `count` more make one more.
     let attach = json!({ "profile": null });
     let attached = |count: usize, budget| {
         let record = record(&vec![attach.clone(); count]);
         replay_within(&record, budget).map(|replay| replay.profiles.len())
     };
-    assert_eq!(attached(2, (0, 2)), Ok(2));
-    let past = attached(2, (0, 1)).expect_err("a second attach past a budget of one");
+    assert_eq!(attached(1, (0, 2)), Ok(2));
+    let past = attached(1, (0, 1)).expect_err("a second attach past a budget of one");
     assert!(past.contains("or 1 attaches"), "{past}");
     let most = 1 << 16;
-    let whole = record(&vec![attach.clone(); most]);
+    let whole = record(&vec![attach.clone(); most - 1]);
     assert_eq!(replay(&whole).map(|replay| replay.profiles.len()), Ok(most));
     let scratch = Scratch::new();
     let dir = scratch.path();
     tenured(dir, 1);
     started(dir, 2);
-    std::fs::write(dir.join(WRITES), record(&vec![attach; most + 1])).unwrap();
+    std::fs::write(dir.join(WRITES), record(&vec![attach; most])).unwrap();
     let unread =
         |_: &[Judged]| -> Observed { panic!("a record that does not replay has no piece") };
     let report = taken(dir, &start(2), Road::Kernel, unread).unwrap();
@@ -3280,17 +3394,17 @@ fn a_read_or_a_record_s_line_past_the_exercise_s_bytes_is_refused_and_asks_the_n
         (
             "a completed write past the bytes",
             vec![write(2, 2 * UNIT, &bytes[2 * PIECE..]), completed(2, true)],
-            "line 6 of cell-writes states the byte 12288",
+            "line 7 of cell-writes states the byte 12288",
         ),
         (
             "a write with no terminal that crosses the cap",
             vec![crossing],
-            "line 6 of cell-writes states the byte 12288",
+            "line 7 of cell-writes states the byte 12288",
         ),
         (
             "a read past the bytes",
             vec![json!({ "read": { "start": 0, "len": 3 * UNIT } })],
-            "line 6 of cell-writes states the byte 12288",
+            "line 7 of cell-writes states the byte 12288",
         ),
     ];
     // The medium holds other bytes than the completed write's at the second piece: a lost completed write.
@@ -3939,7 +4053,7 @@ fn a_start_s_kind_reads_at_its_bind_step_only_beside_its_cycle_s_writes_record()
         cycle: base.cycle,
         ..header(1)
     };
-    let lines = [write(0, 0, &piece(3)), completed(0, true)];
+    let lines = [attach(), write(0, 0, &piece(3)), completed(0, true)];
     let lines: String = lines.iter().map(|line| format!("{line}\n")).collect();
     std::fs::write(state.join(WRITES), format!("{}{lines}", stated.line())).unwrap();
     let entered = tenure_record(&base, 1);
@@ -3988,7 +4102,11 @@ fn the_start_reads_its_bytes_once_and_bounds_its_reading_by_the_count_it_admitte
         ..header(1)
     };
     let admitted = base.bytes;
-    let lines = [write(0, admitted - UNIT, &piece(3)), completed(0, true)];
+    let lines = [
+        attach(),
+        write(0, admitted - UNIT, &piece(3)),
+        completed(0, true),
+    ];
     let lines: String = lines.iter().map(|line| format!("{line}\n")).collect();
     std::fs::write(
         cycle.state.join(WRITES),

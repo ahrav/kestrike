@@ -46,6 +46,9 @@
 //!   is still read: it reads as it stood or as that write's. Where the persistence profile of the attach that
 //!   passed the write on qualifies its start and length, which the write's line states, its pieces are one
 //!   unit, which reads whole as it stood or whole as that write's; a third image and a mix of the two fail.
+//!   A record replays only where an attach's line precedes each write's line, and one that states a
+//!   profile precedes each write's line that states it qualified: the replay computes no geometry, and
+//!   takes the line's word for a write only behind the attach the wrapper states it by.
 //!   Every other write with no recorded terminal is judged piece by piece, whatever its length: no length of a
 //!   buffer makes a unit. Under such a write, which the profile does not qualify, the piece passes as it stood
 //!   and as that write's, and bytes that are neither are no failure: the cache's landing rule lets such a
@@ -497,12 +500,16 @@ pub(crate) struct Retained {
     profiles: Vec<Value>,
     /// The count of the digests the writes hold.
     pieces: usize,
+    /// Whether an attach's line taken so far states a profile, and not null.
+    profiled: bool,
 }
 
-/// Why a replay takes a line no further: it is no line of the record, or it passes the replay's budget.
+/// Why a replay takes a line no further: it is no line of the record, it states a write with no attach's
+/// line, or no profile, ahead of it, or it passes the replay's budget.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Untaken {
     Formless,
+    Unattached,
     Over,
 }
 
@@ -518,10 +525,20 @@ impl Retained {
     /// budget is refused with nothing grown: a record of many small lines, or of one line of many digests,
     /// ends in a refusal, and in no doubled vector that the process has no room for.
     ///
+    /// A write's line is taken only behind an attach's line: the wrapper states each driver's attach ahead of
+    /// every line of that driver's, so a write that no attach's line precedes is none of its lines. And a
+    /// write's line that states `qualified` true is taken only behind an attach's line that states a profile:
+    /// the wrapper states a write as qualified by the profile of its driver's attach alone, and an attach
+    /// whose line states null gives none. The record does not state which attach passed a write on, so the
+    /// replay holds this by the attaches' lines ahead of the write and computes no geometry: an attach of a
+    /// null profile beside a write that states `qualified` false is no fault.
+    ///
     /// # Errors
     ///
-    /// [`Untaken::Over`] for a line that passes the budget, with nothing retained of it, and
-    /// [`Untaken::Formless`] for a line inside the budget that [`lined`] refuses.
+    /// [`Untaken::Over`] for a line that passes the budget, with nothing retained of it,
+    /// [`Untaken::Unattached`] for a write's line with no attach's line ahead of it and for a qualified
+    /// one with no profile ahead of it, and [`Untaken::Formless`] for a line inside the budget that
+    /// [`lined`] refuses.
     pub(crate) fn take(
         &mut self,
         line: &Value,
@@ -535,11 +552,18 @@ impl Retained {
         if over {
             return Err(Untaken::Over);
         }
-        let ahead = self.writes.len();
+        if line.get("write").is_some() {
+            let qualified = line.get("qualified").and_then(Value::as_bool) == Some(true);
+            if self.profiles.is_empty() || (qualified && !self.profiled) {
+                return Err(Untaken::Unattached);
+            }
+        }
+        let (ahead, attached) = (self.writes.len(), self.profiles.len());
         lined(line, &mut self.writes, &mut self.profiles).ok_or(Untaken::Formless)?;
-        // A line adds at most one write, with the digests the test above counted.
+        // A line adds at most one write, with the digests the test above counted, or one attach's profile.
         let added = self.writes[ahead..].iter();
         self.pieces += added.map(|write| write.digests.len()).sum::<usize>();
+        self.profiled |= (self.profiles[attached..].iter()).any(|profile| !profile.is_null());
         Ok(())
     }
 }
@@ -552,7 +576,9 @@ impl Retained {
 ///
 /// The reason, for a first line that is no header of the record, for a whole line that passes
 /// [`LINE_LIMIT`] bytes, that is not the one text of its value or that [`lined`] refuses, for a last line
-/// with no line feed that passes [`LINE_LIMIT`] bytes, which is no torn line of the wrapper's, for a record
+/// with no line feed that passes [`LINE_LIMIT`] bytes, which is no torn line of the wrapper's, for a write's
+/// line that no attach's line precedes and a qualified one that no profile precedes
+/// ([`Retained::take`]), for a record
 /// that
 /// states more pieces of writes or more attaches than the budget, and for a shorter piece over a settled one,
 /// which [`settled`] refuses.
@@ -598,6 +624,13 @@ pub(crate) fn replay_within(
             Err(Untaken::Formless) => {
                 let line = at + 2;
                 return Err(format!("line {line} of {WRITES} is no line of the record"));
+            }
+            Err(Untaken::Unattached) => {
+                let line = at + 2;
+                return Err(format!(
+                    "line {line} of {WRITES} states a write with no attach's line ahead of it, or a \
+                     qualified one with no profile ahead of it"
+                ));
             }
             Err(Untaken::Over) => {
                 return Err(format!(
