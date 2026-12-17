@@ -2191,6 +2191,11 @@ impl SimControl {
         self.0.borrow().pending.len()
     }
 
+    /// Drops every pending command and posted completion and marks the device gone; for a scene's end, ahead of the unmap of the memory those commands name.
+    pub(crate) fn drop_pending(&self) {
+        self.0.borrow_mut().drop_all();
+    }
+
     /// The returned media shares the device's backing store.
     pub(crate) fn shared_media(&self) -> Media {
         Rc::clone(&self.0.borrow().store)
