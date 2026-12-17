@@ -14,6 +14,7 @@ use std::sync::mpsc;
 use std::thread;
 use std::time::Duration;
 
+use super::binder::BindError;
 use super::fixture::{
     BDF, ENI_BDF, ENI_NETDEV, Fixture, TRACER, VOLUME, hold_readers, hold_ring, inotify_premise,
     make_fifo, mountinfo, release, ring_info, temp_base, tmpfs_or_temp_dir,
@@ -954,6 +955,49 @@ fn a_walk_outside_the_initial_user_namespace_is_unverifiable() {
         fixture.host.opened_through(|_| true, true),
         Err(Unanswered::Capability),
         "a namespace file the walk cannot read shows no place in the initial namespace"
+    );
+}
+
+/// The kernel refuses a caller without `CAP_SYS_PTRACE`, or outside the
+/// initial user namespace, the descriptors of another user's process, and
+/// the check's first reading of the processes, a ring reading, meets that
+/// refusal as a failed read of its own. The check tests its caller ahead
+/// of that reading, so such a caller reads the capability's label. Each
+/// fixture's one process shows a file where its descriptor table stands,
+/// which no reading can open: under a status with the capability and the
+/// initial namespace's file that table refuses the check as `rings-unread`,
+/// which `a_table_or_descriptor_that_cannot_be_read_fails_the_walk` holds.
+#[test]
+fn a_caller_the_walk_would_refuse_reads_the_capability_label_ahead_of_the_first_ring_reading() {
+    let capability = Fixture::new(4096);
+    capability.process(55);
+    capability.file("proc/55/fd", "");
+    // Every capability of Linux 6.12 but bit 19, `CAP_SYS_PTRACE`.
+    capability.file(
+        "proc/self/status",
+        "Name:\ttest\nCapEff:\t000001fffff7ffff\n",
+    );
+    let refused = capability.host.check_unused("nvme1n1").map(drop);
+    assert_eq!(
+        refused,
+        Err(IdentityError::Unverifiable("processes-capability")),
+        "a caller without the capability"
+    );
+    assert_eq!(
+        refused.map_err(|refusal| format!("kestrike-bind: {}", BindError::Identity(refusal))),
+        Err("kestrike-bind: identity: unverifiable what=processes-capability".to_owned())
+    );
+    let namespace = Fixture::new(4096);
+    namespace.process(55);
+    namespace.file("proc/55/fd", "");
+    // An ordinary inode, as every user namespace but the initial one has.
+    let user = namespace.host.proc.join("self/ns/user");
+    fs::remove_file(&user).unwrap();
+    fs::write(&user, "").unwrap();
+    assert_eq!(
+        namespace.host.check_unused("nvme1n1").map(drop),
+        Err(IdentityError::Unverifiable("processes-capability")),
+        "a caller outside the initial user namespace"
     );
 }
 

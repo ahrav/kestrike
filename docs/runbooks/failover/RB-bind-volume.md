@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 9 |
+| Revision | 10 |
 | Status | DRAFT |
 | Outcome | The volume's NVMe controller is on `vfio-pci`, the mappings file of `{bind_state_dir}` records it, and no process held the volume's namespace open when the controller left the kernel's `nvme` driver. |
 | Applies to / excludes | A bind of a volume of kind `ebs` by `kestrike-bind --volume`, alone or with an ENI, on any host, a hardware lane's host included. The command of step 3 carries neither `--kind` nor `--serial`, and the tool binds under kind `ebs` where `--kind` is absent (`DeviceRequest::stated` in `bind/kind.rs`). Excludes a bind of kind `nvme` or `hdd`, which takes those options, the ENI's own conditions, which the tool's help text states, and a release. |
@@ -173,8 +173,8 @@ statements, and what does not:
   shaped as `/proc` hold. 0 binds have run on a host that starts tasks through a reading, and no run has
   measured a host's rate of task starts, so no run shows which label a loaded host prints or whether 300
   windows hold a quiet one there. No run has shown the label a caller without `CAP_SYS_PTRACE` prints on a
-  host: that it is `rings-unread` follows from the order of the readings and the kernel's refusal of another
-  user's descriptors.
+  host: that it is `processes-capability` is the check's code, which tests the caller's capability and user
+  namespace ahead of its first reading of the rings, and which a case over a fixture tree holds.
 - The count: the tool's own sequence (`recount` in `bind/count.rs`, through the kernel's block device requests)
   ran as root on one loop device of 64 MiB with 512-byte blocks and one partition, attached read-only, on one
   aarch64 host (Linux 6.18.62): 31 steps, each with its expected line written ahead of it, 31 as expected.
@@ -405,7 +405,8 @@ What the read does not see:
   controller is still on `nvme`. A `processes-` label names the reading of open descriptors or a cover of
   `/proc`, a `rings-` label a reading of the files registered with rings, and the list of labels is closed.
   The check reads the rings first, so a failure that both readings meet prints the `rings-` label, and the
-  line names no process.
+  line names no process. Ahead of its first reading the check tests the tool's capability and user
+  namespace, so a tool without them prints the capability's label and no reading's.
   `kestrike-bind: identity: unverifiable what=processes-moving` and
   `kestrike-bind: identity: unverifiable what=rings-moving`: the host started a task in every one of the
   reading's 300 windows. Run step 2 and this step again once the starts have stopped; where the host's
@@ -435,8 +436,7 @@ What the read does not see:
   panicked; escalate to `{escalation_owner}` with the output.
   `kestrike-bind: identity: unverifiable what=processes-unread` and
   `kestrike-bind: identity: unverifiable what=rings-unread`: another read of the process table failed, as an
-  unreadable count of entered tasks does, and as the read of another user's descriptors does for a tool
-  without `CAP_SYS_PTRACE`, which the first reading of the rings meets ahead of the capability's own check;
+  unreadable count of entered tasks does;
   take the required access, which step 2 tests, and run step 2 and this step again. Under each of these
   labels, where the refusal stays, escalate to `{escalation_owner}` with the output.
   `kestrike-bind: RecordChanged { state_dir: "<directory>" }`: a lookup of the mappings record of the other

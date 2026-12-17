@@ -41,7 +41,10 @@
 //! A reading that has no answer refuses the bind before any driver write,
 //! and the tool prints `identity: unverifiable what=<label>` with the
 //! label of the reading's cause. The list of labels is closed, and the
-//! first reading that has no answer names the label. The
+//! first reading that has no answer names the label. Ahead of the first
+//! reading each check tests the tool's capability and user namespace,
+//! and a tool without them prints the capability's label, whatever a
+//! reading would meet. The
 //! reading of open descriptors: `processes-moving`, the host started a
 //! task in every window; `processes-listing`, every listing of the process
 //! table the reading allows found a new process or followed a fall of the
@@ -58,10 +61,7 @@
 //! `rings-reads`, a ring showed no whole listing of its registered files
 //! at every read; `rings-passes`, a task's descriptors showed a sign of a
 //! moved ring in every pass, a number that vanished or rings at other
-//! numbers; `rings-unread`, any other read failed, as the read of another
-//! user's descriptors does for a tool without `CAP_SYS_PTRACE`, which
-//! the first reading of the rings meets ahead of the descriptors' check
-//! of that capability.
+//! numbers; `rings-unread`, any other read failed.
 //! Either reading: `processes-covered`, a mount covers an entry of `/proc`
 //! that the readings judge. Under a `moving`, `listing` or `threads`
 //! label, run the bind again once the starts have stopped.

@@ -35,7 +35,7 @@ use super::changes::{Changes, Pass};
 use super::host::{Host, MOUNT_TABLE_BYTES, device_number, is_cache_volume, serial_of};
 use super::kind::{DeviceKind, DeviceRequest, is_serial};
 use super::tool::{Word, raw};
-use super::walk::{Directory, Node, RECORDS, Unanswered};
+use super::walk::{Directory, Node, RECORDS, Unanswered, traces_every_process};
 use crate::failover::records::Reach;
 
 /// The EBS controller's PCI vendor and device.
@@ -641,7 +641,13 @@ impl Host {
     /// (`"processes-covered"`).
     ///
     /// A reading of the processes that has no answer refuses under the
-    /// label of its cause, and the list of labels is closed. The check
+    /// label of its cause, and the list of labels is closed. Ahead of the
+    /// first reading the check tests what the walk tests of its caller,
+    /// `CAP_SYS_PTRACE` and the initial user namespace, and refuses a
+    /// caller without them under the walk's label for that cause: the
+    /// kernel refuses such a caller the descriptors of another user's
+    /// process, which the first ring reading would meet as a failed read
+    /// of its own. The check then
     /// reads the rings, then the descriptors, then the rings again, and
     /// refuses with the first reading that has no answer, so a failure
     /// that every reading meets prints a ring's label. With closing
@@ -657,7 +663,8 @@ impl Host {
     /// threads and a table's descriptors again; `"processes-capability"`
     /// when the caller lacks `CAP_SYS_PTRACE` or runs outside the initial
     /// user namespace, or `proc` does not show either, its user namespace
-    /// file or its `CapEff` line being unreadable or malformed;
+    /// file or its `CapEff` line being unreadable or malformed, which the
+    /// check tests ahead of its first ring reading and the walk again;
     /// `"processes-walker"` when a walker thread failed to
     /// start or panicked; `"processes-unread"` for any other failed or
     /// malformed read, among them an unreadable count of entered tasks and
@@ -671,10 +678,7 @@ impl Host {
     /// `fdinfo` showed no whole listing of the ring's registered files;
     /// `"rings-passes"` when every pass it allows over one task's table
     /// showed a sign of a moved ring; `"rings-unread"` for
-    /// any other failed read, among them a descriptor table the kernel
-    /// refuses the caller, as it does a caller without `CAP_SYS_PTRACE`
-    /// beside another user's process: the first ring reading meets that
-    /// refusal ahead of the walk's capability check.
+    /// any other failed read, an unreadable descriptor table among them.
     /// `"processes-covered"` when the mount table names a mount at a
     /// process's directory or inside it, or one that covers the kernel's
     /// release, the host's last task ID, its uptime or its count of
@@ -919,6 +923,16 @@ impl Host {
                 })
             {
                 return Err(IdentityError::Unverifiable(COVERED));
+            }
+            // The kernel refuses a caller without `CAP_SYS_PTRACE` the
+            // descriptors of another user's process, and a ring reading
+            // meets that refusal as a failed read of its own. The walk's
+            // test of its caller therefore stands ahead of the first ring
+            // reading too, so such a caller reads the capability's label.
+            if !traces_every_process(&self.proc) {
+                return Err(IdentityError::Unverifiable(walk_label(
+                    Unanswered::Capability,
+                )));
             }
             // A use handed between a descriptor and a ring's registered-file
             // table while the walk runs is in one of the two ring readings: a

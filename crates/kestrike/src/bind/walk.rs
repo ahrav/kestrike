@@ -2590,8 +2590,10 @@ pub(super) fn numbers_tasks_as_kcmp(proc: &Path) -> bool {
 /// kernel gives the initial namespace's `ns/user` file the fixed inode
 /// `PROC_USER_INIT_INO`; every other user namespace has an ordinary one, and
 /// `CapEff` counts only in the reader's own namespace. An unreadable
-/// namespace file or a missing or malformed line reports `false`.
-fn traces_every_process(proc: &Path) -> bool {
+/// namespace file or a missing or malformed line reports `false`. The
+/// in-use check asks this ahead of its first ring reading, and each walk
+/// asks it again of the thread that calls it.
+pub(super) fn traces_every_process(proc: &Path) -> bool {
     use std::os::unix::fs::MetadataExt;
     const PROC_USER_INIT_INO: u64 = 0xEFFF_FFFD;
     let initial =
