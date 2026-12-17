@@ -1347,8 +1347,14 @@ pub(crate) struct HostActor {
     /// The heartbeats carried to the host, each with the round its agent reads it in.
     pub(super) inbox: Vec<(u64, Vec<u8>)>,
     probes: Vec<(u64, [u8; probe::LEN])>,
-    /// Each process status the latest turn passed to the agent: its shard, volume, run and phase.
+    /// Each process status the fleet built, or a supervisor handed over, that the latest turn passed to the
+    /// agent: its shard, volume, run and phase.
     published: Vec<(crate::net::ownership::Shard, VolumeId, Run, OwnerPhase)>,
+    /// The volume a case watches at the host's agents, and none outside such a case.
+    pub(super) watch: Option<VolumeId>,
+    /// Each status of the watched volume that a turn of the host's agents received, with the round since the
+    /// hosts started, in the order the agents received them. A boot of the host keeps it.
+    pub(super) watched: Vec<(u64, LinkStatus)>,
     /// The shards whose entry the host's last accepted report carried in phase `Held`.
     pub(super) held: Vec<u32>,
     pub(super) log: MemLog,
@@ -3846,6 +3852,8 @@ impl<'c> Fleet<'c> {
                 inbox: Vec::new(),
                 probes: Vec::new(),
                 published: Vec::new(),
+                watch: None,
+                watched: Vec::new(),
                 held: Vec::new(),
                 log: MemLog::default(),
             })
@@ -4374,6 +4382,14 @@ impl<'c> Fleet<'c> {
     /// taken ([`Fleet::handed_over`]) is the volume's one status of the turn: it stands for the volume where no
     /// process of it published this turn, and under the planted early start it replaces the status its
     /// successor built.
+    ///
+    /// Beside the statuses the fleet makes, the agent receives each status the incarnations of the host's
+    /// processes published to their volumes' cells since its last turn ([`Fleet::announced`]): a `Starting`
+    /// status the link side took inside its incarnation's `begin`, the held status of a restart held behind its
+    /// bump, and the held final status of a bring-up that ended short of `Live`. Each volume's come in the
+    /// order the volume published them, ahead of the status the fleet made for the volume this turn, a later
+    /// publication, and at the end of the turn's statuses for a volume with none. They are no part of the
+    /// fleet's own statuses: none counts as a publication that a `Withdrawn` status follows.
     pub(super) fn statuses(&mut self, live: &Live<'_>, member: usize, t: u64) -> Vec<LinkStatus> {
         // The flat-progress plant freezes the counters of each tenure status the host publishes, with one command
         // pending, from its first turn.
@@ -4558,6 +4574,28 @@ impl<'c> Fleet<'c> {
                 let host = self.topology.members[member].host.get();
                 self.log.parked_published.push((since, host, shard.get()));
             }
+        }
+        // What the incarnations published to their volumes' cells reaches the agent in each volume's order of
+        // publication: ahead of the status the fleet made for the volume this turn, the later publication, or
+        // behind every status of the turn where the fleet made none for the volume.
+        let mut made = statuses.len();
+        let announced = self.announced(member);
+        for status in &announced {
+            let later = statuses[..made]
+                .iter()
+                .rposition(|of| of.volume == status.volume);
+            match later {
+                Some(at) => {
+                    statuses.insert(at, *status);
+                    made += 1;
+                }
+                None => statuses.push(*status),
+            }
+        }
+        if let Some(volume) = self.hosts[member].watch {
+            let of = statuses.iter().filter(|status| status.volume == volume);
+            let seen: Vec<_> = of.map(|status| (since, *status)).collect();
+            self.hosts[member].watched.extend(seen);
         }
         statuses
     }

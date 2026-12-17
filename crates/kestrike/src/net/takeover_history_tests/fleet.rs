@@ -3684,20 +3684,24 @@ where
 }
 
 /// What [`settle_short`] settles a bring-up with beside its tenure: the exit its last turn ended short of `Live`
-/// with, the holder and the run its final status names, and the shard the clock-clear script selects, if it
-/// selects this bring-up's.
+/// with, the holder and the run its final status names, the volume's link on the holder's host, whose cell
+/// takes that status, and the shard the clock-clear script selects, if it selects this bring-up's.
 struct Short {
     exit: crate::host::Exit,
     holder: crate::failover::poll::Holder,
     run: crate::host::link::Run,
+    wire: std::rc::Rc<supervised::Wire>,
     planted: Option<crate::net::ownership::Shard>,
 }
 
 /// Settles the bring-up of `serving`, which ended short of `Live`, as the incarnation's driver settles it:
 /// `serve::ended_short` builds the bring-up's value from the owner its last turn left and that turn's exit, and
 /// [`host::incarnation::settle`](crate::host::incarnation::settle) runs its one cold fallback through `client`,
-/// hands its final status over to a status cell of its own and releases the owner down to its driver inside
-/// [`TEARDOWN_ROUNDS`], on the tenure's release clock (`release_clock`), as `Serving::tear_down` does. The
+/// hands its final status over to the volume's status cell on its host and releases the owner down to its driver
+/// inside
+/// [`TEARDOWN_ROUNDS`], on the tenure's release clock (`release_clock`), as `Serving::tear_down` does. A held
+/// final status that either hand-over published, the one at the bring-up's end or the one behind a fallback
+/// that did not commit, stands in that cell for the host's agent ([`Fleet::announced`]). The
 /// release drains the device behind the cell's close, so the capture's overflow is sampled once more behind it,
 /// with a deposed tenure's last `Commands` step, as `Serving::tear_down` samples them behind its drain. Returns
 /// what the fallback came to.
@@ -3712,7 +3716,8 @@ struct Short {
 /// When the fallback unwinds, when the release issues a medium command, which no ownership step would sample,
 /// and when the fallback under a planted clear came to another result than its hold. When the settlement ends
 /// with another exit than the bring-up's, which is `Rerun(Unwound)` behind an unwind of the verdict or of the
-/// release, and when the release leaves its custody short of the driver: `settle` contains both, and the fleet
+/// release, when the release leaves its custody short of the driver, and when the settlement returns its final
+/// status unpublished: `settle` contains the first two, and the fleet
 /// fails them here, outside that boundary, as it fails an incarnation whose sequence unwound, so no run credits
 /// a release that did not reach the driver and no supervisor reads another exit than the settled one.
 fn settle_short<S, L>(
@@ -3734,6 +3739,7 @@ where
         exit,
         holder,
         run,
+        wire,
         planted,
     } = short;
     let deposed = serving.deposed();
@@ -3750,14 +3756,14 @@ where
         ..
     } = serving;
     let gate = crate::host::HostGate::qualified();
-    let status = crate::host::link::StatusCell::default();
+    let status = &wire.link.status;
     let tries = supervised::HAND_OVER_TRIES;
     let mut sink = std::io::sink();
     let handover = Handover {
         holder,
         shard,
         run,
-        status: &status,
+        status,
         recovery: *recovery,
         tries: tries.get(),
         sink: &mut sink,
@@ -3773,14 +3779,7 @@ where
     let accepted = accepted_by(&control);
     let clock = release_clock((&now, &control), &mut conflicted, turn, fenced);
     let bounded = (clock, TEARDOWN_ROUNDS * ROUND_US);
-    let settled = settle(
-        &gate,
-        unbrought,
-        client,
-        recovery,
-        (&status, tries),
-        bounded,
-    );
+    let settled = settle(&gate, unbrought, client, recovery, (status, tries), bounded);
     assert_eq!(
         accepted_by(&control),
         accepted,
@@ -3803,6 +3802,11 @@ where
     assert!(
         matches!(settled.held, crate::host::incarnation::Held::Driver { .. }),
         "the settlement of a bring-up short of `Live` left its custody short of the driver"
+    );
+    // The fleet takes the volume's cell on this thread alone, so no publish try of the settlement finds it held.
+    assert!(
+        settled.unpublished.is_none(),
+        "the volume's cell refused the final status of a bring-up short of `Live` on every try"
     );
     match cleared {
         Some(cleared) => {
@@ -5508,6 +5512,7 @@ impl<'c> Fleet<'c> {
             exit,
             holder: holder_on(self.cells[at].placement.volume, of.host, of.instance),
             run,
+            wire: self.wire(member, at),
             planted,
         };
         let mut recovery = self.cells[at].marked(of.host);
