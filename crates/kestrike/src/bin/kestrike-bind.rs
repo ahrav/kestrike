@@ -26,6 +26,7 @@
 //! Run as root in the host's PID namespace. The state directory and every
 //! directory above it, the manifest and each approved module file must be
 //! root-owned and writable by root only.
+//! The state directory must reside on a local file system type.
 //!
 //! A bind of a volume checks the volume twice, and each check reads the
 //! process table three times: once for open descriptors and, before and
