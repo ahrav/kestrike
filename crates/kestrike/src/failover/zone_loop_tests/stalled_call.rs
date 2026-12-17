@@ -2,8 +2,9 @@ use crate::failover::attachments::{InstanceId, Mismatch};
 use crate::failover::poll::{Holder, Reads, owner_listing};
 use crate::failover::records::{EventKind, Host, VolumeId};
 use crate::failover::sim::host;
+use crate::failover::zone_loop::actuate::{CALL_IN_TICK, ELAPSED};
 use crate::failover::zone_loop::evidence::StatusCheck;
-use crate::failover::zone_loop::plan::Step;
+use crate::failover::zone_loop::plan::{LISTED_STANDBY, Step};
 use crate::failover::zone_loop::sources::Attacher;
 use crate::failover::zone_loop::status::ShardState;
 
@@ -328,7 +329,7 @@ fn a_held_attach_lands_behind_the_gone_mark_of_a_replaced_standby() {
     }
 }
 
-fn detach_row(hosts: u64, settle_us: u64, enrolls: bool) {
+fn detach_row(hosts: u64, settle_us: u64, enrolls: bool, listed: bool) {
     let mut pair = Pair::new(cell_of(hosts, settle_us));
     for _ in 0..40 {
         if pair.cell.shard(1).standby.is_some() {
@@ -371,24 +372,32 @@ fn detach_row(hosts: u64, settle_us: u64, enrolls: bool) {
     let owner = owner_check(&pair.cell);
     let mut relisted = None;
     let mut protected = 0;
+    let mut overdue = None;
+    LISTED_STANDBY.set(listed);
     for tick in 1..=120 {
         let (survey, _) = pair.cell.tick();
-        let state = survey.status().shards[0].state;
-        protected += usize::from(state == ShardState::Protected);
+        let row = &survey.status().shards[0];
+        protected += usize::from(row.state == ShardState::Protected);
+        if overdue.is_none() && row.overdue {
+            overdue = Some(tick);
+        }
         if relisted.is_none() && shown(&pair.cell, first) {
             relisted = Some(tick);
         }
     }
     let named = pair.cell.shard(1).standby == Some(first);
     println!(
-        "row: detach hosts {hosts} settle {} s enrolls {enrolls} stop {} s breaks {breaks} owner {owner:?} \
-         listed again after {relisted:?} ticks, named standby at the horizon {named}, \
-         surveys reading Protected {protected} of 120",
+        "row: detach hosts {hosts} settle {} s enrolls {enrolls} listed standby rule {listed} stop {} s breaks \
+         {breaks} owner {owner:?} listed again after {relisted:?} ticks, named standby at the horizon {named}, \
+         surveys reading Protected {protected} of 120, overdue from tick {overdue:?}",
         settle_us / S,
         (reached - held.at_us) / S + 10,
     );
     assert_eq!(on, volume(1));
     if enrolls {
+        assert_eq!((relisted, named), (None, true));
+        assert_eq!(protected, if listed { 0 } else { 120 });
+        assert_eq!(overdue.is_some(), listed);
         assert!(pair.cell.volume(1).enrolled(first).is_some());
         let owner = pair.cell.shard(1).owner;
         pair.cell.lose(owner.get());
@@ -404,22 +413,23 @@ fn detach_row(hosts: u64, settle_us: u64, enrolls: bool) {
             steps += survey.plan().steps.len();
         }
         println!(
-            "row: detach hosts {hosts} settle {} s, then the owner lost for 120 ticks: states {read:?} steps \
-             planned {steps} \
-             listed {}",
+            "row: detach hosts {hosts} settle {} s listed standby rule {listed}, then the owner lost for 120 \
+             ticks: states {read:?} steps planned {steps} listed {}",
             settle_us / S,
             shown(&pair.cell, first),
         );
     }
+    LISTED_STANDBY.set(false);
 }
 
 #[test]
 fn a_held_detach_lands_on_the_attachment_of_its_hosts_next_entry() {
     for settle_us in [300 * S, 130 * S] {
         for enrolls in [false, true] {
-            detach_row(3, settle_us, enrolls);
+            detach_row(3, settle_us, enrolls, false);
         }
-        detach_row(6, settle_us, true);
+        detach_row(6, settle_us, true, false);
+        detach_row(6, settle_us, true, true);
     }
 }
 
@@ -461,6 +471,7 @@ fn relisted_row(settle_us: u64) {
         shown(&pair.cell, first)
     });
     let named = pair.cell.shard(1).standby == Some(first);
+    assert_eq!((relisted, named), (None, true));
     println!(
         "row: detach relisted settle {} s stop {} s breaks {breaks} listed again after {relisted:?} ticks, \
          named standby at the horizon {named}",
@@ -473,5 +484,80 @@ fn relisted_row(settle_us: u64) {
 fn a_held_detach_of_a_relisted_instance_lands_on_its_hosts_next_attachment() {
     for settle_us in [300 * S, 130 * S] {
         relisted_row(settle_us);
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum Call {
+    Attach,
+    Detach,
+}
+
+fn calls_of(call: Call, cell: &Cell) -> usize {
+    match call {
+        Call::Attach => attach_calls(cell),
+        Call::Detach => detach_calls(cell).len(),
+    }
+}
+
+fn due(call: Call, steps: &[Step]) -> bool {
+    match call {
+        Call::Attach => attaching(steps).is_some(),
+        Call::Detach => detaching(steps).is_some(),
+    }
+}
+
+fn sent_behind(call: Call, stop_us: u64, armed: bool) -> (usize, bool) {
+    let mut pair = match call {
+        Call::Attach => Pair::new(cell_of(6, 300 * S)),
+        Call::Detach => {
+            let mut pair = Pair::new(cell_of(3, 300 * S));
+            while pair.cell.shard(1).standby.is_none() {
+                both(&mut pair);
+            }
+            let first = pair.cell.shard(1).standby.unwrap();
+            impair(&mut pair.cell, first.get());
+            pair
+        }
+    };
+    for round in 0..200 {
+        let at_us = pair.cell.now_us;
+        pair.swap();
+        let survey = pair.cell.survey();
+        let planned = due(call, &survey.plan().steps);
+        let before = calls_of(call, &pair.cell);
+        CALL_IN_TICK.set(armed);
+        ELAPSED.set(planned.then_some(at_us + stop_us));
+        pair.cell.actuate(&survey);
+        CALL_IN_TICK.set(false);
+        ELAPSED.set(None);
+        let sent = calls_of(call, &pair.cell) > before;
+        pair.swap();
+        if planned {
+            return (round, sent);
+        }
+        let survey = pair.cell.survey();
+        if !due(call, &survey.plan().steps) {
+            pair.cell.actuate(&survey);
+        }
+        pair.cell.after_actuate();
+    }
+    panic!("no {call:?} step within 200 rounds");
+}
+
+#[test]
+fn a_spend_behind_a_stop_of_a_tick_sends_no_call_under_the_guard() {
+    for call in [Call::Attach, Call::Detach] {
+        for stop_us in [0, 9 * S, 10 * S, 680 * S] {
+            let (round, present) = sent_behind(call, stop_us, false);
+            let (same, guarded) = sent_behind(call, stop_us, true);
+            assert_eq!(round, same);
+            assert!(present, "{call:?} {stop_us}");
+            assert_eq!(guarded, stop_us < 10 * S, "{call:?} {stop_us}");
+            println!(
+                "row: guard {call:?} stop {} s sent in the present form {present} under the guard {guarded}",
+                stop_us / S
+            );
+        }
     }
 }

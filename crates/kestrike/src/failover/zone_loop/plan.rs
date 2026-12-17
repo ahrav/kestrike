@@ -596,6 +596,9 @@ pub(crate) use unverified_plant::AS_DEVICE as UNVERIFIED_AS_DEVICE;
 
 #[cfg(test)]
 thread_local! {
+    /// While true, `Zone::protected` is false for a named standby whose directory instance the active volume's
+    /// listing omits.
+    pub(crate) static LISTED_STANDBY: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     /// When true, QUORUM-PREMISE counts hosts that read `Lost` among the possible probers.
     pub(crate) static LOST_PROBERS_COUNTED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     /// When true, QUORUM-PREMISE reads a retired host read `Lost` as silent while [`HostView::down`] is false.
@@ -1026,12 +1029,17 @@ impl<'a> Zone<'a> {
     /// needs a live named standby attached to the active volume.
     fn protected(&self, records: &ShardRecords) -> bool {
         let record = &records.record;
-        record.reach != Reach::Shared
-            || record.standby.is_some_and(|standby| {
-                self.verdict(standby) == HostEvidence::Live
-                    && !standbys::standby_ended(record, &records.active, standby)
-                    && !unfinished(records, standby)
-            })
+        let named = record.standby.is_some_and(|standby| {
+            self.verdict(standby) == HostEvidence::Live
+                && !standbys::standby_ended(record, &records.active, standby)
+                && !unfinished(records, standby)
+        });
+        #[cfg(test)]
+        let named = named
+            && (!LISTED_STANDBY.get()
+                || (record.standby)
+                    .is_some_and(|standby| self.listed(records, standby) != Some(false)));
+        record.reach != Reach::Shared || named
     }
 
     /// SLOT-HOST: the host of the shard's census entry when the record names a live standby with a live attach of

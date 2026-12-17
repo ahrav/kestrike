@@ -761,9 +761,25 @@ pub(super) struct Budget {
     calls: u32,
     /// The calls the `Attach` and `Detach` steps leave to the `Replace` steps (CALL-ROTATION).
     kept: u32,
+    /// The survey's time plus `tick_us`.
+    #[cfg(test)]
+    ends_us: u64,
+}
+
+#[cfg(test)]
+thread_local! {
+    /// While true, a spend of a provider call returns false once [`ELAPSED`] reads `Budget::ends_us` or later.
+    pub(crate) static CALL_IN_TICK: Cell<bool> = const { Cell::new(false) };
+    /// The loop's elapsed time at a spend of a provider call.
+    pub(crate) static ELAPSED: Cell<Option<u64>> = const { Cell::new(None) };
 }
 
 impl Budget {
+    #[cfg(test)]
+    fn in_tick(&self) -> bool {
+        !CALL_IN_TICK.get() || ELAPSED.get().is_none_or(|now_us| now_us < self.ends_us)
+    }
+
     pub(super) fn spend_write(&mut self) -> bool {
         let left = self.writes > 0;
         self.writes -= u32::from(left);
@@ -771,6 +787,10 @@ impl Budget {
     }
 
     pub(super) fn spend_call(&mut self) -> bool {
+        #[cfg(test)]
+        if !self.in_tick() {
+            return false;
+        }
         let left = self.calls > 0;
         self.calls -= u32::from(left);
         left
@@ -779,6 +799,10 @@ impl Budget {
     /// Spends one call for the request of an `Attach` or `Detach` step, or none once only the kept calls are
     /// left.
     pub(super) fn spend_shared_call(&mut self) -> bool {
+        #[cfg(test)]
+        if !self.in_tick() {
+            return false;
+        }
         let left = self.calls > self.kept;
         self.calls -= u32::from(left);
         left
@@ -786,6 +810,10 @@ impl Budget {
 
     /// Spends one write and one call together, or neither when either budget is spent.
     pub(super) fn spend_write_and_call(&mut self) -> bool {
+        #[cfg(test)]
+        if !self.in_tick() {
+            return false;
+        }
         let left = self.writes > 0 && self.calls > 0;
         self.writes -= u32::from(left);
         self.calls -= u32::from(left);
@@ -874,6 +902,8 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
             writes: config.writes_per_tick,
             calls: config.calls_per_tick,
             kept: 0,
+            #[cfg(test)]
+            ends_us: surveyed_us.saturating_add(config.tick_us),
         };
         // `stopped` holds each shard's lowest plan index among executed steps that returned a stopping verdict,
         // excluding `Step::Replace`.
