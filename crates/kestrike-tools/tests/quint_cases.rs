@@ -90,6 +90,40 @@ fn pair(row: &Value) -> (&str, &str) {
     }
 }
 
+/// For a listed directed reach twin whose `trace` is its recipe's length plus one, `untraced` returns the
+/// JSON text the frozen listing digests: the same members with a null `trace`. Such a twin expects a
+/// violation of the invariant its `extra` defines as `not(turn == N and (outcome))` under a recipe of N
+/// actions.
+fn untraced(case: &Value) -> Option<String> {
+    let Value::Object(members) = case else {
+        return None;
+    };
+    let actions = match members.get("recipe") {
+        Some(Value::Array(actions)) if !actions.is_empty() => actions.len(),
+        _ => return None,
+    };
+    let stated = |member: &str| match members.get(member) {
+        Some(value @ Value::String(_)) => Some(text(value)),
+        _ => None,
+    };
+    let witness = format!(
+        "  val {} = not(turn == {actions} and (",
+        stated("invariant")?
+    );
+    let twin = stated("expected") == Some("violation")
+        && stated("extra")?
+            .lines()
+            .any(|line| line.starts_with(&witness));
+    if !twin || members.get("trace") != Some(&Value::Integer((actions + 1).into())) {
+        return None;
+    }
+    let mut frozen = members.clone();
+    frozen.insert("trace", Value::Null);
+    Some(json::text(&Value::Object(frozen)))
+}
+
+/// The frozen listing holds 176 directed reach twins with a null `trace`; each lists with its recipe's
+/// length plus one, and its text with a null `trace` has the frozen digest.
 #[test]
 fn the_listing_holds_the_frozen_listing_row_by_row() {
     let listing = cases(&tree(), &[]);
@@ -100,17 +134,57 @@ fn the_listing_holds_the_frozen_listing_row_by_row() {
         panic!("the listing is an array");
     };
     let recorded = rows("rows");
-    assert_eq!(recorded.len(), 2607);
+    assert_eq!(recorded.len(), 2721);
     assert_eq!(listed.len(), recorded.len());
+    let digest_of = |text: &str| format!("sha256:{}", hexdigest(text.as_bytes()));
+    let mut departed = 0;
     for (case, row) in listed.iter().zip(&recorded) {
         let (name, digest) = pair(row);
         let Value::Object(members) = case else {
             panic!("{name}: a listed case is an object");
         };
         assert_eq!(members.get("name").map(self::text), Some(name));
-        let actual = format!("sha256:{}", hexdigest(json::text(case).as_bytes()));
-        assert_eq!(actual, digest, "{name}");
+        if digest_of(&json::text(case)) == digest {
+            continue;
+        }
+        let frozen = untraced(case).map(|text| digest_of(&text));
+        assert_eq!(frozen.as_deref(), Some(digest), "{name}");
+        departed += 1;
     }
+    assert_eq!(departed, 176);
+}
+
+#[test]
+fn the_untraced_text_is_a_directed_reach_twin_s_alone_and_changes_its_trace_alone() {
+    let listed = |expected: &str, invariant: &str, extra: &str, trace: &str| {
+        json::parse_unique(&format!(
+            r#"{{"name": "gate-run-given-reached", "family": "gate", "expected": "{expected}", "invariant": {invariant}, "extra": "  val runWitness = not({extra}(lost))\n", "recipe": ["seal", "lose"], "trace": {trace}, "after": null}}"#
+        ))
+        .expect("the case parses")
+    };
+    let (property, turned) = (r#""runWitness""#, "turn == 2 and ");
+    assert_eq!(
+        untraced(&listed("violation", property, turned, "3")),
+        Some(json::text(&listed("violation", property, turned, "null")))
+    );
+    for (expected, invariant, extra, trace) in [
+        ("violation", property, turned, "null"),
+        ("violation", property, turned, "2"),
+        ("violation", property, turned, "4"),
+        ("ok", property, turned, "3"),
+        ("violation", "null", turned, "3"),
+        ("violation", r#""runSafety""#, turned, "3"),
+        ("violation", property, "", "3"),
+        ("violation", property, "turn == 3 and ", "3"),
+    ] {
+        let case = listed(expected, invariant, extra, trace);
+        assert_eq!(untraced(&case), None, "{case:?}");
+    }
+    let empty = json::parse_unique(
+        r#"{"name": "gate-run-given-reached", "expected": "violation", "invariant": "runWitness", "extra": "  val runWitness = not(turn == 0 and (lost))\n", "recipe": [], "trace": 1}"#,
+    )
+    .expect("the case parses");
+    assert_eq!(untraced(&empty), None);
 }
 
 #[test]
@@ -212,6 +286,20 @@ fn the_fields_and_the_named_cases_hold_the_frozen_listing_s_cases() {
         let actual = format!("sha256:{}", hexdigest(json::text(case).as_bytes()));
         assert_eq!(actual, digest, "{name}");
     }
+    let twin = "fill-run-replacement-reached";
+    let eight = Value::Integer(8usize.into());
+    let among = fields
+        .iter()
+        .find(|case| text(member(case, "name")) == twin);
+    assert_eq!(among.map(|case| member(case, "trace")), Some(&eight));
+    let alone = listed(&cases(&tree(), &["--case", twin]));
+    let [case] = alone.as_slice() else {
+        panic!("one named case lists alone: {alone:?}")
+    };
+    assert_eq!(member(case, "trace"), &eight);
+    let frozen = recorded.iter().map(pair).find(|(name, _)| *name == twin);
+    let digest = untraced(case).map(|text| format!("sha256:{}", hexdigest(text.as_bytes())));
+    assert_eq!(digest.as_deref(), frozen.map(|(_, digest)| digest));
 }
 
 /// The fields and a listing of named cases read the input texts of no case they leave out: in a

@@ -18,17 +18,97 @@ use crate::python::hexdigest;
 use crate::red_green::tree::blob_id;
 
 const DOCUMENT: &str = include_str!("sweep_recorded.json");
+const PROGRAM: &str = include_str!("watermark_check_recorded.json");
 const FROZEN_COMMIT: &str = "89124748728a9a149164b043544583082d89f2f3";
+const OVER_COMMIT: &str = "0bfaba22bc25f1423b80b7ae1a0d2228402707c0";
 const RUNNER_BLOB: &str = "8747df080ea10438b2836b802fe1524cc37038d0";
+/// `OVER_COMMIT` holds these blob IDs for the watermark model and check program.
+const OVER_WATERMARK: [(&str, &str); 2] = [
+    (
+        "quint/watermark.qnt",
+        "b8e4bff16e6953810bff6cfff55adac33cfc88aa",
+    ),
+    (
+        "quint/watermark_check.py",
+        "fd0a2dccd819a873031649655fdb0cd70d915ec1",
+    ),
+];
+/// `OVER_COMMIT` holds these blob IDs for the six other paths of the overlay.
+const OVER_OTHERS: [(&str, &str); 6] = [
+    (
+        "quint/join_check.py",
+        "77f91bf5fcce4a45f8a764fa25719ee92ad4e3d7",
+    ),
+    (
+        "quint/joins.qnt",
+        "6e0766427d208b306860e9341c89b018fa850242",
+    ),
+    (
+        "quint/preserve.qnt",
+        "dfab7f6a97d35f712bcc14be6aa22c36dac5e54d",
+    ),
+    (
+        "quint/preserve_check.py",
+        "5a68f5d4ecce2706de7169b62ccec3b2192ac13b",
+    ),
+    (
+        "quint/suffix.qnt",
+        "54790127e25dac81b54c3fdfbb7812527b3c68bd",
+    ),
+    (
+        "quint/suffix_check.py",
+        "470c4c1ec6b82bcc86154e779538364ed708b53b",
+    ),
+];
 static BLOBS: LazyLock<BTreeMap<String, String>> = LazyLock::new(|| {
     recorded_tests::blobs(DOCUMENT)
         .unwrap()
         .into_iter()
         .collect()
 });
+static OVER: LazyLock<BTreeMap<String, String>> = LazyLock::new(|| {
+    let doc = json::parse_unique(DOCUMENT).unwrap();
+    let over = object(get(get(&doc, "recorded"), "over"));
+    assert_eq!(text(over.get("commit").unwrap()), OVER_COMMIT);
+    let paths: Vec<_> = array(over.get("paths").unwrap()).iter().map(text).collect();
+    let blobs: BTreeMap<_, _> = object(over.get("blobs").unwrap())
+        .iter()
+        .map(|(path, id)| (path.to_str().unwrap().to_owned(), text(id).to_owned()))
+        .collect();
+    assert!(blobs.keys().map(String::as_str).eq(paths.iter().copied()));
+    assert!(blobs.iter().all(|(path, id)| BLOBS[path] != *id));
+    blobs
+});
 
+/// For a path in `recorded.over.changed`, the sweep recording holds the blob ID of that path's changed text.
+/// For the other paths in `recorded.over.paths` it holds the blob ID from `OVER_COMMIT`, and for every other
+/// path the blob ID from `FROZEN_COMMIT`.
 pub(super) fn frozen_blob(path: &str) -> &'static str {
-    &BLOBS[path]
+    OVER.get(path).unwrap_or_else(|| &BLOBS[path])
+}
+
+#[test]
+fn the_program_document_holds_the_text_of_the_blob_the_recordings_name() {
+    let doc = json::parse_unique(PROGRAM).unwrap();
+    let (path, second) = OVER_WATERMARK[1];
+    let head = get(&doc, "recorded");
+    assert_eq!(text(get(head, "path")), path);
+    let over = get(head, "over");
+    assert_eq!(text(get(over, "commit")), OVER_COMMIT);
+    assert_eq!(text(get(over, "blob")), second);
+    let lines = array(get(&doc, "lines"));
+    assert!(!lines.is_empty());
+    let mut program = String::new();
+    for line in lines {
+        let line = text(line);
+        assert!(!line.contains(['\n', '\r']), "{line:?}");
+        program.push_str(line);
+        program.push('\n');
+    }
+    let id = blob_id::<sha1::Sha1>(program.as_bytes());
+    assert_eq!(id, text(get(head, "blob")));
+    assert_eq!(id, frozen_blob(path));
+    assert_ne!(id, second);
 }
 
 pub(super) fn source_blob(top: &Path, path: &str) -> Result<String, String> {
@@ -213,6 +293,25 @@ fn the_recording_binds_every_frozen_script() {
     assert_eq!(text(get(head, "blob")), RUNNER_BLOB);
     assert_eq!(text(get(head, "python")), "3.9.25");
     assert_eq!(frozen_blob("quint/check.py"), RUNNER_BLOB);
+    assert_eq!(OVER.len(), 8);
+    let over = get(head, "over");
+    let changed: Vec<_> = array(get(over, "changed")).iter().map(text).collect();
+    assert!(changed.iter().all(|path| OVER.contains_key(*path)));
+    assert!(changed.windows(2).all(|pair| pair[0] < pair[1]));
+    assert!(OVER.values().all(|id| {
+        id.len() == 40 && id.bytes().all(|c| matches!(c, b'0'..=b'9' | b'a'..=b'f'))
+    }));
+    let second: Vec<_> = OVER_WATERMARK.into_iter().chain(OVER_OTHERS).collect();
+    let mut named: Vec<_> = second.iter().map(|(path, _)| *path).collect();
+    named.sort_unstable();
+    assert!(named.iter().copied().eq(OVER.keys().map(String::as_str)));
+    for (path, second) in second {
+        assert_eq!(
+            frozen_blob(path) != second,
+            changed.contains(&path),
+            "{path}"
+        );
+    }
     let native = RUN_TABLE
         .iter()
         .copied()
@@ -253,7 +352,7 @@ fn identity(row: &Value) -> (&str, &str) {
 #[test]
 fn the_supplement_follows_the_frozen_order_and_replays_each_native_case() {
     let rows = recorded_tests::rows(DOCUMENT, "cases").unwrap();
-    assert_eq!(rows.len(), 1486);
+    assert_eq!(rows.len(), 1523);
     let ids: BTreeSet<_> = rows.iter().map(identity).collect();
     assert_eq!(ids.len(), rows.len());
     let names = names_tests::rows("names");
@@ -292,12 +391,15 @@ fn the_supplement_follows_the_frozen_order_and_replays_each_native_case() {
         active(f.family.as_str()) && ids.contains(&(f.family.as_str(), f.name.as_str()))
     });
     assert_eq!(expected.clone().count(), actual.clone().count());
+    let mut departed = 0;
     for (row, case) in expected.zip(actual) {
         let name = &case.fields().name;
         let declaration = get(row, "fields");
         assert_eq!(object(declaration).len(), 16, "{name}");
         let expected = fields(declaration);
-        assert_eq!(case.fields(), &expected, "{name}");
+        if recorded_tests::departs(case.fields(), &expected).unwrap() {
+            departed += 1;
+        }
         assert_eq!(
             case.fields().settings.entries(),
             expected.settings.entries(),
@@ -327,6 +429,7 @@ fn the_supplement_follows_the_frozen_order_and_replays_each_native_case() {
             .collect();
         assert_eq!(inputs, pairs(get(row, "texts")), "{name}");
     }
+    assert_eq!(departed, 54);
 }
 
 #[test]
