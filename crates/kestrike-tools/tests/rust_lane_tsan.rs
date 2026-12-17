@@ -507,7 +507,7 @@ fn tsan_lane<'a>(lane: &'a Lane, options: &Tsan) -> Ran<'a> {
     new_file(&run_dir.join("list.txt"), listing.as_bytes());
     let run = run.replace("@EXE@", utf8(&exe));
     let command = format!(
-        "${{1}} `${{2}} 'storage::' 'index::' 'net::client::route' 'native::hosted' --skip '{TSAN_CONTROL}'`\n"
+        "${{1}} `${{2}} 'storage::' 'index::' 'net::client::route' 'native::hosted::' --skip '{TSAN_CONTROL}'`\n"
     );
     let colored = STATUS.replace_all(&run, "\x1b[1m\x1b[92m${1}\x1b[0m${2}");
     let forms = [
@@ -597,7 +597,7 @@ fn the_tsan_step_runs_the_selection_then_requires_the_control_to_race() {
     let listed = format!("{build} --list | RUSTFLAGS=-Zsanitizer=thread -C target-feature=+lse |");
     assert!(calls.contains(&listed), "{calls}");
     let selected = format!(
-        "{build} storage:: index:: net::client::route native::hosted --skip {TSAN_CONTROL} |"
+        "{build} storage:: index:: net::client::route native::hosted:: --skip {TSAN_CONTROL} |"
     );
     assert!(calls.contains(&selected), "{calls}");
     let run_reports = utf8(&evidence.join("tsan-run/report")).to_owned();
@@ -678,7 +678,7 @@ fn the_tsan_step_runs_the_selection_then_requires_the_control_to_race() {
         "storage::",
         "index::",
         "net::client::route",
-        "native::hosted",
+        "native::hosted::",
         "--skip",
         TSAN_CONTROL,
     ]));
@@ -717,7 +717,7 @@ fn the_tsan_step_runs_the_selection_then_requires_the_control_to_race() {
         ("storage::", 4, 2),
         ("index::", 1, 1),
         ("net::client::route", 1, 1),
-        ("native::hosted", 1, 1),
+        ("native::hosted::", 1, 1),
     ];
     for (filter, listed, _) in filters {
         let line = format!("- ThreadSanitizer filter {filter} lists {listed} tests by prefix\n");
