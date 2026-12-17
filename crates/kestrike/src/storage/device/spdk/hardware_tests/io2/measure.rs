@@ -104,7 +104,7 @@ from the arm none's judge, in seconds as that judge wrote them, or null where th
 name: a run with a targets file states null for both, since the
 arm none's copy of that file holds no row of either measure. A figure is stated only where its number restates
 the judge's digits: one that a double would round, of sixteen digits or more, is stated as null, and a figure
-with a point is stated only below 2^33 seconds. A value stated
+with a point is stated only below 2^33 seconds and with at most six places behind its point. A value stated
 is the judge's own: where the
 restart holds no recovered hit inside its span, the judge's line reads the restart span's seconds, so a value
 of first_recovered_hit does not by itself show a recovered hit.
