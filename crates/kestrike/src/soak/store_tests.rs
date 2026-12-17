@@ -2384,7 +2384,9 @@ fn a_reset_empties_the_volume_s_records_keeps_the_host_s_identity_and_seeds_noth
 }
 
 /// A reset removes records alone: a directory among the store directory's entries refuses it, and every
-/// record, the watermark and the local records stand as they stood.
+/// record, the watermark and the local records stand as they stood. So does a link under a local record's
+/// name in the state directory, which an operator placed there: the reset removes no record of the store,
+/// and the link and the file it names stand as they were.
 #[test]
 fn a_reset_refuses_an_entry_of_the_store_directory_that_is_no_regular_file_and_removes_nothing() {
     let state = state("reset-kind");
@@ -2402,6 +2404,19 @@ fn a_reset_refuses_an_entry_of_the_store_directory_that_is_no_regular_file_and_r
     assert_eq!(records(), before, "no record's bytes changed");
     assert_eq!(fs::read(state.join("authority")).unwrap(), b"record");
     fs::remove_dir(store.join("below")).unwrap();
+    let (link, target) = (state.join("authority-refused-0a1b"), state.join("kept"));
+    fs::write(&target, b"an operator's file").unwrap();
+    std::os::unix::fs::symlink(&target, &link).unwrap();
+    let refused = emptied(&mut lock).unwrap_err();
+    let words = "the entry \"authority-refused-0a1b\" of the state directory is no regular file";
+    assert!(refused.contains(words), "{refused}");
+    assert_eq!(names(&store), ["page-1-0", "shard-1", "watermark"]);
+    assert_eq!(records(), before, "no record's bytes changed");
+    assert_eq!(fs::read(state.join("authority")).unwrap(), b"record");
+    assert_eq!(fs::read_link(&link).unwrap(), target, "the link stands");
+    assert_eq!(fs::read(&target).unwrap(), b"an operator's file");
+    fs::remove_file(&link).unwrap();
+    fs::remove_file(&target).unwrap();
     fs::remove_file(state.join("authority")).unwrap();
     drop(lock);
     remove(&state);

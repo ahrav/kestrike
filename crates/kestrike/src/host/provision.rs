@@ -13,8 +13,14 @@
 //!   reset removes, and one that reaches either file through a directory another user can write
 //!   or through a path at or below a `proc` file system, where a link names a process's own view: the two
 //!   paths then name one file each for the writer and for every start, and a reset removes neither. It reads
-//!   each entry the resolution of the three paths runs through and refuses a link under a name the commands
-//!   remove ([`removed_link`]), so `init` and `reset` unlink no link their own paths need.
+//!   each entry the resolution of the three paths runs through, a link's target among them, and refuses one
+//!   that stands in the state directory under a name the commands remove or in the store directory
+//!   ([`removed_entry`]), so neither command removes an entry its own paths run through.
+//! - REMOVES-RECORDS-ALONE: ahead of its first write [`Provision::written`] looks at the staging name of
+//!   each file it is about to write, which the record write removes first, with no link followed, and ends
+//!   short where an entry that is no regular file stands there: a link or a directory under a staging name
+//!   is no staging file of the writer's, and it stands as it was. A reset holds the local records it
+//!   removes to the same rule ahead of its first removal.
 //! - ONLY-WHEN-ABSENT: [`Provision::written`] writes a file only where its name links nothing, the two files of
 //!   the state directory under the owner lock, and replaces no file, so a second run changes no byte. It
 //!   creates no directory. The lock it writes under is the lock of the state directory whose places were
@@ -64,8 +70,8 @@ use super::config::{Config, user};
 use super::keys::{KeysError, PrincipalKeys};
 use crate::bind::{
     ASSIGNMENT_NAME, AUTHORITY_NAME, HOST_KEY_NAME, Host, LOCK_NAME, MAPPINGS_NAME, Mappings,
-    MappingsError, OwnerLock, REFUSAL_PREFIX, UNCONFIRMED_PREFIX, check_record_name,
-    private_canonical_outside_proc,
+    MappingsError, OwnerLock, REFUSAL_PREFIX, STAGING_SUFFIX, UNCONFIRMED_PREFIX,
+    check_record_name, private_canonical_outside_proc,
 };
 use crate::entropy::EntropyError;
 use crate::failover::admission::AdmissionError;
@@ -124,9 +130,10 @@ enum Unplaced {
     /// A directory above the file fails the walk: the first path that another user can write or retarget, that
     /// cannot be read, or that stands at or below a `proc` file system.
     Above(Place, PathBuf),
-    /// The path runs through a link under a name that `init` or `reset` removes: a staging name of the record
-    /// writer, or an entry the owner uses in the state directory.
-    Link(Place, PathBuf),
+    /// The path runs through an entry that `init` or `reset` removes, a link or not: an entry of the state
+    /// directory under a name the owner uses there or under a staging name, or an entry of the store
+    /// directory.
+    Through(Place, PathBuf),
     /// The file stands in the state directory under a name the owner uses there.
     Entry(Place),
     /// The file stands in the state directory under a name that is not plain ASCII or that ends in a period
@@ -153,10 +160,10 @@ impl fmt::Display for Unplaced {
             Self::Above(place, path) => {
                 write!(f, "the path of {place} is refused at {}", path.display())
             }
-            Self::Link(place, link) => write!(
+            Self::Through(place, entry) => write!(
                 f,
-                "the path of {place} runs through the link {}, whose name a record write or a reset removes",
-                link.display()
+                "the path of {place} runs through {}, an entry that a record write or a reset removes",
+                entry.display()
             ),
             Self::Entry(place) => {
                 write!(
@@ -210,17 +217,30 @@ fn identity(path: &Path) -> io::Result<Identity> {
     std::fs::metadata(path).map(|meta| (meta.dev(), meta.ino()))
 }
 
-/// The first link the resolution of `path` reads under a name that `init` or `reset` removes: a staging name
-/// of the record writer in any directory, since a record write unlinks the staging name beside the file it
-/// writes, or an entry the owner uses in the state directory `state`, the local records a reset unlinks
-/// among them. A path that runs through such a link is one the commands would break themselves. The walk
-/// reads each entry in its own directory and follows a link by its own text, so a link inside a link's
-/// target is read as well; it ends at the first name that links nothing, which is the file to write.
+/// Whether `name` is one a file of the state directory may not stand under: a name that is not plain ASCII or
+/// ends in a period or a space, which a directory that folds names could read as an entry of the owner's, an
+/// entry of the owner's ([`entry`]), or a staging name of the record writer.
+fn reserved(name: &OsStr) -> bool {
+    let spelled = name.as_bytes();
+    let plain = spelled.is_ascii() && !spelled.ends_with(b".") && !spelled.ends_with(b" ");
+    !plain || entry(name) || check_record_name(name).is_err()
+}
+
+/// The first entry the resolution of `path` reads that `init` or `reset` removes, a link or not: an entry of
+/// the state directory `state` under a reserved name ([`reserved`]), the local records a reset unlinks and
+/// the staging names a record write unlinks among them, or an entry of the store directory `store`, whose
+/// every regular file a reset removes. A path that runs through such an entry is one the commands would
+/// break themselves. The walk reads each entry in its own directory with no link followed and follows a
+/// link by its own text, so the entries of a link's target are read as well, the file a last link names
+/// among them; it ends at the first name that links nothing, which is the file to write.
 ///
 /// # Errors
 ///
 /// The error of a look, of a link's read or of a directory's identity, and `InvalidInput` behind forty links.
-fn removed_link(path: &Path, state: Identity) -> io::Result<Option<PathBuf>> {
+fn removed_entry(
+    path: &Path,
+    (state, store): (Identity, Option<Identity>),
+) -> io::Result<Option<PathBuf>> {
     let parts = |path: &Path| -> Vec<OsString> {
         let parts = path.components().rev();
         parts.map(|part| part.as_os_str().to_owned()).collect()
@@ -237,12 +257,16 @@ fn removed_link(path: &Path, state: Identity) -> io::Result<Option<PathBuf>> {
             Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
             Err(error) => return Err(error),
         };
+        // The root stands in no directory.
+        if !at.as_os_str().is_empty() {
+            let within = identity(&at)?;
+            if (within == state && reserved(&part)) || Some(within) == store {
+                return Ok(Some(next));
+            }
+        }
         if !looked.file_type().is_symlink() {
             at = next;
             continue;
-        }
-        if check_record_name(&part).is_err() || (identity(&at)? == state && entry(&part)) {
-            return Ok(Some(next));
         }
         links += 1;
         if links > 40 {
@@ -277,11 +301,6 @@ fn placed(
     if check_record_name(name).is_err() {
         return Err(Unplaced::Staging(place));
     }
-    match removed_link(path, state) {
-        Ok(None) => {}
-        Ok(Some(link)) => return Err(Unplaced::Link(place, link)),
-        Err(_) => return Err(Unplaced::Above(place, path.to_path_buf())),
-    }
     let above = private_canonical_outside_proc(above, user, procs)
         .map_err(|refused| Unplaced::Above(place, refused))?;
     let read = |dir: &Path| identity(dir).map_err(|_| Unplaced::Above(place, dir.to_path_buf()));
@@ -302,7 +321,13 @@ fn placed(
             }
         }
     }
-    Ok(())
+    // The path as it is written is held above. Its resolution is read last, so a path that names such a
+    // place itself keeps the refusal that says which.
+    match removed_entry(path, (state, store)) {
+        Ok(None) => Ok(()),
+        Ok(Some(entry)) => Err(Unplaced::Through(place, entry)),
+        Err(_) => Err(Unplaced::Above(place, path.to_path_buf())),
+    }
 }
 
 /// One of the three files the provision writes.
@@ -344,6 +369,9 @@ enum Unprovisioned {
     Boot,
     /// The look at this file's name failed otherwise than by finding nothing.
     Look(File),
+    /// REMOVES-RECORDS-ALONE: the staging name of this file, which its write removes first, links an entry
+    /// that is no regular file.
+    Staged(File),
     /// An assignment stands and no host key does: a new key would leave the assignment unverifiable.
     Orphaned,
     /// KEPT-LOADS: the key source refuses the principal key file that stands, so no start loads it.
@@ -378,6 +406,10 @@ impl fmt::Display for Unprovisioned {
             Self::Instance => f.write_str("the mappings are of another instance than this host"),
             Self::Boot => f.write_str("the mappings are of another boot than this one"),
             Self::Look(file) => write!(f, "the name of {file} cannot be read"),
+            Self::Staged(file) => write!(
+                f,
+                "the staging name of {file} links an entry that is no regular file, which a record write would remove; it stands as it was and nothing is written"
+            ),
             Self::Orphaned => f.write_str(
                 "an assignment stands with no host key, and a new key would not verify it",
             ),
@@ -488,9 +520,9 @@ impl Provision {
     /// # Errors
     ///
     /// In order: `Host`; `State`, for a state directory that fails the walk, for one whose identity, or
-    /// whose store directory's, cannot be read, and for one whose path runs through a link the commands
+    /// whose store directory's, cannot be read, and for one whose path runs through an entry the commands
     /// remove; for the configuration and then for the key file, `Path`,
-    /// `Staging`, `Link`, `Above`, `Spelling`, `Entry` and `Store`; then `Keys`.
+    /// `Staging`, `Above`, `Spelling`, `Entry`, `Store` and `Through`; then `Keys`.
     fn admitted(path: &Path, config: &Config, host: &Host) -> Result<Self, Unplaced> {
         let user = user().map_err(|_| Unplaced::Host)?;
         let procs = host.proc_mounts().map_err(|_| Unplaced::Host)?;
@@ -505,9 +537,9 @@ impl Provision {
             Err(error) if error.kind() == io::ErrorKind::NotFound => None,
             Err(_) => return Err(Unplaced::State(named)),
         };
-        match removed_link(&config.state, state) {
+        match removed_entry(&config.state, (state, store)) {
             Ok(None) => {}
-            Ok(Some(link)) => return Err(Unplaced::State(link)),
+            Ok(Some(entry)) => return Err(Unplaced::State(entry)),
             Err(_) => return Err(Unplaced::State(config.state.clone())),
         }
         placed(Place::Configuration, path, (state, store), user, &procs)?;
@@ -566,7 +598,8 @@ impl Provision {
     ///
     /// Ahead of the first write, in order: `Lock`; `Directory`; `Mappings`; `Instance` and `Boot`, for
     /// mappings of another instance or boot than `signs` names; `Look` for the key
-    /// file, the host key and the assignment; `Orphaned`; `KeptKeys` for a key file that stands and
+    /// file, the host key and the assignment; `Orphaned`; `Staged` for a file to write whose staging name
+    /// links an entry that is no regular file (REMOVES-RECORDS-ALONE); `KeptKeys` for a key file that stands and
     /// `KeptAssignment` for an assignment that stands (KEPT-LOADS); `Entropy` for a host key to draw, or
     /// `HostKey` for one to read; `Assignment`. Then, for each file in the order written, `Unwritten`,
     /// `Unconfirmed` or `Unread`.
@@ -602,6 +635,32 @@ impl Provision {
             [absent(FILES[0])?, absent(FILES[1])?, absent(FILES[2])?];
         if host_key_absent && !unassigned {
             return Err(Unprovisioned::Orphaned);
+        }
+        // A record write removes the entry under its file's staging name first. The look is the write's own:
+        // the key file's by its path, the two files of the state directory through the held descriptor.
+        let staged = |file: File, name: &OsStr| -> Result<(), Unprovisioned> {
+            let mut staging = name.to_owned();
+            staging.push(STAGING_SUFFIX);
+            let looked = match file {
+                File::Keys => std::fs::symlink_metadata(self.keys.with_file_name(&staging)),
+                File::HostKey | File::Assignment => directory.link_metadata(&staging),
+            };
+            match looked {
+                Ok(entry) if entry.file_type().is_file() => Ok(()),
+                Ok(_) => Err(Unprovisioned::Staged(file)),
+                Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
+                Err(_) => Err(Unprovisioned::Look(file)),
+            }
+        };
+        let writes = [
+            (keys_absent, File::Keys, self.keys.file_name()),
+            (host_key_absent, File::HostKey, Some(host_key)),
+            (unassigned, File::Assignment, Some(assignment)),
+        ];
+        for (absent, file, name) in writes {
+            if absent {
+                staged(file, name.ok_or(Unprovisioned::Look(file))?)?;
+            }
         }
         if !keys_absent {
             let loaded = PrincipalKeys::load(&self.keys, &self.principals, &self.put);

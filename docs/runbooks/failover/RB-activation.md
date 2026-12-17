@@ -64,7 +64,14 @@ state directory, a name the owner uses there (the lock's file, the host key, the
 record, the mappings, the store directory or a retained record; another name in that directory is admitted),
 names a staging name anywhere, stands at or below the store directory, whose files `reset`
 removes, or reaches its file through a process's own view; `reset` refuses the same places ahead of the owner
-lock. Where a write or a sync fails and the file's name links a file, `init` stops and reports the file as
+lock. Both refuse a path that runs through an entry of the state directory under such a name or under a
+staging name, the entries of a link's target among them, or through the store directory. Neither removes an
+entry that is no regular file: `init` ends with status 1 over a link or a directory under the staging name of
+a file it is about to write, and `reset` over one under a local record's name, each with nothing removed.
+`init` signs the assignment for the zone the host's metadata reports, read ahead of the owner lock; where
+that zone cannot be read it ends with status 1 and writes nothing, and an assignment that stands for another
+zone is refused as one no start accepts. Where a write or a sync fails and the file's name links a file,
+`init` stops and reports the file as
 standing with its publication unconfirmed; where the name cannot be read behind the failure it says so; it
 reports no earlier state as kept, and the next `init` syncs the directory of each file it keeps. That later
 sync covers a sync an earlier run did not reach; it proves no publication whose own sync failed, and such a

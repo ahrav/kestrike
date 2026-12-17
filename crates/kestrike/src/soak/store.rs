@@ -973,13 +973,17 @@ fn reset_order(names: &mut [String]) {
 /// the assignment, the mappings and every other entry, and it seeds nothing: the store directory stands empty
 /// behind it, created where it was absent as every open of the store creates it. The store directory is
 /// synced behind the first removal, ahead of the last and behind it, so the order holds on the medium.
+/// It removes records alone: ahead of the first removal each entry of the store directory and each local
+/// record is read in its own directory with no link followed, and one that is no regular file, a link an
+/// operator placed under a record's name among them, ends the reset with every entry as it stood.
 /// Returns the count of entries removed.
 ///
 /// # Errors
 ///
 /// As text for the caller's operator, each with what stands behind it: the failures of [`store_dir`]; with
 /// nothing removed, the listing's error and an entry of the store directory that cannot be read or is no
-/// regular file; then the first error of a removal or of a directory's sync, with the entries behind it in
+/// regular file, and then the same of the state directory's listing and of its local records; then the
+/// first error of a removal or of a directory's sync, with the entries behind it in
 /// place, which a further reset removes; and an authority record that still resolves behind its removal, as a
 /// directory that folds names in another way than ASCII case could leave it.
 #[cfg(any(test, kestrike_lab))]
@@ -1000,6 +1004,29 @@ pub(crate) fn emptied(lock: &mut OwnerLock) -> Result<usize, String> {
         if !entry.file_type().is_file() {
             return Err(format!(
                 "soak store: the entry {name:?} of the store directory is no regular file, and a reset removes records alone"
+            ));
+        }
+    }
+    // The local records are read ahead of the first removal, each through the held directory with no link
+    // followed. The authority record goes ahead of what was retained for it, so no cut leaves an authority
+    // record without its refusal or its hold.
+    let state = lock.directory();
+    let mut local = state.names().map_err(|error| {
+        format!(
+            "local records: the state directory cannot be listed, and nothing is removed: {error}"
+        )
+    })?;
+    local.retain(|name| local_record(name));
+    local.sort_by_key(|name| !authority(name.as_bytes()));
+    for name in &local {
+        let entry = state.link_metadata(name).map_err(|error| {
+            format!(
+                "local records: the entry {name:?} cannot be read, and nothing is removed: {error}"
+            )
+        })?;
+        if !entry.file_type().is_file() {
+            return Err(format!(
+                "local records: the entry {name:?} of the state directory is no regular file, and a reset removes records alone; nothing is removed"
             ));
         }
     }
@@ -1030,14 +1057,7 @@ pub(crate) fn emptied(lock: &mut OwnerLock) -> Result<usize, String> {
         }
     }
     let mut removed = ahead.len();
-    // The local records go while the store's guard stands, the authority record ahead of what was retained
-    // for it, so no cut leaves an authority record without its refusal or its hold.
-    let state = lock.directory();
-    let mut local = state.names().map_err(|error| {
-        format!("local records: the state directory cannot be listed, and the store's last entry stands: {error}")
-    })?;
-    local.retain(|name| local_record(name));
-    local.sort_by_key(|name| !authority(name.as_bytes()));
+    // The local records go while the store's guard stands.
     for name in &local {
         Mappings::remove_in(state, name).map_err(|error| {
             format!(

@@ -21,6 +21,7 @@ use kestrike::bind::{
     DeviceKind, Host, Mappings, MappingsError, Metadata, NvmeBinding, OwnerLock, WcManifest,
     WcModule,
 };
+use kestrike::failover::admission::{AdmissionError, admit};
 use kestrike::failover::assignment::{self, AssignmentError, AuthenticatedAssignment};
 use kestrike::failover::attachments::{ControlPlane, InstanceId, Unlisted};
 use kestrike::failover::bounds::Bounds;
@@ -642,7 +643,8 @@ fn init_writes_files_the_loaders_accept_and_a_second_init_changes_no_byte() {
 /// `init` signs the assignment for the zone the host's metadata reports and publishes nothing where that zone
 /// cannot be read. A reader that fails, and one whose body is no zone's name, each end `init` with status 1
 /// ahead of the owner lock with no byte of either directory changed. A reader that names another zone than
-/// the other cases' gives an assignment of that zone. An assignment that stands for another zone than the
+/// the other cases' gives an assignment of that zone, which admission takes for a shared volume on that zone
+/// and refuses on another. An assignment that stands for another zone than the
 /// reader names is refused, since a start's admission refuses it, and is kept as it stands.
 #[test]
 fn init_signs_for_the_zone_the_metadata_reports_and_publishes_nothing_where_it_cannot_be_read() {
@@ -675,6 +677,13 @@ fn init_signs_for_the_zone_the_metadata_reports_and_publishes_nothing_where_it_c
     let verified = lock.verified_assignment().expect("the assignment verifies");
     drop(lock);
     assert_eq!(&*verified.fields().az, "lab-1b");
+    // Admission over the files `init` wrote under the zone its seam gave: a shared volume is admitted on
+    // that zone and refused on another.
+    let shared = ("vol-0123456789abcdef0", Reach::Shared);
+    let zone = |az: &'static str| move || Ok(az.to_owned());
+    assert!(admit(&verified, INSTANCE, zone("lab-1b"), shared).is_ok());
+    let elsewhere = admit(&verified, INSTANCE, zone(ZONE), shared);
+    assert_eq!(elsewhere.err(), Some(AdmissionError::Az));
     let before = snapshot([&files, &state]);
     let (status, out, err) = invoked_on(&words, host, &Reader(Some(ZONE)));
     assert_eq!((status, out.as_str()), (Some(FAILED), ""));
@@ -682,6 +691,59 @@ fn init_signs_for_the_zone_the_metadata_reports_and_publishes_nothing_where_it_c
         "the assignment that stands is one no start of this host accepts (Az); it is kept";
     assert!(err.contains(refused), "{err}");
     assert_eq!(snapshot([&files, &state]), before, "the assignment stands");
+    for dir in [files, state] {
+        std::fs::remove_dir_all(dir).expect("the directory's removal");
+    }
+}
+
+/// `init` under a link at a staging name and `reset` under a link at a local record's name each end with
+/// status 1 and remove nothing: a record write removes the entry under its file's staging name, and a reset
+/// removes the local records, and neither removes an entry that is no regular file. The link an operator
+/// placed, the file it names and every other entry of both directories stand as they were.
+#[test]
+fn init_and_reset_refuse_a_link_under_a_name_they_remove_and_leave_it_as_it_was() {
+    let (files, state, config) = lab_host("removed", None);
+    let config = config.to_str().expect("a path of text");
+    let target = files.join("kept");
+    std::fs::write(&target, b"an operator's file").expect("the operator's file");
+    let placed = |link: &Path| std::os::unix::fs::symlink(&target, link).expect("a link");
+    let stands = |link: &Path| {
+        assert_eq!(std::fs::read_link(link).expect("the link"), target);
+        assert_eq!(
+            std::fs::read(&target).expect("the file"),
+            b"an operator's file"
+        );
+    };
+    let staged = state.join("host.key.tmp");
+    placed(&staged);
+    // The lock's file stands from here on, as behind any command that took the lock.
+    drop(OwnerLock::acquire(&state).expect("the owner lock"));
+    let before = snapshot([&files, &state]);
+    let (status, out, err) = invoked(&["init", "--config", config], Some(INSTANCE));
+    assert_eq!((status, out.as_str()), (Some(FAILED), ""), "{err}");
+    let refused = "init: the staging name of the host key links an entry that is no regular file";
+    assert!(
+        err.contains(refused) && err.ends_with("none of the three files stands\n"),
+        "{err}"
+    );
+    assert_eq!(snapshot([&files, &state]), before, "nothing is written");
+    stands(&staged);
+    std::fs::remove_file(&staged).expect("the link's removal");
+    let (status, ..) = invoked(&["init", "--config", config], Some(INSTANCE));
+    assert_eq!(status, Some(DONE));
+    // A first reset makes the store directory, as every open of the store does.
+    let (status, ..) = invoked(&["reset", "--config", config], Some(INSTANCE));
+    assert_eq!(status, Some(DONE));
+    std::fs::write(state.join("authority"), b"a local record").expect("the local record");
+    let record = state.join("authority-refused-0a1b");
+    placed(&record);
+    let before = snapshot([&files, &state]);
+    let (status, out, err) = invoked(&["reset", "--config", config], Some(INSTANCE));
+    assert_eq!((status, out.as_str()), (Some(FAILED), ""), "{err}");
+    let refused = "the entry \"authority-refused-0a1b\" of the state directory is no regular file";
+    assert!(err.contains(refused), "{err}");
+    assert_eq!(snapshot([&files, &state]), before, "nothing is removed");
+    stands(&record);
     for dir in [files, state] {
         std::fs::remove_dir_all(dir).expect("the directory's removal");
     }
@@ -724,7 +786,7 @@ fn a_bad_configuration_or_command_line_exits_2_ahead_of_the_owner_lock() {
             "an entry of the owner's state directory",
         ),
         ("stored", Some(stored), "at or below the store directory"),
-        ("linked", Some(linked), "runs through the link"),
+        ("linked", Some(linked), "runs through"),
     ];
     for (row, keys, refusal) in rows {
         let (files, state, config) = lab_host(row, keys);

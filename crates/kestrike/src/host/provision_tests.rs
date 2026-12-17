@@ -257,6 +257,37 @@ fn a_key_file_that_stands_is_kept_where_the_key_source_loads_it_and_ends_the_pro
     );
 }
 
+/// REMOVES-RECORDS-ALONE: a link under the staging name of a file the provision is about to write ends it
+/// ahead of its first write, for each of the three files: the link stands, and no file is written. A regular
+/// file under a staging name is a staging file of the writer's, which the write removes.
+#[test]
+fn a_link_under_the_staging_name_of_a_file_to_write_ends_the_provision_with_nothing_written() {
+    let rig = Rig::new();
+    let (provision, config) = rig.provision();
+    let lock = rig.lock();
+    let target = rig.files.path("kept");
+    fs::write(&target, b"an operator's file").unwrap();
+    let staged = [
+        (File::Keys, config.keys.with_file_name("principals.1.tmp")),
+        (File::HostKey, rig.state.path("host.key.tmp")),
+        (File::Assignment, rig.state.path("assignment.tmp")),
+    ];
+    for (file, link) in &staged {
+        symlink(&target, link).unwrap();
+        let before = rig.entries();
+        let ended = provision.written(&lock, HOST, draws());
+        assert_eq!(ended, Err(Unprovisioned::Staged(*file)));
+        assert_eq!(rig.entries(), before, "nothing is written");
+        assert_eq!(fs::read_link(link).unwrap(), target, "the link stands");
+        fs::remove_file(link).unwrap();
+    }
+    let left = &staged[1].1;
+    fs::write(left, b"a staging file a write left").unwrap();
+    assert_eq!(provision.written(&lock, HOST, draws()), Ok([true; 3]));
+    assert!(!left.exists(), "the write removed its staging file");
+    assert_eq!(fs::read(&target).unwrap(), b"an operator's file");
+}
+
 /// KEPT-LOADS: an assignment that stands and does not verify under the host key that stands ends the
 /// provision ahead of its first write, with the three files as they stood, the key file's directory unsynced
 /// and no byte changed. So does an assignment that verifies and names another volume than the mappings', and
@@ -365,14 +396,17 @@ fn a_provision_under_another_directory_s_lock_writes_nothing() {
 
 /// ONE-WRITER: each file is staged under its name with the staging suffix, a regular file closed to group and
 /// others and empty ahead of its first byte, the key file first, then the host key, then the assignment. A
-/// stale staging entry that links another file is unlinked and never written through.
+/// stale staging file that a cut write left, open to others and with bytes, is unlinked and never written
+/// through: the staging file is a new one.
 #[test]
 fn each_file_is_staged_closed_and_empty_ahead_of_its_first_byte_the_key_file_first() {
     let rig = Rig::new();
     let (provision, _) = rig.provision();
     let lock = rig.lock();
-    let kept = rig.files.file("kept", b"another file", 0o600);
-    symlink(&kept, rig.files.path("principals.1.tmp")).unwrap();
+    drop(
+        rig.files
+            .file("principals.1.tmp", b"a cut write's bytes", 0o644),
+    );
     let staged = Rc::new(RefCell::new(Vec::new()));
     let dirs = [rig.files.path(""), rig.state.path("")];
     let seen = Rc::clone(&staged);
@@ -394,7 +428,6 @@ fn each_file_is_staged_closed_and_empty_ahead_of_its_first_byte_the_key_file_fir
             .map(|name| (OsString::from(name), regular, Vec::new()))
             .into();
     assert_eq!(*staged.borrow(), expected);
-    assert_eq!(fs::read(&kept).unwrap(), b"another file");
 }
 
 /// WHAT-STANDS: a staging file that cannot be created, a file sync that fails and a rename that fails each
@@ -786,28 +819,49 @@ fn a_configuration_whose_path_or_key_file_is_misplaced_is_refused_ahead_of_the_l
     );
     fs::remove_file(&store).unwrap();
     fs::DirBuilder::new().mode(0o700).create(&store).unwrap();
-    // A path that runs through a link under a name the commands remove: a local record's name in the state
-    // directory, and a staging name anywhere. The same link under another name is a path like any other, and
-    // each link stands as it was.
+    // A path that runs through an entry of the state directory under a name the commands remove: a link
+    // under a local record's name and one under a staging name. The same link under another name there, and
+    // a link under a staging name in another directory, which no command removes, are paths like any other,
+    // and each link stands as it was.
     let files = rig.files.path("");
     let record = state.join("authority-refused-0a1b");
-    let staged = rig.files.path("earlier.tmp");
-    let plain = rig.files.path("earlier");
-    for link in [&record, &staged, &plain] {
+    let staged = state.join("earlier.tmp");
+    let plain = state.join("earlier");
+    let apart = rig.files.path("earlier.tmp");
+    for link in [&record, &staged, &plain, &apart] {
         symlink(&files, link).unwrap();
     }
-    assert_eq!(
-        with_keys(record.join("principals.1")),
-        Some(Unplaced::Link(Place::Keys, record.clone()))
-    );
-    assert_eq!(
-        with_keys(staged.join("principals.1")),
-        Some(Unplaced::Link(Place::Keys, staged.clone()))
-    );
-    assert_eq!(with_keys(plain.join("principals.1")), None);
-    for link in [&record, &staged, &plain] {
+    for link in [&record, &staged] {
+        assert_eq!(
+            with_keys(link.join("principals.1")),
+            Some(Unplaced::Through(Place::Keys, link.clone()))
+        );
+    }
+    for link in [&plain, &apart] {
+        assert_eq!(with_keys(link.join("principals.1")), None);
+    }
+    for link in [&record, &staged, &plain, &apart] {
         assert_eq!(fs::read_link(link).unwrap(), files, "the link stands");
         fs::remove_file(link).unwrap();
+    }
+    // A last link under a name no command removes, which names a regular file that a reset removes: a
+    // retained record of the state directory, and a file of the store directory. The walk reads the
+    // entries of the link's target.
+    let leaf = rig.files.path("leaf");
+    let removes = [
+        (state.join("authority-unconfirmed-0c0c"), None),
+        (store.join("principals.1"), Some(store.clone())),
+    ];
+    for (removed, through) in removes {
+        fs::write(&removed, b"a file a reset removes").unwrap();
+        symlink(&removed, &leaf).unwrap();
+        let through = through.unwrap_or_else(|| removed.clone());
+        assert_eq!(
+            with_keys(leaf.clone()),
+            Some(Unplaced::Through(Place::Keys, through))
+        );
+        fs::remove_file(&leaf).unwrap();
+        fs::remove_file(&removed).unwrap();
     }
     // A directory another user can write.
     let open = rig.files.path("open");
