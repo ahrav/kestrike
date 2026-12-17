@@ -617,59 +617,123 @@ fn a_candidate_at_blocks_2_to_64_takes_the_header_that_records_its_own_byte_offs
 fn a_candidate_begins_under_the_area_of_its_first_block_and_panics_on_a_continuation_of_another_length()
  {
     let (crc, sealed) = (Crc32c::detect(), area(BlockWrite::Sealed));
-    let wider = Area::new(profile(15), LAYOUT.metadata_units, BlockWrite::Atomic)
-        .expect("the area admits the prefix");
-    assert_eq!(wider.layout().unit, 8192);
-    let first = |len: usize| {
+    let wider = wider();
+    let first = |len: usize, unit: u32| {
         let mut first = vec![0u8; len];
-        first[..16].copy_from_slice(&recording(16_384)[..16]);
+        first[..16].copy_from_slice(&recording(unit)[..16]);
         first
     };
-    let begun = || match Wide::candidate(2).feed(crc, &wider, &first(8192)) {
+    let layout = Layout {
+        unit: 16_384,
+        ..LAYOUT
+    };
+    let whole = root_block(layout, &continuation(9, 5), Slot::B);
+    assert_ne!(
+        whole[8192..],
+        [0; 8192],
+        "premise: the second half of the whole root holds its history"
+    );
+    let begun = || match Wide::candidate(2).feed(crc, &wider, &whole[..8192]) {
         Probe::Read(wide) => wide,
         fed => panic!("the candidate at block 2 begins no fold under its area: {fed:?}"),
     };
     let wide = begun();
     assert_eq!((wide.unit(), wide.block()), (Some(16_384), 3));
-    let fed = begun().feed(crc, &wider, &[0; 8192]);
-    assert!(
-        matches!(fed, Probe::Decoded(Err(Undecodable::Invalid))),
-        "the second of two pieces of 8,192 bytes ends the fold: {fed:?}"
-    );
-    for len in [4096, 8191, 8193, 16_384] {
-        let fed = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            begun().feed(crc, &sealed, &vec![0; len])
-        }));
-        let message = match fed {
-            Err(panic) => panic.downcast_ref::<String>().cloned().unwrap_or_default(),
-            Ok(fed) => panic!("a continuation of {len} bytes returned {fed:?}"),
-        };
-        assert!(
-            message.contains("a piece is one unit"),
-            "a continuation of {len} bytes panicked with {message:?}"
+    let fed = Wide::candidate(2).feed(crc, &sealed, &first(4096, 8192));
+    let Probe::Read(wide) = fed else {
+        panic!(
+            "block 2 of the 4,096-byte area: the header that records the fed area's offset begins no fold: {fed:?}"
         );
-    }
-    for under in [&sealed, &wider] {
-        let unit = u64::from(under.layout().unit);
-        let block = ((1u64 << 32) + 16_384) / unit;
-        let offset = block * unit;
-        assert!(
-            offset > u64::from(u32::MAX) && offset as u32 == 16_384,
-            "premise: block {block} under a unit of {unit} lies past 32 bits at the low bits of 16,384"
+    };
+    assert_eq!((wide.unit(), wide.block()), (Some(8192), 3));
+    let mut other_magic = first(4096, 8192);
+    other_magic[0] ^= 0xff;
+    let refused = [
+        (
+            "byte 8,192 of the 4,096-byte area under a header of 16,384",
+            &sealed,
+            (2, 8192),
+            first(4096, 16_384),
+        ),
+        (
+            "byte 8,192 of the 4,096-byte area over a zeroed block",
+            &sealed,
+            (2, 8192),
+            vec![0; 4096],
+        ),
+        (
+            "byte 8,192 of the 4,096-byte area under another magic",
+            &sealed,
+            (2, 8192),
+            other_magic,
+        ),
+        (
+            "byte 2^31 of the 4,096-byte area, above the bytes a fold admits, under a header of 2^31",
+            &sealed,
+            (1 << 19, 1 << 31),
+            first(4096, 1 << 31),
+        ),
+        (
+            "byte 2^32 of the 8,192-byte area, past 32 bits, under a header of 2^31 that a fold also refuses",
+            &wider,
+            (1 << 19, 1 << 32),
+            first(8192, 1 << 31),
+        ),
+        (
+            "byte 2^32 + 16,384 of the 4,096-byte area, past 32 bits, under a header of its low 32 bits",
+            &sealed,
+            (PAST / 4096, PAST),
+            first(4096, 16_384),
+        ),
+        (
+            "byte 2^32 + 16,384 of the 8,192-byte area, past 32 bits, under a header of its low 32 bits",
+            &wider,
+            (PAST / 8192, PAST),
+            first(8192, 16_384),
+        ),
+    ];
+    const PAST: u64 = (1 << 32) + 16_384;
+    const { assert!(PAST > u32::MAX as u64 && PAST as u32 == 16_384) };
+    const { assert!((1u32 << 31) > super::block::WIDER_READ) };
+    for (case, under, (block, offset), bytes) in refused {
+        assert_eq!(
+            block * u64::from(under.layout().unit),
+            offset,
+            "premise: {case}"
         );
-        let bytes = first(under.layout().unit as usize);
         let fed = Wide::candidate(block).feed(crc, under, &bytes);
         assert!(
             matches!(fed, Probe::Decoded(Err(Undecodable::Invalid))),
-            "an offset past 32 bits under a unit of {}: {fed:?}",
-            under.layout().unit
+            "{case}: {fed:?}"
         );
+    }
+    let fed = begun().feed(crc, &wider, &whole[8192..]);
+    assert!(
+        matches!(fed, Probe::Decoded(Err(Undecodable::ForeignLayout))),
+        "the second half of the whole root of 16,384 bytes ends the fold on its crc: {fed:?}"
+    );
+    let fed = begun().feed(crc, &wider, &[0; 8192]);
+    assert!(
+        matches!(fed, Probe::Decoded(Err(Undecodable::Invalid))),
+        "a zeroed second half fails the crc over the whole root: {fed:?}"
+    );
+    panics_at(
+        "the second half fed under the 4,096-byte area",
+        "recovery/root.rs:",
+        "a continuation is one area unit: block 3\\n  left: 8192\\n right: 4096",
+        || begun().feed(crc, &sealed, &whole[8192..]),
+    );
+    for len in [4096, 8191, 8193, 16_384] {
+        let case = format!("a continuation of {len} bytes");
+        panics_at(&case, "recovery/block.rs:", "a piece is one unit", || {
+            begun().feed(crc, &sealed, &vec![0; len])
+        });
     }
 }
 
 #[test]
 fn a_wide_read_panics_on_a_continuation_of_another_length_than_the_area_unit() {
-    let (crc, sealed) = (Crc32c::detect(), area(BlockWrite::Sealed));
+    let (crc, sealed, wider) = (Crc32c::detect(), area(BlockWrite::Sealed), wider());
     let slot_a = || match super::root::probe(crc, &sealed, &recording(12_288), Slot::A, true) {
         Probe::Read(wide) => wide,
         other => panic!("slot A's header of 12,288 bytes begins no fold: {other:?}"),
@@ -686,15 +750,25 @@ fn a_wide_read_panics_on_a_continuation_of_another_length_than_the_area_unit() {
         for (piece, last) in [("second", false), ("last", true)] {
             for len in [4095, 4097, 8192] {
                 let wide = if last { second(wide()) } else { wide() };
-                let fed = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                let case = format!("slot {slot}: a {len}-byte {piece} piece");
+                panics_at(&case, "recovery/block.rs:", "a piece is one unit", || {
                     wide.feed(crc, &sealed, &vec![0; len])
-                }));
-                assert!(
-                    fed.is_err(),
-                    "slot {slot}: a {len}-byte {piece} piece decoded"
-                );
+                });
             }
         }
+        let case = format!("slot {slot}: an 8192-byte second piece under the 8,192-byte area");
+        panics_at(&case, "recovery/block.rs:", "a piece is one unit", || {
+            wide().feed(crc, &wider, &[0; 8192])
+        });
+        let case = format!("slot {slot}: a 4096-byte second piece under the 8,192-byte area");
+        let wide_read = wide();
+        let text = format!(
+            "a continuation is one area unit: block {}\\n  left: 4096\\n right: 8192",
+            wide_read.block()
+        );
+        panics_at(&case, "recovery/root.rs:", &text, || {
+            wide_read.feed(crc, &wider, &[0; 4096])
+        });
         let whole = second(wide()).feed(crc, &sealed, &[0; 4096]);
         assert!(
             matches!(whole, Probe::Decoded(Err(Undecodable::Invalid))),
@@ -759,8 +833,8 @@ fn a_fold_begins_over_no_first_piece_of_another_length_than_the_layout_unit() {
 }
 
 #[test]
-fn a_candidate_fed_a_first_block_of_another_length_than_the_area_unit_reads_invalid() {
-    let (crc, sealed) = (Crc32c::detect(), area(BlockWrite::Sealed));
+fn a_candidate_fed_a_first_block_of_another_length_than_the_area_unit_panics() {
+    let (crc, sealed, wider) = (Crc32c::detect(), area(BlockWrite::Sealed), wider());
     let first = recording(8192);
     let fed = Wide::candidate(2).feed(crc, &sealed, &first);
     let Probe::Read(wide) = fed else {
@@ -771,13 +845,78 @@ fn a_candidate_fed_a_first_block_of_another_length_than_the_area_unit_reads_inva
     longer.push(0);
     let mut double = first.clone();
     double.resize(8192, 0);
-    for other in [&first[..4095], &longer[..], &double[..]] {
-        let fed = Wide::candidate(2).feed(crc, &sealed, other);
-        assert!(
-            matches!(fed, Probe::Decoded(Err(Undecodable::Invalid))),
-            "a first block of {} bytes: {fed:?}",
+    let zeros = [0u8; 4095];
+    let short = super::block::HEAD + super::block::TRAILER - 1;
+    let rows = [
+        ("one byte short", &sealed, 2, &first[..4095]),
+        ("one byte long", &sealed, 2, &longer[..]),
+        ("two units long", &sealed, 2, &double[..]),
+        ("one byte short with no magic", &sealed, 2, &zeros[..]),
+        (
+            "shorter than a head and a trailer",
+            &sealed,
+            2,
+            &first[..short],
+        ),
+        (
+            "one byte short past 32 bits",
+            &sealed,
+            1 << 20,
+            &first[..4095],
+        ),
+        (
+            "one byte short at an offset past 64 bits",
+            &sealed,
+            u64::MAX,
+            &first[..4095],
+        ),
+        ("one unit of the 4,096-byte area", &wider, 2, &first[..]),
+    ];
+    assert!(
+        (1u64 << 20) * u64::from(sealed.layout().unit) > u64::from(u32::MAX),
+        "premise: block 2^20 of the 4,096-byte area lies past 32 bits"
+    );
+    assert_eq!(
+        u64::MAX.checked_mul(u64::from(sealed.layout().unit)),
+        None,
+        "premise: the byte offset of block u64::MAX of the 4,096-byte area overflows 64 bits"
+    );
+    assert_eq!(
+        &first[..8],
+        &recording(8192)[..8],
+        "premise: the root magic"
+    );
+    for (label, under, block, other) in rows {
+        let unit = under.layout().unit;
+        let case = format!(
+            "{label}: a first block of {} bytes at block {block} of the {unit}-byte area",
             other.len()
         );
+        let text = format!(
+            "a first block is one area unit: candidate block {block}\\n  left: {}\\n right: {unit}",
+            other.len()
+        );
+        panics_at(&case, "recovery/root.rs:", &text, || {
+            Wide::candidate(block).feed(crc, under, other)
+        });
+    }
+}
+
+/// `wider` shares the metadata prefix with [`area`].
+fn wider() -> Area {
+    let wider = Area::new(profile(15), LAYOUT.metadata_units, BlockWrite::Atomic)
+        .expect("the area admits the prefix");
+    assert_eq!(wider.layout().unit, 8192);
+    wider
+}
+
+fn panics_at(case: &str, file: &str, text: &str, feed: impl FnOnce() -> Probe) {
+    match crate::sim::unwind::caught(feed) {
+        Err(panic) => assert!(
+            panic.contains(file) && panic.contains(text),
+            "{case} panicked with {panic:?}"
+        ),
+        Ok(fed) => panic!("{case} returned {fed:?}"),
     }
 }
 
