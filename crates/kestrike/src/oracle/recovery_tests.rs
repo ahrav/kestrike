@@ -7,7 +7,7 @@ use super::coverage::Cover;
 use super::evidence::{Decision, DurableFact, Evidence};
 use super::golden::*;
 use super::history::History;
-use super::ids::{ClientId, CutId, KeyId, Label, Tenure};
+use super::ids::{ClientId, ClockSample, CutId, KeyId, Label, Tenure};
 use super::obligation::Obligation;
 use super::outcome::{Failure, NoInformation, Outcome};
 use super::script::Script;
@@ -744,6 +744,47 @@ fn retained_set_after_host_loss() {
     assert!(restored.satisfies(&[Obligation::Restart]), "{restored:?}");
 }
 
+/// An invalidation of K whose interval holds `version` alone, closed with
+/// `outcome`: acknowledged, or cancelled or timed out with its custody
+/// ended.
+fn invalidate_version(s: &mut Script, version: u64, outcome: Outcome) {
+    let mut invalidation = s.begin_invalidate(K);
+    invalidation.set_covers(Cover::Range {
+        lo: version,
+        hi: version,
+    });
+    if outcome == ACK {
+        s.close(invalidation, Some(ACK));
+    } else {
+        s.close_custody(invalidation, outcome);
+    }
+}
+
+/// A history of A under a publication at version one that carries the
+/// provider witness and one at each version of `plain` that carries none,
+/// each timed out ahead of the capture of A. `t0` scripts what the
+/// publishing tenure records behind the capture, and `t1` what T1 records
+/// behind its activation from the cut.
+fn witnessed_beside(plain: &[u64], t0: impl Fn(&mut Script), t1: impl Fn(&mut Script)) -> History {
+    use super::tenure_golden::{CUT, T1};
+    let timed_out = Outcome::NoInformation(NoInformation::TimedOut);
+    let mut s = Script::new();
+    s.untrusted_next(K);
+    let mut witnessed = s.begin_publish(K, A, BODY, None);
+    witnessed.set_version(1);
+    s.close_custody(witnessed, timed_out);
+    for &version in plain {
+        let mut publication = s.begin_publish(K, A, BODY, None);
+        publication.set_version(version);
+        s.close_custody(publication, timed_out);
+    }
+    s.captured(RECOVERED, (K, A), CUT, (0, 1));
+    t0(&mut s);
+    s.activate(RECOVERED, Some(T1), Some(CUT));
+    t1(&mut s);
+    s.finish()
+}
+
 /// What a restore or a hit of a live-only entry needs to fail, in the cases
 /// the retained-set table leaves out.
 ///
@@ -753,8 +794,10 @@ fn retained_set_after_host_loss() {
 /// cannot be the restore's origin, so the restore stands. Acknowledged, the
 /// same invalidation leaves the witnessed publication as the one origin:
 /// the omission still passes and the restore fails, and it fails as well
-/// where the first tenure evicts the entry behind the capture, since a
-/// removal makes no origin portable. An unversioned
+/// where the first tenure evicts the entry behind the capture and where an
+/// invalidation of the witnessed publication's version times out there,
+/// since a removal, certain or possible, makes no origin portable. An
+/// unversioned
 /// acknowledged invalidation counts the same way where it follows the
 /// publication without the witness in every legal order, and not where it
 /// may take effect ahead of that publication's fill.
@@ -763,9 +806,17 @@ fn retained_set_after_host_loss() {
 /// activated tenure was invoked behind the hit's response, with a complete
 /// delivery as with a bare lookup, and an expired lookup fails as a hit
 /// does. It passes where a publication of the activated tenure invoked
-/// before it may supply it, and where the publishing tenure answered it. A
+/// before its response may supply it, one invoked inside the lookup's
+/// interval among them, and where the publishing tenure answered it. A
+/// hit of another label of the key, which the activated tenure published,
+/// is no hit of the entry and passes. A history that records both a
+/// restore and a hit of the entry fails at the restore. A
 /// publication that takes hold only in a later tenure supplies no hit that
-/// the activated tenure answers: the hit fails.
+/// the activated tenure answers: the hit fails. Beside the acknowledged
+/// invalidation of the publication without the witness, a hit fails as well
+/// where the activated tenure acknowledges an invalidation of the key
+/// behind it: with no restore row that invalidation removes the entry under
+/// the witnessed publication, which stays the hit's one origin.
 #[test]
 fn a_live_only_restore_or_hit_fails_only_where_no_other_origin_explains_it() {
     use super::tenure_golden::{C1, CUT, T1, T2};
@@ -779,38 +830,40 @@ fn a_live_only_restore_or_hit_fails_only_where_no_other_origin_explains_it() {
         assert_eq!(assert_violates(&history, Obligation::Restart), live_only);
     };
 
-    let beside_a_range = |cover: Outcome, restore: bool, evicted: bool| {
-        let mut s = Script::new();
-        s.untrusted_next(K);
-        let mut witnessed = s.begin_publish(K, A, BODY, None);
-        witnessed.set_version(1);
-        s.close_custody(witnessed, timed_out);
-        let mut trusted = s.begin_publish(K, A, BODY, None);
-        trusted.set_version(2);
-        s.close_custody(trusted, timed_out);
-        s.captured(RECOVERED, (K, A), CUT, (0, 1));
-        let mut invalidation = s.begin_invalidate(K);
-        invalidation.set_covers(Cover::Range { lo: 2, hi: 2 });
-        if cover == ACK {
-            s.close(invalidation, Some(ACK));
-        } else {
-            s.close_custody(invalidation, cover);
-        }
-        if evicted {
-            s.evict(K, A);
-        }
-        s.activate(RECOVERED, Some(T1), Some(CUT));
-        if restore {
-            s.restore(K, A, CUT);
-        }
-        s.finish()
+    let omits = |_: &mut Script| {};
+    let restores = |s: &mut Script| {
+        s.restore(K, A, CUT);
     };
-    passes(beside_a_range(timed_out, false, false));
-    passes(beside_a_range(timed_out, true, false));
-    passes(beside_a_range(ACK, false, false));
-    fails(beside_a_range(ACK, true, false));
-    passes(beside_a_range(ACK, false, true));
-    fails(beside_a_range(ACK, true, true));
+    let pending = |s: &mut Script| invalidate_version(s, 2, timed_out);
+    let covered = |s: &mut Script| invalidate_version(s, 2, ACK);
+    passes(witnessed_beside(&[2], pending, omits));
+    passes(witnessed_beside(&[2], pending, restores));
+    passes(witnessed_beside(&[2], covered, omits));
+    fails(witnessed_beside(&[2], covered, restores));
+    let covered_then_evicted = |s: &mut Script| {
+        covered(s);
+        s.evict(K, A);
+    };
+    passes(witnessed_beside(&[2], covered_then_evicted, omits));
+    fails(witnessed_beside(&[2], covered_then_evicted, restores));
+    let covered_beside_a_pending_invalidation_of_the_witnessed = |s: &mut Script| {
+        covered(s);
+        invalidate_version(s, 1, timed_out);
+    };
+    passes(witnessed_beside(
+        &[2],
+        covered_beside_a_pending_invalidation_of_the_witnessed,
+        omits,
+    ));
+    fails(witnessed_beside(
+        &[2],
+        covered_beside_a_pending_invalidation_of_the_witnessed,
+        restores,
+    ));
+    fails(witnessed_beside(&[2], covered, |s| {
+        hit(s, K, A);
+        s.invalidate(K, ACK);
+    }));
 
     let beside_an_unversioned = |ahead_of_the_fill: bool| {
         let mut s = Script::new();
@@ -861,6 +914,32 @@ fn a_live_only_restore_or_hit_fails_only_where_no_other_origin_explains_it() {
         s.close_custody(fresh, timed_out);
         hit(s, K, A);
     }));
+    passes(read(|s, _| {
+        s.publish(K, B, BODY);
+        hit(s, K, B);
+    }));
+    passes(read(|s, timed_out| {
+        let lookup = s.begin_lookup(K, ClockSample::Seconds(1));
+        let fresh = s.begin_publish(K, A, BODY, None);
+        s.end_lookup(lookup, HIT, Some(A));
+        s.close_custody(fresh, timed_out);
+    }));
+    let restored_and_read = read(|s, _| {
+        s.restore(K, A, CUT);
+        hit(s, K, A);
+    });
+    let restore = (restored_and_read.rows().iter())
+        .find(|row| row.kind == ActionKind::Restore)
+        .map(|row| row.op);
+    let failed = match check(&restored_and_read) {
+        Verdict::Violation(violation) => Some((violation.rule, Some(violation.op))),
+        _ => None,
+    };
+    assert_eq!(
+        failed,
+        Some((live_only, restore)),
+        "the restore row is judged ahead of the hit"
+    );
     fails(read(|s, timed_out| {
         s.activate(RECOVERED, Some(T2), Some(CUT));
         let above = s.begin_publish(K, A, BODY, None);
@@ -878,6 +957,81 @@ fn a_live_only_restore_or_hit_fails_only_where_no_other_origin_explains_it() {
     s.activate(RECOVERED, Some(T1), Some(CUT));
     s.lookup(K, MISSING, None);
     passes(s.finish());
+}
+
+/// The certain cover is read on each publication without the witness, an
+/// invalidation covers by its own interval, and one that the activated
+/// tenure acknowledges behind its restore of the entry covers nothing.
+///
+/// A's publication at version one carries the witness and those at
+/// versions two and three carry none. With version two under an
+/// acknowledged invalidation and no effect on version three, that
+/// publication keeps the entry required: the omission fails as lost and the
+/// restore passes. With version three under an invalidation that timed out,
+/// the publication at version three may be a restore's origin: the omission
+/// passes and the restore stands. With both acknowledged the restore fails.
+/// Beside one publication without the witness, at version two, under a
+/// timed-out invalidation: an acknowledged invalidation whose interval
+/// holds no published version covers nothing, and one of version two that
+/// the activated tenure acknowledges behind its restore of the entry is no
+/// proof that the restore came from the witnessed publication, so the
+/// restore stands in both.
+#[test]
+fn a_restore_stands_while_a_publication_without_the_witness_is_not_covered_for_certain() {
+    use super::tenure_golden::CUT;
+    let live_only = "a recovery restored a live-only entry";
+    let timed_out = Outcome::NoInformation(NoInformation::TimedOut);
+    let passes = |history: History| {
+        let verdict = check(&history);
+        assert!(matches!(verdict, Verdict::Pass(_)), "{verdict:?}");
+    };
+    let omits = |_: &mut Script| {};
+    let restores = |s: &mut Script| {
+        s.restore(K, A, CUT);
+    };
+
+    let one_of_two_kept = |s: &mut Script| invalidate_version(s, 2, ACK);
+    assert_eq!(
+        assert_violates(
+            &witnessed_beside(&[2, 3], one_of_two_kept, omits),
+            Obligation::Restart
+        ),
+        "a retained entry outside every damage set was lost on host loss"
+    );
+    passes(witnessed_beside(&[2, 3], one_of_two_kept, restores));
+    let one_of_two_covered = |s: &mut Script| {
+        invalidate_version(s, 2, ACK);
+        invalidate_version(s, 3, timed_out);
+    };
+    passes(witnessed_beside(&[2, 3], one_of_two_covered, omits));
+    passes(witnessed_beside(&[2, 3], one_of_two_covered, restores));
+    let each_covered = |s: &mut Script| {
+        invalidate_version(s, 2, ACK);
+        invalidate_version(s, 3, ACK);
+    };
+    passes(witnessed_beside(&[2, 3], each_covered, omits));
+    assert_eq!(
+        assert_violates(
+            &witnessed_beside(&[2, 3], each_covered, restores),
+            Obligation::Restart
+        ),
+        live_only
+    );
+
+    let pending = |s: &mut Script| invalidate_version(s, 2, timed_out);
+    let beside_an_interval_of_no_version = |s: &mut Script| {
+        pending(s);
+        invalidate_version(s, 3, ACK);
+    };
+    passes(witnessed_beside(
+        &[2],
+        beside_an_interval_of_no_version,
+        restores,
+    ));
+    passes(witnessed_beside(&[2], pending, |s| {
+        s.restore(K, A, CUT);
+        invalidate_version(s, 2, ACK);
+    }));
 }
 
 /// A cut record is no capture. A cold start after a cut record alone
@@ -1679,4 +1833,68 @@ fn a_provider_witness_attaches_to_a_publication_of_its_own_key_alone() {
         .map(|row| (row.kind, row.key(), row.label))
         .collect();
     assert_eq!(witnessed, [(ActionKind::Publish, Some(K), Some(A))]);
+}
+
+/// A provider witness on a replacement names the label the replacement
+/// publishes. The script hands a waiting witness to its key's next
+/// replacement, the row is well formed, and the entry of the replacing
+/// label is live-only: its omission passes and a restore of it fails. With
+/// no witness the same omission fails as lost and the restore passes.
+#[test]
+fn a_provider_witness_on_a_replacement_makes_the_replacing_entry_live_only() {
+    use super::tenure_golden::{CUT, T1};
+    let replaced = |witness: bool, restore: bool| {
+        let mut s = Script::new();
+        s.publish(K, A, BODY);
+        if witness {
+            s.untrusted_next(K);
+        }
+        s.publish_replacing(K, B, BODY);
+        s.captured(RECOVERED, (K, B), CUT, (0, 1));
+        s.activate(RECOVERED, Some(T1), Some(CUT));
+        if restore {
+            s.restore(K, B, CUT);
+        }
+        s.lookup(K, MISSING, None);
+        s.finish()
+    };
+    let omitted = replaced(true, false);
+    let witnessed: Vec<_> = (omitted.rows().iter())
+        .filter(|row| row.provider.is_some())
+        .map(|row| (row.kind, row.key(), row.label))
+        .collect();
+    assert_eq!(witnessed, [(ActionKind::Replace, Some(K), Some(B))]);
+    let verdict = check(&omitted);
+    assert!(matches!(verdict, Verdict::Pass(_)), "{verdict:?}");
+    assert_eq!(
+        assert_violates(&replaced(true, true), Obligation::Restart),
+        "a recovery restored a live-only entry"
+    );
+    assert_eq!(
+        assert_violates(&replaced(false, false), Obligation::Restart),
+        "a retained entry outside every damage set was lost on host loss"
+    );
+    let verdict = check(&replaced(false, true));
+    assert!(matches!(verdict, Verdict::Pass(_)), "{verdict:?}");
+}
+
+/// A provider witness that no publication of its key took fails the script
+/// at its end: the history would hold no witness for it.
+#[test]
+#[should_panic(expected = "a provider witness waits for a publication")]
+fn a_provider_witness_that_no_publication_took_fails_the_script_at_its_end() {
+    let mut s = Script::new();
+    s.untrusted_next(K);
+    s.publish(J, C, BODY);
+    s.finish();
+}
+
+/// The script holds one waiting witness: a second one ahead of the first
+/// one's publication is refused.
+#[test]
+#[should_panic(expected = "still waits for its publication")]
+fn a_second_provider_witness_ahead_of_the_first_ones_publication_is_refused() {
+    let mut s = Script::new();
+    s.untrusted_next(K);
+    s.untrusted_next(J);
 }
