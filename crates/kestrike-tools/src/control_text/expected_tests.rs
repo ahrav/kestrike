@@ -152,6 +152,11 @@ fn the_expected_text_is_read_from_the_attributes_of_the_selected_fn() {
             NoText,
         ),
         (
+            "behind the interpreter line that opens the file, which the compiler discards",
+            "#!/usr/bin/env tool #[should_panic(expected = \"a text\")]\n#[test]\nfn t() {}\n",
+            NoText,
+        ),
+        (
             "an attribute that a macro reads",
             "#[panics_with(\"a text\")]\n#[test]\nfn t() {}\n",
             NoText,

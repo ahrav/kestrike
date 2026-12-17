@@ -711,7 +711,10 @@ fn trivia_end(text: &str, from: usize, to: usize) -> usize {
     at
 }
 
-fn shebang_end(text: &str) -> usize {
+/// The end of what the compiler discards at the head of `text`, a file's source: one leading
+/// U+FEFF and, behind it, the first line where it opens with `#!` and no `[` follows as the next
+/// token, so an inner attribute at the head of a file is kept.
+pub(crate) fn shebang_end(text: &str) -> usize {
     let bom = if text.starts_with('\u{feff}') {
         '\u{feff}'.len_utf8()
     } else {

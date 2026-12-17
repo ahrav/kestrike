@@ -22,6 +22,7 @@ use super::items::attribute_run;
 use crate::classes::{compiled, word_edges};
 use crate::production_text::closing;
 use crate::rust_text::{self, Lexeme};
+use crate::rust_tokens::shebang_end;
 
 /// What the attributes of a test's `fn` say of the text its panic must hold.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -66,7 +67,8 @@ static SHAPE: LazyLock<Regex> = LazyLock::new(|| {
 /// `expected_panic` reads the `fn` item at `item` of the scope text `source`, whose masked code
 /// is `code`: its outer attributes, those of the item's own run of one-line attributes and each
 /// attribute directly above the item's first line, and the inner attributes at the head of its
-/// body. White space and comments between two attributes are passed over. It gives what the one
+/// body. White space and comments between two attributes are passed over, and the run ends at
+/// the interpreter line of a file's head, which the compiler discards. It gives what the one
 /// outer attribute that names `should_panic` says, [`ExpectedPanic::NoText`] where none names
 /// it, and [`ExpectedPanic::Unreadable`] where two name it or an inner attribute does.
 pub(super) fn expected_panic(source: &str, code: &str, item: Range<usize>) -> ExpectedPanic {
@@ -74,9 +76,10 @@ pub(super) fn expected_panic(source: &str, code: &str, item: Range<usize>) -> Ex
     if body_open(code, header).is_some_and(|open| inner_names(code, open + 1)) {
         return ExpectedPanic::Unreadable;
     }
-    let mut said = outer_attributes(code, header)
+    let floor = shebang_end(source).min(header);
+    let mut said = outer_attributes(&code[floor..], header - floor)
         .into_iter()
-        .filter_map(|span| attribute(source, code, span));
+        .filter_map(|span| attribute(source, code, floor + span.start..floor + span.end));
     match (said.next(), said.next()) {
         (None, _) => ExpectedPanic::NoText,
         (Some(one), None) => one,
