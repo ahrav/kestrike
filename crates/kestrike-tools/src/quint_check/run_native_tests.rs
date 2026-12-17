@@ -11,7 +11,7 @@ use regex::Regex;
 
 use super::super::super::run::{CASE_SECONDS, Runner};
 use super::super::super::{Case, DISPATCH, End, LoadedCases};
-use super::live::{compare, signaled_at_marker};
+use super::live::{compare, signal_of, signaled_at_marker};
 use super::{DOCUMENT, Evidence, check_provenance, compare_evidence, read_rows, recorded_status};
 use crate::environ::Environ;
 use crate::fixtures::tests::script;
@@ -175,11 +175,7 @@ fn native(
         _ => CASE_SECONDS,
     };
     let interrupt = Interrupt::new();
-    let signal = match text(row.get("probe").unwrap()) {
-        "signal-TERM" => Some(libc::SIGTERM),
-        "signal-INT" => Some(libc::SIGINT),
-        _ => None,
-    };
+    let signal = signal_of(text(row.get("probe").unwrap()));
     let log = out.join(&name).join("quint.log");
     let mut lines = Vec::new();
     let workers = Integer::from(2u64);
@@ -194,7 +190,7 @@ fn native(
         ran
     });
     if let Err(reason) = signaled {
-        panic!("{}: {reason}", text(row.get("label").unwrap()));
+        panic!("{}: {reason}: {end:?}", text(row.get("label").unwrap()));
     }
     let directory = out.join(&name);
     let mut files = if directory.exists() {
