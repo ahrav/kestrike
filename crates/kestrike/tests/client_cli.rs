@@ -85,13 +85,6 @@ fn ran(command: &mut Command) -> Output {
     command.output().unwrap()
 }
 
-/// Starts the program with `args` and its output streams piped, and
-/// returns at once. The caller runs inside [`alone`]: it holds a lock
-/// while the child runs.
-fn spawned(args: &[&OsStr]) -> Child {
-    spawned_as(args, Inherited::Default)
-}
-
 /// What a child is started with for SIGTERM.
 #[derive(Debug, Clone, Copy)]
 enum Inherited {
@@ -103,8 +96,10 @@ enum Inherited {
     Blocked,
 }
 
-/// [`spawned`] with `inherited` as the child's disposition and mask of
-/// SIGTERM, which stand across its `exec`.
+/// Starts the program with `args` and its output streams piped, and
+/// returns at once. `inherited` is the child's disposition and mask of
+/// SIGTERM, which stand across its `exec`. The caller runs inside
+/// [`alone`]: it holds a lock while the child runs.
 fn spawned_as(args: &[&OsStr], inherited: Inherited) -> Child {
     use std::os::unix::process::CommandExt;
     assert!(ALONE.get(), "a child beside a held lock is spawned alone");
