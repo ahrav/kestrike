@@ -36,7 +36,7 @@ use super::owner_tests::{Doubled, Run, rig, shape, shard_record, tenured_by};
 use super::reading::{
     Driven, Failed, Found, Judged, Medium, Observed, Open, Owed, Prebind, READING, Report, Road,
     Settled, Start, UNREAD, UNSTORED, Wait, alike, compared, direct, launched, observed, refusal,
-    replay, replayed, standing, taken, timed,
+    replay, replay_within, replayed, standing, taken, timed,
 };
 use super::sizing;
 use crate::bind::authority_tests::{Setup, owner_setup};
@@ -1856,6 +1856,48 @@ fn a_report_past_the_bytes_its_readers_take_is_not_published() {
     let (result, tags) = checked(dir, None, &passing_cell());
     assert_eq!(verdict(&result), (false, UNREAD));
     assert_eq!(tags, ["RESULT", "CLOCK"]);
+}
+
+/// The replay retains a digest for each piece of each write line and each attach's profile, and holds both to
+/// a budget: a record that states more of either does not replay, with its reason, as a line past its bound
+/// does not, so a record of many small lines ends in a refusal. The budget is counted as the lines are taken:
+/// a record inside it by its last line replays, and one piece or one attach more refuses it. The replay's own
+/// budget of attaches is held with a record of one attach more, which a reading then leaves unread and the
+/// check reads as `check:reading`.
+#[test]
+fn a_record_past_the_replay_s_budget_of_pieces_or_attaches_does_not_replay() {
+    let lines = [
+        write(0, 0, &pieces_of(1, 2)),
+        completed(0, true),
+        write(1, 2 * UNIT, &piece(9)),
+        completed(1, true),
+    ];
+    let judged = |budget| replay_within(&record(&lines), budget).map(|replay| replay.judged.len());
+    assert_eq!(judged((3, 0)), Ok(3), "three pieces inside a budget of three");
+    let past = judged((2, 0)).expect_err("a third piece past a budget of two");
+    assert!(past.contains("more than 2 pieces of writes"), "{past}");
+    let attach = json!({ "profile": null });
+    let attached = |count: usize, budget| {
+        let record = record(&vec![attach.clone(); count]);
+        replay_within(&record, budget).map(|replay| replay.profiles.len())
+    };
+    assert_eq!(attached(2, (0, 2)), Ok(2));
+    let past = attached(2, (0, 1)).expect_err("a second attach past a budget of one");
+    assert!(past.contains("or 1 attaches"), "{past}");
+    let most = 1 << 16;
+    let whole = record(&vec![attach.clone(); most]);
+    assert_eq!(replay(&whole).map(|replay| replay.profiles.len()), Ok(most));
+    let scratch = Scratch::new();
+    let dir = scratch.path();
+    tenured(dir, 1);
+    started(dir, 2);
+    std::fs::write(dir.join(WRITES), record(&vec![attach; most + 1])).unwrap();
+    let unread = |_: &[Judged]| -> Observed { panic!("a record that does not replay has no piece") };
+    let report = taken(dir, &start(2), Road::Kernel, unread).unwrap();
+    let why = report.observed.unread.as_deref().expect("the reason");
+    assert!(why.contains("or 65536 attaches"), "{why}");
+    let (result, _) = checked(dir, None, &passing_cell());
+    assert_eq!(verdict(&result), (false, UNREAD));
 }
 
 /// The bytes of `pieces` pieces, each filled with its own byte from `first` on.

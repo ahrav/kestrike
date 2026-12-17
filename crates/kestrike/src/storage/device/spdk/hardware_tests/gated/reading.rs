@@ -437,14 +437,36 @@ pub(crate) fn replayed(record: &[u8]) -> Result<(Header, Vec<Judged>, u64), Stri
 
 /// `replay` reads the bytes of a writes record by the rules of the gated guide: its header, the pieces a
 /// reading reads back, in the device's order, the count of the pieces under a write of the record that it
-/// leaves unjudged, the profile each attach's line states, in the record's order, and the digest of the
-/// bytes. A last line without its line feed reads as absent.
+/// leaves unjudged, the count of the pieces under two or more unresolved writes, the profile each attach's
+/// line states, in the record's order, and the digest of the bytes. A last line without its line feed reads
+/// as absent. It is [`replay_within`] under the budget of [`PIECES_LIMIT`] and [`ATTACHES_LIMIT`].
 ///
 /// # Errors
 ///
-/// The reason, for a first line that is no header of the record, for a whole line [`lined`] refuses, and for a
-/// shorter piece over a settled one, which [`settled`] refuses.
+/// As [`replay_within`].
 pub(crate) fn replay(record: &[u8]) -> Result<Replay, String> {
+    replay_within(record, (PIECES_LIMIT, ATTACHES_LIMIT))
+}
+
+/// The most pieces of writes whose digests a replay retains: the pieces of a mebibyte of lines.
+const PIECES_LIMIT: usize = 1 << 20;
+/// The most attach lines whose profiles a replay retains and a report repeats.
+const ATTACHES_LIMIT: usize = 1 << 16;
+
+/// `replay_within` is [`replay`] under a budget of what the replay retains across the record's lines: a
+/// digest for each piece of each write line, of which it takes `pieces`, and each attach's profile, of which
+/// it takes `attaches`. The record's and a line's bounds hold the bytes read; this holds what stays decoded.
+///
+/// # Errors
+///
+/// The reason, for a first line that is no header of the record, for a whole line that passes
+/// [`LINE_LIMIT`] bytes, that is not the one text of its value or that [`lined`] refuses, for a record that
+/// states more pieces of writes or more attaches than the budget, and for a shorter piece over a settled one,
+/// which [`settled`] refuses.
+pub(crate) fn replay_within(
+    record: &[u8],
+    (pieces, attaches): (usize, usize),
+) -> Result<Replay, String> {
     let mut lines = record.split_inclusive(|byte| *byte == b'\n');
     let header = (lines.next())
         .filter(|line| line.len() <= LINE_LIMIT)
@@ -452,6 +474,7 @@ pub(crate) fn replay(record: &[u8]) -> Result<Replay, String> {
         .and_then(Header::parse)
         .ok_or_else(|| format!("{WRITES} opens with no header of the record"))?;
     let (mut writes, mut profiles) = (Vec::new(), Vec::new());
+    let mut retained = 0_usize;
     for (at, line) in lines.enumerate() {
         let Some(line) = line.strip_suffix(b"\n") else {
             break;
@@ -464,12 +487,23 @@ pub(crate) fn replay(record: &[u8]) -> Result<Replay, String> {
         // one that states a member twice among them, is none of its lines.
         let stated = (serde_json::from_slice::<Value>(line).ok())
             .filter(|stated| stated.to_string().as_bytes() == line);
+        let ahead = writes.len();
         if stated
             .and_then(|line| lined(&line, &mut writes, &mut profiles))
             .is_none()
         {
             let line = at + 2;
             return Err(format!("line {line} of {WRITES} is no line of the record"));
+        }
+        // A line adds at most one write. What the replay keeps of the lines it has taken stays inside the
+        // budget, so a record of many small lines ends in a refusal and in no exhausted memory.
+        retained += (writes[ahead..].iter())
+            .map(|write| write.digests.len())
+            .sum::<usize>();
+        if retained > pieces || profiles.len() > attaches {
+            return Err(format!(
+                "{WRITES} states more than {pieces} pieces of writes or {attaches} attaches"
+            ));
         }
     }
     let (judged, unjudged, overlapped) = settled(&writes)
