@@ -32,6 +32,76 @@ fn bind(args: &[&OsStr]) -> Output {
         .unwrap()
 }
 
+/// After `--state-dir <dir>`, `--help` and `-h` take effect at once or
+/// after `--release` or `--wc-manifest m --volume vol-0`: each prints the
+/// help file on standard output with its four manifest line forms, exits 0
+/// unprivileged and leaves the state directory absent. `--version` exits 2
+/// as an unknown argument, and `--help` as the value of `--wc-manifest` is a
+/// path, which reaches the privilege check.
+#[test]
+fn help_prints_the_help_file_and_exits_zero_before_any_effect() {
+    let dir = scratch("help");
+    let state = dir.join("state");
+    let text = fs::read(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/help/kestrike-bind.md"
+    ))
+    .unwrap();
+    let forms = [
+        "kernel=<release>\n",
+        "config_sha256=<hex>\n",
+        "patch=<text>\n",
+        "module=<name>:<file>:<sha256>:<srcversion>\n",
+    ];
+    let state_dir: [&OsStr; 2] = ["--state-dir".as_ref(), state.as_os_str()];
+    for help in ["--help", "-h"] {
+        for ahead in [
+            &[][..],
+            &["--release"],
+            &["--wc-manifest", "m", "--volume", "vol-0"],
+        ] {
+            let mut args: Vec<&OsStr> = state_dir.to_vec();
+            args.extend(ahead.iter().map(OsStr::new));
+            args.push(help.as_ref());
+            let output = bind(&args);
+            let stderr = String::from_utf8_lossy(&output.stderr);
+            assert_eq!(output.status.code(), Some(0), "{args:?}: {stderr}");
+            assert_eq!(output.stdout, text, "{args:?}");
+            assert!(output.stderr.is_empty(), "{args:?}: {stderr}");
+            let stdout = String::from_utf8_lossy(&output.stdout);
+            for form in forms {
+                assert!(stdout.contains(form), "{args:?}: {form}");
+            }
+            assert!(!state.exists(), "{args:?} created the state directory");
+        }
+    }
+    let version = bind(&[state_dir[0], state_dir[1], "--version".as_ref()]);
+    let stderr = String::from_utf8_lossy(&version.stderr);
+    assert_eq!(version.status.code(), Some(2), "{stderr}");
+    assert!(
+        stderr.contains("unknown argument --version; give --wc-manifest"),
+        "{stderr}"
+    );
+    assert!(version.stdout.is_empty());
+    let valued = bind(&[
+        state_dir[0],
+        state_dir[1],
+        "--wc-manifest".as_ref(),
+        "--help".as_ref(),
+        "--volume".as_ref(),
+        "vol-0123456789abcdef0".as_ref(),
+    ]);
+    assert_eq!(valued.status.code(), Some(1));
+    assert!(valued.stdout.is_empty());
+    // SAFETY: `geteuid` has no caller-side safety preconditions.
+    if unsafe { libc::geteuid() } != 0 {
+        let stderr = String::from_utf8_lossy(&valued.stderr);
+        assert_eq!(stderr, "kestrike-bind: must run as root\n");
+        assert!(!state.exists());
+    }
+    let _ = fs::remove_dir_all(&dir);
+}
+
 /// `--release` accepts `--other-state-dir`: the request passes argument
 /// validation and stops at a later check, the privilege check or the state
 /// directory's trust check, with status 1 rather than usage status 2.
