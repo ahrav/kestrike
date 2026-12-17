@@ -211,10 +211,10 @@ fn a_scratch_owner_that_the_overflow_id_aliases_is_refused_before_any_base_is_re
 }
 
 /// [`select_on`] judges the owner by the one overflow reading it is given. An owner equal to the kernel's own
-/// overflow user ID, given a reading of another ID, reaches the walk of the temporary base and is refused at a
-/// level of it, where a second reading of [`OVERFLOW_UID`] would refuse it as an aliased owner and send the
-/// selection to the fallback. A reading that aliases the owner refuses the selection before its type reader
-/// runs, and neither selection makes anything.
+/// overflow user ID passes [`select_on`]'s owner check when the reading names another ID.
+/// With no home given, the walk rejects the mode-`0o777` base.
+/// When the reading aliases the owner, [`select_on`] rejects the selection at the owner check, before the type
+/// reader runs. Both calls preserve the existing directory tree.
 #[test]
 fn the_selection_judges_the_owner_by_one_overflow_reading_and_reads_no_type_behind_an_owner_refusal()
  {

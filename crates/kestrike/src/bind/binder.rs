@@ -352,8 +352,9 @@ fn canonical_where(
     check: impl Fn(&Path) -> Result<fs::Metadata, PathBuf>,
 ) -> Result<PathBuf, PathBuf> {
     // In such a path every entry it names is one of its ancestors, each
-    // spelled without a trailing separator, so each lstat reports the entry
-    // itself, whether link, directory or file.
+    // spelled without a trailing separator, so the `O_PATH | O_NOFOLLOW`
+    // descriptor that `Trusted::private` opens holds the entry itself,
+    // whether link, directory or file.
     let plain = state_dir.is_absolute()
         && !state_dir.components().any(|c| c == Component::ParentDir)
         && state_dir.components().collect::<PathBuf>().as_os_str() == state_dir.as_os_str();
