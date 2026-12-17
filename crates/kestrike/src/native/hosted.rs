@@ -52,7 +52,8 @@
 //!   `serve` that ended so, of the run that ready record named: a stop
 //!   that finds no run to bind its end record to ends at 1. A ready
 //!   record is whole where it holds the word `serve`, a run, both counts
-//!   and `start_us`. `check`
+//!   and `start_us`, and ends with the time of the bring-up's last stage,
+//!   `us.Burst`. `check`
 //!   prints `ok` true only where it held the state directory's lock,
 //!   which a start keeps until its process exits, for its two reads, the
 //!   host's count, read
@@ -703,18 +704,22 @@ fn owned(entry: &std::fs::Metadata, trusted: Trusted) -> bool {
 
 /// The run `state`'s ready record names, where the record is one a `serve`
 /// published: it holds the word `serve`, a run, the first and second
-/// counts and `start_us`, each as the writer spells it. `None` for every
-/// other record, so a ready record cut behind its run, and another record
-/// that holds a run, name no start.
-fn served_run(state: &HeldDirectory, trusted: Trusted) -> Option<String> {
-    let (pairs, _) = Record::read(state, READY, trusted)?;
+/// counts and `start_us`, each as the writer spells it, and its last pair
+/// is the time of the bring-up's last stage, which the writer puts last.
+/// `None` for every other record, so a ready record cut behind its run or
+/// at the end of any pair ahead of its last, and another record that
+/// holds a run, name no start.
+pub(crate) fn served_run(state: &HeldDirectory, trusted: Trusted) -> Option<String> {
+    let (pairs, last) = Record::read(state, READY, trusted)?;
     let text = |key: &str| pairs.get(key).map(String::as_str);
     let served = text("word")? == Kind::Serve.word();
     let run = text("run").filter(|run| !run.is_empty())?;
     let counted = count_of(text("first")?).is_some() && count_of(text("second")?).is_some();
     let took = text("start_us")?;
     let timed = number::<u128>(took).is_some_and(|micros| micros.to_string() == took);
-    (served && counted && timed).then(|| run.to_owned())
+    // RECORDS: a `serve` publishes its ready record behind the bring-up's last stage, so that stage's time is the record's last pair.
+    let whole = last == format!("us.{:?}", Stage::Burst);
+    (served && counted && timed && whole).then(|| run.to_owned())
 }
 
 /// How one start ended, as its end record holds it.

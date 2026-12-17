@@ -26,7 +26,7 @@ use super::bringup_tests::{self, Plant, Process};
 use super::dataplane_tests::mappings;
 use super::hosted::{
     Free, Given, Kind, Locked, START_WORDS, Start, Step, Stream, Streams, check, free_hugepages,
-    native, native_stages, notified, parse,
+    native, native_stages, notified, parse, served_run,
 };
 use crate::bind::fixture::{Live, StandInOverflow};
 use crate::bind::{HeldDirectory, Host, Mappings, OwnerLock, Trusted};
@@ -642,6 +642,44 @@ fn a_serve_that_comes_up_and_stops_records_its_three_counts_and_ends_at_zero() {
     // The cases' pools back the arena with one page of the words' size, which the arena's stage took.
     assert_eq!(["page", "backing"].map(read), ["2048kB", "1"]);
     let _ = std::fs::remove_dir_all(&state);
+}
+
+/// The ready record names its run to a `stop` only as the `serve` published it. The record of a scripted
+/// `serve` that came up names the start's run; its last pair is the time of the bring-up's last stage. The
+/// same record cut at the end of any of its pairs but the last, and cut inside its last pair, by its last
+/// line feed alone or by one byte more, names no run.
+#[cfg_attr(
+    miri,
+    ignore = "the packet layout comes from a native size computation"
+)]
+#[test]
+fn a_ready_record_names_its_run_only_whole_as_the_serve_published_it() {
+    let state = scratch("ready-whole");
+    let counts = no_share(free(10), free(6), free(10));
+    let shown = run_start("serve", &state, ROUTED, (None, None), &counts, true);
+    assert!(shown.ok && shown.reported);
+    let whole = std::fs::read_to_string(state.join("ready")).unwrap();
+    let named = |text: &str| {
+        std::fs::write(state.join("ready"), text).unwrap();
+        served_run(&held(&state), trusted())
+    };
+    let published = named(&whole);
+    let pairs: Vec<&str> = whole.lines().collect();
+    let ends = (0..pairs.len()).map(|kept| pairs[..kept].join("\n") + "\n");
+    let ends: Vec<_> = ends.map(|cut| named(&cut)).collect();
+    let inside = [1, 2].map(|bytes| named(&whole[..whole.len() - bytes]));
+    let _ = std::fs::remove_dir_all(&state);
+    assert_eq!(published.as_deref(), Some(RUN), "the record as published");
+    let last = pairs.last().expect("the record holds pairs");
+    assert!(
+        last.starts_with("us.Burst="),
+        "the last stage's time: {last}"
+    );
+    for (kept, named) in ends.into_iter().enumerate() {
+        let cut = format!("cut behind {kept} of its {} pairs", pairs.len());
+        assert_eq!(named, None, "a ready record {cut}");
+    }
+    assert_eq!(inside, [None, None], "cut inside its last pair");
 }
 
 /// A `serve` ends otherwise than at 0 where a count did not return, rose

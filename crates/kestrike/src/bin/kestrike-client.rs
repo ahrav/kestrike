@@ -142,8 +142,10 @@
 //! record stood ahead of them and no `end` record did, and the `end`
 //! record they left reads a `serve` that ended as above, of the `run` that
 //! `ready` record named. A `ready` record is whole where it holds the
-//! word `serve`, a `run`, `first`, `second` and `start_us`: one cut behind
-//! its `run`, and another record under its name, bind no start. A stop that finds no whole `ready` record ahead
+//! word `serve`, a `run`, `first`, `second` and `start_us` and ends with
+//! `us.Burst`, the time of the last stage, and that pair's line feed: one
+//! cut behind its `run`, at the end of a pair ahead of its last or inside
+//! a pair, and another record under its name, bind no start. A stop that finds no whole `ready` record ahead
 //! of its words, as for a unit that is still coming up, runs them and
 //! exits 1: the `end` record they leave is bound to no start. The words
 //! run ahead of every line the step writes on the error stream. The state
@@ -228,7 +230,9 @@
 //! that root or the step's user owns and no other user can write, each key once,
 //! each count spelled as above, and an `ok` that agrees with the record's
 //! other pairs and, in an `end` record, stands last, so a record cut short
-//! reads as none. An `end` record without `page` or `backing`, with a
+//! reads as none: one cut at the end of a pair holds no verdict, and one
+//! cut inside a pair, its last line feed alone included, does not end as
+//! the program ends every pair. An `end` record without `page` or `backing`, with a
 //! `backing` of `0`, which no valid `--pool` words give, or whose
 //! `ok` is not what those two pairs and its counts give, reads as none too. No step judges the stages' times: they are for the
 //! reader of the record.

@@ -503,7 +503,8 @@ fn check_refuses_a_lock_file_that_is_a_second_name_of_the_end_record_and_leaves_
 /// the first and whose second is lower, of the run that ready record
 /// named. No ready record ahead of the words, or one the program cannot
 /// have written, a ready record cut behind its run, one cut inside the
-/// digits of its `start_us` or behind them, one without its last line
+/// digits of its `start_us` or behind them, one cut at the end of a pair
+/// ahead of the last stage's time, one without its last line
 /// feed and another record in
 /// its place among them, an end record
 /// that stands ahead of the words, another run's end record, words that
@@ -542,10 +543,10 @@ fn stop_runs_its_words_and_reads_the_end_record_they_left() {
     );
     let good = [ten, six, ten];
     let plant = |run: &str| end_record(&planted, ("serve", run), good, "none", true);
-    // A ready record as a `serve` publishes it: its word, its run, both counts, its start's time and a stage's time.
+    // A ready record as a `serve` publishes it: its word, its run, both counts, its start's time and the stages' times, the last stage's last.
     let whole = |run: &str| {
         format!(
-            "format=1\nword=serve\nrun={run}\nfirst={ten}\nsecond={six}\nstart_us=1500\nus.Arena=700\n"
+            "format=1\nword=serve\nrun={run}\nfirst={ten}\nsecond={six}\nstart_us=1500\nus.Arena=700\nus.Burst=40\n"
         )
     };
     let is_ready = |run: &str| written(&ready, &whole(run));
@@ -580,6 +581,9 @@ fn stop_runs_its_words_and_reads_the_end_record_they_left() {
         format!("format=1\nword=serve\nrun=a\nfirst={ten}\nsecond={six}\nstart_us=1500"),
         // The whole record without its last line feed.
         whole("a").strip_suffix('\n').unwrap().to_owned(),
+        // Cut at the end of a pair ahead of its last: behind `start_us` with its line feed, and behind a stage's time ahead of the last stage's.
+        format!("format=1\nword=serve\nrun=a\nfirst={ten}\nsecond={six}\nstart_us=1500\n"),
+        other("us.Burst=40\n", ""),
         other("word=serve", "word=start-fail"),
         other(&format!("first={ten}\n"), ""),
         other(&format!("second={six}\n"), "second=some\n"),
