@@ -4525,7 +4525,7 @@ impl<'c> Fleet<'c> {
         // Each status of a run carries the exit label its start carried, the label of the run ahead of it; a held
         // and a parked status keep the label of their own exit.
         for status in &mut statuses {
-            let at = (self.cells.iter()).position(|cell| cell.placement.shard == status.shard);
+            let at = self.cell_of(status.shard);
             if let (None, Some(at)) = (status.ended, at) {
                 status.ended = self.behind(member, at, status.incarnation);
             }
