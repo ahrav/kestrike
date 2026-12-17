@@ -1536,19 +1536,25 @@ fn settled_text(raw: &str, part: &str, outcomes: bool, added: &Added) -> Result<
     Ok(written(&whole, layout))
 }
 
+/// `without` returns `raw` unchanged where it lacks a final `\n`. Otherwise it removes the
+/// `mark`-delimited items that `gone` names and keeps the remaining items' order and bytes and the
+/// final `\n`. It refuses a listing that holds an item of `gone` twice or lacks one.
 fn without(raw: &str, mark: &str, gone: &[String]) -> Result<String, String> {
     let Some(body) = raw.strip_suffix('\n') else {
         return Ok(raw.to_owned());
     };
-    let items: Vec<&str> = body.split(mark).collect();
-    let listed = |item: &&str| gone.iter().any(|gone| gone == item);
-    let kept: Vec<&str> = items.iter().copied().filter(|item| !listed(item)).collect();
-    if items.len() - kept.len() != gone.len() {
-        return Err(format!(
-            "the listing holds {} of the {} listed lines",
-            items.len() - kept.len(),
-            gone.len()
-        ));
+    let wanted: BTreeSet<&str> = gone.iter().map(String::as_str).collect();
+    let mut seen = BTreeSet::new();
+    let mut kept = Vec::new();
+    for item in body.split(mark) {
+        if !wanted.contains(item) {
+            kept.push(item);
+        } else if !seen.insert(item) {
+            return Err(format!("the listing repeats the listed line {item}"));
+        }
+    }
+    if let Some(missing) = wanted.difference(&seen).next() {
+        return Err(format!("the listing lacks the listed line {missing}"));
     }
     Ok(format!("{}\n", kept.join(mark)))
 }
