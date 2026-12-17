@@ -2,7 +2,7 @@
 
 use super::super::cell::ops::Class;
 use super::super::cell::owner::Shape;
-use super::layout::{Planned, blocks};
+use super::layout::{Planned, arena, blocks};
 use super::tenure_tests::shape;
 use crate::storage::recovery::delta::{Cause, Record, identity_of};
 use crate::storage::recovery::delta_tests::{packed, packed_sectored, wide};
@@ -33,6 +33,40 @@ fn the_layout_is_the_cells_with_journal_blocks_in_the_place_of_its_delta_units()
     let past = shape.bytes / IO_UNIT as u64;
     let refused = Planned::new(&shape, past).unwrap_err();
     assert_eq!(refused, "bytes: the metadata prefix fills the volume");
+}
+
+/// The plan counts its sequence arena as the cell counts its own. At the cell's thirty-two delta units, where the plan's layout is the cell's, the roots of the volume that the plan configures are the cell's count for shapes of a class of four extents: two whose slots bound the objects, one on each side of the step from one root to two, and one whose payload bounds the objects below its slots, where the count by the slots alone is another. A shape whose classes each fit one extent counts none.
+#[test]
+fn the_plan_counts_the_sequence_arena_as_the_cell_counts_it() {
+    let four = |keys: u64, bytes: u64| {
+        let mut shape = Shape {
+            keys,
+            bytes,
+            ..shape()
+        };
+        (shape.classes[1].metadata, shape.classes[1].body) = (0, 4 * EXTENT_PAYLOAD as usize);
+        shape
+    };
+    // The roots the plan configures and the cell's count, beside the pool's slots and the payload's extents.
+    let counted = |shape: &Shape| {
+        let plan = Planned::new(shape, 32).unwrap();
+        assert_eq!(plan.layout, shape.layout().unwrap());
+        let (config, _) = plan.configs().unwrap();
+        let extents = shape.payload(&plan.layout).unwrap() as u64 / EXTENT_PAYLOAD;
+        let roots = (config.volume().block_roots, shape.roots().unwrap());
+        (roots, shape.keys + 1, extents)
+    };
+    for (keys, roots) in [(511, 1), (512, 2)] {
+        let (counts, slots, extents) = counted(&four(keys, 256 << 20));
+        assert!(slots < extents, "premise: the slots bound the objects");
+        assert_eq!(counts, (roots, roots), "{keys} keys");
+    }
+    let tight = four(2047, 160 << 20);
+    let (counts, slots, extents) = counted(&tight);
+    assert!(extents < slots, "premise: the payload bounds the objects");
+    let by_slots = arena(tight.largest().unwrap(), slots as usize, usize::MAX);
+    assert_eq!((counts, by_slots), ((2, 2), Ok(4)));
+    assert_eq!(counted(&shape()).0, (0, 0));
 }
 
 /// The suffix's opening reserves the layout's journal blocks in one step and the uncertified bound is as many. The flush value is 1, above the age any block reaches on the tenure's clock, and the log holds 64 blocks unwritten at the most.

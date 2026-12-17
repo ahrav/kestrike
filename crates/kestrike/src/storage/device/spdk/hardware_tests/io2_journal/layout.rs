@@ -46,6 +46,21 @@ pub(crate) fn blocks(shape: &Shape, records: u64) -> Result<u64, String> {
     Ok(bytes.div_ceil(room as u64).max(1))
 }
 
+/// The roots of the sequence arena for a pool of `slots` slots over `payload` bytes whose largest object holds `largest` bytes: the cell's count ([`Shape::roots`]) with `payload` in the place of the payload of the cell's layout. A largest object of one extent takes no root; else each of the objects that the slots and the payload's extents both hold takes one block of its extent words.
+///
+/// # Errors
+///
+/// `classes: the sequence arena` for a count past the storage's root limit.
+pub(super) fn arena(largest: usize, slots: usize, payload: usize) -> Result<usize, String> {
+    let widest = (largest as u64).div_ceil(EXTENT_PAYLOAD);
+    let objects = (slots as u64).min(payload as u64 / EXTENT_PAYLOAD);
+    let large = if widest > 1 { objects } else { 0 };
+    let roots = large.checked_mul(block_bytes(block_order(widest.max(2))));
+    let roots = roots.and_then(|bytes| usize::try_from(bytes.div_ceil(ROOT_BYTES)).ok());
+    let roots = roots.filter(|&roots| roots <= crate::storage::blocks::ROOT_LIMIT);
+    roots.ok_or_else(|| "classes: the sequence arena".to_owned())
+}
+
 /// The plan of a journal tenure: the cell's shape, whose keys size the pool, the layout with its journal blocks, and the bounds the tenure's suffix opens under.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Planned {
@@ -90,8 +105,8 @@ impl Planned {
         delta_blocks(&self.layout)
     }
 
-    /// The storage and index configurations of the tenure's cold open: the cell's cold plan of the shape, with the volume's metadata units and its payload taken from this plan's layout, and its sequence arena counted over that payload.
-    fn configs(&self) -> Result<(ValidatedConfig, ValidatedIndex), String> {
+    /// The storage and index configurations of the tenure's cold open: the cell's cold plan of the shape, with the volume's metadata units and its payload taken from this plan's layout, and its sequence arena counted over that payload by [`arena`].
+    pub(super) fn configs(&self) -> Result<(ValidatedConfig, ValidatedIndex), String> {
         let (shape, layout) = (&self.shape, self.layout);
         let payload = shape.payload(&layout)?;
         let largest = shape.largest()?;
@@ -106,13 +121,7 @@ impl Planned {
         volume.read_commands = values.read_commands;
         volume.read_ahead = values.read_ahead;
         volume.metadata_commands = values.metadata_commands;
-        let widest = (largest as u64).div_ceil(EXTENT_PAYLOAD);
-        let objects = (slots as u64).min(payload as u64 / EXTENT_PAYLOAD);
-        let large = if widest > 1 { objects } else { 0 };
-        let roots = large.checked_mul(block_bytes(block_order(widest.max(2))));
-        let roots = roots.and_then(|bytes| usize::try_from(bytes.div_ceil(ROOT_BYTES)).ok());
-        let roots = roots.filter(|&roots| roots <= crate::storage::blocks::ROOT_LIMIT);
-        volume.block_roots = roots.ok_or("classes: the sequence arena")?;
+        volume.block_roots = arena(largest, slots, payload)?;
         let jobs = (crate::storage::checkpoint::WINDOWS + 2) as u32;
         (volume.recovery.jobs, volume.recovery.adopt) = (jobs, jobs);
         if let Some(cpus) = shape.cpus {

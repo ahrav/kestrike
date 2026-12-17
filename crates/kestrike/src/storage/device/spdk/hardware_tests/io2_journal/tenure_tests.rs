@@ -15,7 +15,7 @@ use super::super::cell::state;
 use super::super::io2::tenure::held_path;
 use super::layout::{Planned, blocks};
 use super::ops::Journaled;
-use super::tenure::{Journal, Logged, Tenure, drained, journal, logged, open, shut, tenured};
+use super::tenure::{Journal, Logged, Tenure, journal, logged, open, shut, tenured};
 use crate::failover::records::{ShardRecord, VolumeId};
 use crate::storage::owner_fixture::TestPlatform;
 use crate::storage::store::Client;
@@ -668,6 +668,36 @@ fn a_cut_inside_the_frame_shuts_the_tenure_and_ends_with_exit_1() {
     }
 }
 
+/// A read failure that the rig latches inside a run that returned `Ok` cuts the frame also where nothing else does: the volume stands live and unlost behind the run, with its metadata and its log open, and the frame ends with the failure as its cut, exit 1 and no run value, behind the shut.
+#[test]
+fn a_read_failure_latched_over_a_whole_volume_cuts_the_run_that_returned() {
+    let dir = Dir::new();
+    let plan = plan(RECORDS);
+    let arena = plan.shape.arena(TestPlatform::heap(4096));
+    let mut sim = Sim::new(&arena, plan.shape.bytes);
+    let mut rig = Latching::<0>::over(&mut sim);
+    let ended = tenured(
+        &mut rig,
+        None,
+        dir.path(),
+        &plan,
+        &mut admitted,
+        |rig, tenure| {
+            rig.failed = Some("made".to_owned());
+            let volume = &tenure.volume;
+            let whole = !volume.is_lost()
+                && volume.readiness() == Readiness::Live
+                && volume.metadata_outcome() == MetadataOutcome::Open
+                && journal(volume.storage()) == Some(Journal::Open);
+            assert!(whole, "premise: a whole volume behind the run");
+            Ok(7)
+        },
+    );
+    assert_eq!((ended.exit(), ended.ran), (1, None));
+    assert_eq!(ended.cut, Some(Cut::new("read-step made")));
+    assert_eq!((sim.attached(), sim.stops), (false, 1));
+}
+
 /// A run value the frame does not hand back is dropped behind the shut: its drop unwinds out of the frame, which so hands back no value, and the tenure is shut and its driver stopped.
 #[test]
 fn a_run_value_whose_drop_unwinds_leaves_the_tenure_shut() {
@@ -789,12 +819,11 @@ fn a_read_failure_latched_beside_the_last_read_backs_end_ends_the_opening_unpubl
     );
 }
 
-/// The drain reads the tenure behind the step its patience allowed last. Over one sealed block, whose write is staged on the drain's first step and counted on its second, a rig with a patience of one poll ends the drain with the journal's cut behind one step, and a rig with a patience of two polls ends it `Ok` behind two, as a rig of three polls does.
+/// The frame's check reads the tenure behind the step its patience allowed last. Over one sealed block, whose write is staged on the check's first step and counted on its second, a rig with a patience of one poll ends the check with the journal's cut behind one step, and a rig with a patience of two polls ends it `Ok` behind two, as a rig of three polls does.
 #[test]
 fn the_drain_reads_the_step_its_patience_allowed_last() {
     let plan = plan(RECORDS);
     let arena = plan.shape.arena(TestPlatform::heap(4096));
-    let blocks = plan.bounds.limits.queue_blocks;
     let read = |written| {
         Some(Logged {
             records: 1,
@@ -803,19 +832,18 @@ fn the_drain_reads_the_step_its_patience_allowed_last() {
         })
     };
     let unwritten = Cut::new("journal: a sealed block stands unwritten behind the run");
-    let (ended, steps, log) = drained_under::<1>(&plan, &arena, blocks);
+    let (ended, steps, log) = drained_under::<1>(&plan, &arena);
     assert_eq!((ended, steps, log), (Err(unwritten), 1, read(0)));
-    let (ended, steps, log) = drained_under::<2>(&plan, &arena, blocks);
+    let (ended, steps, log) = drained_under::<2>(&plan, &arena);
     assert_eq!((ended, steps, log), (Ok(()), 2, read(1)));
-    let (ended, steps, log) = drained_under::<3>(&plan, &arena, blocks);
+    let (ended, steps, log) = drained_under::<3>(&plan, &arena);
     assert_eq!((ended, steps, log), (Ok(()), 2, read(1)));
 }
 
-/// Seals one block in a tenure of `plan` with its log open and drains it over a rig with a patience of `POLLS` polls: what the drain returned, the steps it took and the log behind it.
+/// Seals one block in a tenure of `plan` with its log open and makes the frame's check over a rig with a patience of `POLLS` polls: what the check returned, the steps it took and the log behind it.
 fn drained_under<const POLLS: usize>(
     plan: &Planned,
     arena: &BufferArena<TestPlatform>,
-    blocks: usize,
 ) -> (Result<(), Cut>, usize, Option<Logged>) {
     let dir = Dir::new();
     let mut sim = Sim::new(arena, plan.shape.bytes);
@@ -825,7 +853,7 @@ fn drained_under<const POLLS: usize>(
     tenure.log(&mut sim, plan.bounds, &mut admitted).unwrap();
     sealed(&mut sim, &mut tenure, &plan.shape.classes);
     let mut short = Latching::<POLLS>::over(&mut sim);
-    let ended = drained(&mut short, &mut tenure.volume, blocks);
+    let ended = tenure.whole(&mut short);
     let (steps, log) = (short.steps, logged(&storage));
     shut(&mut sim, tenure.volume).unwrap();
     (ended, steps, log)
