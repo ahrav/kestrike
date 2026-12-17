@@ -188,8 +188,9 @@ fn text_of(value: Option<&Value>) -> Option<&Text> {
     }
 }
 
-/// `Catalog` judges records for one command. It reads each checker declaration, each runner's
-/// cases and each control's text once, since the checkout's sources stay unchanged for the call.
+/// `Catalog` judges records for one command. It reads each checker declaration and each runner's
+/// cases once, and its reader keeps the `fn` it selects for each control's test, since the
+/// checkout's sources stay unchanged for the call.
 pub(super) struct Catalog<'a> {
     top: &'a Path,
     quint: &'a Runner,
@@ -198,7 +199,6 @@ pub(super) struct Catalog<'a> {
     qualified: &'a [Text],
     declarations: HashMap<&'static str, Value>,
     runners: HashMap<&'static str, HashMap<String, String>>,
-    texts: HashMap<(String, String), String>,
     tests: HashMap<(String, String), bool>,
     reader: Reader<'a>,
 }
@@ -222,7 +222,6 @@ impl<'a> Catalog<'a> {
             qualified,
             declarations: HashMap::new(),
             runners: HashMap::new(),
-            texts: HashMap::new(),
             tests: HashMap::new(),
             reader: Reader::new(top),
         }
@@ -404,12 +403,7 @@ impl<'a> Catalog<'a> {
         let (Some(name), Some(krate)) = (test.to_str(), krate.to_str()) else {
             return Ok(Text::default());
         };
-        let key = (name.to_owned(), krate.to_owned());
-        if let Some(text) = self.texts.get(&key) {
-            return Ok(Text::from(text.clone()));
-        }
-        let text = self.reader.control_text(name, OsStr::new(&key.1))?;
-        self.texts.insert(key, text.clone());
+        let text = self.reader.control_text(name, OsStr::new(krate))?;
         Ok(Text::from(text))
     }
 
@@ -417,7 +411,8 @@ impl<'a> Catalog<'a> {
     /// test expects, for a control whose violation is judged against [`Self::control_text`]:
     /// the answer of [`Reader::expected_panic`] for the `fn` that text is the source of. The
     /// text of a `tlc` control is its runner case's outcome, and a test id or a crate name that
-    /// holds a lone surrogate names no item, so each has no expected text.
+    /// holds a lone surrogate names no item, so each has no expected text. A `quint` control is
+    /// judged by its case's outcome alone and does not reach this read.
     ///
     /// # Errors
     ///
@@ -515,8 +510,9 @@ fn unmet(written: &Text, test: &Text, stands: bool, expected: ExpectedPanic) -> 
         ExpectedPanic::Unreadable => Some(text!(
             "the expected panic text of ",
             *test,
-            " is unreadable: its should_panic is no single attribute of the form ",
-            "#[should_panic] or #[should_panic(expected = \"<text>\")]"
+            " is unreadable: should_panic stands in another form than one #[should_panic] or ",
+            "one #[should_panic(expected = \"<text>\")], or differs between the places of the ",
+            "function"
         )),
     }
 }

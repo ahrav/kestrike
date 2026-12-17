@@ -37,13 +37,17 @@ impl Prepared {
 /// the item's span in that scope's text.
 type Definition = (Rc<[Prepared]>, Rc<[(usize, Range<usize>)]>);
 
+/// The text of the item at `place` of `scopes`.
+fn text_at<'s>(scopes: &'s [Prepared], (scope, span): &(usize, Range<usize>)) -> &'s str {
+    &scopes[*scope].text[span.clone()]
+}
+
 /// `places` gives each place of the one definition that `name` has in `scopes`, as a scope's
 /// index and the item's span in its text; the places hold equal text. It gives none where the
 /// id has no unique definition across the reached scopes of one defining package: no scope
 /// holds an item, two items differ in text, a scope of the defining package holds none, or a
 /// second package defines the name.
 fn places(scopes: &[Prepared], name: &str) -> Vec<(usize, Range<usize>)> {
-    let text = |(scope, span): &(usize, Range<usize>)| &scopes[*scope].text[span.clone()];
     let mut selected = Vec::new();
     let mut first = 0;
     for package in scopes.chunk_by(|a, b| a.crate_name == b.crate_name) {
@@ -54,7 +58,10 @@ fn places(scopes: &[Prepared], name: &str) -> Vec<(usize, Range<usize>)> {
             missing |= spans.is_empty();
             for span in spans {
                 let place = (first + offset, span);
-                if found.first().is_some_and(|seen| text(seen) != text(&place)) {
+                if found
+                    .first()
+                    .is_some_and(|seen| text_at(scopes, seen) != text_at(scopes, &place))
+                {
                     return Vec::new();
                 }
                 found.push(place);
@@ -141,8 +148,8 @@ impl<'a> Reader<'a> {
     /// Propagates the path and error of a failed [module lookup](module_scopes).
     pub fn control_text(&mut self, test: &str, crate_name: &OsStr) -> Result<String, PathError> {
         let (scopes, places) = self.definition(test, crate_name)?;
-        let text = |(scope, span): &(usize, Range<usize>)| &scopes[*scope].text[span.clone()];
-        Ok(places.first().map(text).unwrap_or_default().to_owned())
+        let place = places.first();
+        Ok(place.map_or_else(String::new, |place| text_at(&scopes, place).to_owned()))
     }
 
     /// `expected_panic` reads the attributes of the one `fn` whose text

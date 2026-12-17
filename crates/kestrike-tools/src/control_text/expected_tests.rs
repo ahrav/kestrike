@@ -7,17 +7,20 @@ use std::fs;
 use super::{ExpectedPanic, Reader};
 use crate::paths::tests::Scratch;
 
-/// A checkout whose crate `k` holds `source` as its root.
-fn checkout(source: &str) -> Scratch {
+/// A checkout that holds each of `files`, a path below `crates` and its text, and a manifest
+/// for the crate of each.
+fn checkout(files: &[(&str, &str)]) -> Scratch {
     let top = Scratch::new("expected-panic");
-    let directory = top.0.join("crates/k/src");
-    fs::create_dir_all(&directory).unwrap();
-    fs::write(directory.join("lib.rs"), source).unwrap();
-    fs::write(
-        top.0.join("crates/k/Cargo.toml"),
-        "[package]\nname = \"k\"\n",
-    )
-    .unwrap();
+    for (path, text) in files {
+        let path = top.0.join("crates").join(path);
+        let source = path.parent().unwrap();
+        fs::create_dir_all(source).unwrap();
+        fs::write(&path, text).unwrap();
+        let package = source.parent().unwrap();
+        let name = package.file_name().unwrap().to_str().unwrap();
+        let manifest = format!("[package]\nname = \"{name}\"\n");
+        fs::write(package.join("Cargo.toml"), manifest).unwrap();
+    }
     top
 }
 
@@ -203,11 +206,43 @@ fn the_expected_text_is_read_from_the_attributes_of_the_selected_fn() {
             Unreadable,
         ),
     ];
+    let any = OsStr::new("*");
     for (what, source, expected) in rows {
-        let top = checkout(source);
-        let read = Reader::new(&top.0).expected_panic("t", OsStr::new("*"));
-        assert_eq!(read.unwrap(), expected, "{what}: {source}");
+        let top = checkout(&[("k/src/lib.rs", source)]);
+        let mut reader = Reader::new(&top.0);
+        // Every row but one selects `t`, so its answer is read from the attributes of `t`.
+        let selected = !reader.control_text("t", any).unwrap().is_empty();
+        assert_eq!(selected, what != "two definitions of one name", "{what}");
+        let read = reader.expected_panic("t", any).unwrap();
+        assert_eq!(read, expected, "{what}: {source}");
     }
+}
+
+/// The reader reads a definition in the scope that holds it. Under `*` the crate `a` stands
+/// ahead of `k` and defines no `t`, so the item stands in the second scope. A crate whose
+/// library root and binary root hold the item under differing attributes holds it at two
+/// scopes, and those two places make the expected text unreadable.
+#[test]
+fn the_text_and_the_expected_text_are_read_in_the_scope_that_holds_the_item() {
+    let item = |expected: &str| {
+        format!("#[should_panic(\n    expected = \"{expected}\"\n)]\n#[test]\nfn t() {{}}\n")
+    };
+    let (first, second) = (item("a text"), item("another text"));
+    let any = OsStr::new("*");
+    let top = checkout(&[
+        ("a/src/lib.rs", "fn other() {}\n"),
+        ("k/src/lib.rs", &first),
+    ]);
+    let mut reader = Reader::new(&top.0);
+    assert_eq!(reader.control_text("t", any).unwrap(), "#[test]\nfn t() {}");
+    assert_eq!(reader.expected_panic("t", any).unwrap(), text("a text"));
+    let top = checkout(&[("k/src/lib.rs", &first), ("k/src/main.rs", &second)]);
+    let mut reader = Reader::new(&top.0);
+    assert_eq!(reader.control_text("t", any).unwrap(), "#[test]\nfn t() {}");
+    assert_eq!(
+        reader.expected_panic("t", any).unwrap(),
+        ExpectedPanic::Unreadable
+    );
 }
 
 /// `#[test]` above an attribute over several lines stands outside the reader's item, so the id
@@ -215,9 +250,10 @@ fn the_expected_text_is_read_from_the_attributes_of_the_selected_fn() {
 /// expected text of the attribute above it are read.
 #[test]
 fn a_several_line_attribute_below_the_test_attribute_leaves_the_item_no_test_fn() {
-    let top = checkout(
+    let top = checkout(&[(
+        "k/src/lib.rs",
         "#[test]\n#[should_panic(\n    expected = \"a text\"\n)]\nfn t() {\n    work()\n}\n",
-    );
+    )]);
     let mut reader = Reader::new(&top.0);
     let any = OsStr::new("*");
     assert!(!reader.declares_test("t", any).unwrap());

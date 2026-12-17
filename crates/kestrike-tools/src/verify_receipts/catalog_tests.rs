@@ -499,9 +499,10 @@ fn an_expected_panic_text_over_several_lines_is_read_above_the_function_s_item()
 /// holds and for one it lacks, so neither falls to the rule of a test with no expected text.
 #[test]
 fn a_should_panic_of_an_unread_form_refuses_its_control_whatever_the_violation() {
-    let reason = "the expected panic text of m::conditional is unreadable: its should_panic is no \
-                  single attribute of the form #[should_panic] or \
-                  #[should_panic(expected = \"<text>\")]";
+    let reason = "the expected panic text of m::conditional is unreadable: should_panic stands in \
+                  another form than one #[should_panic] or one \
+                  #[should_panic(expected = \"<text>\")], or differs between the places of the \
+                  function";
     for violation in ["a text under a condition", "never"] {
         assert_eq!(
             violations(&[("m::conditional", violation)]),
