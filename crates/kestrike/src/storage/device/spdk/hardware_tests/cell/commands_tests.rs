@@ -13590,11 +13590,20 @@ impl std::fmt::Display for ByWidth {
     }
 }
 
-/// `by_width` applies the parent's probe result to every child root width.
-fn by_width(_base: &Path, probe: Result<(), String>, _widths: (usize, usize)) -> ByWidth {
-    match probe {
-        Ok(()) => ByWidth::Every,
-        Err(why) => ByWidth::None(why),
+/// `by_width` classifies one probe result across the range of root widths under `base`. It returns `Every` when the
+/// probe passed and the matrix socket fits at the widest root. It returns `None` when the probe failed and the socket
+/// exceeds the available room at the narrowest root or fits at the widest root, so the refusal applies across the
+/// range. It returns `Some` when the socket exceeds the available room at the widest root and either the probe
+/// passed or the socket fits at the narrowest root.
+fn by_width(base: &Path, probe: Result<(), String>, widths: (usize, usize)) -> ByWidth {
+    let (narrowest, widest) = widths;
+    let room = |width| matrix_socket_room(&rooted(base, width));
+    match (probe, room(narrowest), room(widest)) {
+        (Ok(()), _, Ok(())) => ByWidth::Every,
+        (Err(why), Err(_), _) | (Err(why), _, Ok(())) => ByWidth::None(why),
+        (_, _, Err(over)) => ByWidth::Some(format!(
+            "a root of {narrowest} bytes holds the socket and one of {widest} does not: {over}"
+        )),
     }
 }
 
@@ -16026,9 +16035,8 @@ fn each_full_out_case_passes_under_a_long_temporary_directory_and_leaves_no_root
     if let Ok(linked) = &linked {
         let one = scratch.path();
         let two = rooted(one, NARROWEST);
-        let fits = matrix_socket_room(&rooted(one, WIDEST)).is_ok();
-        match (fits, roomless(&two), probed(one)) {
-            (true, true, ByWidth::Every) => {
+        match (roomless(&two), probed(one)) {
+            (true, ByWidth::Every) => {
                 let row = (
                     "a linked executable, TMPDIR one level",
                     linked.as_path(),
@@ -16036,8 +16044,8 @@ fn each_full_out_case_passes_under_a_long_temporary_directory_and_leaves_no_root
                 );
                 rows.push((row, Home::Set(&away), one.to_owned()));
             }
-            (fits, nested, read) => eprintln!(
-                "skipped: the row one level under TMPDIR: room {fits}, none two levels down {nested}: {read}"
+            (nested, read) => eprintln!(
+                "skipped: the row one level under TMPDIR: none two levels down {nested}: {read}"
             ),
         }
     }
