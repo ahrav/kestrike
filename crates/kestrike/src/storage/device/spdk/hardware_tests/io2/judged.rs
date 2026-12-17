@@ -101,6 +101,11 @@ agree: no capture, a cut or a judge there that is not null, a samples_sha256 tha
 that is not true, or other spans than steady and saturation, in that order, each with a length_us above 0, a
 released_us of 0 and an in_flight_us of 95 percent of its length_us or more. This rule reads the capture of
 a printed capture arm alone.
+Exit 1 as well for a record of exit 0 and no cut that states its capture arm as withheld with the word share
+beside a capture that does not agree: no capture, a cut or a judge there that is not null, a samples_sha256
+that is no text, a pass.intact that is not true, or other spans than steady and saturation, in that order and
+each with its length_us, in_flight_us and released_us as unsigned whole numbers, of which one span or both
+fall short of the printed arm's rule.
 Exit 1 as well, at every exit, for a record whose seen contradicts its own members: a flag of true beside a
 targets_sha256 that is not null, beside a figure that is null, or with the id of its line, first-recovered-hit
 or refill-time behind the kind's word and a dot, absent from arms.none.targets; a flag of false beside a
@@ -267,14 +272,36 @@ fn seen(record: &Value, member: &str) -> Result<Option<bool>, String> {
     }
 }
 
-/// For exit 0, `capture_stands` checks that `capture` supports the record's claim of a printed capture arm, by the rule under which the measure case prints that arm's lines. Cross-multiplication in `u128` keeps the [`SHARE_PERCENT`] comparison exact across the full `u64` range and accepts equality. A withheld arm's `capture` states what kept its lines back, so the check applies where `arms.capture.printed` is true.
-fn capture_stands(record: &Value) -> Result<(), String> {
-    if record["arms"]["capture"]["printed"] != true {
-        return Ok(());
+/// `spans_held` requires `spans` to list `steady` then `saturation`, each with `u64` values for `length_us`, `in_flight_us` and `released_us`, and returns `None` for any other `spans`. Otherwise it returns whether both spans satisfy [`Spanned::held`](super::tenure::Spanned::held): `length_us` above 0, `released_us` 0 and `in_flight_us` at or above [`SHARE_PERCENT`] of `length_us`. Cross-multiplication in `u128` keeps the inclusive threshold exact across the full `u64` range. A capture tenure with a null `cut` closed both spans, so the measure case writes both for a printed arm and for an arm withheld as `share`.
+fn spans_held(capture: &Value) -> Option<bool> {
+    let held = |span: &Value, phase: &str| {
+        let us = |member: &str| span[member].as_u64();
+        let (length, flight) = (us("length_us")?, us("in_flight_us")?);
+        let released = us("released_us")?;
+        let share = u128::from(flight) * 100;
+        let whole = share >= u128::from(length) * u128::from(SHARE_PERCENT);
+        (span["phase"] == phase).then_some(length > 0 && released == 0 && whole)
+    };
+    match capture["spans"].as_array().map(Vec::as_slice) {
+        Some([steady, saturation]) => {
+            let (steady, saturation) = (held(steady, "steady")?, held(saturation, "saturation")?);
+            Some(steady && saturation)
+        }
+        _ => None,
     }
+}
+
+/// For exit 0, `capture_stands` validates a capture arm stated as printed and, when the record's top-level `cut` is null (`cut` is false), an arm withheld as `share`. Both require a `capture` object with null `cut` and `judge`, a string `samples_sha256` and `pass.intact` set to true: [`capture_withheld`](super::relay::capture_withheld) gives `cut`, `pass` and `samples` precedence over `share`, and the measure case runs the capture judge only for an arm that stands. [`spans_held`] must return `Some(true)` for a printed arm and `Some(false)` for `share`. The check returns `Ok` for an arm withheld with another word, whose `capture` states what kept its lines back, and for `share` beside a top-level cut, where `resulted` reports [`CUT`].
+fn capture_stands(record: &Value, cut: bool) -> Result<(), String> {
+    let arm = &record["arms"]["capture"];
+    let (held, stated) = match (arm["printed"] == true, arm["withheld"] == "share") {
+        (true, _) => (true, "as printed"),
+        (false, true) if !cut => (false, "as withheld with the word share"),
+        _ => return Ok(()),
+    };
     let refused = |what: &str| {
         Err(format!(
-            "the record states its capture arm as printed beside {what}"
+            "the record states its capture arm {stated} beside {what}"
         ))
     };
     let Some(capture) = record.get("capture").filter(|capture| capture.is_object()) else {
@@ -291,22 +318,10 @@ fn capture_stands(record: &Value) -> Result<(), String> {
     if capture["pass"]["intact"] != true {
         return refused("a pass that did not end intact");
     }
-    let held = |span: &Value, phase: &str| {
-        let us = |member: &str| span[member].as_u64();
-        let figures = (us("length_us"), us("in_flight_us"), us("released_us"));
-        let (Some(length), Some(flight), Some(0)) = figures else {
-            return false;
-        };
-        let share = u128::from(flight) * 100;
-        span["phase"] == phase
-            && length > 0
-            && share >= u128::from(length) * u128::from(SHARE_PERCENT)
-    };
-    match capture["spans"].as_array().map(Vec::as_slice) {
-        Some([steady, saturation]) if held(steady, "steady") && held(saturation, "saturation") => {
-            Ok(())
-        }
-        _ => refused("spans that are not its two, each held by the pass"),
+    match (spans_held(capture) == Some(held), held) {
+        (true, _) => Ok(()),
+        (false, true) => refused("spans that are not its two, each held by the pass"),
+        (false, false) => refused("spans that are not its two, one or both short of the share"),
     }
 }
 
@@ -401,7 +416,7 @@ pub(super) fn resulted(text: &str, (run, cycle): (&str, u64), kind: &str) -> Res
     };
     let open = restart(&record)?;
     if exit == 0 {
-        capture_stands(&record)?;
+        capture_stands(&record, cut)?;
     }
     seen_stands(&record, kind)?;
     // A figure is restated only where the record states its event as seen; the figure itself is held to a time in seconds either way.

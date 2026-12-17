@@ -560,6 +560,7 @@ fn a_cut_or_an_exit_comes_ahead_of_the_share_rule_and_that_ahead_of_a_missing_li
     let both = reason(&|record| {
         record["arms"]["none"] = unrelayed("lines");
         record["arms"]["capture"] = withheld("share");
+        record["capture"]["spans"][1]["in_flight_us"] = 0.into();
     });
     assert_eq!(both, (json!(false), json!("judged:capture-withheld")));
 
@@ -580,6 +581,7 @@ fn a_cut_or_an_exit_comes_ahead_of_the_share_rule_and_that_ahead_of_a_missing_li
     let share_missing = reason(&|record| {
         record["arms"]["none"] = one_row.clone();
         record["arms"]["capture"] = withheld("share");
+        record["capture"]["spans"][1]["in_flight_us"] = 0.into();
     });
     assert_eq!(
         share_missing,
@@ -644,6 +646,7 @@ fn a_record_of_exit_0_with_fewer_lines_than_its_printed_arms_is_refused() {
     let one_arm = |lines: u64| {
         changed(state, &|record| {
             record["arms"]["capture"] = withheld("share");
+            record["capture"]["spans"][1]["in_flight_us"] = 0.into();
             record["measures"] = lines.into();
         })
     };
@@ -655,6 +658,7 @@ fn a_record_of_exit_0_with_fewer_lines_than_its_printed_arms_is_refused() {
     let no_line = changed(state, &|record| {
         record["arms"]["none"] = unrelayed("lines");
         record["arms"]["capture"] = withheld("share");
+        record["capture"]["spans"][1]["in_flight_us"] = 0.into();
         record["measures"] = 0.into();
         record["verdict"] = "none".into();
         record["seen"] = json!({"first_recovered_hit": null, "refill_time": null});
@@ -1585,4 +1589,171 @@ fn an_arm_withheld_with_lines_beside_an_empty_owed_reads_judged_lines() {
     let lines = (0, json!(false), json!("judged:lines"));
     assert_eq!(read(none(), empty(), 5), lines, "the capture arm");
     assert_eq!(read(empty(), capture(), 3), lines, "the arm none");
+}
+
+/// The share rule withholds the capture arm in [`SHARED`] because the `saturation` span's `in_flight_us` falls one microsecond below `ceil(0.95 × length_us)`.
+static SHARED: LazyLock<String> = LazyLock::new(|| {
+    let mut run = Run::new(None);
+    let inputs = inputs(run.state.path(), false);
+    judge(&inputs, 0);
+    let span = &mut run.capture.spans[1];
+    span.flight.in_flight_us = (span.length_us * 95).div_ceil(100) - 1;
+    published(&inputs, run.ended(&inputs, Ok(&run.none), true));
+    std::fs::read_to_string(run.state.path().join(RECORD)).unwrap()
+});
+
+/// `shared` checks each mutation of [`SHARED`] in isolation. It returns the checker's exit code and the `RESULT` line's `(ok, reason_code)` pair, with `None` for a missing line.
+fn shared(change: &dyn Fn(&mut Value)) -> (i32, Option<(Value, Value)>) {
+    let dir = Dir::new();
+    let mut record: Value = serde_json::from_str(&SHARED).unwrap();
+    change(&mut record);
+    std::fs::write(dir.path().join(RECORD), format!("{record}\n")).unwrap();
+    let (exit, result) = checked(dir.path());
+    let read = |result: Value| (result["ok"].clone(), result["reason_code"].clone());
+    (exit, result.map(read))
+}
+
+/// `share_withheld` returns the expected checker exit code and `RESULT` fields `(ok, reason_code)` for a capture arm withheld as `share`.
+fn share_withheld() -> (i32, Option<(Value, Value)>) {
+    (0, Some((json!(false), json!("judged:capture-withheld"))))
+}
+
+/// The checker accepts a valid `share` withholding record (exit 0) while reporting the capture outcome as `judged:capture-withheld`.
+#[test]
+fn a_published_record_of_the_word_share_states_a_capture_that_agrees_with_the_word() {
+    let record: Value = serde_json::from_str(&SHARED).unwrap();
+    assert_eq!((&record["exit"], &record["cut"]), (&json!(0), &Value::Null));
+    let arm = arm_stated(Some("share"), &[], Some(&OWED_CAPTURE));
+    assert_eq!(record["arms"]["capture"], arm);
+    let capture = &record["capture"];
+    let marks = ["cut", "judge"].map(|mark| capture.get(mark));
+    assert_eq!(marks, [Some(&Value::Null); 2]);
+    assert_eq!(capture["pass"]["intact"], true);
+    assert!(capture["samples_sha256"].is_string(), "{capture}");
+    let spans = capture["spans"].as_array().expect("the capture spans");
+    let stated = |span: &Value| (span["phase"].clone(), span["released_us"].clone());
+    let stated: Vec<(Value, Value)> = spans.iter().map(stated).collect();
+    let two = ["steady", "saturation"].map(|phase| (json!(phase), json!(0)));
+    assert_eq!(stated, two);
+    assert_eq!(shared(&|_| {}), share_withheld());
+}
+
+#[test]
+fn a_capture_arm_withheld_as_share_beside_a_capture_cut_is_refused() {
+    let cut = shared(&|record| record["capture"]["cut"] = "capture-end".into());
+    assert_eq!(cut, (1, None));
+    assert_eq!(shared(&|_| {}), share_withheld(), "the published record");
+}
+
+#[test]
+fn a_capture_arm_withheld_as_share_beside_a_refusal_of_the_capture_judge_is_refused() {
+    let judge = shared(&|record| record["capture"]["judge"] = "made: refused".into());
+    assert_eq!(judge, (1, None));
+    assert_eq!(shared(&|_| {}), share_withheld(), "the published record");
+}
+
+#[test]
+fn a_capture_arm_withheld_as_share_beside_a_pass_that_did_not_end_intact_is_refused() {
+    let pass = shared(&|record| record["capture"]["pass"]["intact"] = false.into());
+    assert_eq!(pass, (1, None));
+    assert_eq!(shared(&|_| {}), share_withheld(), "the published record");
+}
+
+#[test]
+fn a_capture_arm_withheld_as_share_beside_a_capture_digest_of_null_is_refused() {
+    let digest = shared(&|record| record["capture"]["samples_sha256"] = Value::Null);
+    assert_eq!(digest, (1, None));
+    assert_eq!(shared(&|_| {}), share_withheld(), "the published record");
+}
+
+fn spanned(record: &mut Value, at: usize, length: u64, flown: u64) {
+    let span = &mut record["capture"]["spans"][at];
+    (span["length_us"], span["in_flight_us"]) = (length.into(), flown.into());
+}
+
+/// The 95 percent threshold includes equality and applies even when the cross-products exceed `u64::MAX`.
+#[test]
+fn a_capture_arm_withheld_as_share_beside_two_spans_at_exactly_95_percent_is_refused() {
+    let exact = shared(&|record| {
+        spanned(record, 0, 2_000_000, 1_900_000);
+        spanned(record, 1, 2_000_000, 1_900_000);
+    });
+    assert_eq!(exact, (1, None), "both spans at 95 percent");
+    let most = shared(&|record| {
+        spanned(record, 0, u64::MAX, u64::MAX);
+        spanned(record, 1, u64::MAX, u64::MAX);
+    });
+    assert_eq!(most, (1, None), "both spans in flight whole, past 64 bits");
+    assert_eq!(shared(&|_| {}), share_withheld(), "the published record");
+}
+
+#[test]
+fn a_capture_arm_withheld_as_share_beside_one_span_a_microsecond_under_95_percent_reads_capture_withheld()
+ {
+    for at in [0, 1] {
+        let under = shared(&|record| {
+            spanned(record, 0, 2_000_000, 1_900_000);
+            spanned(record, 1, 2_000_000, 1_900_000);
+            spanned(record, at, 2_000_000, 1_899_999);
+        });
+        assert_eq!(under, share_withheld(), "{at}: one microsecond under");
+        let below = u64::MAX / 100 * 95;
+        let most = shared(&|record| {
+            spanned(record, 0, u64::MAX, u64::MAX);
+            spanned(record, 1, u64::MAX, u64::MAX);
+            spanned(record, at, u64::MAX, below);
+        });
+        assert_eq!(most, share_withheld(), "{at}: under, past 64 bits");
+    }
+}
+
+/// When `cut` is null, a `share` record requires a `steady` span followed by a `saturation` span, each with `length_us`, `in_flight_us`, and `released_us`. If either span has `length_us == 0` or `released_us > 0`, `shared` returns `share_withheld()`.
+#[test]
+fn a_capture_arm_withheld_as_share_states_the_two_spans_of_a_tenure_with_no_cut() {
+    let unstated = |span: &mut Value, member: &str| {
+        span.as_object_mut().unwrap().remove(member);
+    };
+    let refused: [(&str, Change); 7] = [
+        ("the saturation removed", &|capture: &mut Value| {
+            capture["spans"].as_array_mut().unwrap().truncate(1)
+        }),
+        ("the steady removed", &|capture: &mut Value| {
+            capture["spans"].as_array_mut().unwrap().remove(0);
+        }),
+        ("no span", &|capture: &mut Value| {
+            capture["spans"] = json!([])
+        }),
+        ("a third span", &|capture: &mut Value| {
+            let third = capture["spans"][1].clone();
+            capture["spans"].as_array_mut().unwrap().push(third)
+        }),
+        (
+            "a steady under the saturation's name",
+            &|capture: &mut Value| capture["spans"][0]["phase"] = "saturation".into(),
+        ),
+        ("a span with no released_us", &|capture: &mut Value| {
+            unstated(&mut capture["spans"][0], "released_us")
+        }),
+        ("no count of microseconds", &|capture: &mut Value| {
+            capture["spans"][1]["in_flight_us"] = json!(-1)
+        }),
+    ];
+    for (what, change) in refused {
+        let read = shared(&|record| change(&mut record["capture"]));
+        assert_eq!(read, (1, None), "{what}");
+    }
+    for at in [0, 1] {
+        let empty = shared(&|record| {
+            spanned(record, 0, 2_000_000, 2_000_000);
+            spanned(record, 1, 2_000_000, 2_000_000);
+            spanned(record, at, 0, 0);
+        });
+        assert_eq!(empty, share_withheld(), "{at}: a span of no length");
+        let released = shared(&|record| {
+            spanned(record, 0, 2_000_000, 2_000_000);
+            spanned(record, 1, 2_000_000, 2_000_000);
+            record["capture"]["spans"][at]["released_us"] = 1.into();
+        });
+        assert_eq!(released, share_withheld(), "{at}: a span that released");
+    }
 }
