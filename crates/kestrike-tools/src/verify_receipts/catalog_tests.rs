@@ -3439,7 +3439,11 @@ fn a_holder_that_runs_its_own_harness_is_asked_of_its_table_of_cases() {
         assert_eq!(found, [], "{libtest:?}");
         let place = "held::runs is no #[test] fn under its module path in the target probe of \
                      the k sources";
-        let expected = [("nonexistent-test".to_owned(), place.to_owned())];
+        let text = "'assert!(probe())' is absent from the attributes and body of held::runs";
+        let expected = [
+            ("nonexistent-test".to_owned(), place.to_owned()),
+            ("missing-violation".to_owned(), text.to_owned()),
+        ];
         let found = held_by_a_harness(libtest, &[], &own);
         assert_eq!(found, expected, "{libtest:?}");
     }
