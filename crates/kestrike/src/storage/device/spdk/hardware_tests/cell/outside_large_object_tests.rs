@@ -1,7 +1,7 @@
-//! Probe cases for an object above one extent, and a replay of a recorded request stream. Each large-object run pairs a set count of the workload's small objects with large objects of one size, held either as one key whose record spans several extents or as one key for each extent. A replay takes each request's key and response size from a file, in the file's order. It holds each key whose first response spans at most a set count of extents, as one record under its key.
+//! Probe cases for an object above one extent, and a replay of a recorded request stream. Each large-object run pairs a set count of the workload's small objects with large objects of one size, held either as one key whose record spans several extents or as one key for each extent. A replay takes each request's key and response size from a file, in the file's order. It holds each key whose first response spans at most a set count of extents, as one record under its key. Under a device log the replay evicts in write order through the cell's invalidate and fills a hit resident again at its turn.
 
 use std::cell::RefCell;
-use std::collections::{HashMap, HashSet};
+use std::collections::{HashMap, HashSet, VecDeque};
 
 use super::ops::{
     Class, EXPIRES_AT, FILLED, Local, Op, Ops, Outcome, REFUSAL, Request, TURN_EXTENTS, TURN_WAITS,
@@ -224,6 +224,7 @@ struct Window {
     /// The payload write commands, those that start where the one before ended, and the bytes between the others and the one before.
     payload_writes: u64,
     adjacent_writes: u64,
+    joined_writes: u64,
     write_gap: u64,
     live_requests: u64,
     live_hits: u64,
@@ -239,6 +240,16 @@ struct Window {
     refills: u64,
     renewed: u64,
     reasons: std::collections::BTreeMap<String, u64>,
+}
+
+impl Window {
+    fn written(&self) -> (u64, u64, u64) {
+        (
+            self.payload_writes,
+            self.adjacent_writes,
+            self.joined_writes,
+        )
+    }
 }
 
 struct Run<'s> {
@@ -258,8 +269,8 @@ struct Run<'s> {
     others: Vec<(u64, Outcome)>,
     dump: (u32, u32),
     digest: u64,
-    /// The end of the last payload write command.
-    last_end: Option<u64>,
+    /// `last_end` stores the last payload write's end offset and its joined command's byte count.
+    last_end: Option<(u64, u64)>,
     /// The storage clock's reading for the request in hand; 0 while no fill carries a deadline.
     now: u64,
     work: usize,
@@ -343,13 +354,20 @@ impl Run<'_> {
                     self.writes.push((device.start(), device.end()));
                     self.published += device.end() - device.start();
                     self.window.payload_writes += 1;
-                    match self.last_end.replace(device.end()) {
-                        Some(end) if adjoins(end, device.start()) => {
+                    let bytes = device.end() - device.start();
+                    let joined = match self.last_end {
+                        Some((end, held)) if adjoins(end, device.start()) => {
                             self.window.adjacent_writes += 1;
+                            Some(held + bytes).filter(|&joined| joined <= 1 << 20)
                         }
-                        Some(end) => self.window.write_gap += device.start().abs_diff(end),
-                        None => {}
-                    }
+                        Some((end, _)) => {
+                            self.window.write_gap += device.start().abs_diff(end);
+                            None
+                        }
+                        None => None,
+                    };
+                    self.window.joined_writes += u64::from(joined.is_none());
+                    self.last_end = Some((device.end(), joined.unwrap_or(bytes)));
                     for word in [device.start(), device.end()] {
                         self.digest = (self.digest ^ word).wrapping_mul(0x0000_0100_0000_01b3);
                     }
@@ -1817,6 +1835,8 @@ struct Replay {
     trace: u64,
     /// Under the list, whether a key above one extent is filled at its third miss while listed, in place of its second.
     late: bool,
+    /// With `log.0 = 0`, storage controls eviction. With `log.0 > 0`, a resident needs at least `log.0` hits since its last write to qualify for a rewrite at its turn.
+    log: (u32, u64),
 }
 
 /// One half of a replay: the requests, the hits (those served from the queue among them), the units asked for and hit, the fills that were placed and their units, the payload bytes written to the device, the refusals the fills took, the fills given up and their units, the placed and the given-up fills above 32 units, the objects that left the queue for the device and those it dropped, and the eviction's victims.
@@ -1843,6 +1863,9 @@ struct Tally {
     spanning_fills: (u64, u64, u64, u64, u64),
     /// The ledger's free payload bytes at 100 points of the half: their sum, the readings, the least and the most.
     free: (u64, u64, u64, u64),
+    /// `writes` counts payload write commands, commands starting where the preceding command ended, and commands after merging adjacent writes up to 1 MiB, respectively.
+    writes: (u64, u64, u64),
+    log: Turned,
 }
 
 impl Tally {
@@ -1888,7 +1911,168 @@ impl Tally {
             self.free.2,
             self.free.3,
         );
+        println!(
+            "RS {name} {part} log payload_writes={} adjacent_writes={} joined_writes={} removed={} rewritten={} rewritten_units={} reread_commands={} lost={} unplaced={}",
+            self.writes.0,
+            self.writes.1,
+            self.writes.2,
+            self.log.removed,
+            self.log.rewritten,
+            self.log.rewritten_units,
+            self.log.reread,
+            self.log.lost,
+            self.log.unplaced,
+        );
     }
+}
+
+/// `lost` counts residents the storage evicted before their turn; `unplaced` counts abandoned rewrites. `reread` counts read commands, and `rewritten_units` counts units written.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+struct Turned {
+    removed: u64,
+    rewritten: u64,
+    rewritten_units: u64,
+    reread: u64,
+    lost: u64,
+    unplaced: u64,
+}
+
+impl Turned {
+    fn add(&mut self, other: Self) {
+        self.removed += other.removed;
+        self.rewritten += other.rewritten;
+        self.rewritten_units += other.rewritten_units;
+        self.reread += other.reread;
+        self.lost += other.lost;
+        self.unplaced += other.unplaced;
+    }
+}
+
+/// The log processes residents in write order. At each turn, it invalidates a resident with fewer than `keep` hits since its last write. Otherwise, it attempts to reread and refill the resident; a successful rewrite returns the resident to the back of the queue.
+struct DeviceLog {
+    keep: u32,
+    scale: u64,
+    stamp: u64,
+    order: VecDeque<(u64, u64)>,
+    /// Each resident's stamp and its hits since its write.
+    live: HashMap<u64, (u64, u32)>,
+}
+
+impl DeviceLog {
+    fn new(keep: u32, scale: u64) -> Self {
+        Self {
+            keep,
+            scale,
+            stamp: 0,
+            order: VecDeque::new(),
+            live: HashMap::new(),
+        }
+    }
+
+    fn wrote(&mut self, key: u64) {
+        self.stamp += 1;
+        self.live.insert(key, (self.stamp, 0));
+        self.order.push_back((key, self.stamp));
+    }
+
+    fn hit(&mut self, key: u64) {
+        if let Some(resident) = self.live.get_mut(&key) {
+            resident.1 = resident.1.saturating_add(1);
+        }
+    }
+
+    fn forget(&mut self, key: u64) -> bool {
+        self.live.remove(&key).is_some()
+    }
+
+    fn oldest(&mut self) -> Option<(u64, u32)> {
+        loop {
+            let (key, stamp) = self.order.pop_front()?;
+            if let Some(&(live, hits)) = self.live.get(&key)
+                && live == stamp
+            {
+                self.live.remove(&key);
+                return Some((key, hits));
+            }
+        }
+    }
+
+    /// The log processes residents in write order until the pool ledger reports at least `units` free units or the log is empty.
+    fn room(
+        &mut self,
+        run: &mut Run<'_>,
+        ops: &mut impl Ops,
+        units: u64,
+        classes: &HashMap<u64, u16>,
+        versions: &mut HashMap<u64, u64>,
+    ) -> Turned {
+        let mut turned = Turned::default();
+        for _ in 0..2 * self.order.len() {
+            if free_units(run.storage) >= units {
+                break;
+            }
+            let Some((key, hits)) = self.oldest() else {
+                break;
+            };
+            let class = usize::from(classes[&key]);
+            let request = |op: Op, version: u64| Request {
+                op,
+                key,
+                version,
+                class,
+            };
+            let sized = self.scale == 0 || u64::from(hits) * self.scale > class as u64;
+            let keep = hits >= self.keep && sized;
+            if keep {
+                let outcome = run.one(ops, request(Op::Get, 1));
+                let (reads, _, _) = run.take();
+                match outcome {
+                    Outcome::Hit => turned.reread += reads.len() as u64,
+                    Outcome::Miss => {
+                        turned.lost += 1;
+                        continue;
+                    }
+                    other => panic!("get {key}: {other:?}"),
+                }
+            }
+            let outcome = run.one(ops, request(Op::Invalidate, 1));
+            assert_eq!(outcome, Outcome::Acked, "invalidate {key}");
+            if !keep {
+                turned.removed += 1;
+                continue;
+            }
+            let fill = request(Op::Fill, version(versions, key));
+            let mut tries = 0u32;
+            let placed = loop {
+                match run.one(ops, fill) {
+                    Outcome::Acked => break true,
+                    Outcome::Refused if tries == run.waits => break false,
+                    Outcome::Refused => {
+                        tries += 1;
+                        run.idle(ops);
+                    }
+                    other => panic!("fill {fill:?}: {other:?}"),
+                }
+            };
+            run.take();
+            match placed {
+                true => {
+                    self.wrote(key);
+                    turned.rewritten += 1;
+                    turned.rewritten_units += class as u64 + 1;
+                }
+                false => turned.unplaced += 1,
+            }
+        }
+        turned
+    }
+}
+
+fn free_units(storage: &Storage<TestPlatform>) -> u64 {
+    let ledger = (storage.pool_report())
+        .and_then(|report| report.ledger)
+        .expect("the pool's ledger");
+    ledger.raw.free as u64 / IO_UNIT as u64
 }
 
 /// The classes of a replay, one for each count of units a record of at most `cap` extents can charge, and the shape of a pool of `bytes` that holds them at one command an extent. The class of `units` units holds the longest body whose record charges that many: full extents and a last extent of the units left.
@@ -2051,6 +2235,7 @@ fn stored(name: &str, replay: &Replay, requests: &[(u64, u16)], law: &Law) -> [T
         (replay.admit.1 > 0.0).then(|| Listed::new((fit as f64 * replay.admit.1) as usize));
     let mut second = (replay.admit.1 > 0.0 && replay.late)
         .then(|| Listed::new((fit as f64 * replay.admit.1) as usize));
+    let mut log = (replay.log.0 > 0).then(|| DeviceLog::new(replay.log.0, replay.log.1));
     println!(
         "RS {name} pool payload_bytes={payload} slots={} prefix_units={} fit_keys={fit} queue_bytes={} list_keys={}",
         shape.keys + 1,
@@ -2070,6 +2255,7 @@ fn stored(name: &str, replay: &Replay, requests: &[(u64, u16)], law: &Law) -> [T
         if at == half {
             tallies[0].written = run.published;
             base = run.published;
+            tallies[0].writes = run.window.written();
             tallies[0].evicted = run.print(name, payload).left.1;
         }
         let part = usize::from(at >= half);
@@ -2098,6 +2284,9 @@ fn stored(name: &str, replay: &Replay, requests: &[(u64, u16)], law: &Law) -> [T
                 Outcome::Hit => {
                     tally.hits += 1;
                     tally.hit_units += units;
+                    if let Some(log) = log.as_mut() {
+                        log.hit(key);
+                    }
                     if units > one {
                         tally.spanning.1 += 1;
                         tally.spanning.3 += units;
@@ -2108,6 +2297,9 @@ fn stored(name: &str, replay: &Replay, requests: &[(u64, u16)], law: &Law) -> [T
                     }
                 }
                 Outcome::Miss => {
+                    if log.as_mut().is_some_and(|log| log.forget(key)) {
+                        tally.log.lost += 1;
+                    }
                     let twice = units > one && second.as_mut().is_some_and(|list| list.take(key));
                     let known = listed.as_mut().is_some_and(|list| list.take(key));
                     match (front.as_mut(), listed.as_mut()) {
@@ -2146,6 +2338,21 @@ fn stored(name: &str, replay: &Replay, requests: &[(u64, u16)], law: &Law) -> [T
                 class: usize::from(class),
             };
             let units = u64::from(class) + 1;
+            if let Some(log) = log.as_mut() {
+                let low =
+                    (run.domain).map_or(2 * replay.cap * one + one, |domain| domain.low_units);
+                // When `replay.cap > 1`, `spare` allows for a gap between `free_units` and `placeable_units`.
+                let spare = if replay.cap > 1 { low / 4 } else { 0 };
+                let turned = log.room(
+                    &mut run,
+                    &mut ops,
+                    units + low + 3 * one + spare,
+                    &classes,
+                    &mut versions,
+                );
+                tally.log.add(turned);
+            }
+            let evicted = run.window.evicted;
             let mut tries = 0u32;
             let mut lost = 0u64;
             let placed = loop {
@@ -2170,6 +2377,16 @@ fn stored(name: &str, replay: &Replay, requests: &[(u64, u16)], law: &Law) -> [T
                 }
             };
             crate::storage::extent::SPAN_LOG.with(|log| log.borrow_mut().placed.clear());
+            if log.is_some() && run.window.evicted > evicted && traced < replay.trace {
+                traced += 1;
+                println!(
+                    "RS {name} evicted at={at} key={key} units={units} victims={} free_units={} maintained={:?} domain={:?}",
+                    run.window.evicted - evicted,
+                    free_units(storage),
+                    run.last,
+                    run.domain,
+                );
+            }
             tally.refused += u64::from(tries) + u64::from(!placed);
             let (_, writes, _) = run.take();
             match placed {
@@ -2177,6 +2394,9 @@ fn stored(name: &str, replay: &Replay, requests: &[(u64, u16)], law: &Law) -> [T
                     tally.fills += 1;
                     tally.fill_units += units;
                     tally.large.0 += u64::from(units > 32);
+                    if let Some(log) = log.as_mut() {
+                        log.wrote(key);
+                    }
                 }
                 false => {
                     tally.unfilled += 1;
@@ -2246,6 +2466,7 @@ fn stored(name: &str, replay: &Replay, requests: &[(u64, u16)], law: &Law) -> [T
         }
     }
     tallies[1].written = run.published - base;
+    tallies[1].writes = run.window.written();
     tallies[1].evicted = run.print(name, payload).left.1;
     crate::storage::outside_order::set(0, 20);
     ENTRIES.with(|entries| entries.set(None));
@@ -2260,7 +2481,7 @@ fn replayed(replay: &Replay) -> (Law, [Tally; 2], Vec<Pair>) {
     let Recorded { requests, law } =
         recorded(&replay.path, replay.skip, replay.requests, replay.cap);
     let name = format!(
-        "skip={} lines={} mib={} order={} share={} queue={} list={} waits={} cap={} fit={} fund={} turn={} late={}",
+        "skip={} lines={} mib={} order={} share={} queue={} list={} waits={} cap={} fit={} fund={} turn={} late={} log={} scale={}",
         replay.skip,
         replay.requests,
         replay.mib,
@@ -2274,6 +2495,8 @@ fn replayed(replay: &Replay) -> (Law, [Tally; 2], Vec<Pair>) {
         replay.fit.1,
         replay.fit.2,
         replay.late,
+        replay.log.0,
+        replay.log.1,
     );
     law.print(&name);
     let reads = match replay.rates.is_empty() {
@@ -2325,6 +2548,10 @@ fn outside_probe_replays_a_recorded_stream() {
         ),
         trace: setting("OUTSIDE_RS_TRACE", 0),
         late: setting("OUTSIDE_RS_LATE", false),
+        log: (
+            setting("OUTSIDE_RS_LOG", 0),
+            setting("OUTSIDE_RS_LOG_SCALE", 0),
+        ),
     });
 }
 
@@ -2364,6 +2591,7 @@ fn outside_probe_a_recorded_stream_that_fits_its_pool_fills_each_key_once_and_hi
         fit: (0, false, 0),
         trace: 0,
         late: false,
+        log: (0, 0),
     });
     assert_eq!(law.above, (1, rounds, rounds * 300_000), "{law:?}");
     assert_eq!((law.keys, law.resized), (keys, 1), "{law:?}");
@@ -2420,6 +2648,7 @@ fn outside_probe_the_queue_writes_a_recorded_streams_returning_keys_once_and_no_
             fit: (0, false, 0),
             trace: 0,
             late: false,
+            log: (0, 0),
         });
         let sum = |of: fn(&Tally) -> u64| halves.iter().map(of).sum::<u64>();
         (
@@ -2520,6 +2749,7 @@ fn outside_probe_a_replay_holds_objects_above_one_extent_up_to_its_cap() {
             fit: (fit, false, 0),
             trace: 0,
             late,
+            log: (0, 0),
         })
     };
     let run = |cap: u64, fit: u8| listed(cap, fit, 0.0, false);
@@ -2578,4 +2808,75 @@ fn outside_probe_a_replay_holds_objects_above_one_extent_up_to_its_cap() {
     assert_eq!((first.fills, first.fill_units), (90, small), "{first:?}");
     assert_eq!(later.spanning, (0, 0, 0, 0), "{later:?}");
     assert_eq!(first.spanning_fills, (0, 0, 0, 0, 0), "{first:?}");
+}
+
+/// A stream of 30 rounds, each 200 keys that every round asks for and 400 keys of its own, on a pool that holds about five rounds. Under the log the storage's order evicts no resident, every later request for a returning key hits, and nine payload writes in ten begin where the one before ended. With a `keep` that no resident reaches, the returning keys leave in write order and miss. With a scale of one unit a hit, the log writes again the returning keys of a few units alone.
+#[test]
+fn outside_probe_a_device_log_evicts_in_write_order_and_writes_a_hit_resident_again() {
+    use std::io::Write;
+    let scratch = Scratch::new();
+    let path = scratch.path().join("stream");
+    let mut file = (std::fs::OpenOptions::new().write(true).create_new(true))
+        .open(&path)
+        .expect("a new stream file");
+    let (returning, rounds) = (200u64, 30u64);
+    for round in 0..rounds {
+        for place in 0..3 * returning {
+            let key = match place % 3 {
+                0 => place / 3,
+                _ => 1000 + round * 3 * returning + place,
+            };
+            writeln!(file, "{key} {}", (key % 60) * 4096 + 100).expect("a line");
+        }
+    }
+    drop(file);
+    let logged = |keep: u32, scale: u64| {
+        let (_, halves, _) = replayed(&Replay {
+            path: path.clone(),
+            skip: 0,
+            requests: rounds * 3 * returning,
+            mib: 256,
+            order: (0, 20),
+            admit: (0, 0.0),
+            rates: Vec::new(),
+            salts: 1,
+            waits: 8,
+            cap: 1,
+            fit: (0, false, 0),
+            trace: 0,
+            late: false,
+            log: (keep, scale),
+        });
+        halves
+    };
+    let asked = returning * rounds / 2;
+    let [first, later] = logged(1, 0);
+    assert_eq!((first.evicted, later.evicted), (0, 0), "{later:?}");
+    assert_eq!((first.unfilled, later.unfilled), (0, 0), "{later:?}");
+    assert_eq!(later.hits, asked, "{later:?}");
+    assert!(
+        later.log.removed > 0 && later.log.rewritten > 0,
+        "{later:?}"
+    );
+    assert_eq!((later.log.lost, later.log.unplaced), (0, 0), "{later:?}");
+    assert_eq!(later.log.reread, later.log.rewritten, "{later:?}");
+    let (writes, adjacent, joined) = later.writes;
+    assert_eq!(writes, later.fills + later.log.rewritten, "{later:?}");
+    assert!(adjacent * 10 >= writes * 9, "{later:?}");
+    assert!(joined * 4 <= writes, "{later:?}");
+    assert!(joined >= later.written >> 20, "{later:?}");
+    let units = later.fill_units + later.log.rewritten_units;
+    assert_eq!(later.written, units * IO_UNIT as u64, "{later:?}");
+    let [_, unkept] = logged(u32::MAX, 0);
+    assert_eq!((unkept.evicted, unkept.log.rewritten), (0, 0), "{unkept:?}");
+    assert!(unkept.hits < asked && unkept.log.removed > 0, "{unkept:?}");
+    let [_, sized] = logged(1, 1);
+    assert!(sized.log.rewritten > 0 && sized.hits < asked, "{sized:?}");
+    assert!(
+        sized.log.rewritten_units < 8 * sized.log.rewritten,
+        "{sized:?}"
+    );
+    let [_, stored] = logged(0, 0);
+    assert_eq!((stored.hits, stored.log), (asked, Turned::default()));
+    assert!(stored.evicted > 0, "{stored:?}");
 }
