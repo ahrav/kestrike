@@ -1,17 +1,19 @@
 //! The `tools` test executable's build of the checked scratch helper refuses a parent below a
 //! directory that group and others can write with no sticky bit. The helper's text is one for both
 //! builds, and the library's unit tests hold its rules. This case holds what this build adds to the
-//! text: the `SHARED` that `mod.rs` supplies, by which the lineage check knows such a directory.
+//! text: the `SHARED` that `mod.rs` supplies, by which the lineage check and the strict look above
+//! a parent know such a directory.
 
 use std::fs::{self, DirBuilder};
 use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
 use std::time::UNIX_EPOCH;
 
-use crate::paths::tests::Scratch;
+use crate::paths::tests::{Scratch, shared_above};
 
 /// A private directory inside a directory of mode 0777 is refused as a parent by the sentence that
 /// names both, ahead of any `mkdir`: the private directory stays empty and keeps the modification
-/// time the case gave it, which an entry made and removed there would move.
+/// time the case gave it, which an entry made and removed there would move. The strict look names
+/// the open directory too.
 #[test]
 fn a_parent_below_a_directory_that_group_and_others_can_write_is_refused_before_mkdir() {
     let scratch = Scratch::new("paths-refusal");
@@ -27,7 +29,9 @@ fn a_parent_below_a_directory_that_group_and_others_can_write_is_refused_before_
     listing.set_modified(UNIX_EPOCH).expect("the time is set");
     fs::set_permissions(&open, fs::Permissions::from_mode(0o777)).expect("the mode is set");
     let refused = std::panic::catch_unwind(|| Scratch::within(&inner, "paths-refusal-inner"));
+    let strict = shared_above(&inner);
     fs::set_permissions(&open, fs::Permissions::from_mode(0o700)).expect("set to 0700");
+    assert!(strict.contains(&open), "{strict:?}");
     let panic = refused.err().expect("the parent is refused");
     let said = panic.downcast_ref::<String>();
     let sentence = format!(

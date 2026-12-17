@@ -10,6 +10,8 @@
 //! as this process sees them, and nothing else of it. In a user namespace that leaves the initial
 //! root unmapped, the directories of root and of every other unmapped account read as one id,
 //! which [`root_id`] takes for root's, so there the check does not tell such an account from root.
+//! [`shared_above`] reads the same lineage by the stricter rule of the library's
+//! `shared_directories`, for a suite that holds its scratch root to that rule.
 //!
 //! Two builds compile this text. The library's unit tests include it from `src/paths_tests.rs`,
 //! which re-exports its names, and the `tools` test executable declares it in `tests/paths/mod.rs`,
@@ -33,9 +35,10 @@ use super::SHARED;
 /// next name is tried.
 ///
 /// Every value holds a directory that this process made by [`private_dir`]: the second field is
-/// private, so this text alone builds a value. The type does not stop a holder of a value from
-/// assigning to `.0`, the path by which the drop removes.
-pub(crate) struct Scratch(pub(crate) PathBuf, ());
+/// private, so this text alone builds a value, and it keeps the path of the directory that was
+/// made. On drop a value removes the directory this process made for it and no other, whatever a
+/// holder writes into `.0`.
+pub(crate) struct Scratch(pub(crate) PathBuf, PathBuf);
 
 fn real_uid() -> u32 {
     rustix::process::getuid().as_raw()
@@ -50,21 +53,21 @@ pub(super) fn root_id() -> u32 {
     fs::metadata("/proc/sys/kernel/overflowuid").map_or(0, |status| status.uid())
 }
 
-/// `exposed` returns the first member of `parent`'s lineage, from `parent` up to the root, that an
-/// account other than `uid`, `root` and 0 owns, or that group or others can write with no sticky
-/// bit. In a sticky directory of a trusted owner, group and others rename their own entries alone.
-///
-/// `exposed` takes a resolved path and reads each member's own status, following no link and
+/// `judged` returns the members of `parent`'s lineage, from `parent` up to the root, that `refused`
+/// holds for. It takes a resolved path and reads each member's own status, following no link and
 /// passing over no member. A member that is absent or no directory stands in a resolved path only
 /// where the lineage changed behind the resolution, and the account that changed it can put a
 /// directory of its own there next.
 ///
 /// # Panics
 ///
-/// `exposed` panics, naming the member, where a member's status does not read and where a member
-/// is no directory.
-pub(super) fn exposed(parent: &Path, uid: u32, root: u32) -> Option<PathBuf> {
-    let member = parent.ancestors().find(|member| {
+/// The iterator panics, naming the member, where a member's status does not read and where a
+/// member is no directory.
+fn judged<'path>(
+    parent: &'path Path,
+    refused: impl Fn(&fs::Metadata) -> bool + 'path,
+) -> impl Iterator<Item = &'path Path> {
+    parent.ancestors().filter(move |member| {
         let status = fs::symlink_metadata(member)
             .unwrap_or_else(|error| panic!("{}: {error}", member.display()));
         assert!(
@@ -72,10 +75,40 @@ pub(super) fn exposed(parent: &Path, uid: u32, root: u32) -> Option<PathBuf> {
             "{} is no directory: the lineage changed behind its resolution",
             member.display()
         );
+        refused(&status)
+    })
+}
+
+/// `exposed` returns the first member of `parent`'s lineage, from `parent` up to the root, that an
+/// account other than `uid`, `root` and 0 owns, or that group or others can write with no sticky
+/// bit. In a sticky directory of a trusted owner, group and others rename their own entries alone.
+/// It reads the lineage by [`judged`], up to the member it returns.
+///
+/// # Panics
+///
+/// `exposed` panics as the iterator of [`judged`] does.
+pub(super) fn exposed(parent: &Path, uid: u32, root: u32) -> Option<PathBuf> {
+    let refused = move |status: &fs::Metadata| {
         let open = status.mode() & SHARED != 0 && status.mode() & 0o1000 == 0;
         ![uid, root, 0].contains(&status.uid()) || open
-    });
-    member.map(Path::to_path_buf)
+    };
+    judged(parent, refused).next().map(Path::to_path_buf)
+}
+
+/// `shared_above` returns each member of `parent`'s lineage, from `parent` up to the root, that a
+/// user other than this one and 0 owns or that group or others can write, sticky or not: the rule
+/// of the library's `shared_directories`, which judges a link by its target and passes over an
+/// absent member. It reads the whole lineage by [`judged`].
+///
+/// # Panics
+///
+/// `shared_above` panics as the iterator of [`judged`] does.
+pub(crate) fn shared_above(parent: &Path) -> Vec<PathBuf> {
+    let user = real_uid();
+    let refused = move |status: &fs::Metadata| {
+        ![user, 0].contains(&status.uid()) || status.mode() & SHARED != 0
+    };
+    judged(parent, refused).map(Path::to_path_buf).collect()
 }
 
 impl Scratch {
@@ -162,7 +195,7 @@ impl Scratch {
                 std::process::id()
             ));
             match private_dir(&path) {
-                Ok(()) => return Ok(Self(path, ())),
+                Ok(()) => return Ok(Self(path.clone(), path)),
                 Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {}
                 Err(error) => {
                     let said = format!("{}: {error}", path.display());
@@ -175,7 +208,7 @@ impl Scratch {
 
 impl Drop for Scratch {
     fn drop(&mut self) {
-        let _ = fs::remove_dir_all(&self.0);
+        let _ = fs::remove_dir_all(&self.1);
     }
 }
 

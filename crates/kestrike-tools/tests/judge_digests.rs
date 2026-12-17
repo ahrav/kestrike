@@ -3099,29 +3099,6 @@ fn the_tree_digest_of_this_checkout_is_the_builds_digest() {
     }
 }
 
-/// `shared_above` returns each member of `parent`'s lineage, from `parent` up to the root, that a
-/// user other than this one and root owns or that group or others can write, the rule of the
-/// library's `shared_directories`. It takes a resolved path and reads each member's own status,
-/// following no link and passing over no member, where the library's listing judges a link by its
-/// target and passes over an absent member.
-///
-/// # Panics
-///
-/// `shared_above` panics, naming the member, where a member's status does not read and where a
-/// member is no directory.
-#[cfg(target_os = "linux")]
-fn shared_above(parent: &Path) -> Vec<std::path::PathBuf> {
-    use std::os::unix::fs::MetadataExt;
-    let user = rustix::process::getuid().as_raw();
-    let shared = parent.ancestors().filter(|member| {
-        let status = fs::symlink_metadata(member)
-            .unwrap_or_else(|error| panic!("{}: {error}", member.display()));
-        assert!(status.is_dir(), "{} is no directory", member.display());
-        ![user, 0].contains(&status.uid()) || status.mode() & kestrike_tools::ownership::SHARED != 0
-    });
-    shared.map(Path::to_path_buf).collect()
-}
-
 /// `scratch` makes a directory of the checked helper under the scratch root, where no user other
 /// than this one and root can write a directory of the root's lineage.
 #[cfg(target_os = "linux")]
@@ -3130,46 +3107,12 @@ fn scratch() -> Scratch {
     let parent = root
         .canonicalize()
         .unwrap_or_else(|error| panic!("{}: {error}", root.display()));
-    let shared = shared_above(&parent);
+    let shared = crate::paths::tests::shared_above(&parent);
     assert!(
         shared.is_empty(),
         "{shared:?}: another user can write a directory above the scratch root"
     );
     Scratch::within(&parent, "judge-digests")
-}
-
-/// The suite's look above the scratch root reads each member of the lineage as it stands. For a
-/// path through a link to a private directory and for a path below an absent directory, which a
-/// resolved path holds only where the lineage changes behind the resolution, it panics and names
-/// the member.
-#[cfg(target_os = "linux")]
-#[test]
-fn the_look_above_the_scratch_root_follows_no_link_and_passes_over_no_member() {
-    use std::os::unix::fs::{DirBuilderExt, symlink};
-    let scratch = scratch();
-    let inner = scratch.0.join("private/inner");
-    let mut private = fs::DirBuilder::new();
-    private.mode(0o700).recursive(true);
-    private.create(&inner).expect("the directories are made");
-    symlink("private", scratch.0.join("link")).expect("the link is made");
-    assert_eq!(shared_above(&inner), Vec::<std::path::PathBuf>::new());
-    let refusal = |path: &Path| {
-        let refused = std::panic::catch_unwind(|| shared_above(path));
-        let panic = refused.expect_err("the member is refused");
-        let said = panic.downcast_ref::<String>();
-        said.expect("the refusal is a formatted text").clone()
-    };
-    let link = scratch.0.join("link");
-    assert_eq!(
-        refusal(&link.join("inner")),
-        format!("{} is no directory", link.display())
-    );
-    let absent = scratch.0.join("absent/inner");
-    let said = refusal(&absent);
-    assert!(
-        said.starts_with(&format!("{}: ", absent.display())),
-        "{said}"
-    );
 }
 
 /// `put` writes `bytes` to a new file at package-relative `path`, creating its directories.

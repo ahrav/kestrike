@@ -43,11 +43,11 @@ pub(crate) fn on_stack(bytes: usize, body: impl FnOnce() + Send + 'static) {
 /// The checked scratch helper is the text of `tests/paths/scratch.rs`, which the `tools` test
 /// executable compiles too. The text takes `SHARED` from this module by `super::`, and the
 /// re-export keeps `crate::paths::tests::Scratch` and `private_dir` as the names the library's test
-/// files import.
+/// files import, and gives `shared_above` the path it has in the other build.
 #[path = "../tests/paths/scratch.rs"]
 mod scratch;
 
-pub(crate) use scratch::{Scratch, private_dir};
+pub(crate) use scratch::{Scratch, private_dir, shared_above};
 use scratch::{exposed, made_private, root_id};
 
 impl Scratch {
@@ -1219,6 +1219,59 @@ fn a_lineage_member_that_is_a_link_or_absent_is_refused() {
         said.starts_with(&format!("{}: ", absent.display())),
         "{said}"
     );
+}
+
+/// `shared_above` holds a lineage to the rule of the library's `shared_directories`: it names a
+/// directory that group or others can write though it is sticky, which `exposed` passes. It reads
+/// each member itself: for a path through a link and for a path below an absent directory it
+/// panics and names the member, where the library's listing judges the link by its target and
+/// passes over the absent member.
+#[test]
+fn the_strict_look_above_a_parent_names_a_sticky_member_and_reads_each_member_itself() {
+    let scratch = Scratch::new("paths-strict");
+    let above = shared_above(&scratch.0);
+    let open = scratch.0.join("open");
+    let inner = open.join("inner");
+    private_dir(&open).expect("the directory is made");
+    private_dir(&inner).expect("the directory is made");
+    symlink("open", scratch.0.join("link")).expect("the link is made");
+    fs::set_permissions(&open, fs::Permissions::from_mode(0o1777)).expect("the mode is set");
+    let found = shared_above(&inner);
+    let passed = exposed(&inner, real_uid(), root_id());
+    fs::set_permissions(&open, fs::Permissions::from_mode(0o700)).expect("set to 0700");
+    assert_eq!(found, [vec![open], above].concat());
+    assert_eq!(passed, None);
+    let refusal = |path: &Path| {
+        let refused = std::panic::catch_unwind(|| shared_above(path));
+        let panic = refused.expect_err("the member is refused");
+        let said = panic.downcast_ref::<String>();
+        said.expect("the refusal is a formatted text").clone()
+    };
+    let link = scratch.0.join("link");
+    let sentence = format!(
+        "{} is no directory: the lineage changed behind its resolution",
+        link.display()
+    );
+    assert_eq!(refusal(&link.join("inner")), sentence);
+    let absent = scratch.0.join("absent/inner");
+    let said = refusal(&absent);
+    assert!(
+        said.starts_with(&format!("{}: ", absent.display())),
+        "{said}"
+    );
+}
+
+/// On drop a scratch removes the directory that was made for it, whatever its first field then
+/// names: a directory whose path a holder wrote into the field stands behind the drop.
+#[test]
+fn a_scratch_removes_on_drop_the_directory_it_made_whatever_its_field_names() {
+    let outer = Scratch::new("paths-drop");
+    let mut made = Scratch::under(&outer.0, "made");
+    let other = outer.0.join("other");
+    private_dir(&other).expect("the directory is made");
+    made.0.clone_from(&other);
+    drop(made);
+    assert_eq!(names_in(&outer.0), ["other"]);
 }
 
 #[test]
