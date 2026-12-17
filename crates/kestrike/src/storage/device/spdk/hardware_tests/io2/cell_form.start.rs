@@ -43,16 +43,19 @@ pub(super) fn scratch_base() -> std::path::PathBuf {
     })
 }
 
-/// The canonical form of `base` where only root and the cases' own user can rename an entry on the way to it: each directory from the root of the file system down to that form is owned by root or by that user with no write bit for its group and for others, or is sticky and root's. Where not, the first entry that the rule refuses. The start commit's crate holds no such check, so this form states the rule of the later tree's `scratch::checked` itself: the user is the calling thread's effective one, which that tree's form hands the rule as well, and every base is refused where the kernel's overflow user could be read as that user or as root.
+/// The canonical form of `base` where only root and the cases' own user can rename an entry on the way to it: each directory from the root of the file system down to that form is owned by root or by that user with no write bit for its group and for others, or is sticky and root's. Where not, the first entry that the rule refuses. The start commit's crate holds no such check, so this form states the rule of the later tree's `scratch::checked` itself: the user is the calling thread's effective one, which that tree's form hands the rule as well, and every base is refused where the kernel's overflow user could be read as that user or as root, or where that user's text is not one user ID followed by one newline, by that rule's own words: a text that the rule refuses is refused here, and trimmed of nothing.
 pub(super) fn scratch_checked(base: &Path) -> Result<std::path::PathBuf, std::path::PathBuf> {
     use std::os::unix::fs::MetadataExt;
     use std::path::PathBuf;
-    let number = |text: &str| text.trim().parse::<u32>().ok();
     let overflow = "/proc/sys/kernel/overflowuid";
     // SAFETY: `geteuid` has no caller-side safety preconditions.
     let owner = unsafe { libc::geteuid() };
     let unmapped = std::fs::read_to_string(overflow).ok();
-    match unmapped.as_deref().and_then(number) {
+    let parsed = (unmapped.as_deref())
+        .and_then(|text| text.strip_suffix('\n'))
+        .filter(|digits| !digits.is_empty() && digits.bytes().all(|byte| byte.is_ascii_digit()))
+        .and_then(|digits| digits.parse::<u32>().ok());
+    match parsed {
         Some(id) if id != owner && id != 0 => {}
         _ => return Err(PathBuf::from(overflow)),
     }
