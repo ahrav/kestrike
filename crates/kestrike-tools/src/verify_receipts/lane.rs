@@ -22,7 +22,8 @@ use super::shared::spelled;
 use super::views::rust_views;
 use crate::classes::{SPACE, captures_bounded, compiled};
 use crate::control_text::{
-    Declared, Formula, Input, Refusal, Root, cfg_formula, cfg_truth, cfg_weigh, gated_listing_walk,
+    Declared, Formula, Input, Refusal, Root, Siblings, cfg_formula, cfg_truth, cfg_weigh,
+    gated_listing_walk,
 };
 use crate::json::Value;
 use crate::python;
@@ -470,6 +471,9 @@ pub struct LaneRoot<'a> {
     /// Each span of `text` that holds the text of a sibling file the root includes, with
     /// that file's path.
     inserted: &'a [(Range<usize>, PathBuf)],
+    /// The sibling files of the root, from which a walk splices the includes of an inline
+    /// module it selects.
+    siblings: Option<&'a Siblings>,
     directory: &'a Path,
     source: &'a Path,
     scopes: RefCell<HashMap<(Vec<String>, Arch), Read>>,
@@ -483,6 +487,7 @@ impl<'a> LaneRoot<'a> {
         Self {
             text,
             inserted: &[],
+            siblings: None,
             directory,
             source,
             scopes: RefCell::new(HashMap::new()),
@@ -490,11 +495,13 @@ impl<'a> LaneRoot<'a> {
         }
     }
 
-    /// This root with `inserted`, each span of its text that holds the text of a sibling file
-    /// it includes, with that file's path: a fault of a declaration inside such a span names
-    /// the sibling file.
-    pub fn with_siblings(mut self, inserted: &'a [(Range<usize>, PathBuf)]) -> Self {
-        self.inserted = inserted;
+    /// This root as `root` holds it beside its text: each span of the text that holds the
+    /// text of a sibling file it includes, with that file's path, so that a fault of a
+    /// declaration inside such a span names the sibling file; and the root's sibling files,
+    /// from which each walk splices the includes of an inline module it selects.
+    pub(super) fn with_siblings(mut self, root: &'a Root) -> Self {
+        self.inserted = &root.inserted;
+        self.siblings = root.siblings.as_ref();
         self
     }
 
@@ -526,6 +533,7 @@ impl<'a> LaneRoot<'a> {
             Root {
                 text: self.text.to_owned(),
                 inserted: self.inserted.to_vec(),
+                siblings: self.siblings.cloned(),
             },
             self.directory.to_owned(),
             self.source.to_owned(),

@@ -271,38 +271,47 @@ pub(crate) fn crate_roots(package: &Path) -> Result<Vec<(&'static str, String)>,
 }
 
 /// A root of a target under `src` as a strict walk reads it: its text with the sibling files
-/// it includes in the place of their includes.
-#[derive(Clone, Debug, PartialEq, Eq)]
+/// it includes at its own scope in the place of their includes.
+#[derive(Clone, Debug)]
 pub(crate) struct Root {
     pub text: String,
     /// Each span of `text` that holds a sibling file's text, in the text's order, with that
     /// file's path: a declaration inside such a span stands in the sibling file, and a
     /// refusal of it names that file and not the root that includes it.
     pub inserted: Vec<(Range<usize>, PathBuf)>,
+    /// The sibling files of the root, from which a walk splices the includes of an inline
+    /// module of the root's own text once it selects that module; `None` for a root that
+    /// expands no sibling include.
+    pub siblings: Option<Siblings>,
 }
 
 impl Root {
-    /// The file that holds offset `at` of the root's text: the sibling whose text stands
-    /// there, or `root`, the root's own file.
-    pub(crate) fn file<'p>(
-        inserted: &'p [(Range<usize>, PathBuf)],
-        at: usize,
-        root: &'p Path,
-    ) -> &'p Path {
-        let behind = inserted.partition_point(|(span, _)| span.end <= at);
-        match inserted.get(behind) {
-            Some((span, file)) if span.contains(&at) => file,
-            _ => root,
+    /// A root of `text` alone, which expands no sibling include.
+    pub(crate) fn plain(text: String) -> Self {
+        Self {
+            text,
+            inserted: Vec::new(),
+            siblings: None,
         }
+    }
+
+    /// The sibling file whose text holds offset `at` of the root's text, or `None` for an
+    /// offset of the root's own text.
+    pub(crate) fn sibling(inserted: &[(Range<usize>, PathBuf)], at: usize) -> Option<&Path> {
+        let behind = inserted.partition_point(|(span, _)| span.end <= at);
+        let (span, file) = inserted.get(behind)?;
+        span.contains(&at).then_some(file)
     }
 }
 
 /// The one root of `package` that a placed test of its library, or with `binary` of a target at
-/// its binary's root, is read from: `lib.rs`, or `main.rs`, with its sibling includes, and no
+/// its binary's root, is read from: `lib.rs`, or `main.rs`, with the sibling includes of its
+/// own scope, and no
 /// fallback from one to the other. It is read as a placed test's source: the
 /// root, or a sibling file it includes, that holds a carriage return with no line feed behind it
 /// is refused. The crate's other root is not read. `None` where no regular file stands at the
-/// root asked for.
+/// root asked for. An include inside an inline module of the root stays as written in the
+/// answer: a walk splices it from the answer's [`Siblings`] where it selects the module.
 pub(crate) fn placed_root(
     package: &Path,
     binary: bool,
@@ -337,8 +346,12 @@ pub(crate) fn source_root(package: &Path, name: &str) -> Result<Option<Root>, Pa
 /// file of `source` replaced by that file's text, within [`LIMIT`] bytes in all.
 ///
 /// A strict `walk` imports a sibling where the build puts its items in a module the reader
-/// follows: at the root's own scope, or directly inside a chain of inline modules, where every
-/// delimiter open at the include is the brace of an inline module ([`Depths::at`]). Every
+/// follows. Here it splices the includes at the root's own scope, where no delimiter is open
+/// ([`Depths::at`]). An include directly inside a chain of inline modules, where every
+/// delimiter open at the include is the brace of an inline module, stays as written in the
+/// answer and is neither opened nor charged here: the walk splices it from the answer's
+/// [`Siblings`] when it selects the module that holds it ([`Siblings::module_spliced`]), so a
+/// sibling of a module the walk's build leaves out is never opened. Every
 /// other token tree stays opaque, and no file is opened for an include inside it: the
 /// parentheses, brackets or braces of a macro's input, the braces of a macro's definition, and
 /// a function's body. Inside an inline module a strict walk leaves an include as written where
@@ -391,7 +404,33 @@ fn spliced(
     spliced_with(text, source, package, root, walk, &mut |_| {})
 }
 
+/// [`spliced`], with `opened` called with the path of each sibling file ahead of its open.
+pub(super) fn spliced_with(
+    text: &str,
+    source: &Path,
+    package: &Path,
+    root: &Path,
+    walk: Walk,
+    opened: &mut dyn FnMut(&Path),
+) -> Result<Root, PathError> {
+    let mut siblings = Siblings {
+        source: source.to_owned(),
+        package: package.to_owned(),
+        root: root.to_owned(),
+        strict: walk.strict(),
+        read: HashMap::new(),
+        charged: 0,
+    };
+    let (text, inserted) = siblings.expanded(text, false, opened)?;
+    Ok(Root {
+        text,
+        inserted,
+        siblings: walk.strict().then_some(siblings),
+    })
+}
+
 /// One sibling file as a splice has read it, kept for each later include of the file.
+#[derive(Debug)]
 struct Sibling {
     /// The file's text with each `\r\n` read as `\n`, or `None` where a block comment stays
     /// open at the text's end.
@@ -405,18 +444,23 @@ struct Sibling {
     declares: bool,
 }
 
-/// The sibling files of one root's splice: each file the splice has asked for by the name its
-/// include writes, read once, and the bytes charged for the files read.
-struct Siblings<'r> {
-    source: &'r Path,
-    package: &'r Path,
-    root: &'r Path,
+/// The sibling files of one root: where its includes are looked up, each file a splice has
+/// asked for by the name its include writes, read once, and the bytes charged for the files
+/// read. The splice of the root's own scope and each later splice of one of its inline
+/// modules share the files read and the charge.
+#[derive(Clone, Debug)]
+pub(crate) struct Siblings {
+    /// The directory the root stands in, where an include's file is looked up.
+    source: PathBuf,
+    package: PathBuf,
+    /// The root's file, which a refusal of the root's own names.
+    root: PathBuf,
     strict: bool,
     read: HashMap<String, Option<Rc<Sibling>>>,
     charged: u64,
 }
 
-impl Siblings<'_> {
+impl Siblings {
     /// The sibling file an include names as `name`, or `None` for a file the splice leaves as
     /// written: one that is absent or no regular file, resolves outside the package, fails to
     /// open or to read, holds more than [`LIMIT`] bytes or bytes outside UTF-8. The first
@@ -437,14 +481,14 @@ impl Siblings<'_> {
         }
         let file = self.source.join(name);
         opened(&file);
-        let found = sibling(&file, self.package);
+        let found = sibling(&file, &self.package);
         if let Some(body) = &found {
             self.charged = self.charged.saturating_add(body.len() as u64);
             if self.charged > LIMIT {
                 let words =
                     format!("the root includes sibling files of more than {LIMIT} bytes in all");
                 let error = io::Error::new(io::ErrorKind::FileTooLarge, words);
-                return Err(PathError::new(self.root, error));
+                return Err(PathError::new(&self.root, error));
             }
         }
         let read = found.map(|body| {
@@ -461,95 +505,102 @@ impl Siblings<'_> {
         self.read.insert(name.to_owned(), read.clone());
         Ok(read)
     }
-}
 
-/// [`spliced`], with `opened` called with the path of each sibling file ahead of its open.
-pub(super) fn spliced_with(
-    text: &str,
-    source: &Path,
-    package: &Path,
-    root: &Path,
-    walk: Walk,
-    opened: &mut dyn FnMut(&Path),
-) -> Result<Root, PathError> {
-    let masked = code(text);
-    let groups = LazyCell::new(|| enclosed(&masked));
-    let mut depths = Depths::new(&masked);
-    let mut siblings = Siblings {
-        source,
-        package,
-        root,
-        strict: walk.strict(),
-        read: HashMap::new(),
-        charged: 0,
-    };
-    let mut whole = String::new();
-    let mut inserted = Vec::new();
-    let mut copied = 0;
-    let mut bytes = text.len() as u64;
-    for found in INCLUDE.captures_iter(text) {
-        let call = found.get_match();
-        if masked.as_bytes()[call.end() - 1] != b';' {
-            continue;
+    /// `body`, the text of an inline module of the root's own text that a strict walk has
+    /// selected, with each sibling include at the module's own scope replaced by the sibling's
+    /// text, by the rules of [`spliced`] for an include inside an inline module; `None` for a
+    /// text in which no include is replaced. The walk calls this once it has weighed the
+    /// module's gates, so the file of an include inside a module that the walk's build leaves
+    /// out is neither opened nor charged, and a fault of such a file refuses no test.
+    ///
+    /// # Errors
+    ///
+    /// The errors of [`spliced`], with the bound of [`LIMIT`] on the module's text with its
+    /// siblings in place.
+    pub(super) fn module_spliced(
+        &mut self,
+        body: &str,
+        opened: &mut dyn FnMut(&Path),
+    ) -> Result<Option<String>, PathError> {
+        if !body.contains("include!") {
+            return Ok(None);
         }
-        let inline = if walk.strict() {
-            if found[1].contains('\\') {
+        let (text, inserted) = self.expanded(body, true, opened)?;
+        Ok((!inserted.is_empty()).then_some(text))
+    }
+
+    /// `text` with each sibling include it holds at a depth this splice takes replaced by
+    /// the sibling's text, and each span of the answer that a sibling fills with the
+    /// sibling's path. A strict splice takes the includes at the text's own outer depth,
+    /// and with `module`, for the text of an inline module, leaves a sibling that declares
+    /// a module as written; the walk over a package's roots takes an include at any depth.
+    fn expanded(
+        &mut self,
+        text: &str,
+        module: bool,
+        opened: &mut dyn FnMut(&Path),
+    ) -> Result<(String, Vec<(Range<usize>, PathBuf)>), PathError> {
+        let masked = code(text);
+        let groups = LazyCell::new(|| enclosed(&masked));
+        let mut depths = Depths::new(&masked);
+        let mut whole = String::new();
+        let mut inserted = Vec::new();
+        let mut copied = 0;
+        let mut bytes = text.len() as u64;
+        for found in INCLUDE.captures_iter(text) {
+            let call = found.get_match();
+            if masked.as_bytes()[call.end() - 1] != b';' {
                 continue;
             }
-            let Some(depth) = depths.at(call.start()) else {
+            if self.strict && (found[1].contains('\\') || depths.at(call.start()) != Some(0)) {
+                continue;
+            }
+            let Some(sibling) = self.sibling(&found[1], opened)? else {
                 continue;
             };
-            depth > 0
-        } else {
-            false
-        };
-        let Some(sibling) = siblings.sibling(&found[1], opened)? else {
-            continue;
-        };
-        let file = source.join(&found[1]);
-        if walk.strict()
-            && let Some(line) = sibling.returned
-        {
-            return Err(returned(&file, line));
-        }
-        let Some(body) = &sibling.text else {
-            continue;
-        };
-        if !sibling.balanced {
-            let words = "the included file closes a delimiter it does not open or leaves one \
-                         open at its end, and Rust reads an included file as whole token trees";
-            let error = io::Error::new(io::ErrorKind::InvalidData, words);
-            return Err(PathError::new(&file, error));
-        }
-        if inline && sibling.declares {
-            continue;
-        }
-        if generated::attributed(&masked[..call.start()]) {
-            if !outermost(&groups, call.start()) {
+            let file = self.source.join(&found[1]);
+            if self.strict
+                && let Some(line) = sibling.returned
+            {
+                return Err(returned(&file, line));
+            }
+            let Some(body) = &sibling.text else {
+                continue;
+            };
+            if !sibling.balanced {
+                let words = "the included file closes a delimiter it does not open or leaves \
+                             one open at its end, and Rust reads an included file as whole \
+                             token trees";
+                let error = io::Error::new(io::ErrorKind::InvalidData, words);
+                return Err(PathError::new(&file, error));
+            }
+            if module && sibling.declares {
                 continue;
             }
-            let words = "an outer attribute on the include of a sibling file: a cfg or cfg_attr \
-                         gates the whole expansion and Rust ignores any other attribute on a \
-                         macro call, and the reader can restate neither";
-            let error = io::Error::new(io::ErrorKind::InvalidData, words);
-            return Err(PathError::new(root, error));
+            if generated::attributed(&masked[..call.start()]) {
+                if !outermost(&groups, call.start()) {
+                    continue;
+                }
+                let words = "an outer attribute on the include of a sibling file: a cfg or \
+                             cfg_attr gates the whole expansion and Rust ignores any other \
+                             attribute on a macro call, and the reader can restate neither";
+                let error = io::Error::new(io::ErrorKind::InvalidData, words);
+                return Err(PathError::new(&self.root, error));
+            }
+            bytes = bytes
+                .saturating_sub(call.len() as u64)
+                .saturating_add(body.len() as u64);
+            if bytes > LIMIT {
+                let words = format!("the root holds more than {LIMIT} bytes with its includes");
+                let error = io::Error::new(io::ErrorKind::FileTooLarge, words);
+                return Err(PathError::new(&self.root, error));
+            }
+            whole.push_str(&text[copied..call.start()]);
+            inserted.push((whole.len()..whole.len() + body.len(), file));
+            whole.push_str(body);
+            copied = call.end();
         }
-        bytes = bytes
-            .saturating_sub(call.len() as u64)
-            .saturating_add(body.len() as u64);
-        if bytes > LIMIT {
-            let words = format!("the root holds more than {LIMIT} bytes with its includes");
-            let error = io::Error::new(io::ErrorKind::FileTooLarge, words);
-            return Err(PathError::new(root, error));
-        }
-        whole.push_str(&text[copied..call.start()]);
-        inserted.push((whole.len()..whole.len() + body.len(), file));
-        whole.push_str(body);
-        copied = call.end();
+        whole.push_str(&text[copied..]);
+        Ok((whole, inserted))
     }
-    whole.push_str(&text[copied..]);
-    Ok(Root {
-        text: whole,
-        inserted,
-    })
 }

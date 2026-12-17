@@ -168,7 +168,8 @@ pub(crate) enum Input {
     Body(String, PathBuf, PathBuf),
     /// A root with its sibling includes, the directory its modules resolve under and its
     /// file: a [`Input::Body`] whose declarations inside a sibling's text stand in that
-    /// sibling's file.
+    /// sibling's file, and whose inline modules of its own text have their sibling includes
+    /// spliced where the walk selects them.
     Root(Root, PathBuf, PathBuf),
     Override(PathBuf),
     Conventional {
@@ -535,7 +536,10 @@ pub(super) fn walk_with(
 /// the gate the run of attributes each declaration's header owns and follows the declaration
 /// only where the gate answers that the build compiles it, ahead of opening the declaration's
 /// file, so one build selects each edge of the route. A placed walk hands the gate the inner
-/// attributes at each scope's head as well. An answer of `None` refuses the walk.
+/// attributes at each scope's head as well. An answer of `None` refuses the walk. Below a
+/// [`Input::Root`], the walk splices the sibling includes of an inline module of the root's
+/// own text once those gates have selected the module, and no sooner: the sibling of a
+/// module the build leaves out, or that the id's way does not enter, is not opened.
 fn walked(
     first: Input,
     names: &[&str],
@@ -546,14 +550,18 @@ fn walked(
 ) -> Result<Vec<String>, PathError> {
     let mut opened = |path: &Path| open_source_with(path, || step(path));
     let total = names.len();
-    let mut pending = vec![(first, names)];
+    // A state holds whether its text is the root's own: the root, or an inline module of the
+    // root's own text, whose sibling includes the walk splices where it selects the module.
+    let mut pending = vec![(first, names, false)];
+    let mut siblings = None;
     // Each state is charged where it is enqueued, the start among them, ahead of the copy of an
     // inline module's text: a parsed text is kept once, and a route to it is read once a state.
     let mut charged = 1_usize;
     let mut found = Vec::new();
-    while let Some((input, names)) = pending.pop() {
+    while let Some((input, names, own)) = pending.pop() {
         let mut inserted = Vec::new();
-        let (body, directory, attr_dir, source) = match input {
+        let mut rooted = own;
+        let (mut body, directory, attr_dir, source) = match input {
             Input::Unknown => {
                 found.push(String::new());
                 continue;
@@ -561,6 +569,8 @@ fn walked(
             Input::Body(text, dir, source) => (text, dir.clone(), dir, source),
             Input::Root(root, dir, source) => {
                 inserted = root.inserted;
+                siblings = root.siblings;
+                rooted = siblings.is_some();
                 (root.text, dir.clone(), dir, source)
             }
             Input::Override(target) => {
@@ -619,6 +629,13 @@ fn walked(
                 None => return Err(unweighed(&source, &inner)),
             }
         }
+        // The module is selected: its gates are weighed, so its sibling includes are read.
+        if own
+            && let Some(siblings) = &mut siblings
+            && let Some(spliced) = siblings.module_spliced(&body, &mut |_| {})?
+        {
+            body = spliced;
+        }
         let Some((&name, rest)) = names.split_first() else {
             found.push(body);
             continue;
@@ -628,7 +645,8 @@ fn walked(
         // Reading each queued file on pop puts its descendants ahead of the next sibling's fault.
         for (run, at, decl) in declared.children(&body, name, walk).iter().rev() {
             // A declaration inside a sibling's text stands in that sibling's file.
-            let file = Root::file(&inserted, *at, &source);
+            let sibling = Root::sibling(&inserted, *at);
+            let file = sibling.unwrap_or(&source);
             if let Some(gate) = &mut gate
                 && !run.is_empty()
             {
@@ -644,6 +662,7 @@ fn walked(
                 let error = io::Error::new(io::ErrorKind::InvalidData, words);
                 return Err(PathError::new(file, error));
             }
+            let mut inline = false;
             let child = match decl {
                 Child::Unknown => Input::Unknown,
                 Child::Inline(text, path) => {
@@ -651,6 +670,7 @@ fn walked(
                         || child_path(&directory, place),
                         |p| child_path(&attr_dir, p),
                     );
+                    inline = true;
                     Input::Body(text.clone(), dir, file.to_owned())
                 }
                 Child::File(Some(p)) => Input::Override(child_path(&attr_dir, p)),
@@ -659,7 +679,9 @@ fn walked(
                     directory: child_path(&directory, place),
                 },
             };
-            pending.push((child, rest));
+            // An inline module of the root's own text is the root's own text below it; one
+            // inside a sibling's text is the sibling's, and its includes stay as written.
+            pending.push((child, rest, rooted && inline && sibling.is_none()));
         }
     }
     Ok(found)

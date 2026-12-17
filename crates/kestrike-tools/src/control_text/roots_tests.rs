@@ -20,6 +20,18 @@ fn placed_text(package: &Path) -> Result<Option<(&'static str, String)>, PathErr
     Ok(placed_root(package, false)?.map(|(name, root)| (name, root.text)))
 }
 
+/// What a walk reads for `body`, the text of an inline module of the library root of
+/// `package`, once it selects the module: the text with its sibling includes spliced from the
+/// root's sibling files, or `body` as written where none is replaced.
+fn selected(package: &Path, body: &str) -> Result<String, PathError> {
+    let (_, root) = placed_root(package, false)?.expect("the package holds a library root");
+    let mut siblings = root
+        .siblings
+        .expect("a placed root keeps its sibling files");
+    let spliced = siblings.module_spliced(body, &mut |_| {})?;
+    Ok(spliced.unwrap_or_else(|| body.to_owned()))
+}
+
 fn flags(file: &File) -> i32 {
     // SAFETY: `file` holds the descriptor open and F_GETFL reads no third argument.
     let flags = unsafe { libc::fcntl(file.as_raw_fd(), libc::F_GETFL) };
@@ -446,8 +458,10 @@ fn a_placed_root_refuses_a_sibling_with_a_lone_carriage_return_ahead_of_a_line_e
 
 /// Tokens inside the parentheses or brackets of a macro call are the call's input. `placed_root`
 /// and `crate_roots` preserve the attributed `include!("returned.rs")` as macro input and
-/// splice the top-level include. Inside an inline module, both splice an unattributed include
-/// and reject an include with an outer attribute.
+/// splice the top-level include. Inside an inline module, `crate_roots` splices an
+/// unattributed include and rejects an include with an outer attribute; `placed_root` leaves
+/// both as written, and the walk that selects the module splices the first and rejects the
+/// second with the root's path.
 #[test]
 fn a_placed_root_preserves_an_include_inside_parentheses_or_brackets() {
     let scratch = Scratch::new("sibling-inert");
@@ -467,7 +481,9 @@ fn a_placed_root_preserves_an_include_inside_parentheses_or_brackets() {
     }
     let held = "mod held {\n    #[cfg(any())]\n    include!(\"body.rs\");\n}\n";
     fs::write(&lib, held).unwrap();
-    let refused = placed_text(&package).unwrap_err();
+    let written = Some(("lib.rs", held.to_owned()));
+    assert_eq!(placed_text(&package).unwrap(), written);
+    let refused = selected(&package, &held["mod held {".len()..held.len() - 2]).unwrap_err();
     assert_eq!(refused.path(), lib);
     let words = refused.error().to_string();
     assert!(
@@ -475,9 +491,18 @@ fn a_placed_root_preserves_an_include_inside_parentheses_or_brackets() {
         "{words}"
     );
     assert_eq!(crate_roots(&package).unwrap_err().path(), lib);
-    fs::write(&lib, held.replace("    #[cfg(any())]\n", "")).unwrap();
+    let plain = held.replace("    #[cfg(any())]\n", "");
+    fs::write(&lib, &plain).unwrap();
+    assert_eq!(
+        placed_text(&package).unwrap(),
+        Some(("lib.rs", plain.clone()))
+    );
+    let body = &plain["mod held {".len()..plain.len() - 2];
+    assert_eq!(
+        selected(&package, body).unwrap(),
+        "\n#[test]\nfn t() {}\n\n"
+    );
     let read = ("lib.rs", "mod held {\n#[test]\nfn t() {}\n\n}\n".to_owned());
-    assert_eq!(placed_text(&package).unwrap(), Some(read.clone()));
     assert_eq!(crate_roots(&package).unwrap(), [read]);
 }
 
@@ -546,8 +571,9 @@ fn a_placed_root_leaves_an_include_whose_literal_holds_a_backslash_as_written() 
 /// follows: at the root's own scope, or directly inside inline modules. The braces of a macro's
 /// input and a function's body, at the root or inside an inline module, are token trees it
 /// leaves opaque: `placed_root` opens no file for an include there, so the sibling with a lone
-/// carriage return is no fault, and splices the include inside two inline modules and the one
-/// at the root's own scope. `crate_roots` splices an include inside any brace.
+/// carriage return is no fault, and splices the include at the root's own scope. The include
+/// inside two inline modules stays as written in the root's text, and the walk that selects
+/// the inner module splices it. `crate_roots` splices an include inside any brace.
 #[test]
 fn a_placed_root_imports_a_sibling_at_the_scope_of_a_module_alone() {
     let scratch = Scratch::new("sibling-scope");
@@ -561,11 +587,19 @@ fn a_placed_root_imports_a_sibling_at_the_scope_of_a_module_alone() {
         "fn outer() {\ninclude!(\"returned.rs\");\n}\n",
         "mod held {\nfn inner() {\ninclude!(\"returned.rs\");\n}\n}\n",
     );
-    let modules = |body: &str| format!("mod first {{\nmod second {{\n{body}}}\n}}\n{body}");
-    let root = format!("{opaque}{}", modules("include!(\"body.rs\");\n"));
+    let modules =
+        |inner: &str, body: &str| format!("mod first {{\nmod second {{\n{inner}}}\n}}\n{body}");
+    let call = "include!(\"body.rs\");\n";
+    let root = format!("{opaque}{}", modules(call, call));
     fs::write(source.join("lib.rs"), root).unwrap();
-    let read = format!("{opaque}{}", modules("#[test]\nfn t() {}\n\n"));
+    let read = format!("{opaque}{}", modules(call, "#[test]\nfn t() {}\n\n"));
     assert_eq!(placed_text(&package).unwrap(), Some(("lib.rs", read)));
+    let first = format!("\nmod second {{\n{call}}}\n");
+    assert_eq!(selected(&package, &first).unwrap(), first);
+    let second = selected(&package, &format!("\n{call}")).unwrap();
+    assert_eq!(second, "\n#[test]\nfn t() {}\n\n");
+    let inner = "\nfn inner() {\ninclude!(\"returned.rs\");\n}\n";
+    assert_eq!(selected(&package, inner).unwrap(), inner);
     let roots = crate_roots(&package).unwrap();
     let [(_, text)] = &roots[..] else {
         panic!("one root, not {roots:?}");
@@ -600,9 +634,17 @@ fn a_placed_root_leaves_a_sibling_that_declares_a_module_out_of_an_inline_module
     let beside = "#[test]\nfn t() {\n    beside()\n}\n";
     fs::write(source.join("child.rs"), beside).unwrap();
     let read = format!(
-        "mod held {{\n{listed}}}\nmod plain {{\n#[test]\nfn t() {{}}\n\n}}\nmod child;\n\n"
+        "mod held {{\n{listed}}}\nmod plain {{\ninclude!(\"body.rs\");\n}}\nmod child;\n\n"
     );
     assert_eq!(placed_text(&package).unwrap(), Some(("lib.rs", read)));
+    assert_eq!(
+        selected(&package, &format!("\n{listed}")).unwrap(),
+        format!("\n{listed}")
+    );
+    assert_eq!(
+        selected(&package, "\ninclude!(\"body.rs\");\n").unwrap(),
+        "\n#[test]\nfn t() {}\n\n"
+    );
     let k = OsStr::new("k");
     let mut reader = Reader::new(&scratch.0);
     let library = Start::Library;
@@ -618,12 +660,13 @@ fn a_placed_root_leaves_a_sibling_that_declares_a_module_out_of_an_inline_module
 }
 
 /// Rust reads an included file as token trees of its own. Spliced as text, a sibling that
-/// closes a brace it did not open ends its includer's inline module and puts the items behind
-/// it at the root's scope, and one that leaves a brace open puts the root's next item inside
+/// closes a brace it did not open ends the scope it is spliced into and puts the items behind
+/// it outside that scope, and one that leaves a brace open puts the root's next item inside
 /// a module of its own. A strict read refuses each by a count of the sibling's masked
-/// delimiters, with the sibling's path, so no test is taken from the moved items. A sibling
-/// whose groups close is spliced, and the two siblings the kernel's roots include are read:
-/// the module tree of its roots and the worker's contract case.
+/// delimiters, with the sibling's path, so no test is taken from the moved items: the first
+/// where a walk selects the inline module that includes it, the second at the root's read. A
+/// sibling whose groups close is spliced, and the two siblings the kernel's roots include
+/// are read: the module tree of its roots and the worker's contract case.
 #[test]
 fn a_placed_root_refuses_a_sibling_that_closes_or_leaves_open_a_scope_of_its_includer() {
     use std::ffi::OsStr;
@@ -643,7 +686,7 @@ fn a_placed_root_refuses_a_sibling_that_closes_or_leaves_open_a_scope_of_its_inc
         (
             held,
             "}\n#[test]\nfn moved() {}\nconst _: () = {\n",
-            "moved",
+            "held::moved",
         ),
         (
             "include!(\"part.rs\");\n#[test]\nfn next() {}\n}\n",
@@ -653,14 +696,12 @@ fn a_placed_root_refuses_a_sibling_that_closes_or_leaves_open_a_scope_of_its_inc
     ] {
         fs::write(&lib, root).unwrap();
         fs::write(&part, body).unwrap();
-        let refused = placed_text(&package).unwrap_err();
-        assert_eq!(refused.path(), part, "{moved}");
-        assert_eq!(refused.error().kind(), std::io::ErrorKind::InvalidData);
         let mut reader = Reader::new(&scratch.0);
         let refused = reader
             .declares_test_from(moved, k, Start::Library)
             .unwrap_err();
         assert_eq!(refused.path(), part, "{moved}");
+        assert_eq!(refused.error().kind(), std::io::ErrorKind::InvalidData);
     }
     fs::write(&lib, held).unwrap();
     fs::write(
@@ -677,11 +718,12 @@ fn a_placed_root_refuses_a_sibling_that_closes_or_leaves_open_a_scope_of_its_inc
     assert!(source_root(&kernel, "worker.rs").unwrap().is_some());
 }
 
-/// A splice opens a sibling file at the first include that names it and keeps what it read
-/// for every later one: sixteen includes of a module list inside inline modules, where the
-/// list is left as written, and the list's include at the root's scope cost one open, and two
-/// includes of a plain sibling cost one. The file-scope module list and the plain inline
-/// sibling are spliced as before.
+/// A root's splices open a sibling file at the first include that names it and keep what was
+/// read for every later one, at the root's own scope and in each inline module a walk
+/// selects: the include of a module list at the root's scope and sixteen selections of an
+/// inline module that includes the list, where it is left as written, cost one open, and two
+/// selections of a module that includes a plain sibling cost one. The file-scope module list
+/// and the plain inline sibling are spliced.
 #[test]
 fn a_strict_splice_opens_each_sibling_file_once_whatever_the_count_of_its_includes() {
     use super::roots::spliced_with;
@@ -695,24 +737,32 @@ fn a_strict_splice_opens_each_sibling_file_once_whatever_the_count_of_its_includ
     let (listing, body) = (source.join("listing.rs"), source.join("body.rs"));
     fs::write(&listing, "mod child;\n").unwrap();
     fs::write(&body, "#[test]\nfn t() {}\n").unwrap();
-    let held = "mod held {\ninclude!(\"listing.rs\");\n}\n".repeat(16);
-    let plain = "mod plain {\ninclude!(\"body.rs\");\n}\n".repeat(2);
-    let text = format!("{held}{plain}include!(\"listing.rs\");\n");
+    let (held, plain) = (
+        "\ninclude!(\"listing.rs\");\n",
+        "\ninclude!(\"body.rs\");\n",
+    );
+    let modules = format!("mod held {{{held}}}\nmod plain {{{plain}}}\n");
+    let text = format!("{modules}include!(\"listing.rs\");\n");
     let mut opens = Vec::new();
     let mut opened = |path: &Path| opens.push(path.to_owned());
-    let spliced = spliced_with(&text, &source, &package, &root, Walk::Placed, &mut opened);
-    let inline = "mod plain {\n#[test]\nfn t() {}\n\n}\n".repeat(2);
-    assert_eq!(
-        spliced.unwrap().text,
-        format!("{held}{inline}mod child;\n\n")
-    );
+    let read = spliced_with(&text, &source, &package, &root, Walk::Placed, &mut opened).unwrap();
+    assert_eq!(read.text, format!("{modules}mod child;\n\n"));
+    let mut siblings = read.siblings.unwrap();
+    for _ in 0..16 {
+        let left = siblings.module_spliced(held, &mut opened).unwrap();
+        assert_eq!(left, None);
+    }
+    for _ in 0..2 {
+        let spliced = siblings.module_spliced(plain, &mut opened).unwrap();
+        assert_eq!(spliced.as_deref(), Some("\n#[test]\nfn t() {}\n\n"));
+    }
     assert_eq!(opens, [listing, body]);
 }
 
-/// The bytes of the sibling files a splice reads stay within the limit of a root with its
-/// includes in all, for a file left as written as for one that is spliced: a module list of
-/// half the limit, included inside inline modules, is read once and left there, and a second
-/// such file passes the sum and is refused with the root's path.
+/// The bytes of the sibling files a root's splices read stay within the limit of a root with
+/// its includes in all, for a file left as written as for one that is spliced: a module list
+/// of half the limit, included inside an inline module, is read once and left there, and a
+/// second such file passes the sum and is refused with the root's path.
 #[test]
 fn a_strict_splice_charges_each_sibling_file_it_reads_spliced_or_left_as_written() {
     use super::roots::spliced_with;
@@ -728,13 +778,67 @@ fn a_strict_splice_charges_each_sibling_file_it_reads_spliced_or_left_as_written
     for name in ["first.rs", "second.rs"] {
         fs::write(source.join(name), &list).unwrap();
     }
-    let read = |text: &str| spliced_with(text, &source, &package, &root, Walk::Placed, &mut |_| {});
-    let one = "mod a {\ninclude!(\"first.rs\");\n}\n".repeat(4);
-    assert_eq!(read(&one).unwrap().text, one);
-    let two = format!("{one}mod b {{\ninclude!(\"second.rs\");\n}}\n");
-    let refused = read(&two).unwrap_err();
+    let (first, second) = (
+        "\ninclude!(\"first.rs\");\n",
+        "\ninclude!(\"second.rs\");\n",
+    );
+    let text = format!("mod a {{{first}}}\nmod b {{{second}}}\n");
+    let read = spliced_with(&text, &source, &package, &root, Walk::Placed, &mut |_| {}).unwrap();
+    assert_eq!(read.text, text);
+    let mut siblings = read.siblings.unwrap();
+    for _ in 0..4 {
+        let left = siblings.module_spliced(first, &mut |_| {}).unwrap();
+        assert_eq!(left, None);
+    }
+    let refused = siblings.module_spliced(second, &mut |_| {}).unwrap_err();
     assert_eq!(refused.path(), root);
     assert_eq!(refused.error().kind(), std::io::ErrorKind::FileTooLarge);
+}
+
+/// A walk opens the sibling of an include inside an inline module when it selects the
+/// module, behind the module's gates. A sibling the reader cannot read, here one with a
+/// carriage return alone, faults no test where the build leaves its module out or where the
+/// test's way does not enter the module; the same sibling in a module the build compiles is
+/// the fault of a test below that module alone. A readable sibling of a module the build
+/// compiles gives its test, and a module behind a condition the build cannot weigh, as the
+/// worker's contract case stands in the kernel, is refused for the tests below it and opens
+/// no file for the others.
+#[test]
+fn a_sibling_inside_an_inline_module_is_opened_where_the_walk_selects_the_module() {
+    use std::ffi::OsStr;
+
+    use super::{Reader, Start};
+
+    let scratch = Scratch::new("sibling-selected");
+    let source = scratch.0.join("crates/k/src");
+    fs::create_dir_all(&source).unwrap();
+    let returned = source.join("returned.rs");
+    fs::write(&returned, "// note\r#[test]\nfn hidden() {}\n").unwrap();
+    fs::write(source.join("body.rs"), "#[test]\nfn t() {}\n").unwrap();
+    let root = concat!(
+        "#[cfg(target_arch = \"left_out\")]\nmod off {\n    include!(\"returned.rs\");\n}\n",
+        "#[cfg(protocol_contract)]\nmod contract {\n    include!(\"returned.rs\");\n}\n",
+        "mod broken {\n    include!(\"returned.rs\");\n}\n",
+        "#[cfg(test)]\nmod on {\n    include!(\"body.rs\");\n}\n",
+        "#[test]\nfn live() {}\n",
+    );
+    fs::write(source.join("lib.rs"), root).unwrap();
+    let k = OsStr::new("k");
+    let mut reader = Reader::new(&scratch.0);
+    let mut gate = |attributes: &str| {
+        if attributes.contains("protocol_contract") {
+            return None;
+        }
+        Some(!attributes.contains("left_out"))
+    };
+    let mut declares =
+        |id: &str| reader.declares_test_in(id, k, Start::Library, "probe", &mut gate);
+    assert!(declares("live").unwrap());
+    assert!(declares("on::t").unwrap());
+    assert!(!declares("off::hidden").unwrap());
+    assert_eq!(declares("broken::hidden").unwrap_err().path(), returned);
+    let refused = declares("contract::hidden").unwrap_err();
+    assert_eq!(refused.path(), source.join("lib.rs"));
 }
 
 /// A root holds a sibling's declarations in the place of its include, and each stands in the

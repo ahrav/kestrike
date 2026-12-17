@@ -450,3 +450,44 @@ fn a_listing_s_refused_gate_names_the_sibling_file_that_holds_its_declaration() 
         Ok(true)
     );
 }
+
+/// The listing reader opens the sibling of an include inside an inline module for the
+/// architecture whose build compiles the module. A sibling with a carriage return alone,
+/// included by a module of one architecture, is no fault of the root's read and none of the
+/// other architecture's listing; it is that architecture's fault, with the sibling's path. A
+/// sibling of a module both builds compile is spliced and its test is listed.
+#[test]
+fn a_listing_opens_the_sibling_of_an_inline_module_for_the_build_that_compiles_the_module() {
+    let scratch = Scratch::new("witness-sibling-selected");
+    let top = &scratch.0;
+    let root = concat!(
+        "#[cfg(target_arch = \"aarch64\")]\nmod arm {\n    include!(\"returned.rs\");\n}\n",
+        "mod on {\n    include!(\"body.rs\");\n}\n",
+    );
+    written(
+        top,
+        &[
+            ("crates/k/Cargo.toml", b"[package]\nname = \"k\"\n"),
+            ("crates/k/src/lib.rs", root.as_bytes()),
+            (
+                "crates/k/src/returned.rs",
+                b"// note\r#[test]\nfn hidden() {}\n",
+            ),
+            ("crates/k/src/body.rs", b"#[test]\nfn t() {}\n"),
+        ],
+    );
+    let root = libtest_root(top, "k", "k").unwrap();
+    let lane = root.lane();
+    assert_eq!(lane.lane_compiles("on::t", Arch::X86_64, false), Ok(true));
+    assert_eq!(
+        lane.lane_compiles("arm::hidden", Arch::X86_64, false),
+        Ok(false)
+    );
+    let fault = lane
+        .lane_compiles("arm::hidden", Arch::Aarch64, false)
+        .unwrap_err();
+    let (_, reason) = told(&fault);
+    assert!(reason.contains("returned.rs"), "{reason}");
+    let listed = lane.lane_listing(&["on::t"], &["on"], &[], Arch::X86_64);
+    assert_eq!(listed.unwrap(), ["on::t"]);
+}

@@ -6,7 +6,6 @@
 use std::collections::HashMap;
 use std::ffi::OsStr;
 use std::fs;
-use std::ops::Range;
 use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
 
@@ -108,10 +107,9 @@ fn root_text(path: &Path) -> Result<String, Fault> {
 /// `LibtestRoot` uses `directory` for module resolution and `listed` for the source name in
 /// Cargo's `Running` header.
 pub struct LibtestRoot {
-    text: String,
-    /// Each span of `text` that holds the text of a sibling file the root includes, with that
-    /// file's path.
-    inserted: Vec<(Range<usize>, PathBuf)>,
+    /// The root's text, with each span of it that holds the text of a sibling file the root
+    /// includes and the sibling files a walk splices into an inline module it selects.
+    root: Root,
     directory: PathBuf,
     source: PathBuf,
     target: String,
@@ -120,7 +118,7 @@ pub struct LibtestRoot {
 
 impl LibtestRoot {
     pub fn text(&self) -> &str {
-        &self.text
+        &self.root.text
     }
 
     pub fn directory(&self) -> &Path {
@@ -132,7 +130,7 @@ impl LibtestRoot {
     }
 
     pub fn lane(&self) -> LaneRoot<'_> {
-        LaneRoot::new(&self.text, &self.directory, &self.source).with_siblings(&self.inserted)
+        LaneRoot::new(&self.root.text, &self.directory, &self.source).with_siblings(&self.root)
     }
 
     /// `listings` returns the target's `--list` and `--list --ignored` output, respectively.
@@ -169,7 +167,7 @@ impl LibtestRoot {
 /// target at another file directly in `src` its own file: the listing's bytes, its source and
 /// its header come from the one root the manifest declares, so two targets that share a
 /// module tree through an include are each listed from their own root. Each is read
-/// with its sibling `include!` spliced and resolves its modules under `crates/<crate>/src`. Any other target is
+/// with its sibling `include!` spliced, the ones of its own scope in its text and the ones of an inline module where a walk selects that module, and resolves its modules under `crates/<crate>/src`. Any other target is
 /// `crates/<crate>/tests/<target>.rs` and resolves its modules under `crates/<crate>/tests`,
 /// where the crate's manifest builds the target at that file by [`rooting`]: a file of the
 /// target's name that the manifest does not build, or builds from another path, is no root.
@@ -234,16 +232,12 @@ pub fn libtest_root(top: &Path, krate: &str, target: &str) -> Result<LibtestRoot
             if let Some(words) = rooted.refusal(krate, target, "a target's listing") {
                 return Err(Fault::new("ValueError", words));
             }
-            let read = Root {
-                text: spliced(text, &source)?,
-                inserted: Vec::new(),
-            };
+            let read = Root::plain(spliced(text, &source)?);
             (read, directory, source, listed)
         }
     };
     Ok(LibtestRoot {
-        text: text.text,
-        inserted: text.inserted,
+        root: text,
         directory,
         source,
         target: target.to_owned(),
