@@ -1923,28 +1923,10 @@ fn a_base_id_with_a_line_feed_stands_in_no_refusal() {
     assert!(code == 1 && !shown, "exit {code}, report {stdout}");
 }
 
-/// The rule's reads of a commit stand under each variable that sets Git's pathspec mode, of
-/// which Git refuses two beside the literal mode the rule's children ask for: at the command
-/// line, the read of a held property's files at the commit its check names gives the judgment
-/// it gives without the variable, a pass and a refusal. The comparison of the frozen paths
-/// with a base is held to the same in the library's cases, which hand the rule its base: the
-/// admission's own read of a base's contract stands ahead of the rule.
-#[test]
-fn a_pathspec_mode_of_the_environment_changes_no_judgment_at_a_check_s_commit() {
-    let cases = [
-        Case {
-            name: "a held property whose files stand as at its check's commit",
-            head: &[CREDIT],
-            ..ON_F
-        },
-        Case {
-            name: "a held property whose model differs at its check's commit",
-            head: &[CREDIT, MODEL_EDIT],
-            refused: &[("ledger-held", P, "the file quint/binder.qnt at the commit")],
-            ..ON_F
-        },
-    ];
-    for case in &cases {
+/// `alike_under_each_pathspec_mode` holds each of `cases` to the judgment it states without a
+/// variable and under each variable that sets Git's pathspec mode.
+fn alike_under_each_pathspec_mode(cases: &[Case]) {
+    for case in cases {
         assert_eq!(difference(case, &ran(case)), None);
         for mode in [
             "GIT_LITERAL_PATHSPECS",
@@ -1956,6 +1938,53 @@ fn a_pathspec_mode_of_the_environment_changes_no_judgment_at_a_check_s_commit() 
             assert_eq!(difference(case, &under), None, "{mode}");
         }
     }
+}
+
+/// The rule's reads of a commit stand under each variable that sets Git's pathspec mode, of
+/// which Git refuses two beside the literal mode the rule's children ask for: at the command
+/// line, the read of a held property's files at the commit its check names gives the judgment
+/// it gives without the variable, a pass and a refusal.
+#[test]
+fn a_pathspec_mode_of_the_environment_changes_no_judgment_at_a_check_s_commit() {
+    alike_under_each_pathspec_mode(&[
+        Case {
+            name: "a held property whose files stand as at its check's commit",
+            head: &[CREDIT],
+            ..ON_F
+        },
+        Case {
+            name: "a held property whose model differs at its check's commit",
+            head: &[CREDIT, MODEL_EDIT],
+            refused: &[("ledger-held", P, "the file quint/binder.qnt at the commit")],
+            ..ON_F
+        },
+    ]);
+}
+
+/// The environment's pathspec modes change no judgment against a base and end no admission:
+/// the admission's own read of the base's contract, which stands ahead of the rule and lists
+/// the base's tree by its paths, runs without those variables, as the rule's reads do. At the
+/// command line, `admit --base` reaches the comparison of the frozen paths and gives the
+/// judgment it gives without a variable, a pass where the frozen file stands as the base holds
+/// it beside a credited row and the refusal that names the file where it differs. With the
+/// caller's variables handed to that read, the run under the glob mode and under the mode that
+/// folds case ends as a crash of the base's tree, at exit 2, ahead of any judgment.
+#[test]
+fn a_pathspec_mode_of_the_environment_changes_no_judgment_against_a_base() {
+    alike_under_each_pathspec_mode(&[
+        Case {
+            name: "a frozen file stands as the base holds it, beside a credited row",
+            base: &[ROW_CREDITED],
+            ..BASE_E
+        },
+        Case {
+            name: "a frozen file differs from the base, beside a credited row",
+            base: &[ROW_CREDITED],
+            head: &[FROZEN_EDIT],
+            refused: &[("ledger-change", E, FROZEN)],
+            ..BASE_E
+        },
+    ]);
 }
 
 /// The table's control: a run that holds another refusal than its case states, or none where the

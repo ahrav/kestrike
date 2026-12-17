@@ -2,7 +2,9 @@
 //! commit holds under the same id when a `contract-change` row new to the register names the
 //! record. [`base_contract`] reads the base from the checkout's own repository: each Git child runs
 //! under `-C <top>` with `GIT_DIR`, `GIT_COMMON_DIR` and `GIT_OBJECT_DIRECTORY` removed from its
-//! environment. Both hold each record to the catalog's shape rule through [`malformed`] before
+//! environment, and without the variables that set Git's pathspec mode, so those modes change no
+//! judgment and end no admission. Both hold each record to the catalog's shape rule through
+//! [`malformed`] before
 //! they read a member of it, so an `id` and an `invariant` that are compared are texts of a record
 //! the rule admits. Each side is judged under the fuzz lanes of its own inventory: the tree's
 //! records under the tree's, the base's under those of the merge base.
@@ -338,6 +340,11 @@ fn base_invariants(catalog: &Value, fuzz: &[Text]) -> Result<HashMap<Text, Value
     Ok(invariants)
 }
 
+/// `base_contract` reads the contract of the merge base of `base` and `HEAD`. Its Git children
+/// run in `environ` without the variables that set Git's pathspec mode: Git refuses the listing
+/// of a tree by its paths under the glob mode and under the mode that folds case, and each path
+/// the listing names is one the tool wrote, to be read as it is written.
+///
 /// # Errors
 ///
 /// `base_contract` returns a `Crash` [`Fault`] when a Git child cannot run, when `base` names no
@@ -348,6 +355,7 @@ fn base_invariants(catalog: &Value, fuzz: &[Text]) -> Result<HashMap<Text, Value
 /// failed rule. It returns a `UnicodeDecodeError` [`Fault`] when Git prints a commit id
 /// containing invalid UTF-8.
 pub fn base_contract(top: &Path, base: &OsStr, environ: &Environ) -> Result<Base, Fault> {
+    let environ = &git::without_pathspec_modes(environ.clone());
     let shown = || python::repr_3_9(&Value::String(Text::from_os(base)));
     let mut word = base.to_owned();
     word.push("^{commit}");
