@@ -56,11 +56,23 @@ source as test builds compose it, since the owner composition runs behind gates 
   "Actual volume loss, kept apart from host loss. The reconciler names a replacement volume only on the control"
   plane's evidence that the shard's active volume is lost), which is supply S4 of
   `docs/storage-assumptions.md`. That evidence is the condition of the automatic decision to provision and
-  performs no flip: the flip is a later gated step, which its caller invokes only under the receipt that the
-  loss started (`crates/kestrike/src/failover/reconcile.rs`, the documentation of `StandbyGate`:
+  performs no flip: the flip is a later gated step. The gate's documentation states a duty of the flip's
+  caller: the gate authorizes the call and does not establish the loss, and `Reconciler::flip` takes the gate,
+  the shard and a target, and no receipt (`crates/kestrike/src/failover/reconcile.rs`, the documentation of
+  `StandbyGate`:
   "[`Reconciler::flip`] activates a replacement after actual volume loss. Its caller invokes it only under the"
   "replacement receipt started on that loss: the gate authorizes the step, and the receipt records the loss"
-  decision). The second flip needs no evidence of a loss. It serves a retirement request that a host raised
+  decision; the body of `Reconciler::flip`: "self.flip_of(shard, target, None)"). The automatic caller of the
+  loss route checks more than that duty names. On each tick the zone loop takes its flip only where the
+  current survey still admits the loss, and its `flip_to` follows a receipt read of the same step that equals
+  the survey's receipt (`crates/kestrike/src/failover/zone_loop/replace.rs`, LOSS-NEEDS-EVIDENCE:
+  "naming and the flip each require `plan::complete_loss` to admit the survey's `VolumeJudgement`; the hold's start"
+  "needs the loss `confirmed`. The check runs on every tick, so a receipt that opened on earlier evidence advances"
+  "only while the loss still reads. A lost replacement is retired only on a complete view that ends a run of";
+  FLIP-ENTRY:
+  "FLIP-ENTRY: `flip_to` follows the step's receipt read, which equals the survey's receipt: the spare is the"
+  "receipt's created volume, unheld, at the generation after the shard record's. `flip_to` conditions its write").
+  The second flip needs no evidence of a loss. It serves a retirement request that a host raised
   for the active volume, and only under an operator's release; the request alone moves nothing (the same
   documentation:
   "decision. [`Reconciler::flip_for`] serves a host's retirement request under an operator's release: the request"
