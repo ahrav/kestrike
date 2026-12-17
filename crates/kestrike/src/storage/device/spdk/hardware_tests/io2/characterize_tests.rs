@@ -12,12 +12,12 @@ use super::super::cell::inputs::{CLASSES, Inputs, Workload};
 use super::super::cell::measure::clock_us;
 use super::super::cell::record::{Binding, Ended};
 use super::super::cell::state;
-use super::super::cell::tools::{Pinned, Tools, sha256_of};
+use super::super::cell::tools::{Hashed, Pinned, Tools, sha256_of};
 use super::admission::admitted;
 use super::characterize::{
-    Collected, JOB, OUTPUT, RAW, RAW_BLOCK, RECEIPT, Raw, Stated, Sums, class_admitted,
-    executable_sha256, fio_of, limit_admitted, node_of, printed, unbound, under_targets,
-    volume_admitted,
+    Collected, FIO_BYTES, JOB, OUTPUT, RAW, RAW_BLOCK, RECEIPT, Raw, Stated, Sums, class_admitted,
+    executable_sha256, fio_of, held_admitted, limit_admitted, node_of, printed, unbound,
+    under_targets, volume_admitted,
 };
 use super::measure::CAPTURE_SAMPLES;
 use super::measure_tests::{inputs, quoted};
@@ -100,9 +100,9 @@ impl StandIn<'_> {
     /// A stand-in whose two tools end with exit 0 and whose receipt names the case's workload digest, the digest of the recorded output and a block device of the case's number.
     fn whole() -> Self {
         let output = sha256_of(OUTPUT_RECORDED.as_bytes());
-        let workload = workload_sha256();
+        let (workload, job) = (workload_sha256(), sha256_of(b"[prefill]\n"));
         let receipt = format!(
-            r#"{{"form": 1, "workload_sha256": "{workload}", "device": {{"rdev": {NODE}, "type": "block"}}, "output_sha256": "{output}"}}"#
+            r#"{{"form": 1, "workload_sha256": "{workload}", "job_sha256": "{job}", "device": {{"rdev": {NODE}, "type": "block"}}, "output_sha256": "{output}"}}"#
         );
         Self {
             lines: RAW_LINES,
@@ -151,18 +151,26 @@ fn fio_sha256() -> String {
 }
 
 fn words(state: &Path) -> Vec<String> {
-    let words = std::fs::read_to_string(state.join("words"));
-    words.map_or(Vec::new(), |words| {
-        words.lines().map(str::to_owned).collect()
-    })
+    lines_of(&state.join("words")).unwrap_or_else(|unread| panic!("{unread}"))
+}
+
+/// The lines of the stand-in's record file at `path`: none where the file is absent, which is what shows that no tool wrote it, and the refusal of a file that stands and cannot be read, which shows nothing.
+fn lines_of(path: &Path) -> Result<Vec<String>, String> {
+    match std::fs::read_to_string(path) {
+        Ok(text) => Ok(text.lines().map(str::to_owned).collect()),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(Vec::new()),
+        Err(error) => Err(format!("{}: {:?}", path.display(), error.kind())),
+    }
 }
 
 /// The digests of the files the stand-in's runs were handed, in the order [`StandIn::written`] states.
 fn handed(state: &Path) -> Vec<String> {
-    let handed = std::fs::read_to_string(state.join("handed"));
-    handed.map_or(Vec::new(), |handed| {
-        handed.lines().map(str::to_owned).collect()
-    })
+    lines_of(&state.join("handed")).unwrap_or_else(|unread| panic!("{unread}"))
+}
+
+/// The host's load that a case hands a run for its end, apart from the load the cases state for its start.
+fn loaded() -> Option<String> {
+    Some("0.70 0.80 0.90".to_owned())
 }
 
 fn tools() -> Result<Tools, String> {
@@ -205,6 +213,7 @@ fn raw<'r>(
         workload: &WORKLOAD,
         sealing: None,
         limit_us,
+        timed_us: 0,
         sums: golden(),
         install_run: 1 << 20,
     }
@@ -216,7 +225,8 @@ fn ended(inputs: &Inputs, tool: &StandIn<'_>) -> Ended {
     let limit_us = clock_us().unwrap() + 600_000_000;
     let (tools, digest) = (tools(), fio_sha256());
     let run = raw(inputs, &tools, (&fio, &digest), limit_us);
-    run.marked(&stated(), &mut clock_us).expect("the mark")
+    run.marked(&stated(), &mut clock_us, &loaded)
+        .expect("the mark")
 }
 
 /// Each raw figure is printed under the id of the row it bounds, with its own value, low and high and with the member: the five rows of the arm "none" in the order the judge prints that arm's measures, then the three rows of the capture arm with the figures of their twins. The two raw lines that bound no row of the kind are dropped: with the figures of `raw-read-p90` changed, which the recorded output holds equal to those of `raw-read-p99`, the eight lines stand as they stood. A judge that printed no line of a row's counterpart gives no line at all.
@@ -511,8 +521,7 @@ fn a_run_over_a_recorded_fio_output_prints_the_eight_lines_and_its_record() {
         "unstopped": null,
         "exit": 0,
     });
-    record["load_end"] = ended.record["load_end"].clone();
-    assert!(ended.record.get("load_end").is_some(), "{}", ended.record);
+    record["load_end"] = json!("0.70 0.80 0.90");
     assert_eq!((ended.exit, &ended.record), (0, &record));
     let marked = std::fs::read_to_string(state.path().join("marked")).unwrap();
     assert_eq!(
@@ -768,13 +777,23 @@ fn ended_stalled(inputs: &Inputs, (arm, starts): (&str, usize)) -> Ended {
     std::fs::write(&inputs.top, stalled).unwrap();
     let (tools, digest) = (tools(), fio_sha256());
     let limit_us = clock_us().unwrap() + 600_000_000;
-    let mut clock = || match words(&inputs.state).len() >= starts {
-        true => Some(u64::MAX),
-        false => clock_us(),
+    // A record of the stand-in's words that stands and cannot be read ends the run by the clock, so that the runner takes its own stop of the tool, and fails the case behind the run.
+    let unread = std::cell::RefCell::new(None);
+    let mut clock = || match lines_of(&inputs.state.join("words")) {
+        Ok(lines) if lines.len() < starts => clock_us(),
+        Ok(_) => Some(u64::MAX),
+        Err(error) => {
+            unread.replace(Some(error));
+            Some(u64::MAX)
+        }
     };
-    raw(inputs, &tools, (&fio, &digest), limit_us)
-        .marked(&stated(), &mut clock)
-        .expect("the mark")
+    let ended = raw(inputs, &tools, (&fio, &digest), limit_us)
+        .marked(&stated(), &mut clock, &loaded)
+        .expect("the mark");
+    if let Some(unread) = unread.take() {
+        panic!("{unread}");
+    }
+    ended
 }
 
 /// Where the runner ends its capture of `fio-run` in an error, here at a limit that passes while the tool still runs, the run ends with exit 1, the run's mark stays in the state directory with the boot's id, and `RECORD` states both: that the runner's kill ends no fio, and that the mark stands, what is refused under it and what lifts it. The runner's error in the judge's run states no fio left running and leaves no mark, since the runner read the exit of `fio-run` as 0 ahead of it.
@@ -921,14 +940,37 @@ fn a_run_under_its_owner_lock_refuses_a_state_name_that_leads_elsewhere() {
     }
 }
 
-/// fio's file is read no further than the length it had when it was opened and only while its reader is timely: a reader that refuses the first block gives no digest, where the same file gives its digest to a reader that does not.
+/// fio's file is read under its reader's clock, and its digest takes the bytes it held when it was opened: a reader that refuses the first block gives the read as late, where the same file gives its digest to a reader that does not; a file that grows under the read, here by one byte inside the reader's first call, gives it as longer; and a file above the bound of fio's program gives nothing, from its length alone.
 #[test]
 fn fio_s_file_is_read_under_its_reader_s_clock() {
     let state = Dir::new();
     let inputs = characterizing(state.path());
     let fio = StandIn::whole().written(&inputs);
-    assert_eq!(executable_sha256(&fio, &mut || true), Some(fio_sha256()));
-    assert_eq!(executable_sha256(&fio, &mut || false), None);
+    let whole = Some(Hashed::Whole(fio_sha256()));
+    assert_eq!(executable_sha256(&fio, &mut || true), whole);
+    assert_eq!(executable_sha256(&fio, &mut || false), Some(Hashed::Late));
+    let mut grown = false;
+    let mut growing = || {
+        if !grown {
+            let mut file = std::fs::OpenOptions::new().append(true).open(&fio).unwrap();
+            std::io::Write::write_all(&mut file, b"#").unwrap();
+            grown = true;
+        }
+        true
+    };
+    assert_eq!(executable_sha256(&fio, &mut growing), Some(Hashed::Longer));
+    let long = std::fs::OpenOptions::new().write(true).open(&fio).unwrap();
+    long.set_len(FIO_BYTES).unwrap();
+    assert!(
+        executable_sha256(&fio, &mut || false).is_some(),
+        "the bound"
+    );
+    long.set_len(FIO_BYTES + 1).unwrap();
+    assert_eq!(
+        executable_sha256(&fio, &mut || true),
+        None,
+        "past the bound"
+    );
 }
 
 /// A standard output that refuses a line ends the print with exit 1, whatever the run's own exit.
@@ -965,6 +1007,11 @@ fn a_limit_below_the_seconds_of_the_timed_jobs_is_refused_by_its_variable() {
         "KESTRIKE_CELL_LIMIT_S: below the 1020 seconds of the raw run's timed jobs"
     );
     assert!(limit_admitted(u64::MAX - 1, (u64::MAX, u64::MAX)).is_err());
+    assert!(
+        limit_admitted(u64::MAX, (u64::MAX, u64::MAX)).is_err(),
+        "the greatest limit lies below five times the greatest span"
+    );
+    assert_eq!(limit_admitted(u64::MAX, (u64::MAX / 3, 0)), Ok(()));
 }
 
 /// fio's variable gives the program's path and the digest of its file. It is refused by its name where it is unset, relative, at a name the cell's run writes in the state directory, at the name the measure case publishes its capture samples under there or at that name's staging name, a directory, a file with no execute bit, or absent.
@@ -981,6 +1028,7 @@ fn fio_s_variable_names_a_regular_executable_file_outside_the_cell_s_names() {
     executable(&plain, 0o644);
     let record = state.path().join("cell-record");
     executable(&record, 0o755);
+    let limit_us = clock_us().unwrap() + 600_000_000;
     let read = |value: Option<OsString>| {
         fio_of(
             &|name| {
@@ -989,6 +1037,7 @@ fn fio_s_variable_names_a_regular_executable_file_outside_the_cell_s_names() {
                     .flatten()
             },
             state.path(),
+            (&mut clock_us, limit_us),
         )
     };
     let given = |path: &Path| read(Some(path.as_os_str().to_owned()));
@@ -1005,8 +1054,19 @@ fn fio_s_variable_names_a_regular_executable_file_outside_the_cell_s_names() {
     assert_eq!(given(held.path()), refused, "a directory");
     assert_eq!(given(&plain), refused, "no execute bit");
     assert_eq!(given(&held.path().join("absent")), refused, "absent");
-    let gone = fio_of(&|_| Some(fio.clone().into()), &state.path().join("absent"));
+    let named = |_: &str| Some(OsString::from(fio.clone()));
+    let gone = fio_of(
+        &named,
+        &state.path().join("absent"),
+        (&mut clock_us, limit_us),
+    );
     assert_eq!(gone, Err("KESTRIKE_CELL_STATE".to_owned()));
+    let late = fio_of(&named, state.path(), (&mut || Some(limit_us), limit_us));
+    assert_eq!(
+        late,
+        Err("KESTRIKE_CELL_LIMIT_S: the limit passed in the read of fio's program".to_owned()),
+        "the first read stands under the command's limit"
+    );
 }
 
 /// The case runs where the cell's probe read no binding on record, and is refused by the device's variable at every other step of that probe: a bound volume and a stale record alike.
@@ -1132,7 +1192,7 @@ fn a_mark_of_this_boot_refuses_the_run_and_a_mark_of_another_boot_does_not() {
         let limit_us = clock_us().unwrap() + 600_000_000;
         let (tools, digest) = (tools(), fio_sha256());
         let run = raw(&inputs, &tools, (&fio, &digest), limit_us);
-        let ended = run.marked(&stated(), &mut clock_us);
+        let ended = run.marked(&stated(), &mut clock_us, &loaded);
         let left = std::fs::read_to_string(state.path().join(MARK)).ok();
         (ended, words(state.path()).len(), left)
     };
@@ -1182,7 +1242,9 @@ fn a_mark_replaced_during_the_run_is_not_removed_and_ends_the_run_with_exit_1() 
     let limit_us = clock_us().unwrap() + 600_000_000;
     let (tools, digest) = (tools(), fio_sha256());
     let run = raw(&inputs, &tools, (&fio, &digest), limit_us);
-    let ended = run.marked(&stated(), &mut clock_us).expect("the mark");
+    let ended = run
+        .marked(&stated(), &mut clock_us, &loaded)
+        .expect("the mark");
     assert_eq!((ended.exit, ended.measures.len()), (1, 0));
     assert_eq!(words(state.path()).len(), 2, "both tools ran");
     let unremoved = ended.record["unstopped"]
@@ -1215,7 +1277,9 @@ fn a_runner_s_refusal_of_a_late_start_states_no_fio_left_running() {
         }
     };
     let run = raw(&inputs, &tools, (&fio, &digest), limit_us);
-    let ended = run.marked(&stated(), &mut clock).expect("the mark");
+    let ended = run
+        .marked(&stated(), &mut clock, &loaded)
+        .expect("the mark");
     assert_eq!((ended.exit, ended.measures.len()), (1, 0));
     assert_eq!(
         ended.record["cut"],
@@ -1226,4 +1290,207 @@ fn a_runner_s_refusal_of_a_late_start_states_no_fio_left_running() {
     assert_eq!(ended.record["unstopped"], Value::Null);
     assert!(ended.record["limit"].is_string(), "{}", ended.record);
     assert!(!state.path().join(MARK).exists(), "the mark left");
+}
+
+/// The tools are held to their sealed image behind each tool: a `fio-run` that adds a byte to the operator's file of the tools ends the run with the cell's words for a tools binary that changed, with no judge started.
+#[test]
+fn a_tools_file_changed_under_fio_run_ends_the_run_ahead_of_the_judge() {
+    let (state, aside) = (Dir::new(), Dir::new());
+    let inputs = characterizing(state.path());
+    let fio = StandIn::whole().written(&inputs);
+    let copy = aside.path().join("sh");
+    std::fs::copy("/bin/sh", &copy).unwrap();
+    let pinned = Tools::pinned(&copy).map_err(|_| "unpinned".to_owned());
+    let script = std::fs::read_to_string(&inputs.top).unwrap();
+    let append = format!("  fio-run)\n    printf x >> {}", quoted(&copy));
+    let appending = script.replacen("  fio-run)", &append, 1);
+    assert_ne!(appending, script);
+    std::fs::write(&inputs.top, appending).unwrap();
+    let limit_us = clock_us().unwrap() + 600_000_000;
+    let digest = fio_sha256();
+    let run = raw(&inputs, &pinned, (&fio, &digest), limit_us);
+    let ended = run.ended(&stated(), &mut clock_us);
+    assert_eq!((ended.exit, ended.measures.len()), (1, 0));
+    assert_eq!(
+        ended.record["cut"],
+        "the tools binary changed behind its digest"
+    );
+    assert_eq!(words(state.path()).len(), 1, "no judge behind it");
+}
+
+/// The read of fio's file behind `fio-run` tells a limit that ends it from a file that changed: inside the limit the file of the digest of the input check passes; at the limit, and under a clock that gives no reading, the read is stated as the limit's; and a file of another digest is stated as changed.
+#[test]
+fn fio_s_recheck_tells_the_limit_from_a_changed_file() {
+    let state = Dir::new();
+    let inputs = characterizing(state.path());
+    let fio = StandIn::whole().written(&inputs);
+    let (tools, digest, other) = (tools(), fio_sha256(), "7".repeat(64));
+    let run = raw(&inputs, &tools, (&fio, &digest), 1_000);
+    let late = Err("fio's program: its recheck reached the limit".to_owned());
+    assert_eq!(run.fio_unchanged(&mut || Some(999)), Ok(()));
+    assert_eq!(run.fio_unchanged(&mut || Some(1_000)), late);
+    assert_eq!(run.fio_unchanged(&mut || None), late);
+    let changed = raw(&inputs, &tools, (&fio, &other), 1_000);
+    assert_eq!(
+        changed.fio_unchanged(&mut || Some(999)),
+        Err("fio's program changed behind its digest".to_owned())
+    );
+}
+
+/// `fio-run` is started only where the limit still leaves the seconds of the raw run's timed jobs: with less left the run starts no tool, ends with exit 1 and those words, leaves no mark and states no limit passed; with exactly those seconds left it runs whole.
+#[test]
+fn a_limit_that_leaves_less_than_the_timed_jobs_starts_no_tool() {
+    let state = Dir::new();
+    let inputs = characterizing(state.path());
+    let fio = StandIn::whole().written(&inputs);
+    let (tools, digest) = (tools(), fio_sha256());
+    let now = clock_us().unwrap();
+    let run = |timed_us: u64| Raw {
+        timed_us,
+        ..raw(&inputs, &tools, (&fio, &digest), now + 600_000_000)
+    };
+    let short = run(600_000_001).marked(&stated(), &mut || Some(now), &loaded);
+    let short = short.expect("the mark");
+    assert_eq!((short.exit, short.measures.len()), (1, 0));
+    assert_eq!(
+        short.record["cut"],
+        "the limit leaves less than the 600 seconds of the raw run's timed jobs ahead of fio-run"
+    );
+    assert_eq!(words(state.path()).len(), 0, "no tool started");
+    let stated_of = ["unstopped", "fio_left", "limit"].map(|member| &short.record[member]);
+    assert_eq!(stated_of, [&Value::Null; 3]);
+    assert!(!state.path().join(MARK).exists(), "the mark left");
+    let whole = run(600_000_000).marked(&stated(), &mut || Some(now), &loaded);
+    let whole = whole.expect("the mark");
+    assert_eq!((whole.exit, whole.measures.len()), (0, 8));
+}
+
+/// The job text as it stands saved under the run's name is held to the text the receipt hashes: a receipt of another job text ends the run behind `fio-run`, with no judge started.
+#[test]
+fn a_receipt_of_another_job_text_ends_the_run_ahead_of_the_judge() {
+    let state = Dir::new();
+    let inputs = characterizing(state.path());
+    let whole = StandIn::whole().receipt.expect("a receipt");
+    let job = sha256_of(b"[prefill]\n");
+    assert!(whole.contains(&job), "{whole}");
+    let other = StandIn {
+        receipt: Some(whole.replace(&job, &"6".repeat(64))),
+        ..StandIn::whole()
+    };
+    let ended = ended(&inputs, &other);
+    assert_eq!((ended.exit, ended.measures.len()), (1, 0));
+    assert_eq!(
+        ended.record["cut"],
+        "the receipt names another job text than the saved one"
+    );
+    assert_eq!(words(state.path()).len(), 1, "no judge behind it");
+}
+
+/// The directory a run holds is one of mode 0700 that the command's user owns, by the cell's rule of a state directory, and holds no owner file: a directory of mode 0755, one of another owner, and one with an entry at the owner file's name, a link that leads nowhere among them, are each refused by the state's variable.
+#[test]
+fn a_held_directory_of_another_mode_or_with_an_owner_file_is_refused_by_the_state_s_variable() {
+    use std::os::unix::fs::MetadataExt;
+    let state = Dir::new();
+    let owner = std::fs::metadata(state.path()).unwrap().uid();
+    let mode = |mode: u32| {
+        let mode = std::fs::Permissions::from_mode(mode);
+        std::fs::set_permissions(state.path(), mode).unwrap();
+    };
+    let rule = "KESTRIKE_CELL_STATE: a directory of mode 0700 that the command's user owns";
+    assert_eq!(held_admitted(state.path(), owner), Ok(()));
+    mode(0o755);
+    assert_eq!(held_admitted(state.path(), owner), Err(rule.to_owned()));
+    mode(0o700);
+    let another = owner.wrapping_add(1);
+    assert_eq!(held_admitted(state.path(), another), Err(rule.to_owned()));
+    let owned = state.path().join("cell-owner");
+    let stands = "KESTRIKE_CELL_STATE: cell-owner stands in the state directory, ";
+    std::fs::write(&owned, b"an owner file").unwrap();
+    let refused = held_admitted(state.path(), owner).unwrap_err();
+    assert!(refused.starts_with(stands), "{refused}");
+    std::fs::remove_file(&owned).unwrap();
+    std::os::unix::fs::symlink("absent", &owned).unwrap();
+    let refused = held_admitted(state.path(), owner).unwrap_err();
+    assert!(refused.starts_with(stands), "a link: {refused}");
+    std::fs::remove_file(&owned).unwrap();
+    assert_eq!(held_admitted(state.path(), owner), Ok(()));
+}
+
+/// The reading of the clock and of the load behind the two tool runs is taken behind a collection that held: a reading at the limit ends such a run with no line, the limit's note and the judge's lines in `RECORD`, and the load a case hands the end stands under `load_end`; a reading inside the limit prints the eight lines with the same load.
+#[test]
+fn a_collection_that_held_is_ended_by_a_reading_at_the_limit_and_states_the_load_behind_it() {
+    let state = Dir::new();
+    let inputs = characterizing(state.path());
+    let fio = StandIn::whole().written(&inputs);
+    let (tools, digest) = (tools(), fio_sha256());
+    let run = raw(&inputs, &tools, (&fio, &digest), 1_000);
+    let collected = || Collected {
+        lines: raw_lines(),
+        output_sha256: "0".repeat(64),
+        receipt_sha256: "1".repeat(64),
+    };
+    let at_limit = run.finished(&stated(), Ok(collected()), &mut || Some(1_000), &loaded);
+    assert_eq!((at_limit.exit, at_limit.measures.len()), (1, 0));
+    assert_eq!(
+        at_limit.record["cut"],
+        "the limit passed behind the judge's run"
+    );
+    assert!(at_limit.record["limit"].is_string(), "{}", at_limit.record);
+    assert_eq!(at_limit.record["raw"]["lines"], json!(raw_lines()));
+    assert_eq!(at_limit.record["load_end"], "0.70 0.80 0.90");
+    let inside = run.finished(&stated(), Ok(collected()), &mut || Some(999), &loaded);
+    assert_eq!((inside.exit, inside.measures.len()), (0, 8));
+    assert_eq!(inside.record["limit"], Value::Null);
+    assert_eq!(inside.record["load_end"], "0.70 0.80 0.90");
+}
+
+/// The driver's admission holds each of its refusals once and in this order, ahead of the run: the signals, the step gate, the shared input check, the class, the names of the measure case's capture samples, the form of fio's variable, the limit's floor, the sums, the second read of the workload and its sealed copy, the caller, the kind, the state directory's creation, the read of fio's file under the limit, the guard, the owner lock and their one directory, the held directory's rule, the cell's probe, the volume's span and the node. The driver gives the usage text for a refusal of the admission and of the mark, and hands the run the lock, the timed jobs' length and the host's load.
+#[test]
+fn the_admission_holds_each_refusal_once_and_in_its_order() {
+    let source = include_str!("characterize.rs");
+    let (_, admission) = source.split_once("\nfn admission(").expect("the admission");
+    let (admission, driver) = admission
+        .split_once("\nfn characterized(")
+        .expect("the driver");
+    let (driver, _) = driver.split_once("\n#[test]").expect("the entry");
+    let steps = [
+        "limits_as_errors().and_then(|()| children_awaited())?;",
+        "stepped(var)",
+        "checked(var)?;",
+        "class_admitted(&inputs.class)?;",
+        "reserved_input(var, &inputs)",
+        "fio_named(var)?;",
+        "limit_admitted(inputs.limit_s, spans)?;",
+        "Sums::of_workload(&workload)",
+        "reread(&inputs, &workload, first.as_deref())?;",
+        "Pinned::of(&bytes)",
+        "libc::geteuid()",
+        "admitted(var, host, &inputs.state, &workload.kind)?;",
+        "settled(&inputs.state, 0)?;",
+        "fio_of(var, &inputs.state, (&mut now, plan.limit_us))?;",
+        "AdmittedDir::at(&inputs.state)?;",
+        "OwnerLock::acquire(&inputs.state)",
+        "identity(&lock) != guard.identity()",
+        "held_admitted(&binding::held_state(&lock), 0)?;",
+        "device(&inputs.base(), &binder, &lock)",
+        "volume_admitted((device.step, device.size), inputs.bytes)?;",
+        "node_of(&binder, (&device.serial, &device.namespace))?;",
+    ];
+    let mut from = 0;
+    for step in steps {
+        assert_eq!(admission.matches(step).count(), 1, "{step}");
+        let at = admission.find(step).expect(step);
+        assert!(at >= from, "{step}: out of its order");
+        from = at;
+    }
+    assert_eq!(driver.matches("usage(&reason)").count(), 2, "{driver}");
+    for held in [
+        "match admission(var) {",
+        "sealing: Some(&admission.lock),",
+        "timed_us: admission.timed_us,",
+        "match raw.marked(&stated, &mut clock_us, &load) {",
+        "Ok(ended) => printed(&ended, &mut Printed),",
+    ] {
+        assert_eq!(driver.matches(held).count(), 1, "{held}");
+    }
 }

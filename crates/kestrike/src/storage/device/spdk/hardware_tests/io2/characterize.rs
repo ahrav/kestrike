@@ -12,7 +12,8 @@ use super::super::cell::inputs::{Inputs, Reader, USAGE, Workload};
 use super::super::cell::json;
 use super::super::cell::measure::{
     Checked, Reads, Stopped as Custody, checked, clock_us, collides, custody_begun, custody_ended,
-    device, fits, inside, queued, regular, settled, shown_attribute, tagged, unrecorded_read,
+    device, fits, inside, queued, regular, settled, shown_attribute, state_rule, tagged,
+    unrecorded_read,
 };
 use super::super::cell::owner::FORM;
 use super::super::cell::record::{Binding, Ended, LOAD_SOURCE, membered};
@@ -20,7 +21,7 @@ use super::super::cell::said;
 use super::super::cell::state;
 use super::super::cell::tools::{
     Clock, Hashed, MEASURES, MEASURES_BYTES, Pinned, Printed, Tools, children_awaited,
-    limits_as_errors, relayed, sha256_within, tool,
+    limits_as_errors, relayed, sha256_of, sha256_within, tool,
 };
 use super::admission::admitted;
 use super::measure::{
@@ -47,8 +48,11 @@ pub(super) const RECEIPT: &str = "cell-raw-receipt";
 /// The name the tools runner stages the output of `fio-run` under.
 const RUN: &str = "cell-raw";
 
-/// The most this case reads of one of the run's files for its digest: the judge's own bound of a fio output.
+/// The most this case accepts of one of the run's files: the judge's own bound of a fio output. A read takes one byte more than this as a probe, and a file that gives that byte is refused with nothing of it accepted.
 const RAW_BYTES: usize = 1 << 24;
+
+/// The most this case hashes of fio's program: a file longer than this is refused by fio's variable from its length, with no byte read.
+pub(super) const FIO_BYTES: u64 = 1 << 28;
 
 const LIMIT_NOTE: &str = "the command passed its limit and ended in process with exit 1";
 
@@ -78,23 +82,28 @@ measures no cache and binds no device. Run its own ignored case in place of the 
   <test executable> --ignored --exact storage::device::spdk::hardware_tests::io2::characterize::characterize --nocapture
 with that text's variables as the case measure of this module takes them, under the class characterization
 and no other, so with no KESTRIKE_CELL_TARGETS, and with
-  KESTRIKE_CELL_FIO          fio's program, an absolute path to a regular file with an execute bit, outside
-                             the names the cell keeps in the state directory and outside the name of the
-                             measure case's capture samples there, which no shared input stands at
-                             either; measure-judge fio takes the output of fio 3.32 alone
+  KESTRIKE_CELL_FIO          fio's program, an absolute path to a regular file with an execute bit of at
+                             most 268435456 bytes, outside the names the cell keeps in the state directory
+                             and outside the name of the measure case's capture samples there, which no
+                             shared input stands at either; it is read under the command's limit, and
+                             measure-judge fio takes the output of fio 3.32 alone
 The shared input check runs whole, so a shape or a CPU set it refuses for the cache is refused here as well.
 KESTRIKE_CELL_LIMIT_S is refused below the seconds of the raw run's five timed jobs, three of
 durations.steady_s and two of durations.saturation_s; the job that fills the span ahead of them takes its own
-time on top, so set the limit well above that sum.
+time on top, so set the limit well above that sum. fio-run is started only where the limit still leaves that
+sum: a run with less left ends with exit 1 and has written nothing.
 KESTRIKE_CELL_DEVICE is the volume's kernel node. The run is refused where the state directory records a
 binding of the volume, bound or stale: the cell's stop, or its pass that empties the state directory, comes
 first. It is refused by KESTRIKE_CELL_BYTES where the volume holds no block of 4096 bytes behind that span,
 as the measure case refuses such a volume. Ahead of every tool the node at the device's name is opened once,
 with no link followed, and held to the volume the probe read: a block device whose number is the one the
 kernel shows under the volume's name and whose serial is the probe's. Behind fio-run the receipt's device
-is held to a block device of that number, so a run that wrote another target prints no line. The run takes the guard of this module's runs on the state
-directory and then its owner lock, and holds both to its end. The entry runs as root in the host's PID
-namespace.
+is held to a block device of that number, so a run that wrote another target prints no line.
+The run takes the guard of this module's runs on the state directory and then its owner lock, and holds
+both to its end. The directory the lock holds is one of mode 0700 that root owns, by the cell's rule of a
+state directory, and it holds no owner file, cell-owner: this entry writes the volume and retires no owner
+file, so the cell's pass that empties the state directory comes first where one stands. An owner file of
+another state directory is not read. The entry runs as root in the host's PID namespace.
 The run writes the volume: fio's first job fills the first sizes.volume_gib GiB, and two more write there.
 It starts two commands of the sealed tools, each under the command's limit:
   measure-judge fio-run --workload W --device D --fio F --job J --output O --receipt R
@@ -107,11 +116,12 @@ the run's name, a dot and the cycle behind it. fio-run takes new names, and stag
 .part behind it: where one of the four stands, the run ends with exit 1 and removes nothing, so a second run
 of one run and cycle needs the first one's files moved away, a .part file that an ended fio-run left among
 them. J, O and R stay in the state directory behind the run.
-fio-run starts fio by the path of KESTRIKE_CELL_FIO. Behind fio-run the file at that path is read again, no
-further than its length and under the limit, and held to the digest of the input check. The two reads stand
-around the run of fio-run and do not pin the image that ran: a file replaced and put back between them is
-not seen. The operator keeps fio's path and its bytes unchanged from the input check until the run ends,
-and RECORD's digest of fio is of the file as the two reads found it.
+fio-run starts fio by the path of KESTRIKE_CELL_FIO. Behind fio-run the file at that path is read again,
+under the limit, and held to the digest of the input check. Each of the two reads takes the bytes the file
+held at its opening into the digest and one byte more as a probe of growth, and a file that grew is refused.
+The two reads stand around the run of fio-run and do not pin the image that ran: a file replaced and put
+back between them is not seen. The operator keeps fio's path and its bytes unchanged from the input check
+until the run ends, and RECORD's digest of fio is of the file as the two reads found it.
 Behind fio-run this entry reads O and R once, through the directory its lock holds, and seals what it
 read: P and Q are those sealed copies. The receipt is held to the digests of W and of P ahead of the judge,
 the judge is handed P and Q, and RECORD states their digests, so the lines are of the bytes the digests
@@ -187,47 +197,55 @@ pub(super) fn class_admitted(class: &str) -> Result<(), String> {
     }
 }
 
-/// The SHA-256 of the regular file with an execute bit at `path`, read once through one descriptor, no further than the length the file had when it was opened and with `timely` asked ahead of each block; `None` for another entry, for a file that cannot be read or that grew under the read, and where `timely` refused a block.
-pub(super) fn executable_sha256(path: &Path, timely: &mut dyn FnMut() -> bool) -> Option<String> {
+/// What one read of the regular file with an execute bit at `path` gave, through one descriptor and with `timely` asked ahead of each block: [`Hashed::Whole`] with the SHA-256 of the bytes the file held when it was opened, [`Hashed::Longer`] for a file that grew under the read, and [`Hashed::Late`] where `timely` refused a block. The digest takes no byte past the length the file had at its opening; the read takes one byte more as a probe of growth, which enters no digest. `None` for another entry, for a file with no execute bit, for one above [`FIO_BYTES`] by its length at the opening, and for one that cannot be read.
+pub(super) fn executable_sha256(path: &Path, timely: &mut dyn FnMut() -> bool) -> Option<Hashed> {
     let opened = std::fs::OpenOptions::new()
         .read(true)
         .custom_flags(libc::O_NONBLOCK)
         .open(path);
     let file = opened.ok()?;
     let meta = file.metadata().ok()?;
-    if !meta.is_file() || meta.mode() & 0o111 == 0 {
+    if !meta.is_file() || meta.mode() & 0o111 == 0 || meta.len() > FIO_BYTES {
         return None;
     }
-    match sha256_within(&file, meta.len(), timely).ok()? {
-        Hashed::Whole(digest) => Some(digest),
-        Hashed::Longer | Hashed::Late => None,
-    }
+    sha256_within(&file, meta.len(), timely).ok()
 }
 
-/// fio's program: the absolute path `KESTRIKE_CELL_FIO` names and the SHA-256 of the file there. The variable is refused by its name where it is unset or no absolute path in UTF-8, where the path stands at or below a name the cell's run writes in the state directory `state` or that check cannot read, where it stands at or below the name the module's measure case publishes its capture samples under there, which that case's next run removes as an earlier run's output, and where the entry is no regular file with an execute bit or cannot be read.
+/// fio's program: the absolute path `KESTRIKE_CELL_FIO` names and the SHA-256 of the file there, read under `clock` as every later read of the run is. The variable is refused by its name where it is unset or no absolute path in UTF-8, where the path stands at or below a name the cell's run writes in the state directory `state` or that check cannot read, where it stands at or below the name the module's measure case publishes its capture samples under there, which that case's next run removes as an earlier run's output, and where the entry is no regular file with an execute bit of at most [`FIO_BYTES`], grew under the read or cannot be read. A read that the command's limit ends is refused by the limit's variable.
 pub(super) fn fio_of(
     var: &dyn Fn(&str) -> Option<OsString>,
     state: &Path,
+    (clock, limit_us): Clock<'_>,
 ) -> Result<(PathBuf, String), String> {
     let refused = || Reader::name("FIO");
-    let path = Reader(var).path("FIO")?;
+    let path = fio_named(var)?;
     let named = std::fs::canonicalize(state).map_err(|_| Reader::name("STATE"))?;
     if collides(&named, &path).unwrap_or(true) || reserved(state, &path) {
         return Err(refused());
     }
-    let sha256 = executable_sha256(&path, &mut || true).ok_or_else(refused)?;
-    Ok((path, sha256))
+    match executable_sha256(&path, &mut || inside(clock(), limit_us)) {
+        Some(Hashed::Whole(sha256)) => Ok((path, sha256)),
+        Some(Hashed::Late) => {
+            Err("KESTRIKE_CELL_LIMIT_S: the limit passed in the read of fio's program".to_owned())
+        }
+        Some(Hashed::Longer) | None => Err(refused()),
+    }
 }
 
-/// The limit a run needs at the least: the seconds of the raw run's five timed jobs, three of `steady_s` and two of `saturation_s`. The job that fills the span ahead of them has no stated length, so a limit that passes this floor can still end the run. A limit below it is refused by its variable behind the signal's setting, the reads of the workload, the shared input checks and the admission of the class, and ahead of every tool's start and every write, since a run that the limit ends leaves the fio it started running.
-pub(super) fn limit_admitted(
-    limit_s: u64,
-    (steady_s, saturation_s): (u64, u64),
-) -> Result<(), String> {
-    let timed_s = steady_s
-        .saturating_mul(3)
-        .saturating_add(saturation_s.saturating_mul(2));
-    match limit_s >= timed_s {
+/// The path `KESTRIKE_CELL_FIO` names, by its form alone: set, UTF-8 and absolute. The driver reads it ahead of the state directory's creation, so a variable of another form is refused with no entry made.
+pub(super) fn fio_named(var: &dyn Fn(&str) -> Option<OsString>) -> Result<PathBuf, String> {
+    Reader(var).path("FIO")
+}
+
+/// The seconds of the raw run's five timed jobs, three of `steady_s` and two of `saturation_s`, in a width that holds the sum of any two durations of 64 bits.
+pub(super) fn timed_s((steady_s, saturation_s): (u64, u64)) -> u128 {
+    u128::from(steady_s) * 3 + u128::from(saturation_s) * 2
+}
+
+/// The limit a run needs at the least: the seconds of the raw run's five timed jobs, as [`timed_s`] gives them. The job that fills the span ahead of them has no stated length, so a limit that passes this floor can still end the run. A limit below it is refused by its variable behind the signal's setting, the reads of the workload, the shared input checks and the admission of the class, and ahead of every tool's start and every write, since a run that the limit ends leaves the fio it started running.
+pub(super) fn limit_admitted(limit_s: u64, spans: (u64, u64)) -> Result<(), String> {
+    let timed_s = timed_s(spans);
+    match u128::from(limit_s) >= timed_s {
         true => Ok(()),
         false => Err(format!(
             "KESTRIKE_CELL_LIMIT_S: below the {timed_s} seconds of the raw run's timed jobs"
@@ -341,7 +359,7 @@ fn rate_figures(rest: &str) -> Option<[u64; 3]> {
     Some([whole(value)?, whole(low)?, whole(high)?])
 }
 
-/// The eight lines of a run from `raw`, the judge's raw lines of `kind`, with what `RECORD` states of the two rate lines: each row of the arm "none" and then each row of the capture arm, under its target's id, with the figures of its raw counterpart in [`RAW`] and the member `install_run`. A capture row takes the figure of its twin, since both arms meet one device. A latency row takes its counterpart's value, low and high as the judge printed them. A rate row takes them in the row's own unit, body bytes a second: fio's whole-block bytes a second times the bodies over the blocks of `sums`, each rounded down. The conversion is the same for every run and takes no figure of a run but the rate itself. The second value holds the two sums and, for each raw rate line, fio's figures and the figures printed. A raw line that no row takes is dropped, and a row whose counterpart the judge did not print, or whose rate line holds another form than three whole numbers, refuses every line.
+/// The eight lines of a run from `raw`, the judge's raw lines of `kind`, with what `RECORD` states of the two rate lines: each row of the arm "none" and then each row of the capture arm, under its target's id, with the figures of its raw counterpart in [`RAW`] and the member `members.warm_install_run`, whose value `install_run` is. A capture row takes the figure of its twin, since both arms meet one device. A latency row takes its counterpart's value, low and high as the judge printed them. A rate row takes them in the row's own unit, body bytes a second: fio's whole-block bytes a second times the bodies over the blocks of `sums`, each rounded down. The conversion is the same for every run and takes no figure of a run but the rate itself. The second value holds the two sums and, for each raw rate line, fio's figures and the figures printed. A raw line that no row takes is dropped, and a row whose counterpart the judge did not print, or whose rate line holds another form than three whole numbers, refuses every line.
 pub(super) fn under_targets(
     raw: &[String],
     kind: &str,
@@ -404,6 +422,8 @@ pub(super) struct Raw<'r> {
     /// The owner lock of the state directory, which the run holds to its end; `None` in a case that takes none.
     pub(super) sealing: Option<&'r OwnerLock>,
     pub(super) limit_us: u64,
+    /// The microseconds of the raw run's five timed jobs, which the limit has to leave when `fio-run` starts: a run that the limit would end writes nothing.
+    pub(super) timed_us: u64,
     /// The sums over the kind's classes that bring a raw rate to a rate row's unit.
     pub(super) sums: Sums,
     pub(super) install_run: usize,
@@ -487,11 +507,20 @@ impl Raw<'_> {
             tools.unchanged((clock, limit_us))
         };
         binding::state_held(self.sealing, &inputs.state)?;
-        // A run whose limit has passed starts no tool, so no writer is left where the runner's own refusal of a late start would read as an ended capture.
-        if !inside(clock(), limit_us) {
-            return Err("the limit passed ahead of fio-run".to_owned().into());
+        // A run whose limit has passed starts no tool, so no writer is left where the runner's own refusal of a late start would read as an ended capture. Neither does a run whose limit leaves less than the timed jobs take: it would fill the span and then be ended.
+        let left = (clock().filter(|now| *now < limit_us)).map(|now| limit_us - now);
+        match left {
+            None => return Err("the limit passed ahead of fio-run".to_owned().into()),
+            Some(left) if left < self.timed_us => {
+                let timed_s = self.timed_us / 1_000_000;
+                let short = format!(
+                    "the limit leaves less than the {timed_s} seconds of the raw run's timed jobs ahead of fio-run"
+                );
+                return Err(short.into());
+            }
+            Some(_) => {}
         }
-        let (fio, fio_sha256) = (self.fio, self.fio_sha256);
+        let fio = self.fio;
         let words: [&OsStr; 14] = [
             "measure-judge".as_ref(),
             "fio-run".as_ref(),
@@ -526,28 +555,17 @@ impl Raw<'_> {
             });
         }
         held(&mut *clock)?;
-        let mut late = false;
-        let read = executable_sha256(fio, &mut || {
-            late = !inside(clock(), limit_us);
-            !late
-        });
-        if late {
-            return Err("fio's program: its recheck reached the limit"
-                .to_owned()
-                .into());
-        }
-        if read.as_deref() != Some(fio_sha256) {
-            return Err("fio's program changed behind its digest".to_owned().into());
-        }
+        self.fio_unchanged(&mut *clock)?;
         // One read of each file is sealed, held to the receipt, handed to the judge and named in `RECORD`: a file changed at its name behind this read is not read again.
         let sealed = |name: &str| {
             let failed = |error: std::io::Error| format!("{name}: {:?}", error.kind());
             Pinned::of(&self.read(name)?).map_err(failed)
         };
         let (ran, receipt_read) = (sealed(&names[1])?, self.read(&names[2])?);
+        let job_sha256 = sha256_of(&self.read(&names[0])?);
         receipt_bound(
             &receipt_read,
-            (self.workload.sha256(), ran.sha256()),
+            (self.workload.sha256(), &job_sha256, ran.sha256()),
             self.rdev,
         )?;
         let stated = Pinned::of(&receipt_read)
@@ -577,6 +595,18 @@ impl Raw<'_> {
         })
     }
 
+    /// The read of fio's file behind `fio-run`, under `clock`: the file at fio's path holds the digest it had at the input check. A read that the limit ends is stated as the limit's, and every other outcome, a file of another digest, one that grew under the read and one that cannot be read, as a file changed behind its digest.
+    pub(super) fn fio_unchanged(
+        &self,
+        clock: &mut dyn FnMut() -> Option<u64>,
+    ) -> Result<(), String> {
+        match executable_sha256(self.fio, &mut || inside(clock(), self.limit_us)) {
+            Some(Hashed::Whole(digest)) if digest == self.fio_sha256 => Ok(()),
+            Some(Hashed::Late) => Err("fio's program: its recheck reached the limit".to_owned()),
+            _ => Err("fio's program changed behind its digest".to_owned()),
+        }
+    }
+
     /// The members of `RECORD` that stand whatever the two tool runs give: the run, its inputs' digests, the device, fio's program and what `stated` holds.
     fn record(&self, stated: &Stated<'_>) -> Value {
         let inputs = self.inputs;
@@ -601,15 +631,17 @@ impl Raw<'_> {
         })
     }
 
-    /// The run under the cell's mark of an unproven stop: the mark is installed in the directory the lock holds, with the probe's boot id, ahead of the first tool's start, and [`ended`](Self::ended) lifts or keeps it behind the two tool runs. A mark that stands with this boot's id, a file at its name that holds no boot's id, and an entry that another writer put at the name refuse the run by the device's variable, with no tool started and the entry left as it stands.
+    /// The run under the cell's mark of an unproven stop: the mark is installed in the directory the lock holds, with the probe's boot id, ahead of the first tool's start, and [`finished`](Self::finished) lifts or keeps it behind the two tool runs. A mark that stands with this boot's id, a file at its name that holds no boot's id, and an entry that another writer put at the name refuse the run by the device's variable, with no tool started and the entry left as it stands. `load` reads the host's load behind the two tool runs.
     pub(super) fn marked(
         &self,
         stated: &Stated<'_>,
         clock: &mut dyn FnMut() -> Option<u64>,
+        load: &dyn Fn() -> Option<String>,
     ) -> Result<Ended, String> {
         custody_begun(&self.held(), self.boot, true)
             .map_err(|refused| format!("KESTRIKE_CELL_DEVICE: {}", refused.why()))?;
-        Ok(self.ended(stated, clock))
+        let collected = self.collected(clock);
+        Ok(self.finished(stated, collected, clock, load))
     }
 
     /// The mark behind the two tool runs, still under the lock: it leaves where no writer of this run is left, which is where `collected` holds the runs' yield or an end that knows the writer as [`Writer::Ended`], and it stays at every other end. `Ok(None)` is a mark that left, `Ok(Some(_))` what `RECORD` states of a mark that stays, and `Err` a mark that could not be removed at a proven end, which another writer's entry at the name gives.
@@ -635,19 +667,30 @@ impl Raw<'_> {
         }
     }
 
-    /// The run's end: the two tool runs, a reading of `clock` behind them, the mark's lift, the host's load, and what [`concluded`](Self::concluded) makes of them.
+    /// The run's end with no mark installed ahead of it, as a case takes it: the two tool runs and what [`finished`](Self::finished) makes of them with the host's own load.
     pub(super) fn ended(
         &self,
         stated: &Stated<'_>,
         clock: &mut dyn FnMut() -> Option<u64>,
     ) -> Ended {
         let collected = self.collected(clock);
+        self.finished(stated, collected, clock, &load)
+    }
+
+    /// The run's end behind the two tool runs, from what they left or what ended them: a reading of `clock`, which a run at or past its limit ends with no line, the mark's lift, a reading of `load`, and what [`concluded`](Self::concluded) makes of them. The reading and the load are taken behind a collection that held as behind one that was cut.
+    pub(super) fn finished(
+        &self,
+        stated: &Stated<'_>,
+        collected: Result<Collected, Stopped>,
+        clock: &mut dyn FnMut() -> Option<u64>,
+        load: &dyn Fn() -> Option<String>,
+    ) -> Ended {
         let late = !inside(clock(), self.limit_us);
         let mark = self.lifted(&collected);
         self.concluded(stated, collected, (late, load()), mark)
     }
 
-    /// The run's end from `collected`, what the two tool runs left or what ended them, `late`, whether the reading behind them lies at or past the limit, `load_end`, the host's load behind them, and `mark`, what [`lifted`](Self::lifted) gave. The run prints the eight lines where both tools ended with exit 0, the judge's lines hold a counterpart of every row, the run is not late and its mark left. `RECORD` holds the members of [`record`](Self::record), under `raw` the names of the run's three files, the digests and the judge's lines where the two tool runs and the checks behind them held and null otherwise, and `rates` where the run printed its lines and null otherwise, and `measures`, `cut`, `limit`, `fio_left`, `unstopped`, `load_end` and `exit`. A run that prints no line ends with exit 1 and states in `cut` what ended it.
+    /// The run's end from `collected`, what the two tool runs left or what ended them, `late`, whether the reading behind them lies at or past the limit, `load_end`, the host's load behind them, and `mark`, what [`lifted`](Self::lifted) gave. The run prints the eight lines where `collected` holds the runs' yield, so both tools ended with exit 0 and every check around their runs held, the judge's lines hold a counterpart of every row, each rate line is three whole numbers, the run is not late and its mark left. `RECORD` holds the members of [`record`](Self::record), under `raw` the names of the run's three files, the digests and the judge's lines where the two tool runs and the checks behind them held and null otherwise, and `rates` where the run printed its lines and null otherwise, and `measures`, `cut`, `limit`, `fio_left`, `unstopped`, `load_end` and `exit`. A run that prints no line ends with exit 1 and states in `cut` what ended it.
     pub(super) fn concluded(
         &self,
         stated: &Stated<'_>,
@@ -704,10 +747,10 @@ fn member<'m>(members: &'m [(String, json::Value)], key: &str) -> Option<&'m jso
     (members.iter().find(|(name, _)| name == key)).map(|(_, value)| value)
 }
 
-/// Holds a receipt of `fio-run` to the run: its `workload_sha256` is the digest of the sealed copy of the workload file's bytes, which `fio-run` was handed, its `output_sha256` is the digest of fio's output as this case read and sealed it, and its `device` is a block device of the number `rdev`, the probed volume's node, so a run that wrote another target prints no line. The judge binds the receipt to the workload and the output it is handed, the same sealed copies; this holds the two to the bytes whose digests `RECORD` states, ahead of the judge's run. The receipt is read by the cell's own reader of JSON, which refuses a key that repeats in an object: a receipt that states a member twice is read as no receipt, where a reader that keeps the last member would hold it to that one.
+/// Holds a receipt of `fio-run` to the run: its `workload_sha256` is the digest of the sealed copy of the workload file's bytes, which `fio-run` was handed, its `job_sha256` is the digest of the job text as it stands saved under the run's name, its `output_sha256` is the digest of fio's output as this case read and sealed it, and its `device` is a block device of the number `rdev`, the probed volume's node, so a run that wrote another target prints no line. The saved job text is held to the text the receipt hashes; that shows the file as it stands behind the run, and does not show which bytes fio opened at its name. The judge binds the receipt to the workload and the output it is handed, the same sealed copies; this holds the two to the bytes whose digests `RECORD` states, ahead of the judge's run. The receipt is read by the cell's own reader of JSON, which refuses a key that repeats in an object: a receipt that states a member twice is read as no receipt, where a reader that keeps the last member would hold it to that one.
 fn receipt_bound(
     receipt: &[u8],
-    (workload, output): (&str, &str),
+    (workload, job, output): (&str, &str, &str),
     rdev: u64,
 ) -> Result<(), String> {
     use json::Value as Read;
@@ -721,6 +764,9 @@ fn receipt_bound(
         return Err(
             "the receipt names another workload file or another output than the run's".to_owned(),
         );
+    }
+    if !digest("job_sha256", job) {
+        return Err("the receipt names another job text than the saved one".to_owned());
     }
     let node: &[(String, Read)] = match member(&members, "device") {
         Some(Read::Object(node)) => node,
@@ -754,18 +800,47 @@ pub(super) fn printed(ended: &Ended, out: &mut impl Write) -> i32 {
     }
 }
 
-fn characterized(var: &dyn Fn(&str) -> Option<OsString>) -> i32 {
-    if let Err(reason) = limits_as_errors().and_then(|()| children_awaited()) {
-        return usage(&reason);
+/// What a characterization holds once every refusal of its admission has passed: the run's inputs, what the run takes of its workload, the sealed copy of the workload's bytes, the digests, the sealed tools, fio's program, what the cell's probe read of the volume, and the guard of the module's runs with the owner lock, both held to the run's end.
+struct Admission {
+    inputs: Inputs,
+    kind: String,
+    rate: u64,
+    limit_us: u64,
+    timed_us: u64,
+    sums: Sums,
+    workload: Pinned,
+    executable_sha256: String,
+    tools: Result<Tools, String>,
+    fio: PathBuf,
+    fio_sha256: String,
+    serial: String,
+    boot: String,
+    rdev: u64,
+    _guard: AdmittedDir,
+    lock: OwnerLock,
+}
+
+/// Whether the directory the run holds takes a characterization: it is a directory of mode 0700 that root owns, by the cell's own rule of a state directory, read through the lock's descriptor, so the job text, the output and the receipt stand where no other user reads them; and it holds no owner file. The raw run writes the volume and retires nothing, so an owner file that stands there would authorize a warm open of a volume whose bytes are fio's: the cell's pass that empties the state directory comes first. An owner file of another state directory is not read.
+pub(super) fn held_admitted(held: &Path, owner: u32) -> Result<(), String> {
+    let stated = |why: String| format!("KESTRIKE_CELL_STATE: {why}");
+    state_rule(&held.join("."), owner).map_err(stated)?;
+    match std::fs::symlink_metadata(held.join(state::OWNER)) {
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(error) => Err(stated(format!("{}: {:?}", state::OWNER, error.kind()))),
+        Ok(_) => Err(stated(format!(
+            "{} stands in the state directory, and this entry writes the volume and retires no owner file: the cell's pass that empties the state directory comes first",
+            state::OWNER
+        ))),
     }
+}
+
+/// The admission of a characterization over `var`: each refusal in its order, and behind them what the run holds. The refusals of a variable's form and of the workload stand ahead of the state directory's creation, the read of fio's file behind it, and the guard, the owner lock, the directory's rule, the probe and the node's check behind that; no tool is started and the volume is not written here.
+fn admission(var: &dyn Fn(&str) -> Option<OsString>) -> Result<Admission, String> {
+    limits_as_errors().and_then(|()| children_awaited())?;
     if let Some(refusal) = stepped(var) {
-        return usage(refusal);
+        return Err(refusal.to_owned());
     }
     let first = var("KESTRIKE_CELL_WORKLOAD").and_then(|path| regular(Path::new(&path)).ok());
-    let checked = match checked(var) {
-        Ok(checked) => checked,
-        Err(reason) => return usage(&reason),
-    };
     let Checked {
         inputs,
         workload,
@@ -773,105 +848,96 @@ fn characterized(var: &dyn Fn(&str) -> Option<OsString>) -> i32 {
         executable_sha256,
         tools,
         ..
-    } = checked;
-    if let Err(reason) = class_admitted(&inputs.class) {
-        return usage(&reason);
-    }
+    } = checked(var)?;
+    class_admitted(&inputs.class)?;
     // The measure case of this module removes its capture samples' names as an earlier run's output, so no input of this run stands there, as none of that case's does.
     if let Some(name) = reserved_input(var, &inputs) {
-        return usage(name);
+        return Err(name.to_owned());
     }
-    if let Err(reason) = limit_admitted(inputs.limit_s, (plan.steady_s, plan.saturation_s)) {
-        return usage(&reason);
-    }
-    let Some(sums) = Sums::of_workload(&workload) else {
-        return usage(
-            "KESTRIKE_CELL_WORKLOAD: its classes give no conversion of a raw rate to bodies: no class has a weight, or the classes of one whole-block length hold no whole percent of the weights",
-        );
-    };
-    let bytes = match reread(&inputs, &workload, first.as_deref()) {
-        Ok(bytes) => bytes,
-        Err(reason) => return usage(&reason),
-    };
+    fio_named(var)?;
+    let spans = (plan.steady_s, plan.saturation_s);
+    limit_admitted(inputs.limit_s, spans)?;
+    let sums = Sums::of_workload(&workload).ok_or(
+        "KESTRIKE_CELL_WORKLOAD: its classes give no conversion of a raw rate to bodies: no class has a weight, or the classes of one whole-block length hold no whole percent of the weights",
+    )?;
+    let bytes = reread(&inputs, &workload, first.as_deref())?;
     // The bytes the input check admitted are sealed here and handed to both tools, so the span that `fio-run` writes is derived from them and from no later read of the file's name.
-    let admitted_workload = match Pinned::of(&bytes) {
-        Ok(copy) => copy,
-        Err(error) => {
-            return usage(&format!(
-                "KESTRIKE_CELL_WORKLOAD: its sealed copy: {:?}",
-                error.kind()
-            ));
-        }
-    };
+    let sealed = Pinned::of(&bytes).map_err(|error| {
+        format!(
+            "KESTRIKE_CELL_WORKLOAD: its sealed copy: {:?}",
+            error.kind()
+        )
+    })?;
     let host = Host::system();
     // SAFETY: The `geteuid` contract permits an unconditional call.
     if unsafe { libc::geteuid() } != 0 || !host.in_initial_pid_namespace().is_ok_and(|own| own) {
-        return usage("characterize runs as root in the host's PID namespace");
+        return Err("characterize runs as root in the host's PID namespace".to_owned());
     }
-    let binder = match admitted(var, host, &inputs.state, &workload.kind) {
-        Ok(binder) => binder,
-        Err(reason) => return usage(&reason),
-    };
-    if let Err(reason) = settled(&inputs.state, 0) {
-        return usage(&reason);
-    }
-    let (fio, fio_sha256) = match fio_of(var, &inputs.state) {
-        Ok(fio) => fio,
-        Err(reason) => return usage(&reason),
-    };
+    let binder = admitted(var, host, &inputs.state, &workload.kind)?;
+    settled(&inputs.state, 0)?;
+    let mut now = clock_us;
+    let (fio, fio_sha256) = fio_of(var, &inputs.state, (&mut now, plan.limit_us))?;
     // The guard of this module's runs is taken ahead of the owner lock, as the case `measure` takes it, so a run of either case that lives in the directory refuses this one with no lock taken. The lock is held to the run's end and to the guarded directory: no command of the cell that is given this state directory binds the volume while fio runs on its kernel node. A command given another state directory is not held off by it, which the usage text leaves to the operator.
-    let guard = match AdmittedDir::at(&inputs.state) {
-        Ok(guard) => guard,
-        Err(reason) => return usage(&reason),
-    };
-    let lock = match OwnerLock::acquire(&inputs.state) {
-        Ok(lock) => lock,
-        Err(error) => {
-            return usage(&format!(
-                "KESTRIKE_CELL_STATE: the owner lock: {:?}",
-                error.kind()
-            ));
-        }
-    };
+    let guard = AdmittedDir::at(&inputs.state)?;
+    let lock = OwnerLock::acquire(&inputs.state)
+        .map_err(|error| format!("KESTRIKE_CELL_STATE: the owner lock: {:?}", error.kind()))?;
     if guard.identity().is_none() || identity(&lock) != guard.identity() {
-        return usage(GUARDED_ELSEWHERE);
+        return Err(GUARDED_ELSEWHERE.to_owned());
     }
+    held_admitted(&binding::held_state(&lock), 0)?;
     // The cell's own probe reads the volume under the lock: its node, its serial and what the state directory records of a binding.
-    let probed = device(&inputs.base(), &binder, &lock)
-        .map_err(|why| format!("KESTRIKE_CELL_DEVICE: {why}"))
-        .and_then(|device| {
-            volume_admitted((device.step, device.size), inputs.bytes).map(|()| device)
-        });
-    let device = match probed {
-        Ok(device) => device,
-        Err(reason) => return usage(&reason),
-    };
+    let device = device(&inputs.base(), &binder, &lock)
+        .map_err(|why| format!("KESTRIKE_CELL_DEVICE: {why}"))?;
+    volume_admitted((device.step, device.size), inputs.bytes)?;
     // The node that `fio-run` is handed by its name is held to the probed volume ahead of every tool, and its number is kept for the receipt's device.
-    let rdev = match node_of(&binder, (&device.serial, &device.namespace)) {
-        Ok(rdev) => rdev,
+    let rdev = node_of(&binder, (&device.serial, &device.namespace))?;
+    Ok(Admission {
+        kind: workload.kind.clone(),
+        rate: plan.rate,
+        limit_us: plan.limit_us,
+        timed_us: u64::try_from(timed_s(spans).saturating_mul(1_000_000)).unwrap_or(u64::MAX),
+        sums,
+        workload: sealed,
+        executable_sha256,
+        tools,
+        fio,
+        fio_sha256,
+        serial: device.serial,
+        boot: device.boot,
+        rdev,
+        _guard: guard,
+        lock,
+        inputs,
+    })
+}
+
+fn characterized(var: &dyn Fn(&str) -> Option<OsString>) -> i32 {
+    let admission = match admission(var) {
+        Ok(admission) => admission,
         Err(reason) => return usage(&reason),
     };
     let stated = Stated {
-        executable_sha256: &executable_sha256,
-        serial: &device.serial,
-        rate: plan.rate,
+        executable_sha256: &admission.executable_sha256,
+        serial: &admission.serial,
+        rate: admission.rate,
         load_start: load(),
     };
     let raw = Raw {
-        inputs: &inputs,
-        kind: &workload.kind,
-        tools: &tools,
-        fio: &fio,
-        fio_sha256: &fio_sha256,
-        rdev,
-        boot: &device.boot,
-        workload: &admitted_workload,
-        sealing: Some(&lock),
-        limit_us: plan.limit_us,
-        sums,
+        inputs: &admission.inputs,
+        kind: &admission.kind,
+        tools: &admission.tools,
+        fio: &admission.fio,
+        fio_sha256: &admission.fio_sha256,
+        rdev: admission.rdev,
+        boot: &admission.boot,
+        workload: &admission.workload,
+        sealing: Some(&admission.lock),
+        limit_us: admission.limit_us,
+        timed_us: admission.timed_us,
+        sums: admission.sums,
         install_run: warm_cycle::install_run(),
     };
-    match raw.marked(&stated, &mut clock_us) {
+    match raw.marked(&stated, &mut clock_us, &load) {
         Ok(ended) => printed(&ended, &mut Printed),
         Err(reason) => usage(&reason),
     }
