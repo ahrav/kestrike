@@ -2346,6 +2346,16 @@ impl Index {
                 self.macro_owner = self.owner;
                 self.macro_inline = self.inline_name();
             }
+            // The macro can expand a name of its parsed input into a macro
+            // invocation.
+            let mut names = BTreeSet::new();
+            collect_words(&mac.tokens, &mut names);
+            if names.contains("include") {
+                self.error(
+                    mac.path.span(),
+                    format!("opaque {path} can hide an include"),
+                );
+            }
             // An item-position macro can expand its input's names into items
             // of another kind, as a foreign static or a constant of a parsed
             // `struct NAME;`, so its words stand as possible items.
@@ -3607,21 +3617,7 @@ impl Index {
                             self.is_failure_impl,
                             in_import || after_use,
                         ) || definition && word == "Self" && self_violation(tail);
-                        // A `use` of the tokens can bind `include` under
-                        // the name that follows `as`.
-                        let renamed = matches!(tail, [TokenTree::Ident(keyword), rest @ ..]
-                            if keyword == "as"
-                                && !matches!(rest.first(), Some(TokenTree::Ident(alias)) if name(alias) == "include"));
-                        if word == "include"
-                            && (renamed
-                                || matches!(tail.first(), Some(TokenTree::Punct(bang)) if bang.as_char() == '!'))
-                        {
-                            self.error(
-                                ident.span(),
-                                format!("opaque {origin} can hide an include"),
-                            );
-                        }
-                        if parameter_macro(&tokens[..index], tail) {
+                        if word == "include" && !quoted {
                             self.error(
                                 ident.span(),
                                 format!("opaque {origin} can hide an include"),
@@ -3663,12 +3659,6 @@ impl Index {
                     TokenTree::Punct(punct) if punct.as_char() == ';' => {
                         in_import = inherited_import;
                         after_use = inherited_use;
-                    }
-                    TokenTree::Punct(punct)
-                        if punct.as_char() == '!'
-                            && repeated_macro(&tokens[..index], &tokens[index + 1..]) =>
-                    {
-                        self.error(punct.span(), format!("opaque {origin} can hide an include"));
                     }
                     TokenTree::Punct(_) => {}
                 }
@@ -3770,66 +3760,6 @@ fn opaque_imports(tokens: &[TokenTree]) -> (BTreeSet<usize>, Vec<Span>) {
 
 fn path_sep(a: &proc_macro2::Punct, b: &proc_macro2::Punct) -> bool {
     a.as_char() == ':' && b.as_char() == ':' && a.spacing() == proc_macro2::Spacing::Joint
-}
-
-fn parameter_macro(prefix: &[TokenTree], tail: &[TokenTree]) -> bool {
-    let [before @ .., TokenTree::Punct(dollar)] = prefix else {
-        return false;
-    };
-    let invoked =
-        matches!(tail, [TokenTree::Punct(bang), TokenTree::Group(_), ..] if bang.as_char() == '!');
-    if dollar.as_char() != '$' || !invoked {
-        return false;
-    }
-    // The scan permits a path-qualified macro parameter invocation only
-    // under `std::arch::` or `core::arch::`.
-    let [
-        rest @ ..,
-        TokenTree::Ident(krate),
-        TokenTree::Punct(a),
-        TokenTree::Punct(b),
-        TokenTree::Ident(module),
-        TokenTree::Punct(c),
-        TokenTree::Punct(d),
-    ] = before
-    else {
-        return true;
-    };
-    if !(path_sep(a, b)
-        && path_sep(c, d)
-        && module == "arch"
-        && (krate == "std" || krate == "core"))
-    {
-        return true;
-    }
-    match rest {
-        [more @ .., TokenTree::Punct(e), TokenTree::Punct(f)] if path_sep(e, f) => {
-            match more.last() {
-                Some(TokenTree::Ident(_)) => true,
-                Some(TokenTree::Punct(close)) => close.as_char() == '>',
-                _ => false,
-            }
-        }
-        [.., TokenTree::Punct(meta)] => meta.as_char() == '$',
-        _ => false,
-    }
-}
-
-fn repeated_macro(prefix: &[TokenTree], tail: &[TokenTree]) -> bool {
-    let [before @ .., TokenTree::Punct(repeat)] = prefix else {
-        return false;
-    };
-    if !matches!(repeat.as_char(), '*' | '+' | '?') || !matches!(tail, [TokenTree::Group(_), ..]) {
-        return false;
-    }
-    (0..=2).any(|separator| {
-        before.len().checked_sub(separator).is_some_and(|end| {
-            before[end..]
-                .iter()
-                .all(|token| !matches!(token, TokenTree::Group(_)))
-                && matches!(&before[..end], [.., TokenTree::Punct(dollar), TokenTree::Group(_)] if dollar.as_char() == '$')
-        })
-    })
 }
 
 /// Whether a bracket group is an attribute a macro forwards, `#[$meta]`.

@@ -8144,84 +8144,124 @@ fn a_renamed_include_fails_the_scan() {
 }
 
 #[test]
-fn a_macro_whose_tokens_rename_include_fails_the_scan() {
+fn macro_tokens_that_hold_the_identifier_include_fail_the_scan() {
     let hidden = ("hidden.rs", "{ Failure::Violation(0, \"uncataloged\"); }");
-    let scan = |definition: &str, prune: bool| {
-        let root = format!(
-            "{definition}\n#[cfg(any())] mod hidden;\npub fn run() {{ bind!(); inc!(\"hidden.rs\"); }}"
-        );
+    let scan = |definition: &str, body: &str, prune: bool| {
+        let root = format!("{definition}\n#[cfg(any())] mod hidden;\npub fn run() {{ {body} }}");
         ast_fixture(&[("lib.rs", &root), hidden], prune).scan()
     };
-    for definition in [
-        "macro_rules! bind { () => { use ::core::include as inc; }; }",
-        "macro_rules! bind { () => { use ::core::{include as inc}; }; }",
-    ] {
-        for prune in [false, true] {
-            assert_ast_refusal(&scan(definition, prune), "opaque bind can hide an include");
-        }
-    }
-    let other = "macro_rules! bind { () => { use ::core::concat as inc; }; }";
-    assert_ast_rules(scan(other, false), &[]);
-}
-
-#[test]
-fn a_macro_that_invokes_a_macro_its_parameter_names_fails_the_scan() {
-    let hidden = ("hidden.rs", "{ Failure::Violation(0, \"uncataloged\"); }");
-    let scan = |definition: &str, invocation: &str, prune: bool| {
-        let root =
-            format!("{definition}\n#[cfg(any())] mod hidden;\npub fn run() {{ {invocation} }}");
-        ast_fixture(&[("lib.rs", &root), hidden], prune).scan()
-    };
-    for (definition, invocation) in [
+    for (definition, body, name) in [
+        (
+            "macro_rules! bind { () => { use ::core::include as inc; }; }",
+            "bind!(); inc!(\"hidden.rs\");",
+            "bind",
+        ),
+        (
+            "macro_rules! bind { () => { use ::core::{include as inc}; }; }",
+            "bind!(); inc!(\"hidden.rs\");",
+            "bind",
+        ),
+        (
+            "macro_rules! bind { ($b:tt) => { include $b (\"hidden.rs\") }; }",
+            "bind!(!);",
+            "bind",
+        ),
         (
             "macro_rules! invoke { ($m:ident) => { $m!(\"hidden.rs\") }; }",
             "invoke!(include);",
+            "invoke",
         ),
         (
             "macro_rules! invoke { ($m:ident) => { ::core::$m!(\"hidden.rs\") }; }",
             "invoke!(include);",
+            "invoke",
         ),
         (
             "macro_rules! invoke { ($m:ident) => { std::$m!(\"hidden.rs\") }; }",
             "invoke!(include);",
+            "invoke",
         ),
         (
             "macro_rules! invoke { ($k:ident, $m:ident) => { $k::$m!(\"hidden.rs\") }; }",
             "invoke!(core, include);",
+            "invoke",
         ),
         (
             "macro_rules! invoke { ($m:ident) => { ::std::prelude::v1::$m!(\"hidden.rs\") }; }",
             "invoke!(include);",
+            "invoke",
         ),
         (
             "macro_rules! invoke { ($m:ident) => { crate::arch::$m!(\"hidden.rs\") }; }",
             "invoke!(include);",
+            "invoke",
         ),
         (
             "macro_rules! invoke { ($($m:ident)*) => { $($m)*!(\"hidden.rs\") }; }",
             "invoke!(include);",
+            "invoke",
         ),
         (
             "macro_rules! invoke { ($($m:ident)*) => { $($m)::*!(\"hidden.rs\") }; }",
             "invoke!(core include);",
+            "invoke",
+        ),
+        (
+            "macro_rules! invoke { ($m:ident, $args:tt) => { $m!$args }; }",
+            "invoke!(include, (\"hidden.rs\"));",
+            "invoke",
+        ),
+        (
+            "macro_rules! invoke { ($($m:ident)*, $args:tt) => { $($m)*!$args }; }",
+            "invoke!(include, (\"hidden.rs\"));",
+            "invoke",
+        ),
+        (
+            "macro_rules! invoke { ($($m:ident)*) => { $($m!)*(\"hidden.rs\") }; }",
+            "invoke!(include);",
+            "invoke",
+        ),
+        (
+            "macro_rules! invoke { ($m:ident, $b:tt) => { $m $b (\"hidden.rs\") }; }",
+            "invoke!(include, !);",
+            "invoke",
+        ),
+        (
+            "macro_rules! wrap { (fn $m:ident() {}) => { $m!(\"hidden.rs\") }; }",
+            "wrap! { fn include() {} }",
+            "wrap",
         ),
     ] {
         for prune in [false, true] {
             assert_ast_refusal(
-                &scan(definition, invocation, prune),
-                "opaque invoke can hide an include",
+                &scan(definition, body, prune),
+                &format!("opaque {name} can hide an include"),
             );
         }
     }
-    for detect in [
-        "macro_rules! invoke { ($m:ident) => { std::arch::$m!(\"neon\") }; }",
-        "macro_rules! invoke { ($m:ident) => { ::core::arch::$m!(\"neon\") }; }",
-    ] {
-        let report = scan(detect, "invoke!(is_aarch64_feature_detected);", false);
-        assert_ast_rules(report, &[]);
+    let shadowed = "mod m {\n    mod std { pub mod arch { pub use ::core::include; } }\n    macro_rules! invoke { ($m:ident) => { std::arch::$m!(\"hidden.rs\") }; }\n    pub fn run() { invoke!(include); }\n}\n#[cfg(any())] mod hidden;";
+    for prune in [false, true] {
+        assert_ast_refusal(
+            &ast_fixture(&[("lib.rs", shadowed), hidden], prune).scan(),
+            "opaque invoke can hide an include",
+        );
     }
-    let compare = "macro_rules! invoke { ($a:ident, $b:ident) => { $a != $b }; }";
-    assert_ast_rules(scan(compare, "invoke!(left, right);", false), &[]);
+    for (definition, body) in [
+        (
+            "macro_rules! bind { () => { use ::core::concat as inc; }; }",
+            "bind!(); inc!(\"hidden.rs\");",
+        ),
+        (
+            "macro_rules! invoke { ($m:ident) => { std::arch::$m!(\"neon\") }; }",
+            "invoke!(is_aarch64_feature_detected);",
+        ),
+        (
+            "macro_rules! invoke { ($a:ident, $b:ident) => { $a != $b }; }",
+            "invoke!(left, right);",
+        ),
+    ] {
+        assert_ast_rules(scan(definition, body, false), &[]);
+    }
 }
 
 /// A trait's default method stands in the trait, outside the module's free
