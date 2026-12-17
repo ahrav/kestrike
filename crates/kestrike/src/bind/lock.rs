@@ -371,7 +371,7 @@ impl DeviceLock {
 }
 
 /// Reads the user ID that the kernel reports for every user the caller's user namespace leaves unmapped.
-pub(super) fn overflow_uid() -> io::Result<u32> {
+pub(crate) fn overflow_uid() -> io::Result<u32> {
     #[cfg(test)]
     if let Some(path) = STAND_IN_OVERFLOW.with_borrow(Clone::clone) {
         return overflow_uid_at(&path);

@@ -56,6 +56,7 @@ use regex::Regex;
 use sha1::Sha1;
 
 use crate::pre_push_checks::push::top;
+use crate::quint_check::head_read;
 use crate::restart::{bounded, executable, shell_word};
 use crate::scratch_support::scratch_root;
 
@@ -484,7 +485,7 @@ fn launch(rows: &[&Row]) -> Launch {
     for text in rows.iter().flat_map(|row| row.standins.values()) {
         if !standins.contains_key(text) {
             let path = root.0.join(format!("standin/text-{}", standins.len()));
-            executable(&path, text);
+            executable(&path, &head_read(text));
             standins.insert(text.clone(), path);
         }
     }
@@ -604,7 +605,11 @@ fn start(launch: &Launch, row: &Row, number: usize) -> Started {
                 .get(&name)
                 .or(row.entries.get(&name).and_then(Option::as_ref));
             if let Some(given) = given {
-                assert_eq!(&text, given, "{}: the start changed {name}", row.name);
+                let given = match row.standins.contains_key(&name) {
+                    true => head_read(given),
+                    false => given.clone(),
+                };
+                assert_eq!(text, given, "{}: the start changed {name}", row.name);
                 continue;
             }
             let text = if name.ends_with("results.json") {
