@@ -1,0 +1,11 @@
+{
+  "id": "contract-change-checkpoint-units-read-in-either-form",
+  "kind": "contract-change",
+  "changed": "The invariants of a-checkpoint-unit-that-passes-its-crc-but-fails-its-content-check-adds-no-row, recovery-corruption-classes-have-a-row-and-a-running-test, sealed-block-tear-is-answered, store-named-checkpoint-slots and deploy-gate-admission-grading-and-halts: the slot decode reads each checkpoint unit by the form it names, the present rows or the compact form, and the format table declares the checkpoint unit's reads of forms 0 and 1 and writes of form 0.",
+  "property_action": {
+    "action": "added",
+    "place": "obligation",
+    "reference": "store-named-checkpoint-slots",
+    "reason": "Its invariant states the new contract: a hand-built compact slot of each row stride loads exactly the entries its form-0 twin loads, a damaged compact unit loses only the entries with a row on it, and every unit the encode writes names form 0. The other four records restate their clauses for the compact form's content checks, its contradictions, its torn landings and its row of the format table."
+  }
+}
