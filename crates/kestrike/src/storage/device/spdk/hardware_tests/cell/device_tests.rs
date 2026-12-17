@@ -297,11 +297,10 @@ impl BuildScratch {
     }
 
     fn standing(held: &Path, dir: &std::fs::File) -> Result<(), String> {
-        let entry = std::fs::symlink_metadata(held).map_err(|error| error.to_string())?;
-        if (entry.dev(), entry.ino()) != Self::identity(dir)? {
-            return Err("the name holds another entry than the opened directory".to_owned());
-        }
-        Ok(())
+        state::installed(held, dir).map_err(|error| match state::replaced(&error) {
+            true => "the name holds another entry than the opened directory".to_owned(),
+            false => error.to_string(),
+        })
     }
 
     fn below<'p>(&self, path: &'p Path) -> &'p Path {
@@ -6408,6 +6407,34 @@ fn a_walk_whose_directory_moves_below_another_root_behind_its_mount_read_is_refu
         );
         assert_eq!(calls.get(), 2, "the mount reads, {walked:?}");
     }
+}
+
+#[test]
+fn a_reset_whose_directory_leaves_its_name_empty_behind_its_mount_read_reports_the_lookup_error_and_keeps_the_directory()
+ {
+    let (scratch, other) = (BuildScratch::new(), BuildScratch::new());
+    let root = scratch.path().to_owned();
+    std::fs::create_dir(scratch.anchored().join("state")).unwrap();
+    put(&scratch.anchored().join("state/kept"), b"kept").unwrap();
+    let from = scratch.anchored().join("state");
+    let to = other.anchored().join("moved");
+    let calls = Cell::new(0);
+    let moving = |dir: &std::fs::File| {
+        let mounted = super::owner::mount_root(dir)?;
+        if calls.replace(calls.get() + 1) == 1 {
+            state::aside(&from, &to)?;
+        }
+        Ok(mounted)
+    };
+    let left = scratch.renewed_under(&root.join("state"), false, &moving);
+    let lookup = std::io::Error::from_raw_os_error(libc::ENOENT);
+    let line = format!("{}: {lookup}", root.join("state").display());
+    assert_eq!(left, [line], "the lookup of the name the directory left");
+    assert_eq!(listed(&to), ["kept"], "the moved directory");
+    assert_eq!(listed(&other.anchored()), ["moved"], "the other root");
+    let nothing = Vec::<std::ffi::OsString>::new();
+    assert_eq!(listed(&scratch.anchored()), nothing, "the held root");
+    assert_eq!(calls.get(), 2, "the mount reads");
 }
 
 #[test]
