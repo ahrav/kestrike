@@ -28,7 +28,14 @@ use super::fetch::FetchReport;
 
 mod config;
 mod operation;
-pub mod table;
+#[cfg_attr(
+    not(test),
+    expect(
+        dead_code,
+        reason = "the table's polling side has no caller in this crate but its cases until the runtime's polling thread calls it"
+    )
+)]
+pub(crate) mod table;
 #[cfg(kani)]
 mod table_kani;
 #[cfg(test)]
