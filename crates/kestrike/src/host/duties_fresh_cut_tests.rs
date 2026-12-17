@@ -735,7 +735,7 @@ const BUMP_TO_ACQUIRE: [&str; 5] = [
 ];
 
 #[test]
-fn control_a_process_end_from_the_bump_to_the_release_of_a_fresh_acquisition_leaves_no_start_that_opens()
+fn control_a_process_end_from_the_bump_to_the_acquire_or_under_the_retention_leaves_no_start_that_opens()
  {
     let swept = present(|| sweep(World::blank, 2));
     assert_eq!(judged(&swept), BUMP_TO_ACQUIRE);
