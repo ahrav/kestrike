@@ -2399,13 +2399,13 @@ fn an_entry_at_its_last_generation_retires_with_its_operation() {
     an_entry_at_its_last_generation_retires(true);
 }
 
-/// A driver takes one slot that holds endpoint 0 alone, a table of at least one entry and a client batch of at most the engine's 64 INVALIDATED frames. A refused build leaves the budget as it was: for any other slots, for no entry and for a batch of 65, which draw no nonce, for a budget that cannot hold the table, and, one byte short of the whole charge, for the client's own refusal behind its nonce. A batch of 64 builds over a receive pool that reserves as many.
+/// A driver takes one slot that holds endpoint 0 alone, a table of at least one entry and a client batch of at most the engine's 64 INVALIDATED frames. A refused build leaves the budget as it was: for any other slots, for no entry and for a batch of 65, which draw no nonce, for a budget that cannot hold the table, and, one byte short of the whole charge, for the client's own refusal behind its nonce. A batch of 64 builds, and the receive pool reserves 65 buffers, so the driver's refusal alone stands between a batch of 65 and a build.
 #[test]
 fn a_driver_takes_one_slot_of_one_endpoint_and_charges_its_build_or_nothing() {
-    let (packets, sourcing) = (test_arena(64 + 24, 16384), arena(4));
+    let (packets, sourcing) = (test_arena(65 + 24, 16384), arena(4));
     let endpoint = SHAPE.validate(packets.config()).unwrap();
     let kind = crate::storage::PoolKind::PacketReceive;
-    let receive = PacketPool::new(&packets, kind, 64).unwrap();
+    let receive = PacketPool::new(&packets, kind, 65).unwrap();
     let releases = Releases::new(SHAPE.request_slots, &mut EngineBudget::new(1 << 20)).unwrap();
     let build = |slots: &[&[u32]], (capacity, batch): (u32, u32), budget: &mut EngineBudget| {
         let memory = DriverMemory {
