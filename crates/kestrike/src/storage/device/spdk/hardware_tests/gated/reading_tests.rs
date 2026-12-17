@@ -2638,6 +2638,39 @@ fn a_completed_write_over_part_of_an_unresolved_qualified_write_refuses_the_repl
     );
 }
 
+/// A short read under a longer image, through a road to the check. A completed write of 512 bytes stands
+/// under a later write's whole piece with no recorded terminal. The node gives the 512 bytes that stood and
+/// no more: the read is short of the longest image the record admits, the report states the piece failed at
+/// that image's length with the bytes given, and the check reads `check:completed-write`. The same medium
+/// read whole passes.
+#[test]
+fn a_short_read_under_a_longer_image_reads_check_completed_write_through_a_road() {
+    let (old, later) = ([0x11_u8; 512], piece(0x22));
+    let lines = [write(0, 0, &old), completed(0, true), write(1, 0, &later)];
+    let laid = || {
+        let scratch = Scratch::new();
+        tenured(scratch.path(), 1);
+        started(scratch.path(), 2);
+        std::fs::write(scratch.path().join(WRITES), record(&lines)).unwrap();
+        scratch
+    };
+    let stood = [&old[..], &[0xee; PIECE - 512][..]].concat();
+    let scratch = laid();
+    let mut medium = Stored::of(&stood);
+    medium.short = Some((0, 512));
+    let read = |judged: &[Judged]| observed(&mut medium, judged);
+    let report = taken(scratch.path(), &start(2), Road::Kernel, read).unwrap();
+    let failed = report.observed.failed.clone().expect("a short read");
+    let stated = (failed.write, failed.start, failed.len, failed.given);
+    assert_eq!(stated, (0, 0, PIECE as u32, 512));
+    let (result, tags) = checked(scratch.path(), None, &passing_cell());
+    assert_eq!(verdict(&result), (false, UNSTORED));
+    assert_eq!(tags, ["RESULT", "CLOCK", READING_TAG]);
+    let scratch = laid();
+    let (whole, (ok, reason)) = read_back(scratch.path(), (0, &stood), None);
+    assert_eq!((ok, reason.as_str()), (true, "Warm"), "{whole:?}");
+}
+
 /// One row of a write with no recorded terminal over a completed write of the same range: what it shows, the
 /// range's start, the completed write's bytes, the later write's and the image the medium holds, the first
 /// piece that fails, by its write and its place, or none, and the count of the pieces that read as neither
