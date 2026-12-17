@@ -42,7 +42,10 @@ Variables; every other variable of the measure case is left unread:
   KESTRIKE_CELL_STATE  the state directory, an absolute path with no .. component; the case reads one file in
                        it and holds the path to no other rule of the measure case
 ok is true where the record states exit 0, no cut and, for each arm, a relayed line of every row it owes; the
-record states under arms, for each arm, the target ids it relayed and the ids it owes.
+record states under arms, for each arm, the target ids it relayed and the ids it owes. A run with no targets
+file, whose record states a targets_sha256 of null, owes the rows of its kind: for the arm none the kind's
+hit-latency-p50, hit-latency-p99, hit-throughput, fill-latency-p99 and fill-throughput, and for the capture arm
+the first three of them with -capture behind each.
 Otherwise reason_code reads judged:cut where the record states a cut or an exit other than 0,
 judged:capture-withheld where the capture arm's lines were withheld with the word share, the 95 percent rule,
 and judged:lines where the record states an arm's lines as withheld for another cause, or an arm that relayed
@@ -64,6 +67,9 @@ directory holds no cell-record, where the record cannot be read or lacks a membe
 of another form, run, cycle or kind, or where its text is not, byte for byte, the text the measure case writes
 for the value the record parses to, with at most one line feed behind it. That rule refuses a record that
 states a member twice, at any depth, and one with a space between its members or a second line feed. Exit 1 as
+well for a record whose targets_sha256 is neither null nor a text, for one that states the class candidate
+beside a targets_sha256 of null or another class beside a text there, and for one that states a targets_sha256
+of null and, for either arm, another owed than the rows a run with no targets file owes. Exit 1 as
 well for a record whose own members contradict its exit 0: a teardown, unstopped, release, judge, limit,
 undelivered or unsynced that is not null, where an absent unsynced reads as null; a measures, the record's
 count of lines,
@@ -99,6 +105,32 @@ struct Arm<'r> {
     withheld: Option<&'r str>,
     /// Whether the arm relayed a line of every row it owes: each id of its `owed` stands among its `targets`. False for an arm whose `owed` is null.
     whole: bool,
+    /// The ids the arm states as owed, in the record's order, or `None` for an `owed` of null.
+    owed: Option<Vec<&'r str>>,
+}
+
+/// A `candidate` record uses a string `targets_sha256` for the sealed targets file's digest and reports each arm's `owed` ids or null. Every other class uses null for `targets_sha256` and reports both arms' `owed` ids in the order [`Owed::plain`](super::relay::Owed::plain) defines for `kind`.
+fn owing(record: &Value, kind: &str, none: &Arm, capture: &Arm) -> Result<(), String> {
+    let sealed = match stated(record, "targets_sha256")? {
+        Value::Null => false,
+        Value::String(_) => true,
+        _ => return Err("the record's targets_sha256 is neither null nor a text".to_owned()),
+    };
+    if sealed != (stated(record, "class")? == "candidate") {
+        return Err("the record's class and its targets_sha256 are not of one run".to_owned());
+    }
+    if sealed {
+        return Ok(());
+    }
+    let plain = super::relay::Owed::plain(kind);
+    let fixed = |arm: &Arm, fixed: Option<Vec<String>>| match (&arm.owed, fixed) {
+        (Some(stated), Some(fixed)) => *stated == fixed,
+        _ => false,
+    };
+    if fixed(none, plain.none) && fixed(capture, plain.capture) {
+        return Ok(());
+    }
+    Err("the record states no targets file and owed rows other than its kind's own".to_owned())
 }
 
 /// One arm's member of the record's `arms`: whether its lines were printed, the word of why not, and whether each target id it owes stands among those it relayed. An arm stated as printed with a word, or as withheld with none, is refused, and so is an arm stated as printed with no relayed target or with an `owed` of null. A member that states no `targets` as a list of texts, or no `owed` as such a list or as null, lacks a member this case reads and is refused as well. The refusal of an arm's member names the arm.
@@ -129,11 +161,14 @@ fn arm<'r>(arms: &'r Value, name: &str) -> Result<Arm<'r>, String> {
             "the record's arms.{name} is stated as printed with no relayed target or with no owed"
         ));
     }
-    let whole = owed.is_some_and(|owed| owed.iter().all(|id| targets.contains(id)));
+    let whole = owed
+        .as_ref()
+        .is_some_and(|owed| owed.iter().all(|id| targets.contains(id)));
     Ok(Arm {
         printed,
         withheld,
         whole,
+        owed,
     })
 }
 
@@ -245,6 +280,7 @@ pub(super) fn resulted(text: &str, (run, cycle): (&str, u64), kind: &str) -> Res
     }
     let arms = stated(&record, "arms")?;
     let (none, capture) = (arm(arms, "none")?, arm(arms, "capture")?);
+    owing(&record, kind, &none, &capture)?;
     if exit == 0 {
         consistent(
             &record,

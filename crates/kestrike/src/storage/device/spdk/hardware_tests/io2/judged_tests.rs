@@ -231,6 +231,78 @@ fn a_run_whose_capture_arm_relayed_two_of_its_three_rows_reads_judged_lines() {
     );
 }
 
+/// `judged` requires `targets_sha256` to be null for `baseline` and a digest string for `candidate`. For `baseline`, `kind` determines each arm's ordered `owed` ids. Missing relayed rows yield `judged:lines`; a class/digest mismatch, a missing `targets_sha256` field, or an `owed` mismatch causes exit 1 without a `RESULT` line.
+#[test]
+fn a_record_with_no_targets_file_owes_the_rows_of_its_kind_whatever_owed_it_states() {
+    let dir = Dir::new();
+    let state = dir.path();
+    let read = |record: &Value| {
+        std::fs::write(state.join(RECORD), format!("{record}\n")).unwrap();
+        let (exit, result) = checked(state);
+        let stated = |result: Value| (result["ok"].clone(), result["reason_code"].clone());
+        (exit, result.map(stated))
+    };
+    let missing = (0, Some((json!(false), json!("judged:lines"))));
+    let two: Vec<&str> = (CAPTURE_LINES.iter().copied())
+        .filter(|line| !line.contains("made.hit-latency-p99\""))
+        .collect();
+    let runs: [(&str, &[&str], &[&str]); 2] =
+        [("none", &ONE_ROW, &CAPTURE_LINES), ("capture", &NONE, &two)];
+    for (arm, none, capture) in runs {
+        let run = Run::new(None);
+        let inputs = inputs(run.state.path(), false);
+        stand_in(&inputs, capture, 0);
+        let lines: String = none.iter().map(|line| format!("{line}\n")).collect();
+        std::fs::write(inputs.state.join("none.out"), lines).unwrap();
+        let record = published(&inputs, run.ended(&inputs, Ok(&run.none), true));
+        let stated = (&record["targets_sha256"], &record["class"]);
+        assert_eq!(stated, (&Value::Null, &json!("baseline")), "{arm}");
+        assert_eq!(read(&record), missing, "{arm}: the record as published");
+
+        let owed = record["arms"][arm]["owed"]
+            .as_array()
+            .expect("the owed ids");
+        let targets = record["arms"][arm]["targets"].as_array().unwrap();
+        let relayed: Vec<Value> = (owed.iter().filter(|id| targets.contains(id)))
+            .cloned()
+            .collect();
+        assert!(!relayed.is_empty() && relayed.len() < owed.len(), "{arm}");
+        let turned: Vec<Value> = owed.iter().rev().cloned().collect();
+        let more: Vec<Value> = (owed.iter().cloned())
+            .chain([json!("made.origin-load")])
+            .collect();
+        for (what, other) in [
+            ("the relayed ids", relayed),
+            ("no id", Vec::new()),
+            ("another order", turned),
+            ("one id more", more),
+        ] {
+            let mut shortened = record.clone();
+            shortened["arms"][arm]["owed"] = other.into();
+            assert_eq!(read(&shortened), (1, None), "{arm}: {what}");
+        }
+
+        let digest = json!("b".repeat(64));
+        for (what, sha256, class) in [
+            ("no targets_sha256", None, "baseline"),
+            ("a number", Some(json!(7)), "baseline"),
+            ("a truth", Some(json!(false)), "baseline"),
+            ("a candidate with no digest", Some(Value::Null), "candidate"),
+            ("a baseline with a digest", Some(digest), "baseline"),
+        ] {
+            let mut other = record.clone();
+            other["class"] = class.into();
+            let members = other.as_object_mut().unwrap();
+            match sha256 {
+                Some(sha256) => members.insert("targets_sha256".to_owned(), sha256),
+                None => members.remove("targets_sha256"),
+            };
+            assert_eq!(read(&other), (1, None), "{arm}: {what}");
+        }
+        assert_eq!(read(&record), missing, "{arm}: the record once more");
+    }
+}
+
 /// With a targets file an arm owes the ids of the rows its copy of the file holds. The arm "none"'s copy of this file holds two rows and the capture arm's two: a run whose arm "none" relayed both reads `ok`, though it relayed none of its three other measures, and a run whose arm "none" relayed one of the two reads `judged:lines`.
 #[test]
 fn a_run_with_a_targets_file_owes_the_rows_of_each_arm_s_copy() {
