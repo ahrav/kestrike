@@ -1,3 +1,5 @@
 {
-  "families": []
+  "families": [
+    {"family": "starting", "cases": 33, "models": ["starting.qnt"]}
+  ]
 }
