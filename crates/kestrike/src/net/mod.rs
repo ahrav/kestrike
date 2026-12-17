@@ -543,6 +543,7 @@ pub use packet::{
     PacketExhausted, PacketLease, PacketPool, PacketPoolError, PacketPoolReport, PacketUse,
 };
 pub use parked::{FollowConfig, ParkedReport};
+pub(crate) use permit::PutPermits;
 pub use put::{PutConfig, PutReport};
 pub use requests::{
     GENERATION_LIMIT, MAX_REQUEST_SLOTS, PeerCensus, RequestCensus, RequestId, RequestPressure,

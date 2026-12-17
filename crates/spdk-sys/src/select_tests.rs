@@ -1,11 +1,13 @@
+use std::collections::{BTreeMap, BTreeSet};
+use std::ffi::{OsStr, OsString};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::string::{String, ToString};
 use std::vec::Vec;
 
 use crate::select::{
-    INCLUDE_ROOT, Install, bindings_only, flags_line, include_root, matching, recorded,
-    recorded_sanitizer, sanitizer,
+    INCLUDE_ROOT, Install, bindings_only, digest_words, flags_line, include_root, matching,
+    normalized, prefixes, recorded, recorded_sanitizer, sanitizer,
 };
 
 const X86: &str = "x86_64-unknown-linux-gnu";
@@ -15,6 +17,19 @@ const PORTABLE: &str = "x86_64-unknown-linux-gnu-x86-64-v2";
 const PORTABLE_ASAN: &str = "x86_64-unknown-linux-gnu-x86-64-v2-asan";
 const ARM: &str = "aarch64-unknown-linux-gnu";
 const GRAVITON3: &str = "aarch64-unknown-linux-gnu-neoverse-v1";
+
+/// Texts that join `-lasan` to another word, or to an end of the text, by a white space other
+/// than a space. [`sanitizer`] finds no such word in them, and the link plan, which splits
+/// libdpdk's libraries at every white space, finds it: a case of `metadata_tests` gives the same
+/// texts to both.
+pub(crate) const JOINED: [&str; 6] = [
+    "-lm\t-lasan",
+    "-lasan\t-lm",
+    "-lm\n-lasan",
+    "-lm\u{a0}-lasan -lc",
+    "-lasan\r",
+    "\t-lasan",
+];
 
 fn flags(include: &str, march: &str) -> Vec<String> {
     [include, "-include", "rte_config.h", march, "-mrtm"]
@@ -167,6 +182,11 @@ fn a_record_states_the_sanitizer_its_target_line_was_formed_with() {
 
 /// The build script, compiled as cargo compiles it.
 fn build_script() -> PathBuf {
+    static BUILT: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
+    BUILT.get_or_init(compiled_build_script).clone()
+}
+
+fn compiled_build_script() -> PathBuf {
     let manifest = Path::new(env!("CARGO_MANIFEST_DIR"));
     let script = Path::new(env!("OUT_DIR")).join("bindings-only-build-script");
     let compiled = Command::new(env!("SPDK_SYS_RUSTC"))
@@ -279,6 +299,298 @@ fn the_install_s_flags_open_with_its_include_root_once() {
     }
 }
 
+/// The build and `native/install.sh` read one normalized text from one target line: `normalized`
+/// and `install.sh normalize` are given the same lines, and each gives the text written out here.
+/// Both replace the line's first `-I` token other than `-Inative` by the stand-in for the include
+/// root and keep every other token as written. A second include root behind the first stays, so
+/// two lines that differ in it stay apart, an `-Inative` ahead of the include root is no include
+/// root, and a line that names no include root stays whole. The script's `record` and the lane
+/// compare target lines in this form, and the word `digest-prefixes` of the tool `native-install`
+/// reads a record's include root for `record` by the same test of a word.
+#[test]
+fn the_build_and_the_install_script_normalize_one_target_line_alike() {
+    let rows = [
+        (
+            "Target: x. Flags: -I/a/include -include rte_config.h -Inative",
+            "Target: x. Flags: -I<includedir> -include rte_config.h -Inative",
+        ),
+        (
+            "Target: x. Flags: -Inative -I/a/include -I/b/include",
+            "Target: x. Flags: -Inative -I<includedir> -I/b/include",
+        ),
+        ("Target: x. Flags: -Inative", "Target: x. Flags: -Inative"),
+    ];
+    for (line, expected) in rows {
+        assert_eq!(normalized(line), expected, "{line}");
+    }
+    let run = Command::new("bash")
+        .arg(script())
+        .arg("normalize")
+        .args(rows.map(|(line, _)| line))
+        .output()
+        .unwrap();
+    let stderr = String::from_utf8_lossy(&run.stderr);
+    assert!(run.status.success(), "install.sh normalize: {stderr}");
+    let printed = String::from_utf8(run.stdout).unwrap();
+    assert!(printed.ends_with('\n'), "{printed:?}");
+    let lines: Vec<&str> = printed.lines().collect();
+    assert_eq!(lines, rows.map(|(_, expected)| expected));
+}
+
+/// The header digest is taken with the install's prefix replaced by the record's where each of
+/// the two include roots is its prefix and `/include`, and of the raw bytes otherwise: an install
+/// whose metadata names another directory than its include root's parent, that parent with a
+/// slash behind it or none, and a record whose include root ends in another name, ends in a slash
+/// or is absent, give no prefixes. The record's include root is its line's first `-I` token other
+/// than `-Inative`, also where a later token ends in `/include` and the first does not. A prefix
+/// is its include root without the final `/include` and nothing else: a record's root and an
+/// install's that hold `/include` ahead of their last name give the whole path ahead of the last,
+/// a record's root that holds `-I` inside a name keeps every byte behind the token's first two,
+/// and an install at the root, whose prefix is empty and whose include root is `/include`, gives
+/// that empty prefix and the words that name it. Each
+/// checked-in record's include root gives the prefix it was taken at, so an install at that
+/// prefix is digested with two equal prefixes. The words the build script hands the digest script
+/// ahead of the install's flags open with `--prefixes`, the install's prefix and the record's, in
+/// that order, ahead of the include root, and are the include root alone where the rule gives no
+/// prefixes. They are formed from the text `pkg-config` printed for the prefix: its final line
+/// feeds are no part of the prefix and every other byte is, so a prefix with a space, a tab or a
+/// carriage return at either end, or with a line feed ahead of it, is another path than the
+/// include root's parent, and text that
+/// is no UTF-8 names no prefix, also where its lossy reading would equal the include root's
+/// parent. The word `digest-prefixes` of the tool `native-install` holds the same rule for
+/// `native/install.sh record`, on the bytes `record` hands it; the case below gives one table of
+/// rows to both holders, and cases of the tools crate hold `record` itself over stand-in
+/// installs: `rust_lane_native::an_include_root_that_gives_no_prefix_is_compared_by_its_raw_digest`,
+/// a record's root and an install's prefix that give none, and
+/// `rust_lane_native::a_record_line_of_several_include_roots_gives_its_first_to_record`. Text
+/// that is no UTF-8 is held by this case alone.
+#[test]
+fn an_install_and_a_record_give_their_prefixes_from_include_roots_under_them() {
+    let line = |root: &str| flags_line(ARM, None, &flags(root, "-mcpu=neoverse-v2"));
+    let local = line("-I/usr/local/include");
+    let install = "/opt/spdk/include";
+    assert_eq!(
+        prefixes("/opt/spdk", install, &local),
+        Some(["/opt/spdk", "/usr/local"])
+    );
+    for printed in [&b"/opt/spdk"[..], b"/opt/spdk\n", b"/opt/spdk\n\n"] {
+        assert_eq!(
+            digest_words(printed, install, &local),
+            ["--prefixes", "/opt/spdk", "/usr/local", install],
+            "{printed:?}"
+        );
+    }
+    for printed in [
+        &b"/opt\n"[..],
+        b"/opt/spdk \n",
+        b" /opt/spdk\n",
+        b"/opt/spdk\t\n",
+        b"/opt/spdk\r\n",
+        b"/opt/spdk\n ",
+        b"\n/opt/spdk\n",
+        b"/opt/sp\xffdk\n",
+    ] {
+        assert_eq!(
+            digest_words(printed, install, &local),
+            [install],
+            "{printed:?}"
+        );
+    }
+    let lossy = "/opt/sp\u{fffd}dk/include";
+    assert_eq!(digest_words(b"/opt/sp\xffdk\n", lossy, &local), [lossy]);
+    assert_eq!(
+        prefixes("/usr/local", "/usr/local/include", &local),
+        Some(["/usr/local", "/usr/local"])
+    );
+    let after = "Target: x. Flags: -Inative -I/a/include -I/b/include";
+    assert_eq!(
+        prefixes("/opt/spdk", install, after),
+        Some(["/opt/spdk", "/a"])
+    );
+    let nested = line("-I/srv/include/spdk/include");
+    assert_eq!(
+        prefixes("/opt/spdk", install, &nested),
+        Some(["/opt/spdk", "/srv/include/spdk"])
+    );
+    let dashed = line("-I/srv/dpdk-Inc/include");
+    assert_eq!(
+        prefixes("/opt/spdk", install, &dashed),
+        Some(["/opt/spdk", "/srv/dpdk-Inc"])
+    );
+    assert_eq!(
+        prefixes("/opt/include/spdk", "/opt/include/spdk/include", &local),
+        Some(["/opt/include/spdk", "/usr/local"])
+    );
+    assert_eq!(prefixes("", "/include", &local), Some(["", "/usr/local"]));
+    assert_eq!(
+        digest_words(b"\n", "/include", &local),
+        ["--prefixes", "", "/usr/local", "/include"]
+    );
+    for prefix in ["/opt", "/opt/spdk/", "/opt/spdk/include", ""] {
+        assert_eq!(prefixes(prefix, install, &local), None, "{prefix:?}");
+    }
+    assert_eq!(prefixes("/opt/spdk", "/opt/spdk/include/", &local), None);
+    for recorded in [
+        line("-I/usr/local/headers"),
+        line("-I/usr/local/xinclude"),
+        line("-I/usr/local/include/"),
+        "Target: x. Flags: -Inative".to_string(),
+        "Target: x. Flags: -I/a/xinclude -I/b/include".to_string(),
+    ] {
+        assert_eq!(
+            prefixes("/opt/spdk", install, &recorded),
+            None,
+            "{recorded}"
+        );
+    }
+    let installs = installs();
+    let taken: Vec<&str> = installs
+        .iter()
+        .map(|record| prefixes("/opt/spdk", install, &record.target).unwrap()[1])
+        .collect();
+    let (local, asan) = ("/usr/local", "/opt/spdk-v25.05.1-asan");
+    let portable = "/opt/spdk-v25.05.1-x86-64-v2";
+    assert_eq!(taken, [local, local, local, asan, portable, asan]);
+}
+
+/// What the word `digest-prefixes` of the tool `native-install` prints for an include root, a
+/// prefix and a record's target line, started through the checkout's launcher as
+/// `native/install.sh record` starts it.
+fn answered(includedir: &str, prefix: &str, recorded: &str) -> String {
+    let launcher = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../scripts/tool.sh");
+    let output = Command::new("bash")
+        .arg(launcher)
+        .args([
+            "native-install",
+            "digest-prefixes",
+            includedir,
+            prefix,
+            recorded,
+        ])
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "native-install digest-prefixes {includedir:?} {prefix:?} {recorded:?}: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    String::from_utf8(output.stdout).unwrap()
+}
+
+/// The prefix rule has two holders: [`prefixes`] for the build script, and the word
+/// `digest-prefixes` of the tool `native-install` for `native/install.sh record`. Each row gives
+/// one prefix, include root and target line to both, with the record's prefix the rule gives for
+/// them or `None`: [`prefixes`] returns the install's prefix and that one, and the word prints
+/// `record ` and that one, or `raw`. The rows that give a prefix: an install under another prefix
+/// than the record's, one at the record's own, a record taken at the root, whose prefix is the
+/// empty one, an install at the root, a line whose `-Inative` stands ahead of two include roots,
+/// a record's root and an install's that hold `/include` ahead of their last name, a record's
+/// root with `-I` inside a name, and one with a `*` in the place of a name. The rows that give
+/// none: an install whose prefix is the directory above its include root's parent, that
+/// directory and `/*`, a directory under the parent, the parent with a slash or a space behind
+/// it or a space or a line feed ahead of it, the include root itself, or empty; an include root
+/// that a slash ends; and a record whose root ends in another name, in another case of `include`
+/// or in a slash, is absent, stands behind a first root that gives none, or has a tab and a
+/// further word behind it, which both holders read as part of the root.
+#[test]
+fn the_build_and_the_tool_s_word_give_one_answer_for_each_row_of_the_prefix_rule() {
+    let line = |root: &str| flags_line(ARM, None, &flags(root, "-mcpu=neoverse-v2"));
+    let local = line("-I/usr/local/include");
+    let install = "/opt/spdk/include";
+    let rows: [(&str, &str, String, Option<&str>); 26] = [
+        ("/opt/spdk", install, local.clone(), Some("/usr/local")),
+        (
+            "/usr/local",
+            "/usr/local/include",
+            local.clone(),
+            Some("/usr/local"),
+        ),
+        ("/opt/spdk", install, line("-I/include"), Some("")),
+        ("", "/include", local.clone(), Some("/usr/local")),
+        (
+            "/opt/spdk",
+            install,
+            "Target: x. Flags: -Inative -I/a/include -I/b/include".to_string(),
+            Some("/a"),
+        ),
+        (
+            "/opt/spdk",
+            install,
+            line("-I/srv/include/spdk/include"),
+            Some("/srv/include/spdk"),
+        ),
+        (
+            "/opt/include/spdk",
+            "/opt/include/spdk/include",
+            local.clone(),
+            Some("/usr/local"),
+        ),
+        (
+            "/opt/spdk",
+            install,
+            line("-I/srv/dpdk-Inc/include"),
+            Some("/srv/dpdk-Inc"),
+        ),
+        (
+            "/opt/spdk",
+            install,
+            line("-I/srv/*/include"),
+            Some("/srv/*"),
+        ),
+        ("/opt", install, local.clone(), None),
+        ("/opt/*", install, local.clone(), None),
+        ("/opt/spdk/usr", install, local.clone(), None),
+        ("\n/opt/spdk", install, local.clone(), None),
+        ("/opt/spdk/", install, local.clone(), None),
+        ("/opt/spdk ", install, local.clone(), None),
+        (" /opt/spdk", install, local.clone(), None),
+        ("/opt/spdk/include", install, local.clone(), None),
+        ("", install, local.clone(), None),
+        ("/opt/spdk", "/opt/spdk/include/", local.clone(), None),
+        ("/opt/spdk", install, line("-I/usr/local/headers"), None),
+        ("/opt/spdk", install, line("-I/usr/local/xinclude"), None),
+        ("/opt/spdk", install, line("-I/usr/local/INCLUDE"), None),
+        ("/opt/spdk", install, line("-I/usr/local/include/"), None),
+        (
+            "/opt/spdk",
+            install,
+            "Target: x. Flags: -Inative".to_string(),
+            None,
+        ),
+        (
+            "/opt/spdk",
+            install,
+            "Target: x. Flags: -I/a/xinclude -I/b/include".to_string(),
+            None,
+        ),
+        (
+            "/opt/spdk",
+            install,
+            "Target: x. Flags: -I/a/include\t-mrtm -Inative".to_string(),
+            None,
+        ),
+    ];
+    for (prefix, includedir, recorded, record) in rows {
+        let row = std::format!("{prefix:?} {includedir:?} {recorded:?}");
+        assert_eq!(
+            prefixes(prefix, includedir, &recorded),
+            record.map(|record| [prefix, record]),
+            "{row}"
+        );
+        let printed = match record {
+            Some(record) => std::format!("record {record}\n"),
+            None => "raw\n".to_string(),
+        };
+        assert_eq!(answered(includedir, prefix, &recorded), printed, "{row}");
+    }
+}
+
+/// An install's libdpdk links `-lasan` where that word stands between two spaces or at an end of
+/// what `pkg-config` printed, as the pattern `*" -lasan "*` of `native/install.sh record` reads
+/// the same text between two spaces: alone, at either end and behind two spaces it is read, and
+/// behind or ahead of a tab, a line feed, a no-break space or a carriage return it is part of
+/// another word, so the selection reads an ordinary install, as `record` does. The link plan
+/// then refuses the install, which a case of `metadata_tests` holds over the same texts.
 #[test]
 fn an_asan_install_needs_rust_address_and_an_ordinary_install_takes_rust_only_sanitizers() {
     let asan_libs =
@@ -312,6 +624,16 @@ fn an_asan_install_needs_rust_address_and_an_ordinary_install_takes_rust_only_sa
     )
     .unwrap_err();
     assert!(twice.contains("[\"address\", \"address\"]"), "{twice}");
+    for alone in ["-lasan", "-lasan -lm", "-lm -lasan", "-lm  -lasan "] {
+        assert_eq!(
+            sanitizer(alone, &asan_rust),
+            Ok(Some("address")),
+            "{alone:?}"
+        );
+    }
+    for joined in JOINED {
+        assert_eq!(sanitizer(joined, &plain_rust), Ok(None), "{joined:?}");
+    }
 }
 
 /// The `sha256sum` digest of each file, by file name, as the build script takes it.
@@ -523,15 +845,9 @@ impl Drop for Tree {
 
 #[track_caller]
 fn unlisted(root: &Path, stderr: &str) -> bool {
-    use std::os::unix::ffi::OsStrExt;
     let listed = listed();
     assert!(listed.contains('/') && listed.len() > 60, "{listed}");
-    if root
-        .as_os_str()
-        .as_bytes()
-        .iter()
-        .all(|byte| listed.as_bytes().contains(byte))
-    {
+    if in_list(root) {
         return false;
     }
     assert!(
@@ -554,37 +870,10 @@ fn homes() -> [(&'static str, PathBuf); 2] {
     })
 }
 
-/// `warmed` starts `native-install` once with the test process's `PATH` before a case runs with
-/// `stub` first on `PATH`.
-fn warmed() {
-    static WARMED: std::sync::OnceLock<()> = std::sync::OnceLock::new();
-    WARMED.get_or_init(|| {
-        let launcher = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../scripts/tool.sh");
-        let started = Command::new("bash")
-            .arg(launcher)
-            .args(["native-install", "arm-part", "/dev/null/midr_el1"])
-            .output()
-            .unwrap();
-        assert!(
-            started.status.success(),
-            "`install.sh build` starts the tool native-install through scripts/tool.sh: {}",
-            String::from_utf8_lossy(&started.stderr)
-        );
-    });
-}
-
-/// A caller-exported Bash function can shadow a same-named stub; Bash sources the caller's `BASH_ENV` file
-/// before running the script.
-/// A colon in `stub`'s path would split its `PATH` entry, so `bash` panics on one.
-/// `bash` preserves the caller's toolchain paths when it sets `HOME` to the scratch directory.
-fn bash(stub: &Path) -> Command {
-    let inherited = std::env::var_os("PATH").unwrap();
-    let path = std::env::join_paths(
-        std::iter::once(stub.to_path_buf()).chain(std::env::split_paths(&inherited)),
-    )
-    .unwrap_or_else(|error| std::panic!("{} cannot stand in PATH: {error}", stub.display()));
-    warmed();
-    let scratch = stub.parent().unwrap();
+/// A caller-exported Bash function can shadow a same-named stub, and Bash sources the caller's `BASH_ENV`
+/// file before running the script.
+/// With `HOME` set to `scratch`, rustup and Cargo locate the toolchain through the paths from `homes()`.
+fn cleared(path: &OsStr, scratch: &Path) -> Command {
     let mut bash = Command::new("bash");
     bash.env_clear()
         .env("PATH", path)
@@ -595,10 +884,101 @@ fn bash(stub: &Path) -> Command {
     bash
 }
 
+/// The warm-up and each case use Cargo's default incremental setting, so the first case can reuse the
+/// warm-up build. `/dev/null/midr_el1` names no entry, which `arm-part` answers at exit 0.
+fn warming(launcher: &Path, scratch: &Path) -> Command {
+    let mut bash = cleared(&std::env::var_os("PATH").unwrap(), scratch);
+    bash.arg(launcher)
+        .args(["native-install", "arm-part", "/dev/null/midr_el1"]);
+    bash
+}
+
+/// The warm-up builds the tool with the inherited `PATH` before a case can shadow `cc` with a stub.
+fn warmed(scratch: &Path) {
+    static WARMED: std::sync::OnceLock<()> = std::sync::OnceLock::new();
+    WARMED.get_or_init(|| {
+        let launcher = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../scripts/tool.sh");
+        let started = warming(&launcher, scratch).output().unwrap();
+        assert!(
+            started.status.success(),
+            "`install.sh build` starts the tool native-install through scripts/tool.sh: {}",
+            String::from_utf8_lossy(&started.stderr)
+        );
+    });
+}
+
+/// A colon in `stub`'s path would split its `PATH` entry, so `bash` panics on one.
+fn bash(stub: &Path) -> Command {
+    let inherited = std::env::var_os("PATH").unwrap();
+    let path = std::env::join_paths(
+        std::iter::once(stub.to_path_buf()).chain(std::env::split_paths(&inherited)),
+    )
+    .unwrap_or_else(|error| std::panic!("{} cannot stand in PATH: {error}", stub.display()));
+    let scratch = stub.parent().unwrap();
+    warmed(scratch);
+    cleared(&path, scratch)
+}
+
 #[test]
 #[should_panic(expected = "/scratch:colon/stub cannot stand in PATH")]
 fn a_stub_directory_whose_path_holds_a_colon_is_refused() {
     let _ = bash(Path::new("/scratch:colon/stub"));
+}
+
+/// `launched` returns the environment that the stand-in launcher of `command` prints.
+fn launched(mut command: Command) -> BTreeMap<OsString, OsString> {
+    use std::os::unix::ffi::OsStringExt;
+    let output = command.output().unwrap();
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(output.status.success(), "{stderr}");
+    output
+        .stdout
+        .split(|byte| *byte == 0)
+        .filter(|entry| !entry.is_empty())
+        .map(|entry| {
+            let cut = entry.iter().position(|byte| *byte == b'=').unwrap();
+            let (name, value) = (entry[..cut].to_vec(), entry[cut + 1..].to_vec());
+            (OsString::from_vec(name), OsString::from_vec(value))
+        })
+        .collect()
+}
+
+/// The warm-up's launcher and a case's launcher see one environment apart from the stub directory on the
+/// case's `PATH`, so the first case can reuse the warm-up build.
+#[test]
+fn the_warm_up_starts_the_launcher_in_a_case_s_environment_with_the_inherited_path() {
+    let tree = Tree::new("install-warm-up");
+    let root = &tree.0;
+    let stub = root.join("stub");
+    std::fs::create_dir(&stub).unwrap();
+    executable(root, "launcher", "env -0\n");
+    let launcher = root.join("launcher");
+    let inherited = std::env::var_os("PATH").unwrap();
+    let warm = launched(warming(&launcher, root));
+    let mut case = bash(&stub);
+    case.arg(&launcher);
+    let case = launched(case);
+    let ahead = std::env::join_paths(
+        std::iter::once(stub.clone()).chain(std::env::split_paths(&inherited)),
+    )
+    .unwrap();
+    // A failure prints the names alone: a value of the test process's environment can be a secret.
+    let differing: BTreeSet<&OsString> = warm
+        .keys()
+        .chain(case.keys())
+        .filter(|name| warm.get(*name) != case.get(*name))
+        .collect();
+    assert_eq!(differing, BTreeSet::from([&OsString::from("PATH")]));
+    let path = OsStr::new("PATH");
+    assert!(warm.get(path) == Some(&inherited), "the warm-up's PATH");
+    assert!(case.get(path) == Some(&ahead), "the case's PATH");
+    for name in ["HOME", "TMPDIR"] {
+        assert!(
+            warm.get(OsStr::new(name))
+                .is_some_and(|value| value == root),
+            "{name}"
+        );
+    }
 }
 
 fn pinned(name: &str) -> String {
@@ -613,15 +993,20 @@ fn pinned(name: &str) -> String {
 }
 
 /// `build_stubs` stubs the programs `native/install.sh build` invokes through its install step.
-/// The `git` stub reports the script's pinned commits, so the build's commit check passes.
+/// The `git` stub reports the script's pinned commits, so the build's commit check passes. When
+/// `STUB_WORDS` is nonempty, it appends a `sha256sum` line for the final operand of each
+/// `git apply` call to `$STUB_WORDS/applied`.
 fn build_stubs(stub: &Path, configure: &str, make: &str) {
     let (spdk, dpdk) = (pinned("SPDK_COMMIT"), pinned("DPDK_COMMIT"));
     executable(
         stub,
         "git",
         &std::format!(
-            "case \"$*\" in\n  clone*) touch \"$(dirname \"$0\")/cloned\"; mkdir -p \"${{@: -1}}\"; \
+            "[ -z \"${{STUB_WORDS-}}\" ] || printf '%s\\n' \"$*\" >> \"$STUB_WORDS/git\"\n\
+             case \"$*\" in\n  clone*) touch \"$(dirname \"$0\")/cloned\"; mkdir -p \"${{@: -1}}\"; \
              cp \"$(dirname \"$0\")/configure\" \"${{@: -1}}/configure\" ;;\n  \
+             *\\ apply\\ *) [ -z \"${{STUB_WORDS-}}\" ] \
+             || sha256sum \"${{@: -1}}\" >> \"$STUB_WORDS/applied\" ;;\n  \
              *dpdk\\ rev-parse*) echo {dpdk} ;;\n  *rev-parse*) echo {spdk} ;;\nesac\n"
         ),
     );
@@ -696,9 +1081,9 @@ fn documented_recipe() -> (Vec<String>, String, String) {
     (options, flags, drivers)
 }
 
-const CONFIGURE_STUB: &str = "printf '%s\\n' \"$@\" > \"$STUB_WORDS/configure\"\n";
+const CONFIGURE_STUB: &str = "printf '%s\\n' \"$@\" > \"$TMPDIR/words/configure\"\n";
 const MAKE_STUB: &str =
-    "[ \"${1:-}\" = install ] || printf '%s\\n' \"$@\" > \"$STUB_WORDS/make\"\n";
+    "[ \"${1:-}\" = install ] || printf '%s\\n' \"$@\" > \"$TMPDIR/words/make\"\n";
 
 fn read_if_present(path: &Path) -> Option<String> {
     match std::fs::read_to_string(path) {
@@ -715,7 +1100,24 @@ struct Built {
     make: Option<Vec<String>>,
     inputs: Option<String>,
     prefix: PathBuf,
+    stdout: String,
     stderr: String,
+}
+
+struct Start<'a> {
+    script: PathBuf,
+    variables: &'a [(&'a str, &'a OsStr)],
+    directory: Option<&'a Path>,
+}
+
+impl Start<'_> {
+    fn plain() -> Self {
+        Start {
+            script: script(),
+            variables: &[],
+            directory: None,
+        }
+    }
 }
 
 /// The script reads `MIDR_EL1` from a fixed sysfs path, so `built` sources the script and rebinds
@@ -728,6 +1130,10 @@ fn built(root: &Path, case: &str, midr: Option<&[u8]>) -> Built {
 }
 
 fn built_at(root: &Path, dir: &Path, prefix: &Path, midr: Option<&[u8]>) -> Built {
+    built_as(root, dir, prefix, midr, &Start::plain())
+}
+
+fn built_as(root: &Path, dir: &Path, prefix: &Path, midr: Option<&[u8]>, start: &Start) -> Built {
     let stub = root.join("stub");
     let register = dir.join("midr_el1");
     if let Some(midr) = midr {
@@ -735,17 +1141,31 @@ fn built_at(root: &Path, dir: &Path, prefix: &Path, midr: Option<&[u8]>) -> Buil
     }
     let cloned = stub.join("cloned");
     assert!(read_if_present(&cloned).is_none(), "an earlier case cloned");
-    let output = bash(&stub)
+    // `build` passes the tool's `KEPT` variables to `configure` and `make`.
+    // The link `words` under `TMPDIR` names this case's directory.
+    let words = root.join("words");
+    match std::fs::remove_file(&words) {
+        Err(error) if error.kind() != std::io::ErrorKind::NotFound => {
+            std::panic!("{}: {error}", words.display())
+        }
+        _ => {}
+    }
+    std::os::unix::fs::symlink(dir, &words).unwrap();
+    let mut command = bash(&stub);
+    command
         .args([
             "-c",
             r#"source "$0" normalize && MIDR_EL1=$1 && build "$2""#,
         ])
-        .arg(script())
+        .arg(&start.script)
         .arg(&register)
         .arg(prefix)
         .env("STUB_WORDS", dir)
-        .output()
-        .unwrap();
+        .envs(start.variables.iter().copied());
+    if let Some(directory) = start.directory {
+        command.current_dir(directory);
+    }
+    let output = command.output().unwrap();
     let words = |name: &str| {
         read_if_present(&dir.join(name))
             .map(|text| text.lines().map(ToString::to_string).collect::<Vec<_>>())
@@ -757,6 +1177,7 @@ fn built_at(root: &Path, dir: &Path, prefix: &Path, midr: Option<&[u8]>) -> Buil
         make: words("make"),
         inputs: read_if_present(&prefix.join("share/spdk-sys/build-inputs.txt")),
         prefix: prefix.to_path_buf(),
+        stdout: String::from_utf8_lossy(&output.stdout).into_owned(),
         stderr: String::from_utf8_lossy(&output.stderr).into_owned(),
     };
     if built.cloned {
@@ -944,7 +1365,7 @@ fn measure_reads_the_build_inputs_of_a_part_0xd84_build_as_current() {
         ),
         (
             "with a NUL byte behind the platform",
-            altered(&platform, &std::format!("make {flags} -Dplatform=v2\0x\n")),
+            altered(&platform, &std::format!("make {flags} -Dplatform=v2\0\n")),
             true,
         ),
         (
@@ -953,6 +1374,11 @@ fn measure_reads_the_build_inputs_of_a_part_0xd84_build_as_current() {
             true,
         ),
         ("without the driver line", altered(&driver_line, ""), true),
+        (
+            "with a NUL byte behind the driver line",
+            altered(&driver_line, &std::format!("make {drivers}\0\n")),
+            true,
+        ),
         (
             "with the platform on the driver line",
             altered(
@@ -1235,8 +1661,1199 @@ fn the_build_stops_before_git_clone_when_the_read_of_midr_el1_fails() {
     }
 }
 
-/// `native/install.sh record` checks the controlled build's `build.txt` for exactly one nonempty `Source`
-/// line, the line `select::lineage` requires once, and holds an install to the include-root rule its
+fn in_list(path: &Path) -> bool {
+    use std::os::unix::ffi::OsStrExt;
+    let listed = listed();
+    path.as_os_str()
+        .as_bytes()
+        .iter()
+        .all(|byte| listed.as_bytes().contains(byte))
+}
+
+/// Bash looks a relative `cd` operand up in `CDPATH` first and prints the directory it takes there.
+/// `build` reads the launcher and the patches relative to `crates/spdk-sys`, so another tree on
+/// `CDPATH` would supply both.
+#[test]
+fn the_build_reads_its_launcher_and_patches_from_its_own_checkout_under_a_cdpath() {
+    let tree = Tree::new("install-cdpath");
+    let root = &tree.0;
+    let stub = root.join("stub");
+    std::fs::create_dir(&stub).unwrap();
+    build_stubs(&stub, CONFIGURE_STUB, MAKE_STUB);
+    let decoy = root.join("decoy");
+    let native = decoy.join("crates/spdk-sys/native");
+    std::fs::create_dir_all(native.join("patches")).unwrap();
+    std::fs::write(native.join("patches/0000-decoy.patch"), "").unwrap();
+    std::fs::create_dir(decoy.join("scripts")).unwrap();
+    executable(
+        &decoy.join("scripts"),
+        "tool.sh",
+        "touch \"$(dirname \"$0\")/started\"\n[ \"$2\" != prefix ] || printf '%s\\n' \"$3\"\n",
+    );
+    let dir = root.join("case");
+    std::fs::create_dir(&dir).unwrap();
+    let manifest = std::fs::canonicalize(env!("CARGO_MANIFEST_DIR")).unwrap();
+    let top = manifest.parent().and_then(Path::parent).unwrap();
+    let start = Start {
+        script: PathBuf::from("crates/spdk-sys/native/install.sh"),
+        variables: &[("CDPATH", decoy.as_os_str())],
+        directory: Some(top),
+    };
+    let built = built_as(root, &dir, &dir.join("prefix"), None, &start);
+    assert!(
+        !decoy.join("scripts/started").exists(),
+        "the build started the launcher of the tree on CDPATH: {}",
+        built.stderr
+    );
+    assert!(
+        !built.stdout.contains(&*decoy.to_string_lossy()),
+        "the build printed a directory of CDPATH: {}",
+        built.stdout
+    );
+    if unlisted(root, &built.stderr) {
+        return;
+    }
+    let mut patches: Vec<PathBuf> = std::fs::read_dir(manifest.join("native/patches"))
+        .unwrap()
+        .map(|entry| entry.unwrap().path())
+        .collect();
+    patches.sort();
+    assert!(!patches.is_empty());
+    let expected = digests(&patches);
+    let applied: Vec<(String, String)> = read_if_present(&dir.join("applied"))
+        .unwrap_or_default()
+        .lines()
+        .map(|line| {
+            let (digest, path) = line.split_once("  ").unwrap();
+            let name = Path::new(path).file_name().unwrap().to_string_lossy();
+            (name.into_owned(), digest.to_string())
+        })
+        .collect();
+    assert_eq!(applied, expected, "{}", built.stderr);
+}
+
+/// Returns the standard output of `bash` started on `words` in `krate`. `cdpath` sets Bash's `CDPATH`, and
+/// `None` clears the inherited value.
+fn printed(krate: &Path, words: &[&OsStr], cdpath: Option<&Path>) -> String {
+    let mut command = Command::new("bash");
+    command.args(words).current_dir(krate).env_remove("CDPATH");
+    if let Some(cdpath) = cdpath {
+        command.env("CDPATH", cdpath);
+    }
+    let output = command.output().unwrap();
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        output.status.success(),
+        "{words:?} under {cdpath:?}: {stderr}"
+    );
+    String::from_utf8(output.stdout).unwrap()
+}
+
+/// Returns true where `text` is `digits` hexadecimal digits followed by one newline.
+fn one_digest(text: &str, digits: usize) -> bool {
+    text.strip_suffix('\n').is_some_and(|line| {
+        line.len() == digits && line.bytes().all(|byte| byte.is_ascii_hexdigit())
+    })
+}
+
+/// The build script, `regenerate.sh` and `record` start `native/header-digest.sh` by that relative
+/// path and compare the one line it prints, so a `CDPATH` of the caller changes neither the
+/// bindings it reads nor its output.
+#[test]
+fn the_header_digest_reads_its_own_bindings_under_a_cdpath() {
+    let tree = Tree::new("header-digest-cdpath");
+    let root = &tree.0;
+    let (krate, decoy, include) = (root.join("crate"), root.join("decoy"), root.join("include"));
+    std::fs::create_dir(&include).unwrap();
+    for (dir, header) in [(&krate, "own.h"), (&decoy, "other.h")] {
+        std::fs::create_dir_all(dir.join("native")).unwrap();
+        let bindings = std::format!("#include <{header}>\n");
+        std::fs::write(dir.join("native/bindings.h"), bindings).unwrap();
+        std::fs::write(include.join(header), std::format!("int {header:.3};\n")).unwrap();
+    }
+    let script = Path::new(env!("CARGO_MANIFEST_DIR")).join("native/header-digest.sh");
+    std::fs::copy(script, krate.join("native/header-digest.sh")).unwrap();
+    let flag = std::format!("-I{}", include.display());
+    let words = [
+        OsStr::new("native/header-digest.sh"),
+        include.as_os_str(),
+        OsStr::new(&flag),
+    ];
+    let plain = printed(&krate, &words, None);
+    assert!(one_digest(&plain, 64), "{plain:?}");
+    assert_eq!(printed(&krate, &words, Some(&decoy)), plain);
+}
+
+/// A compiler names a dependency under the path it opened, and GCC shortens a system header's
+/// path to its physical one. For an `includedir` spelled through a link the digest covers the
+/// headers named under either path, each by its path relative to `includedir`, and a run whose
+/// compiler names no header under either stops with a message in place of a digest.
+#[test]
+fn the_header_digest_keeps_the_headers_the_compiler_names_under_the_physical_include_path() {
+    use std::os::unix::fs::symlink;
+    let tree = Tree::new("header-digest-physical");
+    let root = &tree.0;
+    let (krate, stub) = (root.join("crate"), root.join("stub"));
+    let include = root.join("install.d/include");
+    for dir in [&krate.join("native"), &stub, &include.join("sub")] {
+        std::fs::create_dir_all(dir).unwrap();
+    }
+    symlink("install.d", root.join("link")).unwrap();
+    let spelled = root.join("link/include");
+    std::fs::write(krate.join("native/bindings.h"), "").unwrap();
+    std::fs::write(include.join("a.h"), "int a;\n").unwrap();
+    std::fs::write(include.join("sub/b.h"), "int b;\n").unwrap();
+    let script = Path::new(env!("CARGO_MANIFEST_DIR")).join("native/header-digest.sh");
+    std::fs::copy(script, krate.join("native/header-digest.sh")).unwrap();
+    // The stand-in compiler prints the dependency line of the file `deps` beside it.
+    executable(&stub, "cc", "cat \"$(dirname \"$0\")/deps\"\n");
+    let path = std::env::join_paths(
+        std::iter::once(stub.clone())
+            .chain(std::env::split_paths(&std::env::var_os("PATH").unwrap())),
+    )
+    .unwrap();
+    let digest = |deps: &str| {
+        std::fs::write(stub.join("deps"), deps).unwrap();
+        Command::new("bash")
+            .arg("native/header-digest.sh")
+            .arg(&spelled)
+            .current_dir(&krate)
+            .env_remove("CDPATH")
+            .env("PATH", &path)
+            .output()
+            .unwrap()
+    };
+    let named = |under: &Path| {
+        std::format!(
+            "x: bindings.h {0}/a.h \\\n {0}/sub/b.h /usr/include/stdint.h\n",
+            under.display()
+        )
+    };
+    let by_spelling = digest(&named(&spelled));
+    let stdout = String::from_utf8(by_spelling.stdout).unwrap();
+    let stderr = String::from_utf8_lossy(&by_spelling.stderr);
+    assert!(
+        by_spelling.status.success() && one_digest(&stdout, 64),
+        "{stdout:?}: {stderr}"
+    );
+    // The digest covers each name record, its NUL and the header's bytes, in byte order of the names.
+    std::fs::write(root.join("records"), b"a.h\0int a;\nsub/b.h\0int b;\n").unwrap();
+    let hashed = Command::new("sha256sum")
+        .arg(root.join("records"))
+        .output()
+        .unwrap();
+    let expected = String::from_utf8(hashed.stdout).unwrap();
+    assert_eq!(stdout.trim_end(), expected.split(' ').next().unwrap());
+    let by_physical = digest(&named(&include));
+    let stderr = String::from_utf8_lossy(&by_physical.stderr);
+    assert!(by_physical.status.success(), "{stderr}");
+    assert_eq!(String::from_utf8(by_physical.stdout).unwrap(), stdout);
+    let mixed = std::format!(
+        "x: bindings.h {}/sub/b.h {}/a.h\n",
+        include.display(),
+        spelled.display()
+    );
+    assert_eq!(String::from_utf8(digest(&mixed).stdout).unwrap(), stdout);
+    let none = digest("x: bindings.h /usr/include/stdint.h\n");
+    assert_eq!(none.status.code(), Some(1));
+    assert!(
+        none.stdout.is_empty(),
+        "the run without a header printed a digest"
+    );
+    let message = std::format!(
+        "header-digest.sh: the compiler names no header of native/bindings.h under {} or {}\n",
+        spelled.display(),
+        include.display()
+    );
+    assert_eq!(String::from_utf8_lossy(&none.stderr), message);
+}
+
+/// `reached` returns the headers under the include root `includedir` that the host's `cc` names
+/// for `source` of `native/` under the install's flags, each by its path below that root. The
+/// compiler starts under `PATH`, `HOME` and `TMPDIR` alone, as the header digest's does, and a
+/// header it names under the root's physical path counts as one under the root.
+fn reached(source: &str, includedir: &str, cflags: &[String]) -> BTreeSet<String> {
+    let manifest = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let generated = std::format!("-I{}", env!("SPDK_SYS_GENERATED"));
+    let kept = ["PATH", "HOME", "TMPDIR"]
+        .into_iter()
+        .filter_map(|name| std::env::var_os(name).map(|value| (name, value)));
+    let listed = Command::new("cc")
+        .env_clear()
+        .envs(kept)
+        .args(cflags)
+        .args(["-Inative", &generated, "-M", "-MT", "x"])
+        .arg(Path::new("native").join(source))
+        .current_dir(manifest)
+        .output()
+        .unwrap();
+    let stderr = String::from_utf8_lossy(&listed.stderr);
+    assert!(listed.status.success(), "{source}: {stderr}");
+    let physical = std::fs::canonicalize(includedir).unwrap();
+    let roots = [Path::new(includedir), physical.as_path()];
+    String::from_utf8(listed.stdout)
+        .unwrap()
+        .split(|byte: char| byte.is_whitespace() || byte == '\\')
+        .filter_map(|name| {
+            let below = roots
+                .iter()
+                .find_map(|root| Path::new(name).strip_prefix(root).ok())?;
+            Some(below.to_str().unwrap().to_string())
+        })
+        .collect()
+}
+
+/// The header digest covers the headers `native/bindings.h` reaches, and the C sources under
+/// `native/` compile against further headers of the install. `docs/agents/tools.md` names those
+/// as outside the digest: the names its paragraph holds are the ones the host's compiler gives
+/// for the C sources and not for `bindings.h`, under the flags of the host's install.
+#[test]
+fn the_guide_names_each_header_the_shim_reaches_outside_the_header_digest() {
+    let manifest = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let modules = std::env::var_os("SPDK_PKG_CONFIG_PATH")
+        .unwrap_or_else(|| OsString::from("/usr/local/lib/pkgconfig"));
+    let asked = |words: &[&str]| {
+        let answered = Command::new("pkg-config")
+            .args(words)
+            .env("PKG_CONFIG_PATH", &modules)
+            .env("PKG_CONFIG_LIBDIR", &modules)
+            .output()
+            .unwrap();
+        let stderr = String::from_utf8_lossy(&answered.stderr);
+        assert!(answered.status.success(), "pkg-config {words:?}: {stderr}");
+        String::from_utf8(answered.stdout).unwrap()
+    };
+    let includedir = asked(&["--variable=includedir", "libdpdk"]);
+    let includedir = includedir.trim_end();
+    let cflags: Vec<String> = asked(&["--cflags", "libdpdk", "spdk_nvme", "spdk_env_dpdk"])
+        .split_whitespace()
+        .map(ToString::to_string)
+        .collect();
+    let digested = reached("bindings.h", includedir, &cflags);
+    assert!(
+        digested.contains("spdk/nvme.h"),
+        "the compiler names no header of bindings.h under {includedir}: {digested:?}"
+    );
+    let mut sources: Vec<String> = std::fs::read_dir(manifest.join("native"))
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+        .filter(|name| name.ends_with(".c"))
+        .collect();
+    sources.sort();
+    assert!(
+        sources.len() >= 6,
+        "native/ holds the C sources {sources:?}"
+    );
+    let outside: BTreeSet<String> = sources
+        .iter()
+        .flat_map(|source| reached(source, includedir, &cflags))
+        .filter(|header| !digested.contains(header))
+        .collect();
+    let guide = std::fs::read_to_string(manifest.join("../../docs/agents/tools.md")).unwrap();
+    let guide = guide.split_whitespace().collect::<Vec<_>>().join(" ");
+    let opens = "headers of the install stand outside the digest:";
+    let closes = "changes no record's header digest.";
+    let stated = guide
+        .split_once(opens)
+        .and_then(|(_, rest)| rest.split_once(closes))
+        .map(|(paragraph, _)| paragraph)
+        .expect("the tools guide names the headers outside the header digest");
+    let stated: BTreeSet<String> = stated
+        .split('`')
+        .skip(1)
+        .step_by(2)
+        .filter(|name| name.ends_with(".h") && *name != "bindings.h")
+        .map(ToString::to_string)
+        .collect();
+    assert_eq!(
+        stated, outside,
+        "the guide's set, and the headers the C sources under native/ reach outside the digest"
+    );
+}
+
+/// Both digest scripts produce the recorded answers when the caller sets `BASH_ENV` and `CPATH`.
+#[test]
+fn the_build_script_reads_the_digest_scripts_answers_under_its_caller_s_environment() {
+    let tree = Tree::new("build-script-environment");
+    let root = &tree.0;
+    let startup = root.join("startup.sh");
+    std::fs::write(&startup, "echo startup\n").unwrap();
+    let decoy = root.join("decoy");
+    std::fs::create_dir_all(decoy.join("spdk")).unwrap();
+    let out = root.join("out");
+    std::fs::create_dir(&out).unwrap();
+    let script = build_script();
+    let flags: Vec<&str> = env!("SPDK_SYS_PROBE_FLAGS").split('\x1f').collect();
+    let target = flags
+        .iter()
+        .find_map(|flag| flag.strip_prefix("--target="))
+        .unwrap();
+    let rustflags: Vec<&str> = flags
+        .iter()
+        .copied()
+        .filter(|flag| !flag.starts_with("--target="))
+        .collect();
+    let run = |variables: &[(&str, &Path)]| {
+        let output = Command::new(&script)
+            .current_dir(env!("CARGO_MANIFEST_DIR"))
+            .env("CARGO_MANIFEST_DIR", env!("CARGO_MANIFEST_DIR"))
+            .env("OUT_DIR", &out)
+            .env("TARGET", target)
+            .env("HOST", target)
+            .env("RUSTC", env!("SPDK_SYS_RUSTC"))
+            .env("CARGO_ENCODED_RUSTFLAGS", rustflags.join("\x1f"))
+            .envs(variables.iter().copied())
+            .output()
+            .unwrap();
+        let stderr = String::from_utf8_lossy(&output.stderr).into_owned();
+        (output.status.success(), stderr)
+    };
+    let (plain, stderr) = run(&[]);
+    assert!(
+        plain,
+        "the build script passes on this host's install: {stderr}"
+    );
+    // GCC searches `CPATH` ahead of its system directories and ahead of a `-I` that names one,
+    // such as `/usr/local/include`. If GCC resolves either include through `CPATH`, the decoy's
+    // `#error` fails the build.
+    for header in ["stdint.h", "spdk/nvme.h"] {
+        let poisoned = "#error \"CPATH reached the compiler\"\n";
+        std::fs::write(decoy.join(header), poisoned).unwrap();
+    }
+    let (under, stderr) = run(&[("BASH_ENV", &startup), ("CPATH", &decoy)]);
+    assert!(under, "{stderr}");
+}
+
+/// Copies this crate's `regenerate.sh` and each regular file directly under `native/` to the crate
+/// directory `dir`.
+fn crate_copy(dir: &Path) {
+    let manifest = Path::new(env!("CARGO_MANIFEST_DIR"));
+    std::fs::create_dir_all(dir.join("native")).unwrap();
+    std::fs::copy(manifest.join("regenerate.sh"), dir.join("regenerate.sh")).unwrap();
+    for entry in std::fs::read_dir(manifest.join("native")).unwrap() {
+        let entry = entry.unwrap();
+        if entry.file_type().unwrap().is_file() {
+            std::fs::copy(entry.path(), dir.join("native").join(entry.file_name())).unwrap();
+        }
+    }
+}
+
+#[test]
+fn the_generator_and_output_digests_hash_their_own_files_under_a_cdpath() {
+    let tree = Tree::new("digest-cdpath");
+    let root = &tree.0;
+    let (krate, decoy) = (root.join("crate"), root.join("decoy"));
+    for (dir, text) in [(&krate, "own\n"), (&decoy, "other\n")] {
+        crate_copy(dir);
+        std::fs::write(dir.join("native/bindings.h"), text).unwrap();
+        std::fs::create_dir(dir.join("out")).unwrap();
+        for name in ["bindings.rs", "layout.inc", "layout_table.rs"] {
+            std::fs::write(dir.join("out").join(name), text).unwrap();
+        }
+    }
+    let rows: [(&[&str], usize); 2] = [
+        (&["native/generator-digest.sh"], 64),
+        (&["native/output-digest.sh", "out"], 16),
+    ];
+    for (words, digits) in rows {
+        let words: Vec<&OsStr> = words.iter().map(OsStr::new).collect();
+        let plain = printed(&krate, &words, None);
+        assert!(one_digest(&plain, digits), "{words:?}: {plain:?}");
+        assert_eq!(printed(&krate, &words, Some(&decoy)), plain, "{words:?}");
+    }
+}
+
+/// The stand-ins derive their `--version` answers from the tool pins in `regenerate.sh`.
+fn required(tool: &str) -> String {
+    let script = Path::new(env!("CARGO_MANIFEST_DIR")).join("regenerate.sh");
+    let text = std::fs::read_to_string(script).unwrap();
+    let start = std::format!("require {tool} ");
+    let line = text.lines().find(|line| line.starts_with(&start)).unwrap();
+    line.rsplit('"').nth(1).unwrap().to_string()
+}
+
+/// `bindgen` writes its `--raw-line` words as the bindings file, so a changed raw line changes the
+/// bindings' bytes.
+fn regeneration_stubs(stub: &Path) {
+    let version = |tool: &str| std::format!("echo '{}'", required(tool));
+    executable(
+        stub,
+        "pkg-config",
+        r#"case "$*" in
+  --cflags*) echo "-I$STUB_INCLUDE -include rte_config.h -mcpu=stand-in" ;;
+  --variable=includedir*) echo "$STUB_INCLUDE" ;;
+  --static*) echo -lrte_eal ;;
+esac
+"#,
+    );
+    // The header digest starts the compiler under `PATH`, `HOME` and `TMPDIR` alone, so the
+    // stand-in names the header by its own place beside `include`.
+    executable(
+        stub,
+        "cc",
+        "echo \"x: bindings.h $(cd \"$(dirname \"$0\")/../include\" && pwd)/own.h\"\n",
+    );
+    executable(
+        stub,
+        "clang",
+        &std::format!(
+            "case \" $* \" in *' --version '*) {} ;; esac\n\
+             while [ $# -gt 1 ]; do [ \"$1\" != -o ] || : > \"$2\"; shift; done\n",
+            version("clang")
+        ),
+    );
+    executable(
+        stub,
+        "rustfmt",
+        &std::format!("[ \"${{1:-}}\" != --version ] || {}\n", version("rustfmt")),
+    );
+    executable(
+        stub,
+        "rustc",
+        r#"case "${@: -1}" in
+  native/macro_closure.rs) body=': > "$2"' ;;
+  native/layout_table.rs) body=': > "$2"; : > "$3"' ;;
+esac
+printf '#!/usr/bin/env bash\n%s\n' "$body" > "$4"
+chmod +x "$4"
+"#,
+    );
+    executable(
+        stub,
+        "bindgen",
+        &std::format!(
+            "[ \"${{1:-}}\" != --version ] || {{ {}; exit; }}\n{}",
+            version("bindgen"),
+            r#"lines=()
+while [ $# -gt 0 ]; do
+  case $1 in
+    --output) output=$2 ;;
+    --raw-line) lines+=("$2") ;;
+  esac
+  shift
+done
+printf '%s\n' "${lines[@]}" > "$output"
+"#
+        ),
+    );
+}
+
+/// `linked_launcher` links the checkout's launcher at `top/scripts/tool.sh`, where a copy of the
+/// crate under `top/crates/spdk-sys` starts it. The launcher resolves the link and builds the
+/// tool of the checkout it stands in.
+fn linked_launcher(top: &Path) {
+    let launcher = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../scripts/tool.sh");
+    std::fs::create_dir_all(top.join("scripts")).unwrap();
+    std::os::unix::fs::symlink(launcher, top.join("scripts/tool.sh")).unwrap();
+}
+
+/// `regenerate.sh` starts the tool's word `scratch` through the launcher beside each copy.
+fn regeneration_tree(root: &Path, tops: &[&str]) -> PathBuf {
+    let (stub, include) = (root.join("stub"), root.join("include"));
+    std::fs::create_dir(&stub).unwrap();
+    std::fs::create_dir(&include).unwrap();
+    std::fs::write(include.join("own.h"), "int own;\n").unwrap();
+    regeneration_stubs(&stub);
+    for top in tops {
+        crate_copy(&root.join(top).join("crates/spdk-sys"));
+        linked_launcher(&root.join(top));
+    }
+    stub
+}
+
+/// The stand-in directory leads `PATH`, so `regenerate.sh` and the digest scripts start the stand-ins.
+fn regeneration(top: &Path, stub: &Path, variables: &[(&str, &OsStr)]) -> std::process::Output {
+    let inherited = std::env::var_os("PATH").unwrap();
+    let path = std::env::join_paths(
+        std::iter::once(stub.to_path_buf()).chain(std::env::split_paths(&inherited)),
+    )
+    .unwrap();
+    let root = stub.parent().unwrap();
+    // The stand-in directory holds a `cc` and a `rustc`, so the launcher's build stands first.
+    warmed(root);
+    cleared(&path, root)
+        .arg("crates/spdk-sys/regenerate.sh")
+        .current_dir(top)
+        .env("STUB_INCLUDE", root.join("include"))
+        .envs(variables.iter().copied())
+        .output()
+        .unwrap()
+}
+
+fn regenerated(top: &Path, stub: &Path, variables: &[(&str, &OsStr)]) -> String {
+    let output = regeneration(top, stub, variables);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(output.status.success(), "{variables:?}: {stderr}");
+    String::from_utf8(output.stdout).unwrap()
+}
+
+#[test]
+fn the_regeneration_refuses_a_digest_answer_of_another_form_before_it_names_a_path() {
+    let tree = Tree::new("regenerate-answers");
+    let root = &tree.0;
+    let stub = regeneration_tree(root, &["own"]);
+    let own = root.join("own");
+    let krate = own.join("crates/spdk-sys");
+    let upper = "A".repeat(64);
+    for (name, answer, form) in [
+        (
+            "output-digest.sh",
+            "../../elsewhere",
+            "16 hexadecimal digits",
+        ),
+        ("output-digest.sh", "", "16 hexadecimal digits"),
+        (
+            "output-digest.sh",
+            "0123456789abcdef0",
+            "16 hexadecimal digits",
+        ),
+        ("header-digest.sh", "0123", "SHA-256 digest"),
+        ("header-digest.sh", upper.as_str(), "SHA-256 digest"),
+        ("generator-digest.sh", "x y", "SHA-256 digest"),
+    ] {
+        let script = krate.join("native").join(name);
+        let original = std::fs::read(&script).unwrap();
+        executable(
+            &krate.join("native"),
+            name,
+            &std::format!("echo '{answer}'\n"),
+        );
+        let refused = regeneration(&own, &stub, &[]);
+        let stderr = String::from_utf8_lossy(&refused.stderr);
+        let line =
+            std::format!("regenerate.sh: native/{name} answered `{answer}`, which is no {form}");
+        assert!(!refused.status.success(), "{name} {answer:?}: exit 0");
+        assert!(stderr.contains(&line), "{name} {answer:?}: {stderr}");
+        let written = generated(&krate);
+        assert!(
+            written.0.is_empty() && written.1.is_empty(),
+            "{name} {answer:?}: {written:?}"
+        );
+        assert!(
+            !krate.join("src/elsewhere").exists(),
+            "{name} {answer:?}: the answer named a directory outside the outputs"
+        );
+        std::fs::write(&script, original).unwrap();
+    }
+    regenerated(&own, &stub, &[]);
+    let (records, outputs) = generated(&krate);
+    assert!(records.len() == 1 && outputs.len() == 1, "{records:?}");
+}
+
+/// An absent `installs` or `outputs` directory reads as empty, so a tree the run left untouched
+/// compares as empty.
+fn generated(krate: &Path) -> (BTreeMap<String, String>, BTreeSet<String>) {
+    let names = |dir: &str| -> BTreeSet<String> {
+        match std::fs::read_dir(krate.join("src/generated").join(dir)) {
+            Ok(entries) => entries
+                .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
+                .collect(),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => BTreeSet::new(),
+            Err(error) => std::panic!("{dir} of {}: {error}", krate.display()),
+        }
+    };
+    let records = names("installs")
+        .into_iter()
+        .map(|name| {
+            let record = krate.join("src/generated/installs").join(&name);
+            let text = std::fs::read_to_string(record).unwrap();
+            (name, text)
+        })
+        .collect();
+    (records, names("outputs"))
+}
+
+/// `own` and `decoy` hold the same relative paths, which makes directory selection through `CDPATH`
+/// observable in where the record and the output land.
+#[test]
+fn the_regeneration_writes_its_own_checkout_under_a_cdpath() {
+    let tree = Tree::new("regenerate-cdpath");
+    let root = &tree.0;
+    let stub = regeneration_tree(root, &["own", "decoy"]);
+    let (own, decoy) = (root.join("own"), root.join("decoy"));
+    let stdout = regenerated(&own, &stub, &[("CDPATH", decoy.as_os_str())]);
+    assert!(
+        !stdout.contains(&*decoy.to_string_lossy()),
+        "the regeneration printed a directory of CDPATH: {stdout}"
+    );
+    let (records, outputs) = generated(&own.join("crates/spdk-sys"));
+    assert!(
+        records.len() == 1 && outputs.len() == 1,
+        "the regeneration writes one record and one output into its own checkout: \
+         {records:?} {outputs:?}"
+    );
+    assert!(
+        !decoy.join("crates/spdk-sys/src").exists(),
+        "the regeneration wrote into the checkout on CDPATH"
+    );
+}
+
+/// A noninteractive Bash runs the file `BASH_ENV` names ahead of its script, so text that file prints
+/// under a digest script precedes the script's digest line.
+#[test]
+fn the_regeneration_records_each_digest_script_s_answer_under_a_bash_env_that_prints() {
+    let tree = Tree::new("regenerate-bash-env");
+    let root = &tree.0;
+    let stub = regeneration_tree(root, &["own"]);
+    let own = root.join("own");
+    let krate = own.join("crates/spdk-sys");
+    regenerated(&own, &stub, &[]);
+    let plain = generated(&krate);
+    let (records, outputs) = &plain;
+    assert!(records.len() == 1 && outputs.len() == 1, "{plain:?}");
+    let lines: Vec<&str> = records.values().next().unwrap().lines().collect();
+    let output = outputs.first().unwrap();
+    assert!(
+        lines.len() == 3
+            && lines[1]
+                .strip_prefix("Header digest: ")
+                .is_some_and(|digest| one_digest(&std::format!("{digest}\n"), 64))
+            && lines[2].strip_prefix("Output: ") == Some(output)
+            && one_digest(&std::format!("{output}\n"), 16),
+        "{plain:?}"
+    );
+    let bindings = krate.join("src/generated/outputs").join(output);
+    let bindings = std::fs::read_to_string(bindings.join("bindings.rs")).unwrap();
+    let generator = printed(&krate, &[OsStr::new("native/generator-digest.sh")], None);
+    let recorded = std::format!("// Generator digest: {generator}");
+    assert!(
+        one_digest(&generator, 64) && bindings.contains(&recorded),
+        "{bindings}"
+    );
+    let startup = root.join("startup.sh");
+    for name in [
+        "header-digest.sh",
+        "generator-digest.sh",
+        "output-digest.sh",
+    ] {
+        // Each stand-in is a Bash script that reads `BASH_ENV` too, so the file prints where `$0` names
+        // the row's digest script.
+        let prints = std::format!("[[ $0 != native/{name} ]] || echo startup\n");
+        std::fs::write(&startup, prints).unwrap();
+        regenerated(&own, &stub, &[("BASH_ENV", startup.as_os_str())]);
+        assert_eq!(generated(&krate), plain, "{name}");
+    }
+}
+
+/// A noninteractive Bash runs the file `BASH_ENV` names ahead of its script, and `build` reads the
+/// launcher's standard output as the tool's answer.
+#[test]
+fn the_build_reads_the_tool_s_answers_under_a_bash_env_that_prints() {
+    let (options, flags, drivers) = documented_recipe();
+    let tree = Tree::new("install-bash-env");
+    let root = &tree.0;
+    let stub = root.join("stub");
+    std::fs::create_dir(&stub).unwrap();
+    build_stubs(&stub, CONFIGURE_STUB, MAKE_STUB);
+    let startup = root.join("startup.sh");
+    // The stand-ins are Bash scripts as well, so the file prints under the launcher alone.
+    std::fs::write(&startup, "[[ $0 != */scripts/tool.sh ]] || echo startup\n").unwrap();
+    let dir = root.join("case");
+    std::fs::create_dir(&dir).unwrap();
+    let start = Start {
+        variables: &[("BASH_ENV", startup.as_os_str())],
+        ..Start::plain()
+    };
+    let neoverse_v3 = Some(&b"0x00000000410fd841\n"[..]);
+    let built = built_as(root, &dir, &dir.join("prefix"), neoverse_v3, &start);
+    if unlisted(root, &built.stderr) {
+        return;
+    }
+    let configure: Vec<String> = options
+        .iter()
+        .cloned()
+        .chain([std::format!("--prefix={}", built.prefix.display())])
+        .collect();
+    assert_eq!(
+        built.configure.as_ref(),
+        Some(&configure),
+        "{}",
+        built.stderr
+    );
+    let make = [
+        "-j1".to_string(),
+        std::format!("{flags} -Dplatform=v2"),
+        drivers,
+    ];
+    assert_eq!(built.make.as_deref(), Some(&make[..]), "{}", built.stderr);
+}
+
+/// The copy of the install script stands two levels below a stand-in launcher, which answers a
+/// word with the bytes of the file of that name under `REPLIES` at exit 0.
+fn under_a_stand_in_launcher(root: &Path) -> PathBuf {
+    let native = root.join("checkout/crates/spdk-sys/native");
+    std::fs::create_dir_all(&native).unwrap();
+    std::fs::copy(script(), native.join("install.sh")).unwrap();
+    std::fs::create_dir(root.join("checkout/scripts")).unwrap();
+    executable(
+        &root.join("checkout/scripts"),
+        "tool.sh",
+        "cat \"$REPLIES/$2\"\n",
+    );
+    native.join("install.sh")
+}
+
+/// The tool prints one absolute path of its listed bytes for PREFIX with the judged directory's
+/// device and inode on a second line, and nothing or one implementer and part for the register.
+/// `build` hands the path to `configure`, compares the numbers with the directory it copies into
+/// and compares the pair with its pin, so an answer of another form at exit 0 stops it before the
+/// clone.
+#[test]
+fn the_build_refuses_an_answer_of_another_form_than_the_tool_prints_before_it_clones() {
+    let tree = Tree::new("install-answers");
+    let root = &tree.0;
+    let stub = root.join("stub");
+    std::fs::create_dir(&stub).unwrap();
+    let called = recording_git(&stub);
+    let copy = under_a_stand_in_launcher(root);
+    let replies = root.join("replies");
+    std::fs::create_dir(&replies).unwrap();
+    // The stand-in launcher answers for a path of listed bytes, whatever bytes the scratch root holds.
+    let prefix = Path::new("/kestrike-stand-in/prefix");
+    let path = std::format!("{}\nparent 2049 131\n", prefix.display());
+    // `build` reads the compiler's version through `cleared` and starts `scratch` ahead of its
+    // tree, behind the two answers this case varies.
+    std::fs::write(replies.join("cleared"), "stand-in cc 1.0\n").unwrap();
+    std::fs::write(replies.join("scratch"), "").unwrap();
+    let answered = |path: &str, part: &str| {
+        std::fs::write(replies.join("prefix"), path).unwrap();
+        std::fs::write(replies.join("arm-part"), part).unwrap();
+        let output = bash(&stub)
+            .arg(&copy)
+            .arg("build")
+            .arg(prefix)
+            .env("REPLIES", &replies)
+            .output()
+            .unwrap();
+        let words = read_if_present(&called);
+        if words.is_some() {
+            std::fs::remove_file(&called).unwrap();
+        }
+        let stderr = String::from_utf8_lossy(&output.stderr).into_owned();
+        assert!(!output.status.success(), "{path:?} {part:?}: {stderr}");
+        (words, stderr)
+    };
+    for part in ["", "0x41 0xd84\n", "0x41 0xd4f\n"] {
+        let (words, stderr) = answered(&path, part);
+        let words = words.unwrap_or_default();
+        assert!(
+            words.starts_with("clone ") && words.lines().count() == 1,
+            "{part:?}: git was called with {words:?}: {stderr}"
+        );
+    }
+    let two = std::format!("{path}{path}");
+    let spaced = std::format!("{} x\nparent 2049 131\n", prefix.display());
+    let judged = |line: &str| std::format!("{}\n{line}\n", prefix.display());
+    let (alone, third) = (
+        std::format!("{}\n", prefix.display()),
+        judged("parent 2049 131\nx"),
+    );
+    let (unnamed, entry) = (judged("2049 131"), judged("entry 2049 131"));
+    let (short, signed, hexadecimal) = (
+        judged("directory 2049"),
+        judged("directory -2049 131"),
+        judged("directory 0x801 131"),
+    );
+    let unresolved = [
+        "/kestrike-stand-in/../prefix",
+        "/kestrike-stand-in/./prefix",
+        "/kestrike-stand-in//prefix",
+        "/kestrike-stand-in/prefix/",
+        "/..",
+        "/",
+    ]
+    .map(|path| std::format!("{path}\nparent 2049 131\n"));
+    let unresolved = unresolved.iter().map(|path| (path.as_str(), "", "prefix"));
+    let malformed = [
+        ("", "", "prefix"),
+        ("relative/prefix\nparent 2049 131\n", "", "prefix"),
+        (spaced.as_str(), "", "prefix"),
+        (two.as_str(), "", "prefix"),
+        (alone.as_str(), "", "prefix"),
+        (third.as_str(), "", "prefix"),
+        (unnamed.as_str(), "", "prefix"),
+        (entry.as_str(), "", "prefix"),
+        (short.as_str(), "", "prefix"),
+        (signed.as_str(), "", "prefix"),
+        (hexadecimal.as_str(), "", "prefix"),
+        (path.as_str(), "0x41\n", "arm-part"),
+        (path.as_str(), "0x41 0xD84\n", "arm-part"),
+        (path.as_str(), "0x41 0xd84 x\n", "arm-part"),
+        (path.as_str(), "startup\n0x41 0xd84\n", "arm-part"),
+    ];
+    for (path, part, word) in malformed.into_iter().chain(unresolved) {
+        let (words, stderr) = answered(path, part);
+        assert_eq!(
+            words, None,
+            "{path:?} {part:?}: the refused build called git"
+        );
+        let line = std::format!("install.sh: native-install {word} answered ");
+        assert!(stderr.contains(&line), "{path:?} {part:?}: {stderr}");
+    }
+}
+
+/// The installed headers hold the prefix `configure` gets, and a record's header digest follows
+/// it. A PREFIX of plain names reaches `configure` as spelled, through a link at its last name or
+/// at its parent, and a spelling with an empty component, `.` or `..` reaches it as the tool
+/// resolves it.
+#[test]
+fn the_build_configures_a_prefix_of_plain_names_as_spelled_and_every_other_as_resolved() {
+    use std::os::unix::fs::symlink;
+    let tree = Tree::new("install-spelled");
+    let root = &tree.0;
+    let stub = root.join("stub");
+    std::fs::create_dir(&stub).unwrap();
+    build_stubs(&stub, CONFIGURE_STUB, MAKE_STUB);
+    for (case, spelled, resolved, as_spelled) in [
+        ("a-link", "link", "target", true),
+        ("a-linked-parent", "link/absent", "target/absent", true),
+        ("a-trailing-slash", "link/", "target", false),
+        ("a-repeated-slash", "link//absent", "target/absent", false),
+        ("a-dot", "link/./absent", "target/absent", false),
+        ("a-dot-dot", "link/../link/absent", "target/absent", false),
+        (
+            "a-dot-dot-behind-a-link",
+            "deep/../absent",
+            "target/absent",
+            false,
+        ),
+        ("a-plain-path-with-a-slash", "target/", "target", false),
+    ] {
+        let dir = root.join(case);
+        std::fs::create_dir_all(dir.join("target")).unwrap();
+        symlink("target", dir.join("link")).unwrap();
+        if spelled.starts_with("deep/") {
+            std::fs::create_dir(dir.join("target/sub")).unwrap();
+            symlink("target/sub", dir.join("deep")).unwrap();
+        }
+        let (resolved, spelled) = (
+            dir.join(resolved),
+            std::format!("{}/{spelled}", dir.display()),
+        );
+        let built = built_at(root, &dir, Path::new(&spelled), None);
+        if unlisted(root, &built.stderr) {
+            return;
+        }
+        let configured = match as_spelled {
+            true => spelled.clone(),
+            false => resolved.display().to_string(),
+        };
+        let option = std::format!("--prefix={configured}");
+        let configure = built.configure.unwrap_or_default();
+        assert_eq!(configure.last(), Some(&option), "{case}: {}", built.stderr);
+        let inputs = read_if_present(&resolved.join("share/spdk-sys/build-inputs.txt"));
+        let inputs = inputs.unwrap_or_default();
+        let named = std::format!("prefix {spelled} resolves to {}\n", resolved.display());
+        assert!(
+            inputs.contains(&std::format!("configure {option}\n")) && inputs.ends_with(&named),
+            "{case}: {inputs}"
+        );
+    }
+}
+
+/// The stand-in `configure` keeps its `--prefix` and, as SPDK's does, a `DESTDIR` of its
+/// environment. Each stand-in lists the exported variables it starts under.
+const HONORING_CONFIGURE: &str = "printf '%s\\n' \"$@\" > \"$TMPDIR/words/configure\"\n\
+    for word; do case $word in --prefix=*) printf %s \"${word#--prefix=}\" > \"$TMPDIR/words/configured\" ;; esac; done\n\
+    [ -z \"${DESTDIR-}\" ] || printf %s \"$DESTDIR\" > \"$TMPDIR/words/kept\"\n\
+    compgen -e >> \"$TMPDIR/words/reached\"\n";
+
+/// The stand-in `make install` writes one archive where the makefiles of the pinned SPDK would:
+/// under the `DESTDIR` of its command line, of its environment or of `configure`'s, in `libdir`,
+/// `CONFIG_LIBDIR` or the `lib` of `CONFIG_PREFIX`, each read from the environment ahead of the
+/// configured prefix, with a `libdir` of `MAKEFLAGS` ahead of all. Any other call runs the file
+/// `during` of the case's directory where the case wrote one.
+const HONORING_MAKE: &str = "compgen -e >> \"$TMPDIR/words/reached\"\n\
+    [ \"${1:-}\" = install ] || { [ ! -f \"$TMPDIR/words/during\" ] || . \"$TMPDIR/words/during\"; exit; }\n\
+    for word; do case $word in DESTDIR=*) stage=${word#DESTDIR=} ;; esac; done\n\
+    for word in ${MAKEFLAGS-}; do case $word in libdir=*) libdir=${word#libdir=} ;; esac; done\n\
+    base=${CONFIG_PREFIX-$(cat \"$TMPDIR/words/configured\")}\n\
+    kept=$(cat \"$TMPDIR/words/kept\" 2>/dev/null) || true\n\
+    into=${stage-${DESTDIR-$kept}}${libdir-${CONFIG_LIBDIR-$base/lib}}\n\
+    mkdir -p \"$into\" && : > \"$into/libspdk_stub.a\"\n";
+
+/// The variables a Bash stand-in sets for itself under an empty environment.
+const SHELL_SET: [&str; 4] = ["OLDPWD", "PWD", "SHLVL", "_"];
+
+fn kept_variables() -> BTreeSet<String> {
+    let source = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../kestrike-tools/src/tools/native_install/cleared.rs");
+    let text = std::fs::read_to_string(&source).unwrap();
+    let (_, rest) = text.split_once("pub const KEPT: [&str; 7] = [").unwrap();
+    let (names, _) = rest.split_once("];").unwrap();
+    names
+        .split(',')
+        .map(|name| name.trim().trim_matches('"').to_string())
+        .filter(|name| !name.is_empty())
+        .collect()
+}
+
+fn entries(directory: &Path) -> Vec<OsString> {
+    let mut names: Vec<OsString> = std::fs::read_dir(directory)
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name())
+        .collect();
+    names.sort();
+    names
+}
+
+/// The tool judges the directory PREFIX names ahead of the clone and prints its device and inode.
+/// Where a link of PREFIX names another directory by the time of the install, the build stops
+/// with both directories as they stood: `make install` writes to a stage of the build's own tree,
+/// and the copy runs from the judged directory once PREFIX still names it.
+#[test]
+fn the_build_installs_nothing_where_a_link_of_its_prefix_changed_before_or_during_the_install() {
+    use std::os::unix::fs::symlink;
+    let tree = Tree::new("install-moved");
+    let root = &tree.0;
+    let stub = root.join("stub");
+    std::fs::create_dir(&stub).unwrap();
+    let retarget = "ln -sfn other \"$TMPDIR/words/link\"\n";
+    let during = std::format!(
+        "{HONORING_MAKE}[ \"${{1:-}}\" != install ] || {{ [ ! -f \"$TMPDIR/words/at-install\" ] || {retarget} }}\n"
+    );
+    build_stubs(&stub, HONORING_CONFIGURE, &during);
+    for (case, file) in [("before", "during"), ("at", "at-install")] {
+        let dir = root.join(case);
+        for name in ["judged", "other"] {
+            std::fs::create_dir_all(dir.join(name)).unwrap();
+        }
+        symlink("judged", dir.join("link")).unwrap();
+        std::fs::write(dir.join(file), retarget).unwrap();
+        let built = built_at(root, &dir, &dir.join("link"), None);
+        if unlisted(root, &built.stderr) {
+            return;
+        }
+        assert!(!built.success, "{case}: the build exited 0");
+        let judged = dir.join("judged");
+        let line = std::format!(
+            "install.sh: {} no longer names {}, the directory the build judged before its clone",
+            dir.join("link").display(),
+            judged.display()
+        );
+        assert!(built.stderr.contains(&line), "{case}: {}", built.stderr);
+        assert_eq!(built.inputs, None, "{case}: the build recorded its inputs");
+        for name in ["judged", "other"] {
+            let held = entries(&dir.join(name));
+            assert!(held.is_empty(), "{case}: {name} holds {held:?}");
+        }
+    }
+}
+
+/// The comparison behind the tool's answer is with the device and inode the tool printed. A
+/// directory that took the judged directory's name during the build has that name under both
+/// spellings of PREFIX, and an entry made in the judged directory was never judged.
+#[test]
+fn the_build_installs_nothing_where_another_directory_took_the_judged_name() {
+    let tree = Tree::new("install-replaced");
+    let root = &tree.0;
+    let stub = root.join("stub");
+    std::fs::create_dir(&stub).unwrap();
+    build_stubs(&stub, HONORING_CONFIGURE, HONORING_MAKE);
+    let swap = "cd \"$TMPDIR/words\" && mv judged aside && mkdir judged\n";
+    let rows = [
+        (
+            "a-directory",
+            "judged",
+            swap,
+            "judged is no longer the directory the build judged before its clone",
+        ),
+        (
+            "a-parent",
+            "judged/absent",
+            swap,
+            "judged/ is no longer the directory the build judged before its clone",
+        ),
+        (
+            "an-entry",
+            "judged",
+            ": > \"$TMPDIR/words/judged/stale\"\n",
+            "judged holds an entry made after the build judged it empty",
+        ),
+        (
+            "a-taken-name",
+            "judged/absent",
+            "mkdir \"$TMPDIR/words/judged/absent\"\n",
+            "judged/absent named no entry before the clone, and the build cannot make it",
+        ),
+    ];
+    for (case, spelled, during, reason) in rows {
+        let dir = root.join(case);
+        std::fs::create_dir_all(dir.join("judged")).unwrap();
+        std::fs::write(dir.join("during"), during).unwrap();
+        let built = built_at(root, &dir, &dir.join(spelled), None);
+        if unlisted(root, &built.stderr) {
+            return;
+        }
+        assert!(!built.success, "{case}: the build exited 0");
+        let line = std::format!("install.sh: {}/{reason}", dir.display());
+        assert!(built.stderr.contains(&line), "{case}: {}", built.stderr);
+        assert_eq!(built.inputs, None, "{case}: the build recorded its inputs");
+        let held: Vec<OsString> = entries(&dir.join("judged"))
+            .into_iter()
+            .filter(|name| name != "stale" && name != "absent")
+            .collect();
+        assert!(held.is_empty(), "{case}: judged holds {held:?}");
+        let made = dir.join("judged/absent");
+        assert!(
+            !made.exists() || entries(&made).is_empty(),
+            "{case}: the build wrote under the name it did not make"
+        );
+    }
+}
+
+/// `build` judges PREFIX and measures the archives under it. `configure` and `make` start under
+/// the variables of `KEPT` alone, so a destination, a Make setting or a startup file of the
+/// caller's environment reaches neither, and the archive lands under PREFIX.
+#[test]
+fn the_build_starts_configure_and_make_under_its_kept_variables_whatever_its_caller_exports() {
+    let tree = Tree::new("install-destinations");
+    let root = &tree.0;
+    let stub = root.join("stub");
+    std::fs::create_dir(&stub).unwrap();
+    build_stubs(&stub, HONORING_CONFIGURE, HONORING_MAKE);
+    let elsewhere = root.join("elsewhere");
+    std::fs::create_dir(&elsewhere).unwrap();
+    let lib = elsewhere.join("lib");
+    let flags = std::format!("libdir={}", lib.display());
+    // A stand-in that runs this file as its `BASH_ENV` gets the destination back.
+    let startup = root.join("startup.sh");
+    let restored = std::format!("export DESTDIR={}\n", elsewhere.display());
+    std::fs::write(&startup, restored).unwrap();
+    let mut failed = Vec::new();
+    for (case, name, value) in [
+        ("destdir", "DESTDIR", elsewhere.as_os_str()),
+        ("prefix", "prefix", elsewhere.as_os_str()),
+        ("bindir", "bindir", lib.as_os_str()),
+        ("libdir", "libdir", lib.as_os_str()),
+        ("includedir", "includedir", lib.as_os_str()),
+        ("config-prefix", "CONFIG_PREFIX", elsewhere.as_os_str()),
+        ("config-libdir", "CONFIG_LIBDIR", lib.as_os_str()),
+        ("config-shared", "CONFIG_SHARED", OsStr::new("y")),
+        ("makeflags", "MAKEFLAGS", OsStr::new(&flags)),
+        ("mflags", "MFLAGS", OsStr::new(&flags)),
+        ("gnumakeflags", "GNUMAKEFLAGS", OsStr::new(&flags)),
+        ("makeoverrides", "MAKEOVERRIDES", OsStr::new(&flags)),
+        ("makefiles", "MAKEFILES", lib.as_os_str()),
+        ("make", "MAKE", OsStr::new("false")),
+        ("make-command", "MAKE_COMMAND", OsStr::new("false")),
+        ("bash-env", "BASH_ENV", startup.as_os_str()),
+        (
+            "target-architecture",
+            "TARGET_ARCHITECTURE",
+            OsStr::new("native"),
+        ),
+        ("cxx", "CXX", OsStr::new("false")),
+        (
+            "pip-index-url",
+            "PIP_INDEX_URL",
+            OsStr::new("https://elsewhere.invalid/simple"),
+        ),
+        (
+            "pip-config-file",
+            "PIP_CONFIG_FILE",
+            OsStr::new("/etc/pip.conf"),
+        ),
+    ] {
+        let dir = root.join(case);
+        std::fs::create_dir(&dir).unwrap();
+        let start = Start {
+            variables: &[(name, value), ("CFLAGS", OsStr::new("-O1"))],
+            ..Start::plain()
+        };
+        let built = built_as(root, &dir, &dir.join("prefix"), None, &start);
+        if unlisted(root, &built.stderr) {
+            return;
+        }
+        let written = entries(&elsewhere);
+        if !written.is_empty() {
+            failed.push(std::format!(
+                "{case}: the build wrote {written:?} under the destination of {name}"
+            ));
+            std::fs::remove_dir_all(&elsewhere).unwrap();
+            std::fs::create_dir(&elsewhere).unwrap();
+        }
+        if !built.prefix.join("lib/libspdk_stub.a").is_file() {
+            failed.push(std::format!("{case}: PREFIX holds no archive"));
+        }
+        let reached: BTreeSet<String> = read_if_present(&dir.join("reached"))
+            .unwrap_or_default()
+            .lines()
+            .filter(|name| !SHELL_SET.contains(name))
+            .map(ToString::to_string)
+            .collect();
+        let mut expected: BTreeSet<String> = ["CFLAGS", "HOME", "PATH", "TMPDIR"]
+            .map(ToString::to_string)
+            .into();
+        if name == "PIP_CONFIG_FILE" {
+            expected.insert(name.to_string());
+        }
+        if reached != expected {
+            let beside: Vec<&String> = reached.symmetric_difference(&expected).collect();
+            failed.push(std::format!(
+                "{case}: configure and make started under {reached:?}, which differs from \
+                 {expected:?} in {beside:?}"
+            ));
+        }
+        let inputs = built.inputs.unwrap_or_default();
+        if !inputs.contains("\ncc stub cc 1.0\nenv CC= CFLAGS=-O1 LDFLAGS=\n") {
+            failed.push(std::format!("{case}: the inputs read {inputs:?}"));
+        }
+    }
+    assert!(failed.is_empty(), "{failed:#?}");
+    let kept: Vec<String> = kept_variables().into_iter().collect();
+    let names = [
+        "CC",
+        "CFLAGS",
+        "HOME",
+        "LDFLAGS",
+        "PATH",
+        "PIP_CONFIG_FILE",
+        "TMPDIR",
+    ];
+    assert_eq!(kept, names);
+}
+
+/// `configure` must receive the `LDFLAGS` value recorded in `build-inputs.txt` even when
+/// `BASH_ENV` sets it as a shell-local variable.
+#[test]
+fn the_build_gives_configure_the_flags_its_inputs_record_where_its_shell_holds_them_unexported() {
+    let tree = Tree::new("install-unexported");
+    let root = &tree.0;
+    let stub = root.join("stub");
+    std::fs::create_dir(&stub).unwrap();
+    let configure = std::format!(
+        "{HONORING_CONFIGURE}printf %s \"${{LDFLAGS-}}\" > \"$TMPDIR/words/ldflags\"\n"
+    );
+    build_stubs(&stub, &configure, HONORING_MAKE);
+    let startup = root.join("startup.sh");
+    std::fs::write(&startup, "LDFLAGS=-Wl,--as-needed\n").unwrap();
+    let dir = root.join("case");
+    std::fs::create_dir(&dir).unwrap();
+    let start = Start {
+        variables: &[("BASH_ENV", startup.as_os_str())],
+        ..Start::plain()
+    };
+    let built = built_as(root, &dir, &dir.join("prefix"), None, &start);
+    if unlisted(root, &built.stderr) {
+        return;
+    }
+    let reached = read_if_present(&dir.join("ldflags"));
+    assert_eq!(
+        reached.as_deref(),
+        Some("-Wl,--as-needed"),
+        "{}",
+        built.stderr
+    );
+    let inputs = built.inputs.unwrap_or_default();
+    assert!(
+        inputs.contains("\nenv CC= CFLAGS= LDFLAGS=-Wl,--as-needed\n"),
+        "{inputs:?}"
+    );
+}
+
+/// `native/install.sh record` checks the controlled build's `build.txt` for exactly one `Source`
+/// line, which names the script's pinned commits, and holds an install to the include-root rule its
 /// readers apply (`select::include_root`, `scripts/rust-lane.sh`): the flags open with `-I<includedir>`
 /// and name it once. Either failure refuses the install before anything is measured or written.
 #[test]
@@ -1256,6 +2873,10 @@ fn record_checks_the_build_s_source_line_and_the_include_root_before_measuring()
         assert!(!refused.status.success());
         std::string::String::from_utf8(refused.stderr).unwrap()
     };
+    let (spdk, dpdk) = (pinned("SPDK_COMMIT"), pinned("DPDK_COMMIT"));
+    let source = std::format!("Source: SPDK {spdk} DPDK {dpdk}\n");
+    let other = std::format!("Source: SPDK {spdk} DPDK {}\n", "0".repeat(40));
+    let unpinned = std::format!("not the pinned SPDK {spdk} and DPDK {dpdk}");
     for (build, reason) in [
         ("Patches: p\n", "names its Source 0 times"),
         (
@@ -1263,12 +2884,14 @@ fn record_checks_the_build_s_source_line_and_the_include_root_before_measuring()
             "names its Source 2 times",
         ),
         ("Source: \nPatches: p\n", "names an empty Source"),
+        ("Source: SPDK a DPDK b\n", unpinned.as_str()),
+        (other.as_str(), unpinned.as_str()),
     ] {
         std::fs::write(share.join("build.txt"), build).unwrap();
         let stderr = record();
         assert!(stderr.contains(reason), "{build:?}: {stderr}");
     }
-    std::fs::write(share.join("build.txt"), "Source: SPDK a DPDK b\n").unwrap();
+    std::fs::write(share.join("build.txt"), source).unwrap();
     for name in ["libdpdk", "spdk_nvme", "spdk_env_dpdk"] {
         std::fs::write(
             pc.join(std::format!("{name}.pc")),
@@ -1289,5 +2912,926 @@ fn record_checks_the_build_s_source_line_and_the_include_root_before_measuring()
         )),
         "{stderr}"
     );
+    // The flags open with the include root once, and the root is a directory beside the install's
+    // `include`, whose headers the digest would read for the archives under `lib`.
+    for name in ["include", "other"] {
+        std::fs::create_dir(root.join(name)).unwrap();
+    }
+    for name in ["libdpdk", "spdk_nvme", "spdk_env_dpdk"] {
+        std::fs::write(
+            pc.join(std::format!("{name}.pc")),
+            std::format!(
+                "prefix={0}\nincludedir=${{prefix}}/other\nlibdir=${{prefix}}/lib\nName: {name}\n\
+                 Description: {name}\nVersion: 1\nCflags: -I${{includedir}} -mcpu=stub\n\
+                 Libs: -L${{libdir}}\n",
+                root.display()
+            ),
+        )
+        .unwrap();
+    }
+    let stderr = record();
+    assert!(
+        stderr.contains(&std::format!(
+            "the install's pkg-config names the include root {0}/other, which is another \
+             directory than {0}/include",
+            root.display()
+        )),
+        "{stderr}"
+    );
     std::fs::remove_dir_all(&root).unwrap();
+}
+
+fn mode_of(path: &Path) -> u32 {
+    use std::os::unix::fs::PermissionsExt;
+    std::fs::metadata(path).unwrap().permissions().mode() & 0o7777
+}
+
+fn set_mode(path: &Path, mode: u32) {
+    use std::os::unix::fs::PermissionsExt;
+    std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode)).unwrap();
+}
+
+#[test]
+fn the_build_refuses_an_install_whose_share_is_a_link_before_it_writes_its_inputs() {
+    let tree = Tree::new("install-linked-share");
+    let root = &tree.0;
+    let stub = root.join("stub");
+    std::fs::create_dir(&stub).unwrap();
+    let linking =
+        std::format!("{HONORING_MAKE}ln -s \"$TMPDIR/words/elsewhere\" \"${{into%/lib}}/share\"\n");
+    build_stubs(&stub, HONORING_CONFIGURE, &linking);
+    let dir = root.join("case");
+    let elsewhere = dir.join("elsewhere");
+    std::fs::create_dir_all(&elsewhere).unwrap();
+    let built = built_at(root, &dir, &dir.join("prefix"), None);
+    if unlisted(root, &built.stderr) {
+        return;
+    }
+    assert!(!built.success, "the build exited 0");
+    let line = std::format!(
+        "install.sh: {}/share/spdk-sys stands behind a link of the install",
+        dir.join("prefix").display()
+    );
+    assert!(built.stderr.contains(&line), "{}", built.stderr);
+    let held = entries(&elsewhere);
+    assert!(held.is_empty(), "the build wrote {held:?} through the link");
+}
+
+/// `build` requests the second `identity` answer between its emptiness check and its copy.
+const PLANTING_LAUNCHER: &str = "case $2 in\n  \
+    prefix) printf '%s\\ndirectory %s\\n' \"$3\" \"$(stat -c '%d %i' -- \"$3\")\" ;;\n  \
+    identity) count=$(($(cat \"$REPLIES/calls\" 2>/dev/null || echo 0) + 1))\n    \
+    echo \"$count\" > \"$REPLIES/calls\"\n    \
+    [ \"$count\" != \"$(cat \"$REPLIES/at\")\" ] || . \"$REPLIES/plant\"\n    \
+    stat -L -c '%d %i' -- \"$3\" ;;\n  \
+    cleared) shift 3; exec env -i PATH=\"$PATH\" HOME=\"$HOME\" TMPDIR=\"$TMPDIR\" \"$@\" ;;\n\
+    esac\n";
+
+#[test]
+fn the_build_s_copy_replaces_an_entry_made_behind_its_emptiness_check() {
+    let tree = Tree::new("install-planted");
+    let root = &tree.0;
+    let stub = root.join("stub");
+    std::fs::create_dir(&stub).unwrap();
+    build_stubs(&stub, HONORING_CONFIGURE, HONORING_MAKE);
+    let copy = under_a_stand_in_launcher(root);
+    executable(&root.join("checkout/scripts"), "tool.sh", PLANTING_LAUNCHER);
+    let replies = root.join("replies");
+    std::fs::create_dir(&replies).unwrap();
+    let victim = replies.join("victim");
+    std::fs::write(&victim, "kept\n").unwrap();
+    let plant = "mkdir lib && ln -s \"$REPLIES/victim\" lib/libspdk_stub.a\n";
+    std::fs::write(replies.join("plant"), plant).unwrap();
+    std::fs::write(replies.join("at"), "2\n").unwrap();
+    let dir = root.join("case");
+    let prefix = dir.join("prefix");
+    std::fs::create_dir_all(&prefix).unwrap();
+    if !in_list(root) {
+        return;
+    }
+    let start = Start {
+        script: copy,
+        variables: &[("REPLIES", replies.as_os_str())],
+        directory: None,
+    };
+    let built = built_as(root, &dir, &prefix, None, &start);
+    assert_eq!(
+        std::fs::read_to_string(replies.join("calls"))
+            .ok()
+            .as_deref(),
+        Some("3\n"),
+        "the build compares its directory ahead of the copy and behind it: {}",
+        built.stderr
+    );
+    assert_eq!(
+        std::fs::read_to_string(&victim).unwrap(),
+        "kept\n",
+        "the copy wrote through the planted link: {}",
+        built.stderr
+    );
+    let archive = std::fs::symlink_metadata(prefix.join("lib/libspdk_stub.a")).unwrap();
+    assert!(archive.is_file(), "the copy left the planted link in place");
+    let second = root.join("second");
+    let (prefix, aside) = (second.join("prefix"), second.join("aside"));
+    std::fs::create_dir_all(&prefix).unwrap();
+    let swap = "mv \"$3\" \"${3%/*}/aside\" && mkdir \"$3\"\n";
+    std::fs::write(replies.join("plant"), swap).unwrap();
+    std::fs::write(replies.join("at"), "3\n").unwrap();
+    std::fs::remove_file(replies.join("calls")).unwrap();
+    let built = built_as(root, &second, &prefix, None, &start);
+    let line = std::format!(
+        "install.sh: {0} no longer names {0}, the directory the build judged before its clone",
+        prefix.display()
+    );
+    assert!(!built.success, "the build exited 0");
+    assert!(built.stderr.contains(&line), "{}", built.stderr);
+    assert!(
+        aside.join("lib/libspdk_stub.a").is_file() && !aside.join("share").exists(),
+        "the judged directory holds the copy and no file of the build's own: {}",
+        built.stderr
+    );
+    assert!(
+        entries(&prefix).is_empty(),
+        "the build wrote under the new directory"
+    );
+}
+
+#[test]
+fn the_header_digest_starts_its_compiler_without_its_caller_s_cpath() {
+    let tree = Tree::new("header-digest-cpath");
+    let root = &tree.0;
+    let (krate, decoy, include) = (root.join("crate"), root.join("decoy"), root.join("include"));
+    for dir in [&krate.join("native"), &decoy, &include] {
+        std::fs::create_dir_all(dir).unwrap();
+    }
+    let bindings = "#include <own.h>\n#include <stdint.h>\n";
+    std::fs::write(krate.join("native/bindings.h"), bindings).unwrap();
+    std::fs::write(include.join("own.h"), "int own;\n").unwrap();
+    let poisoned = "#error \"CPATH reached the compiler\"\n";
+    std::fs::write(decoy.join("stdint.h"), poisoned).unwrap();
+    let script = Path::new(env!("CARGO_MANIFEST_DIR")).join("native/header-digest.sh");
+    std::fs::copy(script, krate.join("native/header-digest.sh")).unwrap();
+    let flag = std::format!("-I{}", include.display());
+    let digest = |cpath: Option<&Path>| {
+        let mut command = Command::new("bash");
+        command
+            .arg("native/header-digest.sh")
+            .arg(&include)
+            .arg(&flag)
+            .current_dir(&krate)
+            .env_remove("CDPATH")
+            .env_remove("CPATH");
+        if let Some(cpath) = cpath {
+            command.env("CPATH", cpath);
+        }
+        let output = command.output().unwrap();
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(output.status.success(), "{cpath:?}: {stderr}");
+        String::from_utf8(output.stdout).unwrap()
+    };
+    let plain = digest(None);
+    assert!(one_digest(&plain, 64), "{plain:?}");
+    assert_eq!(digest(Some(&decoy)), plain);
+}
+
+#[test]
+fn the_build_installs_into_an_absent_prefix_whose_last_name_is_one_dash() {
+    let tree = Tree::new("install-dash");
+    let root = &tree.0;
+    let stub = root.join("stub");
+    std::fs::create_dir(&stub).unwrap();
+    build_stubs(&stub, HONORING_CONFIGURE, HONORING_MAKE);
+    let dir = root.join("case");
+    std::fs::create_dir(&dir).unwrap();
+    let built = built_at(root, &dir, &dir.join("-"), None);
+    if unlisted(root, &built.stderr) {
+        return;
+    }
+    assert!(
+        dir.join("-/lib/libspdk_stub.a").is_file(),
+        "the prefix holds no archive: {}",
+        built.stderr
+    );
+    assert!(built.inputs.is_some(), "{}", built.stderr);
+}
+
+#[test]
+fn the_build_keeps_the_mode_of_a_prefix_that_stands() {
+    let tree = Tree::new("install-mode");
+    let root = &tree.0;
+    let stub = root.join("stub");
+    std::fs::create_dir(&stub).unwrap();
+    build_stubs(&stub, HONORING_CONFIGURE, HONORING_MAKE);
+    let dir = root.join("case");
+    let prefix = dir.join("prefix");
+    std::fs::create_dir_all(&prefix).unwrap();
+    set_mode(&prefix, 0o750);
+    let built = built_at(root, &dir, &prefix, None);
+    if unlisted(root, &built.stderr) {
+        return;
+    }
+    assert!(
+        prefix.join("lib/libspdk_stub.a").is_file(),
+        "the prefix holds no archive: {}",
+        built.stderr
+    );
+    assert_eq!(mode_of(&prefix), 0o750, "{}", built.stderr);
+}
+
+/// The tool refuses a PREFIX that stands with a group or other write bit ahead of the clone, and
+/// `build` reads the mode of the directory it entered once more ahead of its copy. A judged
+/// directory of mode 0755 that gained such a bit during the build ends the build with no entry
+/// made in it.
+#[test]
+fn the_build_installs_nothing_into_a_judged_directory_whose_mode_gained_a_write_bit() {
+    let tree = Tree::new("install-opened");
+    let root = &tree.0;
+    let stub = root.join("stub");
+    std::fs::create_dir(&stub).unwrap();
+    build_stubs(&stub, HONORING_CONFIGURE, HONORING_MAKE);
+    for (case, opened) in [("a-group-bit", 0o775), ("an-other-bit", 0o757)] {
+        let dir = root.join(case);
+        let judged = dir.join("judged");
+        std::fs::create_dir_all(&judged).unwrap();
+        set_mode(&judged, 0o755);
+        let during = std::format!("chmod {opened:o} \"$TMPDIR/words/judged\"\n");
+        std::fs::write(dir.join("during"), during).unwrap();
+        let built = built_at(root, &dir, &judged, None);
+        if unlisted(root, &built.stderr) {
+            return;
+        }
+        assert!(
+            built.cloned,
+            "{case}: the tool refused the directory at mode 0755: {}",
+            built.stderr
+        );
+        assert_eq!(mode_of(&judged), opened, "{case}: {}", built.stderr);
+        let line = std::format!(
+            "install.sh: {} has a mode that lets its group or others write it",
+            judged.display()
+        );
+        assert!(!built.success, "{case}: the build exited 0");
+        assert!(built.stderr.contains(&line), "{case}: {}", built.stderr);
+        let held = entries(&judged);
+        assert!(held.is_empty(), "{case}: judged holds {held:?}");
+        assert_eq!(built.inputs, None, "{case}: the build recorded its inputs");
+    }
+}
+
+#[test]
+fn the_build_refuses_a_judged_directory_it_can_no_longer_list() {
+    let tree = Tree::new("install-unlisted");
+    let root = &tree.0;
+    let stub = root.join("stub");
+    std::fs::create_dir(&stub).unwrap();
+    build_stubs(&stub, HONORING_CONFIGURE, HONORING_MAKE);
+    let dir = root.join("case");
+    let judged = dir.join("judged");
+    std::fs::create_dir_all(&judged).unwrap();
+    let during = ": > \"$TMPDIR/words/judged/stale\"\nchmod 0300 \"$TMPDIR/words/judged\"\n";
+    std::fs::write(dir.join("during"), during).unwrap();
+    let built = built_at(root, &dir, &judged, None);
+    let as_root = std::fs::read_dir(&judged).is_ok();
+    set_mode(&judged, 0o700);
+    if unlisted(root, &built.stderr) {
+        return;
+    }
+    let reason = match as_root {
+        true => "holds an entry made after the build judged it empty",
+        false => "cannot be listed, so the build cannot tell that it still holds no entry",
+    };
+    let line = std::format!("install.sh: {} {reason}", judged.display());
+    assert!(!built.success, "the build exited 0");
+    assert!(built.stderr.contains(&line), "{}", built.stderr);
+    assert_eq!(entries(&judged), ["stale"], "{}", built.stderr);
+}
+
+#[test]
+fn the_build_resolves_a_relative_tmpdir_against_its_caller_s_directory() {
+    let tree = Tree::new("install-relative-tmpdir");
+    let root = &tree.0;
+    let stub = root.join("stub");
+    std::fs::create_dir(&stub).unwrap();
+    build_stubs(&stub, HONORING_CONFIGURE, HONORING_MAKE);
+    let dir = root.join("case");
+    std::fs::create_dir(&dir).unwrap();
+    let start = Start {
+        variables: &[("TMPDIR", root.file_name().unwrap())],
+        directory: root.parent(),
+        ..Start::plain()
+    };
+    let built = built_as(root, &dir, &dir.join("prefix"), None, &start);
+    if unlisted(root, &built.stderr) {
+        return;
+    }
+    assert!(
+        dir.join("prefix/lib/libspdk_stub.a").is_file(),
+        "the prefix holds no archive: {}",
+        built.stderr
+    );
+    assert!(built.inputs.is_some(), "{}", built.stderr);
+}
+
+#[test]
+fn the_header_digest_stops_where_its_sort_fails() {
+    let tree = Tree::new("header-digest-sort");
+    let root = &tree.0;
+    let (krate, stub, include) = (root.join("crate"), root.join("stub"), root.join("include"));
+    for dir in [&krate.join("native"), &stub, &include] {
+        std::fs::create_dir_all(dir).unwrap();
+    }
+    std::fs::write(krate.join("native/bindings.h"), "").unwrap();
+    std::fs::write(include.join("a.h"), "int a;\n").unwrap();
+    let script = Path::new(env!("CARGO_MANIFEST_DIR")).join("native/header-digest.sh");
+    std::fs::copy(script, krate.join("native/header-digest.sh")).unwrap();
+    let named = std::format!("echo 'x: bindings.h {}/a.h'\n", include.display());
+    executable(&stub, "cc", &named);
+    let path = std::env::join_paths(
+        std::iter::once(stub.clone())
+            .chain(std::env::split_paths(&std::env::var_os("PATH").unwrap())),
+    )
+    .unwrap();
+    let digest = || {
+        Command::new("bash")
+            .arg("native/header-digest.sh")
+            .arg(&include)
+            .current_dir(&krate)
+            .env_remove("CDPATH")
+            .env("PATH", &path)
+            .output()
+            .unwrap()
+    };
+    let sorted = digest();
+    let stdout = String::from_utf8(sorted.stdout).unwrap();
+    assert!(
+        sorted.status.success() && one_digest(&stdout, 64),
+        "{stdout:?}"
+    );
+    executable(&stub, "sort", "exit 1\n");
+    let failed = digest();
+    let stderr = String::from_utf8_lossy(&failed.stderr);
+    assert_eq!(failed.status.code(), Some(1), "{stderr}");
+    assert!(
+        failed.stdout.is_empty(),
+        "the run whose sort failed printed a digest"
+    );
+    assert!(
+        stderr.contains("header-digest.sh: sorting the header names failed"),
+        "{stderr}"
+    );
+}
+
+#[test]
+fn measure_exits_nonzero_where_a_patch_or_the_build_inputs_cannot_be_read() {
+    let tree = Tree::new("install-failed-reads");
+    let root = &tree.0;
+    let (krate, install) = (root.join("top/crates/spdk-sys"), root.join("install"));
+    std::fs::create_dir_all(krate.join("native/patches")).unwrap();
+    std::fs::copy(script(), krate.join("native/install.sh")).unwrap();
+    linked_launcher(&root.join("top"));
+    std::fs::write(krate.join("native/patches/0001-a.patch"), "--- a\n+++ b\n").unwrap();
+    std::fs::create_dir(&install).unwrap();
+    stand_in_install(&install);
+    let measure = || {
+        Command::new("bash")
+            .arg(krate.join("native/install.sh"))
+            .arg("measure")
+            .args([
+                install.join("lib"),
+                install.join("include"),
+                install.clone(),
+            ])
+            .output()
+            .unwrap()
+    };
+    let refused = |reason: &str| {
+        let failed = measure();
+        let stderr = String::from_utf8_lossy(&failed.stderr);
+        assert!(!failed.status.success(), "{reason}: measure exited 0");
+        assert!(
+            failed.stdout.is_empty(),
+            "{reason}: measure printed a lineage"
+        );
+        assert!(stderr.contains(reason), "{stderr}");
+    };
+    let whole = measure();
+    let stderr = String::from_utf8_lossy(&whole.stderr);
+    assert!(whole.status.success(), "{stderr}");
+    let lineage = String::from_utf8_lossy(&whole.stdout);
+    assert!(
+        lineage.contains("\nBuild inputs: unrecorded\n"),
+        "an install whose listing holds no `share` records no build inputs: {lineage}"
+    );
+    let unread = krate.join("native/patches/0002-b.patch");
+    std::fs::create_dir(&unread).unwrap();
+    refused("install.sh: reading the patch set under ");
+    std::fs::remove_dir(&unread).unwrap();
+    // A `patches` that is a file holds no patch for the glob, and is no absent patch set.
+    let (patches, aside) = (krate.join("native/patches"), krate.join("native/aside"));
+    std::fs::rename(&patches, &aside).unwrap();
+    std::fs::write(&patches, "").unwrap();
+    refused("install.sh: reading the patch set under ");
+    std::fs::remove_file(&patches).unwrap();
+    std::fs::rename(&aside, &patches).unwrap();
+    // A name on the way to `build-inputs.txt` of another kind is no absent file.
+    let share = install.join("share");
+    std::fs::write(&share, "").unwrap();
+    refused("/share/spdk-sys/build-inputs.txt failed");
+    std::fs::remove_file(&share).unwrap();
+    let inputs = install.join("share/spdk-sys/build-inputs.txt");
+    std::fs::create_dir_all(&inputs).unwrap();
+    refused("/share/spdk-sys/build-inputs.txt failed");
+    std::fs::remove_dir(&inputs).unwrap();
+    std::fs::write(&inputs, "configure --without-shared\n").unwrap();
+    set_mode(&inputs, 0);
+    if std::fs::File::open(&inputs).is_ok() {
+        std::eprintln!("skipped: this user reads a mode 0000 file, as root does");
+        return;
+    }
+    refused("/share/spdk-sys/build-inputs.txt failed");
+}
+
+/// The line the tool's word `scratch` prints for a directory of the user's own whose group can
+/// write it without the sticky bit.
+fn open_scratch(directory: &Path) -> String {
+    std::format!(
+        "native-install: the scratch directory {} is writable by its group or by other users and \
+         has no sticky bit",
+        directory.display()
+    )
+}
+
+/// `build` keeps the patch copy it applies, its stage and the `build.txt` it hands to `record` in
+/// a tree `mktemp -d` makes under `TMPDIR`, and opens them again by name. In a `TMPDIR` of mode
+/// 0775 another account of the group can rename that tree's entry, so `build` stops ahead of its
+/// clone and makes nothing, and `measure` stops ahead of its lineage. The same directory with the
+/// sticky bit is the control: `build` reaches its clone.
+#[test]
+fn the_build_and_measure_refuse_a_scratch_directory_whose_entries_another_account_can_rename() {
+    let tree = Tree::new("install-open-scratch");
+    let root = &tree.0;
+    let stub = root.join("stub");
+    std::fs::create_dir(&stub).unwrap();
+    build_stubs(&stub, HONORING_CONFIGURE, HONORING_MAKE);
+    let (dir, open) = (root.join("case"), root.join("open"));
+    for made in [&dir, &open] {
+        std::fs::create_dir(made).unwrap();
+    }
+    set_mode(&open, 0o775);
+    let start = Start {
+        variables: &[("TMPDIR", open.as_os_str())],
+        ..Start::plain()
+    };
+    let prefix = dir.join("prefix");
+    let built = built_as(root, &dir, &prefix, None, &start);
+    if unlisted(root, &built.stderr) {
+        return;
+    }
+    let line = open_scratch(&open);
+    assert!(!built.success, "the build exited 0");
+    assert!(built.stderr.contains(&line), "{}", built.stderr);
+    assert!(!built.cloned, "the refused build cloned: {}", built.stderr);
+    assert!(
+        entries(&open).is_empty() && !prefix.exists(),
+        "the refused build made a directory: {}",
+        built.stderr
+    );
+    let measured = Command::new("bash")
+        .arg(script())
+        .arg("measure")
+        .args([&dir, &dir, &dir])
+        .env("TMPDIR", &open)
+        .output()
+        .unwrap();
+    let stderr = String::from_utf8_lossy(&measured.stderr);
+    assert!(!measured.status.success(), "measure exited 0");
+    assert!(stderr.contains(&line), "{stderr}");
+    assert!(measured.stdout.is_empty(), "measure printed a lineage");
+    assert!(entries(&open).is_empty(), "measure made a directory");
+    set_mode(&open, 0o1775);
+    let built = built_as(root, &dir, &prefix, None, &start);
+    assert!(
+        built.cloned,
+        "the build under the sticky directory stopped ahead of its clone: {}",
+        built.stderr
+    );
+}
+
+/// `regenerate.sh` compiles two programs into its work directory and runs them from there, so it
+/// stops ahead of that directory under a `TMPDIR` of mode 0775 and writes no record and no output.
+#[test]
+fn the_regeneration_refuses_a_scratch_directory_whose_entries_another_account_can_rename() {
+    let tree = Tree::new("regenerate-open-scratch");
+    let root = &tree.0;
+    let stub = regeneration_tree(root, &["own"]);
+    let (own, open) = (root.join("own"), root.join("open"));
+    std::fs::create_dir(&open).unwrap();
+    set_mode(&open, 0o775);
+    let refused = regeneration(&own, &stub, &[("TMPDIR", open.as_os_str())]);
+    let stderr = String::from_utf8_lossy(&refused.stderr);
+    assert!(!refused.status.success(), "the regeneration exited 0");
+    assert!(stderr.contains(&open_scratch(&open)), "{stderr}");
+    let written = generated(&own.join("crates/spdk-sys"));
+    assert!(
+        written.0.is_empty() && written.1.is_empty() && entries(&open).is_empty(),
+        "the refused regeneration wrote {written:?}"
+    );
+}
+
+/// `default_acl` gives `directory` a default ACL whose group entry holds write access, and
+/// returns whether a directory a plain `mkdir` then makes there under a umask of 022 is writable
+/// by its group. It returns false where `setfacl` is missing or the file system keeps no ACL.
+fn default_acl(directory: &Path) -> bool {
+    let granted = Command::new("setfacl")
+        .args(["-d", "-m", "g::rwx"])
+        .arg(directory)
+        .output();
+    if !granted.is_ok_and(|output| output.status.success()) {
+        return false;
+    }
+    let probe = directory.join("probe");
+    let made = Command::new("sh")
+        .args(["-c", "umask 022 && mkdir -- \"$1\"", "sh"])
+        .arg(&probe)
+        .status()
+        .unwrap();
+    assert!(made.success(), "{}", probe.display());
+    let inherited = mode_of(&probe) & 0o020 != 0;
+    std::fs::remove_dir(&probe).unwrap();
+    inherited
+}
+
+/// The tool's rule for a PREFIX that names no entry reads the parent's owner and mode. Under a
+/// parent of mode 0755 whose default ACL gives its group write access, a plain `mkdir` makes a
+/// last name that group can write, whatever the umask. `build` makes the name with the mode in
+/// the creating call, so the directory it installs into, and `share` and `share/spdk-sys` in it,
+/// give their group and others no write access. Under a `TMPDIR` with such a default ACL the
+/// stand-in `make install` stages a `lib` and an archive that the group can write, and `build`
+/// stops ahead of the copy with PREFIX not made.
+#[test]
+fn the_build_installs_into_no_directory_its_group_can_write_under_a_default_acl() {
+    let tree = Tree::new("install-default-acl");
+    let root = &tree.0;
+    let stub = root.join("stub");
+    std::fs::create_dir(&stub).unwrap();
+    build_stubs(&stub, HONORING_CONFIGURE, HONORING_MAKE);
+    let (dir, parent) = (root.join("case"), root.join("case/parent"));
+    std::fs::create_dir_all(&parent).unwrap();
+    set_mode(&parent, 0o755);
+    if !default_acl(&parent) {
+        std::eprintln!("skipped: no default ACL gives a new directory group write access here");
+        return;
+    }
+    let prefix = parent.join("leaf");
+    let built = built_at(root, &dir, &prefix, None);
+    if unlisted(root, &built.stderr) {
+        return;
+    }
+    assert!(
+        prefix.join("lib/libspdk_stub.a").is_file(),
+        "the prefix holds no archive: {}",
+        built.stderr
+    );
+    for made in [
+        prefix.clone(),
+        prefix.join("lib"),
+        prefix.join("share"),
+        prefix.join("share/spdk-sys"),
+    ] {
+        assert_eq!(
+            mode_of(&made) & 0o022,
+            0,
+            "{} has mode {:o}: {}",
+            made.display(),
+            mode_of(&made),
+            built.stderr
+        );
+    }
+    let (second, scratch) = (root.join("second"), root.join("scratch"));
+    for made in [&second, &scratch] {
+        std::fs::create_dir(made).unwrap();
+    }
+    set_mode(&scratch, 0o755);
+    assert!(default_acl(&scratch), "the second default ACL is set");
+    // The stand-ins find their case's directory through the `words` of `TMPDIR`.
+    std::os::unix::fs::symlink(&second, scratch.join("words")).unwrap();
+    let start = Start {
+        variables: &[("TMPDIR", scratch.as_os_str())],
+        ..Start::plain()
+    };
+    let prefix = second.join("prefix");
+    let built = built_as(root, &second, &prefix, None, &start);
+    assert!(!built.success, "the build exited 0");
+    assert!(
+        built.stderr.contains(
+            "install.sh: the stage holds an entry whose mode lets its group or others write it"
+        ),
+        "{}",
+        built.stderr
+    );
+    assert!(
+        !prefix.exists(),
+        "the build made PREFIX ahead of the refusal: {}",
+        built.stderr
+    );
+}
+
+/// `build-inputs.txt` records the first line of the compiler's version. A compiler that exits
+/// nonzero for `--version`, one that prints nothing and one whose first line is empty each stop
+/// `build` ahead of its clone, with PREFIX not made.
+#[test]
+fn the_build_stops_before_git_clone_where_its_compiler_prints_no_version() {
+    let tree = Tree::new("install-compiler-probe");
+    let root = &tree.0;
+    let stub = root.join("stub");
+    std::fs::create_dir(&stub).unwrap();
+    build_stubs(&stub, HONORING_CONFIGURE, HONORING_MAKE);
+    executable(&stub, "failing", "echo 'stub failing 1.0'\nexit 1\n");
+    executable(&stub, "silent", "exit 0\n");
+    executable(&stub, "blank", "echo\necho 'stub blank 1.0'\n");
+    for (compiler, reason) in [
+        (
+            "failing",
+            "prints no version, which build-inputs.txt records",
+        ),
+        ("silent", "prints an empty first line for its version"),
+        ("blank", "prints an empty first line for its version"),
+    ] {
+        let dir = root.join(compiler);
+        std::fs::create_dir(&dir).unwrap();
+        let start = Start {
+            variables: &[("CC", OsStr::new(compiler))],
+            ..Start::plain()
+        };
+        let prefix = dir.join("prefix");
+        let built = built_as(root, &dir, &prefix, None, &start);
+        if unlisted(root, &built.stderr) {
+            return;
+        }
+        let line = std::format!("install.sh: the compiler {compiler} {reason}");
+        assert!(!built.success, "{compiler}: the build exited 0");
+        assert!(built.stderr.contains(&line), "{compiler}: {}", built.stderr);
+        assert!(!built.cloned, "{compiler}: the build cloned");
+        assert!(!prefix.exists(), "{compiler}: the build made PREFIX");
+    }
+}
+
+/// `build` calls `measure` with `lib` and `include` from the directory it installed into. Bash's
+/// plain `cd lib` enters the path it forms from the text of `PWD`, so once that directory was
+/// renamed and another took its name, the archive lines would describe the other directory.
+/// `measure` enters `lib` from the directory the process stands in: its `Archive` lines hold the
+/// digests of the renamed directory's archives.
+#[test]
+fn measure_hashes_the_archives_of_the_directory_it_stands_in_behind_a_rename_of_that_directory() {
+    let tree = Tree::new("install-renamed");
+    let root = &tree.0;
+    let (held, other, out) = (root.join("held"), root.join("other"), root.join("out"));
+    for dir in [&held, &other, &out] {
+        std::fs::create_dir(dir).unwrap();
+    }
+    let archives = stand_in_install(&held);
+    let others = stand_in_install(&other);
+    // The other directory's archives hold a second member, so each digest differs.
+    std::fs::write(other.join("y.c"), "int y;\n").unwrap();
+    let run = |command: &mut Command| assert!(command.status().unwrap().success());
+    run(Command::new("cc")
+        .arg("-c")
+        .arg(other.join("y.c"))
+        .arg("-o")
+        .arg(other.join("y.o")));
+    for archive in &others {
+        run(Command::new("ar")
+            .arg("rs")
+            .arg(archive)
+            .arg(other.join("y.o")));
+    }
+    let expected = digests(&archives);
+    assert_ne!(expected, digests(&others), "the two installs differ");
+    let steps = r#"source "$0" normalize && cd "$1/held" && mv "$1/held" "$1/moved" \
+        && mv "$1/other" "$1/held" && measure lib include "$1/out""#;
+    let measured = Command::new("bash")
+        .args(["-c", steps])
+        .arg(script())
+        .arg(root)
+        .output()
+        .unwrap();
+    let stderr = String::from_utf8_lossy(&measured.stderr);
+    assert!(measured.status.success(), "{stderr}");
+    let lineage = String::from_utf8(measured.stdout).unwrap();
+    for (name, digest) in expected {
+        let line = std::format!("Archive: {digest}  {name}\n");
+        assert!(lineage.contains(&line), "no {line:?} in {lineage}");
+    }
+}
+
+/// A `GLOBIGNORE` that the caller's `BASH_ENV` file sets removes each matching name from a glob
+/// of the script. `measure` lists every archive of `LIBDIR` under such a file.
+#[test]
+fn measure_lists_every_archive_under_a_globignore_of_its_caller_s_start_up_file() {
+    let tree = Tree::new("install-globignore");
+    let root = &tree.0;
+    let install = root.join("install");
+    std::fs::create_dir(&install).unwrap();
+    let archives = stand_in_install(&install);
+    let startup = root.join("startup.sh");
+    std::fs::write(&startup, "GLOBIGNORE=librte_eal.a\n").unwrap();
+    let measured = Command::new("bash")
+        .arg(script())
+        .arg("measure")
+        .args([
+            install.join("lib"),
+            install.join("include"),
+            install.clone(),
+        ])
+        .env("BASH_ENV", &startup)
+        .output()
+        .unwrap();
+    let stderr = String::from_utf8_lossy(&measured.stderr);
+    assert!(measured.status.success(), "{stderr}");
+    let lineage = String::from_utf8(measured.stdout).unwrap();
+    for (name, digest) in digests(&archives) {
+        let line = std::format!("Archive: {digest}  {name}\n");
+        assert!(lineage.contains(&line), "no {line:?} in {lineage}");
+    }
+}
+
+/// The stand-in launcher of [`PLANTING_LAUNCHER`] without its plant, which first writes the two
+/// toolchain homes and the pip file it starts under as one line of `started`.
+const HOMES_LAUNCHER: &str = "printf '%s\\n' \"${RUSTUP_HOME-} ${CARGO_HOME-} ${PIP_CONFIG_FILE-}\" >> \"$REPLIES/started\"\n\
+    case $2 in\n  \
+    prefix) printf '%s\\ndirectory %s\\n' \"$3\" \"$(stat -c '%d %i' -- \"$3\")\" ;;\n  \
+    identity) stat -L -c '%d %i' -- \"$3\" ;;\n  \
+    cleared) shift 3; exec env -i PATH=\"$PATH\" HOME=\"$HOME\" TMPDIR=\"$TMPDIR\" \"$@\" ;;\n\
+    esac\n";
+
+/// The script changes directory ahead of each start of the launcher and of `make install`, so it
+/// makes a relative `RUSTUP_HOME`, `CARGO_HOME` and `PIP_CONFIG_FILE` absolute against its
+/// caller's directory, as it does `TMPDIR`. Each start of the stand-in launcher, from the crate,
+/// from the clone and from the directory `build` installs into, sees the three by their full
+/// paths under the caller's directory.
+#[test]
+fn the_build_resolves_its_caller_s_relative_homes_and_pip_file_against_the_caller_s_directory() {
+    let tree = Tree::new("install-relative-homes");
+    let root = &tree.0;
+    let stub = root.join("stub");
+    std::fs::create_dir(&stub).unwrap();
+    build_stubs(&stub, HONORING_CONFIGURE, HONORING_MAKE);
+    let copy = under_a_stand_in_launcher(root);
+    executable(&root.join("checkout/scripts"), "tool.sh", HOMES_LAUNCHER);
+    let (dir, caller, replies) = (root.join("case"), root.join("caller"), root.join("replies"));
+    for made in [&dir, &caller, &replies, &dir.join("prefix")] {
+        std::fs::create_dir(made).unwrap();
+    }
+    if !in_list(root) {
+        return;
+    }
+    let start = Start {
+        script: copy,
+        variables: &[
+            ("REPLIES", replies.as_os_str()),
+            ("RUSTUP_HOME", OsStr::new("rustup-home")),
+            ("CARGO_HOME", OsStr::new("cargo-home")),
+            ("PIP_CONFIG_FILE", OsStr::new("pip.conf")),
+        ],
+        directory: Some(&caller),
+    };
+    let built = built_as(root, &dir, &dir.join("prefix"), None, &start);
+    assert!(
+        dir.join("prefix/lib/libspdk_stub.a").is_file(),
+        "the prefix holds no archive: {}",
+        built.stderr
+    );
+    let started = std::fs::read_to_string(replies.join("started")).unwrap();
+    let line = std::format!(
+        "{0}/rustup-home {0}/cargo-home {0}/pip.conf",
+        caller.display()
+    );
+    let others: Vec<&str> = started.lines().filter(|seen| *seen != line).collect();
+    assert!(others.is_empty(), "a start saw {others:?}, not {line}");
+    assert!(
+        started.lines().count() >= 8,
+        "the launcher started from the crate, the clone and the install: {started}"
+    );
+}
+
+/// The sweep of `regenerate.sh` removes an output no install record names. It reads every record
+/// for each output, so a record it cannot read stops the run, also where a readable record names
+/// the output.
+#[test]
+fn the_regeneration_stops_at_an_install_record_it_cannot_read_whichever_record_names_the_output() {
+    let tree = Tree::new("regenerate-unread-record");
+    let root = &tree.0;
+    let stub = regeneration_tree(root, &["own"]);
+    let own = root.join("own");
+    let krate = own.join("crates/spdk-sys");
+    regenerated(&own, &stub, &[]);
+    let (records, outputs) = generated(&krate);
+    assert!(records.len() == 1 && outputs.len() == 1, "{records:?}");
+    let unread = krate.join("src/generated/installs/unread");
+    std::fs::write(&unread, "Output: elsewhere\n").unwrap();
+    set_mode(&unread, 0);
+    if std::fs::File::open(&unread).is_ok() {
+        std::eprintln!("skipped: this user reads a mode 0000 file, as root does");
+        return;
+    }
+    let refused = regeneration(&own, &stub, &[]);
+    let stderr = String::from_utf8_lossy(&refused.stderr);
+    assert!(
+        !refused.status.success(),
+        "the regeneration exited 0 beside a record it cannot read"
+    );
+    assert!(
+        stderr.contains("regenerate.sh: reading the install records failed"),
+        "{stderr}"
+    );
+    std::fs::remove_file(&unread).unwrap();
+    assert_eq!(generated(&krate).1, outputs, "the sweep removed an output");
+}
+
+/// bindgen reads `BINDGEN_EXTRA_CLANG_ARGS_<target>` for the target `TARGET` names, and the
+/// environment can hold that name with the target's hyphens, which Bash cannot unset. The
+/// regeneration starts `bindgen` without `TARGET`. It makes a relative `TMPDIR` absolute against
+/// its caller's directory, so its work directory stands there and is gone at its end.
+#[test]
+fn the_regeneration_starts_bindgen_without_a_target_and_keeps_a_relative_tmpdir_of_its_caller() {
+    let tree = Tree::new("regenerate-target");
+    let root = &tree.0;
+    let stub = regeneration_tree(root, &["own"]);
+    let own = root.join("own");
+    let bindgen = std::fs::read_to_string(stub.join("bindgen")).unwrap();
+    let (line, rest) = bindgen.split_once('\n').unwrap();
+    let recording = std::format!(
+        "{line}\n[ \"${{1:-}}\" = --version ] || printf '%s\\n' \"${{TARGET-unset}}\" \
+         > \"$(dirname \"$0\")/target\"\n{rest}"
+    );
+    std::fs::write(stub.join("bindgen"), recording).unwrap();
+    std::fs::create_dir(own.join("relative-tmp")).unwrap();
+    let hyphenated = "BINDGEN_EXTRA_CLANG_ARGS_aarch64-unknown-linux-gnu";
+    regenerated(
+        &own,
+        &stub,
+        &[
+            ("TARGET", OsStr::new("aarch64-unknown-linux-gnu")),
+            (hyphenated, OsStr::new("-I/elsewhere")),
+            ("TMPDIR", OsStr::new("relative-tmp")),
+        ],
+    );
+    assert_eq!(
+        std::fs::read_to_string(stub.join("target")).unwrap(),
+        "unset\n",
+        "bindgen started under the caller's TARGET"
+    );
+    assert!(
+        entries(&own.join("relative-tmp")).is_empty(),
+        "the work directory stood under the caller's TMPDIR and is removed"
+    );
+    assert!(
+        !own.join("crates/spdk-sys/relative-tmp").exists(),
+        "the regeneration resolved TMPDIR against its own directory"
+    );
+}
+
+/// The build script starts its own `cc` from the crate's directory, and the digest script changes
+/// into `native/` ahead of its compiler. The digest script makes a relative entry of `PATH`
+/// absolute against its caller's directory, so both find one compiler through it.
+#[test]
+fn the_header_digest_finds_its_compiler_through_a_relative_path_entry_of_its_caller() {
+    let tree = Tree::new("header-digest-relative-path");
+    let root = &tree.0;
+    let (krate, include) = (root.join("crate"), root.join("include"));
+    for dir in [&krate.join("native/bin"), &krate.join("bin"), &include] {
+        std::fs::create_dir_all(dir).unwrap();
+    }
+    std::fs::write(krate.join("native/bindings.h"), "").unwrap();
+    for name in ["caller.h", "native.h"] {
+        std::fs::write(include.join(name), std::format!("int {};\n", &name[..1])).unwrap();
+    }
+    let script = Path::new(env!("CARGO_MANIFEST_DIR")).join("native/header-digest.sh");
+    std::fs::copy(script, krate.join("native/header-digest.sh")).unwrap();
+    let named =
+        |header: &str| std::format!("echo 'x: bindings.h {}/{header}'\n", include.display());
+    executable(&krate.join("bin"), "cc", &named("caller.h"));
+    executable(&krate.join("native/bin"), "cc", &named("native.h"));
+    let inherited = std::env::var_os("PATH").unwrap();
+    let digest = |first: &Path| {
+        let path = std::env::join_paths(
+            std::iter::once(first.to_path_buf()).chain(std::env::split_paths(&inherited)),
+        )
+        .unwrap();
+        let output = Command::new("bash")
+            .arg("native/header-digest.sh")
+            .arg(&include)
+            .current_dir(&krate)
+            .env_remove("CDPATH")
+            .env("PATH", &path)
+            .output()
+            .unwrap();
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(output.status.success(), "{}: {stderr}", first.display());
+        String::from_utf8(output.stdout).unwrap()
+    };
+    let by_full_path = digest(&krate.join("bin"));
+    assert!(one_digest(&by_full_path, 64), "{by_full_path:?}");
+    assert_ne!(by_full_path, digest(&krate.join("native/bin")));
+    assert_eq!(digest(Path::new("bin")), by_full_path);
 }

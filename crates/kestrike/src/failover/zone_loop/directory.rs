@@ -218,10 +218,19 @@ mod sealed {
 /// let _ = HostProjection::project(Vec::new());
 /// ```
 ///
-/// ```compile_fail
+/// Through a bound the call resolves, and it takes the sealed permit, which code outside this module cannot name:
+///
+/// ```compile_fail,E0061
 /// use kestrike::failover::zone_loop::directory::*;
 /// fn build<P: Projection>() {
 ///     let _ = P::project(Vec::new());
+/// }
+/// ```
+///
+/// ```compile_fail,E0603
+/// use kestrike::failover::zone_loop::directory::*;
+/// fn build<P: Projection>(permit: kestrike::failover::zone_loop::directory::sealed::Permit) {
+///     let _ = P::project(Vec::new(), permit);
 /// }
 /// ```
 pub trait Projection: sealed::Sealed {

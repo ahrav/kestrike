@@ -43,7 +43,10 @@ use crate::failover::serving::Machine;
 /// The Report window's length in the bounds of these tenures, in the serving clock's microseconds.
 const WINDOW: u64 = 1_000;
 /// The command every history stages.
-const PROBE: Target = Target::Probe(Slot::A);
+const PROBE: Target = Target::Probe {
+    slot: Slot::A,
+    charged: false,
+};
 
 /// A serving clock whose every reading is the value the test last set; `None` is a failed reading.
 struct Reading(Rc<Cell<Option<u64>>>);

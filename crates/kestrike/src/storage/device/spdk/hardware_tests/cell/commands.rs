@@ -6,7 +6,9 @@ use std::time::Duration;
 use super::super::AbortOnUnwind;
 use super::binding::{Binder, Host, Manifest, OwnerLock, Recorded};
 use super::channel::{Call, Remote, SOCKET, dial};
-use super::device::{Spdk, arena, authorities, finish, no_iommu_allowed, reported, unbound};
+use super::device::{
+    Spdk, arena, authorities, finish, held_dir, no_iommu_allowed, reported, state_of, unbound,
+};
 use super::exercise::{
     CHECK_RESERVE, FILL_RESERVE, OWNER_REMAINDER, OWNER_RESERVE, START_RESERVE, reserved,
 };
@@ -22,17 +24,20 @@ use super::ledger::{
     BOUNDS, Book, HEADER_BOUND, Header, LEDGER, Ledger, Link, MAX_LEDGER, Unread, streamed,
 };
 use super::measure::{
-    Admitted, Ahead, IDENTITY_UNSYNCED, Left, MARK_PAUSE, NO_END, NODE_POLL, NodeRead, Reads,
-    Standing, Steps, Stopped, Untenured, WHOLE_READ, bind, clock_us, collides, custody_begun,
-    custody_ended, handed_back, handed_serial, held_to, inside, kernel_node, kernel_read, left_of,
-    mark_written, marked, placed, read_within, released_then, state_rule, tagged, unrecorded_read,
+    Admitted, Ahead, IDENTITY_UNSYNCED, Left, MARK_PAUSE, NO_END, NodeRead, NodeResolved,
+    ReadDeadline, Reads, ReleaseReadError, Standing, Steps, Stopped, Untenured, WHOLE_READ, bind,
+    clock_us, collides, custody_begun, custody_ended, handed_back, handed_serial, held_to, inside,
+    kernel_node, kernel_read, mark_written, marked, pause_node, placed, poll_slice, read_within,
+    released_then, state_rule, tagged, unrecorded_read,
 };
 use super::owner::{FORM, OpenRecord, Opened, Refused, Shape, Storages, cpus, open, startable};
 use super::pattern::Pattern;
 use super::record::Released;
 use super::rules::{Case, Event, Opening, Peer};
 use super::state;
-use super::tools::{Clock, Printed, children_awaited, limits_as_errors, sha256_of};
+use super::tools::{
+    Clock, Printed, PrintedWithin, children_awaited, limits_as_errors, sha256_of, window,
+};
 use super::units::{
     OWNER_CASE, POLL, Runner, Systemd, Units, Unlaunched, awaited, beside_refused, cased_words,
     digest_formed, ended, loaded_another, none_above, prefix, ready_name, ready_record, stop_exit,
@@ -69,6 +74,7 @@ pub(crate) type Publish<'p> = &'p mut dyn FnMut(&Path, &str, &[u8], Put) -> std:
 pub(crate) enum Put {
     /// The write renames the record into place, as `state::publish` does.
     Replacing,
+    /// The write links the record at a vacant name, as `state::lodged_first` does.
     First,
 }
 
@@ -93,11 +99,6 @@ fn failed(why: &str) -> i32 {
 /// unproven driver stop and the owner's hold goes through `told`, so the owner reaches the hold.
 pub(crate) fn told(line: std::fmt::Arguments<'_>) {
     super::said::said(format_args!("cell: {line}"));
-}
-
-/// The deadline of one wait: `limit_s` seconds after the clock's reading at the call, so each wait has its own window.
-fn window(clock: &mut dyn FnMut() -> Option<u64>, limit_s: u64) -> Option<u64> {
-    clock()?.checked_add(limit_s.checked_mul(1_000_000)?)
 }
 
 const NOT_ROOT: &str = "the command runs as root";
@@ -128,13 +129,8 @@ fn state_path_ruled(base: &Base, owner: u32, form: StatePath) -> Result<(), Stri
     let text = (base.state.to_str())
         .filter(|text| !text.chars().any(char::is_whitespace))
         .ok_or_else(|| stated("a path of UTF-8 text with no white space".to_owned()))?;
-    if matches!(form, StatePath::UnitEnvironment) {
-        if text.chars().any(char::is_control) {
-            return Err(stated("a path with no control character".to_owned()));
-        }
-        if text.chars().any(noncharacter) {
-            return Err(stated("a path with no Unicode noncharacter".to_owned()));
-        }
+    if let (StatePath::UnitEnvironment, Some(class)) = (&form, unpassable(text)) {
+        return Err(stated(format!("a path with no {class}")));
     }
     state_rule(&base.state, owner).map_err(stated)?;
     if !placed(&base.state) {
@@ -149,9 +145,17 @@ fn noncharacter(ch: char) -> bool {
     matches!(point, 0xfdd0..=0xfdef) || matches!(point & 0xffff, 0xfffe | 0xffff)
 }
 
+fn unpassable(text: &str) -> Option<&'static str> {
+    if text.chars().any(char::is_control) {
+        return Some("control character");
+    }
+    (text.chars().any(noncharacter)).then_some("Unicode noncharacter")
+}
+
 pub(crate) fn passable(env: &[(String, String)]) -> Result<(), String> {
-    match (env.iter()).find(|(_, value)| value.chars().any(noncharacter)) {
-        Some((name, _)) => Err(format!("{name}: a value with no Unicode noncharacter")),
+    let refused = (env.iter()).find_map(|(name, value)| Some((name, unpassable(value)?)));
+    match refused {
+        Some((name, class)) => Err(format!("{name}: a value with no {class}")),
         None => Ok(()),
     }
 }
@@ -262,10 +266,7 @@ pub(crate) trait Owner: Steps {
         ahead: Ahead<'_>,
     ) -> Result<Recorded, String>;
 
-    /// Whether the owner's parting hand reads the block node of the released record back, ahead of a clean end: `true`
-    /// for a kind whose release names the device by a stated serial, which a node of the record's address and
-    /// namespace confirms.
-    fn parts_by_read(&self) -> bool;
+    fn waits_behind_its_bind(&self) -> bool;
 }
 
 pub(crate) type Kind<'k> = &'k dyn Fn(Binder, Option<&str>) -> Result<Box<dyn Owner>, String>;
@@ -306,13 +307,13 @@ impl Owner for Binder {
         lock: OwnerLock,
         serial: &str,
         whole: Option<&Recorded>,
-        _: Left<'_>,
+        left: Left<'_>,
         _: Ahead<'_>,
     ) -> Result<Recorded, String> {
-        Binder::release_under(self, lock, serial, whole)
+        Binder::release_under(self, lock, serial, whole, left)
     }
 
-    fn parts_by_read(&self) -> bool {
+    fn waits_behind_its_bind(&self) -> bool {
         false
     }
 }
@@ -471,17 +472,41 @@ pub(crate) fn settle_by(
     settle_held(dir, serial, pair, kind).0
 }
 
-/// `settle_held` returns [`settle_by`]'s step with the record it read under the owner lock.
+/// `settle_held` drops any owner lock acquired by [`settle_under`] before returning.
 pub(crate) fn settle_held(
     dir: &Path,
     serial: &str,
     pair: Option<(String, String)>,
     kind: &dyn Reads,
 ) -> (Settle, Option<Recorded>) {
-    let held = OwnerLock::acquire(dir)
+    let (step, read, _) = settle_under(dir, serial, pair, kind);
+    (step, read)
+}
+
+/// `LockedDir` pairs an owner lock with the device and inode of the directory [`held_dir`] admitted under that lock.
+pub(crate) type LockedDir = (OwnerLock, (u64, u64));
+
+/// `settle_under` admits the directory, identifies it and reads the mappings record under one owner lock.
+pub(crate) fn settle_under(
+    dir: &Path,
+    serial: &str,
+    pair: Option<(String, String)>,
+    kind: &dyn Reads,
+) -> (Settle, Option<Recorded>, Option<LockedDir>) {
+    let taken = OwnerLock::acquire(dir)
         .map_err(|error| format!("the owner lock: {:?}", error.kind()))
         .and_then(|lock| {
-            let (instance, boot) = pair.ok_or_else(|| "the host's identity".to_owned())?;
+            held_dir(&lock, dir).map_err(|cut| cut.what)?;
+            let held =
+                state_of(&lock).map_err(|error| format!("state-directory {:?}", error.kind()))?;
+            Ok((lock, held))
+        });
+    let (lock, held_at) = match taken {
+        Ok(taken) => taken,
+        Err(why) => return (settle_step(Err(why)), None, None),
+    };
+    let held =
+        (pair.ok_or_else(|| "the host's identity".to_owned())).and_then(|(instance, boot)| {
             match kind.held(&lock, (&instance, &boot))? {
                 Some((recorded, _)) if recorded.serial() != serial => {
                     Err("the mappings record names another volume".to_owned())
@@ -498,7 +523,7 @@ pub(crate) fn settle_held(
         let earlier = "the mappings file is of an earlier boot: stop reads the block node";
         told(format_args!("{earlier}"));
     }
-    (settle_step(held), read)
+    (settle_step(held), read, Some((lock, held_at)))
 }
 
 /// `within_state` reports whether `path`, as its entry or as the file it resolves to, lies under the state directory
@@ -596,21 +621,33 @@ pub(crate) fn crosses(state: &Path, path: &Path) -> std::io::Result<bool> {
     Ok(false)
 }
 
+pub(crate) type Settled = ((String, Result<(), String>), Option<(u64, u64)>);
+
 /// `settled_on` releases against `caller`, or against the record its settle step read under the owner lock where
 /// `caller` is `None`. A node read behind a refused or skipped release compares with `caller`, or with `serial`.
+/// `settled_on` holds the owner lock from the mappings record's read through `release_under`, and returns the
+/// device and inode of the directory the settle step admitted under that lock.
 pub(crate) fn settled_on(
     binder: &dyn Owner,
     serial: &str,
     caller: Option<&Recorded>,
     (clock, limit_us): (&mut dyn FnMut() -> Option<u64>, u64),
     (recorded, unrecorded): (
-        impl Fn(&dyn Reads, &str, &Recorded) -> Option<String>,
-        impl Fn(&dyn Reads, &str) -> Option<String>,
+        impl Fn(&dyn Reads, &str, &Recorded, Ahead<'_>) -> Result<Option<String>, String>,
+        impl Fn(&dyn Reads, &str, Ahead<'_>) -> Option<String>,
     ),
-) -> (String, Result<(), String>) {
+) -> Settled {
     let dir = binder.state_dir();
-    let (step, read) = settle_held(dir, serial, binder.host().instance_and_boot(), binder);
+    let (step, read, taken) = settle_under(dir, serial, binder.host().instance_and_boot(), binder);
     let whole = caller.or(read.as_ref());
+    let (lock, held) = taken.unzip();
+    let lock = match &step {
+        Settle::Release => lock,
+        Settle::Read | Settle::Refuse(_) => {
+            drop(lock);
+            None
+        }
+    };
     let clock = std::cell::RefCell::new(clock);
     let tick = || {
         let mut clock = clock.borrow_mut();
@@ -619,30 +656,55 @@ pub(crate) fn settled_on(
     let (mut waited, mut settled) = (tick, tick);
     let release = || {
         released_then(
-            || binder.release(serial, whole, &|| left_of(tick(), limit_us)),
+            || {
+                let lock = lock.ok_or("release: the settle step holds no owner lock")?;
+                binder.release_under(
+                    lock,
+                    serial,
+                    whole,
+                    &ReadDeadline {
+                        end: limit_us,
+                        clock: &tick,
+                    },
+                )
+            },
             || limit_us,
-            |admitted| recorded(binder, serial, admitted),
+            |admitted| recorded(binder, serial, admitted, &|| inside(tick(), limit_us)),
             &mut waited,
-            || std::thread::sleep(NODE_POLL),
+            pause_node,
         )
     };
-    settled_by(
+    let outcome = settled_reading(
         step,
         release,
         || match caller {
-            Some(expected) => recorded(binder, serial, expected),
-            None => unrecorded(binder, serial),
+            Some(expected) => recorded(binder, serial, expected, &|| inside(tick(), limit_us)),
+            None => Ok(unrecorded(binder, serial, &|| inside(tick(), limit_us))),
         },
         (&mut settled, limit_us),
-    )
+    );
+    (outcome, held)
 }
 
-/// `settled_by` returns an accepted label alongside the error from `release` or `Settle::Refuse`. For
-/// `Settle::Read`, `settled_by` returns the label with `Ok(())` when both clock checks around `read` pass.
+#[cfg(test)]
 pub(crate) fn settled_by(
     step: Settle,
     release: impl FnOnce() -> Released,
     mut read: impl FnMut() -> Option<String>,
+    timed: (&mut dyn FnMut() -> Option<u64>, u64),
+) -> (String, Result<(), String>) {
+    settled_reading(
+        step,
+        || release().map_err(ReleaseReadError::Step),
+        || Ok(read()),
+        timed,
+    )
+}
+
+fn settled_reading(
+    step: Settle,
+    release: impl FnOnce() -> Result<String, ReleaseReadError>,
+    mut read: impl FnMut() -> Result<Option<String>, String>,
     (clock, limit_us): (&mut dyn FnMut() -> Option<u64>, u64),
 ) -> (String, Result<(), String>) {
     let refused = match step {
@@ -651,7 +713,8 @@ pub(crate) fn settled_by(
             Ok(_) => {
                 Err("the release's read of the block node returned at or past the limit".to_owned())
             }
-            Err(why) => Err(why),
+            Err(ReleaseReadError::Resolution(why)) => return ("Unopened".to_owned(), Err(why)),
+            Err(error) => Err(error.reason()),
         },
         Settle::Read => Ok(()),
         Settle::Refuse(why) => Err(why),
@@ -660,14 +723,23 @@ pub(crate) fn settled_by(
         if !inside(clock(), limit_us) {
             break None;
         }
-        let found = read();
-        if !inside(clock(), limit_us) {
+        let found = match read() {
+            Ok(found) => found,
+            Err(why) => {
+                let why = match refused {
+                    Ok(()) => why,
+                    Err(first) => format!("{first}; {why}"),
+                };
+                return ("Unopened".to_owned(), Err(why));
+            }
+        };
+        let Some((delay, wake)) = clock().and_then(|now| poll_slice(now, limit_us)) else {
             break None;
-        }
+        };
         if found.is_some() {
             break found;
         }
-        std::thread::sleep(NODE_POLL);
+        pause_node(delay, wake);
     };
     match (label, refused) {
         (Some(label), refused) => (label, refused),
@@ -681,20 +753,25 @@ pub(crate) fn settled_by(
     }
 }
 
+pub(crate) type Freed = (bool, Option<(u64, u64)>);
+
+/// `limit` sets the deadline for settling the release. [`PrintedWithin`] uses a separate window of `limit_s` seconds on `clock` when waiting to write the `RELEASE` line.
 pub(crate) fn released(
     binder: &dyn Owner,
     serial: &str,
     whole: Option<&Recorded>,
-    timed: (&mut dyn FnMut() -> Option<u64>, u64),
-) -> bool {
+    (clock, limit): (&mut dyn FnMut() -> Option<u64>, u64),
+    limit_s: u64,
+) -> Freed {
+    let timed: Clock<'_> = (&mut || clock(), limit);
     let settled = settled_on(binder, serial, whole, timed, (kernel_read, unrecorded_read));
-    released_by(settled, &mut Printed)
+    released_by(settled, &mut PrintedWithin { clock, limit_s })
 }
 
 pub(crate) fn released_by(
-    (read, released): (String, Result<(), String>),
+    ((read, released), held): Settled,
     out: &mut impl std::io::Write,
-) -> bool {
+) -> Freed {
     if let Err(error) = &released {
         told(format_args!("{error}"));
     }
@@ -703,7 +780,7 @@ pub(crate) fn released_by(
     if let Err(error) = &written {
         told(format_args!("standard output: {:?}", error.kind()));
     }
-    released.is_ok() && written.is_ok()
+    (released.is_ok() && written.is_ok(), held)
 }
 
 pub(crate) fn refusal(code: &str) -> OpenRecord {
@@ -906,13 +983,21 @@ pub(crate) struct Hand<'a> {
     pub(crate) early: bool,
     pub(crate) clock: &'a dyn Fn() -> Option<u64>,
     /// The read of a released record's block node: `kernel_node` in the owner. The call resolves the record's controller on the owner's thread, and the read it returns opens and reads the node.
-    pub(crate) read: &'a dyn Fn(&dyn Reads, &str, &Recorded) -> Option<NodeRead>,
+    pub(crate) read: &'a ResolveNode<'a>,
+    pub(crate) wait: &'a WaitNode<'a>,
     /// Whether the unit's stop was requested: `Serving::requested` in the owner.
     pub(crate) stop_asked: &'a dyn Fn() -> bool,
-    pub(crate) pause: &'a dyn Fn(Duration),
+    pub(crate) pause: &'a dyn Fn(Duration, u64),
 }
 
+type ResolveNode<'a> = dyn Fn(&dyn Reads, &str, &Recorded, Ahead<'_>) -> NodeResolved + 'a;
+type WaitNode<'a> = dyn Fn(NodeRead, ReadDeadline<'_>) -> Result<Option<String>, String> + 'a;
+
 pub(crate) type Parting = std::cell::Cell<Option<Option<u64>>>;
+
+fn node_unread(why: &str) -> String {
+    format!("the block node is unread: {why}")
+}
 
 impl Hand<'_> {
     /// When `stop_asked` reports a stop whose arrival time is unknown, `Some(0)` gives the parting zero remaining
@@ -947,6 +1032,16 @@ impl Hand<'_> {
     /// outlasts. The node wait's window of one whole limit opens at the clock's first reading after `release_under`
     /// returns.
     pub(crate) fn back(&self, lock: OwnerLock, whole: Option<&Recorded>, took: bool) {
+        self.back_with(lock, whole, took, |error| told(format_args!("{error}")));
+    }
+
+    pub(super) fn back_with(
+        &self,
+        lock: OwnerLock,
+        whole: Option<&Recorded>,
+        took: bool,
+        report: impl FnOnce(String),
+    ) {
         let (dir, host) = (self.base.state.as_path(), self.binder.host());
         let held = || {
             if took {
@@ -955,22 +1050,20 @@ impl Hand<'_> {
             }
         };
         returned(dir, self.ordinal, lock, held, |lock| {
-            let (mut opened, mut now) = (|| (self.clock)(), || (self.clock)());
             let span = || match (self.stop_asked)() {
                 true => Duration::ZERO,
                 false => {
                     Duration::from_micros(parting_end(Some(0), self.base.limit_s).unwrap_or(0))
                 }
             };
-            let released = released_then(
-                || (self.binder).release_under(lock, self.serial, whole, &span),
-                || window(&mut opened, self.base.limit_s).unwrap_or(0),
-                |admitted| (self.read)(self.binder, self.serial, admitted).and_then(|read| read()),
-                &mut now,
-                || (self.pause)(NODE_POLL),
-            );
+            let released = (self.binder)
+                .release_under(lock, self.serial, whole, &span)
+                .and_then(|admitted| {
+                    let end = window(&mut || (self.clock)(), self.base.limit_s).unwrap_or(0);
+                    self.read_returned(&admitted, end, "the end of the hand-back's limit")
+                });
             if let Err(error) = released {
-                told(format_args!("{error}"));
+                report(error);
             }
         });
     }
@@ -1002,14 +1095,6 @@ impl Hand<'_> {
         None
     }
 
-    /// `parted` hands the device back behind the owner's stop. `until` is the clock reading at which the parting
-    /// ends: the release's wait behind its own bind takes what the clock leaves of it, and for a kind that
-    /// `parts_by_read` the hand's wait for the read of the released record's block node ends at it too. The hand
-    /// runs that read on a thread of its own and waits for its answer what the clock leaves of `until`, read again
-    /// behind the thread's start, so a read that the device holds leaves the owner's thread free at `until` and
-    /// stays on its own thread until the kernel returns it. A node that is unread at `until`, or whose read has
-    /// given no answer then, ends the parting as a failed one, and so does a read that returned fewer than the
-    /// 4,096 bytes it asked for or an error: the parting's words then hold that read's label.
     pub(crate) fn parted(
         &self,
         boot: String,
@@ -1017,40 +1102,9 @@ impl Hand<'_> {
         stopped: Stopped,
         (lock, until): (OwnerLock, Option<u64>),
     ) -> bool {
-        let until_us = until.unwrap_or(0);
         let freed = |lock: OwnerLock| {
-            let left = || left_of((self.clock)(), until_us);
-            let unended = || inside((self.clock)(), until_us);
-            let release =
-                || (self.binder).release_within(lock, self.serial, Some(binding), &left, &unended);
-            let ahead = |late: &str| match inside((self.clock)(), until_us) {
-                true => Ok(()),
-                false => Err(late.to_owned()),
-            };
-            let by_read = self.binder.parts_by_read();
-            let passed = "no device step: the parting's end has passed or is unread";
-            let freed = match by_read.then(|| ahead(passed)) {
-                None => release().map(drop),
-                Some(Err(passed)) => Err(passed),
-                Some(Ok(())) => {
-                    let mut now = || (self.clock)();
-                    let to_end = || super::tools::until((self.clock)(), until_us);
-                    let read = |admitted: &Recorded| {
-                        let node = (self.read)(self.binder, self.serial, admitted)?;
-                        read_within(node, &to_end).transpose()
-                    };
-                    let pause = || (self.pause)(NODE_POLL.min(to_end()));
-                    let late = "the block node's read returned at or past the parting's end";
-                    let whole = |label: String| match label == WHOLE_READ {
-                        true => ahead(late),
-                        false => Err(format!("the block node's read answered {label}")),
-                    };
-                    released_then(release, || until_us, read, &mut now, pause)
-                        .and_then(|read| read)
-                        .and_then(whole)
-                }
-            };
-            freed.map_err(|error| format!("release: {error}"))
+            let released = self.released(lock, binding, until);
+            released.map_err(|error| format!("release: {error}"))
         };
         let custody = (self.ordinal, Some(boot), self.early);
         let host = self.binder.host();
@@ -1082,6 +1136,80 @@ impl Hand<'_> {
             ));
         }
         parted
+    }
+
+    /// For every binder, `until` bounds the block-node read. `released` starts the block-node read only if the
+    /// post-release clock reading exists and precedes `until`.
+    pub(crate) fn released(
+        &self,
+        lock: OwnerLock,
+        binding: &Recorded,
+        until: Option<u64>,
+    ) -> Result<(), String> {
+        let until_us = until.unwrap_or(0);
+        let unended = || inside((self.clock)(), until_us);
+        let waits = self.binder.waits_behind_its_bind();
+        let passed = "the parting's end has passed or is unread";
+        if waits && !unended() {
+            return Err(format!("no device step: {passed}"));
+        }
+        let left = ReadDeadline {
+            end: until_us,
+            clock: self.clock,
+        };
+        let admitted =
+            (self.binder).release_within(lock, self.serial, Some(binding), &left, &unended)?;
+        if !unended() {
+            return Err(node_unread(passed));
+        }
+        self.read_returned(&admitted, until_us, "the parting's end")
+    }
+
+    fn read_returned(&self, admitted: &Recorded, end: u64, ends_at: &str) -> Result<(), String> {
+        let deadline = ReadDeadline {
+            end,
+            clock: self.clock,
+        };
+        let unread = std::cell::Cell::new(false);
+        let ahead = || match (self.clock)() {
+            Some(now) => !unread.get() && now < end,
+            None => {
+                unread.set(true);
+                false
+            }
+        };
+        let unreturned = || format!("the volume's block node did not return by {ends_at}");
+        loop {
+            if deadline.remaining()?.is_zero() {
+                return Err(unreturned());
+            }
+            let node = (self.read)(self.binder, self.serial, admitted, &ahead);
+            if unread.get() {
+                return Err("the clock is unread during the block node's resolution".to_owned());
+            }
+            if let Some(read) = node.map_err(|why| node_unread(&why))?
+                && let Some(label) = (self.wait)(read, deadline)?
+            {
+                match (self.clock)() {
+                    Some(now) if now < end => (),
+                    Some(_) => {
+                        return Err(format!(
+                            "the block node's read returned at or past {ends_at}"
+                        ));
+                    }
+                    None => {
+                        return Err("the clock is unread behind the block node's read".to_owned());
+                    }
+                }
+                return if label == WHOLE_READ {
+                    Ok(())
+                } else {
+                    Err(format!("the block node's read answered {label}"))
+                };
+            }
+            let (delay, wake) = deadline.poll()?.ok_or_else(unreturned)?;
+            (self.pause)(delay, wake);
+        }
     }
 }
 
@@ -1318,9 +1446,9 @@ fn confirmed(
 /// the recovery does, and appends any recovery diagnostics to `notes`. If `state::replaced` or
 /// `state::foreign_staging` matches the `line` error, `published` preserves the other writer's entry at `name` or at
 /// its staging name. After any other `line` error, `published` attempts cleanup at `name` through
-/// `state::remove_read`, then links `spare` at `name` only if `name` is vacant. `Unpublished::spared` is true
-/// exactly when the recovery makes that link, and `Unpublished::foreign` is true exactly when the spare's install
-/// returns `Ok(false)` or an error matching `state::replaced`.
+/// `state::remove_read`, then links `spare` at `name` only if `name` is vacant.
+/// `Unpublished::foreign` is true when the recovery leaves another writer's entry at `name` or at the removal's
+/// aside name.
 pub(crate) fn published(
     dir: &Path,
     name: &str,
@@ -1351,7 +1479,9 @@ pub(crate) fn published(
         .and_then(|_| state::lodged(dir, name, spare.as_bytes()));
     let foreign = match &spared {
         Ok(spared) => !spared,
-        Err(error) => state::replaced(error),
+        Err(error) => {
+            state::replaced(error) || state::restored_unsynced(error) || state::unreturned(error)
+        }
     };
     if foreign {
         notes.push(format!(
@@ -1367,8 +1497,8 @@ pub(crate) fn published(
     })
 }
 
-/// `Unpublished` preserves the original `publish` error. `spared` records whether the recovery linked `spare` at
-/// `name`, and `foreign` whether the spare's install returned `Ok(false)` or an error matching `state::replaced`.
+/// `Unpublished` preserves the original `publish` error. `foreign` records whether the recovery left another
+/// writer's entry at `name` or at the removal's aside name.
 #[derive(Debug)]
 pub(crate) struct Unpublished {
     pub(crate) error: std::io::Error,
@@ -1414,9 +1544,15 @@ fn open_noted(
 
 pub(crate) fn owned(base: &Base, ordinal: u64, tenure: impl FnOnce(OwnerLock) -> bool) -> i32 {
     let _said = super::said::Deferred::begin();
+    let another = |code: &str| format!("start {ordinal} is another owner's or none's: {code}");
     let claimed = OwnerLock::acquire(&base.state)
-        .map_err(|_| "lock".to_owned())
-        .and_then(|lock| entered(base, ordinal, lock).map_err(|refused| refused.code));
+        .map_err(|_| another("lock"))
+        .and_then(|lock| {
+            let held = held_dir(&lock, &base.state);
+            held.map(|_| lock)
+                .map_err(|cut| format!("start {ordinal}: {}", cut.what))
+        })
+        .and_then(|lock| entered(base, ordinal, lock).map_err(|refused| another(&refused.code)));
     match claimed {
         Ok(lock) => {
             let ended = match tenure(lock) {
@@ -1425,9 +1561,7 @@ pub(crate) fn owned(base: &Base, ordinal: u64, tenure: impl FnOnce(OwnerLock) ->
             };
             end_published(base, ordinal, ended)
         }
-        Err(code) => failed(&format!(
-            "start {ordinal} is another owner's or none's: {code}"
-        )),
+        Err(why) => failed(&why),
     }
 }
 
@@ -1448,8 +1582,9 @@ fn tenure(
         early: no_iommu_allowed(),
         clock: &clock_us,
         read: &kernel_node,
+        wait: &read_within,
         stop_asked: &Serving::requested,
-        pause: &std::thread::sleep,
+        pause: &pause_node,
     };
     let binding = (binder.host().instance_and_boot())
         .ok_or_else(|| Refused::new("host"))
@@ -1495,6 +1630,7 @@ fn tenure(
         }
     };
     let guard = AbortOnUnwind;
+    let unwound = super::said::Deferred::begin();
     let mut rig = Spdk {
         lock: &lock,
         host: Host::system(),
@@ -1540,6 +1676,7 @@ fn tenure(
     });
     let idle = rig.registration.is_none() && !rig.unstopped;
     drop(rig);
+    drop(unwound);
     drop(guard);
     let stopped = match idle {
         false => {
@@ -1620,7 +1757,9 @@ pub(crate) fn owner_by(
             let workload = admitted_workload(&exercise)?;
             let loaded = sha256_of(&workload);
             chosen(var, ordinal, &loaded)?;
-            let (word, _, mut shape) = exercise.kinded(&workload)?;
+            let pair = cpus()?;
+            startable(&pair)?;
+            let (word, _, shape) = exercise.kinded(&workload, Some(pair))?;
             let launch = (exercise.base.launch.as_ref()).ok_or_else(|| Reader::name("LAUNCH"))?;
             let held = entered_state(&exercise.base.state, owner, launch)?;
             exercise.base.state = pinned(&held);
@@ -1631,9 +1770,6 @@ pub(crate) fn owner_by(
             let serial = serial_named(serial, binder.recorded_serial()?)?;
             started(&exercise.base.state, ordinal, &exercise.base)?;
             unentered(&exercise.base.state, ordinal)?;
-            let pair = cpus()?;
-            startable(&pair)?;
-            shape.cpus = Some(pair);
             Ok((ordinal, shape, (serial, loaded), binder, held))
         });
         match read {
@@ -1840,7 +1976,8 @@ pub(crate) fn unwound(
 }
 
 pub(crate) const LIFECYCLE: &str = "cell-lifecycle.lock";
-const BUSY: &str = "another start, fill, check or stop of this state directory runs";
+pub(crate) const BUSY: &str =
+    "another start, fill, check, stop or measure of this state directory runs";
 
 /// `lifecycle` takes the state directory's start lock without waiting and fails with `WouldBlock` while another
 /// holder has it. An open of the lock file that would block, as under a lease on the file, fails with
@@ -1866,7 +2003,8 @@ pub(crate) fn lifecycle(dir: &Path) -> std::io::Result<std::fs::File> {
     Ok(file)
 }
 
-pub(crate) fn state_held(dir: &Path, owner: u32) -> Result<std::fs::File, String> {
+/// `state_opened` checks ownership and mode on the same handle it returns.
+pub(crate) fn state_opened(dir: &Path, owner: u32) -> Result<std::fs::File, String> {
     use std::os::unix::fs::OpenOptionsExt;
     let stated = |why: String| format!("{}: {why}", Reader::name("STATE"));
     let held = std::fs::OpenOptions::new()
@@ -1880,6 +2018,12 @@ pub(crate) fn state_held(dir: &Path, owner: u32) -> Result<std::fs::File, String
             "a directory of mode 0700 that the command's user owns".to_owned(),
         ));
     }
+    Ok(held)
+}
+
+pub(crate) fn state_held(dir: &Path, owner: u32) -> Result<std::fs::File, String> {
+    let stated = |why: String| format!("{}: {why}", Reader::name("STATE"));
+    let held = state_opened(dir, owner)?;
     let synced = super::measure::persisted(dir);
     synced.map_err(|error| stated(format!("{:?}", error.kind())))?;
     Ok(held)
@@ -2036,7 +2180,7 @@ pub(crate) fn start_as<U: Units>(
 /// `worded` returns the workload's kind word and the SHA-256 of the one snapshot the word was read from.
 fn worded(exercise: &Exercise) -> Result<(String, String), String> {
     let workload = admitted_workload(exercise)?;
-    let (word, _, _) = exercise.kinded(&workload)?;
+    let (word, _, _) = exercise.kinded(&workload, None)?;
     Ok((word, sha256_of(&workload)))
 }
 
@@ -2177,8 +2321,9 @@ pub(crate) fn launched(
     let bound = bind(&device, manifest, binder, lock, clock, base);
     let custody = || marked(dir, &boot);
     let handed = |serial: &str, whole: Option<&Recorded>| {
-        window(&mut clock_us, base.limit_s)
-            .is_some_and(|limit| released(binder, serial, whole, (&mut clock_us, limit)))
+        window(&mut clock_us, base.limit_s).is_some_and(|limit| {
+            released(binder, serial, whole, (&mut clock_us, limit), base.limit_s).0
+        })
     };
     let wrote = held_to(device.step, device.bound.as_ref(), bound.as_ref().ok()).cloned();
     let release = |made: Option<&Recorded>| {
@@ -2222,14 +2367,14 @@ pub(crate) fn submit_bound(
     units: &mut impl Runner,
     clock: &dyn Fn() -> Option<u64>,
 ) -> Result<(), Vec<String>> {
-    let write_open = |opened| opened_by(opened, &mut Printed);
+    let limit_s = given.0.limit_s;
+    let write_open = |opened| {
+        let clock = &mut || clock();
+        opened_by(opened, &mut PrintedWithin { clock, limit_s })
+    };
     let release = |limit| {
-        released(
-            binder,
-            admitted.serial(),
-            Some(admitted),
-            (&mut || clock(), limit),
-        )
+        let timed: Clock<'_> = (&mut || clock(), limit);
+        released(binder, admitted.serial(), Some(admitted), timed, limit_s).0
     };
     submitted(var, binder, given, units, clock, write_open, release)
 }
@@ -2285,12 +2430,11 @@ fn stop_command(var: Var<'_>) -> i32 {
 }
 
 pub(crate) fn ebs_stop(var: Var<'_>, binder: Binder) -> Result<Box<dyn Owner>, String> {
-    super::binding::standing_whole(binder.state_dir())?;
+    let recorded = super::binding::stop_serial(binder.state_dir())?;
     let base = Reader(var).stop_base()?;
-    let recorded = super::binding::recorded_serial(binder.state_dir());
-    let held = identity_serial(&base.state, &base);
+    let held = identity_serial(binder.state_dir(), &base);
     match (recorded, held) {
-        (Ok(Some(recorded)), Ok(held)) if recorded != held => {
+        (Some(recorded), Ok(held)) if recorded != held => {
             Err("the mappings file records another device than the state directory's".to_owned())
         }
         _ => Ok(Box::new(binder)),
@@ -2327,7 +2471,7 @@ pub(crate) fn stop_as<U: Units>(
     stop_by(&base, caller, kind, &mut units, clock)
 }
 
-/// Recovery uses the cycle's unit names and reads the state path directly.
+/// `stop_by` pins `base.state` to the directory handle it passes to `stop_run`.
 pub(crate) fn stop_by(
     base: &Base,
     (owner, caller): (u32, (u32, &Host)),
@@ -2340,103 +2484,148 @@ pub(crate) fn stop_by(
     {
         return usage(&reason);
     }
-    let binder = match kind(binder(base), None) {
-        Ok(binder) => binder,
+    let held = match state_opened(&base.state, owner) {
+        Ok(held) => held,
         Err(reason) => return usage(&reason),
+    };
+    let base = &Base {
+        state: pinned(&held),
+        ..base.clone()
     };
     let boot = boot_id();
     let custody = (boot.as_deref(), no_iommu_allowed());
     let clock = std::cell::RefCell::new(clock);
     let mut read = || (*clock.borrow_mut())();
     let mut waited = || (*clock.borrow_mut())();
-    let release = |serial: &str, limit| released(&*binder, serial, None, (&mut read, limit));
-    stop_run(base, units, &mut waited, release, custody)
+    if let Err(reason) = kind(binder(base), None) {
+        return usage(&reason);
+    }
+    let own = || {
+        let binder = kind(binder(base), None)?;
+        Ok(move |serial: &str, limit: u64| {
+            released(&*binder, serial, None, (&mut read, limit), base.limit_s)
+        })
+    };
+    stop_run(base, &held, units, &mut waited, own, custody)
 }
 
-pub(crate) fn stop_run(
+/// `stop_run` takes the lifecycle lock of `held` through [`alone`] and calls `own` under it, ahead of its first
+/// listing of the units. `own` reads the standing record of the command's kind and returns that kind's release. A
+/// start over the same state directory holds that lock from ahead of its bind through its unit's launch, its wait
+/// for the open record and its unwind, so `own` runs either before that start takes the lock or after it frees it.
+///
+/// `stop_run` returns 1 where [`alone`] fails. Where `own` returns `Err`, it returns 2 ahead of its first listing of
+/// the units.
+pub(crate) fn stop_run<R: FnOnce(&str, u64) -> Freed>(
     base: &Base,
+    held: &std::fs::File,
     units: &mut dyn Units,
     clock: &mut dyn FnMut() -> Option<u64>,
-    release: impl FnOnce(&str, u64) -> bool,
+    own: impl FnOnce() -> Result<R, String>,
     (boot, no_iommu): (Option<&str>, bool),
 ) -> i32 {
     let _said = super::said::Deferred::begin();
-    let (_cycle, before) = match alone(base, units, clock) {
-        Ok(alone) => alone,
+    let base = &Base {
+        state: pinned(held),
+        ..base.clone()
+    };
+    let state = match held.metadata() {
+        Ok(meta) => (meta.dev(), meta.ino()),
+        Err(error) => {
+            return failed(&format!("{}: {:?}", Reader::name("STATE"), error.kind()));
+        }
+    };
+    let _cycle = match alone(base, clock) {
+        Ok(cycle) => cycle,
         Err(error) => return failed(&error),
+    };
+    let release = match own() {
+        Ok(release) => release,
+        Err(reason) => return usage(&reason),
     };
     let exit = match identity_serial(&base.state, base) {
         Ok(serial) => {
-            let stopped = stopped(base, units, (clock, before), |limit| {
-                release(&serial, limit)
-            });
+            let stopped = stopped(base, state, units, clock, |limit| release(&serial, limit));
             stopped.unwrap_or_else(|error| failed(&error))
         }
-        Err(reason) => unidentified(base, units, (clock, before), &reason),
+        Err(reason) => unidentified(base, state, units, clock, &reason),
     };
     custody_exit(exit, &base.state, boot, no_iommu)
 }
 
 fn unidentified(
     base: &Base,
+    state: (u64, u64),
     units: &mut dyn Units,
-    (clock, before): (&mut dyn FnMut() -> Option<u64>, bool),
+    clock: &mut dyn FnMut() -> Option<u64>,
     reason: &str,
 ) -> i32 {
     let ended = window(clock, base.limit_s)
         .ok_or_else(|| "the clock".to_owned())
-        .and_then(|limit| ended(base, units, (&mut *clock, limit)));
+        .and_then(|limit| ended(base, state, units, (&mut *clock, limit)));
     match ended {
-        Ok(ended_now) if !(before || ended_now) => usage(reason),
-        Ok(_) => failed(&format!("{reason}: stop ended a unit and released nothing")),
+        Ok(false) => usage(reason),
+        Ok(true) => failed(&format!("{reason}: stop ended a unit and released nothing")),
         Err(error) => failed(&format!("{reason}; {error}")),
     }
 }
 
-/// `alone` returns the lifecycle lock of `base.state` and whether it ended a unit. While another holder has the
-/// lock, `alone` ends the cycle's units, so a start that waits for its owner's open record sees its unit inactive
-/// and returns.
+/// `alone` returns the lifecycle lock of `base.state`. While another holder has the lock, `alone` tries again after
+/// each sleep of `POLL`.
 ///
 /// # Errors
 ///
-/// `alone` returns an error where the lock stays held or a unit stays active through one window of
-/// `base.limit_s`, and where a unit's stop or the lock file is refused.
+/// `alone` returns an error where `window` returns `None`, where a clock reading ahead of a try or the reading
+/// behind a successful take is `None` or stands at or past that window's end, or where `lifecycle` returns an error
+/// other than `WouldBlock`.
 pub(crate) fn alone(
     base: &Base,
-    units: &mut dyn Units,
     clock: &mut dyn FnMut() -> Option<u64>,
-) -> Result<(std::fs::File, bool), String> {
+) -> Result<std::fs::File, String> {
     let limit = window(clock, base.limit_s).ok_or("the clock")?;
-    let mut ended_now = false;
+    let late = || {
+        format!(
+            "stop took no {LIFECYCLE} inside its limit and ended no unit; while a command keeps that lock, \
+             each stop ends here until that command returns or is ended"
+        )
+    };
     loop {
         if !clock().is_some_and(|now| now < limit) {
-            return Err(format!("another command held {LIFECYCLE} past the limit"));
+            return Err(late());
         }
         match lifecycle(&base.state) {
-            Ok(cycle) if clock().is_some_and(|now| now < limit) => return Ok((cycle, ended_now)),
-            Ok(_) => return Err(format!("another command held {LIFECYCLE} past the limit")),
+            Ok(cycle) if clock().is_some_and(|now| now < limit) => return Ok(cycle),
+            Ok(_) => return Err(late()),
             Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {}
             Err(error) => return Err(format!("{LIFECYCLE}: {:?}", error.kind())),
         }
-        ended_now |= ended(base, units, (&mut *clock, limit))?;
         std::thread::sleep(POLL);
     }
 }
 
 /// `stopped` propagates errors from `ended` and `stop_exit`. On success, it returns `stop_exit`'s status if `release`
 /// freed the device, or `1` otherwise. `stopped` calls `release(limit)` exactly when the second `window` call returns
-/// `Some(limit)`, even if `ended` is `Err`. A unit counts as ended now where `before` is true or `ended` ends one.
+/// `Some(limit)`, even if `ended` is `Err`. `state` is the device and inode that stop expects for `base.state`.
+/// `stopped` returns an error if the device or inode of the directory admitted by `release`'s settle step differs
+/// from the corresponding value in `state`.
 pub(crate) fn stopped(
     base: &Base,
+    state: (u64, u64),
     units: &mut dyn Units,
-    (clock, before): (&mut dyn FnMut() -> Option<u64>, bool),
-    release: impl FnOnce(u64) -> bool,
+    clock: &mut dyn FnMut() -> Option<u64>,
+    release: impl FnOnce(u64) -> Freed,
 ) -> Result<i32, String> {
     let ended = window(clock, base.limit_s)
         .ok_or_else(|| "the clock".to_owned())
-        .and_then(|limit| ended(base, units, (&mut *clock, limit)));
-    let freed = window(clock, base.limit_s).is_some_and(release);
-    let exit = ended.and_then(|ended_now| stop_exit(&base.state, base, before || ended_now))?;
+        .and_then(|limit| ended(base, state, units, (&mut *clock, limit)));
+    let (freed, held) = window(clock, base.limit_s).map_or((false, None), release);
+    let exit = ended.and_then(|ended_now| stop_exit(&base.state, base, ended_now))?;
+    if held.is_some_and(|held| held != state) {
+        return Err(
+            "state-directory: the settle step's owner lock holds another directory than stop's"
+                .to_owned(),
+        );
+    }
     Ok(if freed { exit } else { 1 })
 }
 
@@ -2586,6 +2775,7 @@ pub(crate) fn last_open(exercise: &Exercise, workload: &[u8]) -> Result<(u64, Op
     none_above(dir, last)?;
     started(dir, last, base)?;
     let (opening, _) = opening(dir, last, base)?.ok_or_else(|| unopened(dir, last, base))?;
+    exercise.supported_under(opening.composition)?;
     let opening = composed(dir, last, opening, base, (exercise.seed, exercise.keys))?;
     if !super::exercise::entered(dir, last, base)? {
         return Err(format!(
@@ -2735,7 +2925,7 @@ pub(crate) fn filled<C: Call>(
     let read = outside_state(&exercise.base.state, &inputs(exercise)).and_then(|()| {
         reserved(&exercise.base.state, "fill", FILL_RESERVE)?;
         let workload = exercise.snapshot()?;
-        let (pattern, _) = exercise.shaped(&workload)?;
+        let (pattern, _) = exercise.shaped(&workload, None)?;
         let (last, opening) = last_open(exercise, &workload)?;
         clean(&exercise.base.state, last, &opening, &exercise.base)?;
         let peer = peer(exercise)?;
@@ -3036,7 +3226,7 @@ pub(crate) fn checked<C: Call>(
     let taken = outside_state(&base.state, &inputs(exercise)).and_then(|()| {
         reserved(&base.state, "check", CHECK_RESERVE)?;
         let workload = exercise.snapshot()?;
-        let (pattern, _) = exercise.shaped(&workload)?;
+        let (pattern, _) = exercise.shaped(&workload, None)?;
         let (last, opening) = last_open(exercise, &workload)?;
         let start = started(dir, last, base)?;
         let clean = clean(dir, last, &opening, base)?;

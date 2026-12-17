@@ -4,8 +4,8 @@
 
 use crate::net::client::{ClientConfig, SessionState};
 use crate::net::driver::{
-    Action, Bounds, DriverConfig, DriverError, Outcome, Plant, Record, Request, SessionPolicy,
-    Signal, Standing, decide,
+    Action, Bounds, DriverConfig, DriverError, Outcome, Record, Request, SessionPolicy, Signal,
+    Standing, decide,
 };
 use crate::net::frame::Kind;
 use crate::net::link::Faults;
@@ -13,7 +13,9 @@ use crate::net::owner_tests::{client_config, key, payload};
 use crate::net::rules::{Chain, Effect, MANIFEST, Rule, Selector};
 use crate::storage::{CacheVersion, EngineBudget};
 
-use super::{OPEN_US, POLICY, ROUND_US, Scene, config, plant, refusal, scene_built, slot_zero};
+use super::{
+    OPEN_US, POLICY, Plant, ROUND_US, Scene, config, plant, refusal, scene_built, slot_zero,
+};
 
 /// The time of every row of the decision's table.
 const NOW: u64 = 1_000_000;

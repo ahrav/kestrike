@@ -1,0 +1,219 @@
+//! The writer of the driver's samples file, form 2: the header, the three phases `load`, `steady`
+//! and `saturation`, each an opening line, its rows and a closing line, and one last line, the
+//! counts of a run that closed or the failure of a run that stopped. Every stamp is on the sample
+//! clock, which reads 0 as the driver starts.
+//!
+//! The closing line's counts are the rows' own: `hits` counts the rows whose outcome is `hit`,
+//! `compared_bytes` sums their `compared`, and `fills` counts the `fill` rows whose outcome is
+//! `acked`. `read_back` is the count of acknowledged steady fills, each read back once; the bytes a
+//! read-back compares are no part of `compared_bytes`.
+
+use std::collections::BTreeMap;
+use std::io::{self, Write};
+
+pub const FORM: u64 = 2;
+
+/// `ReadBack` names the GETs behind the steady phase in a failed line; it opens no phase.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Phase {
+    Load,
+    Steady,
+    ReadBack,
+    Saturation,
+}
+
+impl Phase {
+    pub fn word(self) -> &'static str {
+        match self {
+            Phase::Load => "load",
+            Phase::Steady => "steady",
+            Phase::ReadBack => "read_back",
+            Phase::Saturation => "saturation",
+        }
+    }
+}
+
+/// Why a run stopped at a GET. `Differs` holds the first offset at which the returned metadata and
+/// body differ from the key's content; the other causes returned no byte.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Cause {
+    Differs(u64),
+    Miss,
+    Refused,
+    Error,
+}
+
+impl Cause {
+    /// The failed line's `why` of the cause, with its `offset` where bytes came back.
+    pub(super) fn words(self) -> (&'static str, Option<u64>) {
+        match self {
+            Cause::Differs(offset) => ("differs", Some(offset)),
+            Cause::Miss => ("miss", None),
+            Cause::Refused => ("refused", None),
+            Cause::Error => ("error", None),
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Op {
+    Get,
+    Fill,
+}
+
+/// A `get` ends as `Hit`, `Miss`, `Refused` or `Error`, and a `fill` as `Acked`, `Refused` or
+/// `Error`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Outcome {
+    Hit,
+    Miss,
+    Acked,
+    Refused,
+    Error,
+}
+
+/// One request or one fill: `intended_us <= attempted_us <= start_us <= end_us`. `bytes` is the
+/// body size of the key's class, and `compared` the count of returned bytes compared with the
+/// key's content for a hit and `None` for every other outcome.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) struct Row {
+    pub(super) intended_us: u64,
+    pub(super) start_us: u64,
+    pub(super) end_us: u64,
+    pub(super) op: Op,
+    pub(super) key: u64,
+    pub(super) bytes: u64,
+    pub(super) outcome: Outcome,
+    pub(super) compared: Option<u64>,
+    pub(super) attempted_us: u64,
+    pub(super) owner: Option<u64>,
+}
+
+fn quoted(text: &str) -> String {
+    let mut out = String::from("\"");
+    for c in text.chars() {
+        match c {
+            '"' => out.push_str("\\\""),
+            '\\' => out.push_str("\\\\"),
+            c if u32::from(c) < 0x20 => out.push_str(&format!("\\u{:04x}", u32::from(c))),
+            c => out.push(c),
+        }
+    }
+    out.push('"');
+    out
+}
+
+fn or_null(value: Option<u64>) -> String {
+    value.map_or("null".to_owned(), |value| value.to_string())
+}
+
+/// The writer counts the rows it writes, so the closing line holds the counts the rows give.
+pub(super) struct Samples<W> {
+    out: W,
+    hits: u64,
+    compared_bytes: u64,
+    fills: u64,
+}
+
+impl<W: Write> Samples<W> {
+    pub(super) fn new(out: W) -> Self {
+        Samples {
+            out,
+            hits: 0,
+            compared_bytes: 0,
+            fills: 0,
+        }
+    }
+
+    pub(super) fn header(
+        &mut self,
+        kind: &str,
+        seed: u64,
+        workload_sha256: &str,
+        run: &str,
+        members: &BTreeMap<String, u64>,
+        zero_unix_us: u64,
+    ) -> io::Result<()> {
+        let members: Vec<String> = members
+            .iter()
+            .map(|(name, number)| format!("{}:{number}", quoted(name)))
+            .collect();
+        writeln!(
+            self.out,
+            "{{\"form\":{FORM},\"kind\":{},\"seed\":{seed},\"workload_sha256\":{},\"run\":{},\"members\":{{{}}},\"zero_unix_us\":{zero_unix_us}}}",
+            quoted(kind),
+            quoted(workload_sha256),
+            quoted(run),
+            members.join(",")
+        )
+    }
+
+    pub(super) fn begin(&mut self, phase: Phase, begin_us: u64) -> io::Result<()> {
+        let phase = phase.word();
+        writeln!(
+            self.out,
+            "{{\"phase\":\"{phase}\",\"begin_us\":{begin_us}}}"
+        )
+    }
+
+    pub(super) fn row(&mut self, row: &Row) -> io::Result<()> {
+        let op = match row.op {
+            Op::Get => "get",
+            Op::Fill => "fill",
+        };
+        let outcome = match row.outcome {
+            Outcome::Hit => "hit",
+            Outcome::Miss => "miss",
+            Outcome::Acked => "acked",
+            Outcome::Refused => "refused",
+            Outcome::Error => "error",
+        };
+        self.hits += u64::from(row.outcome == Outcome::Hit);
+        self.compared_bytes += row.compared.unwrap_or(0);
+        self.fills += u64::from(row.outcome == Outcome::Acked);
+        writeln!(
+            self.out,
+            "[{},{},{},\"{op}\",{},{},\"{outcome}\",{},{},{}]",
+            row.intended_us,
+            row.start_us,
+            row.end_us,
+            row.key,
+            row.bytes,
+            or_null(row.compared),
+            row.attempted_us,
+            or_null(row.owner)
+        )
+    }
+
+    pub(super) fn end(&mut self, phase: Phase, end_us: u64) -> io::Result<()> {
+        let phase = phase.word();
+        writeln!(self.out, "{{\"phase\":\"{phase}\",\"end_us\":{end_us}}}")
+    }
+
+    /// Writes the last line of a run that closed and flushes the file.
+    pub(super) fn closed(&mut self, read_back: u64) -> io::Result<()> {
+        let (hits, compared, fills) = (self.hits, self.compared_bytes, self.fills);
+        writeln!(
+            self.out,
+            "{{\"closed\":{{\"hits\":{hits},\"compared_bytes\":{compared},\"fills\":{fills},\"read_back\":{read_back}}}}}"
+        )?;
+        self.out.flush()
+    }
+
+    /// Hands the lines written so far to the file, for a run that ends with neither last line.
+    pub(super) fn flush(&mut self) -> io::Result<()> {
+        self.out.flush()
+    }
+
+    /// Writes the last line of a run that stopped at a GET and flushes the file.
+    pub(super) fn failed(&mut self, phase: Phase, key: u64, cause: Cause) -> io::Result<()> {
+        let (why, offset) = cause.words();
+        writeln!(
+            self.out,
+            "{{\"failed\":{{\"phase\":\"{}\",\"key\":{key},\"why\":\"{why}\",\"offset\":{}}}}}",
+            phase.word(),
+            or_null(offset)
+        )?;
+        self.out.flush()
+    }
+}

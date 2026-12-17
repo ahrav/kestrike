@@ -1,0 +1,171 @@
+//! The checker of one run of `measure`: it reads the run's record and prints the cell's result line from it.
+//!
+//! `RESULT` holds the six members of the cell's `check`, written in its order. The run measures no recovery, so `first_hit_ms` and `refill_s` are null. `ok` is false under `judged:lines` where the record lacks one of the two printed lines, its `BATCH` line is no single line with an object that states the record's row, seed and concurrency and that row's own count (the record's fills for row `fill`, its hits for row `hit`), that count is no count of a batch the measure sends, from 1 to 16777216, or its `WORK` line holds no digest of eight lowercase hexadecimal digits, and under `judged:open` where row `hit` opened otherwise than warm or row `fill` otherwise than cold. Where no readable record of the run and cycle stands the checker prints no line, says `judged:cut` and exits 1.
+
+use std::io::Write;
+use std::path::Path;
+
+use serde::Deserialize;
+use serde_json::{Value, json};
+
+use super::super::cell::commands::Var;
+use super::super::cell::inputs::Reader;
+use super::super::cell::measure::tagged;
+use super::super::cell::owner::Opened;
+use super::super::cell::said::{entered, said};
+use super::super::cell::state;
+use super::super::cell::tools::{Printed, limits_as_errors};
+use super::given::COUNT_MAX;
+use super::record::{self, Read};
+use super::requests::Row;
+
+pub(super) const USAGE: &str = "\
+batch judged: the result line of one run of the batch measure, from the run's record.
+Run the ignored case by its exact name:
+  <test executable> --ignored --exact storage::device::spdk::hardware_tests::batch::judged::judged --nocapture
+Required variables:
+  KESTRIKE_CELL_RUN          the run's name: 1 to 64 of A-Z a-z 0-9 . _ -
+  KESTRIKE_CELL_CYCLE        the cycle, a whole number
+  KESTRIKE_CELL_STATE        the state directory of the run, an absolute path
+The checker runs as a user that reads the state directory: root, for a directory the batch measure admitted.
+It reads the record that stands at the name. A measure that is admitted removes the earlier record of its run and
+cycle. One that exits 2 ahead of that removal leaves it, and one whose removal fails behind its unlink, at the
+directory's sync, exits 2 with the record gone, so a caller takes a result for a measure only where that measure
+exited 0.
+Exit 0: RESULT was printed, an object of ok, open, reason_code, format_version, first_hit_ms and refill_s. ok is
+false with the reason code judged:lines where the record lacks a printed line, its BATCH line is no single line
+with an object that states, each once, the record's row, seed and concurrency and that row's own count (the
+record's fills for row fill, its hits for row hit), that count is no whole number from 1 to 16777216, or its
+WORK line holds no digest of eight lowercase
+hexadecimal digits, and with judged:open where row hit opened
+otherwise than warm or row fill otherwise than cold; else reason_code is the open's. Exit 1: no readable record
+cell-batch.<run>.<cycle> stands (judged:cut, with the kind of the read's error where the read failed), or standard
+output refused the line. Exit 2: this text.";
+
+/// The word a row's open ahead of its counted work reads.
+fn asked(row: Row) -> Opened {
+    match row {
+        Row::Fill => Opened::Cold,
+        Row::Hit => Opened::Warm,
+    }
+}
+
+/// The members of a `BATCH` line, decoded by their names and their types: the row's word and three unsigned whole numbers, each a JSON integer token with no sign, fraction or exponent. The decoding refuses an object that lacks one of them or repeats one, where a map of JSON values would keep the last, and takes no object in a number's place.
+#[derive(Deserialize)]
+struct Line {
+    row: String,
+    seed: u64,
+    count: u64,
+    concurrency: u64,
+}
+
+/// Whether `line` is the `BATCH` line of a run of `row` with the seed, the count of requests and the concurrency of `stated`, as `measure` prints one: on one line, the tag, a space and a JSON object whose `row` is the row's word and whose `seed`, `count` and `concurrency` are those numbers. A text that holds a carriage return or a line feed is no such line, whatever stands on its lines, and neither is one whose object does not start directly behind the tag's space, one that holds an array in the object's place, or one whose object lacks a member, repeats one or states another value.
+fn batch_of(line: &str, row: Row, stated: (u64, u64, u64)) -> bool {
+    let body = line.strip_prefix("BATCH ");
+    let body = body.filter(|body| body.starts_with('{') && !line.contains(['\r', '\n']));
+    let object = body.and_then(|body| serde_json::from_str::<Line>(body).ok());
+    object.is_some_and(|object| {
+        let numbers = (object.seed, object.count, object.concurrency);
+        object.row == row.word() && numbers == stated
+    })
+}
+
+/// Whether `line` is a `WORK` line as `measure` prints one: the tag, a space and eight lowercase hexadecimal digits. The digits' value is not judged.
+fn work_of(line: &str) -> bool {
+    let digit = |byte: u8| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte);
+    let digest = line.strip_prefix("WORK ");
+    digest.is_some_and(|digest| digest.len() == 8 && digest.bytes().all(digit))
+}
+
+/// The result object of `read`, with the members of the cell's `check` in the order it writes them. The `BATCH` line is held to the record's seed and concurrency and to the count of the record's own row, and a record that holds no number for one of the three reads as one that lacks the line. So does a record whose count of its own row is 0 or above [`COUNT_MAX`], the most requests a batch counts: the measure sends no such batch, so no whole run left that record.
+pub(super) fn result(read: &Read) -> Value {
+    let count = read.count.filter(|count| (1..=COUNT_MAX).contains(count));
+    let numbers = (read.seed.zip(count)).zip(read.concurrency);
+    let stated = read.batch.as_deref().zip(numbers);
+    let batch = stated.is_some_and(|(line, ((seed, count), concurrency))| {
+        batch_of(line, read.row, (seed, count, concurrency))
+    });
+    let lines = batch && read.work.as_deref().is_some_and(work_of);
+    let failed = match (lines, read.open == asked(read.row).word()) {
+        (false, _) => Some("judged:lines"),
+        (true, false) => Some("judged:open"),
+        (true, true) => None,
+    };
+    json!({
+        "ok": failed.is_none(),
+        "open": read.open,
+        "reason_code": failed.unwrap_or(&read.reason_code),
+        "format_version": read.format_version,
+        "first_hit_ms": null,
+        "refill_s": null,
+    })
+}
+
+/// The record `name` of the state directory `dir` as `judged` reads it, or the words of `judged:cut` where no readable record stands there. A read that failed adds the kind of its error to the words.
+pub(super) fn stood(dir: &Path, name: &str) -> Result<Read, String> {
+    let cut = format!("judged:cut: no readable {name} stands");
+    let text = match state::read(dir, name) {
+        Ok(text) => text,
+        Err(error) => return Err(format!("{cut}: {:?}", error.kind())),
+    };
+    text.as_deref().and_then(record::read).ok_or(cut)
+}
+
+thread_local! {
+    /// The words the calling thread's last run of the checker said beside a status other than 0, for a case that holds them: the cut, or the output's refusal.
+    pub(super) static SAID: std::cell::RefCell<Option<String>> = const { std::cell::RefCell::new(None) };
+}
+
+/// Says `words` as the checker's reason for a status other than 0, and keeps them for the calling thread's case.
+fn refused(words: String) {
+    said(format_args!("{words}"));
+    SAID.set(Some(words));
+}
+
+/// `judging` reads the run, the cycle and the state directory from `var`, and prints `RESULT` to `out` from the record `measure` published for them. It returns the command's status.
+pub(super) fn judging(var: Var<'_>, out: &mut impl Write) -> i32 {
+    let reader = Reader(var);
+    let given =
+        (reader.run()).and_then(|run| Ok((run, reader.number("CYCLE")?, reader.path("STATE")?)));
+    let (run, cycle, dir) = match given {
+        Ok(given) => given,
+        Err(reason) => {
+            said(format_args!("judged: {reason}\n{USAGE}"));
+            return 2;
+        }
+    };
+    let read = match stood(&dir, &record::name(&run, cycle)) {
+        Ok(read) => read,
+        Err(cut) => {
+            refused(cut);
+            return 1;
+        }
+    };
+    match tagged(out, "RESULT", &result(&read).to_string()) {
+        Ok(()) => 0,
+        Err(error) => {
+            let kind = error.kind();
+            refused(format!("judged: standard output: {kind:?}"));
+            1
+        }
+    }
+}
+
+/// `command` sets the signal of a file-size limit to ignored and then runs the checker on standard output. A standard output that is a file and reaches its size limit at the checker's line, behind the case's entry, then refuses the line with an error, which `judging` returns as status 1; under the signal's default disposition that write would end the process. The harness writes its own header ahead of the case's entry, under the disposition the executable was started with, so an output that stands at its limit when the executable starts ends the process by the signal ahead of `command`, as it does for the cell's own commands. A disposition that cannot be set returns 2 under the usage text. The change of the process's dispositions stands here, outside `judging`, which the cases of the library's harness call.
+fn command(var: Var<'_>) -> i32 {
+    match limits_as_errors() {
+        Ok(()) => judging(var, &mut Printed),
+        Err(reason) => {
+            said(format_args!("judged: {reason}\n{USAGE}"));
+            2
+        }
+    }
+}
+
+/// The checker of a batch measure's record; it ends the process with the command's status, since libtest's own failure status is 101.
+#[test]
+#[ignore = "needs a cell's run: the state directory of a batch measure and KESTRIKE_CELL_RUN, KESTRIKE_CELL_CYCLE and KESTRIKE_CELL_STATE"]
+fn judged() {
+    entered();
+    std::process::exit(command(&|name| std::env::var_os(name)));
+}

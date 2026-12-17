@@ -3,20 +3,20 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 6 |
+| Revision | 9 |
 | Status | DRAFT |
 | Outcome | The volume's NVMe controller is on `vfio-pci`, the mappings file of `{bind_state_dir}` records it, and no process held the volume's namespace open when the controller left the kernel's `nvme` driver. |
 | Applies to / excludes | A bind of a volume of kind `ebs` by `kestrike-bind --volume`, alone or with an ENI, on any host, a hardware lane's host included. The command of step 3 carries neither `--kind` nor `--serial`, and the tool binds under kind `ebs` where `--kind` is absent (`DeviceRequest::stated` in `bind/kind.rs`). Excludes a bind of kind `nvme` or `hdd`, which takes those options, the ENI's own conditions, which the tool's help text states, and a release. |
-| Entry conditions | The volume is attached to `{bind_host}`, its controller is on the kernel's `nvme` driver, and every service that opens the volume's namespace on that host is stopped and stays stopped until step 3 returns. |
+| Entry conditions | The volume is attached to `{bind_host}`, its controller is on the kernel's `nvme` driver, and every service that opens the volume's namespace on that host is stopped and stays stopped until step 3 returns. For an owner's attach behind the bind, the volume, which this runbook binds under kind `ebs`, is a Multi-Attach io2 volume. The bind does not judge the volume type, and step 1 reads the volume's type and its Multi-Attach setting ahead of the bind: where its read prints anything but `io2` and `True`, or nothing, the procedure stops there. The owner's attach refuses a controller that reports bit 0 of CTRATT (support for a 128-bit host identifier) clear with `ExtendedReportUnsupported`, since that kind's ownership rests on NVMe reservations and its attach requires the extended form of the Reservation Report, which a controller offers where that bit is set. So the attach refuses a gp3 volume and an io2 volume without Multi-Attach, which the requirement takes to report that bit clear. A host prepared for a fault-injection profile whose attachment is `single` (`scripts/fis-profiles.json`) has a volume with Multi-Attach disabled: that volume is no Multi-Attach io2 volume, and step 1 stops there. A host bound by this runbook holds a volume with Multi-Attach enabled, and the target of a `single` profile is a volume without it: select no `single` profile on such a host (`docs/agents/ci.md`, under Hardware and FIS). |
 | Global abort | Step 2 prints a line behind its two headings. Step 2's script exits with another status than 0. A process that opens the namespace starts, or is started, between step 2 and the return of step 3. |
-| Required access | Root on `{bind_host}` with every capability, in the host's PID namespace and user namespace, and with the host's own `/proc` and `/sys`: the mount table of the shell names `/proc` once and as procfs with no `hidepid`, names `/sys` once and as sysfs, and names no mount at or inside a process's directory or the `block`, `class` or `devices` tree of `/sys` (steps 1, 2 and 3). The script of step 2 tests `CAP_SYS_PTRACE` and one of `CAP_SYS_ADMIN` and `CAP_CHECKPOINT_RESTORE`, and any other capability the kernel asks for shows as an error line of a scan; `{wc_manifest}`, `{bind_state_dir}` and each other owner's `{other_state_dir}` (step 3). |
+| Required access | Root on `{bind_host}` with every capability, in the host's PID namespace and user namespace, and with the host's own `/proc` and `/sys`: the mount table of the shell names `/proc` once and as procfs with no `hidepid`, names `/sys` once and as sysfs, and names no mount at or inside a process's directory or the `block`, `class` or `devices` tree of `/sys` (steps 1, 2 and 3). The script of step 2 tests `CAP_SYS_PTRACE` and one of `CAP_SYS_ADMIN` and `CAP_CHECKPOINT_RESTORE`, and any other capability the kernel asks for shows as an error line of a scan; `{wc_manifest}`, `{bind_state_dir}` and each other owner's `{other_state_dir}` (step 3); `{ec2_read_role}`, through the profile `{ec2_read_profile}`, for step 1's read of the volume's type and its Multi-Attach setting, which runs where the operator holds that profile. |
 | Decision authority | `{oncall}` |
 | Highest effect and overlays | IRREVERSIBLE (step 3, where a process holds the namespace open and the tool's check and its count both miss it: what that process loses does not return; and where a process that holds the namespace open stores to it through a mapping while the tool's count sets the block size: the kernel can drop that store with no error, whatever the tool then answers); step 3 is otherwise REVERSIBLE by a release; steps 1 and 2 READ-ONLY |
 | Execution ownership | `{oncall}` executes, and makes step 2's read right before step 3. |
 | Verification | Step 2's last read, made right before the bind, printed no line behind its two headings and exited 0; the tool printed `bound` and exited 0; the controller's `driver` link names `vfio-pci`. |
 | Escalation | `{escalation_owner}` |
 | Entry points | A planned action: a bind of a volume. |
-| Evidence | Step 1's controller and namespace, each read of step 2 with its time, output and exit status, the tool's output and exit status, in `{evidence_store}`. |
+| Evidence | Step 1's read of the volume as run, with its line, step 1's controller and namespace, each read of step 2 with its time, output and exit status, the tool's output and exit status, in `{evidence_store}`. |
 
 ## The precondition
 
@@ -156,6 +156,15 @@ before v6.15. No stable branch was read for a backport of that lock. No run has 
 No bind has been made by this runbook, and nobody other than its author has executed it. What stands behind its
 statements, and what does not:
 
+- The volume type (Entry conditions): that the owner's attach refuses a controller that reports bit 0 of CTRATT
+  clear is the attach's code, which scripted cases of the storage tests hold. The repository records 0 attaches
+  and 0 device captures of a gp3 volume, an io2 volume without Multi-Attach or a Multi-Attach io2 volume: no
+  record shows what a volume of one of those types reports. Step 1's read of the type and the Multi-Attach
+  setting ran 2 times, on 2026-12-16, by the holder of the volumes and outside a run of this runbook, in the
+  form step 1 gives, with aws-cli 2.38.0. 1 run against a Multi-Attach io2 volume printed one line, `io2`, a
+  tab and `True`; 1 run against a gp3 volume printed one line, `gp3`, a tab and `False`. Each printed nothing
+  on standard error and exited 0. The read ran 0 times against an io2 volume without Multi-Attach, 0 times
+  against a volume the provider does not hold or under a profile it denies, and 0 times ahead of a bind.
 - What a miss costs: a reading of the kernel's source, as that section says. 0 runs on a controller.
 - What the count costs a holder: a reading of the kernel's source, as that section says. 0 runs: the count's
   one run as root, below, was on a device attached read-only, which takes no store.
@@ -178,7 +187,7 @@ statements, and what does not:
   controller's move.
 - Step 2's read: its scans ran on one aarch64 host (Linux 6.18.62) as an unprivileged user, against three scratch
   holders of `/dev/zero`, by descriptor, by mapping alone and by registered file alone, and printed all three;
-  step 1 ran against the sysfs of that host's own controller. Those scans dropped their errors. The scans as
+  step 1's block ran against the sysfs of that host's own controller. Those scans dropped their errors. The scans as
   they stand here, under the C locale, with the ring scan's suffix and with their errors printed, ran the same
   way under a German locale: they printed a holder by descriptor and a ring's unlinked registered file, and
   behind them 8,050 error lines, each a refusal the kernel gives an unprivileged user, the `map_files` follow
@@ -210,23 +219,34 @@ statements, and what does not:
   As it stands it ran once for that namespace as that user and exited 2 with `must run as root`. It ran 0 times
   as root and 0 times ahead of a bind.
 
-### Step 1: Name the controller and the namespace
+### Step 1: Read the volume's type and name the controller and the namespace
 
 - **Effect:** READ-ONLY
 - **Precondition:** the entry conditions.
 - **Target proof:** `{volume_id}` is the volume this bind is planned for, and `{bind_host}` the host it is attached
   to.
-- **Action:** as root on `{bind_host}`, run the block under these fields. It finds the controller whose serial
+- **Action:** first, where the operator holds the profile `{ec2_read_profile}`, read the volume's type and its
+  Multi-Attach setting:
+  `aws ec2 describe-volumes --profile {ec2_read_profile} --region {region} --volume-ids {volume_id} --query 'Volumes[0].[VolumeType,MultiAttachEnabled]' --output text`.
+  Then, as root on `{bind_host}`, run the block under these fields. It finds the controller whose serial
   is `{volume_id}` without its hyphen, as the tool does (`Host::resolve` in `bind/identity.rs`), and keeps its
   name, its namespace's name and its PCI address in `ctrl`, `ns` and `bdf` for steps 2 and 3.
-- **Expected invariant:** one controller name, one namespace name, one PCI address and a driver link that ends in
-  `/nvme`.
-- **Timeout:** none; the reads return at once.
-- **Deviation:** a name missing, more than one of a kind, or another driver: stop. The tool refuses such a volume
-  as well.
+- **Expected invariant:** the read prints one line: `io2`, a tab and `True`. The block prints one controller
+  name, one namespace name, one PCI address and a driver link that ends in `/nvme`.
+- **Timeout:** none; the block's reads return at once. No wait stands in for the line of the volume's read:
+  while that line is not printed, the Deviation holds.
+- **Deviation:** the read printed anything but that one line (another type, `False`, an error line, an empty
+  reply) or gave no reply: stop ahead of step 2 and make no bind for an owner's attach. The volume is not
+  shown to be a Multi-Attach io2 volume, and the bind does not refuse it. The volume of a host prepared for a
+  fault-injection profile whose attachment is `single` stops here: its Multi-Attach setting is disabled, and
+  on a host this runbook binds no `single` profile is to be selected (Entry conditions). The block: a name
+  missing, more than one of a kind, or another driver: stop. In those three cases the tool refuses the
+  volume as well.
 - **Retry or reconcile:** repeat freely.
-- **Rollback or roll-forward:** none; the step changes nothing.
-- **Evidence:** the printed line.
+- **Rollback or roll-forward:** none; the step changes nothing. The services stopped for an attempt that is
+  abandoned here are handed back once no bind is in progress and the controller is on `nvme`; for a retry
+  that is pending they stay stopped.
+- **Evidence:** the read's command as run with its line, and the block's printed line.
 
 ```sh
 serial=$(printf %s '{volume_id}' | tr -d -)
@@ -239,7 +259,8 @@ echo "controller: $ctrl namespace: $ns address: $bdf driver: $(readlink /sys/bus
 ### Step 2: Read the processes that hold the namespace
 
 - **Effect:** READ-ONLY
-- **Precondition:** step 1 named one controller and one namespace, in the same shell.
+- **Precondition:** step 1's block named one controller and one namespace, in the same shell, and step 1's
+  read printed `io2`, a tab and `True`.
 - **Target proof:** the first two lines the read prints: the device numbers and the names it looks for are those of
   step 1's namespace, its partitions and the two character devices.
 - **Action:** as root, in the host's PID namespace, in a checkout of the revision `kestrike-bind` was built
@@ -387,12 +408,49 @@ What the read does not see:
   `{escalation_owner}` with the output. `kestrike-bind: identity: unverifiable what=processes`:
   the check could
   not finish its reading of the processes, as on a host that keeps starting tasks, and the controller is still
-  on `nvme`; run step 2 and this step again once the starts have stopped. Any other refusal, or a failed driver
+  on `nvme`; run step 2 and this step again once the starts have stopped.
+  `kestrike-bind: RecordChanged { state_dir: "<directory>" }`: a lookup of the mappings record of the other
+  owner whose `--other-state-dir` is that directory found an entry and the tool's read of that record answered
+  `NotFound`, as happens while that owner's bind or release runs, and the tool refused before any device write;
+  run step 2
+  and this step again, with the same `--other-state-dir` arguments, once the other owner's operation has
+  ended, as that owner's operator confirms when its `kestrike-bind` command returns. Where no bind or release
+  of that owner was running, where its end is not confirmed within `{bind_wait}`, or where the refusal stays,
+  escalate to `{escalation_owner}` with the output. Any other refusal, or a failed driver
   step, which prints the device's state: escalate to `{escalation_owner}` with the output.
+  Behind a bind that printed `bound`, an owner's attach that refuses with `ExtendedReportUnsupported`: the
+  attach found bit 0 of CTRATT clear on the controller. The refusal is the attach's, and the bind stands:
+  the controller stays on `vfio-pci` until the release of this step's Rollback, with the same
+  `--other-state-dir` arguments as the bind, returns it to `nvme`. Where the owner also printed
+  `kestrike: the refused attach kept the controller attached; custody stays held until the host is contained`,
+  the attach's own detach failed: that process does not end by itself and keeps the controller. Leave the
+  process and the bind as they are, run no release, and escalate to `{escalation_owner}` at once, whatever
+  step 1's read had printed, with that read as recorded and the owner's lines. Where the owner printed no
+  such notice, the controller is not shown detached: the attach returns the same refusal where its own
+  detach failed, and only an owner that attaches through the wrapper that holds custody (`attach_or_hold`)
+  prints the notice, once, with a failed write dropped. Run that release only where the owner's operator
+  confirms both: that the refused attach returned through a path that detached the controller, as that
+  wrapper's return of the refusal to its caller shows, and that the owner's process then ended normally, by
+  its own exit: while that process runs, the release refuses and restores nothing. Where the owner's process
+  ended by a panic or was killed, where the owner recorded a stop as unproven, where the owner attaches
+  outside that wrapper, as a case of the hardware lane does, where the detach is not known, or where the two
+  are not confirmed within `{bind_wait}`: run no release, start no new bind, leave the bind and a process
+  that still runs as they are, and escalate to `{escalation_owner}` with the owner's full output and step 1's
+  read as recorded, whatever that read had printed; the services stay stopped. Where the release prints
+  anything but `released` or exits with another status than 0, leave the bind as it is, start no new bind
+  and escalate to `{escalation_owner}` with the output, whatever step 1's read had printed; a release that
+  prints `RecordChanged` follows the Rollback. Behind a release that printed `released` and exited 0: where
+  step 1's read had printed `io2` and `True`, escalate to `{escalation_owner}` with that read as recorded and
+  the attach's refusal. Where it had not, the bind was made past step 1's stop: the release ends the
+  procedure, and a new bind starts at step 1.
 - **Retry or reconcile:** each run of this step follows a fresh read of step 2.
 - **Rollback or roll-forward:** `kestrike-bind --release --state-dir {bind_state_dir}`, with
   `--other-state-dir {other_state_dir}` for each other owner as in the bind, returns the controller to `nvme`. A
   release reads the other owners' records by the same check (`Binder::release` in `bind/binder.rs`). It returns
   nothing that a process lost to a miss. Nor does it return a store that the count's set of the block size
-  dropped.
+  dropped. A release that prints `kestrike-bind: RecordChanged { state_dir: "<directory>" }` refused before
+  any restore, for the cause the Deviation states: run it again with the same `--other-state-dir` arguments
+  once the other owner's operation has ended, as that owner's operator confirms when its `kestrike-bind`
+  command returns. Where no bind or release of that owner was running, where its end is not confirmed within
+  `{bind_wait}`, or where the refusal stays, escalate to `{escalation_owner}` with the output.
 - **Evidence:** the tool's output and exit status, and the `driver` link read after it.

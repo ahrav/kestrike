@@ -20,7 +20,7 @@ use crate::net::client::ClientConfig;
 
 use super::DriverError;
 #[cfg(test)]
-use super::operation::{Plant, planted};
+use crate::net::driver_tests::{Plant, planted};
 
 /// The two values of the session policy.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
