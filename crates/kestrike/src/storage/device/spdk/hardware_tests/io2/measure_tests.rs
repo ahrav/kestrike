@@ -1767,7 +1767,7 @@ fn a_state_directory_replaced_inside_the_admission_is_refused_with_the_locked_on
 fn an_unsynced_admission_with_no_identity_record_of_the_run_ends_with_exit_1_and_retires_nothing() {
     use super::super::cell::binding::held_state;
     use super::super::cell::record::{IDENTITY, RECORD, SAMPLES, identity as stated};
-    use super::measure::{Claim, publishing_as, unwound};
+    use super::measure::{publishing_as, unwound};
     let state = Dir::new();
     let inputs = inputs(state.path(), false);
     let (base, user) = (inputs.base(), owner(state.path()));
@@ -1798,7 +1798,7 @@ fn an_unsynced_admission_with_no_identity_record_of_the_run_ends_with_exit_1_and
     let reason = format!("cell-identity.tmp is no regular file; {IDENTITY_ELSEWHERE}");
     assert_eq!(left, Unsynced::Elsewhere(reason.clone()));
 
-    let claim = Claim::under(&lock);
+    let claim = left.claim(&lock);
     let standing = standing_of(device.step);
     let (retired, earlier) = retired_earlier(&held_state(&lock), &device.boot, left, standing);
     let cut = format!("identity-unsynced: {reason}");
@@ -1844,6 +1844,145 @@ fn an_unsynced_admission_with_no_identity_record_of_the_run_ends_with_exit_1_and
     assert_eq!(exit, 1);
     assert_eq!((&record["exit"], &record["cut"]), (&json!(1), &json!(cut)));
     assert_eq!(kept(), before, "every entry as it stood");
+}
+
+/// A failed identity read under the admission lock fixes the `identity-unsynced` cut even if later reads match the run's identity. The driver retains the reused binding and preserves the earlier run's `RECORD`, `SAMPLES`, and `CAPTURE_SAMPLES`.
+#[test]
+fn a_failed_identity_read_at_the_admission_keeps_the_run_from_publishing_and_releasing_to_its_end()
+{
+    use super::super::cell::binding::held_state;
+    use super::super::cell::record::{IDENTITY, RECORD, SAMPLES, identity as stated};
+    use super::measure::{Claim, admitted_held_by, publishing_as, unwound};
+    use std::os::unix::fs::MetadataExt;
+    let state = Dir::new();
+    let inputs = inputs(state.path(), false);
+    let (base, user) = (inputs.base(), owner(state.path()));
+    let (binding, _) = Record::sample().standing(Check::Current).unwrap();
+    let reused = Device {
+        step: Binding::Reuse,
+        bound: Some(binding),
+        ..probed(&inputs)
+    };
+    let line = stated(&base, &reused.serial, &reused.namespace);
+    let named = state.path().join(IDENTITY);
+    std::fs::write(&named, &line).unwrap();
+    for name in [RECORD, SAMPLES, CAPTURE_SAMPLES] {
+        std::fs::write(state.path().join(name), "an earlier run's\n").unwrap();
+    }
+    std::fs::create_dir(state.path().join("cell-identity.tmp")).unwrap();
+    let before = entries(state.path());
+    let kept = || {
+        let mut kept = entries(state.path());
+        kept.retain(|(name, ..)| name != Path::new("bind.lock"));
+        kept
+    };
+    let inode = || std::fs::symlink_metadata(&named).unwrap().ino();
+    let stood = inode();
+
+    let guard = AdmittedDir::at(state.path()).expect("the run's guard");
+    let reads = Cell::new(0u32);
+    let failed = |_: &OwnerLock, _: &str| {
+        reads.set(reads.get() + 1);
+        Err(IDENTITY_ELSEWHERE.to_owned())
+    };
+    let Admission { device, lock, left } = match admitted_held_by(
+        &base,
+        user,
+        |_| Ok(reused),
+        failed,
+    ) {
+        Ok(admission) => admission,
+        Err(refusal) => {
+            assert_eq!(
+                refusal, IDENTITY_ELSEWHERE,
+                "a cell that reads no claim mark leaves nothing unsynced, and the case ends here"
+            );
+            return;
+        }
+    };
+    let reason = format!("cell-identity.tmp is no regular file; {IDENTITY_ELSEWHERE}");
+    assert_eq!(left, Unsynced::Elsewhere(reason.clone()));
+    assert_eq!(reads.get(), 1, "one read of the record at the admission");
+    assert_eq!(identified(&lock, &line), Ok(()), "premise: a later read");
+    assert_eq!(inode(), stood, "premise: the entry that stood");
+
+    let pinned = Claim::under(&lock);
+    let claim = left.claim(&lock);
+    let standing = standing_of(device.step);
+    assert_eq!(standing, Standing::Unrestored, "premise: the step's own");
+    let (retired, earlier) = retired_earlier(&held_state(&lock), &device.boot, left, standing);
+    let (why, standing) = earlier.expect_err("the run is refused");
+    let cut = format!("identity-unsynced: {reason}");
+    assert!(!retired, "no sweep ran");
+    assert_eq!(kept(), before, "the retirement removes nothing");
+    drop(lock);
+    let binder = Releasing {
+        state: state.path().to_owned(),
+        asked: Cell::new(0),
+    };
+    let held = (&binder as &dyn Steps, guard.identity());
+    let released = unwound(&device, standing.clone(), held, u64::MAX);
+    let asked = binder.asked.get();
+
+    let custody = resealed_free(state.path(), &guard, retired);
+    assert!(custody.is_some(), "premise: the lock is taken again");
+    assert!(
+        publishing_as(custody.as_ref(), retired, &line, pinned.as_ref()).is_some(),
+        "premise: the final reads pass for the claim pinned at the admission"
+    );
+    let publishing = publishing_as(custody.as_ref(), retired, &line, claim.as_ref());
+    let locked = publishing.is_some();
+    let tools = Tools::pinned(Path::new("/bin/sh")).map_err(|_| "unpinned".to_owned());
+    let end = End {
+        inputs: &inputs,
+        kind: "made",
+        tools: &tools,
+        sealing: custody.as_ref(),
+        samples: None,
+        limit_us: clock_us().unwrap() + 600_000_000,
+        rate: 3,
+        restart_span_s: 120,
+        saturation: None,
+        spans: &[],
+        seal: &Pinned::of,
+    };
+    let ended = end.judged(Err(why.clone()), None, released.clone(), provenance());
+    let sealed_in = sealing_inputs(&inputs, custody.as_ref());
+    let mut out = Vec::new();
+    let exit = finished_sealed(&sealed_in, ended, locked, &mut out, || ());
+    drop(custody);
+    let printed = String::from_utf8(out).unwrap();
+    let record = printed.strip_prefix("\nRECORD ").expect("the record alone");
+    let record: Value = serde_json::from_str(record).unwrap();
+    assert_eq!(exit, 1);
+    assert_eq!((&record["exit"], &record["cut"]), (&json!(1), &json!(cut)));
+    for name in [RECORD, SAMPLES, CAPTURE_SAMPLES] {
+        let bytes = std::fs::read(state.path().join(name)).unwrap();
+        assert_eq!(bytes, b"an earlier run's\n", "{name} keeps its bytes");
+    }
+    assert_eq!(asked, 0, "no release is asked");
+    assert_eq!(kept(), before, "every entry as it stood");
+    assert!(claim.is_none() && !locked, "no claim and no lock");
+    assert_eq!((why, standing), (cut, Standing::Published));
+    let stands = "a mappings file of this boot stands".to_owned();
+    assert_eq!(released, Err(stands), "the mapping stays");
+
+    let handed = unwound(&device, Standing::Unrestored, held, u64::MAX);
+    let release = "the binder's release was asked".to_owned();
+    assert_eq!((handed, binder.asked.get()), (Err(release), 1), "premise");
+
+    let source = include_str!("measure.rs");
+    let driver = source.split("\nfn measured(").nth(1).expect("the driver");
+    let driver = driver.split("\n}\n").next().unwrap();
+    for text in [
+        "let claim = left.claim(&lock);",
+        "= retired_earlier(&held, &device.boot, left, standing_of(device.step));",
+        "Err((why, standing)) => unbound(why, standing),",
+        "released: unwound(&device, standing, (&binder, admitted.identity()), limit_us),",
+    ] {
+        assert_eq!(driver.matches(text).count(), 1, "{text}");
+    }
+    assert_eq!(driver.matches("Claim::under(").count(), 0);
 }
 
 /// The driver reaches the cell's admission through the guard and the two holds alone, by its source: the cell's admission is called in `admitted_held`, `admitted_held` under the guard in `AdmittedDir::admitting`, `admitting` in `entered`, and the driver enters by `entered`. No device-free case can run the driver, so its text is held.
@@ -2303,7 +2442,7 @@ fn the_driver_publishes_and_seals_under_the_lock_of_publishing_alone() {
     let driver = source.split("\nfn measured(").nth(1).expect("the driver");
     let driver = driver.split("\n}\n").next().unwrap();
     let once = [
-        "let claim = Claim::under(&lock);",
+        "let claim = left.claim(&lock);",
         "let publishing = publishing_as(sealing.as_ref(), retired, &line, claim.as_ref());",
         "let copy = match (&ran, publishing) {\n        (Ok(ran), Some(lock)) => {\n            published_sealed(Some(lock), SAMPLES, ran.samples.text(), &Pinned::of)\n        }\n        _ => None,\n    };",
         "shed_capture(publishing, captured, &Pinned::of)",
