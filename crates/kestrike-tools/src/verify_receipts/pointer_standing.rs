@@ -307,7 +307,7 @@ fn thawed(
             )),
             None => {
                 let named = |(file, how): (String, &str)| {
-                    format!("{}, under the base's frozen_paths, {how}", shown(&file))
+                    format!("{file}, under the base's frozen_paths, {how}")
                 };
                 base.side.changed(&entries)?.map(named)
             }

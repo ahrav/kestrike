@@ -13,6 +13,7 @@ use std::path::Path;
 
 use super::contract::{LISTED_TWICE, bound_blob, git_ended, git_read, held_json};
 use super::fault::Fault;
+use super::pointer::{SHOWN, shown};
 use super::shared::{Crash, READ_LIMIT, bounded_read};
 use crate::environ::{Environ, remove, set};
 use crate::git::{REPOSITORY_VARIABLES, without_pathspec_modes};
@@ -39,6 +40,21 @@ pub(super) fn below(path: &str) -> bool {
 /// argument each name it in one spelling: it holds no white space.
 pub(super) fn plain(path: &str) -> bool {
     below(path) && !path.contains(char::is_whitespace)
+}
+
+/// `spelled` is a name of one of Git's listings as a refusal shows it: [`shown`] for a name that
+/// is UTF-8, and for any other the same quoted and cut form with each byte that is no printable
+/// ASCII character as `\x` and its two digits. Either form holds no control character, and the
+/// second is no lossy spelling of the name.
+fn spelled(name: &[u8]) -> String {
+    if let Ok(name) = str::from_utf8(name) {
+        return shown(name);
+    }
+    let cut = &name[..name.len().min(SHOWN)];
+    match name.len() - cut.len() {
+        0 => format!("\"{}\"", cut.escape_ascii()),
+        more => format!("\"{}\" and {more} more bytes", cut.escape_ascii()),
+    }
 }
 
 /// `confined` is `environ` with Git's search for a repository ended at `top`, so a checkout that
@@ -223,7 +239,8 @@ impl Side<'_> {
     }
 
     /// `changed` names the first file that the working tree does not hold as this side's commit
-    /// holds it, among the files at or under one of `entries`, the frozen paths as they are
+    /// holds it, by its name as a refusal shows it ([`spelled`]), among the files at or under
+    /// one of `entries`, the frozen paths as they are
     /// written, with how: a tracked file whose content or mode differs or that one of the two
     /// lacks, by Git's comparison of the commit with the working tree; a file of the working
     /// tree that Git does not track, an ignored one among them; a submodule's entry, whose files
@@ -238,10 +255,12 @@ impl Side<'_> {
     /// a link or as no regular file, or holds with other bytes or another execute bit is named
     /// whatever Git's comparison makes of it and whatever the repository is set to read of a
     /// mode. An entry the commit lists as a link is held to its target: the blob's bytes, read
-    /// once, against the target of the link that stands at the name. A submodule's entry, which
-    /// is refused under a frozen path, stays with Git's
-    /// comparison, and so does a file whose name the rule reads as no path, one that is no
-    /// UTF-8 or is not [`below`]. The working tree's own side names none. An entry that is no
+    /// once, against the target of the link that stands at the name. A file or a link that the
+    /// commit lists there under a name the rule reads as no path, one that is no UTF-8 or is
+    /// not [`below`], is named as one the rule cannot compare: the rule opens no file by
+    /// another spelling of such a name and leaves none to Git's comparison, which the index
+    /// can blind. A submodule's entry, which is refused under a frozen path, stays with Git's
+    /// comparison. The working tree's own side names none. An entry that is no
     /// file and no directory, which Git lists nowhere, is none it names.
     ///
     /// # Errors
@@ -287,7 +306,7 @@ impl Side<'_> {
             let entries = printed.split(|&byte| byte == 0);
             let mut named = entries.filter_map(judged).filter(|(name, _)| covered(name));
             let found = named.find(|(name, _)| !name.is_empty());
-            found.map(|(name, how)| (String::from_utf8_lossy(name).into_owned(), how))
+            found.map(|(name, how)| (spelled(name), how))
         };
         let differing = asked(&[&COMPARING[..], &[commit]].concat())?;
         if let Some(found) = first(&differing, &|file| Some((file, "differs from the base"))) {
@@ -339,13 +358,17 @@ impl Side<'_> {
             ..*self
         };
         for (record, entry) in records.zip(&tree_entries(&printed)) {
-            let Ok(name) = str::from_utf8(&entry.path) else {
-                continue;
-            };
+            // The coverage is read of the entry's bytes as the tree lists them, ahead of any
+            // reading of the name as a path.
             let link = record.starts_with(b"120000");
-            if !(entry.regular || link) || !below(name) || !covered(&entry.path) {
+            if !(entry.regular || link) || !covered(&entry.path) {
                 continue;
             }
+            let path = str::from_utf8(&entry.path).ok();
+            let Some(name) = path.filter(|name| below(name)) else {
+                let how = "stands under a name the rule reads as no path, so the rule cannot hold it to the base's entry";
+                return Ok(Some((spelled(&entry.path), how)));
+            };
             if link {
                 // The base's blob of a link is its target's text, read once and against the
                 // target of the link the working tree holds at the name.
@@ -356,7 +379,7 @@ impl Side<'_> {
                 let held = std::fs::read_link(self.top.join(name)).ok();
                 if !held.is_some_and(|target| target.as_os_str().as_bytes() == stored) {
                     let how = "is not the link the base holds: the working tree lacks it, holds no link there, or holds a link to another target";
-                    return Ok(Some((name.to_owned(), how)));
+                    return Ok(Some((shown(name), how)));
                 }
                 continue;
             }
@@ -365,7 +388,7 @@ impl Side<'_> {
             let held = tree.working(name)?;
             if !held.is_some_and(|(bytes, runs)| bytes == stored && runs == ran) {
                 let how = "is not held with the bytes and the execute bit of the base's entry: the working tree lacks it, holds no regular file there, or holds other bytes or another execute bit";
-                return Ok(Some((name.to_owned(), how)));
+                return Ok(Some((shown(name), how)));
             }
         }
         Ok(None)

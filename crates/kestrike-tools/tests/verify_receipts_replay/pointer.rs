@@ -2427,10 +2427,22 @@ fn the_frozen_comparison_reads_no_index_that_the_environment_names() {
 /// `left`, which leaves its change in the working tree; `after` runs behind the tool and ahead
 /// of the scratch directory's removal.
 fn based(staged: &[&str], left: impl FnOnce(&Path), after: impl FnOnce(&Path)) -> (u8, String) {
+    based_on(|_| (), staged, left, after)
+}
+
+/// `based_on` is [`based`] behind `first`, which runs over the fixture ahead of the repository's
+/// making, so the base's commit holds each file it leaves in the checkout.
+fn based_on(
+    first: impl FnOnce(&Path),
+    staged: &[&str],
+    left: impl FnOnce(&Path),
+    after: impl FnOnce(&Path),
+) -> (u8, String) {
     let (scratch, _removed) = CommandLine.scratch();
     let top = scratch.join("checkout");
     fs::create_dir(&top).expect("the checkout's directory is made");
     fixture(&top);
+    first(&top);
     let run = |words: &[&str]| {
         git(&top, words).expect("git runs in the checkout");
     };
@@ -2604,4 +2616,87 @@ fn a_link_under_a_frozen_path_is_held_to_the_target_the_base_s_blob_holds() {
     let (code, stdout) = based(&staged, |top| behind(top, "the statemenT\n"), |_| ());
     let named = stdout.contains("is not the link the base holds");
     assert!(code == 1 && named, "exit {code}, report {stdout}");
+}
+
+/// A file or a link that the base lists under a frozen path by a name the rule reads as no path
+/// is refused beside a credited row, by its name in an escaped form: the rule opens no file by
+/// another spelling of such a name, and it leaves none to Git's comparison, which rests on the
+/// index's record of a file. The cases: a name with a tab, rewritten with other bytes of the
+/// same count behind the index's record of its size and times, where Git's comparison names
+/// nothing; a name with a byte that is no UTF-8, held as the base holds it; a link under a name
+/// with a tab; and the two files' names outside the frozen path, which change nothing. A file
+/// that Git does not track under a name that is no UTF-8 is shown in the same form.
+#[test]
+fn a_frozen_entry_under_a_name_the_rule_reads_as_no_path_is_refused_by_its_escaped_name() {
+    use std::ffi::OsStr;
+    use std::os::unix::ffi::OsStrExt;
+    const TABBED: &str = "verification/e/statements/a\tb.md";
+    const NO_TEXT: &[u8] = b"verification/e/statements/a\xffb.md";
+    fn held(top: &Path, name: &[u8], text: &str) {
+        let written = fs::write(top.join(OsStr::from_bytes(name)), text);
+        written.expect("the file is written");
+    }
+    fn unseen(top: &Path) {
+        let named = git(top, &["diff", "--name-only", "HEAD"]).expect("git compares");
+        assert!(named.is_empty(), "Git's comparison names no file");
+    }
+    fn behind(top: &Path) {
+        let aged = || {
+            let file = fs::File::options().write(true).open(top.join(TABBED));
+            let old = std::time::UNIX_EPOCH + std::time::Duration::from_secs(1_000_000_000);
+            let set = file.and_then(|file| file.set_modified(old));
+            set.expect("the frozen file takes its old time");
+        };
+        for words in [
+            &["config", "core.trustctime", "false"][..],
+            &["config", "core.checkStat", "minimal"],
+        ] {
+            git(top, words).expect("git takes the setting");
+        }
+        aged();
+        git(top, &["update-index", "--refresh"]).expect("the index takes the file's old time");
+        held(top, TABBED.as_bytes(), "the statemenT\n");
+        aged();
+        unseen(top);
+    }
+    let refused = |name: &str, stdout: &str| {
+        let how = "under the base's frozen_paths, stands under a name the rule reads as no path";
+        stdout.contains(&format!(r#"\"{name}\", {how}"#))
+    };
+    // Each case is run, and the departures are stated together, so one case that departs hides
+    // no other.
+    let mut departed: Vec<String> = Vec::new();
+    let mut held_to = |case: &str, holds: bool, (code, stdout): (u8, String)| {
+        if !holds {
+            departed.push(format!("{case}: exit {code}, report {stdout}"));
+        }
+    };
+    let tabbed = |top: &Path| held(top, TABBED.as_bytes(), "the statement\n");
+    let ended = based_on(tabbed, &[], behind, |_| ());
+    let named = refused(r"verification/e/statements/a\\tb.md", &ended.1);
+    held_to("a name with a tab", ended.0 == 1 && named, ended);
+    let no_text = |top: &Path| held(top, NO_TEXT, "the statement\n");
+    let ended = based_on(no_text, &[], unseen, |_| ());
+    let named = refused(r"verification/e/statements/a\\xffb.md", &ended.1);
+    held_to("a name that is no UTF-8", ended.0 == 1 && named, ended);
+    let linked = |top: &Path| {
+        let link = top.join("verification/e/statements/l\tk");
+        std::os::unix::fs::symlink("one.md", link).expect("the link is made");
+    };
+    let ended = based_on(linked, &[], unseen, |_| ());
+    let named = refused(r"verification/e/statements/l\\tk", &ended.1);
+    held_to("a link's name with a tab", ended.0 == 1 && named, ended);
+    let outside = |top: &Path| {
+        held(top, b"verification/e/a\tb.md", "the statement\n");
+        held(top, b"verification/e/a\xffb.md", "the statement\n");
+    };
+    let ended = based_on(outside, &[], unseen, |_| ());
+    held_to("the two names outside the frozen path", ended.0 == 0, ended);
+    let untracked = |top: &Path| held(top, b"verification/e/statements/new\xff.md", "new\n");
+    let ended = based(&[], untracked, |_| ());
+    let named = ended.1.contains(
+        r#"\"verification/e/statements/new\\xff.md\", under the base's frozen_paths, is a file Git does not track"#,
+    );
+    held_to("a file Git does not track", ended.0 == 1 && named, ended);
+    assert!(departed.is_empty(), "{}", departed.join("\n"));
 }

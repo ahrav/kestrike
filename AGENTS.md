@@ -106,7 +106,9 @@ block device.
   base's `frozen_paths` is not held as the base holds it (a tracked file that
   differs by Git's comparison, or by its bytes or its execute bit against
   the base's entry, whatever a filter or a conversion of line endings makes
-  of them, a link to another target than the base's, a file Git
+  of them, a link to another target than the base's, a file or a link
+  the base lists under a name the rule reads as no path (no UTF-8, a control
+  character, a `.git` part, more than 4,096 bytes), a file Git
   does not track, a submodule's entry, a file the index
   marks as unchanged, skipped or unmerged), where the head's list lacks an
   entry of the base's as it is written, or where the base's `project.yaml`
