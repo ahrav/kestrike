@@ -209,7 +209,6 @@ pub(super) fn cases_with(
         cases.push(Case::try_from(pass)?);
         let mut reached = reached.fields().clone();
         reached.settings = settings;
-        reached.trace = Some(Integer::from(len + 1));
         cases.push(Case::try_from(reached)?);
     }
     for m in mutants {

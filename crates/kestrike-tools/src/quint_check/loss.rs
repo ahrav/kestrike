@@ -1373,6 +1373,7 @@ fn generate(
             name: format!("loss-guard-{name}-reached"),
             invariant: Some("unreached".into()),
             expected: Expected::Violation,
+            trace: Some((len + 1).into()),
             extra: format!("  val unreached = not(turn == {len} and ({outcome}))\n"),
             ..guarded
         })?);
