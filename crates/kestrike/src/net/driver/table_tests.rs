@@ -629,10 +629,10 @@ fn a_call_with_several_causes_is_refused_for_the_first_in_order() {
     );
 }
 
-/// Entries are reused in the order they were freed: a freed entry goes last among the free ones, whether a cancel, an unlend or a refused put freed it, so the entries serve in turn. The loan a refused `submit` took goes back first, for a put, for a deadline at the call and for a reversed interval, so the next tickets name the entries they would have named with no refused call.
+/// Entries are reused in the order they were freed: a freed entry goes last among the free ones, whether a cancel, an unlend or a refused put freed it, so the entries serve in turn. The loan a refused `submit` took goes back first, for a put, for a deadline at the call and for a reversed interval, so the next tickets name the entries they would have named with no refused call. The table holds four entries, so the three refused calls are no whole turn of the free ones.
 #[test]
 fn a_freed_entry_serves_last_and_a_refused_submit_keeps_the_order() {
-    let mut table = Table::new(3, LIMITS);
+    let mut table = Table::new(4, LIMITS);
     let first = get(&mut table, 1, 10, 100).unwrap();
     assert!(table.cancel(first));
     let second = get(&mut table, 2, 11, 100).unwrap();
@@ -666,11 +666,11 @@ fn a_freed_entry_serves_last_and_a_refused_submit_keeps_the_order() {
         table.submit(KEY, reversed, 1, 100, 17),
         Err(Refusal::Invalid)
     );
-    let served = [4, 5, 6].map(|marker| get(&mut table, marker, 18, 100).unwrap());
+    let served = [4, 5, 6, 7].map(|marker| get(&mut table, marker, 18, 100).unwrap());
     assert_eq!(
         served.map(|ticket| (ticket.entry, ticket.generation)),
-        [(1, 2), (2, 1), (0, 2)],
-        "the unlend freed entry 2 behind entries 0 and 1, the refused put freed entry 0 last, and no refused submit moved one"
+        [(0, 2), (1, 2), (2, 1), (3, 1)],
+        "the cancels, the unlend and the refused put each freed an entry last, and no refused submit moved one"
     );
 }
 
@@ -1233,7 +1233,8 @@ fn a_start_returned_as_another_request_s_is_refused() {
         "each comes back whole"
     );
 
-    let changes: [(&str, fn(&mut Submit)); 5] = [
+    type Change = (&'static str, fn(&mut Submit));
+    let changes: [Change; 5] = [
         ("key", |submit| submit.key = [9; 32]),
         ("request", |submit| submit.request = put(1, 1, 1)),
         ("intended_us", |submit| submit.intended_us += 1),
