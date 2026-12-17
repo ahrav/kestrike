@@ -3,13 +3,17 @@
 //!
 //! [`STREAMS`] is the table of the streams, and [`SELECTIONS`] holds the two selections of the build
 //! step and of the listings. Between them the selections select every package of the workspace once, and
-//! each call of a stream selects within one of them, so a stream's Cargo finds its test programs built.
+//! each call of a stream selects within one of them, so a call that runs test programs finds them built.
 //! [`Words`] cuts the caller's words and routes them: a word that selects a package goes to the calls that
 //! hold `--workspace`, where Cargo narrows nothing by it, and to no other, where it would add a package
-//! to a row's selection.
+//! to a row's selection. [`runner`] writes the word under which Cargo starts a test program through the
+//! runner's entry of this tool.
 
 use std::ffi::{OsStr, OsString};
 use std::process::Command;
+
+use super::NAME;
+use super::runner::ENTRY;
 
 /// The program of every call.
 pub(super) const CARGO: &str = "cargo";
@@ -19,6 +23,13 @@ const TOOLS: &str = "kestrike-tools";
 
 /// The two selections of the build step and of each listing, in the order of their calls.
 const SELECTIONS: [&[&str]; 2] = [&["-p", TOOLS], &["--workspace", "--exclude", TOOLS]];
+
+/// The members whose library sets `doctest = false`, by package. `cargo test --doc` runs a library's doc
+/// tests whatever that field says, so the last stream's `--doc` call excludes each of them by name and
+/// then runs the doc tests that `cargo test` runs with no target word. A member that sets the field and
+/// stands in no `--exclude` of that call gets a summary under a target that no listing holds, and the
+/// judge refuses the run.
+const NO_DOC_TESTS: [&str; 2] = ["no-python", "unit-test-attribute"];
 
 /// The streams in the table's order: each row's name, which names its files in the work directory, and
 /// the words of its `cargo test` calls, which run one after the other. A package that no row names
@@ -33,14 +44,23 @@ pub(super) const STREAMS: [(&str, &[&[&str]]); 3] = [
         "others",
         &[
             &["--workspace", "--exclude", TOOLS, "--tests"],
-            &["--workspace", "--exclude", TOOLS, "--doc"],
+            &[
+                "--workspace",
+                "--exclude",
+                TOOLS,
+                "--exclude",
+                NO_DOC_TESTS[0],
+                "--exclude",
+                NO_DOC_TESTS[1],
+                "--doc",
+            ],
         ],
     ),
 ];
 
 /// Whether `word` selects a package in one of Cargo's five spellings, and whether the package's name is
-/// the next word: `-p` and `--package` take it from the next word, and `-pNAME`, `-p=NAME` and
-/// `--package=NAME` hold it.
+/// the next word: `-p` and `--package` take it from the next word, where that word starts with no `-`,
+/// and `-pNAME`, `-p=NAME` and `--package=NAME` hold it.
 fn package(word: &OsStr) -> Option<bool> {
     let bytes = word.as_encoded_bytes();
     if bytes == b"-p" || bytes == b"--package" {
@@ -69,14 +89,13 @@ fn quoted(text: &str) -> String {
     quoted
 }
 
-/// The Cargo configuration under which Cargo starts each test program of a call through `sh`, which
-/// appends the program's standard error to the file `errors` and replaces itself with the program. The
-/// key `cfg(all())` holds for every target.
-fn runner(errors: &str) -> String {
-    format!(
-        r#"target."cfg(all())".runner=["sh","-c","exec \"$@\" 2>>\"$0\"",{}]"#,
-        quoted(errors)
-    )
+/// The Cargo configuration under which Cargo starts each test program of a call through the runner's
+/// entry of this tool: the tools binary `binary` with the top level `top`, the tool's name, the entry's
+/// word and `errors`, the file the entry makes the program's standard error. Each of the five words
+/// stands as a TOML basic string. The key `cfg(all())` holds for every target.
+pub(super) fn runner(binary: &str, top: &str, errors: &str) -> String {
+    let words = [binary, top, NAME, ENTRY, errors].map(quoted);
+    format!(r#"target."cfg(all())".runner=[{}]"#, words.join(","))
 }
 
 /// The caller's words, cut at the first `--`.
@@ -101,7 +120,10 @@ impl<'a> Words<'a> {
         while let Some(word) = words.next() {
             match package(word) {
                 Some(true) => {
-                    words.next();
+                    let named = |next: &OsString| !next.as_encoded_bytes().starts_with(b"-");
+                    if words.as_slice().first().is_some_and(named) {
+                        words.next();
+                    }
                 }
                 Some(false) => {}
                 None => unpackaged.push(word),
@@ -135,17 +157,17 @@ impl<'a> Words<'a> {
             .collect()
     }
 
-    /// The calls of a stream whose row holds `rows` and whose standard-error file is `errors`: each with
-    /// `--no-fail-fast` and the caller's words on both sides of the cut. A call that starts test programs
-    /// through Cargo, which is each but a `--doc` call, carries the [`runner`] of `errors`.
-    pub(super) fn stream(&self, rows: &[&[&str]], errors: &str) -> Vec<Command> {
-        let runner = runner(errors);
-        rows.iter()
-            .map(|row| {
-                let mut call = if row.contains(&"--doc") {
-                    self.cargo(row, &["--no-fail-fast"])
+    /// The calls of a stream whose row holds the words `calls`: each with `--no-fail-fast` and the
+    /// caller's words on both sides of the cut. A call that starts test programs through Cargo, which is
+    /// each but a `--doc` call, carries the runner word `runner`.
+    pub(super) fn stream(&self, calls: &[&[&str]], runner: &str) -> Vec<Command> {
+        calls
+            .iter()
+            .map(|words| {
+                let mut call = if words.contains(&"--doc") {
+                    self.cargo(words, &["--no-fail-fast"])
                 } else {
-                    self.cargo(row, &["--no-fail-fast", "--config", &runner])
+                    self.cargo(words, &["--no-fail-fast", "--config", runner])
                 };
                 call.args(self.behind);
                 call

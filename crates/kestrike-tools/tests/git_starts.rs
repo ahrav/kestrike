@@ -48,6 +48,7 @@ const MAKERS: &[(&str, &str)] = &[
     ("src/plants_due.rs", "named"),
     ("src/tools/suite_with_selection/calls.rs", "cargo"),
     ("src/tools/suite_with_selection/mod.rs", "architecture"),
+    ("src/tools/suite_with_selection/runner.rs", "run"),
     ("src/verify_receipts/command.rs", "git_revision"),
     // These register `exec_last` last, behind a hook of their own where they have one.
     ("src/bounded_start.rs", "spawned"),

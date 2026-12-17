@@ -489,44 +489,56 @@ caller's words:
 | --- | --- |
 | `tools` | `-p kestrike-tools --test tools` |
 | `library` | `-p kestrike-tools --lib`, then `-p kestrike-tools --doc` |
-| `others` | `--workspace --exclude kestrike-tools --tests`, then `--workspace --exclude kestrike-tools --doc` |
+| `others` | `--workspace --exclude kestrike-tools --tests`, then `--workspace --exclude kestrike-tools --exclude no-python --exclude unit-test-attribute --doc` |
 
-Each stream's Cargo finds its test programs built and compiles nothing. A
+A call that runs test programs finds them built by the build step and
+compiles nothing; in a `--doc` call rustdoc compiles and runs the doc tests. A
 call runs whatever the call ahead of it in its row ended with, and a stream
 runs to its end whatever another's status. A package that no row names runs in
-the last stream. A selection builds its dependencies with the features its
-own packages enable, so the streams' test programs are built under two
-selections where `cargo test --workspace` builds them under one. The suite's
-status is the first status above 0 among the streams in the table's order, a
-stream's being the first above 0 of its calls: Cargo's 101 where a test
-failed. Each listing is two Cargo calls in the build step's two selections,
-joined in one file, so it reads the builds the streams ran and builds nothing.
-The tool prints the build step's output and then each stream's output whole in
-the table's order, the first stream's as it is written, and runs the judge
-over the joined listings, the streams' outputs in the table's order and the
-suite's status.
+the last stream, so a new member needs no row. `cargo test --doc` runs a
+library's doc tests whatever its `doctest` field says, so the last stream's
+`--doc` call excludes by name each member whose library sets
+`doctest = false`, and a new member that sets the field takes one name in the
+tool's list of them: until it stands there the judge refuses the run for
+summaries from unlisted targets. A selection builds its dependencies with the
+features its own packages enable, so the streams' test programs are built
+under two selections where `cargo test --workspace` builds them under one.
+The suite's status is the first status above 0 among the streams in the
+table's order, a stream's being the first above 0 of its calls: Cargo's 101
+where a test failed. Each listing is two Cargo calls in the build step's two
+selections, joined in one file, so it reads the builds the streams ran and
+builds nothing. The tool prints the build step's output and then each
+stream's output whole in the table's order, the first stream's as it is
+written, and runs the judge over the joined listings, the streams' outputs in
+the table's order and the suite's status.
 
 Each call of a stream that starts test programs through Cargo, which is each
-but the two `--doc` calls, carries a Cargo runner word, under which a test
-program starts through `sh` with its standard error appended to a file of its
-stream. The judged text so holds Cargo's lines and the test programs' standard
-output, and no line that a test program, or a process that inherits its
-standard error, writes to standard error: libtest writes an outcome's word and
-its line end in two writes, and such a line between the two leaves the judge
-an outcome it cannot read. rustdoc starts each doc test itself and captures
-both of its streams, so a `--doc` call carries no word. The tool prints a
-stream's standard-error file behind the stream's output, under one line of
-its own. Beside the word, a runner that the caller's Cargo configuration
-declares under a `cfg` key is Cargo's refusal, status 101, and a runner keyed
-by the target triple takes precedence over the word with no line: the judged
-text then holds the test programs' standard error again, which can make the
-judge refuse a sound run and cannot make it credit one. A process that
-inherits a test program's standard output writes into the judged text under
-either runner. A package word of the caller, `-p NAME` or one of Cargo's four
-other spellings of it, goes to the calls that hold `--workspace` and to no
-other; beside `--exclude` Cargo neither narrows by such a word nor checks it,
-so the run is the whole suite whatever package the word names. The tool's
-module documentation states each of these rules in full.
+but the two `--doc` calls, carries a Cargo runner word that names the tools
+binary and the tool's own first word `--test-program-runner`. Cargo then
+starts each test program of the call through that entry of the tool, which
+makes a file of the stream the program's standard error and replaces itself
+with the program, with the program's environment, arguments and working
+directory as Cargo gave them. The judged text so holds Cargo's lines and the
+test programs' standard output, and no line that a test program, or a process
+that inherits its standard error, writes to standard error: libtest writes an
+outcome's word and its line end in two writes, and such a line between the
+two leaves the judge an outcome it cannot read. The runner is no shell,
+because a host's shell hands the program it starts another environment.
+rustdoc starts each doc test itself and captures both of its streams, so a
+`--doc` call carries no word. The tool prints a stream's standard-error file
+behind the stream's output, under one line of its own. Beside the word, a
+runner that the caller's Cargo configuration declares under another `cfg` key
+that holds for the target is Cargo's refusal, status 101. A runner keyed by
+the target triple, or declared under the word's own key in a `--config` word
+of the caller's, takes the word's place with no line: the judged text then
+holds the test programs' standard error too, which can make the judge refuse
+a sound run and cannot make it credit one. A process that inherits a test
+program's standard output writes into the judged text under any runner. A
+package word of the caller, `-p NAME` or one of Cargo's four other spellings
+of it, goes to the calls that hold `--workspace` and to no other; beside
+`--exclude` Cargo neither narrows by such a word nor checks it, so the run is
+the whole suite whatever package the word names. The tool's module
+documentation states each of these rules in full.
 
 The tool ends with the suite's exit status where that
 is nonzero, else with the status of a listing that failed, else with the
@@ -542,8 +554,9 @@ run whose statuses are each 0 then ends 1 with `exit 0` in its second to last
 line. The tool
 ends 1 with one line, having started no command, where a user other than its
 own and root owns that parent, where the parent's group or other users can
-write it without the sticky bit, where the path of its directory there is no
-UTF-8 text, which the runner word cannot hold, and where the tool is started
+write it without the sticky bit, where the path of its directory there, of
+the tools binary or of the top level is no UTF-8 text, which the runner word
+cannot hold, and where the tool is started
 with SIGCHLD ignored. It keeps a stop signal ignored that it inherits ignored, so
 a caller that wants SIGINT or SIGHUP to stop the suite starts the tool with
 that signal at its default action. A stop signal reaches each command that

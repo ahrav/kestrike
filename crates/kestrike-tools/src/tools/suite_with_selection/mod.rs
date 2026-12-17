@@ -1,7 +1,8 @@
 //! Runs the workspace suite as streams side by side behind one build step, then judges the selection that
 //! run made, once, as one whole run.
 //!
-//! Usage: `suite-with-selection [CARGO-ARGUMENT...] [-- TEST-ARGUMENT...]`
+//! Usage: `suite-with-selection [CARGO-ARGUMENT...] [-- TEST-ARGUMENT...]`, and for Cargo's use alone
+//! `suite-with-selection --test-program-runner FILE PROGRAM [ARGUMENT...]`, the runner's entry.
 //!
 //! A caller runs this tool where it would run `cargo test --workspace --no-fail-fast`, from the checkout's
 //! root, with the environment it would give that command: the tool changes no variable, so the target
@@ -12,39 +13,44 @@
 //!    of the two selections `-p kestrike-tools` and `--workspace --exclude kestrike-tools`, one after the
 //!    other. Both calls write both of their streams to one file, and the tool copies what stands in that
 //!    file to its standard output every tenth of a second while the step runs and once more when it has
-//!    ended. The second call runs whatever the first ended with, and the step's status is the first of the
-//!    two that is above 0. Where it is above 0, no stream starts and that status is the suite's.
+//!    ended. Where the step's status is above 0, no stream starts and that status is the suite's.
 //! 2. The streams, the rows of this table, side by side in the caller's one target directory:
 //!
 //!    | Stream | Its `cargo test` calls, one after the other |
 //!    | --- | --- |
 //!    | `tools` | `-p kestrike-tools --test tools` |
 //!    | `library` | `-p kestrike-tools --lib`, then `-p kestrike-tools --doc` |
-//!    | `others` | `--workspace --exclude kestrike-tools --tests`, then `--workspace --exclude kestrike-tools --doc` |
+//!    | `others` | `--workspace --exclude kestrike-tools --tests`, then `--workspace --exclude kestrike-tools --exclude no-python --exclude unit-test-attribute --doc` |
 //!
 //!    Each call is `cargo test` with its row's words, `--no-fail-fast` and the caller's words, and writes
-//!    both of its streams to its stream's file. Each stream's Cargo finds its test programs built, takes
-//!    the build directory's lock for that check and compiles nothing, and the test programs of the
-//!    streams then run side by side. A call runs whatever the call ahead of it in its row ended with,
-//!    and a stream runs to its end whatever another's status. A stream's status is the first status
-//!    above 0 of its calls, and the suite's status is the first above 0 among the streams in the
-//!    table's order: Cargo's 101 where a test failed. A package that no row names runs in the last
-//!    stream, which selects by exclusion, so a new crate needs no row. A test target of `kestrike-tools`
-//!    beside the three its rows name would run in no stream, and the judge refuses that run as it
-//!    refuses any target that a stream loses.
+//!    both of its streams to its stream's file. A call that runs test programs finds them built by the
+//!    build step and compiles nothing; in a `--doc` call rustdoc compiles and runs the doc tests. A stream
+//!    runs to its end whatever another's status. The suite's status is the first status above 0 among
+//!    the streams in the table's order: Cargo's 101 where a test failed.
 //! 3. The two listings, `-- --list` and `-- --list --ignored`. Each is `cargo test SELECTION` with the
 //!    caller's words ahead of `--` and the listing's words behind it, once for each of the build step's
 //!    two selections, both calls into one file. A listing therefore reads the builds the streams ran
 //!    and builds nothing. It gets none of the caller's words behind `--`: a filter on the run is then no
 //!    filter on the listing, and the judge refuses the run for the tests it filtered out. A test filter
 //!    ahead of `--` filters the listings as it filters the run, and the judge refuses that run too: each
-//!    target's summary counts the tests a filter left out, and the judge takes no count but 0. A
-//!    listing's status is the first above 0 of its two calls, and a listing that ends above 0 is
-//!    printed on standard error.
+//!    target's summary counts the tests a filter left out, and the judge takes no count but 0. A listing
+//!    that ends above 0 is printed on standard error, the text of both of its calls.
 //! 4. The selector's `run --cfg ordinary --arch ARCH`, judged in this process, once, over the two
 //!    listings, the streams' files joined in the table's order in one file, and the suite's status, ARCH
 //!    being what `uname -m` prints. Once the judgment returns, the tool writes the judge's report to
 //!    standard output as one line, and the judge's diagnostic lines to standard error.
+//!
+//! The two calls of the build step, of a row and of a listing form a chain: the second call runs whatever
+//! the first ended with, and the chain's status is the first of the two that is above 0.
+//!
+//! A package that no row names runs in the last stream, which selects by exclusion, so a new member
+//! needs no row. `cargo test --doc` runs a library's doc tests whatever its `doctest` field says, so the
+//! last stream's `--doc` call excludes by name each member whose library sets `doctest = false`, and
+//! then runs the doc tests that `cargo test` runs with no target word. A new member whose library sets
+//! that field takes one name in that list. Until it stands there, the call prints a summary for a
+//! target that no listing holds, and the judge refuses the run with its line on summaries from unlisted
+//! targets. A test target of `kestrike-tools` beside the three its rows name would run in no stream, and
+//! the judge refuses that run as it refuses any target that a stream loses.
 //!
 //! A selection builds its dependencies with the features its own packages enable. The streams' test
 //! programs are therefore built under two selections, `kestrike-tools` and every other package, where
@@ -53,32 +59,35 @@
 //! selection.
 //!
 //! Every call of a stream that starts test programs through Cargo, which is each but the two `--doc`
-//! calls, carries one word more, ahead of the caller's words:
-//! `--config target."cfg(all())".runner=["sh","-c","exec \"$@\" 2>>\"$0\"","FILE"]`, FILE being the
-//! stream's standard-error file. Cargo then starts each test program of the call as
-//! `sh -c 'exec "$@" 2>>"$0"' FILE PROGRAM ARGUMENT...`, and `sh` replaces itself with the program, which
-//! keeps its process id and its arguments. A stream's file so holds Cargo's two streams, its `Running`
-//! and `Doc-tests` lines among the programs' standard output in the order of their writes, and no byte
-//! that a test program, or a process that inherits its standard error, wrote to standard error: those
-//! bytes stand in FILE. libtest writes an outcome's word and its line end in two writes, and a line
-//! written between the two into the same file leaves an outcome that the judge cannot read, so the judge
-//! would refuse a sound run. A `--doc` call carries no such word: rustdoc starts each doc test itself
-//! and captures both of its streams, and under a runner it would run a crate's doc tests in one
-//! process. FILE stands in the word as a TOML basic string. The tool reads no Cargo configuration.
-//! Beside the word, a runner that the caller's configuration declares under a `cfg` key is Cargo's
-//! refusal, status 101. A runner that the caller keys by the target triple, in a configuration file or
-//! in `CARGO_TARGET_<TRIPLE>_RUNNER`, takes precedence over the word with no line: the stream's file
-//! then holds the test programs' standard error too, which can make the judge refuse a sound run and
-//! cannot make it credit one. A process that inherits a test program's standard output writes into the
-//! stream's file under either runner.
+//! calls, carries one word more, ahead of the caller's words: `--config` with
+//! `target."cfg(all())".runner=[BINARY,TOP,"suite-with-selection","--test-program-runner",FILE]`, BINARY
+//! being this tools binary, TOP the top level it was given and FILE the stream's standard-error file,
+//! each a TOML basic string. Cargo then starts each test program of the call through the runner's
+//! entry, which makes FILE the program's standard error and replaces itself with the program, with the
+//! program's environment, arguments and working directory as Cargo gave them; the module `runner`
+//! states the entry. The text of such a call in its stream's file is therefore Cargo's two streams and
+//! the test programs' standard output: its `Running` lines stand among the outcome lines in the order
+//! of the writes, and what a test program, or a process that inherits its standard error, writes to
+//! standard error stands in FILE. libtest writes an outcome's word and its line end in two writes, and a
+//! line written between the two into the same file leaves an outcome that the judge cannot read, so the
+//! judge would refuse a sound run. A `--doc` call carries no such word: rustdoc starts each doc test
+//! itself and captures both of its streams, and under a runner it would run a crate's doc tests in one
+//! process. The tool reads no Cargo configuration. Beside the word, a runner that the caller declares
+//! under another `cfg` key that holds for the target is Cargo's refusal, status 101. A runner that the
+//! caller keys by the target triple, in a configuration file or in `CARGO_TARGET_<TRIPLE>_RUNNER`, or
+//! declares under the word's own key in a `--config` word, takes the word's place with no line: the
+//! stream's file then holds the test programs' standard error too, which can make the judge refuse a
+//! sound run and cannot make it credit one. A process that inherits a test program's standard output
+//! writes into the stream's file under any runner.
 //!
 //! The tool hands its caller's words on: those ahead of `--` to every Cargo call, and `--` with those
 //! behind it to the streams' calls. A word that selects a package, in one of Cargo's five spellings
 //! (`-p NAME`, `-pNAME`, `-p=NAME`, `--package NAME`, `--package=NAME`), goes to the calls that hold
-//! `--workspace` and to no other. Beside `--workspace --exclude` Cargo neither narrows its selection by
-//! such a word nor checks it, so the run is the whole suite whatever package the word names. Every
-//! other word reaches every call, and a word that Cargo refuses or that changes what a call runs ends
-//! at Cargo's status or at the judge's.
+//! `--workspace` and to no other; a `-p` or `--package` ahead of a word that starts with `-` takes no
+//! name. Beside `--workspace --exclude` Cargo neither narrows its selection by such a word nor checks
+//! it, so the run is the whole suite whatever package the word names. Every other word reaches every
+//! call, and a word that Cargo refuses or that changes what a call runs ends at Cargo's status or at
+//! the judge's.
 //!
 //! Standard output holds the build step's output; then, for each stream in the table's order, the
 //! stream's file whole and behind it the stream's standard-error file whole; then the judge's report.
@@ -101,8 +110,9 @@
 //! The tool's files stand in a directory that the tool makes under `TMPDIR`, or under `/tmp` where
 //! `TMPDIR` is unset or empty: the build step's `build.txt`; each stream's file and standard-error file,
 //! `tools.txt` and `tools.err` for the first; `run.txt`, the streams' files joined for the judge; and the
-//! listings `list.txt` and `ignored.txt`. The tool makes each stream's standard-error file before it
-//! starts a stream, and removes the directory before it ends. A
+//! listings `list.txt` and `ignored.txt`. It takes a relative `TMPDIR` from its working directory, since
+//! the runner word names a file there to programs that Cargo starts in another directory. It makes each
+//! stream's standard-error file before it starts a stream, and removes the directory before it ends. A
 //! removal that fails ends the tool 1 behind a line that names the directory and the error. That line
 //! stands behind the line of the four statuses, which the tool wrote ahead of the removal, so a run
 //! whose statuses are each 0 then ends 1 with `exit 0` in its second to last line. The tool
@@ -113,9 +123,10 @@
 //! started no command. It trusts the directories above the parent, and a link at the parent's own name
 //! is judged by the directory it names. It takes the owner's id as the kernel reports it in the tool's
 //! own user namespace, and it does not read how the parent's file system is mounted: an owner that a
-//! user namespace or an ID-mapped mount shows as the tool's user or as root passes as that user. A work
-//! directory whose path is no UTF-8 text cannot stand in the runner word: the tool then ends 1 with one
-//! line ahead of the build step, having started no command, and removes the directory.
+//! user namespace or an ID-mapped mount shows as the tool's user or as root passes as that user. The
+//! runner word holds the paths of the tools binary, of the top level and of the work directory as text:
+//! where one of them is no UTF-8 text, the tool ends 1 with one line ahead of the build step, having
+//! started no command, and removes the directory.
 //!
 //! The tool starts children and reads their exits, so it refuses a start with SIGCHLD ignored or set to
 //! `SA_NOCLDWAIT`, under which the kernel reaps each child and every wait fails: one line and exit 1.
@@ -123,20 +134,20 @@
 //! until the tool's wait reads its end. The tool sends a command a signal at two points alone, each
 //! ahead of a wait that has not yet read the command's end: a stop signal at the head of a pass over the
 //! commands that run, ahead of that pass's look at the command, and SIGTERM behind a fault, ahead of the
-//! wait for the command. A fault is a write that failed, a command that did not start or a look that
-//! failed. Where a look at a command fails, the tool sends that command nothing further and does not
-//! wait for it, since its process id may by then name another process; a signal sent ahead of that look
-//! stays sent. It sends each other command that runs SIGTERM, waits for each and ends 1 with a line.
+//! wait for the command. Where a look at a command fails, the tool sends that command nothing further
+//! and does not wait for it, since its process id may by then name another process; a signal sent ahead
+//! of that look stays sent.
 //! The tool catches SIGXFSZ, ahead of the stop signals' handlers, so a write
 //! past the caller's file size limit is a write that fails, with the end stated below.
 //!
 //! On
-//! SIGTERM, SIGINT or SIGHUP it sends that signal once to each command that runs, or to the next one it
-//! starts where none runs, starts no further call of a row, waits for each command, removes the
+//! SIGTERM, SIGINT or SIGHUP it sends that signal once to each command that runs, or to each command it
+//! starts next where none runs, starts no further call of a chain, waits for each command, removes the
 //! directory and ends with 128 plus the signal's number, with no report. It signals the children it has
 //! not yet reaped and no other process:
 //! a test binary that outlives a stopped Cargo is left to the caller, as it is when the caller stops a
-//! plain `cargo test`.
+//! plain `cargo test`. The runner's entry makes no file, so such a program that starts behind the
+//! removal of the directory does not start.
 //!
 //! A caller that has stopped reading does not hold a stop back. The tool writes to its two streams in
 //! pieces of at most `PIPE_BUF` bytes, each once `poll` reports that the stream takes data, so a write to
@@ -154,10 +165,11 @@
 //! in pieces of at most `PIPE_BUF` bytes, each where the stream takes data at once. Where it takes none,
 //! the rest of the line is dropped and the tool's exit status alone states the end.
 //!
-//! A write that fails, as one does when the caller has closed standard output, ends the tool 1 behind a
-//! line that names the error. The tool first sends SIGTERM to each command that runs, waits for each and
-//! removes the directory. A command that cannot be started ends the tool the same way, and so does a
-//! `uname` whose output is no UTF-8 text: the tool then starts no judge.
+//! A fault ends the tool 1 behind a line that names it: a write that fails, as one does when the caller
+//! has closed standard output, a command that cannot be started, a look at a command that fails, a file
+//! of the work directory that cannot be made, read or copied, and a `uname` whose output is no UTF-8
+//! text, behind which the tool starts no judge. The tool first sends SIGTERM to each command that runs,
+//! waits for each and removes the directory.
 //!
 //! The judgment is a caller's own and credits no record: only a lane's receipt does, and the tool writes
 //! none. Here a process of the suite holds a descriptor of its stream's file and the listings stand
@@ -170,6 +182,8 @@ pub const NAME: &str = "suite-with-selection";
 
 #[cfg(target_os = "linux")]
 mod calls;
+#[cfg(target_os = "linux")]
+mod runner;
 
 #[cfg(target_os = "linux")]
 pub use linux::{refused, run};
@@ -189,7 +203,8 @@ mod linux {
     use std::time::{Duration, Instant};
 
     use super::NAME;
-    use super::calls::{CARGO, STREAMS, Words};
+    use super::calls::{self, CARGO, STREAMS, Words};
+    use super::runner;
     use crate::ownership::SHARED;
     use crate::process::{INTERRUPT, Interrupted, install_handlers, refuse_ignored_sigchld};
     use crate::stream::{catch_file_size_signal, writable};
@@ -314,20 +329,20 @@ mod linux {
         for chain in running.iter_mut() {
             chain.start()?;
         }
-        let mut over = vec![false; running.len()];
         let mut next = Instant::now() + TICK;
         loop {
             let stopped = INTERRUPT.recorded();
-            for (chain, over) in running.iter_mut().zip(&mut over) {
-                let looked = chain.child.as_mut().map(|(child, sent)| {
-                    if let (Some(signal), false) = (stopped, *sent) {
-                        send(child, signal);
-                        *sent = true;
-                    }
-                    child.try_wait()
-                });
-                match looked {
-                    Some(Ok(Some(status))) => {
+            for chain in running.iter_mut() {
+                let Some((child, sent)) = &mut chain.child else {
+                    continue;
+                };
+                if let (Some(signal), false) = (stopped, *sent) {
+                    send(child, signal);
+                    *sent = true;
+                }
+                match child.try_wait() {
+                    Ok(None) => {}
+                    Ok(Some(status)) => {
                         if chain.status == 0 {
                             chain.status = status_of(status);
                         }
@@ -336,18 +351,16 @@ mod linux {
                             chain.start()?;
                         }
                     }
-                    Some(Ok(None)) | None => {}
                     // The failed look leaves the child's state unknown: where the kernel has reaped it, its
                     // id may name another process, so the chain lets go of the call and nothing is sent to
                     // it behind this look. A stop signal that this pass sent went out ahead of the look.
-                    Some(Err(error)) => {
+                    Err(error) => {
                         chain.child = None;
                         return Err(End::Fault(format!("cannot wait for {CARGO}: {error}")));
                     }
                 }
-                *over = chain.child.is_none();
             }
-            if over.iter().all(|&over| over) {
+            if running.iter().all(|chain| chain.child.is_none()) {
                 return stopped.map_or(Ok(()), |signal| Err(End::Stop(signal)));
             }
             if Instant::now() < next {
@@ -355,6 +368,7 @@ mod linux {
                 continue;
             }
             next = Instant::now() + TICK;
+            let over: Vec<bool> = running.iter().map(|chain| chain.child.is_none()).collect();
             match waiting(&over) {
                 // The stop that ended the write is sent to the calls that run at the loop's head.
                 Ok(()) | Err(End::Stop(_)) => {}
@@ -559,12 +573,19 @@ mod linux {
             .unwrap_or(0)
     }
 
-    /// Runs the build step and, where it ends 0, the streams, with their files under `work`, whose path
-    /// is the text `named`, and returns the suite's status: the build step's where that is above 0, else
-    /// the first above 0 among the streams in the table's order. It leaves in `output` the streams'
-    /// files joined in the table's order, the text the judge reads, which is empty where no stream ran.
-    fn suite(work: &Path, named: &str, words: &Words<'_>, output: &Path) -> Result<i32, End> {
-        let (build, written) = chain(&work.join("build.txt"), words.build())?;
+    /// Runs the build step and, where it ends 0, the streams, with their files under the directory `work`,
+    /// and returns the suite's status: the build step's where that is above 0, else the first above 0
+    /// among the streams in the table's order. `runner` gives the runner word of a stream from the
+    /// stream's standard-error file. It leaves in `output` the streams' files joined in the table's
+    /// order, the text the judge reads, which is empty where no stream ran.
+    fn suite(
+        work: &str,
+        words: &Words<'_>,
+        runner: impl Fn(&str) -> String,
+        output: &Path,
+    ) -> Result<i32, End> {
+        let under = |name: &str| Path::new(work).join(name);
+        let (build, written) = chain(&under("build.txt"), words.build())?;
         let apart = None;
         let built = shown(&mut [build], vec![Text { written, apart }])?[0];
         let mut joined = made(output)?;
@@ -572,15 +593,17 @@ mod linux {
             return Ok(built);
         }
         let (mut chains, mut texts, mut files) = (Vec::new(), Vec::new(), Vec::new());
-        for (name, rows) in STREAMS {
-            let errors = format!("{named}/{name}.err");
+        for (name, calls) in STREAMS {
+            // The stream's standard-error file stands before a call of the stream starts: the runner's
+            // entry makes none, and the tool prints the file whatever runner the calls ran under.
+            let errors = format!("{work}/{name}.err");
             made(Path::new(&errors))?;
-            let file = work.join(format!("{name}.txt"));
-            let (calls, written) = chain(&file, words.stream(rows, &errors))?;
+            let text = under(&format!("{name}.txt"));
+            let (calls, written) = chain(&text, words.stream(calls, &runner(&errors)))?;
             let apart = Some((name, opened(Path::new(&errors))?));
             chains.push(calls);
             texts.push(Text { written, apart });
-            files.push(file);
+            files.push(text);
         }
         let statuses = shown(&mut chains, texts)?;
         for file in &files {
@@ -597,18 +620,30 @@ mod linux {
 
     /// Runs the suite, the listings and the judge with their files under `work`, and returns the tool's status.
     fn judged(top: &Path, work: &Path, arguments: &[OsString]) -> Result<i32, End> {
-        let Some(named) = work.to_str() else {
-            return Err(End::Fault(format!(
-                "the work directory {} has a path that is no UTF-8 text, which the runner word cannot \
-                 hold; name another directory in TMPDIR",
-                work.display()
-            )));
+        let binary = std::env::current_exe()
+            .map_err(|error| End::Fault(format!("cannot name the tools binary: {error}")))?;
+        // The runner word holds these three paths as TOML strings, so each is UTF-8 text.
+        let worded = |what: &str, path: &Path| {
+            path.to_str().map(str::to_owned).ok_or_else(|| {
+                End::Fault(format!(
+                    "the {what} {} has a path that is no UTF-8 text, which the runner word cannot hold",
+                    path.display()
+                ))
+            })
         };
+        let tools = worded("tools binary", &binary)?;
+        let checkout = worded("top level", top)?;
+        let named = worded("work directory", work)?;
         let words = Words::of(arguments);
         let [output, listing, ignored] =
             ["run.txt", "list.txt", "ignored.txt"].map(|name| work.join(name));
         let mut statuses = Vec::with_capacity(4);
-        statuses.push(suite(work, named, &words, &output)?);
+        statuses.push(suite(
+            &named,
+            &words,
+            |errors| calls::runner(&tools, &checkout, errors),
+            &output,
+        )?);
         for (path, last) in [(&listing, None), (&ignored, Some("--ignored"))] {
             let (calls, mut written) = chain(path, words.listing(last))?;
             let status = ended(&mut [calls], |_| Ok(()))?[0];
@@ -719,11 +754,15 @@ mod linux {
         }
     }
 
-    /// The directory the work directory is made in: `TMPDIR` where it is set and not empty, else `/tmp`.
-    fn parent(tmpdir: Option<&OsStr>) -> PathBuf {
-        tmpdir
-            .filter(|path| !path.is_empty())
-            .map_or_else(|| PathBuf::from("/tmp"), PathBuf::from)
+    /// The directory the work directory is made in, as an absolute path: `TMPDIR` where it is set and not
+    /// empty, else `/tmp`. A relative `TMPDIR` is taken from the tool's working directory: the runner
+    /// word names a file under it to a test program, which Cargo starts in its package's directory.
+    fn parent(tmpdir: Option<&OsStr>) -> io::Result<PathBuf> {
+        std::path::absolute(
+            tmpdir
+                .filter(|path| !path.is_empty())
+                .unwrap_or(OsStr::new("/tmp")),
+        )
     }
 
     /// The tool's exit code for the status `code`: a status is 0 to 255, and any other reads 1.
@@ -746,7 +785,15 @@ mod linux {
             say(&format!("{NAME}: {reason}\n"));
             return 1;
         }
-        let parent = parent(tmpdir);
+        let parent = match parent(tmpdir) {
+            Ok(parent) => parent,
+            Err(error) => {
+                say(&format!(
+                    "{NAME}: cannot name the work directory's parent from the working directory: {error}\n"
+                ));
+                return 1;
+            }
+        };
         if let Some(refusal) = parent_refusal(&parent) {
             say(&format!("{NAME}: {refusal}\n"));
             return 1;
@@ -791,6 +838,11 @@ mod linux {
     /// process has no other waiter while `run` runs: no other code of it waits for any child, so each
     /// command `run` starts stays unreaped, and its id its own, until `run`'s wait reads its end.
     pub fn run(top: &Path, args: &[OsString]) -> u8 {
+        if let [entry, words @ ..] = args
+            && entry == runner::ENTRY
+        {
+            return runner::run(words);
+        }
         run_tool(top, args, std::env::var_os("TMPDIR").as_deref())
     }
 }
