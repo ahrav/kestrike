@@ -248,3 +248,34 @@ fn with_no_case_armed_the_loss_keeps_its_credit() {
     assert_eq!(report.credit(), Verdict::Pass, "{}", report.summary());
     assert_eq!(report.alarms(), Verdict::Pass, "{}", report.summary());
 }
+
+#[test]
+fn under_the_unrefreshed_hold_no_deposed_tenure_requests_a_flip() {
+    use crate::storage::holder_plant::UNREFRESHED_HOLDS;
+    UNREFRESHED_HOLDS.set(true);
+    for root in ROOTS {
+        for lead in WARM {
+            for cell in [0, 1] {
+                let row = armed(root, case_of(cell, 3, true, lead));
+                println!("{}", shown("shared-hold", root, &row));
+                let (case, report) = (&row.case, &row.report);
+                assert_eq!(moves(case), MOVED);
+                assert!(case.flips.iter().all(|&flips| flips == 0) && case.retired.is_empty());
+                assert_eq!(report.verdicts.keeps_volume, Verdict::Pass);
+            }
+        }
+        for after in [6, 8, 10, 12, 14, 16, 18, 20, 24] {
+            let case = Case {
+                cut: Some((3, after)),
+                ..case_of(0, 3, false, 40)
+            };
+            let row = armed(root, case);
+            println!("{}", shown("cut-hold", root, &row));
+            let (case, report) = (&row.case, &row.report);
+            assert_eq!(moves(case), MOVED);
+            assert!(case.flips.iter().all(|&flips| flips == 0) && case.retired.is_empty());
+            assert_eq!(report.verdicts.keeps_volume, Verdict::Pass);
+        }
+    }
+    UNREFRESHED_HOLDS.set(false);
+}

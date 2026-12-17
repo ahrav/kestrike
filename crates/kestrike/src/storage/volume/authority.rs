@@ -152,6 +152,9 @@ pub struct ServingAuthority {
     /// The count of trailing pairs of `recorded` that a Report listed under an ended attach's key; the pairs before
     /// them are the volume record's, the holders RECORDED-HOLDER-HOLD validates.
     pub(super) ended_admitted: usize,
+    /// Whether a [`Volume::owner_poll`] has read a volume record since the activation.
+    #[cfg(test)]
+    pub(super) refreshed: bool,
     /// The subset of `recorded` that the volume-record read associated with an ended attach.
     pub(super) ended_pairs: Box<[Pair]>,
     /// The number of the attach entry for which the admission's volume record enrolled the token's pair, which
@@ -421,6 +424,8 @@ impl ServingAuthority {
             label: crate::storage::recovery::Labeled::Shared,
             recorded: None,
             ended_admitted: 0,
+            #[cfg(test)]
+            refreshed: false,
             ended_pairs: Box::new([]),
             attach: None,
             pending: Vec::new(),
@@ -1026,6 +1031,8 @@ impl<P: Platform, D: Disk> Volume<'_, '_, P, D> {
             // and refuses one key under two host IDs, and the deferrals are in key order, so one position passes
             // over the earlier deferrals as the census passes over the entries. A pair listed twice fills adjacent
             // entries, and the second finds the deferral the first took at the list's end.
+            #[cfg(test)]
+            let unrefreshed = holder_plant::UNREFRESHED_HOLDS.get() && !self.authority.refreshed;
             let pending = &mut self.authority.pending;
             let anchors = pending.len();
             let (mut within_bound, mut unlapsed) = (true, true);
@@ -1083,8 +1090,14 @@ impl<P: Platform, D: Disk> Volume<'_, '_, P, D> {
             };
             let holds = match (verdict, holders) {
                 (Err(NotSole::ForeignHolder), Some(holders)) if within_bound => {
-                    super::super::device::held_by_recorded(report, &beside, holders, own, bounds)
-                        .then_some(Cause::RecordedHolder)
+                    let held = super::super::device::held_by_recorded(
+                        report, &beside, holders, own, bounds,
+                    );
+                    #[cfg(test)]
+                    let unverified = (!held && unrefreshed).then_some(Cause::Unverified);
+                    #[cfg(not(test))]
+                    let unverified = None;
+                    held.then_some(Cause::RecordedHolder).or(unverified)
                 }
                 (
                     Err(NotSole::ReservationType | NotSole::NotHolder | NotSole::ForeignRegistrant),
@@ -1446,6 +1459,10 @@ impl<P: Platform, D: Disk> Volume<'_, '_, P, D> {
         let volume = reads.volume.filter(|record| record.volume == holder.volume);
         if let Some(record) = volume {
             let a = &mut self.authority;
+            #[cfg(test)]
+            {
+                a.refreshed = true;
+            }
             a.pending
                 .retain(|(pair, _)| record.registrant(pair) == Registration::Unknown);
             let held = a.recorded.as_deref().unwrap_or_default();
@@ -1624,6 +1641,17 @@ pub(crate) mod lapse_plant {
         pub(crate) static FLIP_AT_LAPSE: Cell<bool> = const { Cell::new(false) };
         pub(crate) static IGNORE_REPORTS: Cell<bool> = const { Cell::new(false) };
         pub(crate) static AGE_AT_THE_POLL: Cell<bool> = const { Cell::new(false) };
+    }
+}
+
+/// While `UNREFRESHED_HOLDS` is set, a Report whose holder lies outside the recorded pairs of an authority with
+/// `refreshed == false` withdraws with `Cause::Unverified`.
+#[cfg(test)]
+pub(crate) mod holder_plant {
+    use std::cell::Cell;
+
+    thread_local! {
+        pub(crate) static UNREFRESHED_HOLDS: Cell<bool> = const { Cell::new(false) };
     }
 }
 
