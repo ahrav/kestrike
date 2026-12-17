@@ -207,6 +207,18 @@ fn a_started_command_reads_the_end_of_input() {
     );
 }
 
+#[test]
+fn a_started_command_s_streams_read_a_carriage_return_as_a_line_feed() {
+    let script = r"printf 'a\r\nb\rc\n'; printf 'd\r\n' >&2";
+    let words = ["/bin/sh", "-c", script].map(OsStr::new);
+    let environ: Environ = std::env::vars_os().collect();
+    let ran = command(Path::new("."), &environ, &words).expect("the shell starts");
+    assert_eq!(
+        (ran.code, ran.stdout.as_str(), ran.stderr.as_str()),
+        (0, "a\nb\nc\n", "d\n")
+    );
+}
+
 /// For a program name without a `/`, `command` searches the supplied `PATH`, and the program
 /// reads `HANDED_MARK` from the supplied environment. With this process's own environment,
 /// `command` returns a `Stop` with code 1 for the same words.
@@ -400,6 +412,18 @@ fn a_second_run_that_starts_no_test_is_a_fault() {
         .expect_err("a run of zero tests is a fault");
     assert!(
         report.contains("passed another count of tests than one") && report.contains("0 passed"),
+        "{report}"
+    );
+}
+
+#[test]
+fn a_second_run_that_leaves_its_start_unclaimed_is_a_fault() {
+    let second = rerun_with_open_input(module_path!(), "a_command_of_no_word_is_refused");
+    let report = second
+        .expect("this run is the first")
+        .expect_err("an unclaimed start is a fault");
+    assert!(
+        report.contains("left its start unclaimed") && report.contains("1 passed"),
         "{report}"
     );
 }
