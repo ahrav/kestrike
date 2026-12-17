@@ -133,9 +133,10 @@
 //!
 //! `check` takes the state directory's lock, which a start keeps until its
 //! process exits, reads the `end` record and then the host's free
-//! hugepages, and
+//! hugepages, gives the lock back and
 //! prints one line, `RESULT {"ok": <bool>, "open": null, "reason_code": <text or
 //! null>, "format_version": null, "first_hit_ms": null, "refill_s": null}`.
+//! A monitor that takes none of that line holds no lock and no start.
 //! It tries the lock once and answers at once: a start beside it waits for
 //! the lock, `check` does not. A monitor runs one `check` at a time for
 //! one state directory, since a second `check` that runs at the same

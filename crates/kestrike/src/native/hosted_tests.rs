@@ -1224,13 +1224,8 @@ fn a_start_whose_counts_miss_the_level_or_pass_a_bound_ends_at_one() {
 #[test]
 fn check_prints_ok_only_for_an_equal_count_and_a_complete_release() {
     let line = |state: &Path, host: Option<Free>| {
-        let mut out = Vec::new();
         let mut count = || host.clone();
-        assert_eq!(
-            check(Ok((&held(state), trusted())), &mut count, &mut out),
-            0
-        );
-        String::from_utf8(out).unwrap()
+        check(Ok((&held(state), trusted())), &mut count)
     };
     let result = |ok: bool, reason: &str| {
         format!(
@@ -1250,9 +1245,7 @@ fn check_prints_ok_only_for_an_equal_count_and_a_complete_release() {
     let _ = std::fs::remove_dir_all(&empty);
     // A state directory the step could not admit, and one whose lock another holder has.
     for code in ["check:state", "check:running"] {
-        let mut out = Vec::new();
-        assert_eq!(check(Err(code), &mut || free(10), &mut out), 0);
-        let refused = String::from_utf8(out).unwrap();
+        let refused = check(Err(code), &mut || free(10));
         assert_eq!(refused, result(false, &format!("\"{code}\"")));
     }
 
@@ -1274,16 +1267,11 @@ fn check_prints_ok_only_for_an_equal_count_and_a_complete_release() {
     // The later start's counts stand one page below this one's, the count behind its arena's stage among them.
     let later = whole.replace("kB:9,", "kB:8,").replace("kB:10,", "kB:9,");
     assert_ne!(later, whole);
-    let mut out = Vec::new();
     let mut count = || {
         std::fs::write(served.join("end"), &later).unwrap();
         free(10)
     };
-    assert_eq!(
-        check(Ok((&held(&served), trusted())), &mut count, &mut out),
-        0
-    );
-    let paired = String::from_utf8(out).unwrap();
+    let paired = check(Ok((&held(&served), trusted())), &mut count);
     assert_eq!(
         paired,
         result(true, "null"),
@@ -1653,12 +1641,8 @@ fn a_start_publishes_into_the_state_directory_it_holds_whatever_its_path_names()
     };
     assert_eq!(names(&moved), ["end", "ready"], "the held directory");
     assert!(names(&named).is_empty(), "the directory the path names now");
-    let mut out = Vec::new();
-    assert_eq!(
-        check(Ok((&state, trusted())), &mut || free(10), &mut out),
-        0
-    );
-    assert!(String::from_utf8(out).unwrap().contains("\"ok\": true"));
+    let line = check(Ok((&state, trusted())), &mut || free(10));
+    assert!(line.contains("\"ok\": true"), "{line}");
     let _ = std::fs::remove_dir_all(&dir);
 }
 
@@ -1681,12 +1665,7 @@ fn a_record_whose_owner_reads_as_the_overflow_user_is_no_record() {
     assert!(run_start("serve", &served, ROUTED, (None, None), &counts, true).ok);
     let owner = std::fs::metadata(served.join("end")).unwrap().uid();
     assert_eq!(owner, user(), "the record is this user's");
-    let line = |trusted: Trusted| {
-        let mut out = Vec::new();
-        let state = Ok((&held(&served), trusted));
-        assert_eq!(check(state, &mut || free(10), &mut out), 0);
-        String::from_utf8(out).unwrap()
-    };
+    let line = |trusted: Trusted| check(Ok((&held(&served), trusted)), &mut || free(10));
     let mapped = line(trusted());
     assert!(mapped.contains("\"ok\": true"), "{mapped}");
     let unmapped = {

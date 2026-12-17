@@ -49,15 +49,18 @@
 //!   and no end record did, and the end record behind them reads a
 //!   `serve` that ended so, of the run that ready record named: a stop
 //!   that finds no run to bind its end record to ends at 1. `check`
-//!   prints `ok` true only where it holds the state directory's lock,
-//!   which a start keeps until its process exits, the host's count, read
+//!   prints `ok` true only where it held the state directory's lock,
+//!   which a start keeps until its process exits, for its two reads, the
+//!   host's count, read
 //!   behind the end record, equals the recorded first count and the end
 //!   record reads a release that ran to its end behind a start that met
 //!   its own rule with the host's count as its third. `check` tries the
 //!   lock once and answers at once, so its `check:running` names any
 //!   holder: a start that has not exited, or another `check` that runs at
 //!   that moment. A monitor runs one `check` at a time for one state
-//!   directory.
+//!   directory. `check` renders its line under the lock and gives the
+//!   lock back ahead of the line's write, so a monitor that takes none of
+//!   the line holds no lock and no start beside it.
 //! - RECORDS: a start holds the lock of its mappings' directory and the
 //!   lock of its state directory, one lock where the two are one directory,
 //!   and under them removes the state directory's `end` and `ready`
@@ -1514,7 +1517,8 @@ fn stop(state: &Path, program: &OsStr, arguments: &[OsString]) -> u8 {
     }
 }
 
-/// `check`: one `RESULT` line from `state`'s end record and the host's
+/// `check`'s `RESULT` line, with its line feed, from `state`'s end record
+/// and the host's
 /// count, which `counts` reads behind the record, so the count is one the
 /// recorded start had ended ahead of. `ok` is true only where the state
 /// directory was admitted, both were read, the host's count equals the
@@ -1536,8 +1540,7 @@ fn stop(state: &Path, program: &OsStr, arguments: &[OsString]) -> u8 {
 pub(crate) fn check(
     state: Result<(&HeldDirectory, Trusted), &'static str>,
     counts: &mut dyn FnMut() -> Option<Free>,
-    out: &mut dyn Write,
-) -> u8 {
+) -> String {
     let end = state.map(|(state, trusted)| End::read(state, trusted));
     let host = counts();
     let reason = match (end, &host) {
@@ -1557,10 +1560,44 @@ pub(crate) fn check(
     };
     let ok = reason.is_none();
     let reason = reason.map_or("null".to_owned(), |code| format!("\"{code}\""));
-    let line = format!(
-        "RESULT {{\"ok\": {ok}, \"open\": null, \"reason_code\": {reason}, \"format_version\": null, \"first_hit_ms\": null, \"refill_s\": null}}"
-    );
-    match writeln!(out, "{line}") {
+    format!(
+        "RESULT {{\"ok\": {ok}, \"open\": null, \"reason_code\": {reason}, \"format_version\": null, \"first_hit_ms\": null, \"refill_s\": null}}\n"
+    )
+}
+
+/// `check` for the state directory `state` names: the line [`check`]
+/// gives, rendered while the step holds the state directory's lock and
+/// written to `out` once it has dropped the lock, so a reader that takes
+/// none of the line holds no lock and no start beside it. The line stands
+/// ahead of the refusal's line on the error stream. Returns the step's
+/// status: 0 once `out` took the line whole, 1 where it did not.
+fn checked(state: &Path, counts: &mut dyn FnMut() -> Option<Free>, out: &mut dyn Write) -> u8 {
+    // STATUS: a start keeps the state directory's lock until its process exits, so the lock in this step's hands puts the host's count behind that exit. The lock is tried once: the step answers at once, and a start beside it waits for the lock in its place.
+    let lock = trust()
+        .and_then(|trusted| private(state, trusted).map(|()| trusted))
+        .map_err(|refused| (refused, "check:state"))
+        .and_then(|trusted| {
+            let lock = OwnerLock::acquire(state).map_err(|error| match error.kind() {
+                std::io::ErrorKind::WouldBlock => (
+                    "another holder has the lock: a start of this client has not exited, or another check runs"
+                        .to_owned(),
+                    "check:running",
+                ),
+                _ => (error.to_string(), "check:state"),
+            })?;
+            Ok((lock, trusted))
+        });
+    let held = lock
+        .as_ref()
+        .map(|(lock, trusted)| (lock.directory(), *trusted));
+    let line = check(held.map_err(|(_, code)| *code), counts);
+    // RECORDS: the lock goes back here, ahead of the write, which can wait on its reader.
+    let refused = lock.err();
+    let written = out.write_all(line.as_bytes());
+    if let Some((refused, _)) = refused {
+        complain(format_args!("--state: {refused}"));
+    }
+    match written {
         Ok(()) => 0,
         Err(error) => failed(format_args!("standard output: {error}")),
     }
@@ -1601,32 +1638,6 @@ pub fn run_client(args: impl IntoIterator<Item = OsString>, notify: Option<OsStr
             program,
             arguments,
         } => stop(&state, &program, &arguments),
-        Step::Check { state } => {
-            // STATUS: a start keeps the state directory's lock until its process exits, so the lock in this step's hands puts the host's count behind that exit. The lock is tried once: the step answers at once, and a start beside it waits for the lock in its place.
-            let lock = trust()
-                .and_then(|trusted| private(&state, trusted).map(|()| trusted))
-                .map_err(|refused| (refused, "check:state"))
-                .and_then(|trusted| {
-                    let lock = OwnerLock::acquire(&state).map_err(|error| match error.kind() {
-                        std::io::ErrorKind::WouldBlock => (
-                            "another holder has the lock: a start of this client has not exited, or another check runs"
-                                .to_owned(),
-                            "check:running",
-                        ),
-                        _ => (error.to_string(), "check:state"),
-                    })?;
-                    Ok((lock, trusted))
-                });
-            let state = lock
-                .as_ref()
-                .map(|(lock, trusted)| (lock.directory(), *trusted));
-            // The line stands ahead of the refusal's line on the error stream.
-            let out = &mut std::io::stdout();
-            let status = check(state.map_err(|(_, code)| *code), &mut counts, out);
-            if let Err((refused, _)) = &lock {
-                complain(format_args!("--state: {refused}"));
-            }
-            status
-        }
+        Step::Check { state } => checked(&state, &mut counts, &mut std::io::stdout()),
     }
 }

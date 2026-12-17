@@ -1,5 +1,6 @@
 //! `kestrike-client` refuses its words before any effect, answers `check`
-//! with one line, runs the stop's words whatever the records read and
+//! with one line, written with no lock held, runs the stop's words
+//! whatever the records read and
 //! judges the end record behind them, ends a start that cannot run
 //! ahead of any stage, ends a start whose writes meet the file size limit
 //! by its status, and waits for the state directory's lock where
@@ -929,4 +930,80 @@ fn a_stop_inside_the_wait_for_the_state_directory_s_lock_ends_the_start_by_the_s
         assert_eq!(files(&client.state), stood, "{step}: the records stand");
         fs::remove_file(client.bound.join("bind.lock")).unwrap();
     }
+}
+
+/// A pipe with room for no byte: its read end, and its write end, which
+/// waits on a write until the read end is read.
+fn full_pipe() -> (fs::File, fs::File) {
+    use std::io::Write;
+    use std::os::fd::{AsRawFd, OwnedFd};
+    use std::os::unix::fs::OpenOptionsExt;
+    let (reader, writer) = std::io::pipe().unwrap();
+    let (reader, writer) = (OwnedFd::from(reader), OwnedFd::from(writer));
+    let (reader, writer) = (fs::File::from(reader), fs::File::from(writer));
+    // Another opening of the write end, one that never waits: the fill ends at the first write the pipe refuses, and the end a child gets waits as the program's own output does.
+    let path = format!("/proc/self/fd/{}", writer.as_raw_fd());
+    let mut filler = fs::OpenOptions::new()
+        .write(true)
+        .custom_flags(libc::O_NONBLOCK)
+        .open(path)
+        .unwrap();
+    for piece in [&[b'.'; 4096][..], b"."] {
+        while filler.write(piece).is_ok() {}
+    }
+    let refused = filler.write(b".").map_err(|error| error.kind());
+    assert_eq!(refused, Err(std::io::ErrorKind::WouldBlock));
+    (reader, writer)
+}
+
+/// A `check` whose standard output takes no byte holds no lock. It renders
+/// its line under the state directory's lock, gives the lock back and only
+/// then writes, so a start that begins while the check stands at its write
+/// takes the lock inside its bound and goes on as with no holder: it ends
+/// at its mappings, at 1, and names no other holder. Once the output is
+/// read the check's line arrives whole and the check exits 0.
+#[test]
+fn a_check_whose_output_takes_no_byte_holds_no_lock_against_a_start() {
+    use std::io::Read;
+    let client = Locked::new("unread");
+    let mappings = client.bound.join("mappings");
+    let (mut reader, writer) = full_pipe();
+    let (mut check, started) = alone(|| {
+        let mut command = Command::new(env!("CARGO_BIN_EXE_kestrike-client"));
+        let state = client.state.as_os_str();
+        command
+            .env_clear()
+            .args(["check".as_ref(), "--state".as_ref(), state])
+            .stdin(Stdio::null())
+            .stdout(writer)
+            .stderr(Stdio::piped());
+        let mut check = command.spawn().unwrap();
+        // The command's own handle of the write end goes here, so the pipe ends with the child.
+        drop(command);
+        // The check makes the lock's entry where it takes the lock; a moment later it stands at its write, which the full pipe holds.
+        let entry = client.state.join("bind.lock");
+        until("the check takes the state directory's lock", || {
+            entry.exists()
+        });
+        pause(Duration::from_millis(50));
+        let ended = check.try_wait().unwrap();
+        assert_eq!(ended, None, "the check stands at its write");
+        let started = self::client(&start("serve", &client.state, &mappings));
+        (check, started)
+    });
+    let stderr = String::from_utf8_lossy(&started.stderr);
+    assert_eq!(started.status.code(), Some(1), "{stderr}");
+    assert!(stderr.contains("the mappings: "), "{stderr}");
+    assert!(!stderr.contains("another holder"), "{stderr}");
+    let mut taken = Vec::new();
+    reader.read_to_end(&mut taken).unwrap();
+    let line = match host_count() {
+        Some(_) => result(false, "\"check:record\""),
+        None => result(false, "\"check:count\""),
+    };
+    let filled = taken.len().checked_sub(line.len()).expect("the line");
+    let fill = &taken[..filled];
+    assert!(fill.iter().all(|byte| *byte == b'.'), "the fill");
+    assert_eq!(String::from_utf8_lossy(&taken[filled..]), line);
+    assert_eq!(check.wait().unwrap().code(), Some(0));
 }
