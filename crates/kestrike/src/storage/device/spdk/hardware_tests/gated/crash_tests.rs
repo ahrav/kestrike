@@ -4806,18 +4806,14 @@ fn a_fill_refused_ahead_of_its_first_request_relays_no_record_and_an_admitted_fi
     }
 }
 
-/// A connection that stands for the owner of the opening it was made under: it counts each request and
-/// acknowledges it under that opening's session.
-struct Granting<'g> {
-    sent: &'g Cell<u64>,
-    session: u64,
-}
+/// A connection to no owner: it counts each request and acknowledges it under the stated session.
+struct Counting<'c>(&'c Cell<u64>, u64);
 
-impl Call for Granting<'_> {
+impl Call for Counting<'_> {
     fn call(&mut self, _: Request) -> Result<Reply, String> {
-        self.sent.set(self.sent.get() + 1);
+        self.0.set(self.0.get() + 1);
         Ok(Reply {
-            session: self.session,
+            session: self.1,
             replied: Replied::Acked,
         })
     }
@@ -4826,13 +4822,22 @@ impl Call for Granting<'_> {
 /// The fill reads the armed record of the cycle's last start, and the standing fill behind it reads the last open
 /// on its own. A start that opens between the two is another start than the one the fill was armed for: the
 /// standing fill's connection is refused, so the pattern reaches no owner that the fill's instant was not given to.
+/// The fill reads the last start's ordinal ahead of the dial and behind it, and its open's session ahead of it: a
+/// later start is refused at either read, also where it opened under the session of the start before it.
 /// The connection here answers for whichever opening the standing fill hands it, as the later start's owner would.
 #[test]
 fn a_fill_exits_1_with_no_request_where_a_later_start_opens_between_its_read_of_the_armed_record_and_its_connection()
  {
     use super::instants::LISTED;
     let instant = Instant::PayloadWrite;
-    for another in [true, false] {
+    // Where start 2 opens, and how far its session lies above the session of start 1.
+    let rows = [
+        ("ahead of the dial, under another session", "earlier", 2),
+        ("ahead of the dial, under the same session", "earlier", 0),
+        ("during the dial, under the same session", "dial", 0),
+        ("no later start", "", 0),
+    ];
+    for (row, at, above) in rows {
         let (held, unheld) = (
             Given {
                 instant: Some(instant),
@@ -4854,25 +4859,30 @@ fn a_fill_exits_1_with_no_request_where_a_later_start_opens_between_its_read_of_
                 let name = record_name("instant", 1);
                 state::publish(dir, &name, line(&record).as_bytes()).unwrap();
                 // The fill's lookup of an earlier start stands behind its read of the armed record of start 1
-                // and ahead of the standing fill's read of the last open. In that lookup start 2 opens, under a
-                // session of its own and with no armed record.
+                // and ahead of the standing fill's read of the last open. Start 2 opens in that lookup or in
+                // the standing fill's dial, with no armed record.
                 let (ran, planted) = (Rc::new(Cell::new(0)), Rc::new(RefCell::new(Vec::new())));
                 let (counted, names, cycled) =
                     (Rc::clone(&ran), Rc::clone(&planted), exercise.clone());
+                let plant: Rc<dyn Fn()> = Rc::new(move || {
+                    *names.borrow_mut() = opening_from(&cycled, 1, (2, session + above), false);
+                });
+                let hooked = Rc::clone(&plant);
                 let hook = move |reader: &str| {
                     counted.set(counted.get() + 1);
-                    if another && reader == "earlier" {
-                        let opened = (2, session + 2);
-                        *names.borrow_mut() = opening_from(&cycled, 1, opened, false);
+                    if at == "earlier" && reader == "earlier" {
+                        hooked();
                     }
                 };
                 LISTED.with(|listed| *listed.borrow_mut() = Some(Box::new(hook)));
                 let (made, sent, mut out) = (Cell::new(false), Cell::new(0), Vec::new());
                 let counting = |_: &Exercise, _: &Acts, opening: &Opening| {
                     made.set(true);
+                    if at == "dial" {
+                        plant();
+                    }
                     let session = opening.session.ok_or("the open record names no session")?;
-                    let sent = &sent;
-                    Ok(Granting { sent, session })
+                    Ok(Counting(&sent, session))
                 };
                 let timing: Timing<'_> = (&mut clock_us, &mut |pace| std::thread::sleep(pace));
                 let exit = filling(exercise, own_euid(), &held, counting, timing, &mut out);
@@ -4895,21 +4905,21 @@ fn a_fill_exits_1_with_no_request_where_a_later_start_opens_between_its_read_of_
                     (stands, rows),
                 )
             });
-        assert_eq!((first.open, parks), (Opened::Cold, 0), "{first:?}");
+        assert_eq!((first.open, parks), (Opened::Cold, 0), "{row}: {first:?}");
         let (exit, made, sent, out, (ran, last), written) = filled;
-        assert_eq!(ran, 1, "the fill looks an earlier start up once");
+        assert_eq!(ran, 1, "{row}: the fill looks an earlier start up once");
         let acts = cycle.acts.steps().count();
-        if another {
+        if !at.is_empty() {
             assert_eq!(
                 last, 2,
-                "premise: start 2 was the cycle's last start when the fill returned"
+                "{row}: premise: start 2 was the cycle's last start when the fill returned"
             );
             assert_eq!(
                 (exit, made, sent, out.as_str(), written),
-                (1, false, 0, "", (false, None)),
-                "a start that opened behind the read of the armed record of start 1 is another start: the fill \
-                 asks for no connection, sends no request, prints no line and writes no pattern record and no \
-                 ledger"
+                (1, at == "dial", 0, "", (false, None)),
+                "{row}: a start that opened behind the read of the armed record of start 1 is another start: \
+                 the fill asks for a connection only where that start opened in the dial, sends no request, \
+                 prints no line and writes no pattern record and no ledger"
             );
             continue;
         }
@@ -4919,18 +4929,6 @@ fn a_fill_exits_1_with_no_request_where_a_later_start_opens_between_its_read_of_
             "behind no later start the same fill sends its pattern under the session of start 1 and relays \
              the record of its instant: {out}"
         );
-    }
-}
-
-struct Counting<'c>(&'c Cell<u64>);
-
-impl Call for Counting<'_> {
-    fn call(&mut self, _: Request) -> Result<Reply, String> {
-        self.0.set(self.0.get() + 1);
-        Ok(Reply {
-            session: SESSION,
-            replied: Replied::Acked,
-        })
     }
 }
 
@@ -4961,7 +4959,7 @@ fn a_stream_sends_no_refill_behind_a_ledger_that_is_not_the_whole_pattern_under_
         }
         let before = cycle.ledger().lines.len() as u64;
         let sent = Cell::new(0);
-        let noted = Noted::connected(Counting(&sent), acts.clone(), SESSION);
+        let noted = Noted::connected(Counting(&sent, SESSION), acts.clone(), SESSION);
         let streamed = streamed(exercise, &given, &noted, &mut |_| {});
         let rows = cycle.ledger().lines.len() as u64 - before;
         if row == "whole" {
@@ -5031,7 +5029,7 @@ fn a_stream_over_a_ledger_whose_every_key_ends_on_an_invalidation_returns_with_n
                 pace_ms: 0,
             };
             let (sent, paused) = (Cell::new(0), Cell::new(0));
-            let noted = Noted::connected(Counting(&sent), acts.clone(), SESSION);
+            let noted = Noted::connected(Counting(&sent, SESSION), acts.clone(), SESSION);
             let mut pause = |_: Duration| paused.set(paused.get() + 1);
             let streamed = streamed(&exercise, &given, &noted, &mut pause);
             assert_eq!(
@@ -5934,7 +5932,7 @@ fn a_stream_sends_no_further_refill_once_the_fill_s_watcher_ended_with_an_error(
         let (before, stream) = (cycle.ledger().lines.len() as u64, 2 * refilled(acts));
         assert!(stream > 3, "premise: the stream holds a fourth refill");
         let sent = Cell::new(0);
-        let noted = Noted::connected(Counting(&sent), acts.clone(), SESSION);
+        let noted = Noted::connected(Counting(&sent, SESSION), acts.clone(), SESSION);
         let raise = || {
             if Some(sent.get()) == lost {
                 noted.lost.store(true, Ordering::Release);

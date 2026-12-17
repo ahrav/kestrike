@@ -571,13 +571,20 @@ pub(crate) fn filling<C: Call>(
         Err(why) => return usage(&why),
     }
     let noting = |exercise: &Exercise, pattern: &Pattern, opening: &Opening| {
+        let another = || {
+            format!("another start than start {last} opened behind the read of its armed record")
+        };
+        let stands =
+            || last_start(dir).map_err(|error| format!("the state directory: {:?}", error.kind()));
         let armed = opened(dir, last, &any_launch)?.map(|(open, _)| open.session);
-        if armed != Some(opening.session) || opening.session != session {
-            return Err(format!(
-                "another start than start {last} opened behind the read of its armed record"
-            ));
+        if stands()? != last || armed != Some(opening.session) || opening.session != session {
+            return Err(another());
         }
-        *noted.call.borrow_mut() = Some(connect(exercise, pattern, opening)?);
+        let call = connect(exercise, pattern, opening)?;
+        if stands()? != last {
+            return Err(another());
+        }
+        *noted.call.borrow_mut() = Some(call);
         *noted.under.borrow_mut() = Some((pattern.clone(), opening.session));
         Ok(Relay { noted: &noted, ask })
     };
