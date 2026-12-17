@@ -7,9 +7,9 @@ use std::cell::{Cell, RefCell};
 use super::super::super::disk_tests::{SCRIPT, Scripted, facts};
 use super::super::super::limits::NamespaceFacts;
 use super::{
-    PART_ROWS_MAX, PLAN, Plan, Request, Rig, Settled, Shape, Stamp, Tape, admitted, arena, created,
-    durable, hexadecimal, identity, length, loaded, part, part_rows, placed, placed_below, queue,
-    read_start, reserved, run, timed, vacant, write_start,
+    PART_ROWS_MAX, PLAN, Plan, Request, Rig, Settled, Shape, Stamp, Tape, admitted, arena,
+    concluded, created, durable, hexadecimal, identity, length, loaded, part, part_rows, placed,
+    placed_below, queue, read_start, reserved, run, timed, vacant, write_start,
 };
 use crate::storage::owner_fixture::TestPlatform;
 use crate::storage::{
@@ -2225,6 +2225,75 @@ fn a_refusal_behind_the_attach_leaves_no_samples_file_and_no_command_outstanding
     cleared(&[&samples], &[&dir]).unwrap();
 }
 
+/// A samples file takes its final name only behind a verdict that passed. The case writes the file under its
+/// second name, the samples path with the suffix `.pending`. A run that ends with a refusal behind the file's
+/// creation, here a failed write of the prefill, leaves the file under the second name and no entry at the
+/// samples path: the case's last act returns the run's refusal and touches nothing. A run that ends whole
+/// leaves, behind that act, the file with its five parts at the samples path and no entry at the second name.
+/// A further run that ends whole while an entry stands at the samples path gives its file no name there: the
+/// link replaces nothing, the standing file keeps its bytes and the run's file its second name.
+#[test]
+fn a_samples_file_takes_its_final_name_only_behind_a_verdict_that_passed() {
+    let (arena, mut disk) = scripted("named", 256 << 10);
+    let durable_facts = identified(&disk, false);
+    disk.set_facts(durable_facts);
+    let dir = scratch("raw-volume-named");
+    let samples = dir.join("volume.samples");
+    let second = placed_below(&samples, |_| Ok(())).unwrap();
+    assert_eq!(second, dir.join("volume.samples.pending"));
+    let ran = |disk: &mut ScriptedDisk| {
+        let rows = reserved(part_rows(8, 1, 8)).unwrap();
+        assert!(idle());
+        let inputs = (&plan(), &tape(), COMMIT);
+        // SAFETY: the scripted driver holds no command, as asserted, and reaches no command's memory behind its
+        // submit call, so the call needs no abort on an unwind.
+        let ended = unsafe { timed(disk, &arena, inputs, rows, &second, &stepped()) };
+        assert!(idle(), "no command is outstanding behind the call");
+        ended
+    };
+    let absent = |path: &std::path::Path| {
+        let read = path.symlink_metadata();
+        read.is_err_and(|error| error.kind() == std::io::ErrorKind::NotFound)
+    };
+    // The prefill's second write fails, behind the file's creation.
+    SCRIPT.with_borrow_mut(|script| {
+        script.status.extend([0, 0x0006u16 << 1]);
+        script.finished.extend([2, 0, 6]);
+    });
+    let failed = ran(&mut disk);
+    assert_eq!(
+        concluded(failed, &second, &samples).unwrap_err(),
+        "a write of the prefill failed below byte 2097152"
+    );
+    assert!(absent(&samples), "a run that failed has no file there");
+    assert_eq!(
+        std::fs::read(&second).unwrap(),
+        b"",
+        "the failed run's file keeps its second name"
+    );
+    std::fs::remove_file(&second).unwrap();
+    let passed = ran(&mut disk);
+    assert_eq!(passed, Ok(()));
+    assert!(absent(&samples), "the run's end gives the file no name");
+    assert_eq!(concluded(passed, &second, &samples), Ok(()));
+    assert!(absent(&second), "the second name is removed");
+    let text = std::fs::read_to_string(&samples).unwrap();
+    let stated = header(256 << 10, 1, PLAN_SHA256, TAPE_SHA256);
+    assert_eq!(text.lines().next(), Some(stated.as_str()));
+    assert_eq!(parts(&text).len(), 5);
+    let again = ran(&mut disk);
+    let refused = concluded(again, &second, &samples).unwrap_err();
+    let unnamed = "the samples file does not take its final name: ";
+    assert!(refused.starts_with(unnamed), "{refused}");
+    assert_eq!(
+        std::fs::read_to_string(&samples).unwrap(),
+        text,
+        "the standing file keeps its bytes"
+    );
+    assert!(!std::fs::read(&second).unwrap().is_empty());
+    cleared(&[&samples, &second], &[&dir]).unwrap();
+}
+
 /// The sentence by which the rig refuses the range of `len` bytes of the class `class`: it ends the case ahead of
 /// the clock's read, with no submit recorded, no row opened and no queue entry taken.
 fn refused_range(rig: &mut Rig<'_, '_, ScriptedDisk>, class: usize, len: u32) -> String {
@@ -2732,14 +2801,31 @@ fn the_samples_path_is_absolute_below_private_directories_and_holds_no_entry() {
         (link, entry),
     ] {
         assert_eq!(vacant(&path), read, "{path:?}");
-        assert_eq!(placed_below(&path, passed), read, "{path:?}");
+        assert_eq!(placed_below(&path, passed).map(drop), read, "{path:?}");
         refused_above(&path);
     }
+    // The file's second name stands beside the path and is read as the path is: a path whose second name is
+    // free gives that name, and an entry at the second name refuses the path by that name.
+    let (free, second) = (dir.join("free.samples"), dir.join("free.samples.pending"));
+    assert_eq!(placed_below(&free, passed), Ok(second.clone()));
+    std::fs::write(&second, "kept").unwrap();
+    assert_eq!(vacant(&free), Ok(()));
+    assert_eq!(
+        placed_below(&free, passed).unwrap_err(),
+        format!(
+            "KESTRIKE_RAW_SAMPLES names a path that holds an entry: {second:?}, the name the file holds until the case passed"
+        )
+    );
+    refused_above(&free);
     for path in [held.join("volume.samples"), dir.join("s".repeat(300))] {
         let refused = vacant(&path).unwrap_err();
         let unread = "KESTRIKE_RAW_SAMPLES names a path that is not read: ";
         assert!(refused.starts_with(unread), "{path:?}: {refused}");
-        assert_eq!(placed_below(&path, passed), Err(refused), "{path:?}");
+        assert_eq!(
+            placed_below(&path, passed).map(drop),
+            Err(refused),
+            "{path:?}"
+        );
     }
     // A path that goes on behind its file's name is refused ahead of its lstat, which would follow the link at
     // the name and find no entry behind a link without a target.
@@ -2750,7 +2836,7 @@ fn the_samples_path_is_absolute_below_private_directories_and_holds_no_entry() {
             assert_eq!(vacant(&path), unnamed, "{path:?}");
         }
         let path = PathBuf::from(format!("{}/{name}/", dir.display()));
-        assert_eq!(placed_below(&path, passed), unnamed, "{path:?}");
+        assert_eq!(placed_below(&path, passed).map(drop), unnamed, "{path:?}");
         refused_above(&path);
     }
     assert_eq!(vacant(Path::new("/")), unnamed);
@@ -2781,7 +2867,7 @@ fn the_samples_path_is_absolute_below_private_directories_and_holds_no_entry() {
         "the case's own directory stays closed to other users"
     );
     let link = dir.join("link.samples");
-    cleared(&[&held, &link], &[&inner, &shared, &dir]).unwrap();
+    cleared(&[&held, &link, &second], &[&inner, &shared, &dir]).unwrap();
 }
 
 /// The samples file is created for its owner alone and only where no entry stands: a second creation and a link

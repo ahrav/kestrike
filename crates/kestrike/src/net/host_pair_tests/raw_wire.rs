@@ -13,7 +13,12 @@
 //! environment values: `KESTRIKE_RAW_PLAN`, the file `measure-raw-pair plan` printed for the workload;
 //! `KESTRIKE_RAW_TAPE`, the tape of the workload and the run's seed; `KESTRIKE_RAW_COMMIT`, the 40 lowercase
 //! hexadecimal digits of the commit the executable was built from; and `KESTRIKE_RAW_SAMPLES`, an
-//! absolute path that holds no entry, where the pinger creates the raw samples file. The file's directory and
+//! absolute path that holds no entry, where the raw samples file stands once the pinger passed. The pinger
+//! creates the file under a second name, that path with the suffix [`PENDING`], which holds no entry either,
+//! and gives it the path as its last act, behind every check of its verdict: by a hard link, which replaces no
+//! entry, the second name's removal and a sync of the directory. So a file at `KESTRIKE_RAW_SAMPLES` is the
+//! file of a run whose pinger passed, and a run whose pinger failed leaves its file, whole or in part, under
+//! the second name, or none. The file's directory and
 //! every directory above it, on the path as given and on its canonical form, is owned by root or the running
 //! user and writable by neither its group nor others, as [`private_state_dir`] checks it, so a private
 //! directory below a shared one, a sticky `/tmp` among them, is refused. A link on the way is taken where root
@@ -23,8 +28,9 @@
 //! it to the text it writes for the workload. Each case reads `KESTRIKE_PEER` and the peer's next hop before it
 //! brings its port up. A case fails, behind its port's teardown, where its transport started a recovery of the
 //! port: the restart's pause stood inside the run's spans, the responder's as much as the pinger's. The pinger
-//! writes `observe: raw-wire samples written` behind that check. So a samples file is a run's result only where
-//! the pinger wrote that line and both cases passed, the responder closed behind the pinger. Each case writes at
+//! writes `observe: raw-wire samples written` behind that check, and gives the samples file its final name
+//! behind that line. So a samples file is a run's result only where it stands at its final name, the pinger
+//! wrote that line and both cases passed, the responder closed behind the pinger. Each case writes at
 //! its close its transport's report and the port's allowance counters as they stood before its first turn and
 //! behind its last, both read outside every span, the last ones while the port still runs. A transport that
 //! fails a send or a receive panics inside the turn, ahead of the ordered teardown: the case fails, and the
@@ -171,6 +177,9 @@ const PART_ROWS: u64 = 1 << 25;
 const DURATION_MAX_S: u64 = 86_400;
 /// The classes a plan names at most.
 const CLASSES: usize = 255;
+/// What the samples file's second name adds to its final name. The file stands under the second name while the
+/// pinger runs, and takes the final name once the pinger passed.
+const PENDING: &str = ".pending";
 // A row's stamp is 16 bytes, the figure the module's text states the storage of a part by.
 const _: () = assert!(size_of::<Stamp>() == 16);
 // A pinger's sequence is a `u32` that rises by one for each row of a run's five parts.
@@ -1399,20 +1408,24 @@ fn verdict(
 /// directory above it root and the running user alone own and can write, as [`private_state_dir`] checks them, so
 /// no other user can replace an entry on the path before the file's creation. That check takes a link on the way
 /// where root or the running user owns it and holds every entry the link's target leads through to the same
-/// rule. The creation refuses an entry that stands at the path all the same.
+/// rule. The file's second name, [`pending`] of the path, lies in the same directory and is held to the same
+/// reading: it holds no entry. The creation refuses an entry that stands at the second name all the same, and
+/// the link that gives the file its final name one that stands there. Returns the second name.
 ///
 /// # Errors
 ///
 /// The sentence of the first check the path fails: a relative path, a directory on the path that is unread or
-/// that another user owns or can write, and what [`vacant`] refuses.
-fn placed(samples: &Path) -> Result<(), String> {
+/// that another user owns or can write, what [`vacant`] refuses of the path, and what it refuses of the second
+/// name, with that name.
+fn placed(samples: &Path) -> Result<PathBuf, String> {
     // SAFETY: reads the effective user ID.
     let user = unsafe { libc::geteuid() };
     placed_below(samples, |parent| private_state_dir(parent, user))
 }
 
 /// [`placed`] by the check `private` makes of the path's directory, which names the first directory it refuses:
-/// the path is absolute, its directory passes `private`, and then the path's own reading, [`vacant`], decides.
+/// the path is absolute, its directory passes `private`, and then the readings of the path and of its second
+/// name, [`vacant`], decide.
 ///
 /// # Errors
 ///
@@ -1420,7 +1433,7 @@ fn placed(samples: &Path) -> Result<(), String> {
 fn placed_below(
     samples: &Path,
     private: impl FnOnce(&Path) -> Result<(), PathBuf>,
-) -> Result<(), String> {
+) -> Result<PathBuf, String> {
     if !samples.is_absolute() {
         return Err("KESTRIKE_RAW_SAMPLES is no absolute path".to_owned());
     }
@@ -1430,7 +1443,21 @@ fn placed_below(
             "KESTRIKE_RAW_SAMPLES lies under {shared:?}, which is unread or another user can write"
         ));
     }
-    vacant(samples)
+    vacant(samples)?;
+    let second = pending(samples);
+    match vacant(&second) {
+        Ok(()) => Ok(second),
+        Err(reason) => Err(format!(
+            "{reason}: {second:?}, the name the file holds until the case passed"
+        )),
+    }
+}
+
+/// The samples file's second name: `samples` with the suffix [`PENDING`], an entry of the same directory.
+fn pending(samples: &Path) -> PathBuf {
+    let mut name = samples.as_os_str().to_owned();
+    name.push(PENDING);
+    PathBuf::from(name)
 }
 
 /// Whether no entry stands at `samples`, read without following a link there. A path that goes on behind its
@@ -1455,8 +1482,8 @@ fn vacant(samples: &Path) -> Result<(), String> {
     }
 }
 
-/// Creates the samples file at `path` for its owner alone. The open fails for an existing entry, a link at the
-/// path included, so an earlier run's file keeps its bytes.
+/// Creates the samples file at `path`, its second name, for its owner alone. The open fails for an existing
+/// entry, a link at the path included, so an earlier run's file keeps its bytes.
 fn created(path: &Path) -> std::io::Result<std::fs::File> {
     std::fs::OpenOptions::new()
         .write(true)
@@ -1464,6 +1491,40 @@ fn created(path: &Path) -> std::io::Result<std::fs::File> {
         .mode(0o600)
         .custom_flags(libc::O_NOFOLLOW)
         .open(path)
+}
+
+/// Gives the samples file at `second` its final name `samples`, an entry of the same directory, with no
+/// replacement: a hard link, which fails where an entry stands at `samples`, then the second name's removal
+/// and a sync of the directory, so the final name is kept once the call returned.
+///
+/// # Errors
+///
+/// A link that is not made, with no entry made at `samples`, and a removal or a sync that fails behind the
+/// link. The final name is then removed again, so the run that did not pass leaves no entry there unless that
+/// removal fails as well.
+fn named(second: &Path, samples: &Path) -> Result<(), String> {
+    let linked = std::fs::hard_link(second, samples);
+    linked.map_err(|error| format!("the samples file does not take its final name: {error}"))?;
+    let parent = samples.parent().unwrap_or(samples);
+    let settled = std::fs::remove_file(second)
+        .and_then(|()| std::fs::File::open(parent))
+        .and_then(|directory| directory.sync_all());
+    settled.map_err(|error| {
+        let _ = std::fs::remove_file(samples);
+        format!("the samples file's final name is not settled: {error}")
+    })
+}
+
+/// The pinger's last act. Where `passed`, the case's verdict behind every check of it, is `Ok`, the samples
+/// file at `second` takes its final name `samples`, as [`named`] gives it. Where the verdict is a refusal,
+/// nothing is touched: the file keeps its second name and no entry is made at `samples`.
+///
+/// # Errors
+///
+/// The verdict's refusal, and what [`named`] refuses.
+fn concluded(passed: Result<(), String>, second: &Path, samples: &Path) -> Result<(), String> {
+    passed?;
+    named(second, samples)
 }
 
 /// The samples file behind a buffer. A flush hands the buffered bytes to the file and returns once the file's
@@ -1559,13 +1620,15 @@ fn the_owner_answers_prepared_datagrams() {
 
 /// The pinger of the raw wire: against the responder, the tape's open section and the four rate parts run from
 /// prepared buffers, and the samples file holds a row for each exchange. Before it brings its port up, the case
-/// checks the samples path, a path with no entry below directories no other user owns or can write, reads its
-/// inputs and reserves the rows' storage, as [`admitted`] does, draws its word, and reads `KESTRIKE_PEER` and
-/// the peer's next hop. It creates the samples file once the port is started. What ends the run behind that, a
-/// file that is not created or not written, an open part whose due request the transport does not take and a
-/// rate part that fills the rows' storage, is written to standard error ahead of the teardown and fails the
-/// case behind it, as a recovery of the port inside the run does, and the case writes its last line,
-/// `observe: raw-wire samples written`, only where none of them did, as [`verdict`] decides. The allowance
+/// checks the samples path and the file's second name, paths with no entry below directories no other user owns
+/// or can write, reads its inputs and reserves the rows' storage, as [`admitted`] does, draws its word, and reads
+/// `KESTRIKE_PEER` and the peer's next hop. It creates the samples file under its second name once the port is
+/// started. What ends the run behind that, a file that is not created or not written, an open part whose due
+/// request the transport does not take and a rate part that fills the rows' storage, is written to standard
+/// error ahead of the teardown and fails the case behind it, as a recovery of the port inside the run does, and
+/// the case writes its last line, `observe: raw-wire samples written`, only where none of them did, as
+/// [`verdict`] decides. Behind that verdict, as its last act, the case gives the file its final name, as
+/// [`concluded`] does: a pinger that failed leaves no entry at the samples path. The allowance
 /// counters are read behind the last turn while the port still runs. A transport that fails a send or a receive
 /// panics inside the turn, ahead of the ordered teardown, and the port's drop stops the port on the unwind.
 #[test]
@@ -1576,7 +1639,7 @@ fn the_client_times_prepared_datagrams() {
     };
     let samples = var("KESTRIKE_RAW_SAMPLES");
     let samples = Path::new(&samples);
-    placed(samples).unwrap_or_else(|reason| panic!("{reason}"));
+    let second = placed(samples).unwrap_or_else(|reason| panic!("{reason}"));
     let commit = var("KESTRIKE_RAW_COMMIT");
     let (plan, tape) = (var("KESTRIKE_RAW_PLAN"), var("KESTRIKE_RAW_TAPE"));
     // The tape's file is opened only behind a plan that reads, and each text is dropped inside the call, ahead
@@ -1600,7 +1663,7 @@ fn the_client_times_prepared_datagrams() {
         source.expect("a buffer for the DATA payloads"),
     );
     end.name_pinger(word);
-    let file = created(samples);
+    let file = created(&second);
     let written = file
         .map_err(|error| format!("the samples file is not created new: {error}"))
         .and_then(|file| {
@@ -1630,6 +1693,9 @@ fn the_client_times_prepared_datagrams() {
     release(arena);
     let last = || observe(format_args!("observe: raw-wire samples written"));
     let ended = verdict(written, report.resets, told, last);
+    // The file takes its final name behind every check of the verdict, and a refusal of that step fails the
+    // case as well.
+    let ended = concluded(ended, &second, samples);
     ended.unwrap_or_else(|reason| panic!("{reason}"));
 }
 

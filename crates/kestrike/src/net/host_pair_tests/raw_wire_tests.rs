@@ -10,9 +10,9 @@ use super::super::super::owner_tests::pool;
 use super::{
     ACK, DATA, End, FILL, HIT, LOST_US, PART_ROWS, PATIENCE_US, PINGER_AT, PLACE, PLAN, Pinger,
     Plan, READY, REPLY, Request, SCAN, SLOTS, STRIPE, Settled, Stamp, Stamped, Tape, admitted,
-    created, datagrams, hexadecimal, identity, loaded, observe, part, part_rows, pinger_word,
-    placed, placed_below, reserved, room, run, stamp, stamped, totals, unrecovered, vacant,
-    verdict,
+    concluded, created, datagrams, hexadecimal, identity, loaded, observe, part, part_rows,
+    pinger_word, placed, placed_below, reserved, room, run, stamp, stamped, totals, unrecovered,
+    vacant, verdict,
 };
 use crate::net::datagram::{
     DatagramError, Datagrams, HEADER_LEN, Outgoing, Payload, PeerId, Received,
@@ -2119,14 +2119,31 @@ fn the_samples_path_is_absolute_below_private_directories_and_holds_no_entry() {
         (link, entry),
     ] {
         assert_eq!(vacant(&path), read, "{path:?}");
-        assert_eq!(placed_below(&path, passed), read, "{path:?}");
+        assert_eq!(placed_below(&path, passed).map(drop), read, "{path:?}");
         refused_above(&path);
     }
+    // The file's second name stands beside the path and is read as the path is: a path whose second name is
+    // free gives that name, and an entry at the second name refuses the path by that name.
+    let (free, second) = (dir.join("free.samples"), dir.join("free.samples.pending"));
+    assert_eq!(placed_below(&free, passed), Ok(second.clone()));
+    std::fs::write(&second, "kept").unwrap();
+    assert_eq!(vacant(&free), Ok(()));
+    assert_eq!(
+        placed_below(&free, passed).unwrap_err(),
+        format!(
+            "KESTRIKE_RAW_SAMPLES names a path that holds an entry: {second:?}, the name the file holds until the case passed"
+        )
+    );
+    refused_above(&free);
     for path in [held.join("wire.samples"), dir.join("s".repeat(300))] {
         let refused = vacant(&path).unwrap_err();
         let unread = "KESTRIKE_RAW_SAMPLES names a path that is not read: ";
         assert!(refused.starts_with(unread), "{path:?}: {refused}");
-        assert_eq!(placed_below(&path, passed), Err(refused), "{path:?}");
+        assert_eq!(
+            placed_below(&path, passed).map(drop),
+            Err(refused),
+            "{path:?}"
+        );
     }
     // A path that goes on behind its file's name is refused ahead of its lstat, which would follow the link at
     // the name and find no entry behind a link without a target.
@@ -2137,7 +2154,7 @@ fn the_samples_path_is_absolute_below_private_directories_and_holds_no_entry() {
             assert_eq!(vacant(&path), unnamed, "{path:?}");
         }
         let path = PathBuf::from(format!("{}/{name}/", dir.display()));
-        assert_eq!(placed_below(&path, passed), unnamed, "{path:?}");
+        assert_eq!(placed_below(&path, passed).map(drop), unnamed, "{path:?}");
         refused_above(&path);
     }
     assert_eq!(vacant(Path::new("/")), unnamed);
@@ -2168,7 +2185,62 @@ fn the_samples_path_is_absolute_below_private_directories_and_holds_no_entry() {
         "the case's own directory stays closed to other users"
     );
     let link = dir.join("link.samples");
-    cleared(&[&held, &link], &[&inner, &shared, &dir]).unwrap();
+    cleared(&[&held, &link, &second], &[&inner, &shared, &dir]).unwrap();
+}
+
+/// A samples file takes its final name only behind a verdict that passed. The pinger writes the file under its
+/// second name, the samples path with the suffix `.pending`. Behind a verdict that fails, by the run's own
+/// refusal, by a recovery of the port or by a line that did not reach standard error, the case's last act
+/// returns the refusal and touches nothing: the file keeps its second name and no entry stands at the samples
+/// path. Behind a verdict that passed the file stands at the samples path with its bytes and no entry at the
+/// second name. A further file whose verdict passed while an entry stands at the samples path takes no name
+/// there: the link replaces nothing, the standing file keeps its bytes and the further file its second name.
+#[test]
+fn a_samples_file_takes_its_final_name_only_behind_a_verdict_that_passed() {
+    use std::io::Write;
+    let dir = scratch("raw-wire-named");
+    let samples = dir.join("wire.samples");
+    let second = placed_below(&samples, |_| Ok(())).unwrap();
+    assert_eq!(second, dir.join("wire.samples.pending"));
+    let written = |lines: &[u8]| {
+        let mut settled = Settled(std::io::BufWriter::new(created(&second).unwrap()));
+        settled.write_all(lines).unwrap();
+        settled.flush().unwrap();
+    };
+    let absent = |path: &std::path::Path| {
+        let read = path.symlink_metadata();
+        read.is_err_and(|error| error.kind() == std::io::ErrorKind::NotFound)
+    };
+    written(b"a run's lines\n");
+    let last = || Ok(());
+    let unwritten = || Err(std::io::Error::other("closed"));
+    let filled = "the part hit filled the storage of its 8 rows";
+    let failing = [
+        verdict(Err(filled.to_owned()), 0, Ok(()), last),
+        verdict(Ok(()), 1, Ok(()), last),
+        verdict(Ok(()), 0, Ok(()), unwritten),
+    ];
+    for failed in failing {
+        let reason = failed.clone().unwrap_err();
+        assert_eq!(concluded(failed, &second, &samples), Err(reason));
+        assert!(absent(&samples), "a run that failed has no file there");
+        assert_eq!(std::fs::read(&second).unwrap(), b"a run's lines\n");
+    }
+    let passed = verdict(Ok(()), 0, Ok(()), last);
+    assert_eq!(concluded(passed, &second, &samples), Ok(()));
+    assert!(absent(&second), "the second name is removed");
+    assert_eq!(std::fs::read(&samples).unwrap(), b"a run's lines\n");
+    written(b"a further run's lines\n");
+    let refused = concluded(Ok(()), &second, &samples).unwrap_err();
+    let unnamed = "the samples file does not take its final name: ";
+    assert!(refused.starts_with(unnamed), "{refused}");
+    assert_eq!(
+        std::fs::read(&samples).unwrap(),
+        b"a run's lines\n",
+        "the standing file keeps its bytes"
+    );
+    assert_eq!(std::fs::read(&second).unwrap(), b"a further run's lines\n");
+    cleared(&[&samples, &second], &[&dir]).unwrap();
 }
 
 /// The samples file's flush hands the buffered lines to the file and then syncs the file, and reports a sync that
@@ -2461,7 +2533,8 @@ fn a_case_writes_its_last_line_only_behind_a_whole_run_with_no_recovery() {
 /// the peer's route is read ahead of the port's bring-up, the allowance counters behind the last turn are read
 /// ahead of the port's hand-back, the closing lines are written ahead of the teardown and the verdict stands
 /// behind it; the pinger checks its samples path, admits its inputs and draws its word ahead of the bring-up,
-/// creates the samples file behind it, and writes its run's refusal ahead of the teardown.
+/// creates the samples file under its second name behind it, writes its run's refusal ahead of the teardown,
+/// and gives the file its final name behind the verdict, as its last step.
 #[test]
 fn each_hardware_case_keeps_the_order_of_its_body() {
     let text = include_str!("raw_wire.rs");
@@ -2519,7 +2592,7 @@ fn each_hardware_case_keeps_the_order_of_its_body() {
             "let stations = route(",
             "dataplane!(",
             "end.name_pinger(word);",
-            "created(samples)",
+            "created(&second)",
             "Settled(",
             "run(&mut end",
             "sync_all()",
@@ -2527,6 +2600,7 @@ fn each_hardware_case_keeps_the_order_of_its_body() {
             "teardown(port, pools, registration, &arena);",
             "observe: raw-wire samples written",
             "verdict(written, report.resets, told, last)",
+            "concluded(ended, &second, samples)",
         ],
     );
 }

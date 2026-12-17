@@ -5,7 +5,12 @@
 //! parent module do. Beside `KESTRIKE_MAPPINGS` it reads four environment values: `KESTRIKE_RAW_PLAN`, the file
 //! `measure-raw-pair plan` printed for the workload; `KESTRIKE_RAW_TAPE`, the tape of the workload and the run's
 //! seed; `KESTRIKE_RAW_COMMIT`, the 40 lowercase hexadecimal digits of the commit the executable was built from;
-//! and `KESTRIKE_RAW_SAMPLES`, an absolute path that holds no entry, where the case creates the raw samples file.
+//! and `KESTRIKE_RAW_SAMPLES`, an absolute path that holds no entry, where the raw samples file stands once the
+//! case passed. The case creates the file under a second name, that path with the suffix [`PENDING`], which
+//! holds no entry either, and gives it the path as its last act, behind every check of its verdict: by a hard
+//! link, which replaces no entry, the second name's removal and a sync of the directory. So a file at
+//! `KESTRIKE_RAW_SAMPLES` is the file of a run whose case passed, and a run that failed leaves its file, whole
+//! or in part, under the second name, or none.
 //! The file's directory and every directory above it, on the path as given and on its canonical form, is owned by
 //! root or the running user and writable by neither its group nor others, as [`private_state_dir`] checks it, so a
 //! private directory below a shared one, a sticky `/tmp` among them, is refused. A link on the way is taken where
@@ -113,6 +118,9 @@ const DURATION_MAX_S: u64 = 86_400;
 const CLASSES: usize = 255;
 /// How long a part waits for a completion while a command is outstanding.
 const PATIENCE_US: u64 = 60_000_000;
+/// What the samples file's second name adds to its final name. The file stands under the second name while the
+/// case runs, and takes the final name once the case passed.
+const PENDING: &str = ".pending";
 /// The names of the plan's lines, in the plan's order.
 const PLAN: [&str; 8] = [
     "object_bytes",
@@ -1099,20 +1107,24 @@ fn arena(platform: TestPlatform, count: u32) -> BufferArena<TestPlatform> {
 /// directory above it root and the running user alone own and can write, as [`private_state_dir`] checks them, so
 /// no other user can replace an entry on the path before the file's creation. That check takes a link on the way
 /// where root or the running user owns it and holds every entry the link's target leads through to the same
-/// rule. The creation refuses an entry that stands at the path all the same.
+/// rule. The file's second name, [`pending`] of the path, lies in the same directory and is held to the same
+/// reading: it holds no entry. The creation refuses an entry that stands at the second name all the same, and
+/// the link that gives the file its final name one that stands there. Returns the second name.
 ///
 /// # Errors
 ///
 /// The sentence of the first check the path fails: a relative path, a directory on the path that is unread or
-/// that another user owns or can write, and what [`vacant`] refuses.
-fn placed(samples: &Path) -> Result<(), String> {
+/// that another user owns or can write, what [`vacant`] refuses of the path, and what it refuses of the second
+/// name, with that name.
+fn placed(samples: &Path) -> Result<PathBuf, String> {
     // SAFETY: reads the effective user ID.
     let user = unsafe { libc::geteuid() };
     placed_below(samples, |parent| private_state_dir(parent, user))
 }
 
 /// [`placed`] by the check `private` makes of the path's directory, which names the first directory it refuses:
-/// the path is absolute, its directory passes `private`, and then the path's own reading, [`vacant`], decides.
+/// the path is absolute, its directory passes `private`, and then the readings of the path and of its second
+/// name, [`vacant`], decide.
 ///
 /// # Errors
 ///
@@ -1120,7 +1132,7 @@ fn placed(samples: &Path) -> Result<(), String> {
 fn placed_below(
     samples: &Path,
     private: impl FnOnce(&Path) -> Result<(), PathBuf>,
-) -> Result<(), String> {
+) -> Result<PathBuf, String> {
     if !samples.is_absolute() {
         return Err("KESTRIKE_RAW_SAMPLES is no absolute path".to_owned());
     }
@@ -1130,7 +1142,21 @@ fn placed_below(
             "KESTRIKE_RAW_SAMPLES lies under {shared:?}, which is unread or another user can write"
         ));
     }
-    vacant(samples)
+    vacant(samples)?;
+    let second = pending(samples);
+    match vacant(&second) {
+        Ok(()) => Ok(second),
+        Err(reason) => Err(format!(
+            "{reason}: {second:?}, the name the file holds until the case passed"
+        )),
+    }
+}
+
+/// The samples file's second name: `samples` with the suffix [`PENDING`], an entry of the same directory.
+fn pending(samples: &Path) -> PathBuf {
+    let mut name = samples.as_os_str().to_owned();
+    name.push(PENDING);
+    PathBuf::from(name)
 }
 
 /// Whether no entry stands at `samples`, read without following a link there. A path that goes on behind its
@@ -1155,8 +1181,8 @@ fn vacant(samples: &Path) -> Result<(), String> {
     }
 }
 
-/// Creates the samples file at `path` for its owner alone. The open fails for an existing entry, a link at the
-/// path included, so an earlier run's file keeps its bytes.
+/// Creates the samples file at `path`, its second name, for its owner alone. The open fails for an existing
+/// entry, a link at the path included, so an earlier run's file keeps its bytes.
 fn created(path: &Path) -> std::io::Result<std::fs::File> {
     std::fs::OpenOptions::new()
         .write(true)
@@ -1164,6 +1190,40 @@ fn created(path: &Path) -> std::io::Result<std::fs::File> {
         .mode(0o600)
         .custom_flags(libc::O_NOFOLLOW)
         .open(path)
+}
+
+/// Gives the samples file at `second` its final name `samples`, an entry of the same directory, with no
+/// replacement: a hard link, which fails where an entry stands at `samples`, then the second name's removal
+/// and a sync of the directory, so the final name is kept once the call returned.
+///
+/// # Errors
+///
+/// A link that is not made, with no entry made at `samples`, and a removal or a sync that fails behind the
+/// link. The final name is then removed again, so the run that did not pass leaves no entry there unless that
+/// removal fails as well.
+fn named(second: &Path, samples: &Path) -> Result<(), String> {
+    let linked = std::fs::hard_link(second, samples);
+    linked.map_err(|error| format!("the samples file does not take its final name: {error}"))?;
+    let parent = samples.parent().unwrap_or(samples);
+    let settled = std::fs::remove_file(second)
+        .and_then(|()| std::fs::File::open(parent))
+        .and_then(|directory| directory.sync_all());
+    settled.map_err(|error| {
+        let _ = std::fs::remove_file(samples);
+        format!("the samples file's final name is not settled: {error}")
+    })
+}
+
+/// The case's last act. Where `passed`, the case's verdict behind every check of it, is `Ok`, the samples
+/// file at `second` takes its final name `samples`, as [`named`] gives it. Where the verdict is a refusal,
+/// nothing is touched: the file keeps its second name and no entry is made at `samples`.
+///
+/// # Errors
+///
+/// The verdict's refusal, and what [`named`] refuses.
+fn concluded(passed: Result<(), String>, second: &Path, samples: &Path) -> Result<(), String> {
+    passed?;
+    named(second, samples)
 }
 
 /// The samples file behind a buffer. A flush hands the buffered bytes to the file and returns once the file's
@@ -1199,10 +1259,11 @@ fn durable(disk: &impl Disk) -> Result<(), String> {
 }
 
 /// What the case does on the attached volume, between its attach and its stop. It refuses a volume without
-/// durable completions and a plan the driver cannot run, creates the samples file at `samples` behind the last of
-/// these refusals, and prefills the span, runs the five parts and writes the file. A refusal ahead of the
-/// creation leaves no entry at `samples`, and a later one leaves the file with the bytes written before it. The
-/// call returns, `Ok` or `Err`, with no command outstanding.
+/// durable completions and a plan the driver cannot run, creates the samples file at `second`, its second name,
+/// behind the last of these refusals, and prefills the span, runs the five parts and writes the file. A refusal
+/// ahead of the creation leaves no entry at `second`, and a later one leaves the file there with the bytes
+/// written before it. No return gives the file its final name, which is [`concluded`]'s to give behind the
+/// case's verdict. The call returns, `Ok` or `Err`, with no command outstanding.
 ///
 /// # Errors
 ///
@@ -1219,12 +1280,12 @@ unsafe fn timed<D: Disk>(
     arena: &BufferArena<TestPlatform>,
     (plan, tape, commit): (&Plan, &Tape, &str),
     rows: Vec<Stamp>,
-    samples: &Path,
+    second: &Path,
     clock: &impl Fn() -> u64,
 ) -> Result<(), String> {
     durable(disk)?;
     let shape = Shape::of(plan, tape, disk.geometry())?;
-    let file = created(samples);
+    let file = created(second);
     let file = file.map_err(|error| format!("the samples file is not created: {error}"))?;
     let mut out = Settled(std::io::BufWriter::new(file));
     let inputs = (plan, tape, commit);
@@ -1280,15 +1341,18 @@ fn loaded(name: &str, path: &Path) -> Result<String, String> {
 
 /// The volume's raw part of the ceiling run: after one prefill of the span, the tape's open section and the four
 /// rate parts run against the driver alone, and the samples file holds a row for each object. The case checks the
-/// samples path, a path with no entry below directories no other user owns or can write, reads its inputs and
-/// reserves the rows' storage, as [`admitted`] does, before it attaches the volume. It refuses a volume without
-/// durable completions and a plan the driver cannot run, and behind the last of these refusals it creates the
-/// samples file, ahead of the prefill. A panic while a command may be outstanding aborts the process, so no code
-/// of the case hands a buffer to its next taker or releases the arena while the device may still read or write
-/// it. The abort is no proof that the controller stopped: on a host that runs the driver without an IOMMU the
-/// device may still write into memory the ended process gave back, and what follows an abort there is the
-/// measuring cell's to order. A refusal behind the attach returns with no command outstanding, and the case stops
-/// the controller and tears the attach down before it fails with the refusal's sentence.
+/// samples path and the file's second name, paths with no entry below directories no other user owns or can
+/// write, reads its inputs and reserves the rows' storage, as [`admitted`] does, before it attaches the volume. It
+/// refuses a volume without durable completions and a plan the driver cannot run, and behind the last of these
+/// refusals it creates the samples file under its second name, ahead of the prefill. The file takes its final
+/// name as the case's last act, behind the stop, the teardown and the case's last line, as [`concluded`] gives
+/// it: a run that failed leaves no entry at the samples path. A panic while a command may be outstanding aborts
+/// the process, so no code of the case hands a buffer to its next taker or releases the arena while the device
+/// may still read or write it. The abort is no proof that the controller stopped: on a host that runs the driver
+/// without an IOMMU the device may still write into memory the ended process gave back, and what follows an
+/// abort there is the measuring cell's to order. A refusal behind the attach returns with no command
+/// outstanding, and the case stops the controller and tears the attach down before it fails with the refusal's
+/// sentence.
 #[test]
 #[ignore = "needs a cell: root, the owner host's io2 volume, which the prefill overwrites, bound by kestrike-bind and named by KESTRIKE_MAPPINGS, and the KESTRIKE_RAW_* values of the module's text"]
 fn the_raw_volume_is_timed() {
@@ -1297,7 +1361,7 @@ fn the_raw_volume_is_timed() {
     };
     let samples = var("KESTRIKE_RAW_SAMPLES");
     let samples = Path::new(&samples);
-    placed(samples).unwrap_or_else(|reason| panic!("{reason}"));
+    let second = placed(samples).unwrap_or_else(|reason| panic!("{reason}"));
     let commit = var("KESTRIKE_RAW_COMMIT");
     let (plan, tape) = (var("KESTRIKE_RAW_PLAN"), var("KESTRIKE_RAW_TAPE"));
     // The tape's file is opened only behind a plan that reads, and each text is dropped inside the call, ahead
@@ -1322,7 +1386,7 @@ fn the_raw_volume_is_timed() {
     // SAFETY: the attach's own commands ended before it returned, and nothing else submits through `disk`.
     // `guard` aborts the process on an unwind out of the call, before any code of the case acquires a buffer of
     // the arena again or releases the arena.
-    let ended = unsafe { timed(&mut disk, &arena, inputs, rows, samples, &clock) };
+    let ended = unsafe { timed(&mut disk, &arena, inputs, rows, &second, &clock) };
     drop(guard);
     // The call returned with no command outstanding, so a refusal reaches the stop and the teardown as a whole
     // run does. Its sentence is written first, since a stop that fails panics ahead of the report below, and
@@ -1333,8 +1397,10 @@ fn the_raw_volume_is_timed() {
     }
     stop(&mut disk);
     teardown(registration, disk);
-    ended.unwrap_or_else(|reason| panic!("{reason}"));
-    eprintln!("observe: raw-volume samples written");
+    // The verdict: the run ended whole, the stop and the teardown passed, and the case's last line is written.
+    // The file takes its final name behind all of them, and a refusal of that step fails the case as well.
+    let passed = ended.map(|()| eprintln!("observe: raw-volume samples written"));
+    concluded(passed, &second, samples).unwrap_or_else(|reason| panic!("{reason}"));
 }
 
 #[path = "raw_volume_tests.rs"]

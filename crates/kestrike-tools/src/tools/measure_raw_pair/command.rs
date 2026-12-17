@@ -99,6 +99,13 @@ hold the bound by record size, or where a part at depth concurrency holds no
 counting row that ends inside its saturation_s: no line is printed for it, and one sentence on standard
 error names the cause. Exit 0 says that each line with a value is written whole, and not that seven lines
 are.
+lines reads no verdict of a raw case: it judges the two files it is given, and a samples file holds no mark
+of whether its case passed. A raw case writes its samples file under the path it is given with the suffix
+.pending and gives the file that path as its last act, behind every check of its verdict, by a link that
+replaces no entry. So a file at the path a case was given is the file of a run whose case passed, and a
+file under the suffix .pending is the file of a run that failed or has not ended: give lines no such file.
+On the wire that case is the pinger; that the responder passed as well is read from the responder's own
+status, which no samples file shows.
 --record FILE creates FILE, which holds no entry, with the mode 0644 at most, so that no group and no other
 account is given write on it whatever the umask, and with one JSON object: both headers and, for each part and
 each operation of the part, the counts by outcome, the median, p90 and p99 in microseconds and the rate of
