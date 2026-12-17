@@ -114,7 +114,7 @@ The rows of the kind stand on a ladder that starts at the raw device, and each r
 3. The cache at the start commit with a live capture pass (the class `baseline`, the rows with `-capture`): the floor of those rows.
 4. The cache at a later commit (the class `candidate`), judged against its sealed value.
 
-The raw rung reaches the volume through the kernel's block layer, and the cache reaches it through a user-space driver. Where a pilot shows a cache row at or past its raw counterpart for that reason, the ruling of the row's fraction says so, and a raw rung through the user-space driver is owed as a further rung by an append.
+The raw rung reaches the volume through the kernel's block layer, and the cache reaches it through a user-space driver. Where the baseline runs under the first seal show a cache row at or past its ceiling for that reason, the ruling of the row's fraction says so, and a raw rung through the user-space driver is owed as a further rung by an append. A pilot's row gives no such comparison.
 
 ## The limit of a row
 
