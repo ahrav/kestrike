@@ -60,6 +60,8 @@ fn a_libtest_target_roots_in_the_library_or_under_tests() {
                 b"name = \"x\"\npath = \"src/x.rs\"\n\xff",
             ),
             ("crates/demo-crate/src/lib.rs", b"mod a;\r\n"),
+            ("crates/demo-crate/src/unit.rs", b"mod b;\r\n"),
+            ("crates/demo-crate/src/tool.rs", b"mod c;\n"),
             ("crates/demo-crate/src/main.rs", b"fn main() {}\n"),
             (
                 "crates/demo-crate/tests/service.rs",
@@ -84,8 +86,8 @@ fn a_libtest_target_roots_in_the_library_or_under_tests() {
     let header = |root: &str| format!("     Running {root} (target/debug/deps/");
     for (target, text, directory, listed) in [
         ("demo_crate", "mod a;\n", "src", "unittests src/lib.rs"),
-        ("unit", "mod a;\n", "src", "src/unit.rs"),
-        ("tool", "mod a;\n", "src", "src/tool.rs"),
+        ("unit", "mod b;\n", "src", "src/unit.rs"),
+        ("tool", "mod c;\n", "src", "src/tool.rs"),
         (
             "service",
             "mod helper;\n#[test]\nfn runs() {}\n",
@@ -129,6 +131,7 @@ fn a_libtest_target_roots_in_the_library_or_under_tests() {
         ("binary", "x", "UnicodeDecodeError"),
         ("rootless", "rootless", "ValueError"),
         ("mainless", "x", "IndexError"),
+        ("demo-crate", "spaced", "IndexError"),
         ("demo-crate", "returned", "ValueError"),
         ("returned", "returned", "OSError"),
     ] {
@@ -257,6 +260,10 @@ fn a_library_the_manifest_roots_at_another_file_is_refused_ahead_of_any_read() {
     assert!(told(&fault).1.contains("crates/bare/Cargo.toml"), "{fault}");
 }
 
+/// A target is listed from the one root its manifest declares: a binary's table at
+/// `src/main.rs` reads that root alone, a table at another file directly in `src` reads that
+/// file and not the library beside it, and a table at `src/lib.rs` and the library read the
+/// library's root. The bytes, the module directory and the header are one root's.
 #[test]
 fn a_libtest_target_at_the_binary_root_reads_that_root_alone() {
     let scratch = Scratch::new("witness-binary");
@@ -280,9 +287,10 @@ fn a_libtest_target_at_the_binary_root_reads_that_root_alone() {
     );
     let library = "#[test]\nfn library() {}\n";
     let binary = "#[test]\nfn binary() {}\n\nfn main() {}\n";
+    let unit = "#[test]\nfn unit() {}\n";
     for (target, text, listed) in [
         ("tool", binary, "src/main.rs"),
-        ("unit", library, "src/unit.rs"),
+        ("unit", unit, "src/unit.rs"),
         ("whole", library, "src/lib.rs"),
         ("duo", library, "unittests src/lib.rs"),
     ] {

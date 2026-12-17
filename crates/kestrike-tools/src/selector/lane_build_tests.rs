@@ -669,18 +669,25 @@ fn attributed(before: &str) -> bool {
 }
 
 /// `crate_root` returns the text of `src/lib.rs` with each `INCLUDE` match that names a readable sibling
+/// and stands in code spliced to that sibling's text, as [`source_root`] reads that file.
+fn crate_root(source: &Path) -> String {
+    source_root(source, "lib.rs")
+}
+
+/// `source_root` returns the text of the root `file` of `source`, a crate's `src`, with each
+/// `INCLUDE` match that names a readable sibling
 /// and stands in code spliced to that sibling's text. An include whose literal holds a backslash
 /// stays as written and opens no file: Rust decodes the escape, so the written spelling can name
 /// another file.
 ///
 /// # Panics
 ///
-/// `crate_root` panics with the root's path where an outer attribute stands directly before such
+/// `source_root` panics with the root's path where an outer attribute stands directly before such
 /// an include: Rust applies the attribute to every item of the sibling, and the spliced text
 /// carries it on the first item alone.
-fn crate_root(source: &Path) -> String {
-    let root = source.join("lib.rs");
-    let text = read_rust(&root).expect("the library root reads");
+fn source_root(source: &Path, file: &str) -> String {
+    let root = source.join(file);
+    let text = read_rust(&root).expect("the target's root reads");
     let code = crate::rust_text::code(&text);
     let mut spliced = String::new();
     let mut kept = 0;
@@ -722,11 +729,11 @@ struct Root {
 }
 
 /// `libtest_roots` returns each ordinary target that requires witnesses and runs libtest: the crate's
-/// library, a `[[test]]` target whose root is a file of the library's sources, both read from the
-/// library's root, or the integration test `tests/<target>.rs`. It reads the checkout alone and
+/// library, read from the library's root, a `[[test]]` target whose root is a file of the
+/// library's sources, read from that file, or the integration test `tests/<target>.rs`. It reads the checkout alone and
 /// roots a target by its name and the manifest's `name` and `path` lines, with no read of the
-/// target's own table: a library is `src/lib.rs`, a name beside a path of `src` reads the
-/// library's root, and any other name is `tests/<name>.rs`.
+/// target's own table: a library is `src/lib.rs`, a name beside a path of `src` reads the file
+/// of its own name there, `src/<name>.rs`, and any other name is `tests/<name>.rs`.
 /// [`each_root_of_this_reader_is_the_listing_reader_s_for_the_checkout`] holds each root it
 /// gives, for the checkout's inventory and for that inventory with a required list on each
 /// tools target, to the one the verifier's listing reader takes from the manifest read.
@@ -754,13 +761,13 @@ fn libtest_roots(declared: &Value) -> Vec<Root> {
                 continue;
             }
             let root = if target == krate.replace('-', "_") || trees.contains(&target) {
-                let source = if target == krate.replace('-', "_") {
-                    "unittests src/lib.rs".to_owned()
+                let (file, source) = if target == krate.replace('-', "_") {
+                    ("lib.rs".to_owned(), "unittests src/lib.rs".to_owned())
                 } else {
-                    format!("src/{target}.rs")
+                    (format!("{target}.rs"), format!("src/{target}.rs"))
                 };
                 (
-                    crate_root(&package.join("src")),
+                    source_root(&package.join("src"), &file),
                     package.join("src"),
                     source,
                 )

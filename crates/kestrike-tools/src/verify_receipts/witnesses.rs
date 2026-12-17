@@ -16,7 +16,7 @@ use super::rooting::{Rooting, names_library, rooting};
 use super::shared::{READ_LIMIT, spelled};
 use super::values::listed;
 use crate::classes::is_word;
-use crate::control_text::{module_scopes, placed_root, spliced};
+use crate::control_text::{module_scopes, placed_root, source_root, spliced};
 use crate::json::Value;
 use crate::ownership;
 use crate::python;
@@ -160,10 +160,11 @@ impl LibtestRoot {
 /// Every target is rooted by [`rooting`], the classifier the admission uses. The library target,
 /// the crate's name with `_` for each `-`, reads `lib.rs`, or for a [`Rooting::Binary`] answer
 /// `main.rs`; a manifest that names or roots the library otherwise is refused with
-/// [`super::rooting::Rooting::refusal`]'s message before any source is read. A target of the
-/// library's sources at
-/// `src/lib.rs` or at another file of `src` reads `src/lib.rs`, which holds the
-/// library's module tree, and a target at `src/main.rs` reads that root alone; each is read
+/// [`super::rooting::Rooting::refusal`]'s message before any source is read. A target whose
+/// table names `src/lib.rs` reads that file, a target at `src/main.rs` that root alone, and a
+/// target at another file directly in `src` its own file: the listing's bytes, its source and
+/// its header come from the one root the manifest declares, so two targets that share a
+/// module tree through an include are each listed from their own root. Each is read
 /// with its sibling `include!` spliced and resolves its modules under `crates/<crate>/src`. Any other target is
 /// `crates/<crate>/tests/<target>.rs` and resolves its modules under `crates/<crate>/tests`,
 /// where the crate's manifest builds the target at that file by [`rooting`]: a file of the
@@ -179,7 +180,7 @@ impl LibtestRoot {
 /// # Errors
 ///
 /// `libtest_root` propagates manifest and source read faults. It returns `IndexError` if a
-/// library or tree target lacks a crate root file, and `ValueError` if `krate` or `target` is
+/// target the manifest roots at a file of `src` lacks that file, and `ValueError` if `krate` or `target` is
 /// empty, equals `.` or `..`, or contains `/` or NUL. It returns a `ValueError` with
 /// [`super::rooting::Rooting::refusal`]'s message, before any source is read, for a library
 /// the manifest names or roots otherwise, for a target the manifest roots at a path no reader
@@ -201,7 +202,15 @@ pub fn libtest_root(top: &Path, krate: &str, target: &str) -> Result<LibtestRoot
         return Err(Fault::new("ValueError", words));
     }
     let (text, directory, source, listed) = match rooted {
-        Rooting::First | Rooting::Binary | Rooting::Source(_) => {
+        Rooting::Source(ref path) => {
+            // The path names one file directly in `src`, by its last component.
+            let file = path.rsplit('/').next().unwrap_or(path);
+            let text = source_root(&package, file)?
+                .ok_or_else(|| Fault::new("IndexError", "list index out of range"))?;
+            let directory = package.join("src");
+            (text, directory.clone(), directory.join(file), path.clone())
+        }
+        Rooting::First | Rooting::Binary => {
             let binary = matches!(rooted, Rooting::Binary);
             let (name, text) = placed_root(&package, binary)?
                 .ok_or_else(|| Fault::new("IndexError", "list index out of range"))?;
@@ -209,7 +218,6 @@ pub fn libtest_root(top: &Path, krate: &str, target: &str) -> Result<LibtestRoot
             let listed = match &rooted {
                 Rooting::Binary => "src/main.rs".to_owned(),
                 _ if library => "unittests src/lib.rs".to_owned(),
-                Rooting::Source(path) => path.clone(),
                 _ => "src/lib.rs".to_owned(),
             };
             (text, directory.clone(), directory.join(name), listed)
