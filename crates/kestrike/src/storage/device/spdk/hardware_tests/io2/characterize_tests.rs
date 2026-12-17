@@ -821,13 +821,17 @@ fn a_run_that_a_tool_ends_prints_its_record_and_no_line_with_exit_1() {
     let limit_us = clock_us().unwrap() + 600_000_000;
     let changed = "7".repeat(64);
     let ended_as = |tools: &Result<Tools, String>, digest: &str| {
-        raw(&inputs, tools, (&fio, digest), limit_us).ended(&stated(), &mut clock_us)
+        let run = raw(&inputs, tools, (&fio, digest), limit_us);
+        run.marked(&stated(), &mut clock_us, &loaded)
+            .expect("the mark")
     };
+    let read = |name: &str| std::fs::read_to_string(state.path().join(name)).ok();
     unprinted(
         &ended_as(&Err("the tools binary: its seal".to_owned()), &fio_sha256()),
         "the tools binary: its seal",
     );
     assert_eq!(words(state.path()).len(), 0, "no tool started");
+    assert_eq!(read(MARK), None, "the mark left: no tool started");
     unprinted(
         &ended_as(&tools(), &changed),
         "fio's program changed behind its digest",
@@ -837,6 +841,12 @@ fn a_run_that_a_tool_ends_prints_its_record_and_no_line_with_exit_1() {
         1,
         "no judge behind a changed fio"
     );
+    assert_eq!(
+        read("marked").as_deref(),
+        Some(BOOT),
+        "the mark stood when fio-run started"
+    );
+    assert_eq!(read(MARK), None, "the mark left: fio-run ended by itself");
 
     // `fio-run` rejects a run if an existing entry, including a dangling symlink, occupies the job, output, receipt, or receipt `.part` path.
     let listed = |state: &Path| {
@@ -905,12 +915,16 @@ fn a_run_at_or_past_its_limit_prints_no_line_and_states_the_limit() {
     let fio = StandIn::whole().written(&inputs);
     let (tools, digest) = (tools(), fio_sha256());
     let run = raw(&inputs, &tools, (&fio, &digest), clock_us().unwrap());
-    let ended = run.ended(&stated(), &mut clock_us);
+    let ended = run
+        .marked(&stated(), &mut clock_us, &loaded)
+        .expect("the mark");
     assert_eq!((ended.exit, ended.measures.len()), (1, 0));
     assert_eq!(ended.record["cut"], "the limit passed ahead of fio-run");
     assert!(ended.record["limit"].is_string(), "{}", ended.record);
     assert_eq!(ended.record["fio_left"], Value::Null);
+    assert_eq!(ended.record["unstopped"], Value::Null);
     assert_eq!(words(state.path()).len(), 0, "no tool started");
+    assert!(!state.path().join(MARK).exists(), "the mark left");
 
     let collected = || Collected {
         lines: raw_lines(),
@@ -1072,12 +1086,35 @@ fn a_run_under_its_owner_lock_refuses_a_state_name_that_leads_elsewhere() {
             clock_us().unwrap() + 600_000_000,
         )
     };
-    let ended = locked().ended(&stated(), &mut clock_us);
+    let ended = locked()
+        .marked(&stated(), &mut clock_us, &loaded)
+        .expect("the mark");
     assert_eq!(
         (ended.exit, &ended.measures[..]),
         (0, &EIGHT.map(str::to_owned)[..])
     );
     assert_eq!(words(state.path()).len(), 2);
+    let read = |at: &Path| std::fs::read_to_string(at).ok();
+    let boot = Some(BOOT.to_owned());
+    let mark = state.path().join(MARK);
+    assert_eq!(
+        read(&state.path().join("marked")),
+        boot,
+        "the mark stood with the boot's id when fio-run started"
+    );
+    assert_eq!(read(&mark), None, "the mark left at the proven end");
+
+    std::fs::write(&mark, BOOT).unwrap();
+    let refused = locked().marked(&stated(), &mut clock_us, &loaded).err();
+    assert_eq!(
+        refused.as_deref(),
+        Some(
+            "KESTRIKE_CELL_DEVICE: a driver's stop was unproven in this boot: reboot the host before the next bind"
+        )
+    );
+    assert_eq!(words(state.path()).len(), 2, "no tool started under it");
+    assert_eq!(read(&mark), boot, "the mark stands as it stood");
+    std::fs::remove_file(&mark).unwrap();
 
     let parked = aside.path().join("parked");
     let unparked = Unparked {
@@ -1086,13 +1123,28 @@ fn a_run_under_its_owner_lock_refuses_a_state_name_that_leads_elsewhere() {
     };
     state::aside(state.path(), &parked).unwrap();
     std::fs::create_dir(state.path()).unwrap();
-    let ended = locked().ended(&stated(), &mut clock_us);
+    let mut seen = Vec::new();
+    let mut clock = || {
+        let empty = std::fs::read_dir(state.path()).unwrap().next().is_none();
+        seen.push((read(&parked.join(MARK)), empty));
+        clock_us()
+    };
+    let ended = locked()
+        .marked(&stated(), &mut clock, &loaded)
+        .expect("the mark");
     let empty = std::fs::read_dir(state.path()).unwrap().next().is_none();
     let started = words(&parked).len();
+    let left = read(&parked.join(MARK));
     drop(unparked);
     assert_eq!((ended.exit, ended.measures.len()), (1, 0));
     assert_eq!(ended.record["cut"], elsewhere);
+    assert_eq!(
+        seen.first(),
+        Some(&(boot.clone(), true)),
+        "at the run's first reading of the clock the mark stood in the locked directory and nothing at the name"
+    );
     assert!(empty, "nothing was written at the name");
+    assert_eq!(left, None, "the mark left the locked directory");
     assert_eq!(started, 2, "no tool started behind the swap");
     assert_eq!(words(state.path()).len(), 2, "the directory is back");
     drop(lock);
@@ -1125,14 +1177,22 @@ fn a_run_under_its_owner_lock_refuses_a_state_name_that_leads_elsewhere() {
             state: state.path(),
             parked: &parked,
         };
-        let ended = run.ended(&stated(), &mut clock_us);
+        let ended = run
+            .marked(&stated(), &mut clock_us, &loaded)
+            .expect("the mark");
         let empty = std::fs::read_dir(state.path()).unwrap().next().is_none();
         let started = words(&parked).len();
+        let (marked, left) = (read(&parked.join("marked")), read(&parked.join(MARK)));
         drop(unparked);
         assert_eq!((ended.exit, ended.measures.len()), (1, 0), "{starts}");
         assert_eq!(ended.record["cut"], elsewhere, "{starts}");
         assert_eq!(ended.record["raw"]["lines"], Value::Null, "{starts}");
         assert!(empty, "{starts}: no tool started behind the swap");
+        assert_eq!(
+            marked, boot,
+            "{starts}: the mark stood in the locked directory when fio-run started"
+        );
+        assert_eq!(left, None, "{starts}: the mark left the locked directory");
         assert_eq!(started, starts, "the tools started ahead of the swap");
         assert_eq!(words(state.path()).len(), starts, "the directory is back");
     }
@@ -1346,8 +1406,14 @@ fn an_output_and_a_receipt_swapped_under_the_judge_reach_neither_the_judge_nor_t
     std::fs::write(&inputs.top, swapping).unwrap();
     let limit_us = clock_us().unwrap() + 600_000_000;
     let (tools, digest) = (tools(), fio_sha256());
-    let ended = raw(&inputs, &tools, (&fio, &digest), limit_us).ended(&stated(), &mut clock_us);
+    let run = raw(&inputs, &tools, (&fio, &digest), limit_us);
+    let ended = run
+        .marked(&stated(), &mut clock_us, &loaded)
+        .expect("the mark");
     assert_eq!((ended.exit, ended.measures.len()), (0, 8));
+    let marked = std::fs::read_to_string(state.path().join("marked")).ok();
+    assert_eq!(marked.as_deref(), Some(BOOT), "the mark stood at fio-run");
+    assert!(!state.path().join(MARK).exists(), "the mark left");
     assert_eq!(std::fs::read(at(OUTPUT)).unwrap(), other.as_bytes());
     assert_eq!(
         std::fs::read(at(RECEIPT)).unwrap(),
@@ -1513,13 +1579,21 @@ fn a_tools_file_changed_under_fio_run_ends_the_run_ahead_of_the_judge() {
     let limit_us = clock_us().unwrap() + 600_000_000;
     let digest = fio_sha256();
     let run = raw(&inputs, &pinned, (&fio, &digest), limit_us);
-    let ended = run.ended(&stated(), &mut clock_us);
+    let ended = run
+        .marked(&stated(), &mut clock_us, &loaded)
+        .expect("the mark");
     assert_eq!((ended.exit, ended.measures.len()), (1, 0));
     assert_eq!(
         ended.record["cut"],
         "the tools binary changed behind its digest"
     );
     assert_eq!(words(state.path()).len(), 1, "no judge behind it");
+    let marked = std::fs::read_to_string(state.path().join("marked")).ok();
+    assert_eq!(marked.as_deref(), Some(BOOT), "the mark stood at fio-run");
+    assert!(
+        !state.path().join(MARK).exists(),
+        "the mark left: fio-run ended by itself"
+    );
 }
 
 /// The read of fio's file behind `fio-run` tells a limit that ends it from a file that changed: inside the limit the file of the digest of the input check passes; at the limit, and under a clock that gives no reading, the read is stated as the limit's; and a file of another digest is stated as changed.

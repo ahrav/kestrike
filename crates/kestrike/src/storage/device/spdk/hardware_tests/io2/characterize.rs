@@ -750,16 +750,6 @@ impl Raw<'_> {
         }
     }
 
-    /// The run's end with no mark installed ahead of it, as a case takes it: the two tool runs and what [`finished`](Self::finished) makes of them with the host's own load.
-    pub(super) fn ended(
-        &self,
-        stated: &Stated<'_>,
-        clock: &mut dyn FnMut() -> Option<u64>,
-    ) -> Ended {
-        let collected = self.collected(clock);
-        self.finished(stated, collected, clock, &load)
-    }
-
     /// The run's end behind the two tool runs, from what they left or what ended them: a reading of `clock`, which a run at or past its limit ends with no line, the mark's lift, a reading of `load`, and what [`concluded`](Self::concluded) makes of them. The reading and the load are taken behind a collection that held as behind one that was cut.
     pub(super) fn finished(
         &self,
