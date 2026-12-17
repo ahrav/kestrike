@@ -3381,6 +3381,12 @@ enum Fault {
     /// The host's entry of the node's serial holds a blank ahead of the volume's serial: by the cell's reading
     /// of a device's identity, which takes off the field's line feed and trailing blanks alone, another serial.
     Blanked,
+    /// The entry holds a tab behind the volume's serial: no blank, so another serial.
+    Tabbed,
+    /// The entry ends in two line feeds: the reading takes off one, so another serial.
+    Doubled,
+    /// The entry holds blanks behind the volume's serial, which the reading takes off: the volume's serial.
+    Padded,
 }
 
 fn hosted(scratch: &Scratch) -> Host {
@@ -3449,8 +3455,13 @@ fn prebind_asked(host: &Host, medium: &[u8], fault: Fault) -> (Prebind, Arc<Mute
     // the numbers alone.
     let other = host.sys().join("dev/block/259:2/device");
     let blanked = format!(" {SERIAL}\n");
+    let (tabbed, doubled) = (format!("{SERIAL}\t\n"), format!("{SERIAL}\n\n"));
+    let padded = format!("{SERIAL}   \n");
     let own = match fault {
         Fault::Blanked => blanked.as_str(),
+        Fault::Tabbed => tabbed.as_str(),
+        Fault::Doubled => doubled.as_str(),
+        Fault::Padded => padded.as_str(),
         _ => SERIAL,
     };
     let named = [
@@ -3865,6 +3876,13 @@ fn a_node_that_is_not_the_volume_s_or_gives_no_read_leaves_the_reading_unread_an
         ("other numbers", Fault::Renumbered, SERIAL, numbered),
         ("another serial", Fault::None, "vol-of-another", numbered),
         ("a serial behind a blank", Fault::Blanked, SERIAL, numbered),
+        ("a serial ahead of a tab", Fault::Tabbed, SERIAL, numbered),
+        (
+            "a serial ahead of two line feeds",
+            Fault::Doubled,
+            SERIAL,
+            numbered,
+        ),
         (
             "a refused read",
             Fault::Refused,
@@ -3924,6 +3942,11 @@ fn a_node_that_is_not_the_volume_s_or_gives_no_read_leaves_the_reading_unread_an
     let whole = standing(&state).unwrap().expect("the start's report");
     assert_eq!(whole.fact(&start(2), Some((1, 1))), None);
     assert!(!owes(), "a whole reading owes nothing");
+    // Blanks behind the serial are the field's padding, which the cell's reading of an identity takes off:
+    // the node is the volume's, and the reading is whole.
+    prebind(&host, &bytes, Fault::Padded).read(&host, &state, SERIAL);
+    let padded = standing(&state).unwrap().expect("the start's report");
+    assert_eq!(padded.fact(&start(2), Some((1, 1))), None, "{padded:?}");
 }
 
 /// What the node's double does with the read of the second of its three pieces, and how the start's wait ends.
