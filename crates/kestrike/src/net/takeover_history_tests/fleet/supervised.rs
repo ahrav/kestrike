@@ -70,7 +70,10 @@ use super::{Fleet, Live, Plant, Report, Stopped};
 /// The oracle's rule for a successor that published its `Starting` status while its predecessor's hand-over was
 /// open.
 pub(crate) const HAND_OVER_FIRST: &str = "hand-over precedes Starting";
-/// The oracle's rule for a run of a process that did not take a greater incarnation than every run ahead of it.
+/// The oracle's rule for a run of a process that did not take a greater incarnation than every run ahead of it:
+/// a start that does not carry a greater incarnation than every start of its supervisor ahead of it, and a
+/// `Starting` status that carries another incarnation than its start gave or no greater one than every
+/// `Starting` status ahead of it.
 pub(crate) const INCARNATIONS_INCREASE: &str = "incarnations increase";
 /// The oracle's rule for an incarnation whose role read and sequence did not follow its own `Starting` status, or
 /// whose `Starting` status followed a store request or a reservation command of the incarnation.
@@ -625,8 +628,10 @@ fn of_host(log: &[Supervised], host: Host) -> impl Iterator<Item = &Supervised> 
 ///
 /// - [`HAND_OVER_FIRST`]: no `Starting` status stands between an end that left a final status unpublished and
 ///   the close of that status's hand-over, published or abandoned (P11).
-/// - [`INCARNATIONS_INCREASE`]: each `Starting` status carries a greater incarnation than every `Starting`
-///   status of the host ahead of it (P10).
+/// - [`INCARNATIONS_INCREASE`]: each start of the host's supervisor carries a greater incarnation than every
+///   start ahead of it, and each `Starting` status carries the incarnation of the start ahead of it, a greater
+///   one than every `Starting` status of the host ahead of it (P10). A start with no `Starting` status behind
+///   it, as a standby's wait takes one, breaks no rule.
 /// - [`STARTING_FIRST`]: the role read and sequence of an incarnation follow a `Starting` status of its own run,
 ///   published with no request for the shard's record or the volume's and no reservation command of the
 ///   incarnation ahead of it (P4).
@@ -655,9 +660,9 @@ pub(crate) fn starting_order(report: &Report) -> Option<Verdict> {
 /// The first rule of [`starting_order`] that one host's entries of a shard's log break, in log order, with what
 /// broke it.
 fn host_order<'l>(entries: impl Iterator<Item = &'l Supervised>) -> Option<(&'static str, String)> {
-    // The incarnation whose hand-over is open, the greatest `Starting` incarnation so far, and the `Starting`
-    // status no recovery has followed yet.
-    let (mut open, mut greatest, mut announced) = (None, None, None);
+    // The incarnation whose hand-over is open, the greatest `Starting` incarnation so far, the `Starting`
+    // status no recovery has followed yet, and the incarnation of the supervisor's last start.
+    let (mut open, mut greatest, mut announced, mut started) = (None, None, None, None);
     for entry in entries {
         match *entry {
             Supervised::End {
@@ -682,6 +687,14 @@ fn host_order<'l>(entries: impl Iterator<Item = &'l Supervised>) -> Option<(&'st
                 );
                 return Some((INCARNATIONS_INCREASE, what));
             }
+            Supervised::Starting { run, .. } if started != Some(run.1) => {
+                let what = format!(
+                    "incarnation {} published Starting behind the start of {}",
+                    run.1.get(),
+                    started.map_or(0, Incarnation::get)
+                );
+                return Some((INCARNATIONS_INCREASE, what));
+            }
             Supervised::Starting {
                 run,
                 phase,
@@ -699,7 +712,16 @@ fn host_order<'l>(entries: impl Iterator<Item = &'l Supervised>) -> Option<(&'st
                     return Some((STARTING_FIRST, what));
                 }
             }
-            Supervised::Start { .. } | Supervised::End { .. } | Supervised::HandedOver { .. } => {}
+            Supervised::Start { incarnation, .. } if started >= Some(incarnation) => {
+                let what = format!(
+                    "the start of incarnation {} follows the start of {}",
+                    incarnation.get(),
+                    started.map_or(0, Incarnation::get)
+                );
+                return Some((INCARNATIONS_INCREASE, what));
+            }
+            Supervised::Start { incarnation, .. } => started = Some(incarnation),
+            Supervised::End { .. } | Supervised::HandedOver { .. } => {}
         }
     }
     None

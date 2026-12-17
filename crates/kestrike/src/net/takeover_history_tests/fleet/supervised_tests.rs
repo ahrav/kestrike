@@ -210,10 +210,11 @@ fn control_a_rerun_that_keeps_its_predecessor_s_incarnation_fails_incarnations_i
         crate::host::link::Incarnation::new(runs[0].1.get() + 1).expect("a number above zero");
     let repaired = edited(&report, |log| {
         let own = |entry: &Supervised| entry.host().get() == H0;
-        let rerun = |entry: &Supervised| own(entry) && matches!(entry, Supervised::Starting { .. });
-        let from = log.iter().rposition(rerun).expect("the rerun's status");
+        let rerun = |entry: &Supervised| own(entry) && matches!(entry, Supervised::Start { .. });
+        let from = log.iter().rposition(rerun).expect("the rerun's start");
         for entry in log[from..].iter_mut().filter(|entry| own(entry)) {
             match entry {
+                Supervised::Start { incarnation, .. } => *incarnation = later,
                 Supervised::Starting { run, .. } | Supervised::Recovered { run, .. } => {
                     run.1 = later;
                 }
@@ -235,7 +236,8 @@ fn edited(report: &Report, edit: impl FnOnce(&mut Vec<Supervised>)) -> Option<&'
 /// status of its run ahead of it, a `Starting` status that a store request or a reservation command of the
 /// incarnation preceded, or one in another phase, fails "Starting precedes the recovery"; a hand-over that
 /// closes behind the successor's `Starting` status fails "hand-over precedes Starting"; and a second `Starting`
-/// status of the first run fails "incarnations increase". The unedited log passes.
+/// status of the first run, a `Starting` status under another number than its start gave, and a start under no
+/// greater number than the start ahead of it fail "incarnations increase". The unedited log passes.
 #[test]
 fn the_starting_order_oracle_fails_a_log_that_breaks_one_of_its_three_rules() {
     let report = passing(&Config::supervised_kill(1));
@@ -314,6 +316,38 @@ fn the_starting_order_oracle_fails_a_log_that_breaks_one_of_its_three_rules() {
         *run = boot;
     });
     assert_eq!(another, Some(STARTING_FIRST));
+    // A `Starting` status and its recovery under a greater number than the start ahead of them gave, and a start
+    // under the number of the start ahead of it.
+    let ungranted = edited(&report, |log| {
+        let second = place(log, 1, starting);
+        let Supervised::Starting { run: given, .. } = log[second] else {
+            unreachable!("a Starting entry");
+        };
+        let above = crate::host::link::Incarnation::new(given.1.get() + 1);
+        let above = above.expect("a number above zero");
+        for entry in log[second..].iter_mut().filter(|entry| own(entry)) {
+            if let Supervised::Starting { run, .. } | Supervised::Recovered { run, .. } = entry {
+                run.1 = above;
+            }
+        }
+    });
+    assert_eq!(ungranted, Some(INCARNATIONS_INCREASE));
+    let start =
+        |entry: &Supervised| matches!(entry, Supervised::Start { host, .. } if host.get() == H0);
+    let restarted = edited(&report, |log| {
+        let (first, second) = (place(log, 0, start), place(log, 1, start));
+        let Supervised::Start {
+            incarnation: boot, ..
+        } = log[first]
+        else {
+            unreachable!("a Start entry");
+        };
+        let Supervised::Start { incarnation, .. } = &mut log[second] else {
+            unreachable!("a Start entry");
+        };
+        *incarnation = boot;
+    });
+    assert_eq!(restarted, Some(INCARNATIONS_INCREASE));
     assert!(report.shards[KILLED].supervised.iter().any(own));
 }
 
