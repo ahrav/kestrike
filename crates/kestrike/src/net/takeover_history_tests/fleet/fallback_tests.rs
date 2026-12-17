@@ -2390,6 +2390,8 @@ enum Then {
     Altered,
     Rival,
     ArmKept,
+    /// As `ArmKept`, with the cold tenure's device armed to unwind its next pick, which the release's drain makes.
+    Unreleased,
 }
 
 const TWIN: u32 = (FAULTED as u32 + 1) % 6;
@@ -2593,13 +2595,17 @@ fn hosted_drop(arm: Arm, then: Then, passes: u32) -> Report {
             return Ok(());
         }
         assert_eq!(drop_steps(fleet), 1, "the drop's step");
-        if matches!(then, Then::ArmKept) {
+        if matches!(then, Then::ArmKept | Then::Unreleased) {
             let member = fleet.cells[FAULTED].holder;
             fleet.faults.restart_arms.insert(member, UNCOMMITTED);
             let kept = crate::host::Exit::Rerun(crate::host::Rerun::Withdrawn);
             let key = Key::Shard(fleet.cells[FAULTED].placement.shard);
             let requests = fleet.store.0.borrow().requests(&key);
             let serving = live[FAULTED].take().expect("the cold tenure");
+            if matches!(then, Then::Unreleased) {
+                let pick = crate::storage::device::sim::Unwind::Pick;
+                serving.control.unwind_next(Some(pick));
+            }
             fleet.fall_back(FAULTED, serving, kept);
             assert_eq!(fleet.store.0.borrow().requests(&key), requests);
             let pending = fleet.faults.restart_arms.remove(&member);
@@ -2627,6 +2633,7 @@ fn hosted_drop(arm: Arm, then: Then, passes: u32) -> Report {
             | Then::Altered
             | Then::Rival
             | Then::ArmKept
+            | Then::Unreleased
             | Then::Recut => {}
         }
         if matches!(then, Then::Captured(..) | Then::Recut) {
@@ -2871,6 +2878,18 @@ fn a_fallback_that_keeps_the_checkpoint_leaves_the_members_restart_arm_pending()
     let (passes, _) = drop_write();
     let report = hosted_drop(COMMITTED, Then::ArmKept, passes);
     assert_eq!(report.evidence.drops.len(), 1);
+}
+
+/// A bring-up short of `Live` whose release does not reach the driver fails its run. The cold tenure's device
+/// unwinds the next pick, which the release's drain makes inside `settle`: `settle` contains the unwind and
+/// returns a custody short of the driver, or the exit `Rerun(Unwound)`, with the fallback's result. The fleet
+/// reads the settled exit and custody and fails the settlement, where reading the fallback's result alone passed
+/// it and left the supervisor the bring-up's own exit.
+#[test]
+#[should_panic(expected = "the settlement of a bring-up short of `Live`")]
+fn a_settlement_whose_release_unwinds_fails_the_run() {
+    let (passes, _) = drop_write();
+    let _ = hosted_drop(COMMITTED, Then::Unreleased, passes);
 }
 
 #[test]

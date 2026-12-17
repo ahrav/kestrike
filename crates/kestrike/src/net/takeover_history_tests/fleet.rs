@@ -9,8 +9,9 @@
 //! follows a standby's refused takeover included, is an incarnation of the production owner process (`owners`): one
 //! `host::incarnation::begin`, its `Starting` status, its role read and its sequence through a fencer over the
 //! host's device double, and the production bring-up, one `host::serve::turn_up` per owner turn of the round loop;
-//! a bring-up that ends short of `Live` goes through `host::incarnation::settle`, its one cold fallback and its
-//! release. Each host holds one supervisor core a volume (`supervised`): every incarnation of an owner process takes
+//! a bring-up whose turn ends short of `Live` goes through `host::incarnation::settle`, its one cold fallback and
+//! its release, and one whose setup is refused ahead of its first turn is the cell's blocker and reaches no
+//! `settle` (`Fleet::rise`). Each host holds one supervisor core a volume (`supervised`): every incarnation of an owner process takes
 //! its start from that core, and each status the fleet builds for the process carries the run the start gave. A
 //! standby's takeover in a host scenario (`hosts`) runs
 //! one `host::stand_by` view period (`owners::stand_by`) through a fencer over the standby's device double, and its
@@ -116,7 +117,8 @@ use super::super::requests::RequestId;
 use super::cycles::{Plant as CyclePlant, Verdict, hex};
 use super::{
     FleetDuties, Grounds, Inline, Pools, ROUND_US, Serving, Source, WINDOW, World, accepted_by,
-    activate, closed, collect, content, first, honest, release_clock, tenure_of,
+    activate, closed, collect, commands_step, content, first, honest, release_clock,
+    sample_overflow, tenure_of,
 };
 
 pub(crate) mod actors;
@@ -1344,7 +1346,8 @@ impl Config {
         }
     }
 
-    /// `small` where the owner process of s1 is killed once H0's tenures acknowledged, and its supervisor starts
+    /// `small` where the owner process of H0's first cell, the shard a report prints as shard 1, is killed once
+    /// H0's tenures acknowledged, and its supervisor starts
     /// the next incarnation on H0.
     pub(crate) fn supervised_kill(root: u64) -> Self {
         Self {
@@ -1884,7 +1887,9 @@ impl Report {
     }
 
     /// In order: the first serving-duty exit the scenario does not script ([`hosts::unscripted_exit`]), in a host
-    /// run and in a restart run; the first verdict that fails; for a legal run, `Fail(INCOMPLETE, ..)` when a shard
+    /// run and in a restart run; the first rule of the Starting-order oracle a shard's supervision log breaks
+    /// ([`supervised::starting_order`]), in every run, which is no verdict of [`Verdicts::named`] and stands in
+    /// no list of [`Report::failures`]; the first verdict that fails; for a legal run, `Fail(INCOMPLETE, ..)` when a shard
     /// reported a blocker or lacks one of its two swept recoveries, then `Fail(TOOK_OVER, ..)` when a record changed
     /// owner; the first verdict that is `Unrun` or `Inconclusive`; `Unrun(HOSTILE)` for a hostile run; `Pass`.
     pub(crate) fn credit(&self) -> Verdict {
@@ -3691,7 +3696,9 @@ struct Short {
 /// `serve::ended_short` builds the bring-up's value from the owner its last turn left and that turn's exit, and
 /// [`host::incarnation::settle`](crate::host::incarnation::settle) runs its one cold fallback through `client`,
 /// hands its final status over to a status cell of its own and releases the owner down to its driver inside
-/// [`TEARDOWN_ROUNDS`], on the tenure's release clock (`release_clock`), as `Serving::tear_down` does. Returns
+/// [`TEARDOWN_ROUNDS`], on the tenure's release clock (`release_clock`), as `Serving::tear_down` does. The
+/// release drains the device behind the cell's close, so the capture's overflow is sampled once more behind it,
+/// with a deposed tenure's last `Commands` step, as `Serving::tear_down` samples them behind its drain. Returns
 /// what the fallback came to.
 ///
 /// Where the clock-clear script selects the bring-up's shard and the bring-up's verdict holds on its load's cause,
@@ -3702,7 +3709,11 @@ struct Short {
 /// # Panics
 ///
 /// When the fallback unwinds, when the release issues a medium command, which no ownership step would sample,
-/// and when the fallback under a planted clear came to another result than its hold.
+/// and when the fallback under a planted clear came to another result than its hold. When the settlement ends
+/// with another exit than the bring-up's, which is `Rerun(Unwound)` behind an unwind of the verdict or of the
+/// release, and when the release leaves its custody short of the driver: `settle` contains both, and the fleet
+/// fails them here, outside that boundary, as it fails an incarnation whose sequence unwound, so no run credits
+/// a release that did not reach the driver and no supervisor reads another exit than the settled one.
 fn settle_short<S, L>(
     serving: Serving<'_>,
     short: Short,
@@ -3724,13 +3735,16 @@ where
         run,
         planted,
     } = short;
-    let fenced = serving.deposed() && serving.scripts_conflict;
+    let deposed = serving.deposed();
+    let fenced = deposed && serving.scripts_conflict;
     let shard = serving.shard;
     let Serving {
         owner,
         control,
         mut conflicted,
+        steps,
         now,
+        tenure,
         turn,
         ..
     } = serving;
@@ -3747,7 +3761,7 @@ where
         tries: tries.get(),
         sink: &mut sink,
     };
-    let unbrought = ended_short(owner, exit, handover, now.get());
+    let unbrought = ended_short(owner, exit.clone(), handover, now.get());
     let holds = unbrought.verdict() == Some(Decision::Hold(Held::Cause));
     let cleared = match (&unbrought.custody, planted) {
         (Custody::Owner(owner), Some(shard)) if holds => {
@@ -3771,10 +3785,24 @@ where
         accepted,
         "the release of a bring-up short of `Live` issued a medium command"
     );
+    // A command the device accepted ahead of the release can complete inside its drain: the ownership monitor
+    // judges a deposed tenure's successes there, and a capture that passed its bound there reads truncated.
+    if deposed {
+        commands_step(&steps, &control, tenure, deposed);
+    }
+    sample_overflow(&steps, &control);
     let fallback = match settled.fallback {
         Fell::Back(fallback) => fallback,
         Fell::Unwound => panic!("the cold fallback unwound"),
     };
+    assert_eq!(
+        settled.exit, exit,
+        "the settlement of a bring-up short of `Live` ended with another exit than the bring-up's"
+    );
+    assert!(
+        matches!(settled.held, crate::host::incarnation::Held::Driver { .. }),
+        "the settlement of a bring-up short of `Live` left its custody short of the driver"
+    );
     match cleared {
         Some(cleared) => {
             assert_eq!(fallback, Fallback::Held(Held::Cause));
@@ -4820,9 +4848,10 @@ impl<'c> Fleet<'c> {
             let Some(serving) = slot.take_if(|serving| serving.withdrawn) else {
                 continue;
             };
-            // The supervisor reads the end of the deposed tenure's process under the label of its exit.
+            // The deposed tenure's process is over: its supervisor reads the end at once, under the label of
+            // its exit, where its child is still the one that tenure ran.
             let deposed = crate::host::Exit::Deposed;
-            self.note_exit(member, at, serving.duty_exit.as_ref().unwrap_or(&deposed));
+            self.end_deposed(member, at, serving.duty_exit.as_ref().unwrap_or(&deposed));
             self.tear_down(at, serving);
             let resumed = self.resumed.iter().rev().find(|(of, _)| *of == member);
             let rounds = resumed.map_or(0, |&(_, round)| self.round - round);
@@ -4982,7 +5011,8 @@ impl<'c> Fleet<'c> {
     /// rounds run and end with one more sample of the device (`Serving::tear_down`). Lists the tenure in
     /// [`DutyLog::torn`] and returns whether the owner shut down with its parts returned. The close counts no
     /// withdrawal, whichever caller ends the tenure: `hosts::unscripted_exit` judges its exit. A host crash, an
-    /// injected volume loss, a load that did not open under a bring-up that reads `Live` and a fresh activation
+    /// injected volume loss, a kill of the owner process ([`Fleet::kill`]), a load that did not open under a
+    /// bring-up that reads `Live` and a fresh activation
     /// over an ended tenure whose host is paused end a tenure with the cell's close alone; a bring-up that ends
     /// short of `Live` ends with the cell's close and its release in [`settle_short`].
     fn tear_down(&mut self, at: usize, serving: Serving<'_>) -> bool {
@@ -5015,7 +5045,8 @@ impl<'c> Fleet<'c> {
     /// and the shard record still names the tenure's host owner, the process's next incarnation is queued
     /// (`Fleet::reruns`): its role read and `host::recover`, which the host loop runs once every open loss has sent
     /// its drawn GETs and its host is not paused (`Fleet::rerun`, `Fleet::rerun_due`). A `Deposed` exit queues none:
-    /// a later tenure owns the shard. Each open loss drops its watch of the shard, which serves through no loss once
+    /// a later tenure owns the shard. A `Rerun` exit under a record that names another owner queues none either.
+    /// Behind both the process is over, and its supervisor reads the end at once ([`Fleet::end_process`]). Each open loss drops its watch of the shard, which serves through no loss once
     /// its tenure ended. A tenure whose host is paused waits for the resume, as its process runs nothing until then;
     /// the run's end closes one still waiting uncounted. The cell's close counts no withdrawal for the tenure
     /// (`Settle::withdrawals`): its exit is in
@@ -5034,7 +5065,8 @@ impl<'c> Fleet<'c> {
                 continue;
             }
             let serving = live[at].take().expect("the ended tenure");
-            let reruns = matches!(serving.duty_exit, Some(crate::host::Exit::Rerun(_)));
+            let rerun = (serving.duty_exit.clone())
+                .filter(|exit| matches!(exit, crate::host::Exit::Rerun(_)));
             let retire = (serving.duty_exit.clone())
                 .filter(|exit| matches!(exit, crate::host::Exit::Retire(_)));
             // The process's last status is the one its owner holds at the exit, flip flag included.
@@ -5045,10 +5077,10 @@ impl<'c> Fleet<'c> {
                 .is_some()
                 .then(|| self.serving_status(&serving, (at, member), t, flat));
             let tenure = serving.tenure;
-            // The supervisor reads the end of the tenure's process under the label of the exit its turn named.
-            if let Some(exit) = &serving.duty_exit {
-                self.note_exit(member, at, exit);
-            }
+            // The supervisor reads the end of the tenure's process under the label of the exit its turn named:
+            // at once behind a `Deposed` exit, which no next incarnation follows, and behind every other exit
+            // at the process's next start, or below where a `Rerun` exit queues none.
+            self.note_torn(member, at, serving.duty_exit.as_ref());
             let shut = self.tear_down(at, serving);
             self.release_watches(at);
             // A kept owner holds its custody: `serve` returns it as `Served::Kept`, and its process neither parks nor
@@ -5056,9 +5088,16 @@ impl<'c> Fleet<'c> {
             if let Some(exit) = retire.filter(|_| shut) {
                 self.park_retired((at, member), &exit, last);
             }
-            if reruns && shut && self.record_now(at).owner == self.topology.members[member].host {
-                let displaced = self.reruns.insert(at, (member, tenure, self.round));
-                self.log.rerun_displaced += u32::from(displaced.is_some());
+            let owns = self.record_now(at).owner == self.topology.members[member].host;
+            match rerun.filter(|_| shut) {
+                Some(_) if owns => {
+                    let displaced = self.reruns.insert(at, (member, tenure, self.round));
+                    self.log.rerun_displaced += u32::from(displaced.is_some());
+                }
+                // A rerun under a record that names another owner queues no next incarnation: the process is
+                // over, and its supervisor reads the end at once.
+                Some(exit) => self.end_process(member, at, &exit),
+                None => {}
             }
         }
     }

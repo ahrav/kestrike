@@ -280,11 +280,12 @@ pub(crate) enum Scenario {
     ColdFallback {
         damaged: bool,
     },
-    /// The owner process of s1 on H0 ([`KILLED`](super::supervised::KILLED)) is killed once H0's tenures
+    /// The owner process of H0's first cell ([`KILLED`](super::supervised::KILLED), cell 0, whose shard a report
+    /// prints as shard 1) is killed once H0's tenures
     /// acknowledged their workload: its tenure drops with no quiesce while H0 and its other two owners run on.
     /// The supervisor of the process reads the end under no label, hands the final status the process left over
     /// to the volume's cell, and its core starts the next incarnation with the next number; that incarnation
-    /// restarts s1 on H0 and serves its retained set. No standby takes a shard over: H0's agent keeps reporting.
+    /// restarts the shard on H0 and serves its retained set. No standby takes a shard over: H0's agent keeps reporting.
     SupervisedKill,
 }
 
@@ -1096,8 +1097,10 @@ impl Scenario {
             }],
         };
         let loss = |episode: &Episode| {
-            matches!(episode.action, Action::Crash | Action::Pause)
-                || episode.action == Action::Partition && episode.scope == [0]
+            matches!(
+                episode.action,
+                Action::Crash | Action::Pause | Action::Kill(_)
+            ) || episode.action == Action::Partition && episode.scope == [0]
         };
         (script.into_iter())
             .filter(|episode| !(planted && loss(episode)))
@@ -4368,6 +4371,13 @@ impl<'c> Fleet<'c> {
     ///   (`HostLog::unpublished_waits`). A view period of [`Fleet::unnamed_waits`] does not pass through that check;
     /// - under the enroll-back plant, an entryless `Withdrawn` status for the hidden hold;
     /// - and an entryless `Withdrawn` status, once, for a process that published last turn and runs no more.
+    ///
+    /// Each status of a run that carries no exit label of its own takes the label its run's start carried, the
+    /// exit label of the run ahead of it, every label but `Held` ([`Fleet::behind`]); a held and a parked status
+    /// keep the label of their own exit. A final status a supervisor handed over that the host's agent has not
+    /// taken ([`Fleet::handed_over`]) is the volume's one status of the turn: it stands for the volume where no
+    /// process of it published this turn, and under the planted early start it replaces the status its
+    /// successor built.
     pub(super) fn statuses(&mut self, live: &Live<'_>, member: usize, t: u64) -> Vec<LinkStatus> {
         // The flat-progress plant freezes the counters of each tenure status the host publishes, with one command
         // pending, from its first turn.
@@ -4515,13 +4525,15 @@ impl<'c> Fleet<'c> {
         // Each status of a run carries the exit label its start carried, the label of the run ahead of it; a held
         // and a parked status keep the label of their own exit.
         for status in &mut statuses {
-            let at = (self.cells.iter()).position(|cell| cell.placement.shard == status.shard);
+            let at = self.cell_of(status.shard);
             if let (None, Some(at)) = (status.ended, at) {
                 status.ended = self.behind(member, at, status.incarnation);
             }
         }
         // A final status a supervisor handed over stands in its volume's cell until this take, which reads one
-        // status a volume: the status a process of that volume built this turn waits for the next one.
+        // status a volume, the later publication. A child that started since the hand-over closed emptied the
+        // cell, so the legal order leaves no final status beside a status built this turn. The planted early
+        // start publishes the final status here, behind its successor's status, and it replaces that status.
         for status in self.handed_over(member) {
             statuses.retain(|built| built.volume != status.volume);
             statuses.push(status);
@@ -5377,7 +5389,10 @@ impl<'c> Fleet<'c> {
     /// Queues the next incarnation of `member`'s process for cell `at` when `exit` names a rerun
     /// (`host::Exit::Rerun`); `after_loss` tells whether the incarnation that ended followed a loss. The entry keeps
     /// the round a serving tenure's rerun counts from (`Cell::rerun_from`) in [`Fleet::rerun_starts`]. Every other
-    /// exit queues nothing: a hold holds, a parking exit parks, and `Deposed`, `Stopped` and `Fault` end the process.
+    /// exit queues nothing: a hold holds, a parking exit parks, and `Deposed` and `Fault` end the process. The
+    /// exit is the incarnation's own, so the supervisor of the process reads its end under that exit's label
+    /// ([`Fleet::note_exit`]), whether or not a rerun is queued. A view period that ended `Stopped` ends no
+    /// process: its wait goes on, and nothing is noted for it.
     pub(super) fn queue_rerun(
         &mut self,
         at: usize,
@@ -5385,10 +5400,23 @@ impl<'c> Fleet<'c> {
         exit: &crate::host::Exit,
         after_loss: bool,
     ) {
-        // A view period that ended `Stopped` ends no process: its wait goes on.
         if *exit != crate::host::Exit::Stopped {
             self.note_exit(member, at, exit);
         }
+        self.schedule_rerun(at, member, exit, after_loss);
+    }
+
+    /// The queueing of [`Fleet::queue_rerun`] alone, with no note of `exit`. A park's end calls it with the exit
+    /// of the park's last view period, which tells how the park ended and is not the exit of the incarnation
+    /// that parked: that incarnation noted its one exit where it parked, and the supervisor reads its end under
+    /// that label.
+    pub(super) fn schedule_rerun(
+        &mut self,
+        at: usize,
+        member: usize,
+        exit: &crate::host::Exit,
+        after_loss: bool,
+    ) {
         if matches!(exit, crate::host::Exit::Rerun(_)) {
             // The refusal is a first one until the rerun of a refused incarnation marks it (`Fleet::rerun_refused`).
             self.refuse_first((at, member), (self.round, after_loss));
@@ -5939,6 +5967,7 @@ impl<'c> Fleet<'c> {
         if let Some(deposed) = live[at].take() {
             live.push(Some(deposed));
             self.deposed.push((at, self.cells[at].holder));
+            self.depose_child(self.cells[at].holder, at);
             self.successive_deposed(live, at);
         }
         let serving_own = self.serves_own(live, member);

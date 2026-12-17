@@ -137,24 +137,34 @@ fn a_restart_held_on_an_unknown_bump_charges_the_slots_of_the_standbys_that_take
     assert_eq!(tenures(&report, 8), [(10, 1005), (12, 1005), (14, 1004)]);
 }
 
-/// The exit labels the entries of `report`'s sealed host reports carry, in receive order, over the reports the
-/// production reader accepts: what each host's agent sealed from the statuses it took.
-fn sealed_labels(report: &Report) -> Vec<crate::failover::report::Ended> {
+/// The entries of `report`'s sealed host reports, in receive order, each as its shard and the exit label it
+/// carries: what each host's agent sealed from the statuses it took. The production reader reads every sealed
+/// report: one it refuses fails the case, so a label that is absent is absent from an entry that was decoded
+/// and not from a report nobody read.
+fn sealed_entries(report: &Report) -> Vec<(u32, Option<crate::failover::report::Ended>)> {
     use super::alarms::Source;
     use crate::failover::report::{Reader, ReportKey};
     let mut reader = Reader::default();
-    let mut labels = Vec::new();
+    let mut entries = Vec::new();
     for sealed in &report.alarm_log.sealed {
         if sealed.source != Source::Report {
             continue;
         }
         let key = |host| Some(ReportKey::derive(&hosts::host_key(host)));
-        let Ok(accepted) = reader.accept(&sealed.bytes, key) else {
-            continue;
-        };
-        labels.extend(accepted.entries.iter().filter_map(|entry| entry.ended));
+        let accepted = reader.accept(&sealed.bytes, key);
+        let accepted =
+            accepted.unwrap_or_else(|refused| panic!("the reader refuses a report: {refused:?}"));
+        let labelled =
+            |entry: &crate::failover::report::VolumeEntry| (entry.shard.get(), entry.ended);
+        entries.extend(accepted.entries.iter().map(labelled));
     }
-    labels
+    entries
+}
+
+/// The exit labels the entries of `report`'s sealed host reports carry, in receive order ([`sealed_entries`]).
+fn sealed_labels(report: &Report) -> Vec<crate::failover::report::Ended> {
+    let entries = sealed_entries(report).into_iter();
+    entries.filter_map(|(_, ended)| ended).collect()
 }
 
 /// The reruns of `report` that started behind an end under the label `Rerun`, and the hand-overs that published.
@@ -251,5 +261,15 @@ fn each_rerun_takes_the_next_incarnation_behind_its_predecessor_s_hand_over() {
     let report = run_shared(&Config::supervised_kill(1)).expect("a run inside the limits");
     assert_eq!(starting_order(&report), None, "{}", report.summary());
     assert_eq!(reruns(&report), (0, 1), "the kill's final status");
+    let entries = sealed_entries(&report);
+    let killed = report.shards[super::supervised::KILLED]
+        .placement
+        .shard
+        .get();
+    let of_killed = entries.iter().filter(|(shard, _)| *shard == killed).count();
+    assert!(
+        of_killed > 0,
+        "no sealed entry of the killed shard was read"
+    );
     assert!(sealed_labels(&report).is_empty());
 }
