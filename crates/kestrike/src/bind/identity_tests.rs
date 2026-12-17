@@ -15,8 +15,9 @@ use std::thread;
 use std::time::Duration;
 
 use super::fixture::{
-    BDF, ENI_BDF, ENI_NETDEV, Fixture, TRACER, VOLUME, hold_readers, hold_ring, inotify_premise,
-    make_fifo, mountinfo, release, ring_info, temp_base, tmpfs_or_temp_dir,
+    BDF, BOOT, ENI_BDF, ENI_NETDEV, Fixture, INSTANCE, RELEASE, TRACER, VOLUME, hold_readers,
+    hold_ring, inotify_premise, make_fifo, mountinfo, release, ring_info, temp_base,
+    tmpfs_or_temp_dir,
 };
 use super::host::Host;
 use super::identity::{Controller, ControllerIdentity, IdentityError};
@@ -7965,6 +7966,84 @@ fn a_subtree_of_the_base_s_own_file_system_at_the_base_covers_it_for_every_reade
             ]);
             let read = host.kernel_text(entry);
             assert_eq!(read.is_some(), shown, "{mount} with root {root}: {read:?}");
+        }
+    }
+}
+
+/// The root file system and a whole `sysfs`, the records ahead of the `proc` records in the tables on the bind of
+/// `/proc/sys` on itself.
+const OWN_SYS_ROOT: &str =
+    "20 1 259:1 / / rw - xfs /dev/nvme0n1p1 rw\n21 20 0:25 / /sys rw - sysfs sysfs rw\n";
+/// A whole `proc` at `/proc`, on device `0:24`.
+const OWN_SYS_PROC: &str = "22 20 0:24 / /proc rw,nosuid,nodev,noexec,relatime - proc proc rw\n";
+/// The bind of that `proc` instance's `sys` directory on itself, remounted read-only.
+const OWN_SYS_BIND: &str =
+    "23 22 0:24 /sys /proc/sys ro,nosuid,nodev,noexec,relatime - proc proc rw\n";
+
+/// A container runtime keeps `/proc/sys` read-only by binding the directory on itself and remounting the bind
+/// read-only. The bind's record names the `proc` instance's own `sys` directory: type `proc`, root `/sys`, the
+/// whole `proc` mount on top at `/proc` as its parent and that mount's device. Path lookup reaches the same
+/// directory with the bind as without it, so each entry below it is the kernel's own: the binder's read of the
+/// instance and boot IDs gives the pair, and the kernel release and the default IPv6 switch read as their texts.
+/// Where two `proc` mounts stand at `/proc`, the bind shows the directory of the one on top by its parent link,
+/// wherever the table lists that mount, and names its device; a bind on the lower mount is hidden under the upper
+/// one and changes no read. The runtime's other default mounts below `/proc`, read-only binds of other entries on
+/// themselves and masks over a directory and over a file, and a mount below `/proc/sys` with the copy the recursive
+/// bind makes of it, stand off the lookup of these entries and change no read.
+#[test]
+fn a_bind_of_the_proc_instance_s_sys_directory_on_itself_covers_no_entry_below_it() {
+    let fixture = Fixture::new(4096);
+    let host = &fixture.host;
+    let one = format!("{OWN_SYS_ROOT}{OWN_SYS_PROC}{OWN_SYS_BIND}");
+    let bind = (super::identity::records(&one).flatten())
+        .find(|mount| mount.at == "/proc/sys")
+        .unwrap();
+    assert_eq!(
+        (bind.root, bind.device),
+        ("/sys", "0:24"),
+        "the bind's record keeps the device it names"
+    );
+    let upper = "24 22 0:62 / /proc rw,relatime - proc proc rw\n";
+    let on_upper = "25 24 0:62 /sys /proc/sys ro,relatime - proc proc rw\n";
+    let stacked = format!("{OWN_SYS_ROOT}{OWN_SYS_PROC}{upper}{on_upper}");
+    let moved = format!("{OWN_SYS_ROOT}{upper}{OWN_SYS_PROC}{on_upper}");
+    let hidden = format!("{one}{upper}{on_upper}");
+    let defaults = format!(
+        "{one}24 22 0:24 /bus /proc/bus ro,nosuid,nodev,noexec,relatime - proc proc rw\n\
+         25 22 0:24 /sysrq-trigger /proc/sysrq-trigger ro,nosuid,nodev,noexec,relatime - proc proc rw\n\
+         26 22 0:40 / /proc/acpi ro,relatime - tmpfs tmpfs ro\n\
+         27 22 0:5 /null /proc/kcore rw,nosuid - devtmpfs devtmpfs rw\n\
+         28 22 0:41 / /proc/sys/fs/binfmt_misc rw,relatime - binfmt_misc binfmt_misc rw\n\
+         29 23 0:41 / /proc/sys/fs/binfmt_misc rw,relatime - binfmt_misc binfmt_misc rw\n"
+    );
+    for (table, layout) in [
+        (&one, "one proc mount at the base"),
+        (
+            &stacked,
+            "two proc mounts at the base, the bind on the one on top",
+        ),
+        (
+            &moved,
+            "two proc mounts at the base, the one on top listed first",
+        ),
+        (&hidden, "two proc mounts at the base, a bind on each"),
+        (
+            &defaults,
+            "the runtime's other default mounts below the base",
+        ),
+    ] {
+        fixture.table(table);
+        assert_eq!(
+            host.shown_instance_and_boot(),
+            Some((INSTANCE.to_owned(), BOOT.to_owned())),
+            "{layout}"
+        );
+        for (entry, text) in [
+            ("sys/kernel/osrelease", RELEASE),
+            ("sys/net/ipv6/conf/default/disable_ipv6", "0"),
+        ] {
+            let read = host.kernel_text(&host.proc.join(entry));
+            assert_eq!(read.as_deref(), Some(text), "{entry} under {layout}");
         }
     }
 }

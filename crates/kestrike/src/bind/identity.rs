@@ -3012,6 +3012,15 @@ pub(super) struct Mount<'a> {
     pub(super) id: u64,
     /// The ID of the mount this mount is attached to, the second field.
     pub(super) parent: u64,
+    /// The device number of the file system the mount shows, the third
+    /// field: `major:minor` in decimal digits, as the record spells it. The
+    /// mounts of one file system instance name one device, a bind mount of
+    /// a subtree among them, so two records with equal texts show one
+    /// instance. Equality of the texts is the one comparison the field
+    /// supports: the field keeps the record's own spelling, so equal texts
+    /// name one device and unequal texts leave the question open.
+    #[cfg_attr(not(test), expect(dead_code))]
+    pub(super) device: &'a str,
     /// The mount's source, the second field after the ` - ` separator.
     pub(super) source: &'a str,
     /// The mount point, relative to the process's root.
@@ -3324,6 +3333,7 @@ pub(super) fn records(mounts: &str) -> impl Iterator<Item = Option<Mount<'_>>> {
         (fields && placed && flagged(options) && flagged(superblock)).then_some(Mount {
             id,
             parent,
+            device,
             source,
             at,
             kind,
