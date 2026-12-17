@@ -523,6 +523,8 @@ impl OwnerLock {
     ///
     /// # Errors
     ///
+    /// The state directory check can report `OverflowUser` or `StateDirectory`.
+    ///
     /// `StateDirectory`, `HostKey` and `Assignment` for the state directory, host key and assignment.
     /// `Assignment(Length)` also stands for an assignment file that cannot be read as a private regular file of
     /// the directory's owner, an absent one among them.
@@ -853,10 +855,12 @@ impl crate::failover::single_reach::HoldSource for FreshRecords<'_> {
 }
 
 impl crate::failover::fresh::LocalRecords for FreshRecords<'_> {
-    /// `persist` holds the holder, the binding and the instance metadata to the host's instance, and the mappings
-    /// file to its instance and boot, as the binder stamps them (`Host::shown_instance_and_boot`). Ahead of its
-    /// write of the local record it returns `Instance` where the host shows no such pair: an ID's file cannot be
-    /// read, a mount covers its lookup, or the thread's mount table cannot be read or checked.
+    /// [`LocalRecords::persist`](crate::failover::fresh::LocalRecords::persist) over the owner lock's state
+    /// directory. It holds the holder, the binding and the instance metadata to the host's instance, and the
+    /// mappings file to its instance and boot, as the binder stamps them (`Host::shown_instance_and_boot`). Once
+    /// the directory check has passed and ahead of its write of the local record, it returns `Instance` where the
+    /// host shows no such pair: an ID's file cannot be read, a mount covers its lookup, or the thread's mount table
+    /// cannot be read or checked.
     fn persist(
         &mut self,
         holder: &crate::failover::poll::Holder,
