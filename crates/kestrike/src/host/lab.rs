@@ -14,6 +14,11 @@
 //!   the assignment the host signs itself, each only where absent.
 //! - [`lab_reset`]: the reset of a cycle's start, which empties the store's records, its watermark and the
 //!   volume's local records under the owner lock, keeps the host's identity and seeds nothing.
+//! - [`lab_withheld_attach`]: the attach of the volume's controller that the owner's stage runs ahead of the
+//!   ownership sequence's records, with both host identifiers zero, no authority and the medium withheld. It
+//!   returns a [`LabPending`], on which the sequence's connect installs its authority, once, through the
+//!   admission the standing attach runs. Every end gives the controller to one stop as a [`LabHanded`], whose
+//!   proven stop is a [`LabStopped`] that detaches against the proof of the registration's undo.
 //!
 //! Limits every record of a run under these items states: the fixture clock ran, so a lab owner's portable
 //! deadlines do not advance across a restart; the listing is configured; a volume written under the fixture is
@@ -25,4 +30,8 @@ pub use super::provision::lab_provision;
 pub use crate::net::serving::LabStop;
 pub use crate::soak::store::lab_client;
 pub use crate::soak::store::lab_reset;
+pub use crate::storage::device::withheld::LabHanded;
+pub use crate::storage::device::withheld::LabPending;
+pub use crate::storage::device::withheld::LabStopped;
+pub use crate::storage::device::withheld::lab_withheld_attach;
 pub use crate::storage::portable::scripted::lab_clock;

@@ -45,10 +45,22 @@
 //!   disable read, so the proving read is the stop's certificate. A
 //!   `Stopped` quiesce publishes `DeviceGone` for the statistics command and
 //!   requests. The timeout callback counts reports and records the last
-//!   `(qpair, command ID)`.
+//!   `(qpair, command ID)`. The disable a quiesce starts is the driver's one
+//!   controller reset: the driver binds no other reset and no reconnect. A
+//!   controller keeps a host identifier until its reset, and SPDK sends none
+//!   again behind a reset where the connect's options held none, so the
+//!   identifier that Get Features confirmed, at the attach or at the install
+//!   on a withheld attachment, holds for every reservation command of the
+//!   driver only because the driver resets at its stop alone.
 //! - Detach runs only on a stopped driver after the registration was undone,
 //!   and a detach SPDK refuses leaves the driver stopped with its address
 //!   reserved.
+//! - For tests and under the lab cfg alone, `withheld` attaches the
+//!   controller under no authority, with both host identifiers zero and the
+//!   medium withheld, and installs an authority on that attachment through
+//!   the admission the standing attaches run. No default build attaches
+//!   without an authority, and the startup canary and the attach that takes
+//!   a pair with no admission stand in the test build alone.
 
 #[cfg(test)]
 mod accepted_submit_tests;
@@ -105,6 +117,10 @@ mod statistics_tests;
 mod stop_register_tests;
 #[cfg(test)]
 mod stop_tests;
+#[cfg(any(test, kestrike_lab))]
+pub(crate) mod withheld;
+#[cfg(test)]
+mod withheld_tests;
 
 #[cfg(test)]
 pub(crate) use attach_tests::{Live, bind_driver, on_detach, recorded_attach};

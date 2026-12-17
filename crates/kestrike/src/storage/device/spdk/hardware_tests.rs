@@ -41,6 +41,12 @@
 //! which the host judges by observed completions, and overwrites the
 //! volume's second 64 KiB. Its schedule runs by default over the scripted
 //! driver, with its failed-stop and early-drain controls.
+//!
+//! `the_controller_takes_a_host_identifier_set_behind_a_connect_that_sent_none`
+//! runs the same way on a Multi-Attach io2 volume that no qualification
+//! profile attaches in the same boot. It writes nothing to the medium and
+//! sends no reservation command: it reads, sets and reads again the
+//! controller's Host Identifier feature behind a connect that sent none.
 
 // The modules declared below take this macro, so their tests build in the library's target.
 macro_rules! unit_test {

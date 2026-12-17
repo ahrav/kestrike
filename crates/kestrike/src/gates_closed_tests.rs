@@ -245,7 +245,7 @@ const METHODS: [(&str, &str, &[&str]); 2] = [
 
 /// The Rust sources that may hold the lab cfg's name: library files of `crates/kestrike` and sources of the owner
 /// binary. This file and the reach guard's cases hold the name as text.
-const LAB_SOURCES: [&str; 14] = [
+const LAB_SOURCES: [&str; 18] = [
     "crates/kestrike-aws/src/bin/kestrike-owner/main.rs",
     BIND_MOD,
     ASSIGNMENT,
@@ -258,8 +258,12 @@ const LAB_SOURCES: [&str; 14] = [
     SERVING,
     "crates/kestrike/src/oracle/reach_guard_tests.rs",
     STORE,
+    DEVICE_MOD,
     PORTABLE,
     SCRIPTED,
+    DISK,
+    SPDK_MOD,
+    WITHHELD,
 ];
 
 /// This file.
@@ -272,15 +276,25 @@ const SERVING: &str = "crates/kestrike/src/net/serving.rs";
 const STORE: &str = "crates/kestrike/src/soak/store.rs";
 const PORTABLE: &str = "crates/kestrike/src/storage/portable/mod.rs";
 const SCRIPTED: &str = "crates/kestrike/src/storage/portable/scripted.rs";
+/// The storage driver's files that name the lab cfg: the module that declares the withheld attach's lab items,
+/// the two module files that declare it and give the door its path, and the driver's file, which holds the
+/// attach and the install of an authority on it for tests and under the lab cfg alone.
+const WITHHELD: &str = "crates/kestrike/src/storage/device/spdk/withheld.rs";
+const SPDK_MOD: &str = "crates/kestrike/src/storage/device/spdk/mod.rs";
+const DEVICE_MOD: &str = "crates/kestrike/src/storage/device/mod.rs";
+const DISK: &str = "crates/kestrike/src/storage/device/spdk/disk.rs";
 
 /// The lab items the owner binary reaches beside the gates' lab constructors, each by its name and the library
 /// file that declares it under the lab cfg: the file store's client and the reset of its records, the
-/// configured listing, the provision with the value it admits, the guard of the process's SIGTERM, and the lab
-/// clock with its provider. A file's items stand in the order the clause reports them: the first one a build
+/// configured listing, the provision with the value it admits, the guard of the process's SIGTERM, the lab
+/// clock with its provider, and the withheld attach of the storage controller with the handle it returns, what
+/// an end hands back for its stop and the stopped controller. A file's items stand in the order the clause
+/// reports them: the first one a build
 /// without the cfg compiles. The lab clock stands ahead of its provider because its body names the provider,
 /// and the provision ahead of the value it returns for the same reason, so an opened `lab_clock` or
-/// `lab_provision` is reported as itself and the planted rows keep one finding each.
-const LAB_ITEMS: [(&str, &str); 8] = [
+/// `lab_provision` is reported as itself and the planted rows keep one finding each; the withheld attach stands
+/// ahead of its handle for the same reason.
+const LAB_ITEMS: [(&str, &str); 12] = [
     ("lab_client", STORE),
     ("lab_reset", STORE),
     ("LabListing", CONFIG),
@@ -289,6 +303,10 @@ const LAB_ITEMS: [(&str, &str); 8] = [
     ("LabStop", SERVING),
     ("lab_clock", SCRIPTED),
     ("LabClock", SCRIPTED),
+    ("lab_withheld_attach", WITHHELD),
+    ("LabPending", WITHHELD),
+    ("LabHanded", WITHHELD),
+    ("LabStopped", WITHHELD),
 ];
 
 /// The lab door, the one library file beside the declaring files that names a lab item, its declaration in
@@ -296,13 +314,17 @@ const LAB_ITEMS: [(&str, &str); 8] = [
 /// the value the provision returns, which the binary holds and never names.
 const DOOR: &str = "crates/kestrike/src/host/lab.rs";
 const DOOR_DECLARED: &str = "#[cfg(kestrike_lab)]\npub mod lab;\n";
-const DOOR_EXPORTS: [&str; 6] = [
+const DOOR_EXPORTS: [&str; 10] = [
+    "LabHanded",
     "LabListing",
+    "LabPending",
     "LabStop",
+    "LabStopped",
     "lab_client",
     "lab_clock",
     "lab_provision",
     "lab_reset",
+    "lab_withheld_attach",
 ];
 
 /// The assignment's signer, which the provision calls: its attribute in [`ASSIGNMENT`], under which a build
@@ -1826,7 +1848,31 @@ fn each_planted_opening_fails_its_own_clause() {
     const DECLARED: &str = "#[cfg(kestrike_lab)]\n#[derive(Debug, Clone, PartialEq, Eq)]\npub struct LabQualification {\n    instance: String,";
     const DECLARATION: &str =
         "unexpected_cfgs = { level = \"warn\", check-cfg = [\"cfg(kestrike_lab)\"] }";
-    let plants: [(&str, &str, &str, &str); 104] = [
+    let plants: [(&str, &str, &str, &str); 108] = [
+        (
+            WITHHELD,
+            "#[cfg(kestrike_lab)]\npub fn lab_withheld_attach<'l>(",
+            "pub fn lab_withheld_attach<'l>(",
+            "clause 6: crates/kestrike/src/storage/device/spdk/withheld.rs: a build without kestrike_lab compiles lab_withheld_attach",
+        ),
+        (
+            WITHHELD,
+            "#[cfg(kestrike_lab)]\npub type LabPending<'l> = Pending<'l, Spdk>;",
+            "#[cfg(any(test, kestrike_lab))]\npub type LabPending<'l> = Pending<'l, Spdk>;",
+            "clause 6: crates/kestrike/src/storage/device/spdk/withheld.rs: a build without kestrike_lab compiles LabPending",
+        ),
+        (
+            WITHHELD,
+            "#[cfg(kestrike_lab)]\npub type LabHanded<'a, 'l> = Handed<'a, 'l, Spdk>;",
+            "pub type LabHanded<'a, 'l> = Handed<'a, 'l, Spdk>;",
+            "clause 6: crates/kestrike/src/storage/device/spdk/withheld.rs: a build without kestrike_lab compiles LabHanded",
+        ),
+        (
+            WITHHELD,
+            "#[cfg(kestrike_lab)]\npub type LabStopped<'l> = Stopped<'l, Spdk>;",
+            "pub type LabStopped<'l> = Stopped<'l, Spdk>;",
+            "clause 6: crates/kestrike/src/storage/device/spdk/withheld.rs: a build without kestrike_lab compiles LabStopped",
+        ),
         (
             STORE,
             "#[cfg(kestrike_lab)]\npub fn lab_reset(",
@@ -3226,4 +3272,55 @@ fn the_scanner_reads_each_construction_with_its_function_and_passes_headers_and_
     let declared =
         "trait Forges { fn forged() -> HostGate; } fn timed() -> i32 { unsafe { libc::getpid() } }";
     assert_eq!(signed(declared), [""; 0]);
+}
+
+/// The withheld attach reads no canary and takes no pair without an admission. Neither the lab door nor the
+/// module that declares the withheld attach's lab items names the canary or the test attach in a token of its
+/// code, and what a build without `test` compiles of the driver's file and of the two module files above it
+/// holds neither the canary's function, its error nor the attach that takes a pair with no admission: those
+/// three stand in the test build alone. The canary flag of the driver's one data-submit boundary stays, as a
+/// parameter that no build without `test` passes as set.
+#[test]
+fn the_lab_door_and_the_withheld_attach_name_no_canary_and_the_test_attach_stays_in_the_test_build()
+{
+    let files = tree();
+    for path in [DOOR, WITHHELD] {
+        let named: Vec<&str> = tokens(&files[path])
+            .into_iter()
+            .filter(|token| {
+                let token = token.to_ascii_lowercase();
+                token.contains("canary") || token == "attach_without_authority"
+            })
+            .collect();
+        assert_eq!(named, [""; 0], "{path}");
+    }
+    let tested = |predicate: &[&str]| predicate == ["test"];
+    for path in [DISK, SPDK_MOD, DEVICE_MOD] {
+        let untested = without(&files[path], tested);
+        let declares = |name: &str| untested.windows(2).any(|window| window == ["fn", name]);
+        assert!(
+            !declares("canary") && !declares("attach_without_authority"),
+            "{path}: a build without test compiles the canary or the test attach"
+        );
+        for name in ["CanaryError", "CANARY", "attach_without_authority"] {
+            assert!(
+                !untested.contains(&name),
+                "{path}: a build without test names {name}"
+            );
+        }
+    }
+    let untested = without(&files[DISK], tested);
+    let submits: Vec<&[&str]> = (untested.windows(14))
+        .filter(|window| window[..4] == ["self", ".", "submit", "("])
+        .collect();
+    assert_eq!(submits.len(), 2, "the read's and the write's submit");
+    for submit in submits {
+        assert_eq!(
+            submit[5..],
+            [
+                ",", "token", ",", "device", ",", "memory", ",", "false", ")"
+            ],
+            "a submit of a build without test passes no canary"
+        );
+    }
 }

@@ -206,6 +206,8 @@ pub use shape::{AttachShape, ShapeMember, ShapeRefusal};
 #[cfg(test)]
 pub use spdk::CanaryError;
 pub use spdk::connect;
+#[cfg(kestrike_lab)]
+pub(crate) use spdk::withheld;
 #[cfg(test)]
 pub(crate) use spdk::{
     Call, Live, Scripted, bind_driver, calls, cell_cpus_of, isolated, on_detach, recorded_attach,

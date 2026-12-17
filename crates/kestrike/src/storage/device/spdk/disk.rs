@@ -305,7 +305,8 @@ pub struct SpdkDisk<'l, N: Native = Spdk> {
     /// The data gate records the arena bounds after a successful canary, or at medium admission the bounds the
     /// reservation gate verified; a running driver refuses reads and writes `NotVerified` while it is `None`.
     registered: Option<(usize, usize)>,
-    /// Set with the attach authority; a running driver refuses every read and write `NotVerified` while it holds,
+    /// Set with the attach authority, and by the withheld attach ahead of one; a running driver refuses every read
+    /// and write `NotVerified` while it holds,
     /// and the first gate pass for the own pair clears it through [`Disk::admit_medium`].
     medium_withheld: bool,
     /// The independent reservation gate records the verified arena bounds before fencing.
@@ -514,16 +515,8 @@ impl<'l, N: Native> SpdkDisk<'l, N> {
         if address_held(lock) {
             return Err(SpdkAttachError::AlreadyAttached);
         }
-        let authority = lock
-            .prepare_authority(host, metadata)
-            .map_err(SpdkAttachError::Authority)?;
-        if expected.is_some_and(|expected| expected != authority.mapped()) {
-            return Err(SpdkAttachError::Authority(AdmissionError::Binding));
-        }
-        let mapped = authority.mapped();
-        if reservation_limits.is_none() && reserves(mapped.kind, mapped.pci) {
-            return Err(SpdkAttachError::ReservationLimits);
-        }
+        let limited = reservation_limits.is_some();
+        let authority = fresh_authority(host, lock, metadata, expected, limited)?;
         Self::connect_admitted(
             host,
             lock,
@@ -643,16 +636,7 @@ impl<'l, N: Native> SpdkDisk<'l, N> {
         if address_held(lock) {
             return Err(SpdkAttachError::AlreadyAttached);
         }
-        let authority = lock
-            .restart_authority(host, record)
-            .map_err(|_| SpdkAttachError::Mappings)?
-            .map_err(SpdkAttachError::Authority)?;
-        if let Some((reach, built)) = single {
-            if authority.mapped() != built {
-                return Err(SpdkAttachError::Authority(AdmissionError::Binding));
-            }
-            single_entry(built, reach)?;
-        }
+        let authority = restart_authority(host, lock, record, single)?;
         #[cfg(test)]
         if let Some(step) = BETWEEN_RESTART_READS.take() {
             step();
@@ -752,7 +736,7 @@ impl<'l, N: Native> SpdkDisk<'l, N> {
         registration: &mut ArenaRegistration<'_>,
         config: SpdkConfig,
         checked: Checked<'_>,
-        (reservation_limits, claim, mut within): (
+        (reservation_limits, claim, within): (
             Option<ReservationLimits>,
             Option<DeviceClaim>,
             Option<Within<'_>>,
@@ -761,6 +745,35 @@ impl<'l, N: Native> SpdkDisk<'l, N> {
         if !config.is_valid() {
             return Err(SpdkAttachError::Config);
         }
+        let binding = &Self::current_entry(host, lock, checked)?;
+        let claimed = (reservation_limits, claim, within);
+        Self::connect_entry(
+            host,
+            lock,
+            registration,
+            config,
+            (checked, binding),
+            claimed,
+        )
+    }
+
+    /// The device entry of the locked mappings file, once the file passed the checks of a connect: the read
+    /// `checked` supplies, where it supplies one; the host's instance and boot; and the presence of a device entry,
+    /// which for `Checked::Mapped` equals the admitted entry in every field. The install on a withheld attachment
+    /// runs these checks through this function, so it and the connect hold the file to the running host by one
+    /// piece of code.
+    ///
+    /// # Errors
+    ///
+    /// In this order: `Mappings` for an unreadable file; `Authority(AdmissionError::Binding)` for a file that
+    /// differs from a `Checked::Read`; `Stale` for another instance or boot, or a host whose identity is unreadable;
+    /// `Identity(IdentityPart::Record)` for a file with no device entry; `Authority(AdmissionError::Binding)` for an
+    /// entry that differs from a `Checked::Mapped`.
+    fn current_entry(
+        host: &Host,
+        lock: &OwnerLock,
+        checked: Checked<'_>,
+    ) -> Result<NvmeBinding, SpdkAttachError> {
         let mappings = lock.mappings().map_err(|_| SpdkAttachError::Mappings)?;
         if let Checked::Read {
             instance,
@@ -784,6 +797,23 @@ impl<'l, N: Native> SpdkDisk<'l, N> {
         {
             return Err(SpdkAttachError::Authority(AdmissionError::Binding));
         }
+        Ok(binding.clone())
+    }
+
+    /// Connects the controller of `binding`, the device entry [`current_entry`](Self::current_entry) returned for
+    /// `checked`, under the entry's device lock.
+    fn connect_entry(
+        host: &Host,
+        _lock: &'l OwnerLock,
+        registration: &mut ArenaRegistration<'_>,
+        config: SpdkConfig,
+        (checked, binding): (Checked<'_>, &NvmeBinding),
+        (reservation_limits, claim, mut within): (
+            Option<ReservationLimits>,
+            Option<DeviceClaim>,
+            Option<Within<'_>>,
+        ),
+    ) -> Result<Self, SpdkAttachError> {
         let expected = recorded_identity(binding).map_err(SpdkAttachError::Identity)?;
         if host.driver(&binding.bdf).as_deref() != Some(crate::bind::VFIO) {
             return Err(SpdkAttachError::KernelBinding);
@@ -851,7 +881,7 @@ impl<'l, N: Native> SpdkDisk<'l, N> {
             device: Some(device),
             address: &binding.bdf,
         };
-        // SAFETY: the controller is connected with `disable_read_changed_ns_list_log_page` at 1, no qpair or callback is registered on it yet, its address is marked attached, and `lock` is borrowed for `'l`, so no bind or release runs while the driver lives.
+        // SAFETY: the controller is connected with `disable_read_changed_ns_list_log_page` at 1, no qpair or callback is registered on it yet, its address is marked attached, and `_lock` is borrowed for `'l`, so no bind or release runs while the driver lives.
         let mut disk = unsafe {
             Self::configured(
                 ctrlr,
@@ -867,6 +897,175 @@ impl<'l, N: Native> SpdkDisk<'l, N> {
             disk.hold(device);
         }
         Ok(disk)
+    }
+}
+
+/// Why the install on a withheld attachment refused: the controller read not ready or stopped running, or a
+/// check failed as the connect's readiness names it. The connect's result carries the driver beside either.
+#[cfg(any(test, kestrike_lab))]
+pub(super) enum InstallRefusal {
+    Controller,
+    Unready(super::connect::Unready),
+}
+
+/// The withheld attach and the install of an authority on it, for the handle of the `withheld` module, which
+/// states the invariants: the attach connects under no pair and withholds the medium, and the install is the one
+/// place beside [`connect_admitted`](SpdkDisk::connect_admitted) that gives a driver an authority, behind the
+/// admission the standing attach runs.
+#[cfg(any(test, kestrike_lab))]
+impl<'l, N: Native> SpdkDisk<'l, N> {
+    /// Connects the controller of the device entry `inventory` records, through [`connect_locked`] as an inspection
+    /// does: the locked mappings file must equal `inventory` in its instance, its boot and its device entry and be
+    /// current for the host, and the connect's options carry both host identifiers zero. The returned driver holds
+    /// no authority and no pair, and withholds every read and write.
+    ///
+    /// # Errors
+    ///
+    /// `Identity(IdentityPart::Record)` for an inventory with no device entry and
+    /// `Authority(AdmissionError::Binding)` for an entry of a kind whose ownership mechanism is not NVMe
+    /// reservations, both ahead of every lock and native call; then the refusals of [`connect_locked`].
+    ///
+    /// [`connect_locked`]: Self::connect_locked
+    pub(super) fn attach_withheld(
+        host: &Host,
+        lock: &'l OwnerLock,
+        registration: &mut ArenaRegistration<'_>,
+        config: SpdkConfig,
+        inventory: &crate::bind::Mappings,
+        limits: ReservationLimits,
+    ) -> Result<Self, SpdkAttachError> {
+        let nvme =
+            (inventory.nvme.as_ref()).ok_or(SpdkAttachError::Identity(IdentityPart::Record))?;
+        if !reserves(nvme.kind, nvme.pci) {
+            return Err(SpdkAttachError::Authority(AdmissionError::Binding));
+        }
+        let read = Checked::Read {
+            instance: &inventory.instance,
+            boot: &inventory.boot,
+            nvme,
+        };
+        let claimed = (Some(limits), None, None);
+        let mut disk = Self::connect_locked(host, lock, registration, config, read, claimed)?;
+        disk.medium_withheld = true;
+        Ok(disk)
+    }
+
+    /// Installs the authority `admitted` forms on this driver, which [`attach_withheld`](Self::attach_withheld)
+    /// connected for `entry` under `config` and leased from `registration`, and returns the authority's pair.
+    /// `admitted` is the standing admission of the caller's path ([`restart_authority`] or [`fresh_authority`]).
+    ///
+    /// In order: the admission; the locked mappings file's checks for the admitted entry
+    /// ([`current_entry`](Self::current_entry)), and that entry's equality with `entry` in every field; the
+    /// controller's readiness; the registration, which must be the one that leased the device, verified, with the
+    /// range [`record_range`](Self::record_range) recorded; the controller's identity, the namespace, the geometry
+    /// and the limits ([`revalidate`](Self::revalidate)); the Set Features of the pair's extended host identifier
+    /// and the Get Features that confirms it; the second [`revalidate`](Self::revalidate), behind the admin polls
+    /// of those two commands; and the driver's running state. Only then the driver takes the authority, its pair
+    /// and the closed medium gate of an attach under an authority. A refusal leaves the driver without authority
+    /// and pair, with the medium withheld.
+    ///
+    /// # Errors
+    ///
+    /// `Unready(Unready::Install(_))` with the admission's refusal, the mappings checks' refusal,
+    /// `Authority(AdmissionError::Binding)` for another entry than `entry`, a refusal of
+    /// [`revalidate`](Self::revalidate), `HostIdUnconfirmed` with the failure of either Host Identifier command,
+    /// or `HostIdMismatch` for a controller that returns another identifier than the one set; `Controller` for a
+    /// controller whose registers read CC.EN or CSTS.RDY clear or that left the running state;
+    /// `Unready(Unready::Reservations(_))` with `NotVerified` for the registration.
+    pub(super) fn install(
+        &mut self,
+        host: &Host,
+        lock: &OwnerLock,
+        registration: &ArenaRegistration<'_>,
+        (entry, config): (&NvmeBinding, SpdkConfig),
+        admitted: impl FnOnce() -> Result<AttachAuthority, SpdkAttachError>,
+    ) -> Result<Pair, InstallRefusal> {
+        use super::connect::Unready;
+        debug_assert!(self.authority.is_none() && self.own.is_none() && self.medium_withheld);
+        debug_assert_eq!(self.address, entry.bdf);
+        let install = |error| InstallRefusal::Unready(Unready::Install(error));
+        let authority = admitted().map_err(install)?;
+        let current =
+            Self::current_entry(host, lock, Checked::Mapped(&authority)).map_err(install)?;
+        if &current != entry {
+            return Err(install(SpdkAttachError::Authority(AdmissionError::Binding)));
+        }
+        if !self.ready() {
+            return Err(InstallRefusal::Controller);
+        }
+        let verified = registration.id() == self.registration
+            && registration.is_ready()
+            && self.reservation_registered == Some(registration.range());
+        if !verified {
+            let unverified = refusal(RefusalReason::NotVerified, None);
+            return Err(InstallRefusal::Unready(Unready::Reservations(unverified)));
+        }
+        self.revalidate(entry, config.queue_depth)
+            .map_err(install)?;
+        let own = authority.pair();
+        if let Some(exhid) = sent(entry.kind, entry.pci, Some(own)) {
+            let timeout = Duration::from_micros(config.timeout_admin_us);
+            let unconfirmed = |failure| install(SpdkAttachError::HostIdUnconfirmed(failure));
+            self.host_id_command(Some(exhid.bytes()), timeout)
+                .map_err(unconfirmed)?;
+            let held = self.host_id_command(None, timeout).map_err(unconfirmed)?;
+            if held != exhid.bytes() {
+                return Err(install(SpdkAttachError::HostIdMismatch));
+            }
+            self.revalidate(entry, config.queue_depth)
+                .map_err(install)?;
+        }
+        if self.state != State::Running {
+            return Err(InstallRefusal::Controller);
+        }
+        self.install_authority(authority.into_record());
+        Ok(own)
+    }
+
+    /// Reads the connected controller and its namespace again and holds them to what the attach accepted for
+    /// `entry` under `queue_depth`: the serial, model and PCI identity of the recorded identity; the namespace on
+    /// the active list, whose Identify capture equals the attach's; the recorded geometry; and the limits the
+    /// attach derived, so the reservation share it checked still fits. Every read is of SPDK's cache and issues no
+    /// device command. The driver then submits through the handle of this lookup.
+    ///
+    /// # Errors
+    ///
+    /// `Identity` with the part that differs, `Namespace` for a changed capture or changed limits; `Geometry`;
+    /// `Limits` for namespace facts that admit no limits.
+    fn revalidate(&mut self, entry: &NvmeBinding, queue_depth: u32) -> Result<(), SpdkAttachError> {
+        use SpdkAttachError::Identity;
+        let expected = recorded_identity(entry).map_err(Identity)?;
+        let ctrlr = self.ctrlr;
+        // SAFETY: the driver's controller stays attached while the driver lives and is polled only on this thread,
+        // and no native call in this block polls a queue, so its Identify data and its namespace stay live and
+        // unwritten for these reads. Walks and lookups of the controller run on this thread alone.
+        let (ns, facts) = unsafe {
+            let data = N::controller_data(ctrlr.as_ptr());
+            let identity = data.as_ref().ok_or(Identity(IdentityPart::Controller))?;
+            let pci = N::pci_ids(ctrlr.as_ptr());
+            identity_matches(&identity.sn, &identity.mn, pci, &expected).map_err(Identity)?;
+            let ns = active_namespace_handle::<N>(ctrlr, expected.nsid)
+                .ok_or(Identity(IdentityPart::Namespace))?;
+            let raw = IdentifyRaw::capture(identity, N::namespace_data(ns.as_ptr()), expected.nsid);
+            if raw.as_ref() != Some(self.facts.identify.raw()) {
+                return Err(Identity(IdentityPart::Namespace));
+            }
+            let mut opts = sys::spdk_nvme_io_qpair_opts::default();
+            (
+                ns,
+                N::namespace_facts(ctrlr.as_ptr(), ns.as_ptr(), &mut opts),
+            )
+        };
+        let capacity = facts.sectors.checked_mul(u64::from(facts.sector_size));
+        if facts.sector_size != expected.sector_size || capacity != Some(expected.capacity) {
+            return Err(SpdkAttachError::Geometry);
+        }
+        let limits = facts.limits(queue_depth).map_err(SpdkAttachError::Limits)?;
+        if limits != self.limits {
+            return Err(Identity(IdentityPart::Namespace));
+        }
+        self.ns = ns;
+        Ok(())
     }
 }
 
@@ -888,6 +1087,64 @@ impl DeviceClaim {
             })
             .map_err(SpdkAttachError::of_device_lock)
     }
+}
+
+/// The fresh path's admission of an attach, which the standing attach runs ahead of its connect and the install on
+/// a withheld attachment runs ahead of its authority: `OwnerLock::prepare_authority` authenticates the assignment,
+/// reads the local record the fresh path persisted and confirms the instance through `metadata`. `expected` is the
+/// mapped device entry the caller holds, where it holds one, and `limited` whether it holds reservation limits.
+///
+/// # Errors
+///
+/// In this order: `Authority` with the admission's refusal; `Authority(AdmissionError::Binding)` for an admitted
+/// entry that differs from `expected`; `ReservationLimits` for an unlimited caller over a kind whose ownership
+/// mechanism is NVMe reservations.
+pub(super) fn fresh_authority(
+    host: &Host,
+    lock: &OwnerLock,
+    metadata: &dyn crate::bind::Metadata,
+    expected: Option<&NvmeBinding>,
+    limited: bool,
+) -> Result<AttachAuthority, SpdkAttachError> {
+    let authority = lock
+        .prepare_authority(host, metadata)
+        .map_err(SpdkAttachError::Authority)?;
+    if expected.is_some_and(|expected| expected != authority.mapped()) {
+        return Err(SpdkAttachError::Authority(AdmissionError::Binding));
+    }
+    let mapped = authority.mapped();
+    if !limited && reserves(mapped.kind, mapped.pci) {
+        return Err(SpdkAttachError::ReservationLimits);
+    }
+    Ok(authority)
+}
+
+/// The restart's admission of an attach, shared as [`fresh_authority`] is: `OwnerLock::restart_authority` pairs
+/// `record`, which the restart checked at its second step, with the device entry of the locked mappings file.
+/// `single` is the reach of a single-reach restart's shard record and the entry its sequence built from.
+///
+/// # Errors
+///
+/// In this order: `Mappings` for an unreadable mappings file; `Authority` with the admission's refusal;
+/// `Authority(AdmissionError::Binding)` for an admitted entry that differs from `single`'s, then the refusals of
+/// [`single_entry`].
+pub(super) fn restart_authority(
+    host: &Host,
+    lock: &OwnerLock,
+    record: crate::failover::record::LocalRecord,
+    single: Option<(crate::failover::records::Reach, &NvmeBinding)>,
+) -> Result<AttachAuthority, SpdkAttachError> {
+    let authority = lock
+        .restart_authority(host, record)
+        .map_err(|_| SpdkAttachError::Mappings)?
+        .map_err(SpdkAttachError::Authority)?;
+    if let Some((reach, built)) = single {
+        if authority.mapped() != built {
+            return Err(SpdkAttachError::Authority(AdmissionError::Binding));
+        }
+        single_entry(built, reach)?;
+    }
+    Ok(authority)
 }
 
 pub(super) fn single_entry(
@@ -1451,7 +1708,7 @@ impl<N: Native> SpdkDisk<'_, N> {
 
     pub fn own(&self) -> Pair {
         self.own
-            .expect("every driver outside an inspection connects under its pair")
+            .expect("a driver outside an inspection and a withheld attachment holds its pair")
     }
 
     #[cfg(test)]
@@ -1480,6 +1737,16 @@ impl<N: Native> SpdkDisk<'_, N> {
         self.authority
             .as_ref()
             .map(crate::failover::record::LocalRecord::pair)
+    }
+
+    /// The data range and the reservation gate's range, as the two gates hold them in that order, and whether
+    /// the driver holds a pair.
+    #[cfg(test)]
+    pub(crate) fn gates(&self) -> ([Option<(usize, usize)>; 2], bool) {
+        (
+            [self.registered, self.reservation_registered],
+            self.own.is_some(),
+        )
     }
 
     /// A handle through which any thread asks this driver for the EBS statistics page and reads the latest reading.
@@ -1700,8 +1967,23 @@ impl<N: Native> SpdkDisk<'_, N> {
         &mut self,
         registration: &ArenaRegistration<'_>,
     ) -> Result<(), SubmitRefusal> {
-        if self.own.is_none() || registration.id() != self.registration || !registration.is_ready()
-        {
+        if self.own.is_none() {
+            return Err(refusal(RefusalReason::NotVerified, None));
+        }
+        self.record_range(registration)
+    }
+
+    /// Records `registration`'s page-verified range for the reservation gate, and nothing else: no data range, no
+    /// pair and no admission. A driver that holds no pair still refuses every reservation command behind it.
+    ///
+    /// # Errors
+    ///
+    /// Returns `NotVerified` unless this registration leased the device and verified every page.
+    pub(super) fn record_range(
+        &mut self,
+        registration: &ArenaRegistration<'_>,
+    ) -> Result<(), SubmitRefusal> {
+        if registration.id() != self.registration || !registration.is_ready() {
             return Err(refusal(RefusalReason::NotVerified, None));
         }
         self.reservation_registered = Some(registration.range());
@@ -1722,7 +2004,7 @@ impl<N: Native> SpdkDisk<'_, N> {
     /// an outstanding statistics command, or whose earlier Host Identifier command is still outstanding; then the
     /// failures of [`host_id_request`]. Behind `Poll` and `Timeout` the request stays allocated until the
     /// controller detached, and every later Host Identifier command of the driver refuses.
-    #[cfg(test)]
+    #[cfg(any(test, kestrike_lab))]
     pub(super) fn host_id_command(
         &mut self,
         set: Option<[u8; 16]>,

@@ -888,6 +888,7 @@ fn ready<N: Native>(
         Unready::Map(error) => format!("map: {error:?}"),
         Unready::Verify(error) => format!("verify: {error:?}"),
         Unready::Reservations(error) => format!("reservation DMA: {error:?}"),
+        Unready::Install(error) => format!("install: {error}"),
     })
 }
 

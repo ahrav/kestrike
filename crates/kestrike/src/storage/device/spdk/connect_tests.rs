@@ -227,7 +227,7 @@ fn fresh_acquisition() {
 
 /// The scripted controller's next register read reports CC.EN and CSTS.RDY set, so a connect over the setup
 /// observes a ready controller.
-fn bound(bdf: &str) -> Setup {
+pub(super) fn bound(bdf: &str) -> Setup {
     bound_observing(bdf, Some(false))
 }
 
@@ -263,7 +263,7 @@ fn script_disabled_controller() {
     SCRIPT.with_borrow_mut(|script| script.registers.clear());
 }
 
-fn script_holder(own: Pair) {
+pub(super) fn script_holder(own: Pair) {
     SCRIPT.with_borrow_mut(|script| {
         script.feature_host_id = own.exhid.bytes();
         script.report_bytes = encode_report(
@@ -277,7 +277,7 @@ fn script_holder(own: Pair) {
     });
 }
 
-fn reservation_calls() -> Vec<(Call, u32)> {
+pub(super) fn reservation_calls() -> Vec<(Call, u32)> {
     SCRIPT.with_borrow(|script| {
         script
             .reservation_calls

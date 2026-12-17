@@ -3,7 +3,9 @@
 //! ([`SpdkDisk::ready`]), then map and verify the arena registration and enable the driver's reservation commands
 //! over it ([`ready`]). A step that fails after the attach returns the
 //! attached driver with the failure, so its caller ends it through [`stop`] like any other attached driver; a fencer's
-//! table that still owns a command ends through [`stop_table`].
+//! table that still owns a command ends through [`stop_table`]. For tests and under the lab cfg, a caller whose
+//! stage attached its controller ahead of the records connects through the installs of the `withheld` module, which
+//! attach nothing and answer the same [`Connected`].
 //!
 //! PROVEN-STOP (`NoPredecessorEffectAfterFB`): [`stop`] quiesces the controller until it reports `Stopped` within the
 //! patience, takes the stop proof, records the device stopped in the registration, unregisters the arena under a
@@ -39,7 +41,11 @@ pub enum ConnectError<D> {
 
 /// A connect's result: the ready driver and the pair its controller connected with, or why it failed.
 ///
-/// A connect does the device work that precedes the first reservation command. It returns `Ok` once the controller
+/// A connect does the device work that precedes the first reservation command: the attach under an authority or,
+/// where the caller's stage attached the controller ahead of the records, the install of the authority on that
+/// attachment. That withheld attach is the one device work ahead of the records: the connect's admin commands on
+/// this host's own controller, with no host identifier, no reservation command and no read or write. A connect
+/// returns `Ok` once the controller
 /// reports ready with the pair's host ID set and confirmed and with every command of the driver ended; for a restart,
 /// `restart::Device::ready` also requires every request of the earlier incarnation to have completed at the card.
 ///
@@ -71,6 +77,9 @@ pub enum Unready {
     Map(RegistrationError),
     Verify(RegistrationError),
     Reservations(SubmitRefusal),
+    /// The install of an authority on a withheld attachment refused, with the refusal its checks share with the
+    /// standing attach. The driver that comes back holds no authority and withholds the medium.
+    Install(SpdkAttachError),
 }
 
 /// Maps and verifies `registration` and enables `disk`'s reservation commands over it, in that order.
@@ -352,18 +361,44 @@ fn disabled<N: Native>(
     registration: &mut ArenaRegistration<'_>,
     patience: Duration,
 ) -> Result<(), String> {
-    let stopping = Instant::now();
-    while disk.quiesce() != QuiesceStatus::Stopped {
-        if stopping.elapsed() > patience {
-            hold("the controller's stop stayed unproven");
-        }
-    }
-    let Some(stopped) = disk.stop_proof() else {
-        hold("the controller gave no stop proof")
+    let stopped = match proven(disk, patience) {
+        Ok(stopped) => stopped,
+        Err(StopUnproven::Disable) => hold("the controller's stop stayed unproven"),
+        Err(StopUnproven::Proof) => hold("the controller gave no stop proof"),
     };
     registration
         .device_stopped(stopped)
         .map_err(|error| format!("device stopped: {error:?}"))
+}
+
+/// Why [`proven`] returned no stop proof.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum StopUnproven {
+    /// A quiesce was still short of `Stopped` after the patience.
+    Disable,
+    /// The stopped driver holds no stop proof: an earlier stop took it.
+    Proof,
+}
+
+/// Quiesces `disk` until it reports `Stopped` and takes its stop proof. It parks nothing: a caller that must not
+/// return behind an unproven stop holds on the error, as [`stop`] does. A quiesce that returns `Stopped` after
+/// `patience` elapsed still gives the proof.
+///
+/// # Errors
+///
+/// `Disable` when a quiesce was still short of `Stopped` after `patience`, and `Proof` when the stopped driver
+/// gave no proof. The controller then stays attached, and enabled where its disable is unproven.
+pub(super) fn proven<N: Native>(
+    disk: &mut SpdkDisk<'_, N>,
+    patience: Duration,
+) -> Result<crate::native::DeviceStopped, StopUnproven> {
+    let stopping = Instant::now();
+    while disk.quiesce() != QuiesceStatus::Stopped {
+        if stopping.elapsed() > patience {
+            return Err(StopUnproven::Disable);
+        }
+    }
+    disk.stop_proof().ok_or(StopUnproven::Proof)
 }
 
 /// On a refused detach, `detached` calls [`Watchdog::disarm`] and retains the driver through `drop(watchdog)`.
