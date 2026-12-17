@@ -2392,6 +2392,28 @@ fn every_byte_outside_the_header_and_payload_reads_zero_on_the_device() {
 /// until the write's terminal releases the right and service returns it.
 #[test]
 fn an_abandoned_fill_with_a_write_in_flight_is_held_until_its_last_terminal() {
+    abandoned_fill(false);
+}
+
+/// The header write's hold ends ahead of the count's reading: the write
+/// reaches its terminal there, the right is released, and the reading that
+/// requires the count at one finds zero.
+#[test]
+#[should_panic(expected = "held to the last terminal")]
+fn negative_control_a_header_released_ahead_of_the_count_reads_no_held_right() {
+    abandoned_fill(true);
+}
+
+/// A fill abandoned with its header write held, once with the abort taking
+/// the pool gate and once parked behind it. With `header_released_early` the
+/// header's hold ends, and the volume settles, between the payload
+/// completions and the check that the count is one: the run asserts the
+/// planted state there, the header's terminal applied, no command with the
+/// device and the right released, and the first pass stops at that check.
+/// Otherwise the hold ends after the reservations that probe the extent, and
+/// the run reads that the last service pass returns the slot beside those
+/// dropped reservations.
+fn abandoned_fill(header_released_early: bool) {
     for parked in [false, true] {
         let storage = wide(4, 8);
         let buffers = arena_with(4, 5);
@@ -2423,6 +2445,20 @@ fn an_abandoned_fill_with_a_write_in_flight_is_held_until_its_last_terminal() {
             fill.progress(&dev.volume).completed_units,
             locator.len_units() - 4
         );
+        if header_released_early {
+            let ends = dev.volume.write_ends();
+            dev.control.release(header);
+            settle(&mut dev.volume, &dev.control);
+            assert_eq!(
+                (
+                    dev.volume.write_ends() - ends,
+                    dev.control.outstanding(),
+                    refs(&storage, slot)
+                ),
+                (1, 0, 0),
+                "planted: the header write's terminal is applied, the device holds no command and the right is released"
+            );
+        }
         assert_eq!(refs(&storage, slot), 1, "held to the last terminal");
         let held = parked.then(|| storage.live_pool().unwrap().lock().unwrap());
         fill.abort();
@@ -2452,18 +2488,151 @@ fn an_abandoned_fill_with_a_write_in_flight_is_held_until_its_last_terminal() {
             );
             others.push(other);
         }
+        assert!(
+            !others.is_empty(),
+            "parked {parked}: premise: the storage grants reservations beside the held extent"
+        );
+        let granted = others.len();
         drop(others);
         assert_eq!(dev.volume.write_sets(), 1, "the set outlives its fill");
         dev.control.release(header);
         settle(&mut dev.volume, &dev.control);
         assert_eq!(refs(&storage, slot), 0, "released at the last terminal");
         assert_eq!(dev.volume.write_sets(), 0, "freed at the last terminal");
-        storage.service(&mut WorkBudget::new(1 << 12)).unwrap();
+        assert_ne!(
+            storage.slot_state(SlotIndex(slot)).unwrap().0,
+            SlotState::Free,
+            "parked {parked}: the slot is not free ahead of the service pass"
+        );
+        let pass = storage.service(&mut WorkBudget::new(1 << 12)).unwrap();
+        assert_eq!(
+            (pass.serviced, pass.held),
+            (granted + 1, 0),
+            "parked {parked}: service returns the slot and each dropped reservation behind the last terminal"
+        );
         assert_eq!(
             storage.slot_state(SlotIndex(slot)).unwrap().0,
             SlotState::Free
         );
     }
+}
+
+/// `s4n-right-released-last-terminal`: a fill abandoned with two writes in
+/// flight keeps its right and its write set through the terminal of the
+/// first of them. Service holds the slot there, and only the terminal of the
+/// last write releases the right, frees the set and lets service return the
+/// slot.
+#[test]
+fn an_abandoned_fill_keeps_its_right_and_set_past_a_terminal_that_is_not_its_last() {
+    abandoned_with_two_in_flight(false);
+}
+
+/// The header write's hold ends with the payload write's, so both reach
+/// their terminals ahead of the count's reading: the right is released
+/// there, and the reading that requires the count at one finds zero.
+#[test]
+#[should_panic(expected = "held past a terminal that is not the last")]
+fn negative_control_both_held_writes_released_ahead_of_the_count_read_no_held_right() {
+    abandoned_with_two_in_flight(true);
+}
+
+/// A fill of three write commands abandoned while the device holds its
+/// second payload write and its header write. The payload write's hold ends
+/// behind the abandonment; with `header_released_early` the header's ends
+/// with it and the volume settles, the run asserts that planted state, both
+/// terminals applied, no command with the device and the right released,
+/// and stops at the count's reading. Otherwise the volume applies the
+/// payload write's terminal with the header write held, and the run reads
+/// the count, the set and a service pass there, then ends the header's hold
+/// and reads that the next service pass returns the slot.
+fn abandoned_with_two_in_flight(header_released_early: bool) {
+    let storage = wide(4, 8);
+    let buffers = arena_with(4, 5);
+    let mut dev = Device::new(&storage, &buffers);
+    let len = 2 * BUFFER as usize + 100;
+    let mut fill = reserve(&storage, &key(1), 4, len - 4).unwrap();
+    let slot = fill.id().slot_index();
+    assert_eq!(
+        fill.receive(&mut dev.volume, &bytes(len, 1), &mut ample_io()),
+        Ok(len)
+    );
+    let writes = write_tokens(&dev.control);
+    let [_, payload, header] = writes[..] else {
+        panic!("premise: the fill submits two payload writes and its header write: {writes:?}");
+    };
+    dev.control.hold(payload);
+    dev.control.hold(header);
+    let mut out = Vec::with_capacity(4);
+    turn_until(|| {
+        step(&mut dev.volume, &dev.control, &mut out);
+        fill.progress(&dev.volume).completed_units > 0
+    });
+    assert_eq!(
+        fill.progress(&dev.volume).outstanding_commands,
+        2,
+        "premise: the first payload write ended and two writes are in flight at the abandonment"
+    );
+    let ends = dev.volume.write_ends();
+    fill.abort();
+    dev.control.release(payload);
+    if header_released_early {
+        dev.control.release(header);
+        settle(&mut dev.volume, &dev.control);
+        assert_eq!(
+            (
+                dev.volume.write_ends() - ends,
+                dev.control.outstanding(),
+                refs(&storage, slot)
+            ),
+            (2, 0, 0),
+            "planted: both held writes' terminals are applied, the device holds no command and the right is released"
+        );
+    } else {
+        turn_until(|| {
+            step(&mut dev.volume, &dev.control, &mut out);
+            dev.volume.write_ends() > ends
+        });
+        assert_eq!(
+            (dev.volume.write_ends() - ends, dev.control.outstanding()),
+            (1, 1),
+            "premise: the payload write's terminal is applied and the device holds the header write alone"
+        );
+    }
+    assert_eq!(
+        refs(&storage, slot),
+        1,
+        "held past a terminal that is not the last"
+    );
+    assert_eq!(
+        dev.volume.write_sets(),
+        1,
+        "the set outlives a terminal that is not its last"
+    );
+    let pass = storage.service(&mut WorkBudget::new(1 << 12)).unwrap();
+    assert_eq!(
+        (pass.serviced, pass.held),
+        (0, 1),
+        "service holds the slot under the header write"
+    );
+    dev.control.release(header);
+    settle(&mut dev.volume, &dev.control);
+    assert_eq!(refs(&storage, slot), 0, "released at the last terminal");
+    assert_eq!(dev.volume.write_sets(), 0, "freed at the last terminal");
+    assert_ne!(
+        storage.slot_state(SlotIndex(slot)).unwrap().0,
+        SlotState::Free,
+        "the slot is not free ahead of the service pass"
+    );
+    let pass = storage.service(&mut WorkBudget::new(1 << 12)).unwrap();
+    assert_eq!(
+        (pass.serviced, pass.held),
+        (1, 0),
+        "service returns the slot behind the last terminal"
+    );
+    assert_eq!(
+        storage.slot_state(SlotIndex(slot)).unwrap().0,
+        SlotState::Free
+    );
 }
 
 /// A fill's first write submit installs the slot's right before the driver
@@ -2950,6 +3119,7 @@ crate::sim::round::generated_corpus!(generated_orders_keep_every_listed_outcome:
     a_refused_final_submit_is_retried_by_an_empty_receive,
     a_refused_submit_stays_staged_and_copies_nothing_further,
     abort_and_drop_dispose_of_the_block_before_the_record_departs,
+    an_abandoned_fill_keeps_its_right_and_set_past_a_terminal_that_is_not_its_last,
     an_abandoned_fill_with_a_write_in_flight_is_held_until_its_last_terminal,
     an_empty_object_primes_its_header_under_the_command_budget,
     commands_tile_the_record_within_a_max_transfer_below_the_buffer_length,
