@@ -85,7 +85,7 @@ fn leaf(test: &str) -> Option<&str> {
 /// `::` has none, which differs from the empty path of an id that opens with `::`. An id whose
 /// last segment is empty names no function.
 ///
-/// A lookup starts at a package's `lib.rs` and `main.rs`, at the first of those two alone, at
+/// A lookup starts at a package's `lib.rs` and `main.rs`, at its `lib.rs` alone, at
 /// its `main.rs`, at the root of an integration target, `tests/<target>.rs` of the one
 /// package named, or at the root of a target at another file directly in `src`. A lookup from one root is the read of a test that a list places in one
 /// target. Single-root lookups apply these rules:
@@ -114,6 +114,10 @@ fn leaf(test: &str) -> Option<&str> {
 ///   the function, and follows what that build compiles from the root through the function.
 ///   A condition the gate has no meaning for is no answer of `true`: on a module or a scope
 ///   it is an error with the file's path, and on the function it refuses the name.
+/// - One build holds one module of a name. A lookup whose module path reaches two scopes, two
+///   declarations of one module that the lookup's build both compiles or one of them with a
+///   path the reader does not read, names no test and gives no text: no declaration answers
+///   in another's place.
 pub struct Reader<'a> {
     top: &'a Path,
     declared: Declared,
@@ -234,6 +238,11 @@ impl<'a> Reader<'a> {
         let Some(name) = leaf(test).filter(|_| start == Start::Roots || identifiers(test)) else {
             return Ok(String::new());
         };
+        // One build holds one module of a name, so a lookup from one root that reaches two
+        // scopes has no one function to give.
+        if start != Start::Roots && scopes.len() > 1 {
+            return Ok(String::new());
+        }
         let mut selected = None;
         for package in scopes.chunk_by(|a, b| a.crate_name == b.crate_name) {
             let mut missing = false;
@@ -322,6 +331,9 @@ impl<'a> Reader<'a> {
         let Some(name) = leaf(test).filter(|_| start == Start::Roots || identifiers(test)) else {
             return Ok(false);
         };
+        if start != Start::Roots && scopes.len() > 1 {
+            return Ok(false);
+        }
         Ok(scopes.iter().any(|scope| scope.declares(name, gate)))
     }
 }

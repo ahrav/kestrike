@@ -804,6 +804,28 @@ fn a_read_for_one_build_weighs_the_whole_way_with_that_build_s_gate() {
     }
 }
 
+const TWICE: &str = concat!(
+    "#[path = \"\\x61.rs\"]\nmod held;\n",
+    "mod held {\n    #[test]\n    fn t() {\n        inline()\n    }\n}\n\n",
+    "mod pair {\n    #[test]\n    fn t() {\n        same()\n    }\n}\n",
+    "mod pair {\n    #[test]\n    fn t() {\n        same()\n    }\n}\n\n",
+    "mod single {\n    #[test]\n    fn t() {\n        only()\n    }\n}\n",
+);
+
+/// One build holds one module of a name. A lookup from one root whose module path reaches two
+/// scopes names no test and gives no text: a declaration with a path the reader does not read
+/// is not answered for by a second declaration of the module, and two declarations with one
+/// text are still two. A module declared once is read.
+#[test]
+fn a_read_from_one_root_lets_no_second_declaration_of_a_module_answer() {
+    let top = placed_sources("reader-twice", TWICE);
+    for id in ["held::t", "pair::t"] {
+        assert_eq!(placed_read(&top.0, id), (false, String::new()), "{id}");
+    }
+    let (declared, text) = placed_read(&top.0, "single::t");
+    assert!(declared && text.contains("only()"), "{text}");
+}
+
 const NAMES: &str = concat!(
     "mod keyword {\n    #[test]\n    fn r#type() {\n        raw_keyword()\n    }\n}\n\n",
     "mod word {\n    #[test]\n    fn r#probe() {\n        raw_word()\n    }\n}\n\n",
