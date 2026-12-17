@@ -4,8 +4,9 @@
 //! Line 1 is `{"raw":WHICH,"kind":K,"seed":S,"workload_sha256":H,"built_from":C,"facts":{...}}`. Five parts follow
 //! in the order of [`Which::parts`], each opened by `{"part":NAME,"depth":D,"begin_us":N}` and closed by
 //! `{"part":NAME,"end_us":N}` around its rows `[intended_us,start_us,end_us,op,class,outcome]`. Every line holds
-//! at most [`LINE_MAX_BYTES`] bytes ahead of its line feed, and a part at most `bounds::COUNT_MAX` rows, a rate
-//! part one row fewer: a raw case ends a rate part that filled the rows of a part with no line of the part
+//! at most [`LINE_MAX_BYTES`] bytes ahead of its line feed, and a part at most `bounds::COUNT_MAX` rows. A rate
+//! part holds fewer rows than [`storage`] gives for its raw case: a raw case ends a rate part that filled the
+//! storage of its rows with no line of the part
 //! written. A line is one JSON value with no white space around it, and an object's members stand in the order
 //! above, as the raw cases write them.
 //!
@@ -113,6 +114,22 @@ pub const SPAN_MAX_US: u64 = u32::MAX as u64;
 /// shorter one, so no run of the case holds more commands, or more rows of a command or more each, in flight.
 pub fn queue(concurrency: u64) -> u64 {
     concurrency.saturating_mul(QUEUE_PER_OBJECT).max(QUEUE)
+}
+
+/// The rows a raw case reserves for each second of a rate part: the cases' `ROWS_PER_SECOND`.
+pub const ROWS_PER_SECOND: u64 = 300_000;
+
+/// The rows the storage of the raw case of `which` holds for one part, the case's `part_rows`: the rows of
+/// `saturation_s` at [`ROWS_PER_SECOND`], `COUNT_MAX` at the most, or the `open` rows of the open part where
+/// those are more, or, on the volume, the commands of [`queue`] of `concurrency` where those are more. A case
+/// ends a rate part that filled this storage with no line of the part written, so a rate part of a file holds
+/// fewer rows.
+pub fn storage(which: Which, saturation_s: u64, open: u64, concurrency: u64) -> u64 {
+    let rate = saturation_s.saturating_mul(ROWS_PER_SECOND).min(COUNT_MAX);
+    match which {
+        Which::Volume => rate.max(open).max(queue(concurrency)),
+        Which::Wire => rate.max(open),
+    }
 }
 
 /// Which half of the ceiling run a file holds.
@@ -675,7 +692,8 @@ impl<R: BufRead> Opened<R> {
     /// send. Each row is held to what `schedule` gives it and starts at or behind the row before it. A rate part
     /// holds at most `depth` rows in flight and at most `depth` rows that end at or behind its span, none of
     /// them ahead of a later row's start, as [`Drain`] holds them; the wire's open part holds at most [`SLOTS`]
-    /// rows in flight, and a part holds at most `cap` rows, a rate part fewer than `cap`. A row of the volume's
+    /// rows in flight, and a part holds at most `cap` rows, a rate part fewer than `cap` and fewer than
+    /// [`storage`] gives for the file's case, workload and tape. A row of the volume's
     /// open part starts only where the commands of its class, at the header's
     /// block and transfer, and one command for each row in flight are no more than [`queue`] of the workload's
     /// `concurrency`. The room of the open part's rows, the schedule's count, is reserved once, behind the
@@ -715,6 +733,9 @@ impl<R: BufRead> Opened<R> {
             late: 0,
             earliest_us: u64::MAX,
         };
+        // The rows the file's raw case stored of one part, for this workload and tape, and `cap` at the most.
+        let (saturation_s, open) = (self.saturation_us / 1_000_000, schedule.open().len());
+        let most = storage(self.which, saturation_s, open as u64, self.concurrency).min(cap);
         loop {
             let value = self.lines.value()?;
             let value = value
@@ -727,16 +748,17 @@ impl<R: BufRead> Opened<R> {
             let expected = expected(schedule, follows, samples.len());
             let read = sample(self.which, row, begin_us, expected);
             let (sample, start_us) = read.map_err(|reason| self.lines.refused(reason))?;
-            // The open part holds the cap's rows at the most. A rate part holds fewer: a raw case ends a rate
-            // part that filled the rows of a part, with no line of the part written.
+            // The open part holds the cap's rows at the most. A rate part holds fewer rows than the storage a
+            // raw case reserves for a part: the case ends a rate part that filled it, with no line of the part
+            // written.
             let held = samples.len() as u64;
             let fault = match follows {
                 Follows::Open if held == cap => {
                     Some(format!("the part {name} holds more than {cap} rows"))
                 }
                 Follows::Open => None,
-                _ if held.saturating_add(1) >= cap => Some(format!(
-                    "the part {name} holds the {cap} rows of a part, and a raw case writes no rate part that filled them"
+                _ if held.saturating_add(1) >= most => Some(format!(
+                    "the part {name} holds the {most} rows of a part's storage, and a raw case writes no rate part that filled them"
                 )),
                 _ => None,
             };

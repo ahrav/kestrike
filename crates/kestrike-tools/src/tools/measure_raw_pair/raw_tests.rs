@@ -7,8 +7,8 @@ use std::path::Path;
 
 use super::{
     COMMAND_MAX_BYTES, COMMANDS_MAX, DATA_BYTES, LINE_MAX_BYTES, LOST_US, Opened, Part, QUEUE,
-    QUEUE_PER_OBJECT, Raw, Refused, SLOTS, SPAN_GIB_MAX, SPAN_MAX_US, STRIPE_DATAGRAMS, Sample,
-    UNIT_BYTES, Which, queue,
+    QUEUE_PER_OBJECT, ROWS_PER_SECOND, Raw, Refused, SLOTS, SPAN_GIB_MAX, SPAN_MAX_US,
+    STRIPE_DATAGRAMS, Sample, UNIT_BYTES, Which, queue, storage,
 };
 use crate::heap::{asked, limited};
 use crate::measure::bounds::COUNT_MAX;
@@ -967,7 +967,7 @@ fn a_rate_part_of_the_limit_s_rows_is_refused_at_its_last_row() {
     assert_eq!(within(&long, 3002), Ok(3001), "a row below the limit");
     let filled = |cap: u64| {
         format!(
-            "the part write holds the {cap} rows of a part, and a raw case writes no rate part that filled them"
+            "the part write holds the {cap} rows of a part's storage, and a raw case writes no rate part that filled them"
         )
     };
     assert_eq!(within(&long, 3001), Err((4510 + 3001, filled(3001))));
@@ -978,6 +978,47 @@ fn a_rate_part_of_the_limit_s_rows_is_refused_at_its_last_row() {
         Ok(400),
         "an open part of the limit's rows and rate parts below it"
     );
+}
+
+/// A rate part holds fewer rows than the storage its raw case reserves for a part, which the reader computes
+/// as the cases do: 300,000 rows for each second of `saturation_s` and a part's rows at the most, or the open
+/// part's rows where those are more, or, on the volume, the commands of the queue where those are more. A
+/// case ends a rate part that filled that storage with no line of the part written. For the fixture workload
+/// of one second the storage holds 300,000 rows: a last part of 300,000 rows is refused at its last row, on
+/// the volume and on the wire, and one of 299,999 rows is read.
+#[test]
+fn a_rate_part_of_the_rows_a_raw_case_stores_is_refused_at_its_last_row() {
+    assert_eq!(ROWS_PER_SECOND, 300_000);
+    assert_eq!(
+        [
+            storage(Which::Volume, 1, 3000, 4),
+            storage(Which::Wire, 1, 3000, 4),
+            storage(Which::Volume, 2, 3000, 4),
+            storage(Which::Volume, 1, 400_000, 4),
+            storage(Which::Wire, 1, 400_000, 4),
+            storage(Which::Volume, 1, 0, 1024),
+            storage(Which::Volume, 111, 3000, 4),
+            storage(Which::Volume, 112, 3000, 4),
+            storage(Which::Wire, 86_400, COUNT_MAX, 4),
+        ],
+        [
+            300_000, 300_000, 600_000, 400_000, 400_000, 300_000, 33_300_000, COUNT_MAX, COUNT_MAX
+        ],
+        "the rows a case reserves for a part"
+    );
+    for (which, first, rows) in [(Which::Volume, 4510, 400), (Which::Wire, 4010, 800)] {
+        let name = words(which).0[4];
+        let part = |extra: usize| {
+            let text = drained_of(which, extra, 0, 10_021_040);
+            let read = read(which, &text).map(|raw| raw.rate(true).samples().len());
+            read.map_err(|refused| (refused.line, refused.reason))
+        };
+        assert_eq!(part(299_999 - rows), Ok(299_999), "a row below the storage");
+        let reason = format!(
+            "the part {name} holds the 300000 rows of a part's storage, and a raw case writes no rate part that filled them"
+        );
+        assert_eq!(part(300_000 - rows), Err((first + 300_000, reason)));
+    }
 }
 
 /// A rate part spans `saturation_s` or longer: a part whose last row ends 200 milliseconds behind its second and
@@ -1836,6 +1877,18 @@ fn the_reader_s_limits_are_the_raw_cases_declared_limits() {
         ),
         (volume, "left: u8,", u64::from(u8::MAX), COMMANDS_MAX),
         (volume, "span_us: u32,", u64::from(u32::MAX), SPAN_MAX_US),
+        (
+            volume,
+            "const ROWS_PER_SECOND: u64 = 300_000;",
+            300_000,
+            ROWS_PER_SECOND,
+        ),
+        (
+            wire,
+            "const ROWS_PER_SECOND: u64 = 300_000;",
+            300_000,
+            ROWS_PER_SECOND,
+        ),
         (wire, "const SLOTS: u32 = 1024;", 1024, SLOTS),
         (wire, "const LOST_US: u64 = 1_000_000;", 1_000_000, LOST_US),
         (wire, "const STRIPE: u32 = 64;", 64, STRIPE_DATAGRAMS),
@@ -1868,6 +1921,37 @@ fn the_reader_s_limits_are_the_raw_cases_declared_limits() {
             "{file} holds the line `{declaration}` once outside comments and literals"
         );
         assert_eq!(held, stated, "the reader's copy of `{declaration}`");
+    }
+    // The rows a case stores of a part and the refusal of a rate part that filled them, which the reader's
+    // `storage` and its bound on a rate part state again: each line of the cases' rule once.
+    for ((file, view), line) in [
+        (volume, ".saturating_mul(ROWS_PER_SECOND)"),
+        (volume, ".min(PART_ROWS_MAX as u64);"),
+        (volume, "(rate as usize).max(open).max(queue as usize)"),
+        (
+            volume,
+            "let rows = reserved(part_rows(tape.open.len(), plan.saturation_s, depth))?;",
+        ),
+        (volume, "let limit = rows.capacity().min(PART_ROWS_MAX);"),
+        (volume, "self.rows.len() >= self.limit"),
+        (volume, "if rig.full() {"),
+        (
+            wire,
+            "let rate_rows = saturation_s.saturating_mul(ROWS_PER_SECOND).min(PART_ROWS);",
+        ),
+        (wire, "Ok(rate_rows.max(open) as usize)"),
+        (
+            wire,
+            "let rows = part_rows(plan.saturation_s, tape.open.len())?;",
+        ),
+        (wire, "rows.min(PART_ROWS as usize)"),
+        (wire, "if pinger.rows.len() >= pinger.room {"),
+    ] {
+        assert_eq!(
+            view.lines().filter(|held| held.trim() == line).count(),
+            1,
+            "{file} holds the line `{line}` once outside comments and literals"
+        );
     }
     let names: String = NAMES
         .iter()
