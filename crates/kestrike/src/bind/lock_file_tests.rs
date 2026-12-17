@@ -36,8 +36,8 @@ fn a_new_lock_file_reads_mode_0600() {
 
 /// A lock file whose owner is another user than the one it is held to is refused with `LockOwnerRefusal`,
 /// which names both users, and the refused call takes no lock: the file's lock is free behind it. The lock
-/// file here is this user's, held to the next user ID. Where the case runs as root it also gives the lock
-/// file to user 1 and acquires as `acquire` does, against the directory's own owner.
+/// file here is this user's, held to the next user ID. Where this user may give the file to that user, as
+/// root may, the case also does so and acquires as `acquire` does, against the directory's own owner.
 #[test]
 fn a_lock_file_of_another_owner_is_refused_with_its_own_error() {
     let dir = scratch("owner");
@@ -48,8 +48,8 @@ fn a_lock_file_of_another_owner_is_refused_with_its_own_error() {
     let refusal = refused.as_ref().err().and_then(LockOwnerRefusal::of);
     let kind = refused.as_ref().err().map(io::Error::kind);
     let free = OwnerLock::acquire(&dir).map(drop);
-    let chowned = (own == 0).then(|| {
-        std::os::unix::fs::chown(dir.join("bind.lock"), Some(1), None).unwrap();
+    let given = std::os::unix::fs::chown(dir.join("bind.lock"), Some(other), None).is_ok();
+    let chowned = given.then(|| {
         let refused = OwnerLock::acquire(&dir).map(drop);
         refused.as_ref().err().and_then(LockOwnerRefusal::of)
     });
@@ -63,10 +63,10 @@ fn a_lock_file_of_another_owner_is_refused_with_its_own_error() {
     free.expect("the refused call left the lock free");
     if let Some(chowned) = chowned {
         let expected = LockOwnerRefusal {
-            owner: 1,
-            directory: 0,
+            owner: other,
+            directory: own,
         };
-        assert_eq!(chowned, Some(expected), "a lock file given to user 1");
+        assert_eq!(chowned, Some(expected), "a lock file given to another user");
     }
 }
 
