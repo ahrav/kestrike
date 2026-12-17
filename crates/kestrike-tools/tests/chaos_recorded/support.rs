@@ -13,7 +13,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
-use std::io::Write as _;
+use std::io::{self, Write as _};
 use std::os::unix::ffi::OsStringExt as _;
 use std::os::unix::fs::{FileTypeExt as _, MetadataExt as _, PermissionsExt as _, symlink};
 use std::path::{Path, PathBuf};
@@ -583,14 +583,17 @@ fn mode_of(entry: &Object) -> u32 {
     u32::from_str_radix(mode, 8).expect("a mode is octal digits")
 }
 
+/// A `Writer` writes an executable file of a tree: the path, the bytes and the mode.
+pub type Writer<'a> = &'a mut dyn FnMut(&Path, &[u8], u32) -> io::Result<()>;
+
 /// A child forked by another test thread inherits any writable descriptor the test process holds.
 /// While the child holds that descriptor, the kernel rejects execution of the file.
-fn written(path: &Path, data: &[u8], mode: u32, started: &mut dyn FnMut()) {
+fn written(path: &Path, data: &[u8], mode: u32, writer: Writer<'_>) {
     if mode & 0o111 == 0 {
         fs::write(path, data).unwrap_or_else(|error| panic!("{}: {error}", path.display()));
         fs::set_permissions(path, fs::Permissions::from_mode(mode)).expect("the mode is set");
     } else {
-        assert_written(path, install(path, data, mode, |_| started()));
+        assert_written(path, writer(path, data, mode));
     }
 }
 
@@ -650,10 +653,13 @@ impl Tree {
     /// edits. It makes the base a repository with one commit if the base contains the `git` key,
     /// and then applies the row's edits in their order.
     pub fn build(document: &Document, row: &Object) -> Self {
-        Self::build_beside(document, row, &mut || {})
+        Self::build_with(document, row, &mut |path, data, mode| {
+            install(path, data, mode, |_| {})
+        })
     }
 
-    pub fn build_beside(document: &Document, row: &Object, started: &mut dyn FnMut()) -> Self {
+    /// `build_with` is [`Tree::build`] with `writer` for each executable file.
+    pub fn build_with(document: &Document, row: &Object, writer: Writer<'_>) -> Self {
         let parent = fs::canonicalize(scratch_root()).expect("the scratch root resolves");
         let scratch = fresh(&parent, "chaos-recorded-");
         let root = scratch.join("tree");
@@ -671,7 +677,7 @@ impl Tree {
                 fs::create_dir_all(&target).expect("a base directory is made");
             } else if let Some(key) = file.get("use").and_then(string) {
                 let data = document.text(key).as_bytes();
-                written(&target, data, mode_of(file), started);
+                written(&target, data, mode_of(file), writer);
             } else {
                 let path = text_of(file, "tree");
                 let data = from_checkout(path, document.blob(path));
@@ -679,12 +685,12 @@ impl Tree {
                     &target,
                     &data.unwrap_or_else(|why| panic!("{why}")),
                     mode_of(file),
-                    started,
+                    writer,
                 );
             }
         }
         for edit in base.get("edits").and_then(array).unwrap_or_default() {
-            tree.edit(object(edit).expect("an edit is an object"), started);
+            tree.edit(object(edit).expect("an edit is an object"), writer);
         }
         if base.get("git").is_some() {
             git(&tree.root, &["init", "-q", "-b", "main"]);
@@ -693,7 +699,7 @@ impl Tree {
             tree.commit = Some(git(&tree.root, &["rev-parse", "HEAD"]).trim().to_owned());
         }
         for edit in items_of(row, "edits") {
-            tree.edit(object(edit).expect("an edit is an object"), started);
+            tree.edit(object(edit).expect("an edit is an object"), writer);
         }
         tree
     }
@@ -775,17 +781,17 @@ impl Tree {
         }
     }
 
-    fn edit(&self, edit: &Object, started: &mut dyn FnMut()) {
+    fn edit(&self, edit: &Object, writer: Writer<'_>) {
         let target = self.target(text_of(edit, "path"));
         let said = |key: &str| edit.get(key).and_then(string);
         if let Some(spans) = edit.get("splice").and_then(array) {
             let mode = fs::metadata(&target).expect("a spliced file stands").mode();
             let old = fs::read(&target).expect("a spliced file reads");
-            written(&target, &spliced(&old, spans), mode & 0o7777, started);
+            written(&target, &spliced(&old, spans), mode & 0o7777, writer);
         } else if let Some(text) = said("text") {
-            written(&target, self.fill(text).as_bytes(), mode_of(edit), started);
+            written(&target, self.fill(text).as_bytes(), mode_of(edit), writer);
         } else if let Some(digits) = said("hex") {
-            written(&target, &unhex(digits), mode_of(edit), started);
+            written(&target, &unhex(digits), mode_of(edit), writer);
         } else if edit.get("remove").is_some() {
             let status = fs::symlink_metadata(&target).expect("a removed entry stands");
             let removed = if status.is_dir() {

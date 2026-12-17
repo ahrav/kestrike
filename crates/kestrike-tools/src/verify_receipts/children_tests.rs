@@ -2,6 +2,7 @@
 //! the supervisor receives and the ends it reports are the case's own. The case of the address
 //! space bound runs the child in a process of its own, since the bound stays with its process.
 
+use std::cell::RefCell;
 use std::ffi::OsString;
 use std::fs;
 use std::num::NonZeroU32;
@@ -29,6 +30,10 @@ const BRIEF: Limit = Limit::new(NonZeroU32::new(7).unwrap(), REJUDGE.bytes());
 struct Unreached;
 
 impl LaneJudges for Unreached {
+    fn malformed_records(&self) -> Result<Vec<Refused>, Fault> {
+        unreachable!("no case judges a lane's catalog")
+    }
+
     fn derive(
         &self,
         _: &Checker,
@@ -270,6 +275,122 @@ fn a_judging_child_judges_the_receipt_the_aggregate_read_and_no_other() {
     ] {
         assert!(!is_child(&words(other)), "{other:?}");
     }
+}
+
+#[derive(Default)]
+struct Noted(RefCell<Vec<String>>);
+
+impl LaneJudges for Noted {
+    fn malformed_records(&self) -> Result<Vec<Refused>, Fault> {
+        Ok(Vec::new())
+    }
+
+    fn derive(
+        &self,
+        _: &Checker,
+        _: Option<&Text>,
+        _: &Path,
+        _: &Text,
+        _: &Run,
+    ) -> Result<(Value, bool), Crash> {
+        self.0.borrow_mut().push("derive".to_owned());
+        Ok((json::parse(r#"{"job": "rc11"}"#).unwrap(), true))
+    }
+
+    fn credit(
+        &self,
+        receipt: &Value,
+        _: &Text,
+        _: Option<&Text>,
+        _: &Text,
+        _: &Path,
+    ) -> Result<Vec<Refused>, Fault> {
+        let Value::Object(receipt) = receipt else {
+            panic!("credit is given {receipt:?}");
+        };
+        let ci = receipt.get("ci").map_or("none".to_owned(), json::line);
+        self.0.borrow_mut().push(format!("credit under ci {ci}"));
+        Ok(Vec::new())
+    }
+}
+
+#[test]
+fn a_judging_child_refuses_a_receipt_of_no_receipt_s_shape_ahead_of_every_judge() {
+    let scratch = Scratch::new("children");
+    let evidence = scratch.0.join("evidence-rc11-77-2");
+    fs::create_dir(&evidence).unwrap();
+    fs::create_dir_all(scratch.0.join("scripts")).unwrap();
+    fs::write(
+        scratch.0.join("scripts/test-inventory.json"),
+        r#"{"qualified": {}}"#,
+    )
+    .unwrap();
+    let starts = Starts::of(Path::new("/bin/false"), &scratch.0);
+    let path = evidence.to_str().unwrap();
+    let judge = |saved: &str| {
+        fs::write(evidence.join("receipt.json"), saved).unwrap();
+        let digest = receipt_digest(&json::parse(saved).unwrap());
+        let words = words(&[JUDGE, path, "r1", "77", "2", &digest]);
+        let judges = Noted::default();
+        let refusals = judged(&scratch.0, &words, &starts, &judges)
+            .map(|value| json::line(&value))
+            .map_err(|fault| fault.to_string());
+        (refusals, judges.0.take())
+    };
+    let shaped = r#"{"job": "rc11", "module": null, "ci": {"GITHUB_RUN_ID": "77"}}"#;
+    let (refusals, calls) = judge(shaped);
+    assert_eq!(
+        refusals.unwrap(),
+        r#"[{"code": "unbound-input", "record": null, "reason": "the receipt differs from the receipt derived from the evidence"}]"#
+    );
+    assert_eq!(
+        calls,
+        ["derive", r#"credit under ci {"GITHUB_RUN_ID": "77"}"#]
+    );
+    for (saved, gap) in [
+        (
+            r#"{"job": "rc11", "ci": ["77"]}"#,
+            "the receipt's ci is list, not dict",
+        ),
+        (
+            r#"{"job": "rc11", "ci": {"GITHUB_RUN_ID": 77}}"#,
+            "the receipt's ci holds a value that is no string or null",
+        ),
+        (
+            r#"{"job": "rc11", "module": 7}"#,
+            "the receipt's module is int, not str or NoneType",
+        ),
+        (
+            r#"{"job": "rc11", "executed": ["a::one", 1]}"#,
+            "the receipt's executed names hold a value that is no string",
+        ),
+        (
+            r#"{"job": "rc11", "ci": {"GITHUB_RUN_ID": "77"}, "host": {}}"#,
+            "the receipt names a host run beside a CI run, attempt or job",
+        ),
+        (r#"{"job": ""}"#, "the receipt names no job"),
+        (r#"["rc11"]"#, "receipt.json holds list, no JSON object"),
+    ] {
+        let (refusals, calls) = judge(saved);
+        assert_eq!(refusals, Err(format!("Crash: {gap}")), "{saved}");
+        assert_eq!(calls, [] as [&str; 0], "{saved}");
+    }
+    // The digest comparison stands ahead of the shape check: a receipt that fails both, under
+    // the digest of the shaped receipt, is refused as another receipt.
+    fs::write(
+        evidence.join("receipt.json"),
+        r#"{"job": "rc11", "ci": ["77"]}"#,
+    )
+    .unwrap();
+    let digest = receipt_digest(&json::parse(shaped).unwrap());
+    let other = words(&[JUDGE, path, "r1", "77", "2", &digest]);
+    let judges = Noted::default();
+    let fault = judged(&scratch.0, &other, &starts, &judges).unwrap_err();
+    assert_eq!(
+        fault.to_string(),
+        "Crash: receipt.json holds another receipt than the aggregate read"
+    );
+    assert_eq!(judges.0.take(), [] as [&str; 0]);
 }
 
 fn role_args() -> [String; 3] {

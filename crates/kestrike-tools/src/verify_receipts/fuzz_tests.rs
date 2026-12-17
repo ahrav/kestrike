@@ -17,7 +17,7 @@ const SEEDED: &str = "executed=2 pass=2 unsuccessful=0 invalid=0 incomplete=0 un
 
 const CONTROL: &str = "fuzz: audited and tore down planted: planted: complete violation\n==7== ERROR: libFuzzer: deadly signal\n";
 
-const ROWS: &str = r#"[
+pub(super) const ROWS: &str = r#"[
     {"id": "fuzz-frame", "target": "frame", "executions": 100, "seconds": 60},
     {"id": "fuzz-campaign", "target": "campaign", "executions": 100, "seconds": 60},
     {"id": "fuzz-record", "target": "record", "executions": 100, "seconds": 60},
@@ -38,10 +38,12 @@ fn worker_log(target: &str, counts: &str) -> String {
     )
 }
 
-struct Lane(Scratch);
+/// `Lane` holds one fuzz lane's evidence directory.
+pub(super) struct Lane(pub(super) Scratch);
 
 impl Lane {
-    fn honest() -> Self {
+    /// `honest` plants the record, the logs and the control of a completed fuzz lane.
+    pub(super) fn honest() -> Self {
         let lane = Self(Scratch::new("fuzz"));
         lane.write("fuzz.json", &record());
         let frame = "INFO: seed corpus: files: 3 min: 1b max: 9b\nDone 500 runs in 60 second(s)\n";
@@ -55,7 +57,7 @@ impl Lane {
         lane
     }
 
-    fn write(&self, name: &str, text: &str) {
+    pub(super) fn write(&self, name: &str, text: &str) {
         fs::write(self.0.0.join(name), text).unwrap();
     }
 

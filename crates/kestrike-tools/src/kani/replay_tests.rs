@@ -20,7 +20,6 @@ use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::ffi::OsString;
 use std::fs::{self, DirBuilder, OpenOptions};
 use std::io::{self, Write};
-use std::os::fd::AsRawFd;
 use std::os::unix::ffi::OsStringExt;
 use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt, symlink};
 use std::path::{Path, PathBuf};
@@ -34,7 +33,8 @@ use crate::kani::judge::judge_sources;
 use crate::kani::run::Clock;
 use crate::paths::tests::Scratch;
 use crate::python::hexdigest;
-use crate::restart::{bounded, passes_under, rerun, started_again};
+use crate::restart::{Holder, bounded, install_beside, passes_under, rerun, started_again};
+use crate::stand_in::{assert_written, install};
 use crate::tools::judge_kani::NAME;
 
 const COMMIT: &str = "db18ff4326c17afd40a04306a15c3aaf24d5a175";
@@ -336,15 +336,12 @@ fn path_of(places: &Places, key: &str) -> PathBuf {
     Path::new(root).join(below)
 }
 
-fn executable(path: &Path, bytes: &[u8], mode: u32, forked: &dyn Fn()) {
-    use crate::stand_in::{assert_written, install};
-    assert_written(path, install(path, bytes, mode, |_| forked()));
-}
+type Writer<'a> = &'a mut dyn FnMut(&Path, &[u8], u32) -> io::Result<()>;
 
 /// `placed` applies a row's changes: it removes each entry recorded as null, a directory's
 /// entries before the directory, then makes each recorded entry, a directory before its entries.
-/// It writes a file with an execute bit through [`executable`], with `forked`.
-fn placed(edits: &BTreeMap<String, Option<Entry>>, places: &Places, forked: &dyn Fn()) {
+/// It writes a file with an execute bit through `writer`.
+fn placed(edits: &BTreeMap<String, Option<Entry>>, places: &Places, writer: Writer<'_>) {
     let present = |path: &Path| fs::symlink_metadata(path).ok();
     for (key, _) in edits.iter().rev().filter(|(_, entry)| entry.is_none()) {
         let path = path_of(places, key);
@@ -385,7 +382,7 @@ fn placed(edits: &BTreeMap<String, Option<Entry>>, places: &Places, forked: &dyn
                 symlink(OsString::from_vec(target.clone()), &path).expect("the link is made");
             }
             Entry::File { mode, bytes } if mode & 0o111 != 0 => {
-                executable(&path, bytes, *mode, forked);
+                assert_written(&path, writer(&path, bytes, *mode));
             }
             Entry::File { mode, bytes } => {
                 let mut file = OpenOptions::new()
@@ -1144,7 +1141,11 @@ fn row_replayed(row: &Object, places: &Places) -> Checked<Vec<u8>> {
             "the row was recorded from another blob than {SCRIPT}"
         ));
     }
-    placed(&entries(member(row, "edits")?, places)?, places, &|| ());
+    placed(
+        &entries(member(row, "edits")?, places)?,
+        places,
+        &mut |path, bytes, mode| install(path, bytes, mode, |_| {}),
+    );
     if let Some(added) = row.get("add") {
         for path in list(added)? {
             git(&places.top, &["add", "--", text(path)?]);
@@ -1509,32 +1510,6 @@ fn the_rows_replay_under_a_caller_whose_umask_is_077() {
     }
 }
 
-/// `holder` forks a child that closes `release_fd` and keeps the other inherited descriptors
-/// while waiting on `wait_fd`, as a child that another test thread forks keeps them until its
-/// `execve`. The child exits when the returned end of its pipe closes.
-fn holder() -> (libc::pid_t, io::PipeWriter) {
-    let (wait, release) = io::pipe().expect("the pipe is made");
-    let (wait_fd, release_fd) = (wait.as_raw_fd(), release.as_raw_fd());
-    // SAFETY: after `fork`, the child calls `close`, `read` and `_exit`, which are
-    // async-signal-safe, on its inherited descriptors and a byte of its own stack, and reads
-    // `errno` through `last_os_error`, which allocates nothing on this path.
-    let id = unsafe { libc::fork() };
-    if id == 0 {
-        // SAFETY: `close`, `read` and `_exit` are async-signal-safe; `_exit` bypasses the exit
-        // handlers the child inherited.
-        unsafe {
-            libc::close(release_fd);
-            let mut byte = 0u8;
-            while libc::read(wait_fd, (&raw mut byte).cast(), 1) < 0
-                && io::Error::last_os_error().raw_os_error() == Some(libc::EINTR)
-            {}
-            libc::_exit(0);
-        }
-    }
-    assert!(id > 0, "the holder forks: {}", io::Error::last_os_error());
-    (id, release)
-}
-
 #[test]
 fn an_executable_entry_starts_while_a_child_forked_during_its_write_lives() {
     let scratch = Scratch::new("kani-replay-writer");
@@ -1552,22 +1527,16 @@ fn an_executable_entry_starts_while_a_child_forked_during_its_write_lives() {
         ("base".to_owned(), Some(Entry::Directory)),
         ("base/stand-in".to_owned(), Some(script)),
     ]);
-    let held = RefCell::new(Vec::new());
-    placed(&edits, &places, &|| held.borrow_mut().push(holder()));
+    let mut held = Vec::new();
+    placed(&edits, &places, &mut |path, bytes, mode| {
+        install_beside(path, bytes, mode, || held.push(Holder::forked()))
+    });
     let started = Command::new(format!("{root}/base/stand-in"))
         .stdin(Stdio::null())
         .status();
-    let held = held.take();
     assert_eq!(held.len(), 1, "the entry's write forks one holder");
-    for (id, release) in held {
-        drop(release);
-        let mut status = 0;
-        // SAFETY: `waitpid` writes the status into a local of this frame; the holder is a child
-        // of this process that no other call reaps.
-        while unsafe { libc::waitpid(id, &mut status, 0) } != id {
-            let error = io::Error::last_os_error();
-            assert_eq!(error.raw_os_error(), Some(libc::EINTR), "{error}");
-        }
+    for holder in held {
+        holder.released();
     }
     assert_eq!(started.map(|status| status.code()).ok(), Some(Some(7)));
 }

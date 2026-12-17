@@ -56,7 +56,7 @@ pub(super) fn step<'a>(
     ]);
 }
 
-/// The custody of a read whose deadline passed, read at one point of its history.
+/// The custody of a read that timed out or was cancelled, read at one point of its history.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct Custody {
     /// `VolumeReport::quarantines`: commands the volume cancelled and left to their terminals.
@@ -106,9 +106,29 @@ fn scripted(result: Result<(), ScriptRefusal>) -> bool {
 /// the command stays quarantined, the record keeps the one operation slot,
 /// and later ticks deliver nothing. The late terminal frees the buffer and
 /// the record silently. A read cancelled before its deadline ends
-/// `Cancelled` only, however late its deadline passes.
+/// `Cancelled` only, however late its deadline passes; its command stays
+/// quarantined, with its record and buffer held, until that command's
+/// terminal.
 #[test]
 fn a_deadline_cancels_the_command_and_holds_its_record_and_buffer_until_the_real_terminal() {
+    timed_out_read(false);
+}
+
+/// The command's hold ends ahead of the deadline's step, the order of
+/// `a_terminal_before_the_deadline_tick_ends_timed_out_with_nothing_quarantined`:
+/// the read still ends `TimedOut`, and the custody reading at the deadline
+/// finds nothing quarantined and no record held.
+#[test]
+#[should_panic(expected = "at the deadline")]
+fn negative_control_a_command_released_ahead_of_the_deadline_step_leaves_nothing_held() {
+    timed_out_read(true);
+}
+
+/// A read that ends `TimedOut` at its deadline, held by the device through
+/// the tick before it, then a read cancelled before its deadline. With
+/// `released_early` the hold ends ahead of the deadline's step and the run
+/// stops at the custody check there; otherwise after the two later ticks.
+fn timed_out_read(released_early: bool) {
     let storage = storage(1);
     let arena = arena();
     let (mut volume, control) = attach(&storage, &arena, TICK);
@@ -120,6 +140,9 @@ fn a_deadline_cancels_the_command_and_holds_its_record_and_buffer_until_the_real
     let mut out = Vec::with_capacity(4);
     step(&mut volume, &control, 9, &mut out);
     assert!(out.is_empty(), "before its deadline the read waits");
+    if released_early {
+        control.release(token);
+    }
     step(&mut volume, &control, 10, &mut out);
     assert_eq!(dones(&mut out), [(op, ReadStatus::TimedOut)]);
     let held = Custody {
@@ -169,11 +192,31 @@ fn a_deadline_cancels_the_command_and_holds_its_record_and_buffer_until_the_real
     volume.cancel_read(cancelled).expect("live");
     step(&mut volume, &control, 1 << 42, &mut out);
     assert_eq!(dones(&mut out), [(cancelled, ReadStatus::Cancelled)]);
+    let cancel_held = Custody {
+        quarantines: 2,
+        ..held
+    };
+    assert_eq!(
+        custody(&volume, &arena),
+        cancel_held,
+        "at the Cancelled Done: the cancelled command is quarantined and its record and buffer are held"
+    );
     control.release(token);
     for _ in 0..4 {
         step(&mut volume, &control, 1 << 42, &mut out);
     }
     assert!(out.is_empty());
+    assert_eq!(
+        custody(&volume, &arena),
+        Custody {
+            abandoned: 0,
+            quarantined: 0,
+            free: 4,
+            record_held: false,
+            ..cancel_held
+        },
+        "the cancelled command's terminal returns the buffer and the record"
+    );
     let report = volume.report();
     assert_eq!((report.timed_out, report.cancelled), (1, 1));
 }
@@ -1641,6 +1684,61 @@ fn release_hands_back_the_attached_driver() {
         calls + 1,
         "the handed-back driver answered"
     );
+    assert_eq!(arena.release().map_err(|_| ()), Ok(Released::Complete));
+}
+
+#[test]
+fn release_hands_back_the_driver_installed_through_the_loan() {
+    use super::super::device::{Disk, QuiesceStatus};
+    let storage = storage(4);
+    let arena = arena();
+    let (mut volume, first_control) = attach(&storage, &arena, TICK);
+    assert_eq!(
+        volume.close(),
+        QuiesceProgress::Quiesced(Quiesced::AllReturned)
+    );
+    let (second, second_control) = super::volume_tests::device(11);
+    let lent = volume
+        .disk_mut()
+        .expect("a closed table with nothing pending or abandoned lends the driver");
+    let mut first = std::mem::replace(lent, second);
+    let (first_calls, second_calls) = (first_control.driver_calls(), second_control.driver_calls());
+    let placed = record(0, 0, CHUNK, SESSION, 1);
+    assert_eq!(
+        volume.read_raw(&placed.read, u64::MAX).map(drop),
+        Err(ReadRefusal::Closed),
+        "the closed volume refuses a read over the installed driver"
+    );
+    assert_eq!(
+        second_control.driver_calls(),
+        second_calls,
+        "the refused read reached the installed driver with no call"
+    );
+    let (proof, mut released) = volume.release_driver().map_err(|_| ()).expect("released");
+    assert_eq!(proof, Quiesced::AllReturned);
+    assert_eq!(
+        first_control.driver_calls(),
+        first_calls,
+        "the release made no call on the replaced driver"
+    );
+    let second_calls = second_control.driver_calls();
+    assert_eq!(
+        released.quiesce(),
+        QuiesceStatus::Pending,
+        "the released driver still runs"
+    );
+    assert_eq!(
+        (first_control.driver_calls(), second_control.driver_calls()),
+        (first_calls, second_calls + 1),
+        "the released driver is the installed one: its quiesce reached the second device"
+    );
+    assert_eq!(first.quiesce(), QuiesceStatus::Pending);
+    assert_eq!(
+        (first_control.driver_calls(), second_control.driver_calls()),
+        (first_calls + 1, second_calls + 1),
+        "the replaced driver answers the caller that holds it"
+    );
+    drop((released, first));
     assert_eq!(arena.release().map_err(|_| ()), Ok(Released::Complete));
 }
 

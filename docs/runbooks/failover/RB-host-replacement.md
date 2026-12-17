@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 50 |
+| Revision | 51 |
 | Status | DRAFT |
 | Outcome | The old host owns no shard, it reads `retired` in the directory, the shards it stood by for get new standbys once the loop's enrollment runs, and, in a replacement, its replacement is eligible capacity of the zone under a new host number: it reports and passes the planner's filters. The loop does not rebalance roles onto it, so the procedure ends without waiting for it to take one. |
 | Applies to / excludes | A planned replacement or decommission of one host. Excludes a host lost without notice (its standbys take over; [RB-blocker](RB-blocker.md)) and a volume replacement ([RB-correlated-hold](RB-correlated-hold.md)). |
@@ -44,8 +44,9 @@
   releases its census entries by their recorded rule and enrolls new standbys (`Reconciler::end_attach`,
   `release`, `reserve`, `designate`). Beside a shard record of single reach the loop keeps both: `end_attach`
   and `release` refuse `SingleReach`, so the host's live attach of that shard's active volume stays live and its
-  census entry stays listed. On this tree each of those steps takes `StandbyGate`, whose constructor is
-  test-only, so the reconciler service runs none of them: every expectation of the loop below reads
+  census entry stays listed. On this tree each of those steps takes `StandbyGate`, whose constructors compile
+  in test builds and, under the lab cfg `kestrike_lab`, in a lab build, which no shipped binary is, so the
+  reconciler service runs none of them: every expectation of the loop below reads
   `TBD - BLOCKS EXECUTION` here.
 
 ### Step 1: Drain the host

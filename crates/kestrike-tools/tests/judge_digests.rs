@@ -1370,16 +1370,48 @@ fn each_fault_names_the_change_that_puts_it_right() {
     );
 }
 
+/// `lines_of` applies `str::lines` semantics to byte slices.
+fn lines_of(text: &[u8]) -> Vec<&[u8]> {
+    let wholes = text.split_inclusive(|byte| *byte == b'\n');
+    wholes
+        .map(|whole| match whole.strip_suffix(b"\n") {
+            Some(line) => line.strip_suffix(b"\r").unwrap_or(line),
+            None => whole,
+        })
+        .collect()
+}
+
+/// `trimmed` applies `str::trim_matches` semantics to byte slices, with each byte of `ends`.
+fn trimmed<'t>(text: &'t [u8], ends: &[u8]) -> &'t [u8] {
+    let kept = |byte: &u8| !ends.contains(byte);
+    let start = text.iter().position(kept).unwrap_or(text.len());
+    let end = text.iter().rposition(kept).map_or(start, |end| end + 1);
+    &text[start..end]
+}
+
+fn starts_of(lines: &[&[u8]]) -> Vec<usize> {
+    (0..lines.len())
+        .filter(|at| lines[*at] == b"[[package]]")
+        .collect()
+}
+
+fn entries_of(lock: &[u8]) -> usize {
+    starts_of(&lines_of(lock)).len()
+}
+
+fn displayed(line: &[u8]) -> String {
+    let line = line.strip_suffix(b"\n").unwrap_or(line);
+    line.escape_ascii().to_string()
+}
+
 /// `closure_of` derives the lock file's closure of the tools package by a reading of its own:
 /// each entry runs from a line `[[package]]` to the line ahead of the next blank line, the
 /// `version` line is the one ahead of the first entry, and the closure holds each entry the
 /// tools package's entry reaches through its quoted dependency lines.
-fn closure_of(lock: &str) -> (String, Vec<(String, String)>) {
-    let lines: Vec<&str> = lock.lines().collect();
-    let starts: Vec<usize> = (0..lines.len())
-        .filter(|at| lines[*at] == "[[package]]")
-        .collect();
-    let blocks: Vec<&[&str]> = starts
+fn closure_of(lock: &[u8]) -> (Vec<u8>, Vec<(String, String)>) {
+    let lines = lines_of(lock);
+    let starts = starts_of(&lines);
+    let blocks: Vec<&[&[u8]]> = starts
         .iter()
         .map(|start| {
             let behind = &lines[*start..];
@@ -1387,42 +1419,45 @@ fn closure_of(lock: &str) -> (String, Vec<(String, String)>) {
             &behind[..length.unwrap_or(behind.len())]
         })
         .collect();
-    let field = |block: &[&str], key: &str| {
+    fn field<'l>(block: &[&'l [u8]], key: &[u8]) -> Option<&'l [u8]> {
         let line = block.iter().find_map(|line| line.strip_prefix(key));
-        line.map(|rest| rest.trim_matches('"').to_owned())
-    };
-    let entries: Vec<(usize, String, String, Option<String>)> = blocks
+        line.map(|rest| trimmed(rest, b"\""))
+    }
+    let entries: Vec<_> = blocks
         .iter()
         .enumerate()
         .map(|(at, block)| {
-            let name = field(block, "name = ").expect("an entry has a name");
-            let version = field(block, "version = ").expect("an entry has a version");
-            (at, name, version, field(block, "source = "))
+            let name = field(block, b"name = ").expect("an entry has a name");
+            let version = field(block, b"version = ").expect("an entry has a version");
+            (at, name, version, field(block, b"source = "))
         })
         .collect();
-    let named = |string: &str| {
-        let words: Vec<&str> = string.split(' ').collect();
+    let named = |string: &[u8]| {
+        let words: Vec<&[u8]> = string.split(|byte| *byte == b' ').collect();
         let matches: Vec<usize> = entries
             .iter()
             .filter(|(_, name, version, source)| {
-                name == words[0]
+                *name == words[0]
                     && words.get(1).is_none_or(|word| version == word)
                     && words
                         .get(2)
-                        .is_none_or(|word| source.as_deref() == Some(word.trim_matches(['(', ')'])))
+                        .is_none_or(|word| *source == Some(trimmed(word, b"()")))
             })
             .map(|(at, ..)| *at)
             .collect();
-        assert_eq!(matches.len(), 1, "{string}: one entry");
+        assert_eq!(matches.len(), 1, "{}: one entry", string.escape_ascii());
         matches[0]
     };
-    let mut reached = BTreeSet::from([named("kestrike-tools")]);
+    let mut reached = BTreeSet::from([named(b"kestrike-tools")]);
     let mut pending: Vec<usize> = reached.iter().copied().collect();
     while let Some(at) = pending.pop() {
         let listed = blocks[at]
             .iter()
-            .filter_map(|line| line.strip_prefix(" \""));
-        for string in listed.map(|rest| rest.trim_end_matches("\",")) {
+            .filter_map(|line| line.strip_prefix(b" \""));
+        for mut string in listed {
+            while let Some(shorter) = string.strip_suffix(b"\",") {
+                string = shorter;
+            }
             let next = named(string);
             if reached.insert(next) {
                 pending.push(next);
@@ -1430,36 +1465,53 @@ fn closure_of(lock: &str) -> (String, Vec<(String, String)>) {
         }
     }
     let ahead = &lines[..starts.first().copied().unwrap_or(lines.len())];
-    let version = ahead.iter().find(|line| line.starts_with("version = "));
-    let mut text = format!("{}\n", version.expect("the lock file's version line"));
+    let version = ahead.iter().find(|line| line.starts_with(b"version = "));
+    let mut text = [
+        version.expect("the lock file's version line"),
+        b"\n".as_slice(),
+    ]
+    .concat();
     let mut packages = Vec::new();
     for (at, name, version, _) in &entries {
         if reached.contains(at) {
-            text.push_str(&format!("\n{}\n", blocks[*at].join("\n")));
-            packages.push((name.clone(), version.clone()));
+            text.push(b'\n');
+            text.extend_from_slice(&blocks[*at].join(&b'\n'));
+            text.push(b'\n');
+            let [name, version] = [name, version].map(|text| String::from_utf8_lossy(text));
+            packages.push((name.into_owned(), version.into_owned()));
         }
     }
     (text, packages)
 }
 
+fn pin(line: &[u8]) -> Option<&[u8]> {
+    let blank = |byte: &u8| matches!(byte, b' ' | b'\t');
+    let start = line
+        .iter()
+        .position(|byte| !blank(byte))
+        .unwrap_or(line.len());
+    let value = line[start..].strip_prefix(b"STABLE: \"")?;
+    let end = value.iter().position(|byte| *byte == b'"');
+    Some(&value[..end.filter(|end| *end > 0)?])
+}
+
+fn pin_lines(workflow: &[u8]) -> Vec<&[u8]> {
+    let ends = |byte: &u8| matches!(byte, b'\n' | b'\r');
+    let lines = workflow.split(ends);
+    lines.filter(|line| pin(line).is_some()).collect()
+}
+
 /// `pin_line_of` gives the workflow's line that starts, behind spaces and tabs, with
 /// `STABLE: "`, and a line feed. It gives `None` where the pin, the text up to the next `"`,
 /// holds a character outside `!` to `~`.
-fn pin_line_of(workflow: &str) -> Option<String> {
-    fn pin(line: &str) -> Option<&str> {
-        let rest = line.trim_start_matches([' ', '\t']);
-        let value = rest.strip_prefix("STABLE: \"")?;
-        let end = value.find('"').filter(|end| *end > 0)?;
-        Some(&value[..end])
-    }
-    let pinned = |line: &&str| pin(line).is_some();
-    let lines: Vec<&str> = workflow.split(['\n', '\r']).filter(pinned).collect();
-    assert_eq!(lines.len(), 1, "one line with a pin: {lines:?}");
-    let graphic = |letter: char| ('!'..='~').contains(&letter);
+fn pin_line_of(workflow: &[u8]) -> Option<Vec<u8>> {
+    let lines = pin_lines(workflow);
+    let shown: Vec<_> = lines.iter().map(|line| displayed(line)).collect();
+    assert_eq!(lines.len(), 1, "one line with a pin: {shown:?}");
     pin(lines[0])?
-        .chars()
-        .all(graphic)
-        .then(|| format!("{}\n", lines[0]))
+        .iter()
+        .all(u8::is_ascii_graphic)
+        .then(|| [lines[0], b"\n"].concat())
 }
 
 /// `projected` names the two build inputs a digest holds as a projection, by the case's own list.
@@ -1478,16 +1530,15 @@ fn hashed(path: &str, bytes: &[u8]) -> String {
     let Some(input) = projected(path) else {
         return hexdigest(bytes);
     };
-    let text = std::str::from_utf8(bytes).unwrap_or_else(|_| panic!("{path}: UTF-8"));
     let derived = match input {
-        Input::Lock => closure_of(text).0,
-        Input::Pin => pin_line_of(text).unwrap_or_else(|| panic!("{path}: the pin's characters")),
+        Input::Lock => closure_of(bytes).0,
+        Input::Pin => pin_line_of(bytes).unwrap_or_else(|| panic!("{path}: the pin's bytes")),
     };
     let digest = input
         .sha256(bytes)
         .unwrap_or_else(|refused| panic!("{path}: line {}: {}", refused.line(), refused.reason()));
     let shared: String = digest.iter().map(|byte| format!("{byte:02x}")).collect();
-    assert_eq!(shared, hexdigest(derived.as_bytes()), "{path}");
+    assert_eq!(shared, hexdigest(&derived), "{path}");
     shared
 }
 
@@ -2796,10 +2847,9 @@ fn the_chaos_judges_hash_what_the_chaos_tools_reach() {
         }
         assert!(found.is_empty(), "{}", found.join("\n"));
     }
-    let read = |path: &str| {
-        let bytes = checkout(path).unwrap_or_else(|| panic!("{path} is a file"));
-        String::from_utf8(bytes).unwrap_or_else(|_| panic!("{path}: UTF-8"))
-    };
+    let bytes_of = |path: &str| checkout(path).unwrap_or_else(|| panic!("{path} is a file"));
+    let read =
+        |path: &str| String::from_utf8(bytes_of(path)).unwrap_or_else(|_| panic!("{path}: UTF-8"));
     let script = read("build.rs");
     let reader = "src/chaos_contract/projection.rs";
     assert!(
@@ -2820,18 +2870,16 @@ fn the_chaos_judges_hash_what_the_chaos_tools_reach() {
             );
         }
     }
-    let workflow = read("../../.github/workflows/agent-checks.yml");
+    let workflow = bytes_of("../../.github/workflows/agent-checks.yml");
     let line = pin_line_of(&workflow).expect("the checkout's pin holds `!` to `~` alone");
-    hashed(
-        "../../.github/workflows/agent-checks.yml",
-        workflow.as_bytes(),
-    );
+    let line = displayed(&line);
+    hashed("../../.github/workflows/agent-checks.yml", &workflow);
     assert!(
         read("../../scripts/tool.sh").contains("STABLE: "),
-        "the launcher reads its pin from the workflow's line {line:?}"
+        "the launcher reads its pin from the workflow's line \"{line}\""
     );
-    let lock = read("../../Cargo.lock");
-    hashed("../../Cargo.lock", lock.as_bytes());
+    let lock = bytes_of("../../Cargo.lock");
+    hashed("../../Cargo.lock", &lock);
     let (_, packages) = closure_of(&lock);
     let held = |name: &str| packages.iter().any(|(package, _)| package == name);
     assert!(
@@ -2858,14 +2906,9 @@ fn the_chaos_judges_hash_what_the_chaos_tools_reach() {
         }
     }
     assert!(named >= 3, "the manifest names the package's dependencies");
-    let entries: BTreeSet<&str> = lock
-        .lines()
-        .filter_map(|line| line.strip_prefix("name = \""))
-        .map(|rest| rest.trim_end_matches('"'))
-        .collect();
-    let outside: Vec<&&str> = entries.iter().filter(|name| !held(name)).collect();
+    let listed = lines_of(&lock).contains(&b"name = \"kestrike\"".as_slice());
     assert!(
-        outside.contains(&&"kestrike"),
+        listed && !held("kestrike"),
         "the closure leaves out the cache crate, which the tools package does not depend on"
     );
 }
@@ -3178,7 +3221,7 @@ fn the_case_s_readings_and_the_reader_agree_behind_blank_lines_and_beside_lines_
     ];
     for (row, text) in &spaced {
         assert_ne!(text, PLANTED_LOCK, "{row}");
-        let (_, packages) = closure_of(text);
+        let (_, packages) = closure_of(text.as_bytes());
         let names: Vec<&str> = packages.iter().map(|(name, _)| name.as_str()).collect();
         assert_eq!(names, ["held", "kestrike-tools"], "{row}");
         assert_eq!(hashed(lock, text.as_bytes()), closure, "{row}");
@@ -3231,9 +3274,93 @@ fn the_case_s_readings_and_the_reader_agree_behind_blank_lines_and_beside_lines_
     ];
     for (row, pin) in outside {
         let bytes = [b"env:\n  STABLE: \"", pin, b"\"\njobs:\n"].concat();
-        assert_eq!(pin_line_of(&String::from_utf8_lossy(&bytes)), None, "{row}");
+        assert_eq!(pin_line_of(&bytes), None, "{row}");
         let refusal = Input::Pin.sha256(&bytes).expect_err(row);
         assert!(refusal.reason().contains("no single STABLE"), "{row}");
+    }
+}
+
+#[test]
+fn the_case_s_readings_and_the_reader_agree_on_a_byte_outside_utf_8_off_the_lines_they_hash() {
+    let workflow = "../../.github/workflows/agent-checks.yml";
+    let (head, tail) = PLANTED_WORKFLOW
+        .split_once("  STABLE: ")
+        .expect("the planted pin");
+    let marked = [head.as_bytes(), b"# \xff\n  STABLE: ", tail.as_bytes()].concat();
+    assert!(std::str::from_utf8(&marked).is_err());
+    let pin = hexdigest(b"  STABLE: \"1.99.0\"\n");
+    assert_eq!(hashed(workflow, &marked), pin);
+
+    let lock = "../../Cargo.lock";
+    let marked = [b"# \xff\n".as_slice(), PLANTED_LOCK.as_bytes()].concat();
+    let beside = "[[package]]\nname = \"beside\"\nversion = \"0.1.0\"\n\n";
+    let held = PLANTED_LOCK.replacen(beside, "", 1);
+    assert_eq!(hashed(lock, &marked), hexdigest(held.as_bytes()));
+}
+
+#[test]
+fn the_case_s_reading_and_the_reader_hash_a_byte_outside_utf_8_behind_the_pin_as_it_stands() {
+    let workflow = "../../.github/workflows/agent-checks.yml";
+    let (head, tail) = PLANTED_WORKFLOW
+        .split_once("\"1.99.0\"")
+        .expect("the planted pin");
+    let trailed = [head.as_bytes(), b"\"1.99.0\" # \xff", tail.as_bytes()].concat();
+    let line = hexdigest(b"  STABLE: \"1.99.0\" # \xff\n");
+    assert_eq!(hashed(workflow, &trailed), line);
+}
+
+#[test]
+fn the_inventory_counts_whole_entry_lines_and_shows_each_byte_of_a_pin_line() {
+    let beside = "[[package]]\nname = \"beside\"\nversion = \"0.1.0\"\n\n";
+    let reached = PLANTED_LOCK.replacen(beside, "", 1);
+    assert_ne!(reached, PLANTED_LOCK);
+    let marked = [b"# \xff [[package]]\n".as_slice(), reached.as_bytes()].concat();
+    let (_, packages) = closure_of(&marked);
+    assert_eq!(
+        entries_of(&marked),
+        packages.len(),
+        "a comment line that ends in `[[package]]` starts no entry, so the tools package reaches \
+         each entry counted"
+    );
+    assert_eq!(
+        displayed(b"  STABLE: \"1.99.0\" # \xff \t\n"),
+        r#"  STABLE: \"1.99.0\" # \xff \t"#,
+        "the display keeps each byte of the line and leaves out its line feed"
+    );
+}
+
+#[test]
+fn the_byte_readers_split_and_trim_as_the_string_methods_do() {
+    let texts = [
+        "",
+        "\n",
+        "a",
+        "a\n",
+        "a\r\n",
+        "a\r",
+        "a\rb\n",
+        "a\r\r\n",
+        "\r\n\r\n",
+        "a\n\nb",
+        "a\r\n\nb\r",
+    ];
+    for text in texts {
+        let lines: Vec<&[u8]> = text.lines().map(str::as_bytes).collect();
+        assert_eq!(lines_of(text.as_bytes()), lines, "{text:?}");
+    }
+    let texts = [
+        "", "a", "\"", "\"\"", "\"a\"", "a\"", "\"a", "\"a\"b\"", "(a)", "((a) b))", ")(",
+    ];
+    for text in texts {
+        for ends in ["\"", "()"] {
+            let kept = text.trim_matches(|letter| ends.contains(letter));
+            let row = format!("{text:?} trimmed of {ends:?}");
+            assert_eq!(
+                trimmed(text.as_bytes(), ends.as_bytes()),
+                kept.as_bytes(),
+                "{row}"
+            );
+        }
     }
 }
 
@@ -3283,10 +3410,10 @@ fn the_case_s_reading_and_the_reader_take_a_reached_first_entry_on_the_line_behi
         ("blank lines at the end", format!("{HEADED_LOCK}\n\n")),
     ];
     for (row, text) in &rows {
-        let (closure, packages) = closure_of(text);
+        let (closure, packages) = closure_of(text.as_bytes());
         let names: Vec<&str> = packages.iter().map(|(name, _)| name.as_str()).collect();
         assert_eq!(names, ["held", "kestrike-tools"], "{row}");
-        assert_eq!(closure, held, "{row}");
+        assert_eq!(closure, held.as_bytes(), "{row}");
         assert_eq!(
             hashed(lock, text.as_bytes()),
             hexdigest(held.as_bytes()),
@@ -3675,9 +3802,11 @@ fn the_inventory_of_the_chaos_digests_names_each_build_input_and_derives_each_di
         [".github/workflows/agent-checks.yml", "Cargo.lock"],
         "the digests hold the workflow as its pin line and the lock file as its closure"
     );
+    let bytes_at = |path: &str| {
+        checkout(&format!("../../{path}")).unwrap_or_else(|| panic!("{path} is a file"))
+    };
     for path in CONTRACT {
-        let bytes = fs::read(top().join(path)).unwrap_or_else(|error| panic!("{path}: {error}"));
-        rows.push((path.to_owned(), hexdigest(&bytes)));
+        rows.push((path.to_owned(), hexdigest(&bytes_at(path))));
     }
     rows.sort_unstable();
     assert!(
@@ -3707,22 +3836,19 @@ fn the_inventory_of_the_chaos_digests_names_each_build_input_and_derives_each_di
         );
     }
     let workflow = ".github/workflows/agent-checks.yml";
-    let text = fs::read_to_string(top().join(workflow))
-        .unwrap_or_else(|error| panic!("{workflow}: {error}"));
-    let pins = text
-        .split(['\n', '\r'])
-        .filter_map(|line| {
-            line.trim_start_matches([' ', '\t'])
-                .strip_prefix("STABLE: \"")
-        })
-        .filter(|rest| rest.find('"').is_some_and(|end| end > 0))
-        .count();
+    let row = |named: &str| {
+        let found = rows.iter().find(|(path, _)| path == named);
+        &found.expect("a path read twice has a row").1
+    };
+    let text = bytes_at(workflow);
+    let launcher = bytes_at("scripts/tool.sh");
     assert_eq!(
-        pins, 1,
-        "{workflow} holds one STABLE line with a pin, which the launcher reads"
+        hexdigest(&launcher),
+        *row("scripts/tool.sh"),
+        "scripts/tool.sh: this read's bytes are the ones the inventory hashed"
     );
-    let launcher = fs::read_to_string(top().join("scripts/tool.sh"))
-        .unwrap_or_else(|error| panic!("scripts/tool.sh: {error}"));
+    let launcher =
+        String::from_utf8(launcher).unwrap_or_else(|error| panic!("scripts/tool.sh: {error}"));
     let named: BTreeSet<&str> = launcher
         .split(".github/workflows/")
         .skip(1)
@@ -3744,22 +3870,31 @@ fn the_inventory_of_the_chaos_digests_names_each_build_input_and_derives_each_di
         }
     }
     let line = pin_line_of(&text).expect("the checkout's pin holds `!` to `~` alone");
-    println!(
-        "projection {}  {workflow}: the line {:?}",
-        hexdigest(line.as_bytes()),
-        line.trim_end()
+    let pinned = hashed(&format!("../../{workflow}"), &text);
+    assert_eq!(
+        pinned,
+        *row(workflow),
+        "{workflow}: this read's pin line is the one the inventory hashed"
     );
-    let lock = fs::read_to_string(top().join("Cargo.lock"))
-        .unwrap_or_else(|error| panic!("Cargo.lock: {error}"));
-    let (closure, packages) = closure_of(&lock);
-    let entries = lock.matches("[[package]]\n").count();
+    println!(
+        "projection {pinned}  {workflow}: the line \"{}\"",
+        displayed(&line)
+    );
+    let lock = bytes_at("Cargo.lock");
+    let closed = hashed("../../Cargo.lock", &lock);
+    assert_eq!(
+        closed,
+        *row("Cargo.lock"),
+        "Cargo.lock: this read's closure is the one the inventory hashed"
+    );
+    let (_, packages) = closure_of(&lock);
+    let entries = entries_of(&lock);
     assert!(
         packages.len() < entries,
         "the closure leaves out each entry the tools package does not reach"
     );
     println!(
-        "projection {}  Cargo.lock: the closure of kestrike-tools, {} of {entries} entries",
-        hexdigest(closure.as_bytes()),
+        "projection {closed}  Cargo.lock: the closure of kestrike-tools, {} of {entries} entries",
         packages.len()
     );
     for (name, version) in &packages {

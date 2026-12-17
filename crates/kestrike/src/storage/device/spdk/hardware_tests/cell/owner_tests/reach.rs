@@ -17,7 +17,7 @@ fn a_single_reach_device_opens_cold_through_the_soak_s_composition_and_serves_fi
         serial: "AWS1F2E3D4C5B6A7980".into(),
         ..recorded
     });
-    mappings.write(&setup.state.join("mappings")).unwrap();
+    mappings.write(&setup.lock.directory().anchored().join("mappings")).unwrap();
     let scratch = Scratch::new();
     let arena = shape().arena(TestPlatform::heap(4096));
     let mut rig = Sim::new(&arena, shape().bytes);
@@ -68,7 +68,7 @@ fn single_reach<'a>(
         serial: "AWS1F2E3D4C5B6A7980".into(),
         ..recorded
     });
-    mappings.write(&setup.state.join("mappings")).unwrap();
+    mappings.write(&setup.lock.directory().anchored().join("mappings")).unwrap();
     let mut rig = Sim::new(arena, shape().bytes);
     zero(&mut rig, dir, &shape()).unwrap();
     let pair = crate::storage::gate_fixture::own();
@@ -598,11 +598,11 @@ fn the_device_rig_refuses_a_single_reach_mapping_at_its_admission_ahead_of_the_s
     let state = scratch.path().join("state");
     std::fs::create_dir(&state).unwrap();
     let mappings = super::super::binding::Record::sample();
-    mappings.write(&state);
+    mappings.write(&scratch.held_at(&state));
     let (instance, boot) = mappings.pair();
     let host = made_host(&scratch.path().join("now"), instance, boot);
     let (ebs, _) = mappings.standing(Check::Current).unwrap();
-    let path = super::super::binding::mappings_path(&state);
+    let path = super::super::binding::mappings_path(&scratch.held_at(&state));
     let mut single = crate::bind::Mappings::read_regular(&path).unwrap();
     single.nvme = single.nvme.map(|nvme| crate::bind::NvmeBinding {
         kind: crate::bind::DeviceKind::Nvme,
@@ -667,7 +667,7 @@ fn a_store_refused_behind_a_zeroing_leaves_the_label_of_a_later_take_with_the_ro
             serial: "AWS1F2E3D4C5B6A7980".into(),
             ..recorded
         });
-        mappings.write(&dir.join("mappings")).unwrap();
+        mappings.write(&setup.lock.directory().anchored().join("mappings")).unwrap();
         let arena = shape().arena(TestPlatform::heap(4096));
         let pair = crate::storage::gate_fixture::own();
         let lock = std::cell::RefCell::new(&mut setup.lock);
@@ -953,9 +953,10 @@ fn a_read_step_failure_under_a_fill_s_outstanding_writes_closes_admission_and_se
 }
 
 /// `single_reach_lock` writes the sample mappings over a device of single reach into `dir` and acquires the owner lock there. A draw under that lock is deferred: its take makes or opens the soak store.
-fn single_reach_lock(dir: &std::path::Path) -> OwnerLock {
-    super::super::binding::Record::sample().write(dir);
-    let path = super::super::binding::mappings_path(dir);
+fn single_reach_lock(scratch: &super::super::device_tests::BuildScratch) -> OwnerLock {
+    let dir = scratch.path();
+    super::super::binding::Record::sample().write(&scratch.anchored());
+    let path = super::super::binding::mappings_path(&scratch.anchored());
     let mut single = crate::bind::Mappings::read_regular(&path).unwrap();
     single.nvme = single.nvme.map(|nvme| crate::bind::NvmeBinding {
         kind: crate::bind::DeviceKind::Nvme,
@@ -1012,7 +1013,7 @@ fn a_deferred_take_removes_a_marker_that_names_no_directory_ahead_of_the_store_i
     use super::super::device::Sessions;
     let scratch = super::super::device_tests::BuildScratch::new();
     let dir = scratch.path();
-    let mut lock = single_reach_lock(dir);
+    let mut lock = single_reach_lock(&scratch);
     let store = dir.join(crate::soak::STORE_DIR);
     let (queued, removed) = deferred_behind_an_orphan_marker(&mut lock, dir, 2);
     let mut sessions = Sessions::new(&mut lock);
@@ -1035,7 +1036,7 @@ fn the_device_rig_s_deferred_take_removes_a_marker_that_names_no_directory_or_ma
     let plan = super::super::phases_tests::plan();
     let scratch = super::super::device_tests::BuildScratch::new();
     let dir = scratch.path();
-    let mut lock = single_reach_lock(dir);
+    let mut lock = single_reach_lock(&scratch);
     let store = dir.join(crate::soak::STORE_DIR);
     let (queued, removed) = deferred_behind_an_orphan_marker(&mut lock, dir, 3);
     let arena = plan.shape.arena(TestPlatform::heap(4096));
@@ -1065,7 +1066,7 @@ fn a_deferred_draw_is_not_taken_from_a_store_whose_removal_ended_behind_its_mark
     use super::super::device::Sessions;
     let scratch = super::super::device_tests::BuildScratch::new();
     let dir = scratch.path();
-    let mut lock = single_reach_lock(dir);
+    let mut lock = single_reach_lock(&scratch);
     let store = dir.join(crate::soak::STORE_DIR);
     let mut sessions = Sessions::new(&mut lock);
     let refusals = |sessions: &mut Sessions<'_>| -> Vec<Option<Refused>> {

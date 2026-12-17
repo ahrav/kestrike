@@ -1,12 +1,14 @@
 //! Tests of the link plan and the release check over written metadata and
-//! fixture libdirs of empty archive files.
+//! fixture libdirs of empty archive files, and of the build's reading of
+//! the answers `pkg-config` gives its queries.
 //!
 //! A plan test gives [`link_plan`] the static link metadata as text and a
 //! libdir it made, and a release test gives [`check_spdk_version`] a header
-//! as text; each compares the plan or the refusal. The last tests check the
+//! as text; each compares the plan or the refusal. Two tests check the
 //! fixture itself: how it names a new libdir and what it refuses to write
-//! into. The native link itself runs in the crate's build, from the same
-//! module.
+//! into. The cases of the answers give [`answers`] what each query printed,
+//! or its failure, and compare what the build keeps or refuses. The native
+//! link itself runs in the crate's build, from the same module.
 
 use std::fs;
 use std::io;
@@ -16,7 +18,12 @@ use std::string::{String, ToString};
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::vec::Vec;
 
-use crate::metadata::{LinkPlan, SPDK_VERSION, check_spdk_version, link_plan};
+use crate::metadata::{
+    Answers, LinkPlan, QUERIES, SPDK_VERSION, answers, check_spdk_version, link_plan,
+    modules_link_from,
+};
+use crate::select::{digest_words, include_root, sanitizer};
+use crate::select_tests::JOINED;
 
 /// libdpdk's static libs in the installed shape: the whole-archive scope,
 /// then the same libraries offered dynamically and the system libraries.
@@ -121,6 +128,10 @@ fn refusal(spdk: &str, dpdk: &str, libdir: &Path) -> String {
     link_plan(spdk, dpdk, libdir, None).expect_err("the link plan accepted the metadata")
 }
 
+/// The refusal of a plan with no sanitizer whose libdpdk libraries name `-lasan`.
+const UNSELECTED: &str = "libdpdk's libraries name -lasan, and the link has no sanitizer; the build reads \
+     an ASan install by that word between two spaces or at an end of libdpdk's libraries";
+
 /// SPDK's archives keep SPDK's order and precede libdpdk's scope in its
 /// order; each DPDK library SPDK or libdpdk offers dynamically links once,
 /// as the scope's archive; the only dynamic libraries are system libraries,
@@ -140,30 +151,58 @@ fn the_installed_metadata_links_every_spdk_and_dpdk_archive_whole_in_reported_or
     let _ = fs::remove_dir_all(&dir);
 }
 
-/// The Rust sanitizer runtime supplies `asan`, so only a sanitized plan
-/// drops it, and it drops nothing else, whether SPDK's metadata names the
-/// library or libdpdk's trailing libraries do.
+/// The Rust sanitizer runtime supplies `asan`, so a sanitized plan drops it,
+/// and it drops nothing else, whether SPDK's metadata names the library or
+/// libdpdk's trailing libraries do. A plan with no sanitizer keeps the
+/// library that SPDK's metadata alone names and refuses the one that
+/// libdpdk's trailing libraries name, since the build selects its sanitizer
+/// from libdpdk's libraries.
 #[test]
 fn only_a_sanitized_plan_drops_the_installs_asan_library() {
     let dir = libdir("sanitized", &ARCHIVES);
     let spdk_without = SPDK.replace(" -lasan", "");
     let dpdk_with = std::format!("{DPDK} -lasan");
     assert!(!spdk_without.contains("asan"));
-    for (spdk, dpdk, system) in [
-        (SPDK, DPDK, ["rt", "uuid", "m", "numa", "asan", "dl"]),
-        (
-            spdk_without.as_str(),
-            dpdk_with.as_str(),
-            ["rt", "uuid", "m", "numa", "dl", "asan"],
-        ),
-    ] {
-        let ordinary = link_plan(spdk, dpdk, &dir, None).unwrap();
+    let ordinary = link_plan(SPDK, DPDK, &dir, None).unwrap();
+    assert_eq!(
+        ordinary.system,
+        names(&["rt", "uuid", "m", "numa", "asan", "dl"])
+    );
+    assert_eq!(refusal(&spdk_without, &dpdk_with, &dir), UNSELECTED);
+    for (spdk, dpdk) in [(SPDK, DPDK), (spdk_without.as_str(), dpdk_with.as_str())] {
         let sanitized = link_plan(spdk, dpdk, &dir, Some("address")).unwrap();
-        assert_eq!(ordinary.system, names(&system));
         assert_eq!(sanitized.system, names(&["rt", "uuid", "m", "numa", "dl"]));
         assert_eq!(sanitized.archives, ordinary.archives);
         assert_eq!(sanitized.bundled, ordinary.bundled);
     }
+    let _ = fs::remove_dir_all(&dir);
+}
+
+/// The build reads libdpdk's libraries twice. [`sanitizer`] finds `-lasan`
+/// between two spaces or at an end of the text, as the shell's pattern
+/// does, and the link plan splits the same text at every white space. For
+/// each of [`JOINED`] behind a whole-archive scope the first reads an
+/// ordinary install and the second names the library, so the plan with no
+/// sanitizer refuses it: the build would link `asan` beside shims compiled
+/// without the sanitizer. The refusal reads libdpdk's own libraries, so it
+/// stands where SPDK's libraries name the word as well, which the system
+/// libraries of a plan hold once.
+#[test]
+fn a_plan_with_no_sanitizer_refuses_an_asan_library_of_libdpdk_that_the_selection_did_not_read() {
+    let dir = libdir("unselected", &ARCHIVES);
+    let scope = "-L/opt/spdk/lib -Wl,--whole-archive -l:librte_eal.a -Wl,--no-whole-archive";
+    for joined in JOINED {
+        let dpdk = std::format!("{scope} {joined}");
+        assert_eq!(sanitizer(&dpdk, &[]), Ok(None), "{joined:?}");
+        assert_eq!(
+            refusal("-lspdk_nvme", &dpdk, &dir),
+            UNSELECTED,
+            "{joined:?}"
+        );
+    }
+    let both = std::format!("{DPDK}\t-lasan");
+    assert_eq!(sanitizer(&both, &[]), Ok(None));
+    assert_eq!(refusal(SPDK, &both, &dir), UNSELECTED);
     let _ = fs::remove_dir_all(&dir);
 }
 
@@ -537,4 +576,193 @@ fn an_spdk_or_dpdk_archive_named_by_path_links_whole_or_is_refused() {
     assert_eq!(plan.archives, archives);
     assert_eq!(plan.bundled, names(&["isal"]));
     let _ = fs::remove_dir_all(&dir);
+}
+
+/// What the eight queries print for an install under `/opt/spdk` whose
+/// include root and prefix queries print `includedir` and `prefix`. The
+/// flags and the two last answers carry white space that a reader of words
+/// drops, and the last answer names a second search path, which the one
+/// ahead of it does not.
+fn printed(includedir: &str, prefix: &str) -> [Result<Vec<u8>, String>; 8] {
+    [
+        "/opt/spdk/lib\n",
+        includedir,
+        prefix,
+        "-I/opt/spdk/include -include rte_config.h  -mcpu=neoverse-v2 \n",
+        "-L/opt/spdk/lib -lspdk_nvme\n",
+        "-L/opt/spdk/lib -l:librte_eal.a \n",
+        "-L/opt/spdk/lib\n",
+        " -L/opt/spdk/lib -L/opt/spdk/lib64 \n",
+    ]
+    .map(|text| Ok(text.as_bytes().to_vec()))
+}
+
+/// The build keeps of the include root, the prefix and the flags, the three
+/// answers `native/install.sh record` asks for as well, what `record` keeps
+/// of them, and reports the failure of the first query that failed.
+/// [`QUERIES`] are the eight queries in their order, the prefix's the third.
+/// Of plain answers the build keeps the libdir and the include root without
+/// their final line feeds, libdpdk's libraries likewise, with the space
+/// `pkg-config` ends them with, the prefix as the bytes printed, which
+/// `digest_words` reads without their final line feeds, the flags by their
+/// words and each module's search paths in that module's place, and the
+/// digest script's words name both prefixes. A prefix
+/// printed with a space behind it stays as printed, so the words ask for the
+/// raw digest, as `record` does for that install. An include root printed
+/// with a space behind it stays as printed, so the flags, which name the root
+/// without the space, are refused, as `record` refuses them. One printed
+/// behind a line feed keeps that line feed, since the final ones alone are no
+/// part of an answer. A libdir printed
+/// with a space on each side stays as printed, which is another path than the
+/// one the modules' search paths name: `modules_link_from` refuses that
+/// install by its first module and the libdir as printed. It takes the plain
+/// answers, and refuses by the second module a pair of search paths of which
+/// the second names another directory alone. The flags are the words of the
+/// answer's first line, split at space and tab and at no other white space,
+/// as the shell reads them for `record`: a no-break space in the include
+/// root, and a no-break space, a form feed and a carriage return in a
+/// define, stay inside their words, the flags name that include root once,
+/// and a word on a second line is no flag, also where the first line is
+/// empty. Where two queries fail, the
+/// failure of the earlier one in the order is returned, for each pair, and
+/// where one fails, its failure.
+#[test]
+fn the_build_keeps_each_answer_as_record_reads_it_and_reports_the_first_query_that_failed() {
+    let queries: [&[&str]; 8] = [
+        &["--variable=libdir", "libdpdk"],
+        &["--variable=includedir", "libdpdk"],
+        &["--variable=prefix", "libdpdk"],
+        &["--cflags", "libdpdk", "spdk_nvme", "spdk_env_dpdk"],
+        &[
+            "--static",
+            "--libs",
+            "spdk_nvme",
+            "spdk_env_dpdk",
+            "spdk_syslibs",
+        ],
+        &["--static", "--libs", "libdpdk"],
+        &["--libs-only-L", "spdk_nvme"],
+        &["--libs-only-L", "spdk_env_dpdk"],
+    ];
+    assert_eq!(QUERIES, queries);
+    let record = "Target: x. Flags: -I/usr/local/include -mcpu=neoverse-v2 -Inative";
+    let root = "/opt/spdk/include";
+    let relocated = ["--prefixes", "/opt/spdk", "/usr/local", root];
+    let plain = answers(printed("/opt/spdk/include\n", "/opt/spdk\n")).unwrap();
+    let flags = [
+        "-I/opt/spdk/include",
+        "-include",
+        "rte_config.h",
+        "-mcpu=neoverse-v2",
+    ];
+    let kept = Answers {
+        libdir: "/opt/spdk/lib".to_string(),
+        includedir: root.to_string(),
+        prefix: b"/opt/spdk\n".to_vec(),
+        cflags: names(&flags),
+        spdk_libs: "-L/opt/spdk/lib -lspdk_nvme".to_string(),
+        dpdk_libs: "-L/opt/spdk/lib -l:librte_eal.a ".to_string(),
+        module_dirs: ["-L/opt/spdk/lib", "-L/opt/spdk/lib -L/opt/spdk/lib64"]
+            .map(ToString::to_string),
+    };
+    assert_eq!(plain, kept);
+    assert_eq!(include_root(&plain.cflags, &plain.includedir), Ok(()));
+    assert_eq!(
+        digest_words(&plain.prefix, &plain.includedir, record),
+        relocated
+    );
+    let padded = answers(printed("/opt/spdk/include\n", "/opt/spdk \n")).unwrap();
+    assert_eq!(padded.prefix, b"/opt/spdk \n");
+    assert_eq!(include_root(&padded.cflags, &padded.includedir), Ok(()));
+    assert_eq!(
+        digest_words(&padded.prefix, &padded.includedir, record),
+        [root]
+    );
+    let padded = answers(printed("/opt/spdk/include \n", "/opt/spdk\n")).unwrap();
+    assert_eq!(padded.includedir, "/opt/spdk/include ");
+    let refusal = include_root(&padded.cflags, &padded.includedir).unwrap_err();
+    assert!(
+        refusal.contains("name its include root -I/opt/spdk/include  0 times"),
+        "{refusal}"
+    );
+    let led = answers(printed("\n/opt/spdk/include\n", "/opt/spdk\n")).unwrap();
+    assert_eq!(led.includedir, "\n/opt/spdk/include");
+    let mut given = printed("/opt/spdk/include\n", "/opt/spdk\n");
+    given[0] = Ok(b" /opt/spdk/lib \n\n".to_vec());
+    let padded = answers(given).unwrap();
+    assert_eq!(padded.libdir, " /opt/spdk/lib ");
+    assert_eq!(
+        modules_link_from(Path::new(&padded.libdir), &padded.module_dirs),
+        Err("spdk_nvme does not link from libdpdk's libdir  /opt/spdk/lib ".to_string())
+    );
+    assert_eq!(
+        modules_link_from(Path::new(&plain.libdir), &plain.module_dirs),
+        Ok(())
+    );
+    let elsewhere =
+        ["-L/opt/spdk/lib", "-L/opt/spdk/lib64 -lspdk_env_dpdk"].map(ToString::to_string);
+    assert_eq!(
+        modules_link_from(Path::new(&plain.libdir), &elsewhere),
+        Err("spdk_env_dpdk does not link from libdpdk's libdir /opt/spdk/lib".to_string())
+    );
+    let mut given = printed("/opt/sp\u{a0}dk/include\n", "/opt/sp\u{a0}dk\n");
+    let spaced = "-I/opt/sp\u{a0}dk/include \t-DNOTE=a\u{a0}b\u{c}c\r\n-mcpu=neoverse-v2\n";
+    given[3] = Ok(spaced.as_bytes().to_vec());
+    let spaced = answers(given).unwrap();
+    let words = ["-I/opt/sp\u{a0}dk/include", "-DNOTE=a\u{a0}b\u{c}c\r"];
+    assert_eq!(spaced.cflags, names(&words));
+    assert_eq!(include_root(&spaced.cflags, &spaced.includedir), Ok(()));
+    let mut given = printed("/opt/spdk/include\n", "/opt/spdk\n");
+    given[3] = Ok(b"\n-I/opt/spdk/include\n".to_vec());
+    assert_eq!(answers(given).unwrap().cflags, names(&[]));
+    for first in 0..8 {
+        for second in first..8 {
+            let mut given = printed("/opt/spdk/include\n", "/opt/spdk\n");
+            given[first] = Err(std::format!("query {first} failed"));
+            given[second] = Err(std::format!("query {second} failed"));
+            assert_eq!(answers(given), Err(std::format!("query {first} failed")));
+        }
+    }
+}
+
+/// An answer of `pkg-config` that is no UTF-8 fails the build by the name of
+/// its query, the prefix's apart. Read with a replacement character in the
+/// byte's place, an include root, a flag or a library path would name another
+/// directory than the metadata does, and where a directory of that name
+/// stands the build would go on against it. Each of the seven answers that
+/// name paths is given one byte that is no UTF-8 and is refused by its query,
+/// the include root's by the words of its query written out here. Where two
+/// such answers stand, the earlier in the order is the one named. A prefix
+/// that is no UTF-8 stays as the bytes printed and gives the words of the raw
+/// digest.
+#[test]
+fn an_answer_that_is_no_utf8_is_refused_by_its_query_and_such_a_prefix_gives_the_raw_digest() {
+    let refusal = |query: usize| {
+        std::format!(
+            "pkg-config {} printed bytes that are no UTF-8",
+            QUERIES[query].join(" ")
+        )
+    };
+    assert_eq!(
+        refusal(1),
+        "pkg-config --variable=includedir libdpdk printed bytes that are no UTF-8"
+    );
+    let plain = printed("/opt/spdk/include\n", "/opt/spdk\n");
+    for query in [0, 1, 3, 4, 5, 6, 7] {
+        let mut given = plain.clone();
+        let answer = given[query].as_mut().unwrap();
+        answer.insert(answer.len() / 2, 0xff);
+        assert_eq!(answers(given.clone()), Err(refusal(query)), "{query}");
+        given[7] = Ok(b"-L/opt/sp\xffdk/lib\n".to_vec());
+        assert_eq!(answers(given), Err(refusal(query)), "{query}");
+    }
+    let mut given = plain;
+    given[2] = Ok(b"/opt/sp\xffdk\n".to_vec());
+    let kept = answers(given).unwrap();
+    assert_eq!(kept.prefix, b"/opt/sp\xffdk\n");
+    let record = "Target: x. Flags: -I/usr/local/include -Inative";
+    assert_eq!(
+        digest_words(&kept.prefix, &kept.includedir, record),
+        ["/opt/spdk/include"]
+    );
 }

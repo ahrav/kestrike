@@ -34,7 +34,7 @@ fn refusals(op: &str) -> Vec<&crate::json::Object> {
 fn every_case_gives_the_recorded_fields_argv_and_instance_and_its_model_copy_while_the_model_is_recorded()
  {
     let cases = (FAMILY.module.cases)(None).unwrap();
-    assert_eq!(cases.len(), 82);
+    assert_eq!(cases.len(), 95);
     holds_recording(&FAMILY, &cases, &RECORDED, |name| {
         name == "case.qnt" || RECORDED.held.contains(name)
     });

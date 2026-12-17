@@ -6,15 +6,70 @@
 //! the same PID number. A path formed from the PID is then one path for both.
 //! [`own_dir`] gives each caller a directory that its call alone created.
 //!
-//! The file uses only `std`, so an integration test includes it by path.
+//! Mode `0o700` restricts ordinary directory access to the owner. When only
+//! root and the directory's owner can rename entries on the path to it, other
+//! users cannot redirect the path by renaming an entry. [`checked`] accepts a
+//! base when each directory from its canonical form up to `/` is owned by
+//! root or the given owner with its group and other write bits clear, or is
+//! sticky and owned by root, and is on a file system type that
+//! `local_fs::local` accepts. [`temp_base`] returns the
+//! canonical form of `std::env::temp_dir()` when [`checked`] accepts it, and
+//! otherwise the home fallback, which [`select`] creates if missing and
+//! checks before returning.
+//!
+//! `scratch` uses `crate::local_fs`, so a target that includes `scratch.rs` by
+//! path must expose `local_fs` at its crate root.
 
-use std::fs::{DirBuilder, File};
-use std::io::{ErrorKind, Read};
-use std::os::unix::fs::DirBuilderExt;
-use std::path::{Path, PathBuf};
+use std::ffi::{CString, OsStr, OsString};
+use std::fs::{self, DirBuilder, File, OpenOptions};
+use std::io::{self, ErrorKind, Read};
+use std::os::fd::{AsFd, AsRawFd, BorrowedFd, FromRawFd};
+use std::os::unix::ffi::{OsStrExt, OsStringExt};
+use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt};
+use std::path::{Component, Path, PathBuf};
+
+use crate::local_fs;
 
 /// Name draws [`own_dir`] makes before it gives up.
 const OWN_DIR_DRAWS: u32 = 16;
+
+/// The kernel follows at most this many links in one resolution.
+const LINKS_FOLLOWED: u32 = 40;
+
+/// The fallback base of [`temp_base`], relative to the home directory.
+pub(crate) const HOME_BASE: &str = ".tmp/kestrike-scratch";
+
+/// This file holds the UID the kernel reports for file owners unmapped in the
+/// caller's user namespace.
+pub(crate) const OVERFLOW_UID: &str = "/proc/sys/kernel/overflowuid";
+
+pub(crate) type ReadType<'a> = &'a dyn Fn(BorrowedFd<'_>) -> io::Result<local_fs::Magic>;
+
+/// Accepts `owner` where `overflow`, the text of [`OVERFLOW_UID`], holds one
+/// user ID followed by a newline and that ID differs from `owner` and from
+/// root. If the overflow UID equals `owner` or `0`, that reported UID can
+/// represent either the matching owner or an unmapped owner.
+///
+/// # Errors
+///
+/// The error names `owner` and shows `overflow` when parsing fails or the
+/// parsed UID equals `owner` or `0`.
+pub(crate) fn distinct_owner(owner: u32, overflow: Option<&str>) -> Result<(), String> {
+    let parsed = overflow
+        .and_then(|text| text.strip_suffix('\n'))
+        .filter(|digits| !digits.is_empty() && digits.bytes().all(|byte| byte.is_ascii_digit()))
+        .and_then(|digits| digits.parse::<u32>().ok());
+    match parsed {
+        Some(id) if id != owner && id != 0 => Ok(()),
+        _ => Err(format!(
+            "scratch owner {owner} is refused: {OVERFLOW_UID} reads {overflow:?}"
+        )),
+    }
+}
+
+pub(crate) fn named(prefix: &str, pid: u32, random: u64) -> String {
+    format!("{prefix}-{pid:07}-{random:016x}")
+}
 
 /// Creates a directory of this caller's own under `base`, with `mode` before
 /// the umask, and returns its path, `<prefix>-<pid>-<random>`.
@@ -35,11 +90,8 @@ pub(crate) fn own_dir(base: &Path, prefix: &str, mode: u32) -> PathBuf {
     for _ in 0..OWN_DIR_DRAWS {
         let mut random = [0; 8];
         urandom.read_exact(&mut random).expect("/dev/urandom reads");
-        let path = base.join(format!(
-            "{prefix}-{}-{:016x}",
-            std::process::id(),
-            u64::from_ne_bytes(random)
-        ));
+        let random = u64::from_ne_bytes(random);
+        let path = base.join(named(prefix, std::process::id(), random));
         match DirBuilder::new().mode(mode).create(&path) {
             Ok(()) => return path,
             Err(error) if error.kind() == ErrorKind::AlreadyExists => {}
@@ -50,4 +102,322 @@ pub(crate) fn own_dir(base: &Path, prefix: &str, mode: u32) -> PathBuf {
         "{OWN_DIR_DRAWS} names under {} were all taken",
         base.display()
     );
+}
+
+/// Returns the canonical form of `base` where each entry from `/` down to
+/// that form is a directory that root or `owner` owns with its group and
+/// other write bits clear, or a sticky directory that root owns.
+///
+/// Canonicalization makes [`checked_on`] check the resolved `base` and its
+/// ancestors. [`checked_on`] passes the same directory descriptor to
+/// [`admitted`] and, on acceptance, to the next `level_below` call.
+///
+/// # Errors
+///
+/// [`checked`] returns the error path from [`checked_on`]: [`OVERFLOW_UID`]
+/// for a refused `owner`, `base` on canonicalization failure, or the first
+/// level that fails to open or pass [`admitted`].
+#[allow(
+    dead_code,
+    reason = "the integration targets that include this file by path reach `checked_on` through `select` alone"
+)]
+pub(crate) fn checked(base: &Path, owner: u32) -> Result<PathBuf, PathBuf> {
+    checked_on(base, owner, &local_fs::type_of)
+}
+
+/// [`checked_on`] opens `/` with [`LEVEL`] and passes each child name to
+/// `level_below` with the admitted parent's descriptor.
+pub(crate) fn checked_on(
+    base: &Path,
+    owner: u32,
+    read_type: ReadType<'_>,
+) -> Result<PathBuf, PathBuf> {
+    let overflow = fs::read_to_string(OVERFLOW_UID).ok();
+    distinct_owner(owner, overflow.as_deref()).map_err(|_| PathBuf::from(OVERFLOW_UID))?;
+    walked(base, owner, read_type)
+}
+
+/// `walked` is [`checked_on`]'s walk of `base` for an `owner` that [`distinct_owner`] has accepted.
+fn walked(base: &Path, owner: u32, read_type: ReadType<'_>) -> Result<PathBuf, PathBuf> {
+    let canonical = fs::canonicalize(base).map_err(|_| base.to_owned())?;
+    let mut level = PathBuf::new();
+    let mut held: Option<File> = None;
+    for component in canonical.components() {
+        level.push(component);
+        let opened = match (&held, component) {
+            (None, Component::RootDir) => root_level(),
+            (Some(parent), Component::Normal(name)) => level_below(parent, name),
+            _ => Err(ErrorKind::InvalidInput.into()),
+        };
+        let file = opened
+            .ok()
+            .filter(|file| admitted(file, owner, read_type, STICKY_ROOT))
+            .ok_or_else(|| level.clone())?;
+        held = Some(file);
+    }
+    Ok(canonical)
+}
+
+/// A successful [`LEVEL`] open yields an `O_PATH` descriptor for the
+/// directory named by the final component itself.
+const LEVEL: libc::c_int = libc::O_PATH | libc::O_DIRECTORY | libc::O_NOFOLLOW;
+
+fn level_below(parent: &File, name: &OsStr) -> io::Result<File> {
+    let name = c_name(name)?;
+    // SAFETY: `name` is NUL-terminated and outlives the call, the borrow of
+    // `parent` keeps its descriptor open through it, and `openat` reads no
+    // mode argument without `O_CREAT` or `O_TMPFILE`.
+    let fd = unsafe { libc::openat(parent.as_raw_fd(), name.as_ptr(), LEVEL | libc::O_CLOEXEC) };
+    if fd < 0 {
+        return Err(io::Error::last_os_error());
+    }
+    // SAFETY: a nonnegative result is a descriptor this process now owns.
+    Ok(unsafe { File::from_raw_fd(fd) })
+}
+
+/// [`walked`] admits a sticky directory that root owns beside a private one.
+const STICKY_ROOT: bool = true;
+
+/// [`made_on`] admits a private directory alone, as `prepare_state_dir` does.
+const PRIVATE: bool = false;
+
+fn admitted(level: &File, owner: u32, read_type: ReadType<'_>, sticky_root: bool) -> bool {
+    if !read_type(level.as_fd()).is_ok_and(local_fs::local) {
+        return false;
+    }
+    let Ok(meta) = level.metadata() else {
+        return false;
+    };
+    let private = (meta.uid() == 0 || meta.uid() == owner) && meta.mode() & 0o022 == 0;
+    let sticky = sticky_root && meta.uid() == 0 && meta.mode() & 0o1000 != 0;
+    meta.is_dir() && (private || sticky)
+}
+
+/// Returns the base for the scratch directories of a test whose effective
+/// user ID is `owner`, as [`select`] chooses it from `std::env::temp_dir()`
+/// and `$HOME`.
+///
+/// # Panics
+///
+/// `temp_base` panics with the error message from [`select`] if selection fails.
+pub(crate) fn temp_base(owner: u32) -> PathBuf {
+    let home = std::env::var_os("HOME").map(PathBuf::from);
+    select(&std::env::temp_dir(), home.as_deref(), owner)
+        .unwrap_or_else(|refusal| panic!("{refusal}"))
+}
+
+/// After [`distinct_owner`] accepts `owner`, `select` returns the base from
+/// [`checked_on`] if the check of `temp` succeeds. Otherwise, where `home`
+/// is absolute, `select` calls [`made_on`] with `home.join(HOME_BASE)` and
+/// returns its path on success.
+///
+/// # Errors
+///
+/// `select` propagates an owner refusal from [`distinct_owner`]. After
+/// [`checked_on`] refuses `temp`, each error names the refused `temp` entry
+/// and reports either that `HOME` names no absolute fallback or which
+/// fallback entry [`made_on`] refuses.
+pub(crate) fn select(temp: &Path, home: Option<&Path>, owner: u32) -> Result<PathBuf, String> {
+    let overflow = fs::read_to_string(OVERFLOW_UID).ok();
+    select_on(temp, home, owner, overflow.as_deref(), &local_fs::type_of)
+}
+
+/// `select_on` is [`select`] with `overflow` as the one reading of [`OVERFLOW_UID`] that the whole selection
+/// judges `owner` by, and `read_type` as the type reader of both walks.
+pub(crate) fn select_on(
+    temp: &Path,
+    home: Option<&Path>,
+    owner: u32,
+    overflow: Option<&str>,
+    read_type: ReadType<'_>,
+) -> Result<PathBuf, String> {
+    distinct_owner(owner, overflow)?;
+    let refused = match walked(temp, owner, read_type) {
+        Ok(base) => return Ok(base),
+        Err(entry) => entry,
+    };
+    let temp = format!(
+        "scratch base {} refused at {}",
+        temp.display(),
+        refused.display()
+    );
+    let Some(home) = home.filter(|home| home.is_absolute()) else {
+        return Err(format!("{temp}; HOME names no absolute fallback"));
+    };
+    let fallback = home.join(HOME_BASE);
+    made_on(&fallback, owner, read_type).map_err(|entry| {
+        format!(
+            "{temp}; fallback {} refused at {}",
+            fallback.display(),
+            entry.display()
+        )
+    })
+}
+
+/// One step of the walk that [`made_on`] takes.
+enum Step {
+    Root,
+    Up,
+    Name(OsString),
+}
+
+/// Pushes the steps of `path` onto `pending`, its first step last.
+fn push_steps(pending: &mut Vec<Step>, path: &Path) {
+    pending.extend(
+        path.components()
+            .rev()
+            .filter_map(|component| match component {
+                Component::RootDir => Some(Step::Root),
+                Component::ParentDir => Some(Step::Up),
+                Component::Normal(name) => Some(Step::Name(name.to_owned())),
+                Component::CurDir | Component::Prefix(_) => None,
+            }),
+    );
+}
+
+/// `made_on` walks the absolute `path` from `/` by descriptor, creating a
+/// missing directory only when every remaining step is `Step::Name`, and
+/// returns the path of the final held directory.
+///
+/// The walk opens each child with [`LEVEL`] relative to its parent's
+/// descriptor and takes its next step only after the child passes
+/// [`admitted`] under the private rule.
+/// After creating a child, the walk opens it and applies the same check.
+/// The walk admits a link through [`link_below`], walks its target in its
+/// place, and a `..` step returns to the parent the walk held.
+///
+/// # Errors
+///
+/// `made_on` returns `Err(path.to_owned())` for a relative path, and
+/// otherwise `Err` with the path of the level the walk refuses.
+fn made_on(path: &Path, owner: u32, read_type: ReadType<'_>) -> Result<PathBuf, PathBuf> {
+    if !path.is_absolute() {
+        return Err(path.to_owned());
+    }
+    let top = PathBuf::from("/");
+    let file = root_level()
+        .ok()
+        .filter(|file| admitted(file, owner, read_type, PRIVATE))
+        .ok_or_else(|| top.clone())?;
+    let root = (top, file);
+    let mut held: Vec<(PathBuf, File)> = Vec::new();
+    let mut pending = Vec::new();
+    push_steps(&mut pending, path);
+    let mut links = 0;
+    while let Some(step) = pending.pop() {
+        let name = match step {
+            Step::Root => {
+                held.clear();
+                continue;
+            }
+            Step::Up => {
+                held.pop();
+                continue;
+            }
+            Step::Name(name) => name,
+        };
+        let (above, parent) = held.last().unwrap_or(&root);
+        let level = above.join(&name);
+        let opened = match level_below(parent, &name) {
+            Err(error) if error.raw_os_error() == Some(libc::ENOENT) => {
+                if pending.iter().any(|step| !matches!(step, Step::Name(_))) {
+                    return Err(level);
+                }
+                made_below(parent, &name).and_then(|()| level_below(parent, &name))
+            }
+            Err(error) if matches!(error.raw_os_error(), Some(libc::ENOTDIR | libc::ELOOP)) => {
+                links += 1;
+                let target = link_below(parent, &name, owner, read_type)
+                    .ok()
+                    .filter(|_| links <= LINKS_FOLLOWED)
+                    .ok_or(level)?;
+                push_steps(&mut pending, &target);
+                continue;
+            }
+            opened => opened,
+        };
+        let file = opened
+            .ok()
+            .filter(|file| admitted(file, owner, read_type, PRIVATE))
+            .ok_or_else(|| level.clone())?;
+        held.push((level, file));
+    }
+    Ok(held.pop().unwrap_or(root).0)
+}
+
+fn root_level() -> io::Result<File> {
+    OpenOptions::new().read(true).custom_flags(LEVEL).open("/")
+}
+
+fn c_name(name: &OsStr) -> io::Result<CString> {
+    CString::new(name.as_bytes()).map_err(|_| io::Error::from(ErrorKind::InvalidInput))
+}
+
+/// `Ok(())` means `mkdirat` created the directory or found an existing entry
+/// of any type.
+fn made_below(parent: &File, name: &OsStr) -> io::Result<()> {
+    let name = c_name(name)?;
+    // SAFETY: `name` is NUL-terminated and outlives the call, and the borrow
+    // of `parent` keeps its descriptor open through it.
+    if unsafe { libc::mkdirat(parent.as_raw_fd(), name.as_ptr(), 0o700) } == 0 {
+        return Ok(());
+    }
+    match io::Error::last_os_error() {
+        error if error.kind() == ErrorKind::AlreadyExists => Ok(()),
+        error => Err(error),
+    }
+}
+
+/// `link_below` holds the link itself with an `O_PATH | O_NOFOLLOW`
+/// descriptor, admits it where that descriptor reads a symlink that root or
+/// `owner` owns on a type `local_fs::local` accepts, and reads its target
+/// through the same descriptor. It refuses a target that fills the whole
+/// buffer, which `readlinkat` may have cut.
+fn link_below(
+    parent: &File,
+    name: &OsStr,
+    owner: u32,
+    read_type: ReadType<'_>,
+) -> io::Result<PathBuf> {
+    let name = c_name(name)?;
+    // SAFETY: `name` is NUL-terminated and outlives the call, the borrow of
+    // `parent` keeps its descriptor open through it, and `openat` reads no
+    // mode argument without `O_CREAT` or `O_TMPFILE`.
+    let fd = unsafe {
+        libc::openat(
+            parent.as_raw_fd(),
+            name.as_ptr(),
+            libc::O_PATH | libc::O_NOFOLLOW | libc::O_CLOEXEC,
+        )
+    };
+    if fd < 0 {
+        return Err(io::Error::last_os_error());
+    }
+    // SAFETY: a nonnegative result is a descriptor this process now owns.
+    let link = unsafe { File::from_raw_fd(fd) };
+    let meta = link.metadata()?;
+    let trusted = meta.file_type().is_symlink()
+        && (meta.uid() == 0 || meta.uid() == owner)
+        && read_type(link.as_fd()).is_ok_and(local_fs::local);
+    if !trusted {
+        return Err(ErrorKind::PermissionDenied.into());
+    }
+    let mut target = vec![0_u8; 4096];
+    // SAFETY: the empty name is NUL-terminated and static, the borrow of
+    // `link` keeps its descriptor open through the call, and `target` is
+    // writable for its whole length.
+    let read = unsafe {
+        libc::readlinkat(
+            link.as_raw_fd(),
+            c"".as_ptr(),
+            target.as_mut_ptr().cast(),
+            target.len(),
+        )
+    };
+    let read = usize::try_from(read).map_err(|_| io::Error::last_os_error())?;
+    if read >= target.len() {
+        return Err(ErrorKind::InvalidData.into());
+    }
+    target.truncate(read);
+    Ok(PathBuf::from(OsString::from_vec(target)))
 }

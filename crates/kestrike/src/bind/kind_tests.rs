@@ -744,7 +744,7 @@ fn both_readers(path: &Path) -> [Result<Mappings, String>; 2] {
 }
 
 fn scratch(name: &str) -> PathBuf {
-    crate::scratch::own_dir(&std::env::temp_dir(), &format!("kind-{name}"), 0o700)
+    crate::scratch::own_dir(&super::fixture::temp_base(), &format!("kind-{name}"), 0o700)
 }
 
 #[test]

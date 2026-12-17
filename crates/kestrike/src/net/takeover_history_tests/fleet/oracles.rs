@@ -40,6 +40,9 @@ pub(crate) const INCONCLUSIVE: &str = "the history oracle decided nothing";
 pub(crate) const ACCOUNT: &str =
     "the history oracle's account of a swept tenure does not hold every object served";
 pub(crate) const UNSWEPT: &str = "the retained-set sweep did not run";
+pub(crate) const RETENTION_ROWS: &str =
+    "the retention rows are not one for each shard of the report's shape";
+pub(crate) const RETENTION_BACKING: &str = "a retention row holds other sweeps than its shard's recoveries, or a recovery of its shard takes no activation of its own, or the shard's unserved objects do not account for a sweep";
 /// A published cut's entries differ from the entries of its tenure at every point its pass can have walked
 /// (`World::note_capture`): the cut leaves out an entry the history holds live then, or holds one it does not.
 pub(crate) const OFF_WALK: &str = "a published cut's entries are not the entries live at its walk";
@@ -48,6 +51,9 @@ pub(crate) const SILENT: &str = "a shard neither serves with a standby nor repor
 pub(crate) const NO_RECONCILER: &str = "no reconciler runs to settle the fleet";
 pub(crate) const LATE: &str = "a recovery passed the settle bound";
 pub(crate) const WITHDRAWN: &str = "a tenure that no fault deposed stopped serving";
+pub(crate) const SETTLE_ROWS: &str =
+    "the settle rows of a run with no reconciler are not one for each shard of its shape";
+pub(crate) const UNTIMED: &str = "a settle row of a run with no reconciler holds other rounds than its shard's recoveries after a crash";
 
 pub(crate) const ROLES: &str = "a host's roles exceed the owners its recovery share divides over";
 pub(crate) const READS: &str = "a host's recovery reads passed twice its share";
@@ -201,12 +207,9 @@ pub(crate) fn keeps_volume(
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Retention {
     pub(crate) shard: Shard,
-    /// The tenures of the shard that activated and owe a sweep: each one that activated, less each one a crash of
-    /// its host dropped while its bring-up ran, before its client session opened. Such a tenure entered no
-    /// activation in the shard's history and reached no sweep.
     pub(crate) activations: usize,
-    /// Each tenure that reached its sweep has one entry, `None` for a skipped sweep. A sweep result counts
-    /// requested objects and exact-byte matches.
+    /// Each tenure that reached its sweep has one entry, `None` for a skipped sweep. A sweep result counts the
+    /// objects the sweep held eligible and the exact-byte matches among them.
     pub(crate) sweeps: Vec<Option<(u32, u32)>>,
     pub(crate) judged: Judged,
 }
@@ -285,8 +288,6 @@ fn withdrawn(settle: &Settle) -> Option<Verdict> {
     (settle.withdrawals > 0).then(|| fail(WITHDRAWN, at()))
 }
 
-/// The settle verdict of a run with no reconciler: the withdrawn rule alone is judged, and a run that keeps it
-/// reads `Unrun`.
 pub(crate) fn unsettled(shards: &[Settle]) -> Verdict {
     let failed = shards.iter().find_map(withdrawn);
     failed.unwrap_or(Verdict::Unrun(NO_RECONCILER))

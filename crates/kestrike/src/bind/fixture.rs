@@ -150,6 +150,7 @@ pub(crate) struct Live(());
 
 impl Live {
     pub(crate) fn enter() -> Self {
+        observed(Edge::Start);
         *LIVE.0.lock().unwrap_or_else(PoisonError::into_inner) += 1;
         Self(())
     }
@@ -157,9 +158,38 @@ impl Live {
 
 impl Drop for Live {
     fn drop(&mut self) {
+        observed(Edge::End);
         *LIVE.0.lock().unwrap_or_else(PoisonError::into_inner) -= 1;
         LIVE.1.notify_all();
     }
+}
+
+/// The calling thread's [`EDGES`] observer receives an `Edge` before the [`LIVE`] count changes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Edge {
+    Start,
+    End,
+}
+
+type Observer = Box<dyn FnMut(Edge)>;
+
+thread_local! {
+    /// Taking the observer from `EDGES` prevents nested membership transitions from reentering that observer.
+    pub(crate) static EDGES: Cell<Option<Observer>> = const { Cell::new(None) };
+}
+
+fn observed(edge: Edge) {
+    let Ok(Some(mut observer)) = EDGES.try_with(Cell::take) else {
+        return;
+    };
+    observer(edge);
+    EDGES.set(Some(observer));
+}
+
+/// `memberships` returns the count of memberships in [`LIVE`] at the call. When a case holds every membership in
+/// [`LIVE`], as in a one-case child, the count is that case's own.
+pub(crate) fn memberships() -> u32 {
+    *LIVE.0.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
 /// Holds off new fixtures, once none lives, for the guard's life.
@@ -326,7 +356,7 @@ impl ReplayScratch {
     }
 
     pub(crate) fn tool(name: &str, tool: &str, args: &[&str]) -> Self {
-        let scratch = Self::create(&std::env::temp_dir(), name);
+        let scratch = Self::create(&temp_base(), name);
         let status = status_quiet(&mut replay_tool(tool, args, scratch.path())).unwrap();
         assert!(status.success(), "trace generation completed");
         scratch
@@ -343,38 +373,82 @@ impl Drop for ReplayScratch {
     }
 }
 
-/// The base for a test's fixture tree. The first call selects `/dev/shm` if it is a directory on a tmpfs that
-/// this process may write to and search, or `std::env::temp_dir()` otherwise. Later calls reuse that path.
+/// `temp_base` supplies the root for test scratch trees.
+pub(crate) fn temp_base() -> PathBuf {
+    crate::scratch::temp_base(euid())
+}
+
+pub(crate) fn euid() -> u32 {
+    // SAFETY: `geteuid` has no caller-side safety preconditions.
+    unsafe { libc::geteuid() }
+}
+
+/// The first call selects the fixture root; later calls reuse that path.
 pub(super) fn tmpfs_or_temp_dir() -> PathBuf {
     static BASE: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
-    BASE.get_or_init(|| {
-        let shm = Path::new("/dev/shm");
-        if on_writable_tmpfs(shm) {
-            shm.to_path_buf()
-        } else {
-            std::env::temp_dir()
-        }
-    })
-    .clone()
+    BASE.get_or_init(|| tmpfs_or(Path::new("/dev/shm"), temp_base))
+        .clone()
+}
+
+pub(super) fn tmpfs_or(shm: &Path, fallback: fn() -> PathBuf) -> PathBuf {
+    match crate::scratch::checked(shm, euid()) {
+        Ok(base) if on_writable_tmpfs(&base) => base,
+        _ => fallback(),
+    }
 }
 
 pub(super) fn on_writable_tmpfs(dir: &Path) -> bool {
+    tmpfs_probe(dir, system_statfs, effective_access)
+}
+
+type Statfs = fn(&std::ffi::CStr, &mut libc::statfs) -> libc::c_int;
+
+fn system_statfs(path: &std::ffi::CStr, found: &mut libc::statfs) -> libc::c_int {
+    // SAFETY: `path` is NUL-terminated and `found` is writable for one `statfs` record.
+    unsafe { libc::statfs(path.as_ptr(), found) }
+}
+
+/// `effective_access` asks the kernel through `faccessat2` whether the
+/// effective user and groups, which `mkdir` uses, may write and search the
+/// directory at `path`. A kernel or sandbox that blocks or lacks the syscall
+/// answers `ENOSYS` or `EPERM`, and `effective_access` returns `false`.
+fn effective_access(path: &std::ffi::CStr) -> bool {
+    use super::tool::{Word, raw};
+    // SAFETY: the number selects `faccessat2(dirfd, pathname, mode, flags)`, which reads the
+    // NUL-terminated `path`, which outlives the call, writes no memory of the caller and keeps no
+    // pointer. `faccessat2` reads four arguments, and entry observers see zeros in slots five
+    // and six.
+    let answered = unsafe {
+        raw(
+            libc::SYS_faccessat2,
+            [
+                Word::from(libc::AT_FDCWD),
+                path.as_ptr().expose_provenance() as Word,
+                Word::from(libc::W_OK | libc::X_OK),
+                Word::from(libc::AT_EACCESS),
+                0,
+                0,
+            ],
+        )
+    };
+    answered == 0
+}
+
+/// A `statfs` that returns `0` and writes nothing leaves the zeroed record's
+/// type at `0`, which differs from `TMPFS_MAGIC`.
+fn tmpfs_probe(dir: &Path, statfs: Statfs, access: fn(&std::ffi::CStr) -> bool) -> bool {
     let Ok(path) = CString::new(dir.as_os_str().as_bytes()) else {
         return false;
     };
-    let mut found = std::mem::MaybeUninit::<libc::statfs>::uninit();
-    // SAFETY: `path` is NUL-terminated and `found` is writable for one `statfs` record.
-    let result = unsafe { libc::statfs(path.as_ptr(), found.as_mut_ptr()) };
-    // SAFETY: a zero result means the kernel filled the whole record.
-    if result != 0 || unsafe { found.assume_init() }.f_type != libc::TMPFS_MAGIC {
+    // SAFETY: `statfs` holds integers alone, so the zeroed record is initialized.
+    let mut found = unsafe { std::mem::MaybeUninit::<libc::statfs>::zeroed().assume_init() };
+    if statfs(&path, &mut found) != 0 || found.f_type != libc::TMPFS_MAGIC {
         return false;
     }
     if !fs::metadata(dir).is_ok_and(|meta| meta.is_dir()) {
         return false;
     }
-    // For a directory, `X_OK` tests search permission.
-    // SAFETY: `path` is NUL-terminated.
-    unsafe { libc::access(path.as_ptr(), libc::W_OK | libc::X_OK) == 0 }
+    access(&path)
 }
 
 impl Fixture {
@@ -382,7 +456,7 @@ impl Fixture {
     /// one namespace of `sector`-byte sectors, beside the boot volume `nvme0`,
     /// `vfio-pci` loaded and VFIO in no-IOMMU mode.
     pub(super) fn new(sector: u32) -> Self {
-        Self::under(&std::env::temp_dir(), sector)
+        Self::under(&temp_base(), sector)
     }
 
     /// [`new`](Self::new) with the fixture's tree under `base`, for a test
@@ -798,6 +872,70 @@ pub(super) fn host_at(root: &Path) -> Host {
     }
 }
 
+/// A `StandInOverflow` selects an overflow user ID file for the calling thread while the guard lives. Dropping the
+/// guard clears the selection and removes a file that [`holding`](Self::holding) made. The guard stays on the thread
+/// that made it.
+#[must_use]
+pub(crate) struct StandInOverflow {
+    made: Option<PathBuf>,
+    _one_thread: std::marker::PhantomData<*const ()>,
+}
+
+impl StandInOverflow {
+    /// `reading` selects `path` as the calling thread's overflow user ID file. The guard leaves the file as it finds
+    /// it.
+    ///
+    /// # Panics
+    ///
+    /// When another guard of the calling thread lives.
+    pub(crate) fn reading(path: &Path) -> Self {
+        super::lock::STAND_IN_OVERFLOW.with_borrow_mut(|standing| {
+            assert!(
+                standing.is_none(),
+                "a thread reads one stand-in overflow file at a time"
+            );
+            *standing = Some(path.to_owned());
+        });
+        Self {
+            made: None,
+            _one_thread: std::marker::PhantomData,
+        }
+    }
+
+    /// `holding` creates `overflowuid` exclusively in `dir` with mode `0o600`, writes `text` to it and selects it as
+    /// the calling thread's overflow user ID file. The guard's drop removes that file.
+    ///
+    /// # Panics
+    ///
+    /// When another guard of the calling thread lives, or when the file's creation or write fails.
+    pub(crate) fn holding(dir: &Path, text: &str) -> Self {
+        use std::io::Write;
+        let path = dir.join("overflowuid");
+        let mut guard = Self::reading(&path);
+        let mut file = fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .mode(0o600)
+            .open(&path)
+            .unwrap();
+        guard.made = Some(path);
+        file.write_all(text.as_bytes()).unwrap();
+        guard
+    }
+}
+
+impl Drop for StandInOverflow {
+    fn drop(&mut self) {
+        drop(super::lock::STAND_IN_OVERFLOW.try_with(|standing| standing.replace(None)));
+        if let Some(made) = &self.made {
+            let removed = fs::remove_file(made);
+            if !std::thread::panicking() {
+                removed.unwrap();
+            }
+        }
+    }
+}
+
 impl Drop for Fixture {
     fn drop(&mut self) {
         use std::io::Write;
@@ -944,6 +1082,29 @@ pub(super) const ENS6_ADDRESS: &str = "3: ens6    inet 10.0.1.5/24 metric 1003 b
 /// The fixture ENI's link line as `ip -o link show dev ens6` prints it.
 pub(super) const ENS6_LINK: &str = "3: ens6: <BROADCAST,MULTICAST,UP,LOWER_UP> mtu 9001 qdisc mq state UP mode DEFAULT group default qlen 1000\\    link/ether 0a:11:22:33:44:55 brd ff:ff:ff:ff:ff:ff\n";
 
+/// The command lines of the route read a restore of the fixture's ENI runs
+/// between its addresses and its routes, in the order it runs them: the
+/// ENI's routes by its interface index, every IPv4 route of the host and
+/// the host's links. The last two name no device.
+pub(super) const ROUTE_READ: [&str; 3] = [
+    "ip -4 -o route show table all dev if6",
+    "ip -4 -o route show table all",
+    "ip -4 -o link show",
+];
+
+/// The local-table entry the kernel derives from the ENI's address, as the
+/// complete listing of the host's IPv4 routes prints it. The fake kernel
+/// prints it for that listing until a case scripts the listing.
+pub(super) const ENS6_LOCAL: &str =
+    "local 10.0.1.5 dev ens6 table local proto kernel scope host src 10.0.1.5 \n";
+
+/// The local-table entry the kernel derives from the loopback's IPv6
+/// address, as the complete listing of the host's IPv6 routes prints it.
+/// The fake kernel prints it for that listing until a case scripts the
+/// listing.
+pub(super) const LOOPBACK6_LOCAL: &str =
+    "local ::1 dev lo table local proto kernel metric 0 pref medium \n";
+
 /// A change another actor makes to the fixture host.
 pub(super) type Action = Box<dyn FnOnce()>;
 
@@ -971,6 +1132,9 @@ pub(super) struct FakeKernel {
     /// commands one process read are the `runs` from its entry up to the
     /// next entry.
     pub(super) processes: RefCell<Vec<usize>>,
+    /// Each run asked for with a standard-output bound of its own, in
+    /// order: the place of its process in `processes` and the bound.
+    pub(super) wide: RefCell<Vec<(usize, usize)>>,
     /// Each solicitation, as `<hop> dev <netdev>`.
     pub(super) solicits: RefCell<Vec<String>>,
     /// The MAC each hop answers a solicitation with.
@@ -1031,7 +1195,9 @@ impl Journal {
 
 impl FakeKernel {
     /// What `ip -o link show` prints for the devices under `sys/class/net`,
-    /// in index order, as iproute2 6.10 prints a device with no altname.
+    /// in index order, as iproute2 6.10 prints a device with no altname. A
+    /// restore's route read lists the links through `ip -4 -o link show`,
+    /// which prints the same lines.
     fn link_listing(&self) -> String {
         let net = self.host.sys.join("class/net");
         let read = |name: &str, file: &str| {
@@ -1070,6 +1236,19 @@ impl FakeKernel {
                 "ip -4 -o route show table all dev ens6".to_owned(),
                 Some("10.0.1.0/24 proto kernel scope link src 10.0.1.5 metric 1003\n".to_owned()),
             ),
+            // The local-table entry of the ENI's address, as the listing of every table prints it: a
+            // route outside the main table lists its table.
+            (
+                ROUTE_READ[1].to_owned(),
+                Some(ENS6_LOCAL.to_owned()),
+            ),
+            // The local-table entry of the loopback's IPv6 address, as the listing of every IPv6 table
+            // prints it on a host with IPv6. The capture asks for that listing only where the fixture
+            // holds an IPv6 address table.
+            (
+                "ip -6 -o route show table all".to_owned(),
+                Some(LOOPBACK6_LOCAL.to_owned()),
+            ),
             (
                 "ip -4 -o link show dev ens6".to_owned(),
                 Some(ENS6_LINK.to_owned()),
@@ -1105,6 +1284,7 @@ impl FakeKernel {
             queued: RefCell::new(HashMap::new()),
             runs: RefCell::new(Vec::new()),
             processes: RefCell::new(Vec::new()),
+            wide: RefCell::new(Vec::new()),
             solicits: RefCell::new(Vec::new()),
             answers: RefCell::new(HashMap::new()),
             on_settle: RefCell::new(Vec::new()),
@@ -1343,6 +1523,20 @@ impl Kernel for FakeKernel {
         }
     }
 
+    /// The fake bounds no output: it notes the bound the run was asked
+    /// with and runs the program as [`run`](Kernel::run) does.
+    fn run_within(
+        &self,
+        program: &str,
+        args: &[&str],
+        input: &str,
+        stdout: usize,
+    ) -> io::Result<String> {
+        let process = self.processes.borrow().len();
+        self.wide.borrow_mut().push((process, stdout));
+        self.run(program, args, input)
+    }
+
     /// `-batch -` runs each input line as its own command line, after the
     /// other options, and stops at the first that fails.
     fn run(&self, program: &str, args: &[&str], input: &str) -> io::Result<String> {
@@ -1388,7 +1582,9 @@ impl Kernel for FakeKernel {
             match answer.as_ref() {
                 Some(Some(text)) => stdout.push_str(text),
                 Some(None) => return Err(io::Error::other("refused")),
-                None if line == "ip -o link show" => stdout.push_str(&self.link_listing()),
+                None if matches!(&*line, "ip -o link show" | "ip -4 -o link show") => {
+                    stdout.push_str(&self.link_listing());
+                }
                 None => {}
             }
             if let Some(phase) = stopped {
@@ -1645,7 +1841,12 @@ pub(super) fn body_ran(id: &str) -> String {
     format!("body ran {id}")
 }
 
-pub(super) fn run_body(id: &str, deadline: Duration, body: impl FnOnce()) {
+/// Runs `body` as the case `id` in a one-case child of the test executable, and judges the child's run
+/// within `deadline` of its spawn. `id` is the calling test thread's name. The spawn waits for every live
+/// fixture and lock-holding membership to end, so the caller holds none. Where the child's body returns with
+/// no call of [`not_run`] in the child's own process, the child reports [`body_ran`] and the caller prints it;
+/// a body that forks passes a copy's skip to [`not_run`] in the child as a code.
+pub(crate) fn run_body(id: &str, deadline: Duration, body: impl FnOnce()) {
     let caller = std::thread::current();
     assert_eq!(
         caller.name(),
@@ -1754,3 +1955,6 @@ pub(super) fn watched<T: Send>(body: impl FnOnce() -> T + Send, mut at: impl FnM
             .unwrap_or_else(|panic| std::panic::resume_unwind(panic))
     })
 }
+
+#[path = "fixture_base_tests.rs"]
+mod base_tests;

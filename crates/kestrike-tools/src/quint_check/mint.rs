@@ -1,7 +1,7 @@
 //! Each mint model line beginning with `  val witness<word> =` contributes one reach case, in file order, where a
 //! word character is one of Python 3.9's `\w` over Unicode 13.0.
 
-use super::dispatch::{Family, Module};
+use super::dispatch::{Family, Module, WitnessModel};
 use super::{Case, CaseFields, Depth, Expected, Refusal, Settings, Traces, forms};
 use crate::fixtures::case::turned;
 use crate::json::Integer;
@@ -16,7 +16,10 @@ const CONSTANTS: &[(&str, &str)] = &[("BOUND", BOUND), ("STARTS", "Set(0, 1)")];
 pub(super) const FAMILY: Family = Family {
     constants: CONSTANTS,
     module: &Module {
-        witness_model: Some("mint.qnt"),
+        witness_model: Some(WitnessModel {
+            file: "mint.qnt",
+            bare_names: false,
+        }),
         cases: |model| cases_with(model, MUTANTS),
     },
     inputs: |case, source| {
@@ -206,7 +209,6 @@ pub(super) fn cases_with(
         cases.push(Case::try_from(pass)?);
         let mut reached = reached.fields().clone();
         reached.settings = settings;
-        reached.trace = Some(Integer::from(len + 1));
         cases.push(Case::try_from(reached)?);
     }
     for m in mutants {

@@ -4,7 +4,9 @@ use std::ffi::{OsStr, OsString};
 
 use super::policy::EVENT_HEAVY;
 
-use super::report::{Output, TOOL};
+#[cfg(target_os = "linux")]
+use super::report::Output;
+use super::report::TOOL;
 use crate::args::{Kind, Opt, Parsed, Prefixes, Reader, Reads, Values, any};
 use crate::text::Text;
 
@@ -53,6 +55,7 @@ const OPTIONS: &[Opt] = &[
 ];
 
 /// `refused` returns the reader's diagnostic for `message` with exit code 2.
+#[cfg(target_os = "linux")]
 pub(super) fn refused(message: String) -> Output {
     let reader = Reader::new(TOOL, USAGE, HELP, Prefixes::Select, OPTIONS);
     match reader.refuse::<Values>(message) {

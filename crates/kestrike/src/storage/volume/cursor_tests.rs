@@ -590,7 +590,7 @@ fn calls_beside_a_staged_unit(expired: bool, calls: usize) -> Vec<(TickReport, u
     control.hold(last_submitted(&control));
     let possible = PossiblyNamed::new(
         (crate::net::ownership::Shard::new(7).unwrap(), 2),
-        super::placement_tests::test_layout(),
+        super::placement_tests::default_prefix_layout(),
         None,
     );
     volume.stage_unit_read(&possible, (0, 0)).expect("staged");

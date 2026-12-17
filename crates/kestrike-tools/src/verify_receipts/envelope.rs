@@ -10,11 +10,14 @@
 
 use std::borrow::Cow;
 use std::collections::HashSet;
-use std::path::Path;
+use std::ffi::OsStr;
+use std::fs::Metadata;
+use std::io;
+use std::path::{Path, PathBuf};
 
-use super::evidence::{named, opened, read_once, read_open};
+use super::evidence::{named, read_once};
 use super::fault::Fault;
-use super::shared::{READ_LIMIT, dict_of};
+use super::shared::{READ_LIMIT, dict_of, spelled};
 use super::values::{key, member, members, said};
 use crate::guest_binder::{
     self, CONSOLE_BYTES, REPORT_BOUND, console_entries, console_exit, console_lines, console_ready,
@@ -115,6 +118,14 @@ pub fn enveloped_fields() -> Enveloped {
 
 /// The directory of the committed install records, below the top level.
 const INSTALLS: &str = "crates/spdk-sys/src/generated/installs";
+
+/// [`record_name`] rejects an `install` of more than `PATH_MAX` bytes ahead of every file-system
+/// lookup.
+const INSTALL_BYTES: usize = libc::PATH_MAX as usize;
+
+/// [`record_name`] rejects an entry name of more than `NAME_MAX` bytes ahead of every file-system
+/// lookup.
+const ENTRY_BYTES: usize = libc::NAME_MAX as usize;
 
 /// A line of an install record that starts with one of these states the lineage of the controlled
 /// native build.
@@ -331,26 +342,100 @@ pub fn basis_gaps(
 /// `lineage_gaps` returns why the envelope's `native.lineage` is not the identity of the
 /// committed install record the envelope's `install` names: the SHA-256 of the record's bytes
 /// where a line of the record starts with one of [`LINEAGE_LINES`], and `unrecorded` where none
-/// does. An envelope with no `native.lineage`, or a null one, gives no gap. The record is the
-/// name joined to the resolved `top` and resolved, and it must be a regular file directly under
-/// [`INSTALLS`] of that top level, which must resolve to itself, so a link on the way moves no
-/// record out of the checkout. The record is read once: the lines and the digest are of the same
-/// bytes.
+/// does. An envelope with no `native.lineage`, or a null one, gives no gap.
+///
+/// The record's name below the top level is [`INSTALLS`] and one entry's name. A relative
+/// `install` is that name. An absolute `install` is that name behind the resolved `top`, or
+/// behind the working directory joined to `top` as the caller spells `top`. Before any
+/// file-system lookup, [`record_name`] checks the [`INSTALL_BYTES`] limit and requires the suffix
+/// [`INSTALLS`] followed by a single entry name. After validating the prefix, `lineage_gaps`
+/// resolves the record's name against the resolved `top`. The record must resolve to a regular
+/// file directly under [`INSTALLS`] of the resolved `top`, and that [`INSTALLS`] directory must
+/// resolve to itself. These checks confine accepted records to the checkout's [`INSTALLS`]
+/// directory. The read opens each component of the record's name with `O_NOFOLLOW`, from the
+/// resolved `top`. The record is read once: the lines and the digest are of the same bytes.
+///
+/// The caller keeps every other writer out of the tree of `top` during the call. The read holds
+/// each directory of the record's name open, and a directory that a writer renames during the
+/// read keeps resolving its entries at its new place.
 ///
 /// # Errors
 ///
 /// `lineage_gaps` returns a `ValueError` fault for an `install` whose text holds a NUL or cannot
 /// be encoded as a path, a system fault where `top`, the directory or the record cannot be
-/// resolved, the fault of `read_once` for the record, and a `UnicodeDecodeError` fault for a
-/// record that is no UTF-8.
+/// resolved, the fault of `read_once` for the record, which names a symbolic link at a component
+/// of the spelled name, and a `UnicodeDecodeError` fault for a record that is no UTF-8.
 pub fn lineage_gaps(envelope: &Object, top: &Path) -> Result<Vec<Text>, Fault> {
+    lineage_gaps_with(envelope, top, &Calls::REAL)
+}
+
+/// Tests can supply `Calls` to control working-directory lookup, record status, and the step
+/// before the read.
+pub(super) struct Calls<'a> {
+    /// `lineage_gaps_with` calls `here` once when anchoring a relative `top`.
+    pub(super) here: fn() -> io::Result<PathBuf>,
+    /// `lineage_gaps_with` calls `status` on the record's name below the resolved `top`.
+    pub(super) status: fn(&Path) -> io::Result<Metadata>,
+    /// `lineage_gaps_with` calls `step` once, between the checks of the record by name and the
+    /// read.
+    pub(super) step: &'a dyn Fn(),
+}
+
+impl Calls<'_> {
+    pub(super) const REAL: Self = Self {
+        here: std::env::current_dir,
+        status: |entry| std::fs::metadata(entry),
+        step: &|| {},
+    };
+}
+
+fn record_name(install: &OsStr) -> Option<(PathBuf, PathBuf)> {
+    if install.len() > INSTALL_BYTES {
+        return None;
+    }
+    let named = spelled(Path::new(install));
+    let entry = named
+        .file_name()
+        .filter(|entry| entry.len() <= ENTRY_BYTES)?;
+    let below = Path::new(INSTALLS).join(entry);
+    if !named.ends_with(&below) {
+        return None;
+    }
+    let mut ahead = named.as_path();
+    for _ in below.components() {
+        ahead = ahead.parent()?;
+    }
+    (named.is_absolute() || ahead.as_os_str().is_empty()).then(|| (ahead.to_owned(), below))
+}
+
+pub(super) fn lineage_gaps_with(
+    envelope: &Object,
+    top: &Path,
+    calls: &Calls<'_>,
+) -> Result<Vec<Text>, Fault> {
     let native = dict_of(get(envelope, "native"));
     let lineage = get(&native, "lineage");
     if matches!(lineage, Value::Null) {
         return Ok(Vec::new());
     }
     let install = get(envelope, "install");
-    let name = said(install)
+    let unnamed = |what: &str| {
+        vec![text!(
+            "the envelope names an install ",
+            *what,
+            ", no committed record under ",
+            *INSTALLS
+        )]
+    };
+    let Value::String(spelling) = install else {
+        return Ok(unnamed("that is no text"));
+    };
+    let over = format!("of more than {INSTALL_BYTES} bytes");
+    // A text spells each path byte outside UTF-8 as a surrogate escape of three bytes.
+    if spelling.as_bytes().len() > 3 * INSTALL_BYTES {
+        return Ok(unnamed(&over));
+    }
+    let name = spelling
         .to_os()
         .filter(|name| !name.as_encoded_bytes().contains(&0))
         .ok_or_else(|| {
@@ -359,21 +444,49 @@ pub fn lineage_gaps(envelope: &Object, top: &Path) -> Result<Vec<Text>, Fault> {
                 text!("the install ", shown(install), " names no path"),
             )
         })?;
-    let resolved = |path: &Path| paths::resolve(path).map_err(|error| Fault::system(path, &error));
-    let installs = resolved(top)?.join(INSTALLS);
-    let record = resolved(&resolved(top)?.join(name))?;
-    let committed = resolved(&installs)? == installs
-        && record.parent() == Some(installs.as_path())
-        && std::fs::metadata(&record).is_ok_and(|entry| entry.is_file());
-    if !committed {
-        return Ok(vec![text!(
+    if name.len() > INSTALL_BYTES {
+        return Ok(unnamed(&over));
+    }
+    let gap = || {
+        vec![text!(
             "the envelope names install ",
             shown(install),
             ", no committed record under ",
             *INSTALLS
-        )]);
+        )]
+    };
+    let Some((ahead, below)) = record_name(&name) else {
+        return Ok(gap());
+    };
+    // For a relative `top`, resolution and spelling comparison share one working-directory
+    // snapshot.
+    let anchor = if top.is_absolute() {
+        Cow::Borrowed(top)
+    } else {
+        let here = (calls.here)().map_err(|error| Fault::system(Path::new("."), &error))?;
+        Cow::Owned(here.join(top))
+    };
+    let resolved = |path: &Path| paths::resolve(path).map_err(|error| Fault::system(path, &error));
+    let root = resolved(&anchor)?;
+    if ahead.is_absolute() && ahead != root && ahead != spelled(&anchor) {
+        return Ok(gap());
     }
-    let bytes = read_once(&record, READ_LIMIT)?;
+    let installs = root.join(INSTALLS);
+    let named = root.join(&below);
+    let entry = match (calls.status)(&named) {
+        Ok(entry) => entry,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(gap()),
+        Err(error) => return Err(Fault::system(&named, &error)),
+    };
+    let record = resolved(&named)?;
+    if !entry.is_file()
+        || resolved(&installs)? != installs
+        || record.parent() != Some(installs.as_path())
+    {
+        return Ok(gap());
+    }
+    (calls.step)();
+    let bytes = read_once(&root, &below, READ_LIMIT)?;
     let read = str::from_utf8(&bytes).map_err(|error| {
         Fault::new("UnicodeDecodeError", text!(record, ": ", error.to_string()))
     })?;
@@ -604,31 +717,18 @@ fn is_zero(value: &Value) -> bool {
     matches!(value, Value::Integer(_)) && python::equal(value, &Value::Integer(Integer::from(0u64)))
 }
 
-/// `evidence_text` returns the file `name` of `evidence` as UTF-8 text with `\r\n` and `\r`
-/// read as `\n`, or `None` where no entry stands at that name.
-///
-/// # Errors
-///
-/// `evidence_text` returns a fault where the file is a link or cannot be read within
-/// [`READ_LIMIT`], and a `UnicodeDecodeError` fault where it is no UTF-8.
-pub(super) fn evidence_text(evidence: &Path, name: &str) -> Result<Option<String>, Fault> {
-    let path = named(evidence, name);
-    let Some(file) = opened(&path)? else {
-        return Ok(None);
-    };
-    String::from_utf8(read_open(file, &path, READ_LIMIT)?)
-        .map(|read| Some(newlines(read)))
-        .map_err(|error| {
-            Fault::new(
-                "UnicodeDecodeError",
-                text!(path, ": ", error.utf8_error().to_string()),
-            )
-        })
+pub(super) fn evidence_text(evidence: &Path, name: &str, bytes: Vec<u8>) -> Result<String, Fault> {
+    String::from_utf8(bytes).map(newlines).map_err(|error| {
+        Fault::new(
+            "UnicodeDecodeError",
+            text!(named(evidence, name), ": ", error.utf8_error().to_string()),
+        )
+    })
 }
 
 /// `console_gaps` returns why the guest lane's logged console does not support the `guest`
-/// record of `receipt`. The console is `run.txt` of `evidence` behind its first line, split into
-/// lines by [`console_lines`]; a missing `run.txt` is an empty console. The gaps, in order: the
+/// record of `receipt`. [`console_lines`] splits the text after the first newline in `console`.
+/// The gaps, in order: the
 /// gaps of [`namespace_gaps`] over every report against `ids`; more counted reports than
 /// [`REPORT_BOUND`]; a console of [`CONSOLE_BYTES`] characters or more; the first
 /// [`REPORT_BOUND`] counted reports other than the record's `reports`; no handshake, or one
@@ -638,14 +738,27 @@ pub(super) fn evidence_text(evidence: &Path, name: &str) -> Result<Option<String
 ///
 /// # Errors
 ///
-/// `console_gaps` returns an `AttributeError` fault for a `receipt` that is no object, a fault
-/// where `run.txt` is a link or cannot be read within [`READ_LIMIT`], and a `UnicodeDecodeError`
-/// fault where it is no UTF-8.
-pub fn console_gaps(receipt: &Value, evidence: &Path, ids: &[Text]) -> Result<Vec<Text>, Fault> {
+/// `console_gaps` propagates faults from `members(receipt)`.
+pub fn console_gaps(receipt: &Value, console: &str, ids: &[Text]) -> Result<Vec<Text>, Fault> {
+    console_gaps_with(receipt, console, ids, console_lines)
+}
+
+pub(super) fn console_gaps_with<'a>(
+    receipt: &Value,
+    console: &'a str,
+    ids: &[Text],
+    table: impl FnOnce(&'a str) -> Vec<&'a str>,
+) -> Result<Vec<Text>, Fault> {
     let receipt = members(receipt)?;
-    let console = evidence_text(evidence, "run.txt")?.unwrap_or_default();
     let log = console.split_once('\n').map_or("", |(_, log)| log);
-    let lines = console_lines(log);
+    if log.len() >= CONSOLE_BYTES && log.chars().count() >= CONSOLE_BYTES {
+        return Ok(vec![text!(
+            "the log reached its bound of ",
+            CONSOLE_BYTES,
+            " characters"
+        )]);
+    }
+    let lines = table(log);
     let guest = dict_of(get(receipt, "guest"));
     let reports: Vec<&str> = console_entries(&lines)
         .into_iter()
@@ -659,13 +772,6 @@ pub fn console_gaps(receipt: &Value, evidence: &Path, ids: &[Text]) -> Result<Ve
         gaps.push(text!(
             "the report count exceeded its bound of ",
             REPORT_BOUND
-        ));
-    }
-    if log.len() >= CONSOLE_BYTES && log.chars().count() >= CONSOLE_BYTES {
-        gaps.push(text!(
-            "the log reached its bound of ",
-            CONSOLE_BYTES,
-            " characters"
         ));
     }
     let mut kept = console_reports(&lines);

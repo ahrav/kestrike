@@ -13,6 +13,21 @@ pub fn own_lane(top: &std::path::Path) -> Option<crate::text::Text> {
     ]))
 }
 
+/// `writable_and_searchable` answers whether `access(2)` grants the process's real user and group
+/// both write and search permission on the entry `directory` resolves to. It answers `false` for
+/// a name that holds a NUL byte and for every failure of the call.
+#[cfg(target_os = "linux")]
+pub(crate) fn writable_and_searchable(directory: &std::ffi::OsStr) -> bool {
+    use std::os::unix::ffi::OsStrExt;
+
+    let Ok(path) = std::ffi::CString::new(directory.as_bytes()) else {
+        return false;
+    };
+    // SAFETY: `path` is a NUL-terminated string that outlives the call, and `access` only reads
+    // it.
+    unsafe { libc::access(path.as_ptr(), libc::W_OK | libc::X_OK) == 0 }
+}
+
 /// `run` installs process-wide handlers for SIGTERM and SIGINT that record delivery in
 /// [`DELIVERED`](crate::host_stop::DELIVERED) and makes the process ignore SIGXFSZ. If either
 /// step fails, `run` writes one line to standard error and returns 2. Otherwise it replaces the

@@ -11,8 +11,17 @@ use std::process::{Command, Output};
 #[path = "../src/scratch.rs"]
 mod scratch;
 
+#[path = "../src/bind/local_fs.rs"]
+mod local_fs;
+
 fn scratch(name: &str) -> PathBuf {
-    scratch::own_dir(&std::env::temp_dir(), &format!("bind-cli-{name}"), 0o700)
+    // SAFETY: `geteuid` has no caller-side safety preconditions.
+    let owner = unsafe { libc::geteuid() };
+    scratch::own_dir(
+        &scratch::temp_base(owner),
+        &format!("bind-cli-{name}"),
+        0o700,
+    )
 }
 
 fn bind(args: &[&OsStr]) -> Output {

@@ -21,14 +21,18 @@ const REAP_LIMIT: Duration = Duration::from_secs(10);
 const POLL_INTERVAL: Duration = Duration::from_millis(2);
 const DIAGNOSTIC_LIMIT: u64 = 16 * 1024;
 
+/// `executable` writes `text` to `path` through [`install`] at mode 0755, replacing an entry that
+/// stands at `path` by rename, and panics where the write fails.
 pub fn executable(path: &Path, text: &str) {
     executable_mode(path, text, 0o755);
 }
 
+/// `executable_private` is [`executable`] at mode 0700.
 pub(crate) fn executable_private(path: &Path, text: &str) {
     executable_mode(path, text, 0o700);
 }
 
+/// `executable_mode` is [`executable`] at `mode`.
 pub(crate) fn executable_mode(path: &Path, text: impl AsRef<[u8]>, mode: u32) {
     assert_written(path, install(path, text.as_ref(), mode, |_| {}));
 }
@@ -39,23 +43,49 @@ pub(crate) fn assert_written(path: &Path, result: io::Result<()>) {
     }
 }
 
-/// The caller must control the parent directory of `path` and its ancestors.
+/// `install` is [`install_with`] with the writer script `COPY` and the limit [`LIMIT`]. The caller
+/// must control the parent directory of `path` and its ancestors.
+///
+/// # Errors
+///
+/// `install` returns the errors of [`install_with`].
 pub(crate) fn install(
     path: &Path,
     bytes: &[u8],
     mode: u32,
     started: impl FnOnce(&Child),
 ) -> io::Result<()> {
-    install_with(path, bytes, mode, COPY, LIMIT, started)
+    install_with(path, bytes, mode, COPY, LIMIT, |child| {
+        started(child);
+        Ok(())
+    })
 }
 
+/// `install_with` stages `bytes` in a new directory of mode 0700 beside `path` and starts
+/// `/bin/sh -c script` there with an empty environment and the staged bytes as its standard input.
+/// It calls `started` with the running writer and waits up to `limit` for the writer's exit; the
+/// script writes the file `executable` in its working directory. Behind an exit of 0 it sets
+/// `mode` on that file and renames it to `path`, which replaces an entry other than a directory
+/// that stands there and leaves every other link of that entry's file as it was. The staging
+/// directory goes at the end.
+/// The caller must control the parent directory of `path` and its ancestors.
+///
+/// # Errors
+///
+/// `install_with` returns `InvalidInput` for a `path` whose last component is no file name, as one
+/// that ends in `/`, `.` or `..`, `EFBIG` for `bytes` past the soft file size limit, and an error
+/// where `SIGCHLD` would let the kernel reap the writer. It returns the error of the staging, of
+/// the writer's start, `TimedOut` for a writer still running at `limit`, which it stops and reaps,
+/// the error of a wait for the writer that fails, behind the writer's stop, an error with the
+/// writer's diagnostic for a writer that ends otherwise than with 0, the error of the read of that
+/// diagnostic, and the error of the step that sets the mode and renames the file.
 pub(crate) fn install_with(
     path: &Path,
     bytes: &[u8],
     mode: u32,
     script: &str,
     limit: Duration,
-    started: impl FnOnce(&Child),
+    started: impl FnOnce(&Child) -> io::Result<()>,
 ) -> io::Result<()> {
     waitable().map_err(io::Error::other)?;
     let leaf = path.file_name().ok_or(io::ErrorKind::InvalidInput)?;
@@ -80,7 +110,6 @@ pub(crate) fn install_with(
     let input = stage.read("input")?;
     let log = stage.create("diagnostic")?;
     let diagnostic = stage.read("diagnostic")?;
-    let cutoff = Instant::now() + limit;
     let mut command = Command::new("/bin/sh");
     command
         .args(["-c", script])
@@ -95,7 +124,9 @@ pub(crate) fn install_with(
     }
     let mut child = Writer(Some(command.spawn()?));
     drop(command);
-    started(child.running());
+    started(child.running())?;
+    // The limit bounds the wait that follows the writer's start and the callback's return.
+    let cutoff = Instant::now() + limit;
     let status = child.finish(cutoff, limit)?;
     if !status.success() {
         let mut bytes = Vec::new();
@@ -169,15 +200,26 @@ impl Drop for Writer {
 }
 
 fn polled(child: &mut Child, cutoff: Instant) -> io::Result<Option<ExitStatus>> {
+    sampled(|| child.try_wait(), Instant::now, cutoff)
+}
+
+/// `sampled` returns the first state that `poll` reports of a child that no longer runs, and
+/// `None` once a poll that began at or behind `cutoff` still finds the child running.
+///
+/// The clock is read ahead of each poll, so a child that ends between its last sample ahead of
+/// the cutoff and the cutoff is reported as ended. An interrupted poll is no sample.
+fn sampled<T>(
+    mut poll: impl FnMut() -> io::Result<Option<T>>,
+    mut now: impl FnMut() -> Instant,
+    cutoff: Instant,
+) -> io::Result<Option<T>> {
     loop {
-        match child.try_wait() {
+        let remaining = cutoff.saturating_duration_since(now());
+        match poll() {
+            Ok(None) if remaining.is_zero() => return Ok(None),
             Ok(None) => {}
             Err(error) if error.kind() == io::ErrorKind::Interrupted => {}
             result => return result,
-        }
-        let remaining = cutoff.saturating_duration_since(Instant::now());
-        if remaining.is_zero() {
-            return Ok(None);
         }
         std::thread::sleep(remaining.min(POLL_INTERVAL));
     }

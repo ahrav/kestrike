@@ -5,6 +5,7 @@
 use std::fs;
 use std::path::PathBuf;
 
+use kestrike_tools::red_green::evidence::STREAMS;
 use kestrike_tools::red_green::expected::unframed;
 use kestrike_tools::text::Text;
 
@@ -145,7 +146,7 @@ fn each_wrong_red_is_refused_by_its_own_reason() {
 }
 
 fn kept(output: &str) -> String {
-    unframed(output.as_bytes(), &Text::from(TEST)).to_string()
+    unframed(output.as_bytes(), &Text::from(TEST), STREAMS[0]).to_string()
 }
 
 /// No framing line holds the expected text: each text libtest or the panic hook prints around a failure,

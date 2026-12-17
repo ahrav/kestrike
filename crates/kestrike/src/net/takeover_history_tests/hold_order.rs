@@ -100,26 +100,6 @@ fn acknowledge(world: &World, serving: &mut Serving<'_>) -> usize {
     acknowledged.len()
 }
 
-/// A whole capture pass, whose start seals the tenure's suffix records, then ticks until no device command is
-/// pending.
-fn seal(serving: &mut Serving<'_>) {
-    let counter = (serving.storage.start_capture(1024, true, 1024))
-        .expect("premise: the tenure starts a capture pass");
-    while (serving.storage.capture_visit(counter, 64, |_| {})).expect("premise: a capture batch")
-        > 0
-    {}
-    crate::storage::finish_test_capture(serving.storage, counter)
-        .expect("premise: the pass finishes");
-    for _ in 0..400 {
-        serving.step();
-    }
-    assert_eq!(
-        serving.control.pending(),
-        0,
-        "premise: the tenure's device is quiet before the host is lost"
-    );
-}
-
 /// Runs the module's history. The burst holds the member's two INVALIDATEs and `others` INVALIDATEs of other keys,
 /// whose pages `arrangement` chooses.
 fn run(others: u64, arrangement: u8) -> Seen {
@@ -195,24 +175,14 @@ fn run(others: u64, arrangement: u8) -> Seen {
             );
             // A capture pass over the tenure's membership seals the tenure's suffix records, and the tenure
             // runs on until its device is quiet, as a tenure of the cycle histories does before its cut.
-            seal(serving);
-            // The fill joins the retained set on its payload unit, as the cycle histories' `join_fills` records
-            // a FILL of a tenure that reached its boundary.
-            let fingerprint = (serving.storage.fingerprint_of(&member))
-                .expect("premise: the member's key routes")
-                .2;
-            let resident = serving.resident();
-            let unit = (resident.iter().find(|(of, _)| *of == fingerprint))
-                .expect("premise: the member is resident at the tenure's end")
-                .1 as u32;
-            let object = world.objects.iter_mut().find(|object| object.n == MEMBER);
-            object.expect("premise: the published fill").units = Some((unit, unit));
-            world.events.push(Event::Captured {
-                n: MEMBER,
-                label: first(MEMBER),
-                units: (unit, unit),
-                cut: super::CUT,
-            });
+            serving.capture_pass();
+            serving.run_until_quiet();
+            // The fill joins the retained set on its payload unit.
+            let joined = world.join_fill(serving, MEMBER);
+            assert!(
+                joined,
+                "premise: the member is resident at the tenure's end"
+            );
             let served = serving.read_all(world);
             (pending, served, covered(serving, &member, PUBLISHED))
         },

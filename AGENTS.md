@@ -43,7 +43,8 @@ block device.
   not exercise these contracts. Run `check` as well before pushing a change
   to a case `id` or a package's `case` of `scripts/hardware-profiles.json`,
   or to a module of `storage`, `failover` or `net` that defines its own
-  `unit_test!`. `check` holds each such case under `storage::` to the
+  `unit_test!`, or to a `mod` item, an inner attribute or a `#[path]` of a
+  file between the `mod.rs` of one of those three and such a module. `check` holds each such case under `storage::` to the
   library's test target, holds the modules of `storage` and of `failover`
   that define their own `unit_test!` to its lists of them, and requires in
   the inventory's entries of `storage_unit`, `failover_unit` and `net_unit`
@@ -179,6 +180,22 @@ block device.
   ([the pre-push checks](docs/agents/ci.md#pre-push-checks) list them), run
   `cargo test -p kestrike-tools --test tools -- suite_with_selection::`. The
   pre-push hook runs those cases on the pushed tips that need them.
+- Before pushing a change to the step-record checker under
+  `crates/kestrike-tools/src/tools/activation_records/`, to its cases and
+  fixtures under `crates/kestrike-tools/tests/activation_records/`, or to
+  `docs/runbooks/failover/RB-activation.md`, run
+  `cargo test -p kestrike-tools --lib --test tools -- activation_records::`.
+  Its cases hold the tool `activation-records` to a table of fixture records,
+  to a record an agent signed and to a record with a step ahead absent, and
+  read the checkout's own runbook, which must mark one step by its Effect
+  item and hold none of the constructs the reader takes no runbook with
+  (`bash scripts/tool.sh activation-records -h` lists them). After a change
+  to `runbook.rs` of that directory, also run
+  `cargo test -p kestrike-tools --test tools -- readiness_words readiness_routing readiness_access`:
+  the readiness word tables cut a step and a field through its `step_span`
+  and `field_span`. No hook row starts either command, and the cases are
+  compiled on Linux alone: on another host the commands select no case, so
+  run them on a Linux host before the push.
 - Run Miri only where a change touches `unsafe` code in a way the test suite
   cannot otherwise check, or where you judge its evidence worth its cost and
   record the reason in the pull request. A Miri pass over `kestrike` takes many

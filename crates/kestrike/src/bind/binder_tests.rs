@@ -15,7 +15,7 @@ use super::binder::{
 use super::eni::EniError;
 use super::fixture::{
     BDF, BOOT, CONFIG, ENI, ENI_BDF, ENS6_ADDRESS, FakeKernel, FakeMetadata, Fixture, INSTANCE,
-    RELEASE, SRCVERSION, VOLUME, group_of, make_fifo, neighbor_entry,
+    RELEASE, ROUTE_READ, SRCVERSION, StandInOverflow, VOLUME, group_of, make_fifo, neighbor_entry,
 };
 use super::group::{CONTAINER_SET, VIABLE};
 use super::host::{Host, Kernel};
@@ -618,7 +618,7 @@ pub(super) fn bind_eni(
 
 /// A fixture with a second, unrelated dataplane ENI, which no bind may touch.
 pub(super) fn with_secondary() -> (Fixture, FakeMetadata) {
-    with_secondary_under(&std::env::temp_dir())
+    with_secondary_under(&super::fixture::temp_base())
 }
 
 /// [`with_secondary`] with the fixture's tree under `base`.
@@ -965,6 +965,9 @@ fn release_restores_the_eni_and_its_network_state() {
             "ip link set dev if6 mtu 9001",
             "ip link set dev if6 up",
             "ip addr replace 10.0.1.5/24 brd 10.0.1.255 metric 1003 dev if6",
+            ROUTE_READ[0],
+            ROUTE_READ[1],
+            ROUTE_READ[2],
             "ip route replace 10.0.1.0/24 proto kernel scope link src 10.0.1.5 metric 1003 dev if6",
         ]
     );
@@ -1588,6 +1591,11 @@ fn an_entry_standing_where_the_reader_found_no_record_refuses_the_bind() {
     let binder = new_binder(&fixture);
     let other = fixture.root.join("owner-2");
     fs::create_dir_all(&other).unwrap();
+    let quiet = fixture.root.join("owner-3");
+    fs::create_dir_all(&quiet).unwrap();
+    let alias = fixture.root.join("owner-2-alias");
+    symlink(&other, &alias).unwrap();
+    let listed = [fixture.state_dir(), alias.clone(), quiet];
     let manifest = Fixture::manifest_of(&fixture.host);
     let metadata = FakeMetadata::new();
     let moved = fixture.root.join("owner-2-moved");
@@ -1620,13 +1628,7 @@ fn an_entry_standing_where_the_reader_found_no_record_refuses_the_bind() {
             }
         });
         let writes = binder.kernel.writes.borrow().len();
-        let result = binder.bind(&request(
-            false,
-            true,
-            &metadata,
-            &manifest,
-            std::slice::from_ref(&other),
-        ));
+        let result = binder.bind(&request(false, true, &metadata, &manifest, &listed));
         drop(ahead);
         let wrote = binder.kernel.writes.borrow().len() != writes;
         let recorded = mappings_path(&fixture.state_dir()).exists();
@@ -1652,13 +1654,14 @@ fn an_entry_standing_where_the_reader_found_no_record_refuses_the_bind() {
         }
     }
     let refused = |refusal: &str| (refusal.to_owned(), false, false, Some("ena".to_owned()));
+    let changed = record_changed(&alias);
     let expected = [
         (
             "nothing",
             ("Ok".to_owned(), true, true, Some("vfio-pci".to_owned())),
         ),
-        ("entry", refused("Format(record changed)")),
-        ("dangling link", refused("Format(record changed)")),
+        ("entry", refused(&changed)),
+        ("dangling link", refused(&changed)),
         (
             "not a directory",
             refused(&format!("Io(errno {})", libc::ENOTDIR)),
@@ -1669,7 +1672,7 @@ fn an_entry_standing_where_the_reader_found_no_record_refuses_the_bind() {
     .map(|(act, (refusal, wrote, recorded, driver))| (act, 1, refusal, wrote, recorded, driver));
     assert_eq!(
         seen, expected,
-        "(act after the reader's NotFound, act runs, result, driver written, recorded, ENI driver): an absent record in the directory that was checked reads as one that records nothing; an entry or a link standing at the name, a failed lookup, or the directory replaced or moved away refuses the bind before any driver write or record"
+        "(act after the reader's NotFound, act runs, result, driver written, recorded, ENI driver): an absent record in the directory that was checked reads as one that records nothing; an entry or a link standing at the name refuses with RecordChanged printing the other owner's directory, listed between the binder's own directory and a quiet owner, and a failed lookup or the directory replaced or moved away refuses, each before any driver write or record"
     );
 
     fs::create_dir(&other).unwrap();
@@ -1681,7 +1684,7 @@ fn an_entry_standing_where_the_reader_found_no_record_refuses_the_bind() {
     let ahead = super::replay_control::ahead_of("confirmAbsent", move || {
         fs::write(mappings_path(&dir), "format=4\n").unwrap();
     });
-    let released = binder.release(std::slice::from_ref(&other));
+    let released = binder.release(&listed);
     drop(ahead);
     let observed_release = (
         refusal_of(&released),
@@ -1691,17 +1694,55 @@ fn an_entry_standing_where_the_reader_found_no_record_refuses_the_bind() {
         OwnerLock::acquire(&fixture.state_dir()).is_ok(),
     );
     fs::remove_file(mappings_path(&other)).unwrap();
-    binder.release(&[]).unwrap();
+    let rerun = binder.release(&listed);
+    let rerun = (refusal_of(&rerun), observed(&fixture, ENI_BDF).0);
     assert_eq!(
         observed_release,
-        ("Format(record changed)".to_owned(), true, true, true, true),
-        "(result, own record kept, kernel logs unchanged, device lock free, owner lock free): a release refuses an entry standing where the reader found no other record before any restore"
+        (record_changed(&alias), true, true, true, true),
+        "(result, own record kept, kernel logs unchanged, device lock free, owner lock free): a release refuses an entry standing where the reader found no other record with RecordChanged printing the other owner's directory as listed, through a link, before any restore"
+    );
+    assert_eq!(
+        rerun,
+        ("Ok".to_owned(), Some("ena".to_owned())),
+        "(result, ENI driver): the same release with the same list, once the other owner's record stands still, restores the ENI"
+    );
+}
+
+fn record_changed(state_dir: &Path) -> String {
+    format!("RecordChanged {{ state_dir: {state_dir:?} }}")
+}
+
+/// The bind runbook's Deviation and rollback routes each quote the `kestrike-bind` diagnostic for
+/// `RecordChanged` once, using `<directory>` for `state_dir`.
+#[test]
+fn the_bind_runbook_routes_the_record_changed_refusal_as_the_tool_prints_it() {
+    let runbook = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../docs/runbooks/failover/RB-bind-volume.md");
+    let text = fs::read_to_string(&runbook)
+        .unwrap_or_else(|error| panic!("{}: {error}", runbook.display()));
+    let words = text.split_whitespace().collect::<Vec<_>>().join(" ");
+    let refusal = BindError::RecordChanged {
+        state_dir: "<directory>".into(),
+    };
+    let printed = format!("`kestrike-bind: {refusal}`");
+    let routes = [
+        format!("{printed}: a lookup of the mappings record of the other owner whose"),
+        format!("A release that prints {printed} refused before any restore"),
+    ];
+    assert_eq!(
+        routes
+            .each_ref()
+            .map(|route| words.matches(route.as_str()).count()),
+        [1, 1],
+        "(the Deviation's route, the rollback's route) each quote {printed} once in {}",
+        runbook.display()
     );
 }
 
 fn refusal_of<T: std::fmt::Debug>(result: &Result<T, BindError>) -> String {
     match result {
         Ok(_) => "Ok".to_owned(),
+        Err(error @ BindError::RecordChanged { .. }) => error.to_string(),
         Err(BindError::Mappings(MappingsError::Io(error)))
             if error.kind() == io::ErrorKind::NotFound =>
         {
@@ -1715,17 +1756,27 @@ fn refusal_of<T: std::fmt::Debug>(result: &Result<T, BindError>) -> String {
     }
 }
 
-/// The binder returns `Mappings(Format("record changed"))` when another
-/// owner's record entry exists at the first lookup but disappears before
-/// the read.
+/// The binder returns `RecordChanged` naming another owner's directory when
+/// that owner's record entry exists at the first lookup but disappears
+/// before the read.
 #[test]
 fn an_entry_that_stood_ahead_of_a_not_found_read_refuses_the_bind() {
-    let mut seen = Vec::new();
-    for entry in ["a regular file", "a dangling link"] {
+    let (mut seen, mut wanted) = (Vec::new(), Vec::new());
+    for (entry, premise) in [
+        ("a regular file", (true, false, 1, true)),
+        ("a dangling link", (true, true, 1, true)),
+    ] {
         let fixture = Fixture::new(4096);
         let binder = new_binder(&fixture);
         let other = fixture.root.join("owner-2");
         fs::create_dir_all(&other).unwrap();
+        let (alias, quiet) = (
+            fixture.root.join("owner-2-alias"),
+            fixture.root.join("owner-3"),
+        );
+        symlink(&other, &alias).unwrap();
+        fs::create_dir_all(&quiet).unwrap();
+        let listed = [fixture.state_dir(), alias.clone(), quiet];
         let record = mappings_path(&other);
         let planted = match entry {
             "a regular file" => fs::write(&record, "format=4\n").is_ok(),
@@ -1740,17 +1791,7 @@ fn an_entry_that_stood_ahead_of_a_not_found_read_refuses_the_bind() {
         });
         let manifest = Fixture::manifest_of(&fixture.host);
         let metadata = FakeMetadata::new();
-        let result = binder.bind(&BindRequest {
-            device: None,
-            eni: Some(EniRequest {
-                id: ENI,
-                peers: &PEERS,
-                metadata: &metadata,
-            }),
-            posture: ALLOWLISTED,
-            wc: &manifest,
-            others: std::slice::from_ref(&other),
-        });
+        let result = binder.bind(&request(false, true, &metadata, &manifest, &listed));
         drop(ahead);
         let refusal = refusal_of(&result);
         let gone = matches!(fs::symlink_metadata(&record), Err(ref error) if error.kind() == io::ErrorKind::NotFound);
@@ -1765,22 +1806,15 @@ fn an_entry_that_stood_ahead_of_a_not_found_read_refuses_the_bind() {
             (planted, is_link, runs.get(), gone),
             (refusal, wrote, recorded, driver),
         ));
+        wanted.push((
+            entry,
+            premise,
+            (record_changed(&alias), false, false, Some("ena".to_owned())),
+        ));
     }
-    let refused = || {
-        (
-            "Format(record changed)".to_owned(),
-            false,
-            false,
-            Some("ena".to_owned()),
-        )
-    };
     assert_eq!(
-        seen,
-        [
-            ("a regular file", (true, false, 1, true), refused()),
-            ("a dangling link", (true, true, 1, true), refused()),
-        ],
-        "(entry at the first lookup, premise (planted, a link, act runs, gone behind the act), (result, driver written, recorded, ENI driver)): an entry that the first lookup finds without following it, a dangling link included, and whose read answers NotFound refuses with Mappings(Format(record changed)), ahead of any second lookup"
+        seen, wanted,
+        "(entry at the first lookup, premise (planted, a link, act runs, gone behind the act), (result, driver written, recorded, ENI driver)): an entry that the first lookup finds without following it, a dangling link included, and whose read answers NotFound refuses with RecordChanged printing the other owner's directory as listed, through a link, between the binder's own directory and a quiet owner, ahead of any second lookup"
     );
 }
 
@@ -2437,6 +2471,74 @@ fn a_first_lookup_that_fails_otherwise_refuses_where_the_reader_finds_no_record(
     );
 }
 
+/// If the confirming lookup of another owner's record returns an error other
+/// than `NotFound` after the reader answered `NotFound`, the bind refuses
+/// with the lookup's error.
+#[test]
+fn a_confirming_lookup_that_fails_otherwise_refuses_where_the_reader_found_no_record() {
+    use std::os::unix::fs::PermissionsExt;
+    // Root searches a directory of mode 0o000, so the case needs another user.
+    // SAFETY: `geteuid` has no caller-side safety preconditions.
+    if unsafe { libc::geteuid() } == 0 {
+        use std::io::Write;
+        let _written = writeln!(
+            io::stderr(),
+            "not run: root searches a directory of mode 0o000, so no confirming lookup fails"
+        );
+        return;
+    }
+    let fixture = Fixture::new(4096);
+    let binder = new_binder(&fixture);
+    let other = fixture.root.join("owner-2");
+    fs::create_dir_all(&other).unwrap();
+    let record = mappings_path(&other);
+    let runs = std::rc::Rc::new(std::cell::Cell::new(0_usize));
+    let acted = std::rc::Rc::new(std::cell::Cell::new((false, Ok(()))));
+    let (counted, seen, dir, name) = (
+        std::rc::Rc::clone(&runs),
+        std::rc::Rc::clone(&acted),
+        other.clone(),
+        record.clone(),
+    );
+    let ahead = super::replay_control::ahead_of("confirmAbsent", move || {
+        counted.set(counted.get() + 1);
+        let closed = fs::set_permissions(&dir, fs::Permissions::from_mode(0o000)).is_ok();
+        let lookup = fs::symlink_metadata(&name)
+            .map(drop)
+            .map_err(|error| error.kind());
+        seen.set((closed, lookup));
+    });
+    let manifest = Fixture::manifest_of(&fixture.host);
+    let metadata = FakeMetadata::new();
+    let listed = [fixture.state_dir(), other.clone()];
+    let result = binder.bind(&request(false, true, &metadata, &manifest, &listed));
+    drop(ahead);
+    let reopened = fs::set_permissions(&other, fs::Permissions::from_mode(0o700)).is_ok();
+    let refusal = refusal_of(&result);
+    let absent = matches!(fs::symlink_metadata(&record), Err(ref error) if error.kind() == io::ErrorKind::NotFound);
+    let wrote = !untouched(&binder);
+    let recorded = mappings_path(&fixture.state_dir()).exists();
+    let driver = observed(&fixture, ENI_BDF).0;
+    if recorded {
+        drop(binder.release(&[]));
+    }
+    assert_eq!(
+        (runs.get(), acted.get(), reopened, absent),
+        (1, (true, Err(io::ErrorKind::PermissionDenied)), true, true),
+        "premise: the act ran once behind the reader's NotFound and closed the directory, a lookup of the record's name then fails with PermissionDenied, and the reopened directory holds no record"
+    );
+    assert_eq!(
+        (refusal, wrote, recorded, driver.as_deref()),
+        (
+            format!("Io(errno {})", libc::EACCES),
+            false,
+            false,
+            Some("ena")
+        ),
+        "(result, driver written, recorded, ENI driver): a confirming lookup that fails with another error than absence refuses with that error, before any driver write or record"
+    );
+}
+
 /// A bind that finds a requested device's lock held by another bind moves
 /// nothing and writes no record, and a release refuses with `Lock` while a
 /// recorded device's lock is held. A lock held before the bind refuses
@@ -2999,6 +3101,208 @@ fn preparing_a_state_dir_creates_nothing_through_a_shared_directory() {
         !private.join("run").exists(),
         "nothing is created where the link points"
     );
+}
+
+fn carrier(path: &Path, owner: u32) -> &Path {
+    use std::os::unix::fs::MetadataExt;
+    path.ancestors()
+        .find(|entry| fs::symlink_metadata(entry).unwrap().uid() == owner)
+        .unwrap()
+}
+
+fn aliased(owner: u32) -> Vec<u32> {
+    let mut ids = vec![owner];
+    if owner != 0 {
+        ids.push(0);
+    }
+    ids
+}
+
+fn euid() -> u32 {
+    // SAFETY: `geteuid` has no caller preconditions.
+    unsafe { libc::geteuid() }
+}
+
+fn private_scratch(name: &str) -> super::fixture::ReplayScratch {
+    let base = std::env::var_os("HOME")
+        .map_or_else(
+            || std::env::current_dir().unwrap(),
+            std::path::PathBuf::from,
+        )
+        .join(".tmp/kestrike-binder-tests");
+    prepare_state_dir(&base, euid()).unwrap();
+    super::fixture::ReplayScratch::create(&fs::canonicalize(&base).unwrap(), name)
+}
+
+/// The controls' overflow user ID. `chown` treats `u32::MAX`, `(uid_t)-1`, as a request to keep a file's owner.
+const UNBORNE: u32 = u32::MAX;
+
+/// When the overflow UID equals the effective UID or 0, the three path-returning checks report the nearest path entry
+/// with that UID, starting at the directory. `prepare_state_dir` returns `PermissionDenied` naming that entry. With
+/// [`UNBORNE`] as the ID, all four admit the directory.
+#[test]
+fn the_state_dir_rule_refuses_an_owner_that_reads_as_the_overflow_user_id() {
+    use std::os::unix::fs::{DirBuilderExt, MetadataExt};
+    let scratch = private_scratch("overflow");
+    let state = scratch.path().join("state");
+    fs::DirBuilder::new().mode(0o700).create(&state).unwrap();
+    let owner = euid();
+    let judged = |overflow: u32| {
+        let _overflow = StandInOverflow::holding(scratch.path(), &format!("{overflow}\n"));
+        (
+            private_state_dir(&state, owner),
+            super::binder::private_canonical(&state, owner).map(drop),
+            super::binder::private_canonical_outside_proc(&state, owner, &[]).map(drop),
+            prepare_state_dir(&state, owner).map_err(|error| (error.kind(), error.to_string())),
+        )
+    };
+    assert_eq!(
+        judged(UNBORNE),
+        (Ok(()), Ok(()), Ok(()), Ok(())),
+        "the control: (private_state_dir, private_canonical, private_canonical_outside_proc, \
+         prepare_state_dir) with an overflow user ID no file carries"
+    );
+    for overflow in aliased(owner) {
+        let refused = carrier(&state, overflow).to_owned();
+        assert_eq!(
+            judged(overflow),
+            (
+                Err(refused.clone()),
+                Err(refused.clone()),
+                Err(refused.clone()),
+                Err((
+                    io::ErrorKind::PermissionDenied,
+                    format!(
+                        "{} must be root's or the owner's, writable by them alone, on a local file system type",
+                        refused.display()
+                    )
+                ))
+            ),
+            "(private_state_dir, private_canonical, private_canonical_outside_proc, prepare_state_dir) with \
+             the overflow user ID {overflow}"
+        );
+    }
+    let rooted = 4242;
+    let root = fs::symlink_metadata("/").unwrap();
+    assert_eq!(
+        (root.uid(), root.mode() & 0o022),
+        (0, 0),
+        "the premise: / is root's and neither its group nor others can write it"
+    );
+    let _overflow = StandInOverflow::holding(scratch.path(), &format!("{rooted}\n"));
+    let slash = Path::new("/");
+    assert_eq!(
+        (
+            private_state_dir(slash, rooted),
+            super::binder::private_canonical(slash, rooted).map(drop),
+            super::binder::private_canonical_outside_proc(slash, rooted, &[]).map(drop),
+            prepare_state_dir(slash, rooted).map_err(|error| error.kind()),
+        ),
+        (Ok(()), Ok(()), Ok(()), Ok(())),
+        "(private_state_dir, private_canonical, private_canonical_outside_proc, prepare_state_dir) of root's / \
+         with an expected owner equal to the overflow user ID"
+    );
+}
+
+/// When an owner on the path reads as the overflow user ID, `prepare_state_dir` refuses and leaves the nearest
+/// existing ancestor empty. With [`UNBORNE`] as the ID, it creates every missing level.
+#[test]
+fn a_preparation_refused_for_an_owner_that_reads_as_the_overflow_user_id_creates_nothing() {
+    use std::os::unix::fs::DirBuilderExt;
+    let scratch = private_scratch("overflow");
+    let base = scratch.path().join("base");
+    fs::DirBuilder::new().mode(0o700).create(&base).unwrap();
+    let state = base.join("missing").join("state");
+    let owner = euid();
+    let entries = || {
+        fs::read_dir(&base)
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name())
+            .collect::<Vec<_>>()
+    };
+    let prepared = |overflow: u32| {
+        let _overflow = StandInOverflow::holding(scratch.path(), &format!("{overflow}\n"));
+        prepare_state_dir(&state, owner).map_err(|error| (error.kind(), error.to_string()))
+    };
+    for overflow in aliased(owner) {
+        let refused = carrier(&base, overflow);
+        assert_eq!(
+            (prepared(overflow), entries()),
+            (
+                Err((
+                    io::ErrorKind::PermissionDenied,
+                    format!(
+                        "{} must be root's or the owner's, writable by them alone, on a local file system type",
+                        refused.display()
+                    )
+                )),
+                Vec::new()
+            ),
+            "(the preparation, the entries of its nearest existing ancestor) with the overflow user ID \
+             {overflow}"
+        );
+    }
+    assert_eq!(
+        (prepared(UNBORNE), state.is_dir()),
+        (Ok(()), true),
+        "the control: (the preparation, its directory standing) with an overflow user ID no file carries"
+    );
+}
+
+/// When the overflow UID file is absent or malformed, the three path-returning checks report the directory itself,
+/// and `prepare_state_dir` returns the read's error kind and leaves the state directory's nearest existing ancestor
+/// empty.
+#[test]
+fn the_state_dir_rule_refuses_where_the_overflow_user_id_is_unread_or_malformed() {
+    use std::os::unix::fs::DirBuilderExt;
+    let scratch = private_scratch("overflow");
+    let base = scratch.path().join("base");
+    fs::DirBuilder::new().mode(0o700).create(&base).unwrap();
+    let state = base.join("state");
+    let owner = euid();
+    let judged = |overflow: StandInOverflow| {
+        let judged = (
+            private_state_dir(&base, owner),
+            super::binder::private_canonical(&base, owner).map(drop),
+            super::binder::private_canonical_outside_proc(&base, owner, &[]).map(drop),
+            prepare_state_dir(&state, owner).map_err(|error| {
+                (
+                    error.kind(),
+                    super::OverflowUserRefusal::of(&error).is_some(),
+                )
+            }),
+            fs::read_dir(&base).unwrap().count(),
+        );
+        drop(overflow);
+        judged
+    };
+    let refused = || Err(base.clone());
+    assert_eq!(
+        judged(StandInOverflow::reading(&scratch.path().join("absent"))),
+        (
+            refused(),
+            refused(),
+            refused(),
+            Err((io::ErrorKind::NotFound, true)),
+            0
+        ),
+        "(private_state_dir, private_canonical, private_canonical_outside_proc, prepare_state_dir, the entries \
+         of the preparation's nearest existing ancestor) with an absent overflow user ID file"
+    );
+    for text in ["", "65534", "65534\n\n", " 65534\n", "-1\n", "4294967296\n"] {
+        assert_eq!(
+            judged(StandInOverflow::holding(scratch.path(), text)),
+            (
+                refused(),
+                refused(),
+                refused(),
+                Err((io::ErrorKind::InvalidData, true)),
+                0
+            ),
+            "(private_state_dir, private_canonical, private_canonical_outside_proc, prepare_state_dir, the \
+             entries of the preparation's nearest existing ancestor) with the overflow user ID text {text:?}"
+        );
+    }
 }
 
 #[test]
@@ -4443,7 +4747,7 @@ fn answer_reads(path: &std::path::Path, first: &'static [u8]) -> std::thread::Jo
     })
 }
 
-/// `RELEASE_BASE` names the scratch base of a child started by [`one_test_child_polled`].
+/// [`start_one_test_polled`] sets the environment variable named by `RELEASE_BASE` to the child's scratch base.
 const RELEASE_BASE: &str = "KESTRIKE_RELEASE_CASE_BASE";
 
 /// [`REAP`] bounds how long [`one_test_child`] waits for the child's exit status after calling `kill`, even if
@@ -4479,11 +4783,7 @@ fn wait_until(
 /// immediately and preserves `base`. The parent also panics and preserves `base` if the wait after `kill` returns
 /// an error or reaches its [`REAP`] deadline with the child still running.
 fn one_test_child(id: &str, base: &Path, deadline: std::time::Duration) -> Result<(), String> {
-    let started = start_one_test(id, base, base, deadline)?;
-    if started.passed_one_test() && started.entered_by_its_base(id) {
-        return Ok(());
-    }
-    Err(started.text())
+    one_test_child_polled(id, base, deadline, std::process::Child::try_wait, REAP)
 }
 
 fn one_test_child_polled(
@@ -4494,7 +4794,7 @@ fn one_test_child_polled(
     reap: std::time::Duration,
 ) -> Result<(), String> {
     let started = start_one_test_polled(id, base, base, deadline, poll, reap)?;
-    if started.passed_one_test() && started.entered_by_its_base(id) {
+    if started.credited(id) {
         return Ok(());
     }
     Err(started.text())
@@ -4519,20 +4819,14 @@ impl Started {
         self.stdout.lines().any(|line| line.ends_with(&entered))
     }
 
+    fn credited(&self, id: &str) -> bool {
+        self.passed_one_test() && self.entered_by_its_base(id)
+    }
+
     fn text(&self) -> String {
         let end = (self.ended.as_ref()).map_or_else(Clone::clone, ToString::to_string);
         format!("{end}\nstdout:\n{}\nstderr:\n{}", self.stdout, self.stderr)
     }
-}
-
-fn start_one_test(
-    id: &str,
-    base: &Path,
-    outputs: &Path,
-    deadline: std::time::Duration,
-) -> Result<Started, String> {
-    let poll = std::process::Child::try_wait;
-    start_one_test_polled(id, base, outputs, deadline, poll, REAP)
 }
 
 fn start_one_test_polled(
@@ -4628,7 +4922,7 @@ fn child_or_parent(
         return child(Path::new(&base));
     }
     assert_exited_children_wait();
-    let base = crate::scratch::own_dir(&std::env::temp_dir(), prefix, 0o700);
+    let base = crate::scratch::own_dir(&super::fixture::temp_base(), prefix, 0o700);
     let verdict = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| parent(&base)))
         .unwrap_or_else(|payload| {
             let kept = base.display();
@@ -4765,14 +5059,16 @@ fn child_or_parent_refuses_a_process_whose_exited_children_do_not_wait() {
 #[test]
 fn a_stale_scratch_base_in_the_environment_leaves_the_teardown_case_to_run_in_its_child() {
     use super::replay_control::{TEARDOWN_BODY, TEARDOWN_CASE};
-    let outputs = crate::scratch::own_dir(&std::env::temp_dir(), "stale-base-case", 0o700);
+    let outputs = crate::scratch::own_dir(&super::fixture::temp_base(), "stale-base-case", 0o700);
     let stale = outputs.join("absent-base");
     let absent = matches!(fs::symlink_metadata(&stale), Err(ref error) if error.kind() == io::ErrorKind::NotFound);
-    let started = start_one_test(
+    let started = start_one_test_polled(
         TEARDOWN_CASE,
         &stale,
         &outputs,
         std::time::Duration::from_secs(120),
+        std::process::Child::try_wait,
+        REAP,
     );
     let still_absent = matches!(fs::symlink_metadata(&stale), Err(ref error) if error.kind() == io::ErrorKind::NotFound);
     let removed = fs::remove_dir_all(&outputs);
@@ -4782,17 +5078,150 @@ fn a_stale_scratch_base_in_the_environment_leaves_the_teardown_case_to_run_in_it
     let observed = (
         absent && still_absent,
         started.passed_one_test(),
+        started.credited(TEARDOWN_CASE),
         own_lines(&|line| line.ends_with(&entry) && !line.ends_with(&format!(": {entry}"))),
         own_lines(&|line| line.ends_with(&format!(": {entry}"))),
         own_lines(&|line| line.contains(TEARDOWN_BODY)),
     );
     assert_eq!(
         observed,
-        (true, true, false, false, false),
-        "(the exported scratch base names no entry, the started run passed one test, its own output holds an unprefixed entry line, a prefixed entry line, the body's line): the run's pass rests on its exact child, whose output goes to the pipe its supervisor reads, so the started process's own output holds none of the three lines; removed {removed:?}\n{}",
+        (true, true, false, false, false, false),
+        "(the exported scratch base names no entry, the started run passed one test, the supervisor's credit of that run, its own output holds an unprefixed entry line, a prefixed entry line, the body's line): the run's pass rests on its exact child, whose output goes to the pipe its supervisor reads, so the started process's own output holds none of the three lines and the credit one_test_child gives refuses the pass; removed {removed:?}\n{}",
         started.text()
     );
     removed.unwrap_or_else(|error| panic!("remove {}: {error}", outputs.display()));
+}
+
+#[test]
+fn a_supervised_run_that_exits_with_failure_earns_no_credit_whatever_its_output() {
+    use std::os::unix::process::ExitStatusExt;
+    let id = "bind::binder_tests::a_supervised_case";
+    let started = |raw: i32| Started {
+        ended: Ok(std::process::ExitStatus::from_raw(raw)),
+        stdout: format!(
+            "running 1 test\nentered {id}\ntest result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s\n"
+        ),
+        stderr: String::new(),
+    };
+    assert_eq!(
+        [0, 1 << 8, libc::SIGKILL].map(|raw| started(raw).credited(id)),
+        [true, false, false],
+        "(exit 0, exit 1, killed by SIGKILL), each with the same passing output and entry line: the credit needs a successful exit"
+    );
+}
+
+#[test]
+fn a_supervised_run_earns_no_credit_without_one_passed_test_that_its_own_case_entered() {
+    use std::os::unix::process::ExitStatusExt;
+    let id = "bind::binder_tests::a_supervised_case";
+    let ok = |tests: usize| {
+        format!(
+            "test result: ok. {tests} passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s"
+        )
+    };
+    let failed = "test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s";
+    let rows = [
+        (
+            "one passed test that the case entered",
+            format!("running 1 test\nentered {id}\n{}\n", ok(1)),
+        ),
+        ("no entry line", format!("running 1 test\n{}\n", ok(1))),
+        (
+            "the entry line of another case",
+            format!("running 1 test\nentered {id}_other\n{}\n", ok(1)),
+        ),
+        (
+            "no test ran",
+            format!("running 0 tests\nentered {id}\n{}\n", ok(0)),
+        ),
+        (
+            "two tests ran",
+            format!("running 2 tests\nentered {id}\n{}\n", ok(2)),
+        ),
+        (
+            "a failed summary",
+            format!("running 1 test\nentered {id}\n{failed}\n"),
+        ),
+    ];
+    let credited = rows.map(|(row, stdout)| {
+        let started = Started {
+            ended: Ok(std::process::ExitStatus::from_raw(0)),
+            stdout,
+            stderr: String::new(),
+        };
+        (row, started.credited(id))
+    });
+    assert_eq!(
+        credited,
+        [
+            ("one passed test that the case entered", true),
+            ("no entry line", false),
+            ("the entry line of another case", false),
+            ("no test ran", false),
+            ("two tests ran", false),
+            ("a failed summary", false),
+        ],
+        "(output of a run that exited 0, credit): the credit needs the summary of one passed test and the entry line of the supervised case"
+    );
+}
+
+/// [`one_test_child`] returns `Err` for a child that enters and exits with failure, for a run of another case
+/// that passes one test, and for a child killed at its deadline. `Ok` requires the supervised case's entry line
+/// beside the summary of one passed test.
+#[test]
+fn one_test_child_credits_no_child_that_fails_passes_another_case_or_stalls() {
+    use std::os::unix::fs::DirBuilderExt;
+    let id = "bind::binder_tests::one_test_child_credits_no_child_that_fails_passes_another_case_or_stalls";
+    let other = "bind::binder_tests::a_supervised_run_that_exits_with_failure_earns_no_credit_whatever_its_output";
+    let child = |base: &Path| match base.file_name().and_then(std::ffi::OsStr::to_str) {
+        Some("stalls") => sleep_past_the_deadline(base),
+        row => panic!("{id}: the child side under {row:?} fails"),
+    };
+    supervision_case(id, child, |base| {
+        let minute = std::time::Duration::from_secs(60);
+        let rows = [
+            ("fails", id, minute),
+            ("passes another case", other, minute),
+            ("stalls", id, STALL),
+        ];
+        let seen = rows.map(|(row, case, deadline)| {
+            let own = base.join(row);
+            fs::DirBuilder::new().mode(0o700).create(&own).unwrap();
+            let text = match one_test_child(case, &own, deadline) {
+                Ok(()) => "Ok".to_owned(),
+                Err(failure) => failure,
+            };
+            let entry = format!("entered {case}");
+            let entered = text.lines().any(|line| line.ends_with(&entry));
+            let one_passed = (text.lines())
+                .any(|line| line.starts_with("test result: ok. 1 passed; 0 failed; "));
+            (
+                row,
+                text.lines().next().unwrap_or_default().to_owned(),
+                (row != "stalls").then_some(entered),
+                one_passed,
+            )
+        });
+        assert_eq!(
+            seen,
+            [
+                ("fails", "exit status: 101".to_owned(), Some(true), false),
+                (
+                    "passes another case",
+                    "exit status: 0".to_owned(),
+                    Some(false),
+                    true
+                ),
+                (
+                    "stalls",
+                    format!("stalled: killed at its deadline of {STALL:?} and reaped"),
+                    None,
+                    false
+                ),
+            ],
+            "(child, first line of the failure one_test_child returns, the case's entry line in its output, the summary of one passed test in it): no row returns Ok"
+        );
+    });
 }
 
 #[test]
@@ -5203,7 +5632,8 @@ const LISTING_ALTNAMED: &str = "\
 /// when another device holds it as its name or an altname. With no holder,
 /// the case the batch resolves by index, the check passes; a device's own
 /// name, a VLAN's lower device and a word another device does not hold
-/// pass as well.
+/// pass as well. A line that opens with no index counts as holding the
+/// word, alone and beside the device's own line.
 #[test]
 fn an_index_word_counts_as_held_only_by_another_devices_name_or_altname() {
     assert!(!held_elsewhere(LISTING_NONE, "if2", 2));
@@ -5214,6 +5644,72 @@ fn an_index_word_counts_as_held_only_by_another_devices_name_or_altname() {
     assert!(held_elsewhere(LISTING_NONE, "d0.5", 2));
     assert!(held_elsewhere(LISTING_ALTNAMED, "x9", 2));
     assert!(held_elsewhere("garbage\n", "if2", 2));
+    // A line that opens with no index is refused beside the device's own line as well. The words
+    // behind a newline in a link's alias print as such a line, and the altnames of the alias's device
+    // then stand on it: here `d1` holds the alias `x`, a newline and `y`, and the altname `if2`.
+    assert!(held_elsewhere(
+        &format!("{LISTING_NONE}garbage\n"),
+        "if2",
+        2
+    ));
+    let aliased = LISTING_NONE.replace(
+        "link/ether 1e:bb:98:b2:34:31 brd ff:ff:ff:ff:ff:ff\n",
+        "link/ether 1e:bb:98:b2:34:31 brd ff:ff:ff:ff:ff:ff\\    alias x\ny\\    altname if2\n",
+    );
+    assert_ne!(aliased, LISTING_NONE, "premise: the alias stands on d1");
+    assert!(held_elsewhere(&aliased, "if2", 2));
+}
+
+/// The index word counts only on a listing that leads exactly one line
+/// with the device's index. An empty listing, and one that lists no device
+/// there, show no device to name; a second line led by the index is what a
+/// newline in a link's alias prints, and the altnames of the alias's device
+/// then stand on that line: here `d1` holds the alias `x`, a newline and
+/// `2: y`, and the altname `if2`, which the line led by 2 would hide.
+#[test]
+fn an_index_word_counts_only_on_a_listing_with_one_line_led_by_the_index() {
+    let aliased = LISTING_NONE.replace(
+        "link/ether 1e:bb:98:b2:34:31 brd ff:ff:ff:ff:ff:ff\n",
+        "link/ether 1e:bb:98:b2:34:31 brd ff:ff:ff:ff:ff:ff\\    alias x\n2: y\\    altname if2\n",
+    );
+    assert_ne!(aliased, LISTING_NONE, "premise: the alias stands on d1");
+    assert!(!held_elsewhere(LISTING_NONE, "if2", 2), "the control");
+    assert!(held_elsewhere(&aliased, "if2", 2));
+    assert!(held_elsewhere("", "if2", 2));
+    assert!(held_elsewhere(LISTING_NONE, "if9", 9));
+    assert!(held_elsewhere(
+        &LISTING_NONE.replace("3: d1:", "2: d1:"),
+        "if2",
+        2
+    ));
+    // The words `altname if2` inside a link's alias name no altname: `ip` prints an altname behind
+    // the backslash that ends a line of the link's listing.
+    let described = LISTING_ALTNAMED.replace(
+        "\\    altname x9\\    altname if2",
+        "\\    alias backup altname if2",
+    );
+    assert_ne!(
+        described, LISTING_ALTNAMED,
+        "premise: the alias stands on d1"
+    );
+    assert!(!held_elsewhere(&described, "if2", 2));
+}
+
+/// A word of the listing ends at ASCII whitespace alone, as `ip` ends it:
+/// the kernel admits a device name that holds U+2003, and a VLAN on such a
+/// device prints its name and its lower device as one word. Here the VLAN
+/// at index 4 is named `if2` on a lower device named `d`, U+2003 and `0`,
+/// so it holds the index word of the device at index 2. A split at every
+/// Unicode space would end the word at `if2@d`, which closes with no colon
+/// and names no device.
+#[test]
+fn an_index_word_counts_as_held_by_a_vlan_whose_lower_device_s_name_holds_other_whitespace() {
+    let spaced = LISTING_NONE.replace("4: d0.5@d0:", "4: if2@d\u{2003}0:");
+    assert_ne!(spaced, LISTING_NONE, "premise: the VLAN is renamed");
+    assert!(!held_elsewhere(LISTING_NONE, "if2", 2), "the control");
+    assert!(held_elsewhere(&spaced, "if2", 2));
+    // The VLAN's own line holds the word for no other device.
+    assert!(!held_elsewhere(&spaced, "if2", 4));
 }
 
 /// The VFIO no-IOMMU parameter is read at the fixed sysfs path
@@ -5314,6 +5810,13 @@ fn a_bind_moves_a_device_only_under_a_record_its_reader_admits() {
 /// second address, `10.0.3.5/24`, then releases, and returns the commands
 /// each `ip` process of the release read, processes and commands in order.
 fn released_processes(routes: &str) -> Vec<Vec<String>> {
+    released_processes_beside(routes, "")
+}
+
+/// [`released_processes`] with `host` as the complete route listing the
+/// release's route read prints, where the bind's captures listed no route
+/// of another device.
+fn released_processes_beside(routes: &str, host: &str) -> Vec<Vec<String>> {
     let fixture = Fixture::new(4096);
     let binder = new_binder(&fixture);
     let mut outputs = binder.kernel.outputs.borrow_mut();
@@ -5326,6 +5829,10 @@ fn released_processes(routes: &str) -> Vec<Vec<String>> {
     outputs.insert(SHOW_ROUTE.into(), Some(routes.to_owned()));
     drop(outputs);
     bind_eni(&binder, None, &FakeMetadata::new()).expect("the bind");
+    if !host.is_empty() {
+        let mut outputs = binder.kernel.outputs.borrow_mut();
+        outputs.insert(ROUTE_READ[1].into(), Some(host.to_owned()));
+    }
     binder.kernel.runs.borrow_mut().clear();
     binder.kernel.processes.borrow_mut().clear();
     binder.release(&[]).expect("the release");
@@ -5341,7 +5848,8 @@ fn released_processes(routes: &str) -> Vec<Vec<String>> {
 
 /// The first route command, among the commands each `ip` process read, whose
 /// protocol, scope, realm or type of service `ip` writes as another value
-/// than the word names.
+/// than the word names. A route command is a `route replace` or a
+/// `route append`: `ip` reads both through one parser and one state.
 ///
 /// One `ip` process keeps, for each of those four attributes, the last name
 /// it resolved and one result slot. A name equal to the kept name returns
@@ -5350,20 +5858,34 @@ fn released_processes(routes: &str) -> Vec<Vec<String>> {
 /// again returns the number, until another name of that attribute is
 /// resolved. The state lasts for the process: every command of one
 /// `ip -batch` shares it. `ip` reads a word as a number when it is decimal,
-/// or hexadecimal after `0x`.
+/// or hexadecimal after `0x`, and a type of service that no name matches
+/// in base 16 whatever opens it, so `c` and `a0` are numbers there. It
+/// reads a realm's word as a pair at its first `/` and resolves each side
+/// in turn, and resolves the word of every other attribute whole.
 fn first_misread_name(processes: &[Vec<String>]) -> Option<&String> {
-    let numbered = |word: &str| {
+    /// The slots of the realm and of the type of service among the four
+    /// attributes.
+    const REALM: usize = 2;
+    const TOS: usize = 3;
+    let numbered = |slot: usize, word: &str| {
+        let hexadecimal = |digits: &str| u32::from_str_radix(digits, 16).is_ok();
         word.strip_prefix("0x").map_or_else(
-            || word.parse::<u32>().is_ok(),
-            |digits| u32::from_str_radix(digits, 16).is_ok(),
+            || word.parse::<u32>().is_ok() || (slot == TOS && hexadecimal(word)),
+            hexadecimal,
         )
+    };
+    // A type of service of hexadecimal digits that opens with a letter is a number where the host's
+    // table holds no such name and a name where it holds one, as `AF11` and `EF` are in the stock table.
+    let named = |slot: usize, word: &str| {
+        !numbered(slot, word)
+            || (slot == TOS && word.starts_with(|c: char| c.is_ascii_alphabetic()))
     };
     processes.iter().find_map(|commands| {
         // Per attribute: the kept name, and whether a number was read since it was resolved.
         let mut kept: [Option<(&str, bool)>; 4] = [None; 4];
         commands.iter().find(|command| {
             let words: Vec<&str> = command.split(' ').collect();
-            let ["ip", "route", "replace", _, rest @ ..] = &words[..] else {
+            let ["ip", "route", "replace" | "append", _, rest @ ..] = &words[..] else {
                 return false;
             };
             let mut misread = false;
@@ -5383,12 +5905,13 @@ fn first_misread_name(processes: &[Vec<String>]) -> Option<&String> {
                 else {
                     continue;
                 };
-                // A realm word may hold a source and a destination realm, each resolved in turn.
-                for word in text.split('/') {
+                // A realm word may hold a source and a destination realm, each resolved in turn; a
+                // word of another attribute is one name or number, whatever it holds.
+                for word in text.splitn(if slot == REALM { 2 } else { 1 }, '/') {
                     match &mut kept[slot] {
-                        Some((_, stale)) if numbered(word) => *stale = true,
                         Some((name, stale)) if *name == word => misread |= *stale,
-                        _ if numbered(word) => {}
+                        Some((_, stale)) if numbered(slot, word) => *stale = true,
+                        _ if !named(slot, word) => {}
                         entry => *entry = Some((word, false)),
                     }
                 }
@@ -5438,6 +5961,103 @@ fn a_named_protocol_replayed_after_a_numbered_one_keeps_its_own_number() {
     );
 }
 
+/// The same hazard through an appended route. Another device holds a route
+/// under the key of the numbered route at the release, so that route is
+/// appended, between the replaces of the two prefix routes. `ip` reads an
+/// append's words through the state a replace's leave, so the second
+/// `proto kernel` still starts a process of its own.
+#[test]
+fn a_named_protocol_replayed_after_a_numbered_route_that_is_appended_keeps_its_own_number() {
+    let [first, second] = TWO_PREFIX_ROUTES;
+    let processes = released_processes_beside(
+        &format!("{first}\n10.0.2.0/24 proto 250 scope link\n{second}\n"),
+        "10.0.2.0/24 dev ens7 proto static scope link \n\
+         local 10.0.1.5 dev ens6 table local proto kernel scope host src 10.0.1.5 \n",
+    );
+    let written: Vec<Vec<&String>> = processes
+        .iter()
+        .map(|commands| {
+            let routes = commands.iter().filter(|command| {
+                command.starts_with("ip route replace ") || command.starts_with("ip route append ")
+            });
+            routes.collect::<Vec<_>>()
+        })
+        .filter(|routes| !routes.is_empty())
+        .collect();
+    assert_eq!(
+        written,
+        [
+            vec![
+                "ip route replace 10.0.1.0/24 proto kernel scope link src 10.0.1.5 metric 1003 dev if6",
+                "ip route append 10.0.2.0/24 proto 250 scope link dev if6",
+            ],
+            vec!["ip route replace 10.0.3.0/24 proto kernel scope link src 10.0.3.5 dev if6"],
+        ],
+        "the route commands of each process that ran one"
+    );
+    let misread = first_misread_name(&processes);
+    assert!(
+        misread.is_none(),
+        "ip writes {misread:?} at the number its process read before it\n{processes:#?}"
+    );
+}
+
+/// The same hazard through a type of service that is hexadecimal digits
+/// alone. `ip` reads `c` in base 16 where the host's table holds no such
+/// name, so between two routes at `tos bulk` it leaves the number 12 behind
+/// the kept name, and the second `bulk` starts a process of its own.
+#[test]
+fn a_named_type_of_service_replayed_after_a_bare_hexadecimal_one_keeps_its_own_number() {
+    let [first, second] = TWO_PREFIX_ROUTES;
+    let processes = released_processes(&format!(
+        "{first}\n10.0.2.0/24 tos bulk scope link\n10.0.4.0/24 tos c scope link\n\
+         10.0.5.0/24 tos bulk scope link\n{second}\n"
+    ));
+    let split = processes.iter().any(|commands| {
+        (commands.first()).is_some_and(|command| command.contains("10.0.5.0/24 tos bulk"))
+    });
+    assert!(
+        split,
+        "the second `tos bulk` opens a process: {processes:#?}"
+    );
+    let misread = first_misread_name(&processes);
+    assert!(
+        misread.is_none(),
+        "ip writes {misread:?} at the number its process read before it\n{processes:#?}"
+    );
+}
+
+/// A type of service is one whole word to `ip`, which takes a realm's word
+/// alone apart at `/`. On a host whose table names a type of service
+/// `0x0c/0x0c`, a route under that name, a route at the number `0x0c` and
+/// a third under the name again are a name, a number and the name read
+/// again, and one `ip` process would write the third at the number 12. So
+/// the third opens a process of its own, as the second `bulk` does behind
+/// `0x0c` in the control.
+#[test]
+fn a_type_of_service_named_with_a_slash_replayed_after_a_number_keeps_its_own_number() {
+    let [first, second] = TWO_PREFIX_ROUTES;
+    for name in ["0x0c/0x0c", "bulk"] {
+        let processes = released_processes(&format!(
+            "{first}\n10.0.2.0/24 tos {name} scope link\n10.0.4.0/24 tos 0x0c scope link\n\
+             10.0.5.0/24 tos {name} scope link\n{second}\n"
+        ));
+        let again = format!("ip route replace 10.0.5.0/24 tos {name} scope link dev if6");
+        let opened: Vec<&String> = (processes.iter())
+            .filter_map(|commands| commands.first())
+            .collect();
+        assert!(
+            opened.contains(&&again),
+            "the second `tos {name}` opens a process: {processes:#?}"
+        );
+        let misread = first_misread_name(&processes);
+        assert!(
+            misread.is_none(),
+            "ip writes {misread:?} at the number its process read before it\n{processes:#?}"
+        );
+    }
+}
+
 /// The same hazard through the scope: a link route at a scope number the
 /// host does not name, listed between two `scope link` routes, makes one
 /// `ip` process write the later prefix route at that number. The kernel then
@@ -5456,9 +6076,11 @@ fn a_named_scope_replayed_after_a_numbered_one_keeps_its_own_number() {
     );
 }
 
-/// A state in which no name follows a number of its attribute replays
-/// through one batch after the link listing: names alone, and numbers
-/// listed after every name.
+/// A state in which no name follows a number of its attribute replays its
+/// routes through one batch: names alone, and numbers listed after every
+/// name. The restore is then four `ip` processes: the link listing, the
+/// batch of the MTU, the link state and the addresses, the route read, and
+/// the batch of the routes.
 #[test]
 fn routes_without_a_name_after_a_number_replay_through_one_batch() {
     let [first, second] = TWO_PREFIX_ROUTES;
@@ -5470,16 +6092,24 @@ fn routes_without_a_name_after_a_number_replay_through_one_batch() {
     ] {
         let processes = released_processes(&routes);
         assert_eq!(first_misread_name(&processes), None, "{processes:#?}");
-        let [listing, replay] = &processes[..] else {
-            panic!("the link listing and one batch: {processes:#?}");
+        let [listing, state, read, replay] = &processes[..] else {
+            panic!(
+                "the link listing, the batch ahead of the route read, the read and one batch of routes: \
+                 {processes:#?}"
+            );
         };
         assert_eq!(listing[..], ["ip -o link show"]);
-        assert_eq!(
-            replay
+        assert_eq!(read[..], ROUTE_READ);
+        let routed = |batch: &[String]| {
+            batch
                 .iter()
                 .filter(|command| command.starts_with("ip route replace "))
-                .count(),
-            routes.lines().count()
+                .count()
+        };
+        assert_eq!(
+            (routed(state), routed(replay), replay.len()),
+            (0, routes.lines().count(), routes.lines().count()),
+            "(route commands ahead of the read, route commands behind it, commands behind it): {processes:#?}"
         );
     }
 }
@@ -5500,6 +6130,21 @@ fn the_name_judge_flags_a_name_read_again_after_a_number_in_one_process() {
         again.clone(),
     ]];
     assert_eq!(first_misread_name(&one_process), Some(&one_process[0][2]));
+    let appended = [vec![
+        kernel.clone(),
+        run("ip route append 10.0.2.0/24 proto 250 scope link dev if6"),
+        again.clone(),
+    ]];
+    assert_eq!(first_misread_name(&appended), Some(&appended[0][2]));
+    let appended_again = [vec![
+        kernel.clone(),
+        numbered_protocol.clone(),
+        run("ip route append 10.0.3.0/24 proto kernel scope link dev if6"),
+    ]];
+    assert_eq!(
+        first_misread_name(&appended_again),
+        Some(&appended_again[0][2])
+    );
     let apart = [
         vec![kernel.clone()],
         vec![numbered_protocol.clone()],
@@ -5525,6 +6170,8 @@ fn the_name_judge_flags_a_name_read_again_after_a_number_in_one_process() {
         ("scope link", "scope 100"),
         ("tos AF11 scope link", "tos 0x10 scope link"),
         ("dsfield AF11 scope link", "tos 0x10 scope link"),
+        ("tos 0x0c/0x0c scope link", "tos 0x0c scope link"),
+        ("scope 7/7", "scope 7"),
         ("scope link realm red", "scope link realm 9"),
     ] {
         let named = format!("ip route replace 10.0.1.0/24 {first} dev if6");

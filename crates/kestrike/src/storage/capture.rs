@@ -585,6 +585,28 @@ impl<P: Platform> Storage<P> {
         Ok(())
     }
 
+    /// Whether `layout` is the layout this storage's attached volume writes its checkpoint units and suffix blocks
+    /// under, as the volume's `admits_layout`: the layout of the attach's warm source, equal in every field, and
+    /// after a cold attach a layout over the storage's metadata prefix. `false` during finalization and until an
+    /// attach stored its block-write verdict.
+    pub(crate) fn admits_layout(&self, layout: &crate::failover::records::Layout) -> bool {
+        self.live_pool().is_some_and(|pool| {
+            let units = pool.descriptor().geometry.metadata_units();
+            pool.journal_words().admits(layout, units)
+        })
+    }
+
+    /// Records `layout` as the layout of a warm attach's source, as the attach does ahead of its verdict.
+    #[cfg(test)]
+    pub(crate) fn set_loaded_layout(
+        &self,
+        layout: crate::failover::records::Layout,
+    ) -> Result<(), CaptureError> {
+        let pool = self.live_pool().ok_or(CaptureError::Closed)?;
+        pool.journal_words().set_loaded(layout);
+        Ok(())
+    }
+
     /// Runs `f` over the tenure's suffix log under one try of the `capture` mutex, so no membership change or capture
     /// start interleaves with it, then publishes the log's next due time to the delta writer; `f` makes no store call.
     ///

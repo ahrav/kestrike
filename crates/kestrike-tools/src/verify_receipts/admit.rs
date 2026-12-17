@@ -12,6 +12,7 @@ use regex::Regex;
 use super::catalog::{Catalog, WorkflowJob, workflow_jobs};
 use super::census::census_judgment;
 use super::contract::contract_command;
+use super::evidence;
 use super::fault::Fault;
 use super::histories::history_names;
 use super::intake::{Lookups, intake_judgment};
@@ -24,7 +25,7 @@ use super::regression::Regressions;
 use super::report::{Output, Refusal};
 use super::rows::Target;
 use super::shapes::check_shape;
-use super::shared::{Crash, read_json, spelled};
+use super::shared::{Crash, READ_LIMIT, read_json, spelled};
 use super::starts::Starts;
 use super::values::{member, members};
 use super::world_rules::rule_texts;
@@ -32,7 +33,7 @@ use crate::classes::{SPACE, compiled};
 use crate::environ::Environ;
 use crate::genmc::refusal::Error as JudgeError;
 use crate::json::{Integer, Object, Text, Value};
-use crate::selector::load_inventory;
+use crate::selector::{self, Committed, Lanes, READ_BYTES, declare, qualified_lanes, read_within};
 use crate::text::{newlines, text};
 
 pub(super) const CATALOG: &str = "verification/obligations.json";
@@ -67,8 +68,15 @@ fn path(top: &Path, relative: &str) -> PathBuf {
     spelled(&top.join(relative))
 }
 
+/// `read_text` reads the file through [`read_committed`] within [`READ_LIMIT`] bytes and
+/// converts `\r\n` and `\r` to `\n`.
+///
+/// # Errors
+///
+/// `read_text` returns the fault of [`read_committed`], and a `UnicodeDecodeError` fault for
+/// bytes outside UTF-8.
 fn read_text(path: &Path) -> Result<String, Fault> {
-    let bytes = std::fs::read(path).map_err(|error| Fault::system(path, &error))?;
+    let bytes = evidence::read_committed(path, READ_LIMIT)?;
     let text = String::from_utf8(bytes)
         .map_err(|error| Fault::new("UnicodeDecodeError", error.to_string()))?;
     Ok(newlines(text))
@@ -76,43 +84,101 @@ fn read_text(path: &Path) -> Result<String, Fault> {
 
 /// # Errors
 ///
-/// `read_catalog` returns the crash `unreadable <path>: <reason>` where the file cannot be read,
-/// is no UTF-8 or is no strict JSON.
-fn read_catalog(top: &Path) -> Result<Value, Fault> {
-    let catalog = top.join(CATALOG);
+/// `read_strict` returns the crash `unreadable <path>: <reason>` for a read, UTF-8 decoding or
+/// strict JSON parsing error of the file `relative` under `top`.
+fn read_strict(
+    top: &Path,
+    relative: &str,
+    reader: impl FnOnce(&Path) -> Result<String, String>,
+) -> Result<Value, Fault> {
+    let file = top.join(relative);
     let unreadable =
-        |reason: String| Fault::from(Crash::new(text!("unreadable ", catalog, ": ", reason)));
-    let text =
-        read_text(&spelled(&catalog)).map_err(|fault| unreadable(fault.reason().to_string()))?;
+        |reason: String| Fault::from(Crash::new(text!("unreadable ", file, ": ", reason)));
+    let text = reader(&spelled(&file)).map_err(unreadable)?;
     strict_json(&text).map_err(unreadable)
 }
 
+fn limited(file: &Path) -> Result<String, String> {
+    read_text(file).map_err(|fault| fault.reason().to_string())
+}
+
+fn bounded(file: &Path, bound: u64) -> Result<String, String> {
+    let text = read_within(file, bound).map_err(|error| error.to_string())?;
+    let decoded = text.to_str().map(str::to_owned);
+    decoded.ok_or_else(|| "it holds a lone surrogate".to_owned())
+}
+
+/// `admitted` is `catalog` with the items of its `records` list that [`check_shape`] admits under
+/// the lanes of `fuzz`, in the catalog's order. A `records` object or text becomes an empty
+/// list: the rule fails each of its keys or code points.
+fn admitted(catalog: &Value, fuzz: &[Text]) -> Value {
+    let mut admitted = catalog.clone();
+    if let Value::Object(top) = &mut admitted {
+        match top.get_mut("records") {
+            Some(Value::Array(records)) => {
+                records.retain(|record| check_shape(record, fuzz).is_none());
+            }
+            Some(records @ (Value::Object(_) | Value::String(_))) => {
+                *records = Value::Array(Vec::new());
+            }
+            _ => {}
+        }
+    }
+    admitted
+}
+
 impl<'a> Checkout<'a> {
-    /// `read` reads the committed inventory's lanes, the catalog and the declared inventory.
+    /// `read` reads the inventory, the registry and the catalog of the checkout at `top` and
+    /// declares the inventory. `fuzz` and `qualified` are the [`qualified_lanes`] of the inventory
+    /// that [`read_committed`] checked and [`declare`] reads, so the filter, the declaration and
+    /// each judgment take one list of lanes. `catalog` is the whole catalog as [`strict_json`]
+    /// read it. The declaration takes the records of that parse that [`check_shape`] admits, so a
+    /// record the rule fails stays in `catalog` for the admission to refuse and gives the
+    /// declaration no test.
     ///
     /// # Errors
     ///
-    /// `read` returns the fault of each read, the selector's refusal as a `Refusal` fault.
+    /// `read` returns the first error in this order: [`read_json`] on the inventory; a `qualified`
+    /// member, or a lane in it, that is not an object; [`read_strict`] on the inventory;
+    /// [`read_strict`] on the catalog; the selector's error for the three files; the
+    /// declaration's error. A selector's refusal is a `Refusal` fault and its fault a
+    /// `ValueError` fault.
     pub(super) fn read(top: &'a Path) -> Result<Self, Fault> {
-        let lanes = read_json(&path(top, INVENTORY))?;
-        let (mut fuzz, mut qualified) = (Vec::new(), Vec::new());
-        for (lane, declared) in members(member(&lanes, "qualified")?)?.iter() {
-            if members(declared)?.get("target").is_some() {
-                qualified.push(lane.clone());
-            } else {
-                fuzz.push(lane.clone());
-            }
+        Self::read_through(top, READ_BYTES, selector::read_committed)
+    }
+
+    /// `read_through` is [`Checkout::read`] with `selector` in the place of [`read_committed`].
+    /// The strict read of the inventory refuses a file of more than `bound` bytes.
+    fn read_through(
+        top: &'a Path,
+        bound: u64,
+        selector: impl FnOnce(&Path, &Path, &Path) -> Result<Committed, crate::selector::Error>,
+    ) -> Result<Self, Fault> {
+        // The faults of this read stand ahead of the catalog's crash and the selector's errors.
+        // The lanes come from the selector's read.
+        let first = read_json(&path(top, INVENTORY))?;
+        for (_, declared) in members(member(&first, "qualified")?)?.iter() {
+            members(declared)?;
         }
-        let catalog = read_catalog(top)?;
-        let inventory = load_inventory(
+        read_strict(top, INVENTORY, |file| bounded(file, bound))?;
+        let catalog = read_strict(top, CATALOG, limited)?;
+        let fault = |error| match error {
+            crate::selector::Error::Refused(refusal) => Fault::new("Refusal", refusal.to_string()),
+            crate::selector::Error::Fault(reason) => Fault::new("ValueError", reason),
+        };
+        let committed = selector(
             &path(top, INVENTORY),
             &path(top, REGISTRY),
             &path(top, CATALOG),
         )
-        .map_err(|error| match error {
-            crate::selector::Error::Refused(refusal) => Fault::new("Refusal", refusal.to_string()),
-            crate::selector::Error::Fault(reason) => Fault::new("ValueError", reason),
-        })?;
+        .map_err(fault)?;
+        let Lanes {
+            fuzz,
+            tests: qualified,
+        } = qualified_lanes(&committed.inventory);
+        let records = admitted(&catalog, &fuzz);
+        let inventory =
+            declare(&committed.inventory, &committed.registry, &records).map_err(fault)?;
         Ok(Self {
             top,
             quint: Runner::new(Starts::own(top)),
@@ -331,7 +397,7 @@ fn judged(
         &mut sources,
     )?;
     let (ratchet, listed) = ratchet_judgment(catalog, &path(top, CONTROL_LESS), &checkout.fuzz)?;
-    let compared = contract_command(top, catalog, base, environ)?;
+    let compared = contract_command(top, catalog, base, environ, &checkout.fuzz)?;
     if let Some(notice) = compared.notice {
         notices.push_str(notice);
         notices.push('\n');
@@ -375,3 +441,7 @@ pub(super) fn admit(top: &Path, base: Option<&OsStr>, environ: &Environ) -> Outp
     judged(top, base, environ, &mut notices)
         .unwrap_or_else(|fault| crashed("admit", &fault, notices))
 }
+
+#[cfg(test)]
+#[path = "admit_tests.rs"]
+mod tests;

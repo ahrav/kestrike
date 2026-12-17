@@ -1,0 +1,337 @@
+//! `prepare` lays the state directory's host-local record, which a gated open reads in its preflight, once in a
+//! cycle.
+//!
+//! Invariants:
+//!
+//! - LAID-ONCE: The writer writes only where the local source of the locked state directory reports the record
+//!   absent. An `authority` entry that stands at that report, readable or not, stays byte for byte and the
+//!   command ends 1. The rule holds among writers that hold the owner lock: the report and the writer's rename
+//!   are two calls, and the rename replaces an entry that a writer outside the lock places between them. Run
+//!   once a cycle behind the wipe, as the gated guide orders, a later start of the cycle meets the record its
+//!   first start met.
+//! - WORDS-BEFORE-LOCK: A word that is unset, not UTF-8 or outside its variable's rule ends the command with 2
+//!   ahead of the owner lock, as does a caller or a state directory that the cell's rule refuses, and a state
+//!   directory the command's hold refuses.
+//! - HELD-DIRECTORY: Behind the cell's rule the command opens the state directory once, following no final link,
+//!   and takes the owner lock, writes and reads back through that descriptor. Ahead of the lock file the
+//!   opened directory passes the rule again, read from the directory itself: its owner and mode, its own path
+//!   outside `/run`, ancestors of that path that no other user can write, and the device directory's exclusion.
+//!   So the directory that takes the lock file and the record is one the rule's checks passed: a directory the
+//!   path comes to name behind the open takes no entry, and one it comes to name between the rule's read and
+//!   the open is the one opened and checked.
+//! - OWN-WRITER: The record reaches the directory through `OwnerLock::persist_local` alone, under the owner lock.
+//! - READ-BACK: The command reports a record laid only where the local source of the same lock, behind the
+//!   writer's return, reads the record it wrote.
+
+use std::path::{Path, PathBuf};
+
+use super::super::cell::binding::{Host, OwnerLock, private_state_dir};
+use super::super::cell::channel::SOCKET;
+use super::super::cell::commands::{Var, own_euid, pinned, ruled, state_held, told};
+use super::super::cell::inputs::{Base, Placed, Reader, placed};
+use super::super::cell::measure::{state_rule, tagged};
+use super::super::cell::owner::Overlap;
+use super::super::cell::tools::Printed;
+use super::commands::{demanded, usage};
+use crate::failover::attachments::InstanceId;
+use crate::failover::evidence::Pair;
+use crate::failover::record::{Binding, LocalRecord};
+use crate::failover::records::VolumeId;
+use crate::failover::restart::{Local, LocalSource};
+
+pub(crate) const INSTANCE: &str = "INSTANCE";
+pub(crate) const VOLUME: &str = "VOLUME";
+pub(crate) const ATTACHMENT: &str = "ATTACHMENT";
+
+const INSTANCE_RULE: &str =
+    "the owner host's instance ID, i- and 8 or 17 lowercase hexadecimal digits";
+const VOLUME_RULE: &str = "the volume's ID, vol- and 1 to 17 lowercase hexadecimal digits";
+const ATTACHMENT_RULE: &str =
+    "the control-plane attachment ID, 1 to 63 bytes of ASCII letters, digits and -_:./";
+
+/// What a wipe of the state directory waits for. Each reason of an exit of 1 that names a wipe states it in
+/// these words, and the gated guide states the same rule for the step `wipe`.
+pub(crate) const QUIET: &str = "once no command or owner still uses the state directory";
+
+/// Why [`laid`] did not report a record laid.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum Unlaid {
+    /// The local record's directory check refused the state directory, ahead of any look at the entry.
+    Directory(String),
+    /// The local source did not report the record absent: it read a record, refused the entry at the record's
+    /// name, or could not establish that no entry stands there. The writer was not called.
+    Standing(String),
+    /// The repository's writer returned an error. The entry may stand where the writer failed behind its rename.
+    Unwritten(String),
+    /// The writer returned, and the local source then refused the entry or read another record than the one
+    /// written. A creation mask that clears an owner bit leaves a mode the source refuses, and a retained
+    /// refusal of the record's binding refuses the record. The entry stands, except where the source reports
+    /// it absent or cannot look: an entry removed behind the writer's return by a writer outside the lock.
+    Unread(String),
+}
+
+/// `laid` writes `record` as the local record of the directory `lock` holds, where that directory holds none,
+/// and reads it back through the local source of `lock`.
+///
+/// # Errors
+///
+/// `Directory` where the local record's directory check refuses the state directory; `Standing` where the local
+/// source reports anything but an absent record, with the directory as it stood; `Unwritten` where
+/// `OwnerLock::persist_local` returns an error; `Unread` where the local source, behind the writer's return,
+/// refuses the entry or reads another record than `record`.
+pub(crate) fn laid(lock: &mut crate::bind::OwnerLock, record: &LocalRecord) -> Result<(), Unlaid> {
+    let shown = |error: &dyn std::fmt::Debug| format!("{error:?}");
+    (lock.check_authority_directory()).map_err(|refused| Unlaid::Directory(shown(&refused)))?;
+    match LocalSource::local(&*lock) {
+        Err(Local::Absent) => {}
+        Ok(_) => return Err(Unlaid::Standing("a record that reads".to_owned())),
+        Err(refused) => return Err(Unlaid::Standing(shown(&refused))),
+    }
+    (lock.persist_local(record)).map_err(|error| Unlaid::Unwritten(shown(&error)))?;
+    match LocalSource::local(&*lock) {
+        Ok(read) if &read == record => Ok(()),
+        Ok(_) => Err(Unlaid::Unread("another record".to_owned())),
+        Err(refused) => Err(Unlaid::Unread(shown(&refused))),
+    }
+}
+
+/// `record` is the local record of `binding` under `pair`.
+pub(crate) fn record(binding: Binding, pair: Pair) -> LocalRecord {
+    LocalRecord::fresh(binding, pair.key, || Some(pair.exhid.bytes()))
+        .expect("a pair's host ID is nonzero, so the first draw gives the record")
+}
+
+/// `inputs` states the case's own variables with their rules: the text a refusal with 2 prints between its
+/// reason and the cell's usage text, which names none of the three words.
+pub(crate) fn inputs() -> String {
+    let [state, instance, volume, attachment] =
+        ["STATE", INSTANCE, VOLUME, ATTACHMENT].map(Reader::name);
+    format!(
+        "prepare reads {state}, the state directory of the text below, and three variables of its own; it \
+         reads no other variable of that text:\n  {instance}: {INSTANCE_RULE}\n  {volume}: {VOLUME_RULE}\n  \
+         {attachment}: {ATTACHMENT_RULE}\nIts step and its exit statuses stand in the gated guide, \
+         hardware_tests/gated/guide.md."
+    )
+}
+
+fn refused(why: &str) -> i32 {
+    usage(&format!("{why}\n{}", inputs()))
+}
+
+/// `stated_by` reads the state directory and the record the command lays, under the pair a gated open demands;
+/// `placed` classifies the state path's overlap with the cell's device directory.
+///
+/// # Errors
+///
+/// The variable's name for a word that is unset or not UTF-8, for a state path the reader refuses and for one
+/// whose `owner.sock` path fits no Unix socket address, which a gated start refuses in the same words; the name
+/// with its rule for an instance or a volume outside its ID form and for an attachment the record's encoding
+/// refuses; `device-directory view <kind>` where the overlap check cannot read the cell's device directory or
+/// that directory's parent, for a cause other than an absent entry.
+pub(crate) fn stated_by(
+    var: Var<'_>,
+    placed: Placed<'_>,
+) -> Result<(PathBuf, LocalRecord), String> {
+    let reader = Reader(var);
+    let (state, unread) = reader.state(placed)?;
+    if let Some(kind) = unread {
+        return Err(format!("device-directory view {kind:?}"));
+    }
+    if std::os::unix::net::SocketAddr::from_pathname(state.join(SOCKET)).is_err() {
+        return Err(Reader::name("STATE"));
+    }
+    let binding = Binding {
+        instance: reader.text(INSTANCE)?,
+        volume: reader.text(VOLUME)?,
+        attachment: reader.text(ATTACHMENT)?,
+    };
+    let named = |short: &str, rule: &str| format!("{}: {rule}", Reader::name(short));
+    if InstanceId::new(&binding.instance).is_none() {
+        return Err(named(INSTANCE, INSTANCE_RULE));
+    }
+    if VolumeId::new(&binding.volume).is_none() {
+        return Err(named(VOLUME, VOLUME_RULE));
+    }
+    let record = record(binding, demanded());
+    // The instance and the volume passed rules at least as narrow as the record's above, so an identifier the
+    // record's encoding refuses here is the attachment's.
+    (record.encode()).map_err(|_| named(ATTACHMENT, ATTACHMENT_RULE))?;
+    Ok((state, record))
+}
+
+/// `stated` is [`stated_by`] under the cell's own classifier of the state path.
+///
+/// # Errors
+///
+/// As [`stated_by`].
+pub(crate) fn stated(var: Var<'_>) -> Result<(PathBuf, LocalRecord), String> {
+    stated_by(var, &placed)
+}
+
+/// `based` is the `Base` the cell's rule takes for `state`. `ruled` reads `base.state` alone, so the other
+/// members are placeholders.
+pub(crate) fn based(state: PathBuf) -> Base {
+    Base {
+        run: String::new(),
+        cycle: 0,
+        device: PathBuf::new(),
+        bytes: 0,
+        state,
+        limit_s: 0,
+        wc_manifest: PathBuf::new(),
+        launch: None,
+    }
+}
+
+/// `held_by` opens the state directory once through the cell's `state_held`, the open by which the cell's
+/// `start` and `check` hold it, and returns the descriptor. [`locked`] takes the owner lock, writes and reads
+/// back through it, so each acts in the directory `held_by` checked, whatever `state` names later. The open
+/// follows no final link, checks the directory's owner and mode on the descriptor and syncs each directory
+/// that holds a name of the path, which makes the state directory's own name durable and writes no entry.
+///
+/// The open takes the path as it resolves at that moment, so a last name that another directory took, or a
+/// link above it that was retargeted, behind the rule's read leads it to a directory the rule never read. The
+/// cell's `start` and `check` hold the directory they open under the open's checks, its owner and mode.
+/// `held_by` applies the rule's remaining checks to the opened directory as well, by the path the descriptor
+/// itself gives: that path stands outside `/run`, no other user can write one of its ancestors, and `placed`
+/// finds it apart from the cell's device directory.
+///
+/// # Errors
+///
+/// The state variable's name with the cause: for a path that names no directory or a link, for a directory of
+/// another owner than `owner` or another mode than 0700 and for a sync that fails; and, for the opened
+/// directory, where its own path stands under `/run` or does not resolve, and where another user can write an
+/// ancestor of it. The state variable's name alone where the opened directory's place overlaps the cell's
+/// device directory or cannot be read, and `device-directory view <kind>` as [`stated_by`] gives it.
+pub(crate) fn held_by(
+    state: &Path,
+    owner: u32,
+    placed: Placed<'_>,
+) -> Result<std::fs::File, String> {
+    let refusal = |why: String| format!("{}: {why}", Reader::name("STATE"));
+    let held = state_held(state, owner)?;
+    let opened = pinned(&held);
+    state_rule(&opened, owner).map_err(refusal)?;
+    let own =
+        std::fs::canonicalize(&opened).map_err(|error| refusal(format!("{:?}", error.kind())))?;
+    private_state_dir(&own, owner)
+        .map_err(|shared| refusal(format!("{} is writable by another user", shared.display())))?;
+    match placed(&opened) {
+        Overlap::Apart => Ok(held),
+        Overlap::DeviceUnread(kind) => Err(format!("device-directory view {kind:?}")),
+        Overlap::Overlapping | Overlap::StateUnread(_) => Err(Reader::name("STATE")),
+    }
+}
+
+/// `unlocked` words an owner lock the command did not take. `WouldBlock` shows a command or an owner that holds
+/// the lock, so the words name that holder and send the cell to no wipe: a wipe beside a held lock removes the
+/// lock's name under its holder, and the next command locks a new file that does not exclude it.
+pub(crate) fn unlocked(kind: std::io::ErrorKind) -> String {
+    let holder = match kind {
+        std::io::ErrorKind::WouldBlock => {
+            ": a command or an owner holds the state directory; end it or wait for it, and wipe nothing \
+             while it holds"
+        }
+        _ => "",
+    };
+    format!("the owner lock: {kind:?}{holder}")
+}
+
+/// `reason` words a refusal of [`laid`] for the error stream. A reason that names a wipe states what the wipe
+/// waits for, [`QUIET`].
+pub(crate) fn reason(unlaid: &Unlaid) -> String {
+    match unlaid {
+        Unlaid::Directory(refused) => format!("the state directory: {refused}"),
+        Unlaid::Standing(found) => format!(
+            "the state directory's authority record does not read as absent ({found}): prepare lays one once \
+             in a cycle, behind a wipe, which runs {QUIET}"
+        ),
+        Unlaid::Unwritten(refused) => format!(
+            "the authority record: {refused}; its entry may stand, and a wipe removes it {QUIET}"
+        ),
+        Unlaid::Unread(found) => format!(
+            "the authority record does not read back as laid ({found}); its entry may stand, and a wipe \
+             removes it {QUIET}"
+        ),
+    }
+}
+
+/// `locked` lays `record` in the directory `held` holds, under that directory's owner lock, releases the lock
+/// and then reports: the line `AUTHORITY` with the binding it laid goes to `out`, and each failure to the error
+/// stream. It takes the lock through the descriptor, so the lock, the write and the read-back are the held
+/// directory's, whatever a path names by then. It returns the command's exit status behind its admission:
+///
+/// - 0 for a record laid, read back and its line printed;
+/// - 1 for an owner lock the command cannot take, a state directory the local record's check refuses and a
+///   local source that does not report the record absent, each with no record written and the `authority`
+///   entry as it stood; for a write that returned an error and a record that does not read back, behind each
+///   of which the entry may stand; and for a line that did not print, behind which the entry stands. Taking
+///   the lock can create `bind.lock`, which stays.
+pub(crate) fn locked(
+    held: &std::fs::File,
+    record: &LocalRecord,
+    out: &mut impl std::io::Write,
+) -> i32 {
+    let failed = |why: String| {
+        told(format_args!("{why}"));
+        1
+    };
+    let mut lock = match OwnerLock::acquire(&pinned(held)) {
+        Ok(lock) => lock,
+        Err(error) => return failed(unlocked(error.kind())),
+    };
+    let laid = laid(&mut lock.0, record);
+    // The report needs no lock: a reader that stalls on the line holds no other command off the directory.
+    drop(lock);
+    match laid {
+        Ok(()) => {
+            let binding = record.binding();
+            let line = serde_json::json!({
+                "instance": binding.instance,
+                "volume": binding.volume,
+                "attachment": binding.attachment,
+            });
+            match tagged(out, "AUTHORITY", &line.to_string()) {
+                Ok(()) => 0,
+                Err(error) => failed(format!(
+                    "standard output: {:?}; the authority record is laid, and a later prepare of the cycle \
+                     ends 1 beside it",
+                    error.kind()
+                )),
+            }
+        }
+        Err(unlaid) => failed(reason(&unlaid)),
+    }
+}
+
+/// `prepared` lays the record of the three words, under the pair a gated open demands, in the state directory,
+/// for the caller `(owner, (euid, host))`: `owner` is the user the cell's rule demands of the state directory.
+/// It returns the command's exit status:
+///
+/// - 2, with the case's inputs and the cell's usage text, for a word the command cannot take; for an overlap
+///   check that cannot read the cell's device directory or that directory's parent, for a cause other than an
+///   absent entry; for a caller that is not root, or whose PID namespace does not read as the host's, a lookup
+///   that fails included; and for a state directory the cell's rule refuses or [`held_by`] refuses. These
+///   checks run ahead of the owner lock and write no entry, beside a standing record as well;
+/// - the status of [`locked`] otherwise, over the directory [`held_by`] opened.
+pub(crate) fn prepared(
+    var: Var<'_>,
+    (owner, caller): (u32, (u32, &Host)),
+    out: &mut impl std::io::Write,
+) -> i32 {
+    let (state, record) = match stated(var) {
+        Ok(stated) => stated,
+        Err(why) => return refused(&why),
+    };
+    let base = based(state);
+    let held = ruled(&base, owner, caller).and_then(|()| held_by(&base.state, owner, &placed));
+    match held {
+        Ok(held) => locked(&held, &record, out),
+        Err(why) => refused(&why),
+    }
+}
+
+pub(super) fn prepare_command(var: Var<'_>) -> i32 {
+    let caller = (0, (own_euid(), &Host::system()));
+    prepared(var, caller, &mut Printed)
+}

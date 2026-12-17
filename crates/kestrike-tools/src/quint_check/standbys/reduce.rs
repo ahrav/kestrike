@@ -15,7 +15,7 @@ use crate::python;
 use crate::quint_check::case::property_repr;
 use crate::quint_check::dispatch::read_opened;
 use crate::quint_check::forms::mutated;
-use crate::quint_check::{Case, Command, Refusal};
+use crate::quint_check::{Case, Command, FIXTURE_LIMIT, Refusal};
 use crate::text::strip_str;
 
 static ITEM: LazyLock<Regex> = LazyLock::new(|| {
@@ -317,11 +317,14 @@ pub(in crate::quint_check) fn model(source: &Path, file: &str) -> Result<String,
         .open(&path)
         .map_err(failed)?;
     let regular = opened.metadata().and_then(|status| {
-        if status.is_file() {
-            Ok(())
-        } else {
+        if !status.is_file() {
             let kind = io::ErrorKind::InvalidInput;
             Err(io::Error::new(kind, "not a regular file"))
+        } else if status.len() > FIXTURE_LIMIT {
+            let large = format!("the file holds more than {FIXTURE_LIMIT} bytes");
+            Err(io::Error::new(io::ErrorKind::FileTooLarge, large))
+        } else {
+            Ok(())
         }
     });
     match regular {

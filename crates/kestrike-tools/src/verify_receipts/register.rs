@@ -6,9 +6,13 @@
 use std::collections::HashMap;
 use std::ffi::{CStr, CString, OsStr};
 use std::fs::File;
+#[cfg(target_os = "linux")]
+use std::fs::Metadata;
 use std::io;
 use std::os::fd::{AsRawFd, FromRawFd};
 use std::os::unix::ffi::OsStrExt;
+#[cfg(target_os = "linux")]
+use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
 use std::path::Path;
 
 use super::fault::Fault;
@@ -132,7 +136,7 @@ fn errno() -> *mut libc::c_int {
     }
 }
 
-fn c_name(name: &OsStr) -> io::Result<CString> {
+pub(super) fn c_name(name: &OsStr) -> io::Result<CString> {
     CString::new(name.as_bytes())
         .map_err(|_| io::Error::new(io::ErrorKind::InvalidInput, "the name holds a NUL byte"))
 }
@@ -144,7 +148,7 @@ fn anchor(parent: Option<&File>) -> libc::c_int {
 /// `kind_at` returns the file type bits for `name` itself, including a symbolic link's own type.
 /// It resolves relative names from `parent` when supplied and from the working directory
 /// otherwise.
-fn kind_at(parent: Option<&File>, name: &CStr) -> io::Result<libc::mode_t> {
+pub(super) fn kind_at(parent: Option<&File>, name: &CStr) -> io::Result<libc::mode_t> {
     let mut status = std::mem::MaybeUninit::<libc::stat>::uninit();
     // SAFETY: `name` is a NUL-terminated string and `status` a writable `stat`, both live for the
     // call, and the borrow of `parent` keeps its descriptor open across it; `fstatat` writes the
@@ -164,18 +168,189 @@ fn kind_at(parent: Option<&File>, name: &CStr) -> io::Result<libc::mode_t> {
     Ok(unsafe { status.assume_init() }.st_mode & libc::S_IFMT)
 }
 
-/// `open_at` opens `name` with `O_RDONLY`, `O_NOFOLLOW`, `O_CLOEXEC` and `flags`. It resolves
-/// relative names from `parent` when supplied and from the working directory otherwise.
-fn open_at(parent: Option<&File>, name: &CStr, flags: libc::c_int) -> io::Result<File> {
-    let flags = libc::O_RDONLY | libc::O_NOFOLLOW | libc::O_CLOEXEC | flags;
+/// The flags [`open_at`] and [`open_followed`] take from their callers. `openat` reads a mode
+/// argument for none of them.
+#[cfg(any(target_os = "linux", target_os = "android"))]
+const ADMITTED: libc::c_int = libc::O_DIRECTORY | libc::O_NONBLOCK | libc::O_NOCTTY | libc::O_PATH;
+#[cfg(not(any(target_os = "linux", target_os = "android")))]
+const ADMITTED: libc::c_int = libc::O_DIRECTORY | libc::O_NONBLOCK | libc::O_NOCTTY;
+
+fn admitted(flags: libc::c_int) -> io::Result<()> {
+    if flags & !ADMITTED != 0 {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "the open takes a flag outside its admitted set",
+        ));
+    }
+    Ok(())
+}
+
+/// `openat` opens `name` with `O_RDONLY`, `O_CLOEXEC` and `flags` in one direct `openat` call, which
+/// passes `flags` to the kernel whole. Its callers pass flags of [`ADMITTED`] and `O_NOFOLLOW`.
+fn openat(parent: Option<&File>, name: &CStr, flags: libc::c_int) -> io::Result<File> {
+    let flags = libc::O_RDONLY | libc::O_CLOEXEC | flags;
     // SAFETY: `name` is a NUL-terminated string live for the call, and the borrow of `parent` keeps
-    // its descriptor open across it.
+    // its descriptor open across it. Every flag of `ADMITTED`, `O_NOFOLLOW` and this function's own
+    // opens an existing entry, so `openat` reads no mode argument.
     let descriptor = unsafe { libc::openat(anchor(parent), name.as_ptr(), flags) };
     if descriptor < 0 {
         return Err(io::Error::last_os_error());
     }
     // SAFETY: `descriptor` is a new open descriptor that this call alone owns.
     Ok(unsafe { File::from_raw_fd(descriptor) })
+}
+
+/// `open_at` opens `name` with `O_RDONLY`, `O_NOFOLLOW`, `O_CLOEXEC` and `flags`. It resolves
+/// relative names from `parent` when supplied and from the working directory otherwise. The open
+/// is a direct `openat` call, as [`open_followed`]'s is, so `O_PATH` reaches the kernel under
+/// every C library.
+///
+/// # Errors
+///
+/// `open_at` returns an `InvalidInput` error, ahead of the system call, for `flags` that hold a
+/// bit outside [`ADMITTED`], and the system's error for a failed open.
+pub(crate) fn open_at(parent: Option<&File>, name: &CStr, flags: libc::c_int) -> io::Result<File> {
+    admitted(flags)?;
+    openat(parent, name, libc::O_NOFOLLOW | flags)
+}
+
+/// `open_followed` opens `name` with `O_RDONLY`, `O_CLOEXEC` and `flags`, follows a symbolic link
+/// at the last component, and repeats an open that a signal interrupts. It resolves relative names
+/// from `parent` when supplied and from the working directory otherwise. The open is a direct
+/// `openat` call, so `O_PATH` reaches the kernel under every C library: the standard library's
+/// open clears the bits of `O_ACCMODE` from its custom flags, and musl's `O_ACCMODE` holds the bit
+/// of `O_PATH`.
+///
+/// # Errors
+///
+/// `open_followed` returns an `InvalidInput` error, ahead of the system call, for `flags` that
+/// hold a bit outside [`ADMITTED`], and the system's error for a failed open.
+pub(crate) fn open_followed(
+    parent: Option<&File>,
+    name: &CStr,
+    flags: libc::c_int,
+) -> io::Result<File> {
+    admitted(flags)?;
+    loop {
+        match openat(parent, name, flags) {
+            Err(error) if error.kind() == io::ErrorKind::Interrupted => {}
+            opened => return opened,
+        }
+    }
+}
+
+/// The directory whose entries name this process's descriptors.
+#[cfg(target_os = "linux")]
+pub(crate) const DESCRIPTORS: &str = "/proc/thread-self/fd";
+
+/// `on_procfs` reads the filesystem type of the open `directory` with `fstatfs` and compares it
+/// with `PROC_SUPER_MAGIC`.
+///
+/// # Errors
+///
+/// The error of a failed `fstatfs`.
+#[cfg(target_os = "linux")]
+pub(crate) fn on_procfs(directory: &File) -> io::Result<bool> {
+    let mut found = std::mem::MaybeUninit::<libc::statfs>::zeroed();
+    // SAFETY: `found` is writable for one `statfs`, and the descriptor is open for the borrow of
+    // `directory`.
+    let read = unsafe { libc::fstatfs(directory.as_raw_fd(), found.as_mut_ptr()) };
+    if read != 0 {
+        return Err(io::Error::last_os_error());
+    }
+    // SAFETY: the zeroed bytes are a valid `statfs`, which the `fstatfs` that returned 0 filled.
+    let found = unsafe { found.assume_init() };
+    Ok(i128::from(found.f_type) == i128::from(libc::PROC_SUPER_MAGIC))
+}
+
+/// The reason [`reopened_within`] returns no file.
+#[cfg(target_os = "linux")]
+#[derive(Debug)]
+pub(crate) enum Unreopened {
+    /// An open of the descriptor's entry, or a status read on the opened entry, failed.
+    System(io::Error),
+    /// The words name a descriptor directory that fails its open or its procfs check, or an entry
+    /// of another device or inode number.
+    Refused(String),
+}
+
+#[cfg(target_os = "linux")]
+impl From<Unreopened> for io::Error {
+    /// A refusal becomes an error of kind `Other` that carries the refusal's words.
+    fn from(unreopened: Unreopened) -> Self {
+        match unreopened {
+            Unreopened::System(error) => error,
+            Unreopened::Refused(words) => io::Error::other(words),
+        }
+    }
+}
+
+/// `reopened` is [`reopened_within`] for [`DESCRIPTORS`] under [`on_procfs`].
+#[cfg(target_os = "linux")]
+pub(crate) fn reopened(held: &File, entry: &Metadata) -> Result<File, Unreopened> {
+    reopened_within(Path::new(DESCRIPTORS), on_procfs, held, entry)
+}
+
+/// `reopened_within` opens for reading, with `O_NONBLOCK` and `O_NOCTTY`, the entry that names the
+/// descriptor `held` in the directory `descriptors`, so the open reaches the inode `held` names
+/// whatever entry its path then holds. `entry` is the status of `held`. The procfs check and both
+/// opens of the entry use one open directory. The entry's device and inode numbers must be those
+/// of `entry` through an `O_PATH` open ahead of the data open, and again on the opened file.
+///
+/// # Errors
+///
+/// `reopened_within` returns [`Unreopened::Refused`] for a `descriptors` that does not open as a
+/// directory, for a `procfs` that answers false or fails, and for an entry of another device or
+/// inode number. It returns [`Unreopened::System`] for a failed open of the entry and for a failed
+/// status read on it.
+#[cfg(target_os = "linux")]
+pub(crate) fn reopened_within(
+    descriptors: &Path,
+    procfs: impl Fn(&File) -> io::Result<bool>,
+    held: &File,
+    entry: &Metadata,
+) -> Result<File, Unreopened> {
+    let needed = |words: String| {
+        Unreopened::Refused(format!(
+            "{} {words}, which the read needs",
+            descriptors.display()
+        ))
+    };
+    let directory = File::options()
+        .read(true)
+        .custom_flags(libc::O_DIRECTORY | libc::O_NOFOLLOW)
+        .open(descriptors)
+        .map_err(|error| match error.raw_os_error() {
+            Some(libc::ENOENT) => needed("does not resolve".to_owned()),
+            _ => needed(format!("does not open as a directory ({error})")),
+        })?;
+    match procfs(&directory) {
+        Ok(true) => {}
+        Ok(false) => return Err(needed("is no directory of a procfs".to_owned())),
+        Err(error) => {
+            return Err(needed(format!(
+                "did not give its filesystem's type ({error})"
+            )));
+        }
+    }
+    let number = CString::new(held.as_raw_fd().to_string()).expect("a decimal number holds no NUL");
+    let same = |found: &File| {
+        let found = found.metadata().map_err(Unreopened::System)?;
+        if (found.dev(), found.ino()) == (entry.dev(), entry.ino()) {
+            return Ok(());
+        }
+        Err(Unreopened::Refused(format!(
+            "the entry of its descriptor in {} names another file",
+            descriptors.display()
+        )))
+    };
+    let named =
+        open_followed(Some(&directory), &number, libc::O_PATH).map_err(Unreopened::System)?;
+    same(&named)?;
+    let flags = libc::O_NONBLOCK | libc::O_NOCTTY;
+    let file = open_followed(Some(&directory), &number, flags).map_err(Unreopened::System)?;
+    same(&file)?;
+    Ok(file)
 }
 
 /// `names` lists the entries of the open `directory` other than `.` and `..`. It reads them through

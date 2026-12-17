@@ -12,6 +12,9 @@ use kestrike::bind::{DeviceKind, DeviceRequest, Host, IdentityError};
 #[path = "../src/scratch.rs"]
 mod scratch;
 
+#[path = "../src/bind/local_fs.rs"]
+mod local_fs;
+
 const BDF: &str = "0000:00:1f.0";
 const VOLUME: &str = "vol-0123456789abcdef0";
 const VOLUME_SERIAL: &str = "vol0123456789abcdef0";
@@ -20,7 +23,9 @@ const EBS_MODEL: &str = "Amazon Elastic Block Store";
 const INSTANCE_MODEL: &str = "Amazon EC2 NVMe Instance Storage";
 
 fn host(model: &str, device: u16, serial: &str) -> (PathBuf, Host) {
-    let root = scratch::own_dir(&std::env::temp_dir(), "bind-kind", 0o700);
+    // SAFETY: `geteuid` has no caller-side safety preconditions.
+    let owner = unsafe { libc::geteuid() };
+    let root = scratch::own_dir(&scratch::temp_base(owner), "bind-kind", 0o700);
     let file = |relative: &str, text: &str| {
         let path = root.join(relative);
         fs::create_dir_all(path.parent().unwrap()).unwrap();

@@ -10,7 +10,7 @@ use proc_macro2::{Delimiter, TokenStream, TokenTree};
 use syn::{Attribute, Meta, Path};
 
 /// The configuration options the build model treats as false.
-pub const FALSE: [&str; 7] = [
+pub const FALSE: [&str; 8] = [
     "test",
     "kani",
     "loom",
@@ -18,6 +18,7 @@ pub const FALSE: [&str; 7] = [
     "protocol_contract",
     "verus_keep_ghost",
     "miri",
+    "kestrike_lab",
 ];
 
 /// True when one of `attributes` excludes its item: a `cfg` whose predicate

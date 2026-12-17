@@ -16,8 +16,6 @@ use std::io::{self, Write};
 use std::os::fd::AsFd;
 use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
-use std::process::Stdio;
-use std::time::Duration;
 
 use super::derive::{Runner, derive, pins};
 use super::identity::{Paths, Shard, identity};
@@ -29,14 +27,12 @@ use super::result::RunnerView;
 use super::roster::roster;
 use super::run::{CI_RUN, HOST_RUN, host_run_name, shard_name, shard_run};
 use super::shards::shard_manifest;
-use super::sources::sources;
+use super::sources::{head, sources};
 use super::view::NativeView;
 use crate::args::{Kind, Opt, Parsed, Prefixes, Reader, any, integer, unrecognized};
 use crate::environ::{self, Environ};
 use crate::genmc::refusal::{Code, Error, Refusal, tool_failure};
-use crate::git::git_spawned;
 use crate::json::{self, Integer, Object, Value};
-use crate::process::{Interrupt, captured_within};
 use crate::python::hexdigest;
 use crate::quint_check::{Case, Expected};
 use crate::stream::Unbuffered;
@@ -44,9 +40,6 @@ use crate::text::Text;
 
 const TOOL: &str = "judge-quint";
 const STREAM_FAILED: u8 = 120;
-
-/// Git has 60 seconds to read the checkout's revision.
-const GIT_LIMIT: Duration = Duration::from_secs(60);
 
 const WORDS: [&str; 13] = [
     "trees",
@@ -372,39 +365,18 @@ fn recorded(
     identity(top, &paths, shard.as_ref(), listing, environ).map(|()| Done::Quiet)
 }
 
-fn revision(top: &Path, given: Option<&OsStr>, environ: &Environ) -> Result<Option<Text>, Error> {
+/// `revision` falls back to the commit ID named by `HEAD` at `top`. An empty result from `head`
+/// yields `None`.
+pub(super) fn revision(
+    top: &Path,
+    given: Option<&OsStr>,
+    environ: &Environ,
+) -> Result<Option<Text>, Error> {
     if let Some(given) = given.filter(|given| !given.is_empty()) {
         return Ok(Some(Text::from_os(given)));
     }
-    let child = git_spawned(environ, |git| {
-        git.arg("-C")
-            .arg(top)
-            .args(["rev-parse", "HEAD"])
-            .stdin(Stdio::null())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped());
-        Ok(())
-    })
-    .map_err(Error::Os)?;
-    let output = match captured_within(child, GIT_LIMIT, &Interrupt::new()) {
-        Ok(Ok(Some(output))) => output,
-        Ok(Ok(None)) => {
-            return Err(Error::Os(io::Error::other(format!(
-                "git rev-parse did not end within {} seconds",
-                GIT_LIMIT.as_secs()
-            ))));
-        }
-        Ok(Err(error)) => return Err(Error::Os(error)),
-        Err(stop) => {
-            return Err(Error::Os(io::Error::other(format!(
-                "git rev-parse stopped on signal {}",
-                stop.0
-            ))));
-        }
-    };
-    let text = String::from_utf8_lossy(&output.stdout);
-    let text = crate::text::strip_str(&text);
-    Ok((!text.is_empty()).then(|| Text::from(text)))
+    let head = head(top, environ)?;
+    Ok((!head.is_empty()).then(|| Text::from(head.as_str())))
 }
 
 fn directory() -> Result<PathBuf, Error> {

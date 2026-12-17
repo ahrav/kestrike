@@ -39,6 +39,25 @@ pub struct Identity {
     changed: (i64, i64),
 }
 
+impl Identity {
+    /// Whether `self` and `read` agree in device, inode, size and
+    /// modification time. Adding or removing a hard link updates the
+    /// status-change time.
+    pub(crate) fn relinked(&self, read: &Self) -> bool {
+        let file = |identity: &Self| {
+            let Self {
+                device,
+                inode,
+                size,
+                modified,
+                changed: _,
+            } = *identity;
+            (device, inode, size, modified)
+        };
+        file(self) == file(read)
+    }
+}
+
 impl From<&Metadata> for Identity {
     fn from(status: &Metadata) -> Self {
         Self {
@@ -57,7 +76,6 @@ impl From<&Metadata> for Identity {
 pub struct Opened {
     pub(super) file: File,
     identity: Identity,
-    mode: u32,
 }
 
 impl Opened {
@@ -73,12 +91,7 @@ impl Opened {
             return Err(Unreadable::NotRegular);
         }
         let identity = Identity::from(&status);
-        let mode = status.mode() & 0o7777;
-        Ok(Self {
-            file,
-            identity,
-            mode,
-        })
+        Ok(Self { file, identity })
     }
 
     /// The identity the file had when it was opened.
@@ -90,11 +103,6 @@ impl Opened {
         self.identity.size
     }
 
-    /// The file's permission bits when it was opened.
-    pub fn mode(&self) -> u32 {
-        self.mode
-    }
-
     /// Fills `buffer` with the file's bytes from `offset`.
     ///
     /// # Errors
@@ -104,14 +112,40 @@ impl Opened {
         step::call(Step::Read, || self.file.read_exact_at(buffer, offset))
     }
 
+    pub(crate) fn unwritten(&self) -> io::Result<bool> {
+        let status = step::call(Step::Stat, || self.file.metadata())?;
+        let modified = (status.mtime(), status.mtime_nsec());
+        Ok(status.size() == self.identity.size && modified == self.identity.modified)
+    }
+
+    /// `shared` takes the file's shared `flock`, which the handle keeps
+    /// until it drops.
+    ///
+    /// # Errors
+    ///
+    /// `ResourceBusy` when another open still holds the file's exclusive
+    /// `flock` after `wait` has elapsed. `shared` propagates other lock
+    /// errors.
+    /// `shared` fails if `path` resolves to a different file than the one
+    /// opened.
+    pub(crate) fn shared(&self, wait: std::time::Duration, path: &Path) -> io::Result<()> {
+        if !super::host::locked(wait, || self.file.try_lock_shared())? {
+            let reason = "another open holds the file's exclusive lock";
+            return Err(io::Error::new(io::ErrorKind::ResourceBusy, reason));
+        }
+        match super::host::gives(path, &self.file)? {
+            true => Ok(()),
+            false => Err(super::host::renamed(path)),
+        }
+    }
+
     /// The file's permission bits now, read from its descriptor.
     ///
     /// # Errors
     ///
     /// Returns the OS error if the status query fails.
     pub fn current_mode(&self) -> io::Result<u32> {
-        let status = step::call(Step::Stat, || self.file.metadata())?;
-        Ok(status.mode() & 0o7777)
+        mode_of(&self.file)
     }
 
     /// Pins the file for starts, with its descriptor numbered above
@@ -163,10 +197,21 @@ impl Pinned {
         sys::pass(command, Arc::clone(&self.file));
     }
 
+    /// Adds the file to those `command` carries: an armed spawn form keeps
+    /// it open across the child's `exec`, as [`Pinned::pass`] does for a
+    /// start outside those forms.
+    pub(crate) fn carry(&self, command: &mut sys::Passed) {
+        command.carry(Arc::clone(&self.file));
+    }
+
     /// `current_mode` reports the pinned file's permission bits even after
     /// another file replaces it at its original path.
     pub(crate) fn current_mode(&self) -> io::Result<u32> {
-        let status = step::call(Step::Stat, || self.file.metadata())?;
-        Ok(status.mode() & 0o7777)
+        mode_of(&self.file)
     }
+}
+
+fn mode_of(file: &File) -> io::Result<u32> {
+    let status = step::call(Step::Stat, || file.metadata())?;
+    Ok(status.mode() & 0o7777)
 }

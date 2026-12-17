@@ -51,7 +51,7 @@ use super::binder::{BindRequest, Binder, EniRequest, VFIO, mappings_path};
 use super::binder_tests::{ALLOWLISTED, PEERS};
 use super::fixture::{
     BDF, ENI, ENI_BDF, ENI_NETDEV, FakeKernel, FakeMetadata, Fixture, Journal, Live, VOLUME,
-    host_at, status_quiet, tools,
+    host_at, status_quiet, temp_base, tools,
 };
 use super::kind::DeviceRequest;
 use super::mappings::Mappings;
@@ -344,7 +344,7 @@ impl Action {
 
 impl Replay {
     fn new() -> Self {
-        Self::under(&std::env::temp_dir())
+        Self::under(&temp_base())
     }
 
     /// [`new`](Self::new) with the fixture tree under `base`.
@@ -964,7 +964,7 @@ fn committed_traces_replay() {
 /// temporary directory lies.
 #[test]
 fn a_trace_replays_in_a_tree_whose_path_is_longer_than_a_socket_address() {
-    let base = crate::scratch::own_dir(&std::env::temp_dir(), "bind-replay", 0o777);
+    let base = crate::scratch::own_dir(&temp_base(), "bind-replay", 0o700);
     let long = base.join("d".repeat(108));
     fs::create_dir(&long).unwrap();
     let mut replay = Replay::under(&long);
@@ -979,7 +979,7 @@ fn a_trace_replays_in_a_tree_whose_path_is_longer_than_a_socket_address() {
 #[test]
 #[ignore = "generated binder traces; the quint lane runs it with Quint on PATH"]
 fn generated_traces_replay() {
-    let out = crate::scratch::own_dir(&std::env::temp_dir(), "binder-replay", 0o700);
+    let out = crate::scratch::own_dir(&temp_base(), "binder-replay", 0o700);
     let out = std::path::absolute(&out).unwrap();
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
     let status = status_quiet(

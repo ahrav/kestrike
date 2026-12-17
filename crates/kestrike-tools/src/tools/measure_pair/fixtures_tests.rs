@@ -1,0 +1,383 @@
+//! The fixtures of the tool's cases: a small workload file of the kind `io2`, a samples file in
+//! the hit gate's form and one in the driver's form made from the workload's tape, each as the
+//! file's lines so that a case changes one point of it, and a scratch directory for a case's
+//! files.
+
+use std::ffi::OsString;
+use std::fmt::Display;
+use std::fs;
+use std::io;
+use std::ops::Range;
+use std::path::PathBuf;
+
+use super::command::{Ended, ended};
+use crate::hit_gate;
+use crate::measure::tape;
+use crate::measure::workload::Workload;
+use crate::paths::tests::Scratch;
+
+pub(crate) const SEED: u64 = 1;
+
+/// 400 requests a second for 8 seconds, a quarter of them misses, over 64 keys of the kind's
+/// four classes, with 4 requests in flight in a closed loop.
+pub(crate) const WORKLOAD: &str = r#"{
+ "kind": "io2",
+ "inputs": [],
+ "sizes": {"object_bytes": [8192, 15743, 241011, 8076], "metadata_bytes": [48, 48, 48, 0],
+  "weights": [1, 1, 1, 1], "large_object_bytes": 241011, "volume_gib": 1,
+  "population_objects": 64, "keys": "uniform"},
+ "rates": {"concurrency": 4, "requests_per_second": 400, "miss_share": 0.25, "raw_flush": false},
+ "durations": {"steady_s": 8, "saturation_s": 1, "restart_span_s": 8, "refill_cap_s": 1},
+ "seeds": [1, 2]
+}
+"#;
+
+pub(crate) fn workload() -> Workload {
+    Workload::read(WORKLOAD.as_bytes()).expect("the fixture workload reads")
+}
+
+/// The text of a file whose lines are `lines`.
+pub(crate) fn text(lines: &[String]) -> String {
+    lines.iter().map(|line| format!("{line}\n")).collect()
+}
+
+/// `line` with `change` applied to the whole number behind its first `"key":`.
+pub(crate) fn counted(line: &str, key: &str, change: impl Fn(u64) -> u64) -> String {
+    let key = format!("\"{key}\":");
+    let at = line.find(&key).expect("the line holds the key") + key.len();
+    let end = line[at..].find(|c: char| !c.is_ascii_digit());
+    let end = at + end.expect("a byte ends the number");
+    let number: u64 = line[at..end].parse().expect("a whole number");
+    format!("{}{}{}", &line[..at], change(number), &line[end..])
+}
+
+/// The lines of a driver's file with the hit at `at` as a GET that ended in an error, and the
+/// closing line's `hits` and `compared_bytes` less that hit.
+pub(crate) fn errored(lines: &[String], at: usize) -> Vec<String> {
+    let mut lines = lines.to_vec();
+    let compared: u64 = member(&lines[at], 7).parse().expect("a hit's compared");
+    lines[at] = with(&with(&lines[at], 6, "\"error\""), 7, "null");
+    let last = lines.len() - 1;
+    let closing = counted(&lines[last], "hits", |hits| hits - 1);
+    lines[last] = counted(&closing, "compared_bytes", |bytes| bytes - compared);
+    lines
+}
+
+/// The member `at` of the row `line`.
+pub(crate) fn member(line: &str, at: usize) -> &str {
+    let members = line.trim_matches(['[', ']']).split(',');
+    members.clone().nth(at).expect("the row holds the member")
+}
+
+/// The whole number that is the member `at` of the row `line`.
+pub(crate) fn number(line: &str, at: usize) -> u64 {
+    member(line, at).parse().expect("the member is a number")
+}
+
+/// The ascending latencies, the member `end` less the intended send, of the rows of `lines`
+/// that hold `mark`.
+pub(crate) fn latencies(lines: &[String], end: usize, mark: &str) -> Vec<u64> {
+    let marked = lines.iter().filter(|line| line.contains(mark));
+    let mut sorted: Vec<u64> = marked
+        .map(|line| number(line, end) - number(line, 0))
+        .collect();
+    sorted.sort_unstable();
+    sorted
+}
+
+/// The largest count of the rows `lines` in flight at one instant, each from its member
+/// `start` to its member `end`: a row is in flight from that start to the instant before its
+/// end, and the count is the most rows that hold some row's start.
+pub(crate) fn flying(lines: &[String], start: usize, end: usize) -> usize {
+    let flights: Vec<(u64, u64)> = lines
+        .iter()
+        .map(|line| (number(line, start), number(line, end)))
+        .collect();
+    let held = |at: u64| {
+        let over = flights.iter();
+        over.filter(|(start, end)| (*start..*end).contains(&at))
+            .count()
+    };
+    let most = flights.iter().map(|(start, _)| held(*start)).max();
+    most.expect("a row")
+}
+
+/// The row `line` with `value` as its member `at`.
+pub(crate) fn with(line: &str, at: usize, value: impl Display) -> String {
+    let mut members: Vec<String> = line
+        .trim_matches(['[', ']'])
+        .split(',')
+        .map(str::to_owned)
+        .collect();
+    members[at] = value.to_string();
+    format!("[{}]", members.join(","))
+}
+
+/// The places of the rows of the phase `name` among the lines of a driver's file.
+pub(crate) fn rows(lines: &[String], name: &str) -> Range<usize> {
+    let edge = |edge: &str| {
+        let opening = format!("{{\"phase\":\"{name}\",\"{edge}_us\":");
+        let found = lines.iter().position(|line| line.starts_with(&opening));
+        found.expect("the phase line stands")
+    };
+    edge("begin") + 1..edge("end")
+}
+
+/// A scratch directory that holds [`WORKLOAD`] as `workload.json` beside a case's other files.
+pub(crate) struct Desk(Scratch);
+
+impl Desk {
+    pub(crate) fn new() -> Desk {
+        let desk = Desk(Scratch::new("measure-pair"));
+        desk.put("workload.json", WORKLOAD);
+        desk
+    }
+
+    pub(crate) fn path(&self, name: &str) -> PathBuf {
+        self.0.0.join(name)
+    }
+
+    pub(crate) fn put(&self, name: &str, text: &str) -> PathBuf {
+        let path = self.path(name);
+        fs::write(&path, text).expect("the fixture file is written");
+        path
+    }
+
+    /// The tool's ending on `samples` as its samples file, with `more` as the words behind the
+    /// two files'.
+    pub(crate) fn lines(&self, samples: &[String], more: &[&str]) -> Ended {
+        self.file(&text(samples), more)
+    }
+
+    /// The tool's ending on a samples file of the bytes `samples`, with `more` as the words
+    /// behind the two files'.
+    pub(crate) fn file(&self, samples: &str, more: &[&str]) -> Ended {
+        let samples = self.put("samples.jsonl", samples);
+        let mut args: Vec<OsString> = vec!["lines".into(), "--workload".into()];
+        args.extend([
+            self.path("workload.json").into(),
+            "--samples".into(),
+            samples.into(),
+        ]);
+        args.extend(more.iter().map(OsString::from));
+        ended(&args)
+    }
+
+    /// Holds that the command, given the bytes `samples` it refused with the ending `refused`,
+    /// ends the same way with `--record` and leaves no entry at the record's path, read with
+    /// no link followed: a refused input creates no record.
+    pub(crate) fn unrecorded(&self, samples: &str, refused: &Ended) {
+        let record = self.path("unrecorded.json");
+        let words = ["--record", record.to_str().expect("UTF-8")];
+        assert_eq!(&self.file(samples, &words), refused, "with --record");
+        let entry = fs::symlink_metadata(&record).expect_err("a refused input creates no record");
+        assert_eq!(entry.kind(), io::ErrorKind::NotFound, "{entry}");
+    }
+}
+
+/// The lines of a samples file in the hit gate's form for [`WORKLOAD`] and [`SEED`].
+pub(crate) fn gate() -> Vec<String> {
+    gate_of(&workload(), SEED)
+}
+
+/// The lines of a samples file in the hit gate's form for `workload` and `seed`, as the cell's
+/// loop writes one: the header, with the workload's sizes and weights and its members in the
+/// cell's order, then one GET a request, intended on the fixed-interval schedule of the
+/// workload's rate. One GET in each full thousand of requests ends with another outcome, a
+/// miss, a refusal and an error where the rate is [`WORKLOAD`]'s, none of them of the large
+/// record where the workload draws another as well, and the others are hits.
+///
+/// The loop passes every 3 microseconds from the first intended send, and each first attempt
+/// and each admission of the file is a pass. A GET is first tried at the first pass at or
+/// behind its intended send, up to 2 microseconds behind it, and admitted in request order at
+/// the first pass from then on at which one of the header's two slots is free, the first GET
+/// in the pass that first tries it. Its answer is whole 300 to 6,300 microseconds behind its
+/// admission. The turn of the first pass at or behind that instant decides the GET, and the
+/// GET's slot is free from the next pass on. A turn ends 2 microseconds behind its pass, and
+/// the turn of every fourth pass 3 microseconds behind it, at the reading of the next pass:
+/// one turn gives one end to the GETs it decides, and a GET that waits for a slot freed by
+/// such a turn is admitted at the end of the GET that held it. So at [`WORKLOAD`]'s rate runs
+/// of long GETs fill both slots and the GETs behind them wait for one.
+pub(crate) fn gate_of(workload: &Workload, seed: u64) -> Vec<String> {
+    let rate = workload.requests_per_second();
+    let requests = rate * workload.steady_s();
+    let sizes = workload.object_bytes().iter();
+    let records: Vec<String> = sizes
+        .zip(workload.metadata_bytes())
+        .map(|(body, metadata)| format!("[{body},{metadata}]"))
+        .collect();
+    let weights: Vec<String> = workload.weights().iter().map(u64::to_string).collect();
+    let (records, weights) = (records.join(","), weights.join(","));
+    let mut lines = vec![format!(
+        "{{\"previous\":\"none\",\"rate\":{rate},\"records\":[{records}],\
+         \"requests\":{requests},\"seed\":{seed},\"slots\":2,\"source\":0,\
+         \"started_unix_ms\":1700000000000,\"weights\":[{weights}],\"workload\":\"request-weighted\"}}"
+    )];
+    let first = 5_000_000u64;
+    let pass = |at: u64| first + (at - first).next_multiple_of(3);
+    let mut free = [first; 2];
+    let large = workload.large_object_bytes();
+    let large = workload
+        .object_bytes()
+        .iter()
+        .position(|size| *size == large);
+    let several = workload.weights().iter().filter(|weight| **weight > 0);
+    let several = several.count() > 1;
+    let (mut owed, mut placed) = (0u64, 0usize);
+    for i in 0..requests {
+        let intended = first + i * 1_000_000 / rate;
+        let attempted = pass(intended);
+        let slot = usize::from(free[1] < free[0]);
+        let admitted = attempted.max(free[slot]);
+        let decided = pass(admitted + 300 + (i * 7919 % 4001) * 3 / 2);
+        let end = decided
+            + if ((decided - first) / 3).is_multiple_of(4) {
+                3
+            } else {
+                2
+            };
+        free[slot] = decided + 3;
+        let record = hit_gate::draw(seed, i, workload.weights()).expect("the weights sum above 0");
+        if i % 1000 == 7 && i / 1000 < requests / 1000 {
+            owed += 1;
+        }
+        let stratum = if owed > 0 && !(several && Some(record) == large) {
+            owed -= 1;
+            placed += 1;
+            ["miss", "refused", "error"][(placed - 1) % 3]
+        } else {
+            "hit"
+        };
+        lines.push(format!(
+            "[{intended},{attempted},{admitted},{end},{record},\"{stratum}\",0]"
+        ));
+    }
+    lines
+}
+
+/// The lines of a driver's samples file for [`WORKLOAD`] and [`SEED`]: [`driver_of`] that seed.
+pub(crate) fn driver() -> Vec<String> {
+    driver_of(SEED)
+}
+
+/// The lines of a driver's samples file for [`WORKLOAD`] and `seed`, made from the workload's
+/// tape: each load fill acknowledged, four in flight; each steady GET of a key of the population
+/// a hit and every other one a miss with its acknowledged fill behind it, no two steady GETs of
+/// one latency; and 392 saturation hits, four in flight, that end inside a phase of exactly
+/// `saturation_s`.
+pub(crate) fn driver_of(seed: u64) -> Vec<String> {
+    driver_for(&workload(), seed)
+}
+
+/// The lines of [`driver_of`] for `workload`, a workload file of [`WORKLOAD`]'s rates, spans
+/// and population, and `seed`.
+pub(crate) fn driver_for(workload: &Workload, seed: u64) -> Vec<String> {
+    let mut tape_text = Vec::new();
+    tape::write(workload, seed, &mut tape_text).expect("the tape is written");
+    let tape_text = String::from_utf8(tape_text).expect("the tape is UTF-8");
+    let mut sections: Vec<Vec<(u64, u64, usize)>> = Vec::new();
+    for line in tape_text.lines().skip(1) {
+        if line.starts_with('{') {
+            sections.push(Vec::new());
+            continue;
+        }
+        let number = |at: usize| member(line, at).parse::<u64>().unwrap_or(0);
+        let step = (number(0), number(2), number(3) as usize);
+        sections.last_mut().expect("a section opens").push(step);
+    }
+    let (body, metadata) = (workload.object_bytes(), workload.metadata_bytes());
+    let row = |times: [u64; 4], op: &str, key: u64, class: usize, outcome: &str| {
+        let [intended, attempted, start, end] = times;
+        let compared = match outcome {
+            "hit" => (body[class] + metadata[class]).to_string(),
+            _ => "null".to_owned(),
+        };
+        let bytes = body[class];
+        format!(
+            "[{intended},{start},{end},\"{op}\",{key},{bytes},\"{outcome}\",{compared},{attempted},0]"
+        )
+    };
+    let phase =
+        |name: &str, edge: &str, at: u64| format!("{{\"phase\":\"{name}\",\"{edge}_us\":{at}}}");
+    let digest = workload.sha256();
+    let mut lines = vec![format!(
+        "{{\"form\":2,\"kind\":\"io2\",\"seed\":{seed},\"workload_sha256\":\"{digest}\",\
+         \"run\":\"fixture\",\"members\":{{}},\"zero_unix_us\":1700000000000000}}"
+    )];
+    let (mut hits, mut compared, mut fills, mut read_back) = (0u64, 0u64, 0u64, 0u64);
+
+    lines.push(phase("load", "begin", 0));
+    for (i, (_, key, class)) in (0u64..).zip(&sections[0]) {
+        let start = i * 10;
+        lines.push(row(
+            [start, start, start, start + 40],
+            "fill",
+            *key,
+            *class,
+            "acked",
+        ));
+        fills += 1;
+    }
+    lines.push(phase("load", "end", 1_000));
+
+    let begin = 10_000;
+    lines.push(phase("steady", "begin", begin));
+    let planned = (workload.requests_per_second() * workload.steady_s()) as usize;
+    for (i, (offset, key, class)) in (0u64..).zip(&sections[1][..planned]) {
+        let intended = begin + offset;
+        let (attempted, start) = (intended + i % 3, intended + i % 3 + i % 2);
+        let end = start + 200 + 4 * (i * 7919 % 4001);
+        if *key < workload.population_objects() {
+            lines.push(row(
+                [intended, attempted, start, end],
+                "get",
+                *key,
+                *class,
+                "hit",
+            ));
+            hits += 1;
+            compared += body[*class] + metadata[*class];
+            continue;
+        }
+        lines.push(row(
+            [intended, attempted, start, end],
+            "get",
+            *key,
+            *class,
+            "miss",
+        ));
+        let acked = end + 400 + i * 104_729 % 2003;
+        lines.push(row(
+            [intended, end, end, acked],
+            "fill",
+            *key,
+            *class,
+            "acked",
+        ));
+        fills += 1;
+        read_back += 1;
+    }
+    let begin = begin + workload.steady_s() * 1_000_000 + 50_000;
+    lines.push(phase("steady", "end", begin));
+
+    lines.push(phase("saturation", "begin", begin));
+    for (j, (_, key, class)) in (0u64..392).zip(sections[2].iter().cycle()) {
+        let start = begin + j * 2_500;
+        lines.push(row(
+            [start, start, start, start + 8_000],
+            "get",
+            *key,
+            *class,
+            "hit",
+        ));
+        hits += 1;
+        compared += body[*class] + metadata[*class];
+    }
+    let end = begin + workload.saturation_s() * 1_000_000;
+    lines.push(phase("saturation", "end", end));
+    lines.push(format!(
+        "{{\"closed\":{{\"hits\":{hits},\"compared_bytes\":{compared},\"fills\":{fills},\
+         \"read_back\":{read_back}}}}}"
+    ));
+    lines
+}

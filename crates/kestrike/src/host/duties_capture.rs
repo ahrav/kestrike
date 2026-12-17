@@ -620,7 +620,8 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
             UnitRefused::Unreserved
             | UnitRefused::Range
             | UnitRefused::Encoding
-            | UnitRefused::Tenure => None,
+            | UnitRefused::Tenure
+            | UnitRefused::Layout => None,
         };
         let units = staged.units().len() as u32;
         // A halted pass ends at a unit with no command outstanding, so the volume keeps the custody of one it issued.
@@ -740,6 +741,7 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
             cut,
             epoch,
             staged,
+            loss: owner.loss_word(),
         };
         match self.lane.submit(Job::Publish(Box::new(publish))) {
             Ok(()) => {

@@ -9,6 +9,10 @@ use super::checker::check;
 use super::custody::{Checkpoint, Custodian};
 use super::custody_tests::remote_put_sources::{Fault, Order, sources};
 use super::custody_tests::{BUFFER, nic_return, released_checkpoint};
+use super::drop_tests::{
+    Current, LANDABLE, UNLANDABLE, evicted_beside_a_fill_around_an_expiry_end,
+    retried_where_the_key_search_decides,
+};
 use super::golden::{
     A, ACK, B, BODY, C, FAILED, HIT, J, K, MISSING, Position, bytes, completion_as_durability,
     goldens, held_read_across_invalidation, matching_retry, put_then_get, put_then_lookup,
@@ -1219,6 +1223,53 @@ fn tenure_cut_goldens_every_cut() {
             collapsed(false)
         );
     }
+}
+
+/// A hit of a dropped cut's member behind a retry gets the whole check's
+/// verdict at every cut, including tenure cuts.
+#[test]
+fn a_hit_behind_a_retry_of_a_dropped_member_agrees_at_every_cut() {
+    let revived = "a recovery-safe exclusion was revived after restart";
+    let mut histories: Vec<History> = (UNLANDABLE.into_iter().chain([LANDABLE]))
+        .map(|shape| retried_where_the_key_search_decides(shape).0)
+        .collect();
+    histories.extend(
+        [
+            Current::UntilBehindTheExpiryEnd,
+            Current::UntilBehindTheEviction,
+            Current::UntilAnInvalidationBehindTheEviction,
+            Current::Unpublished,
+            Current::UntilAheadOfTheExpiryEnd,
+            Current::Never,
+        ]
+        .map(|current| evicted_beside_a_fill_around_an_expiry_end(current).0),
+    );
+    let mut failed = 0;
+    for history in &histories {
+        let whole = agrees_at_every_cut(history);
+        let cut = agrees_fed(history, |rows, cuts| fed_with_tenure_cuts(rows, cuts, true));
+        assert_eq!(cut, whole);
+        match whole {
+            Verdict::Violation(violation) => {
+                assert_eq!(
+                    (violation.obligation, violation.rule),
+                    (Obligation::Restart, revived)
+                );
+                failed += 1;
+            }
+            Verdict::Pass(_) => {}
+            Verdict::Inconclusive(reason) => panic!("{reason:?}"),
+        }
+        let rows = streamed(history);
+        let every: Vec<u32> = (1..=rows.iter().map(end).max().unwrap() + 1).collect();
+        let first = (rows.iter())
+            .find(|row| row.kind == super::action::ActionKind::Publish)
+            .expect("the first publication");
+        assert!(first.pending_effect() && first.label == Some(A));
+        let (collapsed, _) = fed(&rows, &every, LIMITS, |_| 0).collapsed();
+        assert!(collapsed > 0, "the first publication collapses");
+    }
+    assert_eq!((histories.len(), failed), (13, 10));
 }
 
 /// A row placed below a declared tenure cut is malformed.

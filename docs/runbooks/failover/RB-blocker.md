@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 62 |
+| Revision | 66 |
 | Status | DRAFT |
 | Outcome | The operator knows which check holds the shard, the hold ends by the event the code names for it, or the procedure ends at an act marked `TBD - BLOCKS EXECUTION` or at an escalation, with the volume retained. For a host that serves below the record's tenure, the stale process stops serving or the procedure ends at its blocked stop; for a host that suspects itself, the reach of the suspicion is read and the network repair is escalated. For a tenure withdrawn on an unverified registrant, the poll's judgment is watched to one of its three ends, or the wait is escalated at its timeout. For a tenure withdrawn with no flip request and no hold, the operator knows how the tenure ended: a retirement request, a later tenure, the next incarnation's restart, or a stop, which only a planned transfer brings: its commit, or a stop request that finds it outstanding. For a lost owner whose standby cannot gather a quorum, the operator knows the premise the loop read, and the return of the standby's probers is escalated. For a held owner whose volume's stored format this build refuses, the refusal and its reach are read; a volume another build formatted (`foreign-format`) on a shard of shared reach whose root version step M1 read, other than `0x8005`, is retired to the spare through [RB-retirement](RB-retirement.md) exit B under step M1's rollback check; a `foreign-format` entry whose root version reads `0x8005`, this build's sealed encoding, or cannot be read is held and escalated, and every other refusal is escalated, with the volume retained and unchanged. For a held single-reach open that ends `other-device`, `blank-device` or `format-mismatch`, the operator retains both root slots (on an atomic area the whole root area, the device's first 32,768 bytes) and the shard record and escalates to `{escalation_owner}` with the owner entry and the shard record item, and for `format-mismatch` also with the device's persistence unit where read and the last serving build's `build.digest`. Reading the record's label and a root's format ID waits for their commands (`TBD - BLOCKS EXECUTION`), as [the single-reach section](#a-single-reach-device-that-is-not-the-recorded-one) states. |
 | Applies to / excludes | A restart or takeover that refused and holds or parks, a tenure withdrawn on an unverified registrant, a lost owner whose standby cannot gather a quorum, a tenure withdrawn with no flip request and no hold under a foreign registrant label or under an attachment listing that reads `foreign` or `duplicate`, a shard the reconciler reads blocked, a stopped takeover, a held owner on a live host, a held owner whose volume's stored format this build refuses, an owner that stalls while its health bit reads true, a host that serves below the record's tenure and a host that suspects itself. Excludes a device hold or an impaired volume ([RB-hold-device](RB-hold-device.md)), a retirement request ([RB-retirement](RB-retirement.md)) and a write of unknown outcome ([RB-unknown-write](RB-unknown-write.md)). It also applies to a held single-reach open whose owner entry reads `entries.metadata` `other-device` or `blank-device` ([the single-reach section](#a-single-reach-device-that-is-not-the-recorded-one)). No alarm row reads the label; at `E > 0` a held owner entry at the record's tenure on a fresh owner report classes its shard blocked, so `shard-blocked` can ticket it through step 1. |
@@ -126,7 +126,8 @@ A takeover refusal never reads `next = hold`: after its compare-and-swap it reru
   the report with no entry for the shard and escalate to `{escalation_owner}` with it and the shard record.
 - **Retry or reconcile:** none.
 - **Rollback or roll-forward:** none.
-- **Evidence:** the entry's fields and sequence.
+- **Evidence:** the entry's fields and the writer host, writer boot and sequence of the report that carries the entry,
+  with that report kept whole.
 
 ### Step 3: Open the section of the check
 
@@ -1015,7 +1016,10 @@ The code tells a volume of another format from a damaged one by the root pair:
   table answers from its admission and its record alone. The first loss read there stops a running attach,
   clears a stored answer and withdraws the readiness. A read that holds the volume shared, the owner's loss
   query among them, asks the table the same way
-  and applies the withdrawal alone, which leaves a closed readiness closed. Once the volume consumed a loss, the
+  and applies the withdrawal alone, which leaves a closed readiness closed. The owner's reply sites, behind each
+  admission and ahead of each send, and a capture's unit, encode and discard staging make such reads, and the
+  store lane reads the driver's shared loss word immediately ahead of a queued Publish's write, which a loss it
+  reads refuses with no store request. Once the volume consumed a loss, the
   verdict, the fallback's loss check and a shared query answer from it and ask the table nothing, and the start
   of each later tick still asks the table. A tick, a close or a housekeeping call that unwinds, in a driver
   call or in its loss query, leaves the volume lost and its readiness withdrawn, and so does a shared query
@@ -1168,10 +1172,8 @@ While the remedy is open, the operator does not:
   the builds that attached a device of the zone ahead of its comparison and ends the rollback there, and step 2
   reads it again ahead of each send. Those reads cover nothing behind the gate's decision: an accepted rollback
   admits and delivers restarts on later ticks with no read of that list, and the controller's hold on attaches by
-  builds that declare writes of `0x8005`, taken before step 2's last read of the list and standing until the wave
-  reads `Done` with no host of its color left for the controller to move outside the gate, or is stopped with no
-  restart toward the artifact left unreleased, and in both cases each abandoned restart toward the artifact holds
-  a proof of [RB-emergency-stop](RB-emergency-stop.md) step 4, is `TBD - BLOCKS EXECUTION`. Do not roll
+  builds that declare writes of `0x8005`, taken before step 2's last read of the list and standing until the end
+  that step 2's action states for it, is `TBD - BLOCKS EXECUTION`. Do not roll
   the zone back to a build whose declared read range leaves `0x8005` out while the zone retains a device that a
   build declaring writes of `0x8005` attached, and escalate to
   `{escalation_owner}`. A build that meets volumes a newer

@@ -116,7 +116,7 @@ impl Scene {
     fn new(name: &str) -> Self {
         let live = Live::enter();
         let dir = crate::scratch::own_dir(
-            &fs::canonicalize(std::env::temp_dir()).unwrap(),
+            &crate::bind::fixture::temp_base(),
             &format!("state-path-{name}"),
             0o700,
         );
@@ -213,7 +213,7 @@ fn refused(at_act: Entry) -> Observed {
 }
 
 /// `sigchld` returns the previous `SIGCHLD` action. `Some(action)` also installs `action`.
-fn sigchld(action: Option<&libc::sigaction>) -> io::Result<libc::sigaction> {
+pub(super) fn sigchld(action: Option<&libc::sigaction>) -> io::Result<libc::sigaction> {
     let new = action.map_or(std::ptr::null(), std::ptr::from_ref);
     // SAFETY: all-zero bytes are a valid `sigaction`. `new` is null or points to an action that outlives the
     // call, and the call stores the previous action in `found`.
@@ -227,7 +227,7 @@ fn sigchld(action: Option<&libc::sigaction>) -> io::Result<libc::sigaction> {
 }
 
 /// Returns an action with `handler`, an empty mask and no flags.
-fn disposition(handler: libc::sighandler_t) -> libc::sigaction {
+pub(super) fn disposition(handler: libc::sighandler_t) -> libc::sigaction {
     // SAFETY: all-zero bytes are a valid `sigaction`.
     let mut action: libc::sigaction = unsafe { std::mem::zeroed() };
     action.sa_sigaction = handler;
@@ -236,7 +236,7 @@ fn disposition(handler: libc::sighandler_t) -> libc::sigaction {
 
 /// Returns `true` for an action that is neither `SIG_IGN` nor set with `SA_NOCLDWAIT`. Under such an
 /// action the kernel keeps an ended child, with its process ID, until a wait reaps it.
-fn keeps_ended_children(action: &libc::sigaction) -> bool {
+pub(super) fn keeps_ended_children(action: &libc::sigaction) -> bool {
     action.sa_sigaction != libc::SIG_IGN && action.sa_flags & libc::SA_NOCLDWAIT == 0
 }
 
