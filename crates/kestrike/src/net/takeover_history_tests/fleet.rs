@@ -3702,7 +3702,11 @@ struct Short {
 /// # Panics
 ///
 /// When the fallback unwinds, when the release issues a medium command, which no ownership step would sample,
-/// and when the fallback under a planted clear came to another result than its hold.
+/// and when the fallback under a planted clear came to another result than its hold. When the settlement ends
+/// with another exit than the bring-up's, which is `Rerun(Unwound)` behind an unwind of the verdict or of the
+/// release, and when the release leaves its custody short of the driver: `settle` contains both, and the fleet
+/// fails them here, outside that boundary, as it fails an incarnation whose sequence unwound, so no run credits
+/// a release that did not reach the driver and no supervisor reads another exit than the settled one.
 fn settle_short<S, L>(
     serving: Serving<'_>,
     short: Short,
@@ -3747,7 +3751,7 @@ where
         tries: tries.get(),
         sink: &mut sink,
     };
-    let unbrought = ended_short(owner, exit, handover, now.get());
+    let unbrought = ended_short(owner, exit.clone(), handover, now.get());
     let holds = unbrought.verdict() == Some(Decision::Hold(Held::Cause));
     let cleared = match (&unbrought.custody, planted) {
         (Custody::Owner(owner), Some(shard)) if holds => {
@@ -3775,6 +3779,14 @@ where
         Fell::Back(fallback) => fallback,
         Fell::Unwound => panic!("the cold fallback unwound"),
     };
+    assert_eq!(
+        settled.exit, exit,
+        "the settlement of a bring-up short of `Live` ended with another exit than the bring-up's"
+    );
+    assert!(
+        matches!(settled.held, crate::host::incarnation::Held::Driver { .. }),
+        "the settlement of a bring-up short of `Live` left its custody short of the driver"
+    );
     match cleared {
         Some(cleared) => {
             assert_eq!(fallback, Fallback::Held(Held::Cause));
