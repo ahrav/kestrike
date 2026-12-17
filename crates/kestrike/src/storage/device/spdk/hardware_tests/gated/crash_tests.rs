@@ -2950,6 +2950,81 @@ fn a_reuse_exits_1_with_no_row_behind_a_refill_not_acknowledged_under_the_open_s
     );
 }
 
+/// A connection that hands each call on and changes the answer to a read: the session of the reply where
+/// `strayed`, and else the owner's own judgment of a hit, which then reads as judged in error over the same
+/// bytes.
+struct Misread<C> {
+    call: C,
+    strayed: bool,
+}
+
+impl<C: Call> Call for Misread<C> {
+    fn call(&mut self, request: Request) -> Result<Reply, String> {
+        let mut reply = self.call.call(request)?;
+        if request.op != Op::Get {
+            return Ok(reply);
+        }
+        if self.strayed {
+            reply.session ^= 1;
+        } else if let Replied::Hit { judged_error, .. } = &mut reply.replied {
+            *judged_error = true;
+        }
+        Ok(reply)
+    }
+}
+
+#[test]
+fn a_reuse_takes_no_read_under_another_session_and_counts_no_hit_the_owner_judged_in_error_as_exact()
+ {
+    let cycle = Cycle::new();
+    let (exercise, base, dir) = (&cycle.exercise, cycle.base(), cycle.dir());
+    let rows = || {
+        let held = Book::open(dir, &exercise.header()).unwrap();
+        held.expect("the cycle's ledger").0.lines.len()
+    };
+    let (first, strayed, judged) = behind_a_kill(&cycle, || {
+        let misread = |strayed: bool| {
+            move |exercise: &Exercise, acts: &Acts, opening: &Opening| {
+                let call = commands::remote(exercise, acts, opening)?;
+                Ok(Misread { call, strayed })
+            }
+        };
+        let tally = || -> Reused { recorded(dir, "reuse", 2, base).unwrap().unwrap() };
+        let before = rows();
+        let first = {
+            let held = Book::open(dir, &exercise.header()).unwrap();
+            let keys = filled(&held.expect("the cycle's ledger").0);
+            keys.first().map(|(key, _)| *key)
+        };
+        let strayed = reusing(exercise, own_euid(), misread(true), &mut clock_us);
+        let strayed = (strayed, rows() - before, tally());
+        let judged = reusing(exercise, own_euid(), misread(false), &mut clock_us);
+        let judged = (judged, rows() - before, tally());
+        (first, strayed, judged)
+    });
+    let first = first.expect("a key whose last ledger row is a fill");
+    let (exit, appended, tally) = strayed;
+    assert_eq!(
+        (exit, appended, tally.read, tally.exact, tally.other.len()),
+        (1, 0, 1, 0, 0),
+        "a read answered under another session than the open record's is no hit: the reuse ends there \
+         with exit 1, refills nothing and counts no exact hit"
+    );
+    let (exit, appended, tally) = judged;
+    assert_eq!(
+        (
+            exit,
+            appended,
+            tally.read,
+            tally.exact,
+            tally.other.as_slice()
+        ),
+        (0, 0, 1, 0, [first].as_slice()),
+        "a hit that the owner judged in error is no hit with exact bytes, whatever its bytes read: the \
+         reuse names its key among the hits with other bytes and refills nothing"
+    );
+}
+
 #[test]
 fn an_answer_with_no_reuse_or_of_another_start_or_count_or_with_more_covered_than_ranges_is_refused()
  {
