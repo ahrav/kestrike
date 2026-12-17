@@ -144,7 +144,7 @@ grep -q '^test result: ok. 1 passed; 0 failed' "$probe_log" || refused "the prob
 digest=$(sha256sum < "$staged" | cut -d' ' -f1)
 test "$digest" = "$(sha256sum < "$measured" | cut -d' ' -f1)" ||
   refused "the copy holds other bytes than the executable"
-ln -T -- "$staged" "$copy" || refused "$copy stands"
+ln -T -- "$staged" "$copy" || refused "$copy cannot be published: the name stands, or $into takes no hard link"
 test ! -L "$copy" && test "$copy" -ef "$staged" || refused "$copy is not the staged file"
 rm -f -- "$staged"
 trap - EXIT
@@ -189,7 +189,7 @@ echo "measure-io2-$start-$head sha256 $digest codegen-units=1 $(rustc --version)
   where the build fails or does not show one compiler line that sets one codegen unit once, where the build
   names no one executable, where no file can be staged in `into`, where the staged file holds no measure
   case of the kind, where the probe fails, where the copy holds other bytes than the executable, and where
-  the copy's name stands when the block publishes. Where the copy's name stands, nothing there is written:
+  the copy's name stands when the block publishes or `into` takes no hard link. Where the copy's name stands, nothing there is written:
   the entry keeps its bytes and its mode, and so does a link's target. The block names its build variables
   one by one, and no finite list holds every variable that can change a build: the command line's `env -i`
   is what keeps the others out. A block that ends leaves no staged file in `into`. It leaves the start tree
