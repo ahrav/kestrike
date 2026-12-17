@@ -27,7 +27,7 @@ use super::admission::admitted;
 use super::measure::{
     AdmittedDir, GUARDED_ELSEWHERE, load, reread, reserved, reserved_input, stepped,
 };
-use super::relay::{CAPTURED, SUFFIX, clipped};
+use super::relay::{CAPTURED, SUFFIX, clipped, renamed};
 use super::tenure::identity;
 use crate::storage::warm_cycle;
 
@@ -86,7 +86,8 @@ and no other, so with no KESTRIKE_CELL_TARGETS, and with
                              most 268435456 bytes, outside the names the cell keeps in the state directory
                              and outside the name of the measure case's capture samples there, which no
                              shared input stands at either; it is read under the command's limit, and
-                             measure-judge fio takes the output of fio 3.32 alone
+                             measure-judge fio takes the output of fio 3.32 alone, which it reads behind
+                             the run: a fio of another release fills the span and yields no line
 The shared input check runs whole, so a shape or a CPU set it refuses for the cache is refused here as well.
 KESTRIKE_CELL_LIMIT_S is refused below the seconds of the raw run's five timed jobs, three of
 durations.steady_s and two of durations.saturation_s; the job that fills the span ahead of them takes its own
@@ -372,7 +373,7 @@ pub(super) fn under_targets(
         rest.ok_or_else(|| format!("measure-judge printed no line of {counterpart}"))
     };
     let mut rates = json!({"bodies": sums.bodies, "blocks": sums.blocks});
-    let mut printed = Vec::new();
+    let mut lines = Vec::new();
     for (measure, counterpart) in RAW {
         let rest = members(counterpart)?;
         let stated = match RATES.contains(&counterpart) {
@@ -389,18 +390,12 @@ pub(super) fn under_targets(
                 format!("\"value\": {value}, \"low\": {low}, \"high\": {high}}}")
             }
         };
-        printed.push((measure, stated));
+        let plain = format!("MEASURE {{\"target\": \"{kind}.{measure}\", {stated}");
+        lines.push(membered(&plain, install_run));
     }
-    let line = |(measure, stated): &(&str, String), suffix: &str| {
-        let renamed = format!("MEASURE {{\"target\": \"{kind}.{measure}{suffix}\", {stated}");
-        membered(&renamed, install_run)
-    };
-    let captured = printed
-        .iter()
-        .filter(|(measure, _)| CAPTURED.contains(measure));
-    let lines = (printed.iter().map(|row| line(row, "")))
-        .chain(captured.map(|row| line(row, SUFFIX)))
-        .collect();
+    // The capture arm's rows are the twins of finished plain lines, made by the renamer the measure case's relay makes its capture lines with.
+    let twins = renamed(&lines, kind, (&CAPTURED[..], SUFFIX));
+    lines.extend(twins);
     Ok((lines, rates))
 }
 
@@ -747,7 +742,7 @@ fn member<'m>(members: &'m [(String, json::Value)], key: &str) -> Option<&'m jso
     (members.iter().find(|(name, _)| name == key)).map(|(_, value)| value)
 }
 
-/// Holds a receipt of `fio-run` to the run: its `workload_sha256` is the digest of the sealed copy of the workload file's bytes, which `fio-run` was handed, its `job_sha256` is the digest of the job text as it stands saved under the run's name, its `output_sha256` is the digest of fio's output as this case read and sealed it, and its `device` is a block device of the number `rdev`, the probed volume's node, so a run that wrote another target prints no line. The saved job text is held to the text the receipt hashes; that shows the file as it stands behind the run, and does not show which bytes fio opened at its name. The judge binds the receipt to the workload and the output it is handed, the same sealed copies; this holds the two to the bytes whose digests `RECORD` states, ahead of the judge's run. The receipt is read by the cell's own reader of JSON, which refuses a key that repeats in an object: a receipt that states a member twice is read as no receipt, where a reader that keeps the last member would hold it to that one.
+/// Holds a receipt of `fio-run` to the run: its `workload_sha256` is the digest of the sealed copy of the workload file's bytes, which `fio-run` was handed, its `job_sha256` is the digest of the job text as it stands saved under the run's name, its `output_sha256` is the digest of fio's output as this case read and sealed it, and its `device` is a block device of the number `rdev`, the probed volume's node, so a run that wrote another target prints no line. The saved job text is held to the text the receipt hashes; that shows the file as it stands behind the run, and does not show which bytes fio opened at its name. The receipt's other members are the tool's own and are not compared here: its argument vector, and the path, the word and the length of its device. The judge binds the receipt to the workload and the output it is handed, the same sealed copies; this holds the two to the bytes whose digests `RECORD` states, ahead of the judge's run. The receipt is read by the cell's own reader of JSON, which refuses a key that repeats in an object: a receipt that states a member twice is read as no receipt, where a reader that keeps the last member would hold it to that one.
 fn receipt_bound(
     receipt: &[u8],
     (workload, job, output): (&str, &str, &str),
