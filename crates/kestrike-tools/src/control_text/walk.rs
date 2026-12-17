@@ -11,6 +11,7 @@ use crate::ownership::{self, PathError};
 use crate::paths::pure;
 use crate::text::Text;
 
+use super::cfg::word_of;
 use super::declarations::{Declaration, Scan, declarations};
 #[cfg(doc)]
 use super::generated::spliced;
@@ -39,9 +40,12 @@ pub(super) enum Walk {
     /// carriage return alone ends a line and a leading U+FEFF stays as text. A sibling file
     /// that a root includes is spliced without one leading U+FEFF and with a lone carriage
     /// return as written.
+    /// A module's default file and directory take the id's segment as written, `r#` included.
     Roots,
     /// A listing walk follows every declaration of a name. It reads a file strictly: it drops
     /// one leading U+FEFF and refuses a carriage return with no line feed behind it.
+    /// A strict walk strips the `r#` prefix from the module identifier when naming its default
+    /// file and directory.
     Listing,
     /// A placed walk follows a module declared at its scope's outer depth alone and reads a
     /// file strictly. For a test listed in one target, the walk skips modules and scope texts
@@ -469,21 +473,23 @@ fn walked(
             found.push(body);
             continue;
         };
+        // Rust names a module's default file and directory by its identifier without `r#`.
+        let place = if walk.strict() { word_of(name) } else { name };
         // Reading each queued file on pop puts its descendants ahead of the next sibling's fault.
         for decl in declared.children(&body, name, walk).iter().rev() {
             let child = match decl {
                 Child::Unknown => Input::Unknown,
                 Child::Inline(text, path) => {
                     let dir = path.as_deref().map_or_else(
-                        || child_path(&directory, name),
+                        || child_path(&directory, place),
                         |p| child_path(&attr_dir, p),
                     );
                     Input::Body(text.clone(), dir, source.clone())
                 }
                 Child::File(Some(p)) => Input::Override(child_path(&attr_dir, p)),
                 Child::File(None) => Input::Conventional {
-                    flat: child_path(&directory, &format!("{name}.rs")),
-                    directory: child_path(&directory, name),
+                    flat: child_path(&directory, &format!("{place}.rs")),
+                    directory: child_path(&directory, place),
                 },
             };
             pending.push((child, rest));

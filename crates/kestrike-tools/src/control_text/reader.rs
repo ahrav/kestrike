@@ -87,6 +87,8 @@ fn leaf(test: &str) -> Option<&str> {
 ///   more than a lone `_`.
 /// - The lookup reads module and function declarations at their module's outer depth,
 ///   outside each function body and macro definition.
+/// - The lookup strips the `r#` prefix from a segment when naming a module's default file
+///   and directory.
 /// - The lookup selects the function whose whole name, normalized to NFC, equals the id's
 ///   last segment. The segment carries `r#` exactly where the source writes `r#` ahead of a
 ///   keyword, as libtest lists the name.

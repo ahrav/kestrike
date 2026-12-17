@@ -425,6 +425,56 @@ fn a_strict_walk_opens_no_file_for_a_cooked_path_literal_with_an_escape() {
     assert_eq!(read.unwrap(), [spelled]);
 }
 
+/// Rust strips `r#` when it resolves a module's file: it loads `mod r#type;` from `type.rs`
+/// or `type/mod.rs`. A strict walk reads those files for an id whose segment keeps the `r#`.
+/// The walk over a package's roots reads `r#type.rs`.
+#[test]
+fn a_strict_walk_reads_a_raw_named_module_from_the_file_of_its_bare_name() {
+    let bare = "#[test]\nfn t() {\n    bare()\n}\n";
+    let spelled = "#[test]\nfn t() {\n    spelled()\n}\n";
+    let nested = "mod inner;\n#[test]\nfn t() {\n    nested()\n}\n";
+    let below = "#[test]\nfn t() {\n    below()\n}\n";
+    let root = "mod r#type;\nmod r#match;\n";
+    let mut files = Vec::new();
+    for (directory, name) in [("tests", "probe.rs"), ("src", "lib.rs")] {
+        for (file, text) in [
+            (name, root),
+            ("type.rs", bare),
+            ("r#type.rs", spelled),
+            ("match/mod.rs", nested),
+            ("match/inner.rs", below),
+        ] {
+            files.push((format!("crates/k/{directory}/{file}"), text));
+        }
+    }
+    let files: Vec<(&str, &str)> = files.iter().map(|(file, text)| (&**file, *text)).collect();
+    let top = planted("walk-raw-module", &files);
+    let k = OsStr::new("k");
+    let mut reader = Reader::new(&top.0);
+    for start in [Start::Target("probe"), Start::Library] {
+        for (id, body) in [
+            ("r#type::t", "bare()"),
+            ("r#match::t", "nested()"),
+            ("r#match::inner::t", "below()"),
+        ] {
+            let declared = reader.declares_test_from(id, k, start).unwrap();
+            assert!(declared, "{start:?} {id}");
+            let text = reader.control_text_from(id, k, start).unwrap();
+            assert!(text.contains(body), "{start:?} {id}: {text}");
+        }
+    }
+    let text = reader.control_text("r#type::t", k).unwrap();
+    assert!(text.contains("spelled()"), "{text}");
+    let tests = top.0.join("crates/k/tests");
+    let first = || Input::Body(root.to_owned(), tests.clone(), tests.join("probe.rs"));
+    let listed = listing_walk(first(), &["r#type"], &mut Declared::default());
+    assert_eq!(listed.unwrap(), [bare]);
+    let listed = listing_walk(first(), &["r#match", "inner"], &mut Declared::default());
+    assert_eq!(listed.unwrap(), [below]);
+    let read = walk(first(), &["r#type"], &mut Declared::default());
+    assert_eq!(read.unwrap(), [spelled]);
+}
+
 /// `cfg(any())` and `cfg(false)` evaluate to false in every build. The placed walk skips a module
 /// under either, as an outer attribute or as an inner attribute at the head of its text. The
 /// same words in a comment or a literal, and a `cfg` that some build satisfies, keep the module.
