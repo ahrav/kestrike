@@ -768,6 +768,16 @@ const NAMED_BASE: &[Edit] = &[
     Set(E, "rows/1/status", CREDITED),
 ];
 const NAMED_EDIT: &[Edit] = &[Append(NAMED_FROZEN, "changed\n")];
+/// The judge of that row with the project file beside the fixture's other verification ledger
+/// named in the place of [`NAMED`]: a file of the tree whose list freezes nothing under the
+/// directory that [`NAMED`] freezes. And the one refusal of a row that reads `credited` at the
+/// base and at the head under another judge.
+const J_NAMED_ELSE: &str = r#""scripts/tool.sh verify-receipts row --ledger verification/e/ledger.json --project verification/b/project.yaml --row e-unit-one-holds --job workspace --record unit-one""#;
+const JUDGE_KEPT: &[(&str, &str, &str)] = &[(
+    "ledger-change",
+    ROW,
+    "its judge differs from the base's, where the row reads credited, and the head's row does not read open$",
+)];
 /// The fixture's second row as a sampled row that assumes the catalog's record `ledger-one`
 /// beside an assumption that names no record; a change of that record; that record taken out
 /// of the catalog and out of the list of records with no control, as the admission holds a
@@ -1434,6 +1444,14 @@ const CASES: &[Case] = &[
     Case { name: "a file frozen by a named project file differs and its row reads open",
         falsifier: "PT4: a freeze by a named project file that resets its row is refused",
         base: &[NAMED_BASE], head: &[NAMED_EDIT, ROW_OPEN], ..BASE_E },
+    Case { name: "a credited row's judge drops the project file it names beside a change of a file that only that project file freezes",
+        falsifier: "PT4: a credited row's judge drops the project file it names, whose frozen paths the comparison reads from the head's rows, and a file under them changes while the status stands",
+        base: &[NAMED_BASE], head: &[NAMED_EDIT, &[Set(E, JUDGE, J_OWN)]],
+        refused: JUDGE_KEPT, ..BASE_E },
+    Case { name: "a credited row's judge names another project file beside a change of a file that only the base's named project file freezes",
+        falsifier: "PT4: a credited row's judge comes to name a project file with another list, and a file that the base's named project file freezes changes while the status stands",
+        base: &[NAMED_BASE], head: &[NAMED_EDIT, &[Set(E, JUDGE, J_NAMED_ELSE)]],
+        refused: JUDGE_KEPT, ..BASE_E },
     Case { name: "the head's list of a named project file lacks a path of the base's",
         falsifier: "PT4: a path leaves the list of a project file that a credited row's judge names, and its file changes in the next change",
         base: &[NAMED_BASE], head: &[&[Write(NAMED, "frozen_paths:\n  - verification/e/other/\n")]],
