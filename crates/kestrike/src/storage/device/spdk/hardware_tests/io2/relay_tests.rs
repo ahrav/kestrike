@@ -681,7 +681,7 @@ fn recovery(first: &str, refill: &str) -> [(Value, Result<Value, String>); 2] {
     ]
 }
 
-/// A recovery figure is stated as the number it is where that number restates the judge's token: `60.000000` is the number 60, its trailing zeros and its bare point dropped, a decimal of six places is the number of the same six places, and an integer is that integer, to the last of 64 bits.
+/// A recovery figure is stated as the number it is where that number restates the judge's token: `60.000000` is the number 60, its trailing zeros and its bare point dropped, a decimal of six places is the number of the same six places, up to sixteen digits just below the bound of a tie, and an integer is that integer, to the last of 64 bits.
 #[test]
 fn a_recovery_figure_whose_number_restates_the_judge_s_token_is_stated_as_that_number() {
     let stated = |first: &str, refill: &str| {
@@ -704,11 +704,11 @@ fn a_recovery_figure_whose_number_restates_the_judge_s_token_is_stated_as_that_n
     let (first, refill) = stated("60.250001", "0.000001");
     assert_eq!(first.to_string(), "60.250001", "six places");
     assert_eq!(refill.as_f64(), Some(0.000_001), "six places");
-    let (first, refill) = stated("123456789012345.250000", "0.000000");
+    let (first, refill) = stated("8589934591.999999", "0.000000");
     assert_eq!(
         first.to_string(),
-        "123456789012345.25",
-        "seventeen digits a double holds"
+        "8589934591.999999",
+        "sixteen digits, just below the bound"
     );
     assert_eq!(refill.as_f64(), Some(0.0));
     let (first, refill) = stated("3", "18446744073709551615");
@@ -717,6 +717,35 @@ fn a_recovery_figure_whose_number_restates_the_judge_s_token_is_stated_as_that_n
         (json!(3), json!(u64::MAX)),
         "an integer by its digits"
     );
+}
+
+/// A recovery figure with a point is stated only below 2^33: from there on two figures of six places can read as one double, and on such a tie the record's writer states another last digit than the check's formatter. `8589934592.007812` and `8589934592.007813` read as one double, 2^33 + 2^-7; each is refused by its member's name and the record states null for it, and so are the bound itself and a larger figure that a double holds exactly. The figure of six places just below the bound is stated as before.
+#[test]
+fn a_recovery_figure_at_or_above_the_bound_of_a_tie_is_not_stated() {
+    let [low, high] = ["8589934592.007812", "8589934592.007813"]
+        .map(|token| token.parse::<f64>().expect("a decimal"));
+    let tie = 8_589_934_592.0 + 1.0 / 128.0;
+    assert!(low == high && low == tie, "premise: one double");
+    for tied in [
+        "8589934592.007813",
+        "8589934592.007812",
+        "8589934592.000000",
+        "123456789012345.250000",
+    ] {
+        let [first, refill] = recovery(tied, tied);
+        let members = [("first_recovered_hit", first), ("refill_time", refill)];
+        for (member, (stated, read)) in members {
+            assert_eq!(stated, Value::Null, "{member}: no figure of {tied}");
+            let refusal = read.expect_err("a figure at or above the bound");
+            let named = refusal.starts_with(&format!("{member}: ")) && refusal.contains(tied);
+            assert!(named, "{refusal}");
+        }
+    }
+    let [first, refill] = recovery("8589934591.999999", "8589934591.007812");
+    assert_eq!(first.1.as_ref(), Ok(&first.0), "just below the bound");
+    assert_eq!(first.0.to_string(), "8589934591.999999");
+    assert_eq!(refill.1.as_ref(), Ok(&refill.0), "just below the bound");
+    assert_eq!(refill.0.to_string(), "8589934591.007812");
 }
 
 /// A recovery figure of twenty significant digits, which a double rounds, is refused by its member's name: the record states null for it and no rounded figure, and the other member's figure stands.
