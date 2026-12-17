@@ -93,7 +93,7 @@
 //!   its last pair, so a record cut short holds none and reads as no
 //!   record. No step judges the stages' times, which are for the record's
 //!   reader. The mappings file is held to the same rule of owner and
-//!   mode. The names of the bring-up's stages and release
+//!   mode, on the descriptor its bytes are read from. The names of the bring-up's stages and release
 //!   stages are part of the format: `failed`, `held` and the `us.` keys
 //!   spell them.
 //! - SIGNAL: a start holds SIGTERM through [`Serving`] from ahead of its
@@ -989,10 +989,18 @@ fn complain(line: impl Display) {
 #[cfg(test)]
 pub(crate) type Listener = Box<dyn FnMut(&str)>;
 
+/// A case's witness of the mappings file's rule: it gets the metadata the
+/// rule judges, where the rule judges it.
+#[cfg(test)]
+pub(crate) type Witness = Box<dyn FnMut(&std::fs::Metadata)>;
+
 #[cfg(test)]
 thread_local! {
     /// The listener of the case whose steps this thread runs.
     pub(crate) static HEARD: std::cell::RefCell<Option<Listener>> =
+        const { std::cell::RefCell::new(None) };
+    /// The witness of the case whose steps this thread runs.
+    pub(crate) static JUDGED: std::cell::RefCell<Option<Witness>> =
         const { std::cell::RefCell::new(None) };
 }
 
@@ -1417,7 +1425,7 @@ fn stoppable() -> std::io::Result<()> {
 ///
 /// Why the start cannot run, as a line for the error stream. The locks the
 /// refused start took are given back as this returns, ahead of that line.
-fn admitted(words: &Start, wait: Duration) -> Result<(Locks, Mappings, String), String> {
+pub(crate) fn admitted(words: &Start, wait: Duration) -> Result<(Locks, Mappings, String), String> {
     if !words.state.is_dir() {
         return Err(format!("--state names no directory: {:?}", words.state));
     }
@@ -1448,17 +1456,20 @@ fn admitted(words: &Start, wait: Duration) -> Result<(Locks, Mappings, String), 
         Mappings::remove_in(state, OsStr::new(name))
             .map_err(|error| format!("the {name} record: {error}"))?;
     }
-    // RECORDS: the mappings file chooses the devices, so it is held to the directories' rule of owner and mode. Its directory admits no other user's write, so the entry this look reads is the one the read behind it opens.
-    let entry = lock.directory().link_metadata(OsStr::new("mappings"));
-    if let Ok(entry) = entry
-        && !(entry.is_file() && owned(&entry, trusted))
-    {
+    // RECORDS: the mappings file chooses the devices, so it is held to the directories' rule of owner and mode, on the descriptor whose bytes are decoded: the rule judges the file the read opened, whatever file the entry names before or behind that open.
+    let mut ruled = true;
+    let mappings = lock.mappings_where(|entry| {
+        #[cfg(test)]
+        JUDGED.with_borrow_mut(|judged| judged.iter_mut().for_each(|judged| judged(entry)));
+        ruled = owned(entry, trusted);
+        ruled
+    });
+    if !ruled {
         return Err(
             "the mappings file is to be a regular file that root or this user owns and no other user can write"
                 .to_owned(),
         );
     }
-    let mappings = lock.mappings();
     let mappings = mappings.map_err(|error| format!("the mappings: {error:?}"))?;
     let run = std::fs::read_to_string(RUN);
     let run = run.map_err(|error| format!("the start's identity: {error}"))?;

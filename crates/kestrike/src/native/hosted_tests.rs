@@ -1923,6 +1923,50 @@ fn a_start_is_refused_where_a_holder_keeps_the_state_directory_s_lock_past_the_b
     }
 }
 
+/// The mappings file's rule of owner and mode judges the file whose bytes
+/// a start decodes. The case's witness gets the metadata the rule judges
+/// and, at that moment, renames over the `mappings` entry another
+/// inventory, one that every user can write. The rule judges one file, the
+/// one that stood at the entry, and the start is given that file's
+/// inventory, not the one the entry names behind the rule.
+#[test]
+fn the_mappings_file_s_rule_judges_the_file_whose_bytes_a_start_decodes() {
+    let client = Client::new("serve", false);
+    let entry = client.bound.join("mappings");
+    let stood = mappings(false);
+    stood.write(&entry).unwrap();
+    let mut planted = mappings(false);
+    planted.instance = "i-0fffffffffffffff0".into();
+    let other = client.bound.join("planted");
+    planted.write(&other).unwrap();
+    std::fs::set_permissions(&other, Permissions::from_mode(0o666)).unwrap();
+    let file = |path: &Path| {
+        let found = std::fs::metadata(path).unwrap();
+        (found.ino(), found.mode() & 0o777)
+    };
+    let (first, second) = (file(&entry), file(&other));
+    let judged = Rc::new(std::cell::RefCell::new(Vec::new()));
+    let witness = Rc::clone(&judged);
+    let (from, to) = (other.clone(), entry.clone());
+    super::hosted::JUDGED.set(Some(Box::new(move |found: &std::fs::Metadata| {
+        witness
+            .borrow_mut()
+            .push((found.ino(), found.mode() & 0o777));
+        // The entry names the other inventory from here on.
+        let _ = std::fs::rename(&from, &to);
+    })));
+    let admitted = super::hosted::admitted(&client.start, Duration::ZERO);
+    super::hosted::JUDGED.set(None);
+    assert_eq!(
+        *judged.borrow(),
+        [first],
+        "the rule judged the file that stood"
+    );
+    assert_eq!(file(&entry), second, "the entry names the other inventory");
+    let (_locks, given, _) = admitted.expect("the judged file is one the rule admits");
+    assert_eq!(given, stood, "the start decodes the file the rule judged");
+}
+
 /// What a case's stream took: the bytes of each write, with whether the
 /// start's end record stood where the write was made.
 type Taken = Arc<Mutex<Vec<(Vec<u8>, bool)>>>;
