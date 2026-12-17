@@ -289,8 +289,8 @@ impl LogPage {
 /// Dropping a driver that has not detached frees nothing native: the
 /// controller, any qpair not yet freed, and the staging native callbacks
 /// point into stay allocated, and the arena registration keeps its
-/// unreturned lease. A detached driver frees its staging and any log-page
-/// request when dropped.
+/// unreturned lease. A detached driver frees its staging, any log-page
+/// request and any Host Identifier request when dropped.
 pub struct SpdkDisk<'l, N: Native = Spdk> {
     authority: Option<crate::failover::record::LocalRecord>,
     ctrlr: NonNull<sys::spdk_nvme_ctrlr>,
@@ -1038,7 +1038,8 @@ impl<'l, N: Native> SpdkDisk<'l, N> {
         use SpdkAttachError::Identity;
         let expected = recorded_identity(entry).map_err(Identity)?;
         let ctrlr = self.ctrlr;
-        // SAFETY: the driver's controller stays attached while the driver lives and is polled only on this thread,
+        // SAFETY: the driver's controller stays attached until `detach` consumes the driver and is polled only on
+        // this thread,
         // and no native call in this block polls a queue, so its Identify data and its namespace stay live and
         // unwritten for these reads. Walks and lookups of the controller run on this thread alone.
         let (ns, facts) = unsafe {
