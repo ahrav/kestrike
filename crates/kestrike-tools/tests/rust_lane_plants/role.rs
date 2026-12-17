@@ -95,11 +95,13 @@ fn handoff(tree: &Tree, root: &Path) -> io::Result<PathBuf> {
     Ok(relative)
 }
 
-fn held_tree() -> io::Result<Tree> {
-    let tree = Tree::from_parent_fd(
-        Path::new(&required("STUB_TREE")?),
-        &required("STUB_TREE_ID")?,
-    )?;
+/// `held_tree` opens the tree that `STUB_TREE` holds and checks it against `STUB_TREE_ID` and the
+/// role token, then checks that `STUB_FIXTURE` names that same directory by device and inode. Each
+/// role writes through the returned tree, and a role that takes an operand checks it against the
+/// returned path or, for `allocate`, against the template it is given.
+fn held_tree() -> io::Result<(Tree, PathBuf)> {
+    let identity = required("STUB_TREE_ID")?;
+    let tree = Tree::from_parent_fd(Path::new(&required("STUB_TREE")?), &identity)?;
     let given = required("STUB_PLANT_TOKEN")?;
     let written = tree
         .optional(Path::new(TOKEN), CAMPAIGN_LIMIT)?
@@ -107,12 +109,14 @@ fn held_tree() -> io::Result<Tree> {
     if written != given.as_encoded_bytes() {
         return Err(io::Error::other("the role's token is not the held tree's"));
     }
-    Ok(tree)
+    let root = PathBuf::from(required("STUB_FIXTURE")?);
+    Tree::from_parent_fd(&root, &identity)
+        .map_err(|error| io::Error::other(format!("STUB_FIXTURE: {error}")))?;
+    Ok((tree, root))
 }
 
 fn stand_in(operation: &str) -> io::Result<()> {
-    let tree = held_tree()?;
-    let root = PathBuf::from(required("STUB_FIXTURE")?);
+    let (tree, root) = held_tree()?;
     match operation {
         "build" => {
             tree.append(
@@ -135,7 +139,7 @@ fn stand_in(operation: &str) -> io::Result<()> {
                 write_campaign(&tree, &root, bytes.as_encoded_bytes())?;
             }
             let bytes = tree
-                .optional(&relative, CAMPAIGN_LIMIT)?
+                .optional_executable(&relative, CAMPAIGN_LIMIT)?
                 .ok_or_else(|| io::Error::other("missing handed-off campaign"))?;
             tree.replace(Path::new("campaign-ran"), &bytes)
         }
