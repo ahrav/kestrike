@@ -55,6 +55,17 @@ fn reconciler(store: &Shared) -> Reconciler<AsReconciler<Shared>, MemLog> {
 }
 
 /// The shard provisioner, over the store as its principal reaches it.
+fn listing(volume: VolumeId) -> Provisioner {
+    let listed = crate::failover::loss::ListedLayout {
+        units: crate::failover::zone_loop::tests::world::UNITS,
+        layout: Some(layout()),
+    };
+    Provisioner {
+        listed: vec![(volume, listed)],
+        ..Provisioner::default()
+    }
+}
+
 fn provisioner(store: &Shared) -> Reconciler<AsProvisioner<Shared>, MemLog> {
     Reconciler::new(Client::open(AsProvisioner(store.clone()), MemLog::default()).unwrap())
 }
@@ -6873,9 +6884,13 @@ fn an_attempt_reopened_over_a_layout_the_created_rule_refuses_is_refused_at_its_
         .create(Key::Replacement(sid()), issued.clone())
         .unwrap();
     let mut provider = Provisioner::default();
-    let made = create(&store, &mut provider).unwrap();
+    assert_eq!(
+        create(&store, &mut provider).map(|made| made.value().volume),
+        Err(ReconcileError::Layout(clause)),
+        "the issued attempt's volume, whose layout the created rule refuses"
+    );
     let observed = stored_receipt(&store);
-    let witness = retired(&store, made.value().volume);
+    let witness = retired(&store, observed.phase.volume().unwrap());
     let next = reconciler(&store)
         .abandon(&gate, sid(), &observed, &witness, 0)
         .unwrap();
@@ -7207,6 +7222,13 @@ impl Provider for Latching {
     fn settle(&mut self, token: &str, layout: Layout) -> Result<Option<VolumeId>, SettleError> {
         self.inner.settle(token, layout)
     }
+
+    fn read_volume(
+        &mut self,
+        volume: VolumeId,
+    ) -> Result<crate::failover::loss::ListedLayout, crate::failover::attachments::Unlisted> {
+        self.inner.read_volume(volume)
+    }
 }
 
 /// CORRELATED-HOLD over an issued attempt: a hold latches while the create is in flight, so the step's attempt raise
@@ -7290,6 +7312,13 @@ impl Provider for Finishing {
 
     fn settle(&mut self, token: &str, layout: Layout) -> Result<Option<VolumeId>, SettleError> {
         self.inner.settle(token, layout)
+    }
+
+    fn read_volume(
+        &mut self,
+        volume: VolumeId,
+    ) -> Result<crate::failover::loss::ListedLayout, crate::failover::attachments::Unlisted> {
+        self.inner.read_volume(volume)
     }
 }
 
@@ -8211,7 +8240,7 @@ fn a_retirement_refuses_a_volume_whose_record_names_no_shard(step: RetireStep) {
         ..open.value().clone()
     };
     client(&store).replace(&open, created).unwrap();
-    let returned = create(&store, &mut Provisioner::default()).unwrap();
+    let returned = create(&store, &mut listing(stray)).unwrap();
     assert_eq!(
         (returned.value().volume, returned.value().shard),
         (stray, None),
@@ -9045,7 +9074,7 @@ fn a_naming_refuses_a_volume_whose_record_names_no_shard(step: NameStep) {
         ..open.value().clone()
     };
     client(&store).replace(&open, created).unwrap();
-    let returned = create(&store, &mut Provisioner::default()).unwrap();
+    let returned = create(&store, &mut listing(stray.0)).unwrap();
     assert_eq!(
         (returned.value().volume, returned.value().shard),
         (stray.0, None),

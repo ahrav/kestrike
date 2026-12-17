@@ -34,6 +34,7 @@
 //!   actuation's first step (`ZoneLoop::keep_refusals`) and asks again on each actuation. A refusal the provider
 //!   withdraws remains in effect through that actuation's steps. On the next survey, `zone_loop::plan` applies
 //!   its ordinary unit rule to the receipt (REPLACE).
+//!   `ZoneLoop::decide` keeps the refusal `Provider::admits` gives the open receipt its start writes, held or unheld.
 //!   A step whose `Reconciler::create_attempt` returns ahead of the provider returns its call to that budget.
 //!   When `create_attempt` returns before calling the provider and before attempting a store write, the step
 //!   leaves a unit of write budget available to later steps.
@@ -189,7 +190,8 @@ use std::collections::BTreeMap;
 
 use crate::failover::attachments::{ControlPlane, InstanceId, Unlisted, check};
 use crate::failover::loss::{
-    CreateError, Decision, Health, Phase, Provider, Receipt, Request, SettleError, decide,
+    CreateError, Decision, Health, ListedLayout, Phase, Provider, Receipt, Request, SettleError,
+    decide,
 };
 use crate::failover::reconcile::{Flip, ReconcileError, Retired, StandbyGate, unused};
 use crate::failover::records::{
@@ -359,6 +361,10 @@ impl<P: Provider> Provider for Sent<'_, P> {
             answer => answer,
         }
     }
+
+    fn read_volume(&mut self, volume: VolumeId) -> Result<ListedLayout, Unlisted> {
+        self.provider.read_volume(volume)
+    }
 }
 
 /// `may_hold` treats `Ok` as a recorded attach and `StoreError::Unknown`, `Log` and `Regression` as a write that
@@ -411,7 +417,7 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
             if !lost || (others == 0 && !admitted) {
                 return (Verdict::Wait(Reason::Unconfirmed), None);
             }
-            return self.decide(gate, (shard, &record), others, budget);
+            return self.decide(gate, (shard, &record), others, (budget, &*effects));
         };
         if !next_generation(&record, &receipt) {
             return (self.conflicted(), None);
@@ -594,7 +600,7 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
         gate: &StandbyGate,
         (shard, record): (Shard, &ShardRecord),
         others: usize,
-        budget: &mut Budget,
+        (budget, provider): (&mut Budget, &impl Provider),
     ) -> (Verdict, Option<Replaced>) {
         if !budget.spend_write() && others == 0 {
             return (Verdict::Wait(Reason::Budget), None);
@@ -603,6 +609,9 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
         let decision = decide(record, evidence, others);
         let layout = self.bounds.config().replacement;
         let started = (self.reconciler).replacement(gate, shard, evidence, others, layout);
+        if let Ok(Some(read)) = &started {
+            self.keep_refusal(shard, read.value(), provider);
+        }
         let verdict = match started {
             Ok(Some(read)) if read.value().held => Verdict::Wait(Reason::Held),
             Ok(Some(_)) => Verdict::Advance,
@@ -731,11 +740,6 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
         (verdict, replaced)
     }
 
-    /// Asks `provider` for the layout of each pending, unheld open receipt of `view` and keeps a refusal in
-    /// `Unissued` for the receipt's request and attempt. `ZoneLoop::actuate` calls it ahead of its first step, so
-    /// the call's budget rules and the create step read the refusal through `plan::unissuable`, and so does the next
-    /// survey's plan, which gives the receipt its step with no unit of `replacements_inflight_max`.
-    /// It returns each shard whose kept refusal the provider now admits, which `actuate` drops behind its steps.
     pub(super) fn keep_refusals(
         &mut self,
         view: &ZoneView,
@@ -747,22 +751,25 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
             let Some(receipt) = records.and_then(pending) else {
                 continue;
             };
-            let shard = held.shard;
-            let created = receipt.layout.check_created();
-            if receipt.held || receipt.phase != Phase::Open || created.is_err() {
-                continue;
-            }
-            match provider.admits(&receipt.layout) {
-                Err(refusal) => {
-                    (self.unissued).insert(shard, (receipt.request, receipt.attempt, refusal));
-                }
-                Ok(()) if unissuable(receipt, self.unissued.get(&shard)).is_some() => {
-                    admitted.push(shard);
-                }
-                Ok(()) => {}
+            if self.keep_refusal(held.shard, receipt, provider) {
+                admitted.push(held.shard);
             }
         }
         admitted
+    }
+
+    fn keep_refusal(&mut self, shard: Shard, receipt: &Receipt, provider: &impl Provider) -> bool {
+        let created = receipt.layout.check_created();
+        if receipt.phase != Phase::Open || created.is_err() {
+            return false;
+        }
+        match provider.admits(&receipt.layout) {
+            Err(refusal) => {
+                (self.unissued).insert(shard, (receipt.request, receipt.attempt, refusal));
+                false
+            }
+            Ok(()) => unissuable(receipt, self.unissued.get(&shard)).is_some(),
+        }
     }
 
     /// The loop retains the rejection in memory until retirement settles.

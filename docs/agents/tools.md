@@ -648,7 +648,7 @@ the tree, and a port's own script is listed until the change that deletes it.
 | `crates/kestrike-tools/src/tools/lane_read/command.rs` | `scripts/rust-lane.sh` | The words of the tool `lane-read` that the lane script starts and what it reads of each answer: `loom-modules` (one JSON array, into the job's output and the summary), `build-record FILE` and `check-record FILE` (one path, and a nonzero exit as a failed step with the answer's line as its reason), `qualified LANE HARNESS` (lines: the crate, the target, `--ignored` or an empty line, the harness, then the tests), `isa LANE` (the architecture, then the features, split at spaces), `loom-crate MODULE` (one name), `test-executable FILE` (one path, or an empty line as no unique executable), `miri-controls` (a test, a tab and a diagnostic on each line), `verus FILE` (four words), `tlc-urls FILE` (two words), `tlc-digests FILE` (the lines `sha256sum --check` reads), `tlc-prefix FILE`, `quint-apalache FILE` and `quint-prefix FILE` (one name each), `quint-archives FILE` (a file name, a digest and a URL on each line), `fuzz-seconds LANE` (four numbers), `worker-executables FILE` (paths, of which the lane takes the last), `other-features WHOLE PART` (one line of package lines joined by `; `, where a line that is not empty fails the lane with those packages, and a nonzero exit fails the lane with the answer's line as its reason), `unheld FILE` (nothing, and a nonzero exit fails the lane with the answer's line as its reason, the run's exit status behind it), `unheld-kept FILE SHA256` (nothing, and a nonzero exit fails the lane with the lane's own sentence, behind the tool's line on standard error) and `killed NAME FILE` (one line, which stays on the lane's standard output; the Kani batch loop and `kani-compare` start the word behind a wait that returned 137, and a nonzero exit of that start fails the lane through its `ERR` trap). The word `unheld` reads the lane script's own text: the declaration `MOUNT_CASE` as the lines between `MOUNT_CASE=(` and `)`, each two spaces and a case, which `mount_cases` of `crates/kestrike-tools/src/verify_receipts/unheld.rs` parses for the word and for the credit of a workspace receipt alike. The case `tools::lane_read::tests::each_word_the_lane_script_starts_is_one_the_tool_serves` reads the lane script's starts and fails for a word outside the tool's table or a start with another count of operands; no test holds what the lane does with an answer beyond the lane cases that reach the line. |
 | `crates/kestrike-tools/src/tools/lane_read/unheld.rs` | `crates/kestrike/src/bind/fixture.rs` | The line a case that mounts prints once its body ran, `body ran <case>`: `body_ran` of the binder's fixture writes it, and `gap` of the tool's module requires it once for each listed case and counts each line that starts with `body ran `. No test holds the pair: the cases of `crates/kestrike-tools/src/tools/lane_read/unheld_tests.rs` and of `crates/kestrike-tools/tests/mount_cases/` write the line themselves, and the workspace lane's own run of the listed cases outside its hold is the one place where the fixture's line meets the tool. |
 | `crates/kestrike-tools/src/tools/lane_supervise/` | `scripts/rust-lane.sh` | The run of a lane's command under a limit. `deadline` of the lane script starts `bash "$LAUNCHER" lane-supervise` with its own words, `--drain` first where the caller gave it, then the limit and the command, and returns the tool's exit; the lane reads 124 as a command stopped at its limit (`step` writes it to `exit.txt`, and each lane's own failure sentence names the deadline) and 125 as an exit that was not read or a stop or a drain that did not complete, `TIMED_OUT` and `UNREAD` of the Rust module. The limit's forms: `seconds_of` of the lane script admits one to six digits and at most one of `s`, `m` and `h` for `KANI_TOTAL` in the Kani lane, whose batch loop hands `deadline` the count of seconds that `judge-kani record remaining` prints, and `kani-compare` hands `deadline` its `KANI_TOTAL` as written; `limit` of the Rust module admits each of them. The grace of 30 seconds and the reap of 10 seconds, `GRACE` and `REAP` of the Rust module, which the comments of `deadline` and `on_signal` state as the bound of the shell's two waits for the tool, with the 60 seconds of the launch, `LAUNCH`, the probe's two waits of 10 seconds and the two waits of 10 seconds for the end file's create and for its write and close, `STATED`, in the comment of `deadline`. The line `deadline: <command> passed <limit>; stopping it`, which the cases of `crates/kestrike-tools/tests/rust_lane_deadline.rs` and `crates/kestrike-tools/tests/rust_lane_suite.rs` read from a lane's output. The end file: the Kani batch loop and `kani-compare` give `deadline` the words `--end` and the file, behind `--drain` in the batch loop, as `run` of the Rust module reads them; the tool makes the file ahead of the command's start and writes `exit <code>` or `signal <number>` with one line feed behind its reap (`stated` of the Rust module) and closes the file, the create on one thread and the write with the close, or the close alone of a run with no line, on another, each inside a wait of 10 seconds on the monotonic clock that ends in exit 125, and behind a wait that returns 137 the lane starts `lane-read killed` with the batch's or the arm's name and the file, which reads `signal 9` as the command's end, `exit 137` as the command's own exit, an empty or absent file and another line of `exit` or `signal` with a number of 0 to 255 as the supervisor's end, and every other content and a file it could not read as unknown. `Line` of `crates/kestrike-tools/src/tools/lane_supervise/end.rs` holds the line's form for both: `stated` writes the bytes its `text` gives, and the word reads them through its `read`, which accepts those bytes alone. The Kani lane removes `kani.end` and `kani-*.end` with the batch files at its start, and the opening removal of `kani-compare` names `compare-<arm>.end` of both arms. The cases of `crates/kestrike-tools/tests/lane_supervise.rs` hold the tool's side, those of `crates/kestrike-tools/src/tools/lane_read/killed_tests.rs` each reading of the word, and those of `crates/kestrike-tools/tests/rust_lane_checkers/kani.rs` and `kani/batches.rs` the lane's start of the word for two of them. |
-| `crates/kestrike-tools/src/tools/lane_supervise/` | `verification/reach/measure.sh` | The run of each start of `reach-measure` under a bound. Each of the script's two starts is the command of `reach-measure hold` whose words `"$bash" "$checkout/scripts/tool.sh" lane-supervise --drain "$tool_seconds"` name `$bash`, the absolute pathname of the first `bash` on `PATH`, and the launcher of `reach-measure` as the command, and the script ends with the answer that `reach-measure hold` writes on its status end: 124 for a start stopped at its bound, 125 for an exit that was not read or a group that was not emptied, `TIMED_OUT` and `UNREAD` of the Rust module, and 128 plus the number of a SIGHUP, SIGINT or SIGTERM, the codes the script's own traps exit with where the tool gives no answer; behind a signal to the script, `reach-measure hold` writes that signal's code where the supervisor's exit is other than 125, and 125 where it is 125. The bound's form: the script admits `TOOL_SECONDS` as digits with no leading zero, each of which `limit` of the Rust module reads as a count of seconds. The session of its own that the tool gives its command, which leaves a start with no controlling terminal. The cases of `verification/reach/tool/tests/measure.rs` run the script over the built tool and read 124 at the bound, 125 for a bound the tool refuses, the three signal codes and the end of the group's members, and 125 at a signal over a stand-in for the tool and under signals that follow a stand-in's 125; they run in no lane. |
+| `crates/kestrike-tools/src/tools/lane_supervise/` | `verification/reach/measure.sh` | The run of each start of `reach-measure` under a bound. Each of the script's two starts is the command of `reach-measure hold` whose words `"$bash" "$checkout/scripts/tool.sh" lane-supervise --drain "$tool_seconds"` name `$bash`, the absolute pathname of the first `bash` on `PATH`, and the launcher of `reach-measure` as the command, and the script ends with the answer that `reach-measure hold` writes on its status end: 124 for a start stopped at its bound, 125 for an exit that was not read or a group that was not emptied, `TIMED_OUT` and `UNREAD` of the Rust module, and 128 plus the number of a SIGHUP, SIGINT or SIGTERM, the codes the script's own traps exit with where the tool gives no answer; behind a signal to the script, `reach-measure hold` writes that signal's code where the supervisor's exit is other than 125, and 125 where it is 125. The bound's form: the script admits `TOOL_SECONDS` as digits with no leading zero, each of which `limit` of the Rust module reads as a count of seconds; the tool exits 125 and starts no command for digits past `u64::MAX`, which `limit` refuses, and for a count that the monotonic clock cannot add to its reading with a day to spare. The session of its own that the tool gives its command, which leaves a start with no controlling terminal. The cases of `verification/reach/tool/tests/measure.rs` run the script over the built tool and read 124 at the bound, 125 for a bound the tool refuses, the three signal codes and the end of the group's members, and 125 at a signal over a stand-in for the tool and under signals that follow a stand-in's 125; they run in no lane. |
 | `crates/kestrike-tools/src/tools/measure_raw/` | `crates/kestrike-tools/src/measure/fio.rs` | The seconds of a workload's timed sections: `timed_s` of `crates/kestrike-tools/src/tools/measure_raw/run.rs` gives three of `durations.steady_s` and two of `durations.saturation_s`, the `runtime=` values of the job file that `jobs` of the measure module prints, each section behind a stonewall. `the_timed_seconds_are_the_runtimes_of_the_job_file` of `crates/kestrike-tools/src/tools/measure_raw/run_tests.rs` sums the `runtime=` lines of `fio::job_file` for the golden workload. |
 | `crates/kestrike-tools/src/tools/measure_raw/` | `crates/kestrike-tools/src/measure/judge.rs` | The form of a `MEASURE` line: `render` of the judge's `Line` prints `MEASURE {"target": "<kind>.<name>", "value": V, "low": L, "high": H}` with each number as digits alone or as digits, a point and three or six digits. The raw judge prints a latency target as one value of three decimals in all three places and a rate target as whole numbers, and `measured` of `crates/kestrike-tools/src/tools/measure_raw/record.rs` takes a line of exactly that print in the form of its target. `the_judge_s_own_lines_are_taken_for_the_targets_the_run_names` of `crates/kestrike-tools/src/tools/measure_raw/record_tests.rs` reads `crates/kestrike-tools/tests/measure/raw-measures.txt`, the lines the judge's own cases hold its print to. |
 | `crates/kestrike-tools/src/tools/measure_raw/` | `crates/kestrike-tools/src/process.rs` | The pauses of a poll: `until` of `crates/kestrike-tools/src/tools/measure_raw/bounded.rs` runs its step, then reads its limit and its stop, and pauses from `FIRST_PAUSE` doubling up to `POLL`, as `polled_while` of the process module does; the tool imports both constants. `until` takes its limit as an instant of the monotonic clock, as the process module's private `polled_until` does, where its `polled` takes a duration that it adds to a clock reading of its own. No test holds the pair. |
@@ -1892,11 +1892,107 @@ is `{"rows": [...]}`, and a row has one of three forms:
 - A hand row holds `case`, `hand` (a label) and `words`, any JSON value that a hand-written case
   reads through `hand`.
 
-A Markdown document that the word tables read holds no HTML comment: for a `document` whose
-path ends in `.md`, the reader refuses one that holds the comment opener on any line, inside a
-fenced block or outside one, and every row of it fails with that line's number. The reader
-removes nothing, so a row is held to the lines the file holds. A document of another kind is
-read as its file stands.
+A Markdown document that the word tables read holds its text where a rendered page shows it. For a
+`document` whose path ends in `.md`, the reader refuses a document that holds one of the forms
+below, and every row of it fails with the number of a refused line and the form that line holds: a
+document that holds `<!--` fails at the line of its first `<!--`, ahead of every other form, a
+document that opens with a byte order mark fails next, at line 1, and every other document fails
+at its first refused line. The reader removes nothing, so a row is held to the lines the file
+holds. It follows a fenced block that opens behind at most three spaces and a code span that opens
+and closes on one line, and it refuses:
+
+- the comment opener `<!--` on any line, inside a fenced block or a code span as well as outside
+  them;
+- a byte order mark ahead of the document's first character, which a page drops ahead of the form
+  that opens line 1;
+- outside a code span and a fenced block, `<` directly ahead of any character but a blank or a tab:
+  an HTML element, whose attributes and hidden content a page does not show, or an address in
+  angle brackets;
+- outside them, `![`, an image, and `$`, since a page can draw the text between two dollar signs as
+  math, a code span between them included;
+- a link whose parentheses hold white space, a control character or the line's end ahead of the
+  closing `)`, where a backslash escapes ASCII punctuation alone: a title, or a destination in
+  angle brackets. A link is a `](` whose `]` closes a `[` that opens a link: an unescaped `[`
+  outside a code span, in the same paragraph, with no link closed between the two. The reader ends
+  a paragraph at a blank line, at a fenced block and, behind at most three spaces, at a heading
+  line that opens with `#`, at a thematic break, at the line that opens a bullet item or an item
+  of number 1 with content, at a line that opens with a quote mark where no line of the paragraph
+  holds one among the marks that open it, and at a line of quote marks alone, each behind at most
+  three spaces and ahead of at most one space of its own, with blanks and tabs alone behind
+  them. It reads through every other line, and it ends no paragraph where a page reads on, so
+  a link's destination stays veiled. A page can end the paragraph at a line the reader reads
+  through: a table row, an item of another number, a line under a heading, a quote inside a
+  quote, or the mark of a block behind more than three spaces or a tab. So the reader refuses a
+  `](` whose `[` stands ahead of such a line, or in another cell of its table's row, since a
+  page can show the parentheses of that `](` as text. It takes a line as text of its paragraph
+  where the line stands outside a table, holds at most the quote marks of the line that opens
+  that text with the first mark at the same place, and opens its text with a character other than
+  `>` and `#`, with no list mark ahead of white space and with no line of `=`, `-`, `*` or `_`
+  among blanks and tabs; a line that opens with `#` behind such marks also ends the text of
+  its own `[`. Every other line opens a text of its own, and the reader holds the lines below
+  it to that line's quote marks. Behind a line with a quote mark whose text, behind its list
+  marks, is empty, opens with `#` or is such a line of `=`, `-`, `*` or `_`, the next line that
+  holds text opens one, since a page ends an empty list item, a heading, a thematic break and
+  a line under a heading with the line. Inside a link's parentheses it also
+  refuses a backtick, `<`, `$`, `![` and an unescaped `[`, which a page that shows the
+  parentheses reads as the opener of a link behind them. It refuses a `](` whose `]` closes a
+  `[` ahead of a closed link where a later `[` of the paragraph stands behind that link, since a
+  page can read the pair as a link around the closed one. It refuses a link whose parentheses
+  nest more than 32 pairs of parentheses, the deepest at which `cmark-gfm` reads a link, since a
+  page then reads the `](` as text and can close a `[` ahead of it as a link. A `](` that closes
+  no link is text, which the rules of this list read as any other;
+- a line that opens with `[`, behind indentation, quote marks and list marks, and holds no `]`
+  behind it or holds `]:` there: a link reference definition, which a page does not show;
+- in a table, from the line above a delimiter row to the next blank line, a row with more cells than
+  the narrowest delimiter-shaped line since the last blank line or fenced block, and a code span
+  or a link's parentheses over a `|` with no backslash directly ahead of it, since a page splits
+  a row into cells ahead of its code spans and its links. A page drops the cells behind those of
+  the table's delimiter row; a delimiter-shaped row of an open table can make the reader's limit
+  stricter than the page's;
+- a fenced block whose info string opens with `mermaid`, `geojson`, `topojson`, `stl` or `math`,
+  which a page draws, and a fence whose info string holds `&` or a backslash, which a page decodes
+  before it reads the block's language;
+- each form under which a page can pair a code span or a fence otherwise than the reader: a run of
+  backticks that no run of its length follows on its line; a run of backticks behind `://`, `www.`,
+  `mailto:` or `xmpp:` with no white space between; a run of more than 80 backticks, or of more
+  than 80 tildes that opens its line, since `cmark-gfm` opens no code span with a longer run of
+  backticks and the reader follows no longer fence; a run of three or more backticks or tildes
+  that opens its line behind a list or quote mark, a tab or more than three spaces; inside a fenced
+  block, a closing run at another indent than the block's fence, and a line left of the fence of an
+  indented block.
+
+A rule can refuse a line that a page shows in full; its writer sets the text in a code span or a
+fenced block. The rule for `$` is such a rule: it refuses every dollar sign outside code and reads
+no math. The comment opener is refused inside code as well, so its writer takes it out.
+
+For a `document` whose path ends in `.rs`, a row reads the file's code, by the tokens that the
+lexer crate of the compiler gives: the text with each `\r\n` read as `\n`, one blank in place of
+each character of each comment, line and block, doc comments included, of a leading byte order
+mark and of a shebang line, and each line feed kept. A line that opens the file with `#!` ahead of
+`[` is an inner attribute and code. The reader refuses the document with the line of a carriage
+return that no line feed follows, since a line comment runs through it, and with the line that
+opens a block comment, a string or a character literal that never closes. A document of another
+kind is read as its file stands, with `\r\n` and `\r` read as `\n`.
+
+A mark of a word row or an entries row stands at a place that holds: a place with a character
+other than white space outside a link's destination of a Markdown document (the text between the
+`](` of a link and its `)`, outside a code span and a fenced block), outside a fence's info string
+(the text behind the run that opens a fenced block, to the line's end) and outside the content of
+a string or character literal of a `.rs` document. A literal's content runs from behind its
+opening quote through its closing quote; a raw string's runs from behind its `r` through its last
+hash, so its hashes and both quotes are content, and a `b` or `c` ahead of the quote or the `r` is
+code, as is a literal's suffix. A mark that runs from a link's text or bracket into its
+destination holds, and so do a mark that opens at a fence's run, a mark that opens at a literal's
+opening quote or at a raw string's `r`, and a mark that ends in code behind a literal; a mark
+inside a destination, an info string or a literal's content alone holds no place. A mark of white
+space alone holds at every place where it stands, inside those texts included. The keys `in`,
+`count`, `order`, `starts` and `ends` and the cuts `after`, `before`, `after_last`, `line`, `row`,
+`step`, `field` and `section` read the places that hold, and a step, a field and a section end at
+a line whose lead holds. `out` fails on a mark at any place, and `equals` compares the region's
+text. A row that reads a doc comment or the words of a literal opens its region with the cut
+`{"written": true}` and reads the file as it stands, where every place holds. A hand case reads
+the text `document` gives, and a Rust file as it stands through `written`; the rule of places is
+the row check's.
 
 The cuts, each a JSON object:
 
@@ -1911,12 +2007,18 @@ The cuts, each a JSON object:
   line that opens with `| Verification |` fails the cut; `{"line": "| Outcome |"}`: the whole line
   that opens with the text;
   `{"cells": "handoff-due", "cell": 4}`: a cell, from 0, of the five of the decision row whose first
-  cell is the id in a code span.
+  cell is the id in a code span, the row split at each `|` with no backslash directly ahead of it,
+  where one `|` at the row's start and one at its end close no cell.
 - `{"member": [...]}`: a path into a JSON document, each step a key, an index (negative from the
-  end), `{"id": "GD-5"}` for the one element with that `id`, or `"*"` for every element.
+  end), `{"id": "GD-5"}` for the one element with that `id`, or `"*"` for every element. The cut
+  fails on a region that holds a character of a link's destination, of a fence's info string or of
+  a literal's content, since the values it gives carry no places; behind the cut `written` it reads
+  a literal's words.
 - `{"after": m}`, `{"before": m}` and `{"after_last": m}`: the text behind the first place of `m`,
   ahead of it, or behind its last place; `{"flat": true}`: the region joined, a list of texts first
   joined by one blank.
+- `{"written": true}`: first in the region of a word row over a `.rs` document, the file as it
+  stands, its comments and the contents of its literals included, for the cuts behind it.
 
 A cut by a step, a field, a section, a row or a line reads one line at a time, so a name that holds a
 line feed opens no line. A heading, field, header row, line, decision row or `{"id": X}` that a cut
@@ -1929,7 +2031,8 @@ compared by `in`, `out` and `equals` as the document holds it. A `member` cut re
 of up to 1,000 levels of nesting. The reader refuses a table, with one line for
 each row, where a row has none of the three forms (a word row with no key among them), a key or cut
 is unknown, a mark is empty or stands in both `in` and `out`, a `count` is 0, an `order` holds one
-mark, or `nonempty` holds any value but `true`. The walking cases refuse a `case` that stands in two
+mark, `nonempty` holds any value but `true`, or the cut `written` stands elsewhere than first in
+the region of a word row over a `.rs` document. The walking cases refuse a `case` that stands in two
 tables, with one line at the later table's first row of it; `table(name)` reads one table and leaves
 that check to them.
 
@@ -2642,7 +2745,9 @@ where it runs 60 seconds behind them; a child that stays unreaped 10 seconds beh
 gets 125 and no reap. The 60 seconds and the 10 seconds are deadlines on the monotonic clock, which
 runs on while a job-control stop holds the tool: the tool's wait on the process descriptor behind
 the stop signal wakes each second and reads that clock, so a tool that resumes past a deadline acts
-on it within one second. Behind the end that the process descriptor reports, the tool reaps the child
+on it within one second. The tool reads that clock for the 60 seconds behind its stop signal and
+SIGCONT, so a job-control stop that holds the tool after it sends them and before it reads the
+clock starts the 60 seconds at the resume. Behind the end that the process descriptor reports, the tool reaps the child
 within 10 seconds and writes 125 where no status comes in that time, as where a tracer holds the
 child's end. A child that another SIGKILL ended behind a SIGKILL of the tool that failed reads 128
 plus the stop signal. Without `--group`, a child that this SIGKILL ended reads 125 as well, since what it started, such as the supervisor's command in its own session, may run on. The stop
@@ -2961,6 +3066,9 @@ The ends:
   `deadline: the end file <FILE> of <command> was not created: <error>; <command> is not started`,
   where the error of a create that outlasts its 10 seconds is `the call did not return within 10s`; a
   kernel that refuses the state reading.
+  Ahead of reading its arguments the tool sets SIGXFSZ to ignored, so a write past the soft file size
+  limit fails with `EFBIG` in place of ending the tool; where that setting fails, the tool exits 125
+  with `deadline: SIGXFSZ was not ignored: <error>; no command is started`.
   Ahead of the start the tool forks a child that exits at once and makes the reading of it: the
   reading must answer that the child has ended, inside 10 seconds, and the tool then reaps the
   child. A failed reading, an answer of `ECHILD` for that unreaped child, a child that reads as
@@ -2977,15 +3085,36 @@ The ends:
   ends at a recorded signal. A child that stalls ahead of that point, in a program on a file system
   that does not answer, holds that thread alone. At the bound the tool prints
   `deadline: the start of <command> passed its 60s; stopping it`. At the bound and at a recorded
-  signal the child gets SIGKILL through a process descriptor that the tool opened on the ID the child
-  reported from behind its `setsid` and checked with `waitid` to name its own child. The tool then
-  waits up to 10 seconds for the start's return, clears the group of a child the start hands back,
-  SIGTERM and SIGKILL with no grace and the wait of up to 10 seconds behind the `KILL`, and reaps it.
-  A pause of that wait that fails cuts the launch as well, with
+  signal the tool waits up to 10 seconds for the start's return. In each turn of that wait, until a
+  reading or a `KILL` has settled the child's stop, it reads a close-on-exec pipe whose write end
+  the child inherited at its fork and whose own write end the tool closed once the child had
+  reported its ID. A read that would block shows a writer. The tool then attempts SIGKILL through a
+  process descriptor that it opened on the ID the child reported from behind its `setsid` and
+  checked with `waitid` to name its own child, and it makes the attempt again in the next turn where
+  the attempt failed or no descriptor stood. The tool clears the group of a child that took that
+  `KILL` once the start hands it back, SIGTERM and SIGKILL with no grace and the wait of up to 10
+  seconds behind the `KILL`, and reaps it. A read that meets the pipe's end shows that every writer
+  has closed: the child has called `execve` or ended, and it gets no signal until the start hands
+  it back. Any other answer of the read shows neither, and the tool attempts no SIGKILL on it. The
+  tool stops the group of each child that the start hands back and that took no such `KILL` as it
+  stops a running command's: SIGTERM, a wait for the command's end and for the end of the group's
+  other members that ends 30 seconds behind the cut, SIGKILL, the wait of up to 10 seconds behind
+  it, and the reap. A process other than the child that holds a copy
+  of the write end, as a child that another thread of the same process forks does until its own
+  `execve`, keeps the read at a writer, and the tool reads the command as ahead of its `execve` for
+  that long; the tool itself forks from no other thread while the pipe stands. Where the start has
+  not returned at its 10 seconds, the tool attempts SIGKILL for the child's process group through
+  the descriptor, which Linux 6.9 and later take, and for the child alone where that attempt fails
+  and no earlier `KILL` went out; a tool that holds no descriptor sends none. The reading and the
+  `KILL` are two calls, so a child whose `execve` completes between them takes the `KILL` in its
+  first instants.
+  A pause of the wait of up to 60 seconds for the start's return that fails cuts the launch as
+  well, with
   `deadline: the start of <command> cannot be awaited: <error>; stopping it`.
+  A pause of the 10 seconds behind the cut that fails is followed by the next reading at once.
   It exits 128 plus the signal's number for a launch that a signal cut, where the child ended and was
-  reaped, and 125 for a launch cut at its bound or at a failed pause and for a cut that did not
-  complete; a start that has
+  reaped or the start then failed, and 125 for a launch cut at its bound or at a failed pause, also
+  beside a recorded signal, and for a cut that did not complete; a start that has
   not returned 10 seconds behind its stop prints
   `deadline: the start of <command> did not return 10 seconds behind its stop; <command> may run`.
   The thread that forked the command lives until the tool has reaped the command or returns, so a
@@ -3101,8 +3230,9 @@ the two waits of the probe ahead of the start, 10 seconds each, the 60 seconds o
 limit, 30 seconds of grace and 10
 seconds of reap, or 30 seconds of drain and 10 seconds behind the drain's `KILL`, and up to one second
 for each line the tool writes. A stop that arrives inside the launch ends the tool inside two waits
-of 10 seconds, and with `--end FILE` inside a third, for the write and the close of the file or for
-its close alone. The
+of 10 seconds, or inside the 30 seconds of grace and the 10 seconds of reap where the command's
+program had started, and with `--end FILE` inside a further wait, for the write and the close of the
+file or for its close alone. The
 launcher's steps ahead of the tool's start stand outside the limit and have no bound of the tool's.
 With `--end FILE` two more waits stand in that sum, each of up to 10 seconds on the monotonic clock
 (`STATED`): the wait for the exclusive create of the file, ahead of the probe, and one wait behind the
