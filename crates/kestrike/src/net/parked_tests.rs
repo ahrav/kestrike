@@ -20,6 +20,7 @@ use super::requests::RequestId;
 use super::upload::UploadOutcome;
 
 mod answers;
+mod ladder;
 
 /// The key every test uploads.
 pub(super) const NAME: u8 = 6;

@@ -137,6 +137,10 @@ impl<'p> Fetcher<'p> {
         self.core.error(&mut self.requests, session, header);
     }
 
+    pub(super) fn parked(&mut self, session: Admitted, header: &Header) {
+        self.core.parked(&mut self.requests, session, header);
+    }
+
     pub(super) fn cancel(&mut self, id: RequestId) {
         self.core.cancel(&mut self.requests, id);
     }

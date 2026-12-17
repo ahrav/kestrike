@@ -14,7 +14,7 @@ use crate::net::ownership::{
 use crate::net::session::Caps;
 
 /// The version 3 vector inventory, one file per kind and shape.
-pub(in crate::net) const V3_VECTORS: [&str; 59] = [
+pub(in crate::net) const V3_VECTORS: [&str; 60] = [
     "v3-ack",
     "v3-cancel",
     "v3-challenge",
@@ -53,6 +53,7 @@ pub(in crate::net) const V3_VECTORS: [&str; 59] = [
     "v3-holder",
     "v3-invalidate",
     "v3-invalidated",
+    "v3-parked",
     "v3-probe",
     "v3-probe-reply",
     "v3-put-ack",
@@ -159,7 +160,7 @@ fn expected(kind: Kind) -> OwnershipBody<'static> {
 /// Every version 3 kind round-trips through its vector: the header re-encodes byte for byte, READY decodes to caps `(8, 64)`, shard 7 and the tenure `(11, 10, HOST)`, and each ownership body decodes to the literal fields of its bytes and re-encodes to them. Kinds 1 to 28 all appear, exactly kinds 12 to 20 are PUT kinds and exactly kinds 21 to 26 are ownership kinds. A reply naming a retired volume with no tenure round-trips with an all-zero tenure.
 #[test]
 fn v3_vectors_round_trip() {
-    let mut seen = [false; 28];
+    let mut seen = [false; 29];
     for (name, bytes) in vectors() {
         let parsed = parse(crc(), &bytes, false).unwrap_or_else(|e| panic!("{name}: {e:?}"));
         let kind = parsed.header().kind;
@@ -212,16 +213,16 @@ fn v3_vectors_round_trip() {
     assert_eq!(OwnershipBody::decode(Kind::WrongOwner, &out), Ok(retired));
 }
 
-/// Kind 29 and every higher byte are unknown kinds under version 3, and the codec's sources name neither the export body and its length error nor a persistence-profile input.
+/// Kind 30 and every higher byte are unknown kinds under version 3, and the codec's sources name neither the export body and its length error nor a persistence-profile input.
 #[test]
 fn no_export_kind() {
-    assert!((29..=u8::MAX).all(|byte| Kind::from_wire(byte).is_none()));
+    assert!((30..=u8::MAX).all(|byte| Kind::from_wire(byte).is_none()));
     let mut bytes = vector("v3-holder");
-    bytes[10] = 29;
+    bytes[10] = 30;
     reseal(&mut bytes);
     assert_eq!(
         parse(crc(), &bytes, false).err(),
-        Some(FrameError::Kind { found: 29 })
+        Some(FrameError::Kind { found: 30 })
     );
     for source in [include_str!("../ownership.rs"), include_str!("../frame.rs")] {
         for name in ["ExportBody", "ExportUnitTooLarge", "PersistenceProfile"] {
@@ -259,7 +260,7 @@ type Edit = Box<dyn FnOnce(&mut Vec<u8>)>;
 fn v3_rejects_before_state_change() {
     let base = vector("v3-get");
     for (at, value, want) in [
-        (10, 29, FrameError::Kind { found: 29 }),
+        (10, 30, FrameError::Kind { found: 30 }),
         (11, 1, FrameError::Flags { found: 1 }),
         (14, 1, FrameError::Reserved),
         (122, 1, FrameError::Reserved),

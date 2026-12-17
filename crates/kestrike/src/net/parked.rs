@@ -63,6 +63,50 @@
 //!   owes every entry a visit. A turn that unwound owes every entry a
 //!   visit. A turn with no visit owed, no check under way or due, an
 //!   unchanged admission and no PUT departure makes no visit.
+//! - While a parked GET's request is live, the owner answers each GET frame
+//!   it takes for that request, the first and every duplicate, with one
+//!   PARKED frame at most, and starts none on a timer of its own. The
+//!   answer names the frame's request, key and session and leaves through
+//!   the peer's reply ring under its pacer. It says that the owner still
+//!   holds the GET, never that bytes are ready. A full ring drops it with
+//!   the count; a send and a drop alike change neither the request, its
+//!   deadline nor its follower. A GET frame of a request that is bound to a
+//!   read, ended or refused draws none.
+//!
+//! What a parked GET holds, and how it ends:
+//!
+//! - A GET parks only behind a fill of its key that is open at its lookup.
+//!   Until it ends it holds its request-table entry, its slot of the
+//!   session's wire slots, one request of its peer's share and one place in
+//!   each of the three follower counts. Parking promises no publication.
+//! - At the fill's end the GET reads the version the producer published, or
+//!   ends with the producer's recorded failure under its status, or ends
+//!   `Missing` when the fill left neither.
+//! - The owner ends it `TimedOut` at its deadline: the lesser of the wait
+//!   its GET named and the owner's `max_wait_us`, counted from admission.
+//! - The owner's read admission ends it: `Closed` once the owner closed,
+//!   `OwnerUnavailable` after a turn unwound or once the volume is lost, and
+//!   `Missing` while the serving authority withholds reads.
+//! - A refusal of the fill's observation, of the acquisition or of the
+//!   joined read ends it with the refusal's status, pressure among them
+//!   (`ObjectPressure` at the object's rights, the read's own pressure
+//!   after the acquisition); a corrupt joined read ends it
+//!   `OwnerUnavailable`.
+//! - Each of those endings reaches the reader as the owner's ERROR, so the
+//!   reader records the owner as its decider
+//!   ([`Decider::Owner`](super::Decider::Owner)), an answering owner's own
+//!   `OwnerUnavailable` included.
+//! - The reader's own endings name another decider and reach the owner as
+//!   the request's end: its deadline (`TimedOut`, with a CANCEL), its
+//!   caller's cancel (`Cancelled`, with a CANCEL), its session's end
+//!   (`SessionMismatch`, with none), and a spent ladder. The ladder is spent
+//!   once the reader resent its GET `attempts` times in a row with no PARKED
+//!   answer and the wait behind the last resend passed: the GET then ends
+//!   `OwnerUnavailable` by the reader's wait
+//!   ([`Decider::Wait`](super::Decider::Wait)). An owner that answers keeps
+//!   the ladder open, so the reader's own `OwnerUnavailable` means an owner
+//!   that sent no answer, and its decider tells it from the status of an
+//!   owner that answered.
 
 use crate::index::ShardIndex;
 use crate::storage::{FillFailure, FillFollower, JoinedReadError, Platform};
@@ -144,6 +188,11 @@ pub struct ParkedReport {
     pub fill_saturated: u64,
     /// The most GETs parked at once.
     pub high_water: u32,
+    /// PARKED answers the reply rings took: one for each GET frame the owner
+    /// took for a request it held parked, less the dropped ones.
+    pub answers: u64,
+    /// PARKED answers a full reply ring dropped.
+    pub answers_dropped: u64,
 }
 
 /// Which cap a join met.
@@ -646,6 +695,17 @@ impl<'s, P: Platform> Parked<'s, P> {
         self.report
     }
 
+    /// Counts the PARKED answer to one GET frame the owner took for a parked
+    /// request: `queued` says whether its peer's reply ring took the answer
+    /// or, full, dropped it.
+    pub(super) fn answered(&mut self, queued: bool) {
+        if queued {
+            self.report.answers += 1;
+        } else {
+            self.report.answers_dropped += 1;
+        }
+    }
+
     /// Records how `id` left the table while the record has room, so the
     /// record never allocates during a turn.
     #[cfg(test)]
@@ -825,6 +885,15 @@ pub(super) enum Plant {
     DuplicateExtends,
     /// An ended request's follower stays parked and its slot releases.
     ReleaseParked,
+    /// The owner queues no PARKED answer.
+    NoAnswer,
+    /// The owner answers every duplicate GET of a live request with PARKED,
+    /// whether or not it holds the request parked.
+    AnswerEvery,
+    /// A PARKED frame restarts the count of unanswered resends of every
+    /// undecided GET of its session that has no manifest, whichever request
+    /// it names.
+    AnswerRestartsAll,
 }
 
 #[cfg(test)]

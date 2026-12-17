@@ -61,6 +61,7 @@ use super::frame::{
     raw_sequence, seal,
 };
 use super::geometry::{BUFFERS_PER_READ, FragmentGeometry, GeometryError, GeometryInputs};
+use super::namespace::{Operation, Route};
 use super::packet::{PacketLease, PacketPool};
 use super::parked::{Entry, FollowConfig, Parked, ParkedReport, joined_status};
 use super::permit::PutPermits;
@@ -3220,10 +3221,10 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
                 match header.kind {
                     Kind::Get => {
                         self.report.get_frames += 1;
-                        if let GetOutcome::Read { id, deadline_us } =
-                            self.serve
-                                .get(&mut self.requests, *session, &header, now_us)
-                        {
+                        let outcome = self
+                            .serve
+                            .get(&mut self.requests, *session, &header, now_us);
+                        if let GetOutcome::Read { id, deadline_us } = outcome {
                             self.start_read(
                                 id,
                                 session.peer,
@@ -3232,6 +3233,15 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
                                 deadline_us,
                                 now_us,
                             );
+                        }
+                        if self.holds_parked(outcome, session, &header) {
+                            let queued = self.serve.queue_parked(
+                                session.peer,
+                                session.epoch,
+                                header.request,
+                                header.key,
+                            );
+                            self.parked.answered(queued);
                         }
                     }
                     Kind::Ack => {
@@ -3290,8 +3300,40 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
             | Kind::WrongOwner
             | Kind::Heartbeat
             | Kind::ProbeReply
-            | Kind::Invalidated => Err(DropReason::Kind),
+            | Kind::Invalidated
+            | Kind::Parked => Err(DropReason::Kind),
         }
+    }
+
+    /// Whether the GET frame `header` of `session`, which the serve core took with `outcome`, names a request the owner holds parked, so the frame draws its one PARKED answer: a fresh request that its read's lookup just parked, or a duplicate of a live request in the parked table. A frame of a request bound to a read, of an ended one or of a refused one draws none. With no GET parked the answer is `false` before any table is read.
+    #[inline]
+    fn holds_parked(&self, outcome: GetOutcome, session: &Admitted, header: &Header) -> bool {
+        #[cfg(test)]
+        if super::parked::planted(super::parked::Plant::NoAnswer) {
+            return false;
+        }
+        #[cfg(test)]
+        if super::parked::planted(super::parked::Plant::AnswerEvery)
+            && outcome == GetOutcome::Duplicate
+        {
+            return true;
+        }
+        if self.parked.is_empty() {
+            return false;
+        }
+        let id = match outcome {
+            GetOutcome::Read { id, .. } => Some(id),
+            // The serve core answers `Duplicate` only for a live request, which the namespace still binds to the frame's wire identity.
+            GetOutcome::Duplicate => {
+                let wire = RequestId::from_wire(header.request);
+                match self.requests.lookup(session.peer, wire, Operation::Get) {
+                    Route::Same { active, .. } => active,
+                    _ => None,
+                }
+            }
+            GetOutcome::Replayed | GetOutcome::Dropped | GetOutcome::Refused(_) => None,
+        };
+        id.is_some_and(|id| self.parked.holds(id))
     }
 
     /// Answers `question`, an authenticated WHO HOLDS or PROBE: queues the HOLDER, or for a PROBE the WRONG OWNER, for its peer, or returns the reason of the first check the question failed.
