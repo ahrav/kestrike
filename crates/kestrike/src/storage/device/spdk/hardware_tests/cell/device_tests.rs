@@ -172,7 +172,7 @@ impl BuildScratch {
         within(&self.root)
     }
 
-    /// `renewed` creates a directory at `path` when `made` is true, removal succeeds, and `path` lies at most `Walk::LEVELS` names below the fixture root.
+    /// When `made` is true and `path` lies more than `Walk::LEVELS` names below the fixture root, `renewed` keeps the tree at `path` and returns the depth line alone. Otherwise `renewed` removes the tree at `path` and, when `made` is true and the removal returns zero lines, creates a directory at `path` with its missing parents. `renewed` returns one line for each blocked path: the fixture root, a mount point, a device boundary, or a path where removal or creation fails.
     pub(crate) fn renewed(&self, path: &Path, made: bool) -> Vec<String> {
         self.renewed_under(path, made, &super::owner::mount_root)
     }
@@ -231,6 +231,7 @@ impl BuildScratch {
         })
     }
 
+    /// `descended` returns the chain of `path`'s existing parents below `root` and the rest of `path`, which starts at the first missing parent or, where every parent exists, at the final name. An error names the path where the descent stops: `path` where `path` is the fixture root, the fixture root where `own_root` refuses `root`, and a parent whose open or `Chain::entered` fails.
     fn descended<'w>(
         &self,
         root: &'w std::fs::File,
@@ -263,6 +264,7 @@ impl BuildScratch {
         Ok((chain, PathBuf::from(names[parents])))
     }
 
+    /// On the first error, `made_anew` leaves all directories it created in place, including the failing component if creation succeeded. Each error identifies the component as `the new directory`; create and open errors retain their original `ErrorKind`.
     fn made_anew(chain: &mut Chain<'_>, rest: &Path) -> std::io::Result<()> {
         for name in rest {
             let refused = |why: String| format!("the new directory {name:?}: {why}");
@@ -385,7 +387,7 @@ impl BuildScratch {
         left
     }
 
-    /// `removed` propagates a `boundary` error before descending into `dir`.
+    /// `mounted` receives `dir`, so `boundary` reads `dir`'s device and inode on both sides of that call and requires the two reads to agree.
     fn boundary(dir: &std::fs::File, device: u64, mounted: Mounted<'_>) -> Result<(), String> {
         let before = Self::identity(dir)?;
         let found = before.0;
@@ -477,6 +479,7 @@ impl<'m> Walk<'m> {
         Ok(entries)
     }
 
+    /// `at` identifies `chain.last()` in diagnostics recorded in `left`.
     fn emptied(&mut self, chain: &mut Chain<'_>, at: &Path, levels: usize) {
         let entries = match self.listed(chain.last()) {
             Ok(entries) => entries,
@@ -499,6 +502,7 @@ impl<'m> Walk<'m> {
         }
     }
 
+    /// `removed` returns `Ok` after it removes the directory at `name`, and also when `emptied` adds a line to `left`, in which case the directory stays in place. The caller records a returned `Err` at `at`.
     fn removed(
         &mut self,
         chain: &mut Chain<'_>,
