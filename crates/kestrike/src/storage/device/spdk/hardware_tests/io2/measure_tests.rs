@@ -1864,6 +1864,46 @@ fn the_final_seal_takes_a_record_name_it_cannot_read_as_standing() {
     assert_eq!(kept, "a file at the state path\n");
 }
 
+/// The final seal leaves a link at the record's name where its own read of that name fails. A link that the retirement refused stands at the record's name. The state path is spelled long: the state directory's path with `/.` behind it as often as fits into the longest path a lookup takes. The directory is still opened by that path, and the lookup of the record's name below it, which is longer, fails as too long: an error that is no missing entry, at the lookups by the name and not at the directory's open. The seal runs as one that holds no lock: the printed record states the end as unsynced in that seal's word, and the link stands. A seal that ran as locked there fails both of its publications at the same lookup and then removes the entry at the record's name through the directory, which it opens by the path that still fits: the link would be gone.
+#[test]
+fn the_final_seal_leaves_a_link_at_a_record_name_it_cannot_read() {
+    use super::super::cell::record::RECORD;
+    let state = Dir::new();
+    let link = state.path().join(RECORD);
+    std::os::unix::fs::symlink("another-writer-s", &link).unwrap();
+    // The bound of a path counts its closing byte, so a lookup takes one byte less.
+    let longest = libc::PATH_MAX as usize - 1;
+    let mut spelled = state.path().as_os_str().to_owned();
+    while spelled.len() + 2 <= longest {
+        spelled.push("/.");
+    }
+    let spelled = PathBuf::from(spelled);
+    let opened = std::fs::read_dir(&spelled).map(Iterator::count);
+    assert_eq!(opened.ok(), Some(1), "premise: the directory opens");
+    let lookup = std::fs::symlink_metadata(spelled.join(RECORD)).unwrap_err();
+    assert_ne!(lookup.kind(), std::io::ErrorKind::NotFound, "premise");
+    let unread = Inputs {
+        state: spelled,
+        ..inputs(state.path(), false)
+    };
+    let failed = Ended {
+        exit: 1,
+        measures: Vec::new(),
+        record: json!({"cut": "a run that ended early", "exit": 1}),
+    };
+    let mut out = Vec::new();
+    let exit = finished_sealed(&unread, failed, true, &mut out, || ());
+    let printed = String::from_utf8(out).unwrap();
+    let kept = std::fs::read_link(&link).ok();
+    assert_eq!(
+        kept.as_deref(),
+        Some(Path::new("another-writer-s")),
+        "the link stands"
+    );
+    assert_eq!(exit, 1);
+    assert!(printed.contains("\"unsynced\":\"WouldBlock\""), "{printed}");
+}
+
 /// The driver publishes its samples and its capture samples, and seals its record, under the lock of `publishing` alone, by its source: each of the three is called once in the driver, the samples under the lock that `publishing` gave, the capture samples with what it gave, and the final seal as locked only where it gave one. No device-free case can run the driver, so its text is held.
 #[test]
 fn the_driver_publishes_and_seals_under_the_lock_of_publishing_alone() {
