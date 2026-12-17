@@ -137,8 +137,27 @@ pub(super) fn put(path: &std::path::Path, bytes: &[u8]) -> std::io::Result<()> {
 }
 
 pub(super) fn private(dir: &std::path::Path) {
-    use std::os::unix::fs::DirBuilderExt;
+    use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
     std::fs::DirBuilder::new().mode(0o700).create(dir).unwrap();
+    std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700)).unwrap();
+}
+
+#[test]
+fn private_makes_its_directory_at_mode_0700_under_a_set_group_id_parent() {
+    use std::os::unix::fs::{MetadataExt, PermissionsExt};
+    let scratch = Scratch::new();
+    let parent = scratch.path().join("parent");
+    std::fs::create_dir(&parent).unwrap();
+    std::fs::set_permissions(&parent, std::fs::Permissions::from_mode(0o2700)).unwrap();
+    let mode = std::fs::metadata(&parent).unwrap().mode() & 0o7777;
+    assert_eq!(mode, 0o2700, "the parent holds the set-group-ID bit");
+    let dir = parent.join("state");
+    private(&dir);
+    assert_eq!(std::fs::metadata(&dir).unwrap().mode() & 0o7777, 0o700);
+    assert_eq!(
+        super::commands::state_held(&dir, super::commands_tests::euid()).map(drop),
+        Ok(())
+    );
 }
 
 fn retiring(dir: &std::path::Path, removed: &std::path::Path) {

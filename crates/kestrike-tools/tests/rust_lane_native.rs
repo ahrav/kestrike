@@ -5,17 +5,25 @@
 //! through [`bounded`], and so do `cc`, `ar` and `uname`, except that `measure`, `cc` and `ar` get
 //! `TMPDIR` naming the lane's `tmp`; every other start of the install script
 //! or of the lane script takes the lane's environment through [`Lane::run`] or
-//! [`Lane::run_within`]. The cases need `cc`, `ar`, `readelf` and `nproc` on `PATH`, and each
-//! record's target line names the machine `uname -m` prints. The lineage case also needs the
+//! [`Lane::run_within`]. The cases need `cc`, `ar`, `readelf`, `nproc` and `find` on `PATH`, and each
+//! record's target line names the machine `uname -m` prints. The three patch cases are the apply
+//! case, the listing case and the renamed-checkout case. They also need `git`, `cp` and `install`
+//! on `PATH`, and the last of them `mv`: each starts the host's `git` on a scratch repository.
+//! The lineage case also needs the
 //! pinned toolchain, with which the checkout's launcher builds the tool `lane-read` that the
-//! lane's `preflight` starts. In the lineage, build and record cases
+//! lane's `preflight` starts, and so do the build case and the patch cases, whose
+//! `install.sh build` starts the tool `native-install` through that launcher. In the lineage,
+//! build, patch and record cases
 //! [`stand_in_pkg_config`] panics unless the install path is a shell word of ASCII letters, ASCII
 //! digits and `_@%+=:,./-`, because the stand-in `pkg-config` prints that path bare and both
 //! scripts split its flags on whitespace. A start of the digest script takes the lane's
 //! environment as well. The cases over relocatable installs hold each install's path to the same
 //! rule in [`shown`], and their flags name the core `-march=native`, which the digest script
-//! hands to the host's `cc -M`. The case of `record`'s scratch steps puts a stand-in
-//! `mktemp` ahead of the one on `PATH`, and the case of the default ACL starts `setfacl`.
+//! hands to the host's `cc -M`. The patch cases also panic unless the lane's path, as
+//! spelled and as resolved, holds only the bytes of [`LISTED`]: the build refuses another prefix
+//! ahead of its apply, and no patch case passes with no patch applied. The case of `record`'s
+//! scratch steps puts a stand-in `mktemp` ahead of the one on `PATH`, and the case of the default
+//! ACL starts `setfacl`.
 
 #![cfg(target_os = "linux")]
 
@@ -247,12 +255,29 @@ fn bare_crate(lane: &Lane) -> PathBuf {
     krate
 }
 
-/// `scratch_crate` is [`bare_crate`] with a stand-in digest script that prints [`HEADER_DIGEST`]
-/// for every install.
+/// `scratch_crate` is [`scratch_crate_under`] for the lane's directory: [`bare_crate`] with an
+/// empty `native/patches` and a stand-in digest script that prints [`HEADER_DIGEST`] for every
+/// install.
 fn scratch_crate(lane: &Lane) -> PathBuf {
-    let krate = bare_crate(lane);
+    scratch_crate_under(lane.dir())
+}
+
+/// `scratch_crate_under` makes under `root` what the install script reads of a checkout: a copy
+/// of the script, a link to the checkout's launcher, a `native/header-digest.sh` that prints
+/// [`HEADER_DIGEST`], an empty `native/patches` and an empty directory of install records. It
+/// returns the crate's directory, `crates/spdk-sys` under `root`.
+fn scratch_crate_under(root: &Path) -> PathBuf {
+    let krate = root.join("crates/spdk-sys");
+    made(&krate.join("native/patches"));
+    copied(&top().join(INSTALL), &krate.join("native/install.sh"));
+    made(&root.join("scripts"));
+    linked(
+        &top().join("scripts/tool.sh"),
+        &root.join("scripts/tool.sh"),
+    );
     let digest = format!("#!/usr/bin/env bash\necho {HEADER_DIGEST}\n");
     executable(&krate.join("native/header-digest.sh"), &digest);
+    made(&krate.join("src/generated/installs"));
     krate
 }
 
@@ -295,23 +320,33 @@ fn removed(directory: &Path) {
     }
 }
 
-fn patch_set(patches: &[(&str, &str)]) -> String {
-    let line = |(name, contents): &(&str, &str)| {
-        format!("{}  patches/{name}\n", hexdigest(contents.as_bytes()))
+fn set_digest<T: AsRef<str>>(patches: &[(&str, T)]) -> String {
+    let line = |(name, contents): &(&str, T)| {
+        let digest = hexdigest(contents.as_ref().as_bytes());
+        format!("{digest}  patches/{name}\n")
     };
     let listing: String = patches.iter().map(line).collect();
     hexdigest(listing.as_bytes())
 }
 
-/// The one patch `preflight_in` writes under `native/patches/` for the patch-set row.
+/// The one patch a build case writes under `native/patches/` as `0001-fix.patch`.
 const PATCH: &str = "--- a\n+++ b\n";
+
+/// The two patches `preflight_in` writes under `native/patches/` for the patch-set row, as name
+/// and text, in the name order of the C locale.
+const PATCH_SET: [(&str, &str); 2] = [
+    ("0001-fix.patch", PATCH),
+    ("0002-fix.patch", "--- c\n+++ d\n"),
+];
 
 /// `preflight_in` removes `root` and `evidence` of `lane`, makes the root again and runs
 /// `bash scripts/rust-lane.sh preflight` there with `STUB_EXIT=0` under [`PREFLIGHT`]. The root
 /// holds a copy of the checkout's lane script, links to the checkout's test inventory and install
-/// script, the output `o`, `native/patches/0001-fix.patch` holding `patch` where it is `Some`, and
-/// one install record `stub`: the target line of `machine` with [`FLAGS`], the `Header digest:` line,
-/// `Output: o`, then `lineage`. The lane's `GITHUB_OUTPUT` names `github-output` in the scratch
+/// script, the output `o`, `native/patches/`, and one install record `stub`: the target line of
+/// `machine` with [`FLAGS`], the `Header digest:` line, `Output: o`, then `lineage`. Where
+/// `patches` is `Some`, `native/patches/` holds each of its files by name and text, as
+/// `0001-fix.patch` and `0002-fix.patch` of [`PATCH_SET`]; otherwise it is a link to the
+/// checkout's. The lane's `GITHUB_OUTPUT` names `github-output` in the scratch
 /// directory. Under `STUB_EXIT=0` the stand-in Cargo lists no registry test, so a run whose lineage
 /// check passes exits 1 and writes `failure.txt`. `preflight_in` returns the run, the record and
 /// the evidence directory.
@@ -319,16 +354,16 @@ fn preflight_in(
     lane: &Lane,
     machine: &str,
     lineage: &str,
-    patch: Option<&str>,
+    patches: Option<&[(&str, &str)]>,
 ) -> (Run, PathBuf, PathBuf) {
-    preflight_under(lane, machine, lineage, patch, &[])
+    preflight_under(lane, machine, lineage, patches, &[])
 }
 
 fn preflight_under(
     lane: &Lane,
     machine: &str,
     lineage: &str,
-    patch: Option<&str>,
+    patches: Option<&[(&str, &str)]>,
     pins: &[(&str, &str)],
 ) -> (Run, PathBuf, PathBuf) {
     let root = lane.path("root");
@@ -344,9 +379,11 @@ fn preflight_under(
     let native = root.join("crates/spdk-sys/native");
     made(&native);
     linked(&top().join(INSTALL), &native.join("install.sh"));
-    if let Some(patch) = patch {
+    if let Some(patches) = patches {
         made(&native.join("patches"));
-        written(&native.join("patches/0001-fix.patch"), patch);
+        for (name, text) in patches {
+            written(&native.join("patches").join(name), text);
+        }
     } else {
         linked(&top().join(PATCHES), &native.join("patches"));
     }
@@ -506,7 +543,12 @@ fn preflight_binds_the_record_lineage_and_refuses_one_the_install_does_not_measu
             None,
             ONE_BUILD,
         ),
-        ("the patch set", lineage.clone(), Some(PATCH), stale),
+        (
+            "the patch set",
+            lineage.clone(),
+            Some(&PATCH_SET[..]),
+            stale,
+        ),
         (
             "a repeated patches line",
             format!("{lineage}{}", inputs_of(&measure)),
@@ -517,7 +559,7 @@ fn preflight_binds_the_record_lineage_and_refuses_one_the_install_does_not_measu
         ("a configure line", measured("Configure: "), None, ONE_BUILD),
         ("an archive line", measured("Archive: "), None, ONE_BUILD),
     ];
-    let patches = format!("Patches: {}", patch_set(&[("0001-fix.patch", PATCH)]));
+    let patches = format!("Patches: {}", set_digest(&PATCH_SET[..]));
     for (row, text, patch, refusal) in rows {
         let (step, _, evidence) = preflight_in(&lane, &machine, &text, patch);
         assert_eq!(step.code, Some(1), "{row}: {}", step.stderr);
@@ -1054,6 +1096,478 @@ fn the_controlled_build_records_its_install_and_leaves_no_tree() {
     );
 }
 
+/// A patch that changes the one line of `file` from `old` to `new`. `file` is the path from the
+/// root of the tree the patch applies to.
+fn one_line_patch(file: &str, old: &str, new: &str) -> String {
+    format!("--- a/{file}\n+++ b/{file}\n@@ -1 +1 @@\n-{old}\n+{new}\n")
+}
+
+/// `patch_set` writes each of `patches`, as name and text, under `native/patches/` of `krate`. It
+/// writes the second first and the first last, so neither the order of creation nor its reverse
+/// is the order of the names where `patches` holds three or more.
+fn patch_set(krate: &Path, patches: &[(&str, String)]) {
+    let directory = krate.join("native/patches");
+    made(&directory);
+    for (name, text) in patches.iter().cycle().skip(1).take(patches.len()) {
+        written(&directory.join(name), text);
+    }
+}
+
+/// `host_git` runs the host's `git` in `tree` with `words` in the lane's environment, which holds
+/// no Git variable of the test process and an empty configuration, and returns the run.
+fn host_git(lane: &Lane, git: &Path, tree: &Path, words: &[&OsStr]) -> Run {
+    let mut command = lane.command(git);
+    let identity = ["user.name=case", "user.email=case@example.invalid"];
+    command.arg("-C").arg(tree);
+    for setting in identity.into_iter().chain(["advice.addEmbeddedRepo=false"]) {
+        command.arg("-c").arg(setting);
+    }
+    command.args(words);
+    lane.run(command)
+}
+
+/// `apply_fixture` makes `template` a Git repository that tracks `top.c` and holds the
+/// repository `dpdk`, which tracks `dpdk/sub.c`, as a gitlink of its index: the shape of the
+/// pinned SPDK tree with its `dpdk` submodule checked out. Each file holds the one line `one`.
+///
+/// # Panics
+///
+/// `apply_fixture` panics where a Git command fails, and where the index of `template` holds
+/// `dpdk` as anything but a gitlink.
+fn apply_fixture(lane: &Lane, git: &Path, template: &Path) {
+    let sub = template.join("dpdk");
+    made(&sub);
+    written(&template.join("top.c"), "one\n");
+    written(&sub.join("sub.c"), "one\n");
+    let trees: [(&Path, &[&str]); 2] = [(&sub, &["sub.c"]), (template, &["top.c", "dpdk"])];
+    for (tree, tracked) in trees {
+        let added: Vec<&str> = ["add"].into_iter().chain(tracked.iter().copied()).collect();
+        let steps: [&[&str]; 3] = [
+            &["init", "--quiet"],
+            &added,
+            &["commit", "--quiet", "-m", "fixture"],
+        ];
+        for words in steps {
+            let words: Vec<&OsStr> = words.iter().map(OsStr::new).collect();
+            let step = host_git(lane, git, tree, &words);
+            let shown = tree.display();
+            assert_eq!(
+                step.code,
+                Some(0),
+                "git {words:?} in {shown}: {}",
+                step.stderr
+            );
+        }
+    }
+    let words = ["ls-files", "--stage", "dpdk"].map(OsStr::new);
+    let entry = host_git(lane, git, template, &words);
+    assert!(
+        entry.stdout.starts_with("160000 "),
+        "the index of the fixture's tree holds dpdk as a gitlink: {}{}",
+        entry.stdout,
+        entry.stderr
+    );
+}
+
+/// The stand-in `configure` of the patch cases. `build` starts it under a cleared environment, so
+/// its text holds the path of `seen`. As it starts it writes to `seen` the line of
+/// `top.c` and of `dpdk/sub.c` and, for the tree's repository and for `dpdk`, whether the index
+/// still holds what the clone checked out. It keeps its `--prefix`, as [`CONFIGURE`] does for the
+/// stand-in `make install`. `git` is the host's.
+fn seeing_configure(git: &Path, seen: &Path) -> String {
+    format!(
+        concat!(
+            "#!/usr/bin/env bash\n{{\n",
+            "  printf 'top.c: %s\\n' \"$(cat top.c)\"\n",
+            "  printf 'dpdk/sub.c: %s\\n' \"$(cat dpdk/sub.c)\"\n",
+            "  for tree in . dpdk; do\n",
+            "    if {git} -C \"$tree\" diff --cached --quiet; then state='as cloned'; ",
+            "else state=changed; fi\n",
+            "    echo \"index of $tree: $state\"\n",
+            "  done\n",
+            "}} > {seen}\n",
+            "for word; do case $word in --prefix=*) echo \"${{word#--prefix=}}\" > configured ;; ",
+            "esac; done\n",
+        ),
+        git = shell_word(git),
+        seen = shell_word(seen),
+    )
+}
+
+/// What [`seeing_configure`] writes where the three patches of the apply case were applied in
+/// name order to the tree's files alone.
+const SEEN: &str =
+    "top.c: three\ndpdk/sub.c: two\nindex of .: as cloned\nindex of dpdk: as cloned\n";
+
+/// What the patch cases share: a stand-in install staged for the stand-in `make install`, the
+/// stand-in `pkg-config`, [`apply_fixture`]'s tree, and stand-ins of `git`, `configure` and `make`
+/// in the lane's `bin/`. The stand-in `git` answers `clone` with a copy of the tree whose two
+/// indexes it refreshes, so each index reads its copied files as unchanged. It runs `apply` with
+/// the host's `git`, answers the two `rev-parse` calls with the script's pins and leaves the
+/// copy as it is on `checkout` and `submodule update`. `configure` is [`seeing_configure`], which
+/// writes what it finds to `seen`.
+struct Patched<'lane> {
+    lane: &'lane Lane,
+    git: PathBuf,
+    template: PathBuf,
+    install: PathBuf,
+    staged: PathBuf,
+    resolved: PathBuf,
+    scratch: PathBuf,
+    seen: PathBuf,
+}
+
+impl<'lane> Patched<'lane> {
+    /// `new` makes the stand-ins. The stand-in `git` runs `cloned`, one command list of shell,
+    /// behind the copy that answers `clone`.
+    ///
+    /// # Panics
+    ///
+    /// `new` panics where a stand-in cannot be made, and where the lane's path, as spelled or as
+    /// resolved, holds a byte outside [`LISTED`]: the build refuses such a prefix ahead of its
+    /// clone, so a case under it would end with no patch applied.
+    fn new(lane: &'lane Lane, cloned: &str) -> Self {
+        stand_in_install(lane, &lane.path("install"), &ARCHIVES);
+        stand_in_pkg_config(lane);
+        let install = lane.path("install");
+        let staged = lane.path("staged");
+        fs::rename(&install, &staged)
+            .unwrap_or_else(|error| panic!("{}: {error}", staged.display()));
+        let resolved = fs::canonicalize(lane.dir())
+            .unwrap_or_else(|error| panic!("{}: {error}", lane.dir().display()))
+            .join("install");
+        assert!(
+            in_list(&install) && in_list(&resolved),
+            "the patch cases need a lane whose path, as spelled and as resolved, holds only the \
+             bytes `{LISTED}`, since the build refuses another prefix ahead of its apply: {}",
+            resolved.display()
+        );
+        let git = executable_on("git", &own_path());
+        let template = lane.path("template");
+        apply_fixture(lane, &git, &template);
+        let seen = lane.path("seen");
+        let configure = lane.path("configure");
+        written(&configure, seeing_configure(&git, &seen));
+        let stand_in = format!(
+            concat!(
+                "#!/usr/bin/env bash\n",
+                "[ \"$1\" != clone ] || {{ cp -a {template} \"${{!#}}\" ",
+                "&& {git} -C \"${{!#}}\" update-index -q --refresh ",
+                "&& {git} -C \"${{!#}}/dpdk\" update-index -q --refresh ",
+                "&& install -m 755 {configure} \"${{!#}}/configure\" && {{ {cloned}; }}; exit; }}\n",
+                "[ \"$3\" != apply ] || exec {git} \"$@\"\n",
+                "[ \"$3\" != rev-parse ] || {{ case \"$2\" in */dpdk) echo {dpdk} ;; ",
+                "*) echo {spdk} ;; esac; }}\n",
+            ),
+            template = shell_word(&template),
+            configure = shell_word(&configure),
+            git = shell_word(&git),
+            cloned = cloned,
+            dpdk = script_pin("DPDK_COMMIT"),
+            spdk = script_pin("SPDK_COMMIT"),
+        );
+        executable(&lane.bin().join("git"), &stand_in);
+        executable(&lane.bin().join("make"), MAKE);
+        let scratch = lane.path("build-tmp");
+        made(&scratch);
+        Self {
+            lane,
+            git,
+            template,
+            install,
+            staged,
+            resolved,
+            scratch,
+            seen,
+        }
+    }
+
+    /// `build` runs `install.sh build` by its relative path from `root`, the top of a checkout,
+    /// into the lane's `install`, with `env` laid over the lane's environment. The stand-in
+    /// `pkg-config` answers for the prefix the script configures: the lane's `install` as spelled
+    /// where each of its components is a plain name, and its resolved path otherwise.
+    fn build(&self, root: &Path, env: &[(&str, &OsStr)]) -> Run {
+        let used = if plain(&self.install) {
+            &self.install
+        } else {
+            &self.resolved
+        };
+        let mut command = self.lane.command("bash");
+        command
+            .current_dir(root)
+            .arg(INSTALL)
+            .arg("build")
+            .arg(&self.install)
+            .arg("--target-arch=stub")
+            .env("SPDK_PKG_CONFIG_PATH", used.join("lib/pkgconfig"))
+            .env("TMPDIR", &self.scratch)
+            .envs(env.iter().copied());
+        self.lane.run(command)
+    }
+
+    /// `measure` runs `install.sh measure` by its relative path from `root` over the staged
+    /// install into the lane's `measured`, with `env` laid over the lane's environment.
+    fn measure(&self, root: &Path, env: &[(&str, &OsStr)]) -> Run {
+        let measured = self.lane.path("measured");
+        made(&measured);
+        let mut command = self.lane.command("bash");
+        command
+            .current_dir(root)
+            .arg(INSTALL)
+            .arg("measure")
+            .args([
+                self.staged.join("lib"),
+                self.staged.join("include"),
+                measured,
+            ])
+            .envs(env.iter().copied());
+        self.lane.run(command)
+    }
+}
+
+/// The `Patches` line `measure` prints for `patches`, as name and text in the order of the
+/// names: the SHA-256 of their `sha256sum` lines.
+fn patches_line(patches: &[(&str, String)]) -> String {
+    format!("Patches: {}\n", set_digest(patches))
+}
+
+/// `install.sh build`, started by its relative path under a `CDPATH` that names a second checkout,
+/// that checkout's crate and the directory a command stands in, applies the patches of the
+/// checkout it was started in. The host's
+/// `git apply` runs on a copy of [`apply_fixture`]'s tree: `0001-top.patch` and
+/// `0003 top again.patch` change a file the tree's repository tracks, the second only behind the
+/// first, and `0002-sub.patch` changes a file of the `dpdk` submodule. `configure` starts behind
+/// the three and finds both files changed and both indexes as cloned, and the build's record
+/// holds the `Patches` digest of those three files while the second checkout's record keeps its
+/// bytes. Under `CDPATH=.` the script's `measure`, started the same way, prints the `Patches`
+/// line of those three files as its first line, so no `cd` of the script printed the directory
+/// it entered. Both runs read a `BASH_ENV` file that sets, in the script's shell alone, a
+/// `GLOBIGNORE` hiding every path under a `patches` directory and every name that ends in `.a`
+/// from pathname expansion and
+/// `GLOBSORT=-name`, which Bash 5.3 and later read as the descending order of names: the set
+/// and its order are those of the names all the same, and [`patch_set`] wrote the files in
+/// another order. `git apply --index` at the tree's root refuses `0002-sub.patch`, so a build that
+/// applies with `--index` fails here. With a fourth patch that does not apply, the build exits
+/// nonzero with Git's refusal, `configure` does not start, no entry stands at the prefix and the
+/// record keeps its bytes. That build runs under `LC_ALL=de_DE.UTF-8` and the refusal is Git's
+/// English text all the same: the script runs `git apply` in the C locale, where a host that
+/// holds the German locale and Git's German texts would refuse in German.
+#[test]
+fn the_controlled_build_applies_the_patches_of_its_own_checkout_to_the_tree_s_files() {
+    let lane = Lane::new();
+    let patched = Patched::new(&lane, ":");
+    let machine = machine();
+    let head = record_head(&machine, HEADER_DIGEST);
+    let krate = scratch_crate(&lane);
+    let record = stub_record(&krate, &machine);
+    written(&record, &head);
+    let mut applied = vec![
+        ("0001-top.patch", one_line_patch("top.c", "one", "two")),
+        ("0002-sub.patch", one_line_patch("dpdk/sub.c", "one", "two")),
+        (
+            "0003 top again.patch",
+            one_line_patch("top.c", "two", "three"),
+        ),
+    ];
+    patch_set(&krate, &applied);
+    // The second checkout holds a patch of its own, so a build that entered it would show
+    // `top.c: other` to `configure` and write this record.
+    let other = lane.path("other");
+    let other_crate = scratch_crate_under(&other);
+    let other_record = stub_record(&other_crate, &machine);
+    written(&other_record, &head);
+    let foreign = [("0001-top.patch", one_line_patch("top.c", "one", "other"))];
+    patch_set(&other_crate, &foreign);
+    // The entries name the second checkout and its crate, and the empty one the directory a
+    // command stands in.
+    let cdpath = std::env::join_paths([other.clone(), other_crate.clone(), PathBuf::new()])
+        .unwrap_or_else(|error| panic!("{} cannot stand in CDPATH: {error}", other.display()));
+    // Bash reads the file as the script starts. The last line keeps it from each shell the
+    // script starts, the launcher's and the stand-ins' among them.
+    let settings = lane.path("glob-settings.sh");
+    written(
+        &settings,
+        "GLOBIGNORE='patches/*:*/patches/*:*.a'\nGLOBSORT=-name\nunset BASH_ENV\n",
+    );
+    let digest = patches_line(&applied);
+    // A `cd` that searched the entry `.` would enter the started checkout and print the
+    // directory: ahead of the first line `measure` prints, and into the bytes the `Patches`
+    // line digests.
+    let env = [
+        ("CDPATH", OsStr::new(".")),
+        ("BASH_ENV", settings.as_os_str()),
+    ];
+    let step = patched.measure(lane.dir(), &env);
+    assert_eq!(step.code, Some(0), "{}", step.stderr);
+    assert!(step.stdout.starts_with(&digest), "{}", step.stdout);
+    let env = [
+        ("CDPATH", cdpath.as_os_str()),
+        ("BASH_ENV", settings.as_os_str()),
+    ];
+    let step = patched.build(lane.dir(), &env);
+    assert_eq!(step.code, Some(0), "{}", step.stderr);
+    assert_eq!(read(&patched.seen), SEEN, "{}", step.stderr);
+    let recorded = read(&record);
+    assert!(recorded.contains(&digest), "{recorded}");
+    assert_eq!(
+        read(&other_record),
+        head,
+        "the build wrote the second checkout's record"
+    );
+
+    // The fixture tells an apply to the tree's files from an apply through the index.
+    let copy = lane.path("copy");
+    let words = [
+        OsStr::new("-a"),
+        patched.template.as_os_str(),
+        copy.as_os_str(),
+    ];
+    ran("cp", &words, None);
+    let sub = krate.join("native/patches/0002-sub.patch");
+    let words = [OsStr::new("apply"), OsStr::new("--index"), sub.as_os_str()];
+    let indexed = host_git(&lane, &patched.git, &copy, &words);
+    assert_ne!(indexed.code, Some(0), "{}", indexed.stdout);
+    let refusal = "dpdk/sub.c: does not exist in index";
+    assert!(indexed.stderr.contains(refusal), "{}", indexed.stderr);
+
+    removed(&patched.install);
+    fs::remove_file(&patched.seen)
+        .unwrap_or_else(|error| panic!("{}: {error}", patched.seen.display()));
+    written(&record, &head);
+    let miss = one_line_patch("top.c", "absent", "four");
+    applied.push(("0004-miss.patch", miss));
+    patch_set(&krate, &applied);
+    let mut german = env.to_vec();
+    german.push(("LC_ALL", OsStr::new("de_DE.UTF-8")));
+    let step = patched.build(lane.dir(), &german);
+    assert_ne!(step.code, Some(0), "{}", step.stdout);
+    let refusal = "top.c: patch does not apply";
+    assert!(step.stderr.contains(refusal), "{}", step.stderr);
+    assert!(
+        absent(&patched.seen),
+        "configure started behind a patch that did not apply"
+    );
+    assert!(
+        absent(&patched.install),
+        "the stopped build left an entry at its prefix"
+    );
+    assert_eq!(read(&record), head, "the stopped build wrote its record");
+}
+
+/// A patch directory that `install.sh` cannot list is no empty patch set, and a patch it cannot
+/// hash is no shorter one. With one patch in `native/patches`, `measure`, started by its relative
+/// path, prints that patch's `Patches` line. Where the directory's mode keeps the process from
+/// listing it, `measure` exits nonzero, names the patch set and prints no `Patches` line, and
+/// `build` exits nonzero and names it: `configure` does not start, no entry stands at the prefix
+/// and the record keeps its bytes. Both rows are left out with a line where the process lists a
+/// directory of mode 0, as root does. `measure` exits nonzero and prints no `Patches` line where
+/// the set holds a second patch that is a link to no file.
+#[test]
+fn a_patch_set_the_script_cannot_list_or_hash_refuses_the_measure_and_the_build() {
+    let lane = Lane::new();
+    let patched = Patched::new(&lane, ":");
+    let machine = machine();
+    let head = record_head(&machine, HEADER_DIGEST);
+    let krate = scratch_crate(&lane);
+    let record = stub_record(&krate, &machine);
+    written(&record, &head);
+    let one = [("0001-top.patch", one_line_patch("top.c", "one", "two"))];
+    patch_set(&krate, &one);
+    let step = patched.measure(lane.dir(), &[]);
+    assert_eq!(step.code, Some(0), "{}", step.stderr);
+    assert!(
+        step.stdout.starts_with(&patches_line(&one)),
+        "{}",
+        step.stdout
+    );
+    let refused = |step: &Run, refusal: &str, row: &str| {
+        assert_ne!(step.code, Some(0), "{row}: {}", step.stdout);
+        assert!(step.stderr.contains(refusal), "{row}: {}", step.stderr);
+        assert!(!step.stdout.contains("Patches: "), "{row}: {}", step.stdout);
+    };
+    let unread = "install.sh: reading the patch set under ";
+
+    let directory = krate.join("native/patches");
+    let mode = |bits: u32| {
+        fs::set_permissions(&directory, fs::Permissions::from_mode(bits))
+            .unwrap_or_else(|error| panic!("{}: {error}", directory.display()));
+    };
+    mode(0o000);
+    let closed = fs::read_dir(&directory).is_err();
+    let measured = patched.measure(lane.dir(), &[]);
+    let built = patched.build(lane.dir(), &[]);
+    // The mode goes back ahead of the assertions, so the lane's removal lists the directory.
+    mode(0o700);
+    if closed {
+        refused(&measured, unread, "measure of a directory of mode 0");
+        let unlisted = "native-install: native/patches cannot be listed: ";
+        refused(&built, unlisted, "build of a directory of mode 0");
+        assert!(
+            absent(&patched.seen),
+            "configure started behind a patch directory of mode 0"
+        );
+        assert!(
+            absent(&patched.install),
+            "the refused build left an entry at its prefix"
+        );
+        assert_eq!(read(&record), head, "the refused build wrote its record");
+    } else {
+        eprintln!("the process lists a directory of mode 0; its rows are left out");
+    }
+
+    linked(Path::new("nowhere"), &directory.join("0002-gone.patch"));
+    let step = patched.measure(lane.dir(), &[]);
+    refused(
+        &step,
+        unread,
+        "measure of a patch that is a link to no file",
+    );
+}
+
+/// `install.sh build` copies its patch set by the path from the directory it stands in and keeps
+/// the crate's path of its start for the measurement, so it refuses to record where the checkout
+/// it was started in is renamed under it and another takes its path. The stand-in `git` makes
+/// both moves as it answers `clone`: the started checkout goes to `moved` and a decoy, whose one
+/// patch has the started checkout's patch name and other text, to `started`. `configure` finds
+/// the started checkout's patch applied and not the decoy's. The build then exits nonzero, since
+/// the crate at the path of its start holds other patches than it applied, and neither
+/// checkout's record changes.
+#[test]
+fn the_controlled_build_refuses_to_record_where_another_checkout_takes_its_path() {
+    let lane = Lane::new();
+    let (started, moved, decoy) = (lane.path("started"), lane.path("moved"), lane.path("decoy"));
+    let cloned = format!(
+        "mv {started} {moved} && mv {decoy} {started}",
+        started = shell_word(&started),
+        moved = shell_word(&moved),
+        decoy = shell_word(&decoy),
+    );
+    let patched = Patched::new(&lane, &cloned);
+    let machine = machine();
+    let head = record_head(&machine, HEADER_DIGEST);
+    let krate = scratch_crate_under(&started);
+    written(&stub_record(&krate, &machine), &head);
+    let own = [("0001-top.patch", one_line_patch("top.c", "one", "two"))];
+    patch_set(&krate, &own);
+    let decoy_crate = scratch_crate_under(&decoy);
+    written(&stub_record(&decoy_crate, &machine), &head);
+    let foreign = [("0001-top.patch", one_line_patch("top.c", "one", "other"))];
+    patch_set(&decoy_crate, &foreign);
+    let step = patched.build(&started, &[]);
+    let seen = "top.c: two\ndpdk/sub.c: one\nindex of .: as cloned\nindex of dpdk: as cloned\n";
+    assert_eq!(read(&patched.seen), seen, "{}", step.stderr);
+    assert_ne!(step.code, Some(0), "{}", step.stdout);
+    let refusal = "native/patches holds other patches than the build applied";
+    assert!(step.stderr.contains(refusal), "{}", step.stderr);
+    for (root, what) in [(&moved, "the started"), (&started, "the decoy")] {
+        assert_eq!(
+            read(&stub_record(&root.join("crates/spdk-sys"), &machine)),
+            head,
+            "the refused build wrote the record of {what} checkout"
+        );
+    }
+}
+
 /// Where `build` calls `record`, `record` compares the install's `build.txt` with the file the
 /// build wrote in its scratch tree ahead of its first read and again ahead of its write, and reads
 /// the lineage from the scratch tree's file. The stand-in `pkg-config`, which `record` starts
@@ -1368,7 +1882,8 @@ fn a_part_0xd84_build_keeps_and_passes_the_record_of_a_part_0xd4f_build() {
     let platform = " -Dplatform=v2\n";
     assert!(!inputs.contains(platform), "{inputs}");
     let lineage: Vec<&str> = recorded.lines().skip(3).collect();
-    let patches = format!("Patches: {}", patch_set(&[("0001-fix.patch", PATCH)]));
+    let one_patch = [("0001-fix.patch", PATCH)];
+    let patches = format!("Patches: {}", set_digest(&one_patch));
     let source = format!("Source: SPDK {} DPDK {}", rig.spdk, rig.dpdk);
     assert_eq!(lineage, [source.as_str(), patches.as_str()], "{recorded}");
     let (other_receipt, other_inputs, other_recorded) = built("0x00000000410fd841\n");
@@ -1391,7 +1906,8 @@ fn a_part_0xd84_build_keeps_and_passes_the_record_of_a_part_0xd4f_build() {
         ("SPDK_COMMIT", rig.spdk.as_str()),
         ("DPDK_COMMIT", rig.dpdk.as_str()),
     ];
-    let (step, record, evidence) = preflight_under(&lane, &rig.machine, &built, Some(PATCH), &pins);
+    let (step, record, evidence) =
+        preflight_under(&lane, &rig.machine, &built, Some(&one_patch), &pins);
     let failure = kept(&evidence.join("failure.txt"), &step, "part 0xd84");
     assert!(!failure.contains("lineage"), "{failure}{}", step.stderr);
     let native = kept(&evidence.join("native.txt"), &step, "part 0xd84");
@@ -1416,7 +1932,7 @@ fn the_controlled_build_records_the_patch_set_it_applied() {
         }
     };
     lay();
-    let digest = patch_set(&names.map(|name| (name, name)));
+    let digest = set_digest(&names.map(|name| (name, name)));
     let applied = lane.path("applied");
     let record = bytes(&rig.record);
     let build_txt = rig.install.join("share/spdk-sys/build.txt");
@@ -2458,7 +2974,7 @@ fn measure_refuses_a_patch_set_with_a_patch_that_fails_to_hash() {
     let step = measured(&lane, &install, &script, &[]);
     assert_eq!(step.code, Some(0), "{}", step.stderr);
     let readable = ("0002-readable.patch", PATCH);
-    let line = format!("Patches: {}\n", patch_set(&[readable]));
+    let line = format!("Patches: {}\n", set_digest(&[readable]));
     assert!(step.stdout.starts_with(&line), "{}", step.stdout);
     let step = measured(&lane, &install, &script, &[("CDPATH", ".")]);
     assert_eq!(step.code, Some(0), "an inherited CDPATH: {}", step.stderr);
@@ -2512,7 +3028,7 @@ fn measure_refuses_a_patch_set_with_a_patch_that_fails_to_hash() {
     let step = measured(&lane, &install, &script, &[("LC_ALL", "en_US.UTF-8")]);
     assert_eq!(step.code, Some(0), "named patches: {}", step.stderr);
     let ordered = [(spaced[0], spaced[0]), readable, (spaced[1], spaced[1])];
-    let line = format!("Patches: {}\n", patch_set(&ordered));
+    let line = format!("Patches: {}\n", set_digest(&ordered));
     assert!(step.stdout.starts_with(&line), "{}", step.stdout);
     removed(&patches);
     for (name, layout) in [("absent", None), ("a file", Some(PATCH))] {

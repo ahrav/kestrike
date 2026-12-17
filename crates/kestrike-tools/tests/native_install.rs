@@ -361,6 +361,21 @@ fn git(tree: &Path, words: &[&str]) {
     assert!(output.status.success(), "git {words:?}: {stderr}");
 }
 
+fn staged(tree: &Path, path: &str) -> String {
+    let mut command = Command::new("git");
+    quiet(
+        command
+            .arg("-C")
+            .arg(tree)
+            .arg("show")
+            .arg(format!(":{path}")),
+    );
+    let output = bounded(command, LIMIT);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(output.status.success(), "git show :{path}: {stderr}");
+    text(output.stdout)
+}
+
 fn applied(
     directory: &Path,
     root: &Path,
@@ -405,7 +420,11 @@ fn apply_applies_a_copy_of_each_patch_in_byte_order_and_prints_the_digest_of_the
     let first = applied(&case.0, &root, &copy, &tree);
     assert_eq!(first, (Some(0), digest.clone(), String::new()));
     assert_eq!(fs::read_to_string(&file).unwrap(), "three\n");
-    git(&tree, &["diff", "--quiet"]);
+    assert_eq!(
+        staged(&tree, "file"),
+        "one\n",
+        "the apply changed the index"
+    );
     for (name, patch) in &set {
         let copied = fs::read_to_string(copy.join("patches").join(name)).unwrap();
         assert_eq!(&copied, patch, "{name}");
@@ -419,8 +438,9 @@ fn apply_applies_a_copy_of_each_patch_in_byte_order_and_prints_the_digest_of_the
     let other = case.0.join("other");
     let (code, stdout, stderr) = applied(&case.0, &root, &other, &tree);
     assert_eq!((code, stdout.as_str()), (Some(1), ""), "{stderr}");
-    let head = format!("native-install: git -C {} apply --index ", tree.display());
+    let head = format!("native-install: git -C {} apply ", tree.display());
     assert!(stderr.starts_with(&head), "{stderr}");
+    assert!(!stderr.contains("--index"), "{stderr}");
     assert!(
         stderr.contains("/other/patches/0001-first.patch: "),
         "{stderr}"

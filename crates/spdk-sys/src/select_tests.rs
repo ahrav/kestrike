@@ -1084,7 +1084,7 @@ fn pinned(name: &str) -> String {
 /// `build_stubs` stubs the programs `native/install.sh build` invokes through its install step.
 /// The `git` stub reports the script's pinned commits, so the build's commit check passes. When
 /// `STUB_WORDS` is nonempty, it appends a `sha256sum` line for the final operand of each
-/// `git apply --index` call to `$STUB_WORDS/applied`.
+/// `git apply` call to `$STUB_WORDS/applied`.
 fn build_stubs(stub: &Path, configure: &str, make: &str) {
     let (spdk, dpdk) = (pinned("SPDK_COMMIT"), pinned("DPDK_COMMIT"));
     executable(
@@ -1094,7 +1094,7 @@ fn build_stubs(stub: &Path, configure: &str, make: &str) {
             "[ -z \"${{STUB_WORDS-}}\" ] || printf '%s\\n' \"$*\" >> \"$STUB_WORDS/git\"\n\
              case \"$*\" in\n  clone*) touch \"$(dirname \"$0\")/cloned\"; mkdir -p \"${{@: -1}}\"; \
              cp \"$(dirname \"$0\")/configure\" \"${{@: -1}}/configure\" ;;\n  \
-             *\\ apply\\ --index\\ *) [ -z \"${{STUB_WORDS-}}\" ] \
+             *\\ apply\\ *) [ -z \"${{STUB_WORDS-}}\" ] \
              || sha256sum \"${{@: -1}}\" >> \"$STUB_WORDS/applied\" ;;\n  \
              *dpdk\\ rev-parse*) echo {dpdk} ;;\n  *rev-parse*) echo {spdk} ;;\nesac\n"
         ),
@@ -3033,7 +3033,7 @@ fn record_checks_the_build_s_source_line_and_the_include_root_before_measuring()
 #[test]
 fn the_openssl_patch_removes_each_standard_error_write_of_both_failure_branches_and_adds_none() {
     let path = Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("native/patches/0002-env-dpdk-log-openssl-init-failures.patch");
+        .join("native/patches/0003-env-dpdk-log-openssl-init-failures.patch");
     let patch = std::fs::read_to_string(&path).unwrap();
     let body = |sign: char, header: &str| -> Vec<&str> {
         let lines = patch.lines();

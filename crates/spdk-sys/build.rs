@@ -13,6 +13,9 @@
 //! and reruns when the metadata, a linked archive or an installed header
 //! changes.
 //!
+//! The build checks the installed NVMe and environment archives for
+//! patch-specific symbols.
+//!
 //! Each supported install has a record in `src/generated/installs`, named
 //! `<target triple>-<core>`, or `<target triple>-<core>-asan` for an install
 //! built with `--enable-asan`, where the core is the one the install's

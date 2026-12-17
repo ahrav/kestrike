@@ -1731,6 +1731,59 @@ fn the_live_view_withdraws_a_tenure_whose_holder_names_another_volume_than_its_b
 }
 
 #[test]
+fn a_holder_volume_entry_carries_the_label_beside_absent_reservation_report_fields() {
+    use crate::failover::report::{Hold, Observed, Refusal, VolumeEntry, Withdrawal};
+    let world = World::new();
+    let mut client = world.client();
+    let mut renewal = Renewal::new(&mut client);
+    started!(world, owner, control, gate);
+    inline(|| {
+        rise(&mut owner, &control, &gate, &mut renewal, &world);
+        let other = VolumeId::new("vol-0f").unwrap();
+        let read = (world.client().read::<ShardRecord>(key())).expect("the naming record");
+        advance(&mut owner, &world, STEP);
+        owner.observe_shard_view(other, Some(&read), None, None, world.now());
+        assert_eq!(
+            owner.authority_withdrawal(),
+            Some(Cause::HolderVolume),
+            "premise"
+        );
+        let entry = owner
+            .report_entry(world.now(), &Observed::UNAVAILABLE)
+            .expect("an entry over the recorded view");
+        assert_eq!(
+            (entry.withdrawal, entry.serving, entry.flip),
+            (
+                Some(Withdrawal::HolderVolume),
+                Some(State::Withdrawn),
+                false
+            )
+        );
+        assert_eq!(
+            (
+                entry.report_age_us,
+                entry.own_records,
+                entry.registrants,
+                entry.hold,
+                entry.refusal,
+            ),
+            (
+                None,
+                None,
+                None,
+                Some(Hold::Clear),
+                Some(Refusal::Admission)
+            ),
+            "the record basis evaluates no reservation Report"
+        );
+        assert_eq!(
+            entry.encode().and_then(|bytes| VolumeEntry::decode(&bytes)),
+            Ok(entry)
+        );
+    });
+}
+
+#[test]
 fn a_holder_of_another_volume_with_no_read_answered_withdraws_with_a_cause_that_names_no_successor()
 {
     let world = World::new();
@@ -1806,14 +1859,23 @@ fn a_future_expiry_before_the_record_fence_crosses_closes_at_the_authority_s_sam
     });
 }
 
-type Stepped = (
-    bool,
-    (Option<u64>, Option<u64>),
-    u64,
-    (Option<u64>, Option<u64>, Option<u64>),
-    (Option<u64>, Option<u64>, Option<u64>),
-    u64,
-);
+/// `Stepped` captures the owner's state before and after an event whose sample exceeds the authority's.
+struct Stepped {
+    /// Whether the record window admits after the event.
+    open: bool,
+    refreshed_at: Option<u64>,
+    failed_at: Option<u64>,
+    /// The event's own sample.
+    ahead: u64,
+    /// The serving window as `(start, end, expired)`.
+    before: (Option<u64>, Option<u64>, Option<u64>),
+    after: (Option<u64>, Option<u64>, Option<u64>),
+    /// The authority's serving sample after the event.
+    sample: u64,
+    /// The naming read's send sample.
+    named_at: u64,
+    outcome: crate::failover::serving::Outcome,
+}
 
 fn stepped_ahead(event: impl FnOnce(u64) -> crate::failover::serving::Event) -> Stepped {
     let world = World::new();
@@ -1826,26 +1888,49 @@ fn stepped_ahead(event: impl FnOnce(u64) -> crate::failover::serving::Event) -> 
             owner.record_window_open(world.now()),
             "premise: an open window"
         );
+        let named_at = renewal.sent_at().expect("the naming read");
         world.clock.set(world.now() + 7);
         let before = owner.serving_window();
         let ahead = world.now() + (1 << 40);
-        owner.authority_event(event(ahead), world.now());
+        let outcome = owner.authority_event(event(ahead), world.now());
         let open = owner.record_window_open(world.now());
         let after = owner.serving_window();
         let withhold = owner.withhold();
-        let marks = (withhold.refreshed_at(), withhold.failed_at());
-        (open, marks, ahead, before, after, world.serving())
+        Stepped {
+            open,
+            refreshed_at: withhold.refreshed_at(),
+            failed_at: withhold.failed_at(),
+            ahead,
+            before,
+            after,
+            sample: world.serving(),
+            named_at,
+            outcome,
+        }
     })
 }
 
 #[test]
 fn a_failed_read_sampled_past_the_authority_s_own_closes_the_window_at_that_sample() {
     use crate::failover::serving::Event;
-    let (open, (_, failed), ahead, (start, _, _), after, sample) =
-        stepped_ahead(|sent_at| Event::ReadFailed { sent_at });
+    let Stepped {
+        open,
+        failed_at,
+        ahead,
+        before: (start, _, _),
+        after,
+        sample,
+        outcome,
+        ..
+    } = stepped_ahead(|sent_at| Event::ReadFailed { sent_at });
     assert!(!open, "the failed read closes the window now");
     assert_eq!(
-        failed,
+        outcome,
+        crate::failover::serving::Outcome::Stayed(crate::failover::serving::Reason::WindowClosed),
+        "the dispatcher returns the outcome of the expiry at the authority's sample"
+    );
+    assert_eq!(
+        failed_at,
         Some(sample),
         "the withhold records the failure at the authority's sample, {ahead} being the read's own"
     );
@@ -1859,8 +1944,20 @@ fn a_failed_read_sampled_past_the_authority_s_own_closes_the_window_at_that_samp
 #[test]
 fn an_expiry_sampled_past_the_authority_s_own_closes_the_window_at_that_sample() {
     use crate::failover::serving::Event;
-    let (open, _, _, (start, _, _), after, sample) = stepped_ahead(|now| Event::Expire { now });
+    let Stepped {
+        open,
+        before: (start, _, _),
+        after,
+        sample,
+        outcome,
+        ..
+    } = stepped_ahead(|now| Event::Expire { now });
     assert!(!open, "the expiry closes the window now");
+    assert_eq!(
+        outcome,
+        crate::failover::serving::Outcome::Stayed(crate::failover::serving::Reason::WindowClosed),
+        "the expiry at the authority's sample closes the window"
+    );
     assert_eq!(
         after,
         (start, Some(sample), Some(sample)),
@@ -1871,22 +1968,32 @@ fn an_expiry_sampled_past_the_authority_s_own_closes_the_window_at_that_sample()
 #[test]
 fn a_bare_refresh_sampled_past_the_authority_s_own_refreshes_the_withhold_at_that_sample() {
     use crate::failover::serving::Event;
-    let (open, (refreshed, _), ahead, before, after, sample) =
-        stepped_ahead(|at| Event::Refresh { at });
+    let Stepped {
+        open,
+        refreshed_at,
+        ahead,
+        before,
+        after,
+        sample,
+        named_at,
+        ..
+    } = stepped_ahead(|at| Event::Refresh { at });
+    assert!(
+        sample < ahead,
+        "premise: the refresh's own sample {ahead} stands past the authority's {sample}"
+    );
     assert_eq!(
-        refreshed,
+        refreshed_at,
         Some(sample),
-        "the withhold refreshes at the authority's sample"
+        "the withhold refreshes at the authority's sample, {ahead} being the refresh's own"
     );
     assert_eq!(after, before, "a bare refresh moves no window bound");
-    assert!(
-        open,
+    assert_eq!(
+        after,
+        (Some(named_at), Some(named_at + DELTA), None),
         "a bare refresh leaves the window as the naming read set it"
     );
-    assert!(
-        refreshed.is_some_and(|at| at < ahead),
-        "the withhold refreshes no later than the authority's sample: {refreshed:?}"
-    );
+    assert!(open, "the window the naming read opened still admits");
 }
 
 /// A pre-crossing observation latches volume B. The first observation after the crossing, a holder of the bump's

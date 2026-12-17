@@ -138,6 +138,11 @@ esac
 REGISTRY_TESTS=4
 # The simulation worker's protocol contract case, which the workspace lane runs under cfg(protocol_contract).
 CONTRACT_CASE=contract::the_supervisor_parses_every_worker_form
+# The owner binary's lab cases, which the workspace lane runs in its lab step, under the lab cfg.
+LAB_CASES=(lab_tests::a_qualification_names_the_instance_and_the_volume_of_its_verified_assignment
+  lab_tests::the_host_gate_s_lab_constructor_returns_a_gate_for_a_qualification
+  lab_tests::the_standby_gate_s_lab_constructor_returns_a_gate_for_a_qualification
+  lab_tests::the_stored_assignment_under_another_key_verifies_to_no_assignment)
 # With four test threads, the workspace lane caps each process matched by `UNIT_TEST_PROCESSES` at
 # `LIBRARY_PEAK_MIB` MiB of peak resident memory. With every unit test in the
 # library's process, that process peaked at 2.2 to 3.1 GiB on aarch64 and at 2385 MiB in the lane's run on the
@@ -204,7 +209,28 @@ MOUNT_CASE=(
   bind::held_directory_tests::a_directory_bound_at_a_second_path_has_two_places_of_one_device_and_inode
   soak::store::tests::a_store_directory_on_another_mount_than_the_state_directory_is_refused
 )
-mkdir -p "$EVIDENCE"
+# QUINT_UNCHECKED is nonempty from the start of a Quint lane until `quint` has checked EVIDENCE. A nonempty
+# QUINT_UNCHECKED keeps EVIDENCE read-only for the lane, including its failure and signal handlers.
+# QUINT_PHYSICAL is the physical path of EVIDENCE for a Quint lane: the deepest existing entry, resolved, and
+# the remaining steps of EVIDENCE as named. It is empty where that entry cannot be entered.
+QUINT_UNCHECKED=
+QUINT_PHYSICAL=
+if [ "${1:-}" = quint ]; then
+  QUINT_UNCHECKED=1
+  QUINT_STANDING=$EVIDENCE
+  QUINT_ABSENT=
+  while [ -n "$QUINT_STANDING" ] && [ ! -e "$QUINT_STANDING" ] && [ ! -L "$QUINT_STANDING" ]; do
+    QUINT_ABSENT=/${QUINT_STANDING##*/}$QUINT_ABSENT
+    QUINT_STANDING=${QUINT_STANDING%/*}
+  done
+  if QUINT_STANDING=$(CDPATH= cd -P -- "${QUINT_STANDING:-/}" 2>/dev/null && pwd -P && printf x); then
+    QUINT_PHYSICAL=${QUINT_STANDING%$'\nx'}
+    QUINT_PHYSICAL=${QUINT_PHYSICAL%/}$QUINT_ABSENT
+    : "${QUINT_PHYSICAL:=/}"
+  fi
+else
+  mkdir -p "$EVIDENCE"
+fi
 trap 'on_error "$LINENO" "$BASH_COMMAND"' ERR
 [ "${1:-}" != summary ] || trap - ERR
 
@@ -259,7 +285,9 @@ on_signal() {
     return
   fi
   trap '' TERM INT
-  if [[ $- == *C* ]] && ! unwritten=$(set +h; command -p rm -f -- "$EVIDENCE/exit.txt" 2>&1); then
+  if [ -n "${QUINT_UNCHECKED-}" ]; then
+    :
+  elif [[ $- == *C* ]] && ! unwritten=$(set +h; command -p rm -f -- "$EVIDENCE/exit.txt" 2>&1); then
     said="rust-lane.sh: the lane could not unlink exit.txt in the evidence and wrote no 143 there: $unwritten"
   elif ! unwritten=$({ printf '143\n' > "$EVIDENCE/exit.txt"; } 2>&1); then
     said="rust-lane.sh: the lane could not create exit.txt in the evidence and wrote no 143 there: $unwritten"
@@ -319,7 +347,19 @@ deadline() {
 }
 
 fail() {
-  local unwritten
+  local unwritten summary=.
+  # While QUINT_UNCHECKED is nonempty, fail writes `::error::$1` to standard error. If QUINT_PHYSICAL is
+  # nonempty, fail attempts to append `- red: $1` when the resolved summary path lies outside EVIDENCE and its
+  # final entry is a non-symlink or is missing.
+  if [ -n "${QUINT_UNCHECKED-}" ]; then
+    echo "::error::$1" >&2
+    [ -n "${QUINT_PHYSICAL-}" ] || exit 1
+    [[ $GITHUB_STEP_SUMMARY != */* ]] || summary=${GITHUB_STEP_SUMMARY%/*}
+    summary=$(CDPATH= cd -P -- "${summary:-/}" 2>/dev/null && pwd -P && printf x) || exit 1
+    summary=${summary%$'\nx'}/${GITHUB_STEP_SUMMARY##*/}
+    [ -L "$summary" ] || [[ $summary == "${QUINT_PHYSICAL%/}"/* ]] || printf -- '- red: %s\n' "$1" >> "$summary" || true
+    exit 1
+  fi
   echo "::error::$1"
   # `command -p` uses the system's standard search path, independent of the caller's `PATH`, and `set +h` keeps
   # each lookup off the command hash, which Bash 5.1 reads ahead of the standard path.
@@ -860,7 +900,7 @@ same_features() {
 }
 
 workspace() {
-  local built library tools_library record began status=0
+  local built library tools_library record began status=0 lab lab_flags lab_case
   # Debug assertions and overflow checks keep their dev-profile defaults. The build override gives the units
   # that build scripts and procedural macros depend on the debug level of the ordinary units. At Cargo's default
   # such a unit takes the ordinary level only where the selection also holds it as an ordinary dependency, as
@@ -871,8 +911,8 @@ workspace() {
   export CARGO_PROFILE_DEV_BUILD_OVERRIDE_DEBUG=$CARGO_PROFILE_DEV_DEBUG
   pins
   printf '%s\n' "${PINS[@]}" > "$EVIDENCE/pins.txt"
-  step fmt deadline 5m "${STABLE_CARGO[@]}" fmt --all -- --check
-  step check deadline 4m "${STABLE_CARGO[@]}" check --locked --workspace
+  step fmt deadline 2m "${STABLE_CARGO[@]}" fmt --all -- --check
+  step check deadline 3m "${STABLE_CARGO[@]}" check --locked --workspace
   # The launcher builds the tools' binary at the lane's first `deadline`, ahead of that step's limit: `deadline`
   # starts its command through the launcher, whose build stands under no limit of the lane. A build that fails
   # there fails that step with the launcher's 127. This step's four minutes hold the launcher's check of the
@@ -888,7 +928,7 @@ workspace() {
   # The launcher built the tools' binary at the lane's first `deadline`, ahead of that step's limit, so this step
   # finds the binary built. Exit 0 says that the tool `peak-rss` is registered and started and that its child
   # `true` ended with 0.
-  step tool deadline 2m env PEAK_RSS_RECORD=/dev/null bash scripts/tool.sh peak-rss run true
+  step tool deadline 1m env PEAK_RSS_RECORD=/dev/null bash scripts/tool.sh peak-rss run true
   # `check` and `clippy` link no test binary, so the build steps are the lane's first commands that compile and
   # link the test binaries, all of them where the target directory holds none. The simulation worker, `net_unit`,
   # `failover_unit`, `storage_unit` and the library's test target each compile Kestrike's whole module tree, and
@@ -935,6 +975,8 @@ workspace() {
   # 3,990 s and at most three times it, as a build step's deadline holds its build. The lane's
   # deadlines, the 60 s of the run of the cases that mount, the 30 s of the probe of the suite's hold and the 30 s of
   # those listings among them, sum to 298 minutes, leaving 5 minutes in the workflow's 303-minute step.
+  # At two Cargo jobs in such a cgroup on an aarch64 host of 16 CPUs (Neoverse V2), `fmt` took 25 s and the
+  # `tool` step, which finds the binary built, under a second; their deadlines hold above four times those runs.
   # The `build` step also prints Cargo's artifact messages, which name each unit's files whether the step compiled
   # the unit or found it built. The message of the kernel crate's library built outside `cfg(test)` names its
   # `.rlib`, and the dependency file rustc wrote for that unit stands beside it under the unit's name. The lookup
@@ -1008,6 +1050,42 @@ workspace() {
     -- --exact "$CONTRACT_CASE"
   grep -qxF "test $CONTRACT_CASE ... ok" "$EVIDENCE/contract.txt" \
     || fail "the protocol contract case $CONTRACT_CASE did not run and pass; see contract.txt in the evidence"
+  # The lab step lints and tests the owner binary's package under the lab cfg, the build cfg under which the lab
+  # constructors of the host gate and the standby gate compile. Each of its two commands sets the cfg in its own
+  # RUSTFLAGS with CARGO_ENCODED_RUSTFLAGS unset, names the one package with `-p`, and builds into a target
+  # directory of the step's own, which CARGO_BUILD_BUILD_DIR names as well: Cargo writes a build's intermediate
+  # units and its build lock into its build directory, which an inherited variable or a `build.build-dir` of a
+  # configuration file would otherwise place elsewhere. So the step hands the cfg to no other command of the
+  # lane, and no artifact a later
+  # lane reuses holds it; a cfg that the lane's own environment carried would reach every command, and nothing
+  # in the lane refuses one. `-D warnings` stands in the same flags: Cargo gives them to every workspace unit of the
+  # build, so a compiler warning in a lab item of the kernel crate fails the step. Clippy lints the package's
+  # targets and the library of each workspace crate the package depends on, the kernel crate's among them, with
+  # the lab items compiled; the kernel crate's test targets stand outside the build. A set RUSTFLAGS replaces the
+  # flags of `.cargo/config.toml`, and the lab cfg is no exemption of the kernel crate's LSE guard, so on aarch64
+  # the flags carry the `lse` target feature. The step runs no doctest: the `compile_fail` doctests that name a
+  # lab constructor pass only where the cfg is unset. A run that selects no case exits 0, so the lane also
+  # requires the passing line of each lab case. The line ahead of the step states its flags, its package and its
+  # target and build directory in the lane's output.
+  # From an empty target directory at two Cargo jobs, in a cgroup with a runner service's four-CPU quota and
+  # 12 GiB memory maximum on an aarch64 host (Neoverse V2, 16 CPUs), `lab-clippy` took 24 s and `lab-test` 65 s.
+  # The deadline of `lab-clippy` holds five times its run, as those of `check` and `clippy` hold above four times
+  # theirs, and that of `lab-test` holds twice its build and at most three times it, as a build step's does.
+  # These two figures and the figures of `fmt`, `check` and `tool` above are an aarch64 host's, and neither x64
+  # runner class of the lane is measured. The `took` lines of the first `workspace` job on each class are the
+  # figures these five deadlines are judged by: a step whose run there stands under the multiple its deadline
+  # is stated to hold is rebalanced inside the lane's sum.
+  lab_flags="--cfg kestrike_lab -D warnings"
+  [ "$(uname -m)" != aarch64 ] || lab_flags+=" -C target-feature=+lse"
+  lab=(env -u CARGO_ENCODED_RUSTFLAGS RUSTFLAGS="$lab_flags" CARGO_TARGET_DIR="$CARGO_TARGET_DIR-lab"
+    CARGO_BUILD_BUILD_DIR="$CARGO_TARGET_DIR-lab" "${STABLE_CARGO[@]}")
+  echo "lab: RUSTFLAGS=\"$lab_flags\" with CARGO_ENCODED_RUSTFLAGS unset, package kestrike-aws, target and build directory $CARGO_TARGET_DIR-lab"
+  step lab-clippy deadline 2m "${lab[@]}" clippy --locked -p kestrike-aws --all-targets
+  step lab-test deadline 3m "${lab[@]}" test --locked -p kestrike-aws --bins
+  for lab_case in "${LAB_CASES[@]}"; do
+    grep -qxF "test $lab_case ... ok" "$EVIDENCE/lab-test.txt" \
+      || fail "the lab case $lab_case did not run and pass; see lab-test.txt in the evidence"
+  done
   unheld_kept
 }
 
@@ -2297,6 +2375,7 @@ quint_judge() {
   local verdict=0
   bash scripts/tool.sh judge-quint judge --evidence "$EVIDENCE" > /dev/null || verdict=$?
   printf '%s\n' "$verdict" > "$EVIDENCE/exit.txt"
+  [ "$verdict" -eq 0 ] || [ -f "$EVIDENCE/report.json" ] || fail "the Quint judge exited $verdict and wrote no report"
   [ "$verdict" -eq 0 ] || fail "the Quint judgment refused: $(bash scripts/tool.sh json-field "$EVIDENCE/report.json" reason)"
 }
 
@@ -2306,73 +2385,162 @@ quint_judge() {
 # evidence directory under the name that shard's lane printed, and the judge rejudges both as the run the
 # environment names and writes the lane's receipt.
 quint() {
-  local prefix workers code=0 shard=$1 names name resolved tracked above nested refusal= held summary made head
-  local -a argv identity=() artifact=() sources=() inputs=() built own=(env -u GIT_DIR -u GIT_WORK_TREE -u GIT_INDEX_FILE -u GIT_COMMON_DIR)
+  local prefix workers code=0 shard=$1 names name resolved tracked listed pin above nested refusal= made head
+  local index born branch
+  local kind=run lead word found
+  local -a argv identity=() artifact=() sources=() inputs=() built old=() paths=() listing=()
+  # The lane must read HEAD from the checkout that `judge-quint sources` checks.
+  local -a own=(env -u GIT_DIR -u GIT_WORK_TREE -u GIT_INDEX_FILE -u GIT_COMMON_DIR -u GIT_OBJECT_DIRECTORY
+    -u GIT_LITERAL_PATHSPECS -u GIT_GLOB_PATHSPECS -u GIT_NOGLOB_PATHSPECS -u GIT_ICASE_PATHSPECS
+    GIT_NO_LAZY_FETCH=1)
   local -a assigned=(--assigned CARGO_PROFILE_DEV_OPT_LEVEL --assigned CARGO_PROFILE_DEV_DEBUG --assigned CARGO_TARGET_DIR)
-  local -a records=(results.json quint.exit quint.argv report.json receipt.json credit.json exit.txt failure.txt)
+  # A reused EVIDENCE directory can contain `cargo-config.json` and `config.txt` from an earlier run.
+  local -a records=(results.json quint.exit quint.argv report.json receipt.json credit.json exit.txt failure.txt
+    cargo-config.json config.txt)
+  # The join removes the first seven `joined` entries from EVIDENCE before invoking the judge. The lane writes
+  # `failure.txt` and `exit.txt`, and the judge writes the last four.
+  local -a joined=(failure.txt cargo-config.json config.txt credit.json exit.txt report.json receipt.json
+    quint-shards.json pins.txt)
   export GIT_NO_REPLACE_OBJECTS=1
-  if [ "$shard" = join ]; then
-    # The judge's writer and the tool `verify-receipts credit` refuse an evidence directory that is a link. The judge then
-    # writes no report, where the lane reads a refusal's reason, so the join names the link itself, ahead of the judge.
-    [ ! -L "$EVIDENCE" ] || fail "the Quint join reads EVIDENCE as it is named, and $EVIDENCE is a symbolic link"
-    [ -d "$EVIDENCE/shards" ] || fail "the Quint join needs both shards' evidence under $EVIDENCE/shards"
-    rm -f "$EVIDENCE/failure.txt"
-    quint_judge
-    return
-  fi
-  if [[ $EVIDENCE == *$'\n'* ]]; then
+  [ "$shard" != join ] || kind=join
+  lead="a Quint $kind removes the earlier records under EVIDENCE"
+  # These checks preserve EVIDENCE on refusal. A join's refusal of a linked EVIDENCE writes `failure.txt` through
+  # the link, so it runs after these checks accept the link's target.
+  if [ "$kind" = run ] && [[ $EVIDENCE == *$'\n'* ]]; then
     refusal="a Quint run writes its records under EVIDENCE, and the name of $EVIDENCE holds a line feed"
-  elif [ -L "$EVIDENCE" ]; then
-    refusal="a Quint run removes the earlier records under EVIDENCE, and $EVIDENCE is a symbolic link"
+  elif [ "$kind" = run ] && [ -L "$EVIDENCE" ]; then
+    refusal="$lead, and $EVIDENCE is a symbolic link"
   elif [[ /$EVIDENCE/ == */../* ]]; then
-    refusal="a Quint run removes the earlier records under EVIDENCE, and $EVIDENCE holds a .. step"
+    refusal="$lead, and $EVIDENCE holds a .. step"
   elif [ "$EVIDENCE" -ef . ]; then
-    refusal="a Quint run removes the earlier records under EVIDENCE, and $EVIDENCE is the checkout's top"
-  elif ! resolved=$(cd "$EVIDENCE" && pwd -P && printf x); then
-    refusal="EVIDENCE cannot be entered at $EVIDENCE, whose earlier records a Quint run removes"
+    refusal="$lead, and $EVIDENCE is the checkout's top"
+  elif [ -z "$QUINT_PHYSICAL" ]; then
+    refusal="EVIDENCE cannot be entered at $EVIDENCE, whose earlier records a Quint $kind removes"
   else
-    resolved=${resolved%$'\nx'}
+    resolved=$QUINT_PHYSICAL
+    # A run removes entries anywhere under EVIDENCE. A join removes and writes only the `joined` entries.
+    paths=("$resolved")
+    if [ "$kind" = join ]; then
+      paths=()
+      for name in "${joined[@]}"; do paths+=("$resolved/$name"); done
+    fi
+    [[ $resolved/ != */.git/* ]] || refusal="$lead, and $EVIDENCE stands in a directory named .git"
     above=$resolved
     while [ -z "$refusal" ]; do
-      if [ -e "${above:-/}/.git" ] || [ -L "${above:-/}/.git" ]; then
-        if ! tracked=$("${own[@]}" git --literal-pathspecs -C "${above:-/}" ls-files --full-name -- "$resolved"); then
-          refusal="git ls-files could not list $EVIDENCE, whose earlier records a Quint run removes"
-        elif [ -n "$tracked" ]; then
-          refusal="a Quint run removes the earlier records under EVIDENCE, and Git tracks ${tracked%%$'\n'*} under $EVIDENCE"
+      # A directory that holds `HEAD` beside `objects` or `commondir` has the shape of a Git directory. Each
+      # name counts even if it is a dangling symlink. At a directory that holds `.git`, Git names the Git
+      # directory and the common directory, which a linked work tree shares.
+      if { [ -e "${above:-/}/HEAD" ] || [ -L "${above:-/}/HEAD" ]; } \
+        && { [ -e "${above:-/}/objects" ] || [ -L "${above:-/}/objects" ] \
+          || [ -e "${above:-/}/commondir" ] || [ -L "${above:-/}/commondir" ]; }; then
+        refusal="$lead, and $EVIDENCE stands in the Git directory ${above:-/}"
+        break
+      elif [ -e "${above:-/}/.git" ] || [ -L "${above:-/}/.git" ]; then
+        for word in --git-dir --git-common-dir; do
+          if ! found=$("${own[@]}" git -C "${above:-/}" rev-parse --path-format=absolute "$word" && printf x) \
+            || [[ $found != /*$'\nx' ]] \
+            || ! found=$(cd -P -- "${found%$'\nx'}" && pwd -P && printf x); then
+            refusal="git rev-parse $word could not name a directory at ${above:-/} for $EVIDENCE, whose earlier records a Quint $kind removes"
+            break
+          fi
+          found=${found%$'\nx'}
+          if [[ $resolved/ == "${found%/}"/* ]]; then
+            refusal="$lead, and $EVIDENCE stands in the Git directory $found"
+            [ "$word" = --git-dir ] || refusal="$lead, and $EVIDENCE stands in the common directory $found"
+            break
+          fi
+        done
+        if [ -n "$refusal" ]; then
+          break
         fi
+        # Git reads a missing index file as an empty index and then lists no entry of the checked-out commit.
+        if ! index=$("${own[@]}" git -C "${above:-/}" rev-parse --path-format=absolute --git-path index && printf x) \
+          || [[ $index != /*$'\nx' ]]; then
+          refusal="git rev-parse --git-path could not name the index at ${above:-/} for $EVIDENCE, whose earlier records a Quint $kind removes"
+          break
+        fi
+        if [ ! -e "${index%$'\nx'}" ]; then
+          if ! branch=$("${own[@]}" git -C "${above:-/}" symbolic-ref HEAD) || [[ $branch != refs/* ]]; then
+            refusal="git symbolic-ref could not name the branch of HEAD at ${above:-/} for $EVIDENCE, whose earlier records a Quint $kind removes"
+            break
+          fi
+          born=0
+          "${own[@]}" git -C "${above:-/}" show-ref --exists "$branch" 2> /dev/null || born=$?
+          if [ "$born" -eq 0 ]; then
+            refusal="$lead, and the repository at ${above:-/} holds a commit and no index, so Git lists no tracked entry under $EVIDENCE"
+            break
+          elif [ "$born" -ne 2 ]; then
+            refusal="git show-ref could not read $branch at ${above:-/} for $EVIDENCE, whose earlier records a Quint $kind removes"
+            break
+          fi
+        fi
+        # `--work-tree=.` overrides `core.worktree` and sets `${above:-/}` as Git's work tree. The second listing
+        # reads the index against the work tree the repository is configured with.
+        for pin in --work-tree=. ''; do
+          listing=("${own[@]}" git -c core.fsmonitor=false --literal-pathspecs -C "${above:-/}")
+          [ -z "$pin" ] || listing+=("$pin")
+          listing+=(ls-files --full-name -- "${paths[@]}")
+          if ! listed=$("${listing[@]}" 2>&1); then
+            tracked=
+          elif [ -z "$listed" ]; then
+            continue
+          elif ! tracked=$("${listing[@]}" 2> /dev/null); then
+            tracked=
+          fi
+          if [ -n "$tracked" ]; then
+            refusal="$lead, and Git tracks ${tracked%%$'\n'*} under $EVIDENCE"
+          else
+            [ -z "$listed" ] || printf '%s\n' "$listed" >&2
+            refusal="git ls-files could not list $EVIDENCE, whose earlier records a Quint $kind removes"
+          fi
+          break
+        done
       fi
       [ -n "$above" ] || break
       above=${above%/*}
     done
-    if [ -z "$refusal" ]; then
+    if [ -n "$refusal" ]; then
+      :
+    elif [ "$kind" = join ]; then
+      [ ! -e "$resolved/.git" ] && [ ! -L "$resolved/.git" ] \
+        || refusal="$lead, and $EVIDENCE holds a Git work tree at $resolved"
+    else
       if [ -e "$EVIDENCE/shards" ] || [ -L "$EVIDENCE/shards" ]; then
+        QUINT_UNCHECKED=
         [ -z "$shard" ] || fail "Quint shard $shard writes its own evidence, and $EVIDENCE holds shards; name another evidence directory"
         fail "a single Quint run judges its own evidence, and $EVIDENCE holds shards; name another evidence directory"
       fi
-      if ! nested=$(find "$resolved" -name .git -print -quit); then
+      if [ ! -d "$resolved" ]; then
+        :
+      elif ! nested=$(find "$resolved" -name .git -print -quit); then
         refusal="find could not search $EVIDENCE, whose earlier records a Quint run removes"
       elif [ -n "$nested" ]; then
-        refusal="a Quint run removes the earlier records under EVIDENCE, and $EVIDENCE holds a Git work tree at ${nested%/.git}"
+        refusal="$lead, and $EVIDENCE holds a Git work tree at ${nested%/.git}"
       fi
     fi
-    if [ -z "$refusal" ]; then
+    if [ -z "$refusal" ] && [ "$kind" = run ]; then
       for name in "${records[@]}"; do
         [ ! -d "$resolved/$name" ] || [ -L "$resolved/$name" ] \
-          || refusal="a Quint run removes the earlier records under EVIDENCE, and $EVIDENCE/$name is a directory"
+          || refusal="$lead, and $EVIDENCE/$name is a directory"
       done
     fi
   fi
-  if [ -n "$refusal" ]; then
-    echo "::error::$refusal" >&2
-    summary=.
-    [[ $GITHUB_STEP_SUMMARY != */* ]] || summary=${GITHUB_STEP_SUMMARY%/*}
-    held=$(CDPATH= cd -P -- "$EVIDENCE" 2>/dev/null && pwd -P && printf x) || exit 1
-    summary=$(CDPATH= cd -P -- "${summary:-/}" 2>/dev/null && pwd -P && printf x) || exit 1
-    held=${held%$'\nx'} summary=${summary%$'\nx'}/${GITHUB_STEP_SUMMARY##*/}
-    [ -L "$summary" ] || [[ $summary == "${held%/}"/* ]] || printf -- '- red: %s\n' "$refusal" >> "$summary" || true
-    exit 1
+  [ -z "$refusal" ] || fail "$refusal"
+  QUINT_UNCHECKED=
+  mkdir -p -- "$EVIDENCE" || fail "the Quint lane could not make EVIDENCE at $EVIDENCE"
+  if [ "$kind" = join ]; then
+    # The judge's writer and the tool `verify-receipts credit` refuse an evidence directory that is a link. The judge then
+    # writes no report, where the lane reads a refusal's reason, so the join names the link itself, ahead of the judge.
+    [ ! -L "$EVIDENCE" ] || fail "the Quint join reads EVIDENCE as it is named, and $EVIDENCE is a symbolic link"
+    [ -d "$EVIDENCE/shards" ] || fail "the Quint join needs both shards' evidence under $EVIDENCE/shards"
+    for name in "${joined[@]:0:7}"; do old+=("$EVIDENCE/$name"); done
+    rm -f -- "${old[@]}"
+    quint_judge
+    return
   fi
-  for name in "${records[@]}"; do rm -f "$resolved/$name"; done
+  # `rm` continues with the remaining records after an unlink fails.
+  for name in "${records[@]}"; do old+=("$resolved/$name"); done
+  rm -f -- "${old[@]}"
   rm -rf --one-file-system "$resolved/quint"
   if [ -n "$shard" ]; then
     # A shard's evidence joins under its run's name, so a shard whose environment names no one run ends here,
@@ -2396,7 +2564,16 @@ quint() {
   fi
   workers=$(bash scripts/tool.sh json-field verification/quint/expected.json workers)
   export PATH="$prefix/jdk/bin:$prefix/node/bin:$PATH" QUINT_HOME="$prefix/home"
-  head=$("${own[@]}" git rev-parse --verify --quiet HEAD) || head=
+  # An empty revision represents an unborn HEAD to `judge-quint sources`. `LC_ALL=C` keeps Git's failure line
+  # untranslated for the comparison. The lane aborts on any other `show-ref` failure.
+  if head=$("${own[@]}" LC_ALL=C git show-ref --verify --hash HEAD 2>&1); then
+    [[ $head =~ ^([0-9a-f]{40}|[0-9a-f]{64})$ ]] \
+      || fail "git show-ref printed no commit ID for HEAD: ${head%%$'\n'*}"
+  elif [ "$head" = "fatal: 'HEAD' - not a valid ref" ]; then
+    head=
+  else
+    fail "git show-ref could not read the checkout's commit: ${head%%$'\n'*}"
+  fi
   step identity bash scripts/tool.sh judge-quint identity --java "$prefix/jdk/bin/java" --node "$prefix/node/bin/node" \
     --apalache "$prefix/home/$(quint_apalache)" \
     --quint "$prefix/npm/node_modules/.bin/quint" --evidence "$EVIDENCE" "${identity[@]}"
@@ -2450,8 +2627,8 @@ fuzz() {
   # The pinned nightly's rustdoc fails a `compile_fail` block whose stated error code the compiler does not give;
   # the pinned stable's, under which the workspace lane runs the doctests, checks only that the block fails to
   # compile. The step names the crates whose documentation holds such blocks. From an empty target directory on an
-  # aarch64 host of 16 processors, at four Cargo jobs and four test threads, the command took 86, 88 and 87 s,
-  # 79, 80 and 80 s of them the build, and 7 s on a built directory; the deadline holds four times the longest of
+  # aarch64 host of 16 processors, at four Cargo jobs and four test threads, the command took 87, 85 and 86 s,
+  # 78, 76 and 77 s of them the build, and 8 s on a built directory; the deadline holds four times the longest of
   # these runs. The figures are of that aarch64 host; on the x86-64 runner classes that run the two lanes, the
   # measure is the step's `took` line in the log of a job whose fuzz target directory held no build: a built
   # directory's line of a few seconds says nothing of the cold build. The step stands behind the seeds-only
@@ -2459,7 +2636,7 @@ fuzz() {
   # doctest run that fails or is stopped in an evidence directory an earlier attempt filled leaves neither that
   # attempt's runs nor its exit.
   rm -f -- "$EVIDENCE/exit.txt"
-  step doctests deadline 6m cargo "+$NIGHTLY" test --locked --doc -p kestrike -p campaign-supervisor -p kestrike-reconciler
+  step doctests deadline 6m cargo "+$NIGHTLY" test --locked --doc -p kestrike -p campaign-supervisor -p kestrike-reconciler -p kestrike-aws
   code=0
   deadline 20m cargo "+$NIGHTLY" fuzz run --fuzz-dir "$dir" --sanitizer address frame \
     "$EVIDENCE/seeds" -- -max_total_time="$FRAME_SECONDS" -dict="$PWD/$dir/frame.dict" \

@@ -1,8 +1,9 @@
 //! The cases read files of the checkout in the test's own process. They hold `scripts/rust-lane.sh` to the
 //! workflow `.github/workflows/agent-checks.yml`, to `verification/asan/measurement.json`, to
 //! `scripts/test-inventory.json`, to `crates/kestrike/src/native/chain_tests/real.rs` and to the guide
-//! `docs/agents/ci.md`; `crates/spdk-sys/native/install.sh` to the workflow and to the build documented in
-//! `crates/spdk-sys/src/lib.rs`; the one `cargo build` of `verification/reach/measure.sh` to a fixed command;
+//! `docs/agents/ci.md`; `crates/spdk-sys/native/install.sh` to the workflow, to the build documented in
+//! `crates/spdk-sys/src/lib.rs` and to the fuzz host's patch comparison in `docs/agents/sim-hosts.md`;
+//! the one `cargo build` of `verification/reach/measure.sh` to a fixed command;
 //! and the roots and module tree under `crates/kestrike/src` to `crates/kestrike/Cargo.toml` and the
 //! inventory; and the packages the step `doctests` names to the sources of each package under `crates/`.
 //! A test checks that the guides and the install script state one trust model for a controlled build.
@@ -431,6 +432,96 @@ fn the_controlled_build_pins_the_workflow_commits_and_the_documented_options() {
     assert!(
         block_words.contains(&make),
         "{make} not found in {block_words}"
+    );
+}
+
+/// The fuzz host links one native install into each archive it builds, and the archive build checks the
+/// first patch alone. The host's guide therefore holds the comparison of the patch set between the
+/// install's revision and the checked-out one, over the directory the install script takes its patch set
+/// from. The command stands once in the guide, in the step that checks the revision out: behind the
+/// checkout and ahead of the archive build's command. That step states what each exit status asks for and
+/// what the comparison holds for. The step that builds the install states where each build of it starts,
+/// when the kept commit id is deleted and kept, and what a host without one does. The paragraph on
+/// following `main` names the comparison of the step that holds it.
+#[test]
+fn the_fuzz_host_s_guide_compares_the_patch_directory_the_install_script_lists() {
+    let script = read("crates/spdk-sys/native/install.sh");
+    let root = &matched(
+        r#"(?m)^  applied=\$\("\$\{TOOL\[@\]\}" apply (\S+) "#,
+        &script,
+    )[1];
+    let listed = format!("{root}/patches");
+    let guide = read("docs/agents/sim-hosts.md");
+    let command =
+        format!("   git -C /data/fuzz-src diff --quiet BUILT HEAD -- crates/spdk-sys/{listed}\n");
+    assert_eq!(
+        guide.matches(&command).count(),
+        1,
+        "docs/agents/sim-hosts.md holds the line `{}` once",
+        command.trim()
+    );
+    let flat = |text: &str| text.split_whitespace().collect::<Vec<_>>().join(" ");
+    let (_, host) = guide
+        .split_once("\n## Fuzz host\n")
+        .expect("the guide holds the fuzz host's section");
+    let host = host
+        .split_once("\n## ")
+        .map_or(host, |(section, _)| section);
+    let (_, rest) = host
+        .split_once("\n2. Build and install the pinned native SPDK")
+        .expect("the section's step 2 builds the install");
+    let (install, rest) = rest
+        .split_once("\n3. As `fuzz`")
+        .expect("the section's step 3 follows its step 2");
+    let (archive, rest) = rest
+        .split_once("\n4. Install the unit")
+        .expect("the section's step 4 follows its step 3");
+    let (install, archive) = (flat(install), flat(archive));
+    let place = |mark: &str| {
+        archive
+            .find(mark)
+            .unwrap_or_else(|| panic!("step 3 of the fuzz host holds no {mark}:\n{archive}"))
+    };
+    let checkout = place("check out the revision to fuzz into `/data/fuzz-src`");
+    let compared = place(command.trim());
+    let built = place("campaign sim archive --output");
+    assert!(
+        checkout < compared && compared < built,
+        "step 3 holds the comparison behind its checkout and ahead of its archive build:\n{archive}"
+    );
+    for statement in [
+        "Exit status 0 means that the checked-out revision holds the install's patches.",
+        "On exit status 1, or where the host holds no commit id for its install, build and install \
+         the native SPDK again as step 2 states",
+        "Any other exit status means that Git could not compare the two revisions, and stops the \
+         build",
+        "It holds for a clean checkout, whose patch directory holds its tracked files alone, and \
+         for patches tracked as regular files",
+    ] {
+        assert!(
+            archive.contains(statement),
+            "step 3 of the fuzz host holds no {statement}:\n{archive}"
+        );
+    }
+    for statement in [
+        "Each build of the install starts from a fresh clone of the SPDK tree with its three \
+         submodules checked out anew",
+        "Take the patches from a clean checkout of the revision the first archive is built at",
+        "as the install's once `make install` has exited 0",
+        "A later build of the install deletes the kept id ahead of `make install`, its first \
+         write under `/usr/local`, and keeps the id of the revision whose patches it applied once \
+         `make install` has exited 0",
+        "A host that holds no commit id for its install builds and installs the native SPDK again",
+    ] {
+        assert!(
+            install.contains(statement),
+            "step 2 of the fuzz host holds no {statement}:\n{install}"
+        );
+    }
+    let following = "run step 3's comparison in the clean checkout of the new revision";
+    assert!(
+        flat(rest).contains(following),
+        "the fuzz host's paragraph on following `main` holds no {following}"
     );
 }
 
@@ -1233,6 +1324,8 @@ fn the_workspace_step_budget_holds_the_lints_the_builds_the_listings_the_suite_t
             "build",
             "census",
             "contract",
+            "lab-clippy",
+            "lab-test",
         ]
     );
     let recorded = |name| {
@@ -1365,6 +1458,61 @@ fn the_workspace_step_budget_holds_the_lints_the_builds_the_listings_the_suite_t
     assert!(
         margin >= 5 * 60,
         "workflow budgets {budgets:?}, lane deadlines {nested:?} minutes and {seconds:?} seconds"
+    );
+}
+
+/// The lab step is the lane's last and sets the lab cfg in the flags of its two commands alone. Each command
+/// stands behind `env` with `CARGO_ENCODED_RUSTFLAGS` unset, the step's `RUSTFLAGS` and the step's own
+/// directory as Cargo's target directory and as its build directory, and names the owner binary's package with
+/// `-p`; the flags deny warnings and carry `lse` on
+/// aarch64; the test command selects the binaries, so the step runs no doctest. The lane prints the step's flags
+/// ahead of it and requires the passing line of each case of `LAB_CASES`, which are the `#[test]` functions of
+/// the binary's lab cases in their file's order. The script's text holds the cfg's name once, in the flags of
+/// that step; the case reads the script's text and no value the shell could assemble.
+#[test]
+fn the_lab_step_sets_the_lab_cfg_in_two_commands_of_one_package_and_requires_each_lab_case() {
+    let script = read(LANE_SCRIPT);
+    let lane = function(&script, "workspace");
+    let (_, lab) = lane
+        .split_once("  lab_flags=")
+        .expect("workspace runs the lab step");
+    let step = concat!(
+        "\"--cfg kestrike_lab -D warnings\"\n",
+        "  [ \"$(uname -m)\" != aarch64 ] || lab_flags+=\" -C target-feature=+lse\"\n",
+        "  lab=(env -u CARGO_ENCODED_RUSTFLAGS RUSTFLAGS=\"$lab_flags\" CARGO_TARGET_DIR=\"$CARGO_TARGET_DIR-lab\"\n",
+        "    CARGO_BUILD_BUILD_DIR=\"$CARGO_TARGET_DIR-lab\" \"${STABLE_CARGO[@]}\")\n",
+        "  echo \"lab: RUSTFLAGS=\\\"$lab_flags\\\" with CARGO_ENCODED_RUSTFLAGS unset, package kestrike-aws, target and build directory $CARGO_TARGET_DIR-lab\"\n",
+        "  step lab-clippy deadline Nm \"${lab[@]}\" clippy --locked -p kestrike-aws --all-targets\n",
+        "  step lab-test deadline Nm \"${lab[@]}\" test --locked -p kestrike-aws --bins\n",
+        "  for lab_case in \"${LAB_CASES[@]}\"; do\n",
+        "    grep -qxF \"test $lab_case ... ok\" \"$EVIDENCE/lab-test.txt\" \\\n",
+        "      || fail \"the lab case $lab_case did not run and pass; see lab-test.txt in the evidence\"\n",
+        "  done\n",
+        "  unheld_kept",
+    );
+    assert_eq!(
+        compiled(r"deadline \d+m").replace_all(lab, "deadline Nm"),
+        step
+    );
+    assert_eq!(script.matches("kestrike_lab").count(), 1);
+    let listed = matched(r"(?m)^LAB_CASES=\(([^()]+)\)$", &script);
+    let listed: Vec<&str> = listed
+        .get(1)
+        .expect("group 1 matched")
+        .as_str()
+        .split_whitespace()
+        .collect();
+    let cases = read("crates/kestrike-aws/src/bin/kestrike-owner/lab_tests.rs");
+    let declared: Vec<String> = find_all(&format!(r"(?m)^#\[test\]\nfn ({WORD}+)\("), &cases)
+        .into_iter()
+        .map(|case| format!("lab_tests::{case}"))
+        .collect();
+    assert!(!declared.is_empty(), "{cases}");
+    assert_eq!(listed, declared);
+    let main = read("crates/kestrike-aws/src/bin/kestrike-owner/main.rs");
+    assert!(
+        main.contains("#[cfg(all(test, kestrike_lab))]\nmod lab_tests;\n"),
+        "{main}"
     );
 }
 

@@ -37,8 +37,11 @@
 # `build` clones SPDK_URL (default https://github.com/spdk/spdk) into a fresh
 # tree and checks out SPDK_COMMIT with its dpdk submodule at DPDK_COMMIT and
 # its isa-l and isa-l-crypto submodules. It copies native/patches/*.patch into
-# that tree, hashes the copy and applies it in name order,
-# configures with the options
+# that tree, hashes the copy and applies it in name order to the tree's files.
+# Each index stays as the checkout made it: a patch names a file by its path
+# from the SPDK root, and the SPDK index records `dpdk` as a gitlink
+# (`dpdk/drivers/net/ena/ena_ethdev.c` is a file of that submodule). `build`
+# then configures with the options
 # crates/spdk-sys/src/lib.rs names, `--prefix=PREFIX` and each
 # CONFIGURE_OPTION (`--target-arch=x86-64-v2`, `--enable-asan`), builds with
 # the DPDK driver set and installs. It keeps the effective build inputs (the
@@ -104,6 +107,8 @@ shopt -u nocasematch
 # checkout, and Bash prints the directory it takes there.
 unset CDPATH || { echo "install.sh: CDPATH does not unset, so a relative cd can leave this checkout" >&2; exit 1; }
 unset GLOBIGNORE || { echo "install.sh: GLOBIGNORE does not unset, so a glob can drop an entry" >&2; exit 1; }
+# In Bash 5.3 and later, `GLOBSORT` controls glob ordering. The caller's `BASH_ENV` can set `GLOBSORT`.
+unset GLOBSORT || { echo "install.sh: GLOBSORT does not unset, so a glob can leave the order of the names" >&2; exit 1; }
 # A relative TMPDIR, PIP_CONFIG_FILE, RUSTUP_HOME or CARGO_HOME resolves against the caller's working
 # directory. The script changes directory before it starts the launcher, `mktemp` and `make install`.
 for variable in TMPDIR PIP_CONFIG_FILE RUSTUP_HOME CARGO_HOME; do
