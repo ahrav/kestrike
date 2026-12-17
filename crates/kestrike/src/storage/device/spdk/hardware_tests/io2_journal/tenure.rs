@@ -389,14 +389,19 @@ impl Store {
 }
 
 /// The policy of the log's first pass, with a pass due: it admits the layout's entries over the pool's slots, and its intervals are the least a policy takes, since the pass runs with no operation in flight.
+///
+/// # Errors
+///
+/// `TornDown` for a storage that is no longer live, as [`open`] cuts it, or `capture-policy` with the policy's refusal.
 pub(super) fn first_pass(
     storage: &Storage<TestPlatform>,
     layout: Layout,
 ) -> Result<CapturePolicy, Cut> {
     let members = layout.entries as usize;
+    let pool = storage.live_pool().ok_or_else(|| Cut::new("TornDown"))?;
     let config = CaptureConfig {
         n_max: members,
-        slot_bound: storage.pool().records().len(),
+        slot_bound: pool.records().len(),
         byte_trigger: 1,
         time_ceiling_ns: u64::MAX,
         paced_unit_ns: 1,

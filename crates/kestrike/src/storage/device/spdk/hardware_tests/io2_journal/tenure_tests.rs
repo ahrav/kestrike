@@ -15,7 +15,7 @@ use super::super::cell::state;
 use super::super::io2::tenure::held_path;
 use super::layout::{Planned, blocks};
 use super::ops::Journaled;
-use super::tenure::{Journal, Logged, Tenure, journal, logged, open, shut, tenured};
+use super::tenure::{Journal, Logged, Tenure, first_pass, journal, logged, open, shut, tenured};
 use crate::failover::records::{ShardRecord, VolumeId};
 use crate::storage::owner_fixture::TestPlatform;
 use crate::storage::store::Client;
@@ -1018,6 +1018,18 @@ fn a_storage_that_is_no_longer_live_reads_no_log() {
     crate::storage::test_platform::finalize(&mut storage).unwrap();
     assert!(storage.live_pool().is_none(), "premise: finalized");
     assert_eq!((journal(&storage), logged(&storage)), (None, None));
+}
+
+/// The policy of the log's first pass is cut for a storage that is no longer live, with the open's word for such a storage, where the plan's live storage gives a policy.
+#[test]
+fn the_first_pass_of_a_storage_that_is_no_longer_live_is_cut() {
+    let plan = plan(RECORDS);
+    let mut storage = plan.storage().unwrap();
+    assert!(first_pass(&storage, plan.layout).is_ok(), "a live storage");
+    crate::storage::test_platform::finalize(&mut storage).unwrap();
+    assert!(storage.live_pool().is_none(), "premise: finalized");
+    let cut = first_pass(&storage, plan.layout).err();
+    assert_eq!(cut, Some(Cut::new("TornDown")));
 }
 
 /// A reading of the log leaves the word that tells the volume's writer when to look at the log as it found it.
