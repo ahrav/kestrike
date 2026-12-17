@@ -3713,7 +3713,7 @@ const SLEEPS: &[libc::c_long] = &[libc::SYS_nanosleep, libc::SYS_clock_nanosleep
 /// calling thread each time `/proc` shows that thread blocked in one of
 /// `calls`, at most once every 100 ms. After the `after`th signal the
 /// sender runs `then`. Returning or unwinding from `during` requests a
-/// stop, and the scope joins the sender before `interrupting` returns or
+/// stop, and [`joining`] joins the sender before `interrupting` returns or
 /// resumes the panic. Returns what `during` returned and the sender's count
 /// of signals or an error if the sender detects [`REAP`] expiry or
 /// `target.interrupt()` returns a nonzero value.
@@ -3746,7 +3746,7 @@ fn interrupting<R>(
                     std::thread::sleep(Duration::from_millis(5));
                     continue;
                 }
-                // SAFETY: the scope joins this thread before the calling
+                // SAFETY: `joining` joins this thread before the calling
                 // thread leaves `interrupting`, on return and on unwind, so
                 // `target` names a live thread through `pthread_kill`.
                 let refused = unsafe { target.interrupt() };
@@ -3763,14 +3763,30 @@ fn interrupting<R>(
             }
             Ok(sent)
         });
-        let stopping = Stopping(&stop);
-        let returned = during();
-        drop(stopping);
-        let sent = sender
-            .join()
-            .unwrap_or_else(|panic| std::panic::resume_unwind(panic));
-        (returned, sent)
+        joining(sender, || {
+            let _stopping = Stopping(&stop);
+            during()
+        })
     })
+}
+
+/// Runs `during` on the calling thread and then joins `worker`, on return
+/// and on unwind. A panic of `during` resumes behind the join, with a panic
+/// payload of `worker` forgotten; a panic of `worker` alone resumes with
+/// its payload.
+fn joining<R, W>(
+    worker: std::thread::ScopedJoinHandle<'_, W>,
+    during: impl FnOnce() -> R,
+) -> (R, W) {
+    let returned = std::panic::catch_unwind(std::panic::AssertUnwindSafe(during));
+    match (returned, worker.join()) {
+        (Ok(returned), Ok(worked)) => (returned, worked),
+        (Err(panic), worked) => {
+            forget_payload(worked);
+            std::panic::resume_unwind(panic)
+        }
+        (Ok(_), Err(panic)) => std::panic::resume_unwind(panic),
+    }
 }
 
 struct Stopping<'a>(&'a AtomicBool);
@@ -3789,6 +3805,7 @@ fn an_interrupting_sender_ends_before_a_panic_of_its_target_leaves_the_helper() 
         handling(libc::SIGUSR1);
         let threads = || fs::read_dir("/proc/self/task").map(Iterator::count).ok();
         let before = threads();
+        let detached = detaches();
         let ended = AtomicBool::new(false);
         let guard = Stopping(&ended);
         let left = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
@@ -3806,6 +3823,7 @@ fn an_interrupting_sender_ends_before_a_panic_of_its_target_leaves_the_helper() 
             )
         }));
         let ended = ended.load(Ordering::SeqCst);
+        let detached = detaches() - detached;
         let until = Instant::now() + Duration::from_secs(1);
         let mut after = threads();
         while after != before && Instant::now() < until {
@@ -3821,6 +3839,7 @@ fn an_interrupting_sender_ends_before_a_panic_of_its_target_leaves_the_helper() 
             "premise: the sender signals the target ahead of the panic"
         );
         assert!(ended, "the sender ended ahead of the panic");
+        assert_eq!(detached, 0, "the unwind detached no thread");
         assert!(before.is_some(), "premise: the case lists its threads");
         assert_eq!(
             after, before,

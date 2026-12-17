@@ -718,6 +718,27 @@ fn a_join_where_both_threads_panic_resumes_the_case_s_panic_and_drops_no_other_p
 }
 
 #[test]
+fn a_joining_where_the_caller_and_the_worker_panic_resumes_the_caller_s_panic() {
+    let id = "child::tests::descriptor::a_joining_where_the_caller_and_the_worker_panic_resumes_the_caller_s_panic";
+    run(id, DEADLINE, || {
+        let before = detaches();
+        let left = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            std::thread::scope(|scope| {
+                let worker = scope.spawn(|| std::panic::resume_unwind(Box::new(Unruly)));
+                joining(worker, || -> () {
+                    std::panic::resume_unwind(Box::new("the caller's own panic"))
+                })
+            })
+        }));
+        let payload = left
+            .err()
+            .and_then(|payload| payload.downcast_ref::<&str>().copied());
+        assert_eq!(payload, Some("the caller's own panic"));
+        assert_eq!(detaches() - before, 0, "the join detached no thread");
+    });
+}
+
+#[test]
 fn a_case_thread_s_panic_leaves_the_join_once_the_answering_thread_has_ended() {
     let ended = std::sync::atomic::AtomicUsize::new(0);
     let (left, ended) = std::thread::scope(|scope| {
@@ -1789,16 +1810,17 @@ fn a_bounded_read_repeats_an_interrupted_call() {
         let (text, sent) = std::thread::scope(|scope| {
             let writer = scope.spawn(move || {
                 std::thread::sleep(Duration::from_millis(300));
-                // SAFETY: The scope joins `writer` before the reading
-                // thread leaves it, on return and on unwind, so `reader`
-                // names a live thread through `pthread_kill`.
+                // SAFETY: `joining` joins `writer` before the reading
+                // thread leaves the scope, on return and on unwind, so
+                // `reader` names a live thread through `pthread_kill`.
                 let sent = unsafe { reader.interrupt() };
                 std::thread::sleep(Duration::from_millis(300));
                 write.write_all(b"whole").unwrap();
                 sent
             });
-            let text = bounded(read.as_fd(), 64).map_err(|error| error.kind());
-            (text, writer.join().unwrap())
+            joining(writer, || {
+                bounded(read.as_fd(), 64).map_err(|error| error.kind())
+            })
         });
         assert_eq!(sent, 0, "premise: the signal is sent");
         assert_eq!(
