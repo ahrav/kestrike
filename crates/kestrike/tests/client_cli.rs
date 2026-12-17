@@ -2,8 +2,8 @@
 //! with one line, written with no lock held, runs the stop's words
 //! whatever the records read and
 //! judges the end record behind them, ends a start that cannot run
-//! ahead of any stage, ends a start whose writes meet the file size limit
-//! by its status, refuses a directory named through a process-relative
+//! ahead of any stage, ends a start, a `check` and refused words whose
+//! writes meet the file size limit by their status, refuses a directory named through a process-relative
 //! link, and waits for the state directory's lock where
 //! another holder has it. These tests spawn
 //! the built binary through `CARGO_BIN_EXE_kestrike-client`; a start that
@@ -951,6 +951,62 @@ fn a_start_at_the_file_size_limit_ends_by_its_status_and_not_by_the_signal() {
             let took = fs::read(root.join(stream)).unwrap();
             assert_eq!(took, b"", "{step}: the limit refused the lines of {stream}");
         }
+    }
+    let _ = fs::remove_dir_all(&root);
+}
+
+/// A `check` whose standard output is a regular file, and a command line whose words the program refuses and
+/// whose error stream is one, end by their status at the process's file size limit, not by SIGXFSZ. The
+/// controls, with no limit: the `check` exits 0 with its `RESULT` line in the file, and `serve` with no
+/// further word exits 2 with the usage in the file. Under a limit of zero the line's write and the usage's
+/// write each fail as a write: the `check` exits 1, the refused words exit 2, and each file stays empty.
+#[test]
+fn a_check_and_refused_words_at_the_file_size_limit_end_by_their_status_and_not_by_the_signal() {
+    let root = scratch("limit-check");
+    let state = root.join("state");
+    fs::create_dir(&state).unwrap();
+    mode(&state, 0o700);
+    let taken = |name: &str| fs::File::create(root.join(name)).unwrap();
+    let mut shell = Command::new("/bin/sh");
+    shell
+        .args(["-c", "echo line >&2"])
+        .env_clear()
+        .stderr(taken("shell"));
+    let premise = ran(limited(&mut shell));
+    assert_eq!(
+        premise.status.signal(),
+        Some(libc::SIGXFSZ),
+        "the premise: under the limit, a write to a regular file ends a process that keeps the default disposition: {premise:?}"
+    );
+    let check: [&OsStr; 3] = ["check".as_ref(), "--state".as_ref(), state.as_os_str()];
+    let refused: [&OsStr; 1] = ["serve".as_ref()];
+    for (words, status, stream, said) in [
+        (&check[..], [0, 1], "out", "RESULT {"),
+        (&refused[..], [2, 2], "err", "usage: kestrike-client "),
+    ] {
+        let step = |under_limit: bool| {
+            let mut command = Command::new(env!("CARGO_BIN_EXE_kestrike-client"));
+            command
+                .env_clear()
+                .args(words)
+                .stdin(Stdio::null())
+                .stdout(taken("out"))
+                .stderr(taken("err"));
+            let output = match under_limit {
+                true => ran(limited(&mut command)),
+                false => ran(&mut command),
+            };
+            (
+                output.status,
+                fs::read_to_string(root.join(stream)).unwrap(),
+            )
+        };
+        let (free, limit) = (step(false), step(true));
+        assert_eq!(free.0.code(), Some(status[0]), "{words:?}: the control");
+        assert!(free.1.contains(said), "{words:?}: the control: {}", free.1);
+        assert_eq!(limit.0.signal(), None, "{words:?}: {:?}", limit.0);
+        assert_eq!(limit.0.code(), Some(status[1]), "{words:?}: {:?}", limit.0);
+        assert_eq!(limit.1, "", "{words:?}: the limit refused the line");
     }
     let _ = fs::remove_dir_all(&root);
 }

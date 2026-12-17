@@ -146,8 +146,12 @@
 //!   nothing the native libraries write to the process's streams. A start
 //!   ignores SIGXFSZ from ahead of its streams and locks, so a write of a
 //!   line or a record that meets the process's file size limit fails as
-//!   a write and ends no start by a signal; `stop` and `check` keep the
-//!   disposition they were started with.
+//!   a write and ends no start by a signal. A `check`, and a step whose
+//!   words are refused, block SIGXFSZ on the calling thread ahead of what
+//!   they write and leave it blocked, so the line of a `check` and the
+//!   usage of refused words fail as a write at that limit too, and the
+//!   step ends at 1 or at 2. A `stop` that runs keeps the disposition and
+//!   the mask it was started with, which its words inherit.
 //!
 //! The start runs the bring-up's coordinator over the native stages and
 //! builds no client: its body reports ready and waits. Asked to contain,
@@ -181,7 +185,7 @@ use super::registration::{ArenaRegistration, DeviceStopped, Unregistered};
 use super::watchdog::Supervisor;
 use crate::bind::{HeldDirectory, Host, Mappings, OwnerLock, Trusted};
 use crate::net::serving::Serving;
-use crate::storage::device::connect::hold;
+use crate::storage::device::connect::{file_size_signal_blocked, hold};
 use crate::storage::{
     BufferArena, BufferConfig, EngineBudget, HugepageSize, LinuxPlatform, NodeMask, Platform,
     PoolKind, PoolSpec,
@@ -1744,7 +1748,9 @@ fn checked(state: &Path, counts: &mut dyn FnMut() -> Option<Free>, out: &mut dyn
 
 /// Runs the step `args` name, with `notify` as the service manager's notify
 /// socket, and returns the program's status: 0 by STATUS, 1 for a step that
-/// could not run or ended otherwise, 2 for words the program refuses.
+/// could not run or ended otherwise, 2 for words the program refuses. A
+/// `check` and a call with refused words leave SIGXFSZ blocked on the
+/// calling thread.
 ///
 /// This is a process's entry point: a start that reaches the bring-up keeps
 /// the locks of its two directories until the process exits, whatever the
@@ -1755,7 +1761,10 @@ pub fn run_client(args: impl IntoIterator<Item = OsString>, notify: Option<OsStr
     let step = match parse(args) {
         Ok(step) => step,
         Err(error) => {
-            complain(format_args!("{error}\n{USAGE}"));
+            // SIGNAL: the usage goes out with SIGXFSZ blocked on this thread, so a line that meets the file size limit fails as a write and the refused words end at 2. A thread whose mask the kernel did not change writes no line.
+            if file_size_signal_blocked() {
+                complain(format_args!("{error}\n{USAGE}"));
+            }
             return 2;
         }
     };
@@ -1784,6 +1793,10 @@ pub fn run_client(args: impl IntoIterator<Item = OsString>, notify: Option<OsStr
             arguments,
         } => stop(&state, &program, &arguments),
         Step::Check { state } => {
+            // SIGNAL: the step's line and its reasons go out with SIGXFSZ blocked on this thread, so a write that meets the file size limit fails as a write and the step ends at 1. A thread whose mask the kernel did not change writes nothing.
+            if !file_size_signal_blocked() {
+                return 1;
+            }
             // STATUS: the line goes out through a duplicate of standard output, taken ahead of the lock. The process's own handle reports a write that fails with a bad descriptor, as on a descriptor open for reading alone, as done; a write through the duplicate returns its error.
             let out = std::io::stdout().as_fd().try_clone_to_owned();
             match out {

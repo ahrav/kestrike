@@ -261,8 +261,12 @@
 //! ignored or blocked is stopped ahead of the guard as any other.
 //! A start ignores SIGXFSZ from ahead of its output streams and its locks:
 //! a write of a line or of a record that meets the process's file size
-//! limit fails as a write, and the start ends by its exit status. `stop`
-//! and `check` keep the disposition they were started with.
+//! limit fails as a write, and the start ends by its exit status. A
+//! `check`, and every step whose words are refused, blocks SIGXFSZ on its
+//! thread ahead of what it writes: a `RESULT` line or a usage line that
+//! meets that limit fails as a write, and the step exits 1 or 2. A `stop`
+//! that runs its words keeps the disposition and the mask it was started
+//! with, which those words inherit.
 //! For a stop asked for ahead of ready: the rest of the bring-up,
 //! the `ready` record's publication, up to two seconds for the `READY`
 //! line and up to two seconds of notify, four seconds at most for the two,
