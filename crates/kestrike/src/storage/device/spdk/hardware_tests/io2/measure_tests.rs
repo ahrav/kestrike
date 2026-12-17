@@ -24,11 +24,12 @@ use super::super::cell::timed::Sample;
 use super::super::cell::tools::{Pinned, Tools, sha256_of};
 use super::admission::Io2;
 use super::measure::{
-    AdmittedDir, Arms, CAPTURE_SAMPLES, CPU_GRAIN_US, End, HELD_BY_A_RUN, IDENTITY_ELSEWHERE,
-    Judging, Metered, TARGETS_BYTES, admitted_held, class_admitted, colliding_input, entered,
-    finished_sealed, gate, identified, phased, probing, published_as, published_capture,
-    published_sealed, relayed, reread, resealed, resealed_by, reserved, reserved_input,
-    retired_earlier, saturated, sealed, shed_capture, stale, standing_of, stepped, targets_read,
+    Admission, AdmittedDir, Arms, CAPTURE_SAMPLES, CPU_GRAIN_US, End, HELD_BY_A_RUN,
+    IDENTITY_ELSEWHERE, Judging, Metered, TARGETS_BYTES, Unsynced, admitted_held, class_admitted,
+    colliding_input, entered, finished_sealed, gate, identified, phased, probing, published_as,
+    published_capture, published_sealed, relayed, reread, resealed, resealed_by, reserved,
+    reserved_input, retired_earlier, saturated, sealed, shed_capture, stale, standing_of, stepped,
+    targets_read,
 };
 use super::relay::{CAPTURED, Driven, Owed, Phased, SUFFIX, Saturated, Windowed, amended, copies};
 use super::tenure::{Captured, Counted, identity};
@@ -1158,7 +1159,7 @@ fn an_earlier_run_s_capture_samples_go_only_behind_the_cell_s_retirement() {
         }
     };
     let retired = |state: &Dir, unsynced: Option<&str>| {
-        let unsynced = unsynced.map(str::to_owned);
+        let unsynced = unsynced.map_or(Unsynced::Nothing, |why| Unsynced::Own(why.to_owned()));
         retired_earlier(state.path(), BOOT, unsynced, Standing::Stale).1
     };
     let refused = |why: String| Err((why, Standing::Stale));
@@ -1231,7 +1232,8 @@ fn the_final_seal_leaves_an_entry_at_the_record_s_name_that_the_retirement_refus
             "a link" => std::os::unix::fs::symlink(&target, &named).unwrap(),
             _ => std::fs::create_dir(&named).unwrap(),
         }
-        let (whole, refused) = retired_earlier(state.path(), BOOT, None, Standing::None);
+        let (whole, refused) =
+            retired_earlier(state.path(), BOOT, Unsynced::Nothing, Standing::None);
         let no_file = format!("{RECORD}: no regular file");
         assert_eq!(refused, Err((no_file, Standing::None)), "{kind}");
         assert!(!whole, "{kind}: a sweep that was refused");
@@ -1514,12 +1516,12 @@ fn a_second_run_is_refused_by_the_guard_with_no_owner_lock_taken() {
         Ok(probed(&inputs))
     };
     // An attempt that another case's child process holds off for a moment, by its copy of a descriptor this case released, is made again.
-    let free = |entry: &Result<(AdmittedDir, Admitted), String>| match entry {
+    let free = |entry: &Result<(AdmittedDir, Admission), String>| match entry {
         Err(held) => held != HELD_BY_A_RUN && !held.contains("the owner lock"),
         Ok(_) => true,
     };
     let first = entered(&base, user, probe);
-    let (guard, Admitted { lock, .. }) = first.expect("the first run");
+    let (guard, Admission { lock, .. }) = first.expect("the first run");
     assert_eq!(probes.get(), 1, "premise: the admission calls its probe");
     drop(lock);
     let second = entered(&base, user, probe).map(|_| ());
@@ -1760,6 +1762,90 @@ fn a_state_directory_replaced_inside_the_admission_is_refused_with_the_locked_on
     }
 }
 
+/// An admission that the cell returns with the identity left unsynced, where the directory its lock holds states no identity record of the run, ends the run with exit 1 and a `RECORD` whose cut opens `identity-unsynced` with the admission's own reason, followed by the refusal of the directory's record. The run retires nothing, so an earlier run's record, samples and capture samples stand as they stood; it binds nothing, asks no release, and publishes nothing under its final lock, since that directory does not state the run. A directory at the claim mark's name makes the cell's claim fail here. The start commit's cell reads no claim mark and claims the identity, so over it the case ends behind that premise.
+#[test]
+fn an_unsynced_admission_with_no_identity_record_of_the_run_ends_with_exit_1_and_retires_nothing() {
+    use super::super::cell::binding::held_state;
+    use super::super::cell::record::{IDENTITY, RECORD, SAMPLES, identity as stated};
+    use super::measure::{Claim, publishing_as, unwound};
+    let state = Dir::new();
+    let inputs = inputs(state.path(), false);
+    let (base, user) = (inputs.base(), owner(state.path()));
+    for name in [RECORD, SAMPLES, CAPTURE_SAMPLES] {
+        std::fs::write(state.path().join(name), "an earlier run's\n").unwrap();
+    }
+    std::fs::create_dir(state.path().join("cell-identity.tmp")).unwrap();
+    let before = entries(state.path());
+    let kept = || {
+        let mut kept = entries(state.path());
+        kept.retain(|(name, ..)| name != Path::new("bind.lock"));
+        kept
+    };
+
+    let entry = entered(&base, user, |_| Ok(probed(&inputs)));
+    let (guard, Admission { device, lock, left }) =
+        entry.expect("an unsynced admission reaches the run's end");
+    let line = stated(&base, &device.serial, &device.namespace);
+    if left == Unsynced::Nothing {
+        let claimed = std::fs::read(state.path().join(IDENTITY)).ok();
+        assert_eq!(
+            claimed.as_deref(),
+            Some(line.as_bytes()),
+            "a cell that reads no claim mark claims the identity, and the case ends here"
+        );
+        return;
+    }
+    let reason = format!("cell-identity.tmp is no regular file; {IDENTITY_ELSEWHERE}");
+    assert_eq!(left, Unsynced::Elsewhere(reason.clone()));
+
+    let claim = Claim::under(&lock);
+    let standing = standing_of(device.step);
+    let (retired, earlier) = retired_earlier(&held_state(&lock), &device.boot, left, standing);
+    let cut = format!("identity-unsynced: {reason}");
+    assert_eq!(earlier, Err((cut.clone(), Standing::None)));
+    assert!(!retired, "no sweep ran");
+    assert_eq!(kept(), before, "the retirement removes nothing");
+    drop(lock);
+    let binder = Releasing {
+        state: state.path().to_owned(),
+        asked: Cell::new(0),
+    };
+    let held = (&binder as &dyn Steps, guard.identity());
+    let released = unwound(&device, Standing::None, held, u64::MAX);
+    assert_eq!(released, Err("no bind stood".to_owned()));
+    assert_eq!(binder.asked.get(), 0, "no release is asked");
+
+    let custody = resealed_free(state.path(), &guard, retired);
+    assert!(custody.is_some(), "premise: the lock is taken again");
+    let publishing = publishing_as(custody.as_ref(), retired, &line, claim.as_ref());
+    assert!(publishing.is_none(), "no lock to publish under");
+    let tools = Tools::pinned(Path::new("/bin/sh")).map_err(|_| "unpinned".to_owned());
+    let end = End {
+        inputs: &inputs,
+        kind: "made",
+        tools: &tools,
+        sealing: custody.as_ref(),
+        samples: None,
+        limit_us: clock_us().unwrap() + 600_000_000,
+        rate: 3,
+        restart_span_s: 120,
+        saturation: None,
+        spans: &[],
+        seal: &Pinned::of,
+    };
+    let ended = end.judged(Err(cut.clone()), None, released, provenance());
+    let sealed_in = sealing_inputs(&inputs, custody.as_ref());
+    let mut out = Vec::new();
+    let exit = finished_sealed(&sealed_in, ended, publishing.is_some(), &mut out, || ());
+    drop(custody);
+    let printed = String::from_utf8(out).unwrap();
+    let record = printed.strip_prefix("\nRECORD ").expect("the record alone");
+    let record: Value = serde_json::from_str(record).unwrap();
+    assert_eq!(exit, 1);
+    assert_eq!((&record["exit"], &record["cut"]), (&json!(1), &json!(cut)));
+    assert_eq!(kept(), before, "every entry as it stood");
+}
+
 /// The driver reaches the cell's admission through the guard and the two holds alone, by its source: the cell's admission is called in `admitted_held`, `admitted_held` under the guard in `AdmittedDir::admitting`, `admitting` in `entered`, and the driver enters by `entered`. No device-free case can run the driver, so its text is held.
 #[test]
 fn the_driver_reaches_the_cell_s_admission_through_the_guard_and_the_holds_alone() {
@@ -1917,7 +2003,7 @@ fn a_run_reads_as_retired_where_the_sweep_ran_whole_whatever_refused_it_behind()
     let state = Dir::new();
     let admitted = AdmittedDir::at(state.path()).unwrap();
     earlier(&state);
-    let unsynced = Some("the directory's sync".to_owned());
+    let unsynced = Unsynced::Own("the directory's sync".to_owned());
     let (whole, ended) = retired_earlier(state.path(), BOOT, unsynced, Standing::Stale);
     assert!(ended.is_err(), "the unsynced identity refuses the run");
     assert!(whole, "the sweep ran whole");
@@ -1938,13 +2024,13 @@ fn a_run_reads_as_retired_where_the_sweep_ran_whole_whatever_refused_it_behind()
 
     earlier(&state);
     assert_eq!(
-        retired_earlier(state.path(), BOOT, None, Standing::Stale),
+        retired_earlier(state.path(), BOOT, Unsynced::Nothing, Standing::Stale),
         (true, Ok(()))
     );
     earlier(&state);
     std::fs::remove_file(state.path().join(CAPTURE_SAMPLES)).unwrap();
     std::fs::create_dir(state.path().join(CAPTURE_SAMPLES)).unwrap();
-    let (whole, ended) = retired_earlier(state.path(), BOOT, None, Standing::Stale);
+    let (whole, ended) = retired_earlier(state.path(), BOOT, Unsynced::Nothing, Standing::Stale);
     assert!(!whole && ended.is_err(), "refused ahead of every removal");
     assert_eq!(left(&state), [true; 3]);
 }

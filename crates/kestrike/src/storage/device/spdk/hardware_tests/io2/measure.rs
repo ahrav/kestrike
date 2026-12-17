@@ -52,7 +52,9 @@ checkpoint units no closer than one pace, and behind the saturation it writes th
 The arm none is that text's five phases. The capture tenure's samples file is cell-samples-capture in
 the state directory: an input at or below that name there is refused as one at a name of that text's run is,
 and an admitted run removes that file of an earlier run ahead of the bind and is refused where an entry that is
-no regular file stands at the name. The judge runs on the first samples file, and behind its exit 0 on the
+no regular file stands at the name. A run cut as identity-unsynced where the state directory's identity record
+is not the run's own removes no file of an earlier run, binds nothing and ends with exit 1.
+The judge runs on the first samples file, and behind its exit 0 on the
 capture samples where the pass stood in flight for 95 percent or more of each capture span and released for
 none of either, ran to its end with its cut proven intact, and the capture samples were published. Each judge
 run reads a sealed copy of its samples file, the bytes whose digest RECORD states, and not the file at its name
@@ -368,13 +370,23 @@ pub(super) fn stale(held: &Path) -> Result<(), String> {
         .map_err(|error| format!("{CAPTURE_SAMPLES}: {:?}", error.kind()))
 }
 
-/// Retires what an earlier run left in the held state directory `held`, as the cell's `begun` does for its record and samples, with that run's capture samples beside them. The entry at the capture samples' name is held to a regular file or to nothing ahead of every removal, so a run refused for that entry has removed nothing. The cell's retirement runs next, and the capture samples go only behind it: a retirement that the cell refuses leaves the earlier run's capture samples with its record and samples. `left` is what the admission left unsynced of the identity record, which refuses the run behind the retirement as it does in `begun`; `standing` is what the refusal leaves standing of the bind. Beside the run's refusal it returns whether the sweep itself ran whole: a run that the unsynced identity refuses behind a whole sweep has retired the earlier run's files all the same, and reads as one that did.
+/// Retires what an earlier run left in the held state directory `held`, as the cell's `begun` does for its record and samples, with that run's capture samples beside them. The entry at the capture samples' name is held to a regular file or to nothing ahead of every removal, so a run refused for that entry has removed nothing. The cell's retirement runs next, and the capture samples go only behind it: a retirement that the cell refuses leaves the earlier run's capture samples with its record and samples. `left` is what the admission left unsynced of the identity record ([`Unsynced`]), and two of its states reach the retirement: `Nothing`, and `Own`, an identity left unsynced in a directory whose record is the run's own, which refuses the run behind the retirement as it does in `begun`. The third, `Elsewhere`, an identity left unsynced in a directory that states no record of the run, reaches no removal: that directory is not the run's to retire in, so every entry in `held` stays, the sweep reads as one that did not run, and the run is refused with the same `identity-unsynced` cut ahead of the admission's reason. `standing` is what the refusal leaves standing of the bind. Beside the run's refusal it returns whether the sweep itself ran whole: a run that the unsynced identity refuses behind a whole sweep has retired the earlier run's files all the same, and reads as one that did.
 pub(super) fn retired_earlier(
     held: &Path,
     boot: &str,
-    left: Option<String>,
+    left: Unsynced,
     standing: Standing,
 ) -> (bool, Result<(), (String, Standing)>) {
+    let left = match left {
+        Unsynced::Nothing => None,
+        Unsynced::Own(left) => Some(left),
+        Unsynced::Elsewhere(left) => {
+            return (
+                false,
+                Err((format!("{IDENTITY_UNSYNCED}: {left}"), standing)),
+            );
+        }
+    };
     let swept = capture_named(held)
         .and_then(|_| retired(held, boot))
         .and_then(|()| stale(held));
@@ -565,15 +577,39 @@ pub(super) fn identified(lock: &OwnerLock, line: &str) -> Result<(), String> {
     }
 }
 
-/// The cell's admission of a run with `probe` as the read of its device, held to the directory the admission's owner lock holds: what the cell admitted where that directory's identity record is the run's own ([`identified`]), and the refusal of either otherwise. A run calls it ahead of the retirement of an earlier run's files, which acts through the lock's descriptor, so no file is retired in a directory whose record is not the run's.
+/// What an admission left unsynced of the identity record, read against the directory the admission's owner lock holds.
+#[derive(Debug, PartialEq, Eq)]
+pub(super) enum Unsynced {
+    /// The admission left nothing unsynced, and the directory's identity record is the run's own.
+    Nothing,
+    /// The directory's identity record is the run's own, and the cell left its sync unproven: the text is the cell's reason.
+    Own(String),
+    /// The cell left the identity unsynced and the directory's identity record is not the run's own, as behind a claim that failed with an entry at the claim mark's name or that was rolled back: the text is the cell's reason, followed by the refusal of [`identified`].
+    Elsewhere(String),
+}
+
+/// What [`admitted_held`] admitted: the cell's admission, its device and its owner lock, with what it left unsynced read against the directory that lock holds.
+pub(super) struct Admission {
+    pub(super) device: Device,
+    pub(super) lock: OwnerLock,
+    pub(super) left: Unsynced,
+}
+
+/// The cell's admission of a run with `probe` as the read of its device, held to the directory the admission's owner lock holds, with three outcomes. Where that directory's identity record is the run's own ([`identified`]), it returns what the cell admitted, with what the admission left unsynced. Where the record is not the run's and the admission left nothing unsynced, it returns the refusal [`IDENTITY_ELSEWHERE`], as it returns the cell's own refusal. Where the record is not the run's and the cell returned the identity as left unsynced, which it does with no record in place behind a claim that failed or was rolled back, it returns the admission as [`Unsynced::Elsewhere`], with the cell's reason ahead of that refusal: the driver cuts such a run as `identity-unsynced`, with exit 1 and a `RECORD`, where a refusal here would end it with exit 2 and drop the admission's reason. A run calls it ahead of the retirement of an earlier run's files, which acts through the lock's descriptor, so no file is retired in a directory whose record is not the run's: for the third outcome the retirement removes nothing ([`retired_earlier`]).
 pub(super) fn admitted_held(
     base: &Base,
     owner: u32,
     probe: impl FnOnce(&OwnerLock) -> Result<Device, String>,
-) -> Result<Admitted, String> {
-    let admitted = admit(base, owner, probe)?;
-    let line = record::identity(base, &admitted.device.serial, &admitted.device.namespace);
-    identified(&admitted.lock, &line).map(|()| admitted)
+) -> Result<Admission, String> {
+    let Admitted { device, lock, left } = admit(base, owner, probe)?;
+    let line = record::identity(base, &device.serial, &device.namespace);
+    let left = match (identified(&lock, &line), left) {
+        (Ok(()), None) => Unsynced::Nothing,
+        (Ok(()), Some(left)) => Unsynced::Own(left),
+        (Err(elsewhere), Some(left)) => Unsynced::Elsewhere(format!("{left}; {elsewhere}")),
+        (Err(elsewhere), None) => return Err(elsewhere),
+    };
+    Ok(Admission { device, lock, left })
 }
 
 /// The refusal of a run whose state directory an earlier run of this entry still holds by its guard.
@@ -624,7 +660,7 @@ impl AdmittedDir {
         base: &Base,
         owner: u32,
         probe: impl FnOnce(&OwnerLock) -> Result<Device, String>,
-    ) -> Result<(Self, Admitted), String> {
+    ) -> Result<(Self, Admission), String> {
         // The guard's numbers are read once: an unread guard and an unread lock each refuse, and two reads that both fail do not compare equal.
         let guarded = self.identity();
         let here = |lock: &OwnerLock| guarded.is_some() && identity(lock) == guarded;
@@ -658,7 +694,7 @@ pub(super) fn entered(
     base: &Base,
     owner: u32,
     probe: impl FnOnce(&OwnerLock) -> Result<Device, String>,
-) -> Result<(AdmittedDir, Admitted), String> {
+) -> Result<(AdmittedDir, Admission), String> {
     AdmittedDir::at(&base.state)?.admitting(base, owner, probe)
 }
 
@@ -757,7 +793,7 @@ impl Claim {
     }
 }
 
-/// The lock of [`publishing`] where the directory it holds still states this run: `line` is the run's identity line, which the admission held that directory to ([`identified`]). Each lock a run ends with was taken again behind an earlier one's release, and the run's guard excludes runs of this entry alone, so a command of the cell could have cleared the directory and claimed it for another run in between, with the directory's numbers and the absence of the retired names as they were. The identity record is therefore read once more through the final lock, and a directory that states another run, or none, gives the run no lock to publish under: it seals nothing there. The claim's two entries are held with the record's bytes: `claim` is what stood at the identity record's name and at the claim mark's name under the admission's lock ([`Claim`]), and the run publishes only where the same stands at each under the final lock, the same entry or still nothing. So a command that claimed the identity again in between gives the run no lock, also where its record reads this run's own line: that record is another entry than the one the admission pinned, whether the command's mark still stands or is gone again, and a mark that the admission left and that went shows the same. A claim that was not read at the admission, or cannot be read now, gives the run no lock either. A writer that changes the pinned record's bytes in place and puts them back ahead of the final read is not seen.
+/// The lock of [`publishing`] where the directory it holds still states this run: `line` is the run's identity line, which the admission held that directory to ([`identified`]), but for an admission that left the identity unsynced in a directory that states no record of the run ([`Unsynced::Elsewhere`]): that directory does not state the run, and the run is given no lock here. Each lock a run ends with was taken again behind an earlier one's release, and the run's guard excludes runs of this entry alone, so a command of the cell could have cleared the directory and claimed it for another run in between, with the directory's numbers and the absence of the retired names as they were. The identity record is therefore read once more through the final lock, and a directory that states another run, or none, gives the run no lock to publish under: it seals nothing there. The claim's two entries are held with the record's bytes: `claim` is what stood at the identity record's name and at the claim mark's name under the admission's lock ([`Claim`]), and the run publishes only where the same stands at each under the final lock, the same entry or still nothing. So a command that claimed the identity again in between gives the run no lock, also where its record reads this run's own line: that record is another entry than the one the admission pinned, whether the command's mark still stands or is gone again, and a mark that the admission left and that went shows the same. A claim that was not read at the admission, or cannot be read now, gives the run no lock either. A writer that changes the pinned record's bytes in place and puts them back ahead of the final read is not seen.
 pub(super) fn publishing_as<'l>(
     held: Option<&'l OwnerLock>,
     retired: bool,
@@ -1216,7 +1252,7 @@ fn measured(var: &dyn Fn(&str) -> Option<std::ffi::OsString>) -> i32 {
     if let Some(name) = held_refused.get() {
         return usage(name);
     }
-    let (admitted, Admitted { device, lock, left }) = match entry {
+    let (admitted, Admission { device, lock, left }) = match entry {
         Ok(entered) => entered,
         Err(reason) => return usage(&reason),
     };
@@ -1228,7 +1264,7 @@ fn measured(var: &dyn Fn(&str) -> Option<std::ffi::OsString>) -> i32 {
     if let Some(name) = aliased_input(var, &inputs, &binding::held_state(&lock)) {
         return usage(name);
     }
-    // The run's identity line, which the admission held the locked directory to; the final lock is held to it again.
+    // The run's identity line, which the admission read the locked directory's record against; the final lock is held to it again, so a run whose directory does not state it publishes nothing.
     let line = record::identity(&inputs.base(), &device.serial, &device.namespace);
     // The identity claim under the admission's lock, the record's entry and what stands at the claim mark's name; the final lock is held to the same.
     let claim = Claim::under(&lock);
