@@ -7,6 +7,7 @@
 use std::fs::{self, File};
 use std::io::{Read, Write};
 use std::os::fd::AsRawFd;
+use std::os::unix::fs::symlink;
 use std::path::Path;
 
 use super::linux::read_of;
@@ -112,4 +113,38 @@ fn a_thread_with_its_own_descriptor_table_reads_and_appends_to_its_own_files() {
     assert_eq!(read, written);
     assert_eq!(fs::read_to_string(&errors).unwrap(), line);
     assert_eq!(fs::read_to_string(&decoy).unwrap(), other);
+}
+
+/// A work file is read through the descriptor it was made with, whatever stands at its name by
+/// then. The case makes a work file as the tool makes one, under a name that holds no entry, and
+/// writes a line to it. [`read_of`] reads that line where the file has been moved to another name and
+/// another regular file stands at its own, where a link to another file stands there, and where no
+/// entry stands there; each read starts at the file's first byte. An open by the name reads the
+/// other file's bytes in the first two and finds no file in the third.
+#[test]
+fn a_work_file_is_read_through_its_descriptor_whatever_stands_at_its_name() {
+    let scratch = Scratch::new("suite-read-of");
+    let [work, moved, other] =
+        ["work.txt", "moved.txt", "other.txt"].map(|name| scratch.0.join(name));
+    let written = "a line of the work file\n";
+    let mut made = File::options()
+        .write(true)
+        .create_new(true)
+        .open(&work)
+        .expect("the work file is made");
+    made.write_all(written.as_bytes()).unwrap();
+    fs::write(&other, "the bytes of another file\n").unwrap();
+    assert_eq!(read_through(&made, &work), written);
+    fs::rename(&work, &moved).unwrap();
+    fs::copy(&other, &work).unwrap();
+    assert_eq!(
+        read_through(&made, &work),
+        written,
+        "another file at the name"
+    );
+    fs::remove_file(&work).unwrap();
+    symlink(&other, &work).unwrap();
+    assert_eq!(read_through(&made, &work), written, "a link at the name");
+    fs::remove_file(&work).unwrap();
+    assert_eq!(read_through(&made, &work), written, "no entry at the name");
 }
