@@ -8,11 +8,17 @@
 //! - [`LabListing`]: the configured listing, which names the configuration's own attachment in place of a
 //!   control plane's listing; `Config::listing` is its one constructor.
 //! - [`LabStop`]: the guard of the process's SIGTERM and the flag its handler sets, which an incarnation reads
-//!   as its stop request.
+//!   as its stop request. Its caller installs it ahead of its first custody of a device and keeps it until its
+//!   last release has ended, since the drop puts back the action the install replaced.
 //! - [`lab_clock`]: the fixture clock's fixed trusted reading, for an owner and a standby alike.
 //!
+//! The door is the one path to the client, the stop guard and the lab clock, whose modules are private to the
+//! crate. The listing's type also stands in the public module `host::config`, and its constructor is a method
+//! of the configuration, so a lab build can name both beside the door; each stands under the lab cfg there.
+//!
 //! Limits every record of a run under these items states: the fixture clock ran, so a lab owner's portable
-//! deadlines do not advance across a restart; the listing is configured; a volume written under the fixture is
+//! deadlines do not advance across a restart; the listing is configured; a warm restart counts only with the
+//! filled keys covered by a published checkpoint; a volume written under the fixture is
 //! wiped before any use outside the lab; the file store is the soak's, with the limits [`lab_client`] states: it
 //! tells no file mounted into its directory from the directory's own, and after a store request that ended
 //! unknown it can read back from the page cache what the medium does not hold, so such a request ends the
