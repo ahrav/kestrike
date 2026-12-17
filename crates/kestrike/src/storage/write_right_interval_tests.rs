@@ -284,8 +284,36 @@ fn second_premises(run: &Run) {
     );
 }
 
+/// The held run's reservations, judged from readings the run took while the grants were held: the storage
+/// granted a reservation beside the fill's extent, none shares a unit with it, the storage refused the next one
+/// for want of units, and the pool ledger counted fewer units free than the extent holds.
+fn held_reservations(run: &Run) {
+    let second = &run.second;
+    let (taken, overlap) = run.took(second.reservations);
+    assert!(
+        taken > 0,
+        "premise: the storage grants reservations beside the held extent"
+    );
+    assert!(
+        !overlap,
+        "a reservation received the extent under a write in flight"
+    );
+    let (refusal, free) = run.took(second.refused);
+    assert_eq!(
+        refusal,
+        ReserveError::CleanReserve,
+        "the storage refuses the next reservation for want of free units"
+    );
+    assert!(
+        free < run.len_units as usize,
+        "fewer units stay free than the held extent holds: {free} free, {} held",
+        run.len_units
+    );
+}
+
 /// The slot counts the set's right through the first interval, not between the intervals, and again
-/// from the second interval's first submit until its last terminal.
+/// from the second interval's first submit until its last terminal. Behind those counts the held run's
+/// reservations are judged as [`held_reservations`] states.
 #[test]
 fn the_slot_counts_one_right_from_the_second_intervals_first_submit_to_its_last_terminal() {
     let run = run(true);
@@ -338,6 +366,7 @@ fn the_slot_counts_one_right_from_the_second_intervals_first_submit_to_its_last_
         0,
         "the second interval's last terminal releases the right"
     );
+    held_reservations(&run);
 }
 
 /// With the second interval's command held and the fill aborted, service returns nothing, no reservation
@@ -371,26 +400,7 @@ fn an_aborted_fill_keeps_its_extent_while_a_second_interval_command_is_in_flight
         SlotState::Free,
         "service leaves the slot whose write is in flight"
     );
-    let (taken, overlap) = run.took(second.reservations);
-    assert!(
-        taken > 0,
-        "premise: the storage grants reservations beside the held extent"
-    );
-    assert!(
-        !overlap,
-        "a reservation received the extent under a write in flight"
-    );
-    let (refusal, free) = run.took(second.refused);
-    assert_eq!(
-        refusal,
-        ReserveError::CleanReserve,
-        "the storage refuses the next reservation for want of free units"
-    );
-    assert!(
-        free < run.len_units as usize,
-        "fewer units stay free than the held extent holds: {free} free, {} held",
-        run.len_units
-    );
+    held_reservations(&run);
     assert_eq!(run.unwound, None, "no step of the second interval unwinds");
     assert_eq!(
         run.took(second.last_pass),
