@@ -37,12 +37,26 @@ pub(super) fn inc(value: u64) -> Incarnation {
 pub(super) enum Plant {
     /// Starts the next incarnation at once on a child's end.
     NoBackoff,
+    /// Starts an incarnation on a tick while one runs.
+    SecondChild,
+    /// Gives a restart the last incarnation again.
+    SameIncarnation,
+    /// Starts an incarnation on a tick with a hand-over pending.
+    OverHandOver,
+    /// Sends the status out again behind the last refused try, where the core abandons the hand-over.
+    Unbounded,
     /// Drops a stop request that arrives in a backoff.
     DeafInBackoff,
     /// Exits when a child ends with the label of a stop.
     QuitsOnStoppedEnd,
     /// Idles with no backoff behind a death by signal.
     IdleAfterSignal,
+    /// Keeps the backoff at its first value however many incarnations end without `Serving`.
+    FlatBackoff,
+    /// Takes an end that names another incarnation for the end of the child the state holds.
+    AnyEnd,
+    /// Steps under the working terms whatever terms its policy holds.
+    WorkingTerms,
 }
 
 /// A core as a case steps it: sound, or with one planted defect.
@@ -52,33 +66,94 @@ pub(super) struct Subject {
 }
 
 impl Subject {
-    /// Steps the core, or does what the plant does in the core's place for the pair the plant names.
+    /// Steps the core, or does what the plant does in the core's place for the pair the plant names. A plant of
+    /// a child's end acts on the end that names the running child alone, so an end of another incarnation meets
+    /// the core as it is; `AnyEnd` is the plant that reads no incarnation, and `WorkingTerms` steps every pair
+    /// under the working policy.
     pub(super) fn step(&mut self, event: Event) -> Option<Output> {
+        let own = matches!(
+            (self.core.state, event),
+            (State::Running { incarnation: running, .. }, Event::End { incarnation, .. })
+                if running == incarnation
+        );
         match (self.plant, self.core.state, event) {
-            (Some(Plant::NoBackoff), State::Running { .. }, Event::End { now_us, .. }) => {
+            (Some(Plant::NoBackoff), _, Event::End { now_us, .. }) if own => {
                 let _ = self.core.step(event);
                 self.core.state = State::Idle;
                 self.core.step(Event::Tick { now_us })
             }
+            (Some(Plant::SecondChild), State::Running { .. }, Event::Tick { .. })
+            | (Some(Plant::OverHandOver), State::HandingOver { .. }, Event::Tick { .. }) => {
+                self.core.state = State::Idle;
+                self.core.step(event)
+            }
+            (Some(Plant::SameIncarnation), State::Backoff { .. }, Event::Tick { now_us }) => {
+                let last = self.core.last;
+                let output = self.core.step(event);
+                let (Some(Output::Start { ended, .. }), Some(incarnation)) = (output, last) else {
+                    return output;
+                };
+                self.core.last = last;
+                self.core.state = State::Running {
+                    incarnation,
+                    started_us: now_us,
+                    served: false,
+                };
+                Some(Output::Start { incarnation, ended })
+            }
+            (
+                Some(Plant::Unbounded),
+                State::HandingOver {
+                    incarnation: pending,
+                    tries_left: 0,
+                    ..
+                },
+                Event::Published {
+                    incarnation,
+                    accepted: false,
+                },
+            ) if pending == incarnation => Some(Output::Publish { incarnation }),
             (Some(Plant::DeafInBackoff), State::Backoff { .. }, Event::Stop) => None,
             (
                 Some(Plant::QuitsOnStoppedEnd),
-                State::Running { .. },
+                _,
                 Event::End {
                     label: Some(Ended::Stopped),
                     ..
                 },
-            ) => {
+            ) if own => {
                 self.core.state = State::Stopped;
                 Some(Output::Exit)
             }
-            (
-                Some(Plant::IdleAfterSignal),
-                State::Running { .. },
-                Event::End { label: None, .. },
-            ) => {
+            (Some(Plant::IdleAfterSignal), _, Event::End { label: None, .. }) if own => {
                 self.core.state = State::Idle;
                 None
+            }
+            (Some(Plant::FlatBackoff), _, Event::End { .. }) if own => {
+                self.core.streak = 0;
+                self.core.step(event)
+            }
+            (
+                Some(Plant::AnyEnd),
+                State::Running { incarnation, .. } | State::Stopping { incarnation },
+                Event::End {
+                    now_us,
+                    label,
+                    unpublished,
+                    ..
+                },
+            ) => self.core.step(Event::End {
+                incarnation,
+                now_us,
+                label,
+                unpublished,
+            }),
+            (Some(Plant::WorkingTerms), ..) => {
+                let kept = self.core.policy;
+                self.core.policy = policy();
+                let output = self.core.step(event);
+                self.core.policy = kept;
+                output
             }
             _ => self.core.step(event),
         }
@@ -94,10 +169,15 @@ pub(super) struct Run {
 impl Run {
     /// A run from an idle core built behind `last`.
     pub(super) fn new(plant: Option<Plant>, last: Option<Incarnation>) -> Self {
-        let core = Core::new(policy(), last);
+        Self::under(policy(), plant, last)
+    }
+
+    /// A run from an idle core of `policy` built behind `last`, under the judge of that policy.
+    pub(super) fn under(policy: Policy, plant: Option<Plant>, last: Option<Incarnation>) -> Self {
+        let core = Core::new(policy, last);
         Self {
             subject: Subject { core, plant },
-            judge: Judge::new(&policy(), last),
+            judge: Judge::new(&policy, last),
         }
     }
 
@@ -174,13 +254,22 @@ fn handing(tries_left: u32, until_us: Option<u64>) -> State {
     }
 }
 
+/// A stop request forwarded to incarnation 7.
+fn stopping() -> State {
+    State::Stopping {
+        incarnation: inc(7),
+    }
+}
+
 pub(super) fn tick(now_us: u64) -> Event {
     Event::Tick { now_us }
 }
 
-/// The end of a child at `now_us` that returned the final status of incarnation `unpublished`, if any.
-pub(super) fn end(now_us: u64, label: Option<Ended>, unpublished: Option<u64>) -> Event {
+/// The end at `now_us` of the child started as incarnation `of`, which returned the final status of incarnation
+/// `unpublished`, if any.
+pub(super) fn end(of: u64, now_us: u64, label: Option<Ended>, unpublished: Option<u64>) -> Event {
     Event::End {
+        incarnation: inc(of),
         now_us,
         label,
         unpublished: unpublished.map(inc),
@@ -288,7 +377,7 @@ fn early_rows() -> Vec<Row> {
         stay(
             "an end with no incarnation running is dropped",
             (CELL, Arm::Keep),
-            (idle(), end(5 * S, held, Some(7))),
+            (idle(), end(7, 5 * S, held, Some(7))),
             None,
         ),
         stay(
@@ -316,9 +405,15 @@ fn early_rows() -> Vec<Row> {
             (core(running(true), 7, 3, held), None),
         ),
         stay(
-            "a Serving status of another incarnation is dropped",
+            "a Serving status of an earlier incarnation is dropped",
             (CELL, Arm::Note),
             (runs(), serving(6)),
+            None,
+        ),
+        stay(
+            "a Serving status of a later incarnation is dropped",
+            (CELL, Arm::Note),
+            (runs(), serving(8)),
             None,
         ),
     ];
@@ -363,7 +458,7 @@ fn early_rows() -> Vec<Row> {
             (rules::BACKOFF, Arm::End),
             (
                 core(running(served), 7, before, held),
-                end(100 * S, fault, None),
+                end(7, 100 * S, fault, None),
             ),
             (
                 core(backoff(Some(until_us)), 7, after, fault),
@@ -375,7 +470,7 @@ fn early_rows() -> Vec<Row> {
         row(
             "an end under any exit label, and by a signal, starts a backoff",
             (rules::RESTART, Arm::End),
-            (runs(), end(100 * S, label, None)),
+            (runs(), end(7, 100 * S, label, None)),
             (core(backoff(Some(U)), 7, 1, label), wake(U)),
         )
     }));
@@ -383,7 +478,7 @@ fn early_rows() -> Vec<Row> {
         row(
             "an end with an unpublished final status sends it out for its first try",
             (rules::HAND_OVER, Arm::End),
-            (runs(), end(100 * S, held, Some(7))),
+            (runs(), end(7, 100 * S, held, Some(7))),
             (
                 core(handing(PUBLISH_TRIES - 1, Some(U)), 7, 1, held),
                 Some(Output::Publish {
@@ -392,28 +487,46 @@ fn early_rows() -> Vec<Row> {
             ),
         ),
         row(
-            "an unpublished final status of another incarnation is not handed over",
+            "an unpublished final status of an earlier incarnation is not handed over",
             (CELL, Arm::End),
-            (runs(), end(100 * S, held, Some(6))),
+            (runs(), end(7, 100 * S, held, Some(6))),
+            (core(backoff(Some(U)), 7, 1, held), wake(U)),
+        ),
+        row(
+            "an unpublished final status of a later incarnation is not handed over",
+            (CELL, Arm::End),
+            (runs(), end(7, 100 * S, held, Some(8))),
             (core(backoff(Some(U)), 7, 1, held), wake(U)),
         ),
         row(
             "a backoff that ends at the clock's last reading has its wake",
             (rules::BACKOFF, Arm::End),
-            (runs(), end(u64::MAX - S, held, None)),
+            (runs(), end(7, u64::MAX - S, held, None)),
             (core(backoff(Some(u64::MAX)), 7, 1, held), wake(u64::MAX)),
         ),
         row(
             "a backoff whose end passes the clock's last reading never ends",
             (rules::BACKOFF, Arm::End),
-            (runs(), end(u64::MAX - S + 1, held, None)),
+            (runs(), end(7, u64::MAX - S + 1, held, None)),
             (core(backoff(None), 7, 1, held), None),
         ),
         row(
             "an end that reads earlier than its child's start backs off from the start",
             (rules::BACKOFF, Arm::End),
-            (runs(), end(3, held, None)),
+            (runs(), end(7, 3, held, None)),
             (core(backoff(Some(7 + S)), 7, 1, held), wake(7 + S)),
+        ),
+        stay(
+            "the end of an earlier incarnation, sent again while the next one runs, is dropped",
+            (rules::ONE_AT_A_TIME, Arm::End),
+            (runs(), end(6, 100 * S, held, Some(6))),
+            None,
+        ),
+        stay(
+            "an end that names a later incarnation than the running one is dropped",
+            (rules::ONE_AT_A_TIME, Arm::End),
+            (runs(), end(8, 100 * S, held, Some(7))),
+            None,
         ),
         stay(
             "an answer while an incarnation runs is ignored",
@@ -425,7 +538,7 @@ fn early_rows() -> Vec<Row> {
             "a stop request is forwarded to the running incarnation",
             (rules::STOP, Arm::Forward),
             (core(running(true), 7, 2, held), Event::Stop),
-            (core(State::Stopping, 7, 2, held), Some(Output::Forward)),
+            (core(stopping(), 7, 2, held), Some(Output::Forward)),
         ),
     ]);
     rows
@@ -445,7 +558,7 @@ fn waiting_rows() -> Vec<Row> {
     let again = Some(Output::Publish {
         incarnation: inc(7),
     });
-    vec![
+    let mut rows = vec![
         stay(
             "a tick past the backoff's end starts nothing while the hand-over is pending",
             (rules::HAND_OVER, Arm::Keep),
@@ -461,7 +574,7 @@ fn waiting_rows() -> Vec<Row> {
         stay(
             "an end during a hand-over is dropped",
             (CELL, Arm::Keep),
-            (hands(), end(U, None, Some(7))),
+            (hands(), end(7, U, None, Some(7))),
             None,
         ),
         row(
@@ -477,16 +590,16 @@ fn waiting_rows() -> Vec<Row> {
             (core(handing(1, Some(U)), 7, 1, held), again),
         ),
         row(
+            "a refused try with one try left sends the status out again and leaves none",
+            (rules::EACH_TRY, Arm::Settle),
+            (core(handing(1, Some(U)), 7, 1, held), published(7, false)),
+            (core(handing(0, Some(U)), 7, 1, held), again),
+        ),
+        row(
             "the last refused try abandons the hand-over into the backoff",
             (rules::TRIES, Arm::Settle),
             (core(handing(0, Some(U)), 7, 1, held), published(7, false)),
             (waits(), wake(U)),
-        ),
-        stay(
-            "an answer that names another incarnation than the pending status's is ignored",
-            (CELL, Arm::Settle),
-            (hands(), published(6, true)),
-            None,
         ),
         row(
             "a hand-over that closes into an endless backoff has no wake",
@@ -566,7 +679,7 @@ fn waiting_rows() -> Vec<Row> {
         stay(
             "an end in a backoff is dropped",
             (CELL, Arm::Keep),
-            (waits(), end(U, None, Some(7))),
+            (waits(), end(7, U, None, Some(7))),
             None,
         ),
         stay(
@@ -581,43 +694,61 @@ fn waiting_rows() -> Vec<Row> {
             (waits(), Event::Stop),
             (core(State::Stopped, 7, 1, held), Some(Output::Exit)),
         ),
-    ]
+    ];
+    // An answer for an earlier and for a later incarnation than the pending status's, each accepted and refused,
+    // while tries are left.
+    let foreign = [(6, true), (6, false), (8, true), (8, false)];
+    rows.extend(foreign.map(|(of, accepted)| {
+        stay(
+            "an answer that names another incarnation than the pending status's is ignored",
+            (CELL, Arm::Settle),
+            (hands(), published(of, accepted)),
+            None,
+        )
+    }));
+    rows
 }
 
 /// The rows behind a stop request.
 fn stopped_rows() -> Vec<Row> {
     let held = Some(Ended::Held);
-    let stopping = || core(State::Stopping, 7, 1, held);
+    let stops = || core(stopping(), 7, 1, held);
     let stopped = || core(State::Stopped, 7, 1, held);
-    vec![
+    let mut rows = vec![
         stay(
             "a tick behind a forwarded stop request starts nothing",
             (rules::STOP, Arm::Keep),
-            (stopping(), tick(900 * S)),
+            (stops(), tick(900 * S)),
             None,
         ),
         stay(
             "a status behind a forwarded stop request is dropped",
             (CELL, Arm::Keep),
-            (stopping(), serving(7)),
+            (stops(), serving(7)),
             None,
         ),
-        row(
-            "the stopped child's end exits and abandons its final status",
-            (rules::STOP, Arm::Quit),
-            (stopping(), end(200 * S, Some(Ended::Stopped), Some(7))),
-            (stopped(), Some(Output::Exit)),
+        stay(
+            "an end that names an earlier incarnation than the stopped child's is dropped",
+            (CELL, Arm::End),
+            (stops(), end(6, 200 * S, Some(Ended::Stopped), Some(6))),
+            None,
+        ),
+        stay(
+            "an end that names a later incarnation than the stopped child's is dropped",
+            (CELL, Arm::End),
+            (stops(), end(8, 200 * S, Some(Ended::Stopped), Some(7))),
+            None,
         ),
         stay(
             "an answer behind a forwarded stop request is ignored",
             (CELL, Arm::Keep),
-            (stopping(), published(7, true)),
+            (stops(), published(7, true)),
             None,
         ),
         stay(
             "a second stop request is not forwarded again",
             (CELL, Arm::Keep),
-            (stopping(), Event::Stop),
+            (stops(), Event::Stop),
             None,
         ),
         stay(
@@ -635,7 +766,7 @@ fn stopped_rows() -> Vec<Row> {
         stay(
             "an end behind the exit is dropped",
             (CELL, Arm::Keep),
-            (stopped(), end(200 * S, None, Some(7))),
+            (stopped(), end(7, 200 * S, None, Some(7))),
             None,
         ),
         stay(
@@ -650,7 +781,16 @@ fn stopped_rows() -> Vec<Row> {
             (stopped(), Event::Stop),
             None,
         ),
-    ]
+    ];
+    rows.extend(LABELS.map(|label| {
+        row(
+            "the stopped child's end under any exit label, and by a signal, exits and abandons its final status",
+            (rules::STOP, Arm::End),
+            (stops(), end(7, 200 * S, label, Some(7))),
+            (stopped(), Some(Output::Exit)),
+        )
+    }));
+    rows
 }
 
 fn rows() -> Vec<Row> {
@@ -714,9 +854,12 @@ fn every_start_but_the_first_follows_a_backoff_above_zero_and_no_count_ends_the_
         }
         streak = if serves { 0 } else { streak + 1 };
         let wait_us = [S, S, 2 * S, 4 * S, 8 * S][streak.min(4) as usize];
-        let (ended_us, fault) = (now_us + 7, Some(Ended::Fault));
+        let (child, ended_us, fault) = (now_us, now_us + 7, Some(Ended::Fault));
         now_us = ended_us + wait_us;
-        assert_eq!(run.step(end(ended_us, fault, None)), Ok(wake(now_us)));
+        assert_eq!(
+            run.step(end(child, ended_us, fault, None)),
+            Ok(wake(now_us))
+        );
         assert_eq!(run.step(tick(now_us - 1)), Ok(wake(now_us)));
         assert_eq!(
             run.step(tick(now_us)),
@@ -736,7 +879,7 @@ fn control_a_core_that_starts_at_once_on_a_child_s_end_fails_the_backoff_rule() 
         table(plant),
         Err("a backoff above zero precedes each start")
     );
-    let script = [tick(3 * S), end(5 * S, Some(Ended::Fault), None)];
+    let script = [tick(3 * S), end(3 * S, 5 * S, Some(Ended::Fault), None)];
     assert_eq!(
         judged(plant, None, &script),
         Err("a backoff above zero precedes each start")
@@ -753,12 +896,12 @@ fn no_start_follows_a_stop_request() {
     let prefixes: [&[Event]; 4] = [
         &[],
         &[tick(3 * S)],
-        &[tick(3 * S), end(5 * S, held, Some(3 * S))],
-        &[tick(3 * S), end(5 * S, None, None)],
+        &[tick(3 * S), end(3 * S, 5 * S, held, Some(3 * S))],
+        &[tick(3 * S), end(3 * S, 5 * S, None, None)],
     ];
     let behind = [
         tick(900 * S),
-        end(901 * S, Some(Ended::Stopped), Some(3 * S)),
+        end(3 * S, 901 * S, Some(Ended::Stopped), Some(3 * S)),
         published(3 * S, false),
         tick(u64::MAX),
         Event::Stop,
@@ -783,13 +926,13 @@ fn no_start_follows_a_stop_request() {
     }
 }
 
-/// Control of rule 5: the planted core `DeafInBackoff` drops a stop request that arrives in a backoff, so the
-/// tick at the backoff's end starts an incarnation behind the request, which the judge refuses.
+/// Control of rule 5: the planted core `DeafInBackoff` drops a stop request that arrives in a backoff, so a
+/// tick past the backoff's end starts an incarnation behind the request, which the judge refuses.
 #[test]
 fn control_a_core_that_drops_a_stop_request_in_a_backoff_fails_no_start_after_a_stop_request() {
     let script = [
         tick(3 * S),
-        end(5 * S, None, None),
+        end(3 * S, 5 * S, None, None),
         Event::Stop,
         tick(900 * S),
     ];
@@ -809,7 +952,7 @@ fn every_end_of_a_child_starts_a_backoff_and_only_a_stop_request_ends_the_core()
         let mut run = Run::new(None, None);
         assert_eq!(run.step(tick(3 * S)), Ok(start(3 * S, None)));
         assert_eq!(
-            run.step(end(5 * S, label, None)),
+            run.step(end(3 * S, 5 * S, label, None)),
             Ok(wake(6 * S)),
             "{label:?}"
         );
@@ -822,7 +965,7 @@ fn every_end_of_a_child_starts_a_backoff_and_only_a_stop_request_ends_the_core()
 /// of a stop, with no stop request, and the judge refuses the exit.
 #[test]
 fn control_a_core_that_exits_on_a_stopped_child_s_end_fails_only_a_stop_request_ends_the_core() {
-    let stopped = [tick(3 * S), end(5 * S, Some(Ended::Stopped), None)];
+    let stopped = [tick(3 * S), end(3 * S, 5 * S, Some(Ended::Stopped), None)];
     assert_eq!(
         judged(Some(Plant::QuitsOnStoppedEnd), None, &stopped),
         Err("only a stop request ends the core")
@@ -834,12 +977,35 @@ fn control_a_core_that_exits_on_a_stopped_child_s_end_fails_only_a_stop_request_
 /// and idles, and the judge refuses the end that no backoff follows.
 #[test]
 fn control_a_core_that_idles_behind_a_death_by_signal_fails_every_end_starts_a_backoff() {
-    let signalled = [tick(3 * S), end(5 * S, None, None)];
+    let signalled = [tick(3 * S), end(3 * S, 5 * S, None, None)];
     assert_eq!(
         judged(Some(Plant::IdleAfterSignal), None, &signalled),
         Err("every end of a child starts a backoff")
     );
     assert_eq!(judged(None, None, &signalled), Ok(()));
+}
+
+/// Control of the end's token: the planted core `AnyEnd` takes an end that names another incarnation for the
+/// end of the child its state holds. The table's row of an earlier incarnation's end fails. In a run where the
+/// first incarnation's end comes again while the second runs, that core backs off behind it and starts a third
+/// incarnation beside the second, and the judge refuses that start.
+#[test]
+fn control_a_core_that_takes_another_incarnation_s_end_fails_one_at_a_time() {
+    let plant = Some(Plant::AnyEnd);
+    assert_eq!(table(plant), Err("one incarnation of a volume at a time"));
+    let fault = Some(Ended::Fault);
+    let script = [
+        tick(3 * S),
+        end(3 * S, 4 * S, fault, None),
+        tick(5 * S),
+        end(3 * S, 6 * S, fault, None),
+        tick(8 * S),
+    ];
+    assert_eq!(
+        judged(plant, None, &script),
+        Err("one incarnation of a volume at a time")
+    );
+    assert_eq!(judged(None, None, &script), Ok(()));
 }
 
 /// Judges `pairs`, each an event with the output a stepper answered it with, as a run from a core built with
@@ -859,12 +1025,13 @@ fn refused(pairs: &[(Event, Option<Output>)]) -> Result<(), &'static str> {
 /// short of the first backoff past the last end, a wake at the end's own time and a wake one microsecond past
 /// the cap, and passes the same run with the wake and the start at the first backoff. Behind an end that reads
 /// earlier than its child's start it refuses a wake one first backoff past the end's reading and passes the
-/// wake one first backoff past the start.
+/// wake one first backoff past the start. It refuses under the same rule a start that answers no tick, here a
+/// first start in answer to a status.
 #[test]
 fn control_a_start_short_of_the_backoff_and_a_wake_outside_it_fail_the_backoff_rule() {
     let fault = Some(Ended::Fault);
     let begun = (tick(3 * S), start(3 * S, None));
-    let ended = end(5 * S, fault, None);
+    let ended = end(3 * S, 5 * S, fault, None);
     let due = (tick(6 * S), start(6 * S, fault));
     assert_eq!(refused(&[begun, (ended, wake(6 * S)), due]), Ok(()));
     let early = (tick(6 * S - 1), start(6 * S - 1, fault));
@@ -880,20 +1047,26 @@ fn control_a_start_short_of_the_backoff_and_a_wake_outside_it_fail_the_backoff_r
         );
     }
     assert_eq!(refused(&[begun, (ended, wake(13 * S))]), Ok(()));
-    let backdated = end(2 * S, fault, None);
+    let backdated = end(3 * S, 2 * S, fault, None);
     assert_eq!(
         refused(&[begun, (backdated, wake(3 * S))]),
         Err("a backoff above zero precedes each start")
     );
     assert_eq!(refused(&[begun, (backdated, wake(4 * S))]), Ok(()));
+    let unticked = (serving(3 * S), start(3 * S, None));
+    assert_eq!(
+        refused(&[unticked]),
+        Err("a backoff above zero precedes each start")
+    );
 }
 
 /// Control of rule 4's publish window: the judge refuses a publish try that answers neither a refused try nor
 /// the running child's end with an unpublished status of that incarnation, and one behind a stop request. The
 /// refused tries answer a status of the successor, a tick, an accepted try, an end that returned no status, an
-/// end that names another incarnation's status, a stopped child's end and a refused try behind the stop request
-/// that abandoned its hand-over, and one names another incarnation than the ended one. The judge passes the
-/// hand-over the core makes.
+/// end that names another incarnation's status, an end that names another child than the running one beside
+/// the running one's status, a stopped child's end and a refused try behind the stop request that abandoned
+/// its hand-over, and one names another incarnation than the ended one. The judge passes the hand-over the
+/// core makes.
 #[test]
 fn control_a_publish_try_out_of_its_place_or_for_another_incarnation_fails_the_hand_over_rule() {
     let held = Some(Ended::Held);
@@ -903,7 +1076,7 @@ fn control_a_publish_try_out_of_its_place_or_for_another_incarnation_fails_the_h
         })
     };
     let begun = (tick(3 * S), start(3 * S, None));
-    let ended = end(5 * S, held, Some(3 * S));
+    let ended = end(3 * S, 5 * S, held, Some(3 * S));
     let tried = (ended, publish(3 * S));
     let taken = published(3 * S, true);
     assert_eq!(refused(&[begun, tried, (taken, wake(6 * S))]), Ok(()));
@@ -912,7 +1085,7 @@ fn control_a_publish_try_out_of_its_place_or_for_another_incarnation_fails_the_h
         phase: Phase::Starting,
     };
     // An end that returned no status opens no hand-over, so the wake answers it.
-    let quiet = (end(5 * S, held, None), wake(6 * S));
+    let quiet = (end(3 * S, 5 * S, held, None), wake(6 * S));
     let late = [
         begun,
         quiet,
@@ -921,8 +1094,15 @@ fn control_a_publish_try_out_of_its_place_or_for_another_incarnation_fails_the_h
     ];
     let on_a_tick = [begun, quiet, (tick(5 * S + 1), publish(3 * S))];
     let behind_an_accepted_try = [begun, tried, (taken, publish(3 * S))];
-    let with_no_status = [begun, (end(5 * S, held, None), publish(3 * S))];
-    let with_another_s_status = [begun, (end(5 * S, held, Some(2 * S)), publish(3 * S))];
+    let with_no_status = [begun, (end(3 * S, 5 * S, held, None), publish(3 * S))];
+    let with_another_s_status = [
+        begun,
+        (end(3 * S, 5 * S, held, Some(2 * S)), publish(3 * S)),
+    ];
+    let of_another_child = [
+        begun,
+        (end(2 * S, 5 * S, held, Some(3 * S)), publish(3 * S)),
+    ];
     let behind_a_stop = [
         begun,
         (Event::Stop, Some(Output::Forward)),
@@ -935,12 +1115,13 @@ fn control_a_publish_try_out_of_its_place_or_for_another_incarnation_fails_the_h
         (published(3 * S, false), publish(3 * S)),
     ];
     let for_another = [begun, (ended, publish(2 * S))];
-    let out_of_place: [&[(Event, Option<Output>)]; 8] = [
+    let out_of_place: [&[(Event, Option<Output>)]; 9] = [
         &late,
         &on_a_tick,
         &behind_an_accepted_try,
         &with_no_status,
         &with_another_s_status,
+        &of_another_child,
         &behind_a_stop,
         &refused_behind_a_stop,
         &for_another,
@@ -963,7 +1144,7 @@ fn control_a_hand_over_abandoned_short_of_its_tries_fails_each_of_its_tries() {
         incarnation: inc(3 * S),
     });
     let begun = (tick(3 * S), start(3 * S, None));
-    let ended = end(5 * S, Some(Ended::Held), Some(3 * S));
+    let ended = end(3 * S, 5 * S, Some(Ended::Held), Some(3 * S));
     let tried = (ended, publish);
     let again = (published(3 * S, false), publish);
     let abandoned = (published(3 * S, false), wake(6 * S));
@@ -990,12 +1171,12 @@ fn an_end_under_the_label_its_start_carried_keeps_the_last_exit_label() {
     let held = Some(Ended::Held);
     let mut run = Run::new(None, None);
     assert_eq!(run.step(tick(3 * S)), Ok(start(3 * S, None)));
-    assert_eq!(run.step(end(5 * S, held, None)), Ok(wake(6 * S)));
+    assert_eq!(run.step(end(3 * S, 5 * S, held, None)), Ok(wake(6 * S)));
     let Ok(Some(Output::Start { ended, .. })) = run.step(tick(6 * S)) else {
         panic!("the tick at the backoff's end starts the next incarnation");
     };
     assert_eq!(ended, held);
-    assert_eq!(run.step(end(6 * S, ended, None)), Ok(wake(8 * S)));
+    assert_eq!(run.step(end(6 * S, 6 * S, ended, None)), Ok(wake(8 * S)));
     assert_eq!(run.step(tick(8 * S)), Ok(start(8 * S, held)));
 }
 
@@ -1006,9 +1187,9 @@ fn a_death_by_signal_before_any_status_leaves_no_exit_label() {
     let held = Some(Ended::Held);
     let mut run = Run::new(None, None);
     assert_eq!(run.step(tick(3 * S)), Ok(start(3 * S, None)));
-    assert_eq!(run.step(end(5 * S, held, None)), Ok(wake(6 * S)));
+    assert_eq!(run.step(end(3 * S, 5 * S, held, None)), Ok(wake(6 * S)));
     assert_eq!(run.step(tick(6 * S)), Ok(start(6 * S, held)));
-    assert_eq!(run.step(end(7 * S, None, None)), Ok(wake(9 * S)));
+    assert_eq!(run.step(end(6 * S, 7 * S, None, None)), Ok(wake(9 * S)));
     assert_eq!(run.step(tick(9 * S)), Ok(start(9 * S, None)));
     assert_eq!(run.subject.core.ended(), None);
 }
@@ -1020,7 +1201,7 @@ fn a_death_by_signal_before_any_status_leaves_no_exit_label() {
 fn an_end_that_reads_earlier_than_its_start_backs_off_from_the_start() {
     let mut run = Run::new(None, None);
     assert_eq!(run.step(tick(10 * S)), Ok(start(10 * S, None)));
-    assert_eq!(run.step(end(0, None, None)), Ok(wake(11 * S)));
+    assert_eq!(run.step(end(10 * S, 0, None, None)), Ok(wake(11 * S)));
     assert_eq!(run.step(tick(10 * S)), Ok(wake(11 * S)));
     assert_eq!(run.step(tick(11 * S)), Ok(start(11 * S, None)));
 }
@@ -1034,7 +1215,7 @@ fn control_a_closed_hand_over_or_an_end_with_no_wake_fails_every_end_starts_a_ba
         incarnation: inc(3 * S),
     });
     let begun = (tick(3 * S), start(3 * S, None));
-    let tried = (end(5 * S, held, Some(3 * S)), publish);
+    let tried = (end(3 * S, 5 * S, held, Some(3 * S)), publish);
     let accepted = [begun, tried, (published(3 * S, true), None)];
     let abandoned = [
         begun,
@@ -1043,7 +1224,7 @@ fn control_a_closed_hand_over_or_an_end_with_no_wake_fails_every_end_starts_a_ba
         (published(3 * S, false), publish),
         (published(3 * S, false), None),
     ];
-    let ended = [begun, (end(5 * S, held, None), None)];
+    let ended = [begun, (end(3 * S, 5 * S, held, None), None)];
     let unanswered: [&[(Event, Option<Output>)]; 3] = [&accepted, &abandoned, &ended];
     for (index, pairs) in unanswered.into_iter().enumerate() {
         assert_eq!(
@@ -1072,7 +1253,7 @@ fn a_hand_over_of_one_try_is_abandoned_at_its_first_refusal() {
     });
     let script = [
         (tick(3 * S), start(3 * S, None)),
-        (end(5 * S, held, Some(3 * S)), publish),
+        (end(3 * S, 5 * S, held, Some(3 * S)), publish),
         (published(3 * S, false), wake(6 * S)),
         (tick(6 * S), start(6 * S, held)),
     ];
@@ -1080,6 +1261,139 @@ fn a_hand_over_of_one_try_is_abandoned_at_its_first_refusal() {
         assert_eq!(core.step(event), output);
         assert_eq!(judge.judge(event, output), Ok(()));
     }
+}
+
+/// A first backoff, a cap and the publish tries, with the waits in microseconds a core of those terms backs
+/// off behind each of its first ends in a row without `Serving`.
+type Stated = (u64, u64, u32, &'static [u64]);
+
+/// The working terms.
+const WORKING: Stated = (
+    BACKOFF_US,
+    BACKOFF_CAP_US,
+    PUBLISH_TRIES,
+    &[S, 2 * S, 4 * S, 8 * S, 8 * S],
+);
+/// A first backoff of 300 ms that doubles past the working cap to a cap of 20 s, with five tries.
+const WIDE: Stated = (
+    300_000,
+    20 * S,
+    5,
+    &[
+        300_000,
+        600_000,
+        1_200_000,
+        2_400_000,
+        4_800_000,
+        9_600_000,
+        19_200_000,
+        20 * S,
+        20 * S,
+    ],
+);
+/// A first backoff that stands at its cap of 9 s, above the working cap, with one try.
+const LEVEL: Stated = (9 * S, 9 * S, 1, &[9 * S, 9 * S, 9 * S]);
+/// A first backoff of one microsecond under a cap of three, below the working first backoff, with two tries.
+const SHORT: Stated = (1, 3, 2, &[1, 2, 3, 3]);
+
+/// Steps a core of `stated`'s terms, sound or under `plant`, under the judge of those terms. Each end in a row
+/// without `Serving` is answered with the wake its stated wait past the end, a tick one microsecond short of
+/// that wake with the wake again, and the tick at it with the restart. The child behind them publishes
+/// `Serving` and returns its final status unpublished; the cell refuses every try, and the wake behind the
+/// last refusal stands the first backoff past that child's end.
+///
+/// # Errors
+///
+/// The rule the judge names for a step; [`rules::BACKOFF`] for a wake or a restart other than the stated one;
+/// [`rules::EACH_TRY`] for an end or a refused try with tries left that no publish try answers.
+fn by_its_terms(
+    plant: Option<Plant>,
+    (backoff_us, cap_us, tries, waits): Stated,
+) -> Result<(), &'static str> {
+    let terms = Terms {
+        backoff_us,
+        cap_us,
+        run_behind_us: 10 * S,
+        start_us: 30 * S,
+        tries,
+    };
+    let mut run = Run::under(Policy::new(terms, None).unwrap(), plant, None);
+    let fault = Some(Ended::Fault);
+    let holds = |answer, stated, rule| (answer == stated).then_some(()).ok_or(rule);
+    let mut now_us = 3 * S;
+    holds(
+        run.step(tick(now_us))?,
+        start(now_us, None),
+        rules::INCREASE,
+    )?;
+    for wait_us in waits {
+        let (child, ended_us) = (now_us, now_us + 7);
+        now_us = ended_us + wait_us;
+        let ended = run.step(end(child, ended_us, fault, None))?;
+        holds(ended, wake(now_us), rules::BACKOFF)?;
+        holds(run.step(tick(now_us - 1))?, wake(now_us), rules::BACKOFF)?;
+        holds(
+            run.step(tick(now_us))?,
+            start(now_us, fault),
+            rules::BACKOFF,
+        )?;
+    }
+    let (child, ended_us) = (now_us, now_us + 7);
+    let publish = Some(Output::Publish {
+        incarnation: inc(child),
+    });
+    holds(run.step(serving(child))?, None, CELL)?;
+    let mut answer = run.step(end(child, ended_us, fault, Some(child)))?;
+    for _ in 0..tries {
+        holds(answer, publish, rules::EACH_TRY)?;
+        answer = run.step(published(child, false))?;
+    }
+    holds(answer, wake(ended_us + backoff_us), rules::BACKOFF)
+}
+
+/// The core reads its first backoff, its cap and its tries from its policy and holds no working value in their
+/// place. Under a backoff that doubles from 300 ms past the working cap to 20 s with five tries, under a first
+/// backoff at its cap of 9 s with one try, under a first backoff of one microsecond with a cap of three and
+/// two tries, and under the working terms, each end in a row without `Serving` is answered with the stated
+/// wake, the tick at that wake restarts and the tick one microsecond short of it does not, the end of a child
+/// that published `Serving` returns the backoff to the policy's first value, and a hand-over that the cell
+/// refuses makes the policy's tries, no fewer and no more, before that backoff. The judge of each policy
+/// passes every step.
+#[test]
+fn the_core_backs_off_and_hands_over_by_its_policy_s_terms() {
+    for stated in [WORKING, WIDE, LEVEL, SHORT] {
+        assert_eq!(by_its_terms(None, stated), Ok(()), "{stated:?}");
+    }
+}
+
+/// Control of the policy's terms: the planted core `WorkingTerms` steps under the working terms whatever
+/// terms its policy holds. Under the working policy it is the sound core, and the table and the working terms'
+/// run pass it. Under each of the other terms its first wake stands one working second past the end, which
+/// the stated wake refuses under the wide terms and the judge under the two others. Under the working backoff
+/// with five tries it abandons the hand-over at the third refused try, and with two tries it makes a third,
+/// and the judge names each; the sound core passes both.
+#[test]
+fn control_a_core_that_reads_the_working_terms_fails_under_another_policy() {
+    let plant = Some(Plant::WorkingTerms);
+    assert_eq!(table(plant), Ok(()));
+    assert_eq!(by_its_terms(plant, WORKING), Ok(()));
+    for stated in [WIDE, LEVEL, SHORT] {
+        assert_eq!(
+            by_its_terms(plant, stated),
+            Err("a backoff above zero precedes each start"),
+            "{stated:?}"
+        );
+    }
+    let (backoff_us, cap_us, _, waits) = WORKING;
+    let five = (backoff_us, cap_us, 5, waits);
+    let two = (backoff_us, cap_us, 2, waits);
+    assert_eq!(
+        by_its_terms(plant, five),
+        Err("a hand-over makes each of its tries")
+    );
+    assert_eq!(by_its_terms(plant, two), Err("publish tries are bounded"));
+    assert_eq!(by_its_terms(None, five), Ok(()));
+    assert_eq!(by_its_terms(None, two), Ok(()));
 }
 
 /// The event a caller builds from a status its child published carries what the core reads of it: the

@@ -2,8 +2,9 @@
 
 use std::collections::BTreeMap;
 use std::ffi::OsStr;
-use std::fs::File;
+use std::fs::{File, Permissions};
 use std::io;
+use std::os::unix::fs::PermissionsExt;
 use std::path::{Component, Path, PathBuf};
 use std::process::Command;
 
@@ -70,6 +71,9 @@ impl Plants {
         let path = expected_cache().join("debug/campaign");
         let (parent, leaf) = lane.tree().parent(&path, true).unwrap();
         let campaign = parent.create_held(&leaf, b"").unwrap();
+        campaign
+            .set_permissions(Permissions::from_mode(0o755))
+            .unwrap();
         let calls = lane.tree().create_held(Path::new(CALLS), b"").unwrap();
         let token = marker();
         lane.tree()
