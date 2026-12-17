@@ -41,7 +41,8 @@ use crate::bind::STATUS_BYTES;
 /// descriptor where the kernel answered the open. A filter in force that
 /// answers a status `open` in the kernel's place can return the number of a
 /// regular procfs file that another value owns; that number passes both
-/// probes, and `install` then reads through the descriptor and closes it.
+/// probes. If `install` adopts the descriptor, its `Status` closes it on
+/// drop, after any count read that `install` makes through it.
 ///
 /// When a listener install fails the count or link check, `install` writes
 /// the premise and each read's result
