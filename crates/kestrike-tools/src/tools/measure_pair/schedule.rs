@@ -21,7 +21,12 @@
 //! keeps a call's first offer through every `busy` answer. A fill is first offered once its
 //! miss is read, whatever GETs were offered meanwhile, and a `busy` answer can admit a later
 //! GET ahead of an earlier one, so that order holds no fill's first attempt and no steady
-//! row's start. No two earlier steady rows end at different instants at or behind a steady
+//! row's start. No steady GET behind a fill is first tried behind the end of the fill's miss
+//! and ahead of the fill's first attempt: the turn that reads a miss queues its fill ahead
+//! of every later GET in the tape's order, and each turn behind it offers the waiting calls
+//! in that order, so a later GET is first offered ahead of the reading of the miss or behind
+//! the first offer of the fill; the fills' first attempts are held to no order among
+//! themselves. No two earlier steady rows end at different instants at or behind a steady
 //! GET's intended send and ahead of its first attempt: each turn of the open loop gives its
 //! one end to every request it decides, a GET or a fill, and stands behind the offer of every
 //! call whose time has come, so the later of two ends that differ stands behind the first
@@ -95,6 +100,18 @@ const BACKWARD: &str = "is started ahead of the row before it";
 /// first attempts part from that order holds other offers than a run made.
 const REVERSED: &str = "is a GET first tried ahead of the steady GET before it";
 
+/// The refusal of a steady GET first tried behind the end of a miss on an earlier row and
+/// ahead of the first attempt of that miss's fill. The turn of the open loop that reads a
+/// miss queues its fill at the place directly behind the miss, ahead of every later GET in
+/// the tape's order. Each turn behind it offers its waiting calls in that order, the fill
+/// ahead of those GETs, and a call keeps the reading of its first offer. So a GET on a later
+/// row is first tried at or ahead of the miss's end, in a turn that did not hold the fill,
+/// or at or behind the fill's first attempt. The record's `lag_us` reads a first attempt,
+/// and a file with a GET first tried between the two holds an offer that passed over a
+/// waiting fill, which no run made.
+const PASSED_OVER: &str =
+    "is a GET first tried behind the end of an earlier miss and ahead of its fill's first attempt";
+
 /// The refusal of a steady GET first tried behind two ends of earlier steady rows that differ
 /// and stand at or behind its intended send. Each turn of the steady phase's open loop reads
 /// the driver's clock, offers every call whose time has come, runs one client turn and gives
@@ -110,7 +127,8 @@ const TURNED: &str =
 /// `restart_span_s` against its `steady_s`; the count of the load rows; the count of the steady
 /// GET rows; the saturation phase's span and the start of each of its rows; the closing line's counts; each steady fill against
 /// the miss directly ahead of it and each steady miss against the row directly behind it; the
-/// first attempts of the steady GETs in the rows' order; the
+/// first attempts of the steady GETs in the rows' order; each steady fill's first attempt
+/// against the first attempts of the GETs behind it; the
 /// starts of the two closed loops' rows in the rows' order;
 /// the requests in flight of the two closed loops; and each steady GET's first attempt
 /// against the ends of the steady rows ahead of it, behind the sweeps, since it asks the
@@ -126,7 +144,9 @@ const TURNED: &str =
 /// rows, then the first GET past them; the saturation phase's span, then its first row started
 /// at or behind its begin plus `saturation_s`; the closing line's counts;
 /// the steady rows in the file's order, a fill that answers no miss or a miss with no fill; the
-/// first steady GET first tried ahead of the steady GET before it; the
+/// first steady GET first tried ahead of the steady GET before it; the first steady fill,
+/// in the file's order, with a GET behind it that is first tried behind the end of the
+/// fill's miss and ahead of the fill's first attempt, at that GET's line; the
 /// first load row started ahead of the row before it, then the first such saturation row; the
 /// requests in flight of the load phase, then of the saturation phase; the first steady GET
 /// first tried behind two ends of earlier steady rows that differ and stand at or behind its
@@ -222,6 +242,15 @@ pub(super) fn held(workload: &Workload, driven: &Driven) -> Result<(), String> {
         }
         tried = row.attempted_us;
     }
+    for (at, fill) in (0..).zip(&steady.entries).filter(|(_, row)| row.fill) {
+        // The pairing above leaves each fill directly behind its miss.
+        let read_us = steady.entries[at - 1].end_us;
+        if let Some((get, row)) = tried_behind(&steady.entries, at, read_us)
+            && row.attempted_us < fill.attempted_us
+        {
+            return Err(refuse(steady, get, PASSED_OVER));
+        }
+    }
 
     let concurrency = workload.concurrency();
     for span in [load, saturation] {
@@ -299,6 +328,28 @@ pub(super) fn held(workload: &Workload, driven: &Driven) -> Result<(), String> {
         sized(row, step.class).map_err(|what| refuse(saturation, at, what))?;
     }
     Ok(())
+}
+
+/// The place and the row of the first steady GET behind the row `from` of `rows` that is
+/// first tried strictly behind `stamp`, where the phase holds one.
+///
+/// `rows` are the steady rows of a file in which each fill stands directly behind its miss
+/// and no GET is first tried ahead of the GET before it, and `stamp` is at or behind the
+/// first attempt of the GET at or directly ahead of `from`. So the first attempt of the GET
+/// at a row, or directly ahead of a fill's row, does not fall from `from` on, and the place
+/// is found by halving that span, with no row copied.
+fn tried_behind(rows: &[Entry], from: usize, stamp: u64) -> Option<(usize, &Entry)> {
+    let (mut low, mut high) = (from + 1, rows.len());
+    while low < high {
+        let middle = low + (high - low) / 2;
+        let get = &rows[middle - usize::from(rows[middle].fill)];
+        if get.attempted_us <= stamp {
+            low = middle + 1;
+        } else {
+            high = middle;
+        }
+    }
+    rows.get(low).map(|row| (low, row))
 }
 
 #[cfg(test)]

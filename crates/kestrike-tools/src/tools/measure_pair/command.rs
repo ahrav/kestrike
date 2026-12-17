@@ -50,10 +50,12 @@ fill is refused unless it stands directly behind a miss of its key and intended 
 first tried at or behind that miss's end, and a steady miss unless a fill row stands directly
 behind it. A steady GET first tried ahead of the steady GET before it is refused, since the
 driver's open loop offers its calls in the tape's order; a fill's first attempt and a steady
-row's start are held to no such order. A steady GET first tried behind two ends of earlier
-steady rows that differ and stand at or behind its intended send is refused, since a turn of
-that loop gives one end to every request it decides and stands behind the offer of every call
-whose time has come. Beside a
+row's start are held to no such order. A steady GET behind a fill is refused where it is first
+tried behind the end of the fill's miss and ahead of the fill's first attempt, since that loop
+queues a fill, once its miss is read, ahead of every later GET. A steady GET first tried behind
+two ends of earlier steady rows that differ and stand at or behind its intended send is
+refused, since a turn of that loop gives one end to every request it decides and stands behind
+the offer of every call whose time has come. Beside a
 driver's file a workload file whose restart_span_s is above its steady_s is refused. The hit
 gate's file is refused where its header differs
 from the workload file, where its header plans more than 4,194,304 requests, the most one run of
