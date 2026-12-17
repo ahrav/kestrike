@@ -7,7 +7,7 @@
 //! - BOUNDED: an opening in flight for twice the opening time `T_open = (bootstrap_attempts + 1) × bootstrap_retry_us` is abandoned, and the opening behind failed opening `k` waits `min(T_open × 2^k, backoff_ceiling_us)`, computed without overflow and with no jitter. An activating READY resets `k`.
 //! - An `Unrouted` refusal goes into backoff and never straight into an opening. The bound covers the refusal: a get in flight that the engine ends because the route stopped admitting its session is a request ended by its session, which opens at once as any lost session does, and the refusals behind it find that opening in flight.
 //! - SILENCE is one deadline, held only while the record reads up: the floor past the admission of the oldest request that ended in silence. A datagram of the peer and a new generation clear it; a client with no such request holds none and sends no probe. A request shows silence only together with no datagram received since its admission: a put the engine ended `Unknown` behind a reply of the owner is no candidate, and an operation's absent endpoint is never read as silence.
-//! - A lost session reaches the policy as a refusal or as a request's ending: a session that a spent send sequence ended shows as `NoSession` at the next admission, and a get of the standing generation that its session ended shows at its ending. The engine's client gives the policy `first_taken` and `abandon_opening` and no other item.
+//! - A lost session reaches the policy as a refusal or as a request's ending: a session that a spent send sequence ended shows as `NoSession` at the next admission, and a get of the standing generation that its session ended shows at its ending, in the turn that writes its terminal. A refusal reaches the policy only from a turn's offer: an invalidate the driver holds unoffered behind a sent one of its key and interval shows none until the turn that offers it. The engine's client gives the policy `first_taken` and `abandon_opening` and no other item.
 //! - Only an activating READY brings the record up, with `k` at zero, so a record that reads up holds no failed opening. A record that left up for an opening or a backoff stays so until the next READY, also where the engine's earlier session still serves.
 //!
 //! # The heal is conditional
@@ -15,6 +15,16 @@
 //! The client serves again within `silence_floor_us + 2 × T_open` of the end of the request that showed the silence, under four conditions: turns advance; a put or a get is admitted behind the owner's change and ends in silence, since an idle client sends no probe; the route admits the answering owner's tenure; and the handshake is delivered within the opening that silence starts, with no datagram clearing the deadline first. An opening that fails, by the engine's spent resends or by its abandonment, starts the bound anew with the next opening, which waits its backoff.
 //!
 //! The floor is also the one grace of a slow owner. An owner whose replies come later than a request's wait and the floor, while its handshakes complete, is opened again once a floor for as long as such requests end, and each READY ends the requests in flight; the floor is sized above the slowest reply of a healthy owner.
+//!
+//! # The flow an opening rides
+//!
+//! On the native transport the base flow in each direction runs from the sender's base port, source offset 0, to the peer's base port, and every opening the policy starts rides that flow in each direction. Loss of that flow in either direction prevents a new session while it lasts. The policy promises no recovery over another flow and no retry on another slot or flow. Reopening between two endpoints still requires the same base flow each way.
+//!
+//! The policy judges silence by peer: the witness that the owner was heard is a datagram of that peer since a request's admission, counted by the client's poll, which names no flow. A dead flow does not read as silence while another flow of that peer delivers datagrams.
+//!
+//! # The premise on observing an activation
+//!
+//! The record's generation is the driver's count of the activations it saw, and [`Signal::Activated`] is shown for each of them and for no other. Both rest on CONFIRM UNCHALLENGED of the driver's invariants: the engine takes no CHALLENGE that echoes a CONFIRM, which rests on an owner that answers a CONFIRM with a READY alone and on a client boot nonce that no earlier client bore. Where the engine takes one, a poll's receive batch can hold an activation that the turn's two reads of the state do not show: the driver then sees no activation in that turn, the policy is shown none, and the record keeps its generation, so a request admitted before that activation still counts as one of the standing session. The policy adds no check of the premise.
 
 use crate::net::client::ClientConfig;
 

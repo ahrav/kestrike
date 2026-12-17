@@ -5,7 +5,7 @@
 use crate::net::client::{ClientConfig, SessionState};
 use crate::net::driver::{
     Action, Bounds, DriverConfig, DriverError, Outcome, Record, Request, SessionPolicy, Signal,
-    Standing, decide,
+    Standing, Taken, decide,
 };
 use crate::net::frame::Kind;
 use crate::net::link::Faults;
@@ -225,7 +225,7 @@ fn negative_control_a_decision_without_its_row_for_a_withheld_route_leaves_its_t
     the_table_holds();
 }
 
-/// The policy's two values are refused at their bounds with a typed error, and a refused build leaves the budget as it was and draws no nonce ([`refusal`]). The ceiling stands at or above the opening time, five bootstrap frames of the fixtures' client 5 ms apart, and is refused where that time is zero or passes 64 bits; it is judged ahead of the floor. The floor stands at or above the larger retry interval, whichever of fetch and upload holds it.
+/// The policy's two values are refused at their bounds with a typed error, and a refused build leaves the budget as it was and draws no nonce ([`refusal`]). The ceiling stands at or above the opening time, five bootstrap frames of the fixtures' client 5 ms apart, and is refused where that time is zero or passes 64 bits; it is judged ahead of the floor. The floor stands at or above the larger retry interval, whichever of fetch and upload holds it. A client batch above the engine's inbox of INVALIDATED frames is refused ahead of both, as the driver's build judges it.
 #[test]
 fn the_policys_two_values_are_refused_at_their_bounds() {
     let timing = client_config(0);
@@ -246,6 +246,11 @@ fn the_policys_two_values_are_refused_at_their_bounds() {
     assert_eq!(built(OPEN_US - 1, 3_000, timing), Some(ceiling));
     assert_eq!(built(OPEN_US, 2_999, timing), Some(floor));
     assert_eq!(built(OPEN_US - 1, 2_999, timing), Some(ceiling));
+    let wide = ClientConfig {
+        batch: 65,
+        ..timing
+    };
+    assert_eq!(built(OPEN_US - 1, 2_999, wide), Some(DriverError::Batch));
     // Five frames a fifth of `u64::MAX` apart give an opening time of `u64::MAX`; one microsecond more passes it.
     let fifth = u64::MAX / 5;
     let apart = |bootstrap_retry_us| ClientConfig {
@@ -795,6 +800,134 @@ fn a_session_a_spent_send_sequence_ended_opens_at_the_next_admissions_refusal() 
         let again = scene.submit(key(1), asked, &[], 40_000);
         assert_eq!(scene.end(again, 100).outcome, Outcome::Acknowledged);
     });
+}
+
+/// A get that its session ends inside a turn's offers shows the session policy the lost session in that turn. A get's GET has left, and no reply reaches the driver, when the session's send sequence is set to its end. The offer of an invalidate finds no sequence: the engine ends the session there, behind the turn's step, and the get with it, and the INVALIDATE stays unsent. The turn's second read writes the get's terminal at that turn's time and shows the policy its ending ahead of the request's retirement, so the record reads an opening begun in that turn and the HELLO leaves in the next. With that ending unshown the record stood up until the invalidate's next offer was refused, one turn later.
+#[test]
+fn a_get_its_session_ends_inside_a_turns_offers_opens_in_that_turn() {
+    let stored = payload(30_000, 3);
+    scene_built(0x0FE, slot_zero, &[(key(1), 0, &stored)], 0, |mut scene| {
+        scene.open(1);
+        scene.cut_replies();
+        let flying = scene.submit(key(1), Request::Get, &[], 40_000);
+        scene.round();
+        scene.round();
+        let owner = crate::net::datagram::PeerId(0);
+        (scene.driver.client_mut().sessions_mut()).set_send(owner, u64::MAX);
+        let asked = Request::Invalidate { low: 0, high: 1 };
+        let unsent = scene.submit(key(2), asked, &[], 40_000);
+        let now = scene.now();
+        scene.round();
+        let Taken::Done(ended) = scene.take(flying) else {
+            panic!("the get's ending inside the offers was left unread")
+        };
+        assert_eq!(
+            (ended.outcome, ended.decided_us),
+            (Outcome::Failed, now),
+            "its session ended the get"
+        );
+        let opening = Standing::Opening { began_us: now };
+        assert_eq!(
+            scene.driver.record().standing,
+            opening,
+            "the ending decided inside the offers was not shown in its turn"
+        );
+        assert_eq!(
+            scene.take(unsent),
+            Taken::Pending,
+            "premise: the invalidate's refusal has not come"
+        );
+        scene.round();
+        assert_eq!(scene.hellos, [ROUND_US, now + ROUND_US]);
+    });
+}
+
+/// A put that its session ends inside a turn's offers is weighed as any put the engine ends `Unknown`: the turn's second read writes its terminal and shows the session policy its silence in that turn. The put's BEGIN has left, and no reply reaches the driver, when an invalidate's offer finds the send sequence spent and the engine ends the session and the put there. From that turn the record holds a silence deadline one floor past the put's admission. The invalidate's next offer is refused `NoSession` one turn later and opens ahead of that deadline.
+#[test]
+fn a_put_its_session_ends_inside_a_turns_offers_sets_the_silence_deadline_in_that_turn() {
+    let (put, sent) = put_of(20_000, 5);
+    scene_built(0x0FD, slot_zero, &[], 0, |mut scene| {
+        scene.open(1);
+        scene.cut_replies();
+        let flying = scene.submit(key(1), put, &sent, 40_000);
+        scene.round();
+        scene.round();
+        let owner = crate::net::datagram::PeerId(0);
+        (scene.driver.client_mut().sessions_mut()).set_send(owner, u64::MAX);
+        let asked = Request::Invalidate { low: 0, high: 1 };
+        let unsent = scene.submit(key(2), asked, &[], 40_000);
+        let now = scene.now();
+        scene.round();
+        let Taken::Done(ended) = scene.take(flying) else {
+            panic!("the put's ending inside the offers was left unread")
+        };
+        assert_eq!(
+            (ended.outcome, ended.decided_us),
+            (Outcome::Unknown, now),
+            "its session ended a put whose BEGIN had left"
+        );
+        let admitted_us = ended.admitted_us.expect("the engine admitted the put");
+        let silent = Standing::Up {
+            silence_us: Some(admitted_us + POLICY.silence_floor_us),
+        };
+        assert_eq!(
+            scene.driver.record().standing,
+            silent,
+            "the ending decided inside the offers was not shown in its turn"
+        );
+        let refused = scene.end(unsent, 1);
+        assert_eq!(refused.outcome, Outcome::OwnerUnavailable);
+        let opening = Standing::Opening {
+            began_us: refused.decided_us,
+        };
+        assert_eq!(
+            scene.driver.record().standing,
+            opening,
+            "the refusal opens ahead of the silence deadline"
+        );
+    });
+}
+
+/// An invalidate the driver holds unoffered shows the session policy no refusal until the turn that offers it. The link loses every INVALIDATED, so a sent invalidate stays pending to its deadline, and the route stops admitting the session behind its send. An invalidate of the sent one's key and interval waits behind it and meets no engine call: the record reads up through every turn of that wait. The turn that ends the sent one at its deadline offers the waiting one, whose `Unrouted` refusal takes the record down for one opening time from that turn. An invalidate of another interval is offered in the turn behind its submit, and its refusal takes the record down there.
+#[test]
+fn an_invalidate_held_unoffered_shows_the_policy_no_refusal_until_the_turn_that_offers_it() {
+    for same in [true, false] {
+        scene_built(0x1DE, slot_zero, &[], 0, |mut scene| {
+            scene.open(1);
+            let rule = Rule::new(Selector::Kind(Kind::Invalidated), Effect::Drop);
+            let chain =
+                Chain::new(vec![rule], &[], &MANIFEST).expect("a chain within the manifest");
+            scene.net.borrow_mut().set_rules(chain);
+            let asked = Request::Invalidate { low: 0, high: 9 };
+            let deadline_us = scene.now() + 3_000;
+            let sent = scene.submit(key(1), asked, &[], 3_000);
+            scene.round();
+            scene.withdraw_route();
+            let other = Request::Invalidate { low: 10, high: 19 };
+            let held = scene.submit(key(1), if same { asked } else { other }, &[], 40_000);
+            let offered_us = if same { deadline_us } else { scene.now() };
+            while scene.now() < offered_us {
+                scene.round();
+                assert_eq!(
+                    (scene.driver.record().standing, scene.take(held)),
+                    (Standing::Up { silence_us: None }, Taken::Pending),
+                    "an invalidate that waits unoffered showed the policy a refusal"
+                );
+            }
+            let refused = scene.end(held, 1);
+            assert_eq!(
+                (refused.outcome, refused.admitted_us, refused.decided_us),
+                (Outcome::OwnerUnavailable, None, offered_us),
+                "the turn that offers the invalidate refuses it: {same}"
+            );
+            let down = Standing::Down {
+                next_open_us: offered_us + OPEN_US,
+            };
+            assert_eq!(scene.driver.record().standing, down, "{same}");
+            let ended = scene.end(sent, 40).outcome;
+            assert_eq!(ended, Outcome::Expired, "the sent one's deadline ended it");
+        });
+    }
 }
 
 /// At the session generation's last value a request shows the session policy nothing: the sessions from there on read one generation, so a request of the session before would read as one of the standing session. A READY replaces the session at the last value while a get is in flight, whose replies the link drops. The engine ends the get by its session, and the record stays up with no opening behind it. One generation below the last, the same get is of the generation before and opens nothing either.

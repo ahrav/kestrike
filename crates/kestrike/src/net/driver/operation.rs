@@ -599,7 +599,7 @@ impl Operation {
         }
     }
 
-    /// Ends a pending operation at `now_us` with an outcome the engine has decided for its get or its put, and asks the engine to retire that request, which the operation keeps until the engine lets it go, in this call or in a later turn's step; an operation the engine has not decided is left as it stands, with no fragment copied or supplied. The driver calls it behind the turn's step, where an offer of this turn may have ended the session inside the engine, so an outcome the engine decided there is written in the turn that produced it, ahead of a later turn's deadline or cancel. Returns what the engine request of an operation this call ended shows the session policy, read ahead of its retirement as the step reads it.
+    /// Ends a pending operation at `turn`'s time with an outcome the engine has decided for its get or its put, and asks the engine to retire that request, which the operation keeps until the engine lets it go, in this call or in a later turn's step; an operation the engine has not decided is left as it stands, with no fragment copied or supplied. The driver calls it behind the turn's step, where an offer of this turn may have ended the session inside the engine, so an outcome the engine decided there is written in the turn that produced it, ahead of a later turn's deadline or cancel. Returns what the engine request of an operation this call ended shows the session policy, read ahead of its retirement as the step reads it.
     pub(super) fn settle<'m, D: Datagrams<'m>>(
         &mut self,
         client: &mut Client<'m, D>,
