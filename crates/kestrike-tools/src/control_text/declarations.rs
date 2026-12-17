@@ -265,6 +265,25 @@ pub(super) fn outermost(groups: &[Range<usize>], offset: usize) -> bool {
     groups.get(at).is_none_or(|group| offset < group.start)
 }
 
+/// Whether masked `code` closes each delimiter group it opens and closes no other, by a count
+/// of its delimiters. Two offsets with such a text between them stand in one scope: no group
+/// opens or ends between them that holds one and not the other. A text that fails the count
+/// closes a scope it did not open or leaves one open at its end.
+pub(super) fn balanced(code: &str) -> bool {
+    let mut depth = 0_usize;
+    for byte in code.bytes() {
+        match byte {
+            b'(' | b'[' | b'{' => depth += 1,
+            b')' | b']' | b'}' => match depth.checked_sub(1) {
+                Some(less) => depth = less,
+                None => return false,
+            },
+            _ => {}
+        }
+    }
+    depth == 0
+}
+
 /// The offset of the brace that opens each inline module of `code`, a text's masked code, in
 /// source order: the brace that ends a header a strict walk reads, a raw identifier's among
 /// them.

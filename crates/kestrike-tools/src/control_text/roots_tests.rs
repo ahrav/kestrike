@@ -622,3 +622,63 @@ fn a_placed_root_leaves_a_sibling_that_declares_a_module_out_of_an_inline_module
     let text = reader.control_text_from("child::t", k, library).unwrap();
     assert!(text.contains("beside()"), "{text}");
 }
+
+/// Rust reads an included file as token trees of its own. Spliced as text, a sibling that
+/// closes a brace it did not open ends its includer's inline module and puts the items behind
+/// it at the root's scope, and one that leaves a brace open puts the root's next item inside
+/// a module of its own. A strict read refuses each by a count of the sibling's masked
+/// delimiters, with the sibling's path, so no test is taken from the moved items. A sibling
+/// whose groups close is spliced, and the two siblings the kernel's roots include are read:
+/// the module tree of its roots and the worker's contract case.
+#[test]
+fn a_placed_root_refuses_a_sibling_that_closes_or_leaves_open_a_scope_of_its_includer() {
+    use std::ffi::OsStr;
+
+    use super::recorded_tests::checkout;
+    use super::roots::source_root;
+    use super::{Reader, Start};
+
+    let scratch = Scratch::new("sibling-balance");
+    let package = scratch.0.join("crates/k");
+    let source = package.join("src");
+    fs::create_dir_all(&source).unwrap();
+    let (lib, part) = (source.join("lib.rs"), source.join("part.rs"));
+    let k = OsStr::new("k");
+    let held = "mod held {\ninclude!(\"part.rs\");\n}\n";
+    for (root, body, moved) in [
+        (
+            held,
+            "}\n#[test]\nfn moved() {}\nconst _: () = {\n",
+            "moved",
+        ),
+        (
+            "include!(\"part.rs\");\n#[test]\nfn next() {}\n}\n",
+            "mod wrapped {\n",
+            "wrapped::next",
+        ),
+    ] {
+        fs::write(&lib, root).unwrap();
+        fs::write(&part, body).unwrap();
+        let refused = placed_root(&package, false).unwrap_err();
+        assert_eq!(refused.path(), part, "{moved}");
+        assert_eq!(refused.error().kind(), std::io::ErrorKind::InvalidData);
+        let mut reader = Reader::new(&scratch.0);
+        let refused = reader
+            .declares_test_from(moved, k, Start::Library)
+            .unwrap_err();
+        assert_eq!(refused.path(), part, "{moved}");
+    }
+    fs::write(&lib, held).unwrap();
+    fs::write(
+        &part,
+        "#[test]\nfn kept() {\n    if on() {\n        call(&[1]);\n    }\n}\n",
+    )
+    .unwrap();
+    let mut reader = Reader::new(&scratch.0);
+    let kept = reader.declares_test_from("held::kept", k, Start::Library);
+    assert!(kept.unwrap());
+    let kernel = checkout().join("crates/kestrike");
+    let (_, library) = placed_root(&kernel, false).unwrap().unwrap();
+    assert!(library.contains("\npub mod storage;\n"));
+    assert!(source_root(&kernel, "worker.rs").unwrap().is_some());
+}

@@ -11,7 +11,7 @@ use regex::Regex;
 use crate::classes::{SPACE, WORD, compiled};
 use crate::rust_text::code;
 
-use super::declarations::module_braces;
+use super::declarations::{balanced, module_braces};
 use super::generated::attributed;
 use super::items::listed_name;
 
@@ -83,24 +83,6 @@ fn literal(written: &str) -> Option<&str> {
     let opened = found.get(1).map_or(0, |marks| marks.len());
     let closed = found.get(3).map_or(0, |marks| marks.len());
     (opened == closed).then(|| found.get(2).map_or("", |text| text.as_str()))
-}
-
-/// Whether masked `code` closes each delimiter group it opens and closes no other. Two
-/// offsets with such a text between them stand in one scope: no group opens or ends between
-/// them that holds one and not the other.
-fn balanced(code: &str) -> bool {
-    let mut depth = 0_usize;
-    for byte in code.bytes() {
-        match byte {
-            b'(' | b'[' | b'{' => depth += 1,
-            b')' | b']' | b'}' => match depth.checked_sub(1) {
-                Some(less) => depth = less,
-                None => return false,
-            },
-            _ => {}
-        }
-    }
-    depth == 0
 }
 
 /// The text of the string constant that the table at offset `table` of `text` names as

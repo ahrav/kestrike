@@ -23,7 +23,7 @@ use crate::text::{LONE_RETURN, lone_return, newlines};
 #[cfg(target_os = "linux")]
 use crate::verify_receipts::{DESCRIPTORS, open_followed, reopened};
 
-use super::declarations::{enclosed, module_braces, module_depth, outermost};
+use super::declarations::{balanced, enclosed, module_braces, module_depth, outermost};
 use super::generated;
 use super::walk::Walk;
 
@@ -335,7 +335,11 @@ pub(crate) fn source_root(package: &Path, name: &str) -> Result<Option<String>, 
 /// ignores any other attribute on a macro call. In the spliced text, the attribute would apply
 /// only to the first expanded item, so `spliced` refuses every outer attribute. If a strict
 /// `walk` finds a lone carriage return in an included file, it returns `InvalidData` with the
-/// sibling's path and the line containing the carriage return.
+/// sibling's path and the line containing the carriage return. A strict `walk` returns
+/// `InvalidData` with the sibling's path for an included file whose masked code fails the
+/// count of [`balanced`]: Rust reads an included file as token trees of its own, so a file
+/// that closes a scope it did not open, or leaves one open at its end, compiles in no build,
+/// and spliced as text it would move the items around it into another scope.
 fn spliced(
     text: &str,
     source: &Path,
@@ -377,8 +381,18 @@ fn spliced(
         let Some(body) = closed(&body) else {
             continue;
         };
-        if inline && MODULE.is_match(&code(&body)) {
-            continue;
+        if walk.strict() {
+            let coded = code(&body);
+            if !balanced(&coded) {
+                let words = "the included file closes a delimiter it does not open or leaves \
+                             one open at its end, and Rust reads an included file as whole \
+                             token trees";
+                let error = io::Error::new(io::ErrorKind::InvalidData, words);
+                return Err(PathError::new(&file, error));
+            }
+            if inline && MODULE.is_match(&coded) {
+                continue;
+            }
         }
         if generated::attributed(&masked[..call.start()]) {
             if !outermost(&groups, call.start()) {
