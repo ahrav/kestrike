@@ -225,6 +225,9 @@ pub(super) struct File {
     /// Each module-level `include!` path, paired with the inline module
     /// path that holds the invocation.
     pub(super) include_modules: Vec<(String, String)>,
+    /// The paths of the module-level `include!` items under an undecided
+    /// `cfg`.
+    pub(super) conditional_includes: BTreeSet<String>,
     /// The module labels a macro of the file can declare, each under the
     /// inline modules that hold the macro: a pathless `mod` of parsed macro
     /// input, and each word of opaque tokens that write `mod`. A known-false

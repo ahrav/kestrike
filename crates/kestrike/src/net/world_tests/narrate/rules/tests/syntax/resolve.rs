@@ -205,6 +205,25 @@ impl Corpus {
                 ));
             }
         }
+        // An undecided `cfg` on a module-level `include!` leaves the
+        // included file's declarations conditional.
+        let conditional: BTreeSet<String> = files
+            .iter()
+            .flat_map(|file| file.conditional_includes.iter().cloned())
+            .collect();
+        for file in files
+            .iter_mut()
+            .filter(|file| conditional.contains(&file.path))
+        {
+            for (_, event) in &mut file.found {
+                if let Event::Const { conditional, .. } = event {
+                    *conditional = true;
+                }
+            }
+            for function in &mut file.functions {
+                function.definite = false;
+            }
+        }
         let module_names = modules
             .values()
             .cloned()

@@ -370,6 +370,7 @@ pub(super) fn parse(path: &str, text: &str) -> File {
             modules: Vec::new(),
             includes: Vec::new(),
             include_modules: Vec::new(),
+            conditional_includes: BTreeSet::new(),
             possible_modules: BTreeSet::new(),
             item_macros: BTreeMap::new(),
             macros: BTreeSet::new(),
@@ -2183,6 +2184,9 @@ impl<'ast> Visit<'ast> for Index {
                 self.file.includes.push(path.to_owned());
                 let inline = self.inline_name();
                 self.file.include_modules.push((path.to_owned(), inline));
+                if conditional(&item.attrs) {
+                    self.file.conditional_includes.insert(path.to_owned());
+                }
                 included = true;
                 if let Some(ident) = item.mac.path.get_ident() {
                     self.push(

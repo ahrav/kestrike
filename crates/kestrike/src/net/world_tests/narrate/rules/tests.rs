@@ -6371,6 +6371,22 @@ fn an_included_file_that_includes_or_declares_a_module_fails_the_scan() {
 }
 
 #[test]
+fn the_declarations_of_a_conditional_include_stand_in_some_builds_alone() {
+    let fragment = ("frag.rs", "pub const RULE_TEXT: &str = \"fragment\";");
+    let root = "#[cfg(unix)] include!(\"frag.rs\");\npub fn run() { Failure::Violation(0, self::RULE_TEXT); }";
+    assert_ast_refusals(
+        &ast_fixture(&[("lib.rs", root), fragment], false).scan(),
+        &["lib.rs:2:16: conditional rule binding"],
+    );
+    let helper = "fn send(rule: &'static str) { Failure::Violation(0, rule); }\nmod inner {\nuse super::*;\n#[cfg(unix)] include!(\"frag.rs\");\npub fn run() { send(\"hidden\"); }\n}";
+    let shadow = ("frag.rs", "fn send(_: &'static str) {}");
+    assert_ast_refusals(
+        &ast_fixture(&[("lib.rs", helper), shadow], false).scan(),
+        &["lib.rs:5:16: a conditional or macro-written function can rebind send"],
+    );
+}
+
+#[test]
 fn an_include_cycle_fails_the_scan() {
     let root = (
         "lib.rs",
