@@ -3664,6 +3664,12 @@ impl Index {
                         in_import = inherited_import;
                         after_use = inherited_use;
                     }
+                    TokenTree::Punct(punct)
+                        if punct.as_char() == '!'
+                            && repeated_macro(&tokens[..index], &tokens[index + 1..]) =>
+                    {
+                        self.error(punct.span(), format!("opaque {origin} can hide an include"));
+                    }
                     TokenTree::Punct(_) => {}
                 }
             }
@@ -3775,22 +3781,55 @@ fn parameter_macro(prefix: &[TokenTree], tail: &[TokenTree]) -> bool {
     if dollar.as_char() != '$' || !invoked {
         return false;
     }
-    match before {
-        [
-            ..,
-            TokenTree::Punct(meta),
-            TokenTree::Ident(_),
-            TokenTree::Punct(a),
-            TokenTree::Punct(b),
-        ] if path_sep(a, b) && meta.as_char() == '$' => true,
-        [
-            ..,
-            TokenTree::Ident(krate),
-            TokenTree::Punct(a),
-            TokenTree::Punct(b),
-        ] if path_sep(a, b) => krate == "core" || krate == "std",
-        _ => true,
+    // The scan permits a path-qualified macro parameter invocation only
+    // under `std::arch::` or `core::arch::`.
+    let [
+        rest @ ..,
+        TokenTree::Ident(krate),
+        TokenTree::Punct(a),
+        TokenTree::Punct(b),
+        TokenTree::Ident(module),
+        TokenTree::Punct(c),
+        TokenTree::Punct(d),
+    ] = before
+    else {
+        return true;
+    };
+    if !(path_sep(a, b)
+        && path_sep(c, d)
+        && module == "arch"
+        && (krate == "std" || krate == "core"))
+    {
+        return true;
     }
+    match rest {
+        [more @ .., TokenTree::Punct(e), TokenTree::Punct(f)] if path_sep(e, f) => {
+            match more.last() {
+                Some(TokenTree::Ident(_)) => true,
+                Some(TokenTree::Punct(close)) => close.as_char() == '>',
+                _ => false,
+            }
+        }
+        [.., TokenTree::Punct(meta)] => meta.as_char() == '$',
+        _ => false,
+    }
+}
+
+fn repeated_macro(prefix: &[TokenTree], tail: &[TokenTree]) -> bool {
+    let [before @ .., TokenTree::Punct(repeat)] = prefix else {
+        return false;
+    };
+    if !matches!(repeat.as_char(), '*' | '+' | '?') || !matches!(tail, [TokenTree::Group(_), ..]) {
+        return false;
+    }
+    (0..=2).any(|separator| {
+        before.len().checked_sub(separator).is_some_and(|end| {
+            before[end..]
+                .iter()
+                .all(|token| !matches!(token, TokenTree::Group(_)))
+                && matches!(&before[..end], [.., TokenTree::Punct(dollar), TokenTree::Group(_)] if dollar.as_char() == '$')
+        })
+    })
 }
 
 /// Whether a bracket group is an attribute a macro forwards, `#[$meta]`.

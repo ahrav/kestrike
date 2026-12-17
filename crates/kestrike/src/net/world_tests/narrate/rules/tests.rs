@@ -8170,6 +8170,22 @@ fn a_macro_that_invokes_a_macro_its_parameter_names_fails_the_scan() {
             "macro_rules! invoke { ($k:ident, $m:ident) => { $k::$m!(\"hidden.rs\") }; }",
             "invoke!(core, include);",
         ),
+        (
+            "macro_rules! invoke { ($m:ident) => { ::std::prelude::v1::$m!(\"hidden.rs\") }; }",
+            "invoke!(include);",
+        ),
+        (
+            "macro_rules! invoke { ($m:ident) => { crate::arch::$m!(\"hidden.rs\") }; }",
+            "invoke!(include);",
+        ),
+        (
+            "macro_rules! invoke { ($($m:ident)*) => { $($m)*!(\"hidden.rs\") }; }",
+            "invoke!(include);",
+        ),
+        (
+            "macro_rules! invoke { ($($m:ident)*) => { $($m)::*!(\"hidden.rs\") }; }",
+            "invoke!(core include);",
+        ),
     ] {
         for prune in [false, true] {
             assert_ast_refusal(
@@ -8178,9 +8194,13 @@ fn a_macro_that_invokes_a_macro_its_parameter_names_fails_the_scan() {
             );
         }
     }
-    let detect = "macro_rules! invoke { ($m:ident) => { std::arch::$m!(\"neon\") }; }";
-    let report = scan(detect, "invoke!(is_aarch64_feature_detected);", false);
-    assert_ast_rules(report, &[]);
+    for detect in [
+        "macro_rules! invoke { ($m:ident) => { std::arch::$m!(\"neon\") }; }",
+        "macro_rules! invoke { ($m:ident) => { ::core::arch::$m!(\"neon\") }; }",
+    ] {
+        let report = scan(detect, "invoke!(is_aarch64_feature_detected);", false);
+        assert_ast_rules(report, &[]);
+    }
     let compare = "macro_rules! invoke { ($a:ident, $b:ident) => { $a != $b }; }";
     assert_ast_rules(scan(compare, "invoke!(left, right);", false), &[]);
 }
