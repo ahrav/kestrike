@@ -52,7 +52,7 @@ impl Runtime {
 
 `start` checks `Config`, charges the completion table's buffers, spawns the polling thread and returns once the bring-up has lent that thread its transport and receive view and the driver is built. It waits for no session: with no owner reachable, `start` still returns, and a request then ends `OwnerUnavailable`.
 
-`Runtime` is the one owner and is not `Clone`. `Runtime::stop` closes admission, so every later `lend`, `get`, `invalidate` and `put` is refused `Stopped`. It then ends the polling thread's loop, which returns from the bring-up's body so that the ordered release runs, joins the thread, ends each request that has no terminal as `Stopped` behind the proven port stop, and returns the report. The driver has no closing call of its own and needs none: the transport is lent to the driver by a mutable borrow, so the port goes back to the bring-up's release whatever the driver holds or answers.
+`Runtime` is the one owner and is not `Clone`. `Runtime::stop` closes admission, so every later `lend`, `get`, `invalidate` and `put` is refused `Stopped`. It then ends the polling thread's loop, which returns from the bring-up's body so that the ordered release runs, joins the thread, ends each request that has no terminal behind the proven port stop, as `Stopped`, or as `NotStarted` for a put that still waits in its entry, and returns the report. The driver has no closing call of its own and needs none: the transport is lent to the driver by a mutable borrow, so the port goes back to the bring-up's release whatever the driver holds or answers.
 
 Dropping a `Runtime` stops it the same way and discards the report. A service that wants to see the report calls `stop`. `stop` resumes a panic of the polling thread on its caller; the drop leaves it with that thread.
 
@@ -70,7 +70,7 @@ The stages the hosted start adds around the bring-up's own: `Thread`, where the 
 
 ### `StopReport`
 
-`StopReport` holds two fields. `outcome` reads `Stopped`, the outcome of each request that had no terminal, behind the port's proven stop. It is absent where the release shows no proven stop: those requests got no outcome of the stop and end at their own deadlines. `release` is the bring-up's release: its stages in order where it ran to its end, or the stage it is held at with the cause. Only a release that ran to its end, behind a proven stop, freed what the start acquired. A release held at a stage releases nothing behind that stage for the life of the process, the arena stays mapped, and the lock of the mappings' directory stays with the process.
+`StopReport` holds two fields. `outcome` reads `Stopped`, the outcome of each request that had no terminal, behind the port's proven stop; a put that still waited in its entry, which no turn had started, ends `NotStarted` there instead. It is absent where the release shows no proven stop: those requests got no outcome of the stop and end at their own deadlines. `release` is the bring-up's release: its stages in order where it ran to its end, or the stage it is held at with the cause. Only a release that ran to its end, behind a proven stop, freed what the start acquired. A release held at a stage releases nothing behind that stage for the life of the process, the arena stays mapped, and the lock of the mappings' directory stays with the process.
 
 ### One start in a process, and which failed starts may be tried again
 
@@ -268,6 +268,8 @@ A `Lent` is written through `Lent::write` alone. Each call copies the caller's b
 
 A closed runtime answers `Stopped` first. A `get` or an `invalidate` then answers `Busy` ahead of `Invalid`, since it takes its entry first. A `put` holds its entry already and answers `Invalid`.
 
+`Busy` is the answer to a full table whatever filled it: gets, loans, puts, completions nobody took, or purges. The table keeps no entry in reserve for any kind of request ([What bounds the entries under purges](#what-bounds-the-entries-under-purges)).
+
 A refusal starts no request and issues no ticket. It changes nothing but the count of `Busy` refusals. Retry `Invalid` with a new deadline only for a request whose shape is known to be valid. On a refused `put` the entry returns to the table, and the bytes the caller wrote into the loan are gone with it: the next loan counts from zero. A refusal's `attempted_us` is the call's own entry, for a put its `lend`'s. The caller holds the operation's identity and keeps the first `attempted_us` across busy tries.
 
 ## Tickets
@@ -276,7 +278,7 @@ A refusal starts no request and issues no ticket. It changes nothing but the cou
 
 | Ticket's state | `take` | `wait` | `cancel` |
 | --- | --- | --- | --- |
-| Pending | `Pending`; at or after the deadline it writes `Expired` and returns it | Blocks until the terminal or the deadline, then as `take`; it never answers `Pending` | True; the request ends once, unread |
+| Pending | `Pending`; at or after the deadline it writes the request's terminal and returns it: `Expired`, or `NotStarted` for a put that still waits in its entry | Blocks until the terminal or the deadline, then as `take`; it never answers `Pending` | True; the request ends once, unread |
 | Published | `Done(Completion)`: the completion leaves the table, once | The same | True; the completion is discarded, a cancelled put's among them |
 | Taken, cancelled, or of another generation | `Gone` | `Gone` | False |
 
@@ -285,6 +287,8 @@ Behind a stop the same rows hold, a pending request being ended first.
 A ticket is kept until `take` or `wait` returns `Done` for it, or until `cancel` is called. A ticket let go does neither, so its entry stays occupied until the table is destroyed, and a service that loses every ticket reads `Busy` on an idle runtime.
 
 An unread completion stays readable through any handle of the runtime, one obtained later too. The table is discarded once the `Runtime` and every handle are gone. An entry is used again once its completion or its `Lent` was dropped, or its cancelled request ended, and the engine's request retired. Each request an entry takes behind a ticketed one bears the next generation, so no ticket reads another request's completion. At its last generation an entry is retired and takes no further request.
+
+An entry's first generation is 1. "No issued ticket is all zero. Taking or waiting on it returns `Gone`; cancelling it returns false. No real request changes. The pair names no request, validates no other value, proves no runtime identity and marks no absent field."
 
 A ticket is valid with the runtime that issued it alone. Another runtime's handle looks the ticket up in its own table: where that table's entry stands at another generation the ticket reads `Gone` and cancels nothing, and where it stands at the same generation the ticket names that runtime's own request. A process starts one runtime, so no handle in it meets another runtime's ticket.
 
@@ -315,7 +319,7 @@ A ticket is valid with the runtime that issued it alone. Another runtime's handl
 | 9 | `OwnerUnavailable` | all | The engine's admission refused it unsent: no session, or no route that admits the session's tenure | No send call reported a frame of it taken |
 | 10 | `Expired` | all | The deadline, ahead of any published engine result | Get: no byte. Put, invalidate: it may have applied |
 | 11 | `Cancelled` | get, invalidate | The driver's ending of a cancelled get or invalidate | The handle's `cancel` discards the answer, so no completion read through a handle carries it. A cancelled put ends in a put's outcome |
-| 12 | `Stopped` | all | The stop, for a request that had no terminal | A put the engine admitted, or whose admission is not known, may be published; an invalidate may have applied |
+| 12 | `Stopped` | all | The stop, for a request that had no terminal, but a put that still waited in its entry, which ends `NotStarted` | A put the engine admitted, or whose admission is not known, may be published; an invalidate may have applied |
 | 13 | reserved | | The number is kept for a containment | |
 
 An object with no byte is a hit: it ends `Complete` with zero bytes, both lengths zero and no allocation, and never `Missing`. A partial get gives no byte.
@@ -368,7 +372,7 @@ Outcome numbers and wire status numbers are two lists. Outcome 3 is `Published` 
 | `end_us()` | The clock read behind the deciding turn; equal to `decided_us()` where a `wait`, a `take`, the stop or a turn's first section wrote the terminal |
 
 - Where present, `attempted_us <= admitted_us <= decided_us <= end_us`. `intended_us` stands in no order.
-- A terminal is written once, under the lock, by whoever comes first, and it stays: the polling thread at the end of the deciding turn; the polling thread at the start of a turn, for a request still queued at or past its deadline, which ends `Expired` unsent; a `wait` or a `take` at or after the deadline; the stop. The last three stamp both instants with one clock read of their own. A later engine result is dropped and counted in `late_results`.
+- A terminal is written once, under the lock, by whoever comes first, and it stays: the polling thread at the end of the deciding turn; the polling thread at the start of a turn, for a request still queued at or past its deadline, which ends unsent, as `Expired` or, for a put, as `NotStarted`; a `wait` or a `take` at or after the deadline; the stop. The last three stamp both instants with one clock read of their own. A later engine result is dropped and counted in `late_results`.
 - "Where present, `admitted_us` is the time the client's engine admitted the request: not its first send, not the owner's admission and not the start of device work. Absent means unknown, never that there was none." It is absent where the terminal came ahead of the polling thread's publication of the admission, and also where the engine never admitted the request.
 - A request still in its entry at its deadline never starts. A put the owner settled is decided in the turn that reads the owner's result; an `Unknown` put in the local turn that finds its retries spent or its session ended.
 
@@ -451,7 +455,9 @@ The engine begins each put with the owner once. Neither the driver nor the handl
 
 A put ends `Published` or `Failed` where the owner's result settles it ahead of the deadline, `NotStarted` where no send call was offered a frame of it, `Unknown` where a frame may have reached the owner and no reply settled it, `Expired` at its deadline, `OwnerUnavailable` where admission refused it unsent, and `Stopped` at the stop. `NotStarted` still means the runtime offered no frame of the put to a send call. No outcome name, number or reserved value changes.
 
-"`NotStarted` means no frame was offered to a send call. A missing `admitted_us` does not prove that." "`NotStarted` says not published." "Writing again is a fresh decision of the service, with its own deadline." At this head a put still queued in its entry at its deadline, and one that still waits for the engine's admission there, end `Expired`, and one the stop finds queued ends `Stopped`; none of the three proves that a frame was offered.
+"A put ends `NotStarted` (5) if the deadline writer or a proven stop finds it queued in its entry." The deadline writer is a `take` or a `wait` at or after the deadline, or the turn that finds the put still queued there. "If its deadline wins, even an unhanded engine-held put gets `Expired` (10). After handoff, `take` or `wait` first at deadline gives 10; proven stop first gives `Stopped` (12). Neither proves an offer. Containment stays 13; hosted cancel discards the answer." At this head the request driver itself also writes `Expired` where it decides the deadline while the put still waits for the engine's admission; that ending proves no offer either.
+
+"`NotStarted` says not published. It can arrive at or after your deadline and says nothing of room now. Writing again is a fresh decision of the service, with its own deadline." "`NotStarted` means no frame was offered to a send call. A missing `admitted_us` does not prove that."
 
 In this engine, an upload that has offered a frame can spend its retries and report `Unknown` without asking the owner for settlement.
 
@@ -525,6 +531,13 @@ Step 2 is a fenced zero and no local refusal. The put got a ticket and a complet
 ## Invalidates
 
 `invalidate(key, low, high, ..)` asks the owner to invalidate the key's versions `low..=high`. The engine sends each INVALIDATE once, and neither the driver nor the handle sends one again. Two invalidates of one key and interval leave one behind the other, each in the turn that ends the one before it.
+
+### What bounds the entries under purges
+
+"Each accepted purge costs one configured entry, repeats included; the deadline bounds its wait and not the retention of an untaken result; there is no reserve, so a full table means `Busy` for new work; a service bounds its concurrent purges and attempts and takes its results; an expiry does not confirm application."
+
+- The entry is one of `entries`, which sizes the handle's table and the request driver's alike. An equal purge that waits unsent behind a pending one of its key and interval holds an entry of its own for all of that wait.
+- A purge's entry is free again once its completion was taken and dropped, or the purge was cancelled, and the driver's request behind it retired. A result nobody takes keeps its entry past the deadline, until the table is destroyed.
 
 ### What an invalidate removes and fences
 
@@ -628,10 +641,10 @@ On the native transport, the base flow in each direction runs from the sender's 
 | `refusals: Option<AdmissionRefusals>` | The engine's refusals of a get at admission, by cause: `no_session`, `receive_pressure`, `request_pressure`, `unrouted`; absent until a turn has finished |
 | `entries_in_use: u32` | Entries that are not free at this call: lent, or holding a request, its unread completion, a taken completion not yet dropped, or what a request left to return |
 | `busy: u64` | Calls refused `Busy` |
-| `late_results: u64` | Results dropped behind a terminal: a result the polling thread published behind a caller's expiry, a cancel or the stop, and the driver's own count as of the last finished turn |
+| `late_results: u64` | Answers that came too late for their ticket: a result the polling thread published behind a caller's expiry, a cancel or the stop, and the driver's own count as of the last finished turn. It counts no ending that no reply decided |
 
 - "The snapshot sums the engine's reports over all clients. Each admission-refusal field counts refused offers of a get for that cause, repeat offers of one waiting get among them; it counts neither requests nor callers, nor `Busy` calls that got no ticket, lost packets or the peer's refusals." This runtime runs one client, so the sum is that client's report.
-- A dropped result that reads `Expired`, `Cancelled`, `NotStarted` or `OwnerUnavailable` is not counted late: it carries no result of the owner. A cancelled put's answer counts when it arrives, which is no fault. The count says of no request whether it took effect.
+- The figure counts answers that came too late for their ticket, the table's and the driver's, and no ending that no reply decided: a dropped result that reads `Expired`, `Cancelled`, `NotStarted` or `OwnerUnavailable` is never counted, since it carries no result of the owner. A cancelled put's answer counts when it arrives, which is no fault. The count says of no request whether it took effect.
 - The snapshot holds no row for a peer, no report of the native transport, no key epoch and no count of decided rekeys.
 
 ### What the native transport's report counts
