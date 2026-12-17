@@ -642,11 +642,18 @@ enum Mode {
     StalePair,
 }
 
+/// A storage service pass: the obligations it returned and the slots it held.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct Pass {
+    returned: usize,
+    held: usize,
+}
+
 /// One reading of the hold between the abort and the reservations.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Reading {
-    /// A storage service pass: the obligations it returned and the slots it held.
-    Pass { returned: usize, held: usize },
+    /// A storage service pass.
+    Pass(Pass),
     /// One step of the device behind the fill's end, which delivered one sibling's terminal or, under the one-poll
     /// cases, both: the slot's count and the volume's write sets behind it.
     Delivered { count: usize, sets: u32 },
@@ -657,17 +664,24 @@ enum Reading {
 const KEPT: ([usize; 2], u32) = ([1, 1], 1);
 
 /// The service pass of a kept hold: it returned nothing and held the slot whose write is at the device.
-const HELD: Reading = Reading::Pass {
+const HELD: Reading = Reading::Pass(Pass {
     returned: 0,
     held: 1,
-};
+});
 
 /// The reading behind a delivery of siblings' terminals of a kept hold: the slot counts one right and the volume
 /// keeps the fill's write set.
 const UNRELEASED: Reading = Reading::Delivered { count: 1, sets: 1 };
 
-/// The readings of a freed slot: what the service after the terminal returned and held, and the slot's state.
-const FREED: ((usize, usize), SlotState) = ((1, 0), SlotState::Free);
+/// The service pass that returns a slot: one obligation returned and no slot held.
+const RETURNED: Pass = Pass {
+    returned: 1,
+    held: 0,
+};
+
+/// The readings of a freed slot: the service pass after the terminal, which returned the slot and held none, and
+/// the slot's state.
+const FREED: (Pass, SlotState) = (RETURNED, SlotState::Free);
 
 /// What the scenario read while fill A's header write was held.
 struct Hold {
@@ -756,8 +770,8 @@ struct Ended {
     count: usize,
     /// The volume's write sets at that reading.
     sets: u32,
-    /// Obligations the service after the terminal returned and slots it held.
-    pass: (usize, usize),
+    /// The service pass after the terminal.
+    pass: Pass,
     /// The slot's state after that service.
     state: SlotState,
     /// The pool ledger's two partitions before fill A and after that service.
@@ -1119,7 +1133,7 @@ fn held_write(layout: Layout, late: Late, refill: Key, sibling: Sibling, mode: M
         let pass = storage
             .service(&mut WorkBudget::new(1 << 12))
             .expect("service");
-        Reading::Pass {
+        Pass {
             returned: pass.serviced,
             held: pass.held,
         }
@@ -1188,11 +1202,11 @@ fn held_write(layout: Layout, late: Late, refill: Key, sibling: Sibling, mode: M
     if behind && !through_service {
         deliver_held(&mut dev, &mut siblings, &mut order);
     }
-    order.push(serve());
+    order.push(Reading::Pass(serve()));
     // A first pass that broke the hold is the run's one reading, and the siblings stay held.
     if through_service && order == [HELD] {
         deliver_held(&mut dev, &mut siblings, &mut order);
-        order.push(serve());
+        order.push(Reading::Pass(serve()));
     }
     let mut others = Vec::new();
     let refusal = loop {
@@ -1271,9 +1285,7 @@ fn held_write(layout: Layout, late: Late, refill: Key, sibling: Sibling, mode: M
     // Step 6.
     let released = (pool.refs(slot), dev.volume.write_sets());
     counts_published(&[near_slot], "behind the late terminal");
-    let last_pass = storage
-        .service(&mut WorkBudget::new(1 << 12))
-        .expect("service");
+    let last_pass = serve();
     settle(&mut dev.volume, &dev.control);
     // The terminals this run delivers behind the fill's end, by status: the late one, and one written and one
     // failed sibling's where the siblings were held.
@@ -1318,7 +1330,7 @@ fn held_write(layout: Layout, late: Late, refill: Key, sibling: Sibling, mode: M
     let ended = Ended {
         count: released.0,
         sets: released.1,
-        pass: (last_pass.serviced, last_pass.held),
+        pass: last_pass,
         state: storage.slot_state(SlotIndex(slot)).expect("a slot").0,
         ledger: [before_fill, partition(&storage)],
         before,
@@ -2023,13 +2035,7 @@ fn count_planted_to_zero(sibling: Sibling) {
     );
     assert_eq!(
         (run.hold.count[0], run.hold.order.last()),
-        (
-            1,
-            Some(&Reading::Pass {
-                returned: 1,
-                held: 0
-            })
-        ),
+        (1, Some(&Reading::Pass(RETURNED))),
         "premise: the slot counted its right until the plant, and the service pass ahead of the reservations then \
          returned it under the write"
     );
