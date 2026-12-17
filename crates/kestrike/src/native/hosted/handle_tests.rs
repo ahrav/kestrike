@@ -199,6 +199,32 @@ fn a_put_of_a_written_prefix_is_admitted_and_carries_the_bytes_written() {
     assert_eq!(completion.attempted_us(), submitted.attempted_us);
 }
 
+/// Each byte limit bounds its own component, and spare room of one pays for none of the other: on a one-entry table, with the entry's buffer written whole, a put one byte above its metadata limit and a put one byte above its body limit are each refused `Invalid`, start no request and give the entry back, though the buffer holds the declared bytes; a put with both lengths at their limits passes.
+#[test]
+fn a_put_one_byte_above_either_limit_is_refused_and_one_at_both_limits_is_admitted() {
+    let shell = shell(1);
+    let handle = shell.handle();
+    let whole = [0xA5; (LIMITS.metadata_cap + LIMITS.body_cap) as usize];
+    for (metadata_len, body_len) in [(LIMITS.metadata_cap + 1, 0), (0, LIMITS.body_cap + 1)] {
+        const { assert!(LIMITS.metadata_cap >= 1 && LIMITS.body_cap >= 1) };
+        let lent = written(&handle, &whole);
+        assert_eq!(
+            put(lent, &handle, metadata_len, body_len),
+            Err(Refusal::Invalid),
+            "lengths of ({metadata_len}, {body_len}) within the buffer's room"
+        );
+        assert_eq!(
+            answer(&shell, Outcome::Published),
+            [],
+            "a refused put starts no request"
+        );
+    }
+    let lent = written(&handle, &whole);
+    let at_both = put(lent, &handle, LIMITS.metadata_cap, LIMITS.body_cap);
+    assert!(at_both.is_ok(), "both lengths at their limits pass");
+    assert_eq!(answer(&shell, Outcome::Published).len(), 1);
+}
+
 #[test]
 fn a_put_through_a_loan_held_across_a_stop_is_refused_stopped_whatever_it_declares() {
     let shell = shell(2);

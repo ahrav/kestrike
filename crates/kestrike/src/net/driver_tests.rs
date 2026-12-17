@@ -115,6 +115,8 @@ struct Scene<'s, 'm> {
     /// The driver's receive view, whose leases a drained driver holds none of.
     receive: &'m PacketPool<'m>,
     coverage: StoreClient<Shared, MemLog>,
+    /// The driver's two byte limits, whose sum sizes each submit's buffer.
+    limits: Limits,
     /// The next round's number; the round runs at `turn * ROUND_US`.
     turn: u64,
     /// The owner takes no turn.
@@ -149,19 +151,23 @@ fn scene_with(
     scene_sized(seed, key_function, published, SIZES, body);
 }
 
-/// What a scene is built with beside the fixtures' own values: the client's batch, which is the receive pool's reserve too, the table's entries, and the PUTs the owner lets the driver's principal run at once.
+/// What a scene is built with beside the fixtures' own values: the client's batch, which is the receive pool's reserve too, the table's entries, the PUTs the owner lets the driver's principal run at once, the driver's two byte limits, and the most body bytes the owner's store takes.
 #[derive(Debug, Clone, Copy)]
 struct Sizes {
     batch: u32,
     entries: u32,
     peer_puts: u32,
+    limits: Limits,
+    store_body: usize,
 }
 
-/// The sizes of every scene that names none: a batch of eight, [`ENTRIES`] entries and the fixtures' one PUT a peer.
+/// The sizes of every scene that names none: a batch of eight, [`ENTRIES`] entries, the fixtures' one PUT a peer, and [`LIMITS`] for the driver and for the store's body.
 const SIZES: Sizes = Sizes {
     batch: SHAPE.batch,
     entries: ENTRIES,
     peer_puts: OWNER.put.peer_puts,
+    limits: LIMITS,
+    store_body: LIMITS.body_cap as usize,
 };
 
 /// [`scene_with`] for a scene of `sizes`: the driver's receive pool reserves one batch beside the 24 buffers every scene keeps for data, each direction of the link carries 64 datagrams or two batches, whichever is more, and the owner's request slots for a peer hold its PUTs beside its GET reserve.
@@ -177,7 +183,7 @@ fn scene_sized(
         units: 512,
         slots: 8,
     };
-    let mut storage = sequence_storage_with_body(LIMITS.body_cap as usize, shape);
+    let mut storage = sequence_storage_with_body(sizes.store_body, shape);
     storage.install_hasher(crate::index::KeyHasher::with_key_pair(
         seed,
         seed.rotate_left(32),
@@ -248,7 +254,7 @@ fn scene_sized(
             ..client_config(0)
         },
         entries: sizes.entries,
-        limits: LIMITS,
+        limits: sizes.limits,
         slots: ONE_SLOT,
         key_function,
     };
@@ -264,6 +270,7 @@ fn scene_sized(
         routes,
         receive: &receive,
         coverage,
+        limits: sizes.limits,
         turn: 0,
         silent: false,
         held: false,
@@ -488,7 +495,7 @@ impl<'m> Scene<'_, 'm> {
         bytes: &[u8],
         wait_us: u64,
     ) -> OperationId {
-        let mut buffer = vec![0; (LIMITS.metadata_cap + LIMITS.body_cap) as usize];
+        let mut buffer = vec![0; (self.limits.metadata_cap + self.limits.body_cap) as usize];
         buffer[..bytes.len()].copy_from_slice(bytes);
         let now = self.now();
         let submit = Submit {
@@ -2686,4 +2693,251 @@ fn a_batch_at_the_inbox_bound_acknowledges_every_invalidate_of_one_receive() {
         assert_eq!(late, 0, "each INVALIDATED named its invalidate");
         scene.drain();
     });
+}
+
+/// A get the owner refused for size: `Failed` with the too-large status and the owner's endpoint, no object and no byte.
+fn refused_for_size(terminal: &Terminal, what: &str) {
+    assert_eq!(
+        (
+            terminal.outcome,
+            terminal.status,
+            terminal.endpoint,
+            terminal.object,
+            terminal.bytes()
+        ),
+        (
+            Outcome::Failed,
+            Some(Status::TooLarge),
+            Some(0),
+            None,
+            &[][..]
+        ),
+        "{what}"
+    );
+}
+
+/// The two byte limits are separate and inclusive, and spare room of one pays for none of the other. The owner's volume holds two objects of one sum: (63, 193) and (64, 192) bytes of metadata and body. A driver whose limits are (63, 193) reads the first exact, at both limits, and the owner refuses it the second, one byte above its metadata limit though one below its body limit; a driver of (64, 192) reads the second exact and is refused the first, one byte above its body limit; a driver of (64, 193) reads both exact, each one byte below one limit. Each refusal is the owner's reply, so it names the endpoint.
+#[test]
+fn a_get_s_two_limits_are_inclusive_and_the_owner_refuses_an_object_above_either() {
+    let stored = [(63, 193), (64, 192)]
+        .map(|(metadata, body): (usize, usize)| (metadata, payload(metadata + body, body as u64)));
+    let published: Vec<_> = (1..)
+        .zip(&stored)
+        .map(|(name, (metadata, bytes))| (key(name), *metadata, bytes.as_slice()))
+        .collect();
+    for (metadata_cap, body_cap) in [(63, 193), (64, 192), (64, 193)] {
+        let limits = Limits {
+            metadata_cap,
+            body_cap,
+        };
+        let sizes = Sizes { limits, ..SIZES };
+        scene_sized(0x11A1, slot_zero, &published, sizes, |mut scene| {
+            scene.open(1);
+            for (name, metadata, bytes) in &published {
+                let body = bytes.len() - metadata;
+                let what = format!("({metadata}, {body}) under limits of {limits:?}");
+                let id = scene.submit(*name, Request::Get, &[], 40_000);
+                let terminal = scene.end(id, 200);
+                if *metadata > metadata_cap as usize || body > body_cap as usize {
+                    refused_for_size(&terminal, &what);
+                    continue;
+                }
+                let Some(object) = terminal.object else {
+                    panic!("{what} is read: {terminal:?}");
+                };
+                assert_eq!(
+                    (
+                        terminal.outcome,
+                        object.metadata_len as usize,
+                        object.body_len as usize
+                    ),
+                    (Outcome::Complete, *metadata, body),
+                    "{what}"
+                );
+                assert!(terminal.bytes() == *bytes, "{what} reads its exact bytes");
+            }
+            scene.drain();
+        });
+    }
+}
+
+/// A limit of zero admits only an empty component, and no part of a longer one is returned. A driver whose limits are (3, 0) reads three metadata bytes with no body as `Complete`; the owner refuses it the same three bytes with one body byte for size; and a key the volume does not hold ends `Missing` with the endpoint and no status. A driver whose limits are (0, 4) reads four body bytes with no metadata and is refused one metadata byte with three of body. The volume's own limits are wider, and the objects were published into it apart from the driver.
+#[test]
+fn a_zero_limit_reads_the_other_component_alone_and_refuses_one_byte_of_its_own() {
+    // The limits, the object that fills them, and the object that puts one byte into the component whose limit is zero, each as its metadata and body lengths.
+    let rows = [((3, 0), (3, 0), (3, 1)), ((0, 4), (0, 4), (1, 3))];
+    for ((metadata_cap, body_cap), fills, one_over) in rows {
+        let stored = [fills, one_over]
+            .map(|(metadata, body): (usize, usize)| (metadata, payload(metadata + body, 1)));
+        let published = [
+            (key(1), stored[0].0, stored[0].1.as_slice()),
+            (key(2), stored[1].0, stored[1].1.as_slice()),
+        ];
+        let alone = &stored[0].1;
+        let limits = Limits {
+            metadata_cap,
+            body_cap,
+        };
+        let sizes = Sizes { limits, ..SIZES };
+        scene_sized(0x30, slot_zero, &published, sizes, |mut scene| {
+            scene.open(1);
+            let [read, refused, absent] = [key(1), key(2), key(3)].map(|key| {
+                let id = scene.submit(key, Request::Get, &[], 40_000);
+                scene.end(id, 200)
+            });
+            let object = read.object.expect("a complete get names its object");
+            assert_eq!(
+                (
+                    read.outcome,
+                    object.metadata_len,
+                    object.body_len,
+                    read.bytes()
+                ),
+                (Outcome::Complete, metadata_cap, body_cap, alone.as_slice()),
+                "limits of {limits:?}"
+            );
+            refused_for_size(&refused, &format!("one byte above the zero of {limits:?}"));
+            assert_eq!(
+                (
+                    absent.outcome,
+                    absent.status,
+                    absent.endpoint,
+                    absent.object
+                ),
+                (Outcome::Missing, None, Some(0), None),
+                "limits of {limits:?}"
+            );
+            scene.drain();
+        });
+    }
+}
+
+/// The store applies its own limits to a put the driver admitted: a replacement whose body is one byte above the store's body limit, and within the driver's, ends `Failed` with the too-large status and the owner's endpoint, and it replaced nothing: a get then reads the incumbent's exact bytes.
+#[test]
+fn a_put_above_the_store_s_narrower_limit_is_refused_for_size_and_replaces_nothing() {
+    let incumbent = payload(100, 3);
+    let published = [(key(1), 0, incumbent.as_slice())];
+    let sizes = Sizes {
+        store_body: FRAGMENT_LEN as usize,
+        ..SIZES
+    };
+    scene_sized(0x570E, slot_zero, &published, sizes, |mut scene| {
+        scene.open(1);
+        let wider = payload(sizes.store_body + 1, 4);
+        let put = Request::Put {
+            version: CacheVersion(2),
+            metadata_len: 0,
+            body_len: wider.len() as u32,
+            ttl_ms: 60_000,
+        };
+        let id = scene.submit(key(1), put, &wider, 40_000);
+        let refused = scene.end(id, 400);
+        assert_eq!(
+            (refused.outcome, refused.status, refused.endpoint),
+            (Outcome::Failed, Some(Status::TooLarge), Some(0)),
+            "the store's size refusal decides the put"
+        );
+        let id = scene.submit(key(1), Request::Get, &[], 40_000);
+        let reread = scene.end(id, 200);
+        assert_eq!(reread.outcome, Outcome::Complete);
+        assert!(
+            reread.bytes() == incumbent.as_slice(),
+            "the refused put replaced nothing"
+        );
+        scene.drain();
+    });
+}
+
+/// A get of a key behind an upload that stays one fragment short: the producer, a put of two fragments whose wait is `producer_us`, loses its last fragment and its own cancel on the link, so the owner's wait for it ends the fill; the reader, a get of the same key with a wait of `reader_us`, is submitted once the owner holds the fill open. Returns the reader's terminal and its deadline.
+fn parked_behind_a_short_producer(producer_us: u64, reader_us: u64) -> (Terminal, u64) {
+    let mut read = None;
+    scene(0x9A2C, |mut scene| {
+        scene.open(1);
+        let last = Selector::All(vec![
+            Selector::Kind(Kind::PutData),
+            Selector::Fragments { first: 1, last: 1 },
+        ]);
+        let rules = vec![
+            Rule::new(last, Effect::Drop),
+            Rule::new(Selector::Kind(Kind::PutCancel), Effect::Drop),
+        ];
+        let chain = Chain::new(rules, &[], &MANIFEST).expect("a chain within the manifest");
+        scene.net.borrow_mut().set_rules(chain);
+        let sent = payload(2 * FRAGMENT_LEN as usize, 9);
+        let put = Request::Put {
+            version: CacheVersion(1),
+            metadata_len: 0,
+            body_len: sent.len() as u32,
+            ttl_ms: 60_000,
+        };
+        let producer = scene.submit(key(1), put, &sent, producer_us);
+        // The owner grants the upload and takes its first fragment within these rounds, far inside either wait.
+        for _ in 0..20 {
+            scene.round();
+        }
+        let deadline_us = scene.now() + reader_us;
+        let reader = scene.submit(key(1), Request::Get, &[], reader_us);
+        for _ in 0..20 {
+            scene.round();
+        }
+        assert!(
+            matches!(scene.take(reader), Taken::Pending),
+            "the get is parked behind the open fill"
+        );
+        let terminal = scene.end(reader, 2_000);
+        let unpublished = scene.end(producer, 2_000);
+        assert_ne!(unpublished.outcome, Outcome::Published);
+        scene.net.borrow_mut().set_rules(
+            Chain::new(Vec::new(), &[], &MANIFEST).expect("a chain within the manifest"),
+        );
+        scene.drain();
+        read = Some((terminal, deadline_us));
+    });
+    read.expect("the scene ran")
+}
+
+/// A get parked behind a fill inherits the failure of the fill's producer: the producer's wait of 40 milliseconds ends the fill one fragment short, and the reader, whose own wait is 30 seconds, ends `Failed` with the timed-out status and the owner's endpoint, far ahead of its deadline, with no object and no byte.
+#[test]
+fn a_get_parked_behind_a_fill_ends_failed_with_the_producer_s_timeout() {
+    let (terminal, deadline_us) = parked_behind_a_short_producer(40_000, 30_000_000);
+    assert_eq!(
+        (
+            terminal.outcome,
+            terminal.status,
+            terminal.endpoint,
+            terminal.object,
+            terminal.bytes()
+        ),
+        (
+            Outcome::Failed,
+            Some(Status::TimedOut),
+            Some(0),
+            None,
+            &[][..]
+        )
+    );
+    assert!(
+        terminal.decided_us < deadline_us / 2,
+        "the producer's timeout decided, not the reader's deadline: {terminal:?}"
+    );
+}
+
+/// A get parked behind a fill whose own deadline comes first ends `Expired` there, with no status, no endpoint, no object and no byte: the reader's wait is 20 milliseconds and the producer's 60.
+#[test]
+fn a_get_parked_behind_a_fill_expires_at_its_own_deadline_first() {
+    let (terminal, deadline_us) = parked_behind_a_short_producer(60_000, 20_000);
+    assert_eq!(
+        (
+            terminal.outcome,
+            terminal.status,
+            terminal.endpoint,
+            terminal.object,
+            terminal.bytes()
+        ),
+        (Outcome::Expired, None, None, None, &[][..])
+    );
+    assert!(
+        terminal.decided_us >= deadline_us && terminal.decided_us <= deadline_us + ROUND_US,
+        "the reader's own deadline decided: {terminal:?}"
+    );
 }
