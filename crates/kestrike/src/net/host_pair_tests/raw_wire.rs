@@ -88,7 +88,9 @@
 //!   arrives [`LOST_US`] or more behind the send, its last one or a fill's reply, behind which the pinger sends
 //!   none of the fill's DATA datagrams. A row that ends more than `u32::MAX` microseconds behind its send, which
 //!   a row's stamp does not hold, ends the run with its part's name once the part ended, so no row is written
-//!   with an earlier end than the clock read that ended it. The slots, the batch headers and the rows'
+//!   with an earlier end than the clock read that ended it. So does a row whose end the clock reads below its
+//!   send, which a clock that only rises does not give: no row is written `ok` with a span the clock did not
+//!   read. The slots, the batch headers and the rows'
 //!   storage are reserved and touched before a part starts, the rows' storage before the port is brought up, and
 //!   a part runs inside that memory.
 //!
@@ -897,7 +899,8 @@ struct Pinger<'e, 'p, 'a, D> {
     sequence: u32,
     /// The exchanges in flight.
     live: usize,
-    /// Whether a row of the part ended more than `u32::MAX` microseconds behind its send, which no stamp holds.
+    /// Whether a row of the part ended at a clock read its stamp does not hold: more than `u32::MAX`
+    /// microseconds behind its send, or below its send.
     outlasted: bool,
 }
 
@@ -977,9 +980,10 @@ impl<'e, 'p, 'a, D: Datagrams<'a>> Pinger<'e, 'p, 'a, D> {
     }
 
     /// Ends the exchange of `slot` at `end_us`, lost or complete, takes what is left of its run out of the
-    /// sending order and frees the slot. A stamp holds a span of `u32::MAX` microseconds at the most: a row that
-    /// ends further behind its send is marked on the pinger, and [`run`] refuses its part, so no row is written
-    /// with an earlier end than the clock read that ended it.
+    /// sending order and frees the slot. A stamp holds a span from its row's send on, of `u32::MAX` microseconds
+    /// at the most: a row that ends further behind its send, or at a clock read below its send, which a clock
+    /// that only rises does not give, is marked on the pinger, and [`run`] refuses its part, so no row is
+    /// written with another end than the clock read that ended it.
     fn close(&mut self, slot: u32, end_us: u64, lost: bool) {
         let run = &mut self.end.slots[slot as usize];
         run.await_run(0, 0);
@@ -988,8 +992,9 @@ impl<'e, 'p, 'a, D: Datagrams<'a>> Pinger<'e, 'p, 'a, D> {
             self.end.sending.retain(|queued| *queued != slot);
         }
         let row = &mut self.rows[run.row];
-        let span_us = u32::try_from(end_us.saturating_sub(row.start_us));
-        self.outlasted |= span_us.is_err();
+        let span_us = end_us.checked_sub(row.start_us);
+        let span_us = span_us.and_then(|span_us| u32::try_from(span_us).ok());
+        self.outlasted |= span_us.is_none();
         row.span_us = span_us.unwrap_or(u32::MAX);
         row.lost = lost;
         self.free.push(Reverse(slot));
@@ -1276,8 +1281,8 @@ fn reserved(plan: &Plan, tape: &Tape) -> Result<Vec<Stamp>, String> {
 ///
 /// What [`totals`] refuses, a storage shorter than the open part, an open part whose due request the transport
 /// did not take for [`PATIENCE_US`], a rate part that filled the storage of its rows, a part with a row that
-/// ended more than `u32::MAX` microseconds behind its send, refused once the part ended with none of its rows
-/// written, and a failed write to `out`. Only the first two stand ahead of the header line.
+/// ended below its send or more than `u32::MAX` microseconds behind it, refused once the part ended with none
+/// of its rows written, and a failed write to `out`. Only the first two stand ahead of the header line.
 fn run<'a, D: Datagrams<'a>>(
     end: &mut End<'_, 'a, D>,
     (plan, tape, commit): (&Plan, &Tape, &str),
@@ -1309,7 +1314,10 @@ fn run<'a, D: Datagrams<'a>>(
     headed.map_err(unwritten)?;
     let steady = pinger.open(plan.population_objects, &tape.open, clock)?;
     let outlasted = |name: &str| {
-        format!("a row of the part {name} lasted longer than the microseconds its stamp holds")
+        format!(
+            "a row of the part {name} ended below its send or more than {} microseconds behind it, a span its stamp does not hold",
+            u32::MAX
+        )
     };
     if pinger.outlasted {
         return Err(outlasted("open"));

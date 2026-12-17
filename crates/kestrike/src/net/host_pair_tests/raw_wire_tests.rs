@@ -1455,7 +1455,8 @@ fn a_datagram_of_another_sequence_kind_or_slot_moves_no_exchange() {
 
 /// EXCHANGE: an end takes no datagram the transport marks as cut or as another peer's, whatever its bytes: a
 /// hit's one DATA datagram, at its place's length, moves nothing while its receive is marked so, and the same
-/// datagram ends the hit once it is not. A clock that reads below a row's start ends the row with no span.
+/// datagram ends the hit once it is not. A clock that reads below a row's start ends the row and marks its
+/// part: the row has no span the clock read.
 #[test]
 fn a_datagram_the_transport_cut_or_took_from_another_peer_moves_no_exchange() {
     let ((mut near, mut far), probes) = ends();
@@ -1481,9 +1482,9 @@ fn a_datagram_the_transport_cut_or_took_from_another_peer_moves_no_exchange() {
     now.set(9);
     pinger.receive(&clock);
     assert_eq!(
-        (pinger.live, pinger.rows[0].span_us, pinger.rows[0].lost),
-        (0, 0, false),
-        "ended at a clock read below its start"
+        (pinger.live, pinger.rows[0].lost, pinger.outlasted),
+        (0, false, true),
+        "ended at a clock read below its start, which marks its part"
     );
     drop(pinger);
     // The responder: a request marked so is not served, and the same request is.
@@ -2918,6 +2919,59 @@ fn the_rows_storage_is_reserved_ahead_of_the_run_and_bounds_each_part() {
     assert!(!text.contains("hit-1") && text.ends_with('\n'));
 }
 
+/// SPAN: a row's span runs from its send on. A hit whose last datagram is received at the clock read of its
+/// send is a row `ok` of span zero. A hit whose last datagram is received at a clock read below its send, which
+/// a clock that only rises does not give, is no row of span zero: it marks its part, and the run refuses the
+/// part once it ended, with none of its rows written.
+#[test]
+fn a_row_that_ends_at_a_clock_read_below_its_send_ends_the_run_with_its_part() {
+    let ((mut near, mut far), _probes) = ends();
+    let mut pinger = Pinger::new(&mut near, vec![8076], storage(8));
+    let now = Cell::new(1000);
+    let clock = || now.get();
+    assert!(pinger.start(false, 0, &clock), "a hit sent at 1,000");
+    bare(&mut far, (DATA, 0, 1), (8076, 0));
+    pinger.receive(&clock);
+    assert_eq!(
+        (pinger.rows[0].span_us, pinger.rows[0].lost, pinger.live),
+        (0, false, 0),
+        "an end at the send's own read"
+    );
+    assert!(!pinger.outlasted);
+    assert!(pinger.start(false, 0, &clock), "a second hit sent at 1,000");
+    bare(&mut far, (DATA, 0, 2), (8076, 0));
+    now.set(999);
+    pinger.receive(&clock);
+    assert_eq!(pinger.live, 0, "the exchange ended");
+    assert!(pinger.outlasted, "a clock read below the send is no span");
+    drop(pinger);
+    // A run whose clock reads below the open part's begin from its fourth read to its eleventh, behind the send
+    // of the part's first request at its third: the datagram that ends the exchange is read below its send,
+    // the part runs to its end under a clock that rises again, and the run is refused with the header alone
+    // written.
+    let ((mut pinger, responder), _probes) = ends();
+    let responder = RefCell::new(responder);
+    let reads = Cell::new(0_u64);
+    let clock = || {
+        responder.borrow_mut().answer();
+        match reads.replace(reads.get() + 1) {
+            read @ 0..=2 => 5000 + read * 1000,
+            read @ 3..=10 => 4000 + read,
+            read => 10_000 + read * 1000,
+        }
+    };
+    let mut out = Vec::new();
+    let inputs = (&plan(), &tape(), COMMIT);
+    let rows = reserved(&plan(), &tape()).unwrap();
+    let ended = run(&mut pinger, inputs, rows, &clock, &mut out);
+    assert_eq!(
+        ended.unwrap_err(),
+        "a row of the part open ended below its send or more than 4294967295 microseconds behind it, a span its stamp does not hold"
+    );
+    let text = String::from_utf8(out).unwrap();
+    assert_eq!(text, header(PLAN_SHA256, TAPE_SHA256) + "\n");
+}
+
 /// SPAN: a row's stamp holds a span of `u32::MAX` microseconds at the most. An exchange found lost exactly that
 /// far behind its send is written with that end, and one found a microsecond later, by the loss scan or by its
 /// last datagram, marks its part, which the run then refuses once the part ended, with none of the part's rows
@@ -2968,7 +3022,7 @@ fn a_row_that_ends_further_behind_its_send_than_its_stamp_holds_ends_the_run_wit
     let ended = run(&mut pinger, inputs, rows, &clock, &mut out);
     assert_eq!(
         ended.unwrap_err(),
-        "a row of the part open lasted longer than the microseconds its stamp holds"
+        "a row of the part open ended below its send or more than 4294967295 microseconds behind it, a span its stamp does not hold"
     );
     let text = String::from_utf8(out).unwrap();
     assert_eq!(text, header(PLAN_SHA256, TAPE_SHA256) + "\n");
