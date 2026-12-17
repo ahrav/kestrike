@@ -2794,7 +2794,7 @@ pub(crate) fn replay_order(route: &str) -> u8 {
 /// appended where it does not, and every other recorded route is replaced
 /// ([`verb`](Self::verb)).
 ///
-/// The read records nothing. It refuses two states, and the release then
+/// The read records nothing. It refuses three states, and the release then
 /// fails at its `network` step with the record kept, on every run while
 /// the state stands:
 ///
@@ -2818,6 +2818,20 @@ pub(crate) fn replay_order(route: &str) -> u8 {
 ///   link lines do not show may hold the name such a word reads as, and
 ///   its routes would read as the ENI's, so the read takes no name out of
 ///   such a word. An ENI under such a name is released once it is renamed.
+/// - Route listings that no route shows to be of every table, for a record
+///   that holds a route ([`of_every_table`](Self::of_every_table)). `ip`
+///   looks the word `all` of `table all` up among the host's table names
+///   before it reads it as every table, and on a host whose names file
+///   gives a table that name both route listings, and a bind's capture,
+///   hold that one table, with no `table` word on any route. The same
+///   listings stand in a network namespace that holds no route outside
+///   the main table.
+///
+/// A listing `ip` flags as interrupted, with a warning on its standard
+/// error ahead of an exit with success, fails the read's run
+/// ([`DUMP_INTERRUPTED`](super::tool::DUMP_INTERRUPTED)): the release
+/// fails at its `network` step with the record kept, ahead of every route
+/// command, and its rerun lists again.
 ///
 /// The read applies no other admission rule of the capture and refuses no
 /// other state of the device. What it does not see, or
@@ -2900,44 +2914,42 @@ pub(crate) fn replay_order(route: &str) -> u8 {
 ///   every run.
 ///
 /// What the read needs of the host and of the deployment, and cannot hold
-/// for them:
+/// for them, each with what a release does where it does not hold:
 ///
 /// - The binder needs iproute2 5.5 or newer as the host's `ip`. From that
 ///   release a link listing prints each device's alternative names; under
 ///   an older one a device that holds the word `if<index>` as an
-///   alternative name goes unseen.
-/// - The deployment keeps the ENI's name off every other device's name and
-///   alternative names from the bind to the release. The read finds such a
-///   device only by the link lines it is given, and the next three limits
-///   bound what those lines show.
-/// - A link's alias that holds a newline can hide the device that holds the
-///   word `if<index>`: `ip` prints an alias as it stands, and the altnames
-///   behind the newline print on a line no index leads.
+///   alternative name goes unseen, by the release's first listing as by
+///   this read's link lines. `ip` resolves the word to that device: the
+///   release has set the MTU, the link state and the addresses on it, the
+///   listing by device is of its routes, the route commands go to it, and
+///   the release removes the record where they succeed.
+/// - The deployment keeps the ENI's name and the word `if<index>` off
+///   every other device's name and alternative names from the bind to the
+///   release. The read finds such a device only by the link lines it is
+///   given. A link listing that was cut and carries no flag is read as
+///   whole, and a device it left out goes unseen, as under an older `ip`.
+/// - A link's alias that holds a newline. `ip` prints an alias as it
+///   stands, and the words behind the newline print on a line of their
+///   own, with the altnames of the alias's device. The release's first
+///   listing counts a line that no index opens as holding the word, so
+///   the release fails at its `network` step before any command, with the
+///   record kept, while such an alias stands, whether or not its device
+///   holds the word. This read, which runs only behind a first listing
+///   that passed, takes such a line behind the last link line for a route
+///   of the complete listing, and an altname on it goes unseen.
 /// - Another device's alias that holds a backslash ahead of the words
 ///   `altname if<index>` reads as that alternative name, since `ip` prints
 ///   the alias's backslash as it prints its own separator: the device reads
 ///   as holding the word, and a release fails at its `network` step with
 ///   the record kept while the alias stands. The ENI's own link line is
 ///   not read for the word, so its own alias fails no release.
-/// - A link listing that was cut and carries no flag is read as whole,
-///   and a device it left out goes unseen. A listing `ip` flags as
-///   interrupted, with a warning on its standard error ahead of an exit
-///   with success, fails the read
-///   ([`DUMP_INTERRUPTED`](super::tool::DUMP_INTERRUPTED)): the release
-///   fails at its `network` step with the record kept, and its rerun
-///   lists again.
-/// - The read's route listings are taken as listings of every table only
-///   where a route shows it ([`of_every_table`](Self::of_every_table)).
-///   `ip` looks the word `all` of `table all` up among the host's table
-///   names before it reads it as every table, and on a host whose names
-///   file gives a table that name both route listings, and a bind's
-///   capture, hold that one table. A release whose record holds a route
-///   then fails at its `network` step with the record kept, ahead of every
-///   route command, and so it does in a network namespace whose route
-///   listings hold no route outside the main table.
 /// - A recorded route is one a capture wrote. A record another hand wrote,
 ///   with a `table` word or a type of service in another spelling than `ip`
-///   lists, is outside what the read compares.
+///   lists, is outside what the read compares: it holds a recorded key
+///   against main-table routes, so a recorded route with a `table` word is
+///   replaced in that table under a key the read compared with no route
+///   there.
 /// - A names file of the host in which two values share a printed
 ///   spelling makes equal words pass for equal values: the read compares a
 ///   protocol, a scope, a realm and a type of service as `ip` prints them.
@@ -2945,7 +2957,14 @@ pub(crate) fn replay_order(route: &str) -> u8 {
 ///   unchanged since the bind as in a changed one, and where a name spells
 ///   another value's number. The deployment keeps each name of a names
 ///   file to one value and gives no value a name that spells another
-///   value's number.
+///   value's number. Where another device's route holds a recorded key
+///   and the ENI's own listing holds a route in the recorded words under
+///   another value, the recorded route gets no command: the release ends
+///   `Ok` with that route missing and removes the record.
+///
+/// The host gate that admits a host to serve
+/// ([`HostGate`](crate::host::HostGate)) establishes none of these: the
+/// deployment holds them for the bind tool.
 ///
 /// Where the ENI's routes read as another device's, a recorded route is
 /// left alone or appended where a replace was due; where another device's
