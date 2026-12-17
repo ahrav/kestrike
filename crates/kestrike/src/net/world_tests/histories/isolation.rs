@@ -75,12 +75,11 @@ fn accounts(world: &Mixed<'_, '_, '_>) -> Accounts {
         .scene
         .buffers
         .expect("the scripted owner's buffer arena");
-    let receive = arena.report(crate::storage::PoolKind::ReceiveWrite);
-    let read = arena.report(crate::storage::PoolKind::ReadResponse);
+    let held = |kind| arena.held(kind);
     Accounts {
         live: world.scene.owner.census().live(),
-        buffers: read.count - read.free - read.retired,
-        writes: receive.count - receive.free - receive.retired,
+        buffers: held(crate::storage::PoolKind::ReadResponse),
+        writes: held(crate::storage::PoolKind::ReceiveWrite),
         reads: (
             volume.reads_submitted,
             volume.reads_done,

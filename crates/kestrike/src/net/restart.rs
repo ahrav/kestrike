@@ -197,14 +197,16 @@ impl<'m> Dead<'_, 'm> {
 /// its arenas and pools, the links and the clients' memory. The arenas are
 /// scoped by their builder: the incarnation's device is made through
 /// [`buffers`](Self::buffers), which registers its control with the
-/// builder's [`Controls`].
+/// builder's [`Controls`], under the condition [`Scoped`] states for the
+/// thread's device unit.
 pub(crate) struct Fresh<'s, 'm> {
     pub(crate) storage: &'s Storage<TestPlatform>,
     pub(crate) buffers: Scoped<'m>,
     pub(crate) receive: &'m PacketPool<'m>,
     pub(crate) sourcing: Scoped<'m>,
     pub(crate) links: Links<'m>,
-    /// The boot nonces of the owner and both clients, in that order.
+    /// The boot nonces of the owner and both clients, in that order, each
+    /// nonzero: [`incarnate`] panics on a zero one.
     pub(crate) nonces: [[u8; 16]; 3],
 }
 
@@ -241,7 +243,9 @@ pub(crate) type Incarnation<'s, 'm> = (
 ///
 /// # Panics
 ///
-/// When the owner does not start over `device`.
+/// When the owner does not start over `device`, as under a zero owner
+/// nonce, and when a client's nonce of `fresh` is zero. Both are read here,
+/// as the incarnation starts, and not as `fresh` is assembled.
 pub(crate) fn incarnate<'s, 'm>(
     device: Device<'s, 'm>,
     fresh: Fresh<'s, 'm>,
@@ -532,7 +536,9 @@ const INCARNATIONS: usize = 3;
 /// incarnation's device, and of any device `body` makes over an arena of
 /// the run. As the call ends, on return and on unwind, they drop those
 /// devices' pending commands, running none, ahead of the arenas they name:
-/// a control `body` keeps past the call then holds no pending command.
+/// a control `body` keeps past the call then holds no pending command. A
+/// device `body` or a relaunch makes over an arena of the run attaches
+/// under the condition [`Scoped`] states for the thread's device unit.
 pub(crate) fn restart_scene(manifest: Manifest, body: impl FnOnce(Run<'_, '_>)) {
     restart_scene_with(manifest, INCARNATIONS, body);
 }

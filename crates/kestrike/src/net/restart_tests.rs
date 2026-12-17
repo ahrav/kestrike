@@ -7,7 +7,7 @@ use crate::oracle::{
 };
 use crate::storage::device::sim::QuiesceMode;
 use crate::storage::owner_fixture::{MEDIA, SimControl, TestPlatform, reserve};
-use crate::storage::{CacheVersion, Crc32c, WritableFill};
+use crate::storage::{CacheVersion, Crc32c, PoolKind, WritableFill};
 
 use super::adapters::{Attempt, FRAGMENT, LEN, bound, drive, tenures};
 use super::client::Client;
@@ -91,7 +91,7 @@ fn device_held<'m>(client: &Client<'m, LinkEnd<'m>>) -> usize {
 }
 
 fn charged(buffers: Scoped<'_>) -> u32 {
-    buffers.pools().held().iter().map(|(_, held)| held).sum()
+    PoolKind::ALL.iter().map(|&kind| buffers.held(kind)).sum()
 }
 
 /// What a death left: the media, the device's pending, executed-unposted

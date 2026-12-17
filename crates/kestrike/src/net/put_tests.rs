@@ -206,6 +206,11 @@ pub(crate) const SOURCES: u32 = 4;
 /// [`scene_over`] whose owner and clients start from the drawn nonces and
 /// whose links draw from the run's chooser when `drawn` is given, else from
 /// the operating system's entropy and each link's own chooser.
+///
+/// # Panics
+///
+/// Before `body` runs, when `drawn` holds a nonce the doc of [`Drawn`]
+/// rules out: the scene is built whole ahead of `body`.
 pub(super) fn scene_drawn(
     storage: Storage<TestPlatform>,
     config: OwnerConfig,
@@ -235,7 +240,7 @@ pub(super) fn scene_with_client(
     scene_built(storage(8), (config, true), client, sources, put, None, body);
 }
 
-/// A scene whose owner's volume found both root slots invalid and was never formatted, so its bootstrap holds every fill at `Bootstrapping`; the scene publishes nothing.
+/// A scene whose owner's volume attaches to a blank disk and is never formatted: its bootstrap, as the owner drives it, finds both root slots invalid and holds every fill at `Bootstrapping`; the scene publishes nothing.
 pub(super) fn scene_unformatted(body: impl FnOnce(Scene<'_, '_>)) {
     scene_built(
         storage(8),
@@ -265,7 +270,8 @@ pub(super) fn scene_built(
 }
 
 /// What [`scene_relaunching`] builds one more scene's resources from: its
-/// storage, its owner's and clients' boot nonces, and the link actors its
+/// storage, its owner's and clients' boot nonces, each nonzero, and the
+/// link actors its
 /// two links draw at over the run's chooser. A relaunch's successor's links
 /// draw only once that relaunch launches them as their actors' next
 /// incarnations; a scene that starts beside the first launches its links
@@ -285,14 +291,26 @@ pub(super) struct Successor {
 /// ([`restart::incarnate`](super::restart::incarnate)): an owner under
 /// `config`, or under [`OWNER`] where the fixture launches it by itself,
 /// client 0 under [`client_config`] with [`SOURCES`] source slots, and
-/// client 1 with none. A successor's arenas reach `body` scoped
+/// client 1 with none. The read-response buffers are counted for a volume
+/// that reads no command ahead ([`read_buffers`]): a successor whose
+/// storage reads ahead fits only while its owner's need,
+/// `BUFFERS_PER_READ + read_ahead` buffers a request slot, stays within
+/// that count, and its owner refuses to start over fewer. A successor's
+/// arenas reach `body` scoped
 /// ([`Scoped`]), as the first scene's do, so each device `body` attaches
 /// over one, a relaunch's successor and a peer owner among them, registers
 /// its control with the call. As it ends, on return and on unwind, the call
 /// drops the pending commands of every such device and of the first
 /// scene's, running none, ahead of the arenas they name. `body` can keep a
 /// control of any of them past the call, and that control then holds no
-/// pending command.
+/// pending command. A device `body` attaches over a scoped arena attaches
+/// under the condition [`Scoped`] states for the thread's device unit.
+///
+/// # Panics
+///
+/// As [`scene_drawn`] for `drawn`. A successor's nonces are read as its
+/// incarnation starts ([`restart::incarnate`](super::restart::incarnate)),
+/// which panics on a zero one.
 pub(super) fn scene_relaunching(
     storage: Storage<TestPlatform>,
     (config, second_sources): (OwnerConfig, u32),
@@ -333,7 +351,7 @@ fn scene_incarnations(
     body: impl for<'s, 'm> FnOnce(Scene<'s, 'm>, Vec<super::restart::Fresh<'s, 'm>>),
 ) {
     let later = successors.len();
-    // A successor's owner starts under the first scene's configuration, or under `OWNER` where the restart fixture launches it by itself. Its arena holds the read-response buffers the first scene's configuration needs, whose floor of sixteen serves `OWNER` too, and the four receive-write buffers of `arena` or the count its attach requires where that is more.
+    // A successor's owner starts under the first scene's configuration, or under `OWNER` where the restart fixture launches it by itself. Its arena holds the read-response buffers the first scene's configuration needs over a volume that reads no command ahead, whose floor of sixteen serves `OWNER` too, and the four receive-write buffers of `arena` or the count its attach requires where that is more.
     let later_buffers: Vec<_> = successors
         .iter()
         .map(|successor| {
@@ -424,7 +442,9 @@ fn scene_incarnations(
 /// on unwind, the call drops the pending commands of every scene's device,
 /// and of every device `body` attaches over a scene's arena, running none,
 /// ahead of the arenas they name; a control `body` keeps past the call then
-/// holds no pending command.
+/// holds no pending command. A device `body` attaches over a scene's arena
+/// attaches under the condition [`Scoped`] states for the thread's device
+/// unit.
 ///
 /// # Panics
 ///
@@ -479,7 +499,7 @@ mod scope {
     use std::marker::PhantomData;
 
     use crate::failover::records::{Layout, ShardRecord};
-    use crate::storage::device::sim::Media;
+    use crate::storage::device::sim::{Media, QuiesceMode};
     use crate::storage::owner_fixture::{
         BUFFER, DEPTH, Device, SimControl, TICK, TestPlatform, device_with,
     };
@@ -488,7 +508,7 @@ mod scope {
     use crate::storage::warm_sim::{LoadClock, warm_device};
     use crate::storage::{
         Buffer, BufferArena, BufferPoolReport, EngineBudget, PoolExhausted, PoolKind,
-        ServingAuthority, Session, Storage, ValidatedBufferConfig, Volume,
+        ServingAuthority, Session, Storage, Volume,
     };
 
     use super::super::{SourceSlot, SourcesError};
@@ -504,6 +524,14 @@ mod scope {
     /// command to run. The controls hold each registered control, and with
     /// it the device's core and its handle on the media, until the builder
     /// ends.
+    ///
+    /// The drop retires a registered device whole: the device is gone at
+    /// the builder's end wherever its driver is bound then, also where a
+    /// body released the driver and bound it to a table over an arena of
+    /// its own. Behind the dropped commands the drop sets the device's
+    /// quiesce mode to [`QuiesceMode::Reset`], which runs no command and
+    /// logs no event by itself: a table that still holds the driver gets
+    /// its stop proof from its next quiesce, and its buffers back with it.
     ///
     /// `'a` is the lifetime of the arenas the builder scopes. The type is
     /// invariant in `'a` and has a destructor, so each arena it scopes
@@ -530,17 +558,27 @@ mod scope {
         fn drop(&mut self) {
             for control in self.devices.get_mut().iter() {
                 control.drop_pending();
+                control.set_quiesce(QuiesceMode::Reset);
             }
         }
     }
 
     /// A buffer arena of a builder's scope as a body holds it: with the
     /// builder's [`Controls`], and with no reference to the arena itself. A
-    /// body takes buffers and reads the pools through it, and it makes a
-    /// device over the arena only through the `device` methods, each of
-    /// which registers the device's control. So the builder drops the
-    /// pending commands of every device over the arena before it unmaps
+    /// body takes buffers and reads the pools' counts through it, and it
+    /// makes a device over the arena only through the `device` methods,
+    /// each of which registers the device's control. So the builder drops
+    /// the pending commands of every device over the arena before it unmaps
     /// the arena.
+    ///
+    /// The arena's maintenance buffer was sized as its builder made the
+    /// arena, from the thread's device unit then, rounded up to a power of
+    /// two. Each `device` method attaches under the thread's unit as it
+    /// stands at that call, and the attach is refused where a block of that
+    /// unit is longer than the maintenance buffer. So a body that attaches
+    /// a device late, a second device over a scene's arena, a relaunch's
+    /// successor or a peer owner, does so under a unit whose block fits the
+    /// buffer sized at the builder's entry.
     #[derive(Clone, Copy)]
     pub(crate) struct Scoped<'m> {
         arena: &'m BufferArena<TestPlatform>,
@@ -577,8 +615,9 @@ mod scope {
         }
 
         /// A device over the arena whose volume attaches to a fresh
-        /// simulated disk and is never formatted, so it finds both root
-        /// slots invalid; its control registered.
+        /// simulated disk and is never formatted: the call drives no
+        /// bootstrap, and the volume's bootstrap, once driven, finds both
+        /// root slots invalid. Its control is registered.
         pub(crate) fn device_unformatted<'s>(
             self,
             storage: &'s Storage<TestPlatform>,
@@ -614,12 +653,16 @@ mod scope {
             self.arena.report(kind)
         }
 
-        pub(crate) fn config(self) -> &'m ValidatedBufferConfig {
-            self.arena.config()
+        /// The buffers of the arena's `kind` pool that are neither free nor
+        /// retired.
+        pub(crate) fn held(self, kind: PoolKind) -> u32 {
+            self.arena.pools().pool(kind).held()
         }
 
-        pub(crate) fn pools(self) -> &'m crate::storage::device::Pools {
-            self.arena.pools()
+        /// Each buffer's device-reference count for `kind`, in index order,
+        /// copied into `out`.
+        pub(crate) fn device_counts_into(self, kind: PoolKind, out: &mut Vec<u16>) {
+            self.arena.pools().device_counts_into(kind, out);
         }
 
         /// `count` of the arena's read-response buffers as source slots, as
@@ -647,7 +690,7 @@ fn attach_floor(storage: &Storage<TestPlatform>) -> u32 {
     u32::try_from(records + 1).expect("a fixture storage's fill records fit a buffer count")
 }
 
-/// The read-response buffers an owner under `config` needs over a volume that reads no command ahead: `BUFFERS_PER_READ` a request slot, and at least sixteen.
+/// The read-response buffers an owner under `config` needs over a volume that reads no command ahead: `BUFFERS_PER_READ` a request slot, and at least sixteen. An owner over a volume that reads `read_ahead` commands ahead needs `BUFFERS_PER_READ + read_ahead` a request slot and refuses to start over fewer, so this count serves such a volume only while that need stays within it.
 fn read_buffers(config: &OwnerConfig) -> u32 {
     (super::BUFFERS_PER_READ * config.request_slots).max(16)
 }
@@ -679,7 +722,7 @@ impl Arenas {
         let staged = u32::try_from(2 * storage.fill_capacity())
             .expect("a fixture storage's fill capacity fits a buffer count");
         Self {
-            // The read-response buffers the owner needs. The receive-write buffers that stage the fills; at least the count attach requires, one more than the fill records, which is the greater where the fill records reach twice the fills admitted at once; and at least the four of `arena`.
+            // The read-response buffers the owner needs over a volume that reads no command ahead. The receive-write buffers that stage the fills; at least the count attach requires, one more than the fill records, which is the greater where the fill records reach twice the fills admitted at once; and at least the four of `arena`.
             buffers: crate::storage::volume_fixture::arena_with(
                 read_buffers(config),
                 staged.max(attach_floor(storage)).max(4),
@@ -12613,8 +12656,7 @@ fn a_scene_attaches_over_fill_records_at_the_lease_limit() {
         let receive = scene
             .buffers
             .unwrap()
-            .config()
-            .pool(crate::storage::PoolKind::ReceiveWrite)
+            .report(crate::storage::PoolKind::ReceiveWrite)
             .count;
         assert_eq!(receive as usize, records + 1);
         assert_eq!(scene.fetch(1), payload(1000, 1));
@@ -12634,9 +12676,11 @@ fn a_scene_builds_for_a_client_0_with_no_source_slot() {
     });
 }
 
-/// A tick skips held commands. Keeping the writes runnable lets
-/// [`dropped_unrun`] detect whether the builder ticks the device at scene
-/// end.
+/// Leaves `scene` with both writes of an upload accepted by its device,
+/// unexecuted and free to run, and returns the device's control with the
+/// count of events the device has logged by then. A tick skips held
+/// commands, so the writes stay unheld: [`dropped_unrun`] then detects a
+/// builder that ticks the device at the scene's end.
 pub(super) fn pending_at_the_scenes_end(scene: &mut Scene<'_, '_>) -> (SimControl, u64) {
     let object = payload(2 * FRAGMENT_LEN as usize, 47);
     let (at, serial) = ready_upload(scene, &object);
@@ -12793,12 +12837,48 @@ fn a_successor_starts_under_the_first_scenes_request_slots() {
             crate::storage::Readiness::Live,
             "the successor's owner serves"
         );
-        let reads = buffers
-            .config()
-            .pool(crate::storage::PoolKind::ReadResponse)
-            .count;
+        let reads = buffers.report(crate::storage::PoolKind::ReadResponse).count;
         assert_eq!(reads, super::BUFFERS_PER_READ * config.request_slots);
     });
+}
+
+/// A successor's read-response buffers are counted for a volume that reads
+/// no command ahead, as the doc of [`scene_relaunching`] states. Under
+/// [`OWNER`]'s four request slots the floor of sixteen still serves a
+/// successor whose storage reads two commands ahead, which needs sixteen,
+/// and a successor whose storage reads three ahead needs twenty, which its
+/// owner refuses to start over.
+#[test]
+fn a_successor_reading_ahead_starts_only_within_its_read_response_buffers() {
+    use crate::storage::owner_fixture::storage_reading_ahead_by;
+
+    let starts = |ahead: u8| {
+        std::panic::catch_unwind(|| {
+            let storages = (storage(8), storage_reading_ahead_by(8, ahead));
+            successor_beside(storages, OWNER, (client_config(0), SOURCES), |fresh| {
+                let buffers = fresh.buffers;
+                let reads = buffers.report(crate::storage::PoolKind::ReadResponse);
+                assert_eq!(
+                    reads.count, 16,
+                    "the floor of sixteen read-response buffers"
+                );
+                let device = buffers.device(fresh.storage);
+                let ((owner, _), ..) = super::restart::incarnate(device, fresh, (OWNER, SOURCES));
+                assert_eq!(owner.readiness(), crate::storage::Readiness::Live);
+            });
+        })
+    };
+    assert_eq!(OWNER.request_slots * (super::BUFFERS_PER_READ + 2), 16);
+    assert!(
+        starts(2).is_ok(),
+        "a need of sixteen read-response buffers fits the floor"
+    );
+    let refused = starts(3).expect_err("a need of twenty read-response buffers passes the floor");
+    assert_eq!(
+        refused.downcast_ref::<&str>(),
+        Some(&"an incarnation's owner starts"),
+        "the successor's owner refused to start"
+    );
 }
 
 /// A successor's client 0 runs under its own configuration and holds its
@@ -12855,10 +12935,7 @@ fn a_successor_attaches_over_fill_records_at_the_lease_limit() {
                 crate::storage::Readiness::Live,
                 "the successor's owner serves"
             );
-            let receive = buffers
-                .config()
-                .pool(crate::storage::PoolKind::ReceiveWrite)
-                .count;
+            let receive = buffers.report(crate::storage::PoolKind::ReceiveWrite).count;
             assert_eq!(receive as usize, records + 1);
         },
     );
@@ -12952,4 +13029,151 @@ fn a_second_devices_control_kept_past_its_scene_holds_no_pending_command() {
         kept = Some((second.control.clone(), second.control.logged()));
     });
     dropped_unrun(&kept.unwrap());
+}
+
+/// The controls of two devices over one arena of a scene, kept past the
+/// scene's builder, hold no pending command: the builder's controls keep
+/// the registration of the scene's own device beside that of a device the
+/// body makes over the same arena later. The body drops its scene, idle,
+/// before it makes the second device, so one volume at a time draws on the
+/// arena's pools, and leaves the second device a write pending and free to
+/// run.
+#[test]
+fn both_controls_over_one_arena_kept_past_its_scene_hold_no_pending_command() {
+    use crate::storage::device::sim::Stage;
+    use crate::storage::owner_fixture::{reserve, writes_logged_from};
+    use crate::storage::volume_fixture::receive_all;
+
+    let other = storage(8);
+    let mut kept = None;
+    scene(&PRINCIPALS, |scene| {
+        let buffers = scene.buffers.expect("the scene holds its owner's arena");
+        let first = scene.control.clone();
+        assert_eq!(first.outstanding(), 0, "the scene's own device is idle");
+        drop(scene);
+        assert!(!first.gone(), "the scene's device outlives its scene");
+        let first = (first.clone(), first.logged());
+        let mut second = buffers.device(&other);
+        let from = second.control.logged();
+        let object = payload(1000, 7);
+        let mut fill = reserve(&other, &key(7), 0, object.len()).expect("a fill");
+        receive_all(
+            &mut fill,
+            &mut second.volume,
+            &second.control,
+            &object,
+            4096,
+        );
+        let writes = writes_logged_from(&second.control, from);
+        let ready = second.control.ready(Stage::Execute);
+        assert!(
+            !writes.is_empty() && writes.iter().all(|write| ready.contains(write)),
+            "the fill's writes are pending at the second device and free to run"
+        );
+        kept = Some([first, (second.control.clone(), second.control.logged())]);
+    });
+    kept.unwrap().iter().for_each(dropped_unrun);
+}
+
+/// The control of an unformatted scene's device, kept past the scene's
+/// builder, is gone and holds no command: the device of an unformatted
+/// volume registers with its builder's controls as a formatted one's does.
+#[test]
+fn an_unformatted_scenes_control_kept_past_its_builder_is_gone() {
+    let mut kept = None;
+    scene_unformatted(|scene| {
+        assert!(!scene.control.gone(), "the device lives inside its scene");
+        kept = Some((scene.control.clone(), scene.control.logged()));
+    });
+    dropped_unrun(&kept.unwrap());
+}
+
+/// A control kept past its builder holds no posted completion either. At
+/// the scene's end one write of an upload stands pending and free to run,
+/// and the completion of the other stands posted, which the owner has not
+/// picked: the body polls nothing behind the post. The builder drops the
+/// posted completion with the pending command and runs none.
+#[test]
+fn a_control_kept_with_a_posted_completion_holds_no_command() {
+    use crate::storage::device::sim::Stage;
+
+    let mut kept = None;
+    scene(&PRINCIPALS, |mut scene| {
+        let (control, _) = pending_at_the_scenes_end(&mut scene);
+        let writes = control.ready(Stage::Execute);
+        control.post(writes[0]);
+        assert!(
+            control.outstanding() > control.pending(),
+            "a posted completion stands unpicked"
+        );
+        assert!(
+            control.ready(Stage::Execute).contains(&writes[1]),
+            "a write stands pending and free to run"
+        );
+        kept = Some((control.clone(), control.logged()));
+    });
+    dropped_unrun(&kept.unwrap());
+}
+
+/// A table that a body bound to a released driver, kept past the builder,
+/// proves the device's stop. The body makes a second device over the
+/// scene's arena, releases its idle driver, binds the driver to a command
+/// table over an arena of its own that outlives the builder, and submits two
+/// writes there, of which it posts one: its completion stands at the
+/// device, unpicked, beside the other write, pending. The builder's end
+/// drops both with the device's other commands and sets the device's
+/// quiesce mode to `Reset`: the table's quiesce then ends `Quiesced` with
+/// both writes' buffers back, and the arena releases whole. Under the mode
+/// `AllReturned`, which the device starts with, the quiesce would report
+/// `Draining` on every call.
+#[test]
+fn a_table_bound_to_a_released_driver_proves_the_stop_past_its_builder() {
+    use crate::storage::owner_fixture::BUFFER;
+    use crate::storage::{
+        CommandTable, DeviceRange, PoolKind, QuiesceProgress, Quiesced, Released,
+    };
+
+    let other = storage(8);
+    let outer = arena(4);
+    {
+        let mut kept = None;
+        scene(&PRINCIPALS, |scene| {
+            let buffers = scene.buffers.expect("the scene holds its owner's arena");
+            let second = buffers.device(&other);
+            let Ok((proof, driver)) = second.volume.release_driver() else {
+                panic!("an idle volume releases its driver");
+            };
+            assert_eq!(proof, Quiesced::AllReturned);
+            let mut table = CommandTable::new(driver, &outer, 2, &mut EngineBudget::new(1 << 20))
+                .map_err(|(error, _)| error)
+                .expect("a table over the body's own arena");
+            let mut write = |block: u64| {
+                let buffer = outer.acquire(PoolKind::ReceiveWrite).expect("a buffer");
+                let range = DeviceRange::new(block * u64::from(BUFFER), BUFFER);
+                let submitted = table.submit_write(buffer, range.expect("a range of one buffer"));
+                let Ok(token) = submitted else {
+                    panic!("the table accepts a write");
+                };
+                token
+            };
+            let (posted, _pending) = (write(0), write(1));
+            second.control.post(posted);
+            assert_eq!(
+                (second.control.pending(), second.control.outstanding()),
+                (1, 2),
+                "one write stands pending and the other's completion posted, unpicked"
+            );
+            kept = Some(table);
+        });
+        let mut table = kept.expect("the body kept its table");
+        let mut out = Vec::with_capacity(4);
+        let progress = table.quiesce(&mut out);
+        assert_eq!(
+            progress,
+            QuiesceProgress::Quiesced(Quiesced::DeviceStopped),
+            "the table proves the device's stop"
+        );
+        assert_eq!(out.len(), 2, "both writes' buffers came back with the stop");
+    }
+    assert_eq!(outer.release().map_err(|_| ()), Ok(Released::Complete));
 }

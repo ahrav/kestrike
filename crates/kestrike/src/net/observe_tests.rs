@@ -337,11 +337,11 @@ fn warm_lenses_are_passive_and_allocate_nothing() {
         let mut after = Vec::new();
         scene.storage.slot_facts_into(&mut after).unwrap();
         assert_eq!(after, facts, "no slot changed");
-        let pools = scene.sourcing.pools();
+        let sourcing = scene.sourcing;
         let mut counts = Vec::new();
-        pools.device_counts_into(PoolKind::PacketHeader, &mut counts);
+        sourcing.device_counts_into(PoolKind::PacketHeader, &mut counts);
         let before = crate::instrument::allocations();
-        pools.device_counts_into(PoolKind::PacketHeader, &mut counts);
+        sourcing.device_counts_into(PoolKind::PacketHeader, &mut counts);
         assert_eq!(crate::instrument::allocations(), before);
     });
 }
