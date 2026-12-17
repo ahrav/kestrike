@@ -10,7 +10,7 @@ use super::super::super::owner_tests::pool;
 use super::{
     ACK, DATA, End, FILL, HIT, LOST_US, PART_ROWS, PATIENCE_US, PINGER_AT, PLACE, PLAN, Pinger,
     Plan, READY, REPLY, Request, SCAN, SLOTS, STRIPE, Settled, Stamp, Stamped, Tape, admitted,
-    concluded, created, datagrams, hexadecimal, identity, loaded, observe, part, part_rows,
+    concluded, created, datagrams, hexadecimal, identity, loaded, named, observe, part, part_rows,
     pinger_word, placed, placed_below, reserved, room, run, stamp, stamped, totals, unrecovered,
     vacant, verdict,
 };
@@ -2335,6 +2335,64 @@ fn a_samples_directory_that_is_not_opened_leaves_the_file_under_its_second_name(
     let unnamed = "the samples file does not take its final name: ";
     assert!(refused.starts_with(unnamed), "{refused}");
     cleared(&[&second], &[&closed, &dir]).unwrap();
+}
+
+/// A step that fails behind the link takes the final name back, and the refusal says whether it did. The
+/// second name's removal is refused here, behind a link that was made: the final name is removed again, the
+/// file stands whole under its second name, and the sentence says that the name is removed and its directory
+/// synced. Where the final name's removal is refused as well, the name stands and the sentence says that it
+/// may. The removals are the case's own, which refuse an entry by its path; the link, the directory's handle
+/// and its syncs are the file system's.
+#[test]
+fn a_step_that_fails_behind_the_link_takes_the_final_name_back_and_says_whether_it_did() {
+    use std::io::Write;
+    use std::path::Path;
+    let dir = scratch("raw-wire-settled");
+    let samples = dir.join("wire.samples");
+    let second = placed_below(&samples, |_| Ok(())).unwrap();
+    let mut file = created(&second).unwrap();
+    file.write_all(b"a run's lines\n").unwrap();
+    drop(file);
+    let held = |name: &str| Err(std::io::Error::other(format!("the {name} name is held")));
+    // The second name's removal is refused, and the final name is removed as the pinger removes it.
+    let second_held = |entry: &Path| match entry == second {
+        true => held("second"),
+        false => std::fs::remove_file(entry),
+    };
+    let refused = named(&second, &samples, second_held).unwrap_err();
+    assert_eq!(
+        refused,
+        "the samples file's final name is not settled: the second name is held; the name is removed again \
+         and its directory synced"
+    );
+    let named_again = samples.symlink_metadata();
+    assert!(
+        named_again.is_err_and(|error| error.kind() == std::io::ErrorKind::NotFound),
+        "the final name is taken back"
+    );
+    assert_eq!(
+        std::fs::read(&second).unwrap(),
+        b"a run's lines\n",
+        "the file keeps its second name"
+    );
+    // Both removals are refused: the link stands.
+    let both_held = |entry: &Path| match entry == second {
+        true => held("second"),
+        false => held("final"),
+    };
+    let refused = named(&second, &samples, both_held).unwrap_err();
+    assert_eq!(
+        refused,
+        "the samples file's final name is not settled: the second name is held; the name may still stand, \
+         since its removal is not settled either: the final name is held"
+    );
+    assert_eq!(
+        std::fs::read(&samples).unwrap(),
+        b"a run's lines\n",
+        "the final name stands"
+    );
+    assert_eq!(std::fs::read(&second).unwrap(), b"a run's lines\n");
+    cleared(&[&samples, &second], &[&dir]).unwrap();
 }
 
 /// The samples file's flush hands the buffered lines to the file and then syncs the file, and reports a sync that

@@ -1533,23 +1533,40 @@ fn created(path: &Path) -> std::io::Result<std::fs::File> {
 /// Gives the samples file at `second` its final name `samples`, an entry of the same directory, with no
 /// replacement. The directory is opened first and its handle kept, so two steps that can fail follow the
 /// link: the second name's removal and a sync of the directory, behind which the final name is kept. The link
-/// is a hard link, which fails where an entry stands at `samples`. The final name stands from the link on,
-/// while those two steps can still fail: a case that is stopped behind the link leaves the file at `samples`.
+/// is a hard link, which fails where an entry stands at `samples`. `removed` removes an entry, as
+/// [`std::fs::remove_file`] does. The final name stands from the link on, while those two steps can still
+/// fail: where one does, the final name is removed again and the directory synced once more, and the refusal
+/// says whether both were done. A case that is stopped behind the link leaves the file at `samples`.
 ///
 /// # Errors
 ///
-/// A directory that is not opened and a link that is not made, each with no entry made at `samples`, and a
-/// removal or a sync that fails behind the link. The final name is then removed again, so the run that did
-/// not pass leaves no entry there unless that removal fails as well.
-fn named(second: &Path, samples: &Path) -> Result<(), String> {
+/// A directory that is not opened and a link that is not made, each with no entry made at `samples`. A
+/// removal or a sync that fails behind the link, with what became of the final name: removed again with the
+/// directory synced, or possibly still there, with the error of the step that did not take it back.
+fn named(
+    second: &Path,
+    samples: &Path,
+    removed: impl Fn(&Path) -> std::io::Result<()>,
+) -> Result<(), String> {
     let unnamed =
         |error: std::io::Error| format!("the samples file does not take its final name: {error}");
     let directory = std::fs::File::open(samples.parent().unwrap_or(samples)).map_err(unnamed)?;
     std::fs::hard_link(second, samples).map_err(unnamed)?;
-    let settled = std::fs::remove_file(second).and_then(|()| directory.sync_all());
-    settled.map_err(|error| {
-        let _ = std::fs::remove_file(samples);
-        format!("the samples file's final name is not settled: {error}")
+    let settled = removed(second).and_then(|()| directory.sync_all());
+    let Err(error) = settled else {
+        return Ok(());
+    };
+    // The link stands and a step behind it failed: the name is taken back, and the refusal says whether it was.
+    let undone = removed(samples).and_then(|()| directory.sync_all());
+    Err(match undone {
+        Ok(()) => format!(
+            "the samples file's final name is not settled: {error}; the name is removed again and its \
+             directory synced"
+        ),
+        Err(kept) => format!(
+            "the samples file's final name is not settled: {error}; the name may still stand, since its \
+             removal is not settled either: {kept}"
+        ),
     })
 }
 
@@ -1562,7 +1579,7 @@ fn named(second: &Path, samples: &Path) -> Result<(), String> {
 /// The verdict's refusal, and what [`named`] refuses.
 fn concluded(passed: Result<(), String>, second: &Path, samples: &Path) -> Result<(), String> {
     passed?;
-    named(second, samples)
+    named(second, samples, |entry| std::fs::remove_file(entry))
 }
 
 /// The samples file behind a buffer. A flush hands the buffered bytes to the file and returns once the file's
