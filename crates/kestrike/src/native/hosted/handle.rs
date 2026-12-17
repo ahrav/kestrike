@@ -3,7 +3,7 @@
 //! Invariants owned by this module:
 //!
 //! - NO NATIVE MEMORY: a [`Handle`] shares the table and its heap buffers with the runtime and every other handle, and the table lives until the last of them is gone. Completions, the clock and the counters stay readable through it behind a stop.
-//! - A CALL WAITS FOR THE LOCK ALONE, whose sections are bounded; [`Handle::wait`] alone blocks, and no longer than its request's deadline.
+//! - A CALL WAITS FOR THE TABLE'S LOCK ALONE, whose sections are bounded, and [`Handle::counters`] beside it for the lock of the engine's last report, which is held for one copy; [`Handle::wait`] alone blocks, and no longer than its request's deadline.
 //! - A BUFFER MOVES: a [`Lent`] and a [`Completion`] each hold one entry's buffer and return it once, in their drop, a put by handing it on. No call copies an object byte under the lock: the caller writes a `Lent` and reads a `Completion` outside it.
 //! - A WRITTEN PREFIX ALONE IS PUBLISHED: a [`Lent`] is written through [`Lent::write`] alone, which counts the bytes of this loan from zero, and it hands out no slice and no pointer. A put whose declared lengths pass that count is refused ahead of its queueing, so no byte an earlier loan left in the buffer leaves with a later put.
 //! - A REFUSAL CHANGES NOTHING but the count of `Busy` refusals: it starts no request and issues no ticket, and a refused put returns its entry. Its cause is numbered as the contract numbers it: 1 `Busy`, 2 `Invalid`, 3 `Stopped`.
@@ -13,13 +13,13 @@
 use std::sync::{Arc, Mutex, PoisonError};
 
 use super::lock::{Monotonic, Shared};
-use crate::net::driver::{self, Outcome, Request, table};
+use crate::net::driver::{self, Request, table};
 use crate::net::{AdmissionRefusals, FetchReport};
 use crate::storage::CacheVersion;
 
 pub use super::lock::{Refused, Submitted};
-pub use crate::net::driver::Refusal;
 pub use crate::net::driver::table::Ticket;
+pub use crate::net::driver::{Outcome, Refusal};
 
 /// What a runtime and its handles share: the completion table under its lock, and the engine's counters as the last finished turn of the polling thread left them, under a lock of their own that no section of the table's takes.
 pub(crate) struct Shell {
