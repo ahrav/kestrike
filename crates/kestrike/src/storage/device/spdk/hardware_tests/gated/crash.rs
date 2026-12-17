@@ -675,10 +675,16 @@ impl Interrupted {
     /// # Errors
     ///
     /// `read` returns the refusal of a record it reads, and an error for an owner's record of another session
-    /// than the start's open names. It returns an error for a hold's record, one with no ask's number, of a
-    /// start that holds no armed record: only an owner that was armed with a held instant holds, and its
-    /// command lodges the armed record ahead of its tenure, so such a record is no record of that start's hold.
-    /// An answer to an ask stands with no armed record, since a fill with no instant asks.
+    /// than the start's open names. It returns an error for a hold's record, one with no ask's number, that the
+    /// watch of that start writes at no hold: of a start that holds no armed record, of a start whose armed
+    /// record names another word than the hold's, `streaming` among them, and of a start that stands behind an
+    /// earlier start, as [`instants::earlier`] finds one. Only an owner that was armed with a held instant holds,
+    /// at that instant's word, its command lodges the armed record ahead of its tenure, and a tenure behind an
+    /// earlier start arms no hold. It returns an error for a record, an answer's and a hold's alike, that names
+    /// a range where its start holds no armed record with a held instant: the watch takes the ranges of a fill
+    /// in flight only while a held instant is armed.
+    /// An answer to an ask stands with no armed record, since a fill with no instant asks, and names a range
+    /// only beside the armed record of a held instant.
     ///
     /// `read` adds the ordinal and accepted-open context to errors from `started`.
     fn read(dir: &Path, base: &Base, last: u64) -> Result<Option<Self>, String> {
@@ -706,10 +712,35 @@ impl Interrupted {
             ));
         }
         let armed = Armed::read(dir, base, ordinal)?;
-        if armed.is_none() && record.as_ref().is_some_and(|record| record.ask.is_none()) {
+        let name = record_name("instant", ordinal);
+        if let Some(hold) = record.as_ref().filter(|record| record.ask.is_none()) {
+            let Some(armed) = &armed else {
+                return Err(format!(
+                    "{name} states a hold, and start {ordinal} holds no armed record"
+                ));
+            };
+            if armed.instant.word() != hold.instant {
+                return Err(format!(
+                    "{name} states a hold at {}, and start {ordinal} was armed with {}",
+                    hold.instant,
+                    armed.instant.word()
+                ));
+            }
+            if let Some((before, _)) = instants::earlier(dir, base, ordinal)? {
+                return Err(format!(
+                    "{name} states a hold, and start {ordinal} stands behind start {before}, where a tenure \
+                     arms no hold"
+                ));
+            }
+        }
+        let held = armed.as_ref().is_some_and(|armed| armed.instant.held());
+        if !held
+            && record
+                .as_ref()
+                .is_some_and(|record| !record.ranges.is_empty())
+        {
             return Err(format!(
-                "{} states a hold, and start {ordinal} holds no armed record",
-                record_name("instant", ordinal)
+                "{name} names a range, and start {ordinal} holds no armed record of a held instant"
             ));
         }
         Ok(Some(Self {

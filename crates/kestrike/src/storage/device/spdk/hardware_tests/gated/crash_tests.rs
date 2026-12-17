@@ -1750,6 +1750,214 @@ fn a_hold_s_record_of_a_start_with_no_armed_record_refuses_the_reuse_and_the_che
     );
 }
 
+/// `behind_two_kills` runs the first tenure of `cycle` to the end of a fill with no instant and kills it, kills
+/// the second tenure with no command sent, and runs `commands` in the third, which stands behind two
+/// interruptions. It returns what `commands` returned.
+fn behind_two_kills<T: Send>(cycle: &Cycle, commands: impl FnOnce() -> T + Send) -> T {
+    let given = Given::default();
+    let exercise = &cycle.exercise;
+    let arena = shape().arena(TestPlatform::heap(4096));
+    let (mut rig, _) = rig(&arena);
+    let mut doubled = Doubled::new();
+    let (_, filled, _) = tenure(cycle, (&mut rig, &mut doubled), (1, &given), |kill| {
+        let filled = fill(exercise, &given);
+        kill.store(true, Ordering::Release);
+        filled
+    });
+    assert_eq!(filled, (0, String::new()), "the fill of start 1");
+    let second = shape().arena(TestPlatform::heap(4096));
+    let mut rig = rebooted(&rig, &second);
+    let (second, (), _) = tenure(cycle, (&mut rig, &mut doubled), (2, &given), |kill| {
+        kill.store(true, Ordering::Release);
+    });
+    assert_eq!(second.open, Opened::Warm, "{second:?}");
+    let third = shape().arena(TestPlatform::heap(4096));
+    let mut rig = rebooted(&rig, &third);
+    let (third, done, _) = tenure(cycle, (&mut rig, &mut doubled), (3, &given), |_| commands());
+    assert_eq!(third.open, Opened::Warm, "{third:?}");
+    done
+}
+
+/// The record `answer` as a payload hold writes it: no ask's number, no act in flight, no range, no reuse and
+/// one payload write outstanding.
+fn payload_hold(mut answer: Record) -> Record {
+    answer.instant = Instant::PayloadWrite.word().to_owned();
+    (answer.ask, answer.in_flight, answer.reuse) = (None, None, None);
+    answer.ranges.clear();
+    answer.outstanding.payload_writes = 1;
+    answer
+}
+
+/// `arm` publishes the armed record of start `ordinal` as a start that was given `instant` writes it, over one
+/// that stands.
+fn arm(dir: &Path, base: &Base, ordinal: u64, instant: Instant) {
+    let given = Given {
+        instant: Some(instant),
+        ..Given::default()
+    };
+    let armed = Armed::of((base, ordinal), &given).expect("the armed record of an instant");
+    let name = record_name("armed", ordinal);
+    state::publish(dir, &name, line(&armed).as_bytes()).unwrap();
+}
+
+#[test]
+fn a_hold_of_an_older_interruption_beside_the_armed_record_of_another_word_refuses_the_check() {
+    let cycle = Cycle::new();
+    let (exercise, base, dir) = (&cycle.exercise, cycle.base(), cycle.dir());
+    let (other, same) = behind_two_kills(&cycle, || {
+        // Start 1 is the older interruption. Its record reads as a payload hold writes it, with the count of
+        // acknowledged acts that its answer to the fill's ask stated, which numbers its session's rows.
+        let answer = Record::read(dir, base, 1).unwrap();
+        let hold = payload_hold(answer.expect("the answer to the fill's ask"));
+        state::publish(dir, &record_name("instant", 1), line(&hold).as_bytes()).unwrap();
+        let judged = || {
+            let checked = check(exercise);
+            let text = state::read(dir, &record_name("check", 3)).unwrap();
+            let report = serde_json::from_str::<Value>(text.expect("the check report").trim_end());
+            (checked, report.unwrap())
+        };
+        arm(dir, base, 1, Instant::SuffixWrite);
+        let other = judged();
+        arm(dir, base, 1, Instant::PayloadWrite);
+        (other, judged())
+    });
+    let ((exit, out), report) = other;
+    assert_eq!(
+        (exit, out.as_str(), result_of(&report)),
+        (1, "", &Value::Null),
+        "a payload hold beside the armed record of the suffix word, in the older interruption: {report}"
+    );
+    let why = report["no_result"].as_str().unwrap_or_default();
+    let refusal = "cell-instant.1 states a hold at payload-write-outstanding, and start 1 was armed with \
+                   suffix-write-outstanding";
+    assert!(why.contains(refusal), "{report}");
+    let ((exit, out), report) = same;
+    let result = tagged(&out, "RESULT").expect("a RESULT line");
+    assert_eq!(
+        (exit, result_of(&report), &report["interruptions"]),
+        (0, &result, &json!(2)),
+        "the same hold beside the armed record of its own word is read with both interruptions: {report}"
+    );
+}
+
+#[test]
+fn an_answer_that_names_a_range_refuses_the_reuse_and_the_check_unless_its_start_was_armed_with_a_held_instant()
+ {
+    let cycle = Cycle::new();
+    let (exercise, base, dir) = (&cycle.exercise, cycle.base(), cycle.dir());
+    let (unarmed, streaming, held) = behind_a_kill(&cycle, || {
+        // The answer that start 1 gave the fill's ask, with one range. The watch takes the ranges of a fill in
+        // flight only while a held instant is armed, and start 1 was given no instant.
+        let answer = Record::read(dir, base, 1).unwrap();
+        let mut ranged = answer.expect("the answer to the fill's ask");
+        ranged.ranges = vec![[4096, 8192]];
+        state::publish(dir, &record_name("instant", 1), line(&ranged).as_bytes()).unwrap();
+        let read = || {
+            let (last, opening) = last_open(exercise, WORKLOAD).unwrap();
+            let ranges = |start: &Interrupted| start.record.as_ref().map(|own| own.ranges.len());
+            let all = Interrupted::all(dir, base, (last, &opening));
+            all.map(|all| {
+                all.iter()
+                    .map(|start| (start.ordinal, ranges(start)))
+                    .collect::<Vec<_>>()
+            })
+        };
+        let reuse = || {
+            let made = Cell::new(false);
+            let connect = |exercise: &Exercise, acts: &Acts, opening: &Opening| {
+                made.set(true);
+                commands::remote(exercise, acts, opening)
+            };
+            let exit = reusing(exercise, own_euid(), connect, &mut clock_us);
+            let record = state::read(dir, &record_name("reuse", 2)).unwrap();
+            (exit, made.get(), record.is_some())
+        };
+        let report = || {
+            let text = state::read(dir, &record_name("check", 2)).unwrap();
+            serde_json::from_str::<Value>(text.expect("the check report").trim_end()).unwrap()
+        };
+        let unarmed = read();
+        arm(dir, base, 1, Instant::Streaming);
+        let streaming = (reuse(), check(exercise), report(), read());
+        arm(dir, base, 1, Instant::PayloadWrite);
+        (unarmed, streaming, read())
+    });
+    let refusal =
+        "cell-instant.1 names a range, and start 1 holds no armed record of a held instant";
+    let (reused, (exit, out), report, read) = streaming;
+    assert_eq!(
+        reused,
+        (2, false, false),
+        "an answer with one range of a start armed with streaming: the reuse connects to no owner and leaves \
+         no record"
+    );
+    assert_eq!(
+        (exit, out.as_str(), result_of(&report)),
+        (1, "", &Value::Null),
+        "the check behind that record prints no RESULT: {report}"
+    );
+    let why = report["no_result"].as_str().unwrap_or_default();
+    assert!(why.contains(refusal), "{report}");
+    for (arm, read) in [("streaming", read), ("no instant", unarmed)] {
+        let refused = read.expect_err("a range with no armed record of a held instant");
+        assert!(refused.contains(refusal), "{arm}: {refused}");
+    }
+    assert_eq!(
+        held,
+        Ok(vec![(1, Some(1))]),
+        "the same answer beside the armed record of a held instant is read with its range"
+    );
+}
+
+#[test]
+fn a_hold_in_the_record_of_a_start_that_stands_behind_an_earlier_start_refuses_the_reuse_and_the_check()
+ {
+    let cycle = Cycle::new();
+    let (exercise, base, dir) = (&cycle.exercise, cycle.base(), cycle.dir());
+    let (reused, (exit, out), report) = behind_two_kills(&cycle, || {
+        // Start 2 stands behind start 1, so its tenure armed no hold. Its records read as those of a start that
+        // was given the payload word and held there: the armed record of that word, and a payload hold under
+        // its own session that counts no acknowledged act, as its session has no row.
+        arm(dir, base, 2, Instant::PayloadWrite);
+        let answer = Record::read(dir, base, 1).unwrap();
+        let hold = payload_hold(answer.expect("the answer to the fill's ask"));
+        let mut hold = serde_json::to_value(&hold).unwrap();
+        (hold["ordinal"], hold["session"]) = (2.into(), second_session(dir).into());
+        (hold["acked"], hold["owed"]) = (0.into(), 0.into());
+        let hold: Record = serde_json::from_value(hold).unwrap();
+        let name = record_name("instant", 2);
+        state::publish(dir, &name, line(&hold).as_bytes()).unwrap();
+        let made = Cell::new(false);
+        let connect = |exercise: &Exercise, acts: &Acts, opening: &Opening| {
+            made.set(true);
+            commands::remote(exercise, acts, opening)
+        };
+        let exit = reusing(exercise, own_euid(), connect, &mut clock_us);
+        let record = state::read(dir, &record_name("reuse", 3)).unwrap();
+        let checked = check(exercise);
+        let text = state::read(dir, &record_name("check", 3)).unwrap();
+        let report = serde_json::from_str::<Value>(text.expect("the check report").trim_end());
+        (
+            (exit, made.get(), record.is_some()),
+            checked,
+            report.unwrap(),
+        )
+    });
+    assert_eq!(
+        reused,
+        (2, false, false),
+        "a hold of a start behind an earlier start: the reuse connects to no owner and leaves no record"
+    );
+    assert_eq!(
+        (exit, out.as_str(), result_of(&report)),
+        (1, "", &Value::Null),
+        "the check behind that record prints no RESULT: {report}"
+    );
+    let why = report["no_result"].as_str().unwrap_or_default();
+    let refusal = "cell-instant.2 states a hold, and start 2 stands behind start 1, where a tenure arms no hold";
+    assert!(why.contains(refusal), "{report}");
+}
+
 #[test]
 fn an_open_record_that_leaves_its_name_behind_the_listing_refuses_the_list_of_interruptions_and_the_check()
  {
