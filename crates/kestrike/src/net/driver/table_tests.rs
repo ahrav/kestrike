@@ -967,6 +967,79 @@ fn a_token_of_another_table_is_refused_ahead_of_any_change() {
     table.unlend(free);
 }
 
+/// A terminal taken from entry 1 of another table of two entries, which carries that entry's buffer where `carried`.
+fn a_done_of_another_table(carried: bool) -> Done {
+    let mut source = Table::new(2, LIMITS);
+    let _first = source.lend(30).unwrap();
+    let theirs = get(&mut source, 2, 31, 9).unwrap();
+    assert_eq!(theirs.entry, 1);
+    if carried {
+        let (started, terminal) = start(&mut source, 32, Outcome::Complete);
+        assert_eq!(source.publish(started, terminal, 33), Ok(true));
+    }
+    done(source.take(theirs, 40))
+}
+
+/// A token is held to the kind of hold its entry stands under. A `Lent` of another table is refused at an entry whose own taken terminal is out, by `unlend` and by `put`. A `Done` of another table, with a buffer or without, is refused at an entry that is lent, and one without a buffer at an entry whose own taken terminal carries it. A token whose entry lies past the table is refused. Each refusal leaves the table as it was: its own `Lent` and `Done` return, and each entry's next request takes the generation it would have taken.
+#[test]
+fn a_token_of_the_other_kind_is_refused_at_a_held_entry() {
+    let mut table = Table::new(2, LIMITS);
+    let ticket = get(&mut table, 1, 10, 100).unwrap();
+    let (started, terminal) = start(&mut table, 11, Outcome::Complete);
+    assert_eq!(table.publish(started, terminal, 12), Ok(true));
+    assert!(table.retired(started));
+    let own_done = done(table.take(ticket, 13));
+    let own_lent = table.lend(14).unwrap();
+    assert_eq!(ticket.entry, 0, "entry 0 stands taken and entry 1 lent");
+    let before = table.counters();
+
+    let mut source = Table::new(2, LIMITS);
+    let lent = source.lend(20).unwrap();
+    let said = refusal(|| table.unlend(lent));
+    assert!(said.contains("the table that lent it"), "{said}");
+    let mut source = Table::new(2, LIMITS);
+    let lent = source.lend(21).unwrap();
+    let said = refusal(|| {
+        let _ = table.put(lent, KEY, Request::Get, 1, 100, 22);
+    });
+    assert!(said.contains("the table that lent it"), "{said}");
+
+    for carried in [true, false] {
+        let theirs = a_done_of_another_table(carried);
+        let said = refusal(|| table.release(theirs));
+        assert!(
+            said.contains("the table it was taken from"),
+            "a terminal that carries its buffer ({carried}) at a lent entry: {said}"
+        );
+    }
+
+    let mut source = Table::new(1, LIMITS);
+    let theirs = get(&mut source, 3, 50, 5).unwrap();
+    let bare = done(source.take(theirs, 55));
+    let said = refusal(|| table.release(bare));
+    assert!(said.contains("the table it was taken from"), "{said}");
+
+    let mut source = Table::new(3, LIMITS);
+    let held = [source.lend(60).unwrap(), source.lend(61).unwrap()];
+    let past = source.lend(62).unwrap();
+    let said = refusal(|| table.unlend(past));
+    assert!(said.contains("the table that lent it"), "{said}");
+    held.into_iter().for_each(|lent| source.unlend(lent));
+
+    assert_eq!(table.counters(), before, "no refused token moved a count");
+    table.unlend(own_lent);
+    table.release(own_done);
+    assert_eq!(table.counters(), counters(0, 0, 0));
+    for marker in [4, 5] {
+        let next = get(&mut table, marker, 70, 100).unwrap();
+        let expected = if next.entry == ticket.entry { 2 } else { 1 };
+        assert_eq!(
+            next.generation, expected,
+            "the taken entry served one request and the lent one none"
+        );
+    }
+}
+
 /// A start the polling side's driver does not take returns through `unstarted`: the request waits in its entry again under its own ticket, first in the inbox and with its own buffer, and a take at its deadline ends it there, so its entry serves again with no report of the polling side. A key of no request gets its submit back whole.
 #[test]
 fn a_start_that_returns_unstarted_waits_in_its_entry_again() {

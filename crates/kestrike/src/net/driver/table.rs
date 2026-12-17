@@ -348,7 +348,7 @@ impl Table {
     ///
     /// # Panics
     ///
-    /// For a [`Lent`] that names no entry this table lent, as one of another table can; nothing changed.
+    /// For a [`Lent`] whose entry does not stand lent in this table, as one of another table can name. This table is unchanged; the refused `Lent` is dropped with the panic, so the table that issued it keeps its entry for its life.
     pub fn unlend(&mut self, lent: Lent) {
         let entry = self.lent(lent.entry);
         (entry.buffer, entry.held) = (Some(lent.buffer), false);
@@ -363,7 +363,7 @@ impl Table {
     ///
     /// # Panics
     ///
-    /// For a [`Lent`] that names no entry this table lent, as one of another table can; nothing changed.
+    /// For a [`Lent`] whose entry does not stand lent in this table, as one of another table can name. This table is unchanged; the refused `Lent` is dropped with the panic, so the table that issued it keeps its entry for its life.
     pub fn put(
         &mut self,
         lent: Lent,
@@ -463,11 +463,12 @@ impl Table {
     ///
     /// # Panics
     ///
-    /// For a [`Done`] that names no entry this table took a terminal from, as one of another table can; nothing changed.
+    /// For a [`Done`] whose entry does not stand taken in this table with a terminal that carried the buffer as this one does, as one of another table can name. This table is unchanged; the refused `Done` is dropped with the panic, so the table that issued it keeps its entry for its life.
     pub fn release(&mut self, done: Done) {
-        // ONE BUFFER: a taken terminal that carries the buffer left none in its entry.
+        // ONE BUFFER: a taken entry is held under the ticket of its request, and a taken terminal that carries the buffer left none in its entry.
         let entry = (self.entries.get_mut(done.entry as usize))
-            .filter(|entry| entry.held && entry.phase == Phase::Idle)
+            .filter(|entry| entry.held && entry.ticketed && entry.phase == Phase::Idle)
+            .filter(|entry| entry.carried == done.carried)
             .filter(|entry| !done.carried || entry.buffer.is_none())
             .expect("a Done returns to the table it was taken from");
         if done.carried {
@@ -687,11 +688,11 @@ impl Table {
         }
     }
 
-    /// The entry a [`Lent`] of this table names: held, with no request, nothing owed and its buffer out.
+    /// The entry a [`Lent`] of this table names: held under no ticket, with no request, nothing owed and its buffer out.
     fn lent(&mut self, at: u32) -> &mut Entry {
-        // ONE BUFFER: a lent entry's buffer is with its `Lent`, so an entry in any other state was lent by another table or by none.
+        // ONE BUFFER: a lent entry's buffer is with its `Lent` and no ticket names the entry, so an entry in any other state, one held by its taken terminal among them, was lent by another table or by none.
         (self.entries.get_mut(at as usize))
-            .filter(|entry| entry.held && entry.phase == Phase::Idle)
+            .filter(|entry| entry.held && !entry.ticketed && entry.phase == Phase::Idle)
             .filter(|entry| entry.owed == Owed::Nothing && entry.buffer.is_none())
             .expect("a Lent returns to the table that lent it")
     }
