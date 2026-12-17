@@ -557,9 +557,11 @@ impl<'a> Catalog<'a> {
         })
     }
 
-    /// `scoped` returns why the library of `krate`, the crate a lane that runs one library
-    /// names, has no root to read, or `None` where the crate's manifest roots its library at
-    /// `src/lib.rs`: the one file both queries of such a lane's citation read.
+    /// `scoped` returns why the library of `krate` has no root to read, or `None` where the
+    /// crate's manifest roots its library at `src/lib.rs`. `krate` is the crate that a lane
+    /// that runs one library names, or the package that the `kani` checker's declaration
+    /// names: that file is the one both queries of such a lane's citation read, and the one
+    /// a `kani` control is read from.
     ///
     /// # Errors
     ///
