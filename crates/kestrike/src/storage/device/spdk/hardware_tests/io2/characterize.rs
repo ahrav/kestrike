@@ -124,7 +124,8 @@ record, cell-identity, either: a run of the cell that claimed the directory can 
 not yet bound the volume, and no mark installed behind that probe would refuse it, so the same pass comes
 first there as well. An owner file of another state directory is not read. The entry runs as root in the
 host's PID namespace.
-The run writes the volume: fio's first job fills the first sizes.volume_gib GiB, and two more write there.
+The run writes the volume: fio's first job fills the first sizes.volume_gib GiB, and the jobs of two more
+sections write there.
 It starts two commands of the sealed tools, each under the command's limit:
   measure-judge fio-run --workload W --device D --fio F --job J --output O --receipt R
   measure-judge fio --workload W --output P --receipt Q

@@ -96,7 +96,9 @@ whose exit is not 0, delivered no whole output, whatever arms reads.
 RECORD's undelivered is null where the run's lines and RECORD were written to standard output. Where a write of
 a line or of RECORD failed behind the record's publication, the run publishes the record once more with exit 1,
 a measures of 0, a verdict of null and, under undelivered, the kind of the error, and the command's status is
-1; where that second publication fails, the record's entry is removed. A process that is ended between the
+1; where that second publication fails, the record's entry is removed. A record that the seal amended for a
+failed publication states exit 1 and its unsynced already and stays as it stands, with undelivered null. A
+process that is ended between the
 record's publication and the last line's delivery leaves a record of exit 0: the cell's runner holds such a run
 to its exit status and its lines.
 first_recovered_hit and refill_time are the values of the lines of those names among the lines the run took
