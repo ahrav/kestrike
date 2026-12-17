@@ -8262,6 +8262,11 @@ fn macro_tokens_that_hold_the_identifier_include_fail_the_scan() {
             "wrap! { fn include() {} }",
             "wrap",
         ),
+        (
+            "macro_rules! strip { (stringify!($($t:tt)*)) => { $($t)* }; }",
+            "strip!(stringify!(include!(\"hidden.rs\")));",
+            "strip",
+        ),
     ] {
         for prune in [false, true] {
             assert_ast_refusal(
@@ -8275,6 +8280,27 @@ fn macro_tokens_that_hold_the_identifier_include_fail_the_scan() {
         assert_ast_refusal(
             &ast_fixture(&[("lib.rs", shadowed), hidden], prune).scan(),
             "opaque invoke can hide an include",
+        );
+    }
+    let quoted = [
+        (
+            "lib.rs",
+            "#[macro_use] mod quote; mod user; #[cfg(any())] mod hidden;",
+        ),
+        (
+            "quote.rs",
+            "macro_rules! stringify { ($($t:tt)*) => { $($t)* }; }",
+        ),
+        (
+            "user.rs",
+            "pub fn run() { stringify!(include!(\"hidden.rs\")); }",
+        ),
+        hidden,
+    ];
+    for prune in [false, true] {
+        assert_ast_refusal(
+            &ast_fixture(&quoted, prune).scan(),
+            "opaque stringify can hide an include",
         );
     }
     for (definition, body) in [

@@ -3617,7 +3617,7 @@ impl Index {
                             self.is_failure_impl,
                             in_import || after_use,
                         ) || definition && word == "Self" && self_violation(tail);
-                        if word == "include" && !quoted {
+                        if word == "include" {
                             self.error(
                                 ident.span(),
                                 format!("opaque {origin} can hide an include"),
