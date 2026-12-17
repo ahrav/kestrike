@@ -57,6 +57,16 @@ pub(super) fn count(v: &Value) -> Option<Integer> {
         _ => panic!("bad count: {v:?}"),
     }
 }
+/// The log of a violated invariant whose trace holds `states` states, labelled 1 to `states` in order.
+pub(super) fn violation(states: usize) -> String {
+    let trace: String = (1..=states)
+        .map(|at| format!("State {at}: <label>\nvalue = {at}\n\n"))
+        .collect();
+    format!(
+        "[violation] Found an issue\nError: Invariant q_inv is violated.\nError: The behavior up to this \
+         point is:\n{trace}64 states generated, 32 distinct states found, 0 states left on queue.\n"
+    )
+}
 pub(super) fn fields(v: &Value) -> CaseFields {
     let mut f = CaseFields::new("stray");
     for (key, v) in object(v).iter() {

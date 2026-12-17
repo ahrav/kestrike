@@ -484,8 +484,9 @@ other:
 
 The run sends those five actions only. The loop calls `ZoneLoop::tick`
 and `ZoneLoop::deadline`, whose survey reads, and its zone listings send
-the three describe actions. The reconciler's gated steps take a gate the
-crate cannot construct, and the run calls none of its ungated write steps.
+the three describe actions. The reconciler's gated steps take a gate that
+no default build of the crate can construct, and the run calls none of its
+ungated write steps.
 Three checks back this: that call path, the service test's check that its
 fake table receives no `PutItem`, and the role's limits, which refuse every
 other action at the deployment.
