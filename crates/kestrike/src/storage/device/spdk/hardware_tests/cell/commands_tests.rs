@@ -13554,19 +13554,37 @@ const NARROWEST: usize = "cell-".len() + 1 + 1 + 16;
 /// `WIDEST` is the byte length of the longest root name `Scratch::under` makes, with a process ID of seven digits.
 const WIDEST: usize = "cell-".len() + 7 + 1 + 16;
 
-/// Under `deep(Path::new("/"))`, a root with a `NARROWEST`-byte name has a 108-byte state socket path, one byte over
-/// the limit.
-const LONG: usize = 107 - (1 + NARROWEST) - "/state/".len() - SOCKET.len();
+/// A directory path of `DEEP` bytes gives a root with a `NARROWEST`-byte name a 108-byte state socket path, one byte
+/// over the limit.
+const DEEP: usize = 107 - (1 + NARROWEST) - "/state/".len() - SOCKET.len() + 1;
 
 /// `rooted` stands for a root with a `width`-byte name below `base` where a check reads the path's length alone.
 fn rooted(base: &Path, width: usize) -> std::path::PathBuf {
     base.join("r".repeat(width))
 }
 
-/// For an absolute `base`, every root name at least `NARROWEST` bytes long under `deep(base)` puts the state socket
-/// path over the 107-byte limit.
+/// Every root name at least `NARROWEST` bytes long under `deep(base)` puts the state socket path over the 107-byte
+/// limit.
 fn deep(base: &Path) -> std::path::PathBuf {
-    base.join("t".repeat(LONG))
+    let joined = base.join("t").as_os_str().len();
+    base.join("t".repeat(1 + DEEP.saturating_sub(joined)))
+}
+
+#[test]
+fn deep_adds_the_bytes_the_state_socket_s_limit_needs_and_one_at_least() {
+    let long = Path::new("/").join("b".repeat(4000));
+    for (base, added) in [
+        (Path::new("/"), DEEP - 1),
+        (Path::new("/a"), DEEP - 3),
+        (long.as_path(), 1),
+    ] {
+        let deep = deep(base);
+        assert_eq!(deep.parent(), Some(base), "{}", base.display());
+        let name = deep.file_name().unwrap().len();
+        assert_eq!(name, added, "{}", base.display());
+        let roomless = state_socket_room(&rooted(&deep, NARROWEST)).is_err();
+        assert!(roomless, "{}", base.display());
+    }
 }
 
 /// `root_widths` returns the shortest and the longest root name length that `Scratch::under` makes in this build.
@@ -13612,6 +13630,19 @@ fn by_width(base: &Path, probe: Result<(), String>, widths: (usize, usize)) -> B
             "a root of {narrowest} bytes holds the socket and one of {widest} does not: {over}"
         )),
     }
+}
+
+fn probed(base: &Path) -> ByWidth {
+    let candidate = Scratch::under(base);
+    let root = candidate.path().to_owned();
+    let read = by_width(base, admitted(candidate).map(drop), root_widths());
+    let left = root
+        .symlink_metadata()
+        .map(drop)
+        .map_err(|error| error.kind());
+    let gone = left == Err(std::io::ErrorKind::NotFound);
+    assert!(gone, "the probe root {} stands: {left:?}", root.display());
+    read
 }
 
 /// A 53-byte base holds the longest owner socket under a 27-byte root name and puts it one byte over the limit under
@@ -13750,8 +13781,6 @@ fn each_case_that_binds_a_socket_below_its_scratch_passes_under_a_temporary_dire
     super::owner_tests::private(&long);
     let premise = state_socket_room(&rooted(&long, NARROWEST)).is_err();
     assert!(premise, "premise: {} leaves room", long.display());
-    let widths = root_widths();
-    let probed = |base: &Path| by_width(base, admitted(Scratch::under(base)).map(drop), widths);
     let executable = std::env::current_exe().unwrap();
     let beside = probed(executable.parent().unwrap());
     if beside != ByWidth::Every {
@@ -16113,8 +16142,6 @@ fn each_full_out_case_passes_under_a_long_temporary_directory_and_leaves_no_root
     super::owner_tests::private(&away);
     let executable = std::env::current_exe().unwrap();
     let beside = executable.parent().unwrap();
-    let widths = root_widths();
-    let probed = |base: &Path| by_width(base, admitted(Scratch::under(base)).map(drop), widths);
     let real = home_base(std::env::var_os("HOME").map(std::path::PathBuf::from));
     let real = real.map(|base| {
         let read = probed(&base);
@@ -16271,7 +16298,8 @@ fn each_full_out_case_passes_under_a_long_temporary_directory_and_leaves_no_root
                 let held = scratch.held_at(&shared);
                 super::owner_tests::private(&held);
                 std::fs::set_permissions(&held, Permissions::from_mode(0o1777)).unwrap();
-                let refused = matches!(probed(&shared), ByWidth::None(_));
+                let refused = probed(&shared);
+                let refused = matches!(&refused, ByWidth::None(why) if why.contains("is writable by another user"));
                 let state = state_socket_room(&rooted(&shared, WIDEST)).is_ok();
                 let matrix = matrix_socket_room(&rooted(&shared, NARROWEST)).is_err();
                 let premise = format!("premise: {refused} {state} {matrix}");
