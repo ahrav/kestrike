@@ -374,3 +374,44 @@ fn a_zero_depth_or_timeout_threshold_is_refused() {
         assert!(!bad.is_valid(), "{bad:?}");
     }
 }
+
+#[test]
+fn a_binding_that_breaks_several_attach_rules_reads_the_first_in_the_kind_identity_namespace_geometry_order()
+ {
+    use super::checks::{Unattached, attaches_binding, unattached};
+    let sample = crate::bind::mappings_tests::sample(None).nvme.unwrap();
+    let crossed = |nvme: crate::bind::NvmeBinding| crate::bind::NvmeBinding {
+        pci: (0x1d0f, 0xcd01),
+        ..nvme
+    };
+    let off_serial = |nvme: crate::bind::NvmeBinding| crate::bind::NvmeBinding {
+        serial: "vol0fedcba9876543210".into(),
+        ..nvme
+    };
+    let no_namespace =
+        |nvme: crate::bind::NvmeBinding| crate::bind::NvmeBinding { nsid: 0, ..nvme };
+    let no_sector = |nvme: crate::bind::NvmeBinding| crate::bind::NvmeBinding {
+        sector_size: 0,
+        ..nvme
+    };
+    let rows = [
+        (
+            crossed(off_serial(no_namespace(no_sector(sample.clone())))),
+            Some(Unattached::Kind),
+        ),
+        (
+            off_serial(no_namespace(no_sector(sample.clone()))),
+            Some(Unattached::Identity),
+        ),
+        (
+            no_namespace(no_sector(sample.clone())),
+            Some(Unattached::Namespace),
+        ),
+        (no_sector(sample.clone()), Some(Unattached::Geometry)),
+        (sample, None),
+    ];
+    for (binding, first) in rows {
+        assert_eq!(unattached(&binding), first, "{binding:?}");
+        assert_eq!(attaches_binding(&binding), first.is_none(), "{binding:?}");
+    }
+}

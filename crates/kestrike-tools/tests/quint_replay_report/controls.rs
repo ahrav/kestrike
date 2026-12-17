@@ -8,8 +8,8 @@ use regex::Regex;
 
 use super::state::{Run, State};
 use super::{
-    FAMILIES, Family, MEMBERS, PYTHON, RECORDED, RUNNER, array, checked, member, object, parsed,
-    probes, replay, string, text,
+    CLEAN, FAMILIES, Family, MEMBERS, OVER, PYTHON, RUNNER, STEP, array, checked, member, object,
+    over_of, parsed, probes, replay, string, swept, text,
 };
 
 /// `changed` is `document` with `change` applied to its head and its rows.
@@ -196,17 +196,56 @@ fn the_runner_refuses_a_missing_row_a_missing_output_wrong_provenance_and_no_row
             )
         );
         assert_eq!(
-            head("commit", &flipped(RECORDED)),
+            head("commit", &flipped(family.recorded)),
             format!(
-                "the rows were recorded at {}, where {RECORDED} stands",
-                flipped(RECORDED)
+                "the rows were recorded at {}, where {} stands",
+                flipped(family.recorded),
+                family.recorded
             )
         );
+        let second = |commit: Option<&str>| {
+            format!(
+                "the rows name the second commit {commit:?}, where {:?} stands",
+                family.over
+            )
+        };
+        match family.over {
+            Some(over) => {
+                let bare = changed(&document, |head, _| {
+                    head.remove("over").expect("the head names a second commit");
+                });
+                assert_eq!(refusal(family, &bare), second(None));
+                let other = flipped(over);
+                let moved = changed(&document, |head, _| {
+                    let Some(Value::Object(over)) = head.get_mut("over") else {
+                        panic!("the head names a second commit");
+                    };
+                    over.insert("commit", Value::String(other.as_str().into()));
+                });
+                assert_eq!(refusal(family, &moved), second(Some(&other)));
+            }
+            None => {
+                let added = changed(&document, |head, _| {
+                    let mut over = Object::new();
+                    over.insert("commit", Value::String(OVER.into()));
+                    head.insert("over", Value::Object(over));
+                });
+                assert_eq!(refusal(family, &added), second(Some(OVER)));
+            }
+        }
         assert_eq!(
             head("python", "3.9.24"),
             format!("the rows were recorded under another Python than {PYTHON}")
         );
         assert_eq!(head("recorder", " "), "recorded.recorder is empty");
+        let marked = format!("# {CLEAN}\n");
+        let cut = format!("{}'over'\n", text(recorded, "recorder").unwrap());
+        for other in [marked, cut] {
+            assert_eq!(
+                head("recorder", &other),
+                "recorded.recorder is another text than the family's recorder"
+            );
+        }
         for key in ["quint", "java", "launcher"] {
             let body = format!("{}true\n", text(recorded, key).unwrap());
             assert_eq!(
@@ -233,6 +272,139 @@ fn the_runner_refuses_a_missing_row_a_missing_output_wrong_provenance_and_no_row
                 "{sentence}"
             );
         }
+    }
+}
+
+#[test]
+fn a_head_whose_over_or_command_disagrees_with_its_base_or_blobs_is_refused() {
+    let family = &FAMILIES[2];
+    let document = parsed(family);
+    assert!(checked(family, &document).is_ok());
+    let over = |change: &dyn Fn(&mut Object)| {
+        refusal(
+            family,
+            &changed(&document, |head, _| {
+                let Some(Value::Object(over)) = head.get_mut("over") else {
+                    panic!("the head names a second commit");
+                };
+                change(over);
+            }),
+        )
+    };
+    let blob = |over: &mut Object, path: &str, id: &str| {
+        let Some(Value::Object(blobs)) = over.get_mut("blobs") else {
+            panic!("the head's over names blobs");
+        };
+        blobs.insert(path, Value::String(id.into()));
+    };
+    let head = object(member(object(&document).unwrap(), "recorded").unwrap()).unwrap();
+    let named = object(member(object(member(head, "over").unwrap()).unwrap(), "blobs").unwrap());
+    let named = named.unwrap();
+    let (model, joins) = ("quint/watermark.qnt", "quint/joins.qnt");
+    let (own, laid) = (text(named, model).unwrap(), text(named, joins).unwrap());
+    let invoked = "recorded.command is not the invocation that the head's commit and over give";
+    assert_eq!(
+        over(&|over| blob(over, model, &flipped(own))),
+        format!(
+            "over.blobs names {model} as blob {}, where the head's blobs name {own}",
+            flipped(own)
+        )
+    );
+    assert_eq!(over(&|over| blob(over, joins, &flipped(laid))), invoked);
+    let stated = text(head, "command").unwrap();
+    let agreed = changed(&document, |head, _| {
+        let command = stated.replace(laid, &flipped(laid));
+        head.insert("command", Value::String(command.as_str().into()));
+        let Some(Value::Object(over)) = head.get_mut("over") else {
+            panic!("the head names a second commit");
+        };
+        blob(over, joins, &flipped(laid));
+    });
+    assert_eq!(
+        refusal(family, &agreed),
+        "over.blobs is not the sweep recording's"
+    );
+    let command = |value: &str| {
+        let value = Value::String(value.into());
+        refusal(
+            family,
+            &changed(&document, |head, _| head.insert("command", value)),
+        )
+    };
+    assert_eq!(
+        command(&stated.replace("passes on the tree", "is lifted on the tree")),
+        invoked
+    );
+    assert_eq!(
+        command(&stated.replace(family.recorded, &flipped(family.recorded))),
+        invoked
+    );
+    assert_eq!(
+        over(&|over| over.insert("step", Value::String("step 5 of command".into()))),
+        format!("over.step reads \"step 5 of command\", where {STEP:?} writes the member")
+    );
+    assert_eq!(
+        over(&|over| over.insert(
+            "changed",
+            Value::Array(vec![Value::String("quint/window.qnt".into())])
+        )),
+        "over.changed names quint/window.qnt, which over.paths does not list"
+    );
+    assert_eq!(
+        over(&|over| {
+            let Some(Value::Object(blobs)) = over.get_mut("blobs") else {
+                panic!("the head's over names blobs");
+            };
+            blobs.remove(joins);
+        }),
+        "over.blobs names other paths than over.paths"
+    );
+    assert_eq!(
+        over(&|over| over.insert("tree", Value::String(flipped(own).as_str().into()))),
+        "recorded.over holds other members than its five"
+    );
+    let recorder = text(head, "recorder").unwrap();
+    let unchecked = changed(&document, |head, _| {
+        let recorder = recorder.replace(CLEAN, "if False:");
+        head.insert("recorder", Value::String(recorder.as_str().into()));
+    });
+    assert_eq!(
+        refusal(family, &unchecked),
+        "recorded.recorder holds no check of a clean checkout"
+    );
+    let writing = changed(&document, |head, _| {
+        let recorder = format!("{recorder}\nhead[\"over\"] = OVER\n");
+        head.insert("recorder", Value::String(recorder.as_str().into()));
+    });
+    assert_eq!(
+        refusal(family, &writing),
+        "recorded.recorder writes a member over"
+    );
+}
+
+#[test]
+fn the_sweep_recording_s_over_is_read_once_and_a_recording_without_one_is_refused() {
+    let first = swept().expect("the sweep recording holds its over");
+    let second = swept().expect("the sweep recording holds its over");
+    assert!(std::ptr::eq(first, second));
+    for (recording, sentence) in [
+        ("[]", "the sweep recording is no JSON object"),
+        (
+            "{\"recorded\": 1, \"recorded\": 2}",
+            "the sweep recording is no JSON object",
+        ),
+        ("{}", "the sweep recording holds no head"),
+        ("{\"recorded\": []}", "the sweep recording holds no head"),
+        (
+            "{\"recorded\": {}}",
+            "the sweep recording's head holds no over",
+        ),
+        (
+            "{\"recorded\": {\"over\": []}}",
+            "the sweep recording's head holds no over",
+        ),
+    ] {
+        assert_eq!(over_of(recording), Err(sentence.into()), "{recording}");
     }
 }
 

@@ -664,6 +664,24 @@ fn differ<T: PartialEq + std::fmt::Debug>(
     }
 }
 
+fn thread_cpu_time() -> std::time::Duration {
+    let mut now = libc::timespec {
+        tv_sec: 0,
+        tv_nsec: 0,
+    };
+    // SAFETY: `now` is a valid, writable `timespec` that outlives the call, and `clock_gettime` writes
+    // only that struct.
+    let failed = unsafe { libc::clock_gettime(libc::CLOCK_THREAD_CPUTIME_ID, &mut now) };
+    assert_eq!(failed, 0, "the thread's CPU clock reads");
+    std::time::Duration::new(
+        u64::try_from(now.tv_sec).expect("whole seconds from zero"),
+        u32::try_from(now.tv_nsec).expect("nanoseconds below a second"),
+    )
+}
+
+/// A drop or an ungated shadowing `let` removes the matching guard record. A gated shadow keeps one record for
+/// the name. For each input, the scanner must report exactly one cell start within `BOUND` of scanning-thread
+/// CPU time.
 #[test]
 fn blocks_of_many_guard_records_read_within_their_bound() {
     const LINES: usize = 20_000;
@@ -687,15 +705,16 @@ fn blocks_of_many_guard_records_read_within_their_bound() {
     ];
     let mut failed = Vec::new();
     for (shape, text, line, credited) in texts {
-        let begun = std::time::Instant::now();
+        let begun = thread_cpu_time();
         let read = starts(&text).map(|read| {
             let read = read.into_iter();
             read.map(|start| (start.line, start.token, start.credit.is_some()))
                 .collect::<Vec<_>>()
         });
-        let took = begun.elapsed();
-        if took > BOUND || read != Ok(vec![(line, "run".to_owned(), credited)]) {
-            failed.push(format!("{shape}: read {read:?} in {took:?}"));
+        let took = thread_cpu_time().checked_sub(begun);
+        let bounded = took.is_some_and(|took| took <= BOUND);
+        if !bounded || read != Ok(vec![(line, "run".to_owned(), credited)]) {
+            failed.push(format!("{shape}: read {read:?} in {took:?} of CPU time"));
         }
     }
     assert_eq!(failed, Vec::<String>::new());
