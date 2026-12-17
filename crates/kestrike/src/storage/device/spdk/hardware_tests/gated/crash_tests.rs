@@ -339,6 +339,14 @@ fn tagged(out: &str, tag: &str) -> Option<Value> {
     serde_json::from_str(line).ok()
 }
 
+/// The member `result` of a check report. Every report of a check states it, as a null where the cycle is no
+/// result, so a report with no such member is none of them: `result_of` panics on one, where indexing the
+/// report would read the absent member as a null.
+fn result_of(report: &Value) -> &Value {
+    let stated = report.get("result");
+    stated.unwrap_or_else(|| panic!("the report states no result: {report}"))
+}
+
 #[test]
 fn a_fill_at_each_held_instant_relays_the_hold_and_the_reuse_behind_the_kill_covers_its_ranges() {
     let cases = [
@@ -471,7 +479,7 @@ fn a_fill_at_each_held_instant_relays_the_hold_and_the_reuse_behind_the_kill_cov
             let why = report["no_result"].as_str().unwrap();
             let uncovered = format!("covers {covered} of the {ranges} ranges");
             assert!(why.contains(&uncovered), "{why}");
-            assert_eq!(report["result"], Value::Null);
+            assert_eq!(*result_of(&report), Value::Null);
             continue;
         }
         let result = tagged(&out, "RESULT").expect("a RESULT line");
@@ -481,7 +489,7 @@ fn a_fill_at_each_held_instant_relays_the_hold_and_the_reuse_behind_the_kill_cov
             "{word}: {out}"
         );
         assert_eq!(
-            (&report["result"], &report["no_result"]),
+            (result_of(&report), &report["no_result"]),
             (&result, &Value::Null)
         );
         if instant == Instant::PayloadWrite {
@@ -703,7 +711,7 @@ fn a_streaming_fill_relays_its_record_and_streams_until_the_kill_and_a_whole_str
                 let result = tagged(&out, "RESULT").expect("a RESULT line");
                 assert_eq!((checked, result["ok"].as_bool()), (0, Some(true)), "{out}");
                 assert_eq!(
-                    (&report["result"], &report["no_result"]),
+                    (result_of(&report), &report["no_result"]),
                     (&result, &Value::Null)
                 );
             }
@@ -711,7 +719,7 @@ fn a_streaming_fill_relays_its_record_and_streams_until_the_kill_and_a_whole_str
                 assert_eq!((checked, out.as_str()), (1, ""), "no RESULT line");
                 let why = report["no_result"].as_str().unwrap();
                 assert!(why.contains("the stream's last act"), "{why}");
-                assert_eq!(report["result"], Value::Null);
+                assert_eq!(*result_of(&report), Value::Null);
             }
         }
     }
@@ -1448,7 +1456,7 @@ fn a_check_judges_in_the_directory_it_holds_where_another_takes_the_state_path_b
     );
     let report: Value = serde_json::from_str(report.expect("the report").trim_end()).unwrap();
     assert_eq!(
-        (&report["interrupted"], &report["result"]),
+        (&report["interrupted"], result_of(&report)),
         (&json!(1), &result),
         "the report in the held directory holds the crash's members: {report}"
     );
@@ -1460,7 +1468,7 @@ fn a_check_judges_in_the_directory_it_holds_where_another_takes_the_state_path_b
     );
     let report = cycle.report(2);
     assert_eq!(
-        (&report["result"], report["no_result"].is_string()),
+        (result_of(&report), report["no_result"].is_string()),
         (&Value::Null, true),
         "and its void stands in the report of the held directory: {report}"
     );
@@ -1591,7 +1599,12 @@ fn a_standing_failure_of_rule_1_or_rule_2_stands_ahead_of_each_refusal_of_the_ju
         for (standing, (exit, out), report) in rows {
             let Some(code) = standing.code() else {
                 assert_eq!(
-                    (exit, out.as_str(), &report["result"], report.get("refused")),
+                    (
+                        exit,
+                        out.as_str(),
+                        result_of(&report),
+                        report.get("refused")
+                    ),
                     (1, "", &Value::Null, None),
                     "{why}: behind a standing verdict that holds the refusal is no result: {report}"
                 );
@@ -1607,7 +1620,7 @@ fn a_standing_failure_of_rule_1_or_rule_2_stands_ahead_of_each_refusal_of_the_ju
             );
             assert!(out.contains("\nCLOCK "), "{why}: {out}");
             assert_eq!(
-                (&report["result"], &report["no_result"]),
+                (result_of(&report), &report["no_result"]),
                 (&result, &Value::Null),
                 "{why}: the report keeps the standing {code} as its result: {report}"
             );
@@ -1627,7 +1640,7 @@ fn a_standing_failure_of_rule_1_or_rule_2_stands_ahead_of_each_refusal_of_the_ju
     );
     assert_eq!(
         (
-            &report["result"],
+            result_of(&report),
             &report["no_result"],
             report.get("refused")
         ),
@@ -1644,7 +1657,7 @@ fn a_standing_failure_of_rule_1_or_rule_2_stands_ahead_of_each_refusal_of_the_ju
         );
         assert!(out.contains("\nCLOCK "), "{out}");
         assert_eq!(
-            (&report["result"], &report["no_result"]),
+            (result_of(&report), &report["no_result"]),
             (&result, &Value::Null),
             "the report keeps check:1 as its result: {report}"
         );
@@ -1656,7 +1669,12 @@ fn a_standing_failure_of_rule_1_or_rule_2_stands_ahead_of_each_refusal_of_the_ju
     }
     let ((exit, out), report) = unadmitted;
     assert_eq!(
-        (exit, out.as_str(), &report["result"], report.get("refused")),
+        (
+            exit,
+            out.as_str(),
+            result_of(&report),
+            report.get("refused")
+        ),
         (1, "", &Value::Null, None),
         "a reuse record behind a start whose record is refused is not admitted and names no hit: {report}"
     );
@@ -1709,7 +1727,7 @@ fn a_hold_s_record_of_a_start_with_no_armed_record_refuses_the_reuse_and_the_che
         "a hold's record of a start with no armed record: the reuse connects to no owner and leaves no record"
     );
     assert_eq!(
-        (exit, out.as_str(), &report["result"]),
+        (exit, out.as_str(), result_of(&report)),
         (1, "", &Value::Null),
         "the check behind that record prints no RESULT: {report}"
     );
@@ -1726,7 +1744,7 @@ fn a_hold_s_record_of_a_start_with_no_armed_record_refuses_the_reuse_and_the_che
     );
     let result = tagged(&out, "RESULT").expect("a RESULT line");
     assert_eq!(
-        (exit, &report["result"], &report["instant"]),
+        (exit, result_of(&report), &report["instant"]),
         (0, &result, &json!("suffix-write-outstanding")),
         "and the check judges the cycle at that instant: {report}"
     );
@@ -1814,7 +1832,7 @@ fn an_open_record_that_leaves_its_name_behind_the_listing_refuses_the_list_of_in
         "a list that lacks the interruption behind that open is no list of the cycle's: {refusal}"
     );
     assert_eq!(
-        (exit, out.as_str(), judged, &report["result"]),
+        (exit, out.as_str(), judged, result_of(&report)),
         (1, "", 1, &Value::Null),
         "the check behind such a list prints no RESULT: {report}"
     );
@@ -1998,11 +2016,11 @@ fn a_check_behind_a_later_start_whose_open_was_refused_judges_no_start_and_voids
     };
     let (standing, void) = (parsed(&before[0]), parsed(&after[0]));
     assert!(
-        standing["result"].is_object() && !standing["no_result"].is_string(),
+        result_of(&standing).is_object() && !standing["no_result"].is_string(),
         "premise: the standing check judged start 2 and left its report: {standing}"
     );
     let why = void["no_result"].as_str().unwrap_or("");
-    assert_eq!(void["result"], Value::Null, "{void}");
+    assert_eq!(*result_of(&void), Value::Null, "{void}");
     assert!(
         why.contains("start 3 is another start than start 2"),
         "the refusal names the later start, which the check judges in no place of start 2: {why}"
@@ -2047,7 +2065,7 @@ fn voids_behind_a_distant_later_start() {
     );
     let report = cycle.report(2);
     assert_eq!(
-        (&report["result"], report["no_result"].is_string()),
+        (result_of(&report), report["no_result"].is_string()),
         (&Value::Null, true),
         "the report of the start the standing check judged is void: {report}"
     );
@@ -2253,7 +2271,7 @@ fn a_check_behind_a_later_start_voids_the_report_its_two_witnesses_name_and_none
     );
     let void: Value = serde_json::from_str(after[0].as_deref().unwrap().trim_end()).unwrap();
     let why = void["no_result"].as_str().unwrap_or("");
-    assert_eq!(void["result"], Value::Null, "{void}");
+    assert_eq!(*result_of(&void), Value::Null, "{void}");
     assert!(
         why.contains("start 3 is another start than start 2"),
         "one open names the reply's session and the highest report is that start's: {why}"
@@ -2491,7 +2509,7 @@ fn a_check_behind_a_refused_open_judges_the_cycle_under_the_session_its_adopted_
         (
             &report["interrupted"],
             &report["no_result"],
-            &report["result"]
+            result_of(&report)
         ),
         (&json!(2), &Value::Null, &result),
         "the report of the refused start holds the crash's members: {report}"
@@ -2588,7 +2606,7 @@ fn a_check_behind_no_interruption_prints_the_standing_lines_and_an_armed_start_t
         why.contains("stands behind no interrupted start"),
         "{report}"
     );
-    assert_eq!(report["result"], Value::Null);
+    assert_eq!(*result_of(&report), Value::Null);
 }
 
 #[test]
@@ -2825,7 +2843,7 @@ fn a_fourth_start_given_a_held_instant_or_streaming_is_held_to_the_start_directl
                     (
                         exit,
                         out.as_str(),
-                        &report["result"],
+                        result_of(&report),
                         &report["interrupted"]
                     ),
                     (1, "", &Value::Null, &json!(3)),
@@ -2956,7 +2974,7 @@ fn a_reuse_and_a_check_refuse_an_interrupted_start_whose_open_stands_with_no_sta
             why.contains(&format!("{kind} record")) || why.contains(&record_name(kind, 1)),
             "the judged start's report names the {kind} record of start 1: {report}"
         );
-        assert_eq!(report["result"], Value::Null);
+        assert_eq!(*result_of(&report), Value::Null);
     }
     assert_eq!(
         admitted, 0,
@@ -3782,11 +3800,14 @@ fn two_counts_of_missed_fills_that_differ_are_no_result_and_other_bytes_read_che
         ),
         (&json!(1), &json!(1), &Value::Null)
     );
-    assert_eq!(report["result"]["reason_code"], json!("check:missed-fill"));
+    assert_eq!(
+        result_of(&report)["reason_code"],
+        json!("check:missed-fill")
+    );
     let (reason, report) = rule("opened warm", 0, None);
     assert!(reason.unwrap_err().contains("counts Some(0) missed fills"));
     assert_eq!(
-        (&report["result"], report["no_result"].is_string()),
+        (result_of(&report), report["no_result"].is_string()),
         (&Value::Null, true)
     );
     let (reason, _) = rule("check:3", 1, None);
@@ -3834,7 +3855,7 @@ fn two_counts_of_missed_fills_that_differ_are_no_result_and_other_bytes_read_che
         let refusal = verdict.expect_err("a reuse record that is not the interrupted start's");
         assert!(refusal.contains(why), "{refusal}");
         assert_eq!(
-            (&report["result"], &report["covered"]),
+            (result_of(&report), &report["covered"]),
             (&Value::Null, &json!(0)),
             "a reuse record that is not admitted gives no verdict, no `check:1` and no covered range: {report}"
         );
@@ -4386,7 +4407,7 @@ fn a_reuse_record_whose_counts_no_reuse_writes_is_refused_and_names_no_hit_with_
         );
         (
             verdict.map(|result| result["reason_code"].clone()),
-            report["result"].is_null(),
+            result_of(&report).is_null(),
         )
     };
     assert_eq!(
@@ -4589,7 +4610,7 @@ fn a_check_is_no_result_where_the_judged_start_opened_under_the_interrupted_star
     );
     let why = shared.2["no_result"].as_str().unwrap_or_default();
     assert_eq!(
-        (shared.0, shared.1.as_str(), &shared.2["result"]),
+        (shared.0, shared.1.as_str(), result_of(&shared.2)),
         (1, "", &Value::Null),
         "the judged start under the session of the start it stands behind: {}",
         shared.2
@@ -5785,7 +5806,10 @@ fn a_check_whose_rewrite_of_the_report_fails_behind_its_rename_exits_1_with_no_r
          crash's members: {rewritten}"
     );
     assert_eq!(
-        (rewritten["result"]["ok"].as_bool(), &rewritten["no_result"]),
+        (
+            result_of(&rewritten)["ok"].as_bool(),
+            &rewritten["no_result"]
+        ),
         (Some(true), &Value::Null),
         "the report that stands names a verdict that holds, which the check did not print: its bytes are \
          unconfirmed"
