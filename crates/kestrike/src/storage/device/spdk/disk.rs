@@ -739,15 +739,18 @@ impl<'l, N: Native> SpdkDisk<'l, N> {
 
     /// `connect_locked` connects the controller that the locked mappings file records. With
     /// `Checked::Mapped`, the caller supplies the mapped device entry its admission checked. If the device entry of
-    /// this second read differs from that entry in any field, `connect_locked` returns `AdmissionError::Binding`
-    /// before taking the device lock or connecting, so the check and the connect use one device entry.
+    /// this second read differs from that entry in any field, `connect_locked` returns
+    /// `SpdkAttachError::Authority(AdmissionError::Binding)` before taking the device lock or connecting, so the
+    /// check and the connect use one device entry. That comparison stands behind the `Stale` check of the next
+    /// paragraph: with `Checked::Mapped`, a file that names another instance or boot, and a host that shows no
+    /// pair, return `Stale` whatever the device entry holds.
     ///
     /// `connect_locked` holds the file to the running host by the instance and boot the binder stamps
     /// (`Host::shown_instance_and_boot`). Ahead of the device lock it takes and of the connect, it returns `Stale`
     /// where the file names another instance or boot and where the host shows no such pair: an ID's file cannot be
     /// read, a mount covers its lookup, or the thread's mount table cannot be read or checked. With `Checked::Read`
     /// the comparison with the caller's earlier read stands ahead of that: a file whose instance, boot or device
-    /// entry differs from it returns `AdmissionError::Binding`.
+    /// entry differs from it returns `SpdkAttachError::Authority(AdmissionError::Binding)`.
     fn connect_locked(
         host: &Host,
         lock: &'l OwnerLock,
