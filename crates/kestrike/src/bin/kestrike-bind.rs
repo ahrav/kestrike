@@ -2,6 +2,10 @@
 //! dataplane ENI, or both to `vfio-pci` for Kestrike, or releases them back
 //! to their kernel drivers. `crates/kestrike/help/kestrike-bind.md` lists
 //! usage and requirements for binding and release.
+//!
+//! Argument parsing precedes the privilege check.
+//!
+#![doc = include_str!("../../help/kestrike-bind.md")]
 
 use std::ffi::OsString;
 use std::net::Ipv4Addr;

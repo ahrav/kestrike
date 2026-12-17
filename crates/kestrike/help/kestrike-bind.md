@@ -27,7 +27,9 @@ before any driver write or record change. A read error on such a
 mappings file also fails the bind or release before any driver write.
 The manifest names the approved write-combining kernel and VFIO modules;
 `--wc-manifest` names the manifest file itself, which the tool opens with
-`O_NOFOLLOW`. The manifest is UTF-8 text of one `key=value` line each:
+`O_NOFOLLOW`. The deployment that approves the host's kernel and VFIO
+modules writes the manifest, as a file root owns and alone can write. The
+manifest is UTF-8 text of one `key=value` line each:
 
 ```text
 kernel=<release>
