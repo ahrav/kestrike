@@ -20,7 +20,7 @@ use super::starts::{REJUDGE, Starts};
 use super::values::{holds, member, members};
 use super::workspace::{GATE, Job, structure_gaps};
 use crate::classes::{WORD, compiled};
-use crate::control_text::Reader;
+use crate::control_text::{ExpectedPanic, Reader};
 use crate::json::{Integer, Object, Text, Value};
 use crate::selector::selection_of;
 use crate::text::text;
@@ -189,7 +189,8 @@ fn text_of(value: Option<&Value>) -> Option<&Text> {
 }
 
 /// `Catalog` judges records for one command. It reads each checker declaration, each runner's
-/// cases and each control's text once, since the checkout's sources stay unchanged for the call.
+/// cases, each control's text and the expected panic text of each control's test once, since the
+/// checkout's sources stay unchanged for the call.
 pub(super) struct Catalog<'a> {
     top: &'a Path,
     quint: &'a Runner,
@@ -199,6 +200,7 @@ pub(super) struct Catalog<'a> {
     declarations: HashMap<&'static str, Value>,
     runners: HashMap<&'static str, HashMap<String, String>>,
     texts: HashMap<(String, String), String>,
+    expected: HashMap<(String, String), ExpectedPanic>,
     tests: HashMap<(String, String), bool>,
     reader: Reader<'a>,
 }
@@ -223,6 +225,7 @@ impl<'a> Catalog<'a> {
             declarations: HashMap::new(),
             runners: HashMap::new(),
             texts: HashMap::new(),
+            expected: HashMap::new(),
             tests: HashMap::new(),
             reader: Reader::new(top),
         }
@@ -413,6 +416,35 @@ impl<'a> Catalog<'a> {
         Ok(Text::from(text))
     }
 
+    /// `expected_panic` returns what the attributes of a control's test say of the panic the
+    /// test expects: the answer of [`Reader::expected_panic`] for the `fn` whose source
+    /// [`Self::control_text`] judges the control's violation against. A control of a job that is
+    /// not [`judged_by_source`] has no such `fn`, and a test id or a crate name that holds a lone
+    /// surrogate names no item, so each has no expected text.
+    ///
+    /// # Errors
+    ///
+    /// `expected_panic` propagates module lookup faults.
+    fn expected_panic(
+        &mut self,
+        test: &Text,
+        job: &str,
+        krate: &Text,
+    ) -> Result<ExpectedPanic, Fault> {
+        let (Some(name), Some(krate), true) =
+            (test.to_str(), krate.to_str(), judged_by_source(job))
+        else {
+            return Ok(ExpectedPanic::NoText);
+        };
+        let key = (name.to_owned(), krate.to_owned());
+        if let Some(expected) = self.expected.get(&key) {
+            return Ok(expected.clone());
+        }
+        let expected = self.reader.expected_panic(name, OsStr::new(&key.1))?;
+        self.expected.insert(key, expected.clone());
+        Ok(expected)
+    }
+
     /// `flags` returns the `flags` of the first site named `test` in the declaration of the
     /// tag comparison job `job`, and an empty text for a site without the member and for a name
     /// that no site holds.
@@ -453,6 +485,57 @@ fn lane_name(job: &Text, module: Option<&Text>) -> Text {
     match module {
         Some(module) if !module.is_empty() => text!(*job, " ", *module),
         _ => job.clone(),
+    }
+}
+
+/// Whether the admission judges a control of `job` against the source of the control's test:
+/// every job but `tlc` and `quint`, whose control states a runner case's outcome, and the tag
+/// comparisons, whose control states a site's flags.
+fn judged_by_source(job: &str) -> bool {
+    !["tlc", "quint"].contains(&job) && !TAG_COMPARE.contains(&job)
+}
+
+/// `unmet` is the reason a control of `test` is refused for its violation `written`, or `None`
+/// where the violation is admitted. `stands` says whether the text the control is judged
+/// against holds the violation, and `expected` is what the test's attributes say of its panic.
+/// With no expected text the violation is admitted where it stands. With one, it is admitted
+/// where the expected text holds it, whole or as a part, also where the function's text as
+/// written lacks it: the test passes on a panic whose message holds the expected text, so a
+/// violation outside that text names no message the test is held to. An unreadable
+/// `should_panic` refuses the control whatever its violation. A violation the expected text
+/// holds does not show that the panic is the check the record means.
+fn unmet(written: &Text, test: &Text, stands: bool, expected: ExpectedPanic) -> Option<Text> {
+    let absent = || {
+        text!(
+            written.repr(),
+            " is absent from the attributes and body of ",
+            *test
+        )
+    };
+    match expected {
+        ExpectedPanic::NoText => (!stands).then(absent),
+        ExpectedPanic::Text(expected) => {
+            let expected = Text::from(expected);
+            if expected.contains(written) {
+                None
+            } else if stands {
+                Some(text!(
+                    written.repr(),
+                    " is absent from the expected panic text ",
+                    expected.repr(),
+                    " of ",
+                    *test
+                ))
+            } else {
+                Some(absent())
+            }
+        }
+        ExpectedPanic::Unreadable => Some(text!(
+            "the expected panic text of ",
+            *test,
+            " is unreadable: its should_panic is no single attribute of the form ",
+            "#[should_panic] or #[should_panic(expected = \"<text>\")]"
+        )),
     }
 }
 
@@ -671,13 +754,12 @@ impl Catalog<'_> {
                 } else {
                     self.control_text(&test, word, krate)?.contains(written)
                 };
-                (!stands).then(|| {
-                    text!(
-                        written.repr(),
-                        " is absent from the attributes and body of ",
-                        test
-                    )
-                })
+                unmet(
+                    written,
+                    &test,
+                    stands,
+                    self.expected_panic(&test, word, krate)?,
+                )
             };
             if let Some(reason) = reason {
                 refusals.push(refusal("missing-violation", named(), reason));

@@ -7,7 +7,10 @@
 //!
 //! The rows hold the script's rules as they stood when it was frozen. A change that departs from
 //! one of those rules by intent removes the rows that rule decides in the same change and names
-//! them with its reason.
+//! them with its reason. A rule the tool adds to the script's has no recording to hold: its row
+//! states the tool's refusal as a difference, holds under `script` the result of the row
+//! `committed`, which the script's rules give the row's checkout, written by hand, and says so
+//! in its `difference`.
 
 use std::any::Any;
 use std::ffi::{OsStr, OsString};
@@ -85,7 +88,7 @@ const ADMIT_CASE: &str =
 
 #[test]
 fn admit_replays_its_recorded_rows_through_the_command_line() {
-    assert_eq!(replayed(&CommandLine, "admit", &document(ADMIT)), Ok(67));
+    assert_eq!(replayed(&CommandLine, "admit", &document(ADMIT)), Ok(69));
 }
 
 #[test]
@@ -132,7 +135,7 @@ fn the_runner_plants_no_member_through_a_symbolic_link() {
 
 #[test]
 fn the_command_line_rows_replay_in_a_directory_whose_name_a_report_escapes() {
-    escaping(&CommandLine, "admit", ADMIT, 67);
+    escaping(&CommandLine, "admit", ADMIT, 69);
     escaping(&CommandLine, "credit", CREDIT, 70);
     escaping(&CommandLine, "aggregate", CHILDREN, 22);
 }

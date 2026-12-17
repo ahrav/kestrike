@@ -90,6 +90,17 @@ fn judged(catalog: &str) -> Vec<(String, String, String)> {
 /// holds `library` as its root: each one's code, its record and its reason, a reason outside
 /// UTF-8 as its `repr`.
 fn judged_under(inventory: &str, library: &str, catalog: &str) -> Vec<(String, String, String)> {
+    judged_with(inventory, library, None, catalog)
+}
+
+/// `judged_with` is [`judged_under`] in a checkout that also holds `declared`, a path below its
+/// top and the text of the file there.
+fn judged_with(
+    inventory: &str,
+    library: &str,
+    declared: Option<(&str, &str)>,
+    catalog: &str,
+) -> Vec<(String, String, String)> {
     let top = Scratch::new("catalog-refusals");
     let source = top.0.join("crates/k/src");
     fs::create_dir_all(&source).unwrap();
@@ -99,6 +110,11 @@ fn judged_under(inventory: &str, library: &str, catalog: &str) -> Vec<(String, S
         "[package]\nname = \"k\"\n",
     )
     .unwrap();
+    if let Some((path, text)) = declared {
+        let path = top.0.join(path);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(path, text).unwrap();
+    }
     let inventory = json::parse(inventory).unwrap();
     let jobs = workflow_jobs(WORKFLOW).unwrap();
     let quint = listing(&top, "[]");
@@ -322,6 +338,206 @@ fn a_control_s_test_id_that_holds_a_lone_surrogate_names_no_item() {
         let tail = " is no #[test] fn under its module path in the k sources";
         assert!(reason.contains(tail) && reason.contains(test), "{reason}");
     }
+}
+
+/// The inventory of the cases on a test's expected panic text: the catalog derives each test of
+/// `lib`, and `m::several` is a test of a target it does not derive.
+const PANICS_INVENTORY: &str = r#"{"baseline": "b1", "loom": {}, "qualified": {},
+  "ordinary": {"k": {"ignored": {}, "required": {
+    "lib": {"catalog": true, "tests": ["m::expects", "m::plain", "m::bare", "m::escaped",
+                                       "m::continued", "m::conditional"]},
+    "other": {"tests": ["m::several"]}}}}}"#;
+
+const PANICS: &str = r#"mod m {
+    #[test]
+    #[should_panic(expected = "slot 7 is reused ahead of its barrier")]
+    fn expects() {
+        assert!(armed(), "the fixture is armed");
+        release(7);
+    }
+
+    #[test]
+    fn plain() {
+        panic!("a plain panic");
+    }
+
+    #[test]
+    #[should_panic]
+    fn bare() {
+        panic!("a bare panic");
+    }
+
+    #[test]
+    #[should_panic(expected = "the owner \"a\" and\tits slot")]
+    fn escaped() {}
+
+    #[should_panic(expected = "a first line \
+                               and a second")]
+    #[test]
+    fn continued() {}
+
+    #[test]
+    #[should_panic(
+        expected = "a text over several lines"
+    )]
+    fn several() {
+        assert!(armed(), "the fixture is armed");
+    }
+
+    #[test]
+    #[cfg_attr(not(miri), should_panic(expected = "a text under a condition"))]
+    fn conditional() {}
+}
+"#;
+
+/// `violations` is the reason of each refusal that one `workspace` record draws for a control's
+/// violation or for a test that is no `#[test]` fn, under [`PANICS_INVENTORY`] in a checkout
+/// whose crate holds [`PANICS`]. Each of `controls` is a test and its violation as the catalog's
+/// JSON spells it.
+fn violations(controls: &[(&str, &str)]) -> Vec<String> {
+    let controls: Vec<String> = controls
+        .iter()
+        .map(|(test, violation)| format!(r#"{{"test": "{test}", "violation": "{violation}"}}"#))
+        .collect();
+    let catalog = format!(
+        r#"{{"baseline": "b1", "records": [{}]}}"#,
+        record(
+            "a",
+            "workspace",
+            r#"["m::expects"]"#,
+            &format!("[{}]", controls.join(", ")),
+            "r"
+        )
+    );
+    judged_under(PANICS_INVENTORY, PANICS, &catalog)
+        .into_iter()
+        .filter(|(code, ..)| code == "missing-violation" || code == "nonexistent-test")
+        .map(|(_, _, reason)| reason)
+        .collect()
+}
+
+const ADMITTED: [&str; 0] = [];
+
+/// The test `m::expects` passes on a panic whose message holds its expected text. A control is
+/// admitted where its violation is that text or a part of it. The message of a guard in the
+/// body stands in the function's text and outside the expected text, and is refused with the
+/// expected text in its reason; a text in neither keeps the reason of a text the function lacks.
+#[test]
+fn a_violation_is_held_to_the_expected_panic_text_of_its_test() {
+    let whole = ("m::expects", "slot 7 is reused ahead of its barrier");
+    let part = ("m::expects", "reused ahead");
+    assert_eq!(violations(&[whole, part]), ADMITTED);
+    let guard = ("m::expects", "the fixture is armed");
+    let neither = ("m::expects", "never");
+    assert_eq!(
+        violations(&[guard, neither]),
+        [
+            "'the fixture is armed' is absent from the expected panic text \
+             'slot 7 is reused ahead of its barrier' of m::expects",
+            "'never' is absent from the attributes and body of m::expects",
+        ]
+    );
+}
+
+/// A test with no `should_panic`, and one with the bare attribute, names no expected text. A
+/// control of either is admitted on a text of its function and refused on a text the function
+/// lacks.
+#[test]
+fn a_test_that_names_no_expected_panic_text_is_judged_by_its_function_s_text() {
+    for (test, said) in [("m::plain", "a plain panic"), ("m::bare", "a bare panic")] {
+        assert_eq!(violations(&[(test, said)]), ADMITTED, "{test}");
+        assert_eq!(
+            violations(&[(test, "never")]),
+            [format!(
+                "'never' is absent from the attributes and body of {test}"
+            )]
+        );
+    }
+}
+
+/// The expected text is the literal as the compiler decodes it, and the violation is the text
+/// the catalog's JSON gives. The literal of `m::escaped` holds two escaped quotes and a tab: the
+/// decoded text is admitted, where the function's text as written lacks it, and the literal's
+/// own spelling with its backslashes, which the function's text holds, is refused. The literal
+/// of `m::continued` runs over two lines, and its text behind the line continuation is admitted.
+#[test]
+fn the_expected_panic_text_is_the_literal_as_the_compiler_decodes_it() {
+    let decoded = ("m::escaped", r#"the owner \"a\" and\tits slot"#);
+    let joined = ("m::continued", "a first line and a second");
+    assert_eq!(violations(&[decoded, joined]), ADMITTED);
+    let spelled = ("m::escaped", r#"the owner \\\"a\\\" and\\tits slot"#);
+    let broken = ("m::continued", r"a first line \\");
+    assert_eq!(
+        violations(&[spelled, broken]),
+        [
+            r#"'the owner \\"a\\" and\\tits slot' is absent from the expected panic text 'the owner "a" and\tits slot' of m::escaped"#,
+            r"'a first line \\' is absent from the attributes and body of m::continued",
+        ]
+    );
+}
+
+/// The attribute of `m::several` runs over several lines below `#[test]`, so it stands above the
+/// function's item, and the catalog does not derive the test. Its expected text is read there:
+/// the text and a part of it are admitted, where the item's text lacks both, and the message of
+/// the guard in the body is refused.
+#[test]
+fn an_expected_panic_text_over_several_lines_is_read_above_the_function_s_item() {
+    let whole = ("m::several", "a text over several lines");
+    let part = ("m::several", "over several");
+    assert_eq!(violations(&[whole, part]), ADMITTED);
+    assert_eq!(
+        violations(&[("m::several", "the fixture is armed")]),
+        [
+            "'the fixture is armed' is absent from the expected panic text \
+          'a text over several lines' of m::several"
+        ]
+    );
+}
+
+/// `m::conditional` states its `should_panic` inside a `cfg_attr`, a form whose expected text is
+/// not read. Its control is refused under one reason for a violation that the function's text
+/// holds and for one it lacks, so neither falls to the rule of a test with no expected text.
+#[test]
+fn a_should_panic_of_an_unread_form_refuses_its_control_whatever_the_violation() {
+    let reason = "the expected panic text of m::conditional is unreadable: its should_panic is no \
+                  single attribute of the form #[should_panic] or \
+                  #[should_panic(expected = \"<text>\")]";
+    for violation in ["a text under a condition", "never"] {
+        assert_eq!(
+            violations(&[("m::conditional", violation)]),
+            [reason],
+            "{violation}"
+        );
+    }
+}
+
+/// A `tlc` control states the outcome of its runner case, and the rule of an expected panic text
+/// reads no function for it. The crate holds a function of the case's name whose expected text
+/// is another text: the control is admitted on a part of the case's outcome, and refused on the
+/// function's expected text, which the outcome lacks.
+#[test]
+fn a_tlc_control_is_judged_by_its_case_s_outcome_beside_a_function_of_its_name() {
+    let library = "#[test]\n#[should_panic(expected = \"another text\")]\nfn NoConflict() {}\n";
+    let declared = (
+        "verification/tlc/expected.json",
+        r#"{"profiles": {"pr": ["NoConflict"]}}"#,
+    );
+    let refused = |violation: &str| {
+        let control = format!(r#"[{{"test": "NoConflict", "violation": "{violation}"}}]"#);
+        let record = record("a", "tlc", r#"["NoConflict"]"#, &control, "r")
+            .replace(r#""job": "tlc""#, r#""job": "tlc", "module": "pr""#);
+        let catalog = format!(r#"{{"baseline": "b1", "records": [{record}]}}"#);
+        judged_with(INVENTORY, library, Some(declared), &catalog)
+            .into_iter()
+            .filter(|(code, ..)| code == "missing-violation" || code == "nonexistent-test")
+            .map(|(_, _, reason)| reason)
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(refused("Invariant NoConflict is violated"), ADMITTED);
+    assert_eq!(
+        refused("another text"),
+        ["'another text' is absent from the attributes and body of NoConflict"]
+    );
 }
 
 /// The listing holds a case named by the empty text. A Quint control's test id that holds a lone

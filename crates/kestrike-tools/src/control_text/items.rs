@@ -109,6 +109,19 @@ pub(super) fn coded_items<'a>(
     modules: &[Range<usize>],
     name: &str,
 ) -> Vec<&'a str> {
+    coded_spans(source, code, modules, name)
+        .into_iter()
+        .map(|r| &source[r])
+        .collect()
+}
+
+/// The span in `source` of each item of [`coded_items`], in the same order.
+pub(super) fn coded_spans(
+    source: &str,
+    code: &str,
+    modules: &[Range<usize>],
+    name: &str,
+) -> Vec<Range<usize>> {
     let mut modules = modules.iter().peekable();
     let mut module_end = 0;
     fn_spans(source, code, name)
@@ -119,6 +132,5 @@ pub(super) fn coded_items<'a>(
             }
             r.start >= module_end
         })
-        .map(|r| &source[r])
         .collect()
 }
