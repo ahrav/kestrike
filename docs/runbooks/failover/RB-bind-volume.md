@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 12 |
+| Revision | 13 |
 | Status | DRAFT |
 | Outcome | The volume's NVMe controller is on `vfio-pci`, the mappings file of `{bind_state_dir}` records it, and no process held the volume's namespace open when the controller left the kernel's `nvme` driver. |
 | Applies to / excludes | A bind of a volume of kind `ebs` by `kestrike-bind --volume`, alone or with an ENI, on any host, a hardware lane's host included. The command of step 3 carries neither `--kind` nor `--serial`, and the tool binds under kind `ebs` where `--kind` is absent (`DeviceRequest::stated` in `bind/kind.rs`). Excludes a bind of kind `nvme` or `hdd`, which takes those options, the ENI's own conditions, which the tool's help text states, and a release. |
@@ -218,6 +218,11 @@ statements, and what does not:
   as an unprivileged user: it printed its two headings, 6,429 error lines and no holder's line, and exited 1.
   As it stands it ran once for that namespace as that user and exited 2 with `must run as root`. It ran 0 times
   as root and 0 times ahead of a bind.
+- The read of the lock file's descriptors (step 3's Deviation): it ran on one aarch64 host (Linux 6.12) as an
+  unprivileged user, against a scratch file of that user. Beside one process of that user that held the file
+  by a descriptor it printed that descriptor's line and no other, alone and at the head of a pipeline; with
+  no holder it printed no line. It ran 0 times as root, 0 times on the lock file of a state directory and 0
+  times beside a process of another user.
 
 ### Step 1: Read the volume's type and name the controller and the namespace
 
@@ -438,10 +443,44 @@ What the read does not see:
   tool takes only a lock file that its directory's owner owns, whoever runs it; it took no lock, and the
   refusal comes ahead of the checks of the devices and of every driver write. Escalate to `{escalation_owner}` with the output of
   `ls -lnd {bind_state_dir} {bind_state_dir}/bind.lock`.
-  The tool makes `bind.lock` with mode `0600`. A lock file that an earlier build left at a wider mode, as
+  The tool makes `bind.lock` with mode `0600`, where the directory holds none and the tool runs as the
+  directory's owner. A lock file that an earlier build left at a wider mode, as
   `-rw-r--r--`, refuses nothing: the first bind, release or client start that opens the lock file sets it to
   `-rw-------`, ahead of its attempt at the lock, and goes on; one that finds the lock held has set the mode
-  too. Any other refusal, or a failed driver
+  too. That change keeps out later opens only. A process of another user that opened the file while it
+  stood at the wider mode keeps its descriptor, and through it can still take the lock for as long as it
+  runs: a bind, a release and a client's start are then refused with `Lock(Kind(WouldBlock))`, and a
+  client's `check` answers `check:running` with no start up. So where `ls -ln {bind_state_dir}/bind.lock`,
+  read ahead of the first bind, release or client start by this build, showed another mode than
+  `-rw-------`, or where the mode the file stood at is not known, show behind that first command that no
+  other process has the lock file open. As root, in the host's PID namespace, with no bind, release or
+  client of this directory running:
+  `set -- /proc/[0-9]*/task/[0-9]*/fd; find -L "$@" -maxdepth 1 -samefile {bind_state_dir}/bind.lock 2>/dev/null`
+  prints one line `/proc/<pid>/task/<tid>/fd/<n>` for each descriptor that a task holds on the lock file,
+  and no line where none does. The `set` expands the pattern ahead of the read's start, so the read's own
+  `find`, which holds the file while it runs, is not among the tasks it reads. For a line, read the process
+  with `ps -o pid,user,lstart,args -p <pid>`, stop it by the procedure of the service it belongs to, and
+  run the read again; where a line stays, or the process belongs to no service the operator can name,
+  escalate to `{escalation_owner}` with the lines and that output, and do not remove or replace `bind.lock`.
+  The read sees the descriptor tables of the tasks that stand at its instant, as step 2's read does: a
+  descriptor in flight between two processes, a task the host is still starting and a ring's registered
+  file it does not see.
+  `kestrike-bind: Lock(Custom { kind: PermissionDenied, error: ... })` with one of five texts, each ahead of
+  the checks of the devices and of every driver write, and each with no lock held behind it. The first is
+  `the directory of user <m> holds no lock file bind.lock, and user <n> makes none there`:
+  the directory holds no lock file and belongs to another user than the one the tool runs as, and the
+  tool made none; only the directory's owner makes the lock file, by a bind, a release or a client's
+  start of its own.
+  `the lock file bind.lock has <k> names, and a lock file has one`: `bind.lock` is a second name of another
+  file, whose mode the tool left as it stood.
+  `the lock file bind.lock stands on another mount than its directory`: a mount covers the entry.
+  `the lock file bind.lock reads mode <mode> behind its change to 600`:
+  the file system took the change of mode without an error and did not make it, and the tool gave the
+  lock back. A text that ends `is the kernel's overflow user ID`: the directory's owner reads as the ID
+  under which the kernel shows every user that the shell's user namespace does not map, and the tool
+  opened no lock file. For each of the
+  five, do not remove, replace or give away `bind.lock`: escalate to `{escalation_owner}` with the output
+  and that of `ls -lind {bind_state_dir} {bind_state_dir}/bind.lock`. Any other refusal, or a failed driver
   step, which prints the device's state: escalate to `{escalation_owner}` with the output.
   Behind a bind that printed `bound`, an owner's attach that refuses with `ExtendedReportUnsupported`: the
   attach found bit 0 of CTRATT clear on the controller. The refusal is the attach's, and the bind stands:

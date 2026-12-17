@@ -39,7 +39,14 @@
 //!   With the lock in hand it reads the mode back on that descriptor and
 //!   refuses, giving the lock back, a file on which a group or other
 //!   permission bit still stands: a file system can take a change of
-//!   mode without an error and not make it.
+//!   mode without an error and not make it. The change of mode keeps out
+//!   later opens only. A descriptor that another user opened while the
+//!   file stood at a wider mode stays open, and that user still takes
+//!   the lock through it: it then refuses later acquisitions, and reads
+//!   to each of them as a holder. `acquire` neither sees nor closes such
+//!   a descriptor. That no other process has the lock file open is the
+//!   operator's to show, by the read of the lock file's descriptors in
+//!   `docs/runbooks/failover/RB-bind-volume.md`.
 //!
 //! Each PCI address has one exclusive device lock, `<bdf>.lock`, named by the
 //! address's canonical sysfs name. Every holder of a

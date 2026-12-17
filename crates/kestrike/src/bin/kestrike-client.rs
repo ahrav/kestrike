@@ -22,10 +22,21 @@
 //! replaces the entries `ready` and `end` there and their staging names
 //! `ready.tmp` and `end.tmp`, and keeps the lock file `bind.lock`; keep no
 //! other file under those names. The lock file of `<dir>`, and of
-//! `<bind dir>`, is its directory's owner's, with mode 0600: a step that
-//! opens a lock file refuses one another user owns, and sets one that
-//! stands at another mode, as an earlier build left it, to 0600 ahead of
-//! its attempt at the lock. `<bind dir>` is the directory
+//! `<bind dir>`, is its directory's owner's, with mode 0600. A step opens
+//! the lock file and makes none: where none stands, only a step that runs
+//! as the directory's owner makes it, and any other is refused with
+//! nothing made. A step refuses a lock file another user owns, one that
+//! is a second name of another file or stands on another mount than its
+//! directory, and a directory whose owner reads as the kernel's overflow
+//! user ID; it sets a lock file that stands at another mode, as an earlier
+//! build left it, to 0600 ahead of its attempt at the lock, and refuses
+//! one that still reads a wider mode with the lock in hand. That change
+//! of mode keeps out later opens only: a process of another user that
+//! opened the file while it stood at the wider mode keeps its descriptor
+//! and can still take the lock through it, which refuses a start and
+//! makes `check` answer `check:running` with no start up. The runbook of
+//! the bind (`docs/runbooks/failover/RB-bind-volume.md`) has the read
+//! that shows no other process has the lock file open. `<bind dir>` is the directory
 //! `kestrike-bind` wrote for the client's ENI, and the mappings file is its
 //! `mappings` entry. Only root and the process's user may own or be able to
 //! write `<dir>`, `<bind dir>` and every directory above them: each step
