@@ -18,6 +18,7 @@ pub(crate) enum Plant {
     RetainsMarker,
     SkipsHold,
     IgnoresHold,
+    IgnoresHoldAndCommittedCheck,
 }
 
 thread_local! {
@@ -153,13 +154,21 @@ impl Device for Script {
     }
 }
 
+/// `Locals` models the host-local record and a hold that keeps the whole record it was written with. `hold`, `held`
+/// and both release methods compare the supplied record with the stored record over all of `LocalRecord`, and `held`
+/// and both release methods compare it with the hold's record too while the hold stands. On either mismatch, `held`
+/// returns `Local::Binding` and both release methods return `AdmissionError::Binding`; `hold` returns
+/// `AdmissionError::Binding` on a stored-record mismatch. With no stored record, `held` returns `Local::Absent`, and
+/// `hold` and both release methods return `AdmissionError::Record`.
 #[derive(Default)]
 pub(crate) struct Locals {
     pub(crate) record: Option<LocalRecord>,
     pub(crate) fail_persist: bool,
     pub(crate) persists: usize,
+    /// The key the last `persist` was handed.
+    pub(crate) key: Option<crate::failover::identity::Key>,
     pub(crate) markers: usize,
-    pub(crate) held: Cell<bool>,
+    standing: RefCell<Option<LocalRecord>>,
     pub(crate) fail_hold: bool,
     pub(crate) fail_release: bool,
     pub(crate) fail_held: bool,
@@ -168,17 +177,44 @@ pub(crate) struct Locals {
 impl Locals {
     pub(crate) fn holding(record: LocalRecord, held: bool) -> Self {
         Self {
+            standing: RefCell::new(held.then(|| record.clone())),
             record: Some(record),
-            held: Cell::new(held),
             ..Self::default()
         }
     }
 
-    fn release(&self) -> Result<(), AdmissionError> {
+    pub(crate) fn stands(&self) -> bool {
+        self.standing.borrow().is_some()
+    }
+
+    pub(crate) fn set_standing(&self, stands: bool) {
+        *self.standing.borrow_mut() = self.record.clone().filter(|_| stands);
+    }
+
+    fn stored(&self, record: &LocalRecord) -> Result<(), AdmissionError> {
+        let stored = self.record.as_ref().ok_or(AdmissionError::Record)?;
+        match stored == record {
+            true => Ok(()),
+            false => Err(AdmissionError::Binding),
+        }
+    }
+
+    /// `judged` succeeds only when `record` equals the stored record and, for a standing hold, the hold's record, and
+    /// returns whether the hold stands.
+    fn judged(&self, record: &LocalRecord) -> Result<bool, AdmissionError> {
+        self.stored(record)?;
+        match self.standing.borrow().as_ref() {
+            Some(held) if held != record => Err(AdmissionError::Binding),
+            standing => Ok(standing.is_some()),
+        }
+    }
+
+    fn release(&self, record: &LocalRecord) -> Result<(), AdmissionError> {
+        self.judged(record)?;
         if self.fail_release {
             return Err(AdmissionError::DurableWrite);
         }
-        self.held.set(false);
+        *self.standing.borrow_mut() = None;
         Ok(())
     }
 }
@@ -190,15 +226,19 @@ impl LocalSource for Locals {
 }
 
 impl HoldSource for Locals {
-    fn held(&self, _: &LocalRecord) -> Result<bool, Local> {
+    fn held(&self, record: &LocalRecord) -> Result<bool, Local> {
+        let stands = self.judged(record).map_err(|error| match error {
+            AdmissionError::Binding => Local::Binding,
+            _ => Local::Absent,
+        })?;
         if self.fail_held {
             return Err(Local::Unreadable);
         }
-        Ok(self.held.get())
+        Ok(stands)
     }
 
-    fn release_held(&self, _: &LocalRecord) -> Result<(), AdmissionError> {
-        self.release()
+    fn release_held(&self, record: &LocalRecord) -> Result<(), AdmissionError> {
+        self.release(record)
     }
 }
 
@@ -207,12 +247,13 @@ impl LocalRecords for Locals {
         &mut self,
         _: &Holder,
         attempt: u32,
-        _: crate::failover::identity::Key,
+        key: crate::failover::identity::Key,
     ) -> Result<LocalRecord, AdmissionError> {
         if attempt > 0 {
             return Err(AdmissionError::AttemptConsumed);
         }
         self.persists += 1;
+        self.key = Some(key);
         self.record.get_or_insert_with(fresh_fixture::local_record);
         if self.fail_persist {
             return Err(AdmissionError::DurableWrite);
@@ -232,16 +273,17 @@ impl LocalRecords for Locals {
 }
 
 impl HoldRecords for Locals {
-    fn hold(&mut self, _: &LocalRecord) -> Result<(), AdmissionError> {
+    fn hold(&mut self, record: &LocalRecord) -> Result<(), AdmissionError> {
+        self.stored(record)?;
         if self.fail_hold {
             return Err(AdmissionError::DurableWrite);
         }
-        self.held.set(true);
+        *self.standing.get_mut() = Some(record.clone());
         Ok(())
     }
 
-    fn release_hold(&mut self, _: &LocalRecord) -> Result<(), AdmissionError> {
-        self.release()
+    fn release_hold(&mut self, record: &LocalRecord) -> Result<(), AdmissionError> {
+        self.release(record)
     }
 }
 
@@ -414,7 +456,7 @@ fn fresh_bumps_before_its_connect() {
     assert_eq!(local.persists, 1);
     assert_eq!(local.markers, 0, "no retention marker");
     assert!(
-        !local.held.get(),
+        !local.stands(),
         "the hold is released behind the confirming write"
     );
     assert_eq!(label, None);
@@ -606,7 +648,7 @@ fn restart_crash_table(reach: Reach, held: bool) {
             assert_eq!(page_fence(&store, 1), seeded, "no page is fenced");
         }
         assert_eq!(
-            sample.held.get(),
+            sample.stands(),
             held && !matches!(row, RestartCrash::Mint | RestartCrash::PartialFence),
             "{row:?}: the hold stands until the release behind the acknowledged bump"
         );
@@ -686,7 +728,7 @@ fn restart_crash_table(reach: Reach, held: bool) {
             "{row:?}: the rerun fences every page under its own session"
         );
         assert!(
-            !sample.held.get(),
+            !sample.stands(),
             "{row:?}: the rerun releases the hold behind its own bump"
         );
     }
@@ -742,7 +784,7 @@ fn single_reach_check_unconfirmed_on_a_raced_name_under_the_hold() {
             "no bump"
         );
         assert_eq!(fences(&store), fenced, "every page keeps its fence");
-        assert!(local.held.get(), "the refusal leaves the hold");
+        assert!(local.stands(), "the refusal leaves the hold");
         let (exit, report) = crate::host::recover::single_exit(&refused, Role::Restart);
         assert_eq!(
             exit,
@@ -774,27 +816,45 @@ fn single_reach_check_unconfirmed_on_a_raced_name_under_the_hold() {
 #[test]
 fn a_restart_under_the_hold_whose_bump_committed_a_named_record_refuses_unconfirmed_and_mints_nothing()
  {
+    committed_name_under_the_hold(Plant::IgnoresHold);
+}
+
+#[test]
+#[should_panic(expected = "a bump of a named record under the hold returns no tenure")]
+fn negative_control_a_restart_that_skips_the_check_of_its_committed_record_under_the_hold() {
+    committed_name_under_the_hold(Plant::IgnoresHoldAndCommittedCheck);
+}
+
+/// `IgnoresHold` lets a restart under the hold bump a record that names a checkpoint, so the run reaches the check of
+/// its committed record. `IgnoresHoldAndCommittedCheck` lets the bump proceed when `record.checkpoint` is `Some` and
+/// makes `committed_names` return `false`.
+fn committed_name_under_the_hold(plant: Plant) {
     use crate::host::{Exit, Refusal as HostRefusal, Role};
     let store = restart_store(naming(1, 2));
     let fenced = fences(&store);
     let local = Locals::holding(restart_fixture::sample().0.unwrap(), true);
     let mut script = restart_script();
-    let refused = with_plant(Plant::IgnoresHold, || {
+    let run = with_plant(plant, || {
         restart_for(restart_holder(), instance())
             .run(&mut client(&store), &local, &mut script)
             .map(drop)
-    })
-    .expect_err("a bump of a named record under the hold returns no tenure");
-    assert_eq!(refused.check, SingleReachCheck::Unconfirmed);
+    });
+    let calls = script.calls();
+    assert!(
+        calls.starts_with(&["start", "ready"]),
+        "the restart connects and its ready wait passes: {calls:?}"
+    );
     assert_eq!(shard_now(&store).attempts, 2, "the bump committed");
+    let refused = run.expect_err("a bump of a named record under the hold returns no tenure");
+    assert_eq!(calls, ["start", "ready"], "no mint behind the ready wait");
+    assert_eq!(refused.check, SingleReachCheck::Unconfirmed);
     assert_eq!(
         refused.recovery,
         Some(Target::of(&shard_now(&store))),
         "the refusal names the bumped tenure"
     );
-    assert_eq!(script.calls(), ["start", "ready"], "no mint");
     assert_eq!(fences(&store), fenced, "every page keeps its fence");
-    assert!(local.held.get(), "the hold stands");
+    assert!(local.stands(), "the hold stands");
     assert_eq!(
         crate::host::recover::single_exit(&refused, Role::Restart).0,
         Exit::Refused(HostRefusal::SingleReach(SingleReachCheck::Unconfirmed)),
@@ -834,7 +894,7 @@ fn a_restart_whose_read_of_the_hold_fails_refuses_unreadable_before_its_connect(
     assert_eq!(shard_version(&empty), version, "no bump");
 
     lands(&empty, Lands::Suffix);
-    local.held.set(true);
+    local.set_standing(true);
     let before = (shard_now(&empty), shard_version(&empty));
     assert!(before.0.checkpoint.is_none() && !before.0.ancestry.as_slice().is_empty());
     let (refused, calls) = restart_refuses(&empty, &local);
@@ -849,12 +909,27 @@ fn a_restart_whose_read_of_the_hold_fails_refuses_unreadable_before_its_connect(
         before,
         "no bump"
     );
-    assert!(local.held.get(), "the hold stays as it stood");
+    assert!(local.stands(), "the hold stays as it stood");
     assert_eq!(
         crate::host::recover::single_exit(&refused, Role::Restart).0,
         Exit::Refused(crate::host::Refusal::SingleReach(
             SingleReachCheck::SuffixOnly
         ))
+    );
+    let other = crate::failover::assignment_tests::other_record();
+    assert_eq!(
+        local.held(&other),
+        Err(Local::Binding),
+        "another binding refuses ahead of the failed probe"
+    );
+    let unstored = Locals {
+        fail_held: true,
+        ..Locals::default()
+    };
+    assert_eq!(
+        unstored.held(&restart_fixture::sample().0.unwrap()),
+        Err(Local::Absent),
+        "a missing stored record refuses ahead of the failed probe"
     );
 
     // The read stands behind the `Named` refusal: a name the predicate refuses ends `Named` whatever the hold
@@ -896,7 +971,7 @@ fn single_reach_check_hold_on_a_failed_hold_write() {
     assert_eq!(shard_now(&store), shard, "E stays 0");
     assert_eq!(volume(&store), enrolled, "no enrollment write");
     assert_eq!(
-        (local.persists, local.record.is_some(), local.held.get()),
+        (local.persists, local.record.is_some(), local.stands()),
         (1, true, false),
         "the host-local record stays and no hold stands"
     );
@@ -906,7 +981,7 @@ fn single_reach_check_hold_on_a_failed_hold_write() {
     );
     local.fail_hold = false;
     activated(&store, &mut local, &mut fresh_script()).expect("the rerun activates");
-    assert!(!local.held.get());
+    assert!(!local.stands());
 }
 
 /// A failed release ends each sequence behind its own acknowledged write with no page fenced and no fencing value
@@ -918,6 +993,7 @@ fn single_reach_check_release_on_a_failed_release() {
     let failed = SingleReachCheck::Release(AdmissionError::DurableWrite);
     let store = fresh_store(single(fresh_fixture::shard_record(0), instance()));
     let fenced = fences(&store);
+    let (initial, version) = (shard_now(&store), shard_version(&store));
     let mut local = Locals {
         fail_release: true,
         ..Locals::default()
@@ -925,9 +1001,22 @@ fn single_reach_check_release_on_a_failed_release() {
     let mut script = fresh_script();
     let refused = fresh_refuses(&store, &mut local, &mut script);
     assert_eq!(refused.check, failed);
-    assert_eq!(shard_now(&store).attempts, 1, "behind the confirming write");
+    assert_eq!(
+        shard_version(&store),
+        version + 2,
+        "the bump and the confirming write committed ahead of the failed release"
+    );
+    assert_eq!(
+        shard_now(&store),
+        ShardRecord {
+            attempts: 1,
+            binding: bound_by(&fresh_fixture::holder(), execution_bytes()),
+            ..initial
+        },
+        "the record the confirming write committed is the bumped record"
+    );
     assert_eq!(fences(&store), fenced, "no page is fenced");
-    assert!(local.held.get(), "the hold stands");
+    assert!(local.stands(), "the hold stands");
     let (exit, report) = crate::host::recover::single_exit(&refused, Role::Fresh);
     assert_eq!(exit, Exit::Rerun(Rerun::Unactivated));
     assert_eq!(
@@ -948,7 +1037,7 @@ fn single_reach_check_release_on_a_failed_release() {
     assert_eq!(calls, ["start", "ready"], "no mint behind a failed release");
     assert_eq!(shard_now(&store).attempts, 4, "behind its own bump");
     assert_eq!(fences(&store), fenced, "no page is fenced");
-    assert!(local.held.get(), "the hold stands");
+    assert!(local.stands(), "the hold stands");
     let (exit, report) = crate::host::recover::single_exit(&refused, Role::Restart);
     assert_eq!(
         exit,
@@ -977,6 +1066,42 @@ fn single_reach_check_release_on_a_failed_release() {
         "a restart that read the hold as absent runs no release"
     );
     assert_eq!(shard_now(&store).attempts, 4);
+}
+
+/// `Locals` compares the whole `LocalRecord`, host ID and key epoch included, with its stored record and with the
+/// record its hold was written with.
+#[test]
+fn the_host_local_double_refuses_a_read_or_release_of_another_record_than_its_hold_s() {
+    use crate::failover::identity::{Epoch, Key as Reservation};
+    let written = restart_fixture::sample().0.unwrap();
+    let (binding, pair) = (written.binding().clone(), written.pair());
+    let host = LocalRecord::fresh(binding.clone(), pair.key, || Some([0x77; 16])).unwrap();
+    let epoch = Epoch::new(pair.key.epoch().get() + 1).unwrap();
+    let key = Reservation::new(epoch, pair.key.incarnation());
+    let epoch = LocalRecord::fresh(binding, key, || Some(pair.exhid.bytes())).unwrap();
+    for other in [host, epoch] {
+        assert_ne!(other, written);
+        let mut unheld = Locals::holding(written.clone(), false);
+        assert_eq!(unheld.held(&other), Err(Local::Binding));
+        assert_eq!(unheld.release_held(&other), Err(AdmissionError::Binding));
+        assert_eq!(unheld.release_hold(&other), Err(AdmissionError::Binding));
+        assert_eq!(unheld.hold(&other), Err(AdmissionError::Binding));
+        assert!(!unheld.stands(), "no hold is written for another record");
+
+        let mut local = Locals::holding(written.clone(), true);
+        local.record = Some(other.clone());
+        assert_eq!(local.held(&other), Err(Local::Binding));
+        assert_eq!(local.release_held(&other), Err(AdmissionError::Binding));
+        assert_eq!(local.release_hold(&other), Err(AdmissionError::Binding));
+        assert_eq!(local.held(&written), Err(Local::Binding));
+        assert_eq!(local.release_held(&written), Err(AdmissionError::Binding));
+        assert_eq!(local.release_hold(&written), Err(AdmissionError::Binding));
+        assert_eq!(
+            local.standing.borrow().as_ref(),
+            Some(&written),
+            "the hold keeps the record it was written with"
+        );
+    }
 }
 
 /// The release's rule reads a record that names nothing: a checkpoint, ancestry or both keep the hold. The codec
@@ -1208,6 +1333,13 @@ fn fresh_stop<L: HoldRecords>(
             "{row:?}: no page holds the fence of a session whose hold stands"
         );
     }
+    if matches!(row, FreshCrash::Release) {
+        assert_eq!(
+            shard_version(store),
+            version + 2,
+            "{row:?}: the bump and the confirming write committed ahead of the failed release"
+        );
+    }
     if let FreshCrash::Confirm(arm) = row {
         let stopped = crate::storage::session_at(shard_now(store).generation.get(), 0).get();
         let pages = shard_now(store).pages.get();
@@ -1432,7 +1564,7 @@ fn fresh_crash_table() {
                 "{row:?}: the incarnation ends with no operator, and a raced name parks"
             );
             assert_eq!(
-                local.held.get(),
+                local.stands(),
                 hold_behind(row),
                 "{row:?}: the hold stands behind the stop"
             );
@@ -1440,7 +1572,7 @@ fn fresh_crash_table() {
             fresh_next_start(&store, reach, row, &mut local, landed);
             assert_eq!(local.markers, 0, "{row:?}: no retention marker");
             assert_eq!(
-                local.held.get(),
+                local.stands(),
                 hold_stays(row, landed),
                 "{row:?}, {landed:?}: the hold behind the next start"
             );
@@ -1645,7 +1777,7 @@ fn a_restart_over_a_local_record_of_another_binding_refuses_before_its_connect()
     assert_eq!(refused.check, SingleReachCheck::Local(Local::Binding));
     assert!(calls.is_empty(), "no device call");
     assert_eq!(shard_now(&store), record, "no bump");
-    assert!(local.held.get(), "the hold stands");
+    assert!(local.stands(), "the hold stands");
 }
 
 #[test]
@@ -2065,22 +2197,22 @@ fn next_start(
 
 fn next_start_opens_cold_and_releases(store: &Shared, local: &Locals) {
     let attempts = shard_now(store).attempts;
-    assert!(local.held.get(), "the stop left the hold standing");
+    assert!(local.stands(), "the stop left the hold standing");
     let (warm, calls) = next_start(store, local);
     assert_eq!(warm, Ok(false), "a record that names nothing opens cold");
     assert!(calls.contains(&"mint"), "{calls:?}");
     assert_eq!(shard_now(store).attempts, attempts + 1, "its own bump");
-    assert!(!local.held.get(), "released behind its own bump");
+    assert!(!local.stands(), "released behind its own bump");
 }
 
 fn next_start_refuses(store: &Shared, local: &Locals, check: SingleReachCheck) {
     let before = (shard_now(store), shard_version(store));
-    assert!(local.held.get(), "the stop left the hold standing");
+    assert!(local.stands(), "the stop left the hold standing");
     let (warm, calls) = next_start(store, local);
     assert_eq!(warm, Err(check));
     assert!(calls.is_empty(), "no device call: {calls:?}");
     assert_eq!((shard_now(store), shard_version(store)), before, "no bump");
-    assert!(local.held.get(), "the hold stands");
+    assert!(local.stands(), "the hold stands");
 }
 
 #[test]
@@ -2115,26 +2247,77 @@ fn single_reach_check_persist_on_a_failed_local_write() {
     assert_eq!(shard_now(&store), record);
 }
 
+/// A volume record that pins another pair than the local record's for the live attach refuses
+/// `EnrollRefused(Altered)` behind the local record and its hold, with no device call and no write to the store.
+/// [`Script`] logs no admission, so the case reads one through the double's hook: the refusal precedes the attach's
+/// admission as it precedes every device command.
+/// The pinned pair carries the own key under another host ID, so the enrollment key the sequence hands `persist`
+/// is the own key. [`Locals`] checks no key and keeps the one it was handed, so the case reads it there, and a
+/// writer that checks the key passes as the double does.
 #[test]
 fn single_reach_check_enroll_refused_for_an_altered_pair() {
     let record = single(fresh_fixture::shard_record(0), instance());
+    let host = fresh_fixture::holder().host;
+    let own = fresh_fixture::own();
     let volume = VolumeRecord {
         pairs: vec![crate::failover::records::RecordedPair {
-            host: fresh_fixture::holder().host,
-            pair: crate::storage::gate_fixture::foreign(),
+            host,
+            pair: Pair {
+                exhid: crate::storage::gate_fixture::foreign().exhid,
+                ..own
+            },
             attach: 0,
         }],
         ..fresh_fixture::volume_record()
     };
-    let store = created(record, |shared| fresh_fixture::store(shared, volume));
-    let mut script = fresh_script();
-    let refused = fresh_refuses(&store, &mut Locals::default(), &mut script);
     assert_eq!(
-        refused.check,
-        SingleReachCheck::EnrollRefused(Enrollment::Altered)
+        volume.enrollment_key(host),
+        Some(own.key),
+        "premise: the enrollment key is the own key"
+    );
+    let store = created(record, |shared| {
+        fresh_fixture::store(shared, volume.clone())
+    });
+    let received = store.0.borrow().received();
+    let admitted = std::rc::Rc::new(Cell::new(false));
+    let seen = std::rc::Rc::clone(&admitted);
+    let mut script = fresh_script().on("admit", move || seen.set(true));
+    let mut local = Locals::default();
+    let run = activated(&store, &mut local, &mut script);
+    assert_eq!(
+        run.map(drop),
+        Err(Refused {
+            check: SingleReachCheck::EnrollRefused(Enrollment::Altered),
+            recovery: Some(Target::of(&record)),
+        })
     );
     assert!(script.calls().is_empty());
+    assert!(
+        !admitted.get(),
+        "the refusal precedes the attach's admission"
+    );
+    script
+        .admit(instance())
+        .expect("the double's admission passes");
+    assert!(
+        admitted.get(),
+        "premise: the hook reads an admission of the double"
+    );
     assert_eq!(shard_now(&store), record);
+    assert_eq!(
+        (local.persists, local.key, local.stands(), local.markers),
+        (1, Some(own.key), true, 0),
+        "the refusal follows the local record under the own key and its hold, and writes no marker"
+    );
+    let stored = client(&store)
+        .read::<VolumeRecord>(Key::Volume(volume.volume))
+        .unwrap();
+    assert_eq!(*stored.value(), volume, "no enrollment write");
+    assert_eq!(
+        store.0.borrow().received(),
+        received,
+        "the store received no write"
+    );
 }
 
 #[test]
@@ -2268,12 +2451,17 @@ fn single_reach_check_confirm_on_an_unavailable_store() {
         store.schedule(Arm::Pass);
     }
     store.schedule(Arm::Unavailable);
-    let refused = fresh_refuses(&store, &mut Locals::default(), &mut fresh_script());
+    let mut local = Locals::default();
+    let refused = fresh_refuses(&store, &mut local, &mut fresh_script());
     assert_eq!(
         refused.check,
         SingleReachCheck::Confirm(StoreError::Unknown)
     );
     assert_eq!(shard_now(&store).attempts, 1);
+    assert!(
+        local.stands(),
+        "the hold stands behind a confirming write with no acknowledgment"
+    );
 }
 
 #[test]
@@ -2288,7 +2476,7 @@ fn single_reach_check_superseded_when_another_tenure_moves_the_record() {
         });
         let mut local = Locals::default();
         let refused = fresh_refuses(&store, &mut local, &mut script);
-        assert!(local.held.get(), "the hold stands behind Superseded");
+        assert!(local.stands(), "the hold stands behind Superseded");
         assert_eq!(refused.check, SingleReachCheck::Superseded);
         assert_eq!(shard_now(&store).attempts, 2);
         lands(&store, landed);
@@ -2333,7 +2521,8 @@ fn single_reach_check_named_when_a_checkpoint_appears() {
 }
 
 /// `BeforeShardWrite` runs callback `2` before forwarding the shard-record write selected by the one-based count in
-/// field `1`. When field `3` is set, the store receives that write and the caller reads `Outcome::Unknown`.
+/// field `1`. If field `3` holds `Outcome::NotCommitted`, `BeforeShardWrite` returns the refusal immediately. If it
+/// holds another outcome, the store receives the write and the caller reads that outcome.
 struct BeforeShardWrite(
     Shared,
     usize,
@@ -2360,6 +2549,9 @@ impl Store for BeforeShardWrite {
                 && let Some(then) = self.2.take()
             {
                 then();
+                if let Some(refused @ crate::storage::store::Outcome::NotCommitted(_)) = self.3 {
+                    return refused;
+                }
                 let outcome = self.0.write(key, write);
                 return self.3.unwrap_or(outcome);
             }
@@ -2405,8 +2597,9 @@ fn a_checkpoint_published_during_the_final_confirming_write_refuses_named() {
         crate::storage::store::sim::MemLog::default(),
     )
     .unwrap();
+    let mut local = Locals::default();
     let refused = fresh_for(instance())
-        .run(&mut racing, &mut Locals::default(), &mut script)
+        .run(&mut racing, &mut local, &mut script)
         .map(drop)
         .unwrap_err();
     let requested_after = requests(&store);
@@ -2415,6 +2608,7 @@ fn a_checkpoint_published_during_the_final_confirming_write_refuses_named() {
         SingleReachCheck::Named,
         "a checkpoint published during the final confirming write ends Named"
     );
+    assert!(local.stands(), "the hold stands behind Named");
     assert_eq!(shard_now(&store).attempts, 1);
     assert!(shard_now(&store).checkpoint.is_some());
     let (version, requested) = at_publish.get();
@@ -2562,16 +2756,6 @@ fn races(writer: Shared, raced: Raced) -> impl FnOnce() + 'static {
     }
 }
 
-fn fresh_with_a_raced_confirm(
-    store: &Shared,
-    write: usize,
-    lost: bool,
-    before: impl FnOnce() + 'static,
-) -> Refused {
-    let reply = lost.then_some(crate::storage::store::Outcome::Unknown);
-    fresh_with_a_confirm_reply(store, write, reply, before)
-}
-
 fn fresh_with_a_confirm_reply(
     store: &Shared,
     write: usize,
@@ -2597,10 +2781,15 @@ fn fresh_with_a_confirm_reply_over(
         crate::storage::store::sim::MemLog::default(),
     )
     .unwrap();
-    fresh_for(instance())
+    let refused = fresh_for(instance())
         .run(&mut racing, local, &mut script)
         .map(drop)
-        .unwrap_err()
+        .unwrap_err();
+    assert!(
+        local.stands(),
+        "shard write {write}: the hold stands behind {refused:?}"
+    );
+    refused
 }
 
 /// The sequence rereads the shard record when a confirming write returns `StoreError::Unknown`. A reread that names
@@ -2618,8 +2807,12 @@ fn a_record_raced_behind_a_confirming_write_whose_reply_is_lost_ends_with_the_re
             let at = format!("{raced:?} before shard write {write}");
             let store = fresh_store(single(fresh_fixture::shard_record(0), instance()));
             let fenced = fences(&store);
-            let refused =
-                fresh_with_a_raced_confirm(&store, write, true, races(store.clone(), raced));
+            let refused = fresh_with_a_confirm_reply(
+                &store,
+                write,
+                Some(crate::storage::store::Outcome::Unknown),
+                races(store.clone(), raced),
+            );
             assert_eq!(refused.check, check, "{at}");
             assert_eq!(
                 refused.recovery.map(|target| target.attempts),
@@ -2718,15 +2911,21 @@ fn the_reread_tells_a_same_value_rewrite_a_successor_a_moved_tenure_and_same_ten
                 crate::storage::store::sim::MemLog::default(),
             )
             .unwrap();
+            let mut local = Locals::default();
             let result = fresh_for(instance())
-                .run(&mut racing, &mut Locals::default(), &mut script)
+                .run(&mut racing, &mut local, &mut script)
                 .map(drop);
             let Some(check) = expected else {
                 result.unwrap_or_else(|refused| panic!("{at}: {refused:?}"));
+                assert!(
+                    !local.stands(),
+                    "{at}: the hold is released behind the confirming write"
+                );
                 continue;
             };
             let refused = result.expect_err(&at);
             assert_eq!(&refused.check, check, "{at}");
+            assert!(local.stands(), "{at}: the hold stands behind the refusal");
             assert_eq!(fences(&store), fenced, "{at}: no page fenced");
             let exit = crate::host::recover::single_exit(&refused, Role::Fresh).0;
             let parked = Exit::Refused(crate::host::Refusal::SingleReach(check.clone()));
@@ -2763,11 +2962,22 @@ fn a_confirming_write_whose_reply_is_lost_and_whose_reread_passes_ends_confirm_u
     for write in [2, 3] {
         let store = fresh_store(single(fresh_fixture::shard_record(0), instance()));
         let fenced = fences(&store);
-        let refused = fresh_with_a_raced_confirm(&store, write, true, || {});
+        let start = shard_version(&store);
+        let refused = fresh_with_a_confirm_reply(
+            &store,
+            write,
+            Some(crate::storage::store::Outcome::Unknown),
+            || {},
+        );
         assert_eq!(
             refused.check,
             SingleReachCheck::Confirm(StoreError::Unknown),
             "shard write {write}: the reread passes and confirms nothing"
+        );
+        assert_eq!(
+            shard_version(&store) - start,
+            write,
+            "shard write {write}: the bump, at write 3 the other writer's rewrite, and the confirming write whose reply was lost commit"
         );
         assert_eq!(
             crate::host::recover::single_exit(&refused, Role::Fresh).0,
@@ -2806,6 +3016,7 @@ fn a_checkpoint_named_behind_a_denied_or_rejected_confirming_write_ends_named() 
             );
             assert_eq!(fences(&store), fenced, "{at}: no page fenced");
             let clean = fresh_store(single(fresh_fixture::shard_record(0), instance()));
+            let start = shard_version(&clean);
             let refused = fresh_with_a_confirm_reply(
                 &clean,
                 write,
@@ -2816,6 +3027,11 @@ fn a_checkpoint_named_behind_a_denied_or_rejected_confirming_write_ends_named() 
                 refused.check,
                 SingleReachCheck::Confirm(StoreError::Refused(refusal)),
                 "{at}: a record the reread passes returns the write's refusal"
+            );
+            assert_eq!(
+                shard_version(&clean) - start,
+                write - 1,
+                "{at}: the bump commits, and at write 3 the other writer's rewrite, and the refused write does not"
             );
         }
     }
@@ -2879,7 +3095,7 @@ fn a_confirm_reread_that_does_not_succeed_the_bump_refuses_superseded() {
     });
     let mut local = Locals::default();
     let refused = fresh_refuses(&store, &mut local, &mut script);
-    assert!(local.held.get(), "the hold stands behind Superseded");
+    assert!(local.stands(), "the hold stands behind Superseded");
     assert_eq!(refused.check, SingleReachCheck::Superseded);
     assert_eq!(shard_now(&store).attempts, 1, "the tenure's fields stay");
     next_start_opens_cold_and_releases(&store, &local);
@@ -2928,7 +3144,7 @@ fn a_confirm_reread_that_names_a_suffix_and_no_checkpoint_refuses_suffix_only() 
     };
     let mut local = Locals::default();
     let refused = fresh_refuses(&store, &mut local, &mut script);
-    assert!(local.held.get(), "the hold stands behind SuffixOnly");
+    assert!(local.stands(), "the hold stands behind SuffixOnly");
     assert_eq!(refused.check, SingleReachCheck::SuffixOnly);
     assert_eq!(shard_now(&store).attempts, 1);
     assert!(!shard_now(&store).ancestry.as_slice().is_empty());
@@ -3520,16 +3736,22 @@ fn logged(
 #[test]
 fn a_bump_the_store_committed_and_the_watermark_log_refused_yields_no_mint_and_names_the_committed_e()
  {
+    use crate::failover::report::{RecoveryNext, RecoveryRefusal};
+    use crate::host::{Exit, Rerun, Role};
     use crate::storage::store::sim::MemLog;
     let fails = |log: &MemLog| {
         let fail = std::rc::Rc::clone(&log.fail);
         move || fail.set(true)
     };
-    for reach in reaches() {
+    for (reach, held) in reaches()
+        .into_iter()
+        .flat_map(|reach| [(reach, false), (reach, true)])
+    {
+        let at = format!("{reach:?}, hold standing: {held}");
         let n = 3;
         let holder = restart_holder();
         let store = restart_store(single(restart_fixture::shard_record(n), reach));
-        let sample = restart_fixture::sample();
+        let sample = Locals::holding(restart_fixture::sample().0.unwrap(), held);
         let sequence = restart_for(holder, reach);
         let log = MemLog::default();
         let mut script = restart_script().mapping(reach).on("ready", fails(&log));
@@ -3538,15 +3760,28 @@ fn a_bump_the_store_committed_and_the_watermark_log_refused_yields_no_mint_and_n
             .map(drop)
             .unwrap_err();
         assert_eq!(refused.check, SingleReachCheck::Bump(StoreError::Log));
-        assert_eq!(script.calls(), ["start", "ready"], "{reach:?}: no mint");
+        assert_eq!(script.calls(), ["start", "ready"], "{at}: no mint");
         let committed = shard_now(&store);
-        assert_eq!(committed.attempts, n + 1, "{reach:?}: the store committed");
+        assert_eq!(committed.attempts, n + 1, "{at}: the store committed");
         assert_eq!(
             refused.recovery,
             Some(Target::of(&committed)),
-            "{reach:?}: the refusal names the committed E"
+            "{at}: the refusal names the committed E"
         );
-        assert!(reruns(&refused, crate::host::Role::Restart), "{reach:?}");
+        assert_eq!(
+            crate::host::recover::single_exit(&refused, Role::Restart),
+            (
+                Exit::Held {
+                    recovery: Target::of(&committed)
+                },
+                Some(RecoveryRefusal::of_single_reach(
+                    &refused,
+                    RecoveryNext::Hold
+                ))
+            ),
+            "{at}: the stopped run holds behind the committed E"
+        );
+        assert_eq!(sample.stands(), held, "{at}: the hold stays as it stood");
         log.fail.set(false);
         let again = Restart {
             execution: rerun_execution(),
@@ -3559,13 +3794,20 @@ fn a_bump_the_store_committed_and_the_watermark_log_refused_yields_no_mint_and_n
                 &mut restart_script().mapping(reach),
             )
             .expect("the next start reaches FB over the stopped run's log");
-        assert_eq!(restarted.session().target().attempts, n + 2, "{reach:?}");
+        assert_eq!(restarted.session().target().attempts, n + 2, "{at}");
         assert_eq!(
             shard_now(&store).binding,
             bound_by(&holder, rerun_execution()),
-            "{reach:?}"
+            "{at}"
         );
-        assert!(fenced_under(&store, restarted.session()), "{reach:?}");
+        assert!(fenced_under(&store, restarted.session()), "{at}");
+        assert!(
+            !sample.stands(),
+            "{at}: the rerun releases the hold behind its own bump"
+        );
+        if held {
+            continue;
+        }
 
         let holder = fresh_fixture::holder();
         let store = fresh_store(single(fresh_fixture::shard_record(0), reach));
@@ -3585,7 +3827,18 @@ fn a_bump_the_store_committed_and_the_watermark_log_refused_yields_no_mint_and_n
             Some(Target::of(&committed)),
             "{reach:?}: the refusal names the committed E"
         );
-        assert!(reruns(&refused, crate::host::Role::Fresh), "{reach:?}");
+        assert_eq!(
+            crate::host::recover::single_exit(&refused, Role::Fresh),
+            (
+                Exit::Rerun(Rerun::Unactivated),
+                Some(RecoveryRefusal::of_single_reach(
+                    &refused,
+                    RecoveryNext::Restart
+                ))
+            ),
+            "{reach:?}: the next incarnation runs the restart at the committed E"
+        );
+        assert!(local.stands(), "{reach:?}: the hold stands behind the bump");
         log.fail.set(false);
         let restart = Restart {
             execution: rerun_execution(),
@@ -3600,6 +3853,10 @@ fn a_bump_the_store_committed_and_the_watermark_log_refused_yields_no_mint_and_n
             .expect("the restart runs at E = 1 over the stopped run's log");
         assert_eq!(restarted.session().target().attempts, 2, "{reach:?}");
         assert!(fenced_under(&store, restarted.session()), "{reach:?}");
+        assert!(
+            !local.stands(),
+            "{reach:?}: the restart releases the hold behind its own bump"
+        );
     }
 }
 
@@ -3863,8 +4120,13 @@ fn a_confirm_that_loses_its_version_condition_to_a_same_value_write_confirms_by_
         let same = *read.value();
         other.replace(&read, same).unwrap();
     });
-    let (activated, _) = activated(&store, &mut Locals::default(), &mut script)
+    let mut local = Locals::default();
+    let (activated, _) = activated(&store, &mut local, &mut script)
         .expect("a same-value write behind the bump leaves the tenure");
+    assert!(
+        !local.stands(),
+        "the hold is released behind the second confirming write"
+    );
     assert_eq!(
         shard_version(&store),
         before + 3,
@@ -3909,14 +4171,19 @@ fn a_final_confirming_write_that_loses_its_version_condition_ends_the_attempt_wi
         crate::storage::store::sim::MemLog::default(),
     )
     .unwrap();
+    let mut local = Locals::default();
     let refused = fresh_for(instance())
-        .run(&mut racing, &mut Locals::default(), &mut script)
+        .run(&mut racing, &mut local, &mut script)
         .map(drop)
         .unwrap_err();
     assert_eq!(
         refused.check,
         SingleReachCheck::Confirm(StoreError::Refused(Refusal::Condition)),
         "a final confirming write with no acknowledgment confirms nothing"
+    );
+    assert!(
+        local.stands(),
+        "the hold stands behind a final confirming write that confirmed nothing"
     );
     assert_eq!(shard_now(&store).attempts, 1);
     assert_eq!(fences(&store), before, "no page fenced");

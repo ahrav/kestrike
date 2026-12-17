@@ -212,13 +212,13 @@ impl FormatSet {
     /// 3 only while the other build of the comparison declares writes of format 4. A stored volume record keeps the
     /// shard it names under every later build, and a build that reads formats 2 and 3 refuses that record at its
     /// length check, whichever builds a later comparison holds. Every row passes the rule of [`FormatSet::new`]:
-    /// Each family reads every version it writes. The shard record and the recovery block also read versions above
-    /// their write ranges.
+    /// Each family reads every version it writes. The recovery block also reads a version above its write range.
     ///
-    /// The shard record's write range holds the versions this build's writers give a record they originate
-    /// (CREATE-WITHIN-WRITES in `records`), and a writer that rewrites a single-reach record keeps its format 4.
-    /// The shard family reads formats 2 to 4 and declares writes 2 to 3, so the gate admits a build that reads and
-    /// writes 2 to 3 beside this one in both directions.
+    /// The shard record's write range holds every version this build's writers give a record. A create introduces
+    /// formats 2 and 3 alone (CREATE-WITHIN-WRITES in `records`). A successor write keeps format 4 on a stored
+    /// single-reach record, as the owner's bound bump does (`records::SHARD_SUCCESSOR_MAX`), so the range runs
+    /// to format 4. [`compatible`] compares the builds' declared ranges, so it refuses a build that reads
+    /// shard formats 2 and 3 only beside this one, in both directions, whatever the store holds.
     pub fn current() -> Self {
         let version = u32::from;
         Self(Family::ALL.map(|family| match family {
@@ -229,7 +229,7 @@ impl FormatSet {
                 ),
                 writes: (
                     version(records::SHARD_VERSION),
-                    version(records::SHARD_CREATE_MAX),
+                    version(records::SHARD_CREATE_MAX.max(records::SHARD_SUCCESSOR_MAX)),
                 ),
             },
             Family::VolumeRecord => Versions::both(

@@ -36,6 +36,21 @@ pub(crate) fn name(text: &str) -> Name {
     Name::new(text).expect("the test name is valid")
 }
 
+/// Whether `error` is the host fault `opened_host` returns for a status
+/// query that reports `ENOENT`: kind `Other`, with that `ENOENT` as its
+/// source.
+pub(crate) fn vanished(error: &super::Unreadable) -> bool {
+    let super::Unreadable::Io(io) = error else {
+        return false;
+    };
+    let source = io
+        .get_ref()
+        .and_then(|source| source.downcast_ref::<std::io::Error>());
+    io.kind() == std::io::ErrorKind::Other
+        && source.and_then(std::io::Error::raw_os_error) == Some(libc::ENOENT)
+        && error.faulted()
+}
+
 /// Runs `op` with a script that applies each outcome of `at` at its step
 /// index, returning its result, or `None` when the script killed it, and
 /// every step it reached.
@@ -283,11 +298,20 @@ pub(crate) fn reread<T>(mut read: impl FnMut() -> T, accepted: impl Fn(&T) -> bo
 /// Runs `op` with `observe` called at each step it reaches, as another
 /// controller acting at that moment would, and no scripted fault.
 pub(crate) fn observed<T>(observe: impl FnMut(Step) + 'static, op: impl FnOnce() -> T) -> T {
+    traced(observe, op).0
+}
+
+/// `traced` runs `op` as [`observed`] does and returns the result of `op`
+/// with every step `op` reached, in order.
+pub(crate) fn traced<T>(
+    observe: impl FnMut(Step) + 'static,
+    op: impl FnOnce() -> T,
+) -> (T, Vec<Step>) {
     let script = Script {
         observe: Some(Box::new(observe)),
         ..Script::default()
     };
-    under(script, op).0
+    under(script, op)
 }
 
 /// [`observed`] with `changed` as the status-change time every identity

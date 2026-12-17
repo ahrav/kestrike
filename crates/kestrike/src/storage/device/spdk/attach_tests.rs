@@ -19,7 +19,7 @@ use super::super::profile::{
     completion_is_durable,
 };
 use super::checks::{IdentityPart, recorded_identity};
-use super::disk::{SpdkAttachError, SpdkConfig, SpdkDisk, attached};
+use super::disk::{BETWEEN_RESTART_READS, SpdkAttachError, SpdkConfig, SpdkDisk, attached};
 use super::disk_tests::{Call, SCRIPT, Scripted, calls, facts, namespace_handle};
 use super::limits::{LimitsError, NamespaceFacts};
 use crate::bind::{DEVICE_LOCKS, DeviceKind, DeviceLock, NvmeBinding};
@@ -276,9 +276,24 @@ fn attach_owns_the_identify_data_after_the_native_data_is_gone_and_through_the_s
         .device_stopped(disk.stop_proof().unwrap())
         .unwrap();
     assert_eq!(disk.attach_facts(), Some(&before));
+    let native = super::disk_tests::calls().len();
+    let held = (disk.loss_word()).expect("a stopped driver hands out its loss handle");
+    assert!(!held.is_lost(), "a clean stop latches no loss");
+    assert_eq!(
+        super::disk_tests::calls().len(),
+        native,
+        "the stopped driver's handle takes no native call"
+    );
     assert!(
         disk.detach(&registration_tests::undone(registration))
             .is_ok()
+    );
+    let native = super::disk_tests::calls().len();
+    assert!(!held.is_lost(), "a clean detach latches no loss");
+    assert_eq!(
+        super::disk_tests::calls().len(),
+        native,
+        "the held handle's read behind the detach takes no native call"
     );
 }
 
@@ -299,23 +314,21 @@ enum Absent {
 fn each_attach_refusal_detaches_the_controller_and_frees_its_address() {
     let (env, arena) = (Environment::detached(), registration_tests::new_arena());
     let mut registration = registration_tests::ready(&env, &arena);
-    type Case = (&'static str, &'static str, u32, fn(), SpdkAttachError);
+    type Case = (&'static str, &'static str, u32, fn(), &'static str);
     let cases: [Case; 5] = [
         (
             "scripted:namespace",
             SERIAL,
             9,
             || SCRIPT.with_borrow_mut(|script| script.no_namespace = true),
-            SpdkAttachError::Identity(IdentityPart::Namespace),
+            "SpdkAttachError::Identity part=namespace",
         ),
         (
             "scripted:serial",
             "vol0fedcba9876543210",
             9,
             || {},
-            SpdkAttachError::Identity(IdentityPart::Serial {
-                read: Some("vol0fedcba9876543210".to_owned()),
-            }),
+            "SpdkAttachError::Identity part=serial read=\"vol0fedcba9876543210\"",
         ),
         (
             "scripted:geometry",
@@ -330,37 +343,47 @@ fn each_attach_refusal_detaches_the_controller_and_frees_its_address() {
                     });
                 });
             },
-            SpdkAttachError::Geometry,
+            "SpdkAttachError::Geometry",
         ),
         (
             "scripted:capture",
             SERIAL,
             9,
             || SCRIPT.with_borrow_mut(|script| script.namespace_data = None),
-            SpdkAttachError::Capture,
+            "SpdkAttachError::Capture",
         ),
         (
             "scripted:qpair",
             SERIAL,
             9,
             || SCRIPT.with_borrow_mut(|script| script.no_qpair = true),
-            SpdkAttachError::Qpair,
+            "SpdkAttachError::Qpair",
         ),
     ];
-    for (bdf, serial, lbads, adjust, error) in cases {
+    for (bdf, serial, lbads, adjust, code) in cases {
         SCRIPT.with_borrow_mut(|script| *script = Default::default());
         script(bdf, serial, lbads);
         adjust();
-        assert_eq!(configure(bdf, &mut registration).unwrap_err(), error);
+        let refused = configure(bdf, &mut registration).unwrap_err();
+        assert_eq!(refused.to_string(), code);
         let order = calls();
         assert_eq!(order.last(), Some(&Call::Detach), "{bdf}: {order:?}");
         assert!(!order.contains(&Call::RegisterTimeout), "{bdf}: {order:?}");
-        if error != SpdkAttachError::Qpair {
-            assert!(!order.contains(&Call::AllocQpair), "{bdf}: {order:?}");
-            assert!(!order.contains(&Call::GetFeature), "{bdf}: {order:?}");
+        match &refused {
+            SpdkAttachError::Qpair(record) => {
+                assert_eq!(
+                    (record.identity().address.as_str(), record.unsupplied()),
+                    (bdf, false),
+                    "the refusal carries the record the attach formed ahead of the queue pair"
+                );
+            }
+            _ => {
+                assert!(!order.contains(&Call::AllocQpair), "{bdf}: {order:?}");
+                assert!(!order.contains(&Call::GetFeature), "{bdf}: {order:?}");
+            }
         }
         assert!(!attached().contains(bdf), "{bdf}");
-        if error == SpdkAttachError::Capture {
+        if refused == SpdkAttachError::Capture {
             assert!(!order.contains(&Call::NamespaceFacts), "{order:?}");
         }
     }
@@ -861,6 +884,9 @@ pub(crate) enum Live {
     Recorded,
     Serial(&'static str),
     VolatileCache,
+    Nawupf15,
+    Nmic1,
+    NoQpair,
     DetachRefused,
 }
 
@@ -872,7 +898,7 @@ pub(crate) fn recorded_attach(
     let recorded = RECORDED[row];
     let setup = recorded_setup(&recorded, bdf);
     let scripted = match live {
-        Live::Recorded | Live::DetachRefused => recorded,
+        Live::Recorded | Live::DetachRefused | Live::Nmic1 | Live::NoQpair => recorded,
         Live::Serial(serial) => Recorded { serial, ..recorded },
         Live::VolatileCache => Recorded {
             fields: Fields {
@@ -881,9 +907,25 @@ pub(crate) fn recorded_attach(
             },
             ..recorded
         },
+        Live::Nawupf15 => Recorded {
+            fields: Fields {
+                nawupf: 15,
+                ..recorded.fields
+            },
+            ..recorded
+        },
     };
     SCRIPT.take();
     script_recorded(bdf, &scripted, super::super::identify_fixture::SECTORS);
+    if let Live::Nmic1 = live {
+        SCRIPT.with_borrow_mut(|script| {
+            let namespace = script.namespace_data.as_mut().unwrap();
+            namespace.nmic._bitfield_1 = spdk_sys::__BindgenBitfieldUnit::new([1]);
+        });
+    }
+    if let Live::NoQpair = live {
+        SCRIPT.with_borrow_mut(|script| script.no_qpair = true);
+    }
     if let Live::DetachRefused = live {
         SCRIPT.with_borrow_mut(|script| script.detach.push_back(-libc::ENOMEM));
     }
@@ -2762,7 +2804,10 @@ fn every_attach_refusal_writes_its_code_and_the_values_it_carries() {
             SpdkAttachError::Capture,
             "SpdkAttachError::Capture".to_owned(),
         ),
-        (SpdkAttachError::Qpair, "SpdkAttachError::Qpair".to_owned()),
+        (
+            SpdkAttachError::Qpair(Box::new(record.clone())),
+            "SpdkAttachError::Qpair".to_owned(),
+        ),
         (
             SpdkAttachError::HostIdMismatch,
             "SpdkAttachError::HostIdMismatch".to_owned(),
@@ -2843,6 +2888,105 @@ fn spdk_attach_error_connect() {
     assert!(!attached().contains(bdf));
     let locks = setup.host().under_root(Path::new(DEVICE_LOCKS));
     DeviceLock::acquire(&locks, bdf).expect("the refused connect released the device lock");
+}
+
+/// The refusal of the restart's attach over `setup` under the fixture's local record.
+fn restart_refusal(setup: &crate::bind::authority_tests::Setup) -> Option<SpdkAttachError> {
+    let (env, arena) = (Environment::detached(), registration_tests::new_arena());
+    let mut registration = registration_tests::ready(&env, &arena);
+    SpdkDisk::<Scripted>::attach_restart(
+        setup.host(),
+        &setup.lock,
+        &mut registration,
+        CONFIG,
+        crate::failover::assignment_tests::record(),
+        crate::storage::ReservationLimits::new(2, 2, 10, 10).unwrap(),
+    )
+    .err()
+}
+
+/// A mappings file that is gone at the restart's authority read refuses `Mappings` ahead of every native call. The
+/// restart's admission passes over the recorded setup before the file is removed.
+#[test]
+fn a_restart_attach_over_a_removed_mappings_file_refuses_mappings_before_any_native_call() {
+    let bdf = "0000:ae:02.0";
+    let setup = recorded_attach(0, Live::Recorded, bdf);
+    let record = crate::failover::assignment_tests::record();
+    setup
+        .lock
+        .restart_authority(setup.host(), record)
+        .expect("premise: the restart's authority read reads the mappings")
+        .expect("premise: the restart's admission passes");
+    std::fs::remove_file(setup.state.join("mappings")).unwrap();
+    assert_eq!(restart_refusal(&setup), Some(SpdkAttachError::Mappings));
+    assert_eq!(calls(), []);
+    assert!(!attached().contains(bdf));
+}
+
+/// A mappings file rewritten with another boot between the restart's authority read and the connect's reread
+/// refuses `Stale` ahead of the device lock and every native call. The rewrite runs only behind a passed
+/// admission, so the authority read admitted the file, and the connect's reread compares it with the host's
+/// current IDs. The case holds the address's device lock across the run, so a comparison behind the device claim
+/// would refuse `DeviceLock`. A file that is stale at the authority read refuses there, as `Authority(Binding)`.
+#[test]
+fn a_restart_attach_over_mappings_of_another_boot_behind_its_admission_refuses_stale() {
+    let bdf = "0000:ae:02.1";
+    let setup = recorded_attach(0, Live::Recorded, bdf);
+    let boot = "6f2a9a1c-0000-4000-8000-0000000000ff";
+    let mut other = setup.lock.mappings().unwrap();
+    other.boot = boot.to_owned();
+    let path = setup.state.join("mappings");
+    BETWEEN_RESTART_READS.set(Some(Box::new(move || other.write(&path).unwrap())));
+    let locks = setup.host().under_root(Path::new(DEVICE_LOCKS));
+    let held = DeviceLock::acquire(&locks, bdf).expect("the device lock is free ahead of the run");
+    assert_eq!(restart_refusal(&setup), Some(SpdkAttachError::Stale));
+    drop(held);
+    assert!(
+        BETWEEN_RESTART_READS.with_borrow(Option::is_none),
+        "the restart ran the rewrite behind its admission and ahead of the connect's reread"
+    );
+    assert_eq!(
+        setup.lock.mappings().unwrap().boot,
+        boot,
+        "the rewrite stands in the file the lock reads"
+    );
+    assert_eq!(calls(), []);
+    assert!(!attached().contains(bdf));
+}
+
+/// A namespace whose format carries metadata bytes refuses `Limits(Formatted)` behind the restart's connect, at
+/// the namespace's facts. The Identify page's one format and the scripted facts carry the same eight bytes, and
+/// the page advertises the separate metadata buffer that format selects. The refusal detaches the controller,
+/// frees its address and releases the device lock.
+#[test]
+fn a_restart_attach_over_a_namespace_formatted_with_metadata_refuses_limits_and_frees_the_lock() {
+    let bdf = "0000:ae:02.2";
+    let setup = recorded_attach(0, Live::Recorded, bdf);
+    SCRIPT.with_borrow_mut(|script| {
+        let page = script.namespace_data.as_mut().unwrap();
+        assert_eq!(
+            (page.nlbaf, page.flbas.format()),
+            (0, 0),
+            "premise: the page lists one format, the one in use"
+        );
+        page.lbaf[0].set_ms(8);
+        page.mc.set_pointer(1);
+        script.facts = Some(NamespaceFacts {
+            metadata_size: 8,
+            ..script.facts.unwrap()
+        });
+    });
+    assert_eq!(
+        restart_refusal(&setup),
+        Some(SpdkAttachError::Limits(LimitsError::Formatted))
+    );
+    assert_eq!(
+        calls(),
+        [&[Call::ConnectOptions, Call::Connect][..], &EARLY_DETACH].concat()
+    );
+    assert!(!attached().contains(bdf));
+    let locks = setup.host().under_root(Path::new(DEVICE_LOCKS));
+    DeviceLock::acquire(&locks, bdf).expect("the refused attach released the device lock");
 }
 
 #[test]

@@ -13,6 +13,17 @@
 //!   it so from an acquisition's open until no guard is held, including under
 //!   maintenance that runs as the directory's owner. `acquire` compares the
 //!   entry with the file it locked once, as its last lookup.
+//! - LOCK-FILE: the `bind.lock` file is its directory's owner's, with mode
+//!   `0o600`, so no other user can open it and hold the lock against the
+//!   directory's owner. `acquire` makes the file with that mode. On the
+//!   descriptor it opened it refuses, with [`LockOwnerRefusal`], a file
+//!   whose owner is another user than the opened directory's, whoever the
+//!   caller is, so root takes a lock the directory's owner made. Behind
+//!   that check and ahead of the lock's attempt it sets, on the same
+//!   descriptor, a mode other than `0o600` to `0o600`: a lock file of the
+//!   directory's owner that an earlier acquisition left at a wider mode
+//!   is tightened by the first acquisition that opens it, one the lock's
+//!   holder then refuses included, and refuses no caller for its mode.
 //!
 //! Each PCI address has one exclusive device lock, `<bdf>.lock`, named by the
 //! address's canonical sysfs name. Every holder of a
@@ -61,7 +72,7 @@ use std::ffi::OsStr;
 use std::fs::{self, DirBuilder, File, OpenOptions};
 use std::io;
 use std::os::fd::AsRawFd;
-use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt};
+use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 
 use super::held_directory::HeldDirectory;
@@ -72,6 +83,9 @@ pub(crate) const DEVICE_LOCKS: &str = "/run/kestrike-bind";
 const OVERFLOW_UID: &str = "/proc/sys/kernel/overflowuid";
 
 const LOCK_NAME: &str = "bind.lock";
+
+/// LOCK-FILE: the mode of an owner lock's file.
+const LOCK_MODE: u32 = 0o600;
 
 fn lock_file(path: &Path, mode: u32) -> io::Result<File> {
     let file = OpenOptions::new()
@@ -141,7 +155,10 @@ impl OwnerLock {
     ///   link on a `nosymfollow` mount.
     /// - `WouldBlock` while another holder has the lock, `PermissionDenied` for an opened non-regular lock
     ///   entry such as a FIFO with a reader, and the entry's open error otherwise; a FIFO without a reader
-    ///   fails the open with `ENXIO`.
+    ///   fails the open with `ENXIO`. Ahead of the lock's attempt: the error of either metadata read, then,
+    ///   for an opened lock file, `PermissionDenied` that carries [`LockOwnerRefusal`] where its owner is
+    ///   another user than the opened directory's, then the error of the mode's change where its mode is not
+    ///   `0o600` and the caller may not change it.
     /// - The error of `fs::canonicalize` on `state_dir`, then the lookup error of the canonical path or of
     ///   `state_dir`, each `NotFound` for a path that names no entry by then.
     /// - `Other` when the final entry of the canonical path or the directory resolved from `state_dir` differs
@@ -151,10 +168,24 @@ impl OwnerLock {
     ///   took, as after a replacement of the entry during the call.
     ///
     /// When a check that follows the lock fails, `acquire` calls the lock file's `unlock` and returns the
-    /// check's error. A successful unlock ends the lock for each process that inherited the open file.
+    /// check's error. The mode's change precedes the lock, so a call that the lock's holder refuses with
+    /// `WouldBlock` has made it. A successful unlock ends the lock for each process that inherited the open file.
     /// `acquire` discards a failed unlock's error, and the lock then ends when the last descriptor of the open
     /// file closes. A `bind.lock` entry the call created stays in the opened directory.
     pub fn acquire(state_dir: &Path) -> io::Result<Self> {
+        Self::acquire_for(state_dir, None)
+    }
+
+    /// [`acquire`](Self::acquire) with `owner` as the user the lock file is to be owned by, so a test can
+    /// exercise the refusal of another owner's lock file in a directory of its own.
+    #[cfg(test)]
+    pub(super) fn acquire_expecting_owner(state_dir: &Path, owner: u32) -> io::Result<Self> {
+        Self::acquire_for(state_dir, Some(owner))
+    }
+
+    /// [`acquire`](Self::acquire), with the opened directory's owner as the lock file's expected owner where
+    /// `owner` is `None`.
+    fn acquire_for(state_dir: &Path, owner: Option<u32>) -> io::Result<Self> {
         // `Path::parent` returns an empty path for a bare file name. `HeldDirectory::open` needs `.` to open
         // the current directory in that case.
         let given = if state_dir.as_os_str().is_empty() {
@@ -169,7 +200,25 @@ impl OwnerLock {
         #[cfg(test)]
         super::replay_control::act_ahead_of("ownerLockFile");
         let flags = libc::O_WRONLY | libc::O_CREAT | libc::O_NOFOLLOW | libc::O_NONBLOCK;
-        let file = locked(directory.entry(OsStr::new(LOCK_NAME), flags, 0o666)?)?;
+        let file = directory.entry(OsStr::new(LOCK_NAME), flags, LOCK_MODE)?;
+        // LOCK-FILE: the owner is read from the descriptor the lock is taken on, ahead of the lock.
+        let found = file.metadata()?;
+        let owner = match owner {
+            Some(owner) => owner,
+            None => directory.metadata()?.uid(),
+        };
+        if found.is_file() && found.uid() != owner {
+            let refusal = LockOwnerRefusal {
+                owner: found.uid(),
+                directory: owner,
+            };
+            return Err(io::Error::new(io::ErrorKind::PermissionDenied, refusal));
+        }
+        // LOCK-FILE: the mode is set on the opened descriptor ahead of the lock's attempt, so a lock file whose lock another open holds is tightened by the call that holder refuses.
+        if found.is_file() {
+            Self::tightened(&file, found.mode())?;
+        }
+        let file = locked(file)?;
         let canonical = match Self::checked(given, &directory, &file) {
             Ok(canonical) => canonical,
             Err(error) => {
@@ -186,6 +235,15 @@ impl OwnerLock {
             named,
             _one_thread: std::marker::PhantomData,
         })
+    }
+
+    /// LOCK-FILE: sets the mode of `file`, a lock file of the expected owner that the caller opened and whose
+    /// mode read `mode` at that open, to `0o600` where it is another.
+    fn tightened(file: &File, mode: u32) -> io::Result<()> {
+        if mode & 0o7777 == LOCK_MODE {
+            return Ok(());
+        }
+        file.set_permissions(fs::Permissions::from_mode(LOCK_MODE))
     }
 
     /// `checked` requires the caller to hold the lock on `file`. It returns the canonical path of `given`
@@ -224,6 +282,8 @@ impl OwnerLock {
         &self.state_dir
     }
 
+    /// `named` returns the absolute form of the path supplied to `acquire` or, after `reached_by`, to
+    /// `reached_by`. Both keep the path's symbolic links as written.
     pub(crate) fn named(&self) -> &Path {
         &self.named
     }
@@ -246,9 +306,51 @@ impl OwnerLock {
     /// `Io` for an absent or unreadable file, with `ELOOP` for a final symbolic link and `InvalidData` for a
     /// non-regular, oversized or non-UTF-8 file, then the parse errors of [`Mappings::read`].
     pub fn mappings(&self) -> Result<Mappings, MappingsError> {
-        Mappings::read_in(&self.directory, OsStr::new(MAPPINGS_NAME))
+        self.mappings_where(|_| true)
+    }
+
+    /// [`mappings`](Self::mappings) where `accept` admits the metadata of the file the read opened, so a rule of
+    /// owner and mode judges the descriptor whose bytes are decoded.
+    ///
+    /// # Errors
+    ///
+    /// The errors of [`mappings`](Self::mappings), and `Io` of kind `InvalidData` for metadata `accept` refuses.
+    pub(crate) fn mappings_where(
+        &self,
+        accept: impl FnOnce(&fs::Metadata) -> bool,
+    ) -> Result<Mappings, MappingsError> {
+        Mappings::read_in_where(&self.directory, OsStr::new(MAPPINGS_NAME), accept)
     }
 }
+
+/// The refusal of an owner lock whose file another user owns than the directory it stands in, which
+/// [`OwnerLock::acquire`] returns inside an error of kind `PermissionDenied`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct LockOwnerRefusal {
+    /// The owner of the opened lock file.
+    pub owner: u32,
+    /// The owner the lock file is held to: the opened directory's.
+    pub directory: u32,
+}
+
+impl LockOwnerRefusal {
+    /// The refusal `error` carries, where it carries one.
+    pub fn of(error: &io::Error) -> Option<Self> {
+        error.get_ref()?.downcast_ref::<Self>().copied()
+    }
+}
+
+impl std::fmt::Display for LockOwnerRefusal {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let Self { owner, directory } = self;
+        write!(
+            f,
+            "the lock file {LOCK_NAME} is owned by user {owner}, not by user {directory}, the owner of its directory"
+        )
+    }
+}
+
+impl std::error::Error for LockOwnerRefusal {}
 
 /// A device's lock, held as long as the open file it was taken on. A caller that gives a thread its own descriptor
 /// table drops the guard on that thread, since the file's descriptor stands in that table.
@@ -317,7 +419,6 @@ impl DeviceLock {
             return Err(OverflowUserRefusal::error(
                 Path::new(OVERFLOW_UID),
                 OverflowUserCause::ExpectedOwner(owner),
-                io::ErrorKind::PermissionDenied,
                 format!(
                     "device lock directory {} refused: expected owner {owner} is the kernel's overflow user ID",
                     dir.display()
@@ -356,6 +457,15 @@ impl DeviceLock {
         Ok(Self { _file: file })
     }
 
+    /// Both guards share the lock. The kernel releases it when the last guard drops.
+    ///
+    /// # Errors
+    ///
+    /// `share` returns an error if descriptor duplication fails.
+    pub(crate) fn share(&self) -> io::Result<Self> {
+        self._file.try_clone().map(|file| Self { _file: file })
+    }
+
     /// [`acquire`](Self::acquire) with `owner` as the expected owner, so a test can exercise owner-mismatch
     /// rejection on its own directory by supplying a different UID.
     #[cfg(test)]
@@ -365,33 +475,53 @@ impl DeviceLock {
 }
 
 /// Reads the user ID that the kernel reports for every user the caller's user namespace leaves unmapped.
-fn overflow_uid() -> io::Result<u32> {
+pub(crate) fn overflow_uid() -> io::Result<u32> {
+    #[cfg(test)]
+    if let Some(path) = STAND_IN_OVERFLOW.with_borrow(Clone::clone) {
+        return overflow_uid_at(&path);
+    }
     overflow_uid_at(Path::new(OVERFLOW_UID))
 }
 
-/// Reads the user ID in `path` as decimal digits and one line feed. A failed read keeps its kind, and every
-/// error's message names `path`.
+#[cfg(test)]
+thread_local! {
+    /// When set, [`overflow_uid`] on the calling test thread reads this file in place of
+    /// `/proc/sys/kernel/overflowuid`.
+    pub(super) static STAND_IN_OVERFLOW: std::cell::RefCell<Option<PathBuf>> =
+        const { std::cell::RefCell::new(None) };
+}
+
+/// A regular file at `path` must contain ASCII decimal digits representing a `u32`, followed by one line feed. The
+/// function reports `InvalidData` for input longer than [`OVERFLOW_BYTES`] bytes. A failed open or read keeps its
+/// kind, and every error's message names `path`.
 pub(super) fn overflow_uid_at(path: &Path) -> io::Result<u32> {
-    let text = fs::read_to_string(path).map_err(|error| {
+    let unread = |error: io::Error| {
         OverflowUserRefusal::error(
             path,
             OverflowUserCause::Unread(error.kind()),
-            error.kind(),
             format!("{}: {error}", path.display()),
         )
-    })?;
+    };
+    let malformed = |shown: String| {
+        OverflowUserRefusal::error(
+            path,
+            OverflowUserCause::Malformed,
+            format!("{} reads {shown}", path.display()),
+        )
+    };
+    let bytes = super::host::Host::regular(path)
+        .and_then(|file| super::host::Host::bytes_within(file, OVERFLOW_BYTES))
+        .map_err(unread)?
+        .ok_or_else(|| malformed(format!("more than {OVERFLOW_BYTES} bytes")))?;
+    let text = String::from_utf8(bytes).map_err(|error| malformed(format!("{error}")))?;
     text.strip_suffix('\n')
         .filter(|digits| !digits.is_empty() && digits.bytes().all(|byte| byte.is_ascii_digit()))
         .and_then(|digits| digits.parse().ok())
-        .ok_or_else(|| {
-            OverflowUserRefusal::error(
-                path,
-                OverflowUserCause::Malformed,
-                io::ErrorKind::InvalidData,
-                format!("{} reads {text:?}", path.display()),
-            )
-        })
+        .ok_or_else(|| malformed(format!("{text:?}")))
 }
+
+/// The length of `u32::MAX` in decimal digits with its line feed, the longest text of a valid overflow user ID.
+const OVERFLOW_BYTES: u64 = 11;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum OverflowUserCause {
@@ -400,8 +530,16 @@ enum OverflowUserCause {
     ExpectedOwner(u32),
 }
 
-/// `OverflowUserRefusal` identifies the overflow UID file path and the condition that caused [`DeviceLock::acquire`]
-/// to fail: a read error, malformed text, or an expected owner equal to the overflow UID.
+impl OverflowUserCause {
+    fn kind(self) -> io::ErrorKind {
+        match self {
+            Self::Unread(kind) => kind,
+            Self::Malformed => io::ErrorKind::InvalidData,
+            Self::ExpectedOwner(_) => io::ErrorKind::PermissionDenied,
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct OverflowUserRefusal {
     path: PathBuf,
@@ -409,8 +547,6 @@ pub struct OverflowUserRefusal {
 }
 
 impl OverflowUserRefusal {
-    /// An overflow UID error from [`DeviceLock::acquire`] yields `Some(refusal)`; other acquisition errors yield
-    /// `None`.
     pub fn of(error: &io::Error) -> Option<Self> {
         let carried = error.get_ref()?.downcast_ref::<Carried>()?;
         Some(carried.refusal.clone())
@@ -424,17 +560,12 @@ impl OverflowUserRefusal {
         }
     }
 
-    fn error(
-        path: &Path,
-        cause: OverflowUserCause,
-        kind: io::ErrorKind,
-        message: String,
-    ) -> io::Error {
+    fn error(path: &Path, cause: OverflowUserCause, message: String) -> io::Error {
         let refusal = Self {
             path: path.to_owned(),
             cause,
         };
-        io::Error::new(kind, Carried { refusal, message })
+        io::Error::new(cause.kind(), Carried { refusal, message })
     }
 }
 
