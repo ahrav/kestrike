@@ -65,6 +65,10 @@ const RUN_ID: &str = "row";
 /// The most bytes of one stream of a rerun that the arm reads. A failure's lines stand far
 /// below it.
 const STREAM_LIMIT: u64 = 16 << 20;
+/// The most lines of one stream that the arm hands to the reader of an expected failure text,
+/// which holds a text for each line, and the most bytes of the line that a detail takes from
+/// the stream.
+const LINE_BOUNDS: (usize, usize) = (200_000, 4_096);
 
 /// The arm of the job `workspace`.
 pub(super) struct Workspace;
@@ -248,13 +252,15 @@ fn selected<'a>(run: &Run<'a>) -> Result<Vec<Rerun<'a>>, Fault> {
 /// detail that names a rejection holds the row's text. `None` where no such line holds the
 /// text. Each stream of the attempt is read as the reproducer's own reader takes it, by the
 /// stream's name, through the verifier's bounded reader, by its name below `artifacts` with no
-/// link followed.
+/// link followed, the run directory's own name among the names that are no link.
 ///
 /// # Errors
 ///
-/// `artifacts` holds no single run directory; or a stream is no regular file, stands behind
-/// a link or holds more than [`STREAM_LIMIT`] bytes: such a stream is no output the arm
-/// searches, and the run leaves no receipt.
+/// `artifacts` holds no single run directory; a stream is no regular file, stands behind a
+/// link, or holds more than [`STREAM_LIMIT`] bytes or more lines than the first of
+/// [`LINE_BOUNDS`]; or the line that holds the row's text is longer than the second: such a
+/// stream is no output the arm searches and such a line none a detail holds, and the run
+/// leaves no receipt.
 fn stored(
     artifacts: &Path,
     tree: &Path,
@@ -269,9 +275,14 @@ fn stored(
             "{artifacts} holds no single run of the reproducer"
         )));
     };
+    let (most, longest) = LINE_BOUNDS;
     for stream in STREAMS {
         let name = Path::new(&run.file_name()).join(format!("attempt-1.{stream}"));
-        let output = read_once(artifacts, name, STREAM_LIMIT)?;
+        let output = read_once(artifacts, &name, STREAM_LIMIT)?;
+        if output.iter().filter(|byte| **byte == b'\n').count() > most {
+            let name = name.display();
+            return Err(refusal(format!("{name}: it holds more than {most} lines")));
+        }
         let kept = unframed(&output, &Text::from(test), stream);
         let holds = |line: &&[u8]| {
             line.windows(expect.len())
@@ -283,8 +294,14 @@ fn stored(
             line.contains(expect).then(|| line.to_owned())
         };
         let lines = kept.as_bytes().split(|byte| *byte == b'\n');
-        if let Some(line) = lines.filter(holds).find_map(published) {
-            return Ok(Some(line));
+        match lines.filter(holds).find_map(published) {
+            Some(line) if line.len() > longest => {
+                return Err(refusal(format!(
+                    "the line of {test} that holds the row's expected text is longer than {longest} bytes, which no detail holds"
+                )));
+            }
+            Some(line) => return Ok(Some(line)),
+            None => {}
         }
     }
     Ok(None)
@@ -349,9 +366,8 @@ fn step(
     argv.push(artifacts.as_os_str());
     let ended = child(copy, &name, &argv, environ)?;
     let beside = tree.parent().unwrap_or(&tree);
-    let said = read_once(beside, format!("{name}.stdout"), STREAM_LIMIT);
-    let said = said.map(|said| String::from_utf8_lossy(&said).into_owned());
-    let said = said.unwrap_or_default();
+    let said = read_once(beside, format!("{name}.stdout"), STREAM_LIMIT)?;
+    let said = String::from_utf8_lossy(&said);
     let said = said.trim();
     let stopped = |code: &str, why: &str| {
         let reason = format!("the rerun of {test} stopped: {why}");

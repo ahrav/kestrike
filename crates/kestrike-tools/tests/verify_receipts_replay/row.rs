@@ -234,7 +234,8 @@ esac
 /// the target's absolute path; 5 sends SIGTERM to the reproducer and waits; 6 fails the first
 /// unit's test with the row's text and leaves a file in the tree; 8 fails it with the row's
 /// text beside a path outside the copy; 9 fails it with a tab in the row's line; 10 fails
-/// every test with the row's text. The stand-in Cargo keeps 7.
+/// every test with the row's text; 11 fails the first unit's test with the row's text behind
+/// more output than the command reads of one stream. The stand-in Cargo keeps 7.
 const TESTS: &str = r#"#!/bin/sh
 for id; do :; done
 if [ "$1" = --list ]; then
@@ -263,6 +264,7 @@ case "$step:$id" in
   8:unit::one) failed "the counter moved by 2 in /outside/the/copy.rs" ;;
   9:unit::one) failed "$(printf 'the counter moved by 2\tat step 9')" ;;
   10:*) failed "the counter moved by 2" ;;
+  11:unit::one) head -c 17000000 /dev/zero | tr '\0' 'x'; failed "the counter moved by 2" ;;
 esac
 printf '\nrunning 1 test\ntest %s ... ok\n\ntest result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 4 filtered out; finished in 0.00s\n\n' "$id"
 "#;
@@ -1056,6 +1058,9 @@ const SCRATCH: &[Case] = &[
     Case { name: "a record that holds no test to rerun",
         shows: "RW3: a surviving mutant where no test ran: a record of controls alone is refused ahead of any run",
         committed: NO_TESTS, said: "holds no test to rerun", ..UNJUDGED },
+    Case { name: "a failed test whose output passes the bound of a stream",
+        shows: "RW3: a rejection read from a stream past the bound of what the command searches; exit 2 through the copy's removal, with no receipt",
+        mutant: [OLD, "fetch_add(11, Ordering::Relaxed)"], said: "it holds more than 16777216 bytes", ..UNJUDGED },
     Case { name: "a checkout whose head moves during the lane's run",
         shows: "one full commit: the checkout's head is held to the judged commit behind the run as ahead of it; exit 2",
         stored: false, standin: "move-head", said: "HEAD names another commit than at the run's start", ..REFUSED },

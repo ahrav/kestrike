@@ -9,7 +9,9 @@ use std::path::Path;
 
 use super::super::admit::WORKFLOW;
 use super::super::row_copy::Scratch;
-use super::{Ended, Held, JOBS, RECIPE, STREAM_LIMIT, THREADS, child, halt, held, stored};
+use super::{
+    Ended, Held, JOBS, LINE_BOUNDS, RECIPE, STREAM_LIMIT, THREADS, child, halt, held, stored,
+};
 use crate::environ;
 use crate::measurement_frame::tracked_tree::{self, commit, repository};
 use crate::ownership::foreign_toolchain_paths;
@@ -135,7 +137,10 @@ fn failure(test: &str, message: &str) -> String {
 /// below the artifacts directory with no link followed. A line of the test's output that holds
 /// the row's text is found; a stream past the bound is refused unread; and a link in a
 /// stream's place is refused, where a read by path would follow it to a file outside the run
-/// and find the row's text there.
+/// and find the row's text there. A FIFO in a stream's place is refused with no wait for a
+/// writer, and so is a link in the run directory's place. A stream of more lines than the
+/// reader of an expected failure text is handed is refused, and so is a line with the row's
+/// text that is longer than a detail holds.
 #[test]
 fn a_stream_past_the_bound_or_behind_a_link_is_no_output_the_arm_searches() {
     let scratch = Directory::new("row-streams");
@@ -163,6 +168,39 @@ fn a_stream_past_the_bound_or_behind_a_link_is_no_output_the_arm_searches() {
     let refused = stored(&artifacts, &tree, test, expect).expect_err("a link in a stream's place");
     let reason = refused.reason().to_string();
     assert!(reason.contains("is a symbolic link"), "{reason}");
+    let refusal = |what: &str| {
+        let refused = stored(&artifacts, &tree, test, expect).expect_err(what);
+        refused.reason().to_string()
+    };
+    fs::remove_file(&stderr).expect("the link is removed");
+    let made = std::process::Command::new("mkfifo").arg(&stderr).status();
+    assert!(made.expect("mkfifo starts").success());
+    let reason = refusal("a FIFO in a stream's place, read with no wait for a writer");
+    assert!(reason.contains("it is no regular file"), "{reason}");
+    fs::remove_file(&stderr).expect("the FIFO is removed");
+    fs::write(&stderr, "").expect("the standard error is written");
+    fs::write(&stdout, &rejection).expect("the standard output is written");
+    let moved = scratch.0.join("moved");
+    fs::rename(&run, &moved).expect("the run directory moves");
+    std::os::unix::fs::symlink(&moved, &run).expect("a link takes the run directory's place");
+    let reason = refusal("a link in the run directory's place");
+    assert!(reason.contains("is a symbolic link"), "{reason}");
+    fs::remove_file(&run).expect("the link is removed");
+    fs::rename(&moved, &run).expect("the run directory moves back");
+    let (most, longest) = LINE_BOUNDS;
+    fs::write(&stdout, "\n".repeat(most + 1)).expect("many lines are written");
+    let reason = refusal("a stream past the bound of its lines");
+    assert!(
+        reason.ends_with(&format!("it holds more than {most} lines")),
+        "{reason}"
+    );
+    let line = format!("the counter moved by 2 {}", "x".repeat(longest));
+    fs::write(&stdout, failure(test, &line)).expect("a long line is written");
+    let reason = refusal("a line past the bound of a detail");
+    assert!(
+        reason.contains(&format!("is longer than {longest} bytes")),
+        "{reason}"
+    );
 }
 
 /// The arm reads the supervisor's outcome for a child as one of three: the child ran and is
