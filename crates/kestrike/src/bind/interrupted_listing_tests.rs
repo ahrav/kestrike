@@ -31,7 +31,7 @@ use super::eni::EniError;
 use super::fixture::{ENI, ENI_BDF, FakeKernel, FakeMetadata, Fixture, spawn_quiet};
 use super::host::{Fed, Kernel, Started, SysfsKernel, run_once_finished};
 use super::replay_control::lists;
-use super::tool::DUMP_INTERRUPTED;
+use super::tool::{DUMP_INTERRUPTED, LIMITS};
 
 /// The kernel whose runner the stand-ins run under.
 static RUNNER: SysfsKernel = SysfsKernel;
@@ -249,12 +249,14 @@ fn stood_in(
 }
 
 /// What one release showed: its answer, whether the record stayed as the
-/// bind wrote it, the ENI's driver behind it, each command line the fake
+/// bind wrote it, whether a record stands at all, the ENI's driver behind
+/// it, each command line the fake
 /// kernel ran, each listing run the release asked for and each stand-in
 /// that no listing run took.
 struct Released {
     answer: Result<(), String>,
     intact: bool,
+    kept: bool,
     driver: Option<String>,
     runs: Vec<String>,
     reads: Vec<Read>,
@@ -284,6 +286,7 @@ impl Released {
 /// stand-in for each of `listings`: the listing run it stands in for and
 /// the text it prints on its standard error.
 fn released_through(listings: &[(Read, &str)]) -> Released {
+    let started = Instant::now();
     let stand_ins = stand_ins(listings);
     let fixture = Fixture::new(4096);
     let Binder { kernel, .. } = {
@@ -296,9 +299,11 @@ fn released_through(listings: &[(Read, &str)]) -> Released {
     let written = std::fs::read(&record).expect("premise: the bind wrote its record");
     let binder = stood_in(&fixture, kernel, stand_ins);
     let answer = binder.release(&[]).map_err(|error| format!("{error:?}"));
+    in_time(started);
     Released {
         answer,
         intact: std::fs::read(&record).is_ok_and(|kept| kept == written),
+        kept: record.exists(),
         driver: observed(&fixture, ENI_BDF).0,
         runs: binder.kernel.inner.runs.take(),
         reads: binder.kernel.reads.take(),
@@ -375,6 +380,7 @@ fn a_release_whose_listings_print_other_text_on_standard_error_restores_as_one_t
         (
             noted.answer,
             noted.intact,
+            noted.kept,
             &noted.runs,
             &noted.reads[..],
             &noted.unused[..]
@@ -382,17 +388,24 @@ fn a_release_whose_listings_print_other_text_on_standard_error_restores_as_one_t
         (
             Ok(()),
             false,
+            false,
             &plain.runs,
             &[Read::Links, Read::Routes][..],
             &[][..]
         ),
-        "(the answer, the record kept, the command lines, the listing runs, the stand-ins no run took) \
-         of the release beside text"
+        "(the answer, the record as the bind wrote it, a record standing, the command lines, the \
+         listing runs, the stand-ins no run took) of the release beside text"
     );
     assert_eq!(
-        (&plain.answer, plain.intact, plain.writes().len()),
-        (&Ok(()), false, 4),
-        "(the answer, the record kept, the commands that write) of the release with no stand-in: {:?}",
+        (
+            &plain.answer,
+            plain.intact,
+            plain.kept,
+            plain.writes().len()
+        ),
+        (&Ok(()), false, false, 4),
+        "(the answer, the record as the bind wrote it, a record standing, the commands that write) of \
+         the release with no stand-in: {:?}",
         plain.runs
     );
 }
@@ -412,6 +425,7 @@ struct Bound {
 /// `listings`: the listing run it stands in for and the text it prints on
 /// its standard error.
 fn bound_through(listings: &[(Read, &str)]) -> Bound {
+    let started = Instant::now();
     let stand_ins = stand_ins(listings);
     let fixture = Fixture::new(4096);
     let binder = stood_in(&fixture, FakeKernel::new(&fixture.host), stand_ins);
@@ -429,6 +443,7 @@ fn bound_through(listings: &[(Read, &str)]) -> Bound {
         others: &[],
     };
     let answer = (binder.bind(&request).map(drop)).map_err(|error| format!("{error:?}"));
+    in_time(started);
     Bound {
         answer,
         wrote: !binder.kernel.inner.writes.borrow().is_empty(),
@@ -436,6 +451,23 @@ fn bound_through(listings: &[(Read, &str)]) -> Bound {
         driver: observed(&fixture, ENI_BDF).0,
         unused: binder.kernel.unused(),
     }
+}
+
+/// The stand-ins start ahead of the case's fixture, and the runner counts
+/// each one's deadline from its start. A stand-in that passed its deadline
+/// fails its run as a flagged listing does, so a case's answer shows the
+/// flag only where the case ended inside that deadline from `started`, the
+/// instant ahead of the first stand-in's start.
+///
+/// # Panics
+///
+/// Where the deadline of a tool run has passed since `started`.
+fn in_time(started: Instant) {
+    let took = started.elapsed();
+    assert!(
+        took < LIMITS.total,
+        "premise: the case ends inside a stand-in's deadline, and took {took:?}"
+    );
 }
 
 /// The refusal of a bind whose read of `what` failed.
