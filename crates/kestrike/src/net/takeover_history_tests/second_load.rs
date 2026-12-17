@@ -1,0 +1,301 @@
+//! A second warm load of one checkpoint, behind a first load that lost the entries of one data unit and a tenure
+//! that wrote one lost entry's payload unit: what the second load installs and reports, and what a client is then
+//! served for the lost entry's key.
+//!
+//! The case pins what the code does in this history. Two statements bound it. Under `LossIsFaultLocal` of
+//! `storage::checkpoint` a load loses only the entries with a row on a unit that fails its checks, and row
+//! `unit-header` of the corruption table of `storage::recovery` states the first load's loss. Under
+//! IDENTITY-BEFORE-BYTES of the `storage` module a read exposes payload bytes only behind a record header whose
+//! key, incarnation, session and cache version pass the read predicate against the index entry, so an entry
+//! installed over another record's bytes serves none of them. Whether a load owes a loss report for an entry that
+//! it installs and that every read then refuses lies outside both statements and outside the case's assertions.
+//!
+//! The history. Tenure A leaves objects 1 to 50 in its checkpoint, whose rows span both data units of the named
+//! slot, and is lost. C takes the shard over and loads warm, and the simulated device answers the load's read of
+//! the slot's first data unit with success and with every byte changed (`Fault::CorruptSuccess`), while the media
+//! keep the unit's bytes. The unit's record header fails on the bytes read, so the load opens, counts that one unit
+//! failed and installs only the entries with their row on the other data unit, which leaves the payload units of
+//! the lost entries to C's fills. C opens its suffix and publishes a fill of [`FILLED`], the key of no object of
+//! the cut, and the history requires from C's resident set that the fill's record took the payload unit of a lost
+//! entry. C is lost with its device idle. The reconciler designates a fresh host D, which takes the shard over and
+//! loads warm with every read honest, and a client asks D for the lost entry's key.
+//!
+//! The arms ([`Arm`]) differ in what C's tenure leaves on the media, which the history reads back from the media
+//! behind C's end:
+//!
+//! - `Unwritten`: C ends at the fill's publication. The fill's payload unit is written and the block of its insert
+//!   is still unwritten, so the media hold no block of C's suffix.
+//! - `Removed`: C runs a capture pass, whose start seals its suffix records, until its device is quiet, takes an
+//!   acknowledged INVALIDATE of the filled key and does the same again, so D's replay finds the insert whole and a
+//!   whole removal of the same entry behind it.
+//! - `NoFill`, the control: C publishes no fill, so the unit of the entry D is asked for keeps that entry's record.
+//!
+//! In both fill arms D's load reads the data unit whole, reports no failed and no unread unit and installs all 50
+//! entries: the lost entry is resident again on the payload unit its checkpoint row names, which holds the fill's
+//! record. The GET of its key ends with no byte handed out, and the entry keeps its unit. The client's outcome is
+//! `Missing` or `Failed(IntegrityError)`: the owner answers a first header that names another key `Missing`, as a
+//! lookup's fingerprint false positive, and any other failing header check `IntegrityError`, and the client reads
+//! the wire statuses `Missing` and `Expired` of a GET that handed out no byte as the one outcome `Missing`. Every
+//! object of this harness has one size, so the fill's header passes the checks ahead of its key. In the control the
+//! same GET returns the entry's exact bytes.
+//!
+//! The case's assertions are each load's own report, the two resident sets, the blocks on the media and the
+//! client's outcome; the history oracle's verdict on the history lies outside them. The fault is the history's own,
+//! armed by [`attached_under_a_corrupt_read`] outside the world's list of lies ([`World::lies`]), which holds a lie
+//! for a history's last successor alone, and the history holds no damage row for it: here a second successor
+//! follows the one whose read is faulted.
+
+use super::*;
+use crate::storage::checkpoint::UnitDamage;
+use crate::storage::warm_sim::{SuffixRecord, block_unit, invalidation_of, whole_block_records};
+
+/// The object C fills: no object of tenure A's cut.
+const FILLED: u8 = 51;
+
+/// What C's tenure does behind its load.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Arm {
+    /// C publishes the fill and ends with no further step.
+    Unwritten,
+    /// C publishes the fill, seals and writes its insert, takes an acknowledged INVALIDATE of the filled key, and
+    /// seals and writes the removal.
+    Removed,
+    /// The control: C publishes no fill, and D is asked for this object, one that C's load lost.
+    NoFill(u8),
+}
+
+/// C's takeover and C's tenure once its bootstrap ended, as [`attached_from`] runs them, with
+/// `Fault::CorruptSuccess` armed on the bootstrap's read of device unit `unit`: the device answers that read with
+/// success and with every byte changed, and the media keep the unit's bytes.
+///
+/// # Panics
+///
+/// When C's takeover is refused, when a read of the bootstrap covers `unit` and another unit, when the bootstrap
+/// runs past its 2,000 rounds, when other than one read took the fault, and when the unit's bytes on the media
+/// differ behind the bootstrap from those ahead of it.
+fn attached_under_a_corrupt_read<'w>(
+    world: &mut World,
+    ground: (&'w Grounds, &'w Pools<'w>),
+    unit: u32,
+) -> Serving<'w> {
+    let at_rest = world.unit(unit);
+    let (taken, _) = world.takeover(c_host());
+    let taken = taken.expect("premise: C's takeover");
+    let mut serving = open(world, ground, taken, Source::Named, 0);
+    let _inline = Inline::set();
+    let per_unit = (IO_UNIT / 512) as u32;
+    let mut armed = 0;
+    for _ in 0..2_000 {
+        if !serving.owner.readiness().initializing() {
+            break;
+        }
+        let ready = serving.control.ready(Stage::Execute);
+        let candidates = serving.control.candidates(Stage::Execute);
+        for (token, candidate) in ready.into_iter().zip(candidates) {
+            // A disk candidate ends in its operation, 0 for a read, its length in 512-byte sectors and its first
+            // unit.
+            let [.., op, long, short, high, mid, low] = candidate.0;
+            let first = u32::from_be_bytes([0, high, mid, low]);
+            let sectors = u32::from(u16::from_be_bytes([long, short]));
+            if op == 0 && (first..first + sectors.div_ceil(per_unit)).contains(&unit) {
+                let alone = (first, sectors) == (unit, per_unit);
+                assert!(alone, "premise: the faulted read covers unit {unit} alone");
+                serving.control.fault(token, Fault::CorruptSuccess);
+                armed += 1;
+            }
+        }
+        serving.step();
+    }
+    let ended = !serving.owner.readiness().initializing();
+    assert!(ended, "premise: C's bootstrap finished");
+    assert_eq!(
+        armed, 1,
+        "premise: one read of C's bootstrap took the fault"
+    );
+    let kept = world.unit(unit) == at_rest;
+    assert!(kept, "premise: the media keep unit {unit}'s bytes");
+    serving
+}
+
+/// The first device unit of the slot that `serving`'s storage holds resident for object `n`'s key, and `None` when
+/// it holds none.
+///
+/// # Panics
+///
+/// When the storage routes no key.
+fn unit_of(serving: &Serving<'_>, n: u8) -> Option<u64> {
+    let route = serving.storage.fingerprint_of(&object_key(n));
+    let fingerprint = route.expect("premise: the key routes").2;
+    let resident = serving.resident();
+    (resident.iter()).find_map(|&(of, unit)| (of == fingerprint).then_some(unit))
+}
+
+/// C's tenure in `arm`: its takeover, its warm load under the corrupt read of the named slot's first data unit,
+/// and what the arm has it do behind the load. The tenure drops at the return, which is the loss of C's host.
+/// Returns the lost object whose key D is asked for: in a fill arm the one whose payload unit the fill took, in
+/// the control the arm's own.
+///
+/// # Panics
+///
+/// When C's load ends other than open with that one unit failed by its header, when it loses other objects than
+/// those with a row on the unit, in a fill arm when the fill's unit is the payload unit of no lost object, and
+/// when a command waits on C's device at the tenure's end. Each premise of the arm panics where it fails to form:
+/// C's suffix opens, the fill publishes and is resident, the INVALIDATE removes the filled entry and is
+/// acknowledged, and the control's object is one that the load lost.
+fn first_successor(world: &mut World, arm: Arm) -> u8 {
+    let faulted = row_unit(world.a.named, 0);
+    let grounds = Grounds::over(storage(1));
+    let pools = Pools::new(&grounds);
+    let mut serving = attached_under_a_corrupt_read(world, (&grounds, &pools), faulted);
+    let outcome = activate(world, &mut serving, Source::Named);
+    let report = serving.owner.recovery_report().warm;
+    let by_header = matches!(
+        report.first_damage,
+        Some(UnitDamage::Header { unit, .. }) if unit == world.slot_unit(faulted)
+    );
+    assert!(
+        outcome == MetadataOutcome::Open
+            && (report.failed_units, report.unread_units) == (1, 0)
+            && by_header,
+        "{arm:?}: C's load opens with the faulted unit alone failed, by its header: {outcome:?}, {report:?}"
+    );
+    let lost: Vec<u8> = (world.objects.iter().map(|object| object.n))
+        .filter(|&n| unit_of(&serving, n).is_none())
+        .collect();
+    let on_unit: Vec<u8> = world.rows_on(faulted).map(|object| object.n).collect();
+    assert_eq!(
+        lost, on_unit,
+        "{arm:?}: C's load loses the objects with a row on the faulted unit"
+    );
+    assert!(
+        serving.open_suffix(&world.records),
+        "premise: C's suffix opens"
+    );
+    let asked = if let Arm::NoFill(asked) = arm {
+        assert!(
+            lost.contains(&asked),
+            "premise: the control asks for an object that C's load lost"
+        );
+        asked
+    } else {
+        assert!(serving.fill(world, FILLED), "premise: C publishes the fill");
+        let unit = unit_of(&serving, FILLED).expect("premise: the fill is resident");
+        let taken = (lost.iter().copied()).find(|&n| u64::from(world.units(n).1) == unit);
+        taken.unwrap_or_else(|| {
+            panic!("{arm:?}: C's fill took unit {unit}, the payload unit of no object its load lost: {lost:?}")
+        })
+    };
+    if arm == Arm::Removed {
+        serving.capture_pass();
+        serving.run_until_quiet();
+        assert_eq!(
+            hold(&mut serving, FILLED),
+            Ok(true),
+            "premise: the INVALIDATE removes the filled entry"
+        );
+        let mut client = store_client(&world.records);
+        assert!(
+            publish(world, &mut serving, FILLED, &mut client),
+            "premise: the INVALIDATE is acknowledged"
+        );
+        serving.capture_pass();
+        serving.run_until_quiet();
+    }
+    serving.idle_device();
+    asked
+}
+
+/// One arm of the module's history. Returns the object D was asked for, the client's outcome and the bytes the
+/// client surfaced.
+///
+/// # Panics
+///
+/// Beside the panics of [`first_successor`]: when the store's record names other suffixes than C's one; when the
+/// media behind C's end hold other whole blocks of that suffix than the arm's, none or, in `Removed`, the fill's
+/// insert on the lost entry's unit and that entry's removal for an invalidation, each in a block of its own; when
+/// D's load ends other than open with no failed and no unread unit, no damage named and 50 entries installed; and
+/// when D holds the asked object elsewhere than on the payload unit its checkpoint row names, ahead of the GET or
+/// behind it.
+fn second_load(arm: Arm) -> (u8, Fetched, Vec<u8>) {
+    let mut world = World::new(50, false);
+    let asked = first_successor(&mut world, arm);
+    let held = world.units(asked).1;
+    let ancestry = restart_tests::shard_now(&world.records).ancestry;
+    let [suffix] = ancestry.as_slice() else {
+        panic!("premise: the record names C's suffix alone: {ancestry:?}");
+    };
+    let whole: Vec<Vec<SuffixRecord>> = (suffix.start..suffix.end)
+        .filter_map(|lsn| whole_block_records(&world.unit(block_unit(lsn)), suffix.session, lsn))
+        .collect();
+    let written = match &whole[..] {
+        [] => arm != Arm::Removed,
+        [insert, removal] => matches!(
+            &insert[..],
+            [SuffixRecord::Insert(entry)] if arm == Arm::Removed
+                && entry.key == object_key(FILLED)
+                && payload_unit(entry) == held
+                && removal[..] == [invalidation_of(entry)]
+        ),
+        _ => false,
+    };
+    assert!(
+        written,
+        "{arm:?}: the whole blocks of C's suffix on the media are the arm's: {whole:?}"
+    );
+    world.designate_fresh();
+    let (outcome, bytes) = serve_taken(&mut world, d_host(), |_, serving, outcome| {
+        let report = serving.owner.recovery_report().warm;
+        let loss = (
+            report.failed_units,
+            report.unread_units,
+            report.first_damage,
+        );
+        assert!(
+            outcome == MetadataOutcome::Open && loss == (0, 0, None) && report.installed == 50,
+            "{arm:?}: D's load opens, reports no failed unit and installs the 50 entries: {outcome:?}, {report:?}"
+        );
+        let resident = Some(u64::from(held));
+        assert_eq!(
+            unit_of(serving, asked),
+            resident,
+            "{arm:?}: D holds object {asked} resident on the payload unit its checkpoint row names"
+        );
+        let id = serving.send(object_key(asked));
+        let (outcome, bytes, _) = serving.finish(id);
+        assert_eq!(
+            unit_of(serving, asked),
+            resident,
+            "{arm:?}: object {asked} keeps its unit behind the GET"
+        );
+        (outcome, bytes)
+    });
+    (asked, outcome, bytes)
+}
+
+/// A second load installs an entry that the first load of the same checkpoint lost, over a payload unit that the
+/// tenure between the loads wrote, reports no loss, and a GET of the entry's key hands out no byte: the two fill
+/// arms of [`second_load`]. Beside each, the control runs the same history with no fill on a lost unit, and the
+/// GET of the same key returns the entry's exact bytes, so the fill alone keeps the installed entry unserved.
+#[test]
+fn a_second_load_installs_a_lost_entry_over_a_unit_another_tenure_wrote_and_its_get_hands_out_no_byte()
+ {
+    for arm in [Arm::Unwritten, Arm::Removed] {
+        let (asked, outcome, bytes) = second_load(arm);
+        let unserved = matches!(
+            outcome,
+            Fetched::Missing | Fetched::Failed(Status::IntegrityError)
+        );
+        assert!(
+            unserved && bytes.is_empty(),
+            "{arm:?}: the GET of object {asked} ends with no byte handed out: {outcome:?}, {} bytes, the fill's: {}",
+            bytes.len(),
+            bytes == content(FILLED, first(FILLED))
+        );
+        let (_, outcome, bytes) = second_load(Arm::NoFill(asked));
+        assert!(
+            outcome == Fetched::Complete && bytes == content(asked, first(asked)),
+            "control: with no fill on a lost unit D serves the lost entry its exact bytes: {outcome:?}, {} bytes",
+            bytes.len()
+        );
+    }
+}

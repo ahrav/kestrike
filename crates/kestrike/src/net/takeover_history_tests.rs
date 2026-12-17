@@ -134,6 +134,7 @@ pub(crate) mod fleet;
 mod gameday_export;
 pub(crate) mod held_write;
 mod hold_order;
+mod second_load;
 mod stale_owner;
 
 /// The hypothesis the recovery rows are recorded under.
