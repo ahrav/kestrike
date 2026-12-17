@@ -3305,10 +3305,12 @@ where the two are equal. Where the open and the lookup of FILE both fail with `E
 FILE names no entry, as on x86-64: the word prints nothing at exit 0, and `build` judges no part and
 passes its make variables as pinned. That is a limit of `build` on an Arm host whose sysfs names no
 `MIDR_EL1` entry, a Neoverse V3 host included: `build` appends no platform flag there, as on x86-64,
-and the pinned SPDK and DPDK choose the platform. At the pinned commits SPDK's `dpdkbuild/Makefile`
-passes `-Dplatform=generic` where `uname -p` prints `unknown`. On every other such host DPDK's
-default platform, `native`, runs `config/arm/armv8_machine.py`, which opens the same sysfs path, and
-`meson setup` stops behind the clone with `Error when getting Arm Implementer ID and part number.`
+and the pinned SPDK and DPDK choose the platform. At the pins `SPDK_COMMIT` and `DPDK_COMMIT` of
+`crates/spdk-sys/native/install.sh`, SPDK's `dpdkbuild/Makefile` passes `-Dplatform=generic` where
+`uname -p` prints `unknown`. On every other such host DPDK's default platform (`meson_options.txt`),
+`native`, runs `config/arm/armv8_machine.py` from `config/arm/meson.build`; that script opens the
+same sysfs path, and `meson setup` stops behind the clone with
+`Error when getting Arm Implementer ID and part number.`
 `arm-part` gives every other FILE one of two refusals, each at exit 1 with one line, and `build`
 stops before its clone:
 
