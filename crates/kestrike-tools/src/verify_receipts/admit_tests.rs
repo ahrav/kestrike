@@ -430,10 +430,11 @@ const BEHIND_UPLOAD: &str = "\
 
 /// The admission reads the upload of the Quint join's evidence by its path list alone. The
 /// upload carries the shard runs where a listed path ends in the shards directory once the
-/// blanks and the separators behind it are dropped, as the upload action drops them. Under
-/// every other list the admission names, under `saved-join-only`, each Quint record that no
-/// gate withholds and no record of another job. The committed workflow lists the directory. A
-/// step of another form is a crash.
+/// blanks and the separators behind it are dropped, as the upload action drops them: the
+/// blanks at the line's end first, so a blank ahead of a separator stays part of the name.
+/// Under every other list the admission names, under `saved-join-only`, the Quint record that
+/// no gate withholds, and neither the record a gate withholds nor the record of another job.
+/// The committed workflow lists the directory. A step of another form is a crash.
 #[test]
 fn the_admission_lists_the_quint_records_as_saved_join_only_until_the_upload_lists_the_shards_directory()
  {
@@ -444,20 +445,26 @@ fn the_admission_lists_the_quint_records_as_saved_join_only_until_the_upload_lis
     for file in [&workflow, &declaration] {
         fs::create_dir_all(file.parent().expect("a directory")).expect("the directory is made");
     }
-    fs::write(&declaration, "{}").expect("the declaration is written");
-    let record = |id: &str, job: &str| {
+    let withheld = r#"{"tests": ["unit::held"], "blocked": {"unit::held": "a gate"}}"#;
+    fs::write(&declaration, withheld).expect("the declaration is written");
+    let record = |id: &str, job: &str, test: &str| {
         format!(
-            r#"{{"id": "{id}", "property": "p", "transition": "t", "invariant": "i", "job": "{job}", "tests": ["unit::a_case"], "controls": [], "reference": "r"}}"#
+            r#"{{"id": "{id}", "property": "p", "transition": "t", "invariant": "i", "job": "{job}", "tests": ["{test}"], "controls": [], "reference": "r"}}"#
         )
     };
-    let records = [record("joined", "quint"), record("built", "workspace")].join(", ");
+    let records = [
+        record("joined", "quint", "unit::a_case"),
+        record("held", "quint", "unit::held"),
+        record("built", "workspace", "unit::a_case"),
+    ]
+    .join(", ");
     let catalog = json::parse(&format!(r#"{{"records": [{records}]}}"#)).expect("a catalog");
     // Each shape lists its paths below the join's evidence directory.
     let shapes: [(&[&str], bool); 9] = [
         (&["receipt.json", "shards"], true),
         (&["shards", "receipt.json"], true),
-        (&["receipt.json", "shards "], true),
-        (&["receipt.json", "shards/"], true),
+        (&["receipt.json", "shards/ "], true),
+        (&["receipt.json", "shards /"], false),
         (&["receipt.json", "shards/report.json"], false),
         (&["receipt.json", "shards/**"], false),
         (&["receipt.json", "shards.json"], false),
