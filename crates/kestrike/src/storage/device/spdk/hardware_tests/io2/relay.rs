@@ -1,4 +1,4 @@
-//! What the case relays of its two judge runs, and what it adds to `RECORD`. The judge names no target with the suffix `-capture`, so each judge run of a run with a targets file reads a copy of that file: the arm "none"'s holds that arm's rows as they stand, and the capture arm's holds its rows with the suffix taken off. A row of the file's kind that neither arm measures stands in no copy, and a row that is no row of that kind refuses the file for both arms, as the judge refuses it. Of the capture samples' lines the case relays three, each under its target's name with the suffix added, and drops the rest: a figure that the capture tenure did not measure is no line of the run.
+//! What the case relays of its two judge runs, and what it adds to `RECORD`. The judge names no target with the suffix `-capture`, so each judge run of a run with a targets file reads a copy of that file: the arm "none"'s holds that arm's rows as they stand, and the capture arm's holds its rows with the suffix taken off. A row of the file's kind that neither arm measures stands in no copy, and a row that is no row of that kind, or whose name behind the kind is no name of a measure, refuses the file for both arms, as the judge refuses it. Of the capture samples' lines the case relays three, each under its target's name with the suffix added, and drops the rest: a figure that the capture tenure did not measure is no line of the run.
 
 use serde_json::{Value, json};
 
@@ -30,7 +30,7 @@ pub(crate) struct Copies {
     pub(crate) capture: Vec<u8>,
 }
 
-/// `copies` gives each judge run the rows of a targets file that its arm measures, by their `id`: a row of a measure in [`NONE`] goes to the arm "none"'s copy as it stands, and a row of a measure in [`CAPTURED`] with `-capture` behind it goes to the capture arm's copy under the id without the suffix, its other members as they stand. Every other row of the file's kind is another case's and stands in neither copy, whatever its id ends in. A row whose id does not open with the file's kind and a dot, or names no measure behind the dot, is no row of that kind: it refuses the file for both arms, as the judge refuses a file with such a row. Both copies hold the two root keys `kind` and `targets` alone, so a file whose root holds another key is refused here, as the judge refuses it.
+/// `copies` gives each judge run the rows of a targets file that its arm measures, by their `id`: a row of a measure in [`NONE`] goes to the arm "none"'s copy as it stands, and a row of a measure in [`CAPTURED`] with `-capture` behind it goes to the capture arm's copy under the id without the suffix, its other members as they stand. Every other row of the file's kind is another case's and stands in neither copy, whatever its id ends in. A row whose id does not open with the file's kind and a dot, or whose name behind the dot is empty or holds a byte outside the cell's alphabet of a measure's name (lower-case ASCII letters, digits and hyphens), names no measure and is no row of that kind: it refuses the file for both arms, as the judge refuses a file with such a row. A name of that alphabet that neither arm lists, a misspelt one among them, is taken as another case's row. Both copies hold the two root keys `kind` and `targets` alone, so a file whose root holds another key is refused here, as the judge refuses it.
 ///
 /// The file is read by the cell's reader, once for each copy, whose grammar is the judge's: a file with a key twice in one object, at the root or in any row, or with an integer past 64 bits, is refused here as the judge refuses it, and a row of a file that reader takes is refused for no number in it and for no key beside its `id`. Each copy is written from the reader's tree by [`written`]: a row's members stand in the file's order, and an integer and a decimal stand as the file spelled them, in a row of either arm, so no figure of a row passes through a binary float.
 pub(crate) fn copies(targets: &[u8]) -> Result<Copies, String> {
@@ -70,11 +70,12 @@ pub(crate) fn copy_of(targets: &[u8], arm: Copied) -> Result<Vec<u8>, String> {
             Read::Text(id) if name == "id" => Some(id),
             _ => None,
         });
+        // The alphabet of a measure's name, as the cell reads it off a judge's line.
+        let word = |byte: u8| byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'-';
         let Some(name) = id
-            .ok_or_else(unread)?
-            .strip_prefix(kind.as_str())
+            .and_then(|id| id.strip_prefix(kind.as_str()))
             .and_then(|name| name.strip_prefix('.'))
-            .filter(|name| !name.is_empty())
+            .filter(|name| !name.is_empty() && name.bytes().all(word))
         else {
             return Err(unread());
         };

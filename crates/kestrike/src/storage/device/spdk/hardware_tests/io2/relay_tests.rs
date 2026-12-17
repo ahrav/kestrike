@@ -152,6 +152,7 @@ fn the_targets_copies_hold_the_rows_each_arm_measures_and_no_other_row() {
         "io2.fill-throughput-capture",
         "io2.hit-throughput-journal",
         "io2.hit-throughput-capture-capture",
+        "io2.hit-throughputt",
     ] {
         more.push(row(other.to_owned()));
     }
@@ -162,7 +163,7 @@ fn the_targets_copies_hold_the_rows_each_arm_measures_and_no_other_row() {
     assert_eq!(lacking.capture, own.capture);
 }
 
-/// A row that is no row of the file's kind refuses the file for both arms, by the words of a refused targets file, and leaves no copy: a row of another kind, a row with no dot behind the kind and a row that ends at the dot, each beside the case's eight rows and each by itself. The judge refuses a file with such a row, so a split that left the row out would pass a file the judge would not.
+/// A row that is no row of the file's kind refuses the file for both arms, by the words of a refused targets file, and leaves no copy: a row of another kind, a row with no dot behind the kind, a row that ends at the dot, and a row whose name behind the dot holds a byte outside lower-case letters, digits and hyphens (a space at its end or inside it, a second dot, a capital, an underscore), each beside the case's eight rows and each by itself. The judge refuses a file with such a row, so a split that left the row out would pass a file the judge would not.
 #[test]
 fn a_row_that_is_no_row_of_the_file_s_kind_refuses_the_file_for_both_arms() {
     let row = |id: &str| json!({"id": id, "value": 1});
@@ -183,6 +184,11 @@ fn a_row_that_is_no_row_of_the_file_s_kind_refuses_the_file_for_both_arms() {
         "io2.",
         "hit-throughput",
         "",
+        "io2.hit-throughput ",
+        "io2.hit throughput",
+        "io2.hit.throughput",
+        "io2.Hit-throughput",
+        "io2.hit_throughput-capture",
     ];
     for id in wrong {
         let mut beside = eight.clone();
