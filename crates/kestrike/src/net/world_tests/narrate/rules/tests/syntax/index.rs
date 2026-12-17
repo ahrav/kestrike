@@ -2575,10 +2575,8 @@ impl Index {
     }
 
     /// Masks each name a block import brings in over the binding in scope
-    /// that holds it. A value item of the import's own block names a value
-    /// the import cannot also bind, so that item stands. A rename of another
-    /// spelling with no binding in scope binds an unsupported rule source,
-    /// and a plain import with none resolves through its path import.
+    /// that holds it. A value item in the import's own block retains its
+    /// value binding.
     fn block_imports(&mut self, tree: &syn::UseTree, block_values: &BTreeSet<String>) {
         use syn::UseTree;
         match tree {

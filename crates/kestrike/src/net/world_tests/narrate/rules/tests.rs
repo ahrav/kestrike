@@ -829,8 +829,6 @@ fn a_macro_constant_at_file_level_or_in_a_block_module_leaves_the_file_constant_
 /// `inner` invokes an enclosing block macro that can declare `RULE_TEXT`. The scanner also
 /// rejects the rule in `leaf.rs`, a child module of `inner`, in `inner.rs` when `parent.rs`
 /// declares `inner`, and in `inner.rs` when a block nested in the macro's block declares it.
-/// A sink of the declaring file that reads a constant of `inner.rs` fails at that constant, and
-/// the scanner credits the same sink with `"inner"` in the `plain` fixture.
 #[test]
 fn an_out_of_line_module_under_a_block_macro_fails_the_scan() {
     let guarded = "fn caller() {\nmacro_rules! hide { () => { const RULE_TEXT: &str = \"hidden\"; }; }\n#[path = \"inner.rs\"]\nmod inner;\n}";
