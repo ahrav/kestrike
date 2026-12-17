@@ -543,8 +543,8 @@ const REFILLED: &str = "behind the refill";
 /// placement windows of [`WINDOW`] slots, and a keyed reservation takes the lowest free slot of the window its
 /// key's fingerprint names. The keyed hash therefore decides whether fill A's slot is the one behind the
 /// neighbour's and whether a refill under another key takes fill A's slot again. Each pair fixes one layout. The
-/// scenario's premises on it are two: where fill A's slot lies against the neighbour's, and whether fill B takes
-/// fill A's slot again.
+/// scenario's premises on it are three: where fill A's slot lies against the neighbour's, whether fill B takes
+/// fill A's slot again, and that the neighbour's slot lies below fill B's.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Layout {
     /// The neighbour's key, fill A's key and the other key name one window: fill A's slot is the one behind the
@@ -1422,6 +1422,10 @@ fn held_write(layout: Layout, late: Late, refill: Key, sibling: Sibling, mode: M
         "premise: the neighbour's entry carries a present portable expiry pair, a nonzero deadline with a nonzero \
          lifetime, so an equal pair of fill B's is neither a cleared pair nor a half-cleared one"
     );
+    assert!(
+        near_slot < owner.slot_index(),
+        "premise: under either layout and either refill key the neighbour's slot lies below fill B's"
+    );
     let refilled = Member {
         identity: (SlotState::Resident, owner.incarnation()),
         entry: CaptureEntry {
@@ -1438,7 +1442,7 @@ fn held_write(layout: Layout, late: Late, refill: Key, sibling: Sibling, mode: M
     let [members, rows, inserted] = behind_service.counts;
     let mut steps = behind_service.steps.clone();
     steps[owner.slot_index()] = inserted + 1;
-    // A snapshot lists the members in slot order, whichever of the two slots is the lower.
+    // A snapshot lists the members in slot order.
     let mut expected = vec![near_member, &refilled];
     expected.sort_by_key(|member| member.entry.slot());
     assert_eq!(
