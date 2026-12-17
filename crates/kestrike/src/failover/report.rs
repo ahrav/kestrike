@@ -8,12 +8,11 @@
 //! byte) precedes the host part, one [`ENTRY_LEN`]-byte entry per volume in [`VolumeEntry::encode`]'s format, and a
 //! 32-byte tag.
 //!
-//! [`SCHEMA`] 3 fixes the layout, the label tables, the unavailable encodings, the decoder's field rules and the
+//! [`SCHEMA`] 4 fixes the layout, the label tables, the unavailable encodings, the decoder's field rules and the
 //! units, rate windows and counter reset points below. A production build's first sealed report freezes them. After
 //! that, a change to any of them, an appended label included, uses a new schema. The
 //! operator contract, `failover/report/contract.json`, pins the layout, each field's unit and reset identity, the
-//! label tables, the unavailable encodings, the fields schema 3 leaves out and sealed fixtures, a schema-2 report
-//! among them:
+//! label tables, the unavailable encodings, the schema-4 field set and sealed fixtures:
 //!
 //! - `sealed_at_us` is the writer's wall-clock reading in microseconds since the Unix epoch at the seal, or the
 //!   boot's previous stamp when the clock has stepped back below it, so a boot's stamps rise with its sequence. It
@@ -154,7 +153,7 @@ pub use observed::{Observed, read_defects};
 pub use recovery::{FellBack, RecoveryRefusal, RecoveryStatus};
 
 /// The body version this module encodes and the only one its reader accepts.
-pub const SCHEMA: u16 = 3;
+pub const SCHEMA: u16 = 4;
 /// The most entries one report holds.
 pub const MAX_ENTRIES: usize = 128;
 /// One entry, in wire order: the authority part, then the recovery part.
@@ -671,6 +670,8 @@ pub struct VolumeEntry {
     pub quarantine: bool,
     /// The serving machine holds a flip request; bit 2.
     pub flip: bool,
+    /// [`Observed::spent`]; bit 5. The decoder accepts a set `spent` flag only when `serving` is `Some`.
+    pub spent: bool,
     pub withdrawal: Option<Withdrawal>,
     pub refusal: Option<Refusal>,
     pub enumeration: Enumeration,
@@ -1376,6 +1377,7 @@ impl VolumeEntry {
             withheld: false,
             quarantine: false,
             flip: false,
+            spent: false,
             withdrawal: None,
             refusal: None,
             enumeration: Enumeration::Unavailable,
@@ -1539,7 +1541,11 @@ fn put_entry(e: &VolumeEntry, out: &mut [u8; ENTRY_LEN]) {
     w.label(&STATES, e.volume_state);
     w.label(SERVING, e.serving);
     let cause = code(LOAD_CAUSES, e.load_cause.as_ref()) << 3;
-    w.u8(u8::from(e.withheld) | u8::from(e.quarantine) << 1 | u8::from(e.flip) << 2 | cause);
+    w.u8(u8::from(e.withheld)
+        | u8::from(e.quarantine) << 1
+        | u8::from(e.flip) << 2
+        | cause
+        | u8::from(e.spent) << 5);
     w.label(WITHDRAWALS, e.withdrawal);
     w.label(REFUSALS, e.refusal);
     w.u8(index(ENUMERATIONS, &e.enumeration));
@@ -1997,7 +2003,7 @@ fn take_fields(e: &[u8; ENTRY_LEN], out: &mut VolumeEntry) -> Result<(), ReportE
     let serving = f.label(SERVING)?;
     out.serving = serving;
     let flags = f.u8();
-    flag((flags >> 5 == 0) & (serving.is_some() | (flags & 7 == 0)))?;
+    flag((flags >> 6 == 0) & (serving.is_some() | (flags & 0x27 == 0)))?;
     out.load_cause = match (flags >> 3) & 3 {
         0 => None,
         code => Some(LOAD_CAUSES[usize::from(code) - 1]),
@@ -2005,6 +2011,7 @@ fn take_fields(e: &[u8; ENTRY_LEN], out: &mut VolumeEntry) -> Result<(), ReportE
     out.withheld = flags & 1 != 0;
     out.quarantine = flags & 2 != 0;
     out.flip = flags & 4 != 0;
+    out.spent = flags & 0x20 != 0;
     let withdrawal = f.label(WITHDRAWALS)?;
     out.withdrawal = withdrawal;
     let withdrawn = matches!(

@@ -520,14 +520,18 @@ fn a_concurrent_take_sees_rising_statuses_and_the_last_one() {
 }
 
 #[test]
-fn each_message_kind_writes_its_kind_byte_after_version_2() {
+fn each_message_kind_writes_its_kind_byte_after_the_version() {
     let kinds: Vec<_> = (every_message().iter())
         .map(|message| {
             let bytes = encoded(message);
             (bytes[..2].to_vec(), bytes[2])
         })
         .collect();
-    assert!(kinds.iter().all(|(version, _)| version == &[0, 2]));
+    assert!(
+        kinds
+            .iter()
+            .all(|(version, _)| version == &VERSION.to_be_bytes())
+    );
     let mut seen: Vec<u8> = kinds.iter().map(|(_, kind)| *kind).collect();
     seen.sort_unstable();
     seen.dedup();

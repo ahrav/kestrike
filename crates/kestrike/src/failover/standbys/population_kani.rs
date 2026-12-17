@@ -725,6 +725,7 @@ mod verification {
             withheld: false,
             quarantine: false,
             flip: false,
+            spent: false,
             withdrawal: None,
             refusal: None,
             enumeration: Enumeration::Unavailable,

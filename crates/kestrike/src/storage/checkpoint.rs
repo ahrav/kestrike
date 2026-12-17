@@ -718,6 +718,7 @@ pub enum WriteRefused {
     /// the lowest LSN a replay of the record reads. A retry of the opening reads the same record, so its caller
     /// stops in place of retrying.
     Manifest,
+    Spent,
     /// The client returned an error. The write may have committed when the error followed a request: a refusal
     /// before any request leaves the set, and every other error keeps the write's slot in it. A Confirm, a chain
     /// rewrite or a retry that found its stage named, on a read below the version the set last settled at, cannot
@@ -995,6 +996,7 @@ pub struct SuffixBounds {
 /// It then returns `WriteRefused::Layout` before any store request and any change of the log if `storage.admits_layout(possible.layout())` is `false` or `possible.layout().check_floor()` fails, so the log maps its blocks only by a layout the attached volume admits and that passes its floor.
 /// It then returns `WriteRefused::Manifest` before any store request and any change of the log if the checkpoint `read` names has a slot or a unit count that does not fit `possible.layout()`, so this call reserves and opens a suffix only over a checkpoint whose coordinates fit the layout.
 /// It returns `WriteRefused::Manifest` at the same point if the record's last suffix is of the tenure's session and ends past its start plus the `J` blocks of the layout's delta region: a replay counts such a suffix overlong and a warm load refuses it, so this call reuses a recorded suffix only within the region. A suffix that ends at its start plus `J` is reused.
+/// It then returns `WriteRefused::Spent` before any store request and before it places the log if the record holds no suffix of the tenure's session and its [`suffix_start`] lies past `LSN_LIMIT`. A start at `LSN_LIMIT` passes this check.
 /// Over a settled set and a log that never opened, it returns `WriteRefused::Manifest` with the log unplaced, after any certification committed, if the tenure's own last suffix in the record starts below that record's floor, the lowest LSN its replay reads: the log opens at its suffix's start, and a replay reads no record the log takes below the floor. A suffix this call reserves starts at [`suffix_start`], at or above the floor. Over a settled set, a record whose last suffix is of the tenure's session and a log the tenure already opened, this call sets the log's inheritance flag from the record (`SuffixLog::inherits`) as its one change of that log and returns `false`, also where the tenure's own Publish raised the floor past its suffix's start. Over a record that holds no suffix of the tenure's session and a log the tenure already opened, this call returns `false` at the placement and preserves that log's state, its inheritance flag included; a later [`suffix_step`] sets the flag when its set holds its read, it acquires the capture mutex, and the storage's attached pair and the log's pair equal the set's tenure.
 pub fn open_suffix<S: Store, L: WatermarkLog, P: super::Platform>(
     client: &mut Client<S, L>,
@@ -1033,6 +1035,14 @@ pub fn open_suffix<S: Store, L: WatermarkLog, P: super::Platform>(
     let region = delta_blocks(possible.layout());
     if own_last(&read).is_some_and(|own| own.end > own.start.saturating_add(region)) {
         return Err(WriteRefused::Manifest);
+    }
+    // A new suffix starts at `suffix_start`, and the journal's LSNs end at `LSN_LIMIT`, so past it the open refuses
+    // before certification, placement and reservation.
+    let spent = own_last(&read).is_none() && suffix_start(read.value()) > super::LSN_LIMIT;
+    #[cfg(test)]
+    let spent = spent && !planted(Plant::Unspent);
+    if spent {
+        return Err(WriteRefused::Spent);
     }
     let mut read = certify_suffixes(client, possible, (read, own), ends)?;
     if own_last(&read).is_none() {
@@ -1298,6 +1308,9 @@ pub(crate) enum Plant {
     /// A suffix reservation's bound ignores the read record's floor, as a release of that history by elapsed time
     /// would allow.
     Floorless,
+    /// With `Unspent` planted, the opening continues past the `Spent` guard when `own_last(&read)` is `None` and
+    /// `suffix_start(read.value())` exceeds `LSN_LIMIT`.
+    Unspent,
 }
 
 #[cfg(test)]

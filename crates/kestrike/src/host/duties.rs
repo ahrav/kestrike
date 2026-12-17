@@ -206,7 +206,8 @@ pub enum Open {
     /// view's layout admit no log, the first View's layout differs from the warm read's layout, a later View's layout
     /// differs from the set's layout or its checkpoint from the tenure's, the view shows another tenure or another
     /// active volume, a view record is missing or undecodable, the client withdrew, the chain admits no suffix of the
-    /// tenure, the opening returned `WriteRefused::Layout` or `WriteRefused::Manifest`, or the owner withdrew.
+    /// tenure, the opening returned `WriteRefused::Layout`, `WriteRefused::Manifest` or `WriteRefused::Spent`, or the
+    /// owner withdrew.
     /// A suffix step ends the open when it returns `WriteRefused::Tenure` or `WriteRefused::Layout`.
     Stopped,
 }
@@ -476,6 +477,7 @@ pub struct Duties<'l, S, L, P: Platform> {
     rolling: Option<Box<roll::Roll>>,
     /// The open settled with the log closed; the next committed Publish runs the open again.
     open_again: bool,
+    spent: bool,
 }
 
 impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
@@ -546,6 +548,7 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
             roll_unpublished: false,
             rolling: None,
             open_again: false,
+            spent: false,
         }
     }
 
@@ -1231,6 +1234,8 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
                     capture.publish_due = true;
                 }
             }
+            // A stopped open halts capture under every capture policy.
+            Err(WriteRefused::Spent) => (self.open, self.spent) = (Open::Stopped, true),
             Err(
                 WriteRefused::Tenure
                 | WriteRefused::Chain
@@ -1654,6 +1659,9 @@ mod roll;
 #[cfg(test)]
 #[path = "duties_roll_tests.rs"]
 pub(crate) mod roll_tests;
+#[cfg(test)]
+#[path = "duties_spent_tests.rs"]
+pub(crate) mod spent_tests;
 #[cfg(test)]
 #[path = "duties_status_tests.rs"]
 mod status_tests;

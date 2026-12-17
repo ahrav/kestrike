@@ -2305,6 +2305,7 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
             // No attach ends quarantined, so bit 1 of the entry's flags byte stays zero in the report's wire layout.
             quarantine: false,
             flip: authority.flip.is_some(),
+            spent: observed.spent,
             withdrawal: authority.withdrawal.map(Withdrawal::from),
             refusal: authority.refusal.map(Refusal::from),
             enumeration: observed.enumeration,

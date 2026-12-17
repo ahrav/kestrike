@@ -111,6 +111,7 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
             publication_due: self.publication_due(),
             roll_due: (self.sampled || self.roll_due).then_some(self.roll_due),
             roll_active: Some(self.restart_active()),
+            spent: self.open == super::Open::Stopped && self.spent,
         };
         #[cfg(test)]
         let observed = zeroed(observed);

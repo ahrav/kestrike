@@ -1,0 +1,11 @@
+{
+  "id": "contract-change-spent-sequence-stop-and-report-schema-4",
+  "kind": "contract-change",
+  "changed": "Two records of verification/obligations.json. The record spent-sequence-stops-with-hits-served is added: a tenure whose shard record holds no suffix of its session and whose suffix_start is past LSN_LIMIT refuses its suffix open as WriteRefused::Spent before any store request, with the log unplaced, where a codec error of the reservation named the state before; the serving duties settle Spent as a stopped open with and without a capture policy and owe no reopen; the tenure serves hits from its warm load, refuses every FILL and INVALIDATE with History unacknowledged, and its owner entry reads spent. The invariant of host-report-schema-3-bounds-labels-and-readers moves to report schema 4: the reader accepts schema 4 alone and refuses the contract's sealed schema-3 report beside its schema-2 one, and bit 5 of the entry's first flags byte carries spent, refused without a serving state, with bits 6 and 7 refused. The link version moves from 2 to 3 with the report schema, and the transition of agent-orders-a-volume-s-statuses-by-incarnation names link VERSION 3 and the renamed test host::link::tests::each_message_kind_writes_its_kind_byte_after_the_version; its invariant is unchanged. No stored format changes: the shard record, the volume record, the journal block and the checkpoint keep their encodings.",
+  "property_action": {
+    "action": "added",
+    "place": "obligation",
+    "reference": "spent-sequence-stops-with-hits-served",
+    "reason": "The new record states the stop at a spent sequence and its tests run it on a record of Shared reach and on a record of Instance reach under a committed label; its control, host::duties::spent_tests::negative_control_an_open_without_the_spent_check_stops_on_a_codec_error_and_the_entry_reads_no_spent, plants the check away and reads the codec refusal with no spent flag in the owner entry. The report record's invariant states schema 4 and bit 5, and its tests add failover::report::tests::a_sealed_schema_3_report_refuses_by_schema and failover::report::tests::the_spent_flag_reads_bit_5_under_a_serving_state_and_bits_6_and_7_refuse."
+  }
+}
