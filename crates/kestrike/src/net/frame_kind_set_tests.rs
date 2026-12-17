@@ -2,19 +2,22 @@
 //! frame. The kinds are the bytes 1 to 29 and the statuses the values 1 to 28.
 //!
 //! The inputs are the byte-assembled version 3 vectors of `fuzz/corpus/frame`,
-//! one for each kind byte 1 to 29. Each test edits the kind byte, or the status
-//! field, of a vector at its literal offset and recomputes the header crc with
-//! the bitwise crc of `net::frame_tests`, so the edited field is the only one
-//! that is wrong. Every expected value is computed from the byte the test
-//! wrote: a kind exactly for 1 to 29, and otherwise `FrameError::Kind` naming
-//! that byte.
+//! one for each kind byte 1 to 29. Each kind and status test edits the kind
+//! byte, or the status field, of a vector at its literal offset and
+//! recomputes the header crc with the bitwise crc of `net::frame_tests`, so
+//! the edited field is the only one that is wrong. Every expected value is
+//! computed from the byte the test wrote: a kind exactly for 1 to 29 on a
+//! header of that kind's shape, and otherwise `FrameError::Kind` naming that
+//! byte. A listed kind byte written on a header of another kind's shape
+//! fails on the first field the written kind's rule refuses.
 //!
 //! PARKED, kind 29, carries the request and the key and nothing else: the
-//! last test writes each other field of its vector, and a body byte, and
-//! names the field the frame fails with.
+//! case of its field rule edits the fields beside the kind byte, writing
+//! each other field of its vector, and a body byte, and names the field the
+//! frame fails with.
 
 use super::datagram::HEADER_LEN;
-use super::frame::tests::vectors;
+use super::frame::tests::{vector, vectors};
 use super::frame::{Direction, Field, FrameError, Kind, Status, canonical, checked, parse};
 use super::frame_tests::{crc, reseal};
 
@@ -122,7 +125,7 @@ fn an_unlisted_kind_byte_fails_with_the_kind_error_on_every_canonical_header() {
 /// A header canonical for INVALIDATED, kind 28, fails with `FrameError::Kind` once its kind byte is 30, 0 or 255; the bytes 27 and 28, which share the header's shape, parse to INVALIDATE and INVALIDATED, and the byte 29 reads as PARKED and fails on the allocation field, where the vector holds its interval's low end.
 #[test]
 fn the_kind_byte_30_on_an_invalidated_header_fails_with_the_kind_error() {
-    let invalidated = one_vector_of_each_kind().remove(27);
+    let invalidated = vector("v3-invalidated");
     assert_eq!(
         invalidated[KIND_AT],
         Kind::Invalidated as u8,
@@ -162,11 +165,11 @@ fn the_kind_byte_30_on_an_invalidated_header_fails_with_the_kind_error() {
 /// PARKED's field rule on its vector: the frame travels owner to client, parses with any request and any key, and fails once any other object, length, fragment, grant, status or duration field holds a one, or once it carries a body byte, naming that field. The fields are written at their literal offsets, in the order the ordered checks read them.
 #[test]
 fn a_parked_frame_carries_its_request_and_key_and_fails_on_every_other_field() {
-    let parked = one_vector_of_each_kind().pop().unwrap();
+    let parked = vector("v3-parked");
     assert_eq!(
         parked[KIND_AT],
         Kind::Parked as u8,
-        "premise: the last vector is PARKED"
+        "premise: the vector is PARKED"
     );
     assert_eq!(parked.len(), HEADER_LEN, "the vector carries no body");
     assert_eq!(Kind::Parked.direction(), Direction::OwnerToClient);
@@ -183,6 +186,16 @@ fn a_parked_frame_carries_its_request_and_key_and_fails_on_every_other_field() {
             read(&edited),
             (Ok(29), Ok(29), Some(29)),
             "a PARKED frame with another request or key byte at {at} parses"
+        );
+    }
+    for zeroed in [REQUEST_AT..REQUEST_AT + 8, KEY_AT..KEY_AT + 32] {
+        let mut edited = parked.clone();
+        edited[zeroed.clone()].fill(0);
+        reseal(&mut edited);
+        assert_eq!(
+            read(&edited),
+            (Ok(29), Ok(29), Some(29)),
+            "a PARKED frame with zero bytes at {zeroed:?}, a zero request or a zero key, parses"
         );
     }
     let fields = [
