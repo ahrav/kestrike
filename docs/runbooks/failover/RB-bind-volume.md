@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 14 |
+| Revision | 15 |
 | Status | DRAFT |
 | Outcome | The volume's NVMe controller is on `vfio-pci`, the mappings file of `{bind_state_dir}` records it, and no process held the volume's namespace open when the controller left the kernel's `nvme` driver. |
 | Applies to / excludes | A bind of a volume of kind `ebs` by `kestrike-bind --volume`, alone or with an ENI, on any host, a hardware lane's host included. The command of step 3 carries neither `--kind` nor `--serial`, and the tool binds under kind `ebs` where `--kind` is absent (`DeviceRequest::stated` in `bind/kind.rs`). Excludes a bind of kind `nvme` or `hdd`, which takes those options, the ENI's own conditions, which the tool's help text states, and a release. |
@@ -449,25 +449,20 @@ What the read does not see:
   client runs under. A process that is neither is not shown to be this lock's holder: stop nothing, and
   escalate to `{escalation_owner}` with the line and that output.
   Where the holder is a bind or a release, wait for its return, then run step 2 and this step again.
-  Where it is a client, read it before any stop. A client whose journal holds the line
+  Where it is a client, stop no process as a way to this bind. A hosted client keeps this directory's
+  lock only where the directory's mappings file stands: a start that finds none ends at once and gives
+  the lock back. And a bind of a directory whose mappings file stands refuses with
+  `kestrike-bind: AlreadyBound`, whoever holds the lock. So behind a stopped client this step would
+  refuse all the same: the directory records a bound device, and a new bind there follows a release of
+  that binding, whose retry behind a client the Rollback states. Leave the client as it is and escalate
+  to `{escalation_owner}` with the line, the reads
+  above and the output of `ls -ln {bind_state_dir}`. A client whose journal holds the line
   `kestrike: a stop of the client's dataplane stayed unproven or passed its deadline; custody stays held until the host is contained`
   is parked behind a stop its device did not prove: it keeps its memory and both its locks, so that no
-  other process takes memory the device may still write. Leave that process as it is. Do not stop its
-  unit: the unit's stop timeout would end the process and free the lock with the device uncontained.
-  Start nothing on `{bind_host}`, run no bind and no release, and escalate to `{escalation_owner}` for
-  the host's containment, with the journal's line and the reads above.
-  A client that is not parked is stopped by its unit, `systemctl stop {client_unit}`, and its end is read
-  ahead of everything else. Run step 2 and this step again only where both hold. One: the client's
-  process ended by its own exit inside the unit's stop timeout, so `systemctl show -p Result {client_unit}`
-  does not read `Result=timeout`. Two: the client's state directory holds an `end` record of the `ready`
-  record's run with nothing held, so `grep -x 'run=.*' {client_state_dir}/ready {client_state_dir}/end`
-  prints one line for each record with one value, and `grep -x 'held=.*' {client_state_dir}/end` prints
-  `held=none`. Where the stop did not return inside the stop timeout, the service manager ended the
-  process, the `end` record is absent or names another run, `held` reads another value, or the journal
-  holds the line above: the stop is unproven. The lock can be free by then, and the device is not
-  contained. Run no bind and no release, start no client on `{bind_host}`, leave a process that still
-  runs as it is, and escalate to `{escalation_owner}` for the host's containment, with the unit's journal
-  and the reads above.
+  other process takes memory the device may still write. Leave that process as it is, and do not stop
+  its unit: the unit's stop timeout would end the process and free the lock with the device
+  uncontained. Start nothing on `{bind_host}`, run no bind and no release, and escalate to
+  `{escalation_owner}` for the host's containment, with the journal's line and the reads above.
   Where the lock is held with no client up and no
   bind or release running, do not remove or replace `bind.lock`: the next command would then lock a new
   file while the holder keeps the old one. Escalate to `{escalation_owner}` with the line and the output of
@@ -557,7 +552,21 @@ What the read does not see:
   `{bind_wait}`, or where the refusal stays, escalate to `{escalation_owner}` with the output. A release
   that prints `Lock(Kind(WouldBlock))`, or one of the other refusals the Deviation states for the lock of
   `{bind_state_dir}`, refused ahead of every restore. It follows the Deviation's reads of the holder and
-  its branches, with one difference: where the Deviation's retry is step 2 and this step again, a
-  release's retry is the release itself, run again with the same arguments. Step 2's read and this step's
-  bind belong to a bind, and a refused release runs neither.
+  its branches, with two differences. First, where the Deviation's retry is step 2 and this step again,
+  a release's retry is the release itself, run again with the same arguments. Step 2's read and this
+  step's bind belong to a bind, and a refused release runs neither. Second, a release needs the end of
+  a client that holds the lock, and reads that end ahead of its retry. A parked client is left as the
+  Deviation says, and no release runs beside it. A client that is not parked is stopped by its unit,
+  `systemctl stop {client_unit}`, by the procedure of the service it belongs to. Run the release again
+  only where both hold. One: the client's
+  process ended by its own exit inside the unit's stop timeout, so `systemctl show -p Result {client_unit}`
+  does not read `Result=timeout`. Two: the client's state directory holds an `end` record of the `ready`
+  record's run with nothing held, so `grep -x 'run=.*' {client_state_dir}/ready {client_state_dir}/end`
+  prints one line for each record with one value, and `grep -x 'held=.*' {client_state_dir}/end` prints
+  `held=none`. Where the stop did not return inside the stop timeout, the service manager ended the
+  process, the `end` record is absent or names another run, `held` reads another value, or the journal
+  holds the line of the park: the stop is unproven. The lock can be free by then, and the device is not
+  contained. Run no release and no bind, start no client on `{bind_host}`, leave a process that still
+  runs as it is, and escalate to `{escalation_owner}` for the host's containment, with the unit's journal
+  and the reads above.
 - **Evidence:** the tool's output and exit status, and the `driver` link read after it.
