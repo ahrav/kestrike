@@ -2370,33 +2370,48 @@ fn manager(state: &Path) -> (UnixDatagram, String) {
     (manager, format!("@{name}"))
 }
 
-/// A served start whose ready line does not go out whole over `out`,
-/// while the service manager's stop comes: the start tells the manager
-/// nothing and waits for no stop, its release runs to its end, its end
-/// record reads a ready that went unreported, it says why behind that
-/// record, and it ends at 1. The stop is sent once the ready record
-/// stands, which is where the line is on its way to a stream that does not
-/// take it.
+/// What a served start whose ready line does not go out is given to
+/// release and return in with no stop sent: ten times the two seconds the
+/// program waits on a stream for that line.
+const UNSTOPPED: Duration = Duration::from_secs(20);
+
+/// A served start whose ready line does not go out whole over `out`, with
+/// no stop sent: the start tells the manager nothing and waits for no
+/// stop. Inside [`UNSTOPPED`] its release has run to its end, its end
+/// record reads a ready that went unreported, it has said why behind that
+/// record, and it has ended at 1. The start runs on a thread of its own
+/// and this one waits for its status, so a start that waited for a stop
+/// fails the case at that bound. No thread of the case sends a signal, so
+/// none reaches the process behind the start's guard.
 fn unreported_at_the_ready_line(name: &str, out: Stream) {
     let state = scratch(name);
     let (manager, socket) = manager(&state);
-    let ready = state.join("ready");
-    let stop = std::thread::spawn(move || {
-        let began = Instant::now();
-        while !ready.exists() {
-            assert!(began.elapsed() < DEADLINE, "the ready record is published");
-            std::thread::sleep(Duration::from_millis(10));
-        }
-        stop_the_unit();
-    });
-    let mut counts = served_counts();
-    let mut read = || counts.pop_front().expect("a count the case scripted");
     let (err, said) = Kept::over(&state);
-    let status = serve_over(&state, &mut read, Some(&socket), Streams { out, err });
-    stop.join()
-        .expect("the stop was sent behind the ready record");
+    let (returned, start) = mpsc::channel();
+    let served = state.clone();
+    let thread = std::thread::spawn(move || {
+        let mut counts = served_counts();
+        let mut read = || counts.pop_front().expect("a count the case scripted");
+        let status = serve_over(&served, &mut read, Some(&socket), Streams { out, err });
+        // The case has gone on where it stopped waiting: its end of the channel is closed then.
+        let _ = returned.send((status, counts.len()));
+    });
+    let (status, unread) = match start.recv_timeout(UNSTOPPED) {
+        Ok(ended) => ended,
+        Err(mpsc::RecvTimeoutError::Timeout) => panic!(
+            "no stop was sent, and the start has not released and returned inside {UNSTOPPED:?}"
+        ),
+        Err(mpsc::RecvTimeoutError::Disconnected) => {
+            let panicked = thread
+                .join()
+                .expect_err("the start's thread gave no status");
+            std::panic::resume_unwind(panicked)
+        }
+    };
+    thread.join().expect("the start's thread ended");
+    assert!(!Serving::requested(), "the premise: no stop was asked for");
     assert_eq!(status, 1);
-    assert!(counts.is_empty(), "the release ran to the third count");
+    assert_eq!(unread, 0, "the release ran to the third count");
     assert_eq!(ended(&state), ["false", "none", "false"]);
     manager.set_nonblocking(true).unwrap();
     let told = manager.recv(&mut [0; 64]).map_err(|error| error.kind());
@@ -2412,9 +2427,9 @@ fn unreported_at_the_ready_line(name: &str, out: Stream) {
 
 /// In a process of its own, a served start whose output stream takes no
 /// byte of its ready line, a pipe with no room that nothing reads, is not
-/// held by that stream: with the stop sent while the line waits, it
-/// releases, publishes an end record that reads no ready, and ends at 1,
-/// and the pipe has taken no byte when it has.
+/// held by that stream and waits for no stop: with none sent it releases,
+/// publishes an end record that reads no ready, and ends at 1 inside the
+/// case's bound, and the pipe has taken no byte when it has.
 #[cfg_attr(
     miri,
     ignore = "the packet layout comes from a native size computation"
