@@ -154,8 +154,17 @@ impl Script {
     /// the witness that the provider the script gave its tenure read
     /// untrusted there. A publication of another key leaves the witness
     /// waiting.
+    ///
+    /// # Panics
+    ///
+    /// When an earlier witness still waits for its publication: the script
+    /// holds one waiting witness.
     pub(crate) fn untrusted_next(&mut self, key: KeyId) {
-        self.untrusted = Some(key);
+        let waiting = self.untrusted.replace(key);
+        assert!(
+            waiting.is_none(),
+            "a provider witness for {waiting:?} still waits for its publication"
+        );
     }
 
     /// The current client rejects its next tagged answer, which leaves its

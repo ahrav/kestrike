@@ -67,11 +67,16 @@
 //! it counts on neither side. Two shapes follow. A witnessed publication
 //! that takes hold in the activated tenure excuses no entry the cut captured
 //! from an unwitnessed publication below it; the retained-set table
-//! registers this shape as `Retained::WitnessOnALaterPublication`. An
-//! unwitnessed publication that may take hold in the activated tenure keeps
-//! no entry required whose publications below it each carry the witness; no
-//! row registers this shape. An entry that no witness names is judged by
-//! the rules above alone.
+//! registers this shape as `Retained::WitnessOnALaterPublication`. A
+//! cancelled or timed-out publication without the witness that may take
+//! hold in the activated tenure keeps no entry required whose publications
+//! below it each carry the witness; no row registers this shape. An
+//! acknowledged publication of the label refuses every other publication of
+//! it, in whichever tenure ([`segments`]). Beside one in the activated
+//! tenure, a cancelled or timed-out publication below it may not take hold,
+//! so the entry is judged by the rules above alone, whether or not the
+//! publication below carries the witness. An entry that no witness names is
+//! judged by the rules above alone.
 //!
 //! [`dropped_by`] counts a `Dropped` row that records its event as the drop of an activation's cut when the row carries that activation's tenure and cut, a `load_cause` of `LoadCause::Saved` or `LoadCause::Limit`, and a response ordinal after that activation and before the next activation, if there is one.
 //! [`dropped_by`] returns `None` for an activation whose tenure records a use: a restore from the activation's cut, a live lookup, eviction, expiry, visibility end, publication, replacement or invalidation, or an acknowledged live fill.
