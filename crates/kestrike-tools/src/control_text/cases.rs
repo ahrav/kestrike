@@ -53,6 +53,16 @@ static STRING: LazyLock<Regex> = LazyLock::new(|| {
     ))
 });
 
+/// `CALLEE` matches a plain path at the start of masked input and includes `(` so
+/// `callee.end() - 1` locates the opening delimiter.
+static CALLEE: LazyLock<Regex> = LazyLock::new(|| {
+    compiled(&format!(
+        r"\A(?:::)?{IDENTIFIER}(?:::{IDENTIFIER})*{SPACE}*\("
+    ))
+});
+
+static WORD_CASES: LazyLock<Regex> = LazyLock::new(|| compiled(r"\bCASES\b"));
+
 /// The offset behind the delimiter group that opens at `open` in masked `code`, where `open` is
 /// a `(`, a `[` or a `{`: every delimiter between counts, so the group ends at its own closer.
 /// `None` where no opener stands at `open` or the group never closes.
@@ -74,16 +84,17 @@ fn group_end(code: &str, open: usize) -> Option<usize> {
     None
 }
 
-/// The spans of the parts of masked `code` between `from` and `to` that a `,` outside every
-/// delimiter group separates, without a last part that holds blanks alone.
-fn parts(code: &str, from: usize, to: usize) -> Vec<(usize, usize)> {
+/// `parts` returns half-open byte spans in masked `code[from..to]`, splitting on `separator`
+/// at delimiter depth zero. `parts` includes the final span only if it contains a nonblank
+/// character.
+fn parts(code: &str, from: usize, to: usize, separator: u8) -> Vec<(usize, usize)> {
     let mut found = Vec::new();
     let (mut depth, mut start) = (0_usize, from);
     for (at, byte) in code.bytes().enumerate().take(to).skip(from) {
         match byte {
             b'(' | b'[' | b'{' => depth += 1,
             b')' | b']' | b'}' => depth = depth.saturating_sub(1),
-            b',' if depth == 0 => {
+            _ if byte == separator && depth == 0 => {
                 found.push((start, at));
                 start = at + 1;
             }
@@ -221,6 +232,68 @@ pub(crate) fn table_place(text: &str) -> Result<Place, String> {
     Ok(Place { modules, scope })
 }
 
+/// `main` must contain the root `fn main` item. Its body names `CASES` once, in a
+/// statement at the body's own depth that is a call by a plain path, such as
+/// `cases::run(..)`. The table's path from the root, `<modules>::CASES` with an optional
+/// leading `&`, is one whole argument of that call, or of a call by a plain path that is
+/// itself one whole argument, at any nesting depth.
+///
+/// # Errors
+///
+/// `table_dispatch` returns an error containing the expected table path if the body fails
+/// any requirement.
+pub(crate) fn table_dispatch(main: &str, modules: &[String]) -> Result<(), String> {
+    let masked = code(main);
+    let segments = modules.iter().map(String::as_str).chain(["CASES"]);
+    let path = segments.collect::<Vec<_>>().join("::");
+    let unread = || {
+        format!(
+            "declares a `fn main` that passes its table to no call the reader reads: the \
+             body names `CASES` once, and `{path}`, with or without a `&`, is a whole \
+             argument of a call by a plain path that is a statement of the body, or of such \
+             a call that is a whole argument of one"
+        )
+    };
+    // The final `}` closes the function body, so its matching `{` marks the body start.
+    let mut depth = 0_usize;
+    let opened = masked.bytes().enumerate().rev().find(|&(_, byte)| {
+        depth += usize::from(byte == b'}');
+        depth -= usize::from(byte == b'{' && depth > 0);
+        byte == b'{' && depth == 0
+    });
+    let Some((open, _)) = opened.filter(|_| masked.ends_with('}')) else {
+        return Err(unread());
+    };
+    let body = open + 1..masked.len() - 1;
+    let mut named = WORD_CASES.find_iter(&masked[body.clone()]);
+    let (Some(table), None) = (named.next(), named.next()) else {
+        return Err(unread());
+    };
+    let at = body.start + table.start();
+    let holding = |spans: Vec<(usize, usize)>| {
+        let (from, to) = spans
+            .into_iter()
+            .find(|&(from, to)| from <= at && at < to)?;
+        let blank = masked[from..to].len() - masked[from..to].trim_start().len();
+        Some((from + blank, from + masked[from..to].trim_end().len()))
+    };
+    let statements = parts(&masked, body.start, body.end, b';');
+    let (mut from, mut to) = holding(statements).ok_or_else(unread)?;
+    loop {
+        let callee = CALLEE.find(&masked[from..to]).ok_or_else(unread)?;
+        let open = from + callee.end() - 1;
+        if group_end(&masked, open) != Some(to) {
+            return Err(unread());
+        }
+        let arguments = parts(&masked, open + 1, to - 1, b',');
+        (from, to) = holding(arguments).ok_or_else(unread)?;
+        let written = &masked[from..to];
+        if written.strip_prefix('&').unwrap_or(written) == path {
+            return Ok(());
+        }
+    }
+}
+
 /// `table_cases` returns the names of the cases of the one table `const CASES` that `text`
 /// declares, the root of a target that runs its own harness, in the table's order. The table
 /// is an array literal that is the complete initializer of `CASES`, with tuples as its
@@ -269,7 +342,7 @@ pub(crate) fn table_cases(text: &str) -> Result<Vec<String>, String> {
         return Err(unread());
     }
     let mut cases = Vec::new();
-    for (from, to) in parts(&masked, open + 1, end - 1) {
+    for (from, to) in parts(&masked, open + 1, end - 1, b',') {
         let entry = masked[from..to].trim_start();
         let from = to - entry.len();
         if entry.starts_with('#') {
@@ -279,7 +352,7 @@ pub(crate) fn table_cases(text: &str) -> Result<Vec<String>, String> {
         let Some(closed) = closed.filter(|&closed| masked[closed..to].trim().is_empty()) else {
             return Err(unread());
         };
-        let Some(&(start, stop)) = parts(&masked, from + 1, closed - 1).first() else {
+        let Some(&(start, stop)) = parts(&masked, from + 1, closed - 1, b',').first() else {
             return Err(unread());
         };
         let name = text[start..stop].trim();
@@ -302,7 +375,7 @@ pub(crate) fn table_cases(text: &str) -> Result<Vec<String>, String> {
 
 #[cfg(test)]
 mod tests {
-    use super::{table_cases, table_place};
+    use super::{table_cases, table_dispatch, table_place};
 
     fn modules(text: &str) -> Result<Vec<String>, String> {
         table_place(text).map(|place| place.modules)
@@ -524,5 +597,56 @@ mod tests {
         ] {
             assert!(table_place(text).is_err(), "{text}");
         }
+    }
+
+    #[test]
+    fn a_main_passes_the_table_where_its_path_is_a_whole_argument_of_a_call_statement() {
+        let worker = concat!(
+            "#[cfg(all(target_os = \"linux\", target_pointer_width = \"64\"))]\n",
+            "fn main() {\n",
+            "    crate::storage::INLINE_RECOVERY.with(|inline| inline.set(true));\n",
+            "    let args: Vec<String> = std::env::args().skip(1).collect();\n",
+            "    let (mut out, mut err) = (std::io::stdout(), std::io::stderr());\n",
+            "    std::process::exit(cases::run(\n        &args,\n        &cases::CASES,\n",
+            "        &cases::IGNORED,\n        &mut out,\n        &mut err,\n    ));\n}",
+        );
+        let cases = ["cases".to_owned()];
+        assert_eq!(table_dispatch(worker, &cases), Ok(()));
+        let main = |body: &str| format!("fn main() {{\n    {body}\n}}");
+        for body in [
+            "run(&cases::CASES);",
+            "run(cases::CASES);",
+            "::harness::run(&args, &cases::CASES)",
+            "let args = args(); // &cases::CASES\n    exit(run(&args, &cases::CASES));",
+        ] {
+            assert_eq!(table_dispatch(&main(body), &cases), Ok(()), "{body}");
+        }
+        assert_eq!(table_dispatch(&main("run(&CASES);"), &[]), Ok(()));
+        for body in [
+            "",
+            "let _ = \"run(&cases::CASES)\";",
+            "run(&CASES);",
+            "run(&crate::cases::CASES);",
+            "run(&other::cases::CASES);",
+            "run(& cases::CASES);",
+            "run(&cases::CASES.len());",
+            "run(&cases::CASES[..1]);",
+            "run(&cases::CASES); run(&cases::CASES);",
+            "&cases::CASES;",
+            "let ran = run(&cases::CASES);",
+            "if false {\n        run(&cases::CASES);\n    }",
+            "let later = || run(&cases::CASES);",
+            "spawn(|| run(&cases::CASES));",
+            "runner.run(&cases::CASES);",
+            "keep!(run(&cases::CASES));",
+            "run::<Wide>(&cases::CASES);",
+            "run(&cases::CASES).unwrap();",
+            "while run(&cases::CASES) {}",
+        ] {
+            let words = table_dispatch(&main(body), &cases).unwrap_err();
+            assert!(words.contains("`cases::CASES`"), "{body}: {words}");
+        }
+        let outer = table_dispatch(&main("run(&cases::CASES);"), &[]).unwrap_err();
+        assert!(outer.contains("and `CASES`,"), "{outer}");
     }
 }

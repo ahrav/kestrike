@@ -2405,7 +2405,7 @@ const KERNEL_SOURCES: [(&str, &str); 9] = [
             "const NAMED: &str = \"bundle::by_a_constant\";\n",
             "const CASES: [(&str, fn()); 2] = [\n",
             "    (\"bundle::two_processes_agree\", agree),\n    (NAMED, agree),\n];\n",
-            "fn agree() {\n    let _ = \"bundle::absent\";\n}\nfn main() {}\n",
+            "fn agree() {\n    let _ = \"bundle::absent\";\n}\nfn main() {\n    run(&CASES);\n}\n",
         ),
     ),
     (
@@ -3387,13 +3387,13 @@ const HARNESS_ROOT: &str = concat!(
     "const CASES: [(&str, fn()); 2] = [(\"m::t\", quiet), (\"held::runs\", held::runs)];\n",
     "fn quiet() {}\n",
     "mod m {\n    pub fn t() {\n        assert!(wide())\n    }\n}\n",
-    "mod held {\n    pub fn runs() {\n        assert!(probe())\n    }\n}\nfn main() {}\n",
+    "mod held {\n    pub fn runs() {\n        assert!(probe())\n    }\n}\nfn main() {\n    run(&CASES);\n}\n",
 );
 
 /// The root of the target `pro_be` of [`HARNESSES`]: its table of cases names `held::keeps`.
 const HYPHENATED_ROOT: &str = concat!(
     "const CASES: [(&str, fn()); 1] = [(\"held::keeps\", held::keeps)];\n",
-    "mod held {\n    pub fn keeps() {\n        assert!(probe())\n    }\n}\nfn main() {}\n",
+    "mod held {\n    pub fn keeps() {\n        assert!(probe())\n    }\n}\nfn main() {\n    run(&CASES);\n}\n",
 );
 
 /// The sources of [`HARNESSES`]: the manifest of `k` declares the test targets `probe` and
@@ -3544,7 +3544,7 @@ const TABLES: &str = r#"{"baseline": "b1", "loom": {}, "qualified": {}, "ordinar
 fn tabled(gate: &str, case: &str) -> String {
     format!(
         "{gate}\nmod cases {{\n    pub(super) const CASES: [(&str, fn()); 1] = \
-         [(\"{case}\", runs)];\n    fn runs() {{}}\n}}\nfn main() {{}}\n"
+         [(\"{case}\", runs)];\n    fn runs() {{}}\n}}\nfn main() {{\n    run(&cases::CASES);\n}}\n"
     )
 }
 
@@ -3564,7 +3564,7 @@ fn a_table_of_cases_counts_where_the_lane_s_build_compiles_it() {
     let manifest = format!("[package]\nname = \"k\"\n{manifest}");
     let gated = tabled("#[cfg(any())]", "g::runs");
     let attributed = "#[cfg(any())]\nconst CASES: [(&str, fn()); 1] = [(\"a::runs\", runs)];\n\
-                      fn runs() {}\nfn main() {}\n";
+                      fn runs() {}\nfn main() {\n    run(&CASES);\n}\n";
     let linux = "#[cfg(all(target_os = \"linux\", target_pointer_width = \"64\"))]";
     let placed = tabled(linux, "p::runs");
     let unweighed = tabled("#[cfg(feature = \"extra\")]", "u::runs");
@@ -3601,6 +3601,74 @@ fn a_table_of_cases_counts_where_the_lane_s_build_compiles_it() {
     assert!(words.contains("crates/k/tests/unweighed.rs"), "{words}");
 }
 
+const MAINS: &str = r#"{"baseline": "b1", "loom": {}, "qualified": {}, "ordinary": {
+  "k": {"required": {"k": {"catalog": "workspace", "tests": ["own::t"]},
+                     "idle": {"tests": ["i::runs"]},
+                     "worker": {"tests": ["w::runs"]},
+                     "swapped": {"tests": ["s::runs"]},
+                     "headless": {"tests": ["h::runs"]}},
+        "ignored": {}}}}"#;
+
+/// A listed case counts only when the build selects a `main` that passes `cases::CASES` to a
+/// call the reader recognizes.
+#[test]
+fn a_table_of_cases_counts_where_the_build_s_main_passes_it_to_a_call() {
+    let manifest: String = ["idle", "worker", "swapped", "headless"]
+        .iter()
+        .map(|name| format!("\n[[test]]\nname = \"{name}\"\nharness = false\n"))
+        .collect();
+    let manifest = format!("[package]\nname = \"k\"\n{manifest}");
+    let linux = "all(target_os = \"linux\", target_pointer_width = \"64\")";
+    let table = |case: &str| {
+        format!(
+            "mod cases {{\n    pub(super) const CASES: [(&str, fn()); 1] = \
+             [(\"{case}\", runs)];\n    fn runs() {{}}\n}}\n"
+        )
+    };
+    let runs = "fn main() {\n    let args = arguments();\n    \
+                std::process::exit(cases::run(&args, &cases::CASES, &cases::IGNORED));\n}\n";
+    let idle = format!("{}fn main() {{}}\n", table("i::runs"));
+    let worker = format!(
+        "{}#[cfg({linux})]\n{runs}\n#[cfg(not({linux}))]\nfn main() {{}}\n",
+        table("w::runs")
+    );
+    let swapped = format!(
+        "{}#[cfg(not({linux}))]\n{runs}\n#[cfg({linux})]\nfn main() {{}}\n",
+        table("s::runs")
+    );
+    let headless = table("h::runs");
+    let sources = [
+        ("crates/k/Cargo.toml", manifest.as_str()),
+        (
+            "crates/k/src/lib.rs",
+            "mod own {\n    #[test]\n    fn t() {}\n}\n",
+        ),
+        ("crates/k/tests/idle.rs", idle.as_str()),
+        ("crates/k/tests/worker.rs", worker.as_str()),
+        ("crates/k/tests/swapped.rs", swapped.as_str()),
+        ("crates/k/tests/headless.rs", headless.as_str()),
+    ];
+    let inventory = json::parse(MAINS).unwrap();
+    let judged = |test: &str| {
+        let found = judging(&sources, &inventory, &[cites("a", &[test], &[])]);
+        of_record(&found.unwrap(), "a")
+    };
+    let refused = |test: &str, target: &str, reason: &str| {
+        let listed = format!("{test} is listed for the target {target} of crate k, and ");
+        vec![("nonexistent-test".to_owned(), listed + reason)]
+    };
+    let unpassed = "its root declares a `fn main` that passes its table to no call the reader \
+                    reads: the body names `CASES` once, and `cases::CASES`, with or without a \
+                    `&`, is a whole argument of a call by a plain path that is a statement of \
+                    the body, or of such a call that is a whole argument of one";
+    assert_eq!(judged("i::runs"), refused("i::runs", "idle", unpassed));
+    assert_eq!(judged("w::runs"), []);
+    assert_eq!(judged("s::runs"), refused("s::runs", "swapped", unpassed));
+    let absent = "its root declares no one `fn main` at its own scope that the build compiles \
+                  behind attributes the reader weighs";
+    assert_eq!(judged("h::runs"), refused("h::runs", "headless", absent));
+}
+
 /// The inventory of the case on a case that its table names by a constant: the holder's
 /// crate `k` lists the cases of two targets that run their own harness.
 const NAMED: &str = r#"{"baseline": "b1", "loom": {}, "qualified": {}, "ordinary": {
@@ -3622,10 +3690,10 @@ fn a_case_named_by_a_constant_counts_where_its_one_declaration_stands_plain_besi
                     [[test]]\nname = \"plain\"\nharness = false\n";
     let rebound = "#[cfg(any())]\nconst NAME: &str = \"phantom::case\";\n\
                    static NAME: &str = \"actual::case\";\n\
-                   const CASES: [(&str, fn()); 1] = [(NAME, run)];\nfn run() {}\nfn main() {}\n";
+                   const CASES: [(&str, fn()); 1] = [(NAME, run)];\nfn run() {}\nfn main() {\n    run(&CASES);\n}\n";
     let plain = "mod cases {\n    const NAME: &str = \"plain::case\";\n    \
                  pub(super) const CASES: [(&str, fn()); 1] = [(NAME, run)];\n    \
-                 fn run() {}\n}\nfn main() {}\n";
+                 fn run() {}\n}\nfn main() {\n    run(&cases::CASES);\n}\n";
     let sources = [
         ("crates/k/Cargo.toml", manifest),
         (

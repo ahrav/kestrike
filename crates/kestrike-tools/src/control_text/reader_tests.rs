@@ -954,6 +954,7 @@ fn the_cases_of_a_table_come_from_the_module_that_holds_it_in_the_root_and_no_ot
         table("inline::case")
     );
     let filed = format!("{disabled}mod cases;\n{main}");
+    let unreached = format!("{disabled}{main}");
     let sole = format!("mod cases {{\n    {}}}\n{main}", table("sole::case"));
     let linux = "#[cfg(all(target_os = \"linux\", target_pointer_width = \"64\"))]";
     let worker = format!(
@@ -976,7 +977,7 @@ fn the_cases_of_a_table_come_from_the_module_that_holds_it_in_the_root_and_no_ot
             ("crates/gated/tests/cases.rs", attributed.as_str()),
             ("crates/other/tests/probe.rs", filed.as_str()),
             ("crates/other/tests/cases.rs", table("other::case").as_str()),
-            ("crates/left/tests/probe.rs", disabled.as_str()),
+            ("crates/left/tests/probe.rs", unreached.as_str()),
             ("crates/sole/tests/probe.rs", sole.as_str()),
             ("crates/worker/src/worker.rs", worker.as_str()),
             ("crates/worker/src/part.rs", "fn part() {}\n"),

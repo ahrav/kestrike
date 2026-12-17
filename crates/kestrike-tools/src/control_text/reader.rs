@@ -10,7 +10,7 @@ use std::rc::Rc;
 use crate::ownership::PathError;
 use unicode_normalization::is_nfc;
 
-use super::cases::{table_cases, table_place};
+use super::cases::{table_cases, table_dispatch, table_place};
 use super::declarations::{inline_spans, nested};
 use super::items::{
     Functions, attributes, coded_spans, direct_items, header_behind, identifier, placed_functions,
@@ -294,6 +294,9 @@ impl<'a> Reader<'a> {
     /// the module that holds the table in the root. A scope of another declaration of that
     /// module, or of the module with a sibling file spliced into it, gives an inner `Err`.
     ///
+    /// A case table counts when the build's `main` passes the table to a call, in the form
+    /// [`table_dispatch`] accepts.
+    ///
     /// # Errors
     ///
     /// The errors of [`Self::control_text_in`] for the root's read and for the walk to the
@@ -314,10 +317,22 @@ impl<'a> Reader<'a> {
             ));
         };
         let place = match table_place(&root.text) {
-            Ok(place) if place.modules.is_empty() => return Ok(table_cases(&root.text)),
             Ok(place) => place,
             Err(unread) => return Ok(Err(unread)),
         };
+        // A target with a custom harness uses its root `main` as the harness entry point.
+        let mains = root.items("main", gate);
+        let [main] = mains[..] else {
+            let words = "declares no one `fn main` at its own scope that the build compiles \
+                         behind attributes the reader weighs";
+            return Ok(Err(words.to_owned()));
+        };
+        if let Err(unread) = table_dispatch(main, &place.modules) {
+            return Ok(Err(unread));
+        }
+        if place.modules.is_empty() {
+            return Ok(table_cases(&root.text));
+        }
         // The table's own module is the scope that the path of its enclosing modules reaches.
         let table = format!("{}::CASES", place.modules.join("::"));
         let held = &root.text[place.scope];
