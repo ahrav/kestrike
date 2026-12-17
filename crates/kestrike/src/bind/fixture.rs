@@ -1098,6 +1098,13 @@ pub(super) const ROUTE_READ: [&str; 3] = [
 pub(super) const ENS6_LOCAL: &str =
     "local 10.0.1.5 dev ens6 table local proto kernel scope host src 10.0.1.5 \n";
 
+/// The local-table entry the kernel derives from the loopback's IPv6
+/// address, as the complete listing of the host's IPv6 routes prints it.
+/// The fake kernel prints it for that listing until a case scripts the
+/// listing.
+pub(super) const LOOPBACK6_LOCAL: &str =
+    "local ::1 dev lo table local proto kernel metric 0 pref medium \n";
+
 /// A change another actor makes to the fixture host.
 pub(super) type Action = Box<dyn FnOnce()>;
 
@@ -1234,6 +1241,13 @@ impl FakeKernel {
             (
                 ROUTE_READ[1].to_owned(),
                 Some(ENS6_LOCAL.to_owned()),
+            ),
+            // The local-table entry of the loopback's IPv6 address, as the listing of every IPv6 table
+            // prints it on a host with IPv6. The capture asks for that listing only where the fixture
+            // holds an IPv6 address table.
+            (
+                "ip -6 -o route show table all".to_owned(),
+                Some(LOOPBACK6_LOCAL.to_owned()),
             ),
             (
                 "ip -4 -o link show dev ens6".to_owned(),

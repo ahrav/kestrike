@@ -70,10 +70,17 @@
 //! its IPv4 route listings as of every table only where one route of
 //! either, with no `encap` block, lists a `table`, as the local-table
 //! entries of an address do, and refuses with `"tables"` where none does,
-//! behind every refusal of what the listings hold. The IPv6 listings get no
-//! such judgment: their `ip` run looks the word up in the same names files
-//! at the same capture, and a host whose interfaces have IPv6 disabled
-//! lists no IPv6 route that could show it. The capture drops what the kernel derives: the `secondary` and `dynamic`
+//! behind every refusal of what the listings hold. The IPv6 program looks
+//! the word up on its own, in names files it reads on its own, so the
+//! witness of the IPv4 listings says nothing of the IPv6 listings. Where
+//! the network namespace holds an IPv6 address, whose local-table entry a
+//! listing of every table prints with its `table` word, the capture judges
+//! the IPv6 listings by a witness of their own, and refuses with
+//! `"tables"` where no route of either, with no `encap` block, lists a
+//! `table`. A namespace with no IPv6 address may hold no IPv6 route at
+//! all, and there the IPv6 listings refuse nothing: an IPv6 route of the
+//! device that such a namespace holds in a table the listing left out is
+//! not seen. The capture drops what the kernel derives: the `secondary` and `dynamic`
 //! flags, the `valid_lft` and `preferred_lft` lifetimes, which replay renews
 //! to forever, the `linkdown` and `dead` route flags, the local table's
 //! `proto kernel` entries of the device's local and broadcast addresses, and
@@ -977,7 +984,9 @@ impl Host {
     /// routes share one replace key, the device has a master or carries a device of its network namespace
     /// stacked on it, its state lies outside the restoration domain,
     /// with the detail [`EniError::Unverifiable`] names, no route of the
-    /// IPv4 route listings shows them to be of every table (`"tables"`), or the host's uevent
+    /// IPv4 route listings shows them to be of every table, or none of the
+    /// IPv6 route listings in a network namespace that holds an IPv6
+    /// address (`"tables"`), or the host's uevent
     /// counter is unreadable, is not a number or moved while the state was
     /// read (`"name"`).
     pub fn net_state(&self, kernel: &dyn Kernel, netdev: &str) -> Result<NetState, EniError> {
@@ -1339,7 +1348,7 @@ impl Host {
         }
         let routes: Vec<String> = admitted.iter().map(|route| route.words.join(" ")).collect();
         let output6 = output6.map_err(|_| EniError::Unverifiable("ip"))?;
-        let names = ipv6_state(&output6, netdev, link_local)?;
+        let (names, witnessed6) = ipv6_state(&output6, netdev, link_local)?;
         // Release replays the main table alone, so a rule naming the device
         // by any of its names, or one of its addresses, refuses.
         let mut selected: Vec<&str> = addresses
@@ -1371,8 +1380,13 @@ impl Host {
         // `ip` looks the word `all` up among the host's table names ahead of reading it as every table, and
         // then lists the one table of that name, with no `table` word on any route. Neither listing then
         // shows what the capture judges, and no route in them shows otherwise: this judgment stands last,
-        // behind every refusal of what the listings do hold.
-        if !witnessed {
+        // behind every refusal of what the listings do hold. The IPv6 program looks the word up on its
+        // own, in names files it reads on its own, so its listings are judged by a witness of their own:
+        // each address of the namespace has an entry in the local table, so where the namespace holds an
+        // IPv6 address a listing of every table holds a route that lists its table. A namespace with no
+        // IPv6 address may hold no IPv6 route, and its listings refuse nothing.
+        let addressed6 = v6_addresses.lines().any(|line| !line.trim().is_empty());
+        if !witnessed || (addressed6 && !witnessed6) {
             return Err(EniError::Unverifiable("tables"));
         }
         Ok(NetState {
@@ -1758,6 +1772,9 @@ fn spaced(line: &str) -> bool {
 /// another metric causes the check to fail, because the kernel regenerates
 /// only its own entries when the device returns. The check also fails if an
 /// IPv6 rule names the device by any of its names or its link-local address.
+/// Beside the names it returns whether a route of either IPv6 listing, with
+/// no `encap` block, lists a `table`, which shows the two listings to be of
+/// every table ([`RouteWords::witnesses`]).
 ///
 /// The output holds, on a host with IPv6, the device's own routes, the
 /// complete listing, the rules and the device's link line, in that order;
@@ -1786,7 +1803,7 @@ fn ipv6_state<'o>(
     output: &'o str,
     netdev: &'o str,
     link_local: Option<Ipv6Addr>,
-) -> Result<Vec<&'o str>, EniError> {
+) -> Result<(Vec<&'o str>, bool), EniError> {
     // Output with no link line of the device refuses ahead of every judgment of its routes.
     if !output.lines().any(|line| link_line(line, netdev)) {
         return Err(EniError::Unverifiable("ip"));
@@ -1797,6 +1814,8 @@ fn ipv6_state<'o>(
     let spaced = |line: &str| !plain && spaced(line);
     let mut link: Option<&str> = None;
     let mut rules = Vec::new();
+    // Whether a route of either IPv6 listing shows the listings to be of every table.
+    let mut witnessed = false;
     // Whether a line an index leads has passed, which ends the route listings, and whether a route that
     // names its device has passed, which ends the listing by device.
     let (mut ended, mut complete) = (false, false);
@@ -1826,6 +1845,7 @@ fn ipv6_state<'o>(
         // multipath route with a next hop on the device or as a route that names no device.
         if complete || !derived_entry6(&listed, link_local) {
             let route = RouteWords::read(&listed, false).ok_or(EniError::Unverifiable("routes"))?;
+            witnessed |= route.witnesses();
             // Ahead of the first route that names its device, a route with no next hop is the device's
             // own and none of the kernel's entries: it names no device, and refuses with every other route
             // that names none. No word behind a program's annotation can be told from the route's own.
@@ -1836,6 +1856,9 @@ fn ipv6_state<'o>(
             {
                 return Err(EniError::Unverifiable("routes"));
             }
+        } else {
+            // A derived entry of the local table lists its table.
+            witnessed |= listed.contains(&"table");
         }
     }
     // The link line reads `2: ens6: <...> ...\    altname eni0`. An altname ahead of another word ends in
@@ -1862,7 +1885,7 @@ fn ipv6_state<'o>(
     {
         return Err(EniError::Unverifiable("rules"));
     }
-    Ok(names)
+    Ok((names, witnessed))
 }
 
 /// Whether `listed`, the words of a line of the IPv6 listing by device,

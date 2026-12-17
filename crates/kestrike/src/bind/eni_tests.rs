@@ -8,8 +8,9 @@ use std::time::Duration;
 
 use super::eni::{Eni, EniError, LISTING_LIMIT, NetState, Sighting, next_hop};
 use super::fixture::{
-    ENI, ENI_BDF, ENS6_LINK, ENS6_LOCAL, FakeKernel, FakeMetadata, Fixture, NET_DEV_HEADER,
-    hold_readers, make_fifo, neighbor_entry, net_dev_line, rename_listed, tmpfs_or_temp_dir,
+    ENI, ENI_BDF, ENS6_LINK, ENS6_LOCAL, FakeKernel, FakeMetadata, Fixture, LOOPBACK6_LOCAL,
+    NET_DEV_HEADER, hold_readers, make_fifo, neighbor_entry, net_dev_line, rename_listed,
+    tmpfs_or_temp_dir,
 };
 use super::host::{Fed, Host, Kernel, Started, SysfsKernel};
 use super::metadata::body;
@@ -1082,7 +1083,7 @@ fn an_ipv6_seg6local_route_keeps_its_device_behind_a_table_named_as_a_word() {
     let set = |output: &str| {
         kernel.outputs.borrow_mut().insert(
             "ip -6 -o route show table all".to_owned(),
-            Some(output.to_owned()),
+            Some(format!("{LOOPBACK6_LOCAL}{output}")),
         );
     };
     let alone = fixture.host.net_state(&kernel, "ens6").unwrap();
@@ -1190,7 +1191,11 @@ fn an_ipv6_route_line_with_a_space_outside_ascii_whitespace_refuses_the_capture(
     );
     let captured = |command: &str, output: &str| {
         let mut outputs = kernel.outputs.borrow_mut();
-        let before = outputs.insert(command.to_owned(), Some(output.to_owned()));
+        let listed = match command {
+            COMPLETE => format!("{LOOPBACK6_LOCAL}{output}"),
+            _ => output.to_owned(),
+        };
+        let before = outputs.insert(command.to_owned(), Some(listed));
         drop(outputs);
         let state = fixture.host.net_state(&kernel, "ens6");
         let mut outputs = kernel.outputs.borrow_mut();
@@ -1246,7 +1251,7 @@ fn an_ipv6_multipath_route_with_a_program_s_annotation_refuses_the_capture() {
     let set = |output: &str| {
         kernel.outputs.borrow_mut().insert(
             "ip -6 -o route show table all".to_owned(),
-            Some(output.to_owned()),
+            Some(format!("{LOOPBACK6_LOCAL}{output}")),
         );
     };
     let alone = fixture.host.net_state(&kernel, "ens6").unwrap();
@@ -1288,7 +1293,11 @@ fn a_multipath_route_with_an_endpoint_program_s_annotation_refuses_the_capture()
     );
     let captured = |command: &str, output: &str| {
         let mut outputs = kernel.outputs.borrow_mut();
-        let before = outputs.insert(command.to_owned(), Some(output.to_owned()));
+        let listed = match command {
+            "ip -6 -o route show table all" => format!("{LOOPBACK6_LOCAL}{output}"),
+            _ => output.to_owned(),
+        };
+        let before = outputs.insert(command.to_owned(), Some(listed));
         drop(outputs);
         let state = fixture.host.net_state(&kernel, "ens6");
         let mut outputs = kernel.outputs.borrow_mut();
@@ -4109,6 +4118,76 @@ fn the_capture_reads_no_route_and_no_table_witness_behind_a_label_s_or_an_alias_
         "(the routes recorded, or the refusal) with an alias whose second line is blank and one whose \
          second line an index leads, beside the named table's route alone and beside a route that lists \
          its table"
+    );
+}
+
+/// The IPv6 program of a capture looks the word `all` up on its own, in
+/// names files it reads on its own, so a witness among the IPv4 listings
+/// says nothing of the tables the IPv6 listings hold. Where the network
+/// namespace holds an IPv6 address, whose local-table entry a listing of
+/// every table prints with its `table` word, the capture takes its IPv6
+/// listings as of every table only where one route of either, with no
+/// encapsulation block, lists a `table`, and refuses with `tables` where
+/// none does: beside the one route of a named table alone, beside it with
+/// the ENI's main-table entry in its own listing, and beside a route whose
+/// encapsulation block lists a `table`. The controls hold one route that
+/// lists its table, the loopback's local-table entry in the complete
+/// listing and the ENI's own in its own listing. A namespace that holds no
+/// IPv6 address may hold no IPv6 route, so its IPv6 listings refuse
+/// nothing, empty or not; neither does a host without IPv6, whose capture
+/// asks for no IPv6 route. Each capture's IPv4 listings hold the
+/// local-table entry of the ENI's IPv4 address.
+#[test]
+fn the_capture_judges_its_ipv6_listings_by_a_witness_of_their_own_where_the_namespace_holds_an_ipv6_address()
+ {
+    const OWN6: &str = "ip -6 -o route show table all dev ens6";
+    const COMPLETE6: &str = "ip -6 -o route show table all";
+    const LOOPBACK: &str = "00000000000000000000000000000001 01 80 10 80       lo\n";
+    const LINK_LOCAL: &str = "fe80000000000000081122fffe334455 03 40 20 80     ens6\n";
+    const NAMED: &str = "2001:db8:9::/64 dev ens5 metric 1024 pref medium\n";
+    const ENCAP: &str = "2001:db8:a::/64  encap seg6local action End.T table 100 dev ens5 metric 1024 pref medium\n";
+    const OWN_MAIN: &str = "fe80::/64 proto kernel metric 256 pref medium\n";
+    const OWN_LOCAL: &str =
+        "local fe80::811:22ff:fe33:4455 table local proto kernel metric 0 pref medium\n";
+    let captured = |addresses: Option<&str>, own: &str, complete: &str| {
+        let fixture = Fixture::new(512);
+        let kernel = FakeKernel::new(&fixture.host);
+        if let Some(addresses) = addresses {
+            fixture.file("proc/thread-self/net/if_inet6", addresses);
+        }
+        let mut outputs = kernel.outputs.borrow_mut();
+        outputs.insert(OWN6.to_owned(), Some(own.to_owned()));
+        outputs.insert(COMPLETE6.to_owned(), Some(complete.to_owned()));
+        drop(outputs);
+        let host: &Host = &fixture.host;
+        host.net_state(&kernel, "ens6").map(drop)
+    };
+    let refused = || Err(EniError::Unverifiable("tables"));
+    let both = format!("{LOOPBACK}{LINK_LOCAL}");
+    assert_eq!(
+        [
+            captured(Some(LOOPBACK), "", NAMED),
+            captured(Some(&both), OWN_MAIN, NAMED),
+            captured(Some(LOOPBACK), "", &format!("{NAMED}{ENCAP}")),
+            captured(Some(LOOPBACK), "", ""),
+        ],
+        [refused(), refused(), refused(), refused()],
+        "in a namespace with an IPv6 address: beside the named table's route, beside it with the \
+         ENI's main-table entry in its own listing, beside it and a route whose encapsulation lists a \
+         table, and beside empty listings"
+    );
+    assert_eq!(
+        [
+            captured(Some(LOOPBACK), "", &format!("{NAMED}{LOOPBACK6_LOCAL}")),
+            captured(Some(&both), &format!("{OWN_MAIN}{OWN_LOCAL}"), NAMED),
+            captured(Some(""), "", ""),
+            captured(Some(""), "", NAMED),
+            captured(None, "", NAMED),
+        ],
+        [Ok(()), Ok(()), Ok(()), Ok(()), Ok(())],
+        "the controls: the loopback's local-table entry in the complete listing, the ENI's own in its \
+         own listing; a namespace with no IPv6 address beside empty listings and beside the named \
+         table's route; a host without IPv6"
     );
 }
 
