@@ -363,6 +363,16 @@ fn the_expected_text_is_read_from_the_attributes_of_the_selected_fn() {
             Unreadable,
         ),
         (
+            "in an inner attribute of the body, below an outer attribute that names a text",
+            "#[test]\n#[should_panic(expected = \"a text\")]\nfn t() {\n    #![should_panic]\n}\n",
+            Unreadable,
+        ),
+        (
+            "in an inner attribute of the body under a condition",
+            "#[test]\nfn t() {\n    #![cfg_attr(all(), should_panic)]\n}\n",
+            Unreadable,
+        ),
+        (
             "in the second inner attribute of the body",
             "#[test]\nfn t() {\n    #![cases([1, [2]])]\n    #![should_panic]\n}\n",
             Unreadable,
