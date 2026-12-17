@@ -2,6 +2,8 @@
 //! whose root is two directories above `CARGO_MANIFEST_DIR`, beside that checkout's inventory and
 //! catalog with the case's edits.
 //! A sparse catalog keeps the scratch directory small at both `READ_LIMIT` and `READ_LIMIT + 1`.
+//! The case of the Quint upload reads the checkout's workflow, and then a scratch top that holds
+//! a workflow and a Quint declaration alone.
 
 use std::ffi::CString;
 use std::fs::{self, File, OpenOptions};
@@ -16,7 +18,9 @@ use std::time::{Duration, Instant};
 
 use rustix::fs::{CWD, FileType, Mode, mknodat};
 
-use super::{Checkout, WORKFLOW, limited, quint_shards_uploaded, read_strict};
+use super::{
+    Checkout, QUINT, WORKFLOW, limited, quint_shards_uploaded, read_strict, saved_join_only,
+};
 use crate::json::{self, Value};
 use crate::paths::tests::Scratch;
 use crate::selector::{READ_BYTES, load_inventory, read_committed};
@@ -398,7 +402,8 @@ fn a_fifo_at_the_catalog_s_path_is_refused_with_no_wait_for_a_writer() {
     );
 }
 
-/// The `evidence-quint` upload step in the committed workflow's form, up to its path list.
+/// An `evidence-quint` upload step up to its path list, with the name and the `path: |` line the
+/// admission reads in the committed workflow's form.
 const QUINT_UPLOAD: &str = "\
       - name: Evidence
         uses: actions/upload-artifact@v4
@@ -409,43 +414,67 @@ const QUINT_UPLOAD: &str = "\
           path: |
 ";
 
-/// The admission reads the upload of the Quint join's evidence by its layout: the join's shard
-/// runs reach the gate where a listed path ends in the shards directory, so a path that holds
-/// `/shards` ahead of its end, and a list without the directory, upload no shard run. The
-/// committed workflow lists the directory. A step of another form is a crash, not an answer.
+/// What stands behind the path list in the committed workflow: the step's next key, and the
+/// step that uploads the raw shards of a refused judgment, whose own path is the shards
+/// directory.
+const BEHIND_UPLOAD: &str = "\
+          retention-days: 90
+      - name: Raw shards of a refused judgment
+        uses: actions/upload-artifact@v4
+        with:
+          name: >-
+            quint-refused-${{ github.run_id
+            }}-${{ github.run_attempt }}
+          path: ${{ steps.prepare.outputs.path }}/shards
+";
+
+/// The admission reads the upload of the Quint join's evidence by its path list alone. The
+/// upload carries the shard runs where a listed path ends in the shards directory once the
+/// blanks and the separators behind it are dropped, as the upload action drops them. Under
+/// every other list the admission names, under `saved-join-only`, each Quint record that no
+/// gate withholds and no record of another job. The committed workflow lists the directory. A
+/// step of another form is a crash.
 #[test]
-fn the_quint_upload_carries_the_shard_runs_where_a_listed_path_ends_in_the_shards_directory() {
+fn the_admission_lists_the_quint_records_as_saved_join_only_until_the_upload_lists_the_shards_directory()
+ {
     let uploaded = |top: &Path| quint_shards_uploaded(top).map_err(|fault| fault.to_string());
     assert_eq!(uploaded(&checkout()), Ok(true));
     let scratch = Scratch::new("verify-receipts-admit");
-    let workflow = scratch.0.join(WORKFLOW);
-    fs::create_dir_all(workflow.parent().expect("a directory")).expect("the directory is made");
-    let saved = "${{ steps.prepare.outputs.path }}/receipt.json";
-    let shapes: [(&[&str], bool); 6] = [
-        (&[saved, "${{ steps.prepare.outputs.path }}/shards"], true),
-        (&["${{ env.EVIDENCE }}/shards", saved], true),
-        // The upload trims each listed line, so blanks behind a path are no part of it.
-        (&[saved, "${{ steps.prepare.outputs.path }}/shards "], true),
-        (
-            &[
-                saved,
-                "${{ steps.prepare.outputs.path }}/shards/report.json",
-            ],
-            false,
-        ),
-        (
-            &[saved, "${{ steps.prepare.outputs.path }}/shards.json"],
-            false,
-        ),
-        (&[saved], false),
+    let [workflow, declaration] = [WORKFLOW, QUINT].map(|name| scratch.0.join(name));
+    for file in [&workflow, &declaration] {
+        fs::create_dir_all(file.parent().expect("a directory")).expect("the directory is made");
+    }
+    fs::write(&declaration, "{}").expect("the declaration is written");
+    let record = |id: &str, job: &str| {
+        format!(
+            r#"{{"id": "{id}", "property": "p", "transition": "t", "invariant": "i", "job": "{job}", "tests": ["unit::a_case"], "controls": [], "reference": "r"}}"#
+        )
+    };
+    let records = [record("joined", "quint"), record("built", "workspace")].join(", ");
+    let catalog = json::parse(&format!(r#"{{"records": [{records}]}}"#)).expect("a catalog");
+    // Each shape lists its paths below the join's evidence directory.
+    let shapes: [(&[&str], bool); 9] = [
+        (&["receipt.json", "shards"], true),
+        (&["shards", "receipt.json"], true),
+        (&["receipt.json", "shards "], true),
+        (&["receipt.json", "shards/"], true),
+        (&["receipt.json", "shards/report.json"], false),
+        (&["receipt.json", "shards/**"], false),
+        (&["receipt.json", "shards.json"], false),
+        (&["receipt.json", "quint-shards"], false),
+        (&["receipt.json"], false),
     ];
     for (paths, carried) in shapes {
         let listed: String = paths
             .iter()
-            .map(|path| format!("            {path}\n"))
+            .map(|path| format!("            ${{{{ steps.prepare.outputs.path }}}}/{path}\n"))
             .collect();
-        fs::write(&workflow, format!("{QUINT_UPLOAD}{listed}")).expect("the workflow is written");
+        fs::write(&workflow, format!("{QUINT_UPLOAD}{listed}{BEHIND_UPLOAD}"))
+            .expect("the workflow is written");
         assert_eq!(uploaded(&scratch.0), Ok(carried), "{paths:?}");
+        let named = saved_join_only(&scratch.0, &catalog, &[]).expect("the records are read");
+        let wanted: &[&str] = if carried { &[] } else { &["joined"] };
+        assert_eq!(named, wanted, "{paths:?}");
     }
     let plain = QUINT_UPLOAD.replace(
         "path: |\n",

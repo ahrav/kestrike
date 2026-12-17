@@ -322,10 +322,11 @@ pub(crate) fn quint_blocks(top: &Path, catalog: &Value) -> Result<Object, Fault>
     Ok(result)
 }
 
-/// `quint_shards_uploaded` returns whether the workflow's `evidence-quint` upload lists a path
-/// that ends in `/shards`, the directory of the join's raw shard runs. The upload trims each
-/// listed line, so the blanks behind a path are no part of it. A path that holds `/shards`
-/// ahead of its end names a file or a directory beside or below the shard runs.
+/// `quint_shards_uploaded` returns whether the workflow's `evidence-quint` upload lists the
+/// directory of the join's raw shard runs: a path that ends in `/shards` once the blanks and
+/// the separators behind it are dropped, as the upload action drops them from a listed line.
+/// Every other path answers false: a file below the directory, a name that only opens or only
+/// ends with `shards`, and a glob over the directory.
 ///
 /// # Errors
 ///
@@ -341,12 +342,12 @@ fn quint_shards_uploaded(top: &Path) -> Result<bool, Fault> {
     })?;
     Ok(found[1]
         .lines()
-        .any(|listed| listed.trim_end().ends_with("/shards")))
+        .any(|listed| listed.trim_end().trim_end_matches('/').ends_with("/shards")))
 }
 
 /// `saved_join_only` returns, sorted, the ids of the shape-valid Quint records that no external
-/// gate withholds while the workflow's `evidence-quint` upload lists no path that ends in
-/// `/shards`, and no id once it lists one.
+/// gate withholds while [`quint_shards_uploaded`] answers false for the workflow's
+/// `evidence-quint` upload, and no id once it answers true.
 ///
 /// # Errors
 ///
