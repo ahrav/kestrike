@@ -319,35 +319,29 @@ mod verdict_tests {
     }
 }
 
-/// `Capped` preserves the inner driver's single-reach statement.
+/// `Capped`'s `Disk` impl in `cell/cap.rs` invokes `forward_single_reach!`.
 macro_rules! forward_single_reach {
     () => {
         fn single_reach(&self) -> Option<crate::storage::SingleReach<'_>> {
             self.disk.single_reach()
         }
+
+        fn drained(&self) -> bool {
+            self.disk.drained()
+        }
+
+        fn lost(&self) -> bool {
+            self.disk.lost()
+        }
+
+        fn loss_word(&self) -> Option<crate::storage::LossWord> {
+            self.disk.loss_word()
+        }
     };
 }
 pub(crate) use forward_single_reach;
 
-mod reach_tests {
-    use super::super::cap::Capped;
-    use crate::storage::volume_fixture::{attached, config_for};
-    use crate::storage::{Disk, IO_UNIT, gate_fixture};
-
-    #[test]
-    fn the_capped_driver_returns_the_single_reach_statement_of_the_inner_driver() {
-        let (disk, control) = attached(config_for(7));
-        let cap = disk.geometry().capacity - IO_UNIT as u64;
-        let capped = Capped::new(disk, cap).map_err(|(error, _)| error).unwrap();
-        assert!(capped.single_reach().is_none());
-        control.state_single_reach(
-            gate_fixture::own(),
-            crate::failover::records::Reach::Instance,
-        );
-        let reach = capped.single_reach().map(|reach| reach.own());
-        assert_eq!(reach, Some(gate_fixture::own()));
-    }
-}
+mod forward_tests;
 
 macro_rules! refusal_cases {
     ($($case:item)*) => {
