@@ -2983,8 +2983,8 @@ The ends:
   A pause of that wait that fails cuts the launch as well, with
   `deadline: the start of <command> cannot be awaited: <error>; stopping it`.
   It exits 128 plus the signal's number for a launch that a signal cut, where the child ended and was
-  reaped, and 125 for a launch cut at its bound or at a failed pause and for a cut that did not
-  complete; a start that has
+  reaped or the start then failed, and 125 for a launch cut at its bound or at a failed pause, also
+  beside a recorded signal, and for a cut that did not complete; a start that has
   not returned 10 seconds behind its stop prints
   `deadline: the start of <command> did not return 10 seconds behind its stop; <command> may run`.
   The thread that forked the command lives until the tool has reaped the command or returns, so a
