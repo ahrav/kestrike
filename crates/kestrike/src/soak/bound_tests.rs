@@ -1428,6 +1428,27 @@ fn a_single_reach_mapping_on_a_host_with_neither_identifier_ends_by_its_reach_co
     assert_eq!(store_files(&setup.state), None, "control: no soak store");
 }
 
+/// A mount over the board asset tag's file or the boot ID's refuses the bound read with `instance and boot`, though
+/// the covered file reads the value the mappings file records: the soak takes no mappings file as current on a host
+/// it cannot hold the file to.
+#[test]
+fn the_bound_read_refuses_instance_and_boot_where_a_mount_covers_the_host_s_instance_or_boot() {
+    use crate::bind::authority_tests::{Setup, assert_covered, covering_tables};
+    let read = covering_tables().map(|table| {
+        let setup = Setup::new();
+        let shown = setup.host().proc.join("thread-self/mountinfo");
+        fs::write(shown, crate::bind::fixture::mountinfo(&table, "/")).unwrap();
+        assert_covered(&setup, &table);
+        super::bound::recorded(setup.host(), &setup.lock).map(drop)
+    });
+    let refused: Result<(), String> = Err("instance and boot".to_owned());
+    assert_eq!(
+        read,
+        [refused.clone(), refused],
+        "under the board asset tag's cover, then under the boot ID's"
+    );
+}
+
 #[test]
 fn a_mappings_file_changed_inside_the_receipt_s_callback_leaves_the_store_on_the_entry_read_ahead_and_the_attach_refuses()
  {

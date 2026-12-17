@@ -2878,6 +2878,35 @@ fn spdk_attach_error_stale() {
     assert!(!attached().contains(bdf));
 }
 
+/// A mount over the board asset tag's file or the boot ID's refuses the connect `Stale` ahead of the device claim
+/// and every native call, though the covered file reads the value the mappings file records. The case holds the
+/// address's device lock across the run, so a connect that took the covered file's text would refuse `DeviceLock`.
+#[test]
+fn a_connect_refuses_stale_ahead_of_the_device_claim_where_a_mount_covers_the_host_s_instance_or_boot()
+ {
+    use crate::bind::authority_tests::{assert_covered, covering_tables};
+    let [instance, boot] = covering_tables();
+    let rows = [(instance, "0000:ae:00.3"), (boot, "0000:ae:00.4")].map(|(table, bdf)| {
+        let setup = recorded_attach(0, Live::Recorded, bdf);
+        let shown = setup.host().proc.join("thread-self/mountinfo");
+        std::fs::write(shown, crate::bind::fixture::mountinfo(&table, "/")).unwrap();
+        assert_covered(&setup, &table);
+        let locks = setup.host().under_root(Path::new(DEVICE_LOCKS));
+        let held =
+            DeviceLock::acquire(&locks, bdf).expect("the device lock is free ahead of the run");
+        let refused = attach_refusal(&setup);
+        drop(held);
+        (refused, calls(), attached().contains(bdf))
+    });
+    let refused = (Some(SpdkAttachError::Stale), Vec::<Call>::new(), false);
+    assert_eq!(
+        rows,
+        [refused.clone(), refused],
+        "the refusal, the native calls and whether the address is attached, under the board asset tag's cover, \
+         then under the boot ID's"
+    );
+}
+
 #[test]
 fn spdk_attach_error_connect() {
     let bdf = "0000:ae:00.2";

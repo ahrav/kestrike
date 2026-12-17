@@ -556,6 +556,134 @@ fn a_restart_authority_pairs_a_record_with_the_entry_of_its_own_volume_alone() {
     }
 }
 
+/// A setup host's mount table with one identifier's file covered: the fixture's two lines, the root and `sysfs` at
+/// `/sys`, and a third, a `tmpfs` at the file. The first table covers the board asset tag's file and the second the
+/// boot ID's.
+pub(crate) fn covering_tables() -> [String; 2] {
+    [
+        "/sys/devices/virtual/dmi/id/board_asset_tag",
+        "/proc/sys/kernel/random/boot_id",
+    ]
+    .map(|file| {
+        format!("/dev/nvme0n1p1 / xfs rw 0 0\nsysfs /sys sysfs rw 0 0\ntmpfs {file} tmpfs rw 0 0\n")
+    })
+}
+
+/// The premise of a case on a host that shows `table`: the covered file still reads the value the mappings file
+/// records, so `instance_and_boot` gives the recorded pair, and the binder's read, which judges the cover, gives
+/// none over a mount table it reads and accepts.
+pub(crate) fn assert_covered(setup: &Setup, table: &str) {
+    let recorded = setup.lock.mappings().unwrap();
+    assert_eq!(
+        setup.host().instance_and_boot(),
+        Some((recorded.instance, recorded.boot)),
+        "premise: the covered file reads the recorded value under {table:?}"
+    );
+    let shown = setup.host().mount_table().unwrap();
+    assert!(
+        super::identity::Mounts::of(&shown, setup.host()).is_ok(),
+        "premise: the binder accepts the mount table {table:?}"
+    );
+    assert_eq!(
+        setup.host().shown_instance_and_boot(),
+        None,
+        "premise: the binder's read gives no pair under {table:?}"
+    );
+}
+
+/// A mount over the board asset tag's file or the boot ID's refuses the restart's authority `Instance`, though the
+/// covered file reads the value the mappings file records: a restart pairs no record with a file it cannot hold to
+/// the running host.
+#[test]
+fn a_restart_authority_refuses_instance_where_a_mount_covers_the_host_s_instance_or_boot() {
+    let refused = covering_tables().map(|table| {
+        let setup = Setup::new();
+        setup.host.mounts(&table);
+        assert_covered(&setup, &table);
+        let authority = setup.lock.restart_authority(setup.host(), record());
+        authority.unwrap().map(drop)
+    });
+    assert_eq!(
+        refused,
+        [Err(AdmissionError::Instance); 2],
+        "under the board asset tag's cover, then under the boot ID's"
+    );
+}
+
+/// Under the same covers the admission refuses `Instance` on its public read and on its prepare, fresh and standby
+/// paths with no record step reached, no compare-and-swap run and the local record's bytes and file unchanged: the
+/// refusal stands ahead of the record's write and the compare-and-swap.
+#[test]
+fn each_admission_path_refuses_instance_before_any_write_where_a_mount_covers_the_host_s_instance_or_boot()
+ {
+    /// The result and the record steps of a path that runs no compare-and-swap.
+    fn stepped<T>(run: impl FnOnce() -> Result<T, AdmissionError>) -> Fresh {
+        let (admitted, steps) = scripted(vec![], || run().map(drop));
+        (admitted.map_err(FreshError::Admission), vec![], steps)
+    }
+    /// A path's name, its run and whether the local record's bytes and file stand as they stood.
+    type Row = (&'static str, Fresh, bool);
+    type Run = (&'static str, fn(&mut Setup) -> Fresh);
+    let paths: [Run; 4] = [
+        ("read", |setup| {
+            stepped(|| (setup.lock).admitted_binding(&setup.host.host, &Placement))
+        }),
+        ("prepare", |setup| stepped(|| setup.prepare())),
+        ("fresh", |setup| setup.fresh(0)),
+        ("standby", |setup| {
+            let key = record().pair().key;
+            stepped(|| (setup.lock).persist_standby(&setup.host.host, &Placement, key))
+        }),
+    ];
+    let mut rows: Vec<Row> = Vec::new();
+    for table in covering_tables() {
+        for (path, run) in paths {
+            let mut setup = Setup::new();
+            setup.host.mounts(&table);
+            assert_covered(&setup, &table);
+            let before = snapshot(&setup);
+            let ran = run(&mut setup);
+            rows.push((path, ran, snapshot(&setup) == before));
+        }
+    }
+    let refused = |(path, _): Run| -> Row {
+        let refusal = Err(FreshError::Admission(AdmissionError::Instance));
+        (path, (refusal, vec![], vec![]), true)
+    };
+    let expected: Vec<Row> = paths.into_iter().chain(paths).map(refused).collect();
+    assert_eq!(
+        rows, expected,
+        "each path under the board asset tag's cover, then under the boot ID's"
+    );
+}
+
+/// Under the same covers the fresh records' `persist` refuses `Instance` with no record step reached and the local
+/// record's bytes and file unchanged.
+#[test]
+fn the_fresh_records_persist_refuses_instance_before_any_write_where_a_mount_covers_the_host_s_instance_or_boot()
+ {
+    use crate::failover::fresh::LocalRecords;
+    use crate::failover::fresh::tests::holder;
+    /// The persist's result, its record steps and whether the local record's bytes and file stand as they stood.
+    type Row = (Result<LocalRecord, AdmissionError>, Vec<RecordStep>, bool);
+    let rows: [Row; 2] = covering_tables().map(|table| {
+        let setup = Setup::new();
+        setup.host.mounts(&table);
+        assert_covered(&setup, &table);
+        let before = snapshot(&setup);
+        let key = record().pair().key;
+        let persist = || fresh_records(&setup).persist(&holder(), 0, key);
+        let (persisted, steps) = scripted(vec![], persist);
+        (persisted, steps, snapshot(&setup) == before)
+    });
+    let refused: Row = (Err(AdmissionError::Instance), vec![], true);
+    assert_eq!(
+        rows,
+        [refused.clone(), refused],
+        "under the board asset tag's cover, then under the boot ID's"
+    );
+}
+
 #[test]
 fn an_attach_authority_is_built_by_the_preparation_and_the_restart_alone() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
