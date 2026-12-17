@@ -10,7 +10,7 @@ use crate::failover::attachments::InstanceId;
 use crate::failover::fresh::tests::holder;
 use crate::failover::records::Host;
 use crate::failover::records::{
-    Ancestry, Namespace, Record, ShardRecord, VolumeId, VolumeRecord, VolumeState,
+    Ancestry, Namespace, Record, ShardRecord, Suffix, VolumeId, VolumeRecord, VolumeState,
 };
 use crate::failover::restart::tests::{shard_now, volume_id};
 use crate::failover::serving::{Cause, Event};
@@ -699,6 +699,8 @@ fn an_open_over_a_busy_capture_mutex_reserves_nothing_and_its_repeat_reserves_an
         let before = shard_commits(&stage.store);
         let (mut duties, calls) = duties_with(&stage, MemLog::default(), volume_id(), bounds());
         let storage = stage.storage;
+        let store = stage.store.clone();
+        let recorded = shard_now(&store).ancestry.as_slice()[0];
         let (mut busy, mut opens) = (false, Vec::new());
         let opened = Cell::new(false);
         let (served, _) = stage.serve_until(
@@ -720,7 +722,8 @@ fn an_open_over_a_busy_capture_mutex_reserves_nothing_and_its_repeat_reserves_an
                     duties.turn(owner, now)
                 };
                 if due && duties.open == Open::Opening && duties.writing {
-                    opens.push((now, writes(&calls).len() - from));
+                    let chain = shard_now(&store).ancestry.as_slice().to_vec();
+                    opens.push((now, writes(&calls).len() - from, chain));
                 }
                 opened.set(duties.open == Open::Opened && log_open(storage));
                 exit
@@ -735,6 +738,22 @@ fn an_open_over_a_busy_capture_mutex_reserves_nothing_and_its_repeat_reserves_an
             "the open over the busy mutex writes the certification alone, and the repeat the reservation"
         );
         assert_eq!(shard_commits(&stage.store) - before, 3);
+        let certified = Suffix {
+            certified: recorded.start + 1,
+            ..recorded
+        };
+        let reserved = Suffix {
+            session: opens[1].2.last().map_or(0, |own| own.session),
+            start: recorded.end,
+            certified: recorded.end,
+            end: recorded.end + bounds().step,
+        };
+        assert_ne!(reserved.session, recorded.session);
+        assert_eq!(
+            (opens[0].2.as_slice(), opens[1].2.as_slice()),
+            (&[certified][..], &[certified, reserved][..]),
+            "the record after the open over the busy mutex and after its repeat"
+        );
         let own = shard_now(&stage.store).ancestry.as_slice().len();
         assert_eq!(own, 2, "the predecessor and one suffix of the tenure");
     });
