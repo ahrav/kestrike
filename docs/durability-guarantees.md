@@ -587,10 +587,22 @@ loss.
     among them, ahead of their acknowledgment (`crates/kestrike/src/storage/cache/coverage.rs`,
     `Fencing::hold`:
     "Adds `entry` to the coverage with no request, so FILL admission refuses its versions while its write waits.").
-    A version that the coverage does not exclude is not admitted by that alone: `Fencing::admits` also needs
-    every page fenced and the tenure not withdrawn, as the rule on the fenced coverage cites, and the PUT
-    core keeps its own checks, its caps among them (`crates/kestrike/src/net/put.rs`, the module's
-    documentation: "The owner's PUT core bounds concurrent uploads by a global PUT cap and a per-peer PUT cap.").
+    A version that the coverage does not exclude is not admitted by that alone. `Fencing::admits` reads the
+    coverage through `Fencing::coverage`, which answers only once every page is fenced and while the fencing
+    holds no latched withdrawal from the coverage pages (`crates/kestrike/src/storage/cache/coverage.rs`,
+    `Fencing::coverage`:
+    "The coverage that FILL admission and residency check against, once every page is fenced and while the"
+    "tenure is not withdrawn.", and in its body
+    "(self.withdrawn.is_none() && self.complete()).then_some(&self.coverage)"; `Withdraw`:
+    "Why a tenure withdraws from its shard's coverage pages. The [`Fencing`] latches every cause [`Fencing::fence`],"
+    "[`Fencing::fence_all`], [`Fencing::cover_page`] and [`Fencing::cover_end`] return after a request or a read.").
+    That latch is the coverage's own. It is not the planned withdrawal of serving authority, which is an event
+    of the owner's authority (`crates/kestrike/src/host/duties_roll.rs`, `withdraw_planned`:
+    "owner.authority_event(Event::Withdraw(Cause::Planned), now);"). The PUT core applies the coverage check
+    at a BEGIN and again ahead of the index insert, and it keeps its own checks apart from that one, its caps
+    among them (`crates/kestrike/src/net/put.rs`, the module's documentation:
+    "The owner's PUT core bounds concurrent uploads by a global PUT cap and a per-peer PUT cap." and
+    "Coverage: with a fencing installed, a BEGIN starts an attempt only while [`Fencing::admits`] its key and version, and a ready FILL reaches the index insert only when the same check passes again just before it.").
     How a decision reads the case at a planned transfer is
     "not stated": the boundary's decision speaks of a crash. Two places
     bound the case: the withdrawal waits on the coverage
