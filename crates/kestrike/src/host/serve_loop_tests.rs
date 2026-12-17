@@ -308,14 +308,24 @@ fn staged_as<R>(
 /// A same-host restart of `identity` over the store and media of `volume` and the reservation table `registry`.
 pub(crate) fn staged_restart_as<R>(
     identity: crate::host::recover_tests::Identity,
+    volume: ((Shared, Media), Control),
+    body: impl for<'w> FnOnce(Stage<'w>) -> R,
+) -> R {
+    staged_restart_as_on(identity, volume, || storage(1), body)
+}
+
+/// [`staged_restart_as`] over the storage `make` builds.
+pub(crate) fn staged_restart_as_on<R>(
+    identity: crate::host::recover_tests::Identity,
     (volume, registry): ((Shared, Media), Control),
+    make: fn() -> Storage<TestPlatform>,
     body: impl for<'w> FnOnce(Stage<'w>) -> R,
 ) -> R {
     let recovered = volume.0.clone();
     staged_by(
         (registry, identity.pair, false),
         volume,
-        (|| storage(1), 0),
+        (make, 0),
         move |disk, arena, fencing_clock, serving| {
             tenure(crate::host::recover_tests::restarted_as(
                 identity,

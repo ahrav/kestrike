@@ -741,7 +741,7 @@ fn incarnation_through<S: Store, R>(
     result
 }
 
-pub(super) fn owner<'u, 's, 'a, 'm>(
+pub(crate) fn owner<'u, 's, 'a, 'm>(
     unbrought: &'u crate::host::Unbrought<'s, 'a, 'm, TestPlatform, Reserving, Mux<'a>>,
 ) -> &'u crate::net::Owner<'s, 'a, 'm, TestPlatform, Reserving, Mux<'a>> {
     let Custody::Owner(owner) = &unbrought.custody else {
@@ -750,7 +750,7 @@ pub(super) fn owner<'u, 's, 'a, 'm>(
     owner
 }
 
-pub(super) fn commits(store: &Shared) -> usize {
+pub(crate) fn commits(store: &Shared) -> usize {
     let key = Key::Shard(crate::storage::store_tests::shard());
     store.0.borrow().commit_count(&key)
 }
