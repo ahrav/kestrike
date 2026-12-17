@@ -127,8 +127,9 @@ The run writes the volume: fio's first job fills the first sizes.volume_gib GiB,
 It starts two commands of the sealed tools, each under the command's limit:
   measure-judge fio-run --workload W --device D --fio F --job J --output O --receipt R
   measure-judge fio --workload W --output P --receipt Q
-W is a sealed copy of the workload file's bytes as the input check read them. Both commands are handed it,
-so the span that fio-run writes comes from the bytes the input check admitted, whatever stands at the
+W is a sealed copy of the workload file's bytes as this entry read them behind the input check: they equal,
+byte for byte, its read ahead of the check, and they parse to the workload the check admitted. Both
+commands are handed it, so the span that fio-run writes comes from those bytes, whatever stands at the
 file's name by then.
 J, O and R are cell-raw-job, cell-raw-output and cell-raw-receipt in the state directory, each with a dot,
 the run's name, a dot and the cycle behind it. fio-run takes new names, and stages the receipt under R with
@@ -476,7 +477,7 @@ pub(super) struct Raw<'r> {
     pub(super) node: &'r dyn Fn() -> Result<u64, String>,
     /// The host's boot id, as the cell's probe read it, which the run's mark of an unproven stop holds.
     pub(super) boot: &'r str,
-    /// The sealed copy of the workload file's bytes as the input check read them. Both tools are handed its path, so the span `fio-run` writes and the rows the judge reads come from the bytes the input check admitted, whatever stands at the file's name by then, and the run's receipt is held to its digest.
+    /// The sealed copy of the workload file's bytes as the admission read them behind the input check: equal byte for byte to its read ahead of the check, and parsing to the workload the check admitted. Both tools are handed its path, so the span `fio-run` writes and the rows the judge reads come from those bytes, whatever stands at the file's name by then, and the run's receipt is held to its digest.
     pub(super) workload: &'r Pinned,
     /// The owner lock of the state directory, which the run holds to its end; `None` in a case that takes none.
     pub(super) sealing: Option<&'r OwnerLock>,
@@ -797,7 +798,7 @@ impl Raw<'_> {
         self.concluded(stated, collected, (late, load()), mark)
     }
 
-    /// The run's end from `collected`, what the two tool runs left or what ended them, `late`, whether the reading behind them lies at or past the limit, `load_end`, the host's load behind them, and `mark`, what [`lifted`](Self::lifted) gave. The run prints the eight lines where `collected` holds the runs' yield, so both tools ended with exit 0 and every check around their runs held, the judge's lines hold a counterpart of every row, each rate line is three whole numbers, the run is not late and its mark left. `RECORD` holds the members of [`record`](Self::record), under `raw` the names of the run's three files, the digests and the judge's lines where the two tool runs and the checks behind them held and null otherwise, and `rates` where the run printed its lines and null otherwise, and `measures`, `cut`, `limit`, `fio_left`, `unstopped`, `load_end` and `exit`. A run that prints no line ends with exit 1 and states in `cut` what ended it.
+    /// The run's end from `collected`, what the two tool runs left or what ended them, `late`, whether the reading behind them lies at or past the limit, `load_end`, the host's load behind them, and `mark`, what [`lifted`](Self::lifted) gave. The end holds the eight lines where `collected` holds the runs' yield, so both tools ended with exit 0 and every check around their runs held, the judge's lines hold a counterpart of every row, each rate line is three whole numbers, the run is not late and its mark left. `RECORD` holds the members of [`record`](Self::record), under `raw` the names of the run's three files, the digests and the judge's lines where the two tool runs and the checks behind them held and null otherwise, and `rates` where the end holds its lines and null otherwise, and `measures`, the count of the lines the end holds, `cut`, `limit`, `fio_left`, `unstopped`, `load_end` and `exit`. An end that holds no line has exit 1 and states in `cut` what ended the run. The end is made ahead of every write of standard output: a refused write is [`printed`]'s to answer, with exit 1 and no `cut`.
     pub(super) fn concluded(
         &self,
         stated: &Stated<'_>,
@@ -1003,7 +1004,7 @@ fn admission(var: &dyn Fn(&str) -> Option<OsString>) -> Result<Admission, String
         "KESTRIKE_CELL_WORKLOAD: its classes give no conversion of a raw rate to body bytes a second: no class has a weight, or the classes of one whole-block length hold no whole percent of the weights",
     )?;
     let bytes = reread(&inputs, &workload, first.as_deref())?;
-    // The bytes the input check admitted are sealed here and handed to both tools, so the span that `fio-run` writes is derived from them and from no later read of the file's name.
+    // The bytes read behind the input check, which equal the read ahead of it and parse to the workload the check admitted, are sealed here and handed to both tools, so the span that `fio-run` writes is derived from them and from no later read of the file's name.
     let sealed = Pinned::of(&bytes).map_err(|error| {
         format!(
             "KESTRIKE_CELL_WORKLOAD: its sealed copy: {:?}",
