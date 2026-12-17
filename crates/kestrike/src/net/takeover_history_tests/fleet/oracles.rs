@@ -208,8 +208,8 @@ pub(crate) fn keeps_volume(
 pub(crate) struct Retention {
     pub(crate) shard: Shard,
     pub(crate) activations: usize,
-    /// Each tenure that reached its sweep has one entry, `None` for a skipped sweep. A sweep result counts
-    /// requested objects and exact-byte matches.
+    /// Each tenure that reached its sweep has one entry, `None` for a skipped sweep. A sweep result counts the
+    /// objects the sweep held eligible and the exact-byte matches among them.
     pub(crate) sweeps: Vec<Option<(u32, u32)>>,
     pub(crate) judged: Judged,
 }
