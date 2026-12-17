@@ -28,11 +28,23 @@
 //! root-owned and writable by root only.
 //!
 //! For an ENI a bind and a release read the host's links and routes as
-//! `ip` prints them, and refuse two listings they cannot take whole. A
+//! `ip` prints them, and refuse the listings they cannot take whole. A
 //! listing `ip` flags as interrupted, with a warning on its standard error
-//! and an exit of success, is a failed read: a bind refuses, and a release
-//! fails at its `network` step with the mappings file kept, ahead of the
-//! commands that would rest on the listing. A bind and a release ask
+//! and an exit of success, is a failed read, and so is a listing whose
+//! bytes are no valid UTF-8: a bind refuses, and the replay of a release
+//! that read it fails at its `network` step, ahead of the commands that
+//! would rest on the listing. A release whose replay failed looks the
+//! returned ENI up again and replays from its first command, with listings
+//! of its own, where the ENI's name changed meanwhile; under an unchanged
+//! name, and behind the last such rerun, it fails at its `network` step
+//! with the mappings file kept. `ip` prints an address's label, the device
+//! name a policy rule selects by and a link's alias as they stand, so the
+//! words behind a newline in one print on a line of their own. A bind and
+//! a release ask each `ip` program for its route listings first and read a
+//! line as a route only ahead of the first line an index opens: a line
+//! behind that one that no index opens refuses a bind with `text`, and
+//! fails a release at its `network` step before any route command, with
+//! the mappings file kept. A bind and a release ask
 //! `ip` for the routes of `table all`, and `ip` looks the word up among the
 //! host's table names before it reads it as every table: where the table
 //! names file names a table `all`, the listings hold that one table, with
@@ -40,16 +52,28 @@
 //! on each route outside the main table, so a bind and a release take
 //! their IPv4 route listings as of every table only where one route of
 //! them, with no tunnel encapsulation, lists a `table`, as the local-table
-//! routes of an address do. Where none does, a bind refuses with `tables`,
+//! routes of an address do. Where none does, and no other refusal of what
+//! the listings hold answers first, a bind refuses with `tables`,
 //! and a release whose mappings file holds a route fails at its `network`
 //! step before any route command, with the mappings file kept: on a host
 //! that names a table `all`, and in a network namespace whose route
-//! listings hold no route outside the main table.
+//! listings hold no route outside the main table. A bind's second `ip`
+//! program lists the IPv6 routes and looks the word up on its own, so a
+//! bind judges its IPv6 listings by a route of their own that lists a
+//! `table`, where the network namespace holds an IPv6 address; in a
+//! namespace with no IPv6 address it asks nothing of them.
 //!
 //! What a release reads and cannot check stays with the host and the
 //! deployment. Each line states what a release does where it does not
 //! hold:
 //!
+//! - The bind tool runs in the network namespace whose devices its `/sys`
+//!   shows. A release finds the returned ENI and its interface index
+//!   under `/sys` and names it to `ip` by that index: in another network
+//!   namespace than the one its `/sys` shows, the release sets the MTU,
+//!   the link state, the addresses and the routes on the device that
+//!   holds that index there, and removes the mappings file where its
+//!   commands succeed.
 //! - The host's `ip` is iproute2 5.5 or newer: from that release its link
 //!   listing prints each device's alternative names. Under an older one
 //!   the listing ahead of a release's first command does not show a
@@ -64,13 +88,27 @@
 //!   in the link listings it reads. A listing that was cut and carries no
 //!   flag is read as whole, and a device it left out takes the release's
 //!   commands as under an older `ip`.
-//! - No link of the host holds an alias with a newline. `ip` prints an
-//!   alias as it stands, so the words behind the newline print on a line
-//!   of their own, with the alternative names of the alias's device.
-//!   Where no index opens that line, a release counts it as holding the
-//!   word: it fails at its `network` step before any command, with the
-//!   mappings file kept, while the alias stands, whether or not that
-//!   device holds the word.
+//! - From the release's read of the ENI's interface index to its last
+//!   command the ENI stays registered in its network namespace, so the
+//!   index stays the ENI's. A rename keeps the index and fails no
+//!   command. Where the ENI leaves and another device takes the freed
+//!   index, the release holds the link line of that index to the recorded
+//!   MAC in the listing ahead of its first command and in its route read,
+//!   and fails at its `network` step where the line holds another; a
+//!   device that takes the index behind the route read, or holds the
+//!   recorded MAC, takes the commands that follow, and the release removes
+//!   the mappings file where they succeed.
+//! - No address of the ENI, no policy rule and no link of the host holds
+//!   a label, a device name or an alias with a newline. `ip` prints each
+//!   as it stands, so the words behind the newline print on a line of
+//!   their own, an alias's with the alternative names of its device.
+//!   Where no index opens that line, a bind refuses with `text`, and a
+//!   release counts the line in the listing ahead of its first command as
+//!   holding the word: it fails at its `network` step before any command,
+//!   with the mappings file kept, while the alias stands, whether or not
+//!   that device holds the word. A line behind the newline that is blank,
+//!   or that an index opens, reads as nothing or as a link line of that
+//!   index, and stops no release by itself.
 //! - No other device's alias holds a backslash ahead of the words
 //!   `altname if<N>`. It reads as that alternative name, since `ip` prints
 //!   the alias's backslash as it prints its own separator: the release
@@ -80,9 +118,12 @@
 //! - The mappings file holds each route as a bind wrote it. A route
 //!   another hand wrote into it, with a `table` word or a type of service
 //!   in another spelling than `ip` lists, is outside what a release
-//!   compares: with a `table` word the release replaces the route in that
-//!   table, under a destination, type of service and metric that its read
-//!   compared with no route of that table.
+//!   compares: a release holds such a route's destination, type of
+//!   service and metric against the main table's routes, whatever table
+//!   the route names. With a `table` word it replaces the route in that
+//!   table where no main-table route that is not the ENI's stands under
+//!   those three, and otherwise appends it there, or runs no command
+//!   where the ENI's own listing holds the route in the file's words.
 //! - In each of the host's name files for protocols, scopes, realms and
 //!   types of service no two values share a printed spelling: each name
 //!   stands for one value, and no name spells another value's number. A
@@ -93,12 +134,33 @@
 //!   route in the recorded words that holds another value, the release
 //!   runs no command for the recorded route, ends with status 0 with that
 //!   route missing, and removes the mappings file.
+//! - In those files the names `ip` has built in for protocols and scopes
+//!   keep their built-in values, and each name a mappings file holds keeps
+//!   its value from the bind through the release's last replay. `ip`
+//!   prints a protocol or a scope under its built-in name without reading
+//!   the file, and reads every name through the file first, so a file
+//!   that gives a built-in name to another value, unchanged since the
+//!   bind, makes a bind record one value and a release write another, as
+//!   a name whose value changed behind the bind does. The release replays
+//!   the route under the value the name has at the replay: where the
+//!   kernel takes it, the release ends with status 0 with the route under
+//!   another protocol, scope, realm or type of service than the bind
+//!   found, and removes the mappings file; where the name stands for no
+//!   value by then, or the kernel refuses the route under its value, the
+//!   replay fails at its `network` step on every run, with the mappings
+//!   file kept.
 //!
-//! So a deployment that binds an ENI holds these for the bind tool: an
+//! So a deployment that binds an ENI holds these for the bind tool: the
+//! network namespace whose devices its `/sys` shows; an
 //! `ip` of iproute2 5.5 or newer; the ENI's name and the word `if<N>`
-//! reserved against other devices' names and alternative names; link
-//! aliases with no newline and no backslash ahead of `altname`; names
-//! files that give each value one spelling; and mappings files that the
+//! reserved against other devices' names and alternative names, and the
+//! ENI's interface index kept through a release; labels, rule device
+//! names and link
+//! aliases with no newline, and aliases with no backslash ahead of
+//! `altname`; names
+//! files that give each value one spelling, keep each built-in name its
+//! value and keep each recorded name its value through the release; and
+//! mappings files that the
 //! bind tool alone writes. The host gate that admits a host to serve
 //! establishes none of them.
 //!
@@ -215,7 +277,8 @@
 //! gained between that read and a route's command; a route that stood
 //! through the read while the kernel's listing left it out, as the listing
 //! of a route table that changes while it is listed can; and the route of a
-//! device that took the name the ENI gave up inside the read. Where
+//! device whose routes `ip` printed under a name that the ENI holds once
+//! the links are listed, behind the routes of that same read. Where
 //! another device holds the word `if<N>` the read names the ENI by only
 //! while the ENI's own routes are listed, that device's routes read as the
 //! ENI's own, and a recorded route among them gets no command. A name that
@@ -241,8 +304,10 @@
 //! device's route is gone by then and the ENI holds another route under
 //! that destination, type of service and metric, the rerun's replace is
 //! refused until that other route of the ENI is removed. A read that fails, a line of
-//! either route listing that release cannot read, or a link listing out of
-//! its order, as a link whose alias holds a newline prints one, fails the
+//! either route listing that release cannot read, a line behind the first
+//! link line that no index opens, as a link whose alias holds a newline
+//! prints one, or a link line at the ENI's index with another MAC than
+//! the recorded one, fails the
 //! release at its
 //! `network` step before any route command, with the mappings file kept;
 //! run the release again, behind the change of the host's state where the

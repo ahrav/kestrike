@@ -120,7 +120,10 @@
 //! holds at the release gets no command where the device's own listing
 //! holds it in its recorded words, and `route append` where it does not,
 //! which adds it behind the other route; a record holds no order among the
-//! routes of one key. The read admits and refuses no state of the device. A
+//! routes of one key. The read records nothing and admits no state of the
+//! device. It refuses the states `HostRoutes` lists, whatever the record
+//! holds, and its release then fails at its `network` step: a record with
+//! no route is spared the judgment of the tables alone, and not the read. A
 //! route another device gains between the read and a route's command is not
 //! seen, and neither is a route that stood through the read while the
 //! kernel's listing left it out, as a listing of several replies can while
@@ -2181,6 +2184,11 @@ impl<'r> RouteWords<'r> {
     /// missing. Those nine are the words of a block that iproute2's source
     /// prints a name behind; the name behind a word that a later release
     /// of iproute2 adds is read by its spelling, as a word of the route.
+    /// A `seg6local` block prints a tenth, `table` and the name of the
+    /// table its action looks up: the read takes that pair as it takes the
+    /// route's own `table`, the word behind it as its value whatever it
+    /// spells, so the listed table of a route with a block may be the
+    /// block's ([`witnesses`](Self::witnesses)).
     /// The name behind `endpoint`, `in`, `out` and `xmit` is a program's
     /// annotation, which may run on over further words, so the read marks
     /// such a route ([`annotated`](Self::annotated)).
@@ -2907,7 +2915,11 @@ pub(crate) fn replay_order(route: &str) -> u8 {
 ///   where the reader has no route to mark: a line of either listing that
 ///   the reader cannot read refuses the read as well. A host that
 ///   holds an IPv4 route with a program releases no ENI, as it binds none,
-///   until that route is gone.
+///   until that route is gone, wherever the read's listings hold that
+///   route. Listings of the one table a host names `all` leave a route of
+///   another table out, and a record with no route is released beside
+///   them, since the judgment of the tables is asked for a record that
+///   holds a route.
 /// - An ENI whose own link word holds `@` or the replacement character.
 ///   An ENI has no lower device, so `ip` prints its link word as its name
 ///   alone. A word with `@` is a name that holds one or a name with a
@@ -2938,9 +2950,14 @@ pub(crate) fn replay_order(route: &str) -> u8 {
 ///
 /// A listing `ip` flags as interrupted, with a warning on its standard
 /// error ahead of an exit with success, fails the read's run
-/// ([`DUMP_INTERRUPTED`](super::tool::DUMP_INTERRUPTED)): the release
-/// fails at its `network` step with the record kept, ahead of every route
-/// command, and its rerun lists again.
+/// ([`DUMP_INTERRUPTED`](super::tool::DUMP_INTERRUPTED)), and so does a
+/// listing whose bytes are no valid UTF-8: the replay that made the read
+/// fails at its `network` step ahead of every route command. The restore
+/// then looks the returned ENI up again, and replays from its first
+/// command, with a read of its own, where the ENI's name changed
+/// meanwhile; under an unchanged name, and behind its last such rerun, the
+/// release fails at its `network` step with the record kept, and a later
+/// release lists again.
 ///
 /// The read applies no other admission rule of the capture and refuses no
 /// other state of the device. What it does not see, or
@@ -3008,7 +3025,8 @@ pub(crate) fn replay_order(route: &str) -> u8 {
 ///   the release decides what a recorded word writes. A recorded route
 ///   with a type of service therefore counts every route of its
 ///   destination and metric as holding its key, whatever type of service
-///   that route lists.
+///   that route lists. Where no such route stands, the recorded route is
+///   replaced under the value its word has at the release.
 /// - A recorded route that stands on the ENI in other words than the
 ///   record's while the kernel takes the two for one route: under a word no
 ///   record holds, as a route flagged `rt_offload` is listed, under a
@@ -3035,6 +3053,21 @@ pub(crate) fn replay_order(route: &str) -> u8 {
 ///   release. The read finds such a device only by the link lines it is
 ///   given. A link listing that was cut and carries no flag is read as
 ///   whole, and a device it left out goes unseen, as under an older `ip`.
+/// - The ENI stays registered in its network namespace from the release's
+///   read of its interface index to the release's last command, so the
+///   index stays the ENI's. A rename keeps the index and fails no command.
+///   Where the ENI leaves and another device takes the freed index, the
+///   restore holds the link line the index leads to the recorded MAC, in
+///   its first listing and in this read's link lines, and fails at its
+///   `network` step where the line names another; a device that takes the
+///   index behind this read, or that was given the recorded MAC, takes the
+///   commands that follow, and the release removes the record where they
+///   succeed.
+/// - The bind tool runs in the network namespace whose devices its `/sys`
+///   shows. The restore finds the returned ENI and its index under `/sys`
+///   and names it to `ip` by that index: in another network namespace the
+///   release replays the record onto the device that holds the index
+///   there, and removes the record where its commands succeed.
 /// - A link's alias that holds a newline. `ip` prints an alias as it
 ///   stands, and the words behind the newline print on a line of their
 ///   own, with the altnames of the alias's device. Where that line opens
@@ -3060,9 +3093,12 @@ pub(crate) fn replay_order(route: &str) -> u8 {
 /// - A recorded route is one a capture wrote. A record another hand wrote,
 ///   with a `table` word or a type of service in another spelling than `ip`
 ///   lists, is outside what the read compares: it holds a recorded key
-///   against main-table routes, so a recorded route with a `table` word is
-///   replaced in that table under a key the read compared with no route
-///   there.
+///   against main-table routes, whatever table the recorded route names.
+///   A recorded route with a `table` word is replaced in that table where
+///   no main-table route that is not the ENI's holds its key, under a key
+///   the read compared with no route of that table; where one holds it,
+///   the route is appended in that table, or gets no command where the
+///   ENI's own listing holds it in the record's words.
 /// - A names file of the host in which two values share a printed
 ///   spelling makes equal words pass for equal values: the read compares a
 ///   protocol, a scope, a realm and a type of service as `ip` prints them.
@@ -3074,6 +3110,22 @@ pub(crate) fn replay_order(route: &str) -> u8 {
 ///   and the ENI's own listing holds a route in the recorded words under
 ///   another value, the recorded route gets no command: the release ends
 ///   `Ok` with that route missing and removes the record.
+/// - A name that stands for another value at the release than at the
+///   bind. `ip` prints a protocol or a scope under its built-in name
+///   without reading the names file, and reads every name through the
+///   file first: a file that gives a built-in name to another value,
+///   unchanged since the bind, makes the capture record one value and the
+///   release write another, as a recorded name whose value changed behind
+///   the bind does. The deployment keeps each built-in name of a protocol
+///   and of a scope its built-in value, and each recorded name its value
+///   from the bind through the release's last replay. Where one does not
+///   hold, the release replays the route under the value the name has at
+///   the replay: where the kernel takes it, the release ends `Ok` with the
+///   route under another protocol, scope, realm or type of service than
+///   the capture found, and removes the record; where the name stands for
+///   no value by then, or the kernel refuses the route under its value,
+///   the replay fails at its `network` step on every run, with the record
+///   kept.
 ///
 /// The host gate that admits a host to serve
 /// ([`HostGate`](crate::host::HostGate)) establishes none of these: the

@@ -3,9 +3,12 @@
 //! Where the kernel flags a reply of a listing as interrupted, `ip` prints
 //! [`DUMP_INTERRUPTED`] on its standard error and ends with status 0, and
 //! the listing may lack an entry that stood throughout. The binder judges
-//! no such listing: a release fails at its `network` step with the record
-//! kept, ahead of the commands that would rest on the listing, and a bind
-//! refuses. Any other text on standard error beside status 0 fails no run.
+//! no such listing: the replay of a release that read it fails at its
+//! `network` step, ahead of the commands that would rest on the listing,
+//! and a bind refuses. A release whose replay failed replays again, with
+//! listings of its own, only where the returned ENI's name changed
+//! meanwhile; in these cases it did not, and the release fails with the
+//! record kept. Any other text on standard error beside status 0 fails no run.
 //!
 //! Each case runs the binder over the fake kernel, with the listing runs
 //! the case names going through the tool runner itself: a stand-in tool,
