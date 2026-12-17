@@ -216,6 +216,15 @@ fn type_name(ty: &syn::Type) -> Option<String> {
     }
 }
 
+fn stmt_attrs(stmt: &Stmt) -> &[Attribute] {
+    match stmt {
+        Stmt::Local(local) => &local.attrs,
+        Stmt::Item(item) => item_attrs(item),
+        Stmt::Expr(expr, _) => expr_attrs(expr),
+        Stmt::Macro(node) => &node.attrs,
+    }
+}
+
 fn item_attrs(item: &Item) -> &[Attribute] {
     attrs!(
         item,
@@ -3172,7 +3181,15 @@ impl Index {
             for stmt in preceding {
                 self.visit_stmt(stmt);
             }
-            if returns && let Stmt::Expr(expr, None) = last {
+            let gated = Attributes::read(stmt_attrs(last))
+                .is_ok_and(|attrs| !attrs.active || attrs.conditional);
+            if returns && gated {
+                self.record_return(
+                    last.span(),
+                    Value::Unknown("a cfg can remove a forwarded tail"),
+                );
+                self.visit_stmt(last);
+            } else if returns && let Stmt::Expr(expr, None) = last {
                 self.return_expr(expr);
             } else if returns
                 && let Stmt::Macro(node) = last

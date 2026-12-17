@@ -4041,6 +4041,63 @@ fn forwarded_rules_resolve_each_returned_value() {
     );
 }
 
+#[test]
+fn a_cfg_on_the_last_statement_of_a_forwarded_block_fails_the_scan() {
+    let cluster = |body: &str| {
+        format!(
+            "impl Cluster {{
+                fn binding_rule(&self, early: bool, ready: bool, mode: u8) -> Option<&'static str> {{
+                    {body}
+                }}
+                fn count(&self, ready: bool) -> u8 {{ if ready {{ 1 }} else {{ 2 }} #[cfg(any())] 3 }}
+                fn check(&self) {{
+                    if let Some(rule) = self.binding_rule() {{ Failure::Violation(0, rule); }}
+                }}
+            }}"
+        )
+    };
+    let scan =
+        |body: &str| ast_fixture(&[("net/world_tests/cluster.rs", &cluster(body))], false).scan();
+    let live = r#"if early { return Some("early"); } if ready { Some("live") } else { None }"#;
+    for (tail, absent) in [
+        (r#"#[cfg(any())] Some("disabled")"#, "disabled"),
+        (r#"#[cfg(feature = "x")] Some("maybe")"#, "maybe"),
+        ("#[cfg(any())] let _unused = 0;", "live"),
+        ("#[cfg(option)] fn unused() {}", "live"),
+        ("#[cfg_attr(option, cfg(any()))] None", "live"),
+    ] {
+        for body in [
+            format!("{live} {tail}"),
+            format!(r#"if early {{ return Some("early"); }} {{ {live} {tail} }}"#),
+            format!("if mode == 0 {{ {live} {tail} }} else {{ None }}"),
+            format!("match mode {{ 0 => {{ {live} {tail} }} _ => None }}"),
+        ] {
+            let report = scan(&body);
+            assert!(!report.rules.contains(absent), "{body}: {report:?}");
+            assert!(
+                matches!(&report.failures[..], [failure] if failure.ends_with("a cfg can remove a forwarded tail")),
+                "{body}: {report:?}"
+            );
+        }
+    }
+    for (body, rules) in [
+        (
+            format!(r#"{live} #[cfg(all())] Some("enabled")"#),
+            &["early", "enabled"][..],
+        ),
+        (
+            format!("#[cfg(any())] let _unused = 0; {live}"),
+            &["early", "live"],
+        ),
+        (
+            format!("#[cfg(option)] let _unused = 0; {live}"),
+            &["early", "live"],
+        ),
+    ] {
+        assert_ast_rules(scan(&body), rules);
+    }
+}
+
 /// A forwarded return credits its operand through the prelude's `Some` and
 /// through `then_some` when the scan recognizes the receiver's form as
 /// boolean. A `Some` that the file declares, imports or reaches through a
@@ -5200,14 +5257,16 @@ fn a_brace_macro_tail_of_a_forwarded_function_is_an_unsupported_return() {
             "{tail}: {scanned:?}"
         );
     }
-    for tail in [
-        "panic! {}",
-        "unreachable! {}",
-        "#[cfg(any())] pick! { Some(\"y\") }",
-    ] {
+    for tail in ["panic! {}", "unreachable! {}"] {
         let scanned = forwarding(&format!(r#"if a {{ return Some("x"); }} {tail}"#));
         assert_ast_rules(scanned, &["x"]);
     }
+    let gated = forwarding(r#"if a { return Some("x"); } #[cfg(any())] pick! { Some("y") }"#);
+    assert_eq!(gated.rules, BTreeSet::from(["x".into()]), "{gated:?}");
+    assert!(
+        matches!(&gated.failures[..], [failure] if failure.ends_with("a cfg can remove a forwarded tail")),
+        "{gated:?}"
+    );
 }
 
 #[test]
