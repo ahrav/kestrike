@@ -1279,17 +1279,23 @@ fn written(
     };
     let code = supervised(&request, &kernel, &Interrupt::new());
     let spans = spans.split();
-    let stated = read_until(line, PROMPT, || {
-        std::fs::read_to_string(&end).expect("the end file reads")
-    });
+    let began = Instant::now();
+    let stated = read_until(
+        line,
+        || began.elapsed() >= PROMPT,
+        || std::fs::read_to_string(&end).expect("the end file reads"),
+    );
     (code, lines.into_inner(), spans, stated)
 }
 
-fn read_until(line: &str, bound: Duration, mut read: impl FnMut() -> String) -> String {
-    let began = Instant::now();
+fn read_until(
+    line: &str,
+    mut late: impl FnMut() -> bool,
+    mut read: impl FnMut() -> String,
+) -> String {
     loop {
         let stated = read();
-        if stated == line || began.elapsed() >= bound {
+        if stated == line || late() {
             return stated;
         }
         thread::sleep(Duration::from_millis(5));
@@ -1299,19 +1305,26 @@ fn read_until(line: &str, bound: Duration, mut read: impl FnMut() -> String) -> 
 #[test]
 fn a_bounded_read_returns_the_line_of_a_later_read_and_its_last_text_at_the_bound() {
     let reads = Cell::new(0);
-    let late = read_until("exit 5\n", HANG, || {
-        let line = if reads.get() == 0 { "" } else { "exit 5\n" };
-        reads.set(reads.get() + 1);
-        line.to_owned()
-    });
+    let late = read_until(
+        "exit 5\n",
+        || false,
+        || {
+            let line = if reads.get() == 0 { "" } else { "exit 5\n" };
+            reads.set(reads.get() + 1);
+            line.to_owned()
+        },
+    );
     assert_eq!((late.as_str(), reads.get()), ("exit 5\n", 2));
     let reads = Cell::new(0);
-    let last = read_until("exit 5\n", Duration::from_millis(50), || {
-        reads.set(reads.get() + 1);
-        format!("exit {}\n", reads.get() + 5)
-    });
-    assert!(reads.get() >= 2, "{}", reads.get());
-    assert_eq!(last, format!("exit {}\n", reads.get() + 5));
+    let last = read_until(
+        "exit 5\n",
+        || reads.get() == 3,
+        || {
+            reads.set(reads.get() + 1);
+            format!("exit {}\n", reads.get() + 5)
+        },
+    );
+    assert_eq!((last.as_str(), reads.get()), ("exit 8\n", 3));
 }
 
 /// The write returns, so the end file holds its line, and the scripted close then sleeps `STALL`.
