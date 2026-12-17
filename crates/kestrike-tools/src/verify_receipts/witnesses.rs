@@ -61,10 +61,33 @@ fn decoded(path: &Path) -> Result<String, Fault> {
     })
 }
 
+/// The fault of a carriage return with no line feed behind it on `line` of the file at `path`.
+fn returned(path: &Path, line: usize) -> Fault {
+    let place = text!(spelled(path), ": line ", line.to_string());
+    Fault::new("ValueError", text!(place, ": ", LONE_RETURN))
+}
+
+/// The text of a crate's manifest for its TOML parse: the decoded bytes with the file's own
+/// line endings. TOML ends a line at a line feed or at a carriage return with a line feed
+/// behind it, and Cargo refuses a manifest that holds a carriage return alone, so the parse is
+/// handed no text in which that byte reads as a line's end.
+///
+/// # Errors
+///
+/// The faults of [`source_text`], and a `ValueError` fault with the manifest's path and the line
+/// of the first carriage return with no line feed behind it.
+pub(super) fn manifest_text(path: &Path) -> Result<String, Fault> {
+    let text = decoded(path)?;
+    match lone_return(&text) {
+        Some(line) => Err(returned(path, line)),
+        None => Ok(text),
+    }
+}
+
 /// The text of a target's Rust root as [`source_text`] reads it, without one byte order mark
 /// at its start, which Rust drops too. A carriage return with no line
 /// feed behind it is refused: Rust reads on through it inside a line comment, so taking it for
-/// a line end would list the comment's rest as code. A manifest is read by [`source_text`].
+/// a line end would list the comment's rest as code. A manifest is read by [`manifest_text`].
 ///
 /// # Errors
 ///
@@ -76,10 +99,7 @@ fn root_text(path: &Path) -> Result<String, Fault> {
         text.drain(..'\u{feff}'.len_utf8());
     }
     match lone_return(&text) {
-        Some(line) => {
-            let place = text!(spelled(path), ": line ", line.to_string());
-            Err(Fault::new("ValueError", text!(place, ": ", LONE_RETURN)))
-        }
+        Some(line) => Err(returned(path, line)),
         None => Ok(newlines(text)),
     }
 }

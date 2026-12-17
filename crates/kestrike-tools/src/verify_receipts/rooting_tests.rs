@@ -417,3 +417,19 @@ fn a_library_whose_discovery_is_off_is_rooted_by_a_lib_table_alone() {
         assert!(reason.contains(tail), "{reason}");
     }
 }
+
+/// TOML ends a line at a line feed or at a carriage return with a line feed behind it. Read
+/// with a lone return as a line's end, the first manifest would turn its discovery off.
+#[test]
+fn a_manifest_with_a_lone_carriage_return_is_refused_and_one_with_crlf_is_read() {
+    let lone = "[package]\nname = \"far\" # note\rautotests = false\n";
+    let fault = rooted(lone, FLAT).unwrap_err();
+    assert_eq!(fault.class(), "ValueError", "{fault}");
+    let reason = fault.reason().to_str().unwrap();
+    let tail = "crates/far/Cargo.toml: line 2: a carriage return with no line feed behind it";
+    assert!(reason.ends_with(tail), "{reason}");
+    let closed = "[package]\r\nname = \"far\"\r\nautotests = false\r\n";
+    assert_eq!(rooted(closed, FLAT), Ok(Rooting::Unbuilt));
+    let open = "[package]\r\nname = \"far\"\r\n";
+    assert_eq!(rooted(open, FLAT), Ok(Rooting::Tests));
+}

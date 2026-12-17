@@ -10,7 +10,7 @@ use toml::de::{DeTable, DeValue};
 
 use super::fault::Fault;
 use super::shared::spelled;
-use super::witnesses::{component, source_text};
+use super::witnesses::{component, manifest_text};
 use crate::ownership;
 use crate::research_artifacts::on_stack;
 use crate::text::text;
@@ -259,6 +259,9 @@ fn library(declared: &Declared, target: &str) -> Rooting {
 ///
 /// `rooting` returns the manifest's read faults and the fault of the status lookup of
 /// `tests/<target>.rs` or `tests/<target>/main.rs`; a `ValueError` fault that names the
+/// manifest and the line where it holds a carriage return with no line feed behind it, which
+/// ends no line of TOML, while a line that ends in a carriage return and a line feed is read;
+/// a `ValueError` fault that names the
 /// manifest where it is no TOML document, holds no `[package]` table, or holds a
 /// `package.name`, `package.autotests`, `package.autolib`, `lib`, `test` or `bin` member or a
 /// target's `name` with the wrong TOML type; and a `ValueError` fault if `krate` or `target`
@@ -267,7 +270,7 @@ pub(super) fn rooting(top: &Path, krate: &str, target: &str) -> Result<Rooting, 
     let target = component(target, "target")?;
     let package = top.join("crates").join(component(krate, "crate")?);
     let manifest = package.join("Cargo.toml");
-    let text = source_text(&manifest)?;
+    let text = manifest_text(&manifest)?;
     let declared = on_stack(|| declared(&text, target))
         .map_err(|error| {
             let words = format!("the manifest's reader thread does not start: {error}");
