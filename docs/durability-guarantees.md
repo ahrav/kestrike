@@ -985,14 +985,23 @@ object's absence is accounted to it.
   external assumptions, and the quarantine stays as the code holds it (`docs/DECISIONS.md`, the decision that
   opens "END-self, END-foreign and NEW-EXCLUSION stay external assumptions":
   "The quarantine rule of `crates/kestrike/src/storage/checkpoint.rs` and the fence gate of `crates/kestrike/src/storage/volume/fence.rs` stay as they are").
-- **The standing checks.** A test checks the refusal ahead of any unit in a layout of three slots
+- **The standing checks.** A test of the set and of the capture start checks the refusal ahead of any unit
+  in a layout of three slots, and it hands the set's own answer to the capture start
   (`crates/kestrike/src/storage/checkpoint_tests.rs`, `a_capture_with_no_free_slot_refuses_before_any_unit`:
   "A tenure that starts with a named checkpoint in a three-slot layout settles three captures, the first freeing the"
   "start's slot for the second, and then every slot is named or quarantined: a capture start refuses `NoFreeCheckpointSlot` before its pass begins, the reservation"
-  "refuses, and neither the record nor any slot changes."). A test checks the roll of a tenure with no free
-  slot (`crates/kestrike/src/host/duties_roll_tests.rs`,
+  "refuses, and neither the record nor any slot changes."; in its body: "possible.free_slot().is_some(),").
+  A test of the duties checks the limit on a serving tenure: its passes publish into every slot in turn, and
+  the start that follows is refused with the roll due
+  (`crates/kestrike/src/host/duties_step_tests.rs`,
+  `a_tenure_that_used_every_checkpoint_slot_sets_roll_due_and_reuses_no_slot`:
+  "QuarantineUntilBarrier: the tenure's passes publish into every checkpoint slot in turn. The start that follows"
+  "is refused with `roll_due` set, the tenure keeps serving, and each capture staged a slot no other capture of the").
+  A test runs a roll with no free slot through its restart and checks the roll's kind, which for this trigger
+  publishes nothing, and the attempt of the restart (`crates/kestrike/src/host/duties_roll_tests.rs`,
   `a_roll_with_no_free_slot_restarts_on_the_named_checkpoint_and_the_certified_suffix`:
-  "assert_rolled(Trigger::Slot);"), and the obligation record that lists the test says that such a roll skips
+  "assert_rolled(Trigger::Slot);"; `assert_rolled`: "let publish = trigger == Trigger::Handoff;" and
+  "{trigger:?}: the restart runs at E + 1"), and the obligation record that lists the test says that such a roll skips
   the Publish (`verification/obligations.json`, the record
   `tenure-roll-restarts-at-e-plus-one-and-resumes-before-the-withdrawal`:
   "a suffix-bound roll publishes and a roll for no free slot or a placement refusal skips the Publish"). The
