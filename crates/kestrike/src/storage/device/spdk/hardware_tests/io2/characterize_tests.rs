@@ -15,6 +15,7 @@ use super::characterize::{
     Collected, JOB, OUTPUT, RAW, RAW_BLOCK, RECEIPT, Raw, Stated, Stopped, Sums, class_admitted,
     executable_sha256, fio_of, limit_admitted, printed, unbound, under_targets,
 };
+use super::measure::CAPTURE_SAMPLES;
 use super::measure_tests::{inputs, quoted};
 use super::relay::{CAPTURED, NONE};
 use super::tenure_tests::Dir;
@@ -812,7 +813,7 @@ fn a_limit_below_the_seconds_of_the_timed_jobs_is_refused_by_its_variable() {
     assert!(limit_admitted(u64::MAX - 1, (u64::MAX, u64::MAX)).is_err());
 }
 
-/// fio's variable gives the program's path and the digest of its file. It is refused by its name where it is unset, relative, at a name the cell's run writes in the state directory, a directory, a file with no execute bit, or absent.
+/// fio's variable gives the program's path and the digest of its file. It is refused by its name where it is unset, relative, at a name the cell's run writes in the state directory, at the name the measure case publishes its capture samples under there or at that name's staging name, a directory, a file with no execute bit, or absent.
 #[test]
 fn fio_s_variable_names_a_regular_executable_file_outside_the_cell_s_names() {
     let (state, held) = (Dir::new(), Dir::new());
@@ -842,6 +843,11 @@ fn fio_s_variable_names_a_regular_executable_file_outside_the_cell_s_names() {
     assert_eq!(read(None), refused, "unset");
     assert_eq!(read(Some("fio".into())), refused, "relative");
     assert_eq!(given(&record), refused, "a name of the cell's run");
+    for name in [CAPTURE_SAMPLES.to_owned(), format!("{CAPTURE_SAMPLES}.tmp")] {
+        let samples = state.path().join(&name);
+        executable(&samples, 0o755);
+        assert_eq!(given(&samples), refused, "{name}: the capture samples");
+    }
     assert_eq!(given(held.path()), refused, "a directory");
     assert_eq!(given(&plain), refused, "no execute bit");
     assert_eq!(given(&held.path().join("absent")), refused, "absent");

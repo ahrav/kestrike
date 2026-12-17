@@ -21,7 +21,9 @@ use super::super::cell::tools::{
     relayed, sha256_of, sha256_within, tool,
 };
 use super::admission::admitted;
-use super::measure::{AdmittedDir, GUARDED_ELSEWHERE, load, reread, stepped};
+use super::measure::{
+    AdmittedDir, GUARDED_ELSEWHERE, load, reread, reserved, reserved_input, stepped,
+};
 use super::relay::{CAPTURED, SUFFIX, clipped};
 use super::tenure::identity;
 use crate::storage::warm_cycle;
@@ -59,8 +61,9 @@ measures no cache and binds no device. Run its own ignored case in place of the 
 with that text's variables as the case measure of this module takes them, under the class characterization
 and no other, so with no KESTRIKE_CELL_TARGETS, and with
   KESTRIKE_CELL_FIO          fio's program, an absolute path to a regular file with an execute bit, outside
-                             the names the cell keeps in the state directory; measure-judge fio takes the
-                             output of fio 3.32 alone
+                             the names the cell keeps in the state directory and outside the name of the
+                             measure case's capture samples there, which no shared input stands at
+                             either; measure-judge fio takes the output of fio 3.32 alone
 The shared input check runs whole, so a shape or a CPU set it refuses for the cache is refused here as well.
 KESTRIKE_CELL_LIMIT_S is refused below the seconds of the raw run's five timed jobs, three of
 durations.steady_s and two of durations.saturation_s; the job that fills the span ahead of them takes its own
@@ -147,15 +150,15 @@ pub(super) fn executable_sha256(path: &Path, timely: &mut dyn FnMut() -> bool) -
     }
 }
 
-/// fio's program: the absolute path `KESTRIKE_CELL_FIO` names and the SHA-256 of the file there. The variable is refused by its name where it is unset or no absolute path in UTF-8, where the path stands at or below a name the cell's run writes in the state directory `state` or that check cannot read, and where the entry is no regular file with an execute bit or cannot be read.
+/// fio's program: the absolute path `KESTRIKE_CELL_FIO` names and the SHA-256 of the file there. The variable is refused by its name where it is unset or no absolute path in UTF-8, where the path stands at or below a name the cell's run writes in the state directory `state` or that check cannot read, where it stands at or below the name the module's measure case publishes its capture samples under there, which that case's next run removes as an earlier run's output, and where the entry is no regular file with an execute bit or cannot be read.
 pub(super) fn fio_of(
     var: &dyn Fn(&str) -> Option<OsString>,
     state: &Path,
 ) -> Result<(PathBuf, String), String> {
     let refused = || Reader::name("FIO");
     let path = Reader(var).path("FIO")?;
-    let state = std::fs::canonicalize(state).map_err(|_| Reader::name("STATE"))?;
-    if collides(&state, &path).unwrap_or(true) {
+    let named = std::fs::canonicalize(state).map_err(|_| Reader::name("STATE"))?;
+    if collides(&named, &path).unwrap_or(true) || reserved(state, &path) {
         return Err(refused());
     }
     let sha256 = executable_sha256(&path, &mut || true).ok_or_else(refused)?;
@@ -588,6 +591,10 @@ fn characterized(var: &dyn Fn(&str) -> Option<OsString>) -> i32 {
     } = checked;
     if let Err(reason) = class_admitted(&inputs.class) {
         return usage(&reason);
+    }
+    // The measure case of this module removes its capture samples' names as an earlier run's output, so no input of this run stands there, as none of that case's does.
+    if let Some(name) = reserved_input(var, &inputs) {
+        return usage(name);
     }
     if let Err(reason) = limit_admitted(inputs.limit_s, (plan.steady_s, plan.saturation_s)) {
         return usage(&reason);
