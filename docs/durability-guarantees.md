@@ -367,18 +367,58 @@ The places differ on three more points.
   "NO-SKIP: an INSERT applies only before its suffix's first hole; the inserts behind it are named as dropped.";
   `crates/kestrike/src/storage/volume/warm.rs`, RETAINED-OR-REFUSED, speaks of both kinds of entry:
   "The omission applies alike to a checkpoint entry and to a" "certified suffix's insert."). The definition
-  names the payloads that the rows of the cut name, so the eligible membership holds no such entry. What a
-  recovery keeps of one stands in the row of an acknowledged mutation, by the suffix model's `Retained`. A
+  names the payloads that the rows of the cut name, so the eligible membership holds no such entry. The row
+  of an acknowledged mutation gives the suffix model's `Retained` for the replay result (`quint/README.md`,
+  the suffix model: "entries a replay computes."). On restart or takeover the code replays the named history,
+  and a successful warm load installs only the entries left after its admission checks and its omissions for
+  fenced coverage, expiry and live-only bindings (`crates/kestrike/src/storage/recovery/delta_replay.rs`,
+  `patch`: "the suffix's live entries in replay order"; `crates/kestrike/src/storage/volume/warm.rs`,
+  `convert`: "is omitted, and its units stay free"; RETAINED-OR-REFUSED:
+  "The omission applies alike to a checkpoint entry and to a" "certified suffix's insert."). A
   change of the definition is a decision (`docs/DECISIONS.md`, the decision that defines the eligible
-  membership: "A change of this definition is a decision of this file."). At a planned transfer no such entry
-  stands above the cut, by the suffix model's `TransferFollowsPublish` (`quint/README.md`): at the transfer
-  "every block on the medium from the cut on holds REMOVE records alone: the drain's checkpoint holds every entry the recovery loads, and the suffix past it only removes".
-  That property speaks of a transfer, which follows the drain's own Publish. A planned restart or roll of a
-  tenure whose log stayed closed makes no Publish of its own, and the next tenure there replays the certified
-  predecessor suffixes above the cut, each whole INSERT before a suffix's first hole among their records
-  (`crates/kestrike/src/failover/planned/machine.rs`, UNOPENED:
-  "UNOPENED: a restart or roll with no Publish of its own, by a tenure whose log stayed closed since its open"
-  and "tenure replays the checkpoint and the certified predecessor suffixes this tenure loaded (`HandoffCutIsExact`).").
+  membership: "A change of this definition is a decision of this file."). At a planned transfer the code stops
+  fills ahead of the drain's capture pass. Before the deadline the machine returns `Step::StopFills` on its
+  first record in `Received` if the shard, generation, owner and attempt counter match, two attempt bumps fit
+  and the record names the target as standby; it returns `Step::Capture` on a later clock input before the
+  deadline in `FillsStopped` if it has not yet asked for capture
+  (`crates/kestrike/src/failover/planned/machine.rs`, `Planned::draining`, `refusal` and `budgeted`;
+  `Step::Capture`:
+  "Start a capture pass with the planned-restart and fill-stopped flags set, and Publish its checkpoint.").
+  When a shard and volume view submitted after acceptance returns both records, with capture starts enabled,
+  the open not stopped and the target enrolled on the active volume, the duties perform the stop as a drain of
+  the fills; on a later turn they take the capture step, if issued, as a request to start
+  (`crates/kestrike/src/host/duties_roll.rs`, `roll_start`, `roll_turn`, `perform`:
+  "Step::StopFills => owner.drain(DrainStage::Fills, now)," "Step::Capture => roll.capture = Some(Asked::Start),").
+  The fills stage refuses a fresh PUT BEGIN at fill admission; when the drain leaves open admission after the
+  volume-loss check, it ends each live upload not already draining and leaves an already queued PUT RESULT in
+  place (`crates/kestrike/src/net/owner.rs`, `DrainStage`:
+  "`Fills` rejects PUT BEGIN with `Status::OwnerUnavailable` and terminates unpublished uploads.";
+  `Owner::drain`: "an upload that published keeps its" "queued PUT RESULT."). Besides the checks on the
+  tenure, attempt budget, standby, deadline, floor, suffix and coverage, withdrawal for a transfer requires the
+  record acknowledged by the last certify to name the checkpoint and cut of that pass's acknowledged Publish
+  (`crates/kestrike/src/failover/planned/machine.rs`, THE CUT RULE:
+  "W2: the record names the checkpoint of this drain's acknowledged Publish"; `Planned::certified`:
+  "let named = record.checkpoint == Some(checkpoint) && record.cut == cut;"). No cited place of the code says
+  in words that no INSERT stands above the cut at the transfer. Beside that order the suffix model states a
+  bound on its medium: at its transfer this drain has published its checkpoint after fills stopped, and every
+  record in every block whose LSN is at or above the cut is a REMOVE (`quint/suffix.qnt`,
+  `TransferFollowsPublish`:
+  “val TransferFollowsPublish = ev == "transfer" implies (drainPublished and 0.to(J - 1).forall(u =>”
+  “region.get(u).lsn < cut or region.get(u).recs.foldl(true, (rems, r) => rems and r.kind == "rem")))”).
+  This rules out an INSERT there at the modeled transfer; it is not a check of the Rust journal.
+  That property speaks of a transfer, which follows the drain's own Publish. A planned restart or roll takes
+  another path only where two conditions both hold, and neither follows from the other: the drain made no
+  Publish of its own, and the tenure's log stayed closed since its open
+  (`crates/kestrike/src/failover/planned/machine.rs`, `Planned::skips_suffix`:
+  "self.unopened && restarts && self.published.is_none() && !self.seal_issued"; UNOPENED:
+  "UNOPENED: a restart or roll with no Publish of its own, by a tenure whose log stayed closed since its open").
+  A roll makes no Publish of its own where it was raised because no checkpoint slot is free, and a restart
+  or roll makes none where its capture finds no free slot (`Planned::draining`:
+  "ExitKind::Roll { publish: false } => self.stop_mutations(),"; `Planned::judged`:
+  "ExitKind::Restart | ExitKind::Roll { .. } => Ok(None),"). On that path the next tenure replays the
+  certified predecessor suffixes above the cut, each whole INSERT before a suffix's first hole among their
+  records (UNOPENED:
+  "tenure replays the checkpoint and the certified predecessor suffixes this tenure loaded (`HandoffCutIsExact`).").
 - The replay drops an entry that a later entry supersedes. The model names the half by key
   (`quint/README.md`, the preservation model's definitions:
   "`NoResurrection` also refuses a recovered entry that a later fill of its" key superseded). In the code a
