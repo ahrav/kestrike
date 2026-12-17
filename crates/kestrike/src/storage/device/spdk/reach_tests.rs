@@ -3759,11 +3759,21 @@ fn an_overdue_slot_read_behind_a_native_poll_that_spends_its_budget_waits_and_th
         );
     });
     let held = warm_overdue("0000:6a:00.3", |storage, volume, probe, _| {
+        SCRIPT.with_borrow_mut(|script| script.spend.push_back(probe.cap));
+        let spent = ticked(volume);
+        let waited = (
+            volume.metadata_outcome(),
+            volume.readiness(),
+            storage.is_closed(),
+        );
         SCRIPT.with_borrow_mut(|script| script.finished.push_back(0));
         let proved = ticked(volume);
         let owed = SCRIPT.with_borrow(|script| script.queued.len());
-        let done = volume.report().metadata_done - probe.metadata_done;
+        let done = (volume.report().metadata_done)
+            .checked_sub(probe.metadata_done)
+            .expect("the applied count only rises");
         (
+            (spent.word, spent.flag, waited),
             proved,
             owed,
             done,
@@ -3774,7 +3784,16 @@ fn an_overdue_slot_read_behind_a_native_poll_that_spends_its_budget_waits_and_th
             ),
         )
     });
-    let (proved, owed, done, end) = held;
+    let (waited, proved, owed, done, end) = held;
+    assert_eq!(
+        waited,
+        (
+            false,
+            false,
+            (MetadataOutcome::Bootstrapping, Readiness::Loading, false)
+        ),
+        "premise: the control's read waits behind the same spent poll"
+    );
     assert!(
         proved.native.0 > 0 && proved.native.1 == 0,
         "premise: the native poll ran with a positive limit and returned nothing: {proved:?}"
@@ -3804,7 +3823,7 @@ fn an_overdue_slot_read_behind_a_native_poll_that_spends_its_budget_waits_and_th
     assert_eq!(
         end,
         (MetadataOutcome::Bootstrapping, Readiness::Withheld, true),
-        "premise: the arrangement stamps its slot read at T0, so a proved empty poll at the same clock reading ends the open held"
+        "premise: the arrangement stamps its slot read at T0 and the spent poll gives it no later stamp, so a proved empty poll at the same clock reading ends the open held"
     );
 }
 
