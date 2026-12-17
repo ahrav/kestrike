@@ -12,9 +12,10 @@
 //! - ROW-BEHIND-ACK: the stream of `fill` and the refills of `reuse` append a ledger row only behind the owner's
 //!   acknowledgment under the open record's session.
 //! - NO-RESULT: where the judged start stands behind no interrupted start and was given no instant, `check`
-//!   passes the standing check's lines through. A cycle is no result, whatever the standing verdict reads, where
-//!   the start that the standing check judged is unknown, where the cycle's last start is another one, and where
-//!   the standing report is not the judged start's own. Behind that attribution two standing failures stand
+//!   passes the standing check's lines through and reads no standing report. A cycle is no result, whatever the
+//!   standing verdict reads, where the start that the standing check judged is unknown, where the cycle's last
+//!   start is another one, and, wherever `check` judges, where the standing report is not the judged start's
+//!   own. Behind that attribution two standing failures stand
 //!   ahead of every rule and every refusal that withholds a result: where the standing verdict reads `check:1`
 //!   or `check:2`, or the admitted reuse record names a hit with other bytes, `check` prints `RESULT` with that
 //!   failure (`check:1` beside such a hit) whatever the judged start's instant, an owner's record, the reuse
@@ -906,8 +907,9 @@ pub(crate) fn reuse_command(var: Var<'_>) -> i32 {
 /// and a ledger that holds a row under a session above the last open's. It exits 0 once every recorded range is
 /// covered, behind its one pass with none to cover, and behind a hit with other bytes, which it names and its
 /// record holds for `check` to fail the cycle on. It exits 1 for what it could not judge: a last start whose
-/// open was refused, whose owner has ended or whose end record is refused, each decided ahead of the pattern
-/// record and the ledger; a cycle with no ledger; a range that stays uncovered behind the pass; an owner that
+/// open was refused, whose owner has ended or whose end record is refused, each decided ahead of an absent
+/// pattern record and the ledger, while a pattern record that stands and is refused exits 2 ahead of them; a
+/// cycle with no ledger; a range that stays uncovered behind the pass; an owner that
 /// refuses, answers a refill with no acknowledgment or answers under another session than the open record's;
 /// an ask that cannot be published or that no record answers inside its limit; a clock that cannot be read; an
 /// owner's record that is refused; an answer that [`stated`] refuses; or a channel, an append to the ledger or
@@ -1413,7 +1415,8 @@ pub(super) fn read_start(
 /// rules read the standing check's own reads against the ledger as that check held it, so the failure needs
 /// none of the refused records. `judged` then leaves the report its `result`, states the refusal in the
 /// report's member `refused`, tells it, and returns the standing `RESULT` and `CLOCK`. No other path writes that
-/// member, so a reader of the report takes it as optional. The start is attributed where it is the cycle's
+/// member, so a reader of the report takes it as optional; a report kept so holds the standing check's members
+/// and none of the counts that [`ruled`] writes. The start is attributed where it is the cycle's
 /// last start under its open's session, the standing check printed both lines, and the standing report is the
 /// start's own, as [`reported`] reads it; a refusal of one of these, and of the workload or the last open,
 /// stands whatever the standing verdict reads.
@@ -1428,10 +1431,10 @@ pub(super) fn read_start(
 ///
 /// `judged` returns an outer `Err` before publication in the following cases: that the cycle's last start is
 /// another than `read`, or answered under another session than its accepted open names (behind a refused open
-/// the standing check adopts an owner, whose session is not compared); that the standing report is not the
-/// judged start's own, as [`reported`] reads it; and, where the standing verdict is no failure of rule 1 or of
-/// rule 2, that the last start was given an instant and stands behind no interrupted start, or the refusal of
-/// a record, the ledger or the report's read.
+/// the standing check adopts an owner, whose session is not compared); that the standing report cannot be read
+/// or is not the judged start's own, as [`reported`] reads it; and, where the standing verdict is no failure of
+/// rule 1 or of rule 2, that the last start was given an instant and stands behind no interrupted start, or the
+/// refusal of a record or the ledger.
 fn judged(
     exercise: &Exercise,
     read: u64,
@@ -1727,8 +1730,9 @@ fn reported(exercise: &Exercise, ordinal: u64) -> Result<Value, String> {
 }
 
 /// `void` rewrites the standing check's report of start `start` for a cycle that [`judged`] refused with an
-/// outer error: its `result` reads null and its `no_result` names `why`. A report it cannot rewrite is told and
-/// stays.
+/// outer error: its `result` reads null and its `no_result` names `why`. A report that [`reported`] refuses is
+/// told and stays. A publication that fails is told once, and the null result can stand at the report's name
+/// then, since [`state::publish`] can fail behind its rename.
 fn void(exercise: &Exercise, start: u64, why: &str) {
     let voided = reported(exercise, start).and_then(|mut report| {
         let name = record_name("check", start);

@@ -5022,8 +5022,9 @@ fn a_stream_over_a_ledger_whose_every_key_ends_on_an_invalidation_returns_with_n
         || {
             let cycle = Cycle::new();
             let dir = cycle.dir();
-            // The first seed whose pattern fills each of its two keys once and then invalidates it.
-            let seeded = (0..).map(|seed| Exercise {
+            // The first of 1,024 seeds whose pattern fills each of its two keys once and then invalidates it:
+            // one seed in nine does.
+            let seeded = (0..1024).map(|seed| Exercise {
                 seed,
                 keys: 2,
                 ..cycle.exercise.clone()
