@@ -1,13 +1,23 @@
 //! `Scratch` is the one checked scratch directory of the tools crate's test code: a directory the
-//! test process made itself, with mode 0700, under a parent whose lineage it has checked, which it
-//! removes by name on drop. Under that check only this user and root rename the entry or one above
-//! it.
+//! test process made itself, with mode 0700, which it tries to remove by name on drop. The drop
+//! ignores a failed removal, so a case that must show its tree removed looks for the name behind
+//! the drop.
+//!
+//! The entries `new` and `within` check the lineage of the parent they make the directory in:
+//! every directory from the root down to the parent belongs to this user or root, and group and
+//! others rename no entry in it but their own. Under that check only this user and root rename the
+//! scratch's entry or one above it. The check reads the owner and the mode bits of each directory
+//! as this process sees them, and nothing else of it. In a user namespace that leaves the initial
+//! root unmapped, the directories of root and of every other unmapped account read as one id,
+//! which [`root_id`] takes for root's, so there the check does not tell such an account from root.
 //!
 //! Two builds compile this text. The library's unit tests include it from `src/paths_tests.rs`,
 //! which re-exports its names, and the `tools` test executable declares it in `tests/paths/mod.rs`,
 //! so both builds name the type `crate::paths::tests::Scratch`. The text names no path of either
-//! crate: each includer supplies `SHARED` and `shared_directories_for` of the library's `ownership`
-//! module by `super::`, and the text reads the real user id itself.
+//! crate: each includer supplies `SHARED` of the library's `ownership` module by `super::`, and the
+//! text reads the real user id itself. The `tools` executable has the two checking entries alone.
+//! The library's unit tests add `Scratch::made` and `Scratch::under` in `src/paths_tests.rs`, which
+//! check no lineage and trust the parent their caller passes.
 
 use std::fs::{self, DirBuilder};
 use std::io;
@@ -16,11 +26,16 @@ use std::os::unix::fs::{DirBuilderExt, MetadataExt};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
 
-use super::{SHARED, shared_directories_for};
+use super::SHARED;
 
-/// `Scratch` is a directory the test process created itself, with mode 0700, and removes on drop. A name
-/// that already exists is left as it is and the next name is tried.
-pub(crate) struct Scratch(pub(crate) PathBuf);
+/// `Scratch` is a directory the test process created itself, with mode 0700, and tries to remove on
+/// drop: the drop ignores a failed removal. A name that already exists is left as it is and the
+/// next name is tried.
+///
+/// Every value holds a directory that this process made by [`private_dir`]: the second field is
+/// private, so this text alone builds a value. The type does not stop a holder of a value from
+/// assigning to `.0`, the path by which the drop removes.
+pub(crate) struct Scratch(pub(crate) PathBuf, ());
 
 fn real_uid() -> u32 {
     rustix::process::getuid().as_raw()
@@ -35,40 +50,59 @@ pub(super) fn root_id() -> u32 {
     fs::metadata("/proc/sys/kernel/overflowuid").map_or(0, |status| status.uid())
 }
 
-/// `exposed` returns the first member of `parent`'s lineage that [`shared_directories_for`] returns
-/// for `uid` and that an account other than `uid`, `root` and 0 owns, or that group or others can
-/// write with no sticky bit. Both functions trust UID 0. In a sticky directory of a trusted owner,
-/// group and others rename their own entries alone.
+/// `exposed` returns the first member of `parent`'s lineage, from `parent` up to the root, that an
+/// account other than `uid`, `root` and 0 owns, or that group or others can write with no sticky
+/// bit. In a sticky directory of a trusted owner, group and others rename their own entries alone.
+///
+/// `exposed` takes a resolved path and reads each member's own status, following no link and
+/// passing over no member. A member that is absent or no directory stands in a resolved path only
+/// where the lineage changed behind the resolution, and the account that changed it can put a
+/// directory of its own there next.
+///
+/// # Panics
+///
+/// `exposed` panics, naming the member, where a member's status does not read and where a member
+/// is no directory.
 pub(super) fn exposed(parent: &Path, uid: u32, root: u32) -> Option<PathBuf> {
-    let shared =
-        shared_directories_for(parent, uid).expect("the lineage of the scratch parent reads");
-    shared.into_iter().find(|member| {
-        let status = fs::metadata(member).expect("a member of the lineage reads");
+    let member = parent.ancestors().find(|member| {
+        let status = fs::symlink_metadata(member)
+            .unwrap_or_else(|error| panic!("{}: {error}", member.display()));
+        assert!(
+            status.is_dir(),
+            "{} is no directory: the lineage changed behind its resolution",
+            member.display()
+        );
         let open = status.mode() & SHARED != 0 && status.mode() & 0o1000 == 0;
         ![uid, root, 0].contains(&status.uid()) || open
-    })
+    });
+    member.map(Path::to_path_buf)
 }
 
 impl Scratch {
-    /// `new` makes the directory in the canonical temporary directory.
+    /// `new` makes the directory in the canonical temporary directory. `label` is one fragment of
+    /// the directory's name.
     ///
     /// # Panics
     ///
-    /// `new` panics as [`Scratch::within`] does, and names the parent as the temporary directory
-    /// and `TMPDIR` as the setting to change.
+    /// `new` panics as [`Scratch::within`] does. Its refusals of an exposed lineage and of a path
+    /// that holds `:` name the parent as the temporary directory and advise a change of `TMPDIR`;
+    /// its other panics carry no advice.
     pub(crate) fn new(label: &str) -> Self {
         let parent = std::env::temp_dir();
         Self::checked(&parent, label, "the temporary directory", "set TMPDIR to")
     }
 
-    /// `within` makes the directory in `parent`, with its links resolved.
+    /// `within` makes the directory in `parent`, with its links resolved. `label` is one fragment
+    /// of the directory's name.
     ///
     /// # Panics
     ///
     /// `within` panics where [`exposed`] returns a member of the resolved parent's lineage: an
     /// account that renames the scratch directory's entry, or one above it, chooses what a case then
     /// writes and reads by name. `within` panics if the resolved path contains `:`, which splits a
-    /// `PATH` entry, and if `parent` does not resolve.
+    /// `PATH` entry, if `parent` does not resolve, and where [`exposed`] panics. Behind those checks
+    /// it panics as [`Scratch::unchecked`] does, which makes the directory, and with the text of
+    /// an error that entry returns.
     pub(crate) fn within(parent: &Path, label: &str) -> Self {
         Self::checked(parent, label, "the scratch parent", "use")
     }
@@ -95,13 +129,32 @@ impl Scratch {
                 parent.display()
             );
         }
-        Self::under(&parent, label)
+        Self::unchecked(&parent, label).unwrap_or_else(|error| panic!("{error}"))
     }
 
-    /// `under` makes the directory in `parent` by [`private_dir`] and trusts `parent`: the caller
-    /// passes a directory in which only this user and root rename entries.
-    pub(crate) fn under(parent: &Path, label: &str) -> Self {
+    /// `unchecked` makes the directory in `parent` by [`private_dir`] and checks nothing of
+    /// `parent`. It passes over a taken name for the next. The checking entries call it behind
+    /// their checks, and the library's unit tests give it to their callers as `Scratch::made` and
+    /// `Scratch::under`.
+    ///
+    /// # Errors
+    ///
+    /// `unchecked` returns the error of a `mkdir` or a mode step that fails for another reason
+    /// than a taken name. The error keeps the kind and reads as the path, a colon and the system's
+    /// text.
+    ///
+    /// # Panics
+    ///
+    /// `unchecked` panics, before any `mkdir`, if `label` holds `/`: the directory would then lie
+    /// below another one than `parent`.
+    pub(super) fn unchecked(parent: &Path, label: &str) -> io::Result<Self> {
         static NEXT: AtomicUsize = AtomicUsize::new(0);
+        assert!(
+            !label.contains('/'),
+            "the scratch label {label:?} holds '/', so its directory would not lie in {} itself; \
+             pass one fragment of a file's name",
+            parent.display()
+        );
         loop {
             let at = NEXT.fetch_add(1, Ordering::Relaxed);
             let path = parent.join(format!(
@@ -109,9 +162,12 @@ impl Scratch {
                 std::process::id()
             ));
             match private_dir(&path) {
-                Ok(()) => return Self(path),
+                Ok(()) => return Ok(Self(path, ())),
                 Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {}
-                Err(error) => panic!("{}: {error}", path.display()),
+                Err(error) => {
+                    let said = format!("{}: {error}", path.display());
+                    return Err(io::Error::new(error.kind(), said));
+                }
             }
         }
     }
