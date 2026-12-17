@@ -222,9 +222,12 @@
 //! not yet reaped and no other process:
 //! a test binary that outlives a stopped Cargo is left to the caller, as it is when the caller stops a
 //! plain `cargo test`. The runner's entry makes no file: a start of it that finds no file at its
-//! file's name, as behind the removal of the directory, starts no program. An entry that opened its
-//! file ahead of the removal, or that finds a regular file of the tool's user with one name at that
-//! path, starts its program.
+//! file's name, as behind the removal of the directory, starts no program, and neither does one that
+//! finds at the directory's name a link, a directory of another user, or a directory that its group
+//! or other users can write.
+//! An entry that opened its file ahead of the removal starts its program. So does one that finds a
+//! directory of the tool's user at the directory's name, which neither its group nor other users
+//! can write, and in it a regular file of the tool's user with one name under its file's name.
 //!
 //! A caller that has stopped reading does not hold a stop back where the stream is a pipe that the tool
 //! alone writes. The tool writes to its two streams in

@@ -547,7 +547,9 @@ environment, arguments and working
 directory as Cargo gave them. A start of the tool with that first word is
 Cargo's start of the entry: it runs no build, no stream and no judge and
 prints no closing line, so it is no run of the suite. The entry follows no
-link at the file's name and takes the file only as a regular file of its own
+link at the file's name or at the name of the file's directory, takes that
+directory only as one of its own user that neither its group nor other users
+can write, and takes the file only as a regular file of its own
 user that has one name. The runner word names the tools binary by its path,
 so the binary stands there until the last test program of a run has started;
 a start that finds none fails, and its call ends above 0. The judged text of

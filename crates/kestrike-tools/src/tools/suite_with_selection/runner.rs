@@ -12,14 +12,21 @@
 //!
 //! The entry makes no file. The tool makes FILE before it starts the stream, so a FILE that is absent
 //! belongs to a tool that has ended and removed its directory, and the program does not start. The
-//! entry follows no link at FILE's name and takes FILE only where it is a regular file of the entry's
+//! entry takes FILE only under a directory of its own user. It opens FILE's directory, follows no
+//! link at the directory's name, and takes the directory only where it is the entry's effective
+//! user's and neither its group nor other users can write it. Under that directory's descriptor it
+//! follows no link at FILE's name and takes FILE only where it is a regular file of the entry's
 //! effective user that has one name: a link, a FIFO, a device, a file of another user and a file that
-//! a second name reaches are each refused. The entry looks at the name first and opens only what is a
-//! regular file there, and that open waits for no reader should a FIFO have taken the name between
-//! the two. These checks
-//! hold against an entry that another user or a link put at FILE's name. They do not hold against a
-//! process of the entry's own user that puts another regular file of that user there, and they do not
-//! tie FILE to the run that named it.
+//! a second name reaches are each refused. The entry looks at what stands at the name without opening
+//! it for data, and opens for appending the file that the look holds and no other, so it opens no
+//! FIFO and waits for no reader. These checks
+//! hold against an entry that another user or a link put at FILE's name, and against a link or a
+//! directory of another user at the name of FILE's directory, as another user can put one there
+//! under a sticky parent once the tool has removed its own. They do not hold against a
+//! process of the entry's own user that puts another directory or regular file of that user there.
+//! They follow the links of the path above FILE's directory, which the tool trusts. And they do not
+//! tie FILE to the run that named it: where a directory of the entry's user that passes them stands
+//! at the directory's name, with such a file under FILE's last name, the entry appends to that file.
 //!
 //! The program is started by one `execve` of its path, or of each candidate path of a bare name, through
 //! the crate's `process::exec_last`: a file that the kernel refuses to run is a failed start, and no shell
@@ -30,39 +37,60 @@
 //! its status; a program that starts gets neither setting.
 
 use std::cell::Cell;
-use std::ffi::OsString;
-use std::fs::{self, File, OpenOptions};
+use std::ffi::{CString, OsStr, OsString};
+use std::fs::{File, OpenOptions};
 use std::io::{self, Write};
 use std::os::fd::{AsFd, AsRawFd};
-use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
+use std::os::unix::ffi::OsStrExt;
+use std::os::unix::fs::MetadataExt;
 use std::os::unix::process::CommandExt;
 use std::path::Path;
 use std::process::Command;
 
 use super::NAME;
+use crate::ownership::SHARED;
 use crate::process::{Environment, exec_last};
 use crate::stream::catch_file_size_signal;
+use crate::verify_receipts::open_at;
 
 /// The tool's first word that marks the runner's entry. `cargo test` takes no such word, so no word
 /// that a caller gives the tool for Cargo reads as it.
 pub(super) const ENTRY: &str = "--test-program-runner";
 
-/// Opens `file` for appending, as the module states: the name holds a regular file, no link at it is
-/// followed, the open waits for no reader, and the file is a regular file of the entry's effective
-/// user with one name. The file it returns is a second open of the file the checks read, made through
-/// the first one's entry in the calling thread's descriptor table and held to its device and inode,
-/// without the flag under which the first open did not wait.
+/// Opens `file` for appending, as the module states. It opens the directory of `file` with
+/// `O_DIRECTORY` and `O_NOFOLLOW`, so a link at the directory's name is refused as no directory, and
+/// takes that directory only where it is the entry's effective user's and neither its group nor
+/// other users can write it. Under the directory's descriptor it looks at what stands at the file's
+/// own name, with `O_PATH` and `O_NOFOLLOW`: the look follows no link, opens nothing for data and
+/// waits for no reader, and it holds a regular file of the entry's effective user with one name. The
+/// file `appended` returns is an open of the file that the look holds, made through the look's entry
+/// in the calling thread's descriptor table and held to the look's device and inode.
 fn appended(file: &Path) -> io::Result<File> {
-    if !fs::symlink_metadata(file)?.is_file() {
-        return Err(io::Error::other("it is no regular file"));
-    }
-    let checked = OpenOptions::new()
-        .append(true)
-        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
-        .open(file)?;
-    let found = checked.metadata()?;
+    let named = |name: &OsStr| {
+        CString::new(name.as_bytes()).map_err(|_| io::Error::other("its path holds a NUL byte"))
+    };
+    let (Some(home), Some(leaf)) = (file.parent(), file.file_name()) else {
+        return Err(io::Error::other("it names no entry of a directory"));
+    };
+    // A path of one name is an entry of the working directory.
+    let home = match home.as_os_str() {
+        here if here.is_empty() => OsStr::new("."),
+        home => home,
+    };
     // SAFETY: `geteuid` takes no argument, touches no memory of the caller and always succeeds.
     let user = unsafe { libc::geteuid() };
+    let directory = open_at(None, &named(home)?, libc::O_PATH | libc::O_DIRECTORY)?;
+    let held = directory.metadata()?;
+    if held.uid() != user {
+        return Err(io::Error::other("its directory is another user's"));
+    }
+    if held.mode() & SHARED != 0 {
+        return Err(io::Error::other(
+            "its directory can be written by its group or by other users",
+        ));
+    }
+    let checked = open_at(Some(&directory), &named(leaf)?, libc::O_PATH)?;
+    let found = checked.metadata()?;
     if !found.is_file() {
         return Err(io::Error::other("it is no regular file"));
     }

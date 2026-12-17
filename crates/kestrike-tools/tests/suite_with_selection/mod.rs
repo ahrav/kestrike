@@ -3924,6 +3924,86 @@ fn the_runner_s_entry_ends_with_its_status_where_its_line_cannot_be_written() {
     assert_eq!(fs::read(&file).expect("the stream's file is read"), b"");
 }
 
+/// The runner's entry takes its file only under a directory of its own user that no link names and
+/// that neither its group nor other users can write. Once a tool has removed its directory under a
+/// sticky parent that other users can write, another user can make a link at that directory's name
+/// to a directory of the tool's user, as the work directory of a second run is, which holds a
+/// regular file with one name under the name of a stream's standard-error file. This case makes
+/// that link in a directory of its own: `first` names the directory `second`, which holds
+/// `tools.err` with a line. An entry that is given the file under the link's name ends 1 behind its
+/// one line, with nothing on standard output: it starts no program, and the file of `second` holds
+/// its line and no other byte. An entry whose file stands in a directory that its group can write
+/// ends the same way. The entry that is given the file under `second`'s own name starts the
+/// program, which ends 7, and the program's line stands in the file behind the first: the two
+/// refusals rest on the directory and on nothing else of the start.
+#[test]
+fn the_runner_s_entry_takes_no_file_under_a_link_or_under_a_directory_others_can_write() {
+    let case = Case::new();
+    let [second, shared] = ["second", "shared"].map(|name| case.dir.join(name));
+    let held = "a line of the second run\n";
+    for (home, mode) in [(&second, 0o700), (&shared, 0o770)] {
+        fs::create_dir(home).expect("the directory is made");
+        fs::write(home.join("tools.err"), held).expect("the directory's file is written");
+        fs::set_permissions(home, fs::Permissions::from_mode(mode)).expect("the mode is set");
+    }
+    let first = case.dir.join("first");
+    std::os::unix::fs::symlink(&second, &first).expect("the link is made");
+    let made = case.dir.join("made");
+    crate::stand_in::executable(&made, MADE_PROGRAM);
+    let record = case.dir.join("record");
+    // The entry's status, what it printed on each stream and whether the program started, for the
+    // file `tools.err` under `home`.
+    let entry = |home: &Path| {
+        let mut command = Command::new(BINARY);
+        command
+            .arg(tree())
+            .args(["suite-with-selection", "--test-program-runner"])
+            .arg(home.join("tools.err"))
+            .args([&made, &record]);
+        let (status, printed, errors) = ran(command, "the entry did not end");
+        let started = record.with_extension("parent").exists();
+        for part in ["environ", "arguments", "directory", "parent"] {
+            let _ = fs::remove_file(record.with_extension(part));
+        }
+        (status.code(), printed, errors, started)
+    };
+    let stands = |home: &Path| {
+        fs::read_to_string(home.join("tools.err")).expect("the directory's file is read")
+    };
+    let unopened = |home: &Path, why: &str| {
+        format!(
+            "suite-with-selection: cannot open {} for the standard error of {}: {why}\n",
+            home.join("tools.err").display(),
+            made.display()
+        )
+    };
+    assert_eq!(
+        entry(&first),
+        (
+            Some(1),
+            String::new(),
+            unopened(&first, "Not a directory (os error 20)"),
+            false
+        )
+    );
+    assert_eq!(stands(&second), held, "the entry wrote through the link");
+    let why = "its directory can be written by its group or by other users";
+    assert_eq!(
+        entry(&shared),
+        (Some(1), String::new(), unopened(&shared, why), false)
+    );
+    assert_eq!(stands(&shared), held);
+    let output = "made: a line on standard output\n";
+    assert_eq!(
+        entry(&second),
+        (Some(7), output.to_owned(), String::new(), true)
+    );
+    assert_eq!(
+        stands(&second),
+        format!("{held}made: a line on standard error\n")
+    );
+}
+
 /// The tool makes each work file once, under a name that holds no entry, and an entry at such a name is
 /// a fault: the tool neither follows nor cuts it. Here the build step's first call leaves, beside its
 /// file, a link of a later work file's name to a file of the case's: the standard-error file of the
