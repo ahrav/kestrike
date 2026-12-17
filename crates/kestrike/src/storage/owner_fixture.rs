@@ -882,12 +882,8 @@ pub(crate) fn key_chain<'s>(
     // SAFETY: the storage's live index holds this image and the mapping it was laid out for, owned and initialized
     // while the storage is live, which `index` checked, and every shared field of a bucket and of a summary is an
     // atomic.
-    let (buckets, summaries) = unsafe {
-        (
-            shard.buckets(&index.mapping),
-            shard.summaries(&index.mapping),
-        )
-    };
+    let tables = unsafe { shard.tables(&index.mapping) };
+    let (buckets, summaries) = (tables.buckets, tables.summaries);
     (
         &buckets[route.bucket()],
         &summaries[route.bucket()],

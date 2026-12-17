@@ -540,8 +540,8 @@ const REFILLED: &str = "behind the refill";
 /// placement windows of [`WINDOW`] slots, and a keyed reservation takes the lowest free slot of the window its
 /// key's fingerprint names. The keyed hash therefore decides whether fill A's slot is the one behind the
 /// neighbour's and whether a refill under another key takes fill A's slot again. Each pair fixes one layout. The
-/// scenario's premises on it are three: where fill A's slot lies against the neighbour's, whether fill B takes
-/// fill A's slot again, and that the neighbour's slot lies below fill B's.
+/// scenario's premises on it are two: where fill A's slot lies against the neighbour's, and whether fill B takes
+/// fill A's slot again.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Layout {
     /// The neighbour's key, fill A's key and the other key name one window: fill A's slot is the one behind the
@@ -778,11 +778,12 @@ impl Ended {
             .chain(self.terminals().map(|terminal| &terminal.recovery))
     }
 
-    /// Whether each terminal, in the terminals' order, recorded a write attempt. The judges walk one window for
-    /// each terminal, so a test's premise on this list also states the windows its judgments read.
+    /// Whether the terminal of each window the judges walk recorded a write attempt, in the windows' order. The
+    /// list is read from [`windows`](Self::windows), the judges' own walk, so a test's premise on it states the
+    /// windows its judgments read: a window that walk leaves out is missing from the list.
     fn written(&self) -> Vec<bool> {
-        (self.terminals())
-            .map(|terminal| terminal.attempt.is_some())
+        (self.windows())
+            .map(|(_, _, terminal)| terminal.attempt.is_some())
             .collect()
     }
 
@@ -1019,6 +1020,9 @@ fn held_write(layout: Layout, late: Late, refill: Key, sibling: Sibling, mode: M
     // The commands at the device when the owner aborts: the held one, and beside it the two payload commands where
     // their terminals are to follow the fill's end.
     let at_abort = if behind { 3 } else { 1 };
+    // The volume's report and the count of the device's recorded attempts with the fault and the holds scripted,
+    // ahead of the first step behind them.
+    let (scripted_at, recorded_at_script) = (dev.volume.report(), dev.control.attempts().len());
     let mut out = Vec::with_capacity(16);
     for _ in 0..64 {
         if a.progress(&dev.volume).outstanding_commands == at_abort {
@@ -1037,6 +1041,21 @@ fn held_write(layout: Layout, late: Late, refill: Key, sibling: Sibling, mode: M
         (at_abort, !behind, at_abort as usize),
         "premise: ahead of the abort the held command is outstanding, alone behind its sibling's failed terminal \
          or beside its two held siblings"
+    );
+    // The payload commands' terminals ahead of the abort: the faulted sibling's failed one and the unfaulted
+    // sibling's written one, whose one attempt the device recorded, or none where both commands are held.
+    let early = u64::from(!behind);
+    let applied = dev.volume.report();
+    assert_eq!(
+        (
+            applied.writes_done - scripted_at.writes_done,
+            applied.writes_failed - scripted_at.writes_failed,
+            (dev.control.attempts().len() - recorded_at_script) as u64
+        ),
+        (early, early, early),
+        "premise: ahead of the abort the volume applied one failed terminal and one written terminal of fill A's \
+         payload commands and the device recorded one attempt, or with both commands held no terminal and no \
+         attempt"
     );
     let held_count = pool.refs(slot);
     counts_published(&[near_slot], "ahead of the abort");
@@ -1061,8 +1080,8 @@ fn held_write(layout: Layout, late: Late, refill: Key, sibling: Sibling, mode: M
             let attempt = deliver(dev, command, written);
             assert!(
                 attempt.as_ref().is_none_or(|attempt| {
-                    let start = attempt.start as usize;
-                    extent.start < start && start + attempt.bytes.len() <= extent.end
+                    let landed = landed_range(attempt);
+                    extent.start < landed.start && landed.end <= extent.end
                 }),
                 "premise: the unfaulted sibling's recorded attempt lies inside fill A's extent past its first \
                  byte"
@@ -1165,8 +1184,8 @@ fn held_write(layout: Layout, late: Late, refill: Key, sibling: Sibling, mode: M
     let attempt = deliver(&mut dev, header, scripted.is_some());
     assert!(
         attempt.as_ref().is_none_or(|attempt| {
-            let start = attempt.start as usize;
-            Some(start) == scripted && start + attempt.bytes.len() <= extent.end
+            let landed = landed_range(attempt);
+            Some(landed.start) == scripted && landed.end <= extent.end
         }),
         "premise: the recorded attempt is the held command's, inside fill A's extent from its first byte, or \
          under the off-range control from the first byte behind the command's range"
@@ -1315,15 +1334,16 @@ fn held_write(layout: Layout, late: Late, refill: Key, sibling: Sibling, mode: M
     );
     // Fill B's member as a capture copies it. Both publications take the unbounded deadline, and the fixture's
     // clock gives one reading on every read, so the portable expiry is the neighbour's pair, which the premise
-    // holds to be a present one. The one extent word is the locator fill A's reservation held.
+    // holds to be a present one: a nonzero deadline with a nonzero lifetime. The one extent word is the locator
+    // fill A's reservation held.
     let [near_member] = &behind_service.entries[..] else {
         panic!("premise: behind the service the neighbour is the one member");
     };
     let expiry = (near_member.entry.deadline_ns, near_member.entry.lifetime_ms);
     assert!(
-        expiry != (0, 0) && near_slot < owner.slot_index(),
-        "premise: the neighbour's entry carries a present portable expiry pair, so an equal pair of fill B's is \
-         no cleared one, and the neighbour's slot lies below fill B's, so the membership lists its member first"
+        expiry.0 != 0 && expiry.1 != 0,
+        "premise: the neighbour's entry carries a present portable expiry pair, a nonzero deadline with a nonzero \
+         lifetime, so an equal pair of fill B's is neither a cleared pair nor a half-cleared one"
     );
     let refilled = Member {
         identity: (SlotState::Resident, owner.incarnation()),
@@ -1341,17 +1361,16 @@ fn held_write(layout: Layout, late: Late, refill: Key, sibling: Sibling, mode: M
     let [members, rows, inserted] = behind_service.counts;
     let mut steps = behind_service.steps.clone();
     steps[owner.slot_index()] = inserted + 1;
+    // A snapshot lists the members in slot order, whichever of the two slots is the lower.
+    let mut expected = vec![near_member, &refilled];
+    expected.sort_by_key(|member| member.entry.slot());
     assert_eq!(
         (
             behind_fill.entries.iter().collect::<Vec<_>>(),
             &behind_fill.steps,
             behind_fill.counts
         ),
-        (
-            vec![near_member, &refilled],
-            &steps,
-            [members + 1, rows + 1, inserted + 1]
-        ),
+        (expected, &steps, [members + 1, rows + 1, inserted + 1]),
         "behind the refill the membership holds, in slot order, the neighbour's member as it stood and fill B's \
          member with its exact entry; fill B's step word is the next insert step and every other step word is \
          as it stood; and the counts are one member, one extent row and one insert step more"
@@ -1428,9 +1447,18 @@ fn held_write(layout: Layout, late: Late, refill: Key, sibling: Sibling, mode: M
     }
 }
 
+/// The byte range on the media that the device recorded `attempt` on: where it landed the command's bytes.
+fn landed_range(attempt: &Attempt) -> Range<usize> {
+    let start = attempt.start as usize;
+    start..start + attempt.bytes.len()
+}
+
 /// Releases `command` and steps the device once, which delivers that command's terminal alone: every other command
-/// at the device stays held. `written` says which status the run scripts for the terminal. Returns the attempt the
-/// device recorded for a written command.
+/// at the device stays held. One step is one controller round of a disk tick and a volume poll, and the terminal
+/// reaches the volume in that step because the round runs the tick ahead of the poll: the fixture lists them in
+/// that order and the thread's default schedule keeps it. Under a schedule that runs the poll first the terminal
+/// reaches the volume a step later, and the premise on the step's counts fails. `written` says which status the
+/// run scripts for the terminal. Returns the attempt the device recorded for a written command.
 fn deliver(dev: &mut Device<'_, '_>, command: CommandToken, written: bool) -> Option<Attempt> {
     let report = dev.volume.report();
     let (recorded, outstanding) = (dev.control.attempts().len(), dev.control.outstanding());
@@ -1499,7 +1527,9 @@ fn held_until_its_terminal(run: &Run, sibling: Sibling) -> &Ended {
         (hold.count, hold.sets),
         KEPT,
         "the slot counts one right while the held command is outstanding: ahead of the abort, and after the abort, \
-         the service and the reservations, behind its siblings' terminals; and the write set outlives its fill"
+         the service and the reservations, behind its siblings' terminals; and the write set outlives its fill: \
+         between the abort and the reservations the scenario read {:?}",
+        hold.order
     );
     let order = match sibling {
         Sibling::BeforeEnd => vec![HELD],
@@ -1540,25 +1570,28 @@ fn held_until_its_terminal(run: &Run, sibling: Sibling) -> &Ended {
 /// Judges that no terminal behind the fill's end changed what a recovery reads: the metadata region's bytes, the
 /// neighbour's bytes, the index's sequence word, count of visible keys and bindings, and the membership with its
 /// entries are equal across each window, from the snapshot ahead of a terminal to the snapshot behind it, which
-/// for the late terminal is the one behind the service after it. Each failure names its window by the phases of
-/// those two snapshots. A snapshot copies each slot of a nonzero step word, and a capture copies the members whose
-/// step lies in 1 to the insert step it is cut at; the premise holds each reading's step words to the insert step
-/// that reading read, so the two sets are one.
+/// for the late terminal is the one behind the service after it. Each failure of those comparisons names its
+/// window by the phases of those two snapshots, and each premise names the snapshot it read by that snapshot's
+/// phase. A snapshot copies each slot of a nonzero step word, and a capture copies the members whose step lies in
+/// 1 to the insert step it is cut at; the premise holds each reading's step words to the insert step that reading
+/// read, so the two sets are one.
 fn recovery_reads_the_same(ended: &Ended) {
     let first = &ended.before;
     for snapshot in ended.snapshots() {
         let [_, _, inserted] = snapshot.counts;
         assert!(
             (snapshot.steps.iter()).all(|step| *step <= inserted),
-            "premise: each member's step word lies in 1 to the insert step its snapshot read, so the snapshot \
-             copied the members a capture cut at that step copies"
+            "premise: in the snapshot {}, each member's step word lies in 1 to the insert step the snapshot read, \
+             so the snapshot copied the members a capture cut at that step copies",
+            snapshot.phase
         );
     }
     let ((_, visible), [members, _, _]) = (first.index, first.counts);
     assert_eq!(
         (visible, members),
         (1, 1),
-        "premise: the neighbour is the one visible key and the one member"
+        "premise: in the snapshot {}, the neighbour is the one visible key and the one member",
+        first.phase
     );
     assert_eq!(
         (
@@ -1571,8 +1604,9 @@ fn recovery_reads_the_same(ended: &Ended) {
             [Some(ended.near_id), None, None],
             vec![(ended.near_id.slot_index(), NEAR_VERSION.0)]
         ),
-        "premise: the one binding and the one member entry name the neighbour, and the entry carries the \
-         neighbour's cache version"
+        "premise: in the snapshot {}, the one binding and the one member entry name the neighbour, and the entry \
+         carries the neighbour's cache version",
+        first.phase
     );
     for (window, before, terminal) in ended.windows() {
         let after = &terminal.recovery;
@@ -1611,9 +1645,8 @@ fn terminals_move_their_own_bytes_alone(ended: &Ended) {
     for (window, before, terminal) in ended.windows() {
         let mut expected = before.media.clone();
         if let Some(attempt) = &terminal.attempt {
-            let at = attempt.start as usize;
             assert_eq!(
-                at..at + attempt.bytes.len(),
+                landed_range(attempt),
                 terminal.submitted,
                 "{window}, a written terminal's recorded attempt lies off its command's range"
             );
@@ -1978,8 +2011,9 @@ fn negative_control_a_member_s_tail_changed_behind_the_terminal_fails_the_recove
 /// equal-length range next behind the command's own, inside fill A's extent, leaves the command's own range
 /// holding what it held and reports the write complete. The hold, its release and the recovery judgment pass on
 /// that run, and the media behind the terminal equals its earlier reading with the recorded attempt applied where
-/// the device recorded it. The control asserts those as its premises, which hold the run to differ from a passing
-/// one in the attempt's place alone. The media judgment fails on the attempt's range, in the run's one window.
+/// the device recorded it. The control asserts those as its premises. They take the attempt's bytes from the
+/// device's record and do not compare them with the bytes the command submitted. The media judgment fails on the
+/// attempt's range, in the run's one window.
 #[test]
 #[should_panic(expected = "a written terminal's recorded attempt lies off its command's range")]
 fn negative_control_a_landing_scripted_off_its_command_s_range_fails_the_media_judgment() {
@@ -2000,7 +2034,7 @@ fn negative_control_a_landing_scripted_off_its_command_s_range_fails_the_media_j
     );
     let (before, late) = (&ended.before, &ended.late);
     let attempt = (late.attempt.as_ref()).expect("the attempt the premise read");
-    let landed = attempt.start as usize..attempt.start as usize + attempt.bytes.len();
+    let landed = landed_range(attempt);
     assert_eq!(
         (landed.start, landed.len()),
         (late.submitted.end, late.submitted.len()),
