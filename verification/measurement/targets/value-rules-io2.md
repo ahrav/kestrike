@@ -68,7 +68,7 @@ What the capture arm does not measure:
 - the store lane and the Publish: nothing is published, and the measured owner holds no lane;
 - the journal: the measured owner holds no open journal, so no fill of a run appends a journal record.
 
-The first change that touches one of these parts on a hit or fill path must supply the fuller composition and append its row before the change lands. Compare the pilot capture rows with their plain twins once the twins' noise floors are available. If the pilot capture rows lie within the noise floors of their plain twins, bring the fuller composition forward and append its row. Neither trigger adds a fill to the current capture arm.
+The first change that touches one of these parts on a hit or fill path must supply the fuller composition and append its row before the change lands. Compare the capture rows with their plain twins over the baseline runs under the first seal, once the twins' noise floors stand: those runs and the noise runs play one workload at one offered rate, which a pilot does not. Where the difference of a pair over its paired runs, as the section "The value of a row" states it, lies within the plain twin's F, bring the fuller composition forward and append its row. A pilot's rows give no such comparison. Neither trigger adds a fill to the current capture arm.
 
 ## What the fill rows of this kind's first seal measure
 
