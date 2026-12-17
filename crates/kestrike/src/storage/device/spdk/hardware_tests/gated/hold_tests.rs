@@ -76,6 +76,7 @@ fn header() -> Header {
         run: super::super::cell::sim::RUN.to_owned(),
         cycle: super::super::cell::sim::CYCLE,
         ordinal: 1,
+        started: sha256_of(b"the record of the start 1"),
         instant: Instant::SegmentWrite,
     }
 }

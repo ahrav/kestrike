@@ -1291,7 +1291,8 @@ impl Replay {
 ///
 /// The reason, where no record stands, where it does not read inside [`RECORD_LIMIT`] bytes or does not
 /// replay, where a write's or a read's line of it states a byte past `cap`, where it is of another run or
-/// cycle than `by`, and where the device may hold a later tenure's
+/// cycle than `by`, where the start record that stands at its writer's ordinal is not the one its header
+/// states ([`Header::created`]), and where the device may hold a later tenure's
 /// writes: the record states no earlier start than `by` or one more than [`STARTS_BEHIND`] starts back, or a
 /// start between the two entered its tenure or left a tenure record that is not the run's and cycle's.
 pub(crate) fn record(dir: &Path, by: &Start, cap: u64) -> Result<Replay, String> {
@@ -1322,6 +1323,7 @@ pub(crate) fn record(dir: &Path, by: &Start, cap: u64) -> Result<Replay, String>
             "{WRITES} states the start {writer}, which the start {reader} does not follow closely"
         ));
     }
+    header.created(dir)?;
     let base = Base {
         run: by.run.clone(),
         cycle: by.cycle,

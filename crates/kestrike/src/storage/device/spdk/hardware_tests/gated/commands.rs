@@ -560,14 +560,17 @@ pub(super) fn admitted(var: Var<'_>, base: &Base, ordinal: u64) -> Result<hold::
 }
 
 /// `written` holds a standing writes record to the start its header states: that start's record and its tenure
-/// record stand in the state directory as this run's and cycle's. The cell's start publishes its record ahead of
+/// record stand in the state directory as this run's and cycle's, and the start record that stands is, by its
+/// digest, the one the header states ([`hold::created_by`]): the record of the start that created the writes
+/// record, and of no other start that drew the same ordinal. The cell's start publishes its record ahead of
 /// its bind, and its owner publishes the tenure's record ahead of its first device step, so the writes record a
 /// later command finds states a start that left both. A start draws its ordinal above every start record that
 /// stands, behind its words' reading, so the start it holds the header to is an earlier one.
 ///
 /// # Errors
 ///
-/// [`instant::refused`] with the start the record states and the record of it that does not stand or read.
+/// [`instant::refused`] with the start the record states and the record of it that does not stand or read, or
+/// that is another start's than the one the header states.
 pub(super) fn written(armed: hold::Armed, base: &Base) -> Result<hold::Armed, String> {
     let hold::Armed::Later(_, writer) = armed else {
         return Ok(armed);
@@ -575,7 +578,10 @@ pub(super) fn written(armed: hold::Armed, base: &Base) -> Result<hold::Armed, St
     let dir = base.state.as_path();
     let stands = started(dir, writer, base).and_then(|_| entered(dir, writer, base));
     let why = match stands {
-        Ok(true) => return Ok(armed),
+        Ok(true) => match hold::created_by(dir, writer) {
+            Ok(()) => return Ok(armed),
+            Err(why) => why,
+        },
         Ok(false) => "its tenure record does not stand".to_owned(),
         Err(why) => why,
     };
@@ -658,13 +664,15 @@ pub(crate) fn served(
 }
 
 /// `recorded` is what the tenure of the start `ordinal` runs under. The cycle's first tenure under an instant
-/// begins the writes record. A later tenure of the cycle says in one line that it runs unrecorded, and owes a
+/// begins the writes record, whose header it binds to its own start by the digest of the start record that
+/// stands for it. A later tenure of the cycle says in one line that it runs unrecorded, and owes a
 /// reading through its driver where its start's reading through the kernel's node left something unread. The
 /// record is one more entry of the state directory, inside the reserve the start confirms.
 ///
 /// # Errors
 ///
-/// The refusal `writes` where the record's creation fails; the tenure then ends with a refused open of that code.
+/// The refusal `writes` where the start's own record does not read or the record's creation fails; the tenure
+/// then ends with a refused open of that code.
 pub(super) fn recorded(base: &Base, ordinal: u64, armed: hold::Armed) -> Result<Arming, Refused> {
     let instant = match armed {
         hold::Armed::First(instant) => instant,
@@ -679,10 +687,19 @@ pub(super) fn recorded(base: &Base, ordinal: u64, armed: hold::Armed) -> Result<
         }
         hold::Armed::Nothing => return Ok(Arming::Plain),
     };
+    // The header binds the record to this start by its start record's digest: a start publishes that record
+    // ahead of its bind, so it stands for the owner, and a record no start record vouches for is not begun.
+    let Some(started) = reading::launched(&base.state, ordinal) else {
+        told(format_args!(
+            "{WRITES}: the start record of the start {ordinal} does not read"
+        ));
+        return Err(Refused::new("writes"));
+    };
     let header = Header {
         run: base.run.clone(),
         cycle: base.cycle,
         ordinal,
+        started,
         instant,
     };
     Writes::begin(&base.state, &header)

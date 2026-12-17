@@ -23,7 +23,10 @@
 //!   on ahead of that pick's unwind.
 //! - ONE-RECORD-A-CYCLE: Under an instant, a tenure records only where no entry stands at the record's name, and
 //!   runs unrecorded beside the record of its own run, cycle and instant; any other entry there is a refused
-//!   input. A command that names no instant reads no record.
+//!   input. A command that names no instant reads no record. The record's header binds it to the start that
+//!   created it by the digest of that start's own record, which the creating owner reads ahead of the
+//!   creation: a record beside another start record at its writer's ordinal is a refused input, and no
+//!   reading replays it.
 
 use std::cell::RefCell;
 use std::collections::VecDeque;
@@ -42,6 +45,7 @@ use super::super::cell::owner::{CellRig, Refused};
 use super::super::cell::rules::Composition;
 use super::super::cell::state;
 use super::super::cell::tools::sha256_of;
+use super::super::cell::units::digest_formed;
 use super::instant::Instant;
 use super::owner::{Gated, Inside, Tenured};
 use super::reading::{Attached, Owed};
@@ -67,12 +71,17 @@ const HEADER_LIMIT: usize = 4096;
 /// only for one transfer of more than about sixty mebibytes.
 pub(crate) const LINE_LIMIT: usize = 1 << 20;
 
-/// The first line of the writes record: the record's name, the start that wrote it and the instant.
+/// The first line of the writes record: the record's name, the start that wrote it, bound by the digest of that
+/// start's own record, and the instant.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Header {
     pub(crate) run: String,
     pub(crate) cycle: u64,
     pub(crate) ordinal: u64,
+    /// The SHA-256 of the start record of the start that created the record, as that record stood at the
+    /// creation. A start record states its boot and its clock readings, so the digest is one start's own,
+    /// whatever ordinal another start of the directory drew.
+    pub(crate) started: String,
     pub(crate) instant: Instant,
 }
 
@@ -85,6 +94,7 @@ impl Header {
             "run": self.run,
             "cycle": self.cycle,
             "ordinal": self.ordinal,
+            "started": self.started,
             "authority": authority,
             "coverage": coverage,
             "instant": self.instant.name(),
@@ -95,18 +105,42 @@ impl Header {
 
     /// `parse` reads a header line, with its line feed: `None` for a line that is not, byte for byte, the line
     /// [`Header::line`] writes for the header it states, which refuses another record, form, composition or piece
-    /// length, a repeated or foreign member and a missing line feed. A run outside the rule of a run's name and
-    /// the ordinal 0, which no start draws, read as `None` too.
+    /// length, a repeated or foreign member and a missing line feed. A run outside the rule of a run's name,
+    /// the ordinal 0, which no start draws, and a start record's digest of another form read as `None` too.
     pub(crate) fn parse(line: &str) -> Option<Self> {
         let value: Value = serde_json::from_str(line.strip_suffix('\n')?).ok()?;
         let run = value["run"].as_str().filter(|run| ledger::named(run))?;
+        let started = value["started"].as_str();
         let header = Self {
             run: run.to_owned(),
             cycle: value["cycle"].as_u64()?,
             ordinal: value["ordinal"].as_u64().filter(|ordinal| *ordinal > 0)?,
+            started: started.filter(|digest| digest_formed(digest))?.to_owned(),
             instant: Instant::parse(value["instant"].as_str()?)?,
         };
         (header.line() == line).then_some(header)
+    }
+
+    /// `created` holds the header to the start that created its record: the start record that stands in `dir`
+    /// at the header's ordinal is, by its SHA-256, the one the header states. The ordinal alone names no
+    /// start: a start behind a wipe that left the record draws it again, and leaves another start record.
+    ///
+    /// # Errors
+    ///
+    /// The reason, where no start record reads at the header's ordinal and where the one that stands there
+    /// has another digest than the header states.
+    pub(crate) fn created(&self, dir: &Path) -> Result<(), String> {
+        let writer = self.ordinal;
+        match super::reading::launched(dir, writer) {
+            Some(stands) if stands == self.started => Ok(()),
+            Some(_) => Err(format!(
+                "{WRITES} states the start {writer} by another start record than the one that stands at \
+                 that ordinal: another start created it"
+            )),
+            None => Err(format!(
+                "{WRITES} states the start {writer}, whose start record does not read"
+            )),
+        }
     }
 }
 
@@ -129,6 +163,23 @@ pub(crate) fn standing(dir: &Path) -> Result<Option<Header>, String> {
         .and_then(Header::parse)
         .map(Some)
         .ok_or_else(|| format!("{WRITES} opens with no header of the record"))
+}
+
+/// `created_by` holds the writes record that stands in `dir` to the start `writer`: its header states that
+/// start and binds it, by the digest it states, to the start record that stands at that ordinal
+/// ([`Header::created`]). A command that armed beside the record reads the header again here, so a record
+/// replaced behind that first read is held as it stands now.
+///
+/// # Errors
+///
+/// The reason, as [`standing`] and [`Header::created`], and for a record that no longer stands or states
+/// another start than `writer`.
+pub(crate) fn created_by(dir: &Path, writer: u64) -> Result<(), String> {
+    match standing(dir)? {
+        Some(header) if header.ordinal == writer => header.created(dir),
+        Some(header) => Err(format!("{WRITES} now states the start {}", header.ordinal)),
+        None => Err(format!("{WRITES} no longer stands")),
+    }
 }
 
 /// What a command's tenure does with the writes record of its state directory.

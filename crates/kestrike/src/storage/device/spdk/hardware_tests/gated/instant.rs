@@ -49,7 +49,8 @@ synced line ahead of each write it passes to the device and of each write comple
 line ahead of each read of the cache's that starts in the root area and a line behind each write the device
 refused. The gated attach makes no read of its own ahead of the cache, so each such read has a line. A
 cell-writes of another run, cycle or instant, one that opens with no header and one that states a start whose
-start record or tenure record does not stand exit 2; so does, at the owner, one that states the owner's own
+start record or tenure record does not stand, or whose start record is not the one its header states by its
+digest, exit 2; so does, at the owner, one that states the owner's own
 start or a later one. A start that finds its cycle's cell-writes and runs its bind step reads each piece a
 completed write left on the device, ahead of its bind or, where the kernel's node gives no read, through its
 owner's driver ahead of the cache, a road that gives no read on a cell while that driver stands under the
