@@ -35,8 +35,9 @@ use super::owner::{BOUNDS, Inside, Tenured};
 use super::owner_tests::{Doubled, Run, rig, shape, shard_record, tenured_by};
 use super::reading::{
     self, Driven, Failed, Found, Judged, Medium, Observed, Open, Owed, Prebind, READING, Report,
-    Road, Settled, Start, UNREAD, UNSTORED, Under, Unpublished, Wait, alike, compared, direct,
-    launched, node, observed, refusal, replay, replay_within, replayed, standing, timed,
+    Retained, Road, Settled, Start, UNREAD, UNSTORED, Under, Unpublished, Untaken, Wait, alike,
+    compared, direct, launched, node, observed, refusal, replay, replay_within, replayed, standing,
+    timed,
 };
 use super::sizing;
 use crate::bind::authority_tests::{Setup, owner_setup};
@@ -561,6 +562,49 @@ fn a_tail_past_the_bound_of_a_line_with_no_line_feed_refuses_the_replay() {
             "{refused}"
         );
     }
+}
+
+/// The replay tests its budget ahead of what a line would add. What it retains is taken up to the budget's
+/// last piece and last attach; the first line past either is refused from its parsed count of digests, or
+/// from its being an attach's line, and the counts of what is retained stay as they were: no vector grew for
+/// the refused line. A line that adds nothing is still taken at the full budget, and a line of no form of the
+/// record inside the budget is refused as that.
+#[test]
+fn the_first_line_past_the_replay_s_budget_is_refused_with_nothing_grown() {
+    let budget = (4, 2);
+    let attach = json!({ "profile": null });
+    let inside = [
+        attach.clone(),
+        write(0, 0, &pieces_of(1, 3)),
+        attach.clone(),
+        write(1, 4 * UNIT, &piece(9)),
+    ];
+    let mut retained = Retained::default();
+    for line in &inside {
+        assert_eq!(retained.take(line, budget), Ok(()), "{line}");
+    }
+    let full = retained.counts();
+    assert_eq!(full, (2, 2, 4), "two writes, two attaches, four digests");
+    let rows = [
+        ("a write of one piece", write(2, 8 * UNIT, &piece(7))),
+        ("a write of many pieces", write(2, 0, &pieces_of(0, 64))),
+        ("an attach", attach),
+    ];
+    for (what, past) in rows {
+        assert_eq!(retained.take(&past, budget), Err(Untaken::Over), "{what}");
+        assert_eq!(retained.counts(), full, "{what}: nothing grew");
+    }
+    assert_eq!(retained.take(&completed(0, true), budget), Ok(()));
+    let formless = retained.take(&json!({ "held": 0 }), budget);
+    assert_eq!(formless, Err(Untaken::Formless));
+    assert_eq!(retained.counts(), full);
+    // The same lines through the replay: inside the budget they replay, and a line more is the refusal.
+    let whole = replay_within(&record(&inside), budget).unwrap();
+    assert_eq!(whole.profiles.len(), 2);
+    let more = [&inside[..], &[write(2, 8 * UNIT, &piece(7))]].concat();
+    let refused = replay_within(&record(&more), budget).err();
+    let refused = refused.expect("a piece past the budget");
+    assert!(refused.contains("more than 4 pieces"), "{refused}");
 }
 
 /// A medium of bytes for the read function. `short` cuts the read of the unit at its offset to its count, and

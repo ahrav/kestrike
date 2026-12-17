@@ -484,6 +484,60 @@ const PIECES_LIMIT: usize = 1 << 20;
 /// The most attach lines whose profiles a replay retains and a report repeats.
 const ATTACHES_LIMIT: usize = 1 << 16;
 
+/// What a replay retains of the lines it has taken: each write with its digests, and each attach's profile.
+#[derive(Default)]
+pub(crate) struct Retained {
+    writes: Vec<Stated>,
+    profiles: Vec<Value>,
+    /// The count of the digests the writes hold.
+    pieces: usize,
+}
+
+/// Why a replay takes a line no further: it is no line of the record, or it passes the replay's budget.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Untaken {
+    Formless,
+    Over,
+}
+
+impl Retained {
+    /// The counts of what is retained: the writes, the attaches' profiles and the writes' digests.
+    pub(crate) fn counts(&self) -> (usize, usize, usize) {
+        (self.writes.len(), self.profiles.len(), self.pieces)
+    }
+
+    /// `take` takes one whole decoded line of the record under the budget of `pieces` digests and `attaches`
+    /// profiles. The budget is tested from the line as it was parsed, ahead of any copy of it: by the count
+    /// of the digests a write's line states, and by its being an attach's line. So the first line past the
+    /// budget is refused with nothing grown: a record of many small lines, or of one line of many digests,
+    /// ends in a refusal, and in no doubled vector that the process has no room for.
+    ///
+    /// # Errors
+    ///
+    /// [`Untaken::Over`] for a line that passes the budget, with nothing retained of it, and
+    /// [`Untaken::Formless`] for a line inside the budget that [`lined`] refuses.
+    pub(crate) fn take(
+        &mut self,
+        line: &Value,
+        (pieces, attaches): (usize, usize),
+    ) -> Result<(), Untaken> {
+        let digests = line.get("sha256").and_then(Value::as_array);
+        let digests = digests.map_or(0, Vec::len);
+        let attach = usize::from(line.get("profile").is_some());
+        let over = self.pieces.saturating_add(digests) > pieces
+            || self.profiles.len().saturating_add(attach) > attaches;
+        if over {
+            return Err(Untaken::Over);
+        }
+        let ahead = self.writes.len();
+        lined(line, &mut self.writes, &mut self.profiles).ok_or(Untaken::Formless)?;
+        // A line adds at most one write, with the digests the test above counted.
+        let added = self.writes[ahead..].iter();
+        self.pieces += added.map(|write| write.digests.len()).sum::<usize>();
+        Ok(())
+    }
+}
+
 /// `replay_within` is [`replay`] under a budget of what the replay retains across the record's lines: a
 /// digest for each piece of each write line, of which it takes `pieces`, and each attach's profile, of which
 /// it takes `attaches`. The record's and a line's bounds hold the bytes read; this holds what stays decoded.
@@ -506,8 +560,7 @@ pub(crate) fn replay_within(
         .and_then(|line| std::str::from_utf8(line).ok())
         .and_then(Header::parse)
         .ok_or_else(|| format!("{WRITES} opens with no header of the record"))?;
-    let (mut writes, mut profiles) = (Vec::new(), Vec::new());
-    let mut retained = 0_usize;
+    let mut retained = Retained::default();
     let mut reach: Option<(u64, usize)> = None;
     for (at, line) in lines.enumerate() {
         let Some(line) = line.strip_suffix(b"\n") else {
@@ -529,30 +582,31 @@ pub(crate) fn replay_within(
         // one that states a member twice among them, is none of its lines.
         let stated = (serde_json::from_slice::<Value>(line).ok())
             .filter(|stated| stated.to_string().as_bytes() == line);
-        let ahead = writes.len();
         let ends = stated.as_ref().and_then(ended);
-        if stated
-            .and_then(|line| lined(&line, &mut writes, &mut profiles))
-            .is_none()
-        {
-            let line = at + 2;
-            return Err(format!("line {line} of {WRITES} is no line of the record"));
+        let taken = match &stated {
+            Some(line) => retained.take(line, (pieces, attaches)),
+            None => Err(Untaken::Formless),
+        };
+        match taken {
+            Ok(()) => {}
+            Err(Untaken::Formless) => {
+                let line = at + 2;
+                return Err(format!("line {line} of {WRITES} is no line of the record"));
+            }
+            Err(Untaken::Over) => {
+                return Err(format!(
+                    "{WRITES} states more than {pieces} pieces of writes or {attaches} attaches"
+                ));
+            }
         }
         // The first line that states the furthest byte: a reading holds it to the bytes of its exercise.
         if let Some(end) = ends.filter(|end| reach.is_none_or(|(furthest, _)| *end > furthest)) {
             reach = Some((end, at + 2));
         }
-        // A line adds at most one write. What the replay keeps of the lines it has taken stays inside the
-        // budget, so a record of many small lines ends in a refusal and in no exhausted memory.
-        retained += (writes[ahead..].iter())
-            .map(|write| write.digests.len())
-            .sum::<usize>();
-        if retained > pieces || profiles.len() > attaches {
-            return Err(format!(
-                "{WRITES} states more than {pieces} pieces of writes or {attaches} attaches"
-            ));
-        }
     }
+    let Retained {
+        writes, profiles, ..
+    } = retained;
     let (judged, unjudged, overlapped) = settled(&writes)
         .ok_or_else(|| format!("{WRITES} states a shorter piece over a settled one"))?;
     Ok(Replay {
