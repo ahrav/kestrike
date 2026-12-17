@@ -6804,6 +6804,40 @@ fn the_declarations_of_a_conditional_include_stand_in_some_builds_alone() {
     );
 }
 
+/// The scan reports `chosen::RULE_TEXT` as ambiguous where a module
+/// `chosen` under an undecided `cfg` stands beside a glob that imports
+/// another `chosen`.
+#[test]
+fn a_conditional_module_ties_with_a_glob_module_of_its_name() {
+    let root = "mod alternatives { pub mod chosen { pub const RULE_TEXT: &str = \"actual\"; } } use alternatives::*;\n#[cfg(unix)] pub fn run() -> Failure { Failure::Violation(0, chosen::RULE_TEXT) }";
+    let decoy = "pub const RULE_TEXT: &str = \"decoy\";";
+    for (declaration, files) in [
+        (
+            "#[cfg(not(unix))] mod chosen { include!(\"frag.rs\"); }",
+            vec![("frag.rs", decoy)],
+        ),
+        (
+            "#[cfg(not(unix))] include!(\"mod.rs\");",
+            vec![
+                ("mod.rs", "#[path = \"child.rs\"] mod chosen;"),
+                ("child.rs", decoy),
+            ],
+        ),
+        (
+            "#[cfg(not(unix))] mod chosen { pub const RULE_TEXT: &str = \"decoy\"; }",
+            Vec::new(),
+        ),
+    ] {
+        let source = format!("{root}\n{declaration}");
+        let mut sources = vec![("lib.rs", source.as_str())];
+        sources.extend(files);
+        assert_ast_refusals(
+            &ast_fixture(&sources, false).scan(),
+            &["lib.rs:2:40: ambiguous rule constant RULE_TEXT"],
+        );
+    }
+}
+
 #[test]
 fn a_constant_another_file_of_the_module_declares_ties_every_other_reading() {
     let fragment = ("frag.rs", "const RULE_TEXT: &str = \"fragment\";");

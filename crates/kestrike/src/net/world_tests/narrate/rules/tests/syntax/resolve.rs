@@ -35,6 +35,10 @@ pub(in super::super) struct Corpus {
     /// The module groups whose constants a macro of an enclosing block can
     /// declare.
     guarded: Vec<String>,
+    /// The module groups that stand in some builds alone: each module
+    /// declared under an undecided `cfg` or in a file that a conditional
+    /// `include!` reads. Every module under such a group stands with it.
+    conditional_modules: BTreeSet<String>,
 }
 
 impl Corpus {
@@ -224,6 +228,17 @@ impl Corpus {
                 function.definite = false;
             }
         }
+        let conditional_modules = files
+            .iter()
+            .flat_map(|file| {
+                let group = &modules[&file.path];
+                let included = conditional.contains(&file.path);
+                file.modules
+                    .iter()
+                    .filter(move |decl| decl.active && (decl.conditional || included))
+                    .map(move |decl| format!("{group}{}", decl.label))
+            })
+            .collect();
         let module_names = modules
             .values()
             .cloned()
@@ -274,6 +289,7 @@ impl Corpus {
             module_errors,
             module_names,
             guarded,
+            conditional_modules,
         };
         if prune && corpus.module_errors.is_empty() {
             corpus.prune();
@@ -312,6 +328,12 @@ impl Corpus {
 
     fn group(&self, file: usize, inline: &str) -> String {
         format!("{}{inline}", self.modules[&self.files[file].path])
+    }
+
+    fn conditional_module(&self, group: &str) -> bool {
+        self.conditional_modules
+            .iter()
+            .any(|module| group.starts_with(module.as_str()))
     }
 
     fn guarded(&self, file: usize) -> bool {
@@ -876,6 +898,26 @@ impl<'a> Solver<'a> {
                 &format!("cannot resolve rule constant path {}", path.join("::")),
             );
         };
+        // A module under an undecided `cfg` stands in some builds alone, and
+        // in the others a glob's module of the path's first segment can take
+        // the path, so the two tie.
+        if let Some(target) = &qualified
+            && self.corpus.conditional_module(target)
+            && !matches!(prefix[0].as_str(), "crate" | "self" | "super")
+            && self
+                .corpus
+                .imports(file, site, "*", true, true)
+                .any(|(at, source)| {
+                    self.corpus.qualify(file, at, source).is_none_or(|glob| {
+                        self.corpus
+                            .module_names
+                            .contains(&format!("{glob}{}/", prefix[0]))
+                            || self.corpus.reexports(&glob, &prefix[0])
+                    })
+                })
+        {
+            return self.error(file, sink, &format!("ambiguous rule constant {name}"));
+        }
         let imported = prefix.is_empty()
             && self
                 .corpus

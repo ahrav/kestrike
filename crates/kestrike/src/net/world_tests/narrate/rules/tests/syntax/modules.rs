@@ -30,6 +30,9 @@ pub(super) struct Declaration {
     /// inline module or the file exclude the item from every build with
     /// `test` set to false.
     pub(super) test_gated: bool,
+    /// Whether the item stands under a `cfg` predicate the scan cannot
+    /// decide, so the module stands in some builds alone.
+    pub(super) conditional: bool,
     /// The segments this declaration adds to its file's module label: the
     /// identity of each enclosing inline module, then the declared name, or
     /// the module's identity for an inline declaration.

@@ -875,6 +875,7 @@ impl Index {
             is_inline,
             active,
             test_gated: self.test_gated || Attributes::test_only(&item.attrs),
+            conditional: conditional(&item.attrs),
         }
     }
 
