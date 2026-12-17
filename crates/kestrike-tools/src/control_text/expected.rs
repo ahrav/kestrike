@@ -56,7 +56,9 @@ pub enum ExpectedPanic {
     /// `should_panic` stands in another form: in an outer attribute of another shape, in two
     /// attributes, inside a `cfg_attr`, or in an inner attribute at the head of the body. A
     /// reader also gives this answer for one definition that stands at several places where
-    /// this read gives two answers, as a text at one place and none at another.
+    /// this read gives two answers, as a text at one place and none at another, and behind an
+    /// interpreter line where the read cannot place the selected function in the text the
+    /// compiler reads.
     Unreadable,
 }
 
@@ -90,7 +92,11 @@ static SHAPE: LazyLock<Regex> = LazyLock::new(|| {
 /// case of the workspace's sources fails where a Rust source that is no root of a crate opens
 /// with one. It gives what the one
 /// outer attribute that names `should_panic` says, [`ExpectedPanic::NoText`] where none names
-/// it, and [`ExpectedPanic::Unreadable`] where two name it or an inner attribute does.
+/// it, and [`ExpectedPanic::Unreadable`] where two name it or an inner attribute does. The
+/// reader selects the item in its own mask. Behind an interpreter line the read also gives
+/// [`ExpectedPanic::Unreadable`] where the two masks differ on the item from its header on, or
+/// where the run of attributes ends at code that the reader's mask shows blank: the function
+/// the compiler reads there is then not known to be the one the reader selected.
 pub(super) fn expected_panic(source: &str, code: &str, item: Range<usize>) -> ExpectedPanic {
     // The reader's mask made the item's span, so the item's run of one-line attributes is
     // counted in that mask. Behind an interpreter line the second mask can show a line of that
@@ -100,16 +106,27 @@ pub(super) fn expected_panic(source: &str, code: &str, item: Range<usize>) -> Ex
     let behind = source[..line]
         .contains('#')
         .then(|| " ".repeat(line) + &rust_text::code(&source[line..]));
-    let code = behind.as_deref().unwrap_or(code);
-    if body_open(code, header).is_some_and(|open| inner_names(code, open + 1)) {
+    let read = behind.as_deref().unwrap_or(code);
+    if behind.is_some() && read[header..item.end] != code[header..item.end] {
+        return ExpectedPanic::Unreadable;
+    }
+    if body_open(read, header).is_some_and(|open| inner_names(read, open + 1)) {
         return ExpectedPanic::Unreadable;
     }
     // The header's line can open with the end of a block comment, which the mask blanks. The
     // scan starts at the header's first token, so each gap it reads holds its comments whole.
-    let token = code.len() - code[header..].trim_start_matches(is_white).len();
-    let mut said = outer_attributes(source, code, token)
+    let token = read.len() - read[header..].trim_start_matches(is_white).len();
+    let spans = outer_attributes(source, read, token);
+    // Code that ends the run and that the reader's mask shows blank can be a qualifier of the
+    // header, which the reader then did not take into the item.
+    let above = spans.last().map_or(token, |span| span.start);
+    let ended = read[..above].trim_end_matches(is_white).len();
+    if ended > 0 && read.as_bytes()[ended - 1] != code.as_bytes()[ended - 1] {
+        return ExpectedPanic::Unreadable;
+    }
+    let mut said = spans
         .into_iter()
-        .filter_map(|span| attribute(source, code, span));
+        .filter_map(|span| attribute(source, read, span));
     match (said.next(), said.next()) {
         (None, _) => ExpectedPanic::NoText,
         (Some(one), None) => one,

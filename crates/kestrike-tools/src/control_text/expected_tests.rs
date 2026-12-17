@@ -283,6 +283,16 @@ fn the_expected_text_is_read_from_the_attributes_of_the_selected_fn() {
             text("real"),
         ),
         (
+            "below `pub` on a line of its own that a comment of the interpreter line hides from the reader",
+            "#!/usr/bin/env tool /*\n#[should_panic(expected = \"a text\")]\n#[test]\npub // */\nfn t() {}\n",
+            Unreadable,
+        ),
+        (
+            "below a comment that ends a literal of the interpreter line and spells `pub` to the reader",
+            "#!/usr/bin/env tool \"\n// \" pub /*\n#[test]\n#[should_panic(expected = \"real\")]\n// */\nfn t() {}\n",
+            Unreadable,
+        ),
+        (
             "an attribute that a macro reads",
             "#[panics_with(\"a text\")]\n#[test]\nfn t() {}\n",
             NoText,
