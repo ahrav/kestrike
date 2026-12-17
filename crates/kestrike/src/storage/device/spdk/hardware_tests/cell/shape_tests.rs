@@ -98,6 +98,7 @@ fn an_absent_record_builds_the_plan_and_the_pools_of_a_file_of_the_default_s_val
         buffer_bytes: 16384,
         table_depth: 8,
         metadata_commands: 1,
+        write_join: 0,
     };
     assert_eq!((absent.values(), filed.values()), (default, default));
     for warm in [false, true] {
@@ -522,6 +523,44 @@ fn a_member_at_the_largest_value_of_its_type_reads_that_value_and_one_above_it_i
             "{name}: {refused:?}"
         );
     }
+}
+
+#[test]
+fn a_record_s_optional_write_join_reaches_the_plan_and_the_attach_check_and_an_absent_one_reads_zero()
+ {
+    let scratch = Scratch::new();
+    let absent = plan().shape;
+    let plain = with(&absent, DEFAULT);
+    let joined = with(&absent, &member(DEFAULT, "write_join", "16384"));
+    assert_eq!(
+        (plain.values().write_join, joined.values().write_join),
+        (0, 16384)
+    );
+    for (shape, join) in [(&plain, 0), (&joined, 16384)] {
+        let (_, validated, _) = shape.plan(false).unwrap();
+        assert_eq!(validated.volume().write_join, join);
+    }
+    let json = |shape: &Shape| shape.record.as_ref().map(Record::json).unwrap();
+    assert_eq!(json(&plain).get("write_join"), None);
+    assert_eq!(json(&joined)["write_join"], 16384);
+    assert_eq!(dry_checked(&joined), Ok(()));
+    let named = Some(format!("{REFUSED}: WriteJoin"));
+    for join in ["6144", "20480"] {
+        let off = member(DEFAULT, "write_join", join);
+        assert_eq!(refused_as(&scratch, &off), named, "{join}");
+    }
+    let above = Record::parse(member(DEFAULT, "write_join", "4294967296").as_bytes()).err();
+    let why = "write_join: is not an integer from 0 to 4294967295";
+    assert!(
+        above.as_ref().is_some_and(|text| text.ends_with(why)),
+        "{above:?}"
+    );
+    let unknown = Record::parse(member(DEFAULT, "write_joins", "0").as_bytes()).err();
+    let why = "write_joins: the key is unknown";
+    assert!(
+        unknown.as_ref().is_some_and(|text| text.ends_with(why)),
+        "{unknown:?}"
+    );
 }
 
 #[test]

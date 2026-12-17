@@ -468,7 +468,8 @@ fn a_removed_slot_returns_only_after_its_remove_block_persisted_and_a_failed_wri
         done,
         Some(UnitDone::Written {
             slot: stage.slot(),
-            unit: 0
+            unit: 0,
+            count: 1
         })
     );
 }
@@ -554,7 +555,14 @@ fn a_pass_with_a_recorded_removal_publishes_and_the_takeover_replays_the_suffix_
             dev.volume.take_unit()
         });
         let slot = stage.slot();
-        assert_eq!(done, Some(UnitDone::Written { slot, unit }));
+        assert_eq!(
+            done,
+            Some(UnitDone::Written {
+                slot,
+                unit,
+                count: 1
+            })
+        );
         dev.volume.stage_unit_read(&possible, (slot, unit)).unwrap();
         let done = (0..64).find_map(|_| {
             tick(&mut dev.volume, &dev.control);

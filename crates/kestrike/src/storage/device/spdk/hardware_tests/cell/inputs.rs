@@ -101,11 +101,14 @@ Optional: KESTRIKE_CELL_SHAPE, the shape record, an absolute path in UTF-8 (a va
 by its variable's name, for this and each other KESTRIKE_CELL variable): a regular file of at most 1 MiB,
 its last name no symbolic link, that holds one JSON object
 with exactly the members read_ops, read_commands, read_ahead, buffer_bytes, table_depth and metadata_commands,
-each a whole number of digits inside its type (u32, u32, u8, u32, u16, u32). A tenure's plan takes read_ops,
-read_commands, read_ahead and metadata_commands, and each of its recovery limits holds at least one read window:
+and optionally write_join, each a whole number of digits inside its type (u32, u32, u8, u32, u16, u32, u32); an
+absent write_join reads 0. A tenure's plan takes read_ops, read_commands, read_ahead, metadata_commands and
+write_join, and each of its recovery limits holds at least one read window:
 buffer_bytes, at most 256 KiB, in, and 24 times that out. The read, receive and maintenance pools hold buffers of
 buffer_bytes, the read pool the larger of read_ops * (1 + read_ahead) and 4, plus 4, the receive pool twice that,
-and the maintenance pool metadata_commands. Each attach's command table is table_depth deep over a requested SPDK
+and the maintenance pool metadata_commands. A clean stop writes its checkpoint in runs of consecutive units, one
+command a run of at most the volume's checkpoint run, which is one unit at write_join 0. Each attach's command
+table is table_depth deep over a requested SPDK
 queue of the larger of 10 and table_depth. Each get asks the volume for read_ahead grants ahead, at its start and
 again behind each turn's deliveries, until the volume has added them or the read's last command is submitted.
 The get asks once more for each chunk whose grant merged into a kept grant, up to read_ahead grants ahead.

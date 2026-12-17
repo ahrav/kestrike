@@ -343,6 +343,7 @@ impl Shape {
         volume.read_commands = values.read_commands;
         volume.read_ahead = values.read_ahead;
         volume.metadata_commands = values.metadata_commands;
+        volume.write_join = values.write_join;
         volume.block_roots = self.roots()?;
         let jobs = (crate::storage::checkpoint::WINDOWS + 2) as u32;
         (volume.recovery.jobs, volume.recovery.adopt) = (jobs, jobs);
@@ -1497,11 +1498,14 @@ fn checkpoint<'a, R: CellRig<'a>>(
     let device = rig.device_dir().map_err(Cut::from)?.to_owned();
     retire_owner((&device, rig.serial()), dir).map_err(failed)?;
     let mut out = Vec::with_capacity(EVENTS);
-    for unit in 0..stage.units().len() as u32 {
+    let units = stage.units().len() as u32;
+    let mut unit = 0;
+    while unit < units {
         // A refusal ends the unit writes.
         admit()?;
+        let count = volume.checkpoint_run().min(units - unit);
         volume
-            .stage_unit_write(&possible, &mut stage, unit)
+            .stage_unit_run(&possible, &mut stage, (unit, count))
             .map_err(|error| Cut::new(format!("checkpoint-unit {error:?}")))?;
         let done = waited::<R, _>(|| {
             if rig.read_failure().is_some() {
@@ -1526,10 +1530,12 @@ fn checkpoint<'a, R: CellRig<'a>>(
         let written = UnitDone::Written {
             slot: stage.slot(),
             unit,
+            count,
         };
         if done != Some(written) {
             return Err(Cut::new(format!("checkpoint-unit {done:?}")));
         }
+        unit += count;
     }
     (storage.cut_intact((shard, session), counter))
         .map_err(|error| Cut::new(format!("capture {error:?}")))?;

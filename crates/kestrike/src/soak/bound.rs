@@ -361,6 +361,7 @@ pub(super) fn storage_config(
         read_commands: 4,
         read_ahead: 0,
         metadata_commands: 1,
+        write_join: 0,
         metadata_retries: 4,
         clock: CLOCK,
         feed: FEED,

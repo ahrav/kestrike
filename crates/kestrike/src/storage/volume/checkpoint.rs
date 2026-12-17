@@ -5,6 +5,8 @@
 //! (`ReservedBeforeWrite`, `SlotNotOverwrittenWhileNamed`). A unit command runs once: a device failure, a refusal or
 //! the volume's end yields `UnitDone::Failed`, and a retry stages the same unit's bytes again.
 //!
+//! [`Volume::stage_unit_run`] writes consecutive units in the stage's reserved slot with one command.
+//!
 //! The same cell carries the tenure's suffix blocks, which go first: while a sealed block waits, a unit command
 //! refuses `Busy`. A block write is admitted under the checkpoint-unit kind, its failure keeps the block queued with
 //! its payload for the next stage, which encodes the same bytes (UNIQUE-BLOCK), and only its `Written` terminal,
@@ -30,7 +32,7 @@ use crate::failover::serving::MetadataKind;
 use crate::net::ownership::Shard;
 
 use super::super::checkpoint::{Cut, PossiblyNamed, Reservation, StageRefusal, StagedCheckpoint};
-use super::super::device::{BlockWrite, Disk, PoolKind};
+use super::super::device::{BlockWrite, DeviceRange, Disk, PoolKind};
 use super::super::ledger::EngineBudget;
 use super::super::os::Platform;
 use super::super::record::Crc32c;
@@ -107,21 +109,13 @@ pub(crate) struct Leftovers {
 /// A checkpoint-unit command's result.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum UnitDone {
-    Written {
-        slot: u32,
-        unit: u32,
-    },
+    /// `Written` reports one result for `count` consecutive units starting at `unit`.
+    Written { slot: u32, unit: u32, count: u32 },
     /// The read-back ended; [`take_unit_for`](Volume::take_unit_for) compares its bytes with the stage's.
-    Read {
-        slot: u32,
-        unit: u32,
-    },
+    Read { slot: u32, unit: u32 },
     /// The device failed or refused the command, or the volume ended, stopped, closed, was lost or withdrew before
     /// its terminal.
-    Failed {
-        slot: u32,
-        unit: u32,
-    },
+    Failed { slot: u32, unit: u32, count: u32 },
 }
 
 /// Why a checkpoint-unit command was not staged.
@@ -150,18 +144,40 @@ pub(crate) enum UnitRefused {
 }
 
 impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
+    #[cfg(test)]
+    pub(crate) fn checkpoint_run(&self) -> u32 {
+        self.checkpoint_run
+    }
+
     /// Stages the write of unit `unit` of `staged` into its reserved slot under `possible`'s layout, and records the
     /// write in `staged` once it is staged.
     ///
     /// # Errors
     ///
-    /// `Unreserved` when the slot is named, quarantined, or reserved by another stage, or `staged`'s Publish was
-    /// submitted; `Tenure` when `staged` and the volume's attached authority differ in shard or session; `Encoding` when `staged` uses a different block-write verdict from the volume's metadata area; `Range` for a unit past the stage's units; then as [`stage_unit_read`](Self::stage_unit_read).
+    /// As [`stage_unit_run`](Self::stage_unit_run).
     pub(crate) fn stage_unit_write(
         &mut self,
         possible: &PossiblyNamed,
         staged: &mut StagedCheckpoint,
         unit: u32,
+    ) -> Result<(), UnitRefused> {
+        self.stage_unit_run(possible, staged, (unit, 1))
+    }
+
+    /// `stage_unit_run` stages `staged`'s units `unit..unit + count` in its reserved slot under `possible`'s layout,
+    /// and marks the run as written in `staged` after `stage_unit` succeeds.
+    ///
+    /// # Errors
+    ///
+    /// `stage_unit_run` returns `Unreserved` if `possible.admits(staged)` is false, `Tenure` if the tenure pairs
+    /// differ, and `Encoding` if the block-write verdicts differ. It returns `Range` if `count` is zero or exceeds
+    /// `checkpoint_run()`, `unit + count` overflows, or the run extends past `staged.units()`. It propagates errors
+    /// from `stage_unit`. Every error leaves `staged` unchanged.
+    pub(crate) fn stage_unit_run(
+        &mut self,
+        possible: &PossiblyNamed,
+        staged: &mut StagedCheckpoint,
+        (unit, count): (u32, u32),
     ) -> Result<(), UnitRefused> {
         if !possible.admits(staged) {
             return Err(UnitRefused::Unreserved);
@@ -172,12 +188,16 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
         if staged.block_write() != self.metadata.area.block_write() {
             return Err(UnitRefused::Encoding);
         }
+        if count == 0 || count > self.checkpoint_run {
+            return Err(UnitRefused::Range);
+        }
+        let end = unit.checked_add(count).ok_or(UnitRefused::Range)?;
         let bytes = staged
             .units()
-            .get(unit as usize)
+            .get(unit as usize..end as usize)
             .ok_or(UnitRefused::Range)?;
         self.stage_unit(possible.layout(), (staged.slot(), unit), Some(bytes))?;
-        staged.wrote(unit);
+        (unit..end).for_each(|at| staged.wrote(at));
         Ok(())
     }
 
@@ -517,13 +537,14 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
         (session.shard(), session.get())
     }
 
-    /// Stages unit `unit` of slot `slot` under `layout`: a write of `bytes`, or a read-back when `bytes` is `None`.
-    /// The unit's prefix address is taken from `layout` only once the volume admits it.
+    /// Stages a command over units `unit .. unit + count` of slot `slot` under `layout`: a write of `bytes`, whose
+    /// length is `count`, or a read-back of one unit when `bytes` is `None`. After the volume admits `layout`,
+    /// `stage_unit` uses `layout` to resolve each unit's prefix address and checks each address against the area.
     fn stage_unit(
         &mut self,
         layout: &Layout,
         (slot, unit): (u32, u32),
-        bytes: Option<&[u8; UNIT_LEN]>,
+        bytes: Option<&[Box<[u8; UNIT_LEN]>]>,
     ) -> Result<(), UnitRefused> {
         // The authority's clock reading precedes the loss read, so `metadata_admits` reads a loss latched at that reading.
         let authorized = self.metadata_authorized(MetadataKind::CheckpointUnit);
@@ -540,19 +561,24 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
             return Err(UnitRefused::Layout);
         }
         let prefix = layout.prefix_unit(slot, unit).ok_or(UnitRefused::Range)?;
-        let range = self
-            .metadata
-            .area
-            .unit_range(prefix)
-            .ok_or(UnitRefused::Range)?;
+        let count = bytes.map_or(1, <[_]>::len) as u32;
+        for at in 0..count {
+            let unit = unit.checked_add(at).ok_or(UnitRefused::Range)?;
+            let prefix = layout.prefix_unit(slot, unit).ok_or(UnitRefused::Range)?;
+            (self.metadata.area.unit_range(prefix)).ok_or(UnitRefused::Range)?;
+        }
+        let start = (self.metadata.area.unit_range(prefix)).ok_or(UnitRefused::Range)?;
+        let len = count * UNIT_LEN as u32;
+        let range = DeviceRange::new(start.start(), len).map_err(|_| UnitRefused::Range)?;
         let mut buffer = self
             .arena
             .acquire(PoolKind::Maintenance)
             .map_err(|_| UnitRefused::Buffer)?;
         let target = match bytes {
-            Some(bytes) => {
-                buffer.bytes_mut()[..UNIT_LEN].copy_from_slice(bytes);
-                Target::UnitWrite { slot, unit }
+            Some(units) => {
+                let (into, _) = buffer.bytes_mut()[..len as usize].as_chunks_mut::<UNIT_LEN>();
+                (into.iter_mut().zip(units)).for_each(|(into, unit)| *into = **unit);
+                Target::UnitWrite { slot, unit, count }
             }
             None => {
                 // A read-back that moves no bytes then compares unequal: an encoded unit opens with its record

@@ -271,8 +271,8 @@ pub(super) enum Target {
     Slot,
     /// The write of the tenure's suffix block of LSN `lsn`.
     Delta(u64),
-    /// The write of unit `unit` of checkpoint slot `slot`.
-    UnitWrite { slot: u32, unit: u32 },
+    /// The write covers units `unit..unit + count` in checkpoint slot `slot`.
+    UnitWrite { slot: u32, unit: u32, count: u32 },
     /// The read-back of unit `unit` of checkpoint slot `slot`.
     UnitRead { slot: u32, unit: u32 },
 }
@@ -304,9 +304,14 @@ pub(super) fn scan_step(
 /// The result a checkpoint-unit command of `target` ends with when it leaves its cell without a device terminal.
 pub(super) fn unit_failed(target: Target) -> Option<super::checkpoint::UnitDone> {
     match target {
-        Target::UnitWrite { slot, unit } | Target::UnitRead { slot, unit } => {
-            Some(super::checkpoint::UnitDone::Failed { slot, unit })
+        Target::UnitWrite { slot, unit, count } => {
+            Some(super::checkpoint::UnitDone::Failed { slot, unit, count })
         }
+        Target::UnitRead { slot, unit } => Some(super::checkpoint::UnitDone::Failed {
+            slot,
+            unit,
+            count: 1,
+        }),
         _ => None,
     }
 }
@@ -869,9 +874,9 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
         };
         let (target, recorded) = (command.target, command.recorded);
         match (terminal, target) {
-            (Terminal::Written { .. }, Target::UnitWrite { slot, unit }) => {
+            (Terminal::Written { .. }, Target::UnitWrite { slot, unit, count }) => {
                 metadata.commands[cell] = None;
-                metadata.unit = Some(super::checkpoint::UnitDone::Written { slot, unit });
+                metadata.unit = Some(super::checkpoint::UnitDone::Written { slot, unit, count });
             }
             (Terminal::Read { done, .. }, Target::UnitRead { slot, unit }) => {
                 metadata
@@ -889,10 +894,10 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
                 drop(ended);
                 metadata.delta = Some((lsn, written));
             }
-            (ended, Target::UnitWrite { slot, unit } | Target::UnitRead { slot, unit }) => {
+            (ended, Target::UnitWrite { .. } | Target::UnitRead { .. }) => {
                 metadata.commands[cell] = None;
                 drop(ended);
-                metadata.unit = Some(super::checkpoint::UnitDone::Failed { slot, unit });
+                metadata.unit = unit_failed(target);
             }
             (Terminal::Read { done, .. }, Target::Probe { .. }) if metadata.confirming => {
                 metadata.commands[cell] = None;

@@ -214,6 +214,10 @@ impl IoShare {
         self.part.saturating_add(capacity as u64)
     }
 
+    pub(crate) fn bulk_room(&self) -> u64 {
+        (self.bulk / u128::from(self.interval)) as u64
+    }
+
     /// Whether the window open at `now` refused a charge; a window `interval` ticks old reads not full, whether or
     /// not a later charge opened the next one.
     pub(crate) fn full(&self, now: u64) -> bool {

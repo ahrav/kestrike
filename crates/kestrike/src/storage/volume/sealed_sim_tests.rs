@@ -238,6 +238,7 @@ fn unit_landing(seed: u64, unit: usize, seen: &mut Seen) -> Result<(), String> {
                 != Some(super::checkpoint::UnitDone::Written {
                     slot: 0,
                     unit: at as u32,
+                    count: 1,
                 })
             {
                 return Err(format!("unit {at} ended {done:?}"));

@@ -126,7 +126,8 @@ coded!(AttachError:
     MetadataCommandsOutOfRange { read_commands, metadata_commands, reservation_commands, depth },
     ClockScale { provider, contract }, ChunkLenNotDividingBuffer { chunk_len, buffer_len },
     ReadCommandFit { needed, limit }, ReceiveBuffersBelowFills { buffers, needed }, Table(error),
-    VolumeExceedsDevice { raw_bytes, capacity }, Envelope(error), AlreadyAttached, RecoveryLimits { unit },
+    VolumeExceedsDevice { raw_bytes, capacity }, Envelope(error), WriteJoin { write_join, write_max },
+    AlreadyAttached, RecoveryLimits { unit },
     NamedSlot { units, metadata_units };
     wraps Profile, Metadata
 );

@@ -601,6 +601,8 @@ pub(crate) struct Shaped {
     buffer_bytes: u32,
     table_depth: u16,
     metadata_commands: u32,
+    #[serde(default)]
+    write_join: u32,
     sha256: String,
 }
 
@@ -1133,6 +1135,7 @@ impl Shaped {
             buffer_bytes: self.buffer_bytes,
             table_depth: self.table_depth,
             metadata_commands: self.metadata_commands,
+            write_join: self.write_join,
         }
     }
 

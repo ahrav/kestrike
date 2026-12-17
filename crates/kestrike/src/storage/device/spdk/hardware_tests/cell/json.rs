@@ -271,13 +271,26 @@ impl<'v> Field<'v> {
 
     /// `members` returns the object's members in the order of `keys`. It returns `Err` for a value of another type, then for the first member whose key is outside `keys`, then for the first of `keys` the object lacks.
     pub(crate) fn members<const N: usize>(&self, keys: [&str; N]) -> Result<[Self; N], String> {
+        self.members_with(keys, []).map(|(members, [])| members)
+    }
+
+    /// `members_with` returns required members in `keys` order and one `Option` per key in `optional` order.
+    /// Absent optional keys yield `None`. `members_with` returns `Err` if `self.value` is not a `Value::Object`. For
+    /// an object, the first key outside `keys` and `optional` takes precedence over the first missing key in `keys`
+    /// order.
+    pub(crate) fn members_with<const N: usize, const M: usize>(
+        &self,
+        keys: [&str; N],
+        optional: [&str; M],
+    ) -> Result<([Self; N], [Option<Self>; M]), String> {
         let Value::Object(members) = self.value else {
             return Err(self.refuse("is not an object"));
         };
         let plain = |key: &str| {
             !key.is_empty() && key.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')
         };
-        let unknown = (members.iter()).find(|(key, _)| !keys.contains(&key.as_str()));
+        let known = |key: &str| keys.contains(&key) || optional.contains(&key);
+        let unknown = (members.iter()).find(|(key, _)| !known(key));
         if let Some((key, _)) = unknown {
             let shown = match plain(key) {
                 true => key.clone(),
@@ -289,10 +302,18 @@ impl<'v> Field<'v> {
         if let Some(key) = keys.iter().find(|key| member(key).is_none()) {
             return Err(format!("{}: the key is missing", self.child(key)));
         }
-        Ok(keys.map(|key| Self {
-            value: member(key).map_or(&Value::Null, |(_, value)| value),
-            path: self.child(key),
-        }))
+        Ok((
+            keys.map(|key| Self {
+                value: member(key).map_or(&Value::Null, |(_, value)| value),
+                path: self.child(key),
+            }),
+            optional.map(|key| {
+                member(key).map(|(_, value)| Self {
+                    value,
+                    path: self.child(key),
+                })
+            }),
+        ))
     }
 
     pub(crate) fn items(&self) -> Result<Vec<Self>, String> {

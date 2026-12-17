@@ -276,7 +276,14 @@ fn checkpoint_units_only_to_unnamed_slots() {
             Err(UnitRefused::Busy)
         );
         let done = finish(&mut dev);
-        assert_eq!(done, UnitDone::Written { slot, unit });
+        assert_eq!(
+            done,
+            UnitDone::Written {
+                slot,
+                unit,
+                count: 1
+            }
+        );
         dev.volume.stage_unit_read(&possible, (slot, unit)).unwrap();
         let done = finish_for(&mut dev, &mut stage);
         assert_eq!(done, UnitDone::Read { slot, unit });
@@ -324,7 +331,14 @@ fn checkpoint_units_only_to_unnamed_slots() {
         .stage_unit_write(&incomplete, &mut injected, 0)
         .unwrap();
     let done = finish(&mut dev);
-    assert_eq!(done, UnitDone::Written { slot: 1, unit: 0 });
+    assert_eq!(
+        done,
+        UnitDone::Written {
+            slot: 1,
+            unit: 0,
+            count: 1
+        }
+    );
     assert!(
         flagged(&prefix_writes(&dev), &protected(&possible)),
         "an injected write to a named slot is flagged"
@@ -391,7 +405,14 @@ fn a_retried_unit_write_submits_the_staged_bytes_and_changed_content_needs_a_new
     let (token, _) = *submitted(&dev.control, Operation::Write).last().unwrap();
     dev.control
         .fault(token, Fault::Status(DeviceStatus::Kernel(-5)));
-    assert_eq!(finish(&mut dev), UnitDone::Failed { slot, unit: 0 });
+    assert_eq!(
+        finish(&mut dev),
+        UnitDone::Failed {
+            slot,
+            unit: 0,
+            count: 1
+        }
+    );
     dev.volume.stage_unit_read(&possible, (slot, 0)).unwrap();
     assert_eq!(
         finish_for(&mut dev, &mut stage),
@@ -418,7 +439,14 @@ fn a_retried_unit_write_submits_the_staged_bytes_and_changed_content_needs_a_new
     dev.volume
         .stage_unit_write(&possible, &mut stage, 0)
         .unwrap();
-    assert_eq!(finish(&mut dev), UnitDone::Written { slot, unit: 0 });
+    assert_eq!(
+        finish(&mut dev),
+        UnitDone::Written {
+            slot,
+            unit: 0,
+            count: 1
+        }
+    );
     assert_eq!(
         dev.control.device(start, staged.len()),
         staged,
@@ -512,7 +540,11 @@ fn a_unit_write_whose_completion_is_lost_quarantines_its_slot() {
     );
     assert_eq!(
         ended,
-        [UnitDone::Failed { slot, unit: 0 }],
+        [UnitDone::Failed {
+            slot,
+            unit: 0,
+            count: 1
+        }],
         "the volume's end fails the command once"
     );
     assert!(!stage.verified(), "a lost write never verifies");
@@ -561,7 +593,14 @@ fn a_failed_unit_command_ends_once_and_leaves_the_metadata_open() {
     dev.volume
         .stage_unit_write(&possible, &mut stage, 0)
         .unwrap();
-    assert_eq!(finish(&mut dev), UnitDone::Failed { slot: 0, unit: 0 });
+    assert_eq!(
+        finish(&mut dev),
+        UnitDone::Failed {
+            slot: 0,
+            unit: 0,
+            count: 1
+        }
+    );
     assert_eq!(
         dev.volume.metadata_outcome(),
         super::super::MetadataOutcome::Open,
@@ -580,7 +619,14 @@ fn a_failed_unit_command_ends_once_and_leaves_the_metadata_open() {
     let (token, _) = *submitted(&dev.control, Operation::Write).last().unwrap();
     dev.control
         .fault(token, Fault::Status(DeviceStatus::Kernel(-5)));
-    assert_eq!(finish(&mut dev), UnitDone::Failed { slot: 0, unit: 1 });
+    assert_eq!(
+        finish(&mut dev),
+        UnitDone::Failed {
+            slot: 0,
+            unit: 1,
+            count: 1
+        }
+    );
     let writes = submitted(&dev.control, Operation::Write).len();
     for _ in 0..16 {
         poll(&mut dev);
@@ -598,7 +644,14 @@ fn a_failed_unit_command_ends_once_and_leaves_the_metadata_open() {
 
     dev.control.refuse_next(refused);
     dev.volume.stage_unit_read(&possible, (0, 0)).unwrap();
-    assert_eq!(finish(&mut dev), UnitDone::Failed { slot: 0, unit: 0 });
+    assert_eq!(
+        finish(&mut dev),
+        UnitDone::Failed {
+            slot: 0,
+            unit: 0,
+            count: 1
+        }
+    );
 
     dev.volume
         .stage_unit_write(&possible, &mut stage, 2)
@@ -620,7 +673,11 @@ fn a_failed_unit_command_ends_once_and_leaves_the_metadata_open() {
     );
     assert_eq!(
         dev.volume.take_unit(),
-        Some(UnitDone::Written { slot: 0, unit: 2 })
+        Some(UnitDone::Written {
+            slot: 0,
+            unit: 2,
+            count: 1
+        })
     );
     let writes = submitted(&dev.control, Operation::Write).len();
     assert_eq!(
@@ -752,7 +809,11 @@ fn a_staged_unit_command_fails_once_on_loss_withdrawal_or_close() {
             }
             assert_eq!(
                 dev.volume.take_unit(),
-                Some(UnitDone::Failed { slot: 0, unit: 0 }),
+                Some(UnitDone::Failed {
+                    slot: 0,
+                    unit: 0,
+                    count: 1
+                }),
                 "{case}, read-back {read}"
             );
             for _ in 0..8 {
@@ -823,7 +884,11 @@ fn a_unit_command_whose_submit_unwinds_fails_once() {
         assert!(dev.volume.is_lost(), "read-back {read}");
         assert_eq!(
             ended,
-            [UnitDone::Failed { slot: 0, unit: 0 }],
+            [UnitDone::Failed {
+                slot: 0,
+                unit: 0,
+                count: 1
+            }],
             "read-back {read}: the lost volume ends the unwound command once"
         );
         assert!(
@@ -917,7 +982,14 @@ fn an_owner_exit_with_a_unit_write_outstanding_keeps_the_named_checkpoint() {
         dev.volume
             .stage_unit_write(&possible, &mut first, unit)
             .unwrap();
-        assert_eq!(finish(&mut dev), UnitDone::Written { slot, unit });
+        assert_eq!(
+            finish(&mut dev),
+            UnitDone::Written {
+                slot,
+                unit,
+                count: 1
+            }
+        );
         dev.volume.stage_unit_read(&possible, (slot, unit)).unwrap();
         assert_eq!(
             finish_for(&mut dev, &mut first),
@@ -990,7 +1062,8 @@ fn an_owner_exit_with_a_unit_write_outstanding_keeps_the_named_checkpoint() {
         ended,
         [UnitDone::Failed {
             slot: exposed,
-            unit: 0
+            unit: 0,
+            count: 1
         }]
     );
     next.abandon(&mut possible);
@@ -1089,7 +1162,11 @@ fn checkpoint_units_wait_for_the_recovery_io_share_and_still_verify() {
         assert_eq!(share_counts(&dev), before, "staging charges nothing");
         assert_eq!(
             finish_at(&mut dev, &mut stage, now),
-            UnitDone::Written { slot, unit }
+            UnitDone::Written {
+                slot,
+                unit,
+                count: 1
+            }
         );
         let written = (before.0 + 1, idle_refused, peak.max(unit_bytes), done);
         assert_eq!(
@@ -1258,7 +1335,11 @@ fn a_unit_write_the_device_refuses_as_full_is_refunded_and_charged_once_when_acc
     assert_eq!(
         (written, share_counts(&dev)),
         (
-            Some(UnitDone::Written { slot, unit: 0 }),
+            Some(UnitDone::Written {
+                slot,
+                unit: 0,
+                count: 1
+            }),
             (submitted + 1, refused + 1, unit_bytes, 0)
         ),
         "the write ends with its bytes charged once"
@@ -1449,7 +1530,14 @@ fn a_read_back_that_moves_no_bytes_leaves_its_unit_unverified() {
     dev.volume
         .stage_unit_write(&possible, &mut stage, 0)
         .unwrap();
-    assert_eq!(finish(&mut dev), UnitDone::Written { slot, unit: 0 });
+    assert_eq!(
+        finish(&mut dev),
+        UnitDone::Written {
+            slot,
+            unit: 0,
+            count: 1
+        }
+    );
     dev.volume.stage_unit_read(&possible, (slot, 0)).unwrap();
     poll(&mut dev);
     let (token, _) = *submitted(&dev.control, Operation::Read).last().unwrap();
