@@ -1515,6 +1515,40 @@ fn check_prints_ok_only_for_an_equal_count_and_a_complete_release() {
     }
 }
 
+/// An end record whose backing passes the largest extent the arena's validator takes is no record. The
+/// record names 1 GiB pages, and its counts give its backing, so its verdict agrees with its facts and the
+/// host's count equals its first. With 2 to the 33rd pages less one, the largest count whose bytes stay
+/// within `isize::MAX`, `check` reads `ok` true; with one page more, 2 to the 63rd bytes, it reads no record.
+#[test]
+fn an_end_record_whose_backing_passes_the_arena_s_largest_extent_is_no_record() {
+    let state = scratch("backing-extent");
+    let end = state.join("end");
+    let line = |pages: u64| {
+        let first = Free::from([(2048, 10), (1_048_576, pages + 1)]);
+        let (whole, kept, none) = (
+            format!("2048kB:10,1048576kB:{}", pages + 1),
+            "2048kB:10,1048576kB:1",
+            "2048kB:0,1048576kB:0",
+        );
+        let text = format!(
+            "format=1\nword=serve\nrun={RUN}\nready=true\nfailed=none\nheld=none\npage=1048576kB\nbacking={pages}\nfirst={whole}\narena={kept}\nenvironment={kept}\nshare={none}\nsecond={kept}\nthird={whole}\nstayed={none}\nok=true\n"
+        );
+        std::fs::write(&end, text).unwrap();
+        std::fs::set_permissions(&end, Permissions::from_mode(0o600)).unwrap();
+        check(Ok((&held(&state), trusted())), &mut || Some(first.clone()))
+    };
+    let largest = (1_u64 << 33) - 1;
+    let (fits, passes) = (line(largest), line(largest + 1));
+    let _ = std::fs::remove_dir_all(&state);
+    let result = |ok: bool, reason: &str| {
+        format!(
+            "RESULT {{\"ok\": {ok}, \"open\": null, \"reason_code\": {reason}, \"format_version\": null, \"first_hit_ms\": null, \"refill_s\": null}}\n"
+        )
+    };
+    assert_eq!(fits, result(true, "null"), "the control: 2^33 - 1 pages");
+    assert_eq!(passes, result(false, "\"check:record\""), "2^33 pages");
+}
+
 /// The free hugepages are read for each page size of the kernel's
 /// directory; an entry that is no pool, an unreadable count and an absent
 /// directory read as no count.

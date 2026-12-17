@@ -93,7 +93,8 @@
 //!   by the writer's line feed, the last among them, and a verdict
 //!   that agrees with the record's own facts, its page size and backing
 //!   pages among them, and no backing of zero pages, which no valid
-//!   configuration gives. An end record's verdict is
+//!   configuration gives, or of more bytes than the largest extent the
+//!   arena's validator takes. An end record's verdict is
 //!   its last pair, so a record cut at a pair's end holds none, and one
 //!   cut inside a pair, its last line feed alone included, does not end
 //!   as the writer ends it: each reads as no
@@ -615,15 +616,21 @@ fn page_of(value: &str) -> Option<HugepageSize> {
     sizes.into_iter().find(spelled)
 }
 
-/// The backing a record value holds: `Some(None)` for [`UNBACKED`], and
-/// `None` for a count of pages spelled another way than the writer's and
-/// for a count of zero, which no valid configuration backs an arena with.
-fn backing_of(value: &str) -> Option<Option<u64>> {
+/// The backing a record value holds for an arena of `page`'s size:
+/// `Some(None)` for [`UNBACKED`], and `None` for a count of pages spelled
+/// another way than the writer's, for a count of zero, which no valid
+/// configuration backs an arena with, and for a count whose pages of that
+/// size pass `isize::MAX` bytes, the largest extent the arena's validator
+/// takes for a backing (`BufferConfigError::BackingTooLarge`). The pools'
+/// own counts and lengths bound a configuration's backing below that
+/// extent, and this reads none of them.
+fn backing_of(value: &str, page: HugepageSize) -> Option<Option<u64>> {
     if value == UNBACKED {
         return Some(None);
     }
-    let pages = number::<u64>(value).filter(|pages| *pages != 0 && pages.to_string() == value);
-    pages.map(Some)
+    let pages = number::<u64>(value).filter(|pages| *pages != 0 && pages.to_string() == value)?;
+    let bytes = usize::try_from(pages).ok()?.checked_mul(page.bytes())?;
+    isize::try_from(bytes).is_ok().then_some(Some(pages))
 }
 
 /// One state record: `key=value` pairs whose values hold no space, so the
@@ -895,14 +902,15 @@ impl End {
             "unasked" => Some(None),
             count => count_of(count).map(Some),
         };
+        let page = page_of(text("page")?)?;
         let end = Self {
             kind: Kind::of(text("word")?)?,
             run: text("run").filter(|run| !run.is_empty())?.to_owned(),
             ready: text("ready")?.parse().ok()?,
             failed: text("failed")?.to_owned(),
             held: text("held")?.to_owned(),
-            page: page_of(text("page")?)?,
-            backing: backing_of(text("backing")?)?,
+            page,
+            backing: backing_of(text("backing")?, page)?,
             first: count_of(text("first")?)?,
             arena: asked("arena")?,
             environment: asked("environment")?,

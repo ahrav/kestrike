@@ -509,7 +509,8 @@ fn check_refuses_a_lock_file_that_is_a_second_name_of_the_end_record_and_leaves_
 /// its place among them, an end record
 /// that stands ahead of the words, another run's end record, words that
 /// end otherwise or cannot run, no end record behind them, an end record
-/// without its last line feed, a failed
+/// without its last line feed, one whose backing passes the largest
+/// extent an arena's configuration is admitted with, a failed
 /// start's record, a start that reported no ready, a held release, counts
 /// that did not return, an end entry the step cannot look up and a state
 /// directory another user can write each end it at 1.
@@ -663,6 +664,26 @@ fn stop_runs_its_words_and_reads_the_end_record_they_left() {
     fs::write(&planted, cut.strip_suffix('\n').unwrap()).unwrap();
     let (status, said) = stop(&ended);
     assert_eq!(status, Some(1), "an end record without its last line feed");
+    assert!(said.contains("no whole end record"), "{said}");
+    fs::remove_file(&end).unwrap();
+    plant("a");
+    // A backing no arena's configuration holds: 2 to the 33rd pages of 1 GiB are 2 to the 63rd bytes, one byte past the largest extent the arena's validator takes. Each record's counts give its backing, so its verdict agrees with its facts. The control backs the arena with one page fewer.
+    let backed = |pages: u64| {
+        let first = format!("2048kB:10,1048576kB:{}", pages + 1);
+        let held = "2048kB:10,1048576kB:1";
+        let none = "2048kB:0,1048576kB:0";
+        format!(
+            "format=1\nword=serve\nrun=a\nready=true\nfailed=none\nheld=none\npage=1048576kB\nbacking={pages}\nfirst={first}\narena={held}\nenvironment={held}\nshare={none}\nsecond={held}\nthird={first}\nstayed={none}\nok=true\n"
+        )
+    };
+    let largest = (1_u64 << 33) - 1;
+    written(&planted, &backed(largest));
+    let fits = stop(&ended);
+    assert_eq!(fits.0, Some(0), "the control: 2^33 - 1 pages: {}", fits.1);
+    fs::remove_file(&end).unwrap();
+    written(&planted, &backed(largest + 1));
+    let (status, said) = stop(&ended);
+    assert_eq!(status, Some(1), "a backing of 2 to the 63rd bytes");
     assert!(said.contains("no whole end record"), "{said}");
     fs::remove_file(&end).unwrap();
     plant("a");

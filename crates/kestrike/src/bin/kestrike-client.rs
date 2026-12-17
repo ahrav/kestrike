@@ -233,7 +233,9 @@
 //! reads as none: one cut at the end of a pair holds no verdict, and one
 //! cut inside a pair, its last line feed alone included, does not end as
 //! the program ends every pair. An `end` record without `page` or `backing`, with a
-//! `backing` of `0`, which no valid `--pool` words give, or whose
+//! `backing` of `0`, which no valid `--pool` words give, with a `backing`
+//! whose pages of the `page` size pass the largest backing the program
+//! admits for an arena, 2^63 - 1 bytes, or whose
 //! `ok` is not what those two pairs and its counts give, reads as none too. No step judges the stages' times: they are for the
 //! reader of the record.
 //! The end record holds the environment's share as `share` and the first count less the third count as `stayed`, the pages still allocated after the release.
