@@ -306,10 +306,13 @@ fn lined(line: &Value, writes: &mut Vec<Stated>, profiles: &mut Vec<Value>) -> O
 struct Stood {
     settled: Option<Settled>,
     later: Vec<Settled>,
-    /// The most bytes a completed write settled at the piece since the piece was last open.
+    /// The most bytes a completed write settled at the piece since the piece was last open, or an unresolved
+    /// write stated there that a completed write then replaced.
     extent: u32,
     /// Whether the shorter last piece of a write that the device took, may have taken or failed lies over a
-    /// longer settled piece, whose remaining bytes no digest holds. A write that completes whole over the
+    /// longer settled piece, whose remaining bytes no digest holds, or a completed write's shorter piece
+    /// replaced the longer piece of an unresolved write, which the device may hold past that write's bytes.
+    /// A write that completes whole over the
     /// piece at its full extent clears it, and so does a write that fails over the whole piece where the
     /// profile does not qualify it, which opens the piece.
     unheld: bool,
@@ -349,7 +352,10 @@ impl Stood {
 ///
 /// `None` where, at the record's end, the shorter last piece of a write that the device took, may have taken
 /// or failed lies over a longer settled piece, whose remaining bytes no digest holds: opened, the piece would
-/// pass those bytes of a completed write unread. A later write that completes whole over such a piece settles
+/// pass those bytes of a completed write unread. The same holds where a completed write's shorter piece
+/// replaced the longer piece of an unresolved write: read at the completed write's length, the piece would
+/// pass the rest of a write the device may hold unread, a qualified one's among them, which lands whole or
+/// not at all. A later write that completes whole over such a piece settles
 /// it again, and one that fails over the whole piece opens it where the profile does not qualify it; a
 /// qualified one is held to both images and leaves the piece as it is.
 fn settled(writes: &[Stated]) -> Option<(Vec<Judged>, u64, u64)> {
@@ -374,9 +380,14 @@ fn settled(writes: &[Stated]) -> Option<(Vec<Judged>, u64, u64)> {
             let shorter = piece.len < stood.extent;
             match write.fate {
                 Fate::Completed(true) => {
+                    // The unresolved writes this write replaces may have landed, a qualified one whole. Where
+                    // one of their pieces is longer than this write's, its remaining bytes lie under no digest
+                    // behind the replacement, as a longer settled piece's do.
+                    let replaced = stood.later.iter().map(|later| later.len).max();
+                    let extent = stood.extent.max(replaced.unwrap_or(0));
                     *stood = Stood {
-                        extent: stood.extent.max(piece.len),
-                        unheld: shorter,
+                        extent: extent.max(piece.len),
+                        unheld: piece.len < extent,
                         settled: Some(piece),
                         later: Vec::new(),
                     }

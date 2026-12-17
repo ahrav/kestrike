@@ -2043,6 +2043,70 @@ fn a_completed_write_under_a_write_with_no_seen_terminal_reads_back_whole_as_eit
     }
 }
 
+/// A completed write that is shorter than the piece of an unresolved write it replaces leaves the rest of
+/// that piece under no digest, and the device may hold it: a qualified write lands whole or not at all. The
+/// record here is a completed write of one piece at byte 0, a qualified write of two pieces at 0 whose
+/// completion states a failure, and a completed write of 512 bytes at the second piece. The medium holds the
+/// qualified write's first piece, so that write landed, the 512 bytes behind it, and other bytes than the
+/// qualified write's in the rest of the second piece. Read at 512 bytes, the second piece would pass with
+/// 3,584 bytes of a landed unit unread: the record does not replay, the reading states nothing read, and the
+/// check reads `check:reading`. A later write that completes over the whole piece settles it again; a second
+/// shorter one does not.
+#[test]
+fn a_completed_write_shorter_than_the_unresolved_piece_it_replaces_refuses_the_replay() {
+    let (stood, unit, short) = (piece(0xa1), pieces_of(0xb0, 2), [0xc3_u8; 512]);
+    assert!(
+        qualified(0, unit.len() as u64),
+        "a write the profile qualifies"
+    );
+    let lines = [
+        write(0, 0, &stood),
+        completed(0, true),
+        write(1, 0, &unit),
+        completed(1, false),
+        write(2, UNIT, &short),
+        completed(2, true),
+    ];
+    let scratch = Scratch::new();
+    tenured(scratch.path(), 1);
+    started(scratch.path(), 2);
+    std::fs::write(scratch.path().join(WRITES), record(&lines)).unwrap();
+    let image = [&unit[..PIECE], &short[..], &[0xee; PIECE - 512][..]].concat();
+    let (report, (ok, reason)) = read_back(scratch.path(), (0, &image), None);
+    assert_eq!(
+        (ok, reason.as_str()),
+        (false, UNREAD),
+        "a landed unit's piece with 3,584 of its bytes unread: {report:?}"
+    );
+    assert_eq!((report.writer, report.observed.read), (None, 0));
+    let why = report.observed.unread.unwrap();
+    assert!(why.contains("a shorter piece over a settled one"), "{why}");
+    let refused = replayed(&record(&lines)).unwrap_err();
+    assert!(
+        refused.contains("a shorter piece over a settled one"),
+        "{refused}"
+    );
+    let whole = piece(0xd4);
+    let covered = [&lines[..], &[write(3, UNIT, &whole), completed(3, true)]].concat();
+    let (_, judged, unjudged) = replayed(&record(&covered)).unwrap();
+    let first = Judged {
+        later: vec![stated_as(1, 0, &unit[..PIECE])],
+        whole: true,
+        ..settled_as(0, 0, &stood)
+    };
+    assert_eq!(
+        (judged, unjudged),
+        (vec![first, settled_as(3, UNIT, &whole)], 0),
+        "a write that completes over the whole piece settles it again"
+    );
+    let again = [&lines[..], &[write(3, UNIT, &[2; 512]), completed(3, true)]].concat();
+    let refused = replayed(&record(&again)).unwrap_err();
+    assert!(
+        refused.contains("a shorter piece over a settled one"),
+        "a second shorter write: {refused}"
+    );
+}
+
 /// One row of a write with no recorded terminal over a completed write of the same range: what it shows, the
 /// range's start, the completed write's bytes, the later write's and the image the medium holds, the first
 /// piece that fails, by its write and its place, or none, and the count of the pieces that read as neither
