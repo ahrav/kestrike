@@ -5010,7 +5010,8 @@ impl<'c> Fleet<'c> {
     /// rounds run and end with one more sample of the device (`Serving::tear_down`). Lists the tenure in
     /// [`DutyLog::torn`] and returns whether the owner shut down with its parts returned. The close counts no
     /// withdrawal, whichever caller ends the tenure: `hosts::unscripted_exit` judges its exit. A host crash, an
-    /// injected volume loss, a load that did not open under a bring-up that reads `Live` and a fresh activation
+    /// injected volume loss, a kill of the owner process ([`Fleet::kill`]), a load that did not open under a
+    /// bring-up that reads `Live` and a fresh activation
     /// over an ended tenure whose host is paused end a tenure with the cell's close alone; a bring-up that ends
     /// short of `Live` ends with the cell's close and its release in [`settle_short`].
     fn tear_down(&mut self, at: usize, serving: Serving<'_>) -> bool {
