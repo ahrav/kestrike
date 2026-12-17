@@ -145,10 +145,14 @@
 //!   events that happen before any join. Negative controls: the
 //!   certificate published `Relaxed`, acquired `Relaxed`, the gate word's
 //!   release or take `Relaxed`, and the service sighting `Relaxed`, each
-//!   one substitution; and the reader's right released `Relaxed` with the
+//!   one substitution; the reader's right released `Relaxed` with the
 //!   anchor-last reuse left to a later sighting, so the race lands on the
-//!   reader-last reuse. Loom reports each as a causality violation on the
-//!   report, the table or the payload.
+//!   reader-last reuse; and a service visit that reports the slot's return
+//!   and skips its reuse, so a later gate-held visit returns incarnation
+//!   one again. Loom reports each ordering control as a causality
+//!   violation on the report, the table or the payload; the last control
+//!   fails the assertion on the table cell's count,
+//!   `protection violated: the slot returned twice`.
 //!
 //! Bounds: loom `0.7.2`, preemption bound 3 for the grace kernel and its
 //! controls, 2 for the maintenance, terminal and handoff kernels above;
@@ -429,6 +433,9 @@ enum Fault {
     /// reclaimer's or the pass after the joins, performs the reuse an
     /// anchor-last exchange would.
     RelaxedRightReaderLast,
+    /// Service reports the slot's return and skips the reuse, so the word
+    /// stays at incarnation one with no right and no anchor.
+    ReturnWithoutReuse,
 }
 
 /// A registration's claim of `record`: the claimed bound covers the record
@@ -575,7 +582,9 @@ fn release_if_releasable(
 /// the count the anchor's exchange left or the one the sighting read. The
 /// word's count holds the anchor until its release and the next
 /// incarnation's anchor after a reuse, so a zero count is incarnation one's
-/// last release.
+/// last release. The return-without-reuse control reports the return and
+/// leaves the word, so a later visit reads the same zero count at
+/// incarnation one.
 fn service(slot: &Slot, certified: u64, fault: Fault) -> Reclaimed {
     let sighting = if fault == Fault::RelaxedSighting {
         Ordering::Relaxed
@@ -589,7 +598,7 @@ fn service(slot: &Slot, certified: u64, fault: Fault) -> Reclaimed {
     };
     let deferred = fault == Fault::RelaxedRightReaderLast && last == Last::Anchor;
     let reuse = left == 0 && word::incarnation(sighted) == 1 && !deferred;
-    if reuse {
+    if reuse && fault != Fault::ReturnWithoutReuse {
         slot.record.reuse();
     }
     Reclaimed {
@@ -1236,6 +1245,12 @@ fn negative_control_a_relaxed_service_sighting_reuses_under_a_read() {
 #[should_panic(expected = "Causality violation")]
 fn negative_control_a_relaxed_right_release_races_the_reader_last_reuse() {
     model_handoff::<Fenced, _>(loom_gate, Ordering::Acquire, Fault::RelaxedRightReaderLast);
+}
+
+#[test]
+#[should_panic(expected = "protection violated: the slot returned twice")]
+fn negative_control_a_return_that_skips_the_reuse_returns_the_slot_twice() {
+    model_handoff::<Fenced, _>(loom_gate, Ordering::Acquire, Fault::ReturnWithoutReuse);
 }
 
 #[test]
