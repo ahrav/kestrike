@@ -17,7 +17,7 @@ use super::super::cell::samples::{Samples, unwritten};
 use super::super::cell::state::OWNER;
 use super::super::cell::tape::Tape;
 use super::super::cell::timed::{Bounds, Ends, Mode, Row, Sample, forward, run};
-use super::pass::{Flight, GAP_S, Pass};
+use super::pass::{Flight, GAP_S, Pass, Turn};
 use crate::storage::owner_fixture::TestPlatform;
 use crate::storage::warm_cycle::{Captured as Checkpointed, Patience, Rig, RigVolume};
 use crate::storage::{ReadEvent, ServingAuthority, Storage};
@@ -30,7 +30,7 @@ pub(crate) const OWNED: &str = "open: an owner file stands behind the capture te
 /// The cut of a capture tenure whose open came back live and is not a cold open that read no owner file and fell back from none.
 pub(crate) const UNFRESH: &str = "open: not a cold open behind the capture tenure's zeroing";
 
-/// The cut of a capture tenure whose stand states, ahead of the zeroing, of the draw or of the serving stretch, no owner lock where it stated one at the admission, a lock of another directory than the admitted one, or a lock where it stated none at the admission. A lock whose directory gives no numbers at the admission is cut with the same words.
+/// The cut of a capture tenure whose stand's owner lock does not hold the directory the tenure admitted. At the admission, over a stand that states a lock, the tenure is cut with it where the directory cannot be opened by the path that lock holds, where the descriptor the tenure opened there or the lock's own gives no numbers for the directory, and where the two give other numbers than each other. Ahead of the zeroing, of the draw and of the serving stretch it is cut with it where its stand states no owner lock and stated one at the admission, a lock whose directory reads no numbers or other numbers than the tenure's descriptor reads, or a lock where it stated none at the admission, and where the tenure's descriptor gives no numbers there.
 pub(crate) const UNHELD: &str =
     "state-directory: the stand's owner lock does not hold the admitted directory";
 
@@ -48,7 +48,7 @@ pub(crate) enum Stretch {
 pub(crate) trait Stand<'a> {
     /// The owner lock of the state directory, where this stand holds one. The tenure then zeroes and opens in [`held_form`] of that lock and does not ask [`admits`](Self::admits), so each step of the zeroing and the open acts in the directory the lock holds, whatever that directory's name leads to by then.
     ///
-    /// The stand keeps that one lock alive and in place from the tenure's admission until [`captured`] returns: the held form leads through the lock's descriptor, and a descriptor that is closed gives its number to the next one opened. The tenure holds the stand to that at three places and no finer, ahead of the zeroing, ahead of the draw and ahead of the serving stretch: at the admission it opens a descriptor of its own on the directory the lock holds and keeps it open until it returns, and at each of the three it reads the directory's device and inode numbers from that descriptor and through the lock the stand states then, and takes the next step's path from that lock where the two agree. While the tenure's descriptor stands open the file system hands that directory's inode to no other, so a lock that reads the same numbers holds the admitted directory and no later one; no case can make a file system hand an inode out again, so the cases hold that the descriptor stands open and not what it prevents. A stand that states no lock there, or a lock of another directory, cuts the tenure with [`UNHELD`]. A stand that states no lock at the admission is asked again at the same three places and states none there: the tenure admitted its directory by [`admits`](Self::admits) and holds no lock to it, so a stand that states a lock then is cut with [`UNHELD`] as well. A lock that is replaced or taken inside a stretch or inside the draw is not seen.
+    /// The stand keeps that one lock alive and in place from the tenure's admission until [`captured`] returns: the held form leads through the lock's descriptor, and a descriptor that is closed gives its number to the next one opened. The tenure holds the stand to that at three places and no finer, ahead of the zeroing, ahead of the draw and ahead of the serving stretch: at the admission it opens a descriptor of its own on the directory the lock holds and keeps it open until it returns, and at each of the three it reads the directory's device and inode numbers from that descriptor and through the lock the stand states then, and takes the next step's path from that lock where the two agree. While the tenure's descriptor stands open the file system hands that directory's inode to no other, so a lock that reads the same numbers holds the admitted directory and no later one; no case can make a file system hand an inode out again, so the cases hold that the descriptor stands open and not what it prevents. A stand that states no lock there, or a lock of another directory, cuts the tenure with [`UNHELD`]. A stand that states no lock at the admission is asked again at the same three places and states none there: the tenure admitted its directory by [`admits`](Self::admits) and holds no lock to it, so a stand that states a lock then is cut with [`UNHELD`] as well. A lock that is replaced inside the zeroing stretch or inside the draw is read at the next of the three places as any lock the stand states there: one of another directory than the admitted one is cut, and one of the admitted directory gives the next step its path. A lock that a stand with none at the admission takes inside the zeroing stretch or inside the draw, and states at the next of the three places, is cut there. What is replaced or taken and put back between two of the places is not seen, and neither is what is replaced or taken inside the serving stretch, behind the last of them.
     fn lock(&self) -> Option<&OwnerLock>;
 
     /// The directory the tenure zeroes and opens in for the state directory `dir`, over a stand that holds no owner lock: `dir` itself unless the stand says otherwise. The zeroing and the open go by this name and resolve it again at each of their steps, so the stand keeps it leading to one directory through both stretches.
@@ -124,7 +124,7 @@ impl Pin {
     }
 }
 
-/// [`admitted`] with the tenure's [`Pin`] on the directory the stand's owner lock holds, where it holds one. The directory and the pin are taken from one lock, at one ask of the stand: a stand that stated another lock at a second ask would have its tenure hold itself to a directory that passed no admission. A lock whose directory cannot be opened, or gives no numbers by that descriptor or by the lock's own, is cut with [`UNHELD`].
+/// [`admitted`] with the tenure's [`Pin`] on the directory the stand's owner lock holds, where it holds one. The directory and the pin are taken from one lock, at one ask of the stand: a stand that stated another lock at a second ask would have its tenure hold itself to a directory that passed no admission. A lock whose directory cannot be opened by the path the lock holds, gives no numbers by that descriptor or by the lock's own, or gives other numbers by the one than by the other, is cut with [`UNHELD`]: the pin is taken only where the two reads gave numbers and the numbers are equal.
 fn admitted_pinned<'a, S: Stand<'a>>(stand: &S, dir: &Path) -> Result<(PathBuf, Option<Pin>), Cut> {
     admitted_pinned_by(stand, dir, |pin, lock| (pin.numbers(), identity(lock)))
 }
@@ -467,6 +467,8 @@ impl<C: FnMut() -> Option<u64>> Arm<'_, C> {
     }
 
     /// Ends the pass behind a cut inside the spans, through the pass's own end: the pass is cut ([`Pass::cut_off`]) and the owner's loop is stepped over the paced rig until the pass has ended. No step reads the tenure's clock: the paced rig hands the pass the clock's last reading. A pass with no unit command in the device ends at the first step where the capture mutex is free, and one with a command outstanding waits that command out first. The steps are bounded by the rig's patience, the cell's own bound of a wait on its device, and by nothing of the run's clock: a pass that has not ended inside it is left to the tenure's stop, started, as a pass that no step could end. A pass that never started, or that ended, takes no step.
+    ///
+    /// The loop leaves a pass un-ended ahead of that bound in one case: a step leaves the pass at its end's turn where it stood at that turn ahead of the step. The pass's end then found the capture mutex busy. The tenure's storage stands in the frame of [`served`](Self::served), on the thread that runs this loop, and is lent to no other thread: neither the module nor the cell's loop starts a thread over it, and each call of the storage takes the mutex by one try and frees it before it returns. A mutex that such a step finds busy is therefore held by nothing a later step frees, and every later step would find it busy as well, so the loop takes that one step and no second, and the pass is left to the tenure's stop, started.
     fn cut_off<'s, 'a, R: CellRig<'a>>(
         &mut self,
         rig: &mut R,
@@ -488,10 +490,16 @@ impl<C: FnMut() -> Option<u64>> Arm<'_, C> {
             return;
         };
         let (began, mut steps, mut ended) = (std::time::Instant::now(), 0, Vec::new());
+        let mut turn = pass.borrow().turn();
         while !pass.borrow().ended() && R::PATIENCE.allows(steps, began.elapsed()) {
             ops.step(&mut ended);
             ended.clear();
             steps += 1;
+            // A step that leaves the pass at its end's turn, where it stood ahead of that step, found the capture mutex busy, and no later step of this thread frees it.
+            let stood = std::mem::replace(&mut turn, pass.borrow().turn());
+            if (stood, turn) == (Turn::Finish, Turn::Finish) {
+                break;
+            }
         }
     }
 
