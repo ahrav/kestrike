@@ -43,7 +43,8 @@ block device.
   not exercise these contracts. Run `check` as well before pushing a change
   to a case `id` or a package's `case` of `scripts/hardware-profiles.json`,
   or to a module of `storage`, `failover` or `net` that defines its own
-  `unit_test!`. `check` holds each such case under `storage::` to the
+  `unit_test!`, or to a `mod` item, an inner attribute or a `#[path]` of a
+  file between the `mod.rs` of one of those three and such a module. `check` holds each such case under `storage::` to the
   library's test target, holds the modules of `storage` and of `failover`
   that define their own `unit_test!` to its lists of them, and requires in
   the inventory's entries of `storage_unit`, `failover_unit` and `net_unit`

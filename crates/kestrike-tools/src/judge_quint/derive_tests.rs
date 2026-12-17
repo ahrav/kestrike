@@ -472,6 +472,10 @@ const REASONS: [&[&str]; 4] = [
 /// `replay` builds the row's tree, calls `derive` with the recorded runner and the row's revision,
 /// pin mode, run and working directory, then `pins`, and holds each result to the recorded one.
 fn replay(row: &Object) {
+    replay_beside(row, &[]);
+}
+
+fn replay_beside(row: &Object, retained: &[(&str, &str)]) {
     let label = format!(
         "{} ({})",
         string(get(row, "change")),
@@ -484,6 +488,9 @@ fn replay(row: &Object) {
     } = built(row);
     let root = scratch.0.as_path();
     let (top, evidence) = (root.join("top"), root.join("evidence"));
+    for (name, text) in retained {
+        std::fs::write(evidence.join(name), text).expect("the retained file is written");
+    }
     let cases = cases();
     let constants = get(runner(), "runner_constants").clone();
     let side = Runner::new(&cases, &constants);
@@ -602,6 +609,24 @@ fn a_credited_join_gives_the_manifest_provenance_and_one_kind_of_run() {
 fn a_refused_join_keeps_the_shards_that_passed_and_names_the_run_it_read() {
     replayed("github", false);
     replayed("host", false);
+}
+
+#[test]
+fn a_join_beside_the_pins_and_manifest_of_an_earlier_join_gives_the_recorded_report_and_receipt() {
+    let retained = [
+        ("pins.txt", "- an earlier join's pin\n"),
+        ("quint-shards.json", "{\"an earlier join's\": {}}\n"),
+    ];
+    let joins: Vec<&Object> = rows()
+        .filter(|row| matches!(string(get(row, "kind")), "github" | "host"))
+        .collect();
+    assert!(
+        joins.len() >= 4,
+        "the document holds credited and refused joins"
+    );
+    for row in joins {
+        replay_beside(row, &retained);
+    }
 }
 
 #[test]

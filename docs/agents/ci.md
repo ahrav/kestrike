@@ -205,14 +205,16 @@ Pull requests and pushes to `main` run, in dependency order:
    none, are its
    first commands that compile
    and link the test binaries, every one of them on a runner whose
-   target directory holds none. The steps have deadlines of 8, 15, 7, 11,
+   target directory holds none. The steps have deadlines of 8, 15, 8, 11,
    18, 18 and 18
    minutes and write `build-worker.txt`, `build-net.txt`,
    `build-failover.txt`, `build-storage.txt`, `build-library.txt`,
    `build-tools-library.txt` and
    `build.txt` in the evidence. `build-storage`'s 11 minutes are twice
    the 325 s that step took behind the steps ahead of it in one target
-   directory, rounded up to whole minutes, and the 18 minutes of each of
+   directory, rounded up to whole minutes, `build-failover`'s 8 minutes
+   are twice its 218 s of the run of 2026-12-11 below, rounded up, and
+   the 18 minutes of each of
    `build-library`, `build-tools-library` and `build` are twice the 532,
    534 and 530 s of the run of 2026-12-11 below, rounded up; the lane's
    deadlines sum to
@@ -292,7 +294,7 @@ Pull requests and pushes to `main` run, in dependency order:
    doctests and 0.5 seconds without them, 5.3 seconds again pinned to
    one CPU, at a peak under 0.5 GiB resident. The listings have 2
    minutes each, 22 times that, so a listing that reaches its deadline
-   hung. Check has 4 minutes and clippy 31. In a run of the lane's lints
+   hung. Check has 3 minutes and clippy 31. In a run of the lane's lints
    and build steps on an aarch64 host of 32 CPUs at two Cargo jobs, from
    an empty target directory, in a cgroup
    with a runner service's four-CPU quota and 12 GiB memory maximum and
@@ -327,10 +329,12 @@ Pull requests and pushes to `main` run, in dependency order:
    outside a runner service's cgroup, took 51, 52 and 54 seconds. In a
    lane whose target directory holds no tools' binary those seconds
    stand in the line of `fmt`, the lane's first step with a `deadline`,
-   ahead of that step's 5 minutes. The step `tool`'s 2 minutes hold the
+   ahead of that step's 2 minutes. The step `tool`'s 1 minute holds the
    launcher's check of the built tools and the tool's start; the lane's
    `tool took` line on the runner class that runs the job is the figure
-   to judge that deadline by.
+   to judge that deadline by. The census tool's check ahead of `clippy`
+   has 3 minutes for the same check and the start of
+   `classify-atomics --help`.
    The suite runs under a watchdog of 140 minutes. In a run on
    2026-12-11 on an aarch64 host of 32 CPUs, in a cgroup with a runner
    service's four-CPU quota and 12 GiB memory maximum and no swap, on
@@ -1183,6 +1187,15 @@ when the step's test selection or the nightly pin changes.
   at three workers five at a time on that host under that JDK and Node.js
   v24.22.3, 237 of them in the 22 drain cases, the 24 join cases, which keep
   their state counts with that exit and took 985 case-seconds in that run,
+  the cold fallback's cases, which those runs do not hold: 22 suffix cases,
+  13 preserve cases and 2 join cases, which bring those families to 120, 95
+  and 26 cases and have no measurement here, and the watermark family at its
+  133 cases, which took 1,279 case-seconds at four workers six cases at a
+  time on a 32-vCPU Graviton4 (Neoverse V2) host of its own under Quint
+  0.33.0 and Apalache 0.62.1 with the 32-vCPU host's aarch64 builds of
+  Node.js v24.22.3 and Temurin 21.0.12.1, `watermark-safety` 57 seconds
+  there for 3,659,341 distinct states, where the entries behind this one
+  name the 16-vCPU host again as that host,
   the 225 standbys
   cases with the planned transfer, model-attachment-authority-ended's storm instance and its review
   fixes, each case's instance pruned to what the case reaches, which took
@@ -1254,7 +1267,9 @@ when the step's test selection or the nightly pin changes.
   at eight workers on a 64-core AArch64 development host under JDK 21 and
   Node.js 26: the `watermark-run-timeout-after-other` run, its reachability
   case, `watermark-uncommitted-timeout-is-unwitnessed` and
-  `custody-mutant-FailedRestartReturnsEvery-charged`.
+  `custody-mutant-FailedRestartReturnsEvery-charged`. The watermark
+  family's measurement above covers all 133 of its cases, those among the
+  407 and among the four included, so its seconds overlap both figures.
 - The architecture lanes `isa-x86-64` and `isa-aarch64` require native hosts
   labelled `kestrike-isa-x86-64` and `kestrike-isa-aarch64`. Each lane's
   inventory entry declares its `arch` and the `/proc/cpuinfo` features its
@@ -4927,13 +4942,27 @@ pull request that cites a mutation report, follow
   `failure.txt` as it stands in `EVIDENCE`.
   `rust-lane.sh quint`, sharded or not,
   ends ahead of every other step at an `EVIDENCE` that is a symbolic link,
-  holds a `..` step or a line feed in its name, is the checkout's top, holds
+  holds a `..` step or a line feed in its name, is the checkout's top,
+  stands in a repository's Git directory or common directory, holds
   a file that a repository above it tracks, holds a Git work tree (a `.git`
   entry at any depth) or holds a directory under a record's name; a
   sharded lane, `rust-lane.sh quint SHARD`, then replaces `EVIDENCE` with
   the directory's physical path for its judge, the tool `judge-quint`.
-  `rust-lane.sh quint join` keeps the value the fold left and ends at an
-  `EVIDENCE` that is a symbolic link.
+  `rust-lane.sh quint join` keeps the value the fold left. It ends ahead of
+  every removal and every write at an `EVIDENCE` that holds a `..` step, is
+  the checkout's top or the top of another Git work tree, stands in a
+  repository's Git directory or common directory, or holds a tracked path at
+  or under an entry the join removes or its judge writes, and it ends at an
+  `EVIDENCE` that is a symbolic link with `failure.txt` replaced through the
+  link. Until those checks pass, a `rust-lane.sh quint` of each kind keeps
+  `EVIDENCE` as it stands: the lane's start makes the directory only behind
+  them, a start that fails ahead of them writes its line to standard error
+  and to a step summary outside `EVIDENCE`, and that start or one a signal
+  ends there leaves `failure.txt` and `exit.txt` as they stand. Every other
+  lane makes `EVIDENCE` at its start, behind the refusals above, and its
+  `fail` and its signal handler write `failure.txt` and `exit.txt` there
+  from then on.
+  [The Quint guide](../../quint/README.md) states each refusal.
 - A new record of `verification/obligations.json` carries a control or a
   `no_control` member stating why it has none.
   `verify-receipts admit` refuses a record with neither as

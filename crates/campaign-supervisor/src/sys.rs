@@ -856,16 +856,46 @@ pub(crate) fn spawn_leader(
 }
 
 fn spawn_leader_armed_by(
-    mut command: Passed,
+    command: Passed,
     directory: Option<&std::path::Path>,
     armed_by: u32,
 ) -> Result<Child, Unstarted> {
-    let directory = directory.map(c_path).transpose()?;
+    let directory = directory.map(c_path).transpose()?.map(Entry::Path);
+    led(command, directory, armed_by)
+}
+
+/// `spawn_leader_held` starts `command` as [`spawn_leader`] does, in the
+/// directory that `directory` holds open.
+///
+/// # Errors
+///
+/// `spawn_leader_held` returns `InvalidInput` if `command` specifies its
+/// own working directory.
+pub(crate) fn spawn_leader_held(
+    command: impl Into<Passed>,
+    directory: File,
+) -> Result<Child, Unstarted> {
+    let directory = Some(Entry::Held(directory));
+    led(command.into(), directory, std::process::id())
+}
+
+/// The directory a leader's child enters ahead of its `exec`.
+enum Entry {
+    Path(CString),
+    Held(File),
+}
+
+fn led(mut command: Passed, directory: Option<Entry>, armed_by: u32) -> Result<Child, Unstarted> {
     command.command.process_group(0);
-    let setup = move || directory.as_deref().map_or(Ok(()), enter);
+    let setup = move || match &directory {
+        None => Ok(()),
+        Some(Entry::Path(path)) => enter(path),
+        Some(Entry::Held(held)) => enter_held(held),
+    };
     // SAFETY: in the forked child `setup` calls `chdir` on a string the
-    // closure owns. The call is async-signal-safe, takes no lock and
-    // allocates nothing, and `result` builds its error from `errno`.
+    // closure owns, or `fchdir` on a descriptor the closure owns. Each
+    // call is async-signal-safe, takes no lock and allocates nothing,
+    // and `result` builds its error from `errno`.
     // `parent_id` calls `getppid` alone.
     unsafe {
         spawn_armed(
@@ -877,6 +907,22 @@ fn spawn_leader_armed_by(
             Reported::Reaped,
         )
     }
+}
+
+/// `enter_held` calls `fchdir` again while it fails with `EINTR`,
+/// [`ENTER_ATTEMPTS`] times at most. The call runs in a forked child,
+/// whose spawner waits for its `exec`.
+fn enter_held(directory: &File) -> io::Result<()> {
+    let mut entered = Ok(());
+    for _ in 0..ENTER_ATTEMPTS {
+        // SAFETY: `directory` keeps the descriptor open while `fchdir`
+        // uses its number.
+        entered = result(unsafe { libc::fchdir(directory.as_raw_fd()) });
+        if !matches!(&entered, Err(error) if error.raw_os_error() == Some(libc::EINTR)) {
+            break;
+        }
+    }
+    entered
 }
 
 /// Whether `status` is the end of a process that SIGINT or SIGTERM
@@ -4352,6 +4398,39 @@ pub(crate) mod tests {
             .stderr(Stdio::null());
         let entered = super::spawn_leader(printing, Some(Path::new("/proc"))).unwrap();
         assert_eq!(ended(entered).stdout, b"/proc\n");
+    }
+
+    #[test]
+    fn a_leader_started_in_a_held_directory_enters_it_whatever_its_path_names() {
+        let _processes = processes();
+        let case = crate::store::fixture::Case::new();
+        let (made, aside) = (case.root.join("made"), case.root.join("aside"));
+        std::fs::create_dir(&made).unwrap();
+        let held = std::fs::File::open(&made).unwrap();
+        std::fs::rename(&made, &aside).unwrap();
+        std::fs::create_dir(&made).unwrap();
+        let printing = || {
+            let mut printing = Command::new("/bin/pwd");
+            printing
+                .stdin(Stdio::null())
+                .stdout(Stdio::piped())
+                .stderr(Stdio::null());
+            printing
+        };
+        let entered = super::spawn_leader_held(printing(), held).unwrap();
+        let printed = String::from_utf8(ended(entered).stdout).unwrap();
+        let aside = std::fs::canonicalize(&aside).unwrap();
+        assert_eq!(Path::new(printed.trim_end_matches('\n')), aside);
+        std::fs::write(aside.join("file"), b"").unwrap();
+        let file = std::fs::File::open(aside.join("file")).unwrap();
+        let refused = super::spawn_leader_held(printing(), file).unwrap_err();
+        assert_eq!(refused.error.raw_os_error(), Some(libc::ENOTDIR));
+        assert!(refused.unreaped.is_none());
+        let mut preset = printing();
+        preset.current_dir("/proc");
+        let held = std::fs::File::open(&aside).unwrap();
+        let refused = super::spawn_leader_held(preset, held).unwrap_err();
+        assert_eq!(refused.error.kind(), io::ErrorKind::InvalidInput);
     }
 
     #[test]
