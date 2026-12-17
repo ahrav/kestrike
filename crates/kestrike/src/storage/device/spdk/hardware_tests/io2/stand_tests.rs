@@ -749,7 +749,7 @@ fn no_member_of_the_stand_is_open_beyond_the_module() {
     assert!(body.lines().all(own), "{body}");
 }
 
-/// The frame that runs the stand holds one abort guard, with a deferral scope of the cell's lines directly behind it that is dropped between the stand and the guard, so a panic inside the run reaches the scope's drop ahead of the guard's abort: where the cell's scope writes its queue as it drops in an unwind, the lines a caller's scope queued reach standard error ahead of the abort. The case holds the frame by the stand's source, since the frame runs behind a tenure's bind and its arena, where no case of the module reaches it.
+/// The frame that runs the stand holds one abort guard, with a deferral scope of the cell's lines directly behind it that is dropped between the stand and the guard, so a panic inside the run reaches the scope's drop ahead of the guard's abort: where the cell's scope writes its queue as it drops in an unwind, the queue is drained, the lines a caller's scope queued among them, ahead of the abort. The case holds the frame by the stand's source, since the frame runs behind a tenure's bind and its arena, where no case of the module reaches it.
 #[test]
 fn the_frame_that_runs_the_stand_holds_a_deferral_scope_directly_behind_its_abort_guard() {
     let source = include_str!("stand.rs");
