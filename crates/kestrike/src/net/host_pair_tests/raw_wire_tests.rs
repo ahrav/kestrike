@@ -3033,6 +3033,74 @@ fn a_row_that_ends_further_behind_its_send_than_its_stamp_holds_ends_the_run_wit
     );
 }
 
+/// EXCHANGE: a second copy of a request starts no run again behind another pinger's request. A pinger's hit of
+/// 30 DATA datagrams is under way, four places sent, when another pinger's request takes the slot. The path
+/// then delivers a second copy of the first pinger's request. The responder keeps the replaced exchange's word
+/// and sequence and drops the copy: the slot stays the other pinger's, no place of the hit leaves again, and
+/// the hit ends as a row `lost` a second behind its send. A later request of the first pinger is newer and is
+/// served, and a copy of the other pinger's request moves nothing behind it.
+#[test]
+fn a_second_copy_of_a_request_starts_no_run_again_behind_another_pinger_s_request() {
+    const WORD: u64 = 0x0000_0001_a1b2_c3d4;
+    let ((mut near, mut far), _probes) = ends_over(4);
+    near.name_pinger(WORD);
+    let mut pinger = Pinger::new(&mut near, vec![241_059, 8240], storage(4));
+    let now = Cell::new(0);
+    let clock = || now.get();
+    assert!(pinger.start(false, 0, &clock), "a hit of 30 datagrams");
+    let request = pinger.end.slots[0].header;
+    far.answer();
+    pinger.receive(&clock);
+    assert_eq!((pinger.live, pinger.end.slots[0].awaited), (1, 26));
+    // Another pinger's hit of two datagrams on the slot, under no word: it replaces the run.
+    bare(&mut *pinger.end, (HIT, 0, 5), (8240, 0));
+    far.answer();
+    assert_eq!(
+        (far.slots[0].pinger, far.slots[0].sequence, far.slots[0].out),
+        (0, 5, 0),
+        "the other pinger's two datagrams left"
+    );
+    pinger.receive(&clock);
+    assert_eq!(pinger.end.slots[0].awaited, 26, "none of them is the hit's");
+    // The first pinger's request once more, byte for byte.
+    let copy = Outgoing {
+        peer: PeerId(0),
+        header: &request,
+        payload: [Payload::EMPTY; 2],
+    };
+    assert_eq!(pinger.end.link.send(&[copy]), Ok(1));
+    for _ in 0..16 {
+        far.answer();
+        pinger.receive(&clock);
+    }
+    assert_eq!(
+        (far.slots[0].pinger, far.slots[0].sequence, far.slots[0].out),
+        (0, 5, 0),
+        "the copy starts no run"
+    );
+    assert_eq!(
+        (pinger.live, pinger.end.slots[0].awaited),
+        (1, 26),
+        "no place of the hit arrived behind the copy"
+    );
+    now.set(LOST_US);
+    pinger.expire(LOST_US);
+    assert_eq!((pinger.live, pinger.rows[0].lost), (0, true));
+    // The first pinger's next request on the slot is newer, and a copy of the other pinger's moves nothing.
+    assert!(pinger.start(false, 1, &clock), "a hit of two datagrams");
+    far.answer();
+    assert_eq!((far.slots[0].pinger, far.slots[0].sequence), (WORD, 2));
+    bare(&mut *pinger.end, (HIT, 0, 5), (8240, 0));
+    far.answer();
+    assert_eq!((far.slots[0].pinger, far.slots[0].sequence), (WORD, 2));
+    now.set(LOST_US + 300);
+    pinger.receive(&clock);
+    assert_eq!(
+        (pinger.live, pinger.rows[1].span_us, pinger.rows[1].lost),
+        (0, 300, false)
+    );
+}
+
 /// The stamps of the datagrams `end`'s transport holds for it, eight at most, each taken off the transport.
 fn taken(end: &mut End<'static, 'static, Counted<LinkEnd<'static>>>) -> Vec<Stamped> {
     let mut into = [const { None }; 8];

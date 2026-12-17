@@ -54,9 +54,13 @@
 //!   took: of a later sequence of the same pinger, or of another pinger, which a request names by a word of
 //!   eight bytes its pinger drew from the system's randomness at its start. So a second copy of a request and a
 //!   request the path delivers behind a later one of its slot move nothing, a newer request replaces the slot's
-//!   exchange, and a second pinger started against one responder is served. The word tells pingers apart and
-//!   orders none: a request of an earlier pinger that the path delivers into a later pinger's run replaces its
-//!   slot's exchange, which then ends as a row `lost` unless the responder had sent its last datagram. A
+//!   exchange, and a second pinger started against one responder is served. A slot keeps, beside its exchange,
+//!   the word and the sequence of the exchange that its pinger's first request replaced: a copy of that
+//!   request, or an earlier request of that pinger, moves nothing either, so a doubled request starts no run
+//!   again behind another pinger's request. A slot holds two pingers so, and a request of a third forgets the
+//!   first. The word tells pingers apart and
+//!   orders none: a later request of an earlier pinger that the path delivers into a later pinger's run replaces
+//!   its slot's exchange, which then ends as a row `lost` unless the responder had sent its last datagram. A
 //!   pinger's sequences rise from one and do not wrap: each of a run's five parts holds [`PART_ROWS`] rows at
 //!   most. The responder drops a request that is no header alone, one whose sequence is zero or above the rows
 //!   of a run's five parts, and one whose object is empty or longer than [`STRIPE`] DATA datagrams. The
@@ -600,6 +604,10 @@ struct Slot {
     pinger: u64,
     sequence: u32,
     total: u32,
+    /// On the responder, the word and the sequence of the last request the slot took of the pinger before
+    /// `pinger`: the exchange that `pinger`'s first request on the slot replaced. Zero where the slot took
+    /// requests of one pinger alone.
+    displaced: (u64, u32),
     /// The datagrams of the slot's run the end has still to send, and the payload bytes they carry in all.
     out: u32,
     out_bytes: u32,
@@ -683,6 +691,7 @@ impl<'p, 'a, D: Datagrams<'a>> End<'p, 'a, D> {
             pinger: 0,
             sequence: 0,
             total: 0,
+            displaced: (0, 0),
             out: 0,
             out_bytes: 0,
             queued: false,
@@ -802,7 +811,10 @@ impl<'p, 'a, D: Datagrams<'a>> End<'p, 'a, D> {
     /// where its sequence is none a pinger sends, zero or above the rows of a run's five parts, where its
     /// object is empty or longer than [`STRIPE`] DATA datagrams, and where it is no newer than the last one its
     /// slot took: one of the same pinger under that sequence or an earlier one, a second copy and a request the
-    /// path delivered late among them. A slot that took none takes any, a pinger's first sequence being one. A
+    /// path delivered late among them. A request of another pinger replaces the slot's exchange, and the slot
+    /// keeps the replaced exchange's word and sequence: a request of that pinger under that sequence or an
+    /// earlier one is no newer either, so a second copy of a request starts no run again behind another
+    /// pinger's request. A slot that took none takes any, a pinger's first sequence being one. A
     /// datagram the transport cut, one of another peer than the pinger's and any other datagram is dropped.
     ///
     /// # Panics
@@ -832,8 +844,12 @@ impl<'p, 'a, D: Datagrams<'a>> End<'p, 'a, D> {
                         && (1..=5 * PART_ROWS).contains(&u64::from(read.sequence))
                         && (1..=STRIPE).contains(&data);
                     let stale = read.pinger == run.pinger && read.sequence <= run.sequence;
-                    if !formed || stale {
+                    let copied = read.pinger == run.displaced.0 && read.sequence <= run.displaced.1;
+                    if !formed || stale || copied {
                         continue;
+                    }
+                    if read.pinger != run.pinger {
+                        run.displaced = (run.pinger, run.sequence);
                     }
                     run.header = [0; HEADER_LEN];
                     stamp(
