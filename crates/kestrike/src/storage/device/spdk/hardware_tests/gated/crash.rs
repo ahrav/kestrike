@@ -1295,11 +1295,14 @@ pub(super) fn unreached(
 /// `misses` judges the filled keys among `missed`, the keys whose last ledger row is a fill: it returns the count
 /// of those whose miss fails the cycle and the count of those whose miss passes.
 ///
-/// `sessions` names each interrupted session of the cycle with its `owed`. A row of such a session binds a
-/// recovery where it is a fill among that session's first `owed` rows, or an invalidation at any place: the
-/// journal's persisted prefix bounds what a recovery owes of a fill, and the store holds an acknowledged
-/// invalidation. A miss fails where the key's last binding row is a fill, in whichever interrupted session it
-/// lies. It passes where that row is an invalidation and where the key has no binding row.
+/// `sessions` names each session of the cycle whose rows bind a recovery, with the count of its first rows that
+/// bind as fills: an interrupted session with its `owed`, and a session whose tenure ended in a clean stop with
+/// `u64::MAX`, every row. A row of such a session binds a recovery where it is a fill among that many first rows
+/// of its session, or an invalidation at any place: the journal's persisted prefix bounds what a recovery owes
+/// of an interrupted session's fill, a clean stop settles every act that its owner acknowledged, and the store
+/// holds an acknowledged invalidation. The rows bind in the ledger's order. A miss fails where the key's last
+/// binding row is a fill, in whichever of those sessions it lies. It passes where that row is an invalidation
+/// and where the key has no binding row.
 ///
 /// `flight` names the first act of the pattern that has no ledger row, where that act is an invalidation and
 /// [`in_flight`] does not rule it out: the count of the pattern's rows in the ledger, and the key. The rule
@@ -1727,7 +1730,11 @@ fn stood(result: &Value) -> Option<&'static str> {
 /// `missed_fills`: the two are one count taken twice, so a difference is a fault of the harness's own account.
 /// The result reads `check:1` where the reuse record names a hit with other bytes, whatever the standing
 /// verdict reads; where the standing verdict holds and [`misses`] counts a miss that fails, it reads
-/// `check:missed-fill`. `flight` is the invalidation in flight that [`misses`] takes.
+/// `check:missed-fill`. `flight` is the invalidation in flight that [`misses`] takes. [`misses`] takes the rows
+/// of each interrupted start's session inside its `owed`, and every row of the session of a clean start: a start
+/// of `opens` below the latest interrupted one that is no interrupted start, whose tenure ended in a clean stop
+/// that settled each act its owner acknowledged. A fill of a tenure that stopped clean so stays owed behind each
+/// later interruption, unless a later row that binds invalidates its key.
 ///
 /// Two judgments stand ahead of every rule that withholds a result: a hit with other bytes, and a standing
 /// failure of rule 2. Where the admitted reuse record names a hit with other bytes, or the standing verdict
@@ -1763,8 +1770,14 @@ pub(super) fn ruled(
     let (reused, foreign) =
         admitted(latest, reused).map_or_else(|why| (None, Some(why)), |reused| (reused, None));
     let owed = |start: &Interrupted| start.record.as_ref().map_or(0, |record| record.owed);
+    // A start of `opens` below the latest interrupted one that is no interrupted start ended in a clean stop:
+    // the stop settled every act that its owner acknowledged, so each row of its session binds.
+    let stopped = opens.iter().filter(|(ordinal, _)| {
+        *ordinal < latest.ordinal && interrupted.iter().all(|start| start.ordinal != *ordinal)
+    });
     let sessions: Vec<(u64, u64)> = (interrupted.iter())
         .filter_map(|start| Some((start.session?, owed(start))))
+        .chain(stopped.map(|&(_, session)| (session, u64::MAX)))
         .collect();
     let (failing, passing) = misses(ledger, &sessions, missed, flight);
     let (noted, counted) = (failing + passing, report["missed_fills"].as_u64());

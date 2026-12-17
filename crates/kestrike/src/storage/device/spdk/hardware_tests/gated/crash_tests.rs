@@ -1053,6 +1053,81 @@ fn a_fill_with_no_instant_ends_behind_owed_acts_and_the_check_behind_the_kill_ju
     );
 }
 
+/// A fill of a tenure that stopped clean stays owed behind a later interruption. Start 1 fills and stops clean,
+/// start 2 opens warm, takes no act and is killed, and start 3 opens warm: its check fails the cycle where a key
+/// that start 1 filled misses, and holds where each key is served. No record of the cycle is written by hand.
+#[test]
+fn a_fill_of_a_tenure_that_stopped_clean_stays_owed_behind_a_later_interruption() {
+    let given = Given::default();
+    let cycle = Cycle::new();
+    let exercise = &cycle.exercise;
+    let arena = shape().arena(TestPlatform::heap(4096));
+    let (mut rig, _) = rig(&arena);
+    let mut doubled = Doubled::new();
+    let (first, sent, _) = tenure(&cycle, (&mut rig, &mut doubled), (1, &given), |_| {
+        fill(exercise, &given)
+    });
+    assert_eq!(
+        (first.open, &first.stopped, sent),
+        (Opened::Cold, &Stopped::Clean, (0, String::new())),
+        "the fill of start 1, which stops clean: {first:?}"
+    );
+    cycle.ended(1);
+    let (key, _) = filled(&cycle.ledger())[0];
+    let rows = cycle.ledger().lines.len();
+    let fresh = shape().arena(TestPlatform::heap(4096));
+    let mut rig = rebooted(&rig, &fresh);
+    let (second, (), _) = tenure(&cycle, (&mut rig, &mut doubled), (2, &given), |kill| {
+        kill.store(true, Ordering::Release);
+    });
+    assert_eq!(second.open, Opened::Warm, "{second:?}");
+    let latest = shape().arena(TestPlatform::heap(4096));
+    let mut rig = rebooted(&rig, &latest);
+    let (third, (served, lost), _) = tenure(&cycle, (&mut rig, &mut doubled), (3, &given), |_| {
+        (
+            check_with(exercise, None, 3),
+            check_with(exercise, Some(key), 3),
+        )
+    });
+    assert_eq!(third.open, Opened::Warm, "{third:?}");
+    assert_eq!(
+        (cycle.ledger().lines.len(), cycle.record(2)),
+        (rows, None),
+        "the killed start 2 wrote no row and left no record"
+    );
+    let counts = |report: &Value| {
+        [
+            "missed_fills",
+            "missed_noted",
+            "missed_failing",
+            "missed_passing",
+        ]
+        .map(|member| report[member].as_u64())
+    };
+    let (exit, result, report) = served;
+    assert_eq!(
+        (exit, result["ok"].as_bool(), counts(&report)),
+        (0, Some(true), [Some(0); 4]),
+        "every key that start 1 filled is served behind the kill of start 2: {report}"
+    );
+    assert_eq!(
+        (&report["interrupted"], &report["interruptions"]),
+        (&json!(2), &json!(1)),
+        "start 2 is the cycle's one interrupted start: {report}"
+    );
+    let (exit, result, report) = lost;
+    assert_eq!(
+        (exit, result["ok"].as_bool(), &result["reason_code"]),
+        (0, Some(false), &json!("check:missed-fill")),
+        "a key that the clean tenure of start 1 filled misses behind the kill of start 2: {report}"
+    );
+    assert_eq!(
+        counts(&report),
+        [Some(1), Some(1), Some(1), Some(0)],
+        "the miss is counted as one that fails: {report}"
+    );
+}
+
 /// Another directory at a state directory's name, with the state directory beside it. Its drop removes the other
 /// directory and puts the state directory back at its name.
 struct Swapped {
@@ -4435,6 +4510,63 @@ fn a_miss_fails_behind_a_last_binding_fill_and_passes_behind_an_invalidation_or_
         judge(&[(fill, 3, 1, SESSION)], 1),
         (0, 0),
         "a filled key that hit"
+    );
+}
+
+/// The rows of a tenure that stopped clean bind in the ledger's order beside those of the interrupted sessions.
+/// Start 1 fills key 0 and stops clean, start 2 is interrupted, and key 0 misses at start 3: the miss fails. Where
+/// the session of start 2 holds a later invalidation of key 0, which binds wherever it lies, and a fill of it
+/// beyond that session's `owed`, the invalidation is the key's last binding row and the miss passes.
+#[test]
+fn a_binding_invalidation_behind_the_fill_of_a_clean_tenure_excuses_the_miss_of_its_key() {
+    let (clean, judging) = (SESSION - (1 << 32), SESSION + (1 << 32));
+    let missed = BTreeSet::from([0]);
+    let rule = |rows: &[(Op, u64, u64, u64)], record: Option<Record>| {
+        let interrupted = Interrupted {
+            ordinal: 2,
+            session: Some(SESSION),
+            armed: None,
+            record,
+        };
+        let result = json!({"ok": true, "reason_code": "opened warm"});
+        let report = json!({"missed_fills": 1, "result": result});
+        let whole = Stream {
+            acts: 3,
+            refilled: 1,
+            written: 3,
+        };
+        let opens = [(1, clean), (2, SESSION), (3, judging)];
+        let (report, verdict) = ruled(
+            (&[interrupted], &opens),
+            None,
+            (&rows_of(rows), whole, None),
+            &missed,
+            (result, report),
+        );
+        let verdict = verdict.map(|result| (result["ok"].clone(), result["reason_code"].clone()));
+        let counts = ["missed_failing", "missed_passing"].map(|member| report[member].as_u64());
+        (verdict, counts)
+    };
+    let filled = (Op::Fill, 0, 1, clean);
+    assert_eq!(
+        rule(&[filled], None),
+        (
+            Ok((json!(false), json!("check:missed-fill"))),
+            [Some(1), Some(0)]
+        ),
+        "the fill of the clean tenure is the key's last binding row"
+    );
+    let mut answer = held_record("asked", (1, 1), &[]);
+    (answer.ask, answer.acked, answer.owed) = (Some(1), 2, 1);
+    let invalidated = [
+        filled,
+        (Op::Invalidate, 0, 1, SESSION),
+        (Op::Fill, 0, 2, SESSION),
+    ];
+    assert_eq!(
+        rule(&invalidated, Some(answer)),
+        (Ok((json!(true), json!("opened warm"))), [Some(0), Some(1)]),
+        "a later invalidation under the interrupted session binds behind the clean tenure's fill"
     );
 }
 
