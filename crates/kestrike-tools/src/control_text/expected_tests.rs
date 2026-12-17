@@ -202,7 +202,7 @@ fn the_expected_text_is_read_from_the_attributes_of_the_selected_fn() {
         ),
         (
             "in an inner attribute whose sign holds a direction mark",
-            "#[test]\nfn t() {\n    #\u{200e}![should_panic]\n}\n",
+            "#[test]\nfn t() {\n    #\u{200f}![should_panic]\n}\n",
             Unreadable,
         ),
     ];
@@ -210,11 +210,12 @@ fn the_expected_text_is_read_from_the_attributes_of_the_selected_fn() {
     for (what, source, expected) in rows {
         let top = checkout(&[("k/src/lib.rs", source)]);
         let mut reader = Reader::new(&top.0);
+        // The expected text is the id's first read here; the admission reads the text first.
+        let read = reader.expected_panic("t", any).unwrap();
+        assert_eq!(read, expected, "{what}: {source}");
         // Every row but one selects `t`, so its answer is read from the attributes of `t`.
         let selected = !reader.control_text("t", any).unwrap().is_empty();
         assert_eq!(selected, what != "two definitions of one name", "{what}");
-        let read = reader.expected_panic("t", any).unwrap();
-        assert_eq!(read, expected, "{what}: {source}");
     }
 }
 
