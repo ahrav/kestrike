@@ -85,6 +85,15 @@ pub(super) fn tick_fills(storage: &Storage<TestPlatform>, now: u64) {
     }
 }
 
+/// The durable end of `storage`'s suffix log once the log is idle with its head at that end: `None` while a block is
+/// open or awaits durability, and where the sample of the log is refused.
+pub(super) fn settled_end(storage: &Storage<TestPlatform>) -> Option<u64> {
+    match storage.with_suffix(|log| (log.idle(), log.head(), log.durable())) {
+        Ok((true, head, durable)) if head == durable => Some(durable),
+        _ => None,
+    }
+}
+
 /// `Churn` appends a FILL and an INVALIDATE to the suffix for each key before advancing to the next key. A FILL
 /// whose publish the storage refuses moves to the next key too; `published` counts the FILLs that published,
 /// `refused` holds the refusals of the others and `refusing` counts the run of them since the last FILL that

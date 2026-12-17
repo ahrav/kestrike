@@ -394,6 +394,9 @@ impl crate::storage::store::Store for Answering {
 /// What one requested tenure did and left.
 struct Requested {
     exit: Exit,
+    /// The proof of the owner's shutdown: `AllReturned` once every command its volume accepted returned, and `None`
+    /// when the teardown kept the owner.
+    returned: Option<crate::storage::Quiesced>,
     /// The record the store holds after the tenure.
     record: ShardRecord,
     volume: (
@@ -763,6 +766,7 @@ fn requested_with(
             let commands = crate::host::fencer_tests::commands(&stage.registry).len();
             Requested {
                 exit: served.exit,
+                returned: (served.teardown.as_ref().ok()).map(|shutdown| shutdown.proof),
                 record: record_of(&stage.store),
                 volume: (stage.store.clone(), stage.media.clone()),
                 registry: stage.registry.clone(),
@@ -4674,12 +4678,7 @@ fn held_at_the_stop(committed: bool) -> HeldAtStop {
                     }
                     if !withdrawn && owner.authority_report().state != State::Serving {
                         withdrawn = true;
-                        let position =
-                            storage.with_suffix(|log| (log.idle(), log.head(), log.durable()));
-                        durable = match position {
-                            Ok((true, head, end)) if head == end => Some(end),
-                            _ => None,
-                        };
+                        durable = super::step_tests::settled_end(storage);
                     }
                     exit
                 },

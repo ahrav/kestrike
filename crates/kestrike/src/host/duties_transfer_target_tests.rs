@@ -5,29 +5,32 @@
 //! Each case pins one end; neither shows that a successor of equal limits recovers the membership. In the first the
 //! target's pool has one slot fewer than the owner's and the owner holds a member in its last slot, so the pair
 //! breaks ONE-SLOT-COUNT of `storage::recovery::suffix`, an obligation of the deployment that no code enforces. In
-//! the second the slot counts are equal, so ONE-SLOT-COUNT holds, and the target's reserve leaves fewer payload
-//! units than the rows of the owner's checkpoint name: a target whose payload area and reserve hold the owner's set
-//! is a second assumption of the handoff, which no row of `docs/storage-assumptions.md` states and to which no code
-//! holds the transfer. Each case's control is an arm of its test: the same history with the difference taken back,
-//! which the case's judge fails by a constant text.
+//! the second both pools hold 64 slots, within the entry cap of 82 that the fixture's layout gives the volume, so
+//! ONE-SLOT-COUNT holds for the pair, and the target's reserve leaves fewer payload units than the rows of the
+//! owner's checkpoint name: a target of equal payload area and reserve is a second assumption of the handoff, which
+//! no row of `docs/storage-assumptions.md` states and to which no code holds the transfer. Each case's control is an
+//! arm of its test with the refusing condition taken back and the target still unequal to the owner: the target of
+//! 63 slots behind three placed keys, so the owner's last slot stays free, and a target whose reserve of 61 units
+//! admits the four units the rows name. The case's judge fails its control by a constant text.
 //!
 //! One thread drives the tenures of a history in order, with the store lane and the recovery helpers inline; a warm
 //! load joins the scoped workers of its shares that hold work before it goes on. The tenures run over the simulated
-//! device, the store double and a scripted reservation table that the owner's pair holds alone.
+//! device, the store double and a scripted reservation table that the owner's pair holds alone. Each owner tenure
+//! starts on a table built anew, and the standby's two restarts read the table the requested tenure left.
 
-use std::cell::{Cell, RefCell};
+use std::cell::Cell;
 
 use super::super::Open;
 use super::super::capture_tests::{GetRun, policy_every, published};
 use super::super::step_tests::{
-    Held, STEP_US, fill, judged, step_duties_on, tick_fills, warm_objects,
+    Held, STEP_US, fill, judged, settled_end, step_duties_on, tick_fills, warm_objects,
 };
 use super::super::tests::Filling;
 use super::{
     Answer, Requested, Volume, at_open, own_alone, record_of, requested, transfer_request, warm,
 };
 use crate::failover::planned::ExitKind;
-use crate::failover::records::{Ancestry, ShardRecord};
+use crate::failover::records::{Ancestry, NamedCheckpoint, ShardRecord};
 use crate::failover::report::{ExitStatus, FellBack, RecoveryStatus};
 use crate::failover::retire::Target;
 use crate::host::fallback::reach_tests::Host;
@@ -45,8 +48,8 @@ use crate::storage::warm_sim::{
     checkpoint_entries, object_key, placed, storage, storage_changed, storage_of,
 };
 use crate::storage::{
-    CaptureEntry, ExtentLocator, LoadCause, LoadRefusal, MetadataOutcome, Readiness, Storage,
-    WorkBudget,
+    CaptureEntry, ExtentLocator, LoadCause, LoadRefusal, MetadataOutcome, Quiesced, Readiness,
+    Storage, WorkBudget,
 };
 
 /// The storage a target restarts over.
@@ -63,6 +66,26 @@ const LAST_SLOT: usize = 63;
 
 /// The pool slots of the fewer-slots case's target, whose pool therefore holds no slot [`LAST_SLOT`].
 const TARGET_SLOTS: usize = LAST_SLOT;
+
+/// The limits of a storage that a warm load over it reads: its pool slots, its payload units and the units its
+/// reserve holds back from loaded extents.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct Limits {
+    slots: usize,
+    payload_units: u64,
+    reserve_units: u64,
+}
+
+/// The limits of `storage`, read from its live pool.
+fn limits(storage: &Storage<TestPlatform>) -> Limits {
+    let descriptor = storage.pool_report().expect("a live pool").descriptor;
+    let floor = storage.floor_terms().expect("a live pool");
+    Limits {
+        slots: descriptor.slot_count,
+        payload_units: descriptor.geometry.payload_units(),
+        reserve_units: floor.reserve_units,
+    }
+}
 
 /// Whether `served` answers one GET of each of `asked`, in order, as a tenure that holds exactly `held` answers it:
 /// an object of `held` complete with its exact bytes, and any other key missing with no byte.
@@ -90,9 +113,11 @@ struct Placement {
     volume: Volume,
     /// The record the store holds after the tenure.
     record: ShardRecord,
+    /// How the tenure ended: stopped for a tenure that placed every key, and a fault that names the object and the
+    /// refusal for one whose FILL the storage refused to publish.
     exit: Exit,
-    /// The first FILL whose publish the storage refused; `None` for a tenure that placed every key.
-    refused: Option<String>,
+    /// The proof of the owner's shutdown; `None` where the teardown kept the owner.
+    returned: Option<Quiesced>,
     /// The objects the owner holds at the tenure's end: the warm volume's and the placed keys'.
     held: Held,
     /// The placed keys in fill order, and the slot a lookup found each in once the last fill published.
@@ -105,8 +130,12 @@ struct Placement {
 /// The placement tenure: the owner's tenure of the warm volume on the 64-slot storage, whose duties publish on their
 /// own. Behind its first Publish it fills `keys` in order, each once the fill before it published, and reads the
 /// slot of each by a lookup. It then answers one GET of each object it holds and stops once the record certifies its
-/// suffix to the log's durable end with the log idle, so the next tenure's load restores every placed key. A tenure
-/// that never gets there ends by the stage's round bound.
+/// suffix to the log's durable end with the log idle, so the next tenure's load restores every placed key.
+///
+/// A FILL whose publish the storage refuses ends the tenure on that turn with a fault that names the object and the
+/// refusal, unless the duties ended it on the same turn. A fill whose begin or reservation the storage refuses is
+/// tried again on the next turn and recorded nowhere, and a tenure that neither settles nor is refused runs into the
+/// stage's round bound, which panics.
 fn placement_tenure(keys: &[u8]) -> Placement {
     let mut held = warm_objects();
     held.extend(keys.iter().map(|&n| (n, content(n, n))));
@@ -123,13 +152,11 @@ fn placement_tenure(keys: &[u8]) -> Placement {
             let mut reader = storage.register().expect("a registration");
             let mut filling: Filling<'_> = None;
             let (mut at, mut slots) = (0, Vec::new());
-            let refused = RefCell::new(None::<String>);
             let (filled, settled) = (Cell::new(false), Cell::new(false));
             let mut gets = GetRun::new(&asked);
             let (served, _) = stage.serve_until(
                 |rounds, _, stop| {
-                    let answered = filled.get() && gets.turn(rounds);
-                    if (answered && settled.get()) || refused.borrow().is_some() {
+                    if filled.get() && gets.turn(rounds) && settled.get() {
                         stop.store(true, std::sync::atomic::Ordering::Release);
                     }
                 },
@@ -143,8 +170,8 @@ fn placement_tenure(keys: &[u8]) -> Placement {
                             None => {}
                             Some(Ok(())) => at += 1,
                             Some(Err(refusal)) => {
-                                let refusal = format!("object {n}: the FILL refused {refusal:?}");
-                                refused.borrow_mut().get_or_insert(refusal);
+                                let fault = format!("object {n}: the FILL refused {refusal:?}");
+                                return exit.or(Some(Exit::Fault(fault)));
                             }
                         }
                     }
@@ -157,17 +184,11 @@ fn placement_tenure(keys: &[u8]) -> Placement {
                         };
                         slots = keys.iter().map(slot).collect();
                     }
-                    let position =
-                        storage.with_suffix(|log| (log.idle(), log.head(), log.durable()));
+                    let end = settled_end(storage);
                     let record = record_of(&store);
                     let own = (record.ancestry.as_slice().iter())
                         .find(|suffix| suffix.session == session);
-                    settled.set(match (position, own) {
-                        (Ok((true, head, durable)), Some(own)) => {
-                            head == durable && own.certified == durable
-                        }
-                        _ => false,
-                    });
+                    settled.set(own.zip(end).is_some_and(|(own, end)| own.certified == end));
                     exit
                 },
             );
@@ -175,7 +196,7 @@ fn placement_tenure(keys: &[u8]) -> Placement {
                 volume: (stage.store.clone(), stage.media.clone()),
                 record: record_of(&stage.store),
                 exit: served.exit,
-                refused: refused.into_inner(),
+                returned: (served.teardown.as_ref().ok()).map(|shutdown| shutdown.proof),
                 held,
                 keys: keys.to_vec(),
                 slots,
@@ -204,6 +225,20 @@ enum Load {
     },
 }
 
+impl Load {
+    /// The load of a bring-up that refused the owner's checkpoint `refusal` with the cause `Limit`, printed that
+    /// refusal and cause as its open reason, ended held and stored a verdict of drop.
+    fn refused_on(refusal: LoadRefusal) -> Self {
+        Self::Refused {
+            outcome: MetadataOutcome::Unloadable(refusal),
+            cause: Some(LoadCause::Limit),
+            reason: format!("LoadRefusal::{refusal:?} cause=Limit"),
+            ended_held: true,
+            verdict: Some(Verdict::Drop),
+        }
+    }
+}
+
 /// What the cold fallback did over a refused bring-up.
 #[derive(Debug)]
 struct Fallen {
@@ -223,6 +258,8 @@ struct Next {
     residents: usize,
     /// The answers to one GET of each key the owner held, in key order, as far as the tenure got.
     served: Vec<Get>,
+    /// How the tenure ended behind its GETs, and the proof of its shutdown; `None` where the teardown kept the owner.
+    ended: (Exit, Option<Quiesced>),
 }
 
 /// What the target of a planned handoff did, with its readings as plain values.
@@ -243,12 +280,15 @@ struct AtTarget {
 /// tests, which returns the bring-up's own result: a load that installed is read, and a bring-up that ended short
 /// of `Live` is read and handed to [`fall_back`] once, with a recovery status that held no attempt. The target's next
 /// incarnation runs behind a load that installed or a record that names no checkpoint, on a storage `make` builds
-/// again, as a restarted process holds nothing of the one before it, and is sent one GET of each key of `held`. A
-/// next incarnation that ends short of `Live` fails the case by the stage's own panic, ahead of any judge.
+/// again, as a restarted process holds nothing of the one before it, and is sent one GET of each key of `held`; how
+/// it ended behind the GETs is read with the proof of its shutdown. That the storage built again has the limits of
+/// the first is asserted. A next incarnation that ends short of `Live` fails the case by the stage's own panic,
+/// ahead of any judge.
 fn at_target(left: &Requested, make: Make, held: &Held) -> AtTarget {
     let identity = Identity::standby();
     let (store, media) = &left.volume;
     let first = make();
+    let wanted = limits(&first);
     let host = Host::over((store, &left.registry, media), &first).restarting_as(identity);
     let (load, fallen) = host.run(|brought, read, _| {
         let unbrought = match brought {
@@ -287,12 +327,17 @@ fn at_target(left: &Requested, make: Make, held: &Held) -> AtTarget {
     let next = restarts.then(|| {
         let volume = (left.volume.clone(), left.registry.clone());
         staged_restart_as_on(identity, volume, make, |mut stage| {
+            let built = limits(stage.storage);
+            assert_eq!(
+                built, wanted,
+                "premise: the next incarnation's storage has the first's limits"
+            );
             let owner = stage.owner.as_ref().expect("a live owner");
             let live = (owner.readiness(), owner.volume_metadata_outcome());
             let installed = owner.recovery_report().warm.installed;
             let residents = residents(stage.storage);
             let mut gets = GetRun::new(&asked);
-            stage.serve(
+            let served = stage.serve(
                 |rounds, _, stop| {
                     if gets.turn(rounds) {
                         stop.store(true, std::sync::atomic::Ordering::Release);
@@ -300,11 +345,13 @@ fn at_target(left: &Requested, make: Make, held: &Held) -> AtTarget {
                 },
                 |_, _| {},
             );
+            let returned = (served.teardown.as_ref().ok()).map(|shutdown| shutdown.proof);
             Next {
                 live,
                 installed,
                 residents,
                 served: gets.done,
+                ended: (served.exit, returned),
             }
         })
     });
@@ -338,27 +385,30 @@ fn cleared(target: &AtTarget) -> Option<LoadRefusal> {
     (dropped && unnamed).then_some(refusal)
 }
 
-/// Whether the target's next incarnation opened cold and served nothing of `held`, the owner's set: it is live and
-/// open with nothing installed and no resident, and the GET of each key of `held` answered missing with no byte.
-fn cold(target: &AtTarget, held: &Held) -> bool {
+/// Whether the target's next incarnation holds exactly `holds` of the objects `asked`: it is live and open, its load
+/// installed and its pool held one entry for each object of `holds`, the GET of each key of `asked` answered as a
+/// tenure that holds exactly `holds` answers it, and the tenure stopped behind the GETs and shut down with every
+/// accepted command returned.
+fn next_holds(target: &AtTarget, asked: &Held, holds: &Held) -> bool {
+    let count = holds.len() as u64;
     (target.next.as_ref()).is_some_and(|next| {
         next.live == (Readiness::Live, MetadataOutcome::Open)
-            && (next.installed, next.residents) == (0, 0)
-            && answers(&next.served, held.keys().copied(), &Held::new())
+            && (next.installed, next.residents as u64) == (count, count)
+            && answers(&next.served, asked.keys().copied(), holds)
+            && next.ended == (Exit::Stopped, Some(Quiesced::AllReturned))
     })
 }
 
+/// Whether the target's next incarnation opened cold and served nothing of `held`, the owner's set: nothing
+/// installed, no resident, and the GET of each key of `held` answered missing with no byte.
+fn cold(target: &AtTarget, held: &Held) -> bool {
+    next_holds(target, held, &Held::new())
+}
+
 /// Whether the target loaded and served exactly `held`: its load installed one entry for each object, and its next
-/// incarnation, live and open, installed as many, held as many residents and answered the GET of each with the
-/// object's exact bytes.
+/// incarnation installed as many, held as many residents and answered the GET of each with the object's exact bytes.
 fn loaded(target: &AtTarget, held: &Held) -> bool {
-    let count = held.len() as u64;
-    target.load == Load::Installed(count)
-        && (target.next.as_ref()).is_some_and(|next| {
-            next.live == (Readiness::Live, MetadataOutcome::Open)
-                && (next.installed, next.residents as u64) == (count, count)
-                && answers(&next.served, held.keys().copied(), held)
-        })
+    target.load == Load::Installed(held.len() as u64) && next_holds(target, held, held)
 }
 
 /// Whether the owner's requested tenure passed the cut rule and transferred: its exit is stopped, it started a
@@ -374,37 +424,76 @@ fn transferred(left: &Requested, attempts: u32) -> bool {
         && left.status == Some(ExitStatus::Exited)
 }
 
-/// The slot, the key and the payload units of each row of the checkpoint the record names behind the owner's
-/// requested tenure, read from the media under the owner's geometry, ascending by slot.
-fn rows(left: &Requested) -> Vec<(usize, [u8; 32], u64)> {
-    let named = (left.record.checkpoint).expect("the record names a checkpoint");
+/// A row of a checkpoint: its slot, its key and the payload units its extent names.
+type Row = (usize, [u8; 32], u64);
+
+/// The rows of the checkpoint the record names behind the owner's requested tenure, read from the media under the
+/// owner's geometry, ascending by slot. A checkpoint holds one row for each extent of an entry; every entry of these
+/// histories holds one extent, which is asserted, so each decoded entry is one row.
+fn rows(left: &Requested) -> Vec<Row> {
+    let named = (left.record.checkpoint).expect("premise: the record names a checkpoint");
     let entries = checkpoint_entries(&storage(1), &left.volume.1, (shard(), named));
     let row = |entry: &CaptureEntry| {
-        let units = |bits: &u64| u64::from(ExtentLocator::from_bits(*bits).len_units());
-        (
-            entry.slot(),
-            entry.key,
-            entry.extents.iter().map(units).sum(),
-        )
+        assert_eq!(entry.extents.len(), 1, "premise: one extent an entry");
+        let units = u64::from(ExtentLocator::from_bits(entry.extents[0]).len_units());
+        (entry.slot(), entry.key, units)
     };
-    let mut rows: Vec<_> = entries.iter().map(row).collect();
+    let mut rows: Vec<Row> = entries.iter().map(row).collect();
     rows.sort_unstable();
     rows
 }
 
-/// One history of the fewer-slots case.
-struct Handed {
-    placement: Placement,
-    left: Requested,
-    target: AtTarget,
+/// The rows of the checkpoint the owner's requested tenure published, with the premise both cases rest on asserted
+/// before any target runs over the shared media: the tenure shut down with every accepted command returned, its
+/// drain published a checkpoint other than `before`, the one the record named ahead of the tenure, and that
+/// checkpoint holds one row for each object of `held` and no other.
+fn drained(left: &Requested, before: Option<NamedCheckpoint>, held: &Held) -> Vec<Row> {
+    let shut = Some(Quiesced::AllReturned);
+    assert_eq!(
+        left.returned, shut,
+        "premise: the requested tenure shut down"
+    );
+    assert_ne!(
+        left.record.checkpoint, before,
+        "premise: the requested tenure's drain published a checkpoint"
+    );
+    let rows = rows(left);
+    let mut keys: Vec<[u8; 32]> = rows.iter().map(|(_, key, _)| *key).collect();
+    keys.sort_unstable();
+    let mut wanted: Vec<[u8; 32]> = held.keys().map(|&n| object_key(n)).collect();
+    wanted.sort_unstable();
+    assert_eq!(keys, wanted, "premise: the keys of the drain's checkpoint");
+    rows
 }
 
-/// One history of the fewer-slots case: the placement tenure fills `count` keys of the last window, the owner's next
-/// tenure receives the transfer request and transfers, and the standby restarts over a pool of 63 slots and index
-/// shards of 32 and 31 keys, since 64 visible keys over 63 slots fail the geometry's validation.
-fn handed_to_fewer_slots(count: usize) -> Handed {
+/// One history of the fewer-slots case, whose premise held.
+struct Handed {
+    placement: Placement,
+    /// `None` where the owner's requested tenure did not transfer, which leaves the standby no record to restart
+    /// over as its owner.
+    target: Option<AtTarget>,
+}
+
+/// One history of the fewer-slots case, with its premise asserted on the way: the placement tenure fills the last
+/// window from its first slot up to slot `last`, the owner's next tenure receives the transfer request, and where it
+/// transfers the standby restarts over a pool of 63 slots and index shards of 32 and 31 keys, since 64 visible keys
+/// over 63 slots fail the geometry's validation.
+///
+/// The premise: the owner's pool holds 64 slots; the placement tenure placed and served as [`assert_placed`] reads
+/// it; and, behind a transfer and before the target's storage is built, the drain's checkpoint holds one row for
+/// each held key, its row of the highest slot being the last placed key's in slot `last`, and the target's storage
+/// holds 63 slots with the owner's payload units and reserve.
+fn handed_to_fewer_slots(last: usize) -> Handed {
+    let make: Make = || storage_of(TARGET_SLOTS, [32, 31]);
     inline(|| {
-        let placement = placement_tenure(&last_window_keys(count));
+        let owner = limits(&storage(1));
+        assert_eq!(
+            owner.slots,
+            LAST_SLOT + 1,
+            "premise: the owner's pool slots"
+        );
+        let placement = placement_tenure(&last_window_keys(last + 1 - FIRST_SLOT));
+        assert_placed(&placement, last);
         let deadline = super::super::roll_tests::deadline();
         let volume = placement.volume.clone();
         let left = requested(
@@ -413,80 +502,60 @@ fn handed_to_fewer_slots(count: usize) -> Handed {
             deadline,
             |_| {},
         );
-        let target = at_target(
-            &left,
-            || storage_of(TARGET_SLOTS, [32, 31]),
-            &placement.held,
-        );
-        Handed {
-            placement,
-            left,
-            target,
-        }
+        let target = transferred(&left, placement.record.attempts).then(|| {
+            let rows = drained(&left, placement.record.checkpoint, &placement.held);
+            let n = *placement.keys.last().expect("a placed key");
+            let top = rows.last().map(|(slot, key, _)| (*slot, *key));
+            let wanted = Some((last, object_key(n)));
+            assert_eq!(top, wanted, "premise: the highest slot of {rows:?}");
+            let narrow = Limits {
+                slots: TARGET_SLOTS,
+                ..owner
+            };
+            assert_eq!(limits(&make()), narrow, "premise: the target's limits");
+            at_target(&left, make, &placement.held)
+        });
+        Handed { placement, target }
     })
 }
 
-/// Asserts the premise of one history of the fewer-slots case, whose fill order puts the last placed key in slot
-/// `last`: the placement tenure stopped with no fill refused, a lookup found the placed keys in the slots from the
-/// last window's first up to `last`, in fill order, and the GET of each held key completed with its exact bytes
-/// before the request; the requested tenure's drain published a checkpoint that holds one row for each held key,
-/// and its row of the highest slot is the last placed key's in slot `last`.
-fn assert_premise(handed: &Handed, last: usize) {
-    let Handed {
-        placement, left, ..
-    } = handed;
-    let ended = (&placement.exit, &placement.refused);
-    assert_eq!(ended, (&Exit::Stopped, &None), "the placement tenure");
+/// Asserts the placement tenure's part of the fewer-slots premise, for a fill order that puts the last placed key in
+/// slot `last`: the tenure stopped with no FILL refused and shut down with every accepted command returned, a lookup
+/// found the placed keys in the slots from the last window's first up to `last`, in fill order, and the GET of each
+/// held key completed with its exact bytes.
+fn assert_placed(placement: &Placement, last: usize) {
+    let ended = (&placement.exit, placement.returned);
+    let stopped = (&Exit::Stopped, Some(Quiesced::AllReturned));
+    assert_eq!(ended, stopped, "premise: the placement tenure's end");
     let wanted: Vec<Option<usize>> = (FIRST_SLOT..=last).map(Some).collect();
-    assert_eq!(placement.slots, wanted, "the slots of the placed keys");
+    assert_eq!(
+        placement.slots, wanted,
+        "premise: the slots of the placed keys"
+    );
     let held = &placement.held;
     assert!(
         answers(&placement.served, held.keys().copied(), held),
-        "the placement tenure served {:?}",
+        "premise: the placement tenure served {:?}",
         placement.served
     );
-    assert_ne!(
-        left.record.checkpoint, placement.record.checkpoint,
-        "the requested tenure's drain published a checkpoint"
-    );
-    let rows = rows(left);
-    let mut keys: Vec<[u8; 32]> = rows.iter().map(|(_, key, _)| *key).collect();
-    keys.sort_unstable();
-    let mut wanted: Vec<[u8; 32]> = held.keys().map(|&n| object_key(n)).collect();
-    wanted.sort_unstable();
-    assert_eq!(keys, wanted, "the keys of the drain's checkpoint");
-    let n = *placement.keys.last().expect("a placed key");
-    let top = rows.last().map(|(slot, key, _)| (*slot, *key));
-    assert_eq!(top, Some((last, object_key(n))), "{rows:?}");
 }
 
 /// The four readings of the fewer-slots case over one history, in order: the cut rule passed and the transfer
 /// landed; the target's load was refused `Slot` with the cause `Limit`, its bring-up ended held and stored a verdict
 /// of drop; the fallback cleared the shard record and the status reports what it fell back on; the target's next
-/// incarnation opened cold and answered missing for every key the owner held. `Err` holds the first that fails.
+/// incarnation opened cold and answered missing for every key the owner held. `Err` holds the first that fails; a
+/// history whose requested tenure did not transfer ran no target and fails the first.
 fn readings(handed: &Handed) -> Result<(), &'static str> {
-    let Handed {
-        placement,
-        left,
-        target,
-    } = handed;
-    if !transferred(left, placement.record.attempts) {
+    let Some(target) = &handed.target else {
         return Err("the owner's exit did not pass the cut rule and transfer the shard");
-    }
-    let refused = Load::Refused {
-        outcome: MetadataOutcome::Unloadable(LoadRefusal::Slot),
-        cause: Some(LoadCause::Limit),
-        reason: "LoadRefusal::Slot cause=Limit".to_owned(),
-        ended_held: true,
-        verdict: Some(Verdict::Drop),
     };
-    if target.load != refused {
+    if target.load != Load::refused_on(LoadRefusal::Slot) {
         return Err("the target's load was not refused Slot with the cause Limit");
     }
     if cleared(target).is_none() {
         return Err("the fallback did not clear the shard record's checkpoint");
     }
-    if !cold(target, &placement.held) {
+    if !cold(target, &handed.placement.held) {
         return Err("the target's next incarnation did not open cold with every key missing");
     }
     Ok(())
@@ -501,14 +570,13 @@ fn readings(handed: &Handed) -> Result<(), &'static str> {
 /// owner held at the withdrawal answers missing, dropped with the recorded cause `Limit`.
 ///
 /// The control arm runs the same history with three placed keys, so slot 63 stays free: the same target loads the
-/// seven objects and serves each with its exact bytes, and the judge fails by its second reading.
+/// seven objects, its next incarnation serves each with its exact bytes, and the judge fails by its second reading.
+/// Each arm's premise is asserted on the way, in [`handed_to_fewer_slots`].
 #[test]
 fn a_handoff_to_a_target_of_one_pool_slot_fewer_clears_the_record_and_leaves_the_target_cold() {
-    let handed = handed_to_fewer_slots(4);
-    assert_premise(&handed, LAST_SLOT);
+    let handed = handed_to_fewer_slots(LAST_SLOT);
     assert_eq!(readings(&handed), Ok(()), "{:?}", handed.target);
-    let control = handed_to_fewer_slots(3);
-    assert_premise(&control, LAST_SLOT - 1);
+    let control = handed_to_fewer_slots(LAST_SLOT - 1);
     assert_eq!(
         readings(&control),
         Err("the target's load was not refused Slot with the cause Limit"),
@@ -516,7 +584,7 @@ fn a_handoff_to_a_target_of_one_pool_slot_fewer_clears_the_record_and_leaves_the
         control.target
     );
     assert!(
-        loaded(&control.target, &control.placement.held),
+        (control.target.as_ref()).is_some_and(|target| loaded(target, &control.placement.held)),
         "{:?}",
         control.target
     );
@@ -539,17 +607,19 @@ enum End {
     /// The load installed every object the owner held and the target's next incarnation served each with its exact
     /// bytes.
     Loaded,
-    /// The load was refused with the cause `Limit` under this refusal, the bring-up stored a verdict of drop, the
+    /// The load was refused under this refusal with the cause `Limit`, as [`Load::refused_on`] reads it, the
     /// fallback cleared the shard record, and the target's next incarnation opened cold with every key missing.
     Cleared(LoadRefusal),
-    /// The load was refused and the bring-up stored no drop on the cause `Limit`, and the record keeps its
-    /// checkpoint.
+    /// The load was refused, the bring-up stored no drop on the cause `Limit`, and the record keeps the checkpoint
+    /// the transfer left.
     Held,
 }
 
-/// The end of `target`'s bring-up over the objects `held` that the owner held. A bring-up that fits none of the
-/// three ends, a drop on the cause `Limit` that cleared nothing among them, panics with its readings.
-fn end(target: &AtTarget, held: &Held) -> End {
+/// The end of `target`'s bring-up over the objects `held` that the owner held, behind a transfer that left the
+/// record naming the checkpoint `left`. A bring-up that fits none of the three ends panics with its readings: a drop
+/// on the cause `Limit` that cleared nothing, a bring-up that ended short of `Live` with no load refused and a
+/// record that names another checkpoint are among them.
+fn end(target: &AtTarget, held: &Held, left: NamedCheckpoint) -> End {
     let drop_stored = matches!(
         target.load,
         Load::Refused {
@@ -558,13 +628,20 @@ fn end(target: &AtTarget, held: &Held) -> End {
             ..
         }
     );
-    let refused = matches!(target.load, Load::Refused { .. });
-    let on = cleared(target).filter(|_| drop_stored && cold(target, held));
+    let refused = matches!(
+        target.load,
+        Load::Refused {
+            outcome: MetadataOutcome::Unloadable(_),
+            ..
+        }
+    );
+    let on = cleared(target)
+        .filter(|&refusal| target.load == Load::refused_on(refusal) && cold(target, held));
     if loaded(target, held) {
         End::Loaded
     } else if let Some(refusal) = on {
         End::Cleared(refusal)
-    } else if refused && !drop_stored && target.record.checkpoint.is_some() {
+    } else if refused && !drop_stored && target.record.checkpoint == Some(left) {
         End::Held
     } else {
         panic!("the target's bring-up fits none of the three ends: {target:?}")
@@ -573,10 +650,15 @@ fn end(target: &AtTarget, held: &Held) -> End {
 
 /// One history of the larger-reserve case, as its end and the target's readings: the owner's tenure of the warm
 /// volume receives the transfer request and transfers, and the standby restarts over the storage `make` builds, the
-/// owner's but for its reserve. The history's premise is asserted on the way: the transfer landed, its drain
-/// published a checkpoint, and the rows of that checkpoint name [`UNITS_NAMED`] payload units.
+/// owner's but for its reserve. The history's premise is asserted on the way: the owner's storage holds
+/// [`PAYLOAD_UNITS`] payload units; the transfer landed; the drain's checkpoint holds one row of one payload unit
+/// for each of the owner's objects, [`UNITS_NAMED`] units in all; and the target's storage, built behind the owner's
+/// tenure, has the owner's slots and payload units and a larger reserve.
 fn handed_to_a_reserve(make: Make) -> (End, AtTarget) {
     inline(|| {
+        let owner = limits(&storage(1));
+        let payload = owner.payload_units;
+        assert_eq!(payload, PAYLOAD_UNITS, "premise: the owner's payload units");
         let volume = warm();
         let before = record_of(&volume.0);
         let deadline = super::super::roll_tests::deadline();
@@ -590,15 +672,22 @@ fn handed_to_a_reserve(make: Make) -> (End, AtTarget) {
             transferred(&left, before.attempts),
             "premise: the transfer landed"
         );
-        assert_ne!(
-            left.record.checkpoint, before.checkpoint,
-            "premise: the drain published a checkpoint"
-        );
-        let units: u64 = rows(&left).iter().map(|(.., units)| units).sum();
-        assert_eq!(units, UNITS_NAMED, "premise: the units the rows name");
         let held = warm_objects();
+        let rows = drained(&left, before.checkpoint, &held);
+        let units: Vec<u64> = rows.iter().map(|(.., units)| *units).collect();
+        let wanted = [1; UNITS_NAMED as usize];
+        assert_eq!(units, wanted, "premise: the units each row names");
+        let named = (left.record.checkpoint).expect("premise: the record names a checkpoint");
+        let raised = limits(&make());
+        let but_reserve = Limits {
+            reserve_units: raised.reserve_units,
+            ..owner
+        };
+        assert_eq!(raised, but_reserve, "premise: the target's limits");
+        let larger = raised.reserve_units > owner.reserve_units;
+        assert!(larger, "premise: the target's reserve in {raised:?}");
         let target = at_target(&left, make, &held);
-        (end(&target, &held), target)
+        (end(&target, &held, named), target)
     })
 }
 

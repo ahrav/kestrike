@@ -942,10 +942,7 @@ pub(crate) fn object_key(n: u8) -> [u8; 32] {
 /// the key's placement window in `storage`'s pool: a fill of the key takes the lowest free slot of that window, or
 /// the first free slot after it when the window holds none.
 pub(crate) fn placed(storage: &Storage<TestPlatform>, n: u8) -> (usize, usize) {
-    let owner = storage.index().expect("an indexed storage");
-    let route = (owner.hasher)
-        .route_unpaid(&key(n), &owner.geometry, crate::index::Prefetch::NONE)
-        .expect("an enabled shard");
+    let route = (storage.route(&key(n))).expect("an indexed storage with an enabled shard");
     let slots = storage.pool().descriptor().slot_count;
     let window = crate::storage::free::window_of(route.fingerprint(), slots);
     (
