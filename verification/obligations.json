@@ -4327,6 +4327,82 @@
       "reference": "the harness's own rule over a 128-bit sum, which shares no arithmetic with the constructor's checked 64-bit sum, and its own doubling in 128 bits, which shares none with the policy's shift; the harness reaches no loop; both arms of the comparison for the lane's CBMC argument agree for the harness, which stands in compared of verification/kani/expected.json"
     },
     {
+      "id": "a-final-status-never-replaces-a-successors",
+      "property": "p10-p11-the-starting-order-of-one-volume-in-the-finite-model; STARTING-ORDER; HAND-OVER-FIRST; ONE-AT-A-TIME; finalNeverReplacesSuccessor; oneAtATime; startingFirst; takenInOrder",
+      "transition": "the steps of the Starting-order model, quint/starting.qnt, for one volume: a tick of the supervisor's clock by zero or one, the running incarnation's Starting and Serving publications, the agent's take of the cell's status, the incarnation's death by a signal, its own exit with its final status published or returned unpublished, a publish try of an unpublished final status that the cell takes or refuses, and a stop request; the supervisor steps as host::supervise::Core does under a policy of two publish tries and a backoff of one tick at every end, and each start is numbered by the tick's reading",
+      "invariant": "in every state the free scheduler reaches within BOUND = 16 steps: no accepted publish try stores a final status over an untaken status of a later incarnation (finalNeverReplacesSuccessor); at most one incarnation runs (oneAtATime); no incarnation publishes another status ahead of its Starting one (startingFirst); the agent takes no status of an incarnation below its row's (takenInOrder); each of the twenty-one witnesses is reachable, among them a restart behind a kill whose Starting status the agent took (witnessRestartBehindKill), and the three directed runs hold safety and reach their stated ends; the mutant hand-over-after-start, a supervisor that starts on a due tick while a publish try is with its caller, breaks finalNeverReplacesSuccessor, and on a longer recipe takenInOrder (final-status-taken-late); start-over-a-running-incarnation breaks oneAtATime and serve-before-starting breaks startingFirst. LIMITS: a finite check of the model at its bound and of no code; the backoff's doubling, a late or repeated end, a status of another incarnation, a refused Starting publication and the agent's latch lie outside the model; the record a-starting-model-replays-on-the-core holds the model's actions to the core, the cell and the agent's turn over the committed traces",
+      "job": "quint",
+      "tests": [
+        "starting-typecheck",
+        "starting-safety",
+        "starting-reach-witnessFirstStart",
+        "starting-reach-witnessZeroTick",
+        "starting-reach-witnessWake",
+        "starting-reach-witnessTickKeeps",
+        "starting-reach-witnessAnnounced",
+        "starting-reach-witnessServed",
+        "starting-reach-witnessTaken",
+        "starting-reach-witnessKilled",
+        "starting-reach-witnessLeftPublished",
+        "starting-reach-witnessLeftUnpublished",
+        "starting-reach-witnessAccepted",
+        "starting-reach-witnessRetried",
+        "starting-reach-witnessAbandoned",
+        "starting-reach-witnessRestartBehindKill",
+        "starting-reach-witnessStartingBehindHandOver",
+        "starting-reach-witnessUntakenReplaced",
+        "starting-reach-witnessForwarded",
+        "starting-reach-witnessStopKeeps",
+        "starting-reach-witnessStoppedAtOnce",
+        "starting-reach-witnessStoppedBehindKill",
+        "starting-reach-witnessStoppedBehindLeave",
+        "starting-run-kill-restart",
+        "starting-run-kill-restart-reached",
+        "starting-run-hand-over-then-start",
+        "starting-run-hand-over-then-start-reached",
+        "starting-run-abandoned-hand-over",
+        "starting-run-abandoned-hand-over-reached"
+      ],
+      "controls": [
+        {
+          "test": "starting-mutant-hand-over-after-start",
+          "violation": "violation finalNeverReplacesSuccessor"
+        },
+        {
+          "test": "starting-mutant-final-status-taken-late",
+          "violation": "violation takenInOrder"
+        },
+        {
+          "test": "starting-mutant-start-over-a-running-incarnation",
+          "violation": "violation oneAtATime"
+        },
+        {
+          "test": "starting-mutant-serve-before-starting",
+          "violation": "violation startingFirst"
+        }
+      ],
+      "reference": "quint/starting.qnt at BOUND 16, which crates/kestrike-tools/src/quint_check/starting.rs states, with each run's BOUND its recipe length; each mutant is one text replacement of the model's copy in crates/kestrike-tools/src/quint_check/starting.rs; a passing case covers every schedule of the model's step up to its bound, and a witness case finds one schedule that reaches its state"
+    },
+    {
+      "id": "a-starting-model-replays-on-the-core",
+      "property": "p10-p11-the-starting-order-replayed-on-the-supervisor-core; STARTING-ORDER; HAND-OVER-FIRST; NEXT-INCARNATION; INCARNATION-ORDER",
+      "transition": "host::starting_replay_tests drives host::supervise::Core, host::supervise::Unpublished, host::link::StatusCell and host::Agent::turn through each action of the twelve committed traces of quint/starting.qnt, six directed recipes and six seeded runs of sixteen steps: a tick is Event::Tick at the model's clock, a publication is StatusCell::publish with Event::status, a take is StatusCell::take with one agent turn, an end is Unpublished::end with the incarnation of the child that ended, a publish try is StatusCell::publish of the status the keeper hands out, refused while a take holds the cell, with Event::Published, and a stop request is Event::Stop",
+      "invariant": "after every step the core's answer is the model's outcome, and the core's state, its last incarnation and its exit label, the count of incarnations that run, the cell's untaken status, the agent's row of the volume and the three history flags equal the model's state; each start carries the incarnation the model numbers it with; the traces together reach every action of the model's step and every outcome of each but the agent's drop, which the model does not reach; a trace of another model text, a trace off its recipe and a trace with a changed field fail at that place. LIMITS: holds for the committed traces, under a policy of two tries and a backoff of one microsecond, with statuses that carry a run and a phase alone, on one thread; the incarnations are stand-ins that publish and end as the trace says, and no process, clock or device runs",
+      "job": "workspace",
+      "tests": [
+        "host::starting_replay_tests::committed_starting_traces_replay_and_reach_every_action_and_outcome",
+        "host::starting_replay_tests::control_a_perturbed_trace_fails_the_replay_at_the_perturbed_state",
+        "host::starting_replay_tests::a_trace_off_its_declared_recipe_fails_at_that_action"
+      ],
+      "controls": [
+        {
+          "test": "host::starting_replay_tests::control_a_core_that_starts_ahead_of_the_hand_over_diverges_at_the_step_of_its_start",
+          "violation": "tick at 4: Start, recorded None"
+        }
+      ],
+      "reference": "the committed traces under crates/kestrike/src/host/starting_replay_fixtures, which bash scripts/tool.sh starting_fixtures writes and each of which records the model's digest; the planted core answers a due tick during a hand-over with the start Incarnation::next numbers, and the replay of the trace abandoned_hand_over fails at that tick, its fourth step"
+    },
+    {
       "id": "a-owner-configuration-refuses-before-any-write",
       "property": "owner-loaders-refuse-before-any-device-or-store-access",
       "transition": "host::config::Config::load over a file of a scratch directory: the valid file; that file with a line that holds no `=`, an unknown key, a line that begins with `#`, a key of the format behind a space, ahead of a space and in capitals, a client key with no number, a repeated key, format line or client, another format alone, with keys of its own and ahead of this one, a format line behind a key of another format, behind a line that holds no `=` and behind this format's other lines, this format's number in another spelling, an empty file, no client, a first client that is not client.0, a gap in the clients and a client line at the ceiling's number; a client outside its type in four forms and a second client outside its type on the first line behind the format line; the file without each of its 23 keys in turn; twenty-seven values outside the type of their key, among them a state with a `..` component, a state, a key file path and a hugepage directory that hold a NUL byte and a port behind and ahead of a space, and each of the sixteen numbers as a text that is no number; an unknown key in a file that lacks a field, each two neighbouring keys of the table absent together, a missing port with no client and no client with a missing put, an endpoint outside its type with a missing port, a missing endpoint with a port outside its type and numbers the bounds refuse with an attachment outside its type; a relative path, a link, an absent file, a directory, a FIFO, a socket, a file open to its group or to others in three modes, a file one byte above 64 KiB and one of exactly 64 KiB; a file, present and absent, under a directory that its group or others can write; the valid file with its state directory, key file and hugepage directory named under the scratch directory, where none of the three stands, and that file with an attachment outside its type; Config::parse over the valid text with its clients' lines in another order, with no line feed behind its last line, with a carriage return ahead of each line feed, with no_iommu=0, with a sign and leading zeros on its numbers, its clients' principals and its grant, with a `=` inside the state directory's value, with a key file path under /run and a hugepage directory under /var/run that each hold a `..` component, with a grant that lists a principal twice and out of the order of the numbers, with each number at the top of the width its type or its constructor takes, and with twelve sets of numbers that a constructor refuses, two of them with a fault for two constructors; seven files of bytes that are no text: another format with such bytes behind its first line and in that line, such a byte ahead of this format's first line, in a field's value, in a client's value, in a key and in a line that holds no `=`; the owner, mode and length rule over numbers for a file of the process, of root and of a stranger; the agreement check over limits and bounds built apart; Config::parse over the valid text with 862 clients of ten-digit principals, with an 863rd, with a client line at or past the ceiling ahead of an unknown key, with a value outside its type and ahead of a second such line, and with the last client inside the ceiling behind a gap; and the loader's read over a file open to its group and over one a byte above the bound, each under a write lease, and over a file given to another user where the caller can give one away",
