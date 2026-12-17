@@ -4,7 +4,7 @@
 //! [`the_owner_answers_prepared_datagrams`] runs on the owner host and [`the_client_times_prepared_datagrams`] on
 //! the client host, each as root and alone in its process with `KESTRIKE_MAPPINGS` and `KESTRIKE_PEER`, the other
 //! host's ENI address, as the port cases of `ena_hardware_tests` run. `KESTRIKE_MAPPINGS` names the `mappings`
-//! file of the binder's state directory. A case writes its own lines, the readiness line, its two closing lines
+//! file of the binder's state directory. A case writes its own lines, the readiness line, its three closing lines
 //! and the pinger's last line, to standard error itself, past the test harness's capture of a case's output, so
 //! a launcher reads them under the harness's own options; what the shared bring-up prints, the startup report
 //! among it, goes through the print macros and shows for a failing case or without the capture. The responder
@@ -34,8 +34,17 @@
 //! writes `observe: raw-wire samples written` behind that check, and gives the samples file its final name
 //! behind that line. So a samples file is a run's result only where it stands at its final name, the pinger
 //! wrote that line and both cases passed, the responder closed behind the pinger. Each case writes at
-//! its close its transport's report and the port's allowance counters as they stood before its first turn and
-//! behind its last, both read outside every span, the last ones while the port still runs. A transport that
+//! its close its transport's report, the port's allowance counters as they stood before its first turn and
+//! behind its last, and the ops reports of its header, payload and receive pools, all read outside every span,
+//! the last counters and the pools' reports behind the last turn while the port still runs. A case fails in
+//! its port's teardown, which reads the pools' reports again behind the port's stop, where a pool counts a
+//! stray buffer, where the header pool or the receive pool refused a take, and where the payload pool refused
+//! more takes than its transport's report counts as `exhausted`. A payload descriptor stack that runs empty
+//! under a rate part is pressure and fails no case: the transport does not build a DATA datagram whose take
+//! of a descriptor is refused, the end keeps the datagram's run queued and offers it again on its next turn,
+//! and the closing lines count the take under the payload pool's `refused` and the datagram under the
+//! transport's `exhausted`. The rate parts of a pair run against the sender's 256 payload descriptors and the
+//! sending host's bandwidth allowance, which is a limit of the figures they give. A transport that
 //! fails a send or a receive panics inside the turn, ahead of the ordered teardown: the case fails, and the
 //! port's drop stops the port on the unwind.
 //!
@@ -160,8 +169,8 @@ use crate::native::{ArenaRegistration, DmaPolicy, PacketMempool, attach_port, st
 use crate::net::REQUEST_AT;
 use crate::net::datagram::{Datagrams, HEADER_LEN, Outgoing, Payload, PeerId, Received};
 use crate::net::ena_hardware_tests::{
-    BATCH, CLIENT_PORT, OWNER_PORT, RECEIVE, RESERVE, Unexpected, arena, check_page_edges,
-    check_report, dataplane, environment, finish, mappings, peer, teardown,
+    BATCH, CLIENT_PORT, OWNER_PORT, PoolRule, RECEIVE, RESERVE, Unexpected, arena,
+    check_page_edges, check_report, dataplane, environment, finish, mappings, peer, teardown_under,
 };
 use crate::net::geometry::FRAGMENT_LEN;
 use crate::net::packet::{PacketLease, PacketPool};
@@ -1678,23 +1687,30 @@ fn observe(line: std::fmt::Arguments<'_>) -> std::io::Result<()> {
     std::fs::File::from(descriptor).write_all(line.as_bytes())
 }
 
-/// Writes a case's two closing lines: its transport's report, and the port's allowance counters as they stood
-/// before the case's first turn and behind its last.
+/// Writes a case's three closing lines: its transport's report, the port's allowance counters as they stood
+/// before the case's first turn and behind its last, and the ops reports of its header, payload and receive
+/// pools, each behind its pool's name.
 fn closing(
     report: &impl std::fmt::Debug,
     before: &impl std::fmt::Debug,
     after: &impl std::fmt::Debug,
+    [header, payload, receive]: &[impl std::fmt::Debug; 3],
 ) -> std::io::Result<()> {
     observe(format_args!("observe: raw-wire transport {report:?}"))?;
     observe(format_args!(
         "observe: raw-wire allowances before {before:?} after {after:?}"
+    ))?;
+    observe(format_args!(
+        "observe: raw-wire pools header {header:?} payload {payload:?} receive {receive:?}"
     ))
 }
 
 /// The responder of the raw wire: it brings the owner host's port up, writes [`READY`] to standard error and
 /// answers each request of the pinger from prepared buffers until a SIGTERM or the serving time ends it, then
-/// stops the port with its proof and tears down in order. It reads `KESTRIKE_PEER` and the peer's next hop
-/// ahead of the port's start, and reads the allowance counters behind its last turn while the port still runs.
+/// stops the port with its proof and tears down in order, with the pools' ops reports held to
+/// [`PoolRule::Pressure`] at its transport's `exhausted` count. It reads `KESTRIKE_PEER` and the peer's next
+/// hop ahead of the port's start, and reads the allowance counters and the pools' ops reports behind its last
+/// turn while the port still runs.
 /// Behind the teardown it fails, as [`verdict`] decides, where its transport started a recovery of the port and
 /// where one of its lines did not reach standard error, having served no turn and written no further line where
 /// the readiness line did not. A transport that fails a send or a receive panics inside the turn, ahead of the
@@ -1726,8 +1742,12 @@ fn the_owner_answers_prepared_datagrams() {
     let report = link.report();
     let after = link.port().allowances();
     let port = link.into_port();
-    let told = ready.and_then(|()| closing(&report, &before, &after));
-    let _undone = teardown(port, pools, registration, &arena);
+    let ops = pools.each_ref().map(PacketMempool::report);
+    let told = ready.and_then(|()| closing(&report, &before, &after, &ops));
+    let rule = PoolRule::Pressure {
+        exhausted: report.exhausted,
+    };
+    let _undone = teardown_under(rule, port, pools, registration, &arena);
     finish(env);
     drop(view);
     release(arena);
@@ -1748,8 +1768,10 @@ fn the_owner_answers_prepared_datagrams() {
 /// [`concluded`] does: the file appears at the samples path only behind a verdict that passed, and a pinger that
 /// failed ahead of that act leaves no entry there. The pinger's exit status is still the verdict: a pinger that
 /// fails or is stopped while it settles the name can leave the file at the path. The allowance
-/// counters are read behind the last turn while the port still runs. A transport that fails a send or a receive
-/// panics inside the turn, ahead of the ordered teardown, and the port's drop stops the port on the unwind.
+/// counters and the pools' ops reports are read behind the last turn while the port still runs, and the
+/// teardown holds the pools' ops reports to [`PoolRule::Pressure`] at the transport's `exhausted` count. A
+/// transport that fails a send or a receive panics inside the turn, ahead of the ordered teardown, and the
+/// port's drop stops the port on the unwind.
 #[test]
 #[ignore = "needs a cell: root, the client host's dataplane ENI bound by kestrike-bind and named by KESTRIKE_MAPPINGS, KESTRIKE_PEER, the responder's readiness line and the KESTRIKE_RAW_* values of the module's text"]
 fn the_client_times_prepared_datagrams() {
@@ -1805,8 +1827,12 @@ fn the_client_times_prepared_datagrams() {
     if let Err(reason) = &written {
         let _ = observe(format_args!("the raw wire case ends: {reason}"));
     }
-    let told = closing(&report, &before, &after);
-    let _undone = teardown(port, pools, registration, &arena);
+    let ops = pools.each_ref().map(PacketMempool::report);
+    let told = closing(&report, &before, &after, &ops);
+    let rule = PoolRule::Pressure {
+        exhausted: report.exhausted,
+    };
+    let _undone = teardown_under(rule, port, pools, registration, &arena);
     finish(env);
     drop(view);
     release(arena);

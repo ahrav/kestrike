@@ -14,9 +14,11 @@ use super::{
     part_rows, pinger_word, placed, placed_below, reserved, room, run, stamp, stamped, totals,
     unrecovered, vacant, verdict,
 };
+use crate::native::OpsReport;
 use crate::net::datagram::{
     DatagramError, Datagrams, HEADER_LEN, Outgoing, Payload, PeerId, Received,
 };
+use crate::net::ena_hardware_tests::PoolRule;
 use crate::net::packet::{PacketLease, PacketPool};
 use crate::net::{INDEX_AT, KIND_AT, REQUEST_AT};
 use crate::storage::PoolKind;
@@ -2685,9 +2687,10 @@ fn crate_uses(text: &str) -> Vec<String> {
 }
 
 /// RAW-NO-CACHE: the cases' file reaches the crate through its `use` items alone, which name the port cases'
-/// bring-up and teardown with what its macro expands to, the private-directory check, the transport's datagram
-/// and packet types, the fragment length, the serving time and the arena's buffer: no type of the cache's
-/// volume, storage, owner, client or session and no frame check reads or writes a raw datagram.
+/// bring-up and teardown with the teardown's rule of the pools' reports and what its macro expands to, the
+/// private-directory check, the transport's datagram and packet types, the fragment length, the serving time
+/// and the arena's buffer: no type of the cache's volume, storage, owner, client or session and no frame check
+/// reads or writes a raw datagram.
 #[test]
 fn the_cases_file_names_no_type_of_the_cache() {
     let text = include_str!("raw_wire.rs");
@@ -2696,7 +2699,7 @@ use crate::bind::{Host, private_state_dir};
 use crate::native::{ArenaRegistration, DmaPolicy, PacketMempool, attach_port, start_port};
 use crate::net::REQUEST_AT;
 use crate::net::datagram::{Datagrams, HEADER_LEN, Outgoing, Payload, PeerId, Received};
-use crate::net::ena_hardware_tests::{BATCH, CLIENT_PORT, OWNER_PORT, RECEIVE, RESERVE, Unexpected, arena, check_page_edges, check_report, dataplane, environment, finish, mappings, peer, teardown};
+use crate::net::ena_hardware_tests::{BATCH, CLIENT_PORT, OWNER_PORT, PoolRule, RECEIVE, RESERVE, Unexpected, arena, check_page_edges, check_report, dataplane, environment, finish, mappings, peer, teardown_under};
 use crate::net::geometry::FRAGMENT_LEN;
 use crate::net::packet::{PacketLease, PacketPool};
 use crate::net::serving::Serving;
@@ -2782,9 +2785,51 @@ fn a_case_writes_its_last_line_only_behind_a_whole_run_with_no_recovery() {
     assert_eq!(verdict(Ok(()), 0, Ok(()), unwritten).unwrap_err(), untold);
 }
 
+/// The rule a raw wire case's teardown holds its packet pools' ops reports to, beside the strict rule of the
+/// other hardware cases. A payload pool that refused one take, under a transport that counts one datagram not
+/// built, passes the raw wire's rule and fails the strict one, which passes reports with no refused take. The
+/// raw wire's rule refuses, each by its pool's name, a stray buffer in any pool, a refused take of the header
+/// pool and of the receive pool, and two refused takes of the payload pool against one datagram not built.
+#[test]
+fn a_raw_wire_teardown_accepts_payload_refusals_up_to_the_exhausted_count_and_no_other() {
+    let clean = OpsReport {
+        returned: 7,
+        stray: 0,
+        refused: 0,
+    };
+    let refused = |refused| OpsReport { refused, ..clean };
+    let stray = OpsReport { stray: 1, ..clean };
+    let wire = PoolRule::Pressure { exhausted: 1 };
+    let pressed = [clean, refused(1), clean];
+    assert_eq!(wire.check(pressed), Ok(()));
+    assert_eq!(
+        PoolRule::Strict.check(pressed).unwrap_err(),
+        "the payload pool ends with OpsReport { returned: 7, stray: 0, refused: 1 }, where a teardown accepts \
+         no stray buffer and at most 0 refused takes"
+    );
+    assert_eq!(PoolRule::Strict.check([clean; 3]), Ok(()));
+    for (reports, pool, report, accepted) in [
+        ([stray, clean, clean], "header", stray, 0),
+        ([clean, stray, clean], "payload", stray, 1),
+        ([clean, clean, stray], "receive", stray, 0),
+        ([refused(1), clean, clean], "header", refused(1), 0),
+        ([clean, clean, refused(1)], "receive", refused(1), 0),
+        ([clean, refused(2), clean], "payload", refused(2), 1),
+    ] {
+        assert_eq!(
+            wire.check(reports).unwrap_err(),
+            format!(
+                "the {pool} pool ends with {report:?}, where a teardown accepts no stray buffer and at \
+                 most {accepted} refused takes"
+            )
+        );
+    }
+}
+
 /// The order of each hardware case's body, which only a run on the pair executes, read from the file's text:
 /// the peer's route is read ahead of the port's bring-up, the allowance counters behind the last turn are read
-/// ahead of the port's hand-back, the closing lines are written ahead of the teardown and the verdict stands
+/// ahead of the port's hand-back and the pools' ops reports behind it, the closing lines are written ahead of
+/// the teardown, which is held to the rule of the transport's exhausted count, and the verdict stands
 /// behind it; the pinger checks its samples path, admits its inputs and draws its word ahead of the bring-up,
 /// creates the samples file under its second name behind it, writes its run's refusal ahead of the teardown,
 /// and gives the file its final name behind the verdict, as its last step.
@@ -2818,8 +2863,10 @@ fn each_hardware_case_keeps_the_order_of_its_body() {
         "let report = link.report();",
         "let after = link.port().allowances();",
         "let port = link.into_port();",
-        "closing(&report, &before, &after)",
-        "teardown(port, pools, registration, &arena);",
+        "let ops = pools.each_ref().map(PacketMempool::report);",
+        "closing(&report, &before, &after, &ops)",
+        "exhausted: report.exhausted,",
+        "teardown_under(rule, port, pools, registration, &arena);",
         "finish(env);",
         "release(arena);",
         "verdict(",
@@ -2850,7 +2897,7 @@ fn each_hardware_case_keeps_the_order_of_its_body() {
             "run(&mut end",
             "sync_all()",
             "the raw wire case ends: {reason}",
-            "teardown(port, pools, registration, &arena);",
+            "teardown_under(rule, port, pools, registration, &arena);",
             "observe: raw-wire samples written",
             "verdict(written, report.resets, told, last)",
             "concluded(ended, &second, samples)",

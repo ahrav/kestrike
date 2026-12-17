@@ -54,9 +54,9 @@ use crate::native::mock::{self, Forged, MockPort, iova};
 use crate::native::registration_tests::Recorder;
 use crate::native::{
     ArenaRegistration, BUS_MASTER, Burst, CAUSE_TURNS, DeviceStopped, DmaPolicy, EnaPort,
-    EnvConfig, Environment, Link, PacketMempool, Port, RecoveryStage, RecoveryWatch, Role,
-    StartupReport, Station, StopFailure, Supervisor, Unregistered, Watchdog, Wire, allowed_devices,
-    attach_port, start_port, stations, stop_port, stop_port_watched,
+    EnvConfig, Environment, Link, OpsReport, PacketMempool, Port, RecoveryStage, RecoveryWatch,
+    Role, StartupReport, Station, StopFailure, Supervisor, Unregistered, Watchdog, Wire,
+    allowed_devices, attach_port, start_port, stations, stop_port, stop_port_watched,
 };
 use crate::storage::owner_fixture::{
     Device, SimControl, TestPlatform, arena_on, heap_storage_on, publish,
@@ -200,20 +200,80 @@ pub(super) fn check_report(report: &StartupReport) {
     );
 }
 
+/// The rule a teardown holds the ops reports of its three packet pools to,
+/// behind the port's proven stop and ahead of the pools' release. Under
+/// either rule no pool counts a stray buffer, and neither the header pool
+/// nor the receive pool refused a take.
+#[derive(Debug, Clone, Copy)]
+pub(super) enum PoolRule {
+    /// The payload pool refused no take either: no send of the caller met an
+    /// empty descriptor stack.
+    Strict,
+    /// The payload pool refused at most `exhausted` takes, the count of
+    /// datagrams the caller's transport did not build for want of a header
+    /// buffer, a descriptor or a source reference. A datagram whose take
+    /// finds the descriptor stack empty is not built, at one refused take and
+    /// one count of `exhausted`, so a sender with no pacer meets the stack's
+    /// bound as pressure, and a refusal above that count is a take no send of
+    /// the transport made.
+    Pressure { exhausted: u64 },
+}
+
+impl PoolRule {
+    /// Holds the reports of the header, the payload and the receive pool, in
+    /// that order, to this rule.
+    ///
+    /// # Errors
+    ///
+    /// The first pool whose report the rule refuses, by its name, with the
+    /// report and the most refused takes the rule accepts of that pool.
+    pub(super) fn check(self, [header, payload, receive]: [OpsReport; 3]) -> Result<(), String> {
+        let pressure = match self {
+            Self::Strict => 0,
+            Self::Pressure { exhausted } => exhausted,
+        };
+        for (name, report, accepted) in [
+            ("header", header, 0),
+            ("payload", payload, pressure),
+            ("receive", receive, 0),
+        ] {
+            if report.stray != 0 || report.refused > accepted {
+                return Err(format!(
+                    "the {name} pool ends with {report:?}, where a teardown accepts no stray buffer \
+                     and at most {accepted} refused takes"
+                ));
+            }
+        }
+        Ok(())
+    }
+}
+
 /// Stops `port` with its proof, releases the mempools with it after
 /// checking every buffer the device held came back through their ops,
 /// retires the lease, undoes the registration and closes the port, in that
 /// order, then checks the packet kinds hold only what the application still
 /// leases. It returns the undo's proof, which another device's detach requires, and
-/// [`finish`] then ends the environment.
+/// [`finish`] then ends the environment. The pools' ops reports are held to
+/// [`PoolRule::Strict`].
 pub(super) fn teardown<'a>(
+    port: EnaPort<'_>,
+    pools: [PacketMempool<'_>; 3],
+    registration: ArenaRegistration<'a>,
+    arena: &BufferArena<TestPlatform>,
+) -> Unregistered<'a> {
+    teardown_under(PoolRule::Strict, port, pools, registration, arena)
+}
+
+/// [`teardown`] with the pools' ops reports held to `rule`.
+pub(super) fn teardown_under<'a>(
+    rule: PoolRule,
     mut port: EnaPort<'_>,
     pools: [PacketMempool<'_>; 3],
     registration: ArenaRegistration<'a>,
     arena: &BufferArena<TestPlatform>,
 ) -> Unregistered<'a> {
     let stopped = stop_port(&mut port).expect("the port's DMA stop is proven");
-    release_stopped(port, stopped, pools, registration, arena)
+    release_under(rule, port, stopped, pools, registration, arena)
 }
 
 /// [`teardown`] from the stop proof `stopped` of `port`, whose stop the caller made.
@@ -221,12 +281,29 @@ fn release_stopped<'a>(
     port: EnaPort<'_>,
     stopped: DeviceStopped,
     pools: [PacketMempool<'_>; 3],
+    registration: ArenaRegistration<'a>,
+    arena: &BufferArena<TestPlatform>,
+) -> Unregistered<'a> {
+    release_under(PoolRule::Strict, port, stopped, pools, registration, arena)
+}
+
+/// [`teardown_under`] from the stop proof `stopped` of `port`, whose stop the caller made.
+///
+/// # Panics
+///
+/// Where `rule` refuses a pool's ops report, with the rule's refusal, ahead
+/// of the pools' release.
+fn release_under<'a>(
+    rule: PoolRule,
+    port: EnaPort<'_>,
+    stopped: DeviceStopped,
+    pools: [PacketMempool<'_>; 3],
     mut registration: ArenaRegistration<'a>,
     arena: &BufferArena<TestPlatform>,
 ) -> Unregistered<'a> {
-    for pool in &pools {
-        let report = pool.report();
-        assert_eq!((report.stray, report.refused), (0, 0), "{report:?}");
+    let reports = pools.each_ref().map(PacketMempool::report);
+    if let Err(refusal) = rule.check(reports) {
+        panic!("{refusal}");
     }
     let [header, payload, receive] = pools;
     let released = |pool: PacketMempool<'_>, stopped| {
