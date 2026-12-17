@@ -1,8 +1,10 @@
-//! The owner lock's file is its directory's owner's alone.
+//! The owner lock's file is its directory's owner's alone, and a held lock refuses with one text.
 //!
 //! - LOCK-FILE: `OwnerLock::acquire` makes `bind.lock` with mode `0o600`, refuses on the descriptor it opened
 //!   a lock file whose owner is another user than the opened directory's, and sets the mode of a lock file it
 //!   holds to `0o600` where it reads another, so a lock file a wider mode was left on is taken and tightened.
+//! - A second `OwnerLock::acquire` of a directory whose lock is held ends with an error of the bare kind
+//!   `WouldBlock`, which `BindError::Lock` displays as `Lock(Kind(WouldBlock))`.
 //!
 //! Each case reads what `acquire` did into values, removes its scratch directory, and asserts afterwards. Each is
 //! a live member of the fixtures' count for as long as it runs, so no case of this process spawns a child
@@ -13,6 +15,7 @@ use std::io;
 use std::os::unix::fs::{MetadataExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 
+use super::binder::BindError;
 use super::fixture::{Live, euid, temp_base};
 use super::lock::{LockOwnerRefusal, OwnerLock};
 
@@ -72,6 +75,25 @@ fn a_lock_file_of_another_owner_is_refused_with_its_own_error() {
         };
         assert_eq!(chowned, Some(expected), "a lock file given to another user");
     }
+}
+
+/// While one acquisition holds a state directory's lock, a second is refused, and `BindError::Lock` over that
+/// refusal displays as `Lock(Kind(WouldBlock))`. `kestrike-bind` prints a refused bind or release as
+/// `kestrike-bind: ` and that display, so this is the text an operator matches for a held lock. The lock is
+/// free once its holder lets go.
+#[test]
+fn a_second_acquisition_of_a_held_lock_displays_as_the_bare_kind_would_block() {
+    let dir = scratch("held");
+    let _live = Live::enter();
+    let first = OwnerLock::acquire(&dir);
+    let second = OwnerLock::acquire(&dir).map(drop).map_err(BindError::Lock);
+    let held = first.map(drop);
+    let free = OwnerLock::acquire(&dir).map(drop);
+    let _ = fs::remove_dir_all(&dir);
+    held.expect("the premise: the first acquisition holds the lock");
+    let refused = second.expect_err("a held lock refuses a second acquisition");
+    assert_eq!(refused.to_string(), "Lock(Kind(WouldBlock))");
+    free.expect("the lock is free once its holder let go");
 }
 
 /// A lock file of the directory's owner that stands at a wider mode, here `0o644` and `0o666`, is taken, and

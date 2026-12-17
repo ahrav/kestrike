@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 10 |
+| Revision | 11 |
 | Status | DRAFT |
 | Outcome | The volume's NVMe controller is on `vfio-pci`, the mappings file of `{bind_state_dir}` records it, and no process held the volume's namespace open when the controller left the kernel's `nvme` driver. |
 | Applies to / excludes | A bind of a volume of kind `ebs` by `kestrike-bind --volume`, alone or with an ENI, on any host, a hardware lane's host included. The command of step 3 carries neither `--kind` nor `--serial`, and the tool binds under kind `ebs` where `--kind` is absent (`DeviceRequest::stated` in `bind/kind.rs`). Excludes a bind of kind `nvme` or `hdd`, which takes those options, the ENI's own conditions, which the tool's help text states, and a release. |
@@ -417,7 +417,7 @@ What the read does not see:
   ended, as that owner's operator confirms when its `kestrike-bind` command returns. Where no bind or release
   of that owner was running, where its end is not confirmed within `{bind_wait}`, or where the refusal stays,
   escalate to `{escalation_owner}` with the output.
-  `kestrike-bind: Lock(Os { code: 11, kind: WouldBlock, message: "Resource temporarily unavailable" })`:
+  `kestrike-bind: Lock(Kind(WouldBlock))`:
   another holder has a lock the tool takes. The first is the lock of `{bind_state_dir}`, the file
   `bind.lock` in that directory, which a bind and a release take ahead of their checks of the devices and
   of every driver write: a bind or a release of
