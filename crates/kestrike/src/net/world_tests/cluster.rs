@@ -121,7 +121,7 @@ use super::super::geometry::FRAGMENT_LEN;
 use super::super::link::{Draws, Faults, LinkLimits, TxRelease};
 use super::super::observe::{Failure, FirstFailure, Lenses, Registry, boundary, conserved};
 use super::super::owner_tests::{OWNER, PRINCIPALS, key, payload};
-use super::super::put_tests::{Drawn, Scene, fenced_coverage, scene_drawn};
+use super::super::put_tests::{Drawn, Scene, fenced_coverage, scenes_drawn};
 use super::super::requests::RequestId;
 use super::super::rules::MANIFEST;
 use super::super::upload::UploadOutcome;
@@ -1755,8 +1755,9 @@ struct Part<'s, 'm> {
 }
 
 /// What the cluster asks of one owner's partition. The trait erases each
-/// partition's scene lifetimes, so partitions built in nested scopes share
-/// one world.
+/// partition's scene lifetimes, so a world's partitions are of one type
+/// whatever memory their scenes borrow, and a test's stand-in for a
+/// partition joins them.
 trait Cell {
     fn runnable(&self, now: u64, out: &mut Vec<Candidate>);
     fn next_due(&self, now: u64) -> Option<u64>;
@@ -3756,11 +3757,15 @@ fn drawn_setup(draws: &Draws, shape: &Shape) -> Result<(Topology, Vec<Setup>), D
     Ok((topology, setups))
 }
 
-/// The innermost body of [`nest`], run over every partition.
+/// The body of [`nest`], run over every partition.
 type Body<'b> = dyn FnMut(Vec<Box<dyn Cell + '_>>) + 'b;
 
-/// Builds partition `at` of `setups` in its own scene and recurses into the
-/// next; the innermost call runs `body` over every partition.
+/// Builds the partitions of `setups` from `at` on and runs `body` over
+/// `cells` and then those partitions. Every partition's storage is made
+/// first and every scene's memory lives in one scope; from there each
+/// partition is built whole, from its links' launch to its `Part`, before
+/// the next partition's links launch. The thread's device unit must stay
+/// as it is from this call until `body` runs.
 fn nest<'c>(
     at: usize,
     (setups, draws, versioned): (&[Setup], &Draws, bool),
@@ -3768,81 +3773,79 @@ fn nest<'c>(
     cells: Vec<Box<dyn Cell + 'c>>,
     body: &mut Body<'_>,
 ) {
-    let Some(setup) = setups.get(at) else {
-        body(cells);
-        return;
-    };
-    let (shape, chunk_len) = Geometry::Fixture.shape();
-    let mut storage = crate::storage::owner_fixture::storage_shaped_as(shape, chunk_len);
-    storage.install_hasher(setup.hasher.clone());
-    let cell = at as u8;
-    let (_, _, links) = actors(cell);
-    let drawn = Drawn {
-        nonces: setup.nonces,
-        draws,
-        links,
-    };
-    scene_drawn(storage, OWNER, &PRINCIPALS, Some(drawn), |mut scene| {
-        // `install_coverage` accepts a fencing only before the owner's
-        // first publication, so a versioned owner's fencing over a fresh
-        // store is installed here.
-        let store = versioned.then(|| {
-            let seeded = seeded_under(scene.owner.tenure());
-            let (fencing, client) = fenced_coverage(&seeded, scene.owner.tenure());
-            let installed = scene.owner.install_coverage(fencing);
-            assert!(installed.is_ok(), "an owner that published nothing");
-            client
-        });
-        let mut known = Registry::new(registry);
-        // The object every scene's owner publishes before the run.
-        known.register(key(1), Label(1), 0, payload(1000, 1));
-        for net in &scene.nets {
-            net.borrow_mut().set_limits(link);
-        }
-        let start = scene.turn * LINK_TURN_US;
-        let part = Part {
-            cell,
-            scene,
-            owner_due: start,
-            service_due: start,
-            polled: [false; CLIENTS],
-            gets: [Vec::new(), Vec::new()],
-            put: None,
-            registry: known,
-            lenses: Lenses::default(),
-            audited: [0; 2],
-            slots: Vec::new(),
-            blocked: false,
-            retiring: [Vec::new(), Vec::new()],
-            device: Audit::new(MANIFEST.records),
-            device_seen: 0,
-            leak: false,
-            accepted_gets: 0,
-            leaked_unit: false,
-            accounts_due: false,
-            injected: 0,
-            draws: Rc::clone(draws),
-            incarnation: setup.incarnation,
-            store,
-            invalidating: Vec::new(),
-            unremoved: Vec::new(),
-            late: false,
-            device_faults: SOUND,
-            draw_error: None,
-            applied: Applied::default(),
-            resting: 0,
-            kept_peak: 0,
-            collected: Collected::Absent,
-        };
+    // Each setup from `at` on with its cell's number.
+    let numbered = || setups.iter().enumerate().skip(at);
+    let drawn = numbered()
+        .map(|(cell, setup)| {
+            let (shape, chunk_len) = Geometry::Fixture.shape();
+            let mut storage = crate::storage::owner_fixture::storage_shaped_as(shape, chunk_len);
+            storage.install_hasher(setup.hasher.clone());
+            let (_, _, links) = actors(cell as u8);
+            let drawn = Drawn {
+                nonces: setup.nonces,
+                draws,
+                links,
+            };
+            (storage, drawn)
+        })
+        .collect();
+    scenes_drawn(drawn, OWNER, &PRINCIPALS, |scenes| {
         let mut cells: Vec<Box<dyn Cell + '_>> = cells;
-        cells.push(Box::new(part));
-        nest(
-            at + 1,
-            (setups, draws, versioned),
-            (registry, link),
-            cells,
-            body,
-        );
+        for ((cell, setup), mut scene) in numbered().zip(scenes) {
+            // `install_coverage` accepts a fencing only before the owner's
+            // first publication, so a versioned owner's fencing over a fresh
+            // store is installed here.
+            let store = versioned.then(|| {
+                let seeded = seeded_under(scene.owner.tenure());
+                let (fencing, client) = fenced_coverage(&seeded, scene.owner.tenure());
+                let installed = scene.owner.install_coverage(fencing);
+                assert!(installed.is_ok(), "an owner that published nothing");
+                client
+            });
+            let mut known = Registry::new(registry);
+            // The object every scene's owner publishes before the run.
+            known.register(key(1), Label(1), 0, payload(1000, 1));
+            for net in &scene.nets {
+                net.borrow_mut().set_limits(link);
+            }
+            let start = scene.turn * LINK_TURN_US;
+            let part = Part {
+                cell: cell as u8,
+                scene,
+                owner_due: start,
+                service_due: start,
+                polled: [false; CLIENTS],
+                gets: [Vec::new(), Vec::new()],
+                put: None,
+                registry: known,
+                lenses: Lenses::default(),
+                audited: [0; 2],
+                slots: Vec::new(),
+                blocked: false,
+                retiring: [Vec::new(), Vec::new()],
+                device: Audit::new(MANIFEST.records),
+                device_seen: 0,
+                leak: false,
+                accepted_gets: 0,
+                leaked_unit: false,
+                accounts_due: false,
+                injected: 0,
+                draws: Rc::clone(draws),
+                incarnation: setup.incarnation,
+                store,
+                invalidating: Vec::new(),
+                unremoved: Vec::new(),
+                late: false,
+                device_faults: SOUND,
+                draw_error: None,
+                applied: Applied::default(),
+                resting: 0,
+                kept_peak: 0,
+                collected: Collected::Absent,
+            };
+            cells.push(Box::new(part));
+        }
+        body(cells);
     });
 }
 
