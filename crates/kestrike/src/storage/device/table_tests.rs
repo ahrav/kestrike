@@ -631,6 +631,18 @@ fn a_slot_at_the_maximum_generation_retires_and_all_retired_is_table_full() {
 /// Cancel again, after delivery, after close and after stop is stale and changes nothing.
 #[test]
 fn cancel_quarantines_and_only_the_terminal_event_frees() {
+    cancelled_read(false);
+}
+
+/// The table takes the cancelled read's terminal ahead of the quarantine check, so the check reads the buffer free where it requires it quarantined.
+#[test]
+#[should_panic(expected = "a cancelled read's buffer stays quarantined until its terminal")]
+fn negative_control_a_cancelled_read_whose_terminal_arrived_is_not_quarantined() {
+    cancelled_read(true);
+}
+
+/// With `terminal_taken` false, three reads in turn: one cancelled and followed to its terminal, one delivered, and one pending at the table's close, which the proven stop ends. A cancel of the first again, before and after its terminal, a cancel of the delivered read and a cancel of the third after the close and after the stop are each refused as stale. With `terminal_taken`, the device posts the cancelled read's terminal and the table takes it between the cancel and the quarantine check, which then fails, so the planted run reaches nothing behind that check.
+fn cancelled_read(terminal_taken: bool) {
     let (arena, _log) = arena();
     let (mut table, control) = table_with(&arena, config(8), 4);
     let buffer = arena.acquire(PoolKind::Maintenance).unwrap();
@@ -638,8 +650,16 @@ fn cancel_quarantines_and_only_the_terminal_event_frees() {
     let unit = DeviceRange::new(0, 4096).unwrap();
     let token = table.submit_read(buffer, unit).unwrap();
     assert_eq!(table.cancel(token), Ok(()));
+    if terminal_taken {
+        control.post(token);
+        assert_eq!(events(&mut table, 1).len(), 1);
+    }
     let pool = arena.report(PoolKind::Maintenance);
-    assert_eq!((pool.free, pool.storage, pool.quarantined), (0, 0, 1));
+    assert_eq!(
+        (pool.free, pool.storage, pool.quarantined),
+        (0, 0, 1),
+        "a cancelled read's buffer stays quarantined until its terminal"
+    );
     assert_eq!(table.report().abandoned, 1);
     assert!(arena.acquire(PoolKind::Maintenance).is_err());
     assert_eq!(table.cancel(token), Err(Stale));
