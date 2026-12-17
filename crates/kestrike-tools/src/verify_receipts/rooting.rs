@@ -554,9 +554,36 @@ fn library(declared: &Declared, target: &str) -> Rooting {
     }
 }
 
+/// The targets under one key that a command builds a test executable for.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub(super) enum Kind {
+    /// Every target of the key: the command names no kind, as `cargo test --workspace` does.
+    Every,
+    /// The package's library alone, which `--lib` selects.
+    Library,
+    /// The integration target of the key alone, which `--test <target>` selects.
+    Test,
+}
+
+impl Kind {
+    /// The kind that the command of a lane's entry of `krate` and `target` selects: the lane
+    /// script runs `--lib` for the target named as its crate's library and `--test <target>`
+    /// for every other one.
+    pub(super) fn of_entry(krate: &str, target: &str) -> Self {
+        if names_library(krate, target) {
+            Self::Library
+        } else {
+            Self::Test
+        }
+    }
+}
+
 struct Candidate {
     shown: String,
     rooting: Rooting,
+    /// The command of one kind that builds the candidate's test executable: `--lib` for
+    /// the library, `--test` for an integration target, and none for a binary.
+    selected: Option<Kind>,
 }
 
 /// When the crate directory has a different name, `renamed` supplies the reason for
@@ -651,7 +678,12 @@ fn tabled(
         if !test && table.tested == Some(false) {
             continue;
         }
-        found.push(Candidate { shown, rooting });
+        let selected = test.then_some(Kind::Test);
+        found.push(Candidate {
+            shown,
+            rooting,
+            selected,
+        });
     }
     Ok(found)
 }
@@ -690,7 +722,12 @@ fn discovered(
         let (same, others) = rest.split_at(named.count());
         if let Some(rooting) = single(same, test, target)? {
             let shown = format!("the inferred {kind} {}", first.path);
-            found.push(Candidate { shown, rooting });
+            let selected = test.then_some(Kind::Test);
+            found.push(Candidate {
+                shown,
+                rooting,
+                selected,
+            });
         }
         rest = others;
     }
@@ -700,14 +737,19 @@ fn discovered(
 fn candidates(
     declared: &Declared,
     listed: &mut Listed<'_>,
-    krate: &str,
-    target: &str,
+    (krate, target): (&str, &str),
+    kind: Kind,
 ) -> Result<Vec<Candidate>, Stop> {
     let mut found = Vec::new();
     let package = listed.package;
+    let selected = Some(Kind::Library);
     if names_library(krate, target) {
         let rooting = match library(declared, target) {
             Rooting::First if !ownership::is_file(&package.join("src/lib.rs"))? => {
+                // A `--lib` command runs no binary: the crate then has no library to read.
+                if kind == Kind::Library {
+                    return Ok(found);
+                }
                 plain_binary(declared, listed, target)?
             }
             rooting => rooting,
@@ -716,14 +758,22 @@ fn candidates(
             Rooting::Unread(clause) => return Err(Stop::Unread(clause)),
             Rooting::First => {
                 let shown = "its library".to_owned();
-                found.push(Candidate { shown, rooting });
+                found.push(Candidate {
+                    shown,
+                    rooting,
+                    selected,
+                });
             }
             _ => {}
         }
     } else if let Some(clause) = renamed(declared, package, target)? {
         let shown = "its library".to_owned();
         let rooting = Rooting::Unread(clause);
-        found.push(Candidate { shown, rooting });
+        found.push(Candidate {
+            shown,
+            rooting,
+            selected,
+        });
     }
     found.extend(tabled(declared, listed, target)?);
     for kind in ["test", "bin"] {
@@ -735,9 +785,10 @@ fn candidates(
 /// `rooting` returns how the manifest of the crate `krate` roots `target`, read as TOML from
 /// the target's own tables. A target is named by its executable key, its manifest name with
 /// `_` for each `-`: a table and an inferred file are found under that key, and a table's
-/// own spelling names the file Cargo infers for it. The candidates under the key are counted
-/// across kinds: the library, each `[[test]]` and `[[bin]]` table, and each test or binary
-/// that discovery infers. A `[[bin]]` table with `test = false` is no candidate and still
+/// own spelling names the file Cargo infers for it. For a command that names no kind, the
+/// candidates under the key are counted across kinds: the library, each `[[test]]` and
+/// `[[bin]]` table, and each test or binary that discovery infers. A `[[bin]]` table with
+/// `test = false` is no candidate and still
 /// owns its file, an explicit table counts once in the place of the file inferred for it, and
 /// a file that another table of the same kind claims by its path is no candidate. One
 /// candidate roots the target, none gives [`Rooting::Unbuilt`], and two or more give
@@ -770,6 +821,15 @@ fn candidates(
 /// [`Rooting::Unread`], and so does an absent `path` when zero or two sources that Cargo
 /// infers match the table's name.
 /// Each `rooting` call lists `tests` and `src/bin` at most once each.
+/// `kind` is the kind of target that the asking command builds a test executable for, and
+/// the candidates of that kind alone are counted: every candidate for [`Kind::Every`], the
+/// library for [`Kind::Library`] and the `[[test]]` tables and inferred tests for
+/// [`Kind::Test`]. A binary of the key beside the library so refuses no `--lib` command,
+/// and a key that a binary alone holds gives a `--test` command [`Rooting::Unbuilt`]. With
+/// no library candidate, [`Kind::Library`] yields [`Rooting::Unread`] with a clause that
+/// says the manifest roots no library: [`plain_binary`] is not asked, and the binary it
+/// resolves is never the answer. Every other refusal that the declarations of another kind
+/// raise stands for each kind.
 ///
 /// # Errors
 ///
@@ -783,7 +843,7 @@ fn candidates(
 /// `package.name`, `package.autotests`, `package.autolib`, `lib`, `test` or `bin` member or a
 /// target's `name` with the wrong TOML type; and a `ValueError` fault if `krate` or `target`
 /// is empty, equals `.` or `..`, or contains `/` or NUL.
-pub(super) fn rooting(top: &Path, krate: &str, target: &str) -> Result<Rooting, Fault> {
+pub(super) fn rooting(top: &Path, krate: &str, target: &str, kind: Kind) -> Result<Rooting, Fault> {
     let target = component(target, "target")?;
     let package = top.join("crates").join(component(krate, "crate")?);
     let manifest = package.join("Cargo.toml");
@@ -799,12 +859,15 @@ pub(super) fn rooting(top: &Path, krate: &str, target: &str) -> Result<Rooting, 
     }
     let mut unobserved = |_: &Path| {};
     let mut listed = Listed::new(&package, target, &mut unobserved);
-    let found = match candidates(&declared, &mut listed, krate, target) {
+    let found = match candidates(&declared, &mut listed, (krate, target), kind) {
         Ok(found) => found,
         Err(Stop::Unread(clause)) => return Ok(Rooting::Unread(clause)),
         Err(Stop::Failed(error)) => return Err(error.into()),
     };
+    let built = |one: &&Candidate| kind == Kind::Every || one.selected == Some(kind);
+    let found: Vec<&Candidate> = found.iter().filter(built).collect();
     Ok(match found.as_slice() {
+        [] if kind == Kind::Library => Rooting::Unread("roots no library at src/lib.rs".to_owned()),
         [] => Rooting::Unbuilt,
         [one] => one.rooting.clone(),
         many => {

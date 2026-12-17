@@ -5,7 +5,8 @@ use std::os::unix::fs::symlink;
 use std::path::Path;
 
 use super::{
-    COMPARED, Listed, Named, Rooting, candidates, components, declared, names_library, rooting,
+    COMPARED, Kind, Listed, Named, Rooting, candidates, components, declared, names_library,
+    rooting,
 };
 use crate::paths::tests::Scratch;
 use crate::verify_receipts::fault::Fault;
@@ -25,7 +26,7 @@ fn placed(top: &Path, manifest: &str, files: &[&str], target: &str) -> Result<Ro
         let name = format!("crates/far/{file}");
         written(top, &[(name.as_str(), b"#[test]\nfn runs() {}\n")]);
     }
-    rooting(top, "far", target)
+    rooting(top, "far", target, Kind::Every)
 }
 
 fn asked(manifest: &str, files: &[&str], target: &str) -> Result<Rooting, Fault> {
@@ -310,10 +311,10 @@ fn a_manifest_that_is_no_package_s_declaration_is_a_fault() {
     let scratch = Scratch::new("rooting-names");
     written(&scratch.0, &[("crates/far/Cargo.toml", OPEN.as_bytes())]);
     for (krate, target) in [("..", "probe"), ("far", ""), ("far", "a/b")] {
-        let fault = rooting(&scratch.0, krate, target).unwrap_err();
+        let fault = rooting(&scratch.0, krate, target, Kind::Every).unwrap_err();
         assert_eq!(fault.class(), "ValueError", "{krate} {target}");
     }
-    let fault = rooting(&scratch.0, "absent", "probe").unwrap_err();
+    let fault = rooting(&scratch.0, "absent", "probe", Kind::Every).unwrap_err();
     assert_eq!(fault.class(), "FileNotFoundError");
 }
 
@@ -434,7 +435,7 @@ fn a_name_that_starts_with_a_dot_is_no_discovered_target() {
             let name = format!("crates/far/{file}");
             written(&scratch.0, &[(name.as_str(), b"#[test]\nfn runs() {}\n")]);
         }
-        rooting(&scratch.0, "far", ".probe")
+        rooting(&scratch.0, "far", ".probe", Kind::Every)
     };
     assert_eq!(hidden(&["tests/.probe.rs"]), Ok(Rooting::Unbuilt));
     assert_eq!(hidden(&["tests/.probe/main.rs"]), Ok(Rooting::Unbuilt));
@@ -619,7 +620,7 @@ fn sourced(krate: &str, manifest: &str, files: &[&str]) -> Result<Rooting, Fault
         let name = format!("crates/{krate}/{file}");
         written(&scratch.0, &[(name.as_str(), b"#[test]\nfn runs() {}\n")]);
     }
-    rooting(&scratch.0, krate, &krate.replace('-', "_"))
+    rooting(&scratch.0, krate, &krate.replace('-', "_"), Kind::Every)
 }
 
 fn library(krate: &str, manifest: &str) -> Result<Rooting, Fault> {
@@ -873,7 +874,7 @@ fn listings(manifest: &str, files: &[&str], target: &str) -> (Vec<String>, Vec<R
         listings.push(directory.to_str().unwrap().to_owned());
     };
     let mut listed = Listed::new(&package, target, &mut noted);
-    let Ok(found) = candidates(&declared, &mut listed, "far", target) else {
+    let Ok(found) = candidates(&declared, &mut listed, ("far", target), Kind::Every) else {
         panic!("{manifest} {files:?}: the candidates of {target} are counted");
     };
     let found: Vec<Rooting> = found.into_iter().map(|one| one.rooting).collect();
@@ -988,7 +989,7 @@ fn the_targets_of_this_checkout_keep_their_roots() {
         ),
     ];
     for (krate, target, expected) in rows {
-        let found = rooting(&top, krate, target);
+        let found = rooting(&top, krate, target, Kind::Every);
         assert_eq!(found, Ok(expected), "{krate} {target}");
     }
 }
@@ -1152,7 +1153,7 @@ fn the_library_is_the_first_root_where_the_manifest_leaves_its_name_and_path() {
         }
     }
     let scratch = Scratch::new("rooting-absent");
-    let fault = rooting(&scratch.0, "far", "far").unwrap_err();
+    let fault = rooting(&scratch.0, "far", "far", Kind::Every).unwrap_err();
     assert_eq!(fault.class(), "FileNotFoundError");
     assert!(names_library("far-kit", "far_kit"));
     assert!(!names_library("far-kit", "far-kit") && !names_library("far", "probe"));
@@ -1306,4 +1307,59 @@ fn a_manifest_with_a_lone_carriage_return_is_refused_and_one_with_crlf_is_read()
     assert_eq!(rooted(closed, FLAT), Ok(Rooting::Unbuilt));
     let open = "[package]\r\nname = \"far\"\r\n";
     assert_eq!(rooted(open, FLAT), Ok(Rooting::Tests));
+}
+
+fn selected(manifest: &str, files: &[&str], target: &str, kind: Kind) -> Result<Rooting, Fault> {
+    let scratch = Scratch::new("rooting-kinds");
+    written(
+        &scratch.0,
+        &[("crates/far/Cargo.toml", manifest.as_bytes())],
+    );
+    for file in files {
+        let name = format!("crates/far/{file}");
+        written(&scratch.0, &[(name.as_str(), b"#[test]\nfn runs() {}\n")]);
+    }
+    rooting(&scratch.0, "far", target, kind)
+}
+
+/// A command of one kind builds the targets of that kind alone, so the rooting for it counts
+/// no candidate of another kind. Under `--test`, a key that only a `[[bin]]` table holds is
+/// no target, where a command that names no kind reads the binary's file; the integration
+/// target of the key is rooted under both, and a binary beside it refuses the count across
+/// kinds alone. Under `--lib`, the binary that Cargo infers beside the library refuses
+/// nothing, and a crate with no library is refused with no answer from its binary.
+#[test]
+fn a_command_of_one_kind_is_rooted_among_the_targets_of_that_kind_alone() {
+    let twice = |found: Result<Rooting, Fault>, target: &str| {
+        let head = format!("declares the target {target} more than once");
+        assert!(
+            matches!(&found, Ok(Rooting::Unread(clause)) if clause.starts_with(&head)),
+            "{found:?}"
+        );
+    };
+    let binary = format!("{OPEN}{}", table("bin", "\"src/probe.rs\""));
+    let alone = ["src/probe.rs"];
+    let source = Rooting::Source("src/probe.rs".to_owned());
+    assert_eq!(selected(&binary, &alone, "probe", Kind::Every), Ok(source));
+    let unbuilt = Ok(Rooting::Unbuilt);
+    assert_eq!(selected(&binary, &alone, "probe", Kind::Test), unbuilt);
+    for kind in [Kind::Every, Kind::Test] {
+        let found = selected(OPEN, FLAT, "probe", kind);
+        assert_eq!(found, Ok(Rooting::Tests), "{kind:?}");
+    }
+    let both = ["src/probe.rs", "tests/probe.rs"];
+    let found = selected(&binary, &both, "probe", Kind::Test);
+    assert_eq!(found, Ok(Rooting::Tests));
+    twice(selected(&binary, &both, "probe", Kind::Every), "probe");
+    let beside = ["src/lib.rs", "src/main.rs"];
+    let found = selected(OPEN, &beside, "far", Kind::Library);
+    assert_eq!(found, Ok(Rooting::First));
+    twice(selected(OPEN, &beside, "far", Kind::Every), "far");
+    let found = selected(OPEN, &["src/lib.rs"], "far", Kind::Library);
+    assert_eq!(found, Ok(Rooting::First));
+    let main = ["src/main.rs"];
+    let none = unread("roots no library at src/lib.rs");
+    assert_eq!(selected(OPEN, &main, "far", Kind::Library), Ok(none));
+    let found = selected(OPEN, &main, "far", Kind::Every);
+    assert_eq!(found, Ok(Rooting::Binary));
 }

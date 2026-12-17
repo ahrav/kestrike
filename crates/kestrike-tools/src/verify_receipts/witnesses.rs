@@ -12,7 +12,7 @@ use std::path::{Path, PathBuf};
 use super::evidence::read_committed;
 use super::fault::Fault;
 use super::lane::{Arch, LaneRoot};
-use super::rooting::{Rooting, names_library, rooting};
+use super::rooting::{Kind, Rooting, names_library, rooting};
 use super::shared::{READ_LIMIT, spelled};
 use super::values::listed;
 use crate::classes::is_word;
@@ -197,7 +197,7 @@ pub fn libtest_root(top: &Path, krate: &str, target: &str) -> Result<LibtestRoot
     let package = top.join("crates").join(component(krate, "crate")?);
     let target = component(target, "target")?;
     let library = names_library(krate, target);
-    let rooted = rooting(top, krate, target)?;
+    let rooted = rooting(top, krate, target, Kind::Every)?;
     if !matches!(rooted, Rooting::Unbuilt)
         && let Some(words) = rooted.refusal(krate, target, "a target's listing")
     {

@@ -17,7 +17,7 @@ use super::placement::{LIBRARY_CRATE, Place, Required, Resolved};
 use super::quint_cases::Runner;
 use super::records::{keyed, malformed, records_of};
 use super::report::Refusal;
-use super::rooting::{Rooting, rooting};
+use super::rooting::{Kind, Rooting, rooting};
 use super::shared::{nonblank, read_json, spelled};
 use super::starts::{REJUDGE, Starts};
 use super::values::{holds, member, members};
@@ -241,7 +241,7 @@ pub(super) struct Catalog<'a> {
     runners: HashMap<&'static str, HashMap<String, String>>,
     texts: HashMap<Item, String>,
     tests: HashMap<Item, bool>,
-    rooted: HashMap<(String, String), Rooting>,
+    rooted: HashMap<(String, String, Kind), Rooting>,
     harnesses: HashMap<String, BTreeSet<Text>>,
     cases: HashMap<(String, Origin, Builds), Result<Vec<String>, String>>,
     /// The package the `kani` checker's declaration names, read once.
@@ -654,7 +654,9 @@ impl<'a> Catalog<'a> {
     /// crate's manifest roots its library at `src/lib.rs`. `krate` is the crate that a lane
     /// that runs one library names, or the package that the `kani` checker's declaration
     /// names: that file is the one both queries of such a lane's citation read, and the one
-    /// a `kani` control is read from.
+    /// a `kani` control is read from. The library is asked as the command's `--lib` builds
+    /// it, by [`Kind::Library`]: a binary of the library's key beside it refuses nothing,
+    /// and a crate with no library gives its refusal, never the binary.
     ///
     /// # Errors
     ///
@@ -664,11 +666,11 @@ impl<'a> Catalog<'a> {
             return Ok(Some(Text::from("that crate's name names no directory")));
         };
         let target = name.replace('-', "_");
-        let key = (name.to_owned(), target);
+        let key = (name.to_owned(), target, Kind::Library);
         let rooting = match self.rooted.get(&key) {
             Some(rooting) => rooting.clone(),
             None => {
-                let rooting = rooting(self.top, name, &key.1)?;
+                let rooting = rooting(self.top, name, &key.1, key.2)?;
                 self.rooted.insert(key.clone(), rooting.clone());
                 rooting
             }
@@ -760,24 +762,34 @@ impl<'a> Catalog<'a> {
     /// [`Rooting::cited_refusal`]'s message.
     /// A holder's place at its crate's library is rooted as every other place is: by the
     /// crate's manifest, at the library file that manifest selects, with no read of another
-    /// root of the crate. `origin` reads a crate's manifest once for a target. A lone
+    /// root of the crate. `origin` reads a crate's manifest once for a target and a kind. A lone
     /// surrogate in a place's crate or target makes the place
     /// unresolvable before `origin` performs any reads.
+    /// `lane` says that the entry of the citing lane gives the place. Such a lane's command
+    /// builds one kind of target, [`Kind::of_entry`]'s for the place, and the place is
+    /// rooted among the targets of that kind alone: a key that only a binary holds is no
+    /// target of a `--test` command. A holder's place and a committed list's are rooted
+    /// across kinds, as a command that names none builds them.
     ///
     /// # Errors
     ///
     /// `origin` propagates [`rooting`] faults when a manifest read fails, when the manifest is
     /// no TOML package declaration, or when a crate or target names no directory entry, and
     /// the selector's refusal or fault for a manifest whose test tables it cannot read.
-    fn origin(&mut self, place: Place<'_>) -> Result<Read, Fault> {
+    fn origin(&mut self, place: Place<'_>, lane: bool) -> Result<Read, Fault> {
         let (Some(krate), Some(target)) = (place.krate.to_str(), place.target.to_str()) else {
             return Ok(Read::Nothing);
         };
-        let key = (krate.to_owned(), target.to_owned());
+        let kind = if lane {
+            Kind::of_entry(krate, target)
+        } else {
+            Kind::Every
+        };
+        let key = (krate.to_owned(), target.to_owned(), kind);
         let rooting = match self.rooted.get(&key) {
             Some(rooting) => rooting.clone(),
             None => {
-                let rooting = rooting(self.top, krate, target)?;
+                let rooting = rooting(self.top, krate, target, kind)?;
                 self.rooted.insert(key, rooting.clone());
                 rooting
             }
@@ -1032,7 +1044,7 @@ impl Catalog<'_> {
                           names an arch the reader does not know";
             return Ok(Some(text!(*test, unread)));
         }
-        let place = match resolved {
+        let (place, lane) = match resolved {
             Resolved::Unplaced => {
                 let unplaced = " is placed by no required target and by no entry of the lane \
                                 that cites it, so no source answers for it";
@@ -1054,7 +1066,8 @@ impl Catalog<'_> {
                     (!declared).then(|| text!(head(), "library of the ", *krate, " sources"))
                 );
             }
-            Resolved::Holder(place) | Resolved::Target(place) | Resolved::Lane(place) => place,
+            Resolved::Holder(place) | Resolved::Target(place) => (place, false),
+            Resolved::Lane(place) => (place, true),
             Resolved::Shared(first, second) => {
                 let targets = text!(first.shown(), " and ", second.shown());
                 let listed = text!(*test, " is listed by the required targets ", targets);
@@ -1074,7 +1087,7 @@ impl Catalog<'_> {
             }
         };
         let listed = || text!(*test, " is listed for the target ", place.target);
-        let origin = match self.origin(place)? {
+        let origin = match self.origin(place, lane)? {
             Read::From(origin) => Some(origin),
             Read::Nothing => None,
             Read::Cases(origin) => {
@@ -1152,7 +1165,7 @@ impl Catalog<'_> {
         if let Some(outcome) = self.runner_text(test, job)? {
             return Ok(Some(outcome));
         }
-        let place = match resolved {
+        let (place, lane) = match resolved {
             Resolved::Unplaced => return Ok(None),
             Resolved::Case => {
                 let package = if job == KANI {
@@ -1182,9 +1195,10 @@ impl Catalog<'_> {
             Resolved::Shared(..) | Resolved::Foreign(_) | Resolved::NoLibrary(_) => {
                 return Ok(None);
             }
-            Resolved::Holder(place) | Resolved::Target(place) | Resolved::Lane(place) => place,
+            Resolved::Holder(place) | Resolved::Target(place) => (place, false),
+            Resolved::Lane(place) => (place, true),
         };
-        Ok(match self.origin(place)? {
+        Ok(match self.origin(place, lane)? {
             Read::From(origin) => Some(self.item_text(test, place.krate, origin, builds)?),
             Read::Nothing | Read::Cases(_) => Some(Text::default()),
             Read::Refused(_) => None,
@@ -1198,11 +1212,12 @@ impl Catalog<'_> {
     ///
     /// The faults of [`Self::origin`] for the place.
     fn runs_cases(&mut self, resolved: &Resolved<'_>) -> Result<bool, Fault> {
-        let place = match resolved {
-            Resolved::Holder(place) | Resolved::Target(place) | Resolved::Lane(place) => *place,
+        let (place, lane) = match resolved {
+            Resolved::Holder(place) | Resolved::Target(place) => (*place, false),
+            Resolved::Lane(place) => (*place, true),
             _ => return Ok(false),
         };
-        Ok(matches!(self.origin(place)?, Read::Cases(_)))
+        Ok(matches!(self.origin(place, lane)?, Read::Cases(_)))
     }
 
     fn record(

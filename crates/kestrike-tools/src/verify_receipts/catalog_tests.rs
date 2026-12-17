@@ -2930,6 +2930,86 @@ fn a_loom_record_is_placed_by_its_own_module_in_the_library_of_the_module_s_crat
     assert_eq!(found, [binary.clone(), binary]);
 }
 
+/// An inventory whose lanes' entries place their tests in the crate `k`: the `miri` entry in
+/// its library and the qualified lane `nightly` in the target `probe`.
+const KINDS: &str = r#"{"baseline": "b1", "loom": {},
+  "miri": {"crate": "k", "tests": ["m::holds"], "ignored": []},
+  "qualified": {
+    "nightly": {"crate": "k", "target": "probe", "rows": [{"tests": ["m::probed"]}]}},
+  "ordinary": {"k": {"targets": ["k", "probe"], "ignored": {}}}}"#;
+
+const KINDS_LIBRARY: (&str, &str) = (
+    "crates/k/src/lib.rs",
+    "mod m {\n    #[test]\n    fn holds() {\n        assert!(library())\n    }\n}\n",
+);
+
+const KINDS_FLAT: (&str, &str) = (
+    "crates/k/tests/probe.rs",
+    "mod m {\n    #[test]\n    fn probed() {\n        assert!(flat())\n    }\n}\n",
+);
+
+/// The sources of [`KINDS`] beside the library and the integration target: a binary that
+/// Cargo infers under the library's key and a `[[bin]]` table `probe` at a file of `src`,
+/// each with a test at the path a lane cites.
+const KINDS_SOURCES: [(&str, &str); 3] = [
+    (
+        "crates/k/Cargo.toml",
+        "[package]\nname = \"k\"\n\n[[bin]]\nname = \"probe\"\npath = \"src/probe.rs\"\n",
+    ),
+    (
+        "crates/k/src/main.rs",
+        "mod m {\n    #[test]\n    fn holds() {\n        assert!(binary())\n    }\n}\nfn main() {}\n",
+    ),
+    (
+        "crates/k/src/probe.rs",
+        "mod m {\n    #[test]\n    fn probed() {\n        assert!(probe())\n    }\n}\nfn main() {}\n",
+    ),
+];
+
+/// A lane's command builds one kind of target, and its citation is rooted among the targets
+/// of that kind. A lane that runs a crate's library reads the library beside the binary
+/// that Cargo infers under the same key, with the library's text and never the binary's; in
+/// a crate with no library both the citation and its control are refused, though the binary
+/// holds a test of the cited path. A qualified lane whose entry names a key that a `[[bin]]`
+/// table alone holds runs `--test` for it, which builds no such target: its citation and
+/// its control are refused, though the binary's root holds the test. With the integration
+/// target of that key beside the binary, the lane's citation is read from the flat file,
+/// with that file's text.
+#[test]
+fn a_lane_s_citation_is_rooted_among_the_targets_of_the_kind_its_command_builds() {
+    let judged =
+        |beside: &[(&'static str, &'static str)], job: &str, test: &str, violation: &str| {
+            let mut sources = KINDS_SOURCES.to_vec();
+            sources.extend_from_slice(beside);
+            let controls = [control(test, violation)];
+            by_a_lane(KINDS, &sources, &["nightly"], job, &[test], &controls)
+        };
+    let library = [KINDS_LIBRARY];
+    let found = judged(&library, "miri", "m::holds", "assert!(library())");
+    assert_eq!(found, []);
+    let other = "'assert!(binary())' is absent from the attributes and body of m::holds";
+    let other = [("missing-violation".to_owned(), other.to_owned())];
+    let found = judged(&library, "miri", "m::holds", "assert!(binary())");
+    assert_eq!(found, other);
+    let none = "m::holds is cited by a lane that runs the library of k, and the manifest of k \
+                roots no library at src/lib.rs";
+    let none = ("nonexistent-test".to_owned(), none.to_owned());
+    let found = judged(&[], "miri", "m::holds", "assert!(binary())");
+    assert_eq!(found, [none.clone(), none]);
+    let unbuilt = "m::probed is listed for the target probe of crate k, and the manifest of k \
+                   builds no test target probe at tests/probe.rs";
+    let unbuilt = ("nonexistent-test".to_owned(), unbuilt.to_owned());
+    let found = judged(&library, "nightly", "m::probed", "assert!(probe())");
+    assert_eq!(found, [unbuilt.clone(), unbuilt]);
+    let flat = [KINDS_LIBRARY, KINDS_FLAT];
+    let found = judged(&flat, "nightly", "m::probed", "assert!(flat())");
+    assert_eq!(found, []);
+    let other = "'assert!(probe())' is absent from the attributes and body of m::probed";
+    let other = [("missing-violation".to_owned(), other.to_owned())];
+    let found = judged(&flat, "nightly", "m::probed", "assert!(probe())");
+    assert_eq!(found, other);
+}
+
 /// An inventory whose `miri` and `qemu` entries name the crates and the target that a case
 /// writes in the place of `MIRI`, `QEMU` and `TARGET`.
 const COMMANDS: &str = r#"{"baseline": "b1", "loom": {}, "qualified": {},
