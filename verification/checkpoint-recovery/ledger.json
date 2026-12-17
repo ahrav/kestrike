@@ -25,7 +25,7 @@
       ],
       "strength": "sampled",
       "witness": {
-        "check": "record exact-token-terminal-returns-buffer-once, job workspace: the record's 3 tests and its 1 control ran and passed in the lane's run",
+        "check": "record exact-token-terminal-returns-buffer-once, job workspace: the record's 3 tests and its 1 control, storage::device::table_tests::negative_control_a_cancelled_read_whose_terminal_arrived_is_not_quarantined, ran and passed in the lane's run",
         "expect": "storage::device::table_tests::stale_completions_are_counted_and_free_nothing ... ok"
       },
       "mutant": {
@@ -61,7 +61,7 @@
       ],
       "strength": "sampled",
       "witness": {
-        "check": "record cancelled-command-keeps-custody-native, job workspace: the record's 1 test and its 1 control ran and passed in the lane's run",
+        "check": "record cancelled-command-keeps-custody-native, job workspace: the record's 1 test and its 1 control, storage::volume::lifecycle_tests::negative_control_a_command_released_ahead_of_the_deadline_step_leaves_nothing_held, ran and passed in the lane's run",
         "expect": "storage::volume::lifecycle_tests::a_deadline_cancels_the_command_and_holds_its_record_and_buffer_until_the_real_terminal ... ok"
       },
       "mutant": {
@@ -100,7 +100,7 @@
       ],
       "strength": "sampled",
       "witness": {
-        "check": "record return-under-closed-admission-recovers-intact, job workspace: the record's 2 tests and its 1 control ran and passed in the lane's run",
+        "check": "record return-under-closed-admission-recovers-intact, job workspace: the record's 2 tests and its 1 control, storage::volume::warm::suffix_sim_tests::negative_control_a_record_of_another_key_on_the_returned_extent_fails_the_successors_read, ran and passed in the lane's run",
         "expect": "storage::volume::warm::suffix_sim_tests::a_slot_returned_under_closed_admission_takes_no_claim_and_the_next_tenure_loads_its_entry_intact ... ok"
       },
       "mutant": {
@@ -135,7 +135,7 @@
       ],
       "strength": "sampled",
       "witness": {
-        "check": "record fill-end-disposes-then-departs-under-revocation-and-loss, job workspace: the record's 9 tests and its 1 control ran and passed in the lane's run",
+        "check": "record fill-end-disposes-then-departs-under-revocation-and-loss, job workspace: the record's 9 tests and its 1 control, net::put_tests::negative_control_a_cancel_after_the_writes_ended_keeps_no_fill_live, ran and passed in the lane's run",
         "expect": "storage::writable_tests::revocation_refuses_receives_and_keeps_the_owner_s_extent_and_record ... ok"
       },
       "mutant": {
@@ -171,7 +171,7 @@
       ],
       "strength": "sampled",
       "witness": {
-        "check": "record held-write-extent-refuses-reservation, job workspace: the record's 5 tests and its 4 controls ran and passed in the lane's run",
+        "check": "record held-write-extent-refuses-reservation, job workspace: the record's 5 tests and its 4 controls, storage::volume::write_tests::negative_control_a_count_planted_to_zero_under_the_held_write_fails_the_no_overlap_judgment, storage::volume::write_tests::negative_control_a_count_planted_to_zero_before_late_siblings_fails_the_no_overlap_judgment, storage::volume::write_tests::negative_control_a_member_s_tail_changed_behind_the_terminal_fails_the_recovery_judgment and storage::volume::write_tests::negative_control_a_stale_pair_for_the_ended_fill_s_key_fails_the_snapshot, ran and passed in the lane's run",
         "expect": "storage::volume::write_tests::a_reservation_for_the_units_of_an_ended_fill_is_refused_until_its_held_write_ends ... ok"
       },
       "mutant": {
@@ -206,7 +206,7 @@
       ],
       "strength": "sampled",
       "witness": {
-        "check": "record a-late-terminal-counts-publishes-and-delivers-nothing, job workspace: the record's 2 tests and its 1 control ran and passed in the lane's run; the check reads the fill publisher's answer and the look-up of the key in the withdrawn tenure; no journal byte and no load is read",
+        "check": "record a-late-terminal-counts-publishes-and-delivers-nothing, job workspace: the record's 2 tests and its 1 control, storage::volume::authority_tests::negative_control_a_write_terminal_with_no_withdrawal_fails_the_withdrawn_judgment, ran and passed in the lane's run; the check reads the fill publisher's answer and the look-up of the key in the withdrawn tenure; no journal byte and no load is read",
         "expect": "storage::volume::authority_tests::a_write_terminal_after_a_withdrawal_counts_nothing_written_and_publishes_nothing ... ok"
       },
       "mutant": {
@@ -242,7 +242,7 @@
       ],
       "strength": "sampled",
       "witness": {
-        "check": "record stale-attempt-on-a-reused-extent-serves-no-byte, job workspace: the record's 2 tests and its 2 controls ran and passed in the lane's run",
+        "check": "record stale-attempt-on-a-reused-extent-serves-no-byte, job workspace: the record's 2 tests and its 2 controls, storage::volume::write_tests::negative_control_a_read_that_expects_the_stale_identity_fails_the_refusal_judgment and storage::volume::write_tests::negative_control_a_landing_without_its_keyed_read_fails_the_refusal_judgment, ran and passed in the lane's run",
         "expect": "storage::volume::write_tests::a_stale_attempt_on_an_extent_reused_under_another_key_is_refused_by_key_and_serves_no_byte ... ok"
       },
       "mutant": {
@@ -278,7 +278,7 @@
       ],
       "strength": "sampled",
       "witness": {
-        "check": "record abandoned-fill-held-until-terminal-native, job workspace: the record's 2 tests and its 2 controls ran and passed in the lane's run",
+        "check": "record abandoned-fill-held-until-terminal-native, job workspace: the record's 2 tests and its 2 controls, storage::writable_tests::negative_control_a_header_released_ahead_of_the_count_reads_no_held_right and storage::writable_tests::negative_control_both_held_writes_released_ahead_of_the_count_read_no_held_right, ran and passed in the lane's run",
         "expect": "storage::writable_tests::an_abandoned_fill_with_a_write_in_flight_is_held_until_its_last_terminal ... ok"
       },
       "mutant": {
