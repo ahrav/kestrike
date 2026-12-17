@@ -1381,6 +1381,52 @@ pub(super) fn in_flight(
     (!parked).then_some((rows, act.key))
 }
 
+/// What the first act of the pattern that the ledger lacks binds at a recovery, where it binds anything.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Lacking {
+    /// An invalidation that may have been in flight, as [`in_flight`] reads it: the count of the pattern's rows
+    /// in the ledger, and the key. It excuses a miss of its key.
+    Flight(usize, u64),
+    /// A fill that a recovery owes, as [`owing`] reads it: the key. A miss of its key fails the cycle.
+    Owed(u64),
+}
+
+/// The owed fill that the ledger lacks: the key of the first act of the pattern that has no ledger row, where a
+/// recovery owes that act and neither count of missed fills reads its key.
+///
+/// The act is a fill, and its key is no filled key of the ledger, no key whose last ledger row is a fill: the
+/// standing check counts a missed fill, and [`misses`] judges one, only for a filled key, so a miss of this key
+/// stands in neither count. A recovery owes the act where an interrupted start's record counts it as
+/// acknowledged and owed: the start whose session wrote the pattern's last ledger row, or, where the ledger
+/// holds no row of the pattern, one whose session holds no row, counts one more acknowledged act than its
+/// session has rows, with an `owed` above those rows. The kill, or a call that ended with no reply, cost the
+/// ledger that one row: the owner acknowledged the act, and its journal record lies inside the persisted prefix.
+/// Every other record, and an absent one, names no such act.
+pub(super) fn owing(
+    pattern: &Pattern,
+    ledger: &Ledger,
+    interrupted: &[Interrupted],
+) -> Option<u64> {
+    let act = unwritten(pattern, ledger).filter(|act| act.op == Op::Fill)?;
+    if filled(ledger).iter().any(|(key, _)| *key == act.key) {
+        return None;
+    }
+    let rows = pattern.steps().position(|step| step == act)?;
+    let last = rows.checked_sub(1).and_then(|last| ledger.lines.get(last));
+    let writer = last.map(|line| line.session);
+    let lacks = |start: &Interrupted| {
+        let acted = |line: &&Line| Some(line.session) == start.session;
+        let written = ledger.lines.iter().filter(acted).count() as u64;
+        let wrote = match writer {
+            Some(writer) => start.session == Some(writer),
+            None => written == 0,
+        };
+        let owes = |record: &Record| record.acked == written + 1 && record.owed > written;
+        wrote && start.record.as_ref().is_some_and(owes)
+    };
+    interrupted.iter().any(lacks).then_some(act.key)
+}
+
 /// `Ok` pairs the `RESULT` object with the `CLOCK` text to print. `Err` carries [`ruled`]'s reason or the
 /// report publication error.
 type Verdict = Result<(Value, String), String>;
@@ -1669,7 +1715,10 @@ fn judged(
             written: written.map_or(acts, |written| written as u64),
         };
         let flight = in_flight(&pattern, &ledger, &interrupted);
-        let read = (&ledger, stream, flight);
+        let lacking = flight
+            .map(|(rows, key)| Lacking::Flight(rows, key))
+            .or_else(|| owing(&pattern, &ledger, &interrupted).map(Lacking::Owed));
+        let read = (&ledger, stream, lacking);
         let opens = accepted_opens(dir, base, last)?;
         let (report, verdict) = ruled(
             (&interrupted, &opens),
@@ -1730,7 +1779,11 @@ fn stood(result: &Value) -> Option<&'static str> {
 /// `missed_fills`: the two are one count taken twice, so a difference is a fault of the harness's own account.
 /// The result reads `check:1` where the reuse record names a hit with other bytes, whatever the standing
 /// verdict reads; where the standing verdict holds and [`misses`] counts a miss that fails, it reads
-/// `check:missed-fill`. `flight` is the invalidation in flight that [`misses`] takes. [`misses`] takes the rows
+/// `check:missed-fill`. `lacking` is what the first act of the pattern that the ledger lacks binds, as
+/// [`Lacking`] names it: the invalidation in flight that [`misses`] takes, or the owed fill that [`owing`] reads.
+/// A miss of that fill's key fails the cycle as a miss that [`misses`] counts as failing does, and the report
+/// counts it in `missed_failing` and outside `missed_noted`, the count that is held to `missed_fills`: the key
+/// is no filled key of the ledger, so the standing check counts no missed fill for it. [`misses`] takes the rows
 /// of each interrupted start's session inside its `owed`, and every row of the session of a clean start: a start
 /// of `opens` below the latest interrupted one that is no interrupted start, whose tenure ended in a clean stop
 /// that settled each act its owner acknowledged. A fill of a tenure that stopped clean so stays owed behind each
@@ -1762,7 +1815,7 @@ fn stood(result: &Value) -> Option<&'static str> {
 pub(super) fn ruled(
     (interrupted, opens): (&[Interrupted], &[(u64, u64)]),
     reused: Option<&Reused>,
-    (ledger, stream, flight): (&Ledger, Stream, Option<(usize, u64)>),
+    (ledger, stream, lacking): (&Ledger, Stream, Option<Lacking>),
     missed: &BTreeSet<u64>,
     (mut result, mut report): (Value, Value),
 ) -> (Value, Result<Value, String>) {
@@ -1779,8 +1832,16 @@ pub(super) fn ruled(
         .filter_map(|start| Some((start.session?, owed(start))))
         .chain(stopped.map(|&(_, session)| (session, u64::MAX)))
         .collect();
+    let (flight, lost) = match lacking {
+        Some(Lacking::Flight(rows, key)) => (Some((rows, key)), None),
+        Some(Lacking::Owed(key)) => (None, Some(key)),
+        None => (None, None),
+    };
     let (failing, passing) = misses(ledger, &sessions, missed, flight);
     let (noted, counted) = (failing + passing, report["missed_fills"].as_u64());
+    // The owed fill that the ledger lacks is no filled key of the ledger, so neither count of missed fills reads
+    // its key: its miss fails beside the misses that `misses` counts, outside the count held to `missed_fills`.
+    let failing = failing + u64::from(lost.is_some_and(|key| missed.contains(&key)));
     let unrecorded = interrupted.iter().find(|start| {
         let acted = |line: &Line| Some(line.session) == start.session;
         start.record.is_none() && ledger.lines.iter().any(acted)

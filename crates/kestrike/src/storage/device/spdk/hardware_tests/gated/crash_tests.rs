@@ -28,8 +28,8 @@ use super::super::cell::units::{Live, Units, stated_over};
 use super::commands::counted;
 use super::commands_tests::{FIRST_BOOT, Raised, SPAN, based, rebooted, unhooked};
 use super::crash::{
-    Interrupted, Noted, Reused, Signals, Stream, Timing, checking, filled, filling, kill_run,
-    kill_words, misses, reusing, ruled, settled, streamed, unreached,
+    Interrupted, Lacking, Noted, Reused, Signals, Stream, Timing, checking, filled, filling,
+    kill_run, kill_words, misses, owing, reusing, ruled, settled, streamed, unreached,
 };
 use super::instants::{Armed, Given, Instant, Record, Watch, line, recorded, refilled, watching};
 use super::owner::{SERVICING, Tenured};
@@ -779,6 +779,146 @@ fn check_with(exercise: &Exercise, miss: Option<u64>, ordinal: u64) -> (i32, Val
         result,
         serde_json::from_str(report.trim_end()).unwrap(),
     )
+}
+
+/// A connection that hands each call on and ends its `at`th call as one that passed its limit: the owner took
+/// the act and answered it, and the caller reads no reply. It ends that call once `relayed` reads true.
+struct Late<'l, C> {
+    call: C,
+    at: u64,
+    relayed: &'l dyn Fn() -> bool,
+}
+
+impl<C: Call> Call for Late<'_, C> {
+    fn call(&mut self, request: Request) -> Result<Reply, String> {
+        let reply = self.call.call(request)?;
+        self.at = self.at.wrapping_sub(1);
+        if self.at != 0 {
+            return Ok(reply);
+        }
+        let begun = Reading::now();
+        while !(self.relayed)() && begun.elapsed() < SPAN {
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        Err("the owner did not answer inside the limit".to_owned())
+    }
+}
+
+/// A streaming fill whose call ends at its limit behind the relay leaves the ledger one row short of the acts
+/// that its owner acknowledged. The owner took that act, the first fill of its key, and its answer to an ask
+/// behind the fill counts the act as acknowledged and owed, so a recovery owes the key though no ledger row
+/// names it. The check behind the kill fails the cycle where that key misses, outside both counts of missed
+/// fills, and holds where the key is served. No record of the cycle is written by hand.
+#[test]
+fn a_miss_of_the_owed_fill_that_the_ledger_lacks_fails_the_check_behind_a_streaming_fill_cut_at_its_limit()
+ {
+    let given = Given {
+        instant: Some(Instant::Streaming),
+        rounds: 2,
+        pace_ms: 1,
+    };
+    let cycle = Cycle::new();
+    let (exercise, base, dir) = (&cycle.exercise, cycle.base(), cycle.dir());
+    let lost = cycle.acts.steps().nth(5).expect("the pattern's sixth act");
+    assert!(
+        lost.op == Op::Fill && cycle.acts.steps().take(5).all(|act| act.key != lost.key),
+        "premise: the pattern's sixth act is the first fill of its key"
+    );
+    let arena = shape().arena(TestPlatform::heap(4096));
+    let (mut rig, _) = rig(&arena);
+    let mut doubled = Doubled::new();
+    let (_, (exit, relayed, answer), _) =
+        tenure(&cycle, (&mut rig, &mut doubled), (1, &given), |kill| {
+            let seen = Arc::new(AtomicBool::new(false));
+            let relayed = || seen.load(Ordering::Acquire);
+            let connect = |exercise: &Exercise, acts: &Acts, opening: &Opening| {
+                let call = commands::remote(exercise, acts, opening)?;
+                Ok(Late {
+                    call,
+                    at: 6,
+                    relayed: &relayed,
+                })
+            };
+            let mut out = Relayed::of(Instant::Streaming, &seen);
+            let timing: Timing<'_> = (&mut clock_us, &mut |pace| std::thread::sleep(pace));
+            let exit = filling(exercise, own_euid(), &given, connect, timing, &mut out);
+            // The owner is asked until its record counts the sixth act as owed, and the kill lands behind that
+            // answer.
+            let begun = Reading::now();
+            let answer = loop {
+                let number = super::instants::ask(dir, base, 1).unwrap();
+                let answered = || {
+                    let record = Record::read(dir, base, 1).unwrap();
+                    record.filter(|record| record.ask == Some(number))
+                };
+                let answer = loop {
+                    match answered() {
+                        None if begun.elapsed() < SPAN => {
+                            std::thread::sleep(Duration::from_millis(1));
+                        }
+                        answer => break answer,
+                    }
+                };
+                if answer.as_ref().is_none_or(|answer| answer.owed >= 6) {
+                    break answer;
+                }
+                std::thread::sleep(Duration::from_millis(10));
+            };
+            kill.store(true, Ordering::Release);
+            (exit, relayed(), answer)
+        });
+    assert_eq!(
+        (exit, relayed),
+        (0, true),
+        "the fill's sixth call ended at its limit behind the relayed instant"
+    );
+    let answer = answer.expect("the owner's answer to an ask behind the fill");
+    assert_eq!(
+        (
+            cycle.ledger().lines.len(),
+            answer.acked,
+            answer.owed,
+            cycle.record(1).as_ref()
+        ),
+        (5, 6, 6, Some(&answer)),
+        "the ledger lacks the row of the sixth act, which the owner's record counts as acknowledged and owed"
+    );
+    let fresh = shape().arena(TestPlatform::heap(4096));
+    let mut rig = rebooted(&rig, &fresh);
+    let (second, (served, missing), _) =
+        tenure(&cycle, (&mut rig, &mut doubled), (2, &given), |_| {
+            (
+                check_with(exercise, None, 2),
+                check_with(exercise, Some(lost.key), 2),
+            )
+        });
+    assert_eq!(second.open, Opened::Warm, "{second:?}");
+    let counts = |report: &Value| {
+        [
+            "missed_fills",
+            "missed_noted",
+            "missed_failing",
+            "missed_passing",
+        ]
+        .map(|member| report[member].as_u64())
+    };
+    let (exit, result, report) = served;
+    assert_eq!(
+        (exit, result["ok"].as_bool(), counts(&report)),
+        (0, Some(true), [Some(0); 4]),
+        "the key of the act that the ledger lacks is served: the verdict holds as before: {report}"
+    );
+    let (exit, result, report) = missing;
+    assert_eq!(
+        (exit, result["ok"].as_bool(), &result["reason_code"]),
+        (0, Some(false), &json!("check:missed-fill")),
+        "the key of the owed fill that the ledger lacks misses: {report}"
+    );
+    assert_eq!(
+        counts(&report),
+        [Some(0), Some(0), Some(1), Some(0)],
+        "no ledger row names the key, so neither count of missed fills holds it, and its miss fails: {report}"
+    );
 }
 
 #[test]
@@ -5317,6 +5457,122 @@ fn a_ledger_one_row_short_is_judged_inside_its_fill_s_rows_and_is_no_result_behi
     assert!(
         once(&earlier[..2]).is_ok() && once(&earlier[..3]).is_ok(),
         "one acknowledged act with no row of the session, and with its one row, are placed"
+    );
+}
+
+/// The twin of the case above with the missed key handed in. A session one row short of its record's
+/// acknowledged acts is placed, and where the record's `owed` passes the session's rows the act that the ledger
+/// lacks is owed: [`owing`] names its key where that act is a fill of a key that is no filled key of the ledger,
+/// the first fill of a key with no row and the refill of a key whose last row is an invalidation alike. A miss
+/// of that key fails the cycle, counted beside the misses of the filled keys and outside the count that is held
+/// to the standing check's.
+#[test]
+fn a_ledger_one_row_short_owes_the_fill_it_lacks_and_a_miss_of_that_key_fails_outside_both_counts()
+{
+    let acts = super::commands_tests::acts();
+    let rows = |count: usize| {
+        let taken = acts.steps().take(count);
+        rows_of(
+            &taken
+                .map(|act| (act.op, act.key, act.version, SESSION))
+                .collect::<Vec<_>>(),
+        )
+    };
+    let answer = |acked: u64, owed: u64| {
+        let mut record = held_record("asked", (1, 1), &[]);
+        (record.ask, record.acked, record.owed) = (Some(1), acked, owed);
+        record
+    };
+    let start = |session: u64, record: Option<Record>| Interrupted {
+        ordinal: 1,
+        session: Some(session),
+        armed: None,
+        record,
+    };
+    let (ledger, lost) = (rows(3), acts.steps().nth(3).expect("a fourth act"));
+    assert_eq!(
+        (
+            lost.op,
+            ledger.lines.iter().any(|line| line.key == lost.key)
+        ),
+        (Op::Fill, false),
+        "premise: the act that the ledger lacks is the first fill of a key with no row"
+    );
+    let owed =
+        |session: u64, record: Option<Record>| owing(&acts, &ledger, &[start(session, record)]);
+    assert_eq!(
+        owed(SESSION, Some(answer(4, 4))),
+        Some(lost.key),
+        "one more acknowledged act than rows, and each of them owed"
+    );
+    assert_eq!(
+        owed(SESSION, Some(answer(4, 3))),
+        None,
+        "`owed` ends at the session's rows: the act that the ledger lacks is not owed"
+    );
+    assert_eq!(
+        owed(SESSION, Some(answer(3, 3))),
+        None,
+        "a row for each acknowledged act: the record counts no act that the ledger lacks"
+    );
+    assert_eq!(owed(SESSION, None), None, "no record of the session");
+    assert_eq!(
+        owed(SESSION + (1 << 32), Some(answer(1, 1))),
+        None,
+        "the record of a session that wrote none of the pattern's rows"
+    );
+    // The refill of a key whose last ledger row is its invalidation: no filled key either.
+    let again = acts
+        .steps()
+        .position(|act| act.op == Op::Fill && act.version == 2);
+    let again = again.expect("a key that the pattern fills twice");
+    let (refilled, short) = (acts.steps().nth(again).unwrap(), rows(again));
+    let before = short.lines.last().map(|line| (line.op, line.key));
+    assert_eq!(before, Some((Op::Invalidate, refilled.key)), "premise");
+    let acked = again as u64 + 1;
+    assert_eq!(
+        owing(&acts, &short, &[start(SESSION, Some(answer(acked, acked)))]),
+        Some(refilled.key),
+        "the owed refill of a key whose last ledger row is an invalidation"
+    );
+    let rule = |lacking: Option<Lacking>, missed: &[u64]| {
+        let stream = Stream {
+            acts: acts.steps().count() as u64,
+            refilled: 1,
+            written: 3,
+        };
+        let result = json!({"ok": true, "reason_code": "opened warm"});
+        let report = json!({"missed_fills": 0, "result": result});
+        let starts = [start(SESSION, Some(answer(4, 4)))];
+        let (report, verdict) = ruled(
+            (&starts, &opens_of(&starts, &ledger)),
+            None,
+            (&ledger, stream, lacking),
+            &missed.iter().copied().collect(),
+            (result, report),
+        );
+        let verdict = verdict.map(|result| (result["ok"].clone(), result["reason_code"].clone()));
+        let counts = ["missed_noted", "missed_failing", "missed_passing"];
+        (verdict, counts.map(|member| report[member].as_u64()))
+    };
+    let holds = Ok((json!(true), json!("opened warm")));
+    assert_eq!(
+        rule(Some(Lacking::Owed(lost.key)), &[lost.key]),
+        (
+            Ok((json!(false), json!("check:missed-fill"))),
+            [Some(0), Some(1), Some(0)]
+        ),
+        "the key of the owed fill that the ledger lacks misses"
+    );
+    assert_eq!(
+        rule(Some(Lacking::Owed(lost.key)), &[]),
+        (holds.clone(), [Some(0); 3]),
+        "the same key served: the verdict holds as before"
+    );
+    assert_eq!(
+        rule(None, &[lost.key]),
+        (holds, [Some(0); 3]),
+        "a key with no row that misses where no record counts its fill as owed passes, as before"
     );
 }
 
