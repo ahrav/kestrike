@@ -2879,8 +2879,11 @@ fn spdk_attach_error_stale() {
 }
 
 /// A mount over the board asset tag's file or the boot ID's refuses the connect `Stale` ahead of the device claim
-/// and every native call, though the covered file reads the value the mappings file records. The case holds the
-/// address's device lock across the run, so a connect that took the covered file's text would refuse `DeviceLock`.
+/// and with no call of the controller's native interface, though the covered file reads the value the mappings
+/// file records. The case holds the address's device lock across the run, so a connect that took the covered
+/// file's text would refuse `DeviceLock`. The call log holds the calls of the scripted native interface alone:
+/// the transport address parse, which the connect makes through the SPDK binding itself behind its device claim,
+/// is outside it.
 #[test]
 fn a_connect_refuses_stale_ahead_of_the_device_claim_where_a_mount_covers_the_host_s_instance_or_boot()
  {
@@ -2902,14 +2905,16 @@ fn a_connect_refuses_stale_ahead_of_the_device_claim_where_a_mount_covers_the_ho
     assert_eq!(
         rows,
         [refused.clone(), refused],
-        "the refusal, the native calls and whether the address is attached, under the board asset tag's cover, \
-         then under the boot ID's"
+        "the refusal, the controller's native calls and whether the address is attached, under the board asset \
+         tag's cover, then under the boot ID's"
     );
 }
 
 /// Under the same covers a connect whose device lock is free makes no lock entry for the address: the refusal
 /// stands ahead of an attempt at the device claim, which the case with the lock held cannot tell from a claim
-/// that failed. Where no entry stands, an acquisition behind the refusal makes the entry the case looks for.
+/// that failed. Where no entry stands, an acquisition behind the refusal makes the entry the case looks for. The
+/// empty call log shows no call of the controller's native interface ahead of the refusal; the transport address
+/// parse, which the connect makes through the SPDK binding itself, is outside that log.
 #[test]
 fn a_connect_makes_no_device_lock_entry_ahead_of_its_stale_refusal_where_a_mount_covers_the_host_s_instance_or_boot()
  {
@@ -2940,14 +2945,16 @@ fn a_connect_makes_no_device_lock_entry_ahead_of_its_stale_refusal_where_a_mount
     assert_eq!(
         rows,
         [refused.clone(), refused],
-        "the refusal, the native calls and whether a lock entry stands, under the board asset tag's cover, then \
-         under the boot ID's"
+        "the refusal, the controller's native calls and whether a lock entry stands, under the board asset \
+         tag's cover, then under the boot ID's"
     );
 }
 
 /// A mount table that cannot be read refuses the connect `Stale` and a restart's attach `Authority(Instance)`,
 /// each ahead of the connect's driver check, which judges the same table and refuses `KernelBinding`. Both
-/// identifier files read the recorded values, so the refusal rests on the table alone.
+/// identifier files read the recorded values, so the refusal rests on the table alone. The empty call log shows
+/// no call of the controller's native interface ahead of either refusal; the transport address parse, which the
+/// connect makes through the SPDK binding itself, is outside that log.
 #[test]
 fn a_connect_and_a_restart_attach_refuse_ahead_of_the_driver_check_where_the_host_s_mount_table_cannot_be_read()
  {
@@ -2985,9 +2992,9 @@ fn a_connect_and_a_restart_attach_refuse_ahead_of_the_driver_check_where_the_hos
 }
 
 /// Under the same covers an inspection whose checked read matches the file refuses `Stale` ahead of the device
-/// claim and every native call: an inspection's connect holds the file to the host by its own read, behind its
-/// comparison with the caller's read. The case holds the address's device lock across the run, so a connect that
-/// took the covered file's text would refuse `DeviceLock`.
+/// claim and with no call of the controller's native interface: an inspection's connect holds the file to the
+/// host by its own read, behind its comparison with the caller's read. The case holds the address's device lock
+/// across the run, so a connect that took the covered file's text would refuse `DeviceLock`.
 #[test]
 fn an_inspection_refuses_stale_ahead_of_the_device_claim_where_a_mount_covers_the_host_s_instance_or_boot()
  {
@@ -3026,8 +3033,8 @@ fn an_inspection_refuses_stale_ahead_of_the_device_claim_where_a_mount_covers_th
     assert_eq!(
         rows,
         [refused.clone(), refused],
-        "the refusal, the native calls and whether the address is attached, under the board asset tag's cover, \
-         then under the boot ID's"
+        "the refusal, the controller's native calls and whether the address is attached, under the board asset \
+         tag's cover, then under the boot ID's"
     );
 }
 
@@ -3108,10 +3115,10 @@ fn a_restart_attach_over_mappings_of_another_boot_behind_its_admission_refuses_s
 }
 
 /// A mount that covers the board asset tag's file or the boot ID's between the restart's authority read and the
-/// connect refuses `Stale` ahead of the device claim and every native call: a connect behind an admission holds
-/// the file to the host by its own read. The table is written only behind a passed admission, so the authority
-/// read admitted the host. The case holds the address's device lock across the run, so a connect that took the
-/// covered file's text would refuse `DeviceLock`.
+/// connect refuses `Stale` ahead of the device claim and with no call of the controller's native interface: a
+/// connect behind an admission holds the file to the host by its own read. The table is written only behind a
+/// passed admission, so the authority read admitted the host. The case holds the address's device lock across
+/// the run, so a connect that took the covered file's text would refuse `DeviceLock`.
 #[test]
 fn a_restart_attach_refuses_stale_at_its_connect_where_a_mount_covers_the_host_s_instance_or_boot_behind_its_admission()
  {
@@ -3140,8 +3147,8 @@ fn a_restart_attach_refuses_stale_at_its_connect_where_a_mount_covers_the_host_s
     assert_eq!(
         rows,
         [refused.clone(), refused],
-        "the refusal, the native calls and whether the address is attached, under the board asset tag's cover, \
-         then under the boot ID's"
+        "the refusal, the controller's native calls and whether the address is attached, under the board asset \
+         tag's cover, then under the boot ID's"
     );
 }
 
