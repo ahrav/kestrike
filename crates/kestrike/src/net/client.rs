@@ -170,6 +170,8 @@ pub enum PutRefused {
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct PollReport {
     pub received: u32,
+    /// Of `received`, the datagrams of this poll's receive batch that the client did not drop: each came from the owner, parsed, authenticated, and was taken by the session table, the shard route and the core its kind reaches. By kind: a CHALLENGE the session table takes; a READY that activates a session, and a copy of the standing session's READY, which counts with no sequence check; a START, COMPLETE or ERROR the session admits at its sequence and the shard route admits, whether or not a live GET takes it, and a DATA frame so admitted unless a live GET wants it and its body crc fails; a PUT frame of the five kinds an owner sends that the session and the route admit and the upload core takes; an INVALIDATED so admitted that the inbox has room for; and an ownership frame (HOLDER, WRONG OWNER, HEARTBEAT, PROBE REPLY) the shard routes take, which counts with no sequence check. A kind only a client sends never counts. `Client::receive_batch` alone writes the count, from the value that decides `dropped` for the same datagram, so a received datagram counts in at most one of `accepted` and `dropped`, and a frame left unsent counts in `dropped` alone.
+    pub accepted: u32,
     /// Datagrams the transport took, a packed datagram once.
     pub sent: u32,
     /// Datagrams dropped as from another peer, truncated, unparseable, unauthenticated, of an unexpected kind, failing the body crc, refused by the session table, the upload core or the shard route, or ownership frames for a shard the full route table does not hold; and frames left unsent because their session ended or its send sequence ran out.
@@ -838,6 +840,7 @@ impl<'m, D: Datagrams<'m>> Client<'m, D> {
                     }
                     None => false,
                 };
+                report.accepted += u32::from(accepted);
                 report.dropped += u32::from(!accepted);
                 continue;
             };
@@ -851,6 +854,7 @@ impl<'m, D: Datagrams<'m>> Client<'m, D> {
                     }
                     None => false,
                 };
+                report.accepted += u32::from(accepted);
                 report.dropped += u32::from(!accepted);
                 continue;
             };
@@ -867,6 +871,7 @@ impl<'m, D: Datagrams<'m>> Client<'m, D> {
                 }
                 Err(_) => false,
             };
+            report.accepted += u32::from(accepted);
             report.dropped += u32::from(!accepted);
             let accepted = match verified_second {
                 Ok(frame) => {
@@ -875,6 +880,7 @@ impl<'m, D: Datagrams<'m>> Client<'m, D> {
                 }
                 Err(_) => false,
             };
+            report.accepted += u32::from(accepted);
             report.dropped += u32::from(!accepted);
         }
         report.unrouted += inbox.unrouted;
