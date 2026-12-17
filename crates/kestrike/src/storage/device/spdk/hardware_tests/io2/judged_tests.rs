@@ -6,9 +6,14 @@ use std::sync::LazyLock;
 
 use serde_json::{Value, json};
 
+use super::super::cell::exercise::{Scene, check};
 use super::super::cell::inputs::Inputs;
+use super::super::cell::ledger::{Book, Header, Ledger};
+use super::super::cell::ops::Class;
 use super::super::cell::owner::Opened;
+use super::super::cell::pattern::Pattern;
 use super::super::cell::record::{Ended, RECORD};
+use super::super::cell::rules::{Composition, Event, Opening};
 use super::characterize_tests::Refusing;
 use super::judged::{judged_as, resulted};
 use super::measure::finished_sealed;
@@ -573,7 +578,7 @@ fn a_refused_variable_ends_with_exit_2_and_no_line() {
     }
 }
 
-/// The members of the `RESULT` object, in the order the cell's `check` writes them in its source.
+/// The members of the `RESULT` object.
 const MEMBERS: [&str; 6] = [
     "ok",
     "open",
@@ -583,17 +588,46 @@ const MEMBERS: [&str; 6] = [
     "refill_s",
 ];
 
-/// The members of this case's object are the members of the object the cell's `check` builds: the keys of the one `json!` expression that closes that command's judging function, read from this tree's source of it, in their order there.
+/// `Opened::Refused` lets the cell's `check` produce the reference `RESULT` object from fixture data alone.
 #[test]
 fn the_result_s_members_are_the_members_of_the_cell_s_check() {
-    let source = include_str!("../cell/exercise.rs");
-    let (_, result) = source
-        .rsplit_once("let result = json!({")
-        .expect("the expression");
-    let (members, _) = result.split_once("});").expect("its end");
-    let keys: Vec<&str> = (members.lines())
-        .filter_map(|line| line.trim().strip_prefix('"')?.split_once("\":"))
-        .map(|(key, _)| key)
-        .collect();
-    assert_eq!(keys, MEMBERS);
+    let dir = Dir::new();
+    let class = Class {
+        metadata: 1,
+        body: 1,
+    };
+    let pattern = Pattern::new(6, 1, vec![class], &[1]).unwrap();
+    let header = Header::new("made-run-1", 1, pattern.seed, pattern.keys);
+    let mut book = Book::create(dir.path(), &header).unwrap();
+    let ledger = Ledger {
+        header,
+        lines: Vec::new(),
+    };
+    let open = Opening {
+        open: Opened::Refused,
+        reason_code: "made".to_owned(),
+        generation: None,
+        session: None,
+        owner_file: false,
+        run: "made-run-1".to_owned(),
+        cycle: 1,
+        format_version: crate::storage::recovery::BLOCK_VERSION,
+        composition: Composition::Fixture,
+    };
+    let scene = Scene {
+        pattern: &pattern,
+        open: &open,
+        clean: true,
+        event: Event::Plain,
+        peer: None,
+        start_us: None,
+    };
+    let cell = check(&scene, (ledger, &mut book), None, &mut || None).unwrap();
+    let own = resulted(&WHOLE, ("made-run-1", 1), "made").unwrap();
+    let names = |object: &Value| -> Vec<String> {
+        let members = object.as_object().expect("an object");
+        members.keys().cloned().collect()
+    };
+    assert_eq!(names(&own), names(&cell));
+    assert_eq!(names(&cell).len(), MEMBERS.len());
 }
