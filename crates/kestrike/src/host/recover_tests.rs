@@ -407,6 +407,41 @@ pub(super) fn recovered_on<'a>(
     )
 }
 
+/// [`recovered_on`] as `pair`, whose store client reaches the store through `store` and whose host-local records
+/// are `local`, so a caller keeps one host's records across its starts and ends a start at a chosen write.
+pub(crate) fn recovered_with<'a, S, R>(
+    (role, pair): (Role, crate::failover::evidence::Pair),
+    (store, reached): (S, Reached),
+    local: &mut R,
+    (disk, arena, clock): (
+        Reserving,
+        &'a BufferArena<TestPlatform>,
+        &'a dyn crate::storage::ServingClock,
+    ),
+    serving: Box<dyn crate::storage::ServingClock>,
+    attempts: &mut RecoveryStatus,
+) -> Recovery<'a, TestPlatform, Reserving>
+where
+    S: crate::storage::store::Store,
+    R: HoldSource + HoldRecords,
+{
+    let fencer = fencer_of(disk, pair, arena, clock);
+    recover(
+        &HostGate::qualified(),
+        (role, reached),
+        (&inputs(), &[]),
+        Sources {
+            client: &mut Client::open(store, MemLog::default()).unwrap(),
+            local,
+            plane: &mut fresh_tests::plane(),
+            refusals: &mut Refusals::default(),
+        },
+        fencer,
+        serving,
+        (attempts, 0),
+    )
+}
+
 pub(super) fn tenure(
     recovery: Recovery<'_, TestPlatform, Reserving>,
 ) -> Tenure<'_, TestPlatform, Reserving> {

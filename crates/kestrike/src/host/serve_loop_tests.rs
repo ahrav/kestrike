@@ -288,6 +288,46 @@ pub(crate) fn staged_fresh_on<R>(
     )
 }
 
+/// A start of this host in `role`, issuing as `pair`, over `volume` and `registry`, whose sequence reaches the store
+/// through `through` and keeps its host-local records in `local`. `body` takes the `Live` stage or the [`Short`]
+/// pair. A sequence that acquires no tenure unwinds with its exit and its refusal's class.
+pub(crate) fn staged_start_with<S, L, R>(
+    (role, pair): (Role, crate::failover::evidence::Pair),
+    (volume, registry): ((Shared, Media), Control),
+    (through, mut local): (S, L),
+    body: impl for<'w> FnOnce(Result<Stage<'w>, Short>) -> R,
+) -> R
+where
+    S: crate::storage::store::Store,
+    L: crate::failover::single_reach::HoldSource + crate::failover::single_reach::HoldRecords,
+{
+    let reached = crate::host::recover_tests::reached_over(&volume.0);
+    staged_reading_by(
+        (registry, pair, true),
+        volume,
+        (|| storage(1), 0, TRUSTED),
+        move |disk, arena, fencing_clock, serving| {
+            let mut attempts = crate::failover::report::RecoveryStatus::NO_ATTEMPT;
+            match crate::host::recover_tests::recovered_with(
+                (role, pair),
+                (through, reached),
+                &mut local,
+                (disk, arena, fencing_clock),
+                serving,
+                &mut attempts,
+            ) {
+                Recovery::Tenure(tenure) => *tenure,
+                Recovery::Ended(ended) => {
+                    let class = crate::host::recover_tests::class_of(ended.refusal);
+                    panic!("the sequence ended {:?} {class:?}", ended.exit)
+                }
+                Recovery::Waits => panic!("the role waits"),
+            }
+        },
+        body,
+    )
+}
+
 /// The serving clock reads `ahead_us` above the turn clock, and the volume clock starts at `reading`; `body` takes the
 /// `Live` stage or the [`Short`] pair.
 fn staged_as<R>(
@@ -453,6 +493,32 @@ impl crate::storage::store::Store for Stopping {
 
     fn namespace(&self) -> crate::failover::records::Namespace {
         crate::storage::store::Store::namespace(&self.0)
+    }
+}
+
+thread_local! {
+    /// While set, a stage's driving fencing clock hands this each of its readings' number and the device's control
+    /// ahead of the reading's device tick.
+    pub(crate) static FENCE_TICK: RefCell<Option<FenceTick>> = const { RefCell::new(None) };
+}
+
+pub(crate) type FenceTick = Box<dyn FnMut(u64, &SimControl)>;
+
+/// A driving fencing clock that shows [`FENCE_TICK`] each reading ahead of its device tick.
+struct Watched(Driving, SimControl, Cell<u64>);
+
+impl crate::storage::ServingClock for Watched {
+    fn now_us(&self) -> Option<u64> {
+        let reading = self.2.get();
+        self.2.set(reading + 1);
+        let watch = FENCE_TICK.with(|watch| watch.borrow_mut().take());
+        if let Some(mut watch) = watch {
+            watch(reading, &self.1);
+            FENCE_TICK.with(|slot| {
+                slot.borrow_mut().get_or_insert(watch);
+            });
+        }
+        self.0.now_us()
     }
 }
 
@@ -623,7 +689,11 @@ fn staged_reading_reached<R>(
     let arena = arena_with(16, 9);
     // A fresh acquisition's Register and Acquire complete only while the fencer's clock ticks the device.
     let fencing_clock: Box<dyn crate::storage::ServingClock> = if driving {
-        Box::new(Driving::new(&control, []))
+        Box::new(Watched(
+            Driving::new(&control, []),
+            control.clone(),
+            Cell::new(0),
+        ))
     } else {
         Box::new(Ticking::default())
     };

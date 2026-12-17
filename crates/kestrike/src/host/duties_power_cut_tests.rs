@@ -35,6 +35,8 @@ use crate::storage::device::sim::Captured;
 use crate::storage::gate_fixture::Control;
 use crate::storage::{IO_UNIT, SECTOR};
 
+#[path = "duties_fresh_cut_tests.rs"]
+mod fresh_cut_tests;
 #[path = "duties_full_volume_tests.rs"]
 mod full_volume_tests;
 #[path = "duties_single_reach_tests.rs"]
