@@ -765,13 +765,13 @@ impl<'a, P: Port> Burst<'a, P> {
         stage: RecoveryStage,
         step: impl FnOnce(&mut Self) -> T,
     ) -> Option<T> {
-        if self.watch.expired() {
+        if self.watch.due() {
             episode.expired_at = episode.reached;
             return None;
         }
         episode.reached = Some(stage);
         let outcome = step(self);
-        if self.watch.expired() {
+        if self.watch.due() {
             episode.expired_at = Some(stage);
             return None;
         }

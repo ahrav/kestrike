@@ -40,6 +40,8 @@ pub(super) const PEERS: [Station; 1] = [PEER];
 
 mod replay;
 
+mod late;
+
 struct Fixture {
     arena: &'static BufferArena<TestPlatform>,
     burst: Burst<'static, MockPort>,
@@ -2530,6 +2532,9 @@ struct StallState {
     armed: Mutex<Option<Shared>>,
     /// Watchdog workers the watch started.
     starts: Mutex<u32>,
+    /// The worker records each requested `timeout` before blocking on `wake`.
+    waits: Mutex<Vec<Duration>>,
+    waited: Condvar,
 }
 
 impl Timer for StallClock {
@@ -2541,8 +2546,10 @@ impl Timer for StallClock {
         &self,
         state: MutexGuard<'a, State>,
         wake: &Condvar,
-        _timeout: Duration,
+        timeout: Duration,
     ) -> MutexGuard<'a, State> {
+        self.0.waits.lock().unwrap().push(timeout);
+        self.0.waited.notify_all();
         wake.wait(state).unwrap_or_else(PoisonError::into_inner)
     }
 }
@@ -2556,6 +2563,27 @@ impl StallClock {
         *self.0.reading.lock().unwrap() = Some(deadline + Duration::from_millis(1));
         shared.1.notify_all();
         drop(guard);
+    }
+
+    /// `cross` changes only the clock reading. The worker holds the watchdog lock from recording `timeout`
+    /// until `wake.wait` releases the lock.
+    pub(super) fn cross(&self, deadline: Duration, reading: Duration) {
+        let waits = self.0.waits.lock().unwrap();
+        let (waits, timeout) = self
+            .0
+            .waited
+            .wait_timeout_while(waits, Duration::from_secs(20), |waits| {
+                waits.last() != Some(&deadline)
+            })
+            .unwrap();
+        assert!(!timeout.timed_out(), "the worker timed the deadline");
+        drop(waits);
+        *self.0.reading.lock().unwrap() = Some(reading);
+    }
+
+    pub(super) fn published(&self) -> bool {
+        let armed = self.0.armed.lock().unwrap().clone();
+        super::watchdog::expired(&armed.expect("the watch started its watchdog"))
     }
 }
 

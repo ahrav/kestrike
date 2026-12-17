@@ -4922,6 +4922,10 @@ Abstractions:
   order the recovery watch keeps and a debug build asserts.
 - The drop of the watchdog, a worker thread that cannot start, a containment
   that unwinds and the join of an expired worker are omitted.
+- `Rearmable::due`, the owner's reading of the clock under the lock, is
+  omitted. The recovery watch runs it before and after each stage of an
+  episode and ahead of `disarm`. The model's `disarm` is `Rearmable::disarm`
+  by itself, which clears the stamp and reports the latched flag.
 - `waits` and `wait` are the count of waits the worker entered and the
   timeout of the last, which the scripted timer records. `armedAt`, `arms`,
   `idleContained`, `early` and `rearmedExpired` are history the invariants

@@ -26,7 +26,9 @@
 //! In-place recovery reuses one worker across its episodes through
 //! [`Rearmable`]: the worker starts idle, each episode's arm stamps its start
 //! instant under the lock and wakes the worker, and each disarm clears the
-//! stamp under the lock. The worker contains at most once; after an expiry it
+//! stamp under the lock. [`Rearmable::due`] checks the running episode's
+//! deadline under the lock: at or past the deadline it latches the expiry
+//! and wakes the worker. The worker contains at most once; after an expiry it
 //! ends and every later arm is refused. [`Reserved`] starts a one-shot
 //! worker idle, and [`Reserved::begin`] stamps the deadline's start under
 //! the lock and wakes the worker.
@@ -353,8 +355,8 @@ impl Rearmable {
     }
 
     /// Starts a deadline at the timer's current reading, wakes the worker to
-    /// time it, and returns `true`. After the worker decides expiry, `rearm`
-    /// returns `false` and the state stays expired.
+    /// time it, and returns `true`. After the worker or [`due`](Self::due)
+    /// latched expiry, `rearm` returns `false` and the state stays expired.
     ///
     /// # Panics
     ///
@@ -373,10 +375,25 @@ impl Rearmable {
         true
     }
 
-    /// Ends the running deadline and returns whether the worker decided
-    /// expiry first. After an expiry it joins the worker, so the supervisor's
-    /// containment has ended by its return or its unwind; otherwise the
-    /// worker idles until the next [`rearm`](Self::rearm).
+    /// `due` checks the running episode's deadline. Under the state lock it
+    /// reads the timer's clock against the arm's reading. At or past the
+    /// deadline it latches the expiry and wakes the worker, which contains.
+    /// It returns `true` for an expiry that it or the worker latched, and
+    /// `false` for a deadline with time left and for an idle worker. The
+    /// owner calls it before and after each stage of an episode and ahead of
+    /// the episode's [`disarm`](Self::disarm), so a stage that returned at
+    /// or past the deadline is an expiry whichever thread reaches the lock
+    /// first.
+    pub(crate) fn due(&self) -> bool {
+        self.0.due()
+    }
+
+    /// `disarm` clears the deadline stamp and returns whether the worker or
+    /// [`due`](Self::due) latched expiry before the clear. After an expiry
+    /// it joins the worker, so the supervisor's containment has ended by its
+    /// return or its unwind; otherwise the worker idles until the next
+    /// [`rearm`](Self::rearm). The episode's owner checks the deadline with
+    /// [`due`](Self::due) before calling `disarm`.
     pub(crate) fn disarm(&mut self) -> bool {
         let expired = {
             let mut state = self
@@ -394,7 +411,9 @@ impl Rearmable {
         expired
     }
 
-    /// Whether the worker decided expiry, which it does at most once.
+    /// `expired` reads, under the lock, the flag that the worker or
+    /// [`due`](Self::due) sets when it latches expiry.
+    #[cfg(test)]
     pub(crate) fn expired(&self) -> bool {
         self.0.expired()
     }
