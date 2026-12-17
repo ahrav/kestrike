@@ -2248,6 +2248,14 @@ fn stem(file: &str) -> &str {
     module.strip_suffix("/mod").unwrap_or(module)
 }
 
+/// `listed_path` returns the module path that libtest lists for `file`, a keeper file's path
+/// relative to the directory of `net`, `storage` or `failover`: `planned/request.rs` gives
+/// `planned::request`, and `type.rs` gives `r#type`.
+fn listed_path(file: &str) -> String {
+    let names: Vec<String> = stem(file).split('/').map(listed_name).collect();
+    names.join("::")
+}
+
 /// `Routing` groups problems found by [`Split::routing`] with the test names and prefixes used to
 /// validate the dedicated target's inventory entry.
 struct Routing {
@@ -2791,8 +2799,7 @@ impl Split {
     ) -> Result<Option<Text>, Error> {
         let shown = format!("crates/kestrike/src/{}/", self.module);
         let counted = self.counted(file);
-        let listed: Vec<String> = stem(file).split('/').map(listed_name).collect();
-        let whole = format!("{}::{}::", self.module, listed.join("::"));
+        let whole = format!("{}::{}::", self.module, listed_path(file));
         let inside = prefix != whole;
         let (reads, other): (&[&str], &[&str]) = match counted {
             _ if inside => (&HOLDER_LINES, &[]),
@@ -2905,7 +2912,7 @@ impl Split {
             let Some((_, prefix)) = self.library.iter().find(|(kept, _)| kept == file) else {
                 continue;
             };
-            let own = stem(file).replace('/', "::");
+            let own = listed_path(file);
             let placed = item
                 .module
                 .as_ref()
@@ -3100,7 +3107,7 @@ fn net_library(top: &Path) -> Result<Result<NetLibrary, Text>, Error> {
     own.sort_by(|left, right| left.0.cmp(&right.0));
     for (file, items) in own {
         let shown = format!("{NET}{file}");
-        let own: Vec<String> = stem(&file).split('/').map(listed_name).collect();
+        let own = listed_path(&file);
         let [item] = &items[..] else {
             problems.push(misplaced(&shown, SEVERAL));
             continue;
@@ -3112,7 +3119,6 @@ fn net_library(top: &Path) -> Result<Result<NetLibrary, Text>, Error> {
             .collect();
         refused.extend(chains.remove(&file));
         if refused.is_empty() {
-            let own = own.join("::");
             kept.insert(match &item.module {
                 Some(name) => format!("net::{own}::{name}::"),
                 None => format!("net::{own}::"),
@@ -3397,7 +3403,7 @@ fn keeper_test(top: &Path, caller: &Text) -> Result<bool, Error> {
     let path = top.join("crates/kestrike/src/storage").join(file);
     let text = rust_source(&path)?;
     let tokens = tokens_of(&path, &text)?;
-    let own = format!("storage::{}::", stem(file).replace('/', "::"));
+    let own = format!("storage::{}::", listed_path(file));
     let Some(inside) = prefix.strip_prefix(own.as_str()) else {
         return Ok(false);
     };

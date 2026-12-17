@@ -5338,6 +5338,45 @@ fn a_keeper_in_a_module_named_by_a_reserved_word_is_read_by_its_bare_name() {
 }
 
 #[test]
+fn a_keeper_in_an_inline_module_of_a_file_named_by_a_reserved_word_stands_in_the_module_it_keeps() {
+    const FILE: &str = "type.rs";
+    let scratch = Top::new();
+    let failover = with_module(&scratch, "failover");
+    append_to(&failover.join("mod.rs"), "mod r#type;\n");
+    let keeper = format!("#[cfg(test)]\nmod tests {{\n{KEEPER}}}\n");
+    fs::write(failover.join(FILE), keeper).expect("the file is written");
+    let loaded = scratch.loaded();
+    let read = |prefix: &'static str| {
+        let library: Vec<(&str, &str)> = super::FAILOVER_LIBRARY
+            .into_iter()
+            .chain([(FILE, prefix)])
+            .collect();
+        let split = super::Split {
+            library: library.leak(),
+            ..super::FAILOVER
+        };
+        let mut named = super::library_named(&loaded);
+        named.insert(Text::from(format!("{prefix}a_case")));
+        let routing = split
+            .routing(&loaded, &named, &super::loom_named(&loaded))
+            .expect("the sources read")
+            .expect("the root holds its unit_test!");
+        shown(&routing.problems)
+    };
+    let other_place = format!(
+        "the unit_test! of crates/kestrike/src/failover/{FILE}{}",
+        super::OTHER_PLACE
+    );
+    assert_eq!(
+        (
+            read("failover::r#type::tests::"),
+            read("failover::r#type::other::"),
+        ),
+        (Vec::new(), vec![other_place])
+    );
+}
+
+#[test]
 fn a_failover_holder_the_check_cannot_follow_is_a_refusal_that_names_the_first_link() {
     let ordinary = "#[cfg(all(test, target_os = \"linux\", target_pointer_width = \"64\"))]\n";
     let holder = "#[cfg(all(target_os = \"linux\", target_pointer_width = \"64\"))]\n";
