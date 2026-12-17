@@ -757,22 +757,29 @@ const SPACED_SCOPES: &str = concat!(
     "mod noted {\n    #/* gate */![cfg(false)]\n    #[test]\n    fn t() {\n",
     "        gated()\n    }\n}\n\n",
     "mod on {\n    # ! [cfg(all())]\n    #[test]\n    fn t() {\n        live()\n    }\n}\n\n",
-    "mod packed {\n    #![cfg(any())]\n    #[test]\n    fn t() {\n        gated()\n    }\n}\n",
+    "mod packed {\n    #![cfg(any())]\n    #[test]\n    fn t() {\n        gated()\n    }\n}\n\n",
+    "mod led {\n    // a note ahead of the gate\n    /* one /* nested */ more */\n",
+    "    # // and one between\n    ![cfg(any())]\n    #[test]\n    fn t() {\n",
+    "        gated()\n    }\n}\n\n",
+    "mod told {\n    /* a /* nested */ note */ #![cfg(all())]\n    #[test]\n    fn t() {\n",
+    "        live()\n    }\n}\n",
 );
 
 /// A scope's inner attributes are read token by token on its masked code: blanks or a
-/// comment may stand between `#`, `!` and the bracket, as the build reads them. A scope that
-/// such a gate takes out of every build gives no test and no text, as one whose gate is
-/// written with no blank does, and a scope whose spaced gate every build satisfies keeps its
-/// test.
+/// comment may stand between `#`, `!` and the bracket, and comments ahead of the first
+/// attribute, as the build reads them. A scope that such a gate takes out of every build
+/// gives no test and no text, as one whose gate is written with no blank does, and a scope
+/// whose spaced gate every build satisfies keeps its test.
 #[test]
 fn a_read_from_one_root_weighs_a_scope_s_inner_gate_written_with_blanks_between_its_tokens() {
     let top = placed_sources("reader-spaced-scopes", SPACED_SCOPES);
-    for id in ["off::t", "noted::t", "packed::t"] {
+    for id in ["off::t", "noted::t", "packed::t", "led::t"] {
         assert_eq!(placed_read(&top.0, id), (false, String::new()), "{id}");
     }
-    let (declared, text) = placed_read(&top.0, "on::t");
-    assert!(declared && text.contains("live()"), "{text}");
+    for id in ["on::t", "told::t"] {
+        let (declared, text) = placed_read(&top.0, id);
+        assert!(declared && text.contains("live()"), "{id}: {text}");
+    }
 }
 
 const ROUTES: &str = concat!(

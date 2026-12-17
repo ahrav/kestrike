@@ -12,7 +12,7 @@ use crate::paths::pure;
 use crate::text::Text;
 
 use super::cfg::word_of;
-use super::declarations::{Declaration, Scan, declarations, disabled};
+use super::declarations::{Declaration, Scan, declarations, disabled, opens_inner};
 #[cfg(doc)]
 use super::generated::spliced;
 use super::roots::{
@@ -435,9 +435,11 @@ impl Declared {
     /// which a walk's gate weighs for the scope itself: empty for a text that opens with none.
     /// The head is read on the text's masked code, token by token: blanks and comments may
     /// stand between `#`, `!` and the bracket, so no search of the text for `#!` stands in
-    /// for it. A text with no `#` holds no attribute and is not scanned.
+    /// for it. A text whose first tokens are not `#` and `!` ([`opens_inner`]) holds no inner
+    /// attribute at its head and is not masked for one: the check reads the head's blanks
+    /// and comments alone, where masking reads the whole text.
     fn inner(&mut self, body: &str) -> String {
-        if !body.contains('#') {
+        if !opens_inner(body) {
             return String::new();
         }
         self.scanned(body).scan.inner(body).to_owned()

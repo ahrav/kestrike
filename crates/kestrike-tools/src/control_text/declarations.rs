@@ -95,6 +95,53 @@ pub(super) fn disabled(attributes: &str) -> bool {
     DISABLED.is_match(attributes)
 }
 
+/// Whether the first tokens of `source`, a scope's text, are `#` and `!`, with blanks and
+/// comments ahead of them and between them: the head of an inner attribute, or of an
+/// interpreter line. A text that fails this holds no inner attribute at its head, so its
+/// masked code need not be read for one.
+pub(super) fn opens_inner(source: &str) -> bool {
+    let marked = behind_trivia(source).strip_prefix('#');
+    marked.is_some_and(|rest| behind_trivia(rest).starts_with('!'))
+}
+
+/// `source` behind the blanks and the comments at its head, as masking reads them: a line
+/// comment runs to its line feed, and block comments nest. A block comment that never closes
+/// takes the rest of the text.
+fn behind_trivia(mut source: &str) -> &str {
+    loop {
+        source = source.trim_start_matches(spaces);
+        if source.starts_with("//") {
+            source = source.find('\n').map_or("", |end| &source[end..]);
+        } else if source.starts_with("/*") {
+            let (mut depth, mut at) = (0_usize, 0);
+            loop {
+                let rest = &source[at..];
+                match (rest.find("/*"), rest.find("*/")) {
+                    (Some(open), Some(close)) if open < close => {
+                        depth += 1;
+                        at += open + 2;
+                    }
+                    (Some(open), None) => {
+                        depth += 1;
+                        at += open + 2;
+                    }
+                    (_, Some(close)) => {
+                        depth -= 1;
+                        at += close + 2;
+                        if depth == 0 {
+                            break;
+                        }
+                    }
+                    (None, None) => return "",
+                }
+            }
+            source = &source[at..];
+        } else {
+            return source;
+        }
+    }
+}
+
 /// The span of the inner attributes at the head of `code`, a scope text's masked code: each
 /// `#![...]` up to its matching `]`, after any leading shebang.
 fn inner_attributes(code: &str) -> Range<usize> {
