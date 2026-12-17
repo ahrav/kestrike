@@ -7103,6 +7103,47 @@ fn an_import_another_file_of_the_module_holds_fails_a_bare_read() {
     );
 }
 
+/// A fragment that two crate roots include reads `self::RULE_TEXT` and
+/// `crate::RULE_TEXT` in each includer's module, so an import of the name
+/// or a glob in one includer fails the read as it fails a bare read.
+#[test]
+fn an_import_another_file_of_the_module_holds_fails_a_read_of_its_own_module() {
+    let library = (
+        "lib.rs",
+        "pub const RULE_TEXT: &str = \"library\";\ninclude!(\"shared.rs\");",
+    );
+    for (import, read, failure) in [
+        (
+            "use other::RULE_TEXT;",
+            "self::RULE_TEXT",
+            "shared.rs:1:16: cannot resolve imported rule constant RULE_TEXT",
+        ),
+        (
+            "use other::RULE_TEXT;",
+            "crate::RULE_TEXT",
+            "shared.rs:1:16: cannot resolve imported rule constant RULE_TEXT",
+        ),
+        (
+            "use other::*;",
+            "self::RULE_TEXT",
+            "shared.rs:1:16: cannot resolve glob-imported rule constant RULE_TEXT",
+        ),
+    ] {
+        let tool = format!(
+            "mod other {{ pub const RULE_TEXT: &str = \"other\"; }}\n{import}\ninclude!(\"shared.rs\");"
+        );
+        let shared = format!("pub fn run() {{ Failure::Violation(0, {read}); }}");
+        assert_ast_refusals(
+            &ast_fixture(
+                &[library, ("main.rs", &tool), ("shared.rs", &shared)],
+                false,
+            )
+            .scan(),
+            &[failure],
+        );
+    }
+}
+
 #[test]
 fn a_qualified_helper_use_through_an_alias_of_another_file_of_the_module_fails_the_scan() {
     let free = "fn send(rule: &'static str) { Failure::Violation(0, rule); }";

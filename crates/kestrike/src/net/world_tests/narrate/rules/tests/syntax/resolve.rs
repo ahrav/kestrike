@@ -983,14 +983,15 @@ impl<'a> Solver<'a> {
         // A block's glob import stands nearer than the module's items and an
         // outer named import, so its module's declaration ties the module's
         // own, and a named import beside it fails the scan.
-        if prefix.is_empty() && self.corpus.imported_beside(file, site, name) {
+        let own_module = prefix.is_empty() || qualified.as_ref() == Some(&group);
+        if own_module && self.corpus.imported_beside(file, site, name) {
             return self.error(
                 file,
                 sink,
                 &format!("cannot resolve imported rule constant {name}"),
             );
         }
-        if prefix.is_empty() && self.corpus.imported_beside(file, site, "*") {
+        if own_module && self.corpus.imported_beside(file, site, "*") {
             return self.error(
                 file,
                 sink,
