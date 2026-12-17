@@ -391,7 +391,7 @@ impl Index {
                         Binding::Undetermined(_, Hiding::Rebound) => Value::Unknown(QUALIFIER),
                     };
                 }
-                if expr.path.leading_colon.is_none() && parts.len() > 1 && self.rebound(&parts[0]) {
+                if self.rebound_path(&expr.path) {
                     return Value::Unknown(QUALIFIER);
                 }
                 if rule_name(name) {

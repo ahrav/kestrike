@@ -1836,12 +1836,7 @@ impl<'ast> Visit<'ast> for Index {
                     }
                     Some(Binding::Callable(id, _)) => (Some(*id), None),
                     Some(Binding::Undetermined(id, hiding)) => (*id, Some(*hiding)),
-                    _ if path.len() > 1
-                        && callee.path.leading_colon.is_none()
-                        && self.rebound(&path[0]) =>
-                    {
-                        (None, Some(Hiding::Rebound))
-                    }
+                    _ if self.rebound_path(&callee.path) => (None, Some(Hiding::Rebound)),
                     _ => (None, None),
                 };
                 let generic = callee.qself.is_some()
@@ -2663,6 +2658,12 @@ impl Index {
             },
             _ => false,
         }
+    }
+
+    fn rebound_path(&self, path: &syn::Path) -> bool {
+        path.leading_colon.is_none()
+            && path.segments.len() > 1
+            && self.rebound(&name(&path.segments[0].ident))
     }
 
     fn import(&mut self, tree: &syn::UseTree, prefix: &mut Vec<String>) {

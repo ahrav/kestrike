@@ -997,6 +997,29 @@ fn a_rule_path_through_a_block_import_or_macro_name_fails_the_scan() {
 }
 
 #[test]
+fn a_macro_import_named_for_a_block_module_fails_a_path_through_it() {
+    let macros = "mod real { pub const RULE_TEXT: &str = \"actual\"; pub fn send(_: &'static str) {} }\nfn run() {\nmacro_rules! choose { () => { use crate::real as chosen; }; }";
+    for body in [
+        "mod chosen { pub const RULE_TEXT: &str = \"decoy\"; }\n{\nchoose!();\nlet _ = Violation { rule: chosen::RULE_TEXT };\n}",
+        "{\nmod chosen { pub const RULE_TEXT: &str = \"decoy\"; }\nchoose!();\nlet _ = Violation { rule: chosen::RULE_TEXT };\n}",
+    ] {
+        assert_ast_refusals(
+            &ast_scan(&format!("{macros}\n{body}\n}}")),
+            &["fixture.rs:7:21: a block item can rebind the module of the rule path"],
+        );
+    }
+    let call = format!(
+        "{macros}\nmod chosen {{ fn send(rule: &'static str) {{ Failure::Violation(0, rule); }} }}\nchosen::send(\"kept\");\n{{\nchoose!();\nchosen::send(\"hidden\");\n}}\n}}"
+    );
+    let report = ast_scan(&call);
+    assert_eq!(report.rules, [String::from("kept")].into(), "{report:?}");
+    assert_eq!(
+        report.failures,
+        ["fixture.rs:8:1: send may name a helper of a rebound module"]
+    );
+}
+
+#[test]
 fn a_block_import_named_for_a_module_helper_fails_the_scan() {
     let send = "fn send(rule: &str) { Failure::Violation(0, rule); } macro_rules! wrap { ($($t:tt)*) => {}; } mod provider { pub type other = u32; }";
     let fixture =
