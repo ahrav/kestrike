@@ -1395,7 +1395,10 @@ fn a_record_whose_seen_contradicts_its_own_members_is_refused() {
     let refused: [(&str, Change); 8] = [
         (
             "a targets file beside two flags of true",
-            &|record: &mut Value| record["targets_sha256"] = "5e".repeat(32).into(),
+            &|record: &mut Value| {
+                record["class"] = "candidate".into();
+                record["targets_sha256"] = "5e".repeat(32).into();
+            },
         ),
         ("no targets_sha256", &|record: &mut Value| {
             record.as_object_mut().unwrap().remove("targets_sha256");
@@ -1430,6 +1433,8 @@ fn a_record_whose_seen_contradicts_its_own_members_is_refused() {
 
     let targeted = |hit: &Value, refill: &Value| {
         figured(state, &|record| {
+            // A run with a targets file is a candidate's, which the checker holds the record's class to.
+            record["class"] = "candidate".into();
             record["targets_sha256"] = "5e".repeat(32).into();
             record["seen"] = json!({"first_recovered_hit": hit, "refill_time": refill});
         })
@@ -1492,4 +1497,22 @@ fn a_record_whose_seen_agrees_with_its_own_members_reads_its_figures() {
         record["seen"] = json!({"first_recovered_hit": null, "refill_time": false});
     });
     assert_eq!(rows, reads(Value::Null, Value::Null), "the five rows alone");
+}
+
+/// The checker reads the record that stands for the run and cycle, whichever measure published it, and its three texts say so: the module's doc, the usage text and the doc of `resulted` each state that a caller takes `RESULT` for a measure only where that measure exited 0 and its lines were captured. Here the record of an earlier measure stands in the state directory and no later measure has published: the checker prints that record's `ok`, with nothing of a later attempt.
+#[test]
+fn the_checker_reads_the_record_that_stands_and_its_texts_state_the_caller_s_precondition() {
+    let source = include_str!("judged.rs");
+    for (text, times) in [
+        ("whichever measure of the run and cycle published it", 2),
+        ("whichever measure published it", 1),
+        ("only where that measure exited 0", 2),
+        ("saw that measure exit 0 and captured its lines", 1),
+    ] {
+        assert_eq!(source.matches(text).count(), times, "{text}");
+    }
+    let state = holding();
+    let (status, result) = checked(state.path());
+    assert_eq!(status, 0);
+    assert_eq!(result.expect("the line")["ok"], true);
 }
