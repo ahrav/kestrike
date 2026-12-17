@@ -199,3 +199,33 @@ impl<W: Write> Write for StepWriter<W> {
         self.0.flush()
     }
 }
+
+/// The steps one scripted run reached, each with the outcome it took.
+#[cfg(test)]
+pub(crate) type Reached = Vec<(RecordStep, Option<Scripted>)>;
+
+/// Installs `outcomes` and `observe` on this thread, runs `body`, and returns
+/// its result with the steps it reached; every scripted outcome must have
+/// been consumed.
+#[cfg(test)]
+pub(crate) fn scripted_run<T>(
+    outcomes: &[(RecordStep, Scripted)],
+    observe: impl FnMut(RecordStep) + 'static,
+    body: impl FnOnce() -> T,
+) -> (T, Reached) {
+    SCRIPT.with(|script| {
+        *script.borrow_mut() = Some(Script {
+            outcomes: outcomes.to_vec(),
+            reached: Vec::new(),
+            observe: Box::new(observe),
+        })
+    });
+    let result = body();
+    let script = SCRIPT.with(|script| script.borrow_mut().take()).unwrap();
+    assert!(
+        script.outcomes.is_empty(),
+        "every scripted outcome was reached: {:?}",
+        script.outcomes
+    );
+    (result, script.reached)
+}

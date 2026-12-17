@@ -9,6 +9,11 @@
 //! - [`LabStop`]: the guard of the process's SIGTERM and the flag its handler sets, which an incarnation reads
 //!   as its stop request.
 //! - [`lab_clock`]: the fixture clock's fixed trusted reading, for an owner and a standby alike.
+//! - [`lab_provision`]: the provision `init` runs once a host: it admits the places of a configuration and of
+//!   its key file ahead of the owner lock, and under the lock writes the principal key file, the host key and
+//!   the assignment the host signs itself, each only where absent.
+//! - [`lab_reset`]: the reset of a cycle's start, which empties the store's records, its watermark and the
+//!   volume's local records under the owner lock, keeps the host's identity and seeds nothing.
 //!
 //! Limits every record of a run under these items states: the fixture clock ran, so a lab owner's portable
 //! deadlines do not advance across a restart; the listing is configured; a volume written under the fixture is
@@ -16,6 +21,8 @@
 //! across a restart or a takeover, or for a control plane that reports the loss of an attachment.
 
 pub use super::config::LabListing;
+pub use super::provision::lab_provision;
 pub use crate::net::serving::LabStop;
 pub use crate::soak::store::lab_client;
+pub use crate::soak::store::lab_reset;
 pub use crate::storage::portable::scripted::lab_clock;

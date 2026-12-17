@@ -60,7 +60,9 @@
 //!    declares the door under the lab cfg alone. The fixture clock's module is declared under
 //!    `cfg(any(test, kestrike_lab))`, and what a build without `test` compiles of it holds neither name of
 //!    [`FIXTURE`] and one provider, the lab clock's: the lab clock is the one provider of that module a lab
-//!    build has, and a default build has none.
+//!    build has, and a default build has none. The assignment's signer ([`SIGNER`]), which the provision
+//!    calls, is left out of what a build with neither `test` nor the lab cfg compiles of its file, so no
+//!    default build signs an assignment.
 //!
 //! The rule reads [`tree`]: the manifests and `src/` trees the closed-clients guard reads, and beside them the
 //! build scripts of the two packages and the Rust files under their `tests`, `examples` and `benches`
@@ -243,13 +245,16 @@ const METHODS: [(&str, &str, &[&str]); 2] = [
 
 /// The Rust sources that may hold the lab cfg's name: library files of `crates/kestrike` and sources of the owner
 /// binary. This file and the reach guard's cases hold the name as text.
-const LAB_SOURCES: [&str; 11] = [
+const LAB_SOURCES: [&str; 14] = [
     "crates/kestrike-aws/src/bin/kestrike-owner/main.rs",
+    BIND_MOD,
+    ASSIGNMENT,
     RECONCILE,
     RULE,
     CONFIG,
     GATE,
     HOST_MOD,
+    PROVISION,
     SERVING,
     "crates/kestrike/src/oracle/reach_guard_tests.rs",
     STORE,
@@ -259,32 +264,50 @@ const LAB_SOURCES: [&str; 11] = [
 
 /// This file.
 const RULE: &str = "crates/kestrike/src/gates_closed_tests.rs";
+const BIND_MOD: &str = "crates/kestrike/src/bind/mod.rs";
 const CONFIG: &str = "crates/kestrike/src/host/config.rs";
 const HOST_MOD: &str = "crates/kestrike/src/host/mod.rs";
+const PROVISION: &str = "crates/kestrike/src/host/provision.rs";
 const SERVING: &str = "crates/kestrike/src/net/serving.rs";
 const STORE: &str = "crates/kestrike/src/soak/store.rs";
 const PORTABLE: &str = "crates/kestrike/src/storage/portable/mod.rs";
 const SCRIPTED: &str = "crates/kestrike/src/storage/portable/scripted.rs";
 
 /// The lab items the owner binary reaches beside the gates' lab constructors, each by its name and the library
-/// file that declares it under the lab cfg: the file store's client, the configured listing, the guard of the
-/// process's SIGTERM, and the lab clock with its provider. A file's items stand in the order the clause reports
-/// them: the first one a build without the cfg compiles. The lab clock stands ahead of its provider because
-/// its body names the provider, so an opened `lab_clock` is reported as itself and the planted rows keep one
-/// finding each.
-const LAB_ITEMS: [(&str, &str); 5] = [
+/// file that declares it under the lab cfg: the file store's client and the reset of its records, the
+/// configured listing, the provision with the value it admits, the guard of the process's SIGTERM, and the lab
+/// clock with its provider. A file's items stand in the order the clause reports them: the first one a build
+/// without the cfg compiles. The lab clock stands ahead of its provider because its body names the provider,
+/// and the provision ahead of the value it returns for the same reason, so an opened `lab_clock` or
+/// `lab_provision` is reported as itself and the planted rows keep one finding each.
+const LAB_ITEMS: [(&str, &str); 8] = [
     ("lab_client", STORE),
+    ("lab_reset", STORE),
     ("LabListing", CONFIG),
+    ("lab_provision", PROVISION),
+    ("LabProvision", PROVISION),
     ("LabStop", SERVING),
     ("lab_clock", SCRIPTED),
     ("LabClock", SCRIPTED),
 ];
 
 /// The lab door, the one library file beside the declaring files that names a lab item, its declaration in
-/// [`HOST_MOD`], and the names it re-exports, in order: every lab item but the lab clock's private provider.
+/// [`HOST_MOD`], and the names it re-exports, in order: every lab item but the lab clock's private provider and
+/// the value the provision returns, which the binary holds and never names.
 const DOOR: &str = "crates/kestrike/src/host/lab.rs";
 const DOOR_DECLARED: &str = "#[cfg(kestrike_lab)]\npub mod lab;\n";
-const DOOR_EXPORTS: [&str; 4] = ["LabListing", "LabStop", "lab_client", "lab_clock"];
+const DOOR_EXPORTS: [&str; 6] = [
+    "LabListing",
+    "LabStop",
+    "lab_client",
+    "lab_clock",
+    "lab_provision",
+    "lab_reset",
+];
+
+/// The assignment's signer, which the provision calls: its attribute in [`ASSIGNMENT`], under which a build
+/// with neither `test` nor the lab cfg compiles no signer.
+const SIGNER: &str = "#[cfg(any(test, kestrike_lab))]\nimpl Assignment {\n";
 
 /// The declaration of the fixture clock's module in [`PORTABLE`], and the names of the scripted fixture, which
 /// the test build alone compiles.
@@ -1532,7 +1555,8 @@ fn without(source: &str, strips: fn(&[&str]) -> bool) -> Vec<&str> {
 /// attribute than the rule lists, read by tokens, so a declaration inside a comment is none; a name of
 /// [`FIXTURE`] in what a build without `test` compiles of the fixture's file, the first such name; and an
 /// implementation of the clock trait there, by any path or bound, for another type than the lab clock's
-/// provider.
+/// provider; and the assignment's signer in what a build with neither `test` nor the lab cfg compiles of its
+/// file.
 fn item_findings(files: &Files) -> Vec<String> {
     let mut found = Vec::new();
     let mut compiled = Vec::new();
@@ -1603,6 +1627,17 @@ fn item_findings(files: &Files) -> Vec<String> {
     if providers != ["LabClock"] {
         found.push(format!(
             "clause 6: {SCRIPTED}: a build without test compiles another provider than the lab clock's"
+        ));
+    }
+    let neither = |predicate: &[&str]| {
+        predicate == ["test"]
+            || lab_only(predicate)
+            || predicate == ["any", "(", "test", ",", LAB, ")"]
+    };
+    let unsigned = without(&files[ASSIGNMENT], neither);
+    if unsigned.windows(2).any(|window| window == ["fn", "sign"]) {
+        found.push(format!(
+            "clause 6: {ASSIGNMENT}: a build with neither test nor {LAB} compiles the assignment's signer"
         ));
     }
     found
@@ -1791,7 +1826,43 @@ fn each_planted_opening_fails_its_own_clause() {
     const DECLARED: &str = "#[cfg(kestrike_lab)]\n#[derive(Debug, Clone, PartialEq, Eq)]\npub struct LabQualification {\n    instance: String,";
     const DECLARATION: &str =
         "unexpected_cfgs = { level = \"warn\", check-cfg = [\"cfg(kestrike_lab)\"] }";
-    let plants: [(&str, &str, &str, &str); 98] = [
+    let plants: [(&str, &str, &str, &str); 104] = [
+        (
+            STORE,
+            "#[cfg(kestrike_lab)]\npub fn lab_reset(",
+            "pub fn lab_reset(",
+            "clause 6: crates/kestrike/src/soak/store.rs: a build without kestrike_lab compiles lab_reset",
+        ),
+        (
+            PROVISION,
+            "#[cfg(kestrike_lab)]\npub fn lab_provision(",
+            "pub fn lab_provision(",
+            "clause 6: crates/kestrike/src/host/provision.rs: a build without kestrike_lab compiles lab_provision",
+        ),
+        (
+            PROVISION,
+            "#[cfg(kestrike_lab)]\n#[derive(Debug)]\npub struct LabProvision(Provision);",
+            "#[derive(Debug)]\npub struct LabProvision(Provision);",
+            "clause 6: crates/kestrike/src/host/provision.rs: a build without kestrike_lab compiles LabProvision",
+        ),
+        (
+            PROVISION,
+            "#[cfg(kestrike_lab)]\nimpl LabProvision {",
+            "#[cfg(any(test, kestrike_lab))]\nimpl LabProvision {",
+            "clause 6: crates/kestrike/src/host/provision.rs: a build without kestrike_lab compiles LabProvision",
+        ),
+        (
+            ASSIGNMENT,
+            SIGNER,
+            "#[cfg(any(test, kestrike_lab, fuzzing))]\nimpl Assignment {\n",
+            "clause 6: crates/kestrike/src/failover/assignment.rs: a build with neither test nor kestrike_lab compiles the assignment's signer",
+        ),
+        (
+            ASSIGNMENT,
+            SIGNER,
+            "#[cfg(any(test, kestrike_lab))]\nconst _: () = ();\nimpl Assignment {\n",
+            "clause 6: crates/kestrike/src/failover/assignment.rs: a build with neither test nor kestrike_lab compiles the assignment's signer",
+        ),
         (
             STORE,
             "#[cfg(kestrike_lab)]\npub fn lab_client(",
@@ -2817,7 +2888,8 @@ fn the_owner_binary_s_default_build_is_its_refusal_alone() {
     }
 }
 
-/// The owner binary's lab cases verify a stored assignment, since no signer compiles outside this test build. The
+/// The owner binary's lab cases verify a stored assignment, since the signer is this crate's own and no other
+/// crate calls it. The
 /// stored bytes are the ones this build signs under the sample host key for the sample assignment with another
 /// owner than its instance, as lines of at most 64 lowercase hexadecimal digits; a format change fails here with the
 /// lines to store. The case reads the stored file through the text walk, which follows no link and reads no

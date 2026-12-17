@@ -48,7 +48,9 @@ use super::host::{Host, Kernel};
 use super::lock::OwnerLock;
 use super::mappings::Mappings;
 use super::mappings_tests::{eni, sample};
-use super::record_step::{RecordStep, SCRIPT, Script, Scripted, StepWriter, step};
+use super::record_step::{
+    Reached, RecordStep, Scripted, StepWriter, scripted_run as scripted, step,
+};
 
 /// The errnos each per-step fault sweep scripts: an I/O error, two
 /// exhaustion errors, and an interruption. Some pairs are defensive faults
@@ -351,34 +353,6 @@ fn witness_all(cases: &[Case], required: &[&str]) {
             "{required} is required but no case witnessed it"
         );
     }
-}
-
-/// The steps one scripted run reached, each with the outcome it took.
-type Reached = Vec<(RecordStep, Option<Scripted>)>;
-
-/// Installs `outcomes` and `observe` on this thread, runs `body`, and returns
-/// its result with the steps it reached; every scripted outcome must have
-/// been consumed.
-fn scripted<T>(
-    outcomes: &[(RecordStep, Scripted)],
-    observe: impl FnMut(RecordStep) + 'static,
-    body: impl FnOnce() -> T,
-) -> (T, Reached) {
-    SCRIPT.with(|script| {
-        *script.borrow_mut() = Some(Script {
-            outcomes: outcomes.to_vec(),
-            reached: Vec::new(),
-            observe: Box::new(observe),
-        })
-    });
-    let result = body();
-    let script = SCRIPT.with(|script| script.borrow_mut().take()).unwrap();
-    assert!(
-        script.outcomes.is_empty(),
-        "every scripted outcome was reached: {:?}",
-        script.outcomes
-    );
-    (result, script.reached)
 }
 
 fn errno(step: RecordStep, errno: i32) -> (RecordStep, Scripted) {

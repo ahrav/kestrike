@@ -80,7 +80,7 @@ pub(crate) const DEVICE_LOCKS: &str = "/run/kestrike-bind";
 
 const OVERFLOW_UID: &str = "/proc/sys/kernel/overflowuid";
 
-const LOCK_NAME: &str = "bind.lock";
+pub(crate) const LOCK_NAME: &str = "bind.lock";
 
 /// LOCK-FILE: the mode of an owner lock's file.
 const LOCK_MODE: u32 = 0o600;

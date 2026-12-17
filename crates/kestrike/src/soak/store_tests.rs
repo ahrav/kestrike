@@ -2316,3 +2316,76 @@ fn a_mount_id_that_cannot_be_read_refuses_the_store_ahead_of_the_sync() {
     drop(lock);
     remove(&state);
 }
+
+/// The names of `dir`'s entries, in name order.
+fn names(dir: &Path) -> Vec<String> {
+    let mut names: Vec<String> = fs::read_dir(dir)
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+        .collect();
+    names.sort();
+    names
+}
+
+/// A reset empties the store's records and its watermark and the volume's local records, the authority record
+/// with its staging entry, a retained refusal and a single-reach hold, and it keeps the host key, the
+/// assignment, the mappings, the owner lock's file and an entry it does not know. It seeds nothing: the store
+/// directory stands empty, and the next run over the directory is a first run at session epoch 2. A second
+/// reset removes nothing.
+#[test]
+fn a_reset_empties_the_volume_s_records_keeps_the_host_s_identity_and_seeds_nothing() {
+    let state = state("reset");
+    let mut lock = lock(&state);
+    for _ in 0..2 {
+        volume_session(&mut lock, "vol-0a").unwrap();
+    }
+    let kept = ["assignment", "host.key", "mappings", "principals.1"];
+    let local = [
+        "authority",
+        "authority-refused-0a1b",
+        "authority-unconfirmed-0a1b",
+        "authority.tmp",
+    ];
+    for name in kept.iter().chain(&local) {
+        fs::write(state.join(name), name).unwrap();
+    }
+    let store = state.join(STORE_DIR);
+    assert_eq!(names(&store), ["page-1-0", "shard-1", "watermark"]);
+    assert_eq!(emptied(&mut lock), Ok(7));
+    assert_eq!(names(&store), [""; 0]);
+    let mut stands: Vec<&str> = kept.to_vec();
+    stands.extend(["bind.lock", STORE_DIR]);
+    stands.sort_unstable();
+    assert_eq!(names(&state), stands);
+    for name in kept {
+        assert_eq!(fs::read(state.join(name)).unwrap(), name.as_bytes());
+    }
+    assert_eq!(emptied(&mut lock), Ok(0), "a second reset");
+    let first = volume_session(&mut lock, "vol-0a").unwrap();
+    assert_eq!(first.epoch().get(), 2, "a first run behind the reset");
+    drop(lock);
+    for name in kept {
+        fs::remove_file(state.join(name)).unwrap();
+    }
+    remove(&state);
+}
+
+/// A reset removes records alone: a directory among the store directory's entries refuses it, and every
+/// record, the watermark and the local records stand as they stood.
+#[test]
+fn a_reset_refuses_an_entry_of_the_store_directory_that_is_no_regular_file_and_removes_nothing() {
+    let state = state("reset-kind");
+    let mut lock = lock(&state);
+    volume_session(&mut lock, "vol-0a").unwrap();
+    fs::write(state.join("authority"), b"record").unwrap();
+    let store = state.join(STORE_DIR);
+    fs::create_dir(store.join("below")).unwrap();
+    let refused = emptied(&mut lock).unwrap_err();
+    assert!(refused.contains("\"below\""), "{refused}");
+    assert_eq!(names(&store), ["below", "page-1-0", "shard-1", "watermark"]);
+    assert!(fs::exists(state.join("authority")).unwrap());
+    fs::remove_dir(store.join("below")).unwrap();
+    fs::remove_file(state.join("authority")).unwrap();
+    drop(lock);
+    remove(&state);
+}

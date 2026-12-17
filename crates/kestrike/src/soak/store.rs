@@ -39,6 +39,8 @@ use std::sync::Arc;
 
 use sha2::{Digest, Sha256};
 
+#[cfg(any(test, kestrike_lab))]
+use crate::bind::{AUTHORITY_NAME, REFUSAL_PREFIX, STAGING_SUFFIX, UNCONFIRMED_PREFIX};
 use crate::bind::{Mappings, NvmeBinding, OwnerLock, Place};
 use crate::failover::records::{Ancestry, Host, Namespace, Reach, ShardRecord, VolumeId};
 use crate::failover::single_reach::SingleReachCheck;
@@ -100,7 +102,27 @@ impl HeldDir {
     fn at(&self, name: &str) -> PathBuf {
         let plain = !matches!(name, "" | "." | "..") && !name.contains(['/', '\0']);
         assert!(plain, "{name:?} is not one path component");
-        PathBuf::from(format!("/proc/thread-self/fd/{}", self.0.as_raw_fd())).join(name)
+        self.anchored().join(name)
+    }
+
+    /// The path of this directory itself through the calling thread's descriptor table, which names it while a
+    /// clone of this value lives.
+    fn anchored(&self) -> PathBuf {
+        PathBuf::from(format!("/proc/thread-self/fd/{}", self.0.as_raw_fd()))
+    }
+
+    /// The names of this directory's entries.
+    ///
+    /// # Errors
+    ///
+    /// The listing's error, and `InvalidData` for an entry whose name is no text.
+    #[cfg(any(test, kestrike_lab))]
+    fn names(&self) -> io::Result<Vec<String>> {
+        let named = |entry: io::Result<std::fs::DirEntry>| {
+            let name = entry?.file_name().into_string();
+            name.map_err(|_| io::Error::from(io::ErrorKind::InvalidData))
+        };
+        std::fs::read_dir(self.anchored())?.map(named).collect()
     }
 }
 
@@ -831,6 +853,73 @@ pub fn lab_client(
     let (store, log, shard, host) = held(lock)?;
     let client = Client::open(store, log).map_err(|error| unopened(error).text())?;
     Ok((client, (shard, host, NAMESPACE)))
+}
+
+/// Whether `name` is one of the volume's local records in the state directory: the authority record, its
+/// staging entry, a retained refusal or a single-reach hold.
+#[cfg(any(test, kestrike_lab))]
+fn local_record(name: &std::ffi::OsStr) -> bool {
+    use std::os::unix::ffi::OsStrExt;
+    let name = name.as_bytes();
+    let staged = format!("{AUTHORITY_NAME}{STAGING_SUFFIX}");
+    let retained = |prefix: &str| name.starts_with(prefix.as_bytes());
+    name == AUTHORITY_NAME.as_bytes()
+        || name == staged.as_bytes()
+        || retained(REFUSAL_PREFIX)
+        || retained(UNCONFIRMED_PREFIX)
+}
+
+/// Empties the volume's records under the locked state directory, for the start of a lab cycle: every record
+/// of the store directory and then its watermark, and then the volume's local records in the state directory
+/// itself ([`local_record`]). It keeps the host key, the assignment, the mappings and every other entry, and it
+/// seeds nothing: the store directory stands empty behind it, created where it was absent as every open of the
+/// store creates it. The records go ahead of the watermark, so a reset that stops between them leaves a
+/// watermark that holds a mark for an absent shard record, which [`held`] refuses until a reset completes.
+/// Returns the count of entries removed.
+///
+/// # Errors
+///
+/// As text for the caller's operator: the failures of [`store_dir`]; with nothing removed, the listing's error
+/// and an entry of the store directory that is no regular file; then the first error of a removal or of a
+/// directory's sync, with the entries behind it in place.
+#[cfg(any(test, kestrike_lab))]
+fn emptied(lock: &mut OwnerLock) -> Result<usize, String> {
+    let failed = |error: io::Error| format!("soak store: {error}");
+    let (dir, _) = store_dir(lock)?;
+    let mut names = dir.names().map_err(failed)?;
+    for name in &names {
+        let entry = std::fs::symlink_metadata(dir.at(name)).map_err(failed)?;
+        if !entry.file_type().is_file() {
+            return Err(format!(
+                "soak store: the entry {name:?} of the store directory is no regular file, and a reset removes records alone"
+            ));
+        }
+    }
+    names.sort_by_key(|name| name.starts_with("watermark"));
+    for name in &names {
+        std::fs::remove_file(dir.at(name)).map_err(failed)?;
+    }
+    Mappings::sync_directory_of(&dir.at("watermark")).map_err(failed)?;
+    let mut removed = names.len();
+    let state = lock.directory();
+    let listed = state.names().map_err(failed)?;
+    for name in listed.iter().filter(|name| local_record(name)) {
+        Mappings::remove_in(state, name).map_err(|error| format!("local records: {error}"))?;
+        removed += 1;
+    }
+    Ok(removed)
+}
+
+/// A lab cycle's reset of the locked state directory, as [`emptied`] states it: the store's records, its
+/// watermark and the volume's local records go, the host's identity stays, and nothing is seeded. The caller
+/// holds the owner lock, so no owner process runs over the directory meanwhile.
+///
+/// # Errors
+///
+/// The failures of [`emptied`], as the text its caller prints to its operator.
+#[cfg(kestrike_lab)]
+pub fn lab_reset(lock: &mut OwnerLock) -> Result<usize, String> {
+    emptied(lock)
 }
 
 /// A fixture authority under the next session of the soak store in the locked state directory, so attaches of the
