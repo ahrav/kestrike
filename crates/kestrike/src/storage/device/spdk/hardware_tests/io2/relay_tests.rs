@@ -774,6 +774,7 @@ fn checked(ended: &Ended) -> Value {
         record[mark] = Value::Null;
     }
     record["kernel_read"] = "read".into();
+    record["samples_sha256"] = "5a".repeat(32).into();
     let clean = json!({"hit": 0});
     record["gets_reported_from_draining"] = json!({
         "load": clean, "steady": clean, "saturation": clean, "restart": clean, "refill": clean,
