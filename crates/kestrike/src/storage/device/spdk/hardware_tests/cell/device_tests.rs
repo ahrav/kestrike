@@ -4087,15 +4087,15 @@ fn a_store_that_reads_as_a_mount_point_behind_its_admission_is_refused_at_the_ne
     }
 }
 
-/// `Opens` monitors opens and reads of watched directories and their immediate entries. Inotify can coalesce identical unread events.
-struct Opens(std::fs::File);
+/// `Opens` owns an inotify descriptor. `of` watches opens and reads on `dirs` and their immediate entries. `with` watches each path in `dirs` for events matching `mask`. Inotify can coalesce identical unread events.
+pub(crate) struct Opens(std::fs::File);
 
 impl Opens {
     fn of(dirs: &[&Path]) -> Self {
         Self::with(dirs, libc::IN_OPEN | libc::IN_ACCESS)
     }
 
-    fn with(dirs: &[&Path], mask: u32) -> Self {
+    pub(crate) fn with(dirs: &[&Path], mask: u32) -> Self {
         use std::os::fd::FromRawFd;
         use std::os::unix::ffi::OsStrExt;
         // SAFETY: `inotify_init1` takes flags alone and returns a new descriptor or -1.
@@ -4113,7 +4113,7 @@ impl Opens {
     }
 
     /// `taken` drains the queue and returns the number of events it held.
-    fn taken(&mut self) -> usize {
+    pub(crate) fn taken(&mut self) -> usize {
         use std::io::Read;
         const HEADER: usize = 16;
         let (mut events, mut buffer) = (0, [0_u8; 4096]);

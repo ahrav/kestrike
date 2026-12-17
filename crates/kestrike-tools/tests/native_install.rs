@@ -96,7 +96,9 @@ fn a_module_that_names_a_linux_only_library_module_is_built_on_linux_alone() {
     let (gated, declared) = modules(&root);
     assert_eq!(
         declared,
-        BTreeSet::from(["cleared", "command", "prefix", "register", "scratch"])
+        BTreeSet::from([
+            "cleared", "command", "digest", "prefix", "register", "scratch"
+        ])
     );
     for module in declared {
         let text = read(tool.join(format!("{module}.rs")));
@@ -129,6 +131,15 @@ fn a_command_line_of_another_form_exits_2_with_the_usage() {
         &["prefix"],
         &["arm-part", "/a", "/b"],
         &["prefix", "/a", "/b"],
+        &["digest-prefixes"],
+        &["digest-prefixes", "/a/include", "/a"],
+        &[
+            "digest-prefixes",
+            "/a/include",
+            "/a",
+            "-I/b/include",
+            "-Inative",
+        ],
         &["identity"],
         &["identity", "/a", "/b"],
         &["cleared"],
@@ -171,6 +182,44 @@ fn arm_part_prints_the_pair_that_the_install_script_pins_for_neoverse_v3() {
         register.display()
     );
     assert_eq!(ran(&words), (Some(1), String::new(), line));
+}
+
+/// `digest-prefixes` prints one line: `record ` and the record's prefix where the header digest
+/// is taken with the install's prefix replaced by it, and `raw` where it is taken of the raw
+/// bytes. A record whose include root is `/include` has the empty prefix, which the line holds
+/// behind its space, so no answer of the word is an empty one. A record's prefix that holds a
+/// line feed is no line, and the word refuses it with one line at exit 1.
+#[test]
+fn digest_prefixes_prints_the_record_s_prefix_or_raw_on_one_line() {
+    let line = |flags: &str| format!("Target: x86_64-unknown-linux-gnu. Flags: {flags} -Inative");
+    let install = "/opt/spdk/include";
+    for (includedir, prefix, flags, printed) in [
+        (
+            install,
+            "/opt/spdk",
+            "-I/usr/local/include -mrtm",
+            "record /usr/local\n",
+        ),
+        (install, "/opt/spdk", "-I/include -mrtm", "record \n"),
+        (
+            "/include",
+            "",
+            "-I/usr/local/include -mrtm",
+            "record /usr/local\n",
+        ),
+        (install, "/opt/spdk", "-I/usr/local/INCLUDE -mrtm", "raw\n"),
+        (install, "/opt/spdk ", "-I/usr/local/include -mrtm", "raw\n"),
+        (install, "/opt/spdk", "-mrtm", "raw\n"),
+    ] {
+        let line = line(flags);
+        let words = ["digest-prefixes", includedir, prefix, &line].map(OsStr::new);
+        let expected = (Some(0), printed.to_owned(), String::new());
+        assert_eq!(ran(&words), expected, "{includedir:?} {prefix:?} {flags:?}");
+    }
+    let line = line("-I/usr\n/local/include");
+    let words = ["digest-prefixes", install, "/opt/spdk", &line].map(OsStr::new);
+    let refusal = "native-install: the record's prefix `/usr\\n/local` is no line of UTF-8 text\n";
+    assert_eq!(ran(&words), (Some(1), String::new(), refusal.to_owned()));
 }
 
 /// `build` of the install script refuses an answer of the word `prefix` that holds a byte outside

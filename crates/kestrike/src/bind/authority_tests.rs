@@ -76,7 +76,7 @@ impl Drop for Setup {
     }
 }
 /// `states` prepares the parent of the test cases' scratch directories for `owner`.
-fn states(owner: u32) -> PathBuf {
+pub(crate) fn states(owner: u32) -> PathBuf {
     let states = std::env::var_os("HOME")
         .map_or_else(|| std::env::current_dir().unwrap(), PathBuf::from)
         .join(".tmp/kestrike-authority-tests");
@@ -2557,15 +2557,20 @@ fn a_failed_standby_persist_refuses_and_its_retry_rewrites_the_landed_record() {
     }
 }
 
-fn mapped_as(kind: super::DeviceKind, pci: (u16, u16)) -> Setup {
-    mapped_at(kind, pci, 1)
+fn entry(kind: super::DeviceKind, pci: (u16, u16)) -> super::NvmeBinding {
+    super::NvmeBinding {
+        kind,
+        pci,
+        ..mappings_tests::sample(None).nvme.unwrap()
+    }
 }
 
-fn mapped_at(kind: super::DeviceKind, pci: (u16, u16), nsid: u32) -> Setup {
+fn mapped(nvme: super::NvmeBinding) -> Setup {
     let setup = Setup::new();
-    let mut written = mappings_tests::sample(None);
-    let nvme = written.nvme.as_mut().unwrap();
-    (nvme.kind, nvme.pci, nvme.nsid) = (kind, pci, nsid);
+    let written = Mappings {
+        nvme: Some(nvme),
+        ..mappings_tests::sample(None)
+    };
     written.write(&setup.state.join("mappings")).unwrap();
     setup
 }
@@ -2586,7 +2591,7 @@ const ATTACHED: [(super::DeviceKind, (u16, u16)); 3] = [
 fn the_fresh_record_writer_refuses_a_mapped_kind_the_driver_does_not_attach_before_its_write_and_bump()
  {
     for (kind, pci) in UNATTACHED.into_iter().chain(ATTACHED) {
-        let mut setup = mapped_as(kind, pci);
+        let mut setup = mapped(entry(kind, pci));
         let before = snapshot(&setup);
         let (result, order, steps) = setup.fresh(0);
         assert_eq!(
@@ -2599,7 +2604,7 @@ fn the_fresh_record_writer_refuses_a_mapped_kind_the_driver_does_not_attach_befo
     }
     for (kind, pci) in ATTACHED {
         let _assumed = crate::storage::device::assume_supplies(kind);
-        let mut setup = mapped_as(kind, pci);
+        let mut setup = mapped(entry(kind, pci));
         let (result, order, _) = setup.fresh(0);
         assert_eq!(result, Ok(()), "{kind} on {pci:04x?}");
         assert_eq!(order, ["record", "cas"], "{kind} on {pci:04x?}");
@@ -2609,7 +2614,7 @@ fn the_fresh_record_writer_refuses_a_mapped_kind_the_driver_does_not_attach_befo
 #[test]
 fn the_standby_persist_refuses_a_mapped_kind_the_driver_does_not_attach_before_its_write() {
     for (kind, pci) in UNATTACHED.into_iter().chain(ATTACHED) {
-        let setup = mapped_as(kind, pci);
+        let setup = mapped(entry(kind, pci));
         let before = snapshot(&setup);
         let steps = reached(|| {
             assert_eq!(
@@ -2623,7 +2628,7 @@ fn the_standby_persist_refuses_a_mapped_kind_the_driver_does_not_attach_before_i
     }
     for (kind, pci) in ATTACHED {
         let _assumed = crate::storage::device::assume_supplies(kind);
-        let setup = mapped_as(kind, pci);
+        let setup = mapped(entry(kind, pci));
         let mut persisted = None;
         let steps = reached(|| {
             persisted = Some((setup.lock).persist_standby(
@@ -2644,7 +2649,7 @@ fn the_fresh_records_persist_refuses_a_mapped_kind_the_driver_does_not_attach_be
     use crate::failover::fresh::LocalRecords;
     use crate::failover::fresh::tests::holder;
     for (kind, pci) in UNATTACHED.into_iter().chain(ATTACHED) {
-        let setup = mapped_as(kind, pci);
+        let setup = mapped(entry(kind, pci));
         let before = snapshot(&setup);
         let steps = reached(|| {
             assert_eq!(
@@ -2658,7 +2663,7 @@ fn the_fresh_records_persist_refuses_a_mapped_kind_the_driver_does_not_attach_be
     }
     for (kind, pci) in ATTACHED {
         let _assumed = crate::storage::device::assume_supplies(kind);
-        let setup = mapped_as(kind, pci);
+        let setup = mapped(entry(kind, pci));
         let mut persisted = None;
         let steps = reached(|| {
             persisted = Some(fresh_records(&setup).persist(&holder(), 0, record().pair().key));
@@ -2670,23 +2675,20 @@ fn the_fresh_records_persist_refuses_a_mapped_kind_the_driver_does_not_attach_be
     }
 }
 
-fn mapped_with_serial(kind: super::DeviceKind, pci: (u16, u16), serial: &str) -> Setup {
-    let setup = Setup::new();
-    let mut written = mappings_tests::sample(None);
-    let nvme = written.nvme.as_mut().unwrap();
-    (nvme.kind, nvme.pci, nvme.serial) = (kind, pci, serial.into());
-    written.write(&setup.state.join("mappings")).unwrap();
-    setup
-}
-
 #[test]
 fn each_writer_refuses_a_mapped_serial_of_another_volume_before_its_write_and_bump() {
     const OTHER: &str = "vol0fedcba9876543210";
     const HDD: (super::DeviceKind, (u16, u16)) = (super::DeviceKind::Hdd, (0x1d0f, 0x8061));
+    let with_serial = |kind, pci, serial: &str| {
+        mapped(super::NvmeBinding {
+            serial: serial.into(),
+            ..entry(kind, pci)
+        })
+    };
     for (kind, pci) in [EBS, HDD] {
         let _assumed =
             (kind != super::DeviceKind::Ebs).then(|| crate::storage::device::assume_supplies(kind));
-        let setup = mapped_with_serial(kind, pci, OTHER);
+        let setup = with_serial(kind, pci, OTHER);
         assert_eq!(
             crate::storage::device::recorded_identity(
                 setup.lock.mappings().unwrap().nvme.as_ref().unwrap()
@@ -2695,11 +2697,11 @@ fn each_writer_refuses_a_mapped_serial_of_another_volume_before_its_write_and_bu
             "{kind} on {pci:04x?}: premise: the driver refuses the recorded serial"
         );
         assert_eq!(
-            writers_that_admit(|| mapped_with_serial(kind, pci, OTHER)),
+            writers_that_admit(|| with_serial(kind, pci, OTHER)),
             Vec::<String>::new(),
             "{kind} on {pci:04x?}"
         );
-        let mut control = mapped_with_serial(kind, pci, "vol0123456789abcdef0");
+        let mut control = with_serial(kind, pci, "vol0123456789abcdef0");
         let (result, order, _) = control.fresh(0);
         assert_eq!(
             (result, order),
@@ -2758,18 +2760,24 @@ const EBS: (super::DeviceKind, (u16, u16)) = (super::DeviceKind::Ebs, (0x1d0f, 0
 #[test]
 fn each_writer_refuses_a_mapping_of_namespace_zero_or_the_all_namespaces_id_before_its_write_and_bump()
  {
+    let at = |kind, pci, nsid| {
+        mapped(super::NvmeBinding {
+            nsid,
+            ..entry(kind, pci)
+        })
+    };
     for (kind, pci) in ATTACHED.into_iter().chain([EBS]) {
         let _assumed =
             (kind != super::DeviceKind::Ebs).then(|| crate::storage::device::assume_supplies(kind));
         for nsid in [0, u32::MAX] {
             assert_eq!(
-                writers_that_admit(|| mapped_at(kind, pci, nsid)),
+                writers_that_admit(|| at(kind, pci, nsid)),
                 Vec::<String>::new(),
                 "{kind} on {pci:04x?} at namespace ID {nsid:#x}"
             );
         }
         for nsid in [1, u32::MAX - 1] {
-            let mut control = mapped_at(kind, pci, nsid);
+            let mut control = at(kind, pci, nsid);
             let (result, order, _) = control.fresh(0);
             assert_eq!(
                 (result, order),
@@ -2778,20 +2786,6 @@ fn each_writer_refuses_a_mapping_of_namespace_zero_or_the_all_namespaces_id_befo
             );
         }
     }
-}
-
-fn mapped_with_geometry(
-    (kind, pci): (super::DeviceKind, (u16, u16)),
-    sector_size: u32,
-    capacity: u64,
-) -> Setup {
-    let setup = Setup::new();
-    let mut written = mappings_tests::sample(None);
-    let nvme = written.nvme.as_mut().unwrap();
-    (nvme.kind, nvme.pci) = (kind, pci);
-    (nvme.sector_size, nvme.capacity) = (sector_size, capacity);
-    written.write(&setup.state.join("mappings")).unwrap();
-    setup
 }
 
 #[test]
@@ -2820,19 +2814,26 @@ fn each_writer_refuses_a_recorded_geometry_no_attach_accepts_before_its_write_an
         ),
     ];
     let written = [(512, 4096), (512, 4608), (4096, 4096), (4096, 64 << 30)];
+    let with_geometry = |(kind, pci), sector_size, capacity| {
+        mapped(super::NvmeBinding {
+            sector_size,
+            capacity,
+            ..entry(kind, pci)
+        })
+    };
     for row in [EBS, HDD] {
         let (kind, pci) = row;
         let _assumed =
             (kind != super::DeviceKind::Ebs).then(|| crate::storage::device::assume_supplies(kind));
         for (name, sector_size, capacity) in refused {
             assert_eq!(
-                writers_that_admit(|| mapped_with_geometry(row, sector_size, capacity)),
+                writers_that_admit(|| with_geometry(row, sector_size, capacity)),
                 Vec::<String>::new(),
                 "{kind} on {pci:04x?}: {name}: sector size {sector_size} with capacity {capacity}"
             );
         }
         for (sector_size, capacity) in written {
-            let mut control = mapped_with_geometry(row, sector_size, capacity);
+            let mut control = with_geometry(row, sector_size, capacity);
             let (result, order, _) = control.fresh(0);
             assert_eq!(
                 (result, order),
@@ -3431,8 +3432,7 @@ fn a_write_back_whose_exclusive_create_fails_behind_its_create_leaves_an_entry_t
 /// `ENOENT`. The probe behind the failed unlink finds no entry, so the release writes the hold back with its record
 /// and returns `DurableWrite`.
 #[test]
-fn a_release_whose_entry_another_actor_removes_ahead_of_its_unlink_writes_the_hold_back_and_fails()
-{
+fn a_release_that_fails_with_an_absent_entry_behind_its_unlink_writes_the_hold_back() {
     let setup = owner_setup();
     let own = crate::failover::fresh::tests::local_record();
     let path = hold_path(&setup, &own);
@@ -3656,6 +3656,8 @@ fn a_restart_over_the_owner_lock_refuses_unreadable_where_the_hold_s_read_cannot
     }
 }
 
+/// If `DirectoryOpen`, `Unlink` or `DirectorySync` returns `EIO` or `ENOENT` during the release, the restart stops
+/// at `Release`.
 #[test]
 fn a_restart_whose_release_fails_at_the_directory_open_the_unlink_or_the_directory_sync_ends_release_with_the_hold_standing()
  {
@@ -4502,6 +4504,149 @@ fn the_directory_check_judges_the_mode_of_the_directory_the_lock_holds() {
     }
     fs::set_permissions(&setup.state, fs::Permissions::from_mode(0o700)).unwrap();
     assert_eq!(checked, Err(AdmissionError::StateDirectory));
+}
+
+#[test]
+fn the_authority_rule_refuses_a_state_directory_whose_owner_reads_as_the_overflow_user_id() {
+    let setup = Setup::new();
+    let owner = fs::metadata("/proc/self").unwrap().uid();
+    let judged = |overflow: u32| {
+        let _overflow =
+            super::fixture::StandInOverflow::holding(&setup.root, &format!("{overflow}\n"));
+        (
+            super::authority_directory(&setup.state),
+            setup.lock.check_authority_directory(),
+        )
+    };
+    let refused = Err(AdmissionError::StateDirectory);
+    assert_eq!(
+        [judged(u32::MAX), judged(owner)],
+        [(Ok(owner), Ok(owner)), (refused, refused)],
+        "(authority_directory, check_authority_directory) with the overflow user ID no file carries, then with \
+         the state directory's owner"
+    );
+}
+
+#[test]
+fn a_fresh_attach_refuses_an_unread_and_a_malformed_overflow_user_id_as_overflow_user() {
+    use super::fixture::StandInOverflow;
+    use crate::native::{Environment, registration_tests};
+    use crate::storage::{ReservationLimits, SpdkConfig, SpdkDisk};
+    let setup = Setup::new();
+    let owner = fs::metadata("/proc/self").unwrap().uid();
+    let before = fs::read(setup.state.join("authority")).unwrap();
+    let (env, arena) = (Environment::detached(), registration_tests::new_arena());
+    let mut registration = registration_tests::ready(&env, &arena);
+    let limits = ReservationLimits::new(3, 2, 10, 20).unwrap();
+    let config = SpdkConfig {
+        queue_depth: 8,
+        timeout_io_us: 1,
+        timeout_admin_us: 1,
+    };
+    let mut judged = |overflow: StandInOverflow| {
+        let judged = (
+            super::authority_directory(&setup.state),
+            setup.lock.check_authority_directory(),
+            SpdkDisk::<crate::storage::device::Spdk>::attach(
+                &setup.host.host,
+                &setup.lock,
+                &Unreached,
+                &mut registration,
+                config,
+                limits,
+            )
+            .map(drop)
+            .map_err(|error| error.to_string()),
+        );
+        drop(overflow);
+        judged
+    };
+    let refusals = [
+        judged(StandInOverflow::reading(&setup.root.join("absent"))),
+        judged(StandInOverflow::holding(&setup.root, "65534")),
+    ];
+    let control = {
+        let _overflow = StandInOverflow::holding(&setup.root, &format!("{}\n", u32::MAX));
+        (
+            super::authority_directory(&setup.state),
+            setup.lock.check_authority_directory(),
+            setup
+                .lock
+                .prepare_authority(setup.host(), &Placement)
+                .map(drop),
+        )
+    };
+    let refused = (
+        Err(AdmissionError::OverflowUser),
+        Err(AdmissionError::OverflowUser),
+        Err("SpdkAttachError::Authority error=OverflowUser".to_owned()),
+    );
+    assert_eq!(
+        (refusals, control),
+        ([refused.clone(), refused], (Ok(owner), Ok(owner), Ok(()))),
+        "(authority_directory, check_authority_directory, the attach's printed refusal) with an absent overflow \
+         user ID file and with text that lacks its line feed; then (authority_directory, \
+         check_authority_directory, prepare_authority) with an ID no file carries"
+    );
+    assert_eq!(fs::read(setup.state.join("authority")).unwrap(), before);
+}
+
+#[test]
+fn an_unread_overflow_user_id_refuses_as_overflow_user_ahead_of_the_directory_s_mode() {
+    use super::fixture::StandInOverflow;
+    let setup = Setup::new();
+    fs::set_permissions(&setup.state, fs::Permissions::from_mode(0o755)).unwrap();
+    let judged = |overflow: StandInOverflow| {
+        let judged = (
+            super::authority_directory(&setup.state),
+            setup.lock.check_authority_directory(),
+        );
+        drop(overflow);
+        judged
+    };
+    let unread = judged(StandInOverflow::reading(&setup.root.join("absent")));
+    let read = judged(StandInOverflow::holding(
+        &setup.root,
+        &format!("{}\n", u32::MAX),
+    ));
+    let overflow = Err(AdmissionError::OverflowUser);
+    let directory = Err(AdmissionError::StateDirectory);
+    assert_eq!(
+        [unread, read],
+        [(overflow, overflow), (directory, directory)],
+        "(authority_directory, check_authority_directory) of a 0755 state directory with an absent overflow user \
+         ID file, then with an ID no file carries"
+    );
+}
+
+#[test]
+fn the_directory_check_refuses_held_metadata_whose_owner_reads_as_the_overflow_user_id() {
+    let setup = Setup::new();
+    let owner = fs::metadata("/proc/self").unwrap().uid();
+    let held = fs::symlink_metadata(&setup.state).unwrap();
+    let root = fs::symlink_metadata("/").unwrap();
+    assert_eq!(
+        (root.uid(), root.mode() & 0o022),
+        (0, 0),
+        "the premise: / is root's and neither its group nor others can write it"
+    );
+    if owner == 0 {
+        super::fixture::not_run(
+            "under root the walk refuses / for the same overflow user ID, so the held owner's refusal decides nothing",
+        );
+        return;
+    }
+    let judged = |overflow: u32| {
+        let _overflow =
+            super::fixture::StandInOverflow::holding(&setup.root, &format!("{overflow}\n"));
+        super::authority::admitted_directory(Path::new("/"), &held)
+    };
+    assert_eq!(
+        [judged(u32::MAX), judged(owner)],
+        [Ok(owner), Err(AdmissionError::StateDirectory)],
+        "admitted_directory of / with the state directory's metadata, with the overflow user ID no file carries, \
+         then with the state directory's owner"
+    );
 }
 
 #[test]
@@ -5454,8 +5599,8 @@ fn a_state_path_re_pointed_behind_the_directory_check_leaves_the_hold_s_acts_in_
             .map(|error| error.kind());
         stand_in.restore();
         assert!(
-            reached.contains(&(RecordStep::DirectorySync, Some(sync_of_the_stand_in))),
-            "{row}: the premise: a sync that fails on the stand-in was reached: {reached:?}"
+            reached.contains(&(RecordStep::DirectorySync, Some(Scripted::Pass))),
+            "{row}: the premise: a directory sync consumed the stand-in's failure and synced another directory: {reached:?}"
         );
         assert_eq!(released, Ok(()), "{row}");
         assert_eq!(
@@ -5558,5 +5703,229 @@ fn the_owner_lock_reads_the_mappings_of_the_directory_it_holds_behind_a_re_point
             "{row}: the premise: the path names the stand-in's record"
         );
         assert_eq!(read.unwrap(), mappings_tests::sample(None), "{row}");
+    }
+}
+
+/// The binding is the admission's: instance metadata that names another instance refuses it, where the verified
+/// assignment alone would give the same binding. The pair is of one read: the assignment beside the binding is
+/// the verified one.
+#[test]
+fn the_public_reads_return_the_verified_assignment_and_the_admitted_binding_and_write_nothing() {
+    use crate::failover::record::Binding;
+    struct Elsewhere;
+    impl Metadata for Elsewhere {
+        fn get(&self, path: &str) -> io::Result<String> {
+            assert_eq!(path, "instance-id");
+            Ok("i-0fffffffffffffff0".into())
+        }
+    }
+    let setup = Setup::new();
+    let before = (
+        snapshot(&setup),
+        marker_files(&setup),
+        hold_files(&setup),
+        entry_names(&setup),
+    );
+    let steps = reached(|| {
+        assert_eq!(setup.lock.verified_assignment(), Ok(assignment()));
+        assert_eq!(
+            setup.lock.admitted_binding(setup.host(), &Placement),
+            Ok((assignment(), record().binding().clone()))
+        );
+        assert_eq!(
+            setup.lock.admitted_binding(setup.host(), &Elsewhere),
+            Err(AdmissionError::Instance)
+        );
+    });
+    assert!(steps.is_empty(), "{steps:?}");
+    assert_eq!(
+        (
+            snapshot(&setup),
+            marker_files(&setup),
+            hold_files(&setup),
+            entry_names(&setup)
+        ),
+        before
+    );
+    // A state directory with no authority record, where the fresh records take the binding: the binding is the
+    // signed assignment's instance, volume and attachment, and the read leaves the record absent.
+    let fresh = Setup::new();
+    fs::remove_file(fresh.state.join("authority")).unwrap();
+    let standing = entry_names(&fresh);
+    let signed = sample();
+    let named = Binding {
+        instance: signed.instance,
+        volume: signed.volume,
+        attachment: signed.attachment,
+    };
+    let steps = reached(|| {
+        assert_eq!(
+            fresh.lock.admitted_binding(fresh.host(), &Placement),
+            Ok((assignment(), named))
+        );
+    });
+    assert!(steps.is_empty(), "{steps:?}");
+    assert!(!fresh.state.join("authority").exists());
+    assert_eq!(entry_names(&fresh), standing);
+}
+
+/// The names of the state directory's entries, in name order: a file a read left behind is a new name.
+fn entry_names(setup: &Setup) -> Vec<std::ffi::OsString> {
+    let mut names: Vec<_> = fs::read_dir(&setup.state)
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name())
+        .collect();
+    names.sort();
+    names
+}
+
+/// The reads take the host key and the assignment behind the directory check, as the admission does: a state
+/// directory its group and others can read is refused as `StateDirectory` and one with no host key as `HostKey`,
+/// each before the instance metadata is asked, with no write step and the directory's entries as they stood.
+#[test]
+fn the_public_reads_refuse_a_public_state_directory_and_an_absent_host_key_before_the_metadata() {
+    type Fault<'a> = &'a dyn Fn(&Path);
+    let cases: [(&str, Fault<'_>, AdmissionError); 2] = [
+        (
+            "a state directory open to its group and to others",
+            &|state| fs::set_permissions(state, fs::Permissions::from_mode(0o755)).unwrap(),
+            AdmissionError::StateDirectory,
+        ),
+        (
+            "no host key",
+            &|state| fs::remove_file(state.join("host.key")).unwrap(),
+            AdmissionError::HostKey,
+        ),
+    ];
+    for (name, fault, refused) in cases {
+        let setup = Setup::new();
+        fault(&setup.state);
+        let before = (snapshot(&setup), entry_names(&setup));
+        let steps = reached(|| {
+            assert_eq!(setup.lock.verified_assignment(), Err(refused), "{name}");
+            assert_eq!(
+                setup.lock.admitted_binding(setup.host(), &Unreached),
+                Err(refused),
+                "{name}"
+            );
+        });
+        assert!(steps.is_empty(), "{name}: {steps:?}");
+        assert_eq!((snapshot(&setup), entry_names(&setup)), before, "{name}");
+    }
+}
+
+/// The pair is of one read by count: each admitted binding asks the held directory's reader for the `assignment`
+/// file once, so no second read can pair the binding with an assignment written in between. The verified
+/// assignment's own read shows that the count sees a read. Where a second signed assignment of the same instance
+/// and volume takes the file's place, the next pair is that assignment with the binding of its attachment, again
+/// from one read, so nothing of a pair is an earlier file's.
+#[test]
+fn the_public_reads_read_the_assignment_once_for_each_admitted_binding() {
+    use super::authority::ASSIGNMENT_READS;
+    use crate::failover::identity::Incarnation;
+    use crate::failover::record::Binding;
+    let setup = Setup::new();
+    for call in 1..=3 {
+        let before = ASSIGNMENT_READS.get();
+        assert_eq!(
+            setup.lock.admitted_binding(setup.host(), &Placement),
+            Ok((assignment(), record().binding().clone())),
+            "call {call}"
+        );
+        assert_eq!(ASSIGNMENT_READS.get() - before, 1, "call {call}");
+    }
+    let before = ASSIGNMENT_READS.get();
+    assert_eq!(setup.lock.verified_assignment(), Ok(assignment()));
+    assert_eq!(ASSIGNMENT_READS.get() - before, 1);
+    let fresh = Setup::new();
+    fs::remove_file(fresh.state.join("authority")).unwrap();
+    let second = Assignment {
+        attachment: "attach-2".into(),
+        incarnation: Incarnation::new(3).unwrap(),
+        ..sample()
+    };
+    assert_ne!(verified(&second), assignment());
+    for signed in [sample(), second] {
+        fs::remove_file(fresh.state.join("assignment")).unwrap();
+        private(
+            &fresh.state.join("assignment"),
+            &signed.sign(&HOST_KEY).unwrap(),
+        );
+        let named = Binding {
+            instance: signed.instance.clone(),
+            volume: signed.volume.clone(),
+            attachment: signed.attachment.clone(),
+        };
+        let before = ASSIGNMENT_READS.get();
+        assert_eq!(
+            fresh.lock.admitted_binding(fresh.host(), &Placement),
+            Ok((verified(&signed), named)),
+            "{}",
+            signed.attachment
+        );
+        assert_eq!(ASSIGNMENT_READS.get() - before, 1, "{}", signed.attachment);
+    }
+}
+
+/// A forged assignment names another volume under the tag the issuer gave the sample; an unsigned one carries a
+/// zero tag. Each refusal returns before the instance metadata is asked, and writes nothing.
+#[test]
+fn the_public_reads_refuse_a_forged_an_unsigned_and_an_absent_assignment_before_the_metadata() {
+    use crate::failover::assignment::AssignmentError;
+    let signed = sample().sign(&HOST_KEY).unwrap();
+    let tag = signed.len() - 32;
+    let unsigned = [&signed[..tag], &[0; 32]].concat();
+    let renamed = Assignment {
+        volume: "vol-0fffffffffffffff0".into(),
+        ..sample()
+    };
+    let forged = [&renamed.sign(&HOST_KEY).unwrap()[..tag], &signed[tag..]].concat();
+    let cases = [
+        ("forged", Some(forged), AssignmentError::Tag),
+        (
+            "signed under another key",
+            Some(sample().sign(&[0x24; 32]).unwrap()),
+            AssignmentError::Tag,
+        ),
+        ("unsigned", Some(unsigned), AssignmentError::Tag),
+        (
+            "cut short of its tag",
+            Some(signed[..tag].to_vec()),
+            AssignmentError::Length,
+        ),
+        ("absent", None, AssignmentError::Length),
+    ];
+    for (name, bytes, error) in cases {
+        let setup = Setup::new();
+        fs::remove_file(setup.state.join("assignment")).unwrap();
+        if let Some(bytes) = bytes {
+            private(&setup.state.join("assignment"), &bytes);
+        }
+        let refused = AdmissionError::Assignment(error);
+        let before = (
+            snapshot(&setup),
+            marker_files(&setup),
+            hold_files(&setup),
+            entry_names(&setup),
+        );
+        let steps = reached(|| {
+            assert_eq!(setup.lock.verified_assignment(), Err(refused), "{name}");
+            assert_eq!(
+                setup.lock.admitted_binding(setup.host(), &Unreached),
+                Err(refused),
+                "{name}"
+            );
+        });
+        assert!(steps.is_empty(), "{name}: {steps:?}");
+        assert_eq!(
+            (
+                snapshot(&setup),
+                marker_files(&setup),
+                hold_files(&setup),
+                entry_names(&setup)
+            ),
+            before,
+            "{name}"
+        );
     }
 }

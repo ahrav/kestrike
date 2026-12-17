@@ -1,8 +1,55 @@
 //! HOST-GATE: the private tuple field of [`HostGate`] confines direct construction to the `host::gate` module and
 //! its descendants. Crate tests can call `HostGate::qualified`, whose gate admits every attach shape, and
 //! `HostGate::serving`, whose gate requires admission by [`AttachShape::EBS`].
+//! A build under the lab cfg can call `HostGate::lab`
+//! with a `LabQualification`, which names the instance and the volume of an assignment whose tag
+//! `failover::assignment::verify` accepted under the key its caller passed. No
+//! manifest, Cargo configuration, workflow or unit file sets that cfg, so a default build compiles neither
+//! constructor, and naming the lab constructor there fails to compile:
+//!
+//! ```compile_fail,E0599
+//! let _ = kestrike::host::HostGate::lab;
+//! ```
 
+#[cfg(kestrike_lab)]
+use crate::failover::assignment::AuthenticatedAssignment;
 use crate::storage::{AttachShape, BufferArena, Disk, Platform, ShapeRefusal, Storage};
+
+/// A lab build's qualification for the host gate and the standby gate: the instance and the volume named by an
+/// assignment whose tag `failover::assignment::verify` accepted under the key its caller passed. The type
+/// compiles under the lab cfg alone and [`LabQualification::new`] is its one construction site, so a lab build
+/// constructs a gate only from such an assignment. Neither the type nor a lab constructor shows that the key is
+/// this host's own, or that the assignment names the running instance and the volume a sequence serves: the
+/// caller owes both. The value licenses no device command and no store write: each sequence behind a gate
+/// reads its own records.
+#[cfg(kestrike_lab)]
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LabQualification {
+    instance: String,
+    volume: String,
+}
+
+#[cfg(kestrike_lab)]
+impl LabQualification {
+    /// Takes the instance and the volume from `assignment`, whose tag `failover::assignment::verify` checked.
+    pub fn new(assignment: &AuthenticatedAssignment) -> Self {
+        let fields = assignment.fields();
+        Self {
+            instance: fields.instance.clone(),
+            volume: fields.volume.clone(),
+        }
+    }
+
+    /// The instance the verified assignment names.
+    pub fn instance(&self) -> &str {
+        &self.instance
+    }
+
+    /// The volume the verified assignment names.
+    pub fn volume(&self) -> &str {
+        &self.volume
+    }
+}
 
 /// A signature outside the crate can take the gate by reference:
 ///
@@ -69,6 +116,23 @@ impl HostGate {
             return Ok(());
         }
         AttachShape::EBS.admit(storage, arena, disk, depth)
+    }
+
+    /// The gate of a lab build. The constructor requires a qualification as its evidence and keeps nothing of it:
+    /// the gate names no host and no volume. Public visibility makes `#[cfg(kestrike_lab)]` the access boundary:
+    /// the `compile_fail` doctest in the module documentation names this constructor and passes only while no
+    /// default build compiles it. The crate's source rule (`gates_closed_tests`) holds the attribute to that one
+    /// predicate, so a test build without the lab cfg compiles no lab constructor. A build without `test` has
+    /// the unit as the gate's one value. A test build under the lab cfg gives the gate the value of
+    /// `HostGate::serving`, so in every build `HostGate::admit` holds a lab gate to `AttachShape::EBS`.
+    #[cfg(kestrike_lab)]
+    pub fn lab(_qualification: &LabQualification) -> Self {
+        Self(
+            #[cfg(not(test))]
+            (),
+            #[cfg(test)]
+            Held::Ebs,
+        )
     }
 }
 

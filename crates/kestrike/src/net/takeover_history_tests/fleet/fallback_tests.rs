@@ -1023,6 +1023,64 @@ fn an_altered_drop_fails_the_checkpoint_rule_and_an_altered_cold_recovery_misses
     });
     assert_eq!(hosts::expected(&violated), reopened);
     assert_eq!(violated.credit().rule(), Some(lost));
+    let bump = (versions(&legal).iter()).position(|record| tenure_of(record) == cold);
+    let bump = bump.expect("the cold restart's bump");
+    assert_eq!(bump, 3, "the bump directly follows the clear");
+    let bump_cut: Edit<'_> = &|report| record(report, bump, &|bumped| bumped.cut = 1);
+    let bump_suffix: Edit<'_> =
+        &|report| record(report, bump, &|bumped| bumped.ancestry = ancestry);
+    let bump_cap: Edit<'_> = &|report| {
+        record(report, bump, &|bumped| {
+            bumped.page_cap = bumped.page_cap.saturating_add(1)
+        });
+    };
+    let bumps = [
+        ("a restart bump that keeps a nonzero cut", bump_cut),
+        ("a restart bump that keeps a suffix", bump_suffix),
+        ("a restart bump that changes the page cap", bump_cap),
+    ];
+    let judged: Vec<(&str, Verdict)> = (bumps.iter())
+        .map(|(name, edit)| {
+            let edited = altered(*edit);
+            assert_eq!(hosts::checkpoint_outcome(&edited), None, "{name}");
+            (*name, hosts::expected(&edited))
+        })
+        .collect();
+    let unreached: Vec<(&str, Verdict)> = (bumps.iter())
+        .map(|(name, _)| (*name, reopened.clone()))
+        .collect();
+    assert_eq!(judged, unreached);
+    let skipped: Edit<'_> = &|report| {
+        let cleared = versions(report)[bump - 1];
+        let jumped = ShardRecord {
+            attempts: cleared.attempts + 2,
+            ..cleared
+        };
+        report.evidence.histories[FAULTED].1.insert(bump, jumped);
+        let stored = &mut report.evidence.shard_versions[FAULTED].1;
+        let last = *stored.last().expect("a stored version");
+        stored.push(last + 1);
+    };
+    let bump_attempt: Edit<'_> = &|report| record(report, bump, &|bumped| bumped.attempts += 1);
+    let dropped_alone = [
+        (true, hosts::CHECKPOINT_DROPPED),
+        (false, hosts::COLD_REOPENED),
+    ];
+    for (name, edit) in [
+        (
+            "a version of a later attempt between the clear and the bump",
+            skipped,
+        ),
+        ("a bump two attempts above the clear", bump_attempt),
+    ] {
+        let edited = altered(edit);
+        assert_eq!(hosts::checkpoint_outcome(&edited), None, "{name}");
+        assert_eq!(
+            hosts::fallback_witnesses(&edited, true),
+            dropped_alone,
+            "{name}"
+        );
+    }
 }
 
 #[test]
@@ -2324,6 +2382,7 @@ enum Then {
     Captured(u8, u8),
     Recut,
     Release,
+    Drained,
     ReleasedLast,
     DelayedLast,
     CopiedLast,
@@ -2333,10 +2392,10 @@ enum Then {
     ArmKept,
 }
 
-/// `drop_steps` asserts that the faulted cell's ownership steps hold one `Dropped` step for each recorded drop, in
-/// the drops' order, and returns their count.
 const TWIN: u32 = (FAULTED as u32 + 1) % 6;
 
+/// `drop_steps` asserts that the faulted cell's ownership steps hold one `Dropped` step for each recorded drop, in
+/// the drops' order, and returns their count.
 fn drop_steps(fleet: &Fleet<'_>) -> usize {
     use crate::oracle::ownership::Step;
     let world = &fleet.cells[FAULTED].world;
@@ -2400,6 +2459,7 @@ fn hosted_drop(arm: Arm, then: Then, passes: u32) -> Report {
         if matches!(then, Then::DelayedLast) {
             assert_eq!((fleet.attempts.len(), fleet.drops.len()), (1, 0));
             assert_eq!(fleet.store.0.borrow().parked().len(), 1, "the parked drop");
+            // The store applies the held drop write on the next request that holds nothing.
             fleet.store.0.borrow_mut().delay_parked();
             assert!(fleet.store.0.borrow().parked().is_empty());
             fleet.settle_attempts();
@@ -2492,6 +2552,35 @@ fn hosted_drop(arm: Arm, then: Then, passes: u32) -> Report {
             assert_eq!((fleet.attempts.len(), fleet.drops.len()), (0, 0));
             return Ok(());
         }
+        if matches!(then, Then::Drained) {
+            assert_eq!((fleet.attempts.len(), fleet.drops.len()), (1, 0));
+            assert!(
+                live[FAULTED].is_none(),
+                "no incarnation follows a pending drop"
+            );
+            fleet.store.0.borrow_mut().delay_parked();
+            let neighbour = (FAULTED + 1) % fleet.cells.len();
+            fleet.send(live, neighbour, 1, Purpose::Sweep);
+            assert_eq!(fleet.flights.len(), 1, "a GET in flight at the loop's exit");
+            let key = Key::Shard(fleet.cells[FAULTED].placement.shard);
+            let committed = fleet.store.0.borrow().versions(&key).len();
+            fleet.run_hosts(live, slots)?;
+            let history = fleet.cells[FAULTED].history(&fleet.store);
+            assert_eq!(
+                history[committed],
+                hosts::emptied(&history[committed - 1]),
+                "the held drop committed inside the host loop"
+            );
+            let bump = crate::failover::flip::bumped(&history[committed]);
+            assert_eq!(
+                history.get(committed + 1).copied(),
+                Some(bump.expect("an attempt below the bound")),
+                "the cold restart's bump"
+            );
+            assert_eq!(drop_steps(fleet), 1, "the held drop's step");
+            assert!(live[FAULTED].is_some(), "the cold incarnation serves");
+            return Ok(());
+        }
         if matches!(then, Then::Release) {
             assert_eq!((fleet.attempts.len(), fleet.drops.len()), (1, 0));
             assert!(
@@ -2529,6 +2618,7 @@ fn hosted_drop(arm: Arm, then: Then, passes: u32) -> Report {
             Then::RefusedSweep(n) => fleet.refuse_sweep = Some(n),
             Then::End
             | Then::Release
+            | Then::Drained
             | Then::ReleasedLast
             | Then::DelayedLast
             | Then::CopiedLast
@@ -2596,6 +2686,10 @@ fn drop_write() -> (u32, &'static Report) {
     (*passes, report)
 }
 
+pub(super) fn committed_drop() -> Report {
+    hosted_drop(COMMITTED, Then::End, drop_write().0)
+}
+
 #[test]
 fn a_hosted_drop_that_commits_behind_an_unknown_reply_is_recorded_and_the_next_incarnation_serves_cold()
  {
@@ -2659,6 +2753,45 @@ fn a_hosted_drop_that_commits_behind_an_unknown_reply_is_recorded_and_the_next_i
 }
 
 const STALE: &str = "Unloadable(StaleWrite)";
+
+#[test]
+fn a_held_drop_that_commits_at_the_host_loops_exit_is_settled_behind_the_drain_and_reopens_cold() {
+    let (passes, unanswered) = drop_write();
+    let boot = unanswered.shards[FAULTED].recoveries[0];
+    let report = hosted_drop(Arm::Hold, Then::Drained, passes);
+    let shard = &report.shards[FAULTED];
+    let records = versions(&report);
+    let at = (records.iter())
+        .position(|record| record.checkpoint.is_none())
+        .expect("a cleared version");
+    let (named, cleared) = (&records[at - 1], &records[at]);
+    assert_eq!(*cleared, hosts::emptied(named));
+    let refusing = tenure_of(cleared);
+    assert!(refusing.a > boot.tenure.a, "the hosts ran at the drop");
+    let recorded = Dropped {
+        shard: shard.placement.shard,
+        tenure: refusing,
+        checkpoint: named.checkpoint.expect("the seeded checkpoint"),
+        version: report.evidence.shard_versions[FAULTED].1[at],
+        cause: crate::oracle::LoadCause::Saved,
+    };
+    assert_eq!(report.evidence.drops, [recorded]);
+    assert_eq!(shard.blockers, [STALE]);
+    let judged = report.evidence.retention[FAULTED].judged;
+    assert_eq!(judged, Judged::Passed);
+    let [warm, cold] = &shard.recoveries[..] else {
+        panic!("{:?}", shard.recoveries);
+    };
+    assert_eq!(*warm, boot);
+    let serving = Tenure {
+        g: refusing.g,
+        a: refusing.a + 2,
+    };
+    assert_eq!(
+        (cold.tenure, cold.host, cold.sweep),
+        (serving, shard.owner, Some((0, 0)))
+    );
+}
 
 /// The final release commits the parked drop, and the script returns immediately.
 #[test]

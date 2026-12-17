@@ -39,7 +39,9 @@ use crate::failover::serving::State;
 ///
 /// ```compile_fail,E0451
 /// # use kestrike::storage::Fenced;
-/// let forged = Fenced { own: todo!() };
+/// fn forged(fenced: Fenced) -> Fenced {
+///     Fenced { own: todo!(), ..fenced }
+/// }
 /// ```
 ///
 /// ```compile_fail,E0599

@@ -758,19 +758,22 @@ fn the_kernel_read_waits_for_the_volume_and_names_its_one_result() {
         probes += 1;
         (probes == 3).then_some("ok")
     };
-    let read = awaited(third, &mut clock(), 20, || pauses.set(pauses.get() + 1));
+    let read = awaited(third, &mut clock(), 20, |_, wake| {
+        assert!(wake <= 20);
+        pauses.set(pauses.get() + 1);
+    });
     assert_eq!((read, pauses.get()), (Some("ok"), 2));
-    let absent = awaited(|| None::<u8>, &mut clock(), 20, || {});
+    let absent = awaited(|| None::<u8>, &mut clock(), 20, |_, _| {});
     assert_eq!(absent, None);
     let unread = awaited(
         || None::<u8>,
         &mut || None,
         20,
-        || panic!("a pause with no clock"),
+        |_, _| panic!("a pause with no clock"),
     );
     assert_eq!(unread, None);
     let late = || -> Option<u8> { panic!("a probe at the limit") };
-    assert_eq!(awaited(late, &mut || Some(20), 20, || {}), None);
+    assert_eq!(awaited(late, &mut || Some(20), 20, |_, _| {}), None);
 }
 
 #[test]
@@ -865,7 +868,7 @@ fn an_input_file_above_its_bound_is_refused_and_the_digests_are_taken() {
         " ".repeat(1024 * 1024)
     );
     std::fs::write(&workload, &padded).unwrap();
-    let long = checked(&|name| whole.get(name).cloned().map(Into::into)).err();
+    let long = on_low_cpus(|| checked(&|name| whole.get(name).cloned().map(Into::into))).err();
     assert_eq!(long.as_deref(), Some("KESTRIKE_CELL_WORKLOAD"));
     std::fs::write(&workload, super::measure_tests::WORKLOAD).unwrap();
     let targets = scratch.path().join("targets.json");
@@ -883,10 +886,10 @@ fn an_input_file_above_its_bound_is_refused_and_the_digests_are_taken() {
                   as an unreadable targets file does.";
     assert!(USAGE.replace('\n', " ").contains(stated));
     std::fs::write(&targets, &padded).unwrap();
-    let long = checked(&|name| whole.get(name).cloned().map(Into::into)).err();
+    let long = on_low_cpus(|| checked(&|name| whole.get(name).cloned().map(Into::into))).err();
     assert_eq!(long.as_deref(), Some("KESTRIKE_CELL_TARGETS"));
     whole.insert("KESTRIKE_CELL_WORKLOAD".to_owned(), "/dev/null".to_owned());
-    let special = checked(&|name| whole.get(name).cloned().map(Into::into)).err();
+    let special = on_low_cpus(|| checked(&|name| whole.get(name).cloned().map(Into::into))).err();
     assert_eq!(special.as_deref(), Some("KESTRIKE_CELL_WORKLOAD"));
     assert!(!state.exists());
 }
@@ -942,7 +945,7 @@ fn a_metadata_prefix_that_fills_the_volume_is_refused_ahead_of_any_effect() {
     std::fs::write(&workload, populous).unwrap();
     let path = workload.to_str().unwrap().to_owned();
     whole.insert("KESTRIKE_CELL_WORKLOAD".to_owned(), path);
-    let refused = checked(&|name| whole.get(name).cloned().map(Into::into))
+    let refused = on_low_cpus(|| checked(&|name| whole.get(name).cloned().map(Into::into)))
         .err()
         .unwrap();
     let named = "KESTRIKE_CELL_WORKLOAD: bytes: the metadata prefix fills the volume";
@@ -4386,7 +4389,7 @@ fn a_state_path_with_a_parent_step_is_refused_with_nothing_created() {
     let mut whole = super::measure_tests::variables(&scratch.path().join("absent/../state"));
     let inside = state.join("cell-tape").to_str().unwrap().to_owned();
     whole.insert("KESTRIKE_CELL_WORKLOAD".to_owned(), inside);
-    let spelled = checked(&|name| whole.get(name).cloned().map(Into::into)).err();
+    let spelled = on_low_cpus(|| checked(&|name| whole.get(name).cloned().map(Into::into))).err();
     assert_eq!(spelled.as_deref(), Some("KESTRIKE_CELL_STATE"));
 }
 
@@ -4654,7 +4657,7 @@ fn the_command_hands_the_sized_plan_to_the_tenures_and_checks_the_tools_behind_e
     assert_eq!(opened.get(..head.len()), Some(head));
     let order = [
         "if let Err(reason) = settled(&inputs.state, 0) {",
-        "match admit(&inputs.base(), 0, |lock| {",
+        "match admitted_alone(&inputs.base(), 0, |lock| {",
         "device(&inputs.base(), &*binder, lock)",
         "    let inputs = Inputs {\n        state: lock.0.state_dir().to_owned(),\n        ..inputs\n    };\n",
         "    let mut provenance = Provenance {",
@@ -5194,122 +5197,187 @@ fn a_refusal_behind_the_state_directory_s_creation_leaves_the_directory_and_its_
     let sentences = [
         "place, root and the PID namespace, an ENI, the kind) has no effect.",
         "sync is refused, the levels made ahead of it stay.",
-        "leaves that directory; a refusal of the device,\nof its size or of the identity record leaves its bind.lock too.",
+        "its size or of the identity record leaves its cell-lifecycle.lock, and a refusal of the device,\nof its size or of the identity record leaves its bind.lock too.",
+        "lifecycle lock, cell-lifecycle.lock, without waiting, and keeps it until its tenure holds the owner lock, or\nuntil it has handed the device back where no tenure does.",
+        "measure command of the state directory holds that lock, the command exits 2 ahead of the owner lock and binds\nnothing.",
     ];
     for sentence in sentences {
         assert!(USAGE.contains(sentence), "{sentence}");
     }
 }
 
-/// `read_within` hands back each answer of a read that returns inside the time and runs the read on another thread than its caller's. With no time left, behind a start that is refused, and on a thread that first runs behind the wait's end, it runs no read. A read with no answer when the wait ends is refused with the time named while it stays blocked, and a read that ends with no answer is refused in words of its own. The wait behind the thread's start takes what the caller has left then: a start that spends the caller's time leaves the wait none, or the rest.
 #[test]
 fn a_node_read_apart_answers_inside_its_caller_s_time_or_is_refused_at_its_end() {
-    use super::measure::read_started;
+    use super::measure::{ReadDeadline, clock_us, read_started};
     use super::tools::Reading;
     use std::sync::mpsc;
     use std::time::Duration;
-    const AMPLE: Duration = Duration::from_secs(10);
-    let ample = || AMPLE;
-    let own = std::thread::current().id();
+    const LIMIT: Duration = Duration::from_secs(10);
+    let end = clock_us().unwrap() + 10_000_000;
+    let deadline = ReadDeadline {
+        end,
+        clock: &clock_us,
+    };
+    let owner = std::thread::current().id();
     let (ran, reader) = mpsc::channel();
-    let read = move || {
+    let read = move |_: super::measure::Ahead<'_>| {
         ran.send(std::thread::current().id()).unwrap();
         Some("Short 512".to_owned())
     };
-    let answered = read_within(Box::new(read), &ample);
-    assert_eq!(answered, Ok(Some("Short 512".to_owned())));
-    assert_ne!(reader.recv().unwrap(), own, "the read ran on its caller");
-    assert_eq!(read_within(Box::new(|| None), &ample), Ok(None));
-
-    // Each read below holds its channel's one sender: a receive that ends disconnected with no message shows a read that was dropped and never ran.
-    let (ran, unrun) = mpsc::channel::<()>();
-    let read = move || ran.send(()).ok().map(|()| String::new());
-    let unstarted = read_within(Box::new(read), &|| Duration::ZERO);
-    let no_time = "the block node's read has no time left and is not started";
-    assert_eq!(unstarted, Err(no_time.to_owned()));
-    assert!(unrun.recv().is_err(), "a read with no time left ran");
-
-    let (ran, unrun) = mpsc::channel::<()>();
-    let read = move || ran.send(()).ok().map(|()| String::new());
+    assert_eq!(
+        read_within(Box::new(read), deadline),
+        Ok(Some("Short 512".to_owned()))
+    );
+    assert_ne!(reader.recv_timeout(LIMIT).unwrap(), owner);
+    assert_eq!(read_within(Box::new(|_| None), deadline), Ok(None));
+    let unrun = |_: super::measure::Ahead<'_>| panic!("the read ran");
+    let past = ReadDeadline { end: 0, ..deadline };
+    assert_eq!(
+        read_within(Box::new(unrun), past).unwrap_err(),
+        "the block node's read has no time left and is not started"
+    );
+    let unread = ReadDeadline {
+        clock: &|| None,
+        ..deadline
+    };
+    let unopened = read_started(
+        Box::new(|_| panic!("the read ran with an unread clock")),
+        unread,
+        |_: Reading| panic!("an unread opening clock starts no thread"),
+        clock_us,
+        |_, _| panic!("an unread opening clock starts no wait"),
+    );
+    assert_eq!(
+        unopened.unwrap_err(),
+        "the clock is unread during the block node's wait"
+    );
     let refusing = |_: Reading| Err(io::Error::from(io::ErrorKind::WouldBlock));
-    let refused = read_started(Box::new(read), &ample, refusing);
-    let no_thread = "the block node's read: its thread: WouldBlock";
-    assert_eq!(refused, Err(no_thread.to_owned()));
-    assert!(unrun.recv().is_err(), "a read behind a refused start ran");
+    let refused = read_started(
+        Box::new(|_| panic!("the read ran")),
+        deadline,
+        refusing,
+        clock_us,
+        |_, _| panic!("a refused start has no wait"),
+    );
+    assert_eq!(
+        refused.unwrap_err(),
+        "the block node's read: its thread: WouldBlock"
+    );
+    let failed = read_within(
+        Box::new(|_| std::panic::resume_unwind(Box::new(()))),
+        deadline,
+    );
+    assert_eq!(
+        failed.unwrap_err(),
+        "the block node's read ended with no answer"
+    );
+}
 
-    let (ran, unrun) = mpsc::channel::<()>();
-    let read = move || ran.send(()).ok().map(|()| String::new());
+#[test]
+fn the_node_timer_ends_the_wait_while_the_read_is_still_blocked() {
+    use super::measure::{NodeRead, ReadDeadline, clock_us};
+    use std::sync::mpsc;
+    use std::time::Duration;
+
+    const WATCHDOG: Duration = Duration::from_secs(5);
+    let (entered, began) = mpsc::channel();
+    let (release, held) = mpsc::channel::<()>();
+    let (returned, done) = mpsc::channel();
+    let read: NodeRead = Box::new(move |_| {
+        entered.send(()).unwrap();
+        let released = held.recv_timeout(WATCHDOG).is_ok();
+        returned.send(released).ok();
+        None
+    });
+    let end = clock_us().unwrap().checked_add(500_000).unwrap();
+    let error = read_within(
+        read,
+        ReadDeadline {
+            end,
+            clock: &clock_us,
+        },
+    )
+    .unwrap_err();
+    assert!(
+        error.starts_with("the block node's read gave no answer inside the "),
+        "{error}"
+    );
+    assert!(
+        clock_us().unwrap() >= end,
+        "the wait ended ahead of its deadline"
+    );
+    assert_eq!(began.try_recv(), Ok(()), "the worker started its read");
+    assert_eq!(
+        done.try_recv(),
+        Err(mpsc::TryRecvError::Empty),
+        "the worker is still blocked"
+    );
+    release.send(()).unwrap();
+    assert_eq!(done.recv_timeout(WATCHDOG), Ok(true));
+}
+
+#[test]
+fn the_owner_wait_uses_the_absolute_end_even_after_a_stalled_start() {
+    use super::measure::{ReadDeadline, read_started};
+    use super::tools::Reading;
+    let now = Cell::new(0);
+    let called = Cell::new(false);
+    let clock = || Some(now.get());
     let kept = std::cell::RefCell::new(None);
-    let late_start = |reading: Reading| {
+    let start = |reading: Reading| {
         kept.replace(Some(reading));
+        now.set(9_900);
         Ok(())
     };
-    let asked = Cell::new(0);
-    let spent = || match asked.replace(asked.get() + 1) {
-        0 => AMPLE,
-        _ => Duration::ZERO,
-    };
-    let unscheduled = read_started(Box::new(read), &spent, late_start);
-    let named = "the block node's read gave no answer inside the 10000 ms its caller had left";
-    assert_eq!(unscheduled, Err(named.to_owned()));
-    (kept.take().expect("the start was asked"))();
-    assert!(unrun.recv().is_err(), "a thread behind the wait's end read");
+    let late = read_started(
+        Box::new(|_| panic!("the worker started at the end")),
+        ReadDeadline {
+            end: 10_000,
+            clock: &clock,
+        },
+        start,
+        || Some(10_000),
+        |_, end| {
+            now.set(10_000);
+            assert_eq!(end, 10_000, "the wait uses the original instant");
+            called.set(true);
+            Ok(false)
+        },
+    );
+    assert_eq!(
+        late.unwrap_err(),
+        "the block node's read gave no answer inside the 10 ms its caller had left"
+    );
+    assert!(
+        called.get(),
+        "the scheduled wait reached the scripted deadline"
+    );
+    kept.take().expect("the start was asked")();
+}
 
-    let rows = [
-        (
-            "a wait of its whole time",
-            Duration::from_millis(50),
-            50,
-            50,
-        ),
-        ("a start that spends all the time", AMPLE, 0, 10_000),
-        ("a start that spends a part", AMPLE, 50, 10_000),
-    ];
-    for (row, ahead, behind_ms, named_ms) in rows {
-        let behind = Duration::from_millis(behind_ms);
-        let (go, held) = mpsc::channel::<()>();
-        let (begun, began) = mpsc::channel();
-        let (returned, ended) = mpsc::channel();
-        let blocked = move || {
-            let _ = begun.send(());
-            let _ = held.recv_timeout(AMPLE);
-            let _ = returned.send(());
-            Some("ok".to_owned())
-        };
-        let asked = Cell::new(0);
-        // `left` waits up to `AMPLE` for the read's start signal before it returns `behind`, so `read_within` opens its wait after the read begins.
-        let left = || {
-            asked.set(asked.get() + 1);
-            match asked.get() {
-                1 => ahead,
-                _ => {
-                    let begins = began.recv_timeout(AMPLE);
-                    begins.expect("the read begins ahead of the wait");
-                    behind
-                }
-            }
-        };
-        let opened = std::time::Instant::now();
-        let late = read_within(Box::new(blocked), &left);
-        let waited = opened.elapsed();
-        let named = format!(
-            "the block node's read gave no answer inside the {named_ms} ms its caller had left"
-        );
-        assert_eq!(late, Err(named), "{row}");
-        assert_eq!(asked.get(), 2, "{row}: ahead of the start and behind it");
-        assert!(waited >= behind && waited < AMPLE / 2, "{row}: {waited:?}");
-        assert!(
-            ended.try_recv().is_err(),
-            "{row}: the read is still blocked"
-        );
-        go.send(()).expect("the read is running");
-        let returns = ended.recv_timeout(AMPLE);
-        returns.unwrap_or_else(|_| panic!("{row}: the read returns once let go"));
-    }
-
-    let ended = read_within(Box::new(|| std::panic::resume_unwind(Box::new(()))), &ample);
-    let unanswered = "the block node's read ended with no answer";
-    assert_eq!(ended, Err(unanswered.to_owned()));
+#[test]
+fn an_unread_clock_abandons_even_a_queued_whole_read() {
+    use super::measure::{ReadDeadline, read_started};
+    use super::tools::Reading;
+    let asked = Cell::new(false);
+    let clock = || (!asked.replace(true)).then_some(0);
+    let result = read_started(
+        Box::new(|_| Some("ok".to_owned())),
+        ReadDeadline {
+            end: 100,
+            clock: &clock,
+        },
+        |reading: Reading| {
+            reading();
+            Ok(())
+        },
+        || Some(0),
+        |_, _| panic!("the unread clock permits no wait"),
+    );
+    assert_eq!(
+        result.unwrap_err(),
+        "the clock is unread during the block node's wait"
+    );
 }
 
 #[test]
@@ -5320,9 +5388,9 @@ fn the_node_wait_behind_a_release_starts_at_the_release_s_return() {
         now.set(now.get() + 800_000);
         Ok(7u8)
     };
-    let read = |admitted: &u8| (now.get() >= 1_100_000).then(|| format!("read {admitted}"));
+    let read = |admitted: &u8| Ok((now.get() >= 1_100_000).then(|| format!("read {admitted}")));
     let mut clock = || Some(now.get());
-    let pause = || now.set(now.get() + 50_000);
+    let pause = |_, wake| now.set(wake);
 
     let window = || now.get() + WINDOW;
     let fresh = released_then(release, window, read, &mut clock, pause);
@@ -5332,18 +5400,23 @@ fn the_node_wait_behind_a_release_starts_at_the_release_s_return() {
     let armed = now.get() + WINDOW;
     let spent = released_then(release, || armed, read, &mut clock, pause);
     let late = "the volume's block node did not return inside the limit";
-    assert_eq!(spent, Err(late.to_owned()));
+    assert_eq!(
+        spent.map_err(super::measure::ReleaseReadError::reason),
+        Err(late.to_owned())
+    );
     assert_eq!(now.get(), WINDOW);
 
     let refused = released_then(
         || Err::<u8, _>("release: the owner lock: WouldBlock".to_owned()),
         || panic!("a deadline was armed behind a refused release"),
-        |_| -> Option<String> { panic!("a node was read behind a refused release") },
+        |_| -> Result<Option<String>, String> {
+            panic!("a node was read behind a refused release")
+        },
         &mut clock,
-        || {},
+        |_, _| {},
     );
     assert_eq!(
-        refused,
+        refused.map_err(super::measure::ReleaseReadError::reason),
         Err("release: the owner lock: WouldBlock".to_owned())
     );
 }
@@ -5458,7 +5531,7 @@ fn the_ebs_binder_binds_through_the_binder_and_admits_through_the_device_file() 
     let forwards = [
         "->Result<Option<Recorded>,Unbound>{Binder::bind(self,serial,manifest,allow_no_iommu)}",
         "->Result<(OwnerLock,Environment),Untenured>{bound(state,binding,boot,cpus)}",
-        "->Result<Recorded,String>{Binder::release(self,serial,whole)}",
+        "->Result<Recorded,String>{Binder::release(self,serial,whole,left)}",
         "->Result<(),String>{binding::attached(kind)}",
     ];
     for forward in forwards {
@@ -5544,7 +5617,7 @@ fn the_probe_and_the_settle_step_read_through_the_kind_they_are_given() {
     let _quiet = super::binding::spawn_quiet();
     let scratch = Scratch::new();
     let state = scratch.path().join("state");
-    std::fs::create_dir(&state).unwrap();
+    super::owner_tests::private(&state);
     let inputs = inputs(&state);
     let mappings = Record::sample();
     let (recorded, _) = mappings.standing(Check::Boot).unwrap();
@@ -5638,6 +5711,107 @@ fn a_misbound_hand_back_is_keyed_by_the_written_record_s_serial_and_any_other_by
     let commands = squashed(include_str!("commands.rs"));
     let start = "handed(handed_serial(&device.serial,made),whole);held_or_kept(made.or(wrote.as_ref()),hand)";
     assert_eq!(commands.matches(start).count(), 1);
+}
+
+#[test]
+fn the_measure_command_s_admission_holds_the_lifecycle_lock_or_refuses_ahead_of_the_owner_lock() {
+    use super::commands::{BUSY, LIFECYCLE, lifecycle};
+    use super::measure::admitted_alone;
+    let _quiet = super::binding::spawn_quiet();
+    let scratch = super::device_tests::BuildScratch::new();
+    let state = scratch.path().join("cells/state");
+    let inputs = inputs(&state);
+    let user = owner(scratch.path());
+    let listing = || {
+        let names = std::fs::read_dir(&state).unwrap();
+        let mut names: Vec<_> = names.map(|entry| entry.unwrap().file_name()).collect();
+        names.sort();
+        names
+    };
+    let held = || lifecycle(&state).map(drop).map_err(|error| error.kind());
+    let busy = Err(io::ErrorKind::WouldBlock);
+    let alone = |probe: &dyn Fn(&OwnerLock) -> Result<Device, String>| {
+        admitted_alone(&inputs.base(), user, probe).map(|(cycle, admitted)| {
+            drop(admitted);
+            cycle
+        })
+    };
+    assert_eq!(settled(&state, user), Ok(()));
+    let mode = |mode| std::fs::set_permissions(&state, PermissionsExt::from_mode(mode)).unwrap();
+    mode(0o750);
+    let rule = "KESTRIKE_CELL_STATE: a directory of mode 0700 that the command's user owns";
+    assert_eq!(alone(&unprobed).map(drop), Err(rule.to_owned()));
+    assert_eq!(listing().len(), 0, "a refused directory takes no lock file");
+    mode(0o700);
+
+    let other = lifecycle(&state).unwrap();
+    let refused = alone(&unprobed).map(drop);
+    assert_eq!(refused, Err(format!("KESTRIKE_CELL_STATE: {BUSY}")));
+    assert_eq!(listing(), [LIFECYCLE], "no owner lock beside a held lock");
+    drop(other);
+
+    std::fs::remove_file(state.join(LIFECYCLE)).unwrap();
+    std::fs::create_dir(state.join(LIFECYCLE)).unwrap();
+    let unlocked = alone(&unprobed).map(drop).unwrap_err();
+    let named = format!("KESTRIKE_CELL_STATE: {LIFECYCLE}: ");
+    assert!(unlocked.starts_with(&named), "{unlocked}");
+    assert_eq!(
+        listing(),
+        [LIFECYCLE],
+        "no owner lock beside an unusable lock"
+    );
+    std::fs::remove_dir(state.join(LIFECYCLE)).unwrap();
+
+    symlink(scratch.path(), state.join("bind.lock")).unwrap();
+    let unlocked = alone(&unprobed).map(drop).unwrap_err();
+    assert!(
+        unlocked.starts_with("KESTRIKE_CELL_STATE: the owner lock: "),
+        "{unlocked}"
+    );
+    assert_eq!(
+        held(),
+        Ok(()),
+        "a refused admission frees the lifecycle lock"
+    );
+    std::fs::remove_file(state.join("bind.lock")).unwrap();
+    assert_eq!(listing(), [LIFECYCLE]);
+
+    let unread = |_: &OwnerLock| Err("the serial is unreadable".to_owned());
+    let refused = freed(|| alone(&unread).map(drop));
+    let named = "KESTRIKE_CELL_DEVICE: the serial is unreadable".to_owned();
+    assert_eq!(refused, Err(named));
+    assert_eq!(listing(), ["bind.lock", LIFECYCLE]);
+    assert_eq!(held(), Ok(()), "a refused device frees the lifecycle lock");
+
+    let bindable = |_: &OwnerLock| Ok(device(&inputs, Binding::Bind));
+    let cycle = freed(|| alone(&bindable)).unwrap();
+    assert_eq!(held(), busy, "the admission's lifecycle lock");
+    let second = alone(&unprobed).map(drop);
+    assert_eq!(second, Err(format!("KESTRIKE_CELL_STATE: {BUSY}")));
+    drop(cycle);
+    assert_eq!(held(), Ok(()), "the lock ends with the returned file");
+
+    let source = include_str!("measure.rs");
+    let command = &source[source.find("\nfn measured(").unwrap()..];
+    let command = &command[..command.find("\n}\n").unwrap()];
+    let order = [
+        "if let Err(reason) = settled(&inputs.state, 0) {",
+        "match admitted_alone(&inputs.base(), 0, |lock| {",
+        "    let mut cycle = Some(cycle);\n",
+        "let binding = bind(&device, manifest, &*binder, lock, clock, &inputs.base())?;",
+        "let tape = taped(",
+        "let run = |bench: &mut Bound<'_, '_>| {\n                    drop(cycle.take());\n",
+        "tenures(&of, &mut provenance.io, &mut custody, run, last)",
+        "release(&device.serial, Some(&binding), &*binder, || limit_us)",
+        "Err((why, standing)) => unbound(why, standing),\n    };\n    drop(cycle);\n",
+    ];
+    let mut rest = command;
+    for step in order {
+        let at = rest.find(step).unwrap_or_else(|| panic!("{step}"));
+        rest = &rest[at + step.len()..];
+    }
+    assert_eq!(command.matches("drop(cycle").count(), 2, "{command}");
+    assert_eq!(command.matches("admit(").count(), 0, "{command}");
 }
 
 #[test]

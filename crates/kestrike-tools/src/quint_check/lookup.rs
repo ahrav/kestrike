@@ -1,7 +1,7 @@
 //! Lookup cases take their witnesses from the model's text, check `RECIPES[0]` to `RECIPES[2]` as
 //! directed runs and add the listed mutants.
 
-use super::dispatch::Module;
+use super::dispatch::{Module, WitnessModel};
 use super::{Case, Family, Refusal, Traces, forms};
 use crate::fixtures::case::grouped;
 use crate::tools::lookup_fixtures::RECIPES;
@@ -79,7 +79,10 @@ fn cases(model: Option<&str>) -> Result<Vec<Case>, Refusal> {
 pub(super) const FAMILY: Family = Family {
     constants: &[("BOUND", BOUND)],
     module: &Module {
-        witness_model: Some("lookup.qnt"),
+        witness_model: Some(WitnessModel {
+            file: "lookup.qnt",
+            bare_names: false,
+        }),
         cases,
     },
     inputs: |case, source| forms::instance(case, source, FAMILY_NAME, BOUND, grouped),

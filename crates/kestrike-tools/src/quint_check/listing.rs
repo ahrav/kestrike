@@ -12,7 +12,8 @@ use std::io;
 use std::os::fd::AsFd;
 use std::path::Path;
 
-use super::command::{named, unknown};
+use super::command::unknown;
+use super::dispatch::named;
 use super::{Case, Command, DISPATCH, Expected, InputTexts, RUN_TABLE};
 use crate::json::{self, Integer, Object, Text, Value};
 use crate::python;

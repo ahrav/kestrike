@@ -5,9 +5,7 @@ use std::io::{self, PipeReader, PipeWriter, Read, Write};
 use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
 use std::os::unix::fs::{FileExt, FileTypeExt, MetadataExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::mpsc::{self, RecvTimeoutError};
+use std::sync::{Arc, mpsc};
 use std::time::Duration;
 
 use super::super::AbortOnUnwind;
@@ -35,10 +33,11 @@ use crate::storage::owner_fixture::TestPlatform;
 use crate::storage::warm_cycle;
 
 const BLOCK: usize = 4096;
-pub(crate) const NODE_POLL: Duration = Duration::from_millis(50);
+const NODE_POLL_US: u64 = 50_000;
+pub(crate) const NODE_POLL: Duration = Duration::from_micros(NODE_POLL_US);
 const FILE_BYTES: u64 = 1 << 20;
 const ATTRIBUTE_BYTES: usize = 4096;
-const UNSTOPPED: &str = "cell-unstopped";
+pub(crate) const UNSTOPPED: &str = "cell-unstopped";
 const BOOT_BYTES: usize = 256;
 const LOAD_BYTES: usize = 256;
 pub(crate) const SHIPPED_INSTALL_RUN: usize = 1 << 20;
@@ -129,11 +128,15 @@ fn shown(root: &Path, own: libc::c_long, path: &Path, limit: usize) -> Option<Ve
 }
 
 pub(crate) fn shown_directory(sys: &Path, dir: &Path) -> io::Result<()> {
+    sys_directory(sys, dir).map(drop)
+}
+
+fn sys_directory(sys: &Path, dir: &Path) -> io::Result<File> {
     let flags = libc::O_DIRECTORY | libc::O_NOFOLLOW;
     let opened = (OpenOptions::new().read(true).custom_flags(flags)).open(dir)?;
     let found = base(sys, libc::SYSFS_MAGIC).zip(mount(&opened));
     match found.is_some_and(|(base, (id, _))| base == id) {
-        true => Ok(()),
+        true => Ok(opened),
         false => Err(io::Error::other("the directory is on another mount")),
     }
 }
@@ -142,6 +145,16 @@ pub(crate) fn shown_directory(sys: &Path, dir: &Path) -> io::Result<()> {
 pub(crate) fn shown_attribute(sys: &Path, path: &Path) -> Option<String> {
     let bytes = shown(sys, libc::SYSFS_MAGIC, path, ATTRIBUTE_BYTES)?;
     Some(String::from_utf8(bytes).ok()?.trim().to_owned())
+}
+
+pub(crate) fn shown_identity(sys: &Path, path: &Path) -> Option<String> {
+    let bytes = shown(sys, libc::SYSFS_MAGIC, path, ATTRIBUTE_BYTES)?;
+    let mut field = String::from_utf8(bytes).ok()?;
+    if field.ends_with('\n') {
+        field.pop();
+    }
+    field.truncate(field.trim_end_matches(' ').len());
+    Some(field)
 }
 
 pub(crate) fn load_of(proc: &Path, source: &Path) -> Option<String> {
@@ -288,6 +301,249 @@ pub(crate) trait Reads {
     ) -> Result<Option<(Recorded, bool)>, String>;
 
     fn resolved(&self, serial: &str) -> Result<Resolved, String>;
+
+    fn located(&self, serial: &str) -> Result<Resolved, Unlocated> {
+        self.resolved(serial).map_err(Unlocated::told)
+    }
+}
+
+/// `Unlocated` carries the resolver's failure text and the fields [`located_by`] uses to classify the failure.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Unlocated {
+    pub(crate) answer: String,
+    /// `NotFound` and `Namespaces(0)` set `absent`: either answer can occur while the kernel driver lists a controller.
+    pub(crate) absent: bool,
+    pub(crate) unread: Option<String>,
+}
+
+impl Unlocated {
+    pub(crate) fn told(answer: String) -> Self {
+        let absent = matches!(answer.as_str(), "NotFound" | "Namespaces(0)");
+        let named = answer.strip_prefix("Attribute(\"");
+        let unread = named.and_then(|name| name.strip_suffix("\")"));
+        let unread = unread.map(str::to_owned);
+        Self {
+            answer,
+            absent,
+            unread,
+        }
+    }
+}
+
+/// `Unlocated::unread` holds `MODEL` when the resolver could not read a controller's model.
+pub(crate) const MODEL: &str = "model";
+pub(crate) const PAIR: &str = "vendor and device";
+pub(crate) const MODEL_OR_PAIR: &str = "model or PCI pair";
+pub(crate) const CONTROLLERS: &str = "controllers";
+
+struct Listing<'a> {
+    sys: PathBuf,
+    ahead: Ahead<'a>,
+}
+
+impl Listing<'_> {
+    fn directory(&self, entry: &Path) -> io::Result<File> {
+        if !(self.ahead)() {
+            return Err(io::ErrorKind::TimedOut.into());
+        }
+        let dir = fs::canonicalize(entry)?;
+        if !dir.starts_with(&self.sys) {
+            return Err(io::ErrorKind::InvalidData.into());
+        }
+        let opened = sys_directory(&self.sys, &dir)?;
+        let held = fs::read_link(Self::anchored(&opened))?;
+        if !held.starts_with(&self.sys) {
+            return Err(io::ErrorKind::InvalidData.into());
+        }
+        Ok(opened)
+    }
+
+    fn anchored(dir: &File) -> PathBuf {
+        PathBuf::from(format!("/proc/thread-self/fd/{}", dir.as_raw_fd()))
+    }
+
+    fn entries(&self, dir: &File, mut read: impl FnMut(&Path) -> Option<bool>) -> Option<bool> {
+        if !(self.ahead)() {
+            return None;
+        }
+        fs::read_dir(Self::anchored(dir))
+            .ok()?
+            .try_fold(false, |any, entry| {
+                if !(self.ahead)() {
+                    return None;
+                }
+                let found = read(&entry.ok()?.path())?;
+                Some(any || found)
+            })
+    }
+
+    fn without(&self, dir: &File, name: &str) -> Option<bool> {
+        if !(self.ahead)() {
+            return None;
+        }
+        let path = Self::anchored(dir);
+        let parent = name
+            .split_once('/')
+            .map(|(part, name)| (path.join(part), name));
+        let (dir, name) = if let Some((parent, name)) = parent {
+            let flags = libc::O_DIRECTORY | libc::O_NOFOLLOW;
+            match OpenOptions::new()
+                .read(true)
+                .custom_flags(flags)
+                .open(parent)
+            {
+                Ok(queue) if mount(&queue)?.0 == mount(dir)?.0 => (Some(queue), name),
+                Err(error) if error.kind() == io::ErrorKind::NotFound => return Some(true),
+                _ => return None,
+            }
+        } else {
+            (None, name)
+        };
+        if !(self.ahead)() {
+            return None;
+        }
+        let at = dir.as_ref().map_or(path, Self::anchored);
+        match fs::symlink_metadata(at.join(name)) {
+            Ok(_) => Some(false),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => Some(true),
+            Err(_) => None,
+        }
+    }
+
+    fn missing(&self, host: &Host, name: &str, bdf: &str) -> Option<bool> {
+        let class = self.directory(&self.sys.join("class/nvme")).ok()?;
+        let pair = || {
+            let function = self
+                .directory(&self.sys.join("bus/pci/devices").join(bdf))
+                .ok()?;
+            Some(self.without(&function, "vendor")? | self.without(&function, "device")?)
+        };
+        let model = |entry: &File| self.without(entry, MODEL);
+        let by_controller = |probe: &dyn Fn(&File, &Path) -> Option<bool>| {
+            self.entries(&class, |entry| {
+                let dir = self.directory(entry).ok()?;
+                let function = self.directory(&Self::anchored(&dir).join("device")).ok()?;
+                let path = fs::read_link(Self::anchored(&function)).ok()?;
+                if path.file_name() != Some(bdf.as_ref()) {
+                    return Some(false);
+                }
+                probe(&dir, entry)
+            })
+        };
+        match name {
+            CONTROLLERS | "serial" => {
+                let missing = self.entries(&class, |entry| {
+                    let dir = self.directory(entry).ok()?;
+                    let absent = self.without(&dir, "serial")?;
+                    if !absent
+                        && (!(self.ahead)()
+                            || shown_identity(&self.sys, &Self::anchored(&dir).join("serial"))
+                                .is_none())
+                    {
+                        return None;
+                    }
+                    Some(absent)
+                })?;
+                Some(if name == CONTROLLERS {
+                    !missing
+                } else {
+                    missing
+                })
+            }
+            MODEL => by_controller(&|dir, _| model(dir)),
+            MODEL_OR_PAIR => {
+                let (want_model, (vendor, device)) = host.untyped_identity()?;
+                by_controller(&|dir, _| {
+                    let model_missing = model(dir)?;
+                    if !model_missing
+                        && (!(self.ahead)()
+                            || shown_identity(&self.sys, &Self::anchored(dir).join(MODEL))
+                                .as_deref()
+                                != Some(want_model))
+                    {
+                        return Some(false);
+                    }
+                    let function = self
+                        .directory(&self.sys.join("bus/pci/devices").join(bdf))
+                        .ok()?;
+                    let pci = Self::anchored(&function);
+                    let absent_or_expected = |name, expected| {
+                        let missing = self.without(&function, name)?;
+                        let matches = missing
+                            || ((self.ahead)()
+                                && shown_attribute(&self.sys, &pci.join(name)).and_then(|read| {
+                                    read.strip_prefix("0x")
+                                        .and_then(|value| u16::from_str_radix(value, 16).ok())
+                                }) == Some(expected));
+                        Some((missing, matches))
+                    };
+                    let (vendor_missing, vendor_ok) = absent_or_expected("vendor", vendor)?;
+                    let (device_missing, device_ok) = absent_or_expected("device", device)?;
+                    Some(
+                        vendor_ok
+                            && device_ok
+                            && (model_missing || vendor_missing || device_missing),
+                    )
+                })
+            }
+            "nsid" | "size" | "queue/logical_block_size" => by_controller(&|dir, entry| {
+                let prefix = format!("{}n", entry.file_name()?.to_str()?);
+                self.entries(dir, |entry| {
+                    let is_namespace = entry
+                        .file_name()?
+                        .to_str()?
+                        .strip_prefix(&prefix)
+                        .is_some_and(|id| !id.is_empty() && id.bytes().all(|b| b.is_ascii_digit()));
+                    if is_namespace {
+                        self.without(&self.directory(entry).ok()?, name)
+                    } else {
+                        Some(false)
+                    }
+                })
+            }),
+            PAIR => pair(),
+            _ => Some(false),
+        }
+    }
+}
+
+pub(crate) fn unlisted(host: &Host, name: &str, bdf: &str, ahead: Ahead<'_>) -> bool {
+    if !ahead() {
+        return false;
+    }
+    fs::canonicalize(host.sys())
+        .ok()
+        .is_some_and(|sys| Listing { sys, ahead }.missing(host, name, bdf) == Some(true))
+}
+
+pub(crate) fn located_by(
+    located: impl Fn() -> Result<Resolved, Unlocated>,
+    unlisted: impl Fn(&str) -> bool,
+    ahead: Ahead<'_>,
+) -> Result<Resolved, (String, bool)> {
+    let classify = |error: Unlocated| match (error.absent, error.unread.as_deref()) {
+        (true, _) => (error.answer, true),
+        (false, Some(_)) if !ahead() => (
+            format!(
+                "the read's window ended before checking the listing: {}",
+                error.answer
+            ),
+            true,
+        ),
+        (false, Some(name)) => (error.answer, unlisted(name)),
+        (false, None) => (error.answer, false),
+    };
+    match located() {
+        Err(first) if !first.absent && first.unread.is_some() => {
+            let (answer, listing) = classify(first);
+            if listing || !ahead() {
+                Err((answer, listing))
+            } else {
+                located().map_err(classify)
+            }
+        }
+        read => read.map_err(classify),
+    }
 }
 
 pub(crate) trait Steps: Reads {
@@ -320,7 +576,31 @@ pub(crate) trait Steps: Reads {
 }
 
 /// The time a release's caller has left for the release's wait behind its own kernel-driver bind. The release reads it when that wait opens, and a kind whose release reads no identity behind its own bind never calls it.
-pub(crate) type Left<'l> = &'l dyn Fn() -> Duration;
+pub(crate) type Left<'l> = &'l dyn ReleaseBudget;
+
+pub(crate) trait ReleaseBudget {
+    fn remaining(&self) -> Duration;
+
+    fn absolute(&self) -> Option<ReadDeadline<'_>> {
+        None
+    }
+}
+
+impl<F: Fn() -> Duration> ReleaseBudget for F {
+    fn remaining(&self) -> Duration {
+        self()
+    }
+}
+
+impl ReleaseBudget for ReadDeadline<'_> {
+    fn remaining(&self) -> Duration {
+        left_of((self.clock)(), self.end)
+    }
+
+    fn absolute(&self) -> Option<ReadDeadline<'_>> {
+        Some(*self)
+    }
+}
 
 /// `Ahead` returns true while the caller's clock is before its deadline. A release checks `Ahead` before its first driver control write and again before restoring the saved override after binding.
 pub(crate) type Ahead<'a> = &'a dyn Fn() -> bool;
@@ -329,7 +609,8 @@ pub(crate) type Ahead<'a> = &'a dyn Fn() -> bool;
 pub(crate) const NO_END: Ahead<'static> = &|| true;
 
 /// The time ahead of `limit_us` that a release leaves for the read of the block node behind it: two polls of that read.
-const NODE_RESERVE: Duration = Duration::from_millis(100);
+const NODE_RESERVE_US: u64 = 100_000;
+const NODE_RESERVE: Duration = Duration::from_micros(NODE_RESERVE_US);
 
 /// `left_of` is what `reading` leaves of `limit_us`, less `NODE_RESERVE`. An unread clock leaves no time.
 pub(crate) fn left_of(reading: Option<u64>, limit_us: u64) -> Duration {
@@ -358,6 +639,10 @@ impl Reads for Host {
     fn resolved(&self, serial: &str) -> Result<Resolved, String> {
         Host::resolved(self, serial)
     }
+
+    fn located(&self, serial: &str) -> Result<Resolved, Unlocated> {
+        Host::located(self, serial)
+    }
 }
 
 impl Reads for Binder {
@@ -375,6 +660,10 @@ impl Reads for Binder {
 
     fn resolved(&self, serial: &str) -> Result<Resolved, String> {
         Binder::host(self).resolved(serial)
+    }
+
+    fn located(&self, serial: &str) -> Result<Resolved, Unlocated> {
+        Binder::host(self).located(serial)
     }
 }
 
@@ -410,9 +699,9 @@ impl Steps for Binder {
         &self,
         serial: &str,
         whole: Option<&Recorded>,
-        _: Left<'_>,
+        left: Left<'_>,
     ) -> Result<Recorded, String> {
-        Binder::release(self, serial, whole)
+        Binder::release(self, serial, whole, left)
     }
 }
 
@@ -771,6 +1060,29 @@ pub(crate) fn admit(
     probe: impl FnOnce(&OwnerLock) -> Result<Device, String>,
 ) -> Result<Admitted, String> {
     admit_by(inputs, owner, probe, claimed)
+}
+
+/// `admitted_alone` returns the state directory's lifecycle lock with the admission that [`admit`] made under it.
+///
+/// # Errors
+///
+/// If another holder has the lifecycle lock, `admitted_alone` returns an error with `KESTRIKE_CELL_STATE: `
+/// followed by [`BUSY`](super::commands::BUSY).
+pub(crate) fn admitted_alone(
+    inputs: &Base,
+    owner: u32,
+    probe: impl FnOnce(&OwnerLock) -> Result<Device, String>,
+) -> Result<(File, Admitted), String> {
+    use super::commands::{BUSY, LIFECYCLE, lifecycle, pinned, state_opened, within};
+    let stated = |why: String| format!("KESTRIKE_CELL_STATE: {why}");
+    let held = state_opened(&inputs.state, owner)?;
+    let cycle = lifecycle(&within(&held)).map_err(|error| match error.kind() {
+        io::ErrorKind::WouldBlock => stated(BUSY.to_owned()),
+        kind => stated(format!("{LIFECYCLE}: {kind:?}")),
+    })?;
+    let admitted = admit(inputs, owner, probe)?;
+    binding::state_held(Some(&admitted.lock), &pinned(&held)).map_err(stated)?;
+    Ok((cycle, admitted))
 }
 
 pub(crate) fn admit_by(
@@ -1372,7 +1684,7 @@ pub(crate) fn awaited<T>(
     mut probe: impl FnMut() -> Option<T>,
     clock: &mut dyn FnMut() -> Option<u64>,
     limit_us: u64,
-    pause: impl Fn(),
+    pause: impl Fn(Duration, u64),
 ) -> Option<T> {
     loop {
         if !inside(clock(), limit_us) {
@@ -1381,7 +1693,8 @@ pub(crate) fn awaited<T>(
         if let Some(found) = probe() {
             return Some(found);
         }
-        pause();
+        let (delay, wake) = poll_slice(clock()?, limit_us)?;
+        pause(delay, wake);
     }
 }
 
@@ -1409,12 +1722,28 @@ pub(crate) fn read_label(read: io::Result<usize>) -> String {
 }
 
 pub(crate) fn same_node(sys: &Path, rdev: u64, serial: &str, expected: &Recorded) -> bool {
+    same_node_within(sys, rdev, serial, expected, NO_END)
+}
+
+fn same_node_within(
+    sys: &Path,
+    rdev: u64,
+    serial: &str,
+    expected: &Recorded,
+    ahead: Ahead<'_>,
+) -> bool {
     let entry = node_entry(sys, rdev);
-    let read = |name: &str| shown_attribute(sys, &entry.join(name));
+    let read = |name: &str| {
+        ahead()
+            .then(|| shown_attribute(sys, &entry.join(name)))
+            .flatten()
+    };
     let sectors = read("size").and_then(|sectors| sectors.parse::<u64>().ok());
-    shown_attribute(sys, &node_serial(sys, rdev)).as_deref() == Some(serial)
+    ahead()
+        && shown_identity(sys, &node_serial(sys, rdev)).as_deref() == Some(serial)
         && read("nsid") == Some(expected.nsid().to_string())
         && sectors.and_then(|sectors| sectors.checked_mul(512)) == Some(expected.capacity())
+        && ahead()
         && node_function(sys, rdev).as_deref() == Some(expected.bdf())
 }
 
@@ -1427,20 +1756,42 @@ pub(crate) fn node_function(sys: &Path, rdev: u64) -> Option<String> {
     stated.next().is_none().then(|| function.to_owned())
 }
 
-pub(crate) fn returned(host: &dyn Reads, serial: &str, whole: &Recorded) -> Option<Resolved> {
-    if serial != whole.serial() {
-        return None;
+pub(crate) fn returned(
+    host: &dyn Reads,
+    serial: &str,
+    whole: &Recorded,
+    ahead: Ahead<'_>,
+) -> Result<Option<Resolved>, String> {
+    if serial != whole.serial() || !ahead() {
+        return Ok(None);
     }
-    let controller = host.resolved(serial).ok()?;
-    controller.sits_at(whole).then_some(controller)
+    let missing = |name: &str| unlisted(host.host(), name, whole.bdf(), ahead);
+    match located_by(|| host.located(serial), missing, ahead) {
+        Ok(controller) if controller.bdf() != whole.bdf() => Err(format!(
+            "the serial resolved at {} instead of {}",
+            controller.bdf(),
+            whole.bdf()
+        )),
+        Ok(controller) => Ok(controller.sits_at(whole).then_some(controller)),
+        Err((_, true)) => Ok(None),
+        Err((answer, false)) => Err(format!("the serial's resolution answered {answer}")),
+    }
 }
 
 /// The read of one block node that `kernel_node` resolved: `None` where no node opens or the opened node is another than the resolved one, else the label of the read. It owns the host's roots, the serial and the record it reads by, so its caller can run it on a thread of its own while the open or the read waits on the device.
-pub(crate) type NodeRead = Box<dyn FnOnce() -> Option<String> + Send>;
+pub(crate) type NodeRead = Box<dyn FnOnce(Ahead<'_>) -> Option<String> + Send>;
+
+/// A verified resolution supplies a deferred `NodeRead`. `Ok(None)` allows another poll, and `Err` carries a terminal resolution refusal.
+pub(crate) type NodeResolved = Result<Option<NodeRead>, String>;
 
 /// `kernel_node` resolves `serial` on the caller's thread and returns the read of the resolved controller's block node. That read opens the node with [`node_opened`] and reads only after verifying that the opened block node matches `whole`.
-pub(crate) fn kernel_node(host: &dyn Reads, serial: &str, whole: &Recorded) -> Option<NodeRead> {
-    kernel_node_by(host, serial, whole, Box::new(node_opened))
+pub(crate) fn kernel_node(
+    host: &dyn Reads,
+    serial: &str,
+    whole: &Recorded,
+    ahead: Ahead<'_>,
+) -> NodeResolved {
+    kernel_node_by(host, serial, whole, Box::new(node_opened), ahead)
 }
 
 /// `kernel_node_by` resolves `serial` on the caller's thread. The returned [`NodeRead`] invokes `open` on the thread that runs the read.
@@ -1449,76 +1800,227 @@ pub(crate) fn kernel_node_by(
     serial: &str,
     whole: &Recorded,
     open: Opener,
-) -> Option<NodeRead> {
-    let controller = returned(host, serial, whole)?;
+    ahead: Ahead<'_>,
+) -> NodeResolved {
+    let Some(controller) = returned(host, serial, whole, ahead)? else {
+        return Ok(None);
+    };
     let (host, namespace) = (host.host().clone(), controller.namespace().to_owned());
     let (serial, whole) = (serial.to_owned(), whole.clone());
-    Some(Box::new(move || {
-        node_read(&host, &namespace, open, |rdev| {
-            same_node(host.sys(), rdev, &serial, &whole)
-        })
-    }))
+    Ok(Some(Box::new(move |ahead| {
+        node_read(
+            &host,
+            &namespace,
+            open,
+            |rdev| same_node_within(host.sys(), rdev, &serial, &whole, ahead),
+            ahead,
+        )
+    })))
 }
 
-/// `kernel_read` runs the read of `kernel_node` on the caller's thread.
-pub(crate) fn kernel_read(host: &dyn Reads, serial: &str, whole: &Recorded) -> Option<String> {
-    kernel_node(host, serial, whole)?()
+/// A pending listing or an unavailable node yields `Ok(None)` so the caller can poll again. A terminal resolution failure returns its reason in `Err`.
+pub(crate) fn kernel_read(
+    host: &dyn Reads,
+    serial: &str,
+    whole: &Recorded,
+    ahead: Ahead<'_>,
+) -> Result<Option<String>, String> {
+    Ok(kernel_node(host, serial, whole, ahead)?.and_then(|read| read(ahead)))
 }
 
-/// `read_within` runs `read` on a thread of its own and waits for its answer what `left` gives, so that a read the device holds leaves the caller's thread free when that time has passed. It asks `left` twice: ahead of the thread's start, where no time left starts no read, and behind it, for the wait itself, so the start is counted against the caller's time.
-///
-/// # Errors
-///
-/// The words name each of four ends: no time left ahead of the start, with no thread started; a thread that did not start; a read that ended with no answer; and a read with no answer when the wait ended, with the time `left` gave ahead of the start. That last read stays on its thread, which nothing joins, until the kernel returns it; a thread that first runs behind the wait's end starts no read. A read that ran and found no node is no error: it answers `Ok(None)`.
+/// `end` gives the owner's absolute deadline in microseconds on the monotonic clock shared by the worker and timer.
+#[derive(Clone, Copy)]
+pub(crate) struct ReadDeadline<'a> {
+    pub(crate) end: u64,
+    pub(crate) clock: &'a dyn Fn() -> Option<u64>,
+}
+
+const READ_CLOCK: &str = "the clock is unread during the block node's wait";
+
+impl ReadDeadline<'_> {
+    pub(crate) fn reserved_end(self) -> u64 {
+        self.end.saturating_sub(NODE_RESERVE_US)
+    }
+
+    pub(crate) fn remaining(self) -> Result<Duration, String> {
+        let now = (self.clock)().ok_or_else(|| READ_CLOCK.to_owned())?;
+        Ok(Duration::from_micros(self.end.saturating_sub(now)))
+    }
+
+    pub(crate) fn poll(self) -> Result<Option<(Duration, u64)>, String> {
+        let now = (self.clock)().ok_or_else(|| READ_CLOCK.to_owned())?;
+        Ok(poll_slice(now, self.end))
+    }
+}
+
+/// The caller waits on its absolute deadline while an admitted read runs on a detached thread.
 pub(crate) fn read_within(
     read: NodeRead,
-    left: &dyn Fn() -> Duration,
+    deadline: ReadDeadline<'_>,
 ) -> Result<Option<String>, String> {
-    read_started(read, left, threaded)
+    read_started(read, deadline, threaded, clock_us, pipe_ready)
 }
 
-/// `read_started` is `read_within` over the start of its thread: `threaded` there.
+#[cfg(test)]
+pub(crate) fn read_inline(
+    read: NodeRead,
+    deadline: ReadDeadline<'_>,
+) -> Result<Option<String>, String> {
+    Ok(read(&|| inside((deadline.clock)(), deadline.end)))
+}
+
 pub(crate) fn read_started(
     read: NodeRead,
-    left: &dyn Fn() -> Duration,
+    deadline: ReadDeadline<'_>,
     start: impl FnOnce(Reading) -> io::Result<()>,
+    clock: impl Fn() -> Option<u64> + Send + 'static,
+    ready: impl FnOnce(&PipeReader, u64) -> io::Result<bool>,
 ) -> Result<Option<String>, String> {
-    let offered = left();
+    let offered = deadline.remaining()?;
     if offered.is_zero() {
         return Err("the block node's read has no time left and is not started".to_owned());
     }
+    let wait_error = |error: io::Error| format!("the block node's wait: {:?}", error.kind());
+    let (notification, signal) = io::pipe().map_err(wait_error)?;
     let (answers, answer) = mpsc::sync_channel(1);
-    let over = Arc::new(AtomicBool::new(false));
-    let passed = over.clone();
+    let waiting = Arc::new(());
+    let caller = Arc::downgrade(&waiting);
+    let end = deadline.end;
     let reading = move || {
-        if !passed.load(Ordering::Acquire) {
-            drop(answers.send(read()));
-        }
+        let unread = std::cell::Cell::new(false);
+        let ahead = || match clock() {
+            Some(now) => caller.strong_count() != 0 && !unread.get() && now < end,
+            None => {
+                unread.set(true);
+                false
+            }
+        };
+        let read = if ahead() { read(&ahead) } else { None };
+        let result = if unread.get() {
+            Err(READ_CLOCK.to_owned())
+        } else {
+            Ok(read)
+        };
+        drop(answers.send(result));
+        drop(signal);
     };
     start(Box::new(reading))
         .map_err(|error| format!("the block node's read: its thread: {:?}", error.kind()))?;
-    let answered = answer.recv_timeout(left());
-    over.store(true, Ordering::Release);
-    match answered {
-        Ok(read) => Ok(read),
-        Err(RecvTimeoutError::Timeout) => Err(format!(
+    let timed_out = || {
+        format!(
             "the block node's read gave no answer inside the {} ms its caller had left",
             offered.as_millis()
-        )),
-        Err(RecvTimeoutError::Disconnected) => {
-            Err("the block node's read ended with no answer".to_owned())
+        )
+    };
+    if deadline.remaining()?.is_zero() || !ready(&notification, end).map_err(wait_error)? {
+        return Err(timed_out());
+    }
+    if deadline.remaining()?.is_zero() {
+        return Err(timed_out());
+    }
+    answer
+        .try_recv()
+        .map_err(|_| "the block node's read ended with no answer".to_owned())?
+}
+
+pub(crate) fn poll_slice(now: u64, end: u64) -> Option<(Duration, u64)> {
+    (now < end).then(|| {
+        let wake = now.saturating_add(NODE_POLL_US).min(end);
+        (Duration::from_micros(wake.saturating_sub(now)), wake)
+    })
+}
+
+fn monotonic_at(end: u64) -> io::Result<libc::timespec> {
+    const US_PER_SECOND: u64 = 1_000_000;
+    let seconds = libc::time_t::try_from(end / US_PER_SECOND).map_err(io::Error::other)?;
+    let nanos = libc::c_long::try_from(end % US_PER_SECOND * 1_000).map_err(io::Error::other)?;
+    Ok(libc::timespec {
+        tv_sec: seconds,
+        tv_nsec: nanos,
+    })
+}
+
+pub(crate) fn pause_node(_: Duration, wake: u64) {
+    let Ok(at) = monotonic_at(wake) else {
+        return;
+    };
+    loop {
+        // SAFETY: `&at` points to an initialized monotonic timestamp. With `TIMER_ABSTIME`, `clock_nanosleep` ignores the remainder pointer.
+        let result = unsafe {
+            libc::clock_nanosleep(
+                libc::CLOCK_MONOTONIC,
+                libc::TIMER_ABSTIME,
+                &at,
+                std::ptr::null_mut(),
+            )
+        };
+        if result != libc::EINTR {
+            break;
+        }
+    }
+}
+
+fn pipe_ready(pipe: &PipeReader, end: u64) -> io::Result<bool> {
+    let setting = libc::itimerspec {
+        it_interval: libc::timespec {
+            tv_sec: 0,
+            tv_nsec: 0,
+        },
+        it_value: monotonic_at(end)?,
+    };
+    // SAFETY: The arguments select the monotonic clock and an owned close-on-exec descriptor.
+    let timer = unsafe { libc::timerfd_create(libc::CLOCK_MONOTONIC, libc::TFD_CLOEXEC) };
+    if timer < 0 {
+        return Err(io::Error::last_os_error());
+    }
+    // SAFETY: `timer` is a new descriptor owned by this call.
+    let timer = unsafe { OwnedFd::from_raw_fd(timer) };
+    // SAFETY: `setting` is initialized and the old timer value is discarded.
+    if unsafe {
+        libc::timerfd_settime(
+            timer.as_raw_fd(),
+            libc::TFD_TIMER_ABSTIME,
+            &setting,
+            std::ptr::null_mut(),
+        )
+    } != 0
+    {
+        return Err(io::Error::last_os_error());
+    }
+    let mut watched = [pipe.as_raw_fd(), timer.as_raw_fd()].map(|fd| libc::pollfd {
+        fd,
+        events: libc::POLLIN,
+        revents: 0,
+    });
+    loop {
+        // SAFETY: `watched` holds two live descriptors and two writable poll records.
+        if unsafe { libc::poll(watched.as_mut_ptr(), 2, -1) } >= 0 {
+            return Ok(watched[1].revents == 0 && watched[0].revents & libc::POLLHUP != 0);
+        }
+        let error = io::Error::last_os_error();
+        if error.kind() != io::ErrorKind::Interrupted {
+            return Err(error);
         }
     }
 }
 
 /// `unrecorded_read` reads only after verifying that the opened block node shows `serial`.
-pub(crate) fn unrecorded_read(host: &dyn Reads, serial: &str) -> Option<String> {
+pub(crate) fn unrecorded_read(host: &dyn Reads, serial: &str, ahead: Ahead<'_>) -> Option<String> {
+    if !ahead() {
+        return None;
+    }
     let controller = host.resolved(serial).ok()?;
     let open = Box::new(node_opened);
-    node_read(host.host(), controller.namespace(), open, |rdev| {
-        let sys = host.host().sys();
-        shown_attribute(sys, &node_serial(sys, rdev)).as_deref() == Some(serial)
-    })
+    node_read(
+        host.host(),
+        controller.namespace(),
+        open,
+        |rdev| {
+            let sys = host.host().sys();
+            ahead() && shown_identity(sys, &node_serial(sys, rdev)).as_deref() == Some(serial)
+        },
+        ahead,
+    )
 }
 
 /// The opener defers content reads to `first_block`. `rdev` and `block` must describe the same open file that `first_block` reads at offset 0. `node_read` passes `first_block` a `BLOCK`-aligned slice of `BLOCK` bytes only after `block` identifies a block device, `rdev` matches the namespace's `dev` entry, and the caller's identity check accepts `rdev`.
@@ -1551,11 +2053,16 @@ fn node_read(
     namespace: &str,
     open: Opener,
     same: impl FnOnce(u64) -> bool,
+    ahead: Ahead<'_>,
 ) -> Option<String> {
+    if !ahead() {
+        return None;
+    }
     let node = open(&host.dev().join(namespace))?;
     let number = format!("{}:{}", libc::major(node.rdev), libc::minor(node.rdev));
     let named = (host.sys().join("block")).join(namespace);
     if !node.block
+        || !ahead()
         || shown_attribute(host.sys(), &named.join("dev")) != Some(number)
         || !same(node.rdev)
     {
@@ -1564,20 +2071,39 @@ fn node_read(
     let mut buffer = vec![0u8; 2 * BLOCK];
     let at = buffer.as_ptr().align_offset(BLOCK);
     let block = buffer.get_mut(at..at.saturating_add(BLOCK))?;
-    Some(read_label((node.first_block)(block)))
+    ahead().then(|| read_label((node.first_block)(block)))
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum ReleaseReadError {
+    Step(String),
+    Resolution(String),
+    Unreturned,
+}
+
+impl ReleaseReadError {
+    pub(crate) fn reason(self) -> String {
+        match self {
+            Self::Step(why) | Self::Resolution(why) => why,
+            Self::Unreturned => {
+                "the volume's block node did not return inside the limit".to_owned()
+            }
+        }
+    }
 }
 
 pub(crate) fn released_then<T, R>(
     release: impl FnOnce() -> Result<T, String>,
     deadline: impl FnOnce() -> u64,
-    mut read: impl FnMut(&T) -> Option<R>,
+    mut read: impl FnMut(&T) -> Result<Option<R>, String>,
     clock: &mut dyn FnMut() -> Option<u64>,
-    pause: impl Fn(),
-) -> Result<R, String> {
-    let admitted = release()?;
+    pause: impl Fn(Duration, u64),
+) -> Result<R, ReleaseReadError> {
+    let admitted = release().map_err(ReleaseReadError::Step)?;
     let limit_us = deadline();
-    let read = awaited(|| read(&admitted), clock, limit_us, pause);
-    read.ok_or_else(|| "the volume's block node did not return inside the limit".to_owned())
+    awaited(|| read(&admitted).transpose(), clock, limit_us, pause)
+        .ok_or(ReleaseReadError::Unreturned)?
+        .map_err(ReleaseReadError::Resolution)
 }
 
 pub(crate) fn release(
@@ -1589,12 +2115,22 @@ pub(crate) fn release(
     let mut now = clock_us;
     let limit_us = deadline();
     released_then(
-        || binder.release(serial, whole, &|| left_of(clock_us(), limit_us)),
+        || {
+            binder.release(
+                serial,
+                whole,
+                &ReadDeadline {
+                    end: limit_us,
+                    clock: &clock_us,
+                },
+            )
+        },
         || limit_us,
-        |admitted| kernel_read(binder, serial, admitted),
+        |admitted| kernel_read(binder, serial, admitted, &|| inside(clock_us(), limit_us)),
         &mut now,
-        || std::thread::sleep(NODE_POLL),
+        pause_node,
     )
+    .map_err(ReleaseReadError::reason)
 }
 
 pub(crate) fn sealed_by(
@@ -1971,7 +2507,7 @@ fn located(path: &Path) -> io::Result<PathBuf> {
 }
 
 /// An owned top-level name reserves its entire subtree under `state`, including when the name carries a `.tmp` suffix.
-fn owned(state: &Path, entry: &Path) -> bool {
+pub(crate) fn owned(state: &Path, entry: &Path) -> bool {
     let own = [
         super::record::RECORD,
         super::record::SAMPLES,
@@ -2006,7 +2542,10 @@ pub(crate) fn collides(state: &Path, path: &Path) -> io::Result<bool> {
     Ok(crossed || owned(state, &located(path)?))
 }
 
+/// `checked` reads the thread's affinity mask once and uses that snapshot for planning. Errors from `cpus` or `startable` take precedence over input errors.
 pub(crate) fn checked(var: &dyn Fn(&str) -> Option<std::ffi::OsString>) -> Result<Checked, String> {
+    let cpus = cpus()?;
+    startable(&cpus)?;
     let inputs = Inputs::read(var)?;
     let upward = |part| part == std::path::Component::ParentDir;
     if inputs.state.components().any(upward) {
@@ -2036,6 +2575,7 @@ pub(crate) fn checked(var: &dyn Fn(&str) -> Option<std::ffi::OsString>) -> Resul
         return Err("KESTRIKE_CELL_SEED".to_owned());
     }
     let mut plan = workload.plan(&inputs.run, inputs.bytes, limit_us);
+    plan.shape.cpus = Some(cpus);
     if inputs.bytes != workload.volume_bytes() {
         return Err("KESTRIKE_CELL_BYTES".to_owned());
     }
@@ -2058,9 +2598,6 @@ pub(crate) fn checked(var: &dyn Fn(&str) -> Option<std::ffi::OsString>) -> Resul
     let shape = (plan.shape.record.as_ref()).map(Record::json);
     let step = inputs.step.map(taken).transpose()?;
     let hugepages = hugepaged(inputs.hugepages, &plan.shape, free_pages)?;
-    let cpus = cpus()?;
-    startable(&cpus)?;
-    plan.shape.cpus = Some(cpus);
     Ok(Checked {
         inputs,
         workload,
@@ -2341,7 +2878,7 @@ fn measured(var: &dyn Fn(&str) -> Option<std::ffi::OsString>, kind: Kind<'_>) ->
     if let Err(reason) = settled(&inputs.state, 0) {
         return usage(&reason);
     }
-    let Admitted { device, lock, left } = match admit(&inputs.base(), 0, |lock| {
+    let (cycle, Admitted { device, lock, left }) = match admitted_alone(&inputs.base(), 0, |lock| {
         device(&inputs.base(), &*binder, lock)
     }) {
         Ok(admitted) => admitted,
@@ -2355,6 +2892,7 @@ fn measured(var: &dyn Fn(&str) -> Option<std::ffi::OsString>, kind: Kind<'_>) ->
             return usage(&format!("KESTRIKE_CELL_STATE: the owner lock: {unread}"));
         }
     };
+    let mut cycle = Some(cycle);
     // Subsequent state-directory operations use the directory held by the admission lock.
     let inputs = Inputs {
         state: lock.0.state_dir().to_owned(),
@@ -2426,6 +2964,7 @@ fn measured(var: &dyn Fn(&str) -> Option<std::ffi::OsString>, kind: Kind<'_>) ->
                 };
                 let generated = &mut provenance.generator;
                 let run = |bench: &mut Bound<'_, '_>| {
+                    drop(cycle.take());
                     let ran = gated(bench, &inputs.state, &plan, tape, clock_us, step.as_mut());
                     let (buffer, seed) = (plan.shape.values().buffer_bytes, tape.header().seed);
                     let clock: Clock<'_> = (&mut clock_us, plan.limit_us);
@@ -2441,6 +2980,7 @@ fn measured(var: &dyn Fn(&str) -> Option<std::ffi::OsString>, kind: Kind<'_>) ->
         }
         Err((why, standing)) => unbound(why, standing),
     };
+    drop(cycle);
     (provenance.teardown, provenance.unstopped) = (teardown, unstopped);
     let text = ran.as_ref().ok().map(|ran| ran.samples.text());
     let (sealing, copy) = published_pinned(&inputs.state, &claim, &mut custody, text);

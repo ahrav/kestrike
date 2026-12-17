@@ -600,6 +600,8 @@ fn fence(volume: &mut super::super::volume_fixture::TestVolume<'_, '_>, events: 
 /// pending commands at the end.
 #[derive(Debug)]
 struct LateWrite {
+    /// The events the run applied; they label a judgment's failure.
+    events: Vec<Event>,
     fenced: (u64, u64),
     counted: (u64, u64),
     custody: (usize, Vec<crate::storage::CommandToken>),
@@ -663,6 +665,7 @@ fn late_write(events: &[Event]) -> LateWrite {
     let pending = dev.volume.table_report().pending;
     dev.volume.close();
     LateWrite {
+        events: events.to_vec(),
         fenced: (
             fenced.writes_done - before.writes_done,
             fenced.writes_failed - before.writes_failed,
@@ -693,22 +696,7 @@ fn late_write(events: &[Event]) -> LateWrite {
 #[test]
 fn a_write_terminal_after_a_withdrawal_counts_nothing_written_and_publishes_nothing() {
     for events in fencing_events() {
-        let run = late_write(&events);
-        assert!(run.delivered, "{events:?}");
-        assert_eq!(run.fenced, (0, 0), "{events:?}");
-        assert_eq!(run.counted, (0, 1), "{events:?}");
-        assert_eq!(run.custody, (1, vec![run.write]), "{events:?}");
-        assert_eq!(
-            run.published,
-            Err(crate::storage::FillPublishError::Closed),
-            "{events:?}"
-        );
-        assert_eq!(
-            run.found,
-            Err(crate::storage::LookupError::Missing),
-            "{events:?}"
-        );
-        assert_eq!(run.pending, 0, "{events:?}");
+        withdrawn(&late_write(&events));
     }
     let sound = late_write(&[]);
     assert!(sound.delivered);
@@ -718,6 +706,43 @@ fn a_write_terminal_after_a_withdrawal_counts_nothing_written_and_publishes_noth
     assert_eq!(sound.custody, (1, vec![sound.write]));
     assert_eq!(sound.published, Ok(()));
     assert_eq!(sound.found, Ok(()));
+}
+
+/// The run with no withdrawal counts its write as written and publishes the
+/// fill, so the judgment of a withdrawn run fails on it at the count the
+/// terminal added.
+#[test]
+#[should_panic(expected = "a write terminal after a withdrawal counts as failed, not as written")]
+fn negative_control_a_write_terminal_with_no_withdrawal_fails_the_withdrawn_judgment() {
+    withdrawn(&late_write(&[]));
+}
+
+/// Judges `run` as a write whose terminal followed a withdrawal: the device
+/// delivered the write's success, the events counted nothing, the terminal
+/// counted one failed write and none written, the custody check judged the
+/// device-held write in storage custody before the terminal, publication
+/// refused as `Closed`, the key stayed missing and no command stayed pending.
+fn withdrawn(run: &LateWrite) {
+    let events = &run.events;
+    assert!(run.delivered, "{events:?}");
+    assert_eq!(run.fenced, (0, 0), "{events:?}");
+    assert_eq!(
+        run.counted,
+        (0, 1),
+        "a write terminal after a withdrawal counts as failed, not as written: {events:?}"
+    );
+    assert_eq!(run.custody, (1, vec![run.write]), "{events:?}");
+    assert_eq!(
+        run.published,
+        Err(crate::storage::FillPublishError::Closed),
+        "{events:?}"
+    );
+    assert_eq!(
+        run.found,
+        Err(crate::storage::LookupError::Missing),
+        "{events:?}"
+    );
+    assert_eq!(run.pending, 0, "{events:?}");
 }
 
 /// What a read delivered when `events` landed at `cut`. The read submits

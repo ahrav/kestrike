@@ -4,7 +4,8 @@ use std::string::String;
 use std::vec::Vec;
 use std::{format, fs};
 
-use crate::select::{Install, OUTPUTS, recorded};
+use crate::metadata::{Answers, QUERIES, answers};
+use crate::select::{Install, OUTPUTS, digest_words, recorded};
 
 const GENERATOR_DIGEST: &str = "// Generator digest: ";
 
@@ -534,8 +535,11 @@ fn every_record_names_an_output_and_every_output_is_named() {
     }
 }
 
-#[test]
-fn the_pins_name_each_recorded_digest_under_its_own_label() {
+/// The header digest the selected install record holds and the generator digest the bindings of
+/// its output record, in that order. The build held to the first what `native/header-digest.sh`
+/// printed for the words of `digest_words` and the install's flags, and to the second what
+/// `native/generator-digest.sh` printed.
+fn selected_digests() -> (&'static str, &'static str) {
     let bindings = include_str!(concat!(env!("SPDK_SYS_GENERATED"), "/bindings.rs"));
     let install = include_str!(env!("SPDK_SYS_INSTALL"));
     let recorded = |text: &'static str, prefix: &str| {
@@ -543,8 +547,15 @@ fn the_pins_name_each_recorded_digest_under_its_own_label() {
             .find_map(|line| line.strip_prefix(prefix))
             .unwrap()
     };
-    let header = recorded(install, "Header digest: ");
-    let generator = recorded(bindings, GENERATOR_DIGEST);
+    (
+        recorded(install, "Header digest: "),
+        recorded(bindings, GENERATOR_DIGEST),
+    )
+}
+
+#[test]
+fn the_pins_name_each_recorded_digest_under_its_own_label() {
+    let (header, generator) = selected_digests();
     assert_ne!(header, generator, "the two inputs share one digest");
     let pins = crate::PINS;
     assert!(
@@ -555,6 +566,86 @@ fn the_pins_name_each_recorded_digest_under_its_own_label() {
         pins.ends_with(&format!("generator digest {generator}.")),
         "{pins} names no generator digest {generator}"
     );
+}
+
+/// What the build keeps of the answers `pkg-config` gives its queries, `metadata::QUERIES`, from
+/// the metadata directory the build script reads: the one `SPDK_PKG_CONFIG_PATH` names, or
+/// `/usr/local/lib/pkgconfig` where the variable is unset.
+fn install_answers() -> Answers {
+    let directory =
+        std::env::var("SPDK_PKG_CONFIG_PATH").unwrap_or_else(|_| "/usr/local/lib/pkgconfig".into());
+    answers(QUERIES.map(|query| {
+        let output = Command::new("pkg-config")
+            .args(query)
+            .env("PKG_CONFIG_PATH", &directory)
+            .env("PKG_CONFIG_LIBDIR", &directory)
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "pkg-config {query:?} failed: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        Ok(output.stdout)
+    }))
+    .unwrap()
+}
+
+/// The build script and `regenerate.sh` start `native/header-digest.sh` and
+/// `native/generator-digest.sh` from the crate's directory by those relative paths, and read what
+/// each prints as one digest. Under a `CDPATH`, a relative `cd` searches the variable's entries
+/// first and prints the directory it enters. Started that way under `CDPATH=.`, whose entry
+/// resolves to the crate itself, and under a `CDPATH` that names a directory holding an empty
+/// `native/`, each script exits 0 and prints the digest the build held it to and nothing else: the
+/// header digest of the selected install record, and the generator digest its output's bindings
+/// record. The header script takes the words the build script gives it: those of `digest_words`
+/// for the install's prefix, its include root and the selected record's target line, then the
+/// install's flags, with the prefix, the root and the flags as `metadata::answers` keeps them of
+/// what `pkg-config` prints. The case and the build so ask the script for the same digest, the
+/// one taken with the install's prefix replaced by the record's where `digest_words` names the
+/// two.
+#[test]
+fn each_digest_script_prints_its_one_digest_under_a_cdpath() {
+    let (header, generator) = selected_digests();
+    let selected = installs()
+        .into_iter()
+        .find(|install| install.record == Path::new(env!("SPDK_SYS_INSTALL")))
+        .unwrap();
+    let Answers {
+        includedir,
+        prefix,
+        cflags,
+        ..
+    } = install_answers();
+    let header_args: Vec<&str> = digest_words(&prefix, &includedir, &selected.target)
+        .into_iter()
+        .chain(cflags.iter().map(String::as_str))
+        .collect();
+    let other = Path::new(env!("OUT_DIR")).join("cdpath");
+    fs::create_dir_all(other.join("native")).unwrap();
+    let scripts: [(&str, &[&str], &str); 2] = [
+        ("native/header-digest.sh", &header_args, header),
+        ("native/generator-digest.sh", &[], generator),
+    ];
+    for cdpath in [Path::new("."), other.as_path()] {
+        for (script, args, digest) in scripts {
+            let output = Command::new("bash")
+                .arg(script)
+                .args(args)
+                .current_dir(crate_dir())
+                .env("CDPATH", cdpath)
+                .output()
+                .unwrap();
+            let printed = String::from_utf8(output.stdout).unwrap();
+            assert_eq!(
+                (output.status.code(), printed.as_str()),
+                (Some(0), format!("{digest}\n").as_str()),
+                "{script} under CDPATH={}: {}",
+                cdpath.display(),
+                String::from_utf8_lossy(&output.stderr)
+            );
+        }
+    }
 }
 
 /// Every generated output, not only the one this host selects, carries the

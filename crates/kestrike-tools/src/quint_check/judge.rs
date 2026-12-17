@@ -3,6 +3,7 @@
 //! dispatch, the case, the log, the status and the session model of one load.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::path::Path;
 use std::sync::LazyLock;
 
 use regex::Regex;
@@ -20,6 +21,10 @@ mod tests;
 
 /// The traces the Connect replay runs: 50 of the replay model's `step` and 10 of its reopen recipe.
 pub const REPLAY_TRACES: u64 = 60;
+
+/// `LISTED` caps the action and witness counts separately in each [`SessionModel`].
+/// A [`SessionModel`] holds an owned copy of each listed name, and the cap limits the count of those copies.
+const LISTED: usize = 1 << 12;
 
 /// The Quint judge reads `Mismatch` and `Incomplete` as an outcome mismatch.
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -62,16 +67,44 @@ impl SessionModel {
     }
 
     /// `new` takes the actions and witness names from `text`, the session model's text with normalized
-    /// line endings, from the same load that lists the cases.
+    /// line endings, from the same load that lists the cases. `path` names that model in a refusal of a list.
     ///
     /// # Errors
     ///
-    /// `new` returns the refusal of [`model_actions`] where `text` holds no `step` block.
-    pub fn new(text: &str) -> Result<Self, Refusal> {
-        let witnesses = forms::witnesses(text).map(str::to_owned).collect();
-        let actions = model_actions(text)?;
+    /// A refusal from [`model_actions`] takes precedence over a witness-list refusal from `copied`.
+    pub fn new(text: &str, path: &Path) -> Result<Self, Refusal> {
+        let actions = model_actions(text, path)?;
+        let witnesses = copied(path, "witnesses", forms::witnesses(text))?;
         Ok(Self { actions, witnesses })
     }
+}
+
+/// `copied` returns an owned copy of each name of `names`, in order, duplicates included.
+///
+/// # Errors
+///
+/// `copied` returns `<path>: the model lists more than <LISTED> <what>` when `names` yields more than [`LISTED`] names.
+/// `copied` returns `<path>: out of memory for the model's <what>` if reserving capacity for a name or the result vector fails.
+fn copied<'t>(
+    path: &Path,
+    what: &str,
+    names: impl Iterator<Item = &'t str>,
+) -> Result<Vec<String>, Refusal> {
+    let refused = |reason: String| Refusal(format!("{}: {reason}", path.display()));
+    let mut held = Vec::new();
+    for name in names {
+        if held.len() == LISTED {
+            let reason = format!("the model lists more than {LISTED} {what}");
+            return Err(refused(reason));
+        }
+        let mut copy = String::new();
+        let reserved = copy.try_reserve_exact(name.len());
+        let reserved = reserved.and_then(|()| held.try_reserve(1));
+        reserved.map_err(|_| refused(format!("out of memory for the model's {what}")))?;
+        copy.push_str(name);
+        held.push(copy);
+    }
+    Ok(held)
 }
 
 /// `pattern` with `\w`, `\d` and `\s` read as the classes of a `str` pattern of Python 3.9.
@@ -112,22 +145,31 @@ macro_rules! refuse {
     };
 }
 
+/// `step_block` returns the lines between a line `  action step = any {` and the next line `  }`.
+///
+/// # Errors
+///
+/// `step_block` returns a `Refusal` when `text` holds no such block.
+pub(super) fn step_block(text: &str) -> Result<&str, Refusal> {
+    let refusal = || Refusal("the model has no `step` action".into());
+    let block = STEP.captures(text).ok_or_else(refusal)?;
+    Ok(block.get(1).map_or("", |lines| lines.as_str()))
+}
+
 /// `model_actions` returns `init` followed by the words of the `step` block in order, duplicates
 /// included. It removes the block's `nondet` lines, then each innermost parenthesized group in one pass,
 /// and skips the word `any`.
 ///
 /// # Errors
 ///
-/// `model_actions` returns a `Refusal` when no block runs from a line `  action step = any {` to a line
-/// `  }`.
-pub fn model_actions(text: &str) -> Result<Vec<String>, Refusal> {
-    let refusal = || Refusal("the model has no `step` action".into());
-    let block = STEP.captures(text).ok_or_else(refusal)?;
-    let lines = NONDET.replace_all(&block[1], "");
+/// `model_actions` returns a `Refusal` when `text` lacks the block described by [`step_block`].
+/// `model_actions` returns the refusal of `copied`, which names `path`, for the list of actions.
+pub fn model_actions(text: &str, path: &Path) -> Result<Vec<String>, Refusal> {
+    let lines = NONDET.replace_all(step_block(text)?, "");
     let choices = CALL.replace_all(&lines, "");
     let words = NAME.find_iter(&choices).map(|m| m.as_str());
-    let words = words.filter(|&name| name != "any").map(str::to_owned);
-    Ok(std::iter::once("init".to_owned()).chain(words).collect())
+    let words = words.filter(|&name| name != "any");
+    copied(path, "actions", std::iter::once("init").chain(words))
 }
 
 fn number(digits: &str) -> Result<Integer, Refused> {

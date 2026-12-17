@@ -1208,10 +1208,10 @@ fn the_capture_tenure_zeroes_and_opens_in_the_directory_its_stand_admits() {
 }
 
 /// One entry below a directory: its path from there, its inode number, its mode and, for a file, its bytes.
-pub(super) type Entry = (PathBuf, u64, u32, Option<Vec<u8>>);
+pub(in super::super) type Entry = (PathBuf, u64, u32, Option<Vec<u8>>);
 
 /// Every entry below `dir`, in path order.
-pub(super) fn entries(dir: &Path) -> Vec<Entry> {
+pub(in super::super) fn entries(dir: &Path) -> Vec<Entry> {
     use std::os::unix::fs::MetadataExt;
     let (mut found, mut levels) = (Vec::new(), vec![dir.to_owned()]);
     while let Some(level) = levels.pop() {
@@ -1231,7 +1231,7 @@ pub(super) fn entries(dir: &Path) -> Vec<Entry> {
 }
 
 /// The names in `dir`, in order.
-fn names(dir: &Path) -> Vec<String> {
+pub(in super::super) fn names(dir: &Path) -> Vec<String> {
     let listed = std::fs::read_dir(dir).unwrap();
     let mut names: Vec<String> = listed
         .map(|entry| entry.unwrap().file_name().into_string().unwrap())
@@ -1241,7 +1241,7 @@ fn names(dir: &Path) -> Vec<String> {
 }
 
 /// Gives `dir` what a cell's state directory holds between two runs: an owner file, which is no canonical one, and a soak store of one record, each with `word` in its bytes.
-pub(super) fn furnished(dir: &Path, word: &str) {
+pub(in super::super) fn furnished(dir: &Path, word: &str) {
     use std::os::unix::fs::PermissionsExt;
     std::fs::write(dir.join(state::OWNER), format!("{word}: an owner file\n")).unwrap();
     let store = dir.join(crate::soak::STORE_DIR);

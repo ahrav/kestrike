@@ -508,7 +508,8 @@ impl<'a> Runner<'a> {
                 let model = loaded
                     .model("session")
                     .ok_or_else(|| format!("{}: the load holds no session model", f.name))?;
-                super::SessionModel::new(model).map_err(|e| e.0)?
+                let path = source.join(super::session::MODEL);
+                super::SessionModel::new(model, &path).map_err(|e| e.0)?
             }
             _ => super::SessionModel::no_session(),
         };

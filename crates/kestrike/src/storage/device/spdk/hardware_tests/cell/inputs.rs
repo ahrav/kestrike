@@ -221,7 +221,7 @@ a unit's end each end their pipe. It releases a phase by writing its word to eve
 unit's word stands on its ready, and closes every go where one ready ends early; the rig signals no unit.
 Unset, the run makes no wait and writes to no descriptor.
 Optional: KESTRIKE_CELL_HUGEPAGES, the unit's share of the host's 2 MiB hugepages, a whole number of 1 or more.
-At the input check, ahead of the CPU read, the command takes the arena's pages from the pools' validated
+At the input check, behind the CPU read, the command takes the arena's pages from the pools' validated
 configuration and reads the kernel's count of free 2 MiB pages once
 (/sys/kernel/mm/hugepages/hugepages-2048kB/free_hugepages), and then the count of each node that the
 configuration binds the arena to, which is node 0
@@ -302,8 +302,13 @@ standard output was refused: the lines ahead of it stand and cell-record holds t
 Exit 2: this text. A refusal ahead of the state directory's creation (a variable, an input, the directory's
 place, root and the PID namespace, an ENI, the kind) has no effect. The creation makes each missing level of
 KESTRIKE_CELL_STATE with mode 0700 and syncs the directories that hold them; where a level's creation or that
-sync is refused, the levels made ahead of it stay. A refusal behind the creation (the directory's rule, the
-owner lock, the device, the device's size, the identity record) leaves that directory; a refusal of the device,
+sync is refused, the levels made ahead of it stay. Behind the creation the command takes the state directory's
+lifecycle lock, cell-lifecycle.lock, without waiting, and keeps it until its tenure holds the owner lock, or
+until it has handed the device back where no tenure does. While a start, a fill, a check, a stop or another
+measure command of the state directory holds that lock, the command exits 2 ahead of the owner lock and binds
+nothing. A refusal behind the creation (the directory's rule, the lifecycle lock, the owner lock, the device,
+the device's size, the identity record) leaves that directory; a refusal of the owner lock, of the device, of
+its size or of the identity record leaves its cell-lifecycle.lock, and a refusal of the device,
 of its size or of the identity record leaves its bind.lock too.
 A command killed between its release's restore and the removal of its mappings record leaves a record of this
 boot over a controller on its kernel driver. Each later command of the boot refuses that device with exit 2

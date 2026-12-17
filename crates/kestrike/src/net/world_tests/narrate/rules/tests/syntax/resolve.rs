@@ -22,6 +22,7 @@ pub(in super::super) struct Corpus {
     pub(in super::super) modules: BTreeMap<String, String>,
     pruned: Vec<Vec<bool>>,
     module_errors: Vec<String>,
+    guarded: Vec<String>,
 }
 
 impl Corpus {
@@ -37,6 +38,15 @@ impl Corpus {
                 .map(|file| (file.path.as_str(), file.modules.as_slice())),
             &mut module_errors,
         );
+        let guarded = files
+            .iter()
+            .flat_map(|file| {
+                let group = &modules[&file.path];
+                file.guarded
+                    .iter()
+                    .map(move |module| format!("{group}{module}"))
+            })
+            .collect();
         let mut corpus = Self {
             pruned: files
                 .iter()
@@ -45,6 +55,7 @@ impl Corpus {
             files,
             modules,
             module_errors,
+            guarded,
         };
         if prune {
             corpus.prune();
@@ -54,6 +65,11 @@ impl Corpus {
 
     fn group(&self, file: usize, inline: &str) -> String {
         format!("{}{inline}", self.modules[&self.files[file].path])
+    }
+
+    fn guarded(&self, file: usize) -> bool {
+        let group = &self.modules[&self.files[file].path];
+        self.guarded.iter().any(|module| group.starts_with(module))
     }
 
     fn prune(&mut self) {
@@ -190,6 +206,8 @@ impl Corpus {
 
 type Helper = (usize, usize, usize);
 
+const GUARDED: &str = "an enclosing block's macro can declare constants of this module";
+
 struct Solver<'a> {
     corpus: &'a Corpus,
     report: Report,
@@ -246,6 +264,9 @@ impl<'a> Solver<'a> {
     }
 
     fn resolve(&mut self, file: usize, site: &Site, value: &Value) {
+        if self.corpus.guarded(file) {
+            return self.error(file, site, GUARDED);
+        }
         let mut pending = vec![value];
         let mut seen = BTreeSet::new();
         while let Some(value) = pending.pop() {
@@ -256,7 +277,7 @@ impl<'a> Solver<'a> {
                 Value::Text(rule) => {
                     self.report.rules.insert(rule.clone());
                 }
-                Value::Constant(path) => self.constant(file, site, path),
+                Value::Constant(path) => self.constant(file, site, path, false),
                 Value::Parameter(id, arg) => self.helper(file, site, *id, *arg),
                 Value::Unbound(name, function) => self.forward(file, site, *function, name),
                 Value::Branches(rules) => pending.extend(rules.iter()),
@@ -264,15 +285,19 @@ impl<'a> Solver<'a> {
                 Value::Binding(_) => self.error(file, site, "rule binding can be changed"),
                 Value::Diverges => {}
                 Value::Unknown(reason) => self.error(file, site, reason),
+                Value::Declared(name) => {
+                    self.constant(file, site, std::slice::from_ref(name), true)
+                }
             }
         }
     }
 
-    fn constant(&mut self, file: usize, site: &Site, path: &[String]) {
+    fn constant(&mut self, file: usize, site: &Site, path: &[String], declared: bool) {
         let name = path.last().expect("a constant path has a name");
         let group = self.corpus.group(file, &site.inline);
         let mut matches = Vec::new();
         let mut hidden = Vec::new();
+        let mut guarded = Vec::new();
         for (other, at, event) in self.corpus.events() {
             match event {
                 Event::Const {
@@ -283,6 +308,9 @@ impl<'a> Solver<'a> {
                 } if declared == name => {
                     let target = self.corpus.group(other, &at.inline);
                     if path.len() == 1 || path_group_matches(&group, path, &target) {
+                        if self.corpus.guarded(other) {
+                            guarded.push((other, at));
+                        }
                         let rank = if target == group {
                             0
                         } else if group.starts_with(&target) {
@@ -315,11 +343,20 @@ impl<'a> Solver<'a> {
         }
         matches.sort_unstable_by_key(|(rank, _)| *rank);
         let here = (0, false);
-        let selected_here = matches.first().is_some_and(|(rank, _)| *rank == here)
+        // An opaque macro in the same inline module can declare the rule constant's name even
+        // when `here` has a unique match.
+        let beside = hidden.iter().any(|(other, at, ..)| {
+            *other == file
+                && !at.inline.is_empty()
+                && self.corpus.group(*other, &at.inline) == group
+        });
+        let selected_here = !beside
+            && matches.first().is_some_and(|(rank, _)| *rank == here)
             && matches.get(1).is_none_or(|(rank, _)| *rank != here);
+        let relative = path.len() > 1 && !matches!(path[0].as_str(), "crate" | "self" | "super");
         let mut obstructed = false;
         for (other, at, macro_name, shadows) in hidden {
-            if !selected_here || shadows {
+            if shadows || !selected_here && !declared {
                 self.error(
                     other,
                     at,
@@ -328,8 +365,29 @@ impl<'a> Solver<'a> {
                 obstructed = true;
             }
         }
+        if declared {
+            if !obstructed {
+                self.error(file, site, MACRO_CONSTANT);
+            }
+            return;
+        }
+        if !guarded.is_empty() && (relative || !selected_here) {
+            for &(other, at) in &guarded {
+                self.error(other, at, GUARDED);
+            }
+            obstructed = true;
+        }
         if obstructed {
             return;
+        }
+        let guards = &self.corpus.guarded;
+        if guarded.is_empty()
+            && path.len() > 1
+            && guards
+                .iter()
+                .any(|module| path_group_matches(&group, path, module))
+        {
+            return self.error(file, site, GUARDED);
         }
         match matches.as_slice() {
             [] => self.error(file, site, &format!("no string constant {name}")),
