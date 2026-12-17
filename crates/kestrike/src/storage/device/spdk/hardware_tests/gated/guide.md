@@ -385,8 +385,11 @@ The case runs the cell's own check and prints:
 - the cell's `CLOCK` line as it stands;
 - under `event` with an instant, where a report stands, one `READING` line that states the report.
 
-A status other than 0 of the cell's check passes through, and the case then prints no line. An arm's or an
-instant's word the gated `start` refuses exits 2 ahead of the cell's check. A `cell-writes` of another instant
+A status other than 0 of the cell's check passes through, and the case then prints no line. The case reads
+the two words as the writes record's reader does: an arm's word that is neither `event` nor `control` exits 2
+ahead of the cell's check, and so does, under the event arm, an instant's word that neither reader takes and
+`root-slot-landed`. Under `control` the case reads no instant's word, so a word that ends a gated `start`
+there, by the crash's reader, which knows no arm, ends no `check`. A `cell-writes` of another instant
 than the check's word, which a `start` under that word refuses with 2, is judged here: it reads
 `check:reading`. Behind a status of 0 of the cell's check the case itself exits 1, with the reason told:
 with nothing printed where the cell's output holds no one `RESULT` line and one `CLOCK` line or its result is

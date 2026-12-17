@@ -45,7 +45,10 @@ pub(crate) fn check_command(var: Var<'_>) -> i32 {
 }
 
 /// `check_by` runs the cell's check `cell` with a buffer as its writer and prints the gated result to `out`.
-/// It returns 2, with `cell` not run, for an arm's or an instant's word the gated start refuses; the status of
+/// It returns 2, with `cell` not run, for a word the writes record's reader refuses for this kind ([`named`]):
+/// an arm's word that is neither of the two and, under the event arm, an instant's word that neither reader
+/// takes or that names no point of the kind. Under the control arm that reader reads no instant's word, so a
+/// word that ends a gated start there, by the crash's reader, ends no check. It returns the status of
 /// `cell` where that is not 0, with nothing printed; and behind a status of 0 what [`judged`] returns. Under an
 /// instant it holds the state directory of `owner` from ahead of `cell` to the end of its judgment
 /// ([`Held::admitted`]).

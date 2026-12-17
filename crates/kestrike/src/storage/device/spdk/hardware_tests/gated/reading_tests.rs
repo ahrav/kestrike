@@ -2369,7 +2369,9 @@ fn the_reading_opens_the_kernel_s_node_as_the_cell_s_own_read_does() {
     let (target, link) = (scratch.path().join("target"), scratch.path().join("link"));
     std::fs::write(&target, [0; PIECE]).unwrap();
     std::os::unix::fs::symlink(&target, &link).unwrap();
-    assert!(direct(&link).is_err(), "a link at the node's name");
+    // The refusal is the one the open gives for a link at its last name, ahead of any open of the target.
+    let refused = direct(&link).err().and_then(|error| error.raw_os_error());
+    assert_eq!(refused, Some(libc::ELOOP), "a link at the node's name");
 }
 
 /// `prebind` is a start's reading through a double of the kernel's node over a copy of `medium`, with the

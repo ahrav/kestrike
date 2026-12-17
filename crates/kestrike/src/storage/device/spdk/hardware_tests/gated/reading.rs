@@ -15,7 +15,10 @@
 //!   so that the start's wait keeps what the reads had observed.
 //! - NEVER-UNREAD: [`Report::fact`] passes only the report of the checked start, of its run and cycle, that
 //!   states the start and the count of pieces the writes record states when the check replays it, and in
-//!   which every one of those pieces was read and read back as an image the record admits. The gated check
+//!   which every one of those pieces was read, and read back as an image the record admits or, under a
+//!   write the profile does not qualify, whole as neither image, which the report counts. A piece under two
+//!   or more unresolved writes is none of those pieces: no reading reads it, and the report counts it apart.
+//!   The gated check
 //!   hands it a record only where that record is, by the digest of its bytes, the one the report states the
 //!   reading replayed, of the instant the check's words name, and replays to the counts, the lists of
 //!   compared writes and the profiles the report states ([`Report::states`]). A report of
@@ -24,7 +27,7 @@
 //!   piece that read short or as no admitted image reads `check:completed-write`. A record replays for a
 //!   reading only where no start between its own and the reading's entered a tenure, so the device holds no
 //!   later tenure's writes.
-//! - EITHER-WHOLE: A settled piece under no later write reads as its completed write's bytes. Under an
+//! - EITHER-WHOLE: A settled piece under no later write reads as its completed write's bytes. Under one
 //!   unresolved write, one with no recorded terminal or a qualified one whose completion states a failure, it
 //!   is still read: it reads as it stood or as that write's. Where the persistence profile of the attach that
 //!   passed the write on qualifies its start and length, which the write's line states, its pieces are one
@@ -33,7 +36,8 @@
 //!   buffer makes a unit. Under such a write, which the profile does not qualify, the piece passes as it stood
 //!   and as that write's, and bytes that are neither are no failure: the cache's landing rule lets such a
 //!   write leave arbitrary bytes in its range until a successful completion, so the reading counts the piece
-//!   as unjudged. No piece under such a write passes unread, and a record in which a shorter piece of
+//!   as unjudged. No piece under one such write passes unread; a piece under two or more of them is no trial
+//!   of anything, is not read and is counted apart. A record in which a shorter piece of
 //!   a write of any fate but a refusal lies over a longer settled one at its end does not replay. The report
 //!   lists the writes compared
 //!   whole and those compared by piece apart, and counts each piece under a write of the record that the
@@ -788,8 +792,9 @@ impl Report {
             && replay.unjudged.checked_add(self.observed.neither) == Some(self.unjudged)
     }
 
-    /// `fact` is the first fact of this report that fails the start `checked`, or `None` where every piece
-    /// read back as an image the record admits. `declared` is the start and the count of pieces that the
+    /// `fact` is the first fact of this report that fails the start `checked`, or `None` where every piece the
+    /// reading reads was read back as an image the record admits, or whole as neither image under a write the
+    /// profile does not qualify. `declared` is the start and the count of pieces that the
     /// writes record states when the check replays it, or `None` where it does not replay. The facts, in their
     /// order: [`UNREAD`] for a report of another run, cycle or start and for one that states another start or
     /// count than `declared`; [`UNSTORED`] for a piece that read short or as no admitted image; [`UNREAD`] for
