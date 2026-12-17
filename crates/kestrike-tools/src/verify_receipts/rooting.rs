@@ -88,6 +88,13 @@ struct Library {
     path: Written,
 }
 
+/// The `path` member of a `[[test]]` table whose name differs from the target's.
+struct Claim {
+    table: String,
+    /// The written path, or `None` for a `path` member of another TOML type.
+    path: Option<String>,
+}
+
 struct Declared {
     package: Option<String>,
     automatic: bool,
@@ -98,7 +105,7 @@ struct Declared {
     /// Whether a `[[bin]]` table of the target's name writes no path.
     binary: bool,
     /// The paths that `[[test]]` tables of other names write.
-    claimed: Vec<String>,
+    claimed: Vec<Claim>,
 }
 
 fn member<'a, 'i>(table: &'a DeTable<'i>, key: &str) -> Option<&'a DeValue<'i>> {
@@ -167,8 +174,14 @@ fn declared(text: &str, target: &str) -> Result<Declared, String> {
                 return Err(format!("a [[{kind}]] table holds no name that is a string"));
             };
             if name.as_ref() != target {
-                if let (Written::Text(path), true) = (written(table), kind == "test") {
-                    claimed.push(path);
+                let path = match written(table) {
+                    Written::Absent => continue,
+                    Written::Text(path) => Some(path),
+                    Written::Untyped => None,
+                };
+                if kind == "test" {
+                    let table = name.to_string();
+                    claimed.push(Claim { table, path });
                 }
                 continue;
             }
@@ -253,6 +266,26 @@ fn rooted_at(path: &str, test: bool, target: &str) -> Rooting {
     }
 }
 
+/// `incomparable` supplies the reason for [`Rooting::Unread`] when a claim prevents path
+/// comparison during discovery: the first of `claims` whose path [`components`] returns
+/// `None` for, or whose `path` member has another TOML type.
+fn incomparable(claims: &[Claim], target: &str) -> Option<String> {
+    claims.iter().find_map(|claim| {
+        let table = &claim.table;
+        match &claim.path {
+            None => Some(format!(
+                "gives the test target {table} a path that is no string and leaves {target} to \
+                 discovery"
+            )),
+            Some(path) if components(path).is_none() => Some(format!(
+                "roots the test target {table} at {path}, which is no package-relative file \
+                 path, and leaves {target} to discovery"
+            )),
+            Some(_) => None,
+        }
+    })
+}
+
 pub(super) fn names_library(krate: &str, target: &str) -> bool {
     target == krate.replace('-', "_")
 }
@@ -293,7 +326,10 @@ fn library(declared: &Declared, target: &str) -> Rooting {
 /// `rooting` uses `package.autotests` alone to determine automatic test discovery, including
 /// for 2015-edition crates with explicit `[[test]]` tables. For a target
 /// no table names, a file that a `[[test]]` table of another name writes as its path gives
-/// [`Rooting::Unbuilt`].
+/// [`Rooting::Unbuilt`]. With automatic discovery enabled, the first such table whose path
+/// makes [`components`] return `None`, or whose `path` member has another TOML type, yields
+/// [`Rooting::Unread`] before file inference. The clause names the table in both cases and
+/// includes the path value when it is a string.
 ///
 /// # Errors
 ///
@@ -337,8 +373,11 @@ pub(super) fn rooting(top: &Path, krate: &str, target: &str) -> Result<Rooting, 
     let discovered = |found: Rooting| {
         let flat = format!("{target}.rs");
         let taken = |parts: &[&str]| {
-            let mut claims = declared.claimed.iter();
-            claims.any(|path| names(path, parts))
+            let mut paths = declared
+                .claimed
+                .iter()
+                .filter_map(|claim| claim.path.as_deref());
+            paths.any(|path| names(path, parts))
         };
         match found {
             Rooting::Tests if taken(&["tests", &flat]) => Rooting::Unbuilt,
@@ -348,7 +387,10 @@ pub(super) fn rooting(top: &Path, krate: &str, target: &str) -> Result<Rooting, 
     };
     Ok(match declared.tables.as_slice() {
         [] if !declared.automatic => Rooting::Unbuilt,
-        [] => discovered(inferred()?),
+        [] => match incomparable(&declared.claimed, target) {
+            Some(clause) => Rooting::Unread(clause),
+            None => discovered(inferred()?),
+        },
         [Table::Inferred] => inferred()?,
         [Table::At(path, test)] => rooted_at(path, *test, target),
         [Table::Untyped] => Rooting::Unread(format!(

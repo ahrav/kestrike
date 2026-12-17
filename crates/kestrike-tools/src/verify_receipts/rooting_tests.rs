@@ -1,5 +1,7 @@
 //! A matching `[[test]]` table takes precedence over `package.autotests`.
 
+use std::path::Path;
+
 use super::{COMPARED, Named, Rooting, components, names_library, rooting};
 use crate::paths::tests::Scratch;
 use crate::verify_receipts::fault::Fault;
@@ -9,15 +11,18 @@ const OPEN: &str = "[package]\nname = \"far\"\n";
 const CLOSED: &str = "[package]\nname = \"far\"\nautotests = false\n";
 const FLAT: &[&str] = &["tests/probe.rs"];
 
-fn rooted(manifest: &str, files: &[&str]) -> Result<Rooting, Fault> {
-    let scratch = Scratch::new("rooting");
-    let top = &scratch.0;
+fn planted(top: &Path, manifest: &str, files: &[&str]) -> Result<Rooting, Fault> {
     written(top, &[("crates/far/Cargo.toml", manifest.as_bytes())]);
     for file in files {
         let name = format!("crates/far/{file}");
         written(top, &[(name.as_str(), b"#[test]\nfn runs() {}\n")]);
     }
     rooting(top, "far", "probe")
+}
+
+fn rooted(manifest: &str, files: &[&str]) -> Result<Rooting, Fault> {
+    let scratch = Scratch::new("rooting");
+    planted(&scratch.0, manifest, files)
 }
 
 fn table(kind: &str, path: &str) -> String {
@@ -324,6 +329,69 @@ fn a_file_that_a_test_table_of_another_name_roots_gives_no_discovered_target() {
         found.refusal("far", "probe", "a cited test").as_deref(),
         Some(words)
     );
+}
+
+/// `rooting` returns [`Rooting::Unread`] for automatic discovery beside a `[[test]]` table of
+/// another name whose path makes [`components`] return `None` or whose `path` member has
+/// another TOML type.
+#[test]
+fn a_path_of_another_test_table_that_is_not_comparable_refuses_discovery() {
+    let other = |path: &str| format!("{OPEN}\n[[test]]\nname = \"other\"\npath = {path}\n");
+    let rooted_at = |path: &str| {
+        unread(&format!(
+            "roots the test target other at {path}, which is no package-relative file path, \
+             and leaves probe to discovery"
+        ))
+    };
+    let scratch = Scratch::new("rooting-claim");
+    let absolute = scratch.0.join("crates/far/tests/probe.rs");
+    let absolute = absolute.to_str().unwrap();
+    let found = planted(&scratch.0, &other(&format!("'{absolute}'")), FLAT).unwrap();
+    assert_eq!(found, rooted_at(absolute));
+    let words = found.refusal("far", "probe", "a cited test").unwrap();
+    let tail = format!(
+        "at {absolute}, which is no package-relative file path, and leaves probe to discovery"
+    );
+    assert!(words.starts_with("the manifest of far roots the test target other at "));
+    assert!(words.ends_with(&tail), "{words}");
+    let paths = [
+        "/tests/probe.rs",
+        "tests/../tests/probe.rs",
+        "../far/tests/probe.rs",
+        "tests/probe.rs/",
+        "tests/probe.rs/.",
+        "",
+    ];
+    for path in paths {
+        let manifest = other(&format!("\"{path}\""));
+        assert_eq!(rooted(&manifest, FLAT), Ok(rooted_at(path)), "{path}");
+        assert_eq!(rooted(&manifest, &[]), Ok(rooted_at(path)), "{path}");
+    }
+    let untyped =
+        "gives the test target other a path that is no string and leaves probe to discovery";
+    for path in ["5", "[\"tests/probe.rs\"]"] {
+        assert_eq!(rooted(&other(path), FLAT), Ok(unread(untyped)), "{path}");
+    }
+    let own = "\n[[test]]\nname = \"probe\"\n";
+    let away = "\"/tests/probe.rs\"";
+    let closed = format!("{CLOSED}\n[[test]]\nname = \"other\"\npath = {away}\n");
+    let rows = [
+        (other("\"tests/other.rs\""), Rooting::Tests),
+        (other("\"./tests//deep/other.rs\""), Rooting::Tests),
+        (format!("{}{own}", other(away)), Rooting::Tests),
+        (closed, Rooting::Unbuilt),
+        (
+            format!("{OPEN}\n[[bin]]\nname = \"other\"\npath = {away}\n"),
+            Rooting::Tests,
+        ),
+        (
+            format!("{OPEN}\n[dependencies.other]\npath = {away}\n"),
+            Rooting::Tests,
+        ),
+    ];
+    for (manifest, expected) in rows {
+        assert_eq!(rooted(&manifest, FLAT), Ok(expected), "{manifest}");
+    }
 }
 
 fn library(krate: &str, manifest: &str) -> Result<Rooting, Fault> {
