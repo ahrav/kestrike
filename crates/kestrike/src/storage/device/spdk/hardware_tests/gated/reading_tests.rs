@@ -603,7 +603,7 @@ fn a_tail_past_the_bound_of_a_line_with_no_line_feed_refuses_the_replay() {
 /// its charge back: it changes no piece, and the replay keeps none of its digests.
 #[test]
 fn the_first_line_past_the_replay_s_budget_is_refused_with_nothing_grown() {
-    let budget = (4, 2);
+    let budget = (4, 2, 3);
     let attach = attach();
     let inside = [
         attach.clone(),
@@ -646,7 +646,7 @@ fn the_first_line_past_the_replay_s_budget_is_refused_with_nothing_grown() {
     );
     // The same lines through the replay, behind the fixture record's own attach: inside the budget they
     // replay, and a line more is the refusal.
-    let budget = (4, 3);
+    let budget = (4, 3, 3);
     let whole = replay_within(&record(&inside), budget).unwrap();
     assert_eq!(whole.profiles.len(), 3);
     let more = [&inside[..], &[write(2, 8 * UNIT, &piece(7))]].concat();
@@ -656,9 +656,9 @@ fn the_first_line_past_the_replay_s_budget_is_refused_with_nothing_grown() {
     // The budget counts the digests the replay retains and not the distinct pieces they lie over: two
     // outstanding writes of one piece at one place pass a budget of one piece.
     let twice = [write(0, 0, &piece(1)), write(1, 0, &piece(2))];
-    let once = replay_within(&record(&twice[..1]), (1, 1)).unwrap();
+    let once = replay_within(&record(&twice[..1]), (1, 1, 2)).unwrap();
     assert_eq!(once.judged.len() + once.touched.len(), 1);
-    let refused = replay_within(&record(&twice), (1, 1)).err();
+    let refused = replay_within(&record(&twice), (1, 1, 2)).err();
     let refused = refused.expect("two digests over one piece");
     assert!(refused.contains("more than 1 pieces"), "{refused}");
 }
@@ -2331,11 +2331,11 @@ fn a_record_past_the_replay_s_budget_of_pieces_or_attaches_does_not_replay() {
     ];
     let judged = |budget| replay_within(&record(&lines), budget).map(|replay| replay.judged.len());
     assert_eq!(
-        judged((3, 1)),
+        judged((3, 1, 2)),
         Ok(3),
         "three pieces inside a budget of three"
     );
-    let past = judged((2, 1)).expect_err("a third piece past a budget of two");
+    let past = judged((2, 1, 2)).expect_err("a third piece past a budget of two");
     assert!(past.contains("more than 2 pieces of writes"), "{past}");
     // The fixture record states its own attach ahead of a case's lines, so `count` more make one more.
     let attach = json!({ "profile": null });
@@ -2343,8 +2343,8 @@ fn a_record_past_the_replay_s_budget_of_pieces_or_attaches_does_not_replay() {
         let record = record(&vec![attach.clone(); count]);
         replay_within(&record, budget).map(|replay| replay.profiles.len())
     };
-    assert_eq!(attached(1, (0, 2)), Ok(2));
-    let past = attached(1, (0, 1)).expect_err("a second attach past a budget of one");
+    assert_eq!(attached(1, (0, 2, 0)), Ok(2));
+    let past = attached(1, (0, 1, 0)).expect_err("a second attach past a budget of one");
     assert!(past.contains("or 1 attaches"), "{past}");
     let most = 1 << 16;
     let whole = record(&vec![attach.clone(); most - 1]);
@@ -5355,8 +5355,9 @@ fn a_write_the_driver_refused_many_times_charges_the_replay_s_budget_once() {
     let staged = (0..attempts).flat_map(|number| [write(number, 0, &bytes), refused(number)]);
     let taken = [write(attempts, 0, &bytes), completed(attempts, true)];
     let lines: Vec<Value> = staged.chain(taken).collect();
-    // The fixture record states one attach; the budget holds the four pieces of one write and that attach.
-    let replay = replay_within(&record(&lines), (4, 1));
+    // The fixture record states one attach; the budget holds the four pieces of one write, that attach and
+    // the entries of the 65 write lines.
+    let replay = replay_within(&record(&lines), (4, 1, 65));
     let replay = replay.unwrap_or_else(|why| panic!("{attempts} refused attempts: {why}"));
     let settled: Vec<Judged> = (bytes.chunks(PIECE).enumerate())
         .map(|(index, piece)| settled_as(attempts, index as u64 * UNIT, piece))
@@ -5364,9 +5365,61 @@ fn a_write_the_driver_refused_many_times_charges_the_replay_s_budget_once() {
     assert_eq!(replay.judged, settled, "the write the device took");
     // A write that was not refused keeps its charge: two outstanding writes of four pieces pass the budget.
     let both = [write(0, 0, &bytes), write(1, 4 * UNIT, &bytes)];
-    let refused = replay_within(&record(&both), (4, 1)).err();
+    let refused = replay_within(&record(&both), (4, 1, 65)).err();
     let refused = refused.expect("eight pieces under a budget of four");
     assert!(refused.contains("more than 4 pieces"), "{refused}");
+}
+
+/// The replay retains an entry for each write line, whatever the write's fate: a write the driver refused
+/// gives the charge of its digests back and keeps its entry, since a later line names a write by its number.
+/// So the count of write lines is a budget of its own beside the digests' and the attaches': a record of
+/// writes that the driver each refused stays inside any budget of digests, and the first write line past
+/// the budget of writes is refused with nothing grown, as a line past either other budget is. A line that
+/// adds no write is still taken at the full budget. Through the replay, a record of as many write lines as
+/// the budget replays, one more refuses it with the reason, and completed writes count as refused ones do.
+#[test]
+fn the_first_write_line_past_the_replay_s_budget_of_writes_is_refused_whatever_the_writes_fates() {
+    let budget = (1, 1, 3);
+    let bytes = piece(0x40);
+    let mut retained = Retained::default();
+    assert_eq!(retained.take(&attach(), budget), Ok(()));
+    for number in 0..3 {
+        let staged = retained.take(&write(number, 0, &bytes), budget);
+        assert_eq!(staged, Ok(()), "the write {number}");
+        let refusal = retained.take(&refused(number), budget);
+        assert_eq!(refusal, Ok(()), "the refusal of the write {number}");
+    }
+    let full = retained.counts();
+    assert_eq!(full, (3, 1, 0), "three refused writes' entries, no digest");
+    let past = retained.take(&write(3, 0, &bytes), budget);
+    assert_eq!(
+        past,
+        Err(Untaken::Over),
+        "the fourth write line, inside the budget of digests"
+    );
+    assert_eq!(retained.counts(), full, "nothing grew");
+    let read = json!({ "read": { "start": 0, "len": PIECE } });
+    assert_eq!(retained.take(&read, budget), Ok(()), "a line of no write");
+    assert_eq!(retained.counts(), full);
+    // The same lines through the replay, behind the fixture record's one attach.
+    let staged = |attempts: u64| -> Vec<Value> {
+        let pairs = (0..attempts).flat_map(|number| [write(number, 0, &bytes), refused(number)]);
+        pairs.collect()
+    };
+    let inside = replay_within(&record(&staged(3)), budget).unwrap();
+    assert_eq!((inside.judged.len(), inside.touched.len()), (0, 0));
+    let over = replay_within(&record(&staged(4)), budget).err();
+    let over = over.expect("a fourth write line past a budget of three");
+    assert!(over.contains("more than 3 writes"), "{over}");
+    let landed = [
+        write(0, 0, &bytes),
+        completed(0, true),
+        write(1, 0, &bytes),
+        completed(1, true),
+    ];
+    let over = replay_within(&record(&landed), (2, 1, 1)).err();
+    let over = over.expect("a second completed write past a budget of one write line");
+    assert!(over.contains("more than 1 writes"), "{over}");
 }
 
 /// The cases' scratch directory is of mode 0700 exactly under a base that has the set-group-ID bit, where a

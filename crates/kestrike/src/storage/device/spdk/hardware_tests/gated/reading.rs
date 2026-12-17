@@ -556,13 +556,14 @@ pub(crate) fn replayed(record: &[u8]) -> Result<(Header, Vec<Judged>, u64), Stri
 /// reading reads back, in the device's order, the count of the pieces under a write of the record that it
 /// leaves unjudged, the count of the pieces under two or more unresolved writes, the profile each attach's
 /// line states, in the record's order, and the digest of the bytes. A last line without its line feed reads
-/// as absent where it is no longer than a line the wrapper appends. It is [`replay_within`] under the budget of [`PIECES_LIMIT`] and [`ATTACHES_LIMIT`].
+/// as absent where it is no longer than a line the wrapper appends. It is [`replay_within`] under the budget of
+/// [`PIECES_LIMIT`], [`ATTACHES_LIMIT`] and [`WRITES_LIMIT`].
 ///
 /// # Errors
 ///
 /// As [`replay_within`].
 pub(crate) fn replay(record: &[u8]) -> Result<Replay, String> {
-    replay_within(record, (PIECES_LIMIT, ATTACHES_LIMIT))
+    replay_within(record, (PIECES_LIMIT, ATTACHES_LIMIT, WRITES_LIMIT))
 }
 
 /// The most pieces of writes whose digests a replay retains: the pieces of four gibibytes of writes, far past
@@ -570,9 +571,12 @@ pub(crate) fn replay(record: &[u8]) -> Result<Replay, String> {
 const PIECES_LIMIT: usize = 1 << 20;
 /// The most attach lines whose profiles a replay retains and a report repeats.
 const ATTACHES_LIMIT: usize = 1 << 16;
+/// The most write lines a replay retains an entry of, whatever their fate: a write the driver refused gives
+/// the charge of its digests back and keeps its entry, since a later line names a write by its number.
+const WRITES_LIMIT: usize = 1 << 20;
 
 /// What a replay retains of the lines it has taken: each write with its digests, and each attach's profile.
-/// A write that a later line states the driver refused keeps no digest: it changes no piece.
+/// A write that a later line states the driver refused keeps no digest: it changes no piece. Its entry stays.
 #[derive(Default)]
 pub(crate) struct Retained {
     writes: Vec<Stated>,
@@ -598,11 +602,14 @@ impl Retained {
         (self.writes.len(), self.profiles.len(), self.pieces)
     }
 
-    /// `take` takes one whole decoded line of the record under the budget of `pieces` digests and `attaches`
-    /// profiles. The budget is tested from the line as it was parsed, ahead of any copy of it: by the count
-    /// of the digests a write's line states, and by its being an attach's line. So the first line past the
+    /// `take` takes one whole decoded line of the record under the budget of `pieces` digests, `attaches`
+    /// profiles and `writes` write lines. The budget is tested from the line as it was parsed, ahead of any
+    /// copy of it: by the count of the digests a write's line states, by its being a write's line, and by its
+    /// being an attach's line. So the first line past the
     /// budget is refused with nothing grown: a record of many small lines, or of one line of many digests,
-    /// ends in a refusal, and in no doubled vector that the process has no room for.
+    /// ends in a refusal, and in no doubled vector that the process has no room for. The count of write
+    /// lines is a budget of its own because a refused write gives its digests' charge back and keeps its
+    /// entry: a record of many writes that the driver each refused stays inside any budget of digests.
     ///
     /// A write's line is taken only behind an attach's line: the wrapper states each driver's attach ahead of
     /// every line of that driver's, so a write that no attach's line precedes is none of its lines. And a
@@ -621,13 +628,15 @@ impl Retained {
     pub(crate) fn take(
         &mut self,
         line: &Value,
-        (pieces, attaches): (usize, usize),
+        (pieces, attaches, writes): (usize, usize, usize),
     ) -> Result<(), Untaken> {
         let digests = line.get("sha256").and_then(Value::as_array);
         let digests = digests.map_or(0, Vec::len);
         let attach = usize::from(line.get("profile").is_some());
+        let write = usize::from(line.get("write").is_some());
         let over = self.pieces.saturating_add(digests) > pieces
-            || self.profiles.len().saturating_add(attach) > attaches;
+            || self.profiles.len().saturating_add(attach) > attaches
+            || self.writes.len().saturating_add(write) > writes;
         if over {
             return Err(Untaken::Over);
         }
@@ -655,8 +664,9 @@ impl Retained {
 }
 
 /// `replay_within` is [`replay`] under a budget of what the replay retains across the record's lines: a
-/// digest for each piece of each write line, of which it takes `pieces`, and each attach's profile, of which
-/// it takes `attaches`. The record's and a line's bounds hold the bytes read; this holds what stays decoded.
+/// digest for each piece of each write line, of which it takes `pieces`, each attach's profile, of which
+/// it takes `attaches`, and an entry for each write line, of which it takes `writes`. The record's and a
+/// line's bounds hold the bytes read; this holds what stays decoded.
 ///
 /// # Errors
 ///
@@ -666,11 +676,11 @@ impl Retained {
 /// line that no attach's line precedes and a qualified one that no profile precedes
 /// ([`Retained::take`]), for a record
 /// that
-/// states more pieces of writes or more attaches than the budget, and for a shorter piece over a settled one,
+/// states more pieces of writes, more attaches or more write lines than the budget, and for a shorter piece over a settled one,
 /// which [`settled`] refuses.
 pub(crate) fn replay_within(
     record: &[u8],
-    (pieces, attaches): (usize, usize),
+    (pieces, attaches, writes): (usize, usize, usize),
 ) -> Result<Replay, String> {
     let mut lines = record.split_inclusive(|byte| *byte == b'\n');
     let header = (lines.next())
@@ -702,7 +712,7 @@ pub(crate) fn replay_within(
             .filter(|stated| stated.to_string().as_bytes() == line);
         let ends = stated.as_ref().and_then(ended);
         let taken = match &stated {
-            Some(line) => retained.take(line, (pieces, attaches)),
+            Some(line) => retained.take(line, (pieces, attaches, writes)),
             None => Err(Untaken::Formless),
         };
         match taken {
@@ -720,7 +730,8 @@ pub(crate) fn replay_within(
             }
             Err(Untaken::Over) => {
                 return Err(format!(
-                    "{WRITES} states more than {pieces} pieces of writes or {attaches} attaches"
+                    "{WRITES} states more than {pieces} pieces of writes or {attaches} attaches, or \
+                     more than {writes} writes"
                 ));
             }
         }

@@ -437,7 +437,7 @@ read holds the owner, and nothing in the owner ends it. The start that launched 
 ends an owner that has not exited inside the unit's stop timeout, half the limit. So the start's limit
 bounds the start's wait, and it is the unit's stop that ends the read; an owner whose start is no longer
 there to stop it stays until `stop` or `kill`. The reader holds a record of up to 256 MiB
-as its decoded lines, inside the replay's budget of pieces and attaches. The record, the report and the start
+as its decoded lines, inside the replay's budget of write lines, of their pieces and of attaches. The record, the report and the start
 and tenure records are the cell's own files in a state directory of mode 0700 that the command's user owns:
 the reading and the check hold them to each other, and claim nothing against an actor who writes that
 directory as its owner.
