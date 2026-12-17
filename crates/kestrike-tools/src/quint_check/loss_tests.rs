@@ -131,9 +131,8 @@ fn compare(rows: &[Value], cases: &[Case], with_model: bool) -> Result<(), Strin
             ));
         }
         let wanted = recorded_fields(fields);
-        if case.fields() != &wanted {
-            return Err(format!("{name}: fields {case:?} differ from {wanted:?}"));
-        }
+        recorded_tests::departs(case.fields(), &wanted)
+            .map_err(|_| format!("{name}: fields {case:?} differ from {wanted:?}"))?;
         let argv: Vec<OsString> = array(r.get("argv").unwrap())
             .iter()
             .map(|v| text(v).into())

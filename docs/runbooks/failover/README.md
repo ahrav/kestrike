@@ -445,8 +445,10 @@ Several procedures change the fleet directory file `{directory_file}` (a host's
 The zone reconciler service (`crates/kestrike-reconciler`) observes and
 plans. It writes no store record and makes no mutating provider call, as
 [the reconciler guide](../../agents/reconciler.md) states. The reconciler's
-gated steps take a gate (`StandbyGate`, `OperatorRelease`) whose constructor is
-test-only. Six of its write steps take no gate (`Reconciler::create_shard`,
+gated steps take a gate (`StandbyGate`, `OperatorRelease`) that test builds
+construct; a lab build under the lab cfg `kestrike_lab`, which no shipped
+binary is, constructs a `StandbyGate` as well. Six of its write steps take no
+gate (`Reconciler::create_shard`,
 `provision`, `record_attach`, `add_spare`, `retire` and `retire_spare`), and
 the service calls none of them. So every step here that drives a reconciler
 write reads `TBD - BLOCKS EXECUTION` until a change adds its command. For a

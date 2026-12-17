@@ -571,7 +571,8 @@ alone, and a shipped composition that meets `other-device` or `blank-device` end
   In every other case, and inside the bound until those reads exist, remove nothing, leave the request pending
   and escalate to `{escalation_owner}` with step 2's labels and the owner entry. On this tree no production
   binary issues the removal for any tenure: an owner's poll issues it only from an owner process whose duties
-  hold a `StandbyGate`, and that gate and `HostGate` have test-only constructors
+  hold a `StandbyGate`, and that gate and `HostGate` are constructed in test builds and, under the lab cfg
+  `kestrike_lab`, in a lab build, which no shipped binary is
   ([RB-activation](RB-activation.md)). A foreign attachment is detached with the command the activation change
   names; a host-local fault is repaired by the host's own procedure, which never removes, renames or edits an
   `authority-refused-*` file.

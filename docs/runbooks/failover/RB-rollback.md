@@ -92,7 +92,8 @@ counts the step's error, waits (`ZoneLoop::failed` and `verdict_of` in `failover
 retries when its settle wait (`create_settle_us`) has passed. No record changes. The
 shard's row in `status.json` stays `Replacing` with `phase` `Issued`, and the replacement waits until an artifact
 of this revision or later runs the create, which takes the record as its own and records the volume. No
-production build makes a `StandbyGate` on this tree (`StandbyGate::qualified` is compiled for tests alone), so no
+production build makes a `StandbyGate` on this tree (`StandbyGate::qualified` is compiled for tests alone, and
+`StandbyGate::lab` under the lab cfg `kestrike_lab` alone, which no shipped binary is built with), so no
 production caller reaches the create yet.
 
 A build of this revision seals the reconciler status in schema 2 and declares that one version for the status, to

@@ -9,6 +9,7 @@ use super::super::{Evidence, changed, compare_end, compare_evidence, read_rows_w
 use crate::json::{self, Object, Value};
 use crate::paths::tests::Scratch;
 use crate::quint_check::case_tests::{fields, object, text};
+use crate::quint_check::recorded_tests;
 use crate::quint_check::{Case, DISPATCH, End, LoadedCases};
 use crate::red_green::tree::blob_id;
 
@@ -183,8 +184,10 @@ fn replay_at(
         let label = text(row.get("label").unwrap());
         let recorded = Case::try_from(fields(row.get("case").unwrap()))
             .map_err(|error| format!("{label}: {error}"))?;
+        let follows =
+            |case: &Case| recorded_tests::departs(case.fields(), recorded.fields()).is_ok();
         let case = match lineup.get(index) {
-            Some(case) if **case != recorded || case.fields().name != label => {
+            Some(case) if !follows(case) || case.fields().name != label => {
                 return Err(format!("{label}: differs from the loss roster at {index}"));
             }
             Some(case) => case,
