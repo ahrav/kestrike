@@ -1,0 +1,576 @@
+//! The pointer rule of `admit`: each ledger the command reads points at records of the
+//! obligation catalog, and an entry whose link does not resolve is refused by name. A row of a
+//! verification ledger names its record in its `judge`; a lane-backed property of a formal
+//! ledger, one whose `intent.ref` names a record, names it there, and a held status carries the
+//! evidence form the credit job writes. [`judgment`] reads the set of ledgers as one value,
+//! judges each at the head and, with a base, against the merge base. The rule reads a row's link
+//! to a `workspace` or a `quint` record and a property's link to a `quint` record, and refuses
+//! every other link until its reading is added: [`row_gap`] holds the jobs a row links,
+//! [`property_gap`] the lane whose target and evidence form a property is held to, and the items
+//! module the items that lane's credit is compared by.
+
+use std::ffi::OsString;
+use std::path::Path;
+
+use super::admit::CATALOG;
+use super::checker::QUINT;
+use super::fault::Fault;
+use super::pointer_frozen::frozen;
+use super::pointer_items::{Registered, differing, listed_case, property_items};
+use super::pointer_ledgers::{Kind, Ledger, entries, entry, read, refused, shaped};
+use super::pointer_links::{
+    HELD_BOUNDED, JUDGE_FORM, KEPT, REF_FORM, UNCHECKED, check, judge, linked, names_catalog,
+    reference, text, texts,
+};
+use super::pointer_sides::{Tree, plain};
+use super::pointer_standing as standing;
+use super::quint_cases::Runner;
+use super::report::{Refusal, TOOL};
+use super::shared::nonblank;
+use crate::environ::Environ;
+use crate::json::{Object, Text, Value};
+use crate::judge_quint::MODELS;
+
+/// A link that does not resolve: a wrong ledger, row, record or job, or a missing file.
+const LINK: &str = "ledger-link";
+/// An entry the rule cannot read as a link.
+const NO_LINK: &str = "ledger-no-link";
+/// A status of a lane-backed property without its evidence form.
+const HELD: &str = "ledger-held";
+/// The notice of the properties the rule leaves to the formal validator.
+const LEFT: &str = "ledger-left";
+/// A verification ledger's project file that is missing or gives no list to compare.
+const PROJECT_FILE: &str = "ledger-project";
+/// The job whose records a row links beside [`QUINT`].
+const WORKSPACE: &str = "workspace";
+/// The directory of the Quint case runner, a file of which a Quint target's paths hold.
+const QUINT_RUNNER: &str = "crates/kestrike-tools/src/quint_check/";
+/// The family of the Quint cases that check a projection's module of the one model [`JOINS`].
+const JOIN: &str = "join";
+const JOINS: &str = "joins";
+/// The one input file that the Quint runner generates for a case, under this name for every
+/// family: the instance module of the case. Every other input file of a case is a model of the
+/// models' directory.
+const INSTANCE: &str = "case.qnt";
+/// The most bytes a file's name holds, which bounds a property id by its record file's name.
+const NAME_MOST: usize = 255;
+/// The most characters of a path that a refusal shows.
+pub(super) const SHOWN: usize = 256;
+
+/// What the rule found: its refusals, its notice lines and the paths of the ledgers it read.
+#[derive(Default)]
+pub(super) struct Pointed {
+    pub refusals: Vec<Refusal>,
+    pub notices: Vec<String>,
+    pub read: Vec<Value>,
+}
+
+/// What the judgment of a ledger at the head reads beside the ledger: the working tree with its
+/// registries, the Quint runner's listing of its cases, and the side of each commit a `check`
+/// names, made once, so that a commit's catalog and expected-outcome file are read once for
+/// every property that names it.
+struct Head<'a> {
+    tree: Tree<'a>,
+    registered: &'a Registered<'a>,
+    quint: &'a Runner,
+    sides: Vec<(&'a str, Option<Registered<'a>>)>,
+}
+
+impl<'a> Head<'a> {
+    /// `side` is the side of `commit`, and `None` where the head reaches no such commit.
+    fn side(&mut self, commit: &'a str) -> Result<Option<&Registered<'a>>, Fault> {
+        let at = match self.sides.iter().position(|(held, _)| *held == commit) {
+            Some(at) => at,
+            None => {
+                let side = self.tree.reached(commit)?.map(Registered::at);
+                self.sides.push((commit, side));
+                self.sides.len() - 1
+            }
+        };
+        Ok(self.sides[at].1.as_ref())
+    }
+}
+
+/// `shown` is `path` as a refusal shows it: quoted, and cut behind [`SHOWN`] characters with the
+/// count of the bytes left out, so that one long path does not grow each refusal that names it.
+pub(super) fn shown(path: &str) -> String {
+    let cut: String = path.chars().take(SHOWN).collect();
+    match path.len() - cut.len() {
+        0 => format!("{path:?}"),
+        more => format!("{cut:?} and {more} more bytes"),
+    }
+}
+
+/// What the rule finds of an entry it does not pass.
+enum Gap {
+    /// A refusal's code and the reason behind the entry's name.
+    Refused(&'static str, String),
+    /// A property the rule refuses nothing of and leaves to the formal validator.
+    Left,
+}
+
+/// `gap` is the answer of a rule that refuses its entry for `reason`.
+fn gap(reason: impl Into<String>) -> Result<Option<String>, Fault> {
+    Ok(Some(reason.into()))
+}
+
+/// `withheld` says which case of the Quint record `record`, which a link names as `linked`, the
+/// lane withholds from credit, by the working tree's expected-outcome file as `tree` read it for
+/// the outcomes it compares: the first such case of the record, with their count.
+fn withheld(tree: &Registered, linked: &str, record: &Object) -> Result<Option<String>, Fault> {
+    Ok(tree.blocked(record)?.map(|(first, count)| {
+        format!(
+            "its record {linked} holds a blocked case, which the lane withholds from credit: {} of {count} such cases",
+            shown(&first.to_string())
+        )
+    }))
+}
+
+/// `row_gap` says why the link of the row `id` does not resolve in the working tree's catalog,
+/// or why a row that reads `credited` stands over a Quint record with a case the lane withholds
+/// from credit, whether or not that case's block changed against a base, or with a case the
+/// Quint runner lists not once or whose expected outcome is not the entry the lane pins for it.
+fn row_gap(head: &Head, ledger: &Ledger, id: &str, row: &Object) -> Result<Option<Gap>, Fault> {
+    let tree = head.registered;
+    let Some(named) = judge(row) else {
+        let reason = format!("its judge is not `{JUDGE_FORM}`");
+        return Ok(Some(Gap::Refused(NO_LINK, reason)));
+    };
+    let (job, linked) = (named.job, named.record);
+    let record = match tree.record(linked)? {
+        Some(Value::Object(held)) => Some(held),
+        _ => None,
+    };
+    let held = record.and_then(|record| text(record, "job"));
+    let credited = job == QUINT && text(row, "status") == Some("credited");
+    let reason = if named.ledger != ledger.path {
+        format!("its judge names the ledger {}, not its own", named.ledger)
+    } else if named.row != id {
+        format!("its judge names the row {}, not itself", named.row)
+    } else if held != Some(job) {
+        format!("{CATALOG} holds no record {linked} of the job {job}, which its judge names")
+    } else if ![WORKSPACE, QUINT].contains(&job) {
+        format!("the rule reads no link of a row to a record of the job {job}")
+    } else {
+        let Some(record) = record.filter(|_| credited) else {
+            return Ok(None);
+        };
+        let withheld = withheld(tree, linked, record)?;
+        let gap = match withheld {
+            Some(reason) => Some(reason),
+            None => tree.unpinned(record, head.quint.cases()?)?,
+        };
+        let Some(reason) = gap else {
+            return Ok(None);
+        };
+        reason
+    };
+    Ok(Some(Gap::Refused(LINK, reason)))
+}
+
+/// What [`record_models`] reads of a record's cases.
+struct Cited<'a> {
+    /// Each model file that the family of one of the cases names, once.
+    models: Vec<String>,
+    /// The listed name of each case, in the record's order.
+    cases: Vec<&'a str>,
+    /// Whether one of the record's tests is a case the runner lists as an exhaustive check.
+    exhaustive: bool,
+}
+
+/// `record_models` is each model file that the family of a case of `record` names, by the Quint
+/// runner's listing of its cases' fields: the file of the case's family, `quint/<family>.qnt`,
+/// and the one file of the joined model for the family of its projections. It reads no file and
+/// asks the runner for no case's inputs: [`input_models`] adds the models that only the
+/// runner's listing of a case's inputs names. Beside the models it returns the listed name of
+/// each case, in the record's order, and tells whether one of the record's tests
+/// is a case the runner lists as an exhaustive check. A record names its cases as the texts of
+/// its `tests` and the `test` of each of its `controls`, both lists, and each is judged at its
+/// place in that order: where one of the two is no list or holds a value that is no text, where
+/// a name is no text of the language, or where the runner lists a name not once, no model
+/// stands for it, and the error says which, by the case's name where it has one. Each
+/// name is resolved to its one listed case by [`listed_case`], and no other reading of a
+/// record's cases stands beside that one at the head.
+fn record_models<'a>(head: &Head<'a>, record: &Object) -> Result<Result<Cited<'a>, String>, Fault> {
+    const UNREAD: &str = "its record's tests, or the tests of its controls, are no lists of texts";
+    let (Some(Value::Array(controls)), Some(Value::Array(tests))) =
+        (record.get("controls"), record.get("tests"))
+    else {
+        return Ok(Err(UNREAD.into()));
+    };
+    let controls = controls.iter().map(|control| match control {
+        Value::Object(control) => control.get("test"),
+        _ => None,
+    });
+    let quint: &'a Runner = head.quint;
+    let listed = quint.cases()?;
+    let (count, mut models, mut exhaustive) = (tests.len(), Vec::new(), false);
+    let mut cases = Vec::new();
+    for (at, case) in tests.iter().map(Some).chain(controls).enumerate() {
+        let Some(Value::String(case)) = case else {
+            return Ok(Err(UNREAD.into()));
+        };
+        let found = match listed_case(listed, case) {
+            Ok(found) => found,
+            Err(reason) => return Ok(Err(reason)),
+        };
+        exhaustive |= at < count && found.exhaustive;
+        let stem = if found.family == JOIN {
+            JOINS
+        } else {
+            &found.family
+        };
+        let model = format!("{MODELS}/{stem}.qnt");
+        if !models.contains(&model) {
+            models.push(model);
+        }
+        cases.push(found.name.as_str());
+    }
+    Ok(Ok(Cited {
+        models,
+        cases,
+        exhaustive,
+    }))
+}
+
+/// `input_models` adds to `models` each input file that the runner writes for a case of `cited`
+/// but [`INSTANCE`], the one it generates, as a file of the models' directory, by the runner's
+/// listing of those cases' inputs. To list a case's inputs the runner reads each of its models
+/// by its path, so the listing is asked only behind the caller's reading of the family models,
+/// and behind a walk of the models' directory that follows no link: an entry there that is a
+/// model by its name and no regular file is the reason returned, and the runner is not started
+/// over it. A listing the runner refuses of its own accord, as for a model it cannot open, is
+/// a reason as well, with the runner's sentence, and so is a case whose inputs the listing
+/// lacks.
+///
+/// # Errors
+///
+/// `input_models` returns the crash of the walk, and the fault of the runner's listing where
+/// the runner does not refuse it by its own sentence.
+fn input_models(
+    head: &Head,
+    cited: &[&str],
+    models: &mut Vec<String>,
+) -> Result<Option<String>, Fault> {
+    if let Some(entry) = head.tree.irregular(MODELS, ".qnt")? {
+        return gap(format!(
+            "the models' directory holds {entry}, which is no regular file of the tree, so the Quint runner, which reads a case's models by their paths, is asked for no case's inputs"
+        ));
+    }
+    let inputs = match head.quint.inputs(cited) {
+        Ok(inputs) => inputs,
+        Err(fault) => match head.quint.declined(cited)? {
+            Some(said) => {
+                return gap(format!(
+                    "the Quint runner refuses to list the inputs of the cases its record names: {}",
+                    shown(&said)
+                ));
+            }
+            None => return Err(fault),
+        },
+    };
+    for case in cited {
+        let Some(names) = inputs.get(*case) else {
+            let case = shown(case);
+            return gap(format!(
+                "its record names the case {case}, whose inputs the Quint runner does not list"
+            ));
+        };
+        for name in names {
+            let model = format!("{MODELS}/{name}");
+            if name != INSTANCE && !models.contains(&model) {
+                models.push(model);
+            }
+        }
+    }
+    Ok(None)
+}
+
+/// `quint_target_gap` says why the target of a property that links the Quint record `record`
+/// does not stand in the tree: its `backend` is the Quint lane's, its `artifact` is the directory
+/// that lane reads its models from, each of its `paths` is a file, and the paths hold a model
+/// file directly under the artifact, a file of the case runner's directory and each model that
+/// a case the record names reads, by [`record_models`] and, behind it, by [`input_models`].
+fn quint_target_gap(
+    head: &Head,
+    ledger: &Ledger,
+    property: &Object,
+    record: &Object,
+) -> Result<Option<String>, Fault> {
+    let named = text(property, "target").and_then(|id| entry(&ledger.doc, "targets", id));
+    let Some(target) = named else {
+        return gap("its target is no target of the ledger");
+    };
+    if text(target, "backend") != Some(QUINT) {
+        return gap(format!(
+            "its target's backend is not {QUINT}, the lane of the record it links"
+        ));
+    }
+    let artifact = text(target, "artifact").unwrap_or_default();
+    if artifact != MODELS {
+        return gap(format!(
+            "its target's artifact is not {MODELS}, the directory the Quint lane reads its models from"
+        ));
+    }
+    let Some(paths) = texts(target.get("paths")) else {
+        return gap("its target's paths are no array of texts");
+    };
+    let (mut model, mut runner) = (false, false);
+    for path in &paths {
+        if !head.tree.regular(path)? {
+            let path = shown(path);
+            return gap(format!("its target's path {path} is no file of the tree"));
+        }
+        let under = path
+            .strip_prefix(MODELS)
+            .and_then(|rest| rest.strip_prefix('/'));
+        model |= under.is_some_and(|name| name.ends_with(".qnt") && !name.contains('/'));
+        runner |= path.starts_with(QUINT_RUNNER);
+    }
+    if !(model && runner) {
+        return gap(format!(
+            "its target's paths hold no .qnt model directly under {MODELS}/ beside a file under {QUINT_RUNNER}"
+        ));
+    }
+    let (mut models, cited) = match record_models(head, record)? {
+        Ok(cited) => (cited.models, cited.cases),
+        Err(reason) => return gap(reason),
+    };
+    if models.is_empty() {
+        return gap("its record names no case that the Quint runner lists");
+    }
+    // The models that the cases' families name are held to the target's paths ahead of the
+    // runner's listing of the cases' inputs, which reads each model by its path: a model the
+    // target omits is refused here by its path, whether or not a file stands there.
+    let lacked = |models: &[String]| {
+        let lacked = models.iter().find(|model| !paths.contains(&model.as_str()));
+        lacked.map(|model| {
+            format!("its target's paths hold no {model}, a model that a case of its record reads")
+        })
+    };
+    if let Some(reason) = lacked(&models) {
+        return gap(reason);
+    }
+    if let Some(reason) = input_models(head, &cited, &mut models)? {
+        return gap(reason);
+    }
+    Ok(lacked(&models))
+}
+
+/// `held_gap` says why the status of a property that links the Quint record `linked` lacks its
+/// evidence form. The property's id gives the name of its record file, one name of a directory
+/// that a file's name may be. An `unchecked` property carries no `check`, no `bounds` and
+/// nothing at that path. A `held-bounded` one carries the `check` `quint:<record>@<commit>`, its
+/// target's `bounds` text and a record file of exactly its `status`, `bounds` and `check`; its
+/// record `record`, which its link names as `linked`, holds no case the lane withholds from
+/// credit and names a test that the Quint runner lists as an exhaustive check that passes, a
+/// `tlc` case that expects `ok`, applies no mutation, follows no recipe and names no step; the
+/// head reaches the commit, whose ledger is read by its kind and holds the property under its
+/// id once, each item [`property_items`] compares equals the working tree's there, and the
+/// expected outcome of each case the record names is the entry the lane pins for it. Any other
+/// status is refused. The exhaustive check is a condition on what the runner declares of the
+/// case, and no finding that a run of it searched every state.
+fn held_gap<'a>(
+    head: &mut Head<'a>,
+    ledger: &Ledger,
+    (id, property): (&str, &'a Object),
+    (linked, record): (&str, &Object),
+) -> Result<Option<String>, Fault> {
+    let (tree, registered) = (head.tree, head.registered);
+    let named = !id.contains('/') && id.len() + ".json".len() <= NAME_MOST;
+    let file = named.then(|| ledger.beside(&format!("records/properties/{id}.json")));
+    let Some(file) = file.filter(|file| plain(file)) else {
+        return gap(format!(
+            "its id gives no name of a record file, one word of at most {NAME_MOST} bytes with `.json` behind it, which is no path the rule reads"
+        ));
+    };
+    let written = |name: &str| property.get(name).filter(|value| **value != Value::Null);
+    let (noted, bounds) = (written("check"), written("bounds"));
+    let status = text(property, "status");
+    if status == Some(UNCHECKED) {
+        let bare = noted.is_none() && bounds.is_none() && !tree.holds(&file);
+        return Ok((!bare).then(|| {
+            format!("it reads unchecked and carries a check, a bounds or the record file {file}")
+        }));
+    }
+    if status != Some(HELD_BOUNDED) {
+        return gap("its status is none a lane-backed property reads: unchecked or held-bounded");
+    }
+    let own = check(noted).filter(|named| named.job == QUINT && named.record == linked);
+    let Some(commit) = own.map(|named| named.commit) else {
+        return gap(format!(
+            "its check is not `{QUINT}:{linked}@<commit>`, the commit in 40 lower-case hexadecimal digits"
+        ));
+    };
+    if !bounds.is_some_and(nonblank) {
+        return gap("it holds no bounds text");
+    }
+    let target = text(property, "target").and_then(|id| entry(&ledger.doc, "targets", id));
+    if bounds != target.and_then(|target| target.get("bounds")) {
+        return gap("its bounds are not its target's bounds text");
+    }
+    let exact = match tree.side.json(&file)? {
+        Some(Value::Object(filed)) => {
+            let same = |name: &&str| filed.get(name) == property.get(name);
+            filed.len() == KEPT.len() && KEPT.iter().all(same)
+        }
+        _ => false,
+    };
+    if !exact {
+        return gap(format!(
+            "its record file {file} does not hold exactly its status, bounds and check"
+        ));
+    }
+    if let Some(reason) = withheld(registered, linked, record)? {
+        return gap(reason);
+    }
+    if !record_models(head, record)?.is_ok_and(|cited| cited.exhaustive) {
+        return gap(format!(
+            "its record {linked} names no test that the Quint runner lists as an exhaustive check that passes: a tlc case that expects ok, applies no mutation, follows no recipe and names no step"
+        ));
+    }
+    let Some(at) = head.side(commit)? else {
+        return gap(format!(
+            "its check names {commit}, which is no commit the head reaches"
+        ));
+    };
+    let then = shaped(&at.side, &ledger.path)?.filter(|(kind, _)| *kind == Kind::Formal);
+    let then = then.map_or(Value::Null, |(_, then)| then);
+    let Some(judged) = entry(&then, Kind::Formal.member(), id) else {
+        return gap(format!(
+            "the commit {commit} its check names holds no such property in this ledger"
+        ));
+    };
+    let was = property_items(at, &then, judged)?;
+    let is = property_items(registered, &ledger.doc, property)?;
+    let same = |path: &str| Ok(at.side.file(path)? == registered.side.file(path)?);
+    if let Some(item) = differing(&was, &is, same)? {
+        return gap(format!(
+            "{item} at the commit {commit} its check names differs from the working tree's"
+        ));
+    }
+    registered.unpinned(record, head.quint.cases()?)
+}
+
+/// `property_gap` says why the property `id` is refused at the head, and answers [`Gap::Left`]
+/// for a property with no link and no `check` of the lane form. A property is held to the lane
+/// of the record it links in the working tree's catalog: the Quint lane's target rule and
+/// evidence form, and no other lane's until its reading is added.
+fn property_gap<'a>(
+    head: &mut Head<'a>,
+    ledger: &Ledger,
+    id: &str,
+    property: &'a Object,
+) -> Result<Option<Gap>, Fault> {
+    let refused = |code, reason: String| Ok(Some(Gap::Refused(code, reason)));
+    let Some(named) = linked(property) else {
+        if reference(property).is_some_and(names_catalog) {
+            let form =
+                format!("its intent.ref names the catalog and is not `{REF_FORM}<record id>`");
+            return refused(NO_LINK, form);
+        }
+        if check(property.get("check")).is_some() {
+            let reason = "its check has a lane's form, and its intent.ref names no record";
+            return refused(NO_LINK, reason.into());
+        }
+        return Ok(Some(Gap::Left));
+    };
+    let registered = head.registered;
+    let Some(Value::Object(record)) = registered.record(named)? else {
+        let reason = format!("its intent.ref names the record {named}, which {CATALOG} lacks");
+        return refused(NO_LINK, reason);
+    };
+    if text(record, "job") != Some(QUINT) {
+        let reason =
+            format!("the rule reads no link of a property to the record {named} of its job");
+        return refused(LINK, reason);
+    }
+    if let Some(reason) = quint_target_gap(head, ledger, property, record)? {
+        return refused(LINK, reason);
+    }
+    let held = held_gap(head, ledger, (id, property), (named, record))?;
+    Ok(held.map(|reason| Gap::Refused(HELD, reason)))
+}
+
+/// `head` adds the refusals and the notice of `ledger` at the head. A verification ledger is
+/// refused where the project file beside it gives no `frozen_paths` that a later comparison
+/// against this head could read.
+fn head<'a>(head: &mut Head<'a>, ledger: &'a Ledger, pointed: &mut Pointed) -> Result<(), Fault> {
+    let mut left = Vec::new();
+    for (id, held) in entries(&ledger.doc, ledger.kind.member()) {
+        let gap = match ledger.kind {
+            Kind::Verification => row_gap(head, ledger, id, held)?,
+            Kind::Formal => property_gap(head, ledger, id, held)?,
+        };
+        match gap {
+            Some(Gap::Left) => left.push(id),
+            Some(Gap::Refused(code, reason)) => {
+                pointed.refusals.push(ledger.refused(code, id, &reason));
+            }
+            None => (),
+        }
+    }
+    if ledger.kind == Kind::Verification
+        && let (project, Err(reason)) = frozen(&head.tree.side, ledger, "tree")?
+    {
+        let reason = format!("{project}: {reason}");
+        pointed
+            .refusals
+            .push(refused(PROJECT_FILE, &ledger.path, &reason));
+    }
+    if !left.is_empty() {
+        pointed.notices.push(format!(
+            "{TOOL}: {LEFT}: {}: the rule reads no link of these properties and leaves them to the formal validator: {}",
+            ledger.path,
+            left.join(", ")
+        ));
+    }
+    Ok(())
+}
+
+/// `judgment` reads the ledgers `named` gives or the list file holds and judges each at the
+/// head, with `catalog` as the working tree's catalog and `quint` as the Quint runner's listing,
+/// and against `base`, the merge base of a comparison. `base` also tells a deleted ledger from a
+/// path that names none and holds the list to the base's.
+///
+/// # Errors
+///
+/// `judgment` returns the fault of a Git child that cannot run, cannot answer or cannot print a
+/// file its tree lists, of a file the system refuses to read, of the catalog's reader for the
+/// working tree's catalog, of the Quint runner's listing, and of a working tree whose
+/// expected-outcome file the rule cannot read where a held status or a credited row asks for it.
+pub(super) fn judgment(
+    top: &Path,
+    environ: &Environ,
+    catalog: &Value,
+    quint: &Runner,
+    named: &[OsString],
+    base: Option<&str>,
+) -> Result<Pointed, Fault> {
+    let tree = Tree::new(top, environ);
+    let base = base.map(|commit| tree.at(commit));
+    let mut pointed = Pointed::default();
+    let ledgers = read(&tree, base.as_ref(), named, &mut pointed.refusals)?;
+    let (registered, base) = (
+        Registered::tree(tree.side, catalog),
+        base.map(Registered::at),
+    );
+    let mut judged = Head {
+        tree,
+        registered: &registered,
+        quint,
+        sides: Vec::new(),
+    };
+    let mut rises = Vec::new();
+    for ledger in &ledgers {
+        let path = Text::from(ledger.path.as_str());
+        pointed.read.push(Value::String(path));
+        head(&mut judged, ledger, &mut pointed)?;
+        if let Some(base) = &base {
+            let rise = standing::judgment(&registered, base, ledger, &mut pointed.refusals)?;
+            rises.push((ledger, rise));
+        }
+    }
+    standing::beside(&rises, &mut pointed.refusals);
+    Ok(pointed)
+}
