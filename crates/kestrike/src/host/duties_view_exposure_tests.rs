@@ -567,3 +567,6 @@ fn a_pause_of_the_readmitted_predecessor_adds_no_byte_past_its_report_period() {
         }
     }
 }
+
+#[path = "duties_view_fence_tests.rs"]
+mod fence_tests;

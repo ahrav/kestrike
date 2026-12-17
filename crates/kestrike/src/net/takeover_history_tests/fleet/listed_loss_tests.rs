@@ -81,9 +81,14 @@ struct Run {
     torn: Option<u64>,
     displaced: String,
     serving_at_end: bool,
+    /// The round by which a wait of this thread ran FLIP-FENCE.
+    fenced: Option<u64>,
+    /// The first round the tenure's authority reads a state other than serving, and its withdrawal cause.
+    unserving: Option<(u64, String)>,
 }
 
 fn run(case: Case) -> (Run, Report) {
+    crate::failover::flip_fence::OUTCOMES.with_borrow_mut(Vec::clear);
     LISTED.with(|listed| listed.set(false));
     PLANE_ANSWERS.with(|answers| answers.set(case.plane));
     PEERS.with(|peers| peers.set(case.peers));
@@ -175,9 +180,17 @@ fn run(case: Case) -> (Run, Report) {
             if !fleet.store.0.borrow().flips.is_empty() {
                 out.flip.get_or_insert(round);
             }
+            let ran = crate::failover::flip_fence::OUTCOMES.with_borrow(|ran| !ran.is_empty());
+            if ran {
+                out.fenced.get_or_insert(round);
+            }
             match live[at].as_ref() {
                 Some(serving) => {
                     let report = serving.owner.authority_report();
+                    if report.state != crate::failover::serving::State::Serving {
+                        let cause = format!("{:?}", report.withdrawal);
+                        out.unserving.get_or_insert((round, cause));
+                    }
                     if report.withheld {
                         out.withheld.get_or_insert(round);
                     }
@@ -229,6 +242,8 @@ struct Row {
     /// The owner host's reports the evaluator received at or after the flip.
     reports: u32,
     failed: Vec<&'static str>,
+    fenced: Option<i64>,
+    unserving: Option<(i64, String)>,
 }
 
 fn row(case: Case) -> Row {
@@ -304,6 +319,8 @@ fn row(case: Case) -> Row {
         fired,
         reports,
         failed: failed.collect(),
+        fenced: run.fenced.map(rel),
+        unserving: run.unserving.map(|(round, cause)| (rel(round), cause)),
     }
 }
 
@@ -412,3 +429,6 @@ fn the_withhold_needs_a_peer_read_the_fleet_hands_to_no_tenure() {
     );
     assert!(handed.misses > 0 && handed.hits < dropped.hits);
 }
+
+#[path = "listed_fence_tests.rs"]
+mod fence_tests;

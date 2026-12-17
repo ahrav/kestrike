@@ -2576,3 +2576,6 @@ fn a_takeover_that_unwinds_leaves_its_attempt_running() {
     assert_eq!(stood.exit, Some(Exit::Rerun(Rerun::Unwound)));
     assert_eq!(stood.recovery, takeover_part(RecoveryOutcome::Running, 1));
 }
+
+#[path = "standby_fence_tests.rs"]
+mod fence_tests;

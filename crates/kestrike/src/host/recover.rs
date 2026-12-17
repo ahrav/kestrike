@@ -758,6 +758,9 @@ where
             }
         }
     };
+    // The wait runs FLIP-FENCE at its first role read that classifies the volume retired.
+    #[cfg(test)]
+    let left = Cell::new(false);
     // A takeover's refusal that ends the incarnation leaves the wait as its exit with the refusal's class.
     let act = |read: Surveyed, client: &mut Client<S, L>| {
         if let Ok((Role::Unnamed | Role::Standby { .. } | Role::Retired, volume, shard)) = &read {
@@ -770,7 +773,13 @@ where
                 None
             }
             Ok((Role::Restart | Role::Fresh, ..)) => Some(Err(Exit::Rerun(Rerun::RoleChanged))),
-            Ok((Role::Retired, ..)) => None,
+            Ok((Role::Retired, ..)) => {
+                #[cfg(test)]
+                if !left.replace(true) {
+                    crate::failover::flip_fence::waiting(inputs, client, local, &mut fencer);
+                }
+                None
+            }
             Ok((Role::Unnamed | Role::Standby { .. }, volume, shard))
                 if unenrolled(&volume, &shard) =>
             {

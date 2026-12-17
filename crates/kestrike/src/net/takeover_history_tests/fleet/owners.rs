@@ -483,7 +483,8 @@ where
     // production refusal of a waiting phase that holds a device; the caller lists that exit.
     let refused =
         early && waiting && matches!(&stood, Err(ended) if matches!(ended.exit, Exit::Fault(_)));
-    if !refused {
+    // A period of an armed thread runs FLIP-FENCE, whose device calls follow a flip.
+    if !refused && !crate::failover::flip_fence::ARMED.get() {
         assert_eq!(
             early_call.get(),
             None,
@@ -1256,6 +1257,28 @@ thread_local! {
 }
 
 impl Fleet<'_> {
+    /// One view period of `member`'s wait for cell `at` with no witness, over that member's standby client.
+    fn left_period(&self, at: usize, member: usize) {
+        let cell = &self.cells[at];
+        let Some((pair, local)) = cell.local_of(member) else {
+            return;
+        };
+        let of = self.topology.members[member];
+        let counts = WaitCounts::default();
+        let mut client = self.standby_client(member, &counts);
+        let refused = |_| Err(AdmissionError::AttemptConsumed);
+        WAITS.with(|grounds| {
+            let _ = stand_by(
+                (cell, of, pair),
+                (self.round, &self.store),
+                grounds,
+                (&mut client, &local),
+                (None, false, None),
+                refused,
+            );
+        });
+    }
+
     /// One view period of every standby wait: each running host the shard record names standby of a shard it does
     /// not hold, and whose nomination queue holds no witness for the shard's active volume, runs `host::stand_by`
     /// for one period with no witness, over its own store client, whose requests the
@@ -1304,6 +1327,15 @@ impl Fleet<'_> {
                 self.log.dropped_targets.push(dropped);
             }
             let waiter = standby.or(target);
+            // On a thread that arms FLIP-FENCE, the wait of a standby whose shard a flip moved to another volume
+            // takes one more view period, which reads the retired role.
+            if waiter.is_none()
+                && crate::failover::flip_fence::ARMED.get()
+                && record.active != self.cells[at].placement.volume
+                && let Some((of, ..)) = self.cells[at].waiting
+            {
+                self.left_period(at, of);
+            }
             // A process that the record stopped naming standby, that holds the shard, or whose host stopped publishes
             // no `Standby` for the shard: its wait reads another role, or no wait runs.
             if let Some((of, ..)) = self.cells[at].waiting
