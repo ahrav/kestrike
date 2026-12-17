@@ -21,7 +21,7 @@ use super::row::{Arm, Run, Verdict};
 use super::row_copy::Scratch;
 use super::row_receipt::{Outcome, refusal};
 use crate::environ::{self, Environ};
-use crate::json::{Text, Value};
+use crate::json::{self, Text, Value};
 use crate::process::{self, INTERRUPT, Leader};
 use crate::red_green::evidence::STREAMS;
 use crate::red_green::expected::unframed;
@@ -69,6 +69,10 @@ const STREAM_LIMIT: u64 = 16 << 20;
 /// which holds a text for each line, and the most bytes of the line that a detail takes from
 /// the stream.
 const LINE_BOUNDS: (usize, usize) = (200_000, 4_096);
+/// The target by which the reproducer takes a package's library, and the kinds of a Cargo
+/// target that is one.
+const LIBRARY: &str = "lib";
+const LIBRARY_KINDS: [&str; 6] = ["lib", "rlib", "dylib", "cdylib", "staticlib", "proc-macro"];
 
 /// The arm of the job `workspace`.
 pub(super) struct Workspace;
@@ -338,6 +342,107 @@ fn stored(
     Ok(None)
 }
 
+/// `children` is the environment of a mutant run's children in `copy`: the run's own, with a
+/// build directory beside the copy's worktree and without the caller's step files, run names
+/// and evidence.
+fn children(run: &Run<'_>, copy: &Scratch<'_>) -> Environ {
+    let mut environ = run.environ.clone();
+    environ::set(
+        &mut environ,
+        "CARGO_TARGET_DIR",
+        copy.beside("target").into(),
+    );
+    for name in STEP_FILES.iter().chain(&RUN_NAMES) {
+        environ::remove(&mut environ, name);
+    }
+    environ
+}
+
+/// `listing` asks Cargo, in the worktree of `copy`, for the packages of the judged commit
+/// with their targets, and returns Cargo's metadata of them, or how a signal interrupted the
+/// reading.
+///
+/// # Errors
+///
+/// Cargo does not start, exits other than 0 or prints no JSON, and the faults of the read of
+/// what it printed.
+fn listing(run: &Run<'_>, copy: &Scratch<'_>) -> Result<Result<Value, String>, Fault> {
+    let argv = ["cargo", "metadata", "--format-version", "1", "--no-deps"].map(OsStr::new);
+    let status = match child(copy, "metadata", &argv, &children(run, copy))? {
+        Ended::Signal(signal) => {
+            let reading = "the reading of the package's targets";
+            return Ok(Err(format!("signal {signal} stopped {reading}")));
+        }
+        Ended::Exit(status) => status,
+    };
+    let unlisted = |why: &dyn std::fmt::Display| {
+        refusal(format!(
+            "cargo metadata lists no packages of the judged commit: {why}"
+        ))
+    };
+    if status != 0 {
+        return Err(unlisted(&format!("exit {status}")));
+    }
+    let tree = copy.tree();
+    let beside = tree.parent().unwrap_or(&tree);
+    let printed = read_once(beside, "metadata.stdout", STREAM_LIMIT)?;
+    let parsed = json::parse(&String::from_utf8_lossy(&printed));
+    parsed.map(Ok).map_err(|error| unlisted(&error))
+}
+
+/// `unrerunnable` says why the reproducer cannot rerun a test of the target `target` of
+/// `package`, by `listing`, Cargo's metadata of the judged commit's packages, and `None` for a
+/// target it takes: [`LIBRARY`] where the package holds a library, and the name of an
+/// integration test of the package. The reproducer reads every other name as an integration
+/// test's, so the test target of a binary, an example or a bench is none it can rerun.
+fn unrerunnable(listing: &Value, package: &str, target: &str) -> Option<String> {
+    let held = |value: &Value, name: &str| match value {
+        Value::Object(members) => members.get(name).cloned(),
+        _ => None,
+    };
+    let named = |value: &Value| match held(value, "name") {
+        Some(Value::String(name)) => name.to_str().map(str::to_owned),
+        _ => None,
+    };
+    let listed = |value: Option<Value>| match value {
+        Some(Value::Array(items)) => items,
+        _ => Vec::new(),
+    };
+    let packages = listed(held(listing, "packages"));
+    let own = |listed: &&Value| named(listed).as_deref() == Some(package);
+    let Some(found) = packages.iter().find(own) else {
+        return Some(format!(
+            "cargo metadata lists no package {package} of the judged commit"
+        ));
+    };
+    let kinds = |target: &Value| {
+        let kinds = held(target, "kind");
+        let kinds = texts(kinds.as_ref()).unwrap_or_default();
+        kinds.into_iter().map(str::to_owned).collect::<Vec<_>>()
+    };
+    let targets = listed(held(found, "targets"));
+    let taken = "the mutant run reruns a test of a package's library, as the target lib, or of one of its integration tests";
+    if target == LIBRARY {
+        let library = |kind: &String| LIBRARY_KINDS.contains(&kind.as_str());
+        let held = targets
+            .iter()
+            .any(|target| kinds(target).iter().any(library));
+        return (!held).then(|| format!("the package {package} holds no library: {taken}"));
+    }
+    let same = |listed: &&Value| named(listed).as_deref() == Some(target);
+    let found: Vec<Vec<String>> = targets.iter().filter(same).map(kinds).collect();
+    if found.iter().flatten().any(|kind| kind == "test") {
+        return None;
+    }
+    Some(match found.first() {
+        Some(kinds) => format!(
+            "the target {target} of the package {package} is a {} target: {taken}",
+            kinds.join(", ")
+        ),
+        None => format!("the package {package} holds no integration test {target}: {taken}"),
+    })
+}
+
 /// How the rerun of one test ended.
 enum Step {
     Passed,
@@ -458,12 +563,7 @@ fn rerun(run: &Run<'_>, copy: &Scratch<'_>, tests: &[Rerun<'_>]) -> Result<Verdi
         ))),
     };
     alone()?;
-    let mut environ = run.environ.clone();
-    let built = copy.beside("target");
-    environ::set(&mut environ, "CARGO_TARGET_DIR", built.into());
-    for name in STEP_FILES.iter().chain(&RUN_NAMES) {
-        environ::remove(&mut environ, name);
-    }
+    let environ = children(run, copy);
     let (mut ended, mut unrelated) = (None, None);
     for (at, selected) in tests.iter().enumerate() {
         match step(run, copy, &environ, at, *selected)? {
@@ -557,9 +657,25 @@ impl Arm for Workspace {
 
     /// A record's test that no one required target of the declared inventory lists is
     /// refused: the reproducer takes a test by its package and target. So are a selection with
-    /// no test and an expected text that is part of a selected test's id.
-    fn planned(&self, run: &Run<'_>) -> Result<(), Fault> {
-        selected(run).map(drop)
+    /// no test and an expected text that is part of a selected test's id. For a selection of
+    /// exact tests the arm asks Cargo once, in a scratch copy of the judged commit, for the
+    /// package's targets, and refuses a target the reproducer does not take, by
+    /// [`unrerunnable`]: the judge's own words name the target, where a record's targets are
+    /// the inventory's.
+    fn planned(&self, run: &Run<'_>) -> Result<Option<String>, Fault> {
+        selected(run)?;
+        let Selection::Exact {
+            package, target, ..
+        } = &run.judge.selection
+        else {
+            return Ok(None);
+        };
+        let listed = Scratch::within(run.top, run.environ, run.commit, |copy| listing(run, copy))?;
+        match listed.map(|listing| unrerunnable(&listing, package, target)) {
+            Err(interrupted) => Ok(Some(interrupted)),
+            Ok(Some(reason)) => Err(refusal(reason)),
+            Ok(None) => Ok(None),
+        }
     }
 
     fn mutant(&self, run: &Run<'_>) -> Result<Verdict, Fault> {

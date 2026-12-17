@@ -152,8 +152,9 @@ pub(super) trait Arm {
     ) -> Result<Option<String>, Fault>;
 
     /// `planned` refuses, ahead of the live judgment, a mutant run the arm cannot start on the
-    /// run's selection.
-    fn planned(&self, run: &Run<'_>) -> Result<(), Fault>;
+    /// run's selection. An arm may read the judged commit for it in a scratch copy of its own;
+    /// it returns how a signal interrupted that reading, and `None` for a plan that stands.
+    fn planned(&self, run: &Run<'_>) -> Result<Option<String>, Fault>;
 
     /// `mutant` judges the row's mutant behind a credited live judgment: a mismatch where the
     /// row's own check rejects it with the row's expected text, credited where it survives.
@@ -557,7 +558,8 @@ fn report(id: &str, mode: &str, evidence: &str, verdict: &Verdict, place: Option
 /// catalog's admission, the project file, under `--mutant` what refuses a mutant run ahead of
 /// any run, the live judgment, the mutant, and the receipt. The place comes first, so a run
 /// that ends at a later step, the refusal of its words among them, leaves no file there. A run
-/// that makes a scratch copy installs the signal handlers ahead of it. Under `--mutant` a live
+/// that makes a scratch copy installs the signal handlers ahead of it, a mutant run ahead of
+/// its plan, which may read the commit in a copy. Under `--mutant` a live
 /// mismatch is a tool failure, and a live tool failure or incomplete run stands as it is. A
 /// signal recorded by the end of a judgment that credited or rejected ends the run as
 /// incomplete, ahead of the mutant's copy and ahead of the verdict. A mutant run writes its
@@ -650,6 +652,11 @@ fn ran(top: &Path, values: &Values, environ: &Environ) -> Result<Output, Fault> 
     };
     let (project, covered) = frozen(&run)?;
     let mutated = values.flag("--mutant");
+    if stored.is_none() || mutated {
+        let unheld = |error| refusal(format!("no signal handler stands: {error}"));
+        process::install_handlers().map_err(unheld)?;
+    }
+    let mut stopped = None;
     if mutated {
         let path = run.mutant.path;
         if !covered {
@@ -660,13 +667,12 @@ fn ran(top: &Path, values: &Values, environ: &Environ) -> Result<Output, Fault> 
         let text = String::from_utf8(target);
         let text = text.map_err(|_| refusal(format!("{path} is no UTF-8 text")))?;
         run.mutant.applied(&text)?;
-        arm.planned(&run)?;
+        stopped = arm.planned(&run)?;
     }
-    if stored.is_none() || mutated {
-        let unheld = |error| refusal(format!("no signal handler stands: {error}"));
-        process::install_handlers().map_err(unheld)?;
-    }
-    let mut judged = live(&run, arm, stored.as_deref(), &assumed)?;
+    let mut judged = match stopped {
+        Some(reason) => Verdict::ended(&asked, Outcome::Incomplete, "interrupted", &reason),
+        None => live(&run, arm, stored.as_deref(), &assumed)?,
+    };
     let mut applied = false;
     if mutated {
         judged = match (judged.outcome, INTERRUPT.recorded()) {

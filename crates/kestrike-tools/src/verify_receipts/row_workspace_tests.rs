@@ -11,7 +11,7 @@ use super::super::admit::WORKFLOW;
 use super::super::row_copy::Scratch;
 use super::{
     Ended, Held, JOBS, LINE_BOUNDS, RECIPE, STREAM_LIMIT, THREADS, child, halt, held, settled,
-    stored,
+    stored, unrerunnable,
 };
 use crate::environ;
 use crate::measurement_frame::tracked_tree::{self, commit, repository};
@@ -305,4 +305,85 @@ fn a_child_not_seen_to_stop_keeps_its_copy_and_one_that_never_ran_does_not() {
     let place = tree.to_str().expect("the copy's path is UTF-8");
     tracked_tree::git(top, &["worktree", "remove", "--force", "--force", place]);
     assert_eq!(listed(top), 1, "the refusal's own words clear the copy");
+}
+
+/// The reproducer takes `lib` as a package's library and every other target as an integration
+/// test of the package. Of a package's targets the mutant run therefore takes its library,
+/// whatever kind of library it is, and its integration tests by their names; a binary, an
+/// example, a bench, a build script, the library under its own name, a target the package
+/// lacks and a package Cargo does not list are each refused with the package, the target and
+/// the reason.
+#[test]
+fn the_mutant_run_takes_a_library_or_an_integration_test_and_no_other_kind_of_target() {
+    let listing = crate::json::parse(
+        r#"{"packages": [
+            {"name": "replay", "targets": [
+                {"kind": ["lib"], "name": "replay"},
+                {"kind": ["bin"], "name": "replay-tool"},
+                {"kind": ["test"], "name": "replay_it"},
+                {"kind": ["example"], "name": "shown"},
+                {"kind": ["bench"], "name": "timed"},
+                {"kind": ["custom-build"], "name": "build-script-build"}]},
+            {"name": "macros", "targets": [{"kind": ["proc-macro"], "name": "macros"}]},
+            {"name": "tool", "targets": [{"kind": ["bin"], "name": "tool"}]}]}"#,
+    )
+    .expect("the listing is JSON");
+    for (package, target) in [
+        ("replay", "lib"),
+        ("replay", "replay_it"),
+        ("macros", "lib"),
+    ] {
+        assert_eq!(
+            unrerunnable(&listing, package, target),
+            None,
+            "{package} {target}"
+        );
+    }
+    for (package, target, reason) in [
+        (
+            "replay",
+            "replay-tool",
+            "the target replay-tool of the package replay is a bin target: ",
+        ),
+        (
+            "replay",
+            "shown",
+            "the target shown of the package replay is a example target: ",
+        ),
+        (
+            "replay",
+            "timed",
+            "the target timed of the package replay is a bench target: ",
+        ),
+        (
+            "replay",
+            "replay",
+            "the target replay of the package replay is a lib target: ",
+        ),
+        (
+            "replay",
+            "absent",
+            "the package replay holds no integration test absent: ",
+        ),
+        ("tool", "lib", "the package tool holds no library: "),
+        (
+            "tool",
+            "tool",
+            "the target tool of the package tool is a bin target: ",
+        ),
+        (
+            "other",
+            "lib",
+            "cargo metadata lists no package other of the judged commit",
+        ),
+    ] {
+        let refused = unrerunnable(&listing, package, target).unwrap_or_default();
+        assert!(refused.starts_with(reason), "{package} {target}: {refused}");
+    }
+    let empty = crate::json::parse("{}").expect("an object");
+    let refused = unrerunnable(&empty, "replay", "lib").unwrap_or_default();
+    assert!(
+        refused.starts_with("cargo metadata lists no package replay"),
+        "{refused}"
+    );
 }
