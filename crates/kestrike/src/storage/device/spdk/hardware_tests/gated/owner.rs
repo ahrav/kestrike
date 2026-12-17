@@ -1611,7 +1611,7 @@ where
         };
         let write = RefCell::new(Write::Idle);
         // The owner is `Live`: the writer thread, the operations' wire and the store lane start here.
-        let lane = |client| {
+        let lane = |client: &mut Option<_>| {
             live.set(true);
             let Some(read) = turns.read() else {
                 unstarted.set(Some("capture clock".to_owned()));

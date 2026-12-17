@@ -144,8 +144,12 @@ fn linked() -> Serving {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Start {
     Starts,
+    /// Fails with the client left in its place.
     Fails,
+    /// Unwinds with the client left in its place.
     Unwinds,
+    /// Takes the client, drops it with the lane it started, and fails.
+    Drops,
     /// Starts, and hands over a lane with a job outstanding.
     Busy,
 }
@@ -491,15 +495,20 @@ fn incarnation(world: &World, link: &Link, drive: Drive<'_>) -> Ran {
         stop.store(periods.get() == 2, Ordering::Release);
         true
     };
-    let lane = |client| {
+    let lane = |client: &mut Option<Client<Recorder, MemLog>>| {
         opening.borrow_mut().push("start");
         started();
+        let mut inline = || Lane::inline(client.take().expect("the client"), &volume);
         match start {
-            Start::Starts => Ok(Lane::inline(client, &volume)),
+            Start::Starts => Ok(inline()),
             Start::Fails => Err(std::io::Error::from(std::io::ErrorKind::WouldBlock)),
             Start::Unwinds => panic!("the lane's start unwinds"),
+            Start::Drops => {
+                drop(inline());
+                Err(std::io::Error::from(std::io::ErrorKind::WouldBlock))
+            }
             Start::Busy => {
-                let mut lane = Lane::inline(client, &volume);
+                let mut lane = inline();
                 let (fixed, sent_at) = (crate::host::recover_tests::inputs(), 0);
                 let (volume, shard) = (fixed.holder().volume, fixed.shard());
                 let view = Job::View {
@@ -2268,9 +2277,10 @@ fn uncaptured() -> Serving {
 
 /// A `Live` owner whose duties are not built is a refused open the caller learns of exactly once, ahead of its
 /// stop: a lane that fails to start, duties that refuse their capture policy, and a lane whose start unwinds. The
-/// caller's hook runs in no turn and the owner tears down to its driver. A lane that never started, or whose
-/// start unwound, leaves no store client; duties that refused their policy hold the started lane, which ends
-/// behind the caller's stop and returns its client, as every started lane does.
+/// caller's hook runs in no turn and the owner tears down to its driver. A start that fails or unwinds with the
+/// client still in its place leaves it there, and the client returns; a start that took the client and dropped
+/// it returns none; duties that refused their policy hold the started lane, which ends behind the caller's stop
+/// and returns its client, as every started lane does.
 #[test]
 fn a_tenure_whose_duties_are_not_built_is_a_refused_open_told_once_ahead_of_the_stop() {
     let fault = |text: &str| Exit::Fault(text.to_owned());
@@ -2280,6 +2290,7 @@ fn a_tenure_whose_duties_are_not_built_is_a_refused_open_told_once_ahead_of_the_
     let started: &[&str] = &["told", "stop", "lane"];
     for (start, serving, exit, events) in [
         (Start::Fails, linked(), fault("lane WouldBlock"), unstarted),
+        (Start::Drops, linked(), fault("lane WouldBlock"), unstarted),
         (
             Start::Starts,
             uncaptured(),
@@ -2310,7 +2321,7 @@ fn a_tenure_whose_duties_are_not_built_is_a_refused_open_told_once_ahead_of_the_
             (events, Stopped::Custody(Ok(())), None),
             "{start:?}"
         );
-        assert_eq!(ending.client.is_some(), events == started, "{start:?}");
+        assert_eq!(ending.client.is_some(), start != Start::Drops, "{start:?}");
         let unread = if events == started { 1 } else { 2 };
         assert_eq!(
             ran.readings + unread,
@@ -2407,6 +2418,43 @@ fn a_builder_of_the_duties_that_unwinds_leaves_its_started_lane_to_end_behind_th
         let stopped = (Some(Handed::Driver), Stopped::Custody(Ok(())), 2);
         let events = vec!["told", "stop", "lane"];
         (planted, unwound.clone(), stopped, events, true)
+    });
+    assert_eq!(seen, kept);
+}
+
+/// STOP-BEFORE-WAIT behind a lane that does not start: a start that fails, and a start that unwinds, each with
+/// the client still in the place the incarnation gave it, leaves the client there. The caller's stop takes the
+/// driver while the client lives, by the count of the flag its log holds, read inside the stop; no lane ends;
+/// and the client returns in the result.
+#[test]
+fn a_lane_that_does_not_start_leaves_the_client_to_return_behind_the_stop() {
+    let fault = Exit::Fault("lane WouldBlock".to_owned());
+    let starts = [
+        (Start::Fails, fault),
+        (Start::Unwinds, Exit::Rerun(Rerun::Unwound)),
+    ];
+    // For each start: the exit; the custody the stop took, the stop's result and the count of the log's flag at
+    // the stop; the caller's closures, in order; and whether the client returned.
+    let seen = starts.clone().map(|(start, _)| {
+        let (world, link, log) = (World::warm(false), Link::default(), MemLog::default());
+        let held = Rc::clone(&log.fail);
+        let at_stop = Rc::new(Cell::new(0));
+        let counted = Rc::clone(&at_stop);
+        let drive = Drive {
+            start,
+            log,
+            stopping: Box::new(move || counted.set(Rc::strong_count(&held))),
+            ..Drive::plain()
+        };
+        let ran = incarnation(&world, &link, drive);
+        let ending = ran.ending.expect("a restart role runs its sequence");
+        let stopped = (ran.custody, ending.stopped, at_stop.get());
+        let returned = ending.client.is_some();
+        (start, ending.exit, stopped, ran.events, returned)
+    });
+    let kept = starts.map(|(start, exit)| {
+        let stopped = (Some(Handed::Driver), Stopped::Custody(Ok(())), 2);
+        (start, exit, stopped, vec!["told", "stop"], true)
     });
     assert_eq!(seen, kept);
 }

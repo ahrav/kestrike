@@ -739,7 +739,7 @@ fn held_drop(threaded: bool) -> Locked {
                 true => Lane::start(
                     &HostGate::qualified(),
                     scope,
-                    client,
+                    &mut Some(client),
                     storage,
                     CpuSet::current().unwrap(),
                 )

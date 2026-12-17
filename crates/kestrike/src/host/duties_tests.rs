@@ -1324,7 +1324,7 @@ fn gets_are_answered_while_the_lane_holds_a_store_request() {
             let lane = Lane::start(
                 &HostGate::qualified(),
                 scope,
-                Client::open(gated, SharedLog::default()).unwrap(),
+                &mut Some(Client::open(gated, SharedLog::default()).unwrap()),
                 storage,
                 CpuSet::current().unwrap(),
             )
@@ -1354,7 +1354,7 @@ fn a_threaded_lane_runs_the_whole_open_on_the_lane_thread() {
             let lane = Lane::start(
                 &HostGate::qualified(),
                 scope,
-                locked_client(&store),
+                &mut Some(locked_client(&store)),
                 storage,
                 CpuSet::current().unwrap(),
             )

@@ -761,9 +761,9 @@ pub struct Ending<S, L, Z, T> {
     pub unpublished: Option<Box<Status>>,
     /// What became of the custody the incarnation left.
     pub stopped: Stopped<Z, T>,
-    /// The store client, where it survived: a lane that failed to start, a lane's start that unwound, and a lane
-    /// whose end unwound drop it. An exit that parks runs no park where the client is lost, and `left` is `None`
-    /// then.
+    /// The store client, where it survived: a lane's start that took the client and then failed or unwound, and
+    /// a lane whose end unwound, drop it. An exit that parks runs no park where the client is lost, and `left` is
+    /// `None` then.
     pub client: Option<Client<S, L>>,
 }
 
@@ -800,13 +800,15 @@ pub enum Incarnated<S, L, Z, T> {
 /// park publishes one (ONE-EXIT states which parks do).
 ///
 /// `now_us` is the owner's turn clock, the one timeline of every phase. `lane` starts the store lane over the
-/// client, so a thread scope stays with the caller; a start that fails drops the client and ends the tenure with
-/// [`Exit::Fault`] before it serves, as duties that refuse their capture policy do, whose started lane ends
-/// behind the caller's stop and returns its client; and a start, a reading of the turn clock behind it or a
-/// build of the duties that unwinds ends it [`Rerun::Unwound`]. Each of these ends goes through the owner's
-/// teardown and the caller's stop. A teardown's last shutdown, behind these ends and behind the serving loop,
-/// runs inside an unwind boundary as [`settle`]'s release does: where it unwinds the incarnation ends
-/// [`Rerun::Unwound`] and the stop takes [`Held::Unwound`]. A started lane whose duties were not built ends
+/// client, which it takes from the place it is given, so a thread scope stays with the caller; a start that
+/// fails ends the tenure with [`Exit::Fault`] before it serves, as duties that refuse their capture policy do,
+/// whose started lane ends behind the caller's stop and returns its client; and a start, a reading of the turn
+/// clock behind it or a build of the duties that unwinds ends it [`Rerun::Unwound`]. A start that fails or
+/// unwinds with the client still in its place leaves it there, and the client returns in the result, behind the
+/// caller's stop. Each of these ends goes through the owner's teardown and the caller's stop. A teardown's last
+/// shutdown, behind these ends and behind the serving loop, runs inside an unwind boundary as [`settle`]'s
+/// release does: where it unwinds the incarnation ends [`Rerun::Unwound`] and the stop takes
+/// [`Held::Unwound`]. A started lane whose duties were not built ends
 /// behind the caller's stop too and returns its client: the lane behind a reading that unwound, a lane that
 /// came from its start with a job outstanding, which ends the tenure with the fault [`OUTSTANDING`], and the
 /// lane a builder of the duties that unwound left, on its own or inside the duties as far as they stand.
@@ -867,7 +869,7 @@ pub fn incarnate<'s, 'a, 'm, 'l, P, D, C, T, S, L, R, K, Z>(
     incarnation: Composition<'_, 's, 'a, 'm, 'l, P, C, T, S, L, R, K>,
     mut now_us: impl FnMut() -> u64,
     (lane, opened): (
-        impl FnOnce(Client<S, L>) -> std::io::Result<Lane<'l, S, L, P>>,
+        impl FnOnce(&mut Option<Client<S, L>>) -> std::io::Result<Lane<'l, S, L, P>>,
         impl FnOnce(&Opening),
     ),
     mut hook: impl FnMut(&mut Owner<'s, 'a, 'm, P, D, T>, &Duties<'l, S, L, P>, u64) -> Option<Exit>,
@@ -910,6 +912,10 @@ where
     let mut opened = Some(opened);
     let starting = Status::idle(shard, holder.volume, run, Phase::Starting);
     let mut refusal = None;
+    // The client stands here for the lane's start, which takes it once its lane stands: a start that fails or
+    // unwinds ahead of that leaves the client here, for the result. A client that a start left here beside the
+    // lane it returned drops as the incarnation returns.
+    let mut unstarted;
     let unstopped = 'ended: {
         // The serving periods were validated under bounds of the caller's choosing. A tenure serves under the
         // bounds of its inputs, so periods that pass that window start no incarnation: nothing is published,
@@ -1040,9 +1046,12 @@ where
         // leave the lane in one of them, on its own or inside the duties as far as they stand. Every started
         // lane therefore ends behind the caller's stop.
         let unwound = Exit::Rerun(Rerun::Unwound);
-        let built = match contain(|| lane(client)) {
-            Err(_) => Err((unwound, Kept::Lost)),
-            Ok(Err(error)) => Err((Exit::Fault(format!("lane {:?}", error.kind())), Kept::Lost)),
+        unstarted = Some(client);
+        let started = contain(|| lane(&mut unstarted));
+        let mut left = || unstarted.take().map_or(Kept::Lost, Kept::Client);
+        let built = match started {
+            Err(_) => Err((unwound, left())),
+            Ok(Err(error)) => Err((Exit::Fault(format!("lane {:?}", error.kind())), left())),
             Ok(Ok(lane)) => match contain(&mut now_us) {
                 Err(_) => Err((unwound, Kept::Lane(Box::new(lane)))),
                 Ok(_) if lane.outstanding() != 0 => {
