@@ -40,7 +40,7 @@ use std::mem;
 use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
 use std::os::unix::ffi::{OsStrExt, OsStringExt};
 use std::os::unix::fs::{MetadataExt, PermissionsExt};
-use std::os::unix::process::ExitStatusExt;
+use std::os::unix::process::{CommandExt, ExitStatusExt};
 use std::panic;
 use std::path::{Path, PathBuf};
 use std::process::{Command, ExitStatus};
@@ -178,7 +178,9 @@ struct Transcript {
 /// truncation, `printed` contains at most [`TRANSCRIPT_BYTES`] plus one
 /// byte: at that byte the parent kills and reaps a command still running
 /// and returns the transcript cut at the bound. The parent kills and reaps
-/// a command still running at `deadline`. After the command exits, the
+/// a command still running at `deadline`. The parent's read end is
+/// nonblocking, so a read after a poll that reports the pipe readable
+/// returns at once. After the command exits, the
 /// parent reads the bytes the pipe already holds and stops at the first
 /// poll that finds none, so a process the command started that keeps the
 /// pipe open adds no wait.
@@ -186,9 +188,27 @@ struct Transcript {
 /// # Panics
 ///
 /// Pipe setup, spawn, and child-wait errors panic. An interrupted pipe poll
-/// or read ends the read attempt; other poll or read errors panic.
+/// or read, or a read that returns `WouldBlock`, ends the read attempt;
+/// other poll or read errors panic.
 fn transcribed(mut command: Command, deadline: Duration) -> Transcript {
     let (pipe, write) = io::pipe().expect("premise: the parent makes a transcript pipe");
+    // SAFETY: `pipe` keeps the descriptor open, and `F_GETFL` takes only
+    // the descriptor and command.
+    let flags = unsafe { libc::fcntl(pipe.as_raw_fd(), libc::F_GETFL) };
+    assert!(
+        flags >= 0,
+        "premise: the parent reads its read end's flags: {}",
+        io::Error::last_os_error()
+    );
+    // SAFETY: `pipe` keeps the descriptor open, and `F_SETFL` takes the
+    // flags as a C `int` by value.
+    let set = unsafe { libc::fcntl(pipe.as_raw_fd(), libc::F_SETFL, flags | libc::O_NONBLOCK) };
+    assert_eq!(
+        set,
+        0,
+        "premise: the parent makes its read end nonblocking: {}",
+        io::Error::last_os_error()
+    );
     let error = write
         .try_clone()
         .expect("premise: the parent copies the transcript pipe's write end");
@@ -251,7 +271,8 @@ fn transcribed(mut command: Command, deadline: Duration) -> Transcript {
 
 enum Piece {
     Read,
-    /// The poll found no byte, or a signal interrupted the poll or the read.
+    /// The poll found no byte, a signal interrupted the poll or the read, or
+    /// the read returned `WouldBlock`.
     Waiting,
     /// The pipe is empty and every writer has closed its write end.
     Closed,
@@ -292,7 +313,14 @@ fn piece(pipe: &PipeReader, printed: &mut Vec<u8>, wait: Duration) -> Piece {
             printed.extend_from_slice(block.get(..read).expect("a read returns at most its room"));
             Piece::Read
         }
-        Err(error) if error.kind() == io::ErrorKind::Interrupted => Piece::Waiting,
+        Err(error)
+            if matches!(
+                error.kind(),
+                io::ErrorKind::Interrupted | io::ErrorKind::WouldBlock
+            ) =>
+        {
+            Piece::Waiting
+        }
         Err(error) => panic!("premise: the parent reads the transcript pipe: {error}"),
     }
 }
@@ -663,8 +691,45 @@ fn joined<C, A>(
 ) -> (C, A) {
     match (case.join(), answers.join()) {
         (Ok(case), Ok(answers)) => (case, answers),
-        (Err(panic), _) | (_, Err(panic)) => panic::resume_unwind(panic),
+        (Err(panic), answers) => {
+            // Dropping the answering thread's panic payload during the
+            // case's unwind could trigger a second panic.
+            kept_threads::forget_payload(answers);
+            panic::resume_unwind(panic)
+        }
+        (Ok(_), Err(panic)) => panic::resume_unwind(panic),
     }
+}
+
+struct Unruly;
+
+impl Drop for Unruly {
+    fn drop(&mut self) {
+        panic!("the answering thread's payload panics as it drops");
+    }
+}
+
+/// A second panic during an unwind aborts the process, so the case runs in
+/// a fresh child, whose abort fails the case.
+#[test]
+fn a_join_where_both_threads_panic_resumes_the_case_s_panic_and_drops_no_other_payload() {
+    in_child(
+        "source::joined_tests::a_join_where_both_threads_panic_resumes_the_case_s_panic_and_drops_no_other_payload",
+        || {
+            let left = panic::catch_unwind(panic::AssertUnwindSafe(|| {
+                thread::scope(|scope| {
+                    let answers = scope.spawn(|| panic::resume_unwind(Box::new(Unruly)));
+                    let case =
+                        scope.spawn(|| panic::resume_unwind(Box::new("the case's own panic")));
+                    joined(case, answers)
+                })
+            }));
+            let payload = left
+                .err()
+                .and_then(|payload| payload.downcast_ref::<&str>().copied());
+            assert_eq!(payload, Some("the case's own panic"));
+        },
+    );
 }
 
 #[test]
@@ -857,15 +922,19 @@ impl Held {
     fn moved_aside(&mut self, to: &Path) -> io::Result<()> {
         let from = CString::new(self.path.as_os_str().as_bytes())?;
         let named = CString::new(to.as_os_str().as_bytes())?;
+        let at = libc::c_long::from(libc::AT_FDCWD);
         // SAFETY: `renameat2` reads the two NUL-terminated paths, which live
-        // through the call.
+        // through the call. `libc::syscall` reads six `long` operands after
+        // the number, and each operand here is a `c_long`.
         let moved = unsafe {
-            libc::renameat2(
-                libc::AT_FDCWD,
-                from.as_ptr(),
-                libc::AT_FDCWD,
-                named.as_ptr(),
-                libc::RENAME_NOREPLACE,
+            libc::syscall(
+                libc::SYS_renameat2,
+                at,
+                from.as_ptr() as usize as libc::c_long,
+                at,
+                named.as_ptr() as usize as libc::c_long,
+                libc::c_long::from(libc::RENAME_NOREPLACE),
+                libc::c_long::from(0_u8),
             )
         };
         if moved != 0 {
@@ -967,16 +1036,22 @@ fn first_entry(directory: &File) -> io::Result<Option<OsString>> {
         return Err(io::Error::last_os_error());
     }
     let mut records = Records([0; 4096]);
+    let room = libc::c_long::try_from(records.0.len()).expect("a listing's room fits a c_long");
     loop {
-        // SAFETY: `getdents64` writes at most `records.0.len()` bytes into
-        // `records`, which lives through the call, and `directory` holds
-        // `number` open across it.
+        // SAFETY: `getdents64` writes at most `room` bytes, the length of
+        // `records`, into `records`, which lives through the call, and
+        // `directory` holds `number` open across it. `libc::syscall` reads
+        // six `long` operands after the number, and each operand here is a
+        // `c_long`.
         let read = unsafe {
             libc::syscall(
                 libc::SYS_getdents64,
                 libc::c_long::from(number),
-                records.0.as_mut_ptr(),
-                records.0.len(),
+                records.0.as_mut_ptr() as usize as libc::c_long,
+                room,
+                libc::c_long::from(0_u8),
+                libc::c_long::from(0_u8),
+                libc::c_long::from(0_u8),
             )
         };
         let read = usize::try_from(read).map_err(|_| io::Error::last_os_error())?;
@@ -1181,6 +1256,37 @@ fn a_planted_link_replaced_by_one_of_equal_target_reads_as_replaced() {
     );
     assert!(!stands, "the replacing link reads as replaced");
     assert_eq!(left, Ok(()), "the drop leaves the replacing link");
+}
+
+/// A `write` from an unmapped address into an empty pipe fails with `EFAULT`
+/// and leaves an empty slot in the pipe, which `poll` reports as readable.
+/// A blocking read of that pipe waits for the next byte or for the last
+/// writer's close.
+#[test]
+fn a_command_that_leaves_an_empty_slot_in_its_pipe_ends_at_its_deadline() {
+    let mut command = Command::new("sleep");
+    command.arg("30");
+    // SAFETY: the hook runs in the child between `fork` and `exec` and
+    // calls `write`, which is async-signal-safe.
+    unsafe {
+        command.pre_exec(|| {
+            let unmapped = std::ptr::without_provenance::<libc::c_void>(8);
+            libc::write(libc::STDOUT_FILENO, unmapped, 1);
+            Ok(())
+        });
+    }
+    let deadline = Duration::from_secs(2);
+    let began = Instant::now();
+    let ran = transcribed(command, deadline);
+    let took = began.elapsed();
+    assert_eq!(
+        ran.status, None,
+        "the runner kills the command at its deadline"
+    );
+    assert!(
+        took < deadline + Duration::from_secs(5),
+        "the run returns inside its deadline's slack: {took:?}"
+    );
 }
 
 #[test]
