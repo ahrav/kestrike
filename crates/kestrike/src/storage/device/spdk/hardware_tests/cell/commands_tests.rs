@@ -7234,7 +7234,13 @@ fn child_read(
     set: impl FnOnce(&mut std::process::Command),
     listing: bool,
 ) -> (std::process::ExitStatus, String) {
-    child_read_by(&std::env::current_exe().unwrap(), case, set, listing)
+    child_read_by(
+        &std::env::current_exe().unwrap(),
+        case,
+        set,
+        listing,
+        CHILD_LIMIT_S,
+    )
 }
 
 fn child_read_by(
@@ -7242,11 +7248,16 @@ fn child_read_by(
     case: &str,
     set: impl FnOnce(&mut std::process::Command),
     listing: bool,
+    limit_s: u64,
 ) -> (std::process::ExitStatus, String) {
     let mut child = std::process::Command::new(program);
     child.args(["--exact", case, "--nocapture", "--test-threads=1"]);
     set(&mut child);
-    let ran = ran_as_a_child(case, child, listing, super::measure::clock_us);
+    let limit = (
+        super::measure::clock_us,
+        std::time::Duration::from_secs(limit_s),
+    );
+    let ran = super::units_tests::ran_since_the_spawn(case, child, listing, limit);
     ran.unwrap_or_else(|ran| panic!("{case}: {}", String::from(ran)))
 }
 
@@ -12429,16 +12440,38 @@ pub(super) fn private_scratch() -> Scratch {
         Ok(beside) => return beside,
         Err(why) => why,
     };
-    let home = std::env::var_os("HOME").map(std::path::PathBuf::from);
-    let home = match home.filter(|home| home.is_absolute()) {
-        Some(home) => admitted(Scratch::under(&home)),
-        None => Err("HOME names no absolute directory".to_owned()),
-    };
+    let home = home_base(std::env::var_os("HOME").map(std::path::PathBuf::from));
+    let home = home.and_then(|base| admitted(Scratch::under(&base)));
     home.unwrap_or_else(|why| {
         panic!(
             "no usable scratch directory: temporary {temporary}; beside executable {beside}; under home {why}"
         )
     })
+}
+
+fn home_base(home: Option<std::path::PathBuf>) -> Result<std::path::PathBuf, String> {
+    use std::os::unix::fs::DirBuilderExt;
+    let home = home.filter(|home| home.is_absolute());
+    let base = home.ok_or("HOME names no absolute directory")?.join(".tmp");
+    let made = std::fs::DirBuilder::new().mode(0o700).create(&base);
+    match made.map_err(|error| error.kind()) {
+        Ok(()) => Ok(base),
+        Err(std::io::ErrorKind::AlreadyExists) => match std::fs::symlink_metadata(&base) {
+            Ok(meta) if meta.is_dir() => Ok(base),
+            Ok(_) => Err(format!("{} is no directory", base.display())),
+            Err(error) => Err(format!("{}: {error}", base.display())),
+        },
+        Err(kind) => Err(format!("{}: {kind:?}", base.display())),
+    }
+}
+
+fn state_scratch() -> Scratch {
+    let scratch = Scratch::new();
+    let socket = scratch.path().join("state").join(SOCKET);
+    match std::os::unix::net::SocketAddr::from_pathname(&socket) {
+        Ok(_) => scratch,
+        Err(_) => private_scratch(),
+    }
 }
 
 fn admitted(candidate: Scratch) -> Result<Scratch, String> {
@@ -14617,7 +14650,7 @@ fn a_start_whose_hand_back_ahead_of_its_launch_finds_standard_output_full_frees_
     );
     if std::env::var_os(FULL_OUT).is_some() {
         let _quiet = super::binding::spawn_quiet();
-        let (scratch, mut vars) = launchable_in(private_scratch());
+        let (scratch, mut vars) = launchable_in(state_scratch());
         let root = scratch.path();
         vars.insert("KESTRIKE_CELL_LIMIT_S".to_owned(), "1".to_owned());
         let host = super::measure_steps_tests::made_host(&root.join("host"), INSTANCE, BOOT);
@@ -14665,129 +14698,196 @@ fn a_start_whose_hand_back_ahead_of_its_launch_finds_standard_output_full_frees_
 
 #[test]
 fn each_full_out_case_passes_under_a_long_temporary_directory_and_leaves_no_root_under_home() {
-    use std::os::unix::fs::DirBuilderExt;
     const PANICKED: &str = "KESTRIKE_CELL_CASE_PANIC_BEHIND_A_PRIVATE_SCRATCH";
     const TAKEN: &str = "TAKEN";
     const PLANTED_PANIC: &str = "a planted panic behind the private scratch's selection";
-    let prefix = "storage::device::spdk::hardware_tests::cell::commands_tests::";
+    const PREFIX: &str = "storage::device::spdk::hardware_tests::cell::commands_tests::";
+    const CASES: [&str; 3] = [
+        "a_start_whose_open_line_finds_standard_output_full_ends_its_unit_and_hands_the_device_back",
+        "a_stop_whose_release_line_finds_standard_output_full_returns_with_the_lifecycle_lock_free",
+        "a_start_whose_hand_back_ahead_of_its_launch_finds_standard_output_full_frees_the_lifecycle_lock",
+    ];
+    const THIS: &str =
+        "each_full_out_case_passes_under_a_long_temporary_directory_and_leaves_no_root_under_home";
     if std::env::var_os(PANICKED).is_some() {
         let scratch = private_scratch();
         let root = scratch.path().to_str().unwrap();
         super::measure::tagged(&mut std::io::stdout().lock(), TAKEN, root).unwrap();
         panic!("{PLANTED_PANIC}");
     }
+    #[derive(Clone, Copy)]
+    enum Home<'a> {
+        Inherited,
+        Set(&'a Path),
+        Unset,
+    }
     assert_eq!(super::tools::children_awaited(), Ok(()));
     let scratch = Scratch::new();
     let long = scratch.path().join("t".repeat(32));
-    std::fs::DirBuilder::new()
-        .mode(0o700)
-        .create(&long)
-        .unwrap();
+    super::owner_tests::private(&long);
     assert!(long.as_os_str().len() >= 60, "{}", long.display());
     let named = scratch.path().file_name().unwrap().len();
-    let roomless = |base: &Path| matrix_socket_room(&base.join("r".repeat(named))).is_err();
-    let premise = "premise: a root under the long TMPDIR has no room";
-    assert!(roomless(&long), "{premise}: {}", long.display());
-    let home = std::env::var_os("HOME").map(std::path::PathBuf::from);
-    let home = home.filter(|home| home.is_absolute());
-    let home = Scratch::under(&home.expect("HOME names an absolute directory"));
+    let rooted = |base: &Path| base.join("r".repeat(named));
+    let roomless = |base: &Path| matrix_socket_room(&rooted(base)).is_err();
+    let socket = |base: &Path| rooted(base).join("state").join(SOCKET);
+    let stateless =
+        |base: &Path| std::os::unix::net::SocketAddr::from_pathname(socket(base)).is_err();
+    let premise = "premise: no root under the long TMPDIR has room";
+    assert!(
+        roomless(&long) && stateless(&long),
+        "{premise}: {}",
+        long.display()
+    );
     let away = long.join("home");
-    std::fs::DirBuilder::new()
-        .mode(0o700)
-        .create(&away)
-        .unwrap();
+    super::owner_tests::private(&away);
     let executable = std::env::current_exe().unwrap();
     let beside = executable.parent().unwrap();
-    let linked = long.join("kestrike");
+    let staged = Scratch::under(beside);
+    let staging = staged.path().join("t".repeat(32));
+    super::owner_tests::private(&staging);
+    assert!(roomless(&staging), "premise: {}", staging.display());
+    let linked = staging.join("kestrike");
     let linked = std::fs::hard_link(&executable, &linked).map(|()| linked);
-    let mut rows = vec![(
-        executable.as_path(),
-        long.as_path(),
-        home.path(),
-        vec![beside, home.path()],
-    )];
-    match &linked {
-        Err(why) => eprintln!("skipped: the rows of a linked executable: {why}"),
-        Ok(linked) => {
-            match roomless(home.path()) {
-                true => eprintln!("skipped: no root under {} has room", home.path().display()),
-                false => rows.push((
-                    linked.as_path(),
-                    long.as_path(),
-                    home.path(),
-                    vec![home.path()],
-                )),
+    let real = home_base(std::env::var_os("HOME").map(std::path::PathBuf::from));
+    let own = real.as_ref().ok().map(|base| Scratch::under(base));
+    let mut first = vec![beside.to_owned()];
+    first.extend(real.clone());
+    let mut rows = vec![(executable.as_path(), long.as_path(), Home::Inherited, first)];
+    match (&linked, &own) {
+        (Err(why), _) => eprintln!("skipped: the rows of a linked executable: {why}"),
+        (Ok(_), None) => eprintln!("skipped: the row under HOME: {:?}", real.as_ref().err()),
+        (Ok(linked), Some(own)) => {
+            let probe = home_base(Some(own.path().to_owned()));
+            match probe.and_then(|base| admitted(Scratch::under(&base))) {
+                Err(why) => eprintln!("skipped: the row under HOME: {why}"),
+                Ok(probe) => {
+                    drop(probe);
+                    let bases = vec![own.path().join(".tmp")];
+                    rows.push((
+                        linked.as_path(),
+                        long.as_path(),
+                        Home::Set(own.path()),
+                        bases,
+                    ));
+                }
             }
-            let nested = scratch.path().join("r".repeat(named));
-            assert!(roomless(&nested), "premise: {}", nested.display());
-            match roomless(scratch.path()) {
-                true => eprintln!(
-                    "skipped: no root under {} has room",
-                    scratch.path().display()
-                ),
-                false => rows.push((
-                    linked.as_path(),
-                    scratch.path(),
-                    away.as_path(),
-                    vec![scratch.path()],
-                )),
+        }
+    }
+    if let Ok(linked) = &linked {
+        let nested = rooted(scratch.path());
+        assert!(roomless(&nested), "premise: {}", nested.display());
+        match admitted(Scratch::under(scratch.path())) {
+            Err(why) => eprintln!("skipped: the row one level under TMPDIR: {why}"),
+            Ok(probe) => {
+                drop(probe);
+                let bases = vec![scratch.path().to_owned()];
+                rows.push((linked.as_path(), scratch.path(), Home::Set(&away), bases));
             }
         }
     }
     let mut runs = 0_u32;
-    let mut run = |(program, temporary, home): (&Path, &Path, &Path), case: &str, planted: bool| {
+    let mut run = |program: &Path, temporary: &Path, home: Home<'_>, name: &str, planted: bool| {
         runs += 1;
-        let mut created = std::fs::OpenOptions::new();
-        let created = created.read(true).write(true).create_new(true);
-        let err = created.open(scratch.path().join(format!("err.{runs}")));
-        let err = err.unwrap();
+        let err = std::fs::File::create_new(scratch.path().join(format!("err.{runs}"))).unwrap();
         let kept = err.try_clone().unwrap();
-        let (status, out) = child_read_by(
-            program,
-            case,
-            |child| {
-                child.env("TMPDIR", temporary).env("HOME", home).stderr(err);
-                if planted {
-                    child.env(PANICKED, "1");
+        let limit_s = match planted {
+            true => CHILD_LIMIT_S,
+            false => CHILD_LIMIT_S + 30,
+        };
+        let set = move |child: &mut std::process::Command| {
+            child.env("TMPDIR", temporary).stderr(err);
+            match home {
+                Home::Inherited => {}
+                Home::Set(home) => {
+                    child.env("HOME", home);
                 }
-            },
-            true,
-        );
+                Home::Unset => {
+                    child.env_remove("HOME");
+                }
+            }
+            if planted {
+                child.env(PANICKED, "1");
+            }
+        };
+        let case = format!("{PREFIX}{name}");
+        let (status, out) = child_read_by(program, &case, set, true, limit_s);
         let err = read_kept_stream(&kept).unwrap_or_else(|why| panic!("{case}: {why}"));
-        let left: Vec<std::ffi::OsString> = (std::fs::read_dir(home).unwrap())
-            .map(|entry| entry.unwrap().file_name())
-            .collect();
-        let none = Vec::<std::ffi::OsString>::new();
-        assert_eq!(left, none, "{case}: roots left under HOME\n{out}\n{err}");
-        (status, out, err)
+        if let Home::Set(home) = home {
+            let mut left = listed(home);
+            left.retain(|name| name != ".tmp");
+            let below = home.join(".tmp");
+            match below.symlink_metadata() {
+                Ok(_) => left.extend(listed(&below)),
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+                Err(error) => panic!("{case}: {}: {error}", below.display()),
+            }
+            let none = Vec::<std::ffi::OsString>::new();
+            assert_eq!(left, none, "{case}: roots left under HOME\n{out}\n{err}");
+        }
+        (case, status, out, err)
     };
-    let cases = [
-        "a_start_whose_open_line_finds_standard_output_full_ends_its_unit_and_hands_the_device_back",
-        "a_stop_whose_release_line_finds_standard_output_full_returns_with_the_lifecycle_lock_free",
-        "a_start_whose_hand_back_ahead_of_its_launch_finds_standard_output_full_frees_the_lifecycle_lock",
-        "each_full_out_case_passes_under_a_long_temporary_directory_and_leaves_no_root_under_home",
-    ];
-    for (program, temporary, home, bases) in rows {
-        for (index, name) in cases.into_iter().enumerate() {
-            let case = format!("{prefix}{name}");
-            let planted = index == cases.len() - 1;
-            let (status, out, err) = run((program, temporary, home), &case, planted);
-            if !planted {
+    for (program, temporary, home, bases) in &rows {
+        for name in CASES {
+            let (case, status, out, err) = run(program, temporary, *home, name, false);
+            assert!(status.success(), "{case}: {status}\n{out}\n{err}");
+            assert!(out.contains("test result: ok. 1 passed;"), "{case}: {out}");
+        }
+        let (case, status, out, err) = run(program, temporary, *home, THIS, true);
+        let panicked = !status.success() && err.contains(PLANTED_PANIC);
+        assert!(panicked, "{case}: {status}\n{out}\n{err}");
+        let [root] = lines_of(&out, TAKEN)[..] else {
+            panic!("{case}: one {TAKEN} line: {out}\n{err}")
+        };
+        let root = Path::new(root);
+        let on = bases
+            .iter()
+            .any(|base| root.parent() == Some(base.as_path()));
+        assert!(on, "{case}: {} stands on {bases:?}", root.display());
+        let gone = root.symlink_metadata().map_err(|error| error.kind());
+        let gone = gone.err() == Some(std::io::ErrorKind::NotFound);
+        assert!(gone, "{case}: {} stands behind the panic", root.display());
+    }
+    if let Ok(linked) = &linked {
+        let shared = scratch.path().join("shared");
+        super::owner_tests::private(&shared);
+        std::fs::set_permissions(&shared, Permissions::from_mode(0o1777)).unwrap();
+        let refused = admitted(Scratch::under(&shared)).err();
+        assert!(
+            refused.is_some(),
+            "premise: {} is refused",
+            shared.display()
+        );
+        match stateless(&shared) {
+            true => eprintln!(
+                "skipped: the row under a shared TMPDIR: {}",
+                shared.display()
+            ),
+            false => {
+                let hand_back = CASES[2];
+                let (case, status, out, err) =
+                    run(linked, &shared, Home::Set(&away), hand_back, false);
                 assert!(status.success(), "{case}: {status}\n{out}\n{err}");
                 assert!(out.contains("test result: ok. 1 passed;"), "{case}: {out}");
-                continue;
             }
-            let panicked = !status.success() && err.contains(PLANTED_PANIC);
-            assert!(panicked, "{case}: {status}\n{out}\n{err}");
-            let [root] = lines_of(&out, TAKEN)[..] else {
-                panic!("{case}: one {TAKEN} line: {out}\n{err}")
-            };
-            let root = Path::new(root);
-            let on = bases.iter().any(|base| root.parent() == Some(*base));
-            assert!(on, "{case}: {} stands on {bases:?}", root.display());
-            let gone = root.symlink_metadata().map_err(|error| error.kind());
-            let gone = gone.err() == Some(std::io::ErrorKind::NotFound);
-            assert!(gone, "{case}: {} stands behind the panic", root.display());
+        }
+        let below = away.join(".tmp");
+        let refusals = [
+            (
+                Home::Set(&away),
+                format!("; under home {}", below.display()),
+            ),
+            (
+                Home::Unset,
+                "; under home HOME names no absolute directory".to_owned(),
+            ),
+        ];
+        for (home, refused) in refusals {
+            let (case, status, out, err) = run(linked, &long, home, THIS, true);
+            let first = "no usable scratch directory: temporary ";
+            let named = [first, "; beside executable ", refused.as_str()];
+            let refusal = !status.success() && named.iter().all(|part| err.contains(part));
+            assert!(refusal, "{case}: {status}\n{out}\n{err}");
+            assert_eq!(lines_of(&out, TAKEN), Vec::<&str>::new(), "{case}: {out}");
         }
     }
 }
