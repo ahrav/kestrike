@@ -129,6 +129,7 @@ pub(crate) mod catalog;
 pub(crate) mod cycles;
 pub(crate) mod degraded;
 pub(crate) mod draws;
+pub(crate) mod ended;
 pub(crate) mod faults;
 pub(crate) mod handoff;
 pub(crate) mod handoff_faults;
@@ -151,6 +152,8 @@ mod alarm_tests;
 mod degraded_tests;
 #[cfg(test)]
 mod driven;
+#[cfg(test)]
+mod ended_tests;
 #[cfg(test)]
 mod fallback_tests;
 #[cfg(test)]
@@ -4714,6 +4717,7 @@ impl<'c> Fleet<'c> {
         if self.config.scenario.serving() {
             self.serving_round(live);
         }
+        self.ended_round(live);
         self.device_errors(live);
         for (slot, serving) in live.iter_mut().enumerate() {
             if let Some(serving) = serving
