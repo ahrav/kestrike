@@ -378,6 +378,18 @@ fn a_signal_is_recorded_at_the_ready_line_and_none_once_the_run_has_ended() {
     fs::write(&log, "arg=session.qnt\nsignal-ready\n").unwrap();
     let late = Err(LATE.to_owned());
     assert_eq!(waited(&ended()), late, "a line read behind the run's end");
+    let (running, run) = mpsc::channel::<()>();
+    let mut running = Some(running);
+    let mut reads = ["arg=session.qnt\n", "arg=session.qnt\nsignal-ready\n"].into_iter();
+    let read = || {
+        running.take();
+        Ok(reads.next().expect("two readings").as_bytes().to_vec())
+    };
+    let missed = signal_at_marker(read, &quiet, libc::SIGTERM, &run);
+    assert_eq!(
+        missed, late,
+        "a run that ends at a miss, with the line behind it"
+    );
     fs::remove_file(&log).unwrap();
     fs::create_dir(&log).unwrap();
     let unread = waited(&ended()).expect_err("a directory is no marker");
