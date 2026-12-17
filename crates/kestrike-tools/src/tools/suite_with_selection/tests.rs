@@ -3,7 +3,7 @@
 //! [`appended`], which opens the file its look holds. Each open names its descriptor in the calling
 //! thread's own table, `/proc/thread-self/fd`, and holds the opened file to the device and inode of
 //! the descriptor. A third case holds where the entry's line goes where the entry has no copy of its
-//! standard error.
+//! standard error, and a fourth holds the bound on a line that the tool reads for a marker.
 
 use std::ffi::OsString;
 use std::fs::{self, File};
@@ -12,7 +12,7 @@ use std::os::fd::AsRawFd;
 use std::os::unix::fs::symlink;
 use std::path::Path;
 
-use super::linux::read_of;
+use super::linux::{End, Markers, read_of};
 use super::runner::{appended, entered};
 use crate::paths::tests::Scratch;
 
@@ -184,4 +184,34 @@ fn an_entry_with_no_copy_of_its_standard_error_keeps_the_line_of_a_start_refused
         format!("suite-with-selection: cannot start {program}: File name too long (os error 36)\n")
     );
     assert_eq!(fs::read_to_string(&stream).unwrap(), "");
+}
+
+/// The fault's text of a [`Markers`] call, which is no other end.
+fn fault(taken: Result<(), End>) -> String {
+    match taken {
+        Err(End::Fault(said)) => said,
+        other => panic!("{other:?} is no fault"),
+    }
+}
+
+/// A line of a standard-error file of more bytes than the bound is a fault at the piece that would
+/// pass the bound, ahead of the line's end, so the tool holds no more of a line than the bound. With
+/// a bound of 8 bytes, two pieces of 4 bytes are taken and a ninth byte is the fault; a piece that
+/// holds a whole line and then 9 bytes of the next is the fault too. A line of exactly the bound's
+/// bytes is read for a marker, where a line end closes it and where the file's end does. A reader
+/// that holds a line whole ahead of any bound takes the ninth byte.
+#[test]
+fn a_line_of_more_bytes_than_the_bound_is_a_fault_at_the_piece_that_passes_it() {
+    let said = "cannot look for a marker: a line of a standard-error file holds more than 8 bytes";
+    let mut open = Markers::within(8);
+    open.take(b"1234").unwrap();
+    open.take(b"5678").unwrap();
+    assert_eq!(fault(open.take(b"9")), said);
+    let mut ended = Markers::within(8);
+    assert_eq!(fault(ended.take(b"a line\n123456789\n")), said);
+    let mut whole = Markers::within(10);
+    whole.take(b"Terminated\nTermi").unwrap();
+    whole.take(b"nated").unwrap();
+    whole.close().unwrap();
+    assert_eq!(whole.found(), ["Terminated", "Terminated"]);
 }

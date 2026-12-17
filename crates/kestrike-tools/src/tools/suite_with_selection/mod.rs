@@ -619,37 +619,77 @@ mod linux {
     ///
     /// A byte sequence that is no UTF-8 text is
     /// read as the replacement character. The tool holds one line of a standard-error file at a time
-    /// for this. A line that the selector's reader refuses, one of more bytes than its bound on an
-    /// input, is a fault that ends the tool: it is never read as a line with no marker, since the
+    /// for this, and no more of a line than the selector's reader takes of an input: a line of more
+    /// bytes is a fault ahead of the piece that would pass the bound, so what the tool holds does not
+    /// grow with a file that holds no line end. A line that the selector's reader refuses, one that
+    /// passes its bound once it is decoded, is a fault as well. Neither is ever read as a line with
+    /// no marker, since the
     /// judge refused a run's text of that size from one command.
-    #[derive(Default)]
-    struct Markers {
+    pub(super) struct Markers {
         /// The bytes behind the last line end of the pieces taken so far.
         open: Vec<u8>,
         /// The markers found, each without the space around it and without a line end.
         found: Vec<String>,
+        /// The most bytes of one line that `open` holds.
+        bound: u64,
     }
 
     impl Markers {
+        /// No marker yet, with the selector's bound on an input,
+        /// [`READ_BYTES`](crate::selector::READ_BYTES), as the most bytes of a line.
+        fn new() -> Self {
+            Self::within(crate::selector::READ_BYTES)
+        }
+
+        /// No marker yet, with `bound` as the most bytes of a line.
+        pub(super) fn within(bound: u64) -> Self {
+            Self {
+                open: Vec::new(),
+                found: Vec::new(),
+                bound,
+            }
+        }
+
+        /// The markers found so far, in the order of the pieces taken.
+        pub(super) fn found(&self) -> &[String] {
+            &self.found
+        }
+
         /// Takes the next piece of a standard-error file, and returns the fault of a line in it that
-        /// the selector's reader refuses.
-        fn take(&mut self, piece: &[u8]) -> Result<(), End> {
+        /// passes the bound or that the selector's reader refuses.
+        pub(super) fn take(&mut self, piece: &[u8]) -> Result<(), End> {
             let mut rest = piece;
             while let Some(end) = rest.iter().position(|&byte| byte == b'\n') {
-                self.open.extend_from_slice(&rest[..end]);
+                self.hold(&rest[..end])?;
                 self.close()?;
                 rest = &rest[end + 1..];
             }
-            self.open.extend_from_slice(rest);
+            self.hold(rest)
+        }
+
+        /// Adds `fragment` to the bytes behind the last line end, or returns the fault of a line
+        /// that would then hold more bytes than the bound, with nothing added.
+        fn hold(&mut self, fragment: &[u8]) -> Result<(), End> {
+            let held = u64::try_from(self.open.len() + fragment.len()).unwrap_or(u64::MAX);
+            if held > self.bound {
+                return Err(End::Fault(format!(
+                    "cannot look for a marker: a line of a standard-error file holds more than {} \
+                     bytes",
+                    self.bound
+                )));
+            }
+            self.open.extend_from_slice(fragment);
             Ok(())
         }
 
         /// Reads the bytes behind the last line end as a line, at a line end and at a file's end. The
         /// selector's reader of an input refuses more bytes than its bound,
-        /// [`READ_BYTES`](crate::selector::READ_BYTES), and that refusal is the fault this returns. Its
+        /// [`READ_BYTES`](crate::selector::READ_BYTES), which a line within the bound can pass once
+        /// each byte sequence that is no UTF-8 text stands as the replacement character, and that
+        /// refusal is the fault this returns. Its
         /// other refusal, of bytes that are no UTF-8 text, does not arise: the line is decoded ahead
         /// of it.
-        fn close(&mut self) -> Result<(), End> {
+        pub(super) fn close(&mut self) -> Result<(), End> {
             let decoded = String::from_utf8_lossy(&self.open).into_owned();
             self.open.clear();
             let source = "a line of a standard-error file";
@@ -728,7 +768,7 @@ mod linux {
         let unjudged =
             |error: io::Error| End::Fault(format!("cannot write the judge's text: {error}"));
         let (mut chains, mut texts): (Vec<_>, Vec<_>) = chains.into_iter().unzip();
-        let mut markers = Markers::default();
+        let mut markers = Markers::new();
         let mut at = 0;
         let mut pass = |over: &[bool]| {
             while let Some(text) = texts.get_mut(at) {
@@ -755,7 +795,7 @@ mod linux {
         pass(&vec![true; statuses.len()])?;
         if let Some(judged) = judged {
             // The line end ahead of a marker ends a last line that a chain's text left open.
-            for line in &markers.found {
+            for line in markers.found() {
                 judged
                     .write_all(format!("\n{line}\n").as_bytes())
                     .map_err(unjudged)?;
