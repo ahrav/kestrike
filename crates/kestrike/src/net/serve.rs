@@ -594,7 +594,7 @@ pub struct ServeCore {
 }
 
 impl ServeCore {
-    /// Returns the bytes a core charges beyond its namespace. `request_slots` sizes the table, `batch` counts staged frames, `windows` caps windows per chunk, and `read_ahead` counts commands the volume reads ahead.
+    /// Returns the bytes a core charges beyond its namespace, or `None` for a geometry it refuses: one whose charge overflows, or whose reply rings hold more than `2^31` entries for one peer or more than `u32::MAX` over every peer, the bounds `ReplyBound` names. `request_slots` sizes the table, `batch` counts staged frames, `windows` caps windows per chunk, and `read_ahead` counts commands the volume reads ahead.
     pub fn charge(
         config: &ServeConfig,
         peers: u16,
@@ -613,8 +613,8 @@ impl ServeCore {
             .checked_add(rows.checked_mul(size_of::<u64>())?)?
             .checked_add(usize::from(peers) * size_of::<Pacer>())?
             .checked_add(
-                (config.replies as usize)
-                    .checked_mul(usize::from(peers))?
+                Self::reply_entries(config.replies, peers)
+                    .ok()?
                     .checked_mul(size_of::<Option<Reply>>())?,
             )?
             .checked_add(usize::from(peers) * size_of::<(u32, u32)>())?
@@ -622,6 +622,21 @@ impl ServeCore {
             .checked_add(4 * Self::ready_words(request_slots) * size_of::<u64>())?
             .checked_add((request_slots as usize) * size_of::<u64>())?
             .checked_add((batch as usize).checked_mul(size_of::<Staged>())?)
+    }
+
+    /// The entries of `peers` reply rings of `replies` entries each, or the first bound that geometry passes, in the order of [`ReplyBound`]'s variants. Within the three bounds every `u32` of the rings' arithmetic is exact. A geometry past one of them holds at least `2^31` entries, more than a hundred gigabytes of rings. The bound's name leaves this module nowhere: [`charge`](Self::charge) answers `None` for each, and no error, status or report carries it.
+    fn reply_entries(replies: u32, peers: u16) -> Result<usize, ReplyBound> {
+        let entries = u64::from(replies) * u64::from(peers);
+        if replies > 1 << 31 {
+            return Err(ReplyBound::Ring);
+        }
+        if entries > 1 << 32 {
+            return Err(ReplyBound::Index);
+        }
+        if entries > u64::from(u32::MAX) {
+            return Err(ReplyBound::Count);
+        }
+        Ok(entries as usize)
     }
 
     /// The clamp keeps one slot's rows within the [`HELD_CHUNKS`] chunk slots of a request.
@@ -2590,6 +2605,17 @@ impl ServeCore {
             assert_eq!(busy, len > 0, "peer {peer}'s busy bit matches its ring");
         }
     }
+}
+
+/// A bound on the reply rings' geometry that [`ServeCore::charge`] holds a start to. Past it one `u32` of the rings' arithmetic would wrap.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ReplyBound {
+    /// One ring holds at most `2^31` entries: queueing adds a ring's head and its length, each below the width, before it wraps the sum to the width.
+    Ring,
+    /// The rings hold at most `2^32` entries over every peer: a staged reply carries its entry's index over all rings in a `u32`.
+    Index,
+    /// The rings hold at most `u32::MAX` entries over every peer: the core counts the queued ones in a `u32`.
+    Count,
 }
 
 enum Step {

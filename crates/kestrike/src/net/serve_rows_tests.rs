@@ -9,7 +9,7 @@ use crate::net::served::{Request, Requests};
 use crate::storage::owner_fixture::{Device, arena, storage_reading_ahead_by};
 use crate::storage::{EngineBudget, MAX_READ_AHEAD};
 
-use super::{GetOutcome, Manifest, ServeCore};
+use super::{GetOutcome, Manifest, ReplyBound, ServeConfig, ServeCore};
 
 type Chunk = Box<[u8]>;
 
@@ -178,4 +178,35 @@ fn an_owners_serve_charge_adds_a_row_per_slot_for_each_command_its_volume_reads_
             "{ahead} ahead over {slots} slots and {windows} windows"
         );
     }
+}
+
+/// The reply rings' three bounds on the charge's arithmetic alone, with no ring allocated. The first total past the index bound, `2^32 + 1`, is 641 rings of 6,700,417 entries, and the last within the count's, `u32::MAX`, is 65,535 rings of 65,537.
+#[test]
+fn a_charge_admits_the_last_reply_geometry_within_each_bound_and_refuses_the_first_past_it() {
+    let rows = [
+        (ReplyBound::Ring, (1 << 31, 1), ((1 << 31) + 1, 1)),
+        (ReplyBound::Index, (65_537, 65_535), (6_700_417, 641)),
+        (ReplyBound::Count, (65_537, 65_535), (1 << 31, 2)),
+    ];
+    let charge = |(replies, peers): (u32, u16)| {
+        let config = ServeConfig { replies, ..CONFIG };
+        (
+            ServeCore::reply_entries(replies, peers),
+            ServeCore::charge(&config, peers, SLOTS, BATCH, WINDOWS as u32, 0).is_some(),
+        )
+    };
+    let mut wrong = Vec::new();
+    for (bound, within, past) in rows {
+        let entries = within.0 as usize * usize::from(within.1);
+        if charge(within) != (Ok(entries), true) {
+            wrong.push(format!("the last geometry within {bound:?} does not start"));
+        }
+        if charge(past) != (Err(bound), false) {
+            let found = charge(past);
+            wrong.push(format!(
+                "the first geometry past {bound:?} is not refused by it: {found:?}"
+            ));
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
 }
