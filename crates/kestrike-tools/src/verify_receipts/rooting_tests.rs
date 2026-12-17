@@ -4,7 +4,9 @@ use std::fs;
 use std::os::unix::fs::symlink;
 use std::path::Path;
 
-use super::{COMPARED, Named, Rooting, components, names_library, rooting};
+use super::{
+    COMPARED, Listed, Named, Rooting, candidates, components, declared, names_library, rooting,
+};
 use crate::paths::tests::Scratch;
 use crate::verify_receipts::fault::Fault;
 use crate::verify_receipts::witnesses_tests::written;
@@ -858,6 +860,85 @@ fn a_binary_whose_tests_are_off_is_set_aside_once_its_path_is_read() {
     assert_eq!(sourced("far-kit", kit, both), Ok(Rooting::First));
     let beside: &[&str] = &["tests/probe.rs", "src/bin/probe.rs"];
     assert_eq!(rooted(&probe, beside), Ok(Rooting::Tests));
+}
+
+fn listings(manifest: &str, files: &[&str], target: &str) -> (Vec<String>, Vec<Rooting>) {
+    let scratch = Scratch::new("rooting-listed");
+    let rooted = placed(&scratch.0, manifest, files, target);
+    let package = scratch.0.join("crates/far");
+    let declared = declared(manifest, target).unwrap();
+    let mut listings = Vec::new();
+    let mut noted = |directory: &Path| {
+        let directory = directory.strip_prefix(&package).unwrap();
+        listings.push(directory.to_str().unwrap().to_owned());
+    };
+    let mut listed = Listed::new(&package, target, &mut noted);
+    let Ok(found) = candidates(&declared, &mut listed, "far", target) else {
+        panic!("{manifest} {files:?}: the candidates of {target} are counted");
+    };
+    let found: Vec<Rooting> = found.into_iter().map(|one| one.rooting).collect();
+    match found.as_slice() {
+        [] => assert_eq!(rooted, Ok(Rooting::Unbuilt), "{manifest} {files:?}"),
+        [one] => assert_eq!(rooted.as_ref(), Ok(one), "{manifest} {files:?}"),
+        _ => assert!(matches!(rooted, Ok(Rooting::Unread(_))), "{manifest}"),
+    }
+    (listings, found)
+}
+
+#[test]
+fn one_rooting_lists_each_directory_of_its_package_at_most_once() {
+    let own = "\n[[test]]\nname = \"probe\"\n";
+    let binary = "\n[[bin]]\nname = \"far\"\n";
+    let both: &[&str] = &["src/lib.rs", "src/main.rs"];
+    let (tests, binaries) = ("tests".to_owned(), "src/bin".to_owned());
+    let rows = [
+        (
+            format!("{OPEN}{own}"),
+            FLAT,
+            "probe",
+            vec![tests.clone(), binaries.clone()],
+            vec![Rooting::Tests],
+        ),
+        (
+            format!("{CLOSED}{own}{own}"),
+            FLAT,
+            "probe",
+            vec![tests.clone(), binaries.clone()],
+            vec![Rooting::Tests, Rooting::Tests],
+        ),
+        (
+            format!("{OPEN}{binary}test = false\n"),
+            both,
+            "far",
+            vec![binaries.clone(), tests.clone()],
+            vec![Rooting::First],
+        ),
+        (
+            OPEN.to_owned(),
+            &["src/main.rs"][..],
+            "far",
+            vec![binaries.clone(), tests.clone()],
+            vec![Rooting::Binary],
+        ),
+        (
+            format!("{CLOSED}{}", table("test", "\"tests/probe.rs\"")),
+            FLAT,
+            "probe",
+            vec![binaries.clone()],
+            vec![Rooting::Tests],
+        ),
+        (
+            format!("{CLOSED}autobins = false\n"),
+            FLAT,
+            "probe",
+            Vec::new(),
+            Vec::new(),
+        ),
+    ];
+    for (manifest, files, target, listed, found) in rows {
+        let expected = (listed, found);
+        assert_eq!(listings(&manifest, files, target), expected, "{manifest}");
+    }
 }
 
 #[test]

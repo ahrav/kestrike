@@ -323,6 +323,7 @@ pub(super) fn names_library(krate: &str, target: &str) -> bool {
 }
 
 /// `Entry` classifies the final path component itself, including symbolic links.
+#[derive(Clone, Copy)]
 enum Entry {
     Absent,
     File,
@@ -373,6 +374,7 @@ impl From<PathError> for Stop {
     }
 }
 
+#[derive(Clone)]
 struct Inferred {
     name: String,
     path: String,
@@ -441,25 +443,59 @@ fn keyed_roots(package: &Path, directory: &str, key: &str) -> Result<Vec<Inferre
     Ok(found)
 }
 
+/// `Listed` holds the roots of [`keyed_roots`] for one key under the directories of one
+/// package. `roots` calls `listing` with the directory's path before each uncached lookup,
+/// and reuses the roots after a successful lookup for that directory.
+struct Listed<'a> {
+    package: &'a Path,
+    key: &'a str,
+    held: Vec<(&'static str, Vec<Inferred>)>,
+    listing: &'a mut dyn FnMut(&Path),
+}
+
+impl<'a> Listed<'a> {
+    fn new(package: &'a Path, key: &'a str, listing: &'a mut dyn FnMut(&Path)) -> Self {
+        Self {
+            package,
+            key,
+            held: Vec::new(),
+            listing,
+        }
+    }
+
+    fn roots(&mut self, directory: &'static str) -> Result<&[Inferred], PathError> {
+        let at = match self.held.iter().position(|(held, _)| *held == directory) {
+            Some(at) => at,
+            None => {
+                (self.listing)(&self.package.join(directory));
+                let roots = keyed_roots(self.package, directory, self.key)?;
+                self.held.push((directory, roots));
+                self.held.len() - 1
+            }
+        };
+        Ok(&self.held[at].1)
+    }
+}
+
 fn inferred(
     declared: &Declared,
-    package: &Path,
+    listed: &mut Listed<'_>,
     kind: &str,
-    key: &str,
 ) -> Result<Vec<Inferred>, PathError> {
     if kind == "test" {
-        return keyed_roots(package, "tests", key);
+        return Ok(listed.roots("tests")?.to_vec());
     }
     let mut roots = Vec::new();
     let name = &declared.package;
-    if name.replace('-', "_") == key && ownership::is_file(&package.join("src/main.rs"))? {
+    let main = listed.package.join("src/main.rs");
+    if name.replace('-', "_") == listed.key && ownership::is_file(&main)? {
         roots.push(Inferred {
             name: name.clone(),
             path: "src/main.rs".to_owned(),
             entry: Entry::File,
         });
     }
-    roots.extend(keyed_roots(package, "src/bin", key)?);
+    roots.extend_from_slice(listed.roots("src/bin")?);
     Ok(roots)
 }
 
@@ -469,7 +505,11 @@ fn inferred(
 /// `[[bin]]` tables, and zero roots of [`keyed_roots`] for `target` in `src/bin`.
 /// `plain_binary` returns [`Rooting::Unread`] for the first unmet condition and propagates
 /// filesystem lookup errors as `PathError`.
-fn plain_binary(declared: &Declared, package: &Path, target: &str) -> Result<Rooting, PathError> {
+fn plain_binary(
+    declared: &Declared,
+    listed: &mut Listed<'_>,
+    target: &str,
+) -> Result<Rooting, PathError> {
     let binary = format!("leaves {target} to the binary at src/main.rs");
     let clause = if declared
         .library
@@ -477,13 +517,13 @@ fn plain_binary(declared: &Declared, package: &Path, target: &str) -> Result<Roo
         .is_some_and(|library| library.table)
     {
         "roots its library at src/lib.rs, where no regular file stands".to_owned()
-    } else if !ownership::is_file(&package.join("src/main.rs"))? {
+    } else if !ownership::is_file(&listed.package.join("src/main.rs"))? {
         format!("leaves {target} to src/lib.rs or src/main.rs, where no regular file stands")
     } else if !declared.autobins {
         format!("{binary} and turns the discovery of its binaries off")
     } else if declared.tables.iter().any(|table| table.kind == "bin") {
         format!("{binary} beside a [[bin]] table")
-    } else if let Some(other) = keyed_roots(package, "src/bin", target)?.first() {
+    } else if let Some(other) = listed.roots("src/bin")?.first() {
         format!("{binary} beside {}", other.path)
     } else {
         return Ok(Rooting::Binary);
@@ -539,12 +579,12 @@ fn renamed(declared: &Declared, package: &Path, target: &str) -> Result<Option<S
 
 fn pathless(
     declared: &Declared,
-    package: &Path,
+    listed: &mut Listed<'_>,
     table: &Table,
     target: &str,
 ) -> Result<Rooting, Stop> {
     let (kind, name) = (table.kind, &table.name);
-    let mut roots = inferred(declared, package, kind, target)?;
+    let mut roots = inferred(declared, listed, kind)?;
     roots.retain(|root| root.name == *name);
     single(&roots, kind == "test", target)?.map_or_else(
         || match kind {
@@ -571,7 +611,11 @@ fn single(roots: &[Inferred], test: bool, target: &str) -> Result<Option<Rooting
     }
 }
 
-fn tabled(declared: &Declared, package: &Path, target: &str) -> Result<Vec<Candidate>, Stop> {
+fn tabled(
+    declared: &Declared,
+    listed: &mut Listed<'_>,
+    target: &str,
+) -> Result<Vec<Candidate>, Stop> {
     let mut found = Vec::new();
     for table in declared.tables.iter().filter(|table| table.keyed(target)) {
         let (kind, name) = (table.kind, &table.name);
@@ -589,7 +633,8 @@ fn tabled(declared: &Declared, package: &Path, target: &str) -> Result<Vec<Candi
             }
             Written::Text(path) => {
                 let rooting = rooted_at(path, test, target);
-                if rooting == Rooting::First && !ownership::is_file(&package.join("src/lib.rs"))? {
+                let library = listed.package.join("src/lib.rs");
+                if rooting == Rooting::First && !ownership::is_file(&library)? {
                     return Err(Stop::Unread(format!(
                         "roots {target} at {path}, where no regular file stands"
                     )));
@@ -597,7 +642,7 @@ fn tabled(declared: &Declared, package: &Path, target: &str) -> Result<Vec<Candi
                 (rooting, format!("the [[{kind}]] table {name} at {path}"))
             }
             Written::Absent => {
-                let rooting = pathless(declared, package, table, target)?;
+                let rooting = pathless(declared, listed, table, target)?;
                 (rooting, format!("the [[{kind}]] table {name}"))
             }
         };
@@ -613,7 +658,7 @@ fn tabled(declared: &Declared, package: &Path, target: &str) -> Result<Vec<Candi
 
 fn discovered(
     declared: &Declared,
-    package: &Path,
+    listed: &mut Listed<'_>,
     kind: &str,
     target: &str,
 ) -> Result<Vec<Candidate>, Stop> {
@@ -628,7 +673,7 @@ fn discovered(
     }
     let tables = declared.tables.iter().filter(|table| table.kind == kind);
     let tables: Vec<&Table> = tables.collect();
-    let mut roots = inferred(declared, package, kind, target)?;
+    let mut roots = inferred(declared, listed, kind)?;
     roots.retain(|root| !tables.iter().any(|table| table.name == root.name));
     let keyed = tables.iter().any(|table| table.keyed(target));
     if roots.is_empty() && (keyed || !test) {
@@ -654,15 +699,16 @@ fn discovered(
 
 fn candidates(
     declared: &Declared,
-    package: &Path,
+    listed: &mut Listed<'_>,
     krate: &str,
     target: &str,
 ) -> Result<Vec<Candidate>, Stop> {
     let mut found = Vec::new();
+    let package = listed.package;
     if names_library(krate, target) {
         let rooting = match library(declared, target) {
             Rooting::First if !ownership::is_file(&package.join("src/lib.rs"))? => {
-                plain_binary(declared, package, target)?
+                plain_binary(declared, listed, target)?
             }
             rooting => rooting,
         };
@@ -679,9 +725,9 @@ fn candidates(
         let rooting = Rooting::Unread(clause);
         found.push(Candidate { shown, rooting });
     }
-    found.extend(tabled(declared, package, target)?);
+    found.extend(tabled(declared, listed, target)?);
     for kind in ["test", "bin"] {
-        found.extend(discovered(declared, package, kind, target)?);
+        found.extend(discovered(declared, listed, kind, target)?);
     }
     Ok(found)
 }
@@ -723,6 +769,7 @@ fn candidates(
 /// table aside. A `path` value of any TOML type other than string yields
 /// [`Rooting::Unread`], and so does an absent `path` when zero or two sources that Cargo
 /// infers match the table's name.
+/// Each `rooting` call lists `tests` and `src/bin` at most once each.
 ///
 /// # Errors
 ///
@@ -750,7 +797,9 @@ pub(super) fn rooting(top: &Path, krate: &str, target: &str) -> Result<Rooting, 
     if let Some(clause) = &declared.gated {
         return Ok(Rooting::Unread(clause.clone()));
     }
-    let found = match candidates(&declared, &package, krate, target) {
+    let mut unobserved = |_: &Path| {};
+    let mut listed = Listed::new(&package, target, &mut unobserved);
+    let found = match candidates(&declared, &mut listed, krate, target) {
         Ok(found) => found,
         Err(Stop::Unread(clause)) => return Ok(Rooting::Unread(clause)),
         Err(Stop::Failed(error)) => return Err(error.into()),
