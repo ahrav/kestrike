@@ -29,6 +29,9 @@ use crate::host::serve::loop_tests::{
     ROUND_START, WRITE_RACE, WRITE_STOP, staged_restart_raced_as,
 };
 
+#[path = "duties_takeover_cut_tests.rs"]
+mod takeover_cut_tests;
+
 /// The base of a handing tenure: its volume, held objects, seed choices, FILL count, host and shape.
 struct Based {
     volume: (Shared, Media),

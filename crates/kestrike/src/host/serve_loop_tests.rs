@@ -424,6 +424,57 @@ pub(crate) fn staged_restart_raced_as<R>(
 /// commits, and the step that runs at that write.
 pub(crate) type WriteStop = (u64, bool, Box<dyn FnMut()>);
 
+/// With `witness` set to `None`, `staged_host_with` runs a same-host restart.
+pub(crate) fn staged_host_with<S, R>(
+    (identity, witness): (
+        crate::host::recover_tests::Identity,
+        Option<crate::failover::detect::host::Revalidated>,
+    ),
+    (volume, registry): ((Shared, Media), Control),
+    through: S,
+    body: impl for<'w> FnOnce(Result<Stage<'w>, Short>) -> R,
+) -> R
+where
+    S: crate::storage::store::Store,
+{
+    let reached = crate::host::recover_tests::reached_over(&volume.0);
+    staged_reading_by(
+        (registry, identity.pair, true),
+        volume,
+        (|| storage(1), 0, TRUSTED),
+        move |disk, arena, fencing_clock, serving| {
+            let mut attempts = crate::failover::report::RecoveryStatus::NO_ATTEMPT;
+            let device = (disk, arena, fencing_clock);
+            let recovery = match witness {
+                Some(witness) => crate::host::recover_tests::stood_over(
+                    identity,
+                    through,
+                    witness,
+                    device,
+                    serving,
+                    &mut attempts,
+                ),
+                None => crate::host::recover_tests::restarted_over(
+                    identity,
+                    (through, reached),
+                    device,
+                    serving,
+                    &mut attempts,
+                ),
+            };
+            match recovery {
+                Recovery::Tenure(tenure) => *tenure,
+                Recovery::Ended(ended) => {
+                    let class = crate::host::recover_tests::class_of(ended.refusal);
+                    panic!("the sequence ended {:?} {class:?}", ended.exit)
+                }
+                Recovery::Waits => panic!("the role waits"),
+            }
+        },
+        body,
+    )
+}
+
 /// The count of writes ahead of a raced write, and the step that runs ahead of that write.
 pub(crate) type WriteRace = (u64, Box<dyn FnMut()>);
 

@@ -434,6 +434,31 @@ pub(crate) fn pick_events() -> Vec<PickEvent> {
     PICK_EVENTS.with_borrow_mut(std::mem::take)
 }
 
+/// The count of reservation commands a stop still passes on, whether the command behind them executes, and the
+/// step that runs at that command.
+pub(crate) type CommandStop = (u64, bool, Box<dyn FnMut()>);
+
+thread_local! {
+    /// The stop the [`Reserving`] drivers of this thread take, once: the driver that picks the stopped command
+    /// runs the stop's step and unwinds, as a process that ends at that command.
+    pub(crate) static COMMAND_STOP: RefCell<Option<CommandStop>> = const { RefCell::new(None) };
+}
+
+/// Counts one reservation command against [`COMMAND_STOP`] and takes the stop at the command it names.
+fn command_stop() -> Option<(bool, Box<dyn FnMut()>)> {
+    COMMAND_STOP.with(|stop| {
+        let mut stop = stop.borrow_mut();
+        match stop.as_mut() {
+            Some((0, ..)) => stop.take().map(|(_, executes, then)| (executes, then)),
+            Some((left, ..)) => {
+                *left -= 1;
+                None
+            }
+            None => None,
+        }
+    })
+}
+
 /// `inner` with an empty registrant table, and the handle on it.
 pub(crate) fn reserving(inner: SimDisk) -> (Reserving, Control) {
     let registry = registry();
@@ -684,11 +709,19 @@ impl Reserving {
             None => self.inner.pick_completions(sink),
         }
         let mut registry = self.registry.borrow_mut();
+        let mut ended = None;
         crate::instrument::unmeasured(|| {
             while registry.budget != Some(0) && sink.remaining() > 0 {
                 let Some((token, command, memory)) = self.pending.pop_front() else {
                     break;
                 };
+                if let Some((executes, then)) = command_stop() {
+                    if executes {
+                        let _ = registry.execute(command, memory, self.own, self.cntlid);
+                    }
+                    ended = Some(then);
+                    break;
+                }
                 if matches!(command, ReservationCommand::Report { .. })
                     && let Some((control, pair)) = registry.reach_at_report.take()
                 {
@@ -715,6 +748,10 @@ impl Reserving {
         });
         let held = registry.budget == Some(0);
         drop(registry);
+        if let Some(mut then) = ended {
+            then();
+            panic!("the process ends at a reservation command");
+        }
         self.drained = self.inner.drained() && (self.pending.is_empty() || held);
     }
 }

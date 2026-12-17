@@ -452,6 +452,61 @@ pub(super) fn tenure(
     }
 }
 
+/// `nominations` yields `witness` only on its first call. The fourth `period` call sets `stop`.
+pub(crate) fn stood_over<'a, S: crate::storage::store::Store>(
+    identity: Identity,
+    store: S,
+    witness: crate::failover::detect::host::Revalidated,
+    (disk, arena, clock): (
+        Reserving,
+        &'a BufferArena<TestPlatform>,
+        &'a dyn crate::storage::ServingClock,
+    ),
+    serving: Box<dyn crate::storage::ServingClock>,
+    attempts: &mut RecoveryStatus,
+) -> Recovery<'a, TestPlatform, Reserving> {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    let mut client = Client::open(store, MemLog::default()).unwrap();
+    let fencer = fencer_of(disk, identity.pair, arena, clock);
+    let local = crate::failover::restart::tests::Stored(Ok((identity.local)()));
+    let stop = AtomicBool::new(false);
+    let periods = std::cell::Cell::new(0_u32);
+    let mut pending = Some(witness);
+    let link = super::Link::default();
+    let stood = super::recover::stand_by(
+        (
+            &HostGate::qualified(),
+            &crate::failover::reconcile::StandbyGate::qualified(),
+        ),
+        (&inputs_of(identity.host), &|peer| Some(instance_of(peer))),
+        &mut client,
+        &local,
+        |_| Err(AdmissionError::Binding),
+        fencer,
+        serving,
+        super::recover::Signals {
+            stop: &stop,
+            period: |_| {
+                periods.set(periods.get() + 1);
+                if periods.get() > 3 {
+                    stop.store(true, Ordering::Release);
+                }
+                true
+            },
+            nominations: || pending.take(),
+            now: || 0,
+            status: &link.status,
+            run: crate::host::link::tests::run(7),
+            window_us: 2 * super::duties::STATUS_US,
+            recovery: attempts,
+        },
+    );
+    match stood {
+        Ok(tenure) => Recovery::Tenure(tenure),
+        Err(ended) => Recovery::Ended(ended),
+    }
+}
+
 /// What a recovery that acquired no tenure ended with, and its sequence's refusal class as a status reads it: the
 /// check and the next step.
 pub(super) fn ended_with_class(
