@@ -682,3 +682,60 @@ fn a_placed_root_refuses_a_sibling_that_closes_or_leaves_open_a_scope_of_its_inc
     assert!(library.contains("\npub mod storage;\n"));
     assert!(source_root(&kernel, "worker.rs").unwrap().is_some());
 }
+
+/// A splice opens a sibling file at the first include that names it and keeps what it read
+/// for every later one: sixteen includes of a module list inside inline modules, where the
+/// list is left as written, and the list's include at the root's scope cost one open, and two
+/// includes of a plain sibling cost one. The file-scope module list and the plain inline
+/// sibling are spliced as before.
+#[test]
+fn a_strict_splice_opens_each_sibling_file_once_whatever_the_count_of_its_includes() {
+    use super::roots::spliced_with;
+    use super::walk::Walk;
+
+    let scratch = Scratch::new("sibling-once");
+    let package = scratch.0.join("package");
+    let source = package.join("src");
+    fs::create_dir_all(&source).unwrap();
+    let root = source.join("lib.rs");
+    let (listing, body) = (source.join("listing.rs"), source.join("body.rs"));
+    fs::write(&listing, "mod child;\n").unwrap();
+    fs::write(&body, "#[test]\nfn t() {}\n").unwrap();
+    let held = "mod held {\ninclude!(\"listing.rs\");\n}\n".repeat(16);
+    let plain = "mod plain {\ninclude!(\"body.rs\");\n}\n".repeat(2);
+    let text = format!("{held}{plain}include!(\"listing.rs\");\n");
+    let mut opens = Vec::new();
+    let mut opened = |path: &Path| opens.push(path.to_owned());
+    let spliced = spliced_with(&text, &source, &package, &root, Walk::Placed, &mut opened);
+    let inline = "mod plain {\n#[test]\nfn t() {}\n\n}\n".repeat(2);
+    assert_eq!(spliced.unwrap(), format!("{held}{inline}mod child;\n\n"));
+    assert_eq!(opens, [listing, body]);
+}
+
+/// The bytes of the sibling files a splice reads stay within the limit of a root with its
+/// includes in all, for a file left as written as for one that is spliced: a module list of
+/// half the limit, included inside inline modules, is read once and left there, and a second
+/// such file passes the sum and is refused with the root's path.
+#[test]
+fn a_strict_splice_charges_each_sibling_file_it_reads_spliced_or_left_as_written() {
+    use super::roots::spliced_with;
+    use super::walk::Walk;
+
+    let scratch = Scratch::new("sibling-charge");
+    let package = scratch.0.join("package");
+    let source = package.join("src");
+    fs::create_dir_all(&source).unwrap();
+    let root = source.join("lib.rs");
+    let limit: usize = 8 << 20;
+    let list = format!("mod child;\n{}", "/".repeat(limit / 2));
+    for name in ["first.rs", "second.rs"] {
+        fs::write(source.join(name), &list).unwrap();
+    }
+    let read = |text: &str| spliced_with(text, &source, &package, &root, Walk::Placed, &mut |_| {});
+    let one = "mod a {\ninclude!(\"first.rs\");\n}\n".repeat(4);
+    assert_eq!(read(&one).unwrap(), one);
+    let two = format!("{one}mod b {{\ninclude!(\"second.rs\");\n}}\n");
+    let refused = read(&two).unwrap_err();
+    assert_eq!(refused.path(), root);
+    assert_eq!(refused.error().kind(), std::io::ErrorKind::FileTooLarge);
+}

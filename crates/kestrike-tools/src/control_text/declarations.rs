@@ -292,24 +292,83 @@ pub(super) fn module_braces(code: &str) -> Vec<usize> {
     headers.map(|header| header.end() - 1).collect()
 }
 
-/// How many inline modules `offset` of masked `code` stands directly inside, where `braces`
-/// are its [`module_braces`]: 0 at the text's outer depth, and the count of the delimiters
-/// open at `offset` where each is the brace of an inline module. `None` where another
-/// delimiter is open there: a parenthesis, a bracket, or a brace that opens no inline module,
-/// such as a function's body, a macro's input or a macro's definition.
-pub(super) fn module_depth(code: &str, braces: &[usize], offset: usize) -> Option<usize> {
-    let mut opened = Vec::new();
-    for (at, byte) in code.bytes().enumerate().take(offset) {
-        match byte {
-            b'{' => opened.push(braces.binary_search(&at).is_ok()),
-            b'(' | b'[' => opened.push(false),
-            b'}' | b')' | b']' => {
-                opened.pop();
-            }
-            _ => (),
+/// The delimiters open at increasing offsets of one masked code, read in one pass. Each
+/// [`Depths::at`] reads the bytes between the offset of the call before it and its own, so
+/// every call for one text together reads the text's prefix once, whatever their number and
+/// whatever each one answers.
+pub(super) struct Depths<'c> {
+    code: &'c str,
+    /// The [`module_braces`] of the code, read at the first call.
+    braces: OnceCell<Vec<usize>>,
+    /// The offset the stack stands at: every byte ahead of it is read.
+    read: usize,
+    /// Each delimiter open at `read`, with whether it is the brace of an inline module.
+    opened: Vec<bool>,
+    /// How many of `opened` are no brace of an inline module.
+    foreign: usize,
+    /// The bytes every call has read, which a case holds to one pass.
+    #[cfg(test)]
+    scanned: usize,
+}
+
+impl<'c> Depths<'c> {
+    pub(super) fn new(code: &'c str) -> Self {
+        Self {
+            code,
+            braces: OnceCell::new(),
+            read: 0,
+            opened: Vec::new(),
+            foreign: 0,
+            #[cfg(test)]
+            scanned: 0,
         }
     }
-    opened.iter().all(|&module| module).then_some(opened.len())
+
+    /// How many inline modules `offset` of the code stands directly inside: 0 at the text's
+    /// outer depth, and the count of the delimiters open at `offset` where each is the brace
+    /// of an inline module. `None` where another delimiter is open there: a parenthesis, a
+    /// bracket, or a brace that opens no inline module, such as a function's body, a macro's
+    /// input or a macro's definition. The offsets of one text are asked in nondecreasing
+    /// order; an offset ahead of the last one asked starts the pass again.
+    pub(super) fn at(&mut self, offset: usize) -> Option<usize> {
+        if offset < self.read {
+            (self.read, self.foreign) = (0, 0);
+            self.opened.clear();
+        }
+        let braces = self.braces.get_or_init(|| module_braces(self.code));
+        let unread = &self.code.as_bytes()[self.read..offset];
+        for (at, byte) in (self.read..offset).zip(unread) {
+            match byte {
+                b'{' => {
+                    let module = braces.binary_search(&at).is_ok();
+                    self.foreign += usize::from(!module);
+                    self.opened.push(module);
+                }
+                b'(' | b'[' => {
+                    self.foreign += 1;
+                    self.opened.push(false);
+                }
+                b'}' | b')' | b']' => {
+                    if self.opened.pop() == Some(false) {
+                        self.foreign -= 1;
+                    }
+                }
+                _ => (),
+            }
+        }
+        #[cfg(test)]
+        {
+            self.scanned += offset - self.read;
+        }
+        self.read = offset;
+        (self.foreign == 0).then_some(self.opened.len())
+    }
+
+    /// The bytes every call has read so far.
+    #[cfg(test)]
+    pub(super) fn scanned(&self) -> usize {
+        self.scanned
+    }
 }
 
 /// The masked code of one scope text with the spans of its closed inline modules and its
@@ -522,7 +581,35 @@ pub(super) fn declarations<'a>(
 
 #[cfg(test)]
 mod tests {
-    use super::{Scan, Walk, declarations};
+    use crate::rust_text::code;
+
+    use super::{Depths, Scan, Walk, declarations};
+
+    /// The depth of every include of one root is read in one pass over the root: each call
+    /// reads the bytes between the call before it and its own offset, for an include inside
+    /// an opaque token tree, which answers `None`, as for one at the root's scope or inside
+    /// inline modules. The bytes all the calls read number the last offset asked, where a
+    /// scan from the root's first byte at each call reads the sum of the offsets.
+    #[test]
+    fn the_depths_of_many_includes_cost_one_pass_over_the_root() {
+        let call = "include!(\"part.rs\");\n";
+        let unit = format!(
+            "{call}mod held {{\n{call}mod deeper {{\n{call}}}\n}}\nfn body() {{\n{call}}}\nkeep! {{\n{call}}}\nlist![\n{call}];\n"
+        );
+        let root = unit.repeat(64);
+        let masked = code(&root);
+        let offsets: Vec<usize> = root.match_indices("include!").map(|(at, _)| at).collect();
+        let mut depths = Depths::new(&masked);
+        let found: Vec<Option<usize>> = offsets.iter().map(|&at| depths.at(at)).collect();
+        let expected = [Some(0), Some(1), Some(2), None, None, None];
+        assert_eq!(found.len(), 64 * expected.len());
+        for (at, depth) in found.iter().enumerate() {
+            assert_eq!(*depth, expected[at % expected.len()], "include {at}");
+        }
+        assert_eq!(depths.scanned(), *offsets.last().unwrap());
+        // An offset ahead of the last one asked is answered by a new pass.
+        assert_eq!(depths.at(offsets[1]), Some(1));
+    }
 
     /// `Walk::Placed` uses delimiter groups to skip `local` because `outer` encloses it.
     /// `Walk::Roots` and `Walk::Listing` find `local` and defer group computation.
