@@ -503,7 +503,9 @@ impl<'a> Catalog<'a> {
     }
 
     /// Whether the manifest of `krate` declares `target` as a test target with
-    /// `harness = false`, by the selector's reading of the manifest, read once a crate.
+    /// `harness = false`, by the selector's reading of the manifest, read once a crate. A
+    /// target is named by its executable key, the table's name with `_` for each `-`, as the
+    /// rooting finds its table.
     ///
     /// # Errors
     ///
@@ -518,7 +520,7 @@ impl<'a> Catalog<'a> {
                     selector::Error::Fault(sentence) => Fault::new("RuntimeError", sentence),
                 })?;
             let keys = found.iter().filter_map(|name| name.to_str());
-            let keys = keys.map(str::to_owned).collect();
+            let keys = keys.map(|name| name.replace('-', "_")).collect();
             self.harnesses.insert(krate.to_owned(), keys);
         }
         Ok(self.harnesses[krate].contains(target))

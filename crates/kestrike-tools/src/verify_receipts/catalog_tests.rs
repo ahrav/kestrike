@@ -2573,3 +2573,19 @@ fn a_control_on_a_case_of_a_custom_harness_target_is_read_from_that_target_s_own
     let own = control("held::runs", "assert!(probe())");
     assert_eq!(harnessed(&["m::t", "held::runs"], &[own]), []);
 }
+
+/// A test table with `harness = false` is its target's by the executable key, the table's
+/// name with `_` for each `-`, as the rooting finds the table. The cited case of the target
+/// `pro_be`, whose table the manifest names `pro-be`, is asked of the table of cases in its
+/// root and admitted with its control, and a name that table lacks is refused as a case of
+/// it, where a comparison by the manifest's spelling read the target as a libtest target and
+/// refused the case as a test function that does not exist.
+#[test]
+fn a_custom_harness_table_whose_name_holds_a_hyphen_is_its_target_s_by_the_executable_key() {
+    let own = control("held::keeps", "assert!(probe())");
+    assert_eq!(harnessed(&["held::keeps"], &[own]), []);
+    let absent = "held::absent is listed for the target pro_be of crate k, and the table of \
+                  cases in its root holds no such case";
+    let expected = [("nonexistent-test".to_owned(), absent.to_owned())];
+    assert_eq!(harnessed(&["held::absent"], &[]), expected);
+}
