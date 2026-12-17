@@ -430,8 +430,9 @@ fn a_cut_record_names_no_key_and_passes_the_ledger() {
 /// lost in the first of these is the one whose publication carries no
 /// witness. A restore of a live-only entry fails with no hit of it, and a
 /// hit of it fails with no restore row and no publication of it in the
-/// activated tenure. Where an invalidation covers the one publication
-/// without the witness and leaves the one with it, the entry is live-only:
+/// activated tenure. Where an acknowledged invalidation covers the one
+/// publication without the witness and leaves the one with it, the entry is
+/// live-only:
 /// its omission passes and a restore of it fails, beside a timed-out
 /// publication without the witness in the activated tenure as well. Such a
 /// publication keeps no entry required whose publications below the
@@ -731,6 +732,61 @@ fn retained_set_after_host_loss() {
     );
     let restored = check(&retained(Retained::Restored));
     assert!(restored.satisfies(&[Obligation::Restart]), "{restored:?}");
+}
+
+/// What a restore or a hit of a live-only entry needs to fail. An
+/// invalidation that timed out may not have taken hold: it excuses the
+/// omission of an entry under the publication it would cover and is no
+/// proof that this publication cannot be a restore's origin, so beside a
+/// second publication with the witness the restore stands; acknowledged,
+/// the same invalidation leaves the witnessed publication as the one
+/// origin, and the restore fails. A hit of a live-only entry with no
+/// restore fails beside a timed-out publication of its label invoked behind
+/// the hit's response, which explains no earlier hit.
+#[test]
+fn a_live_only_restore_or_hit_fails_only_where_no_other_origin_explains_it() {
+    use super::tenure_golden::{CUT, T1};
+    let live_only = "a recovery restored a live-only entry";
+    let timed_out = Outcome::NoInformation(NoInformation::TimedOut);
+    let restored_beside = |cover: Outcome| {
+        let mut s = Script::new();
+        s.untrusted_next(K);
+        let mut witnessed = s.begin_publish(K, A, BODY, None);
+        witnessed.set_version(1);
+        s.close_custody(witnessed, timed_out);
+        let mut trusted = s.begin_publish(K, A, BODY, None);
+        trusted.set_version(2);
+        s.close_custody(trusted, timed_out);
+        s.captured(RECOVERED, (K, A), CUT, (0, 1));
+        let mut invalidation = s.begin_invalidate(K);
+        invalidation.set_covers(Cover::Range { lo: 2, hi: 2 });
+        if cover == ACK {
+            s.close(invalidation, Some(ACK));
+        } else {
+            s.close_custody(invalidation, cover);
+        }
+        s.activate(RECOVERED, Some(T1), Some(CUT));
+        s.restore(K, A, CUT);
+        s.lookup(K, MISSING, None);
+        s.finish()
+    };
+    let possible = check(&restored_beside(timed_out));
+    assert!(matches!(possible, Verdict::Pass(_)), "{possible:?}");
+    assert_eq!(
+        assert_violates(&restored_beside(ACK), Obligation::Restart),
+        live_only
+    );
+
+    let mut s = Script::new();
+    s.untrusted_next(K);
+    let witnessed = s.begin_publish(K, A, BODY, None);
+    s.close_custody(witnessed, timed_out);
+    s.captured(RECOVERED, (K, A), CUT, (0, 1));
+    s.activate(RECOVERED, Some(T1), Some(CUT));
+    s.lookup(K, HIT, Some(A));
+    let later = s.begin_publish(K, A, BODY, None);
+    s.close_custody(later, timed_out);
+    assert_eq!(assert_violates(&s.finish(), Obligation::Restart), live_only);
 }
 
 /// A cut record is no capture. A cold start after a cut record alone
