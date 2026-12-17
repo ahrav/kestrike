@@ -197,10 +197,10 @@ impl Index {
         }
     }
 
-    /// Records each name of an `if let` or `while let` pattern with the
-    /// words its scrutinee can read, which a forwarding entry's producer
-    /// check reads.
-    fn binders(&mut self, pat: &Pat, scrutinee: &Expr) {
+    /// Binds each name of an `if let` or `while let` pattern as an
+    /// unresolved rule that carries the words its scrutinee can read, which
+    /// a forwarding entry's producer check reads.
+    fn bind_binder(&mut self, pat: &Pat, scrutinee: &Expr) {
         let mut words = expr_words(scrutinee);
         let named: Vec<String> = words.iter().cloned().collect();
         for word in named {
@@ -208,23 +208,16 @@ impl Index {
                 words.extend(more.iter().cloned());
             }
         }
-        let mut names = Vec::new();
-        pat_names(pat, &mut names);
-        for bound in names {
-            self.push(
-                pat.span(),
-                Event::Binder {
-                    name: bound,
-                    function: self.function,
-                    words: words.clone(),
-                },
-            );
-        }
+        let words = Arc::new(words);
+        let function = self.function;
+        self.bind_pattern(pat, |ident, _| {
+            Value::Unbound(name(ident), function, Some(Arc::clone(&words)))
+        });
     }
 
     pub(super) fn mask(&mut self, pat: &Pat) {
         let function = self.function;
-        self.bind_pattern(pat, |ident, _| Value::Unbound(name(ident), function));
+        self.bind_pattern(pat, |ident, _| Value::Unbound(name(ident), function, None));
     }
 
     pub(super) fn bind_expr(&mut self, pat: &Pat, expr: &Expr, conditional: bool) {
@@ -302,8 +295,7 @@ impl Index {
                 self.mark_place(expr);
                 self.visit_expr(&node.expr);
                 self.visit_pat(&node.pat);
-                self.binders(&node.pat, &node.expr);
-                self.mask(&node.pat);
+                self.bind_binder(&node.pat, &node.expr);
             }
             _ => self.visit_expr(expr),
         }
@@ -329,8 +321,7 @@ impl Index {
                 for arm in &expr.arms {
                     if self.active(&arm.attrs) {
                         self.scopes.push(Scope::default());
-                        self.binders(&arm.pat, &expr.expr);
-                        self.mask(&arm.pat);
+                        self.bind_binder(&arm.pat, &expr.expr);
                         if let Some((_, guard)) = &arm.guard {
                             self.mask_condition(guard);
                         }
@@ -418,7 +409,7 @@ impl Index {
                 if rule_name(name) {
                     Value::Constant(parts, expr.path.span().into())
                 } else {
-                    Value::Unbound(name.clone(), self.function)
+                    Value::Unbound(name.clone(), self.function, None)
                 }
             }
             expr => {

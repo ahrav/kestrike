@@ -7886,6 +7886,20 @@ fn a_forwarded_rule_reads_its_producer() {
             "cannot establish that rule holds a rule of binding_rule",
         );
     }
+    let producer = "if let Some(rule) = self.binding_rule() { Failure::Violation(0, rule); }";
+    for other in [
+        "for rule in [\"uncataloged\"] { Failure::Violation(0, rule); }",
+        "match Some(\"uncataloged\") { Some(rule) => { Failure::Violation(0, rule); } None => {} }",
+        "if let Some(rule) = Some(\"uncataloged\") { Failure::Violation(0, rule); }",
+        "[\"uncataloged\"].iter().for_each(|rule| { Failure::Violation(0, rule); });",
+    ] {
+        let report = forwarding(&format!("{producer} {other}"));
+        assert!(!report.rules.contains("uncataloged"), "{other}: {report:?}");
+        assert_failure_contains(
+            &report,
+            "cannot establish that rule holds a rule of binding_rule",
+        );
+    }
 }
 
 /// The source read ends at a linked source root, and at a directory moved

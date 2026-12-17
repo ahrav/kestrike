@@ -1205,7 +1205,7 @@ impl Index {
             self.bind_pattern(pat, |ident, projection| match (id, projection) {
                 (Some(id), Some([])) if inputs.stable(index) => Value::Parameter(id, index),
                 (Some(_), Some([])) => Value::Unknown("conditional rule parameter slot"),
-                (None, _) => Value::Unbound(name(ident), previous),
+                (None, _) => Value::Unbound(name(ident), previous, None),
                 _ => Value::Unknown("unsupported closure parameter"),
             });
         }

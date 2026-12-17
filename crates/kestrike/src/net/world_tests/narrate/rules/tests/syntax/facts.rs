@@ -48,7 +48,7 @@ pub(super) enum Value {
     Constant(Vec<String>, Place),
     Parameter(usize, usize),
     /// The file leaves the name's rule unresolved.
-    Unbound(String, Option<usize>),
+    Unbound(String, Option<usize>, Option<Arc<BTreeSet<String>>>),
     Branches(Arc<[Self]>),
     /// The rule a local binding holds, with the record of a later write to it.
     Binding(Arc<Bound>),
@@ -166,14 +166,6 @@ pub(super) enum Event {
     },
     /// `HistoryName` records the final segment of a path.
     HistoryName(String),
-    /// A name that an `if let` or `while let` pattern binds in function
-    /// `function`, with the words of its scrutinee and of the initializers
-    /// of the locals the scrutinee names.
-    Binder {
-        name: String,
-        function: Option<usize>,
-        words: BTreeSet<String>,
-    },
     /// The value of a cooked string literal.
     Text(String),
     /// Unparsed tokens, or a constant header in parsed macro input as a possible declaration.

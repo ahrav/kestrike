@@ -895,7 +895,9 @@ impl<'a> Solver<'a> {
                 }
                 Value::Constant(path, place) => self.bound_constant(file, site, *place, path),
                 Value::Parameter(id, arg) => self.helper(file, site, *id, *arg),
-                Value::Unbound(name, function) => self.forward(file, site, *function, name),
+                Value::Unbound(name, function, binder) => {
+                    self.forward(file, site, *function, name, binder.as_deref())
+                }
                 Value::Branches(rules) => pending.extend(rules.iter()),
                 Value::Binding(bound) if !bound.changed.load(Relaxed) => pending.push(&bound.value),
                 Value::Binding(_) => self.error(file, site, "rule binding can be changed"),
@@ -1327,7 +1329,14 @@ impl<'a> Solver<'a> {
         }
     }
 
-    fn forward(&mut self, file: usize, site: &Site, id: Option<usize>, name: &str) {
+    fn forward(
+        &mut self,
+        file: usize,
+        site: &Site,
+        id: Option<usize>,
+        name: &str,
+        binder: Option<&BTreeSet<String>>,
+    ) {
         let source = &self.corpus.files[file];
         let Some(id) = id else {
             return self.error(file, site, &format!("unresolved rule {name}"));
@@ -1342,28 +1351,17 @@ impl<'a> Solver<'a> {
                 &format!("unresolved rule {name} in {}", function.name),
             );
         };
-        // The scan treats `target` in the scrutinee words of every matching
-        // binder as evidence that `name` holds a rule of `target`.
-        if let Forward::Returns(target) = FORWARDS[at].3 {
-            let mut binders = source
-                .found
-                .iter()
-                .filter_map(|(_, event)| match event {
-                    Event::Binder {
-                        name: bound,
-                        function: Some(function),
-                        words,
-                    } if bound == name && *function == id => Some(words),
-                    _ => None,
-                })
-                .peekable();
-            if binders.peek().is_none() || !binders.all(|words| words.contains(target)) {
-                return self.error(
-                    file,
-                    site,
-                    &format!("cannot establish that {name} holds a rule of {target}"),
-                );
-            }
+        // The scan treats `target` in the scrutinee words of the pattern
+        // that binds this site's `name` as evidence that `name` holds a rule
+        // of `target`.
+        if let Forward::Returns(target) = FORWARDS[at].3
+            && !binder.is_some_and(|words| words.contains(target))
+        {
+            return self.error(
+                file,
+                site,
+                &format!("cannot establish that {name} holds a rule of {target}"),
+            );
         }
         // An entry names one function, so a second function of the name,
         // as in a second block module, fails the scan.
