@@ -77,11 +77,11 @@
 //!
 //! A key that arrives outside a window takes its context from
 //! [`lone`](Preparation::lone), which derives the key's route at once and
-//! requests the lines the lookup's own derivation requests, the base
-//! bucket's and the placement window's records. The caller's work between
-//! the key's arrival and its lookup overlaps those misses, and the lookup
-//! starts from the route, so the key is hashed once. The ring takes no
-//! part in it.
+//! requests the lines the lookup's own derivation requests: the base
+//! bucket's, and the record, generation and version lines of the key's
+//! placement window. The caller's work between the key's arrival and its
+//! lookup overlaps those misses, and the lookup starts from the route, so
+//! the key is hashed once. The ring takes no part in it.
 
 use std::sync::atomic::{AtomicU64, Ordering};
 
@@ -149,9 +149,10 @@ impl<'s, P: Platform> PreparedLookup<'s, P> {
     /// The context of a lookup of `key` that no window prepared, with the
     /// key's route derived now and the lines the lookup's own derivation
     /// hints requested ([`Storage::route_hinted`]): the base bucket's lines
-    /// and the record lines of the key's placement window. The caller's
-    /// work between this call and the lookup then runs while those lines
-    /// arrive, and the lookup starts from the route and hashes nothing.
+    /// and the record, generation and version lines of the key's placement
+    /// window. The caller's work between this call and the lookup then runs
+    /// while those lines arrive, and the lookup starts from the route and
+    /// hashes nothing.
     /// This call reads no bucket and no record, pins nothing and charges
     /// nothing; the lookup that consumes the context pays the hash charge.
     /// A storage with no index, or an index with no enabled shard, gives
