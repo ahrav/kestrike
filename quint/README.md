@@ -763,7 +763,8 @@ each ended entry whose key the Report shows absent (see
 [Reclaim schedule](#reclaim-schedule)); the takeover and restart schedules
 keep their outcomes and state counts. Under the takeover schedules no action
 lists a successor's attachment. A standby attach on an active volume requires
-`StandbyGate`, which only test builds construct.
+`StandbyGate`, which only test builds and a lab build under the lab cfg
+construct.
 The standby's spare check
 retires a spare whose listing names another attachment; the
 reconciler submits a flip only to a spare whose listing names its standby
@@ -1264,7 +1265,8 @@ instance (A3), `Reconciler::end_attach` marks a live entry ended and
 the first and the third, and ends an entry through
 `Reconciler::end_attach_bound`, which runs `end_attach`'s step for an entry
 that binds its instance (`zone_loop::actuate` and `zone_loop::reclaim`). Each
-takes a `StandbyGate`, which only test builds construct. Every later write of a record
+takes a `StandbyGate`, which only test builds and a lab build under the lab cfg
+construct. Every later write of a record
 that holds a bound, ended or gone entry or a removed sequence number,
 `enroll_standby`'s included, encodes format 3 as well (`VolumeRecord::encode`).
 Each attach has a reservation
@@ -1936,7 +1938,8 @@ request (`failover::planned::request`), the planned exit machine
 `Owner::resume`), the roll (`host::duties_roll`) and the transfer job the roll
 submits and the store lane runs (`Job::Transfer`), which calls
 `Client::transfer` (U39). `Duties::new` and `Client::transfer` take a
-`StandbyGate`, which only test builds construct, so the planned handoff runs
+`StandbyGate`, which only test builds and a lab build under the lab cfg
+construct, so on this tree the planned handoff runs
 in the crate's tests. The model's restart takes the lineage arm at Report #1
 over another host's recorded pair, as the Rust restart does through
 `Fence::Lineage` (U40): after its acknowledged bump it registers, rereads the
