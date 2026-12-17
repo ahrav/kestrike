@@ -129,6 +129,7 @@ fn cases(_: Option<&str>) -> Result<Vec<Case>, Refusal> {
         let [run, reached] = forms::directed(FAMILY_NAME, name, recipe, outcome)?;
         let mut twin = reached.fields().clone();
         twin.name = format!("{name}-reachable");
+        twin.trace = None;
         twin.extra = format!("  val runWitness = not({outcome})\n");
         cases.push(run);
         cases.push(Case::try_from(twin)?);

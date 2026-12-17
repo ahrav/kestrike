@@ -990,7 +990,7 @@ fn an_attempt_waits_out_a_watchdog_of_a_fractional_second_count() {
     };
     assert_eq!(outcome, Err(wanted));
     assert!(
-        waited >= Duration::from_millis(2500) && waited < Duration::from_millis(4500),
-        "the wait ends behind 2.5 s and ahead of 4.5 s: {waited:?}"
+        waited >= Duration::from_millis(2500) && waited < Duration::from_millis(2500) + GRACE,
+        "the wait ends behind 2.5 s and ahead of a grace more: {waited:?}"
     );
 }
