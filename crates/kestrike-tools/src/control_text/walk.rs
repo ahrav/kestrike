@@ -49,7 +49,8 @@ pub(super) enum Walk {
     Listing,
     /// A placed walk follows a module declared at its scope's outer depth alone and reads a
     /// file strictly. For a test listed in one target, the walk skips modules and scope texts
-    /// that `cfg(any())` or `cfg(false)` disables in every build.
+    /// that `cfg(any())` or `cfg(false)` disables in every build. It follows the module whose
+    /// name libtest lists as the id's segment; the other walks compare the name as written.
     Placed,
 }
 

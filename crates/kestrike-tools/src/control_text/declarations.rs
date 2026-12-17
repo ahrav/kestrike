@@ -9,6 +9,7 @@ use regex::Regex;
 use crate::classes::{SPACE, WORD, compiled, word_edges};
 use crate::{rust_text, text};
 
+use super::items::{identifier, lists};
 use super::walk::Walk;
 
 fn header_prefix() -> String {
@@ -126,6 +127,15 @@ fn after_name<'a>(tail: &'a str, source: &str, name: &str) -> Option<&'a str> {
     matched(trimmed)
 }
 
+/// The code behind the module name at the head of `tail`, the masked code behind a header's
+/// `mod`, where libtest lists that name as `name` and a `;` or a `{` follows it.
+fn after_listed<'a>(tail: &'a str, name: &str) -> Option<&'a str> {
+    let written = tail.trim_start_matches(spaces);
+    let (raw, word) = identifier(written)?;
+    let rest = written[2 * usize::from(raw) + word.len()..].trim_start_matches(spaces);
+    (lists(raw, word, name) && rest.starts_with([';', '{'])).then_some(rest)
+}
+
 pub(super) fn inline_spans(code: &str) -> Vec<Range<usize>> {
     let mut spans: Vec<Range<usize>> = Vec::new();
     let mut headers = INLINE.find_iter(code).peekable();
@@ -233,6 +243,15 @@ impl Scan {
         self.groups.get_or_init(|| nested(&self.code))
     }
 
+    /// The span between the brace at `open`, which stands at the text's outer depth, and the
+    /// brace that closes it; `None` where no brace closes it.
+    fn braced(&self, open: usize) -> Option<Range<usize>> {
+        let groups = self.groups();
+        let group = groups.get(groups.partition_point(|group| group.start <= open))?;
+        let closed = self.code.as_bytes().get(group.end) == Some(&b'}');
+        (group.start == open + 1 && closed).then(|| group.clone())
+    }
+
     /// Whether an inner attribute at the text's head disables the scope in every build.
     pub(super) fn disabled(&self) -> bool {
         disabled(inner_attributes(&self.code))
@@ -240,8 +259,10 @@ impl Scan {
 }
 
 /// `scan` is the [`Scan`] of `source`. For [`Walk::Placed`], only declarations at the text's
-/// outer depth contribute modules to the scope, and a declaration whose attributes are
-/// [`disabled`] contributes none. Rust decodes the escapes of a cooked `#[path]`
+/// outer depth contribute modules to the scope, a declaration whose attributes are
+/// [`disabled`] contributes none, and a declaration is one whose name libtest lists as `name`:
+/// its NFC form, with `r#` kept ahead of a keyword alone. Every other walk compares the name
+/// as written. Rust decodes the escapes of a cooked `#[path]`
 /// literal, so on a strict walk a cooked literal that holds a backslash is
 /// [`Declaration::Unknown`]; a raw literal names its file byte for byte.
 pub(super) fn declarations<'a>(
@@ -260,7 +281,13 @@ pub(super) fn declarations<'a>(
     let mut at = 0;
     while let Some(c) = HEADER.captures_at(code, at) {
         let header = c.get_match();
-        let Some(rest) = after_name(&code[header.end()..], &source[header.end()..], name) else {
+        let tail = &code[header.end()..];
+        let rest = if walk == Walk::Placed {
+            after_listed(tail, name)
+        } else {
+            after_name(tail, &source[header.end()..], name)
+        };
+        let Some(rest) = rest else {
             let Some(line) = code[header.start()..].find('\n') else {
                 break;
             };
@@ -292,6 +319,12 @@ pub(super) fn declarations<'a>(
             result.push(Declaration::Unknown);
         } else if rest.starts_with(';') {
             result.push(Declaration::File(path));
+        } else if walk == Walk::Placed {
+            // The pattern of an inline module's span takes no raw or decomposed name, so a
+            // placed walk takes the module's text from the group its brace opens.
+            if let Some(body) = scan.braced(delimiter) {
+                result.push(Declaration::Inline(&source[body], path));
+            }
         } else if let Some(r) = enclosing(delimiter) {
             result.push(Declaration::Inline(&source[at..r.end - 1], path));
         }

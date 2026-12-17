@@ -475,6 +475,67 @@ fn a_strict_walk_reads_a_raw_named_module_from_the_file_of_its_bare_name() {
     assert_eq!(read.unwrap(), [spelled]);
 }
 
+/// libtest lists a module by its identifier's NFC form, with `r#` kept ahead of a keyword alone:
+/// `mod r#held` is `held`, `mod r#type` is `r#type`, and a name written decomposed is listed
+/// composed. A placed walk follows the module whose name libtest spells as the id's segment,
+/// inline or in the file of its bare name, and no module for another spelling of the segment.
+/// The listing walk and the walk over a package's roots compare the name as written.
+#[test]
+fn a_placed_walk_follows_the_module_that_libtest_lists_under_the_segment() {
+    let body = |call: &str| format!("#[test]\nfn t() {{\n    {call}()\n}}\n");
+    let root = concat!(
+        "mod r#held {\n    #[test]\n    fn t() {\n        inline()\n    }\n    mod below;\n}\n",
+        "mod r#outer;\n",
+        "mod r#type {\n    #[test]\n    fn t() {\n        keyword()\n    }\n}\n",
+        "mod cafe\u{301} {\n    #[test]\n    fn t() {\n        composed()\n    }\n}\n",
+    );
+    let (below, file, spelled) = (body("below"), body("file"), body("spelled"));
+    let mut files = Vec::new();
+    for (directory, name) in [("tests", "probe.rs"), ("src", "lib.rs")] {
+        for (path, text) in [
+            (name, root),
+            ("held/below.rs", &*below),
+            ("outer.rs", &*file),
+            ("r#outer.rs", &*spelled),
+        ] {
+            files.push((format!("crates/k/{directory}/{path}"), text));
+        }
+    }
+    let files: Vec<(&str, &str)> = files.iter().map(|(file, text)| (&**file, *text)).collect();
+    let top = planted("walk-listed-module", &files);
+    let k = OsStr::new("k");
+    let mut reader = Reader::new(&top.0);
+    for start in [Start::Target("probe"), Start::Library] {
+        for (id, call) in [
+            ("held::t", "inline()"),
+            ("held::below::t", "below()"),
+            ("outer::t", "file()"),
+            ("r#type::t", "keyword()"),
+            ("caf\u{e9}::t", "composed()"),
+        ] {
+            let declared = reader.declares_test_from(id, k, start).unwrap();
+            assert!(declared, "{start:?} {id}");
+            let text = reader.control_text_from(id, k, start).unwrap();
+            assert!(text.contains(call), "{start:?} {id}: {text}");
+        }
+        for id in ["r#held::t", "r#held::below::t", "r#outer::t", "type::t"] {
+            let declared = reader.declares_test_from(id, k, start).unwrap();
+            assert!(!declared, "{start:?} {id}");
+            let text = reader.control_text_from(id, k, start).unwrap();
+            assert_eq!(text, "", "{start:?} {id}");
+        }
+    }
+    assert!(!reader.declares_test("outer::t", k).unwrap());
+    let text = reader.control_text("r#outer::t", k).unwrap();
+    assert!(text.contains("spelled()"), "{text}");
+    let tests = top.0.join("crates/k/tests");
+    let first = || Input::Body(root.to_owned(), tests.clone(), tests.join("probe.rs"));
+    let listed = listing_walk(first(), &["outer"], &mut Declared::default());
+    assert!(listed.unwrap().is_empty());
+    let listed = listing_walk(first(), &["r#outer"], &mut Declared::default());
+    assert_eq!(listed.unwrap(), [file]);
+}
+
 /// `cfg(any())` and `cfg(false)` evaluate to false in every build. The placed walk skips a module
 /// under either, as an outer attribute or as an inner attribute at the head of its text. The
 /// same words in a comment or a literal, and a `cfg` that some build satisfies, keep the module.

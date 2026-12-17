@@ -233,7 +233,7 @@ pub(super) fn identifier(text: &str) -> Option<(bool, &str)> {
 
 /// `lists` compares `name` with libtest's spelling of `word`: its NFC form, with `r#` kept
 /// where `raw` is set and the word is one of [`KEYWORDS`].
-fn lists(raw: bool, word: &str, name: &str) -> bool {
+pub(super) fn lists(raw: bool, word: &str, name: &str) -> bool {
     let (kept, bare) = match name.strip_prefix("r#") {
         Some(bare) => (true, bare),
         None => (false, name),
