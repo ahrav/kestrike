@@ -1137,7 +1137,9 @@ fn a_mark_of_this_boot_refuses_the_run_and_a_mark_of_another_boot_does_not() {
         (ended, words(state.path()).len(), left)
     };
     let (ended, started, left) = under(BOOT);
-    let refused = ended.err().expect("this boot's mark");
+    let Err(refused) = ended else {
+        panic!("this boot's mark admitted the run");
+    };
     assert_eq!(
         refused,
         "KESTRIKE_CELL_DEVICE: a driver's stop was unproven in this boot: reboot the host before the next bind"
@@ -1145,7 +1147,9 @@ fn a_mark_of_this_boot_refuses_the_run_and_a_mark_of_another_boot_does_not() {
     assert_eq!((started, left.as_deref()), (0, Some(BOOT)));
 
     let (ended, started, left) = under("another writer's words");
-    let refused = ended.err().expect("a file of no boot's id");
+    let Err(refused) = ended else {
+        panic!("a file of no boot's id admitted the run");
+    };
     assert!(refused.starts_with("KESTRIKE_CELL_DEVICE: "), "{refused}");
     assert_eq!(
         (started, left.as_deref()),
