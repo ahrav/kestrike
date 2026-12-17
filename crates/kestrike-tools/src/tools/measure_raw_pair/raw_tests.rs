@@ -3,15 +3,20 @@
 //! workload or the form in one place.
 
 use std::io::{self, BufRead, BufReader, Read};
+use std::path::Path;
 
 use super::{
-    COMMANDS_MAX, LINE_MAX_BYTES, LOST_US, Opened, Part, QUEUE, QUEUE_PER_OBJECT, Raw, Refused,
-    SLOTS, SPAN_GIB_MAX, SPAN_MAX_US, STRIPE_DATAGRAMS, Sample, Which, queue,
+    COMMAND_MAX_BYTES, COMMANDS_MAX, DATA_BYTES, LINE_MAX_BYTES, LOST_US, Opened, Part, QUEUE,
+    QUEUE_PER_OBJECT, Raw, Refused, SLOTS, SPAN_GIB_MAX, SPAN_MAX_US, STRIPE_DATAGRAMS, Sample,
+    UNIT_BYTES, Which, queue,
 };
+use crate::measure::bounds::COUNT_MAX;
 use crate::measure::reader::{Value, parse};
 use crate::measure::sha256;
 use crate::measure::tape;
 use crate::measure::workload::Workload;
+use crate::rust_text::{code, code_text};
+use crate::tools::measure_raw_pair::plan::NAMES;
 use crate::tools::measure_raw_pair::plan::tests::SMALL;
 use crate::tools::measure_raw_pair::schedule::Schedule;
 
@@ -1590,6 +1595,103 @@ raw_flush false
         assert_eq!(
             (refused.line, refused.reason.as_str()),
             (1, "was run by another plan than the workload's")
+        );
+    }
+}
+
+/// The source of the raw volume case, which declares limits the reader states again.
+const RAW_VOLUME: &str =
+    include_str!("../../../../kestrike/src/storage/device/spdk/hardware_tests/raw_volume.rs");
+/// The source of the raw wire case, which declares limits the reader states again.
+const RAW_WIRE: &str = include_str!("../../../../kestrike/src/net/host_pair_tests/raw_wire.rs");
+/// The source of the transport's geometry, which declares the fragment a DATA datagram of the wire carries.
+const GEOMETRY: &str = include_str!("../../../../kestrike/src/net/geometry.rs");
+
+/// Each limit the reader states again is the one its raw case declares: the declaration stands once in the
+/// case's file, as a whole line outside comments and literals, and states the number the reader's constant
+/// holds. A row's commands and a row's span are held to the widths of the fields a case's stamp counts them
+/// in, and `PLAN` of both cases holds the names of [`NAMES`] in their order. So a limit that changes in a case
+/// alone, or in the reader alone, fails here and not as a file refused behind a run on the pair.
+#[test]
+fn the_reader_s_limits_are_the_raw_cases_declared_limits() {
+    let views = [code(RAW_VOLUME), code(RAW_WIRE), code(GEOMETRY)];
+    let volume = (
+        "crates/kestrike/src/storage/device/spdk/hardware_tests/raw_volume.rs",
+        views[0].as_str(),
+    );
+    let wire = (
+        "crates/kestrike/src/net/host_pair_tests/raw_wire.rs",
+        views[1].as_str(),
+    );
+    let geometry = ("crates/kestrike/src/net/geometry.rs", views[2].as_str());
+    for ((file, view), declaration, stated, held) in [
+        (volume, "const UNIT: u64 = 4096;", 4096, UNIT_BYTES),
+        (volume, "const SPAN_GIB_MAX: u64 = 95;", 95, SPAN_GIB_MAX),
+        (
+            volume,
+            "const BUFFER: u32 = 256 << 10;",
+            256 << 10,
+            COMMAND_MAX_BYTES,
+        ),
+        (volume, "const QUEUE: u32 = 64;", 64, QUEUE),
+        (
+            volume,
+            "const QUEUE_PER_OBJECT: u32 = 4;",
+            4,
+            QUEUE_PER_OBJECT,
+        ),
+        (
+            volume,
+            "const PART_ROWS_MAX: usize = 1 << 25;",
+            1 << 25,
+            COUNT_MAX,
+        ),
+        (volume, "left: u8,", u64::from(u8::MAX), COMMANDS_MAX),
+        (volume, "span_us: u32,", u64::from(u32::MAX), SPAN_MAX_US),
+        (wire, "const SLOTS: u32 = 1024;", 1024, SLOTS),
+        (wire, "const LOST_US: u64 = 1_000_000;", 1_000_000, LOST_US),
+        (wire, "const STRIPE: u32 = 64;", 64, STRIPE_DATAGRAMS),
+        (wire, "const PART_ROWS: u64 = 1 << 25;", 1 << 25, COUNT_MAX),
+        (wire, "span_us: u32,", u64::from(u32::MAX), SPAN_MAX_US),
+        (
+            wire,
+            "const DATA_LEN: u32 = FRAGMENT_LEN;",
+            8192,
+            DATA_BYTES,
+        ),
+        (
+            wire,
+            "use crate::net::geometry::FRAGMENT_LEN;",
+            8192,
+            DATA_BYTES,
+        ),
+        (
+            geometry,
+            "pub const FRAGMENT_LEN: u32 = 8192;",
+            8192,
+            DATA_BYTES,
+        ),
+    ] {
+        assert_eq!(
+            view.lines()
+                .filter(|line| line.trim() == declaration)
+                .count(),
+            1,
+            "{file} holds the line `{declaration}` once outside comments and literals"
+        );
+        assert_eq!(held, stated, "the reader's copy of `{declaration}`");
+    }
+    let names: String = NAMES
+        .iter()
+        .map(|name| format!("    \"{name}\",\n"))
+        .collect();
+    let plan = format!("const PLAN: [&str; {}] = [\n{names}];\n", NAMES.len());
+    for (file, source) in [(volume.0, RAW_VOLUME), (wire.0, RAW_WIRE)] {
+        let kept = code_text(source, Path::new(file)).expect("each comment closes");
+        assert_eq!(
+            kept.matches(&plan).count(),
+            1,
+            "{file} holds `PLAN` once, with the names of the plan's lines in the tool's order"
         );
     }
 }
