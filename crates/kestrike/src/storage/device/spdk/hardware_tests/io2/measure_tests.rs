@@ -1247,7 +1247,10 @@ fn the_final_seal_leaves_an_entry_at_the_record_s_name_that_the_retirement_refus
     let named = state.path().join(RECORD);
     std::fs::write(&named, "an earlier run's\n").unwrap();
     let (exit, printed, kept) = sealed(&state);
-    let line = format!("{}\n", failed.record);
+    // The run's end states the member of a delivered output beside what it was handed.
+    let mut sealed_record = failed.record.clone();
+    sealed_record["undelivered"] = Value::Null;
+    let line = format!("{sealed_record}\n");
     assert_eq!(std::fs::read_to_string(&named).unwrap(), line);
     assert!(
         !kept && exit == 1 && !printed.contains("unsynced"),
@@ -1908,6 +1911,113 @@ fn a_run_reads_as_retired_where_the_sweep_ran_whole_whatever_refused_it_behind()
     let (whole, ended) = retired_earlier(state.path(), BOOT, None, Standing::Stale);
     assert!(!whole && ended.is_err(), "refused ahead of every removal");
     assert_eq!(left(&state), [true; 3]);
+}
+
+/// A standard output that takes a run's lines up to the line of the number `refused`, counted from 0, and refuses that one with a broken pipe, behind a call of `at_refusal`. The run's end writes each line and `RECORD` in one write.
+struct RefusingFrom<F: FnMut()> {
+    lines: usize,
+    refused: usize,
+    at_refusal: F,
+}
+
+impl<F: FnMut()> std::io::Write for RefusingFrom<F> {
+    fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+        if self.lines >= self.refused {
+            (self.at_refusal)();
+            return Err(std::io::ErrorKind::BrokenPipe.into());
+        }
+        self.lines += 1;
+        Ok(bytes.len())
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+/// A run publishes its record ahead of its lines' delivery, so a run whose standard output refuses a line, or `RECORD` alone behind every line, publishes the record once more: the command's status is 1, and the record at the name states exit 1, no measure counted, no verdict and, under `undelivered`, the kind of the error, with every other member as the run's end stated it. The second publication stands ahead of the hold of the run's end. A run whose output was delivered publishes its record once, with `undelivered` as null.
+#[test]
+fn a_run_whose_output_is_refused_publishes_its_record_again_with_exit_1_and_undelivered() {
+    use super::super::cell::record::RECORD;
+    let run = Run::new(None);
+    let inputs = inputs(run.state.path(), false);
+    stand_in(&inputs, &CAPTURE_LINES, 0);
+    let ended = run.ended(&inputs, Ok(&run.none), true);
+    assert_eq!((ended.exit, ended.measures.len()), (0, 5), "both arms");
+    let name = run.state.path().join(RECORD);
+    let published = || -> Value {
+        let text = std::fs::read_to_string(&name).expect("a record at the name");
+        serde_json::from_str(&text).unwrap()
+    };
+
+    let mut out = Vec::new();
+    let exit = finished_sealed(&inputs, ended.clone(), true, &mut out, || ());
+    let mut delivered = ended.record.clone();
+    delivered["undelivered"] = Value::Null;
+    assert_eq!((exit, published()), (0, delivered.clone()), "the control");
+    assert_eq!(delivered["exit"], 0);
+    let printed = String::from_utf8(out).unwrap();
+    assert!(printed.ends_with(&format!("\nRECORD {delivered}\n")));
+
+    let mut amended = delivered;
+    amended["exit"] = 1.into();
+    amended["measures"] = 0.into();
+    amended["verdict"] = Value::Null;
+    amended["undelivered"] = "BrokenPipe".into();
+    for (what, refused) in [("the first line", 0), ("RECORD alone", 5)] {
+        std::fs::remove_file(&name).unwrap();
+        let at_refusal = Cell::new(None);
+        let mut out = RefusingFrom {
+            lines: 0,
+            refused,
+            at_refusal: || at_refusal.set(Some(published()["exit"].clone())),
+        };
+        let at_hold = Cell::new(None);
+        let hold = || at_hold.set(Some(published()["exit"].clone()));
+        let exit = finished_sealed(&inputs, ended.clone(), true, &mut out, hold);
+        assert_eq!((exit, out.lines), (1, refused), "{what}");
+        assert_eq!(
+            at_refusal.take(),
+            Some(json!(0)),
+            "{what}: the record is published ahead of the lines"
+        );
+        assert_eq!(
+            at_hold.take(),
+            Some(json!(1)),
+            "{what}: amended ahead of the hold"
+        );
+        assert_eq!(published(), amended, "{what}");
+    }
+}
+
+/// Where the second publication of a run whose output was refused fails, the record's entry is removed, as the cell's seal removes it behind its own failed publications: no record of exit 0 stands for a run that delivered no whole output. The second publication here meets a directory at the record's staging name, which another writer made behind the first.
+#[test]
+fn a_second_publication_that_fails_leaves_no_entry_at_the_record_s_name() {
+    use super::super::cell::record::RECORD;
+    let run = Run::new(None);
+    let inputs = inputs(run.state.path(), false);
+    stand_in(&inputs, &CAPTURE_LINES, 0);
+    let ended = run.ended(&inputs, Ok(&run.none), true);
+    let name = run.state.path().join(RECORD);
+    let staging = run.state.path().join(format!("{RECORD}.tmp"));
+    let stood = Cell::new(false);
+    let mut out = RefusingFrom {
+        lines: 0,
+        refused: 0,
+        at_refusal: || {
+            stood.set(name.is_file());
+            std::fs::create_dir(&staging).unwrap();
+        },
+    };
+    let exit = finished_sealed(&inputs, ended, true, &mut out, || ());
+    assert!(
+        stood.get(),
+        "premise: the first publication stood at the refusal"
+    );
+    assert_eq!(exit, 1);
+    let gone = std::fs::symlink_metadata(&name).map_err(|error| error.kind());
+    assert_eq!(gone.err(), Some(std::io::ErrorKind::NotFound));
+    assert!(staging.is_dir(), "the other writer's entry stays");
 }
 
 /// The final seal runs as locked only where the record's name is read as a regular file or as free. A name that cannot be read counts as standing, as in every other check of the run's names: where the state path leads to an entry that is no directory, so the lookup of the record's name fails with another error than a missing entry, the seal runs as one that holds no lock, and the printed record states the end as unsynced in that seal's word.

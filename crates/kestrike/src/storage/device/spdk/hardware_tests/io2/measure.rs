@@ -89,8 +89,14 @@ and each of the three names of the arm capture with -capture behind it; with a t
 rows that the arm's sealed copy of the file holds, as the file spells them, and null where the run sealed no
 copy of the arm. The lines that the arm none relays beside its rows in a run with no targets file stand among
 its targets. arms states
-what the run's end selected ahead of the final seal: a record whose unsynced is not null or whose exit is not 0
-printed no line, whatever arms reads.
+what the run's end selected ahead of the final seal: a record whose unsynced or undelivered is not null, or
+whose exit is not 0, delivered no whole output, whatever arms reads.
+RECORD's undelivered is null where the run's lines and RECORD were written to standard output. Where a write of
+a line or of RECORD failed behind the record's publication, the run publishes the record once more with exit 1,
+a measures of 0, a verdict of null and, under undelivered, the kind of the error, and the command's status is
+1; where that second publication fails, the record's entry is removed. A process that is ended between the
+record's publication and the last line's delivery leaves a record of exit 0: the cell's runner holds such a run
+to its exit status and its lines.
 first_recovered_hit and refill_time are the values of the lines of those names among the lines the run took
 from the arm none's judge, in seconds as that judge wrote them, or null where the run took no line of the
 name: a run with a targets file states null for both, since the
@@ -1383,10 +1389,63 @@ fn measured(var: &dyn Fn(&str) -> Option<std::ffi::OsString>) -> i32 {
     exit
 }
 
+/// A writer over `out` that keeps, in `failed`, the kind of the first error that a write or a flush of `out` returned: whether a line the run's end handed it was not delivered.
+struct Delivering<'o, W> {
+    out: &'o mut W,
+    failed: &'o std::cell::Cell<Option<std::io::ErrorKind>>,
+}
+
+impl<W> Delivering<'_, W> {
+    /// `result` as it was returned, with the kind of its error kept where it is the first.
+    fn kept<T>(&self, result: std::io::Result<T>) -> std::io::Result<T> {
+        if let (Err(error), None) = (&result, self.failed.get()) {
+            self.failed.set(Some(error.kind()));
+        }
+        result
+    }
+}
+
+impl<W: std::io::Write> std::io::Write for Delivering<'_, W> {
+    fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+        let written = self.out.write(bytes);
+        self.kept(written)
+    }
+
+    /// The whole write goes through `out`'s own, so its error is kept also where `out` took no byte and returned none.
+    fn write_all(&mut self, bytes: &[u8]) -> std::io::Result<()> {
+        let written = self.out.write_all(bytes);
+        self.kept(written)
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        let flushed = self.out.flush();
+        self.kept(flushed)
+    }
+}
+
+/// Publishes once more, in `state`, the record of a run whose lines or `RECORD` were not delivered: `record` is the record the run's seal was handed, and `kind` the kind of the error that the write returned. The run published its record where the entry at the record's name holds the text of `record`, read with no link followed; an entry of other bytes is a record the cell's seal amended for a failed publication, which states exit 1 already, or another writer's, and stays as it stands, as a name with no entry does. The published record is replaced by one amended as the cell's seal amends a record whose publication failed: `exit` 1, `measures` 0, `verdict` null, and `undelivered` with `kind`. Where that publication fails, the record's entry is removed, as the cell's seal removes it, so that no record of exit 0 stands for a run that delivered no whole output.
+fn undelivered(state: &Path, mut record: Value, kind: std::io::ErrorKind) {
+    let published = format!("{record}\n");
+    let stands = state::read(state, record::RECORD);
+    if !matches!(stands, Ok(Some(text)) if text == published) {
+        return;
+    }
+    record["exit"] = 1.into();
+    record["measures"] = 0.into();
+    record["verdict"] = Value::Null;
+    record["undelivered"] = format!("{kind:?}").into();
+    let amended = format!("{record}\n");
+    if state::publish(state, record::RECORD, amended.as_bytes()).is_err() {
+        let _ = state::remove(state, record::RECORD);
+    }
+}
+
 /// The run's end through the cell's `finished_held`, with the final seal kept off an entry at the record's name that is no regular file. The cell's seal publishes the record under the owner lock and, where its publications fail, removes the entry at the record's name. Its publication refuses an entry there that is no regular file ahead of any write, so that removal would unlink an entry the seal never wrote: one that the retirement of an earlier run's files refused and left for its writer. Where such an entry stands at the name in `sealed_in`'s state directory, or the name cannot be read, the seal runs as one that holds no lock: it writes nothing and removes nothing, and the printed record states the end as unsynced, in the word of a seal with no lock, though the run holds one. The entry is read once, ahead of the seal: one that another writer puts at the name between that read and the seal's own is not seen. A regular earlier record is replaced by the run's record, as the cell's seal replaces it, also where the retirement was refused for another name.
+///
+/// The cell's end publishes the record and then prints the lines and `RECORD`, so the published record is written ahead of the output's delivery. The record states `undelivered` as null, and the cell's end is handed a writer that keeps whether a write of a line or of `RECORD` failed ([`Delivering`]). Where one failed and the run published its record, the record is published once more, directly behind the print and ahead of `hold`, amended to exit 1 with the error's kind under `undelivered`; where that second publication fails, the record's entry is removed ([`undelivered`]). A run whose lines and `RECORD` were delivered publishes its record once. A process that is ended between the record's publication and the last line's delivery leaves a record of exit 0 with `undelivered` null: the cell's runner holds such a run to its exit status and its lines.
 pub(super) fn finished_sealed(
     sealed_in: &Inputs,
-    ended: Ended,
+    mut ended: Ended,
     locked: bool,
     out: &mut impl std::io::Write,
     hold: impl FnOnce(),
@@ -1397,7 +1456,22 @@ pub(super) fn finished_sealed(
         Ok(entry) => entry.is_file(),
         Err(error) => error.kind() == std::io::ErrorKind::NotFound,
     };
-    finished_held(sealed_in, ended, locked && free, out, hold)
+    let sealing = locked && free;
+    ended.record["undelivered"] = Value::Null;
+    let record = ended.record.clone();
+    let failed = std::cell::Cell::new(None);
+    let mut delivering = Delivering {
+        out,
+        failed: &failed,
+    };
+    let held = || {
+        // A seal that holds no lock published nothing, so there is no record to amend.
+        if let (Some(kind), true) = (failed.get(), sealing) {
+            undelivered(&sealed_in.state, record, kind);
+        }
+        hold();
+    };
+    finished_held(sealed_in, ended, sealing, &mut delivering, held)
 }
 
 /// The standing that a refusal ahead of the bind leaves, by the step the mappings file asks of the bind.

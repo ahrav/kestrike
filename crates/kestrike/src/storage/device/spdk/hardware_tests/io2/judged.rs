@@ -21,12 +21,13 @@ const CAPTURE_WITHHELD: &str = "judged:capture-withheld";
 /// `judged:lines` applies when the record reports withheld arm lines, or an arm that relayed no line of a row it owes, and both higher-priority checks ([`CUT`] and [`CAPTURE_WITHHELD`]) fall through.
 const LINES: &str = "judged:lines";
 /// For exit 0, the checker requires every failure mark in [`MARKS`] to be null; it treats a missing `unsynced` as null.
-const MARKS: [&str; 6] = [
+const MARKS: [&str; 7] = [
     "teardown",
     "unstopped",
     "release",
     "judge",
     "limit",
+    "undelivered",
     "unsynced",
 ];
 
@@ -63,12 +64,14 @@ directory holds no cell-record, where the record cannot be read or lacks a membe
 of another form, run, cycle or kind, or where its text is not, byte for byte, the text the measure case writes
 for the value the record parses to, with at most one line feed behind it. That rule refuses a record that
 states a member twice, at any depth, and one with a space between its members or a second line feed. Exit 1 as
-well for a record whose own members contradict its exit 0: a teardown, unstopped, release, judge, limit or
-unsynced that is not null, where an absent unsynced reads as null; a measures, the record's count of lines,
+well for a record whose own members contradict its exit 0: a teardown, unstopped, release, judge, limit,
+undelivered or unsynced that is not null, where an absent unsynced reads as null; a measures, the record's
+count of lines,
 that is no unsigned whole number or is less than the number of arms the record states as printed; a
 verdict that is not null beside such an arm; a kernel_read that is null; or, under
 gets_reported_from_draining, a phase with a hit or with no count of them. A record of another exit is held
-to none of these. Exit 1 as
+to none of these, and reads judged:cut: a run whose lines or RECORD were not delivered states exit 1 and, under
+undelivered, the kind of the error, which this case holds to null or a text. Exit 1 as
 well where standard output refuses the line. Exit 2 with this text for a variable that is refused, and where
 the case cannot set the process to ignore SIGXFSZ, the signal of a write that meets the process's file size
 limit.";
@@ -212,7 +215,7 @@ fn restart(record: &Value) -> Result<Option<(&str, &str, u16)>, String> {
     }
 }
 
-/// The `RESULT` object of the measure run whose record is `text`, where that record is of the cell's form and of `run`, `cycle` and `kind`; otherwise what kept the record from being read as that run's. `text` must match the measure case's serialized form, with an optional trailing line feed. Comparing the parsed value's serialization with `text` detects a member stated twice at any depth, because the parser keeps only the last value of each name. `ok` is true where the record states exit 0, no cut and, for each arm, a relayed line of every row it owes; the record states under `arms`, for each arm, the target ids it relayed and the ids it owes. A record of exit 0 that [`consistent`] refuses is refused here. The reasons stand in this order: [`CUT`] where the record states a cut or an exit other than 0, [`CAPTURE_WITHHELD`] where the capture arm's word is `share`, and [`LINES`] for every other word of either arm and for an arm that relayed no line of a row it owes. Where `ok` is true, `reason_code` is the restart open's own code. For a record with no second open, `open` and `format_version` are null, and so is `reason_code` where `ok` is true. `first_hit_ms` restates the record's `first_recovered_hit`, which reads the restart span where no hit was recovered inside it, and `refill_s` its `refill_time`, the refill phase's time from its cold-start command to its last acknowledged fill: `first_hit_ms` is null unless the record states the recovered hit as seen, under `seen`, and `refill_s` is null unless it states the refill as seen; a hit that ends exactly at the span's end reads as not seen; and neither figure is the event that the cell's `check` prints under the same name. The object holds the six members of the cell's `check` and is built by one `json!` expression, as that command builds its own, so both print their members in one order.
+/// The `RESULT` object of the measure run whose record is `text`, where that record is of the cell's form and of `run`, `cycle` and `kind`; otherwise what kept the record from being read as that run's. `text` must match the measure case's serialized form, with an optional trailing line feed. Comparing the parsed value's serialization with `text` detects a member stated twice at any depth, because the parser keeps only the last value of each name. `ok` is true where the record states exit 0, no cut and, for each arm, a relayed line of every row it owes; the record states under `arms`, for each arm, the target ids it relayed and the ids it owes. A record of exit 0 that [`consistent`] refuses is refused here. The record's `undelivered` is held to null or a text: a run whose lines or `RECORD` were not delivered states the error's kind there beside an exit of 1, which reads [`CUT`], and a text there beside exit 0 is refused with the other marks. The reasons stand in this order: [`CUT`] where the record states a cut or an exit other than 0, [`CAPTURE_WITHHELD`] where the capture arm's word is `share`, and [`LINES`] for every other word of either arm and for an arm that relayed no line of a row it owes. Where `ok` is true, `reason_code` is the restart open's own code. For a record with no second open, `open` and `format_version` are null, and so is `reason_code` where `ok` is true. `first_hit_ms` restates the record's `first_recovered_hit`, which reads the restart span where no hit was recovered inside it, and `refill_s` its `refill_time`, the refill phase's time from its cold-start command to its last acknowledged fill: `first_hit_ms` is null unless the record states the recovered hit as seen, under `seen`, and `refill_s` is null unless it states the refill as seen; a hit that ends exactly at the span's end reads as not seen; and neither figure is the event that the cell's `check` prints under the same name. The object holds the six members of the cell's `check` and is built by one `json!` expression, as that command builds its own, so both print their members in one order.
 pub(super) fn resulted(text: &str, (run, cycle): (&str, u64), kind: &str) -> Result<Value, String> {
     let record: Value =
         serde_json::from_str(text).map_err(|_| "the record is no JSON text".to_owned())?;
@@ -233,6 +236,13 @@ pub(super) fn resulted(text: &str, (run, cycle): (&str, u64), kind: &str) -> Res
         Value::String(_) => true,
         _ => return Err("the record's cut is neither null nor a text".to_owned()),
     };
+    // A run whose output was not delivered states the error's kind here beside an exit of 1; a text beside exit 0 is refused with the other marks.
+    if !matches!(
+        stated(&record, "undelivered")?,
+        Value::Null | Value::String(_)
+    ) {
+        return Err("the record's undelivered is neither null nor a text".to_owned());
+    }
     let arms = stated(&record, "arms")?;
     let (none, capture) = (arm(arms, "none")?, arm(arms, "capture")?);
     if exit == 0 {

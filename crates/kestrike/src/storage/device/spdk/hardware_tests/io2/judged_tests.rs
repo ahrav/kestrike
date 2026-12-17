@@ -582,7 +582,7 @@ fn a_record_of_exit_0_with_fewer_lines_than_its_printed_arms_is_refused() {
     }
 }
 
-/// For the exit-0 record with printed arms, the checker requires null `teardown`, `unstopped`, `release`, `judge`, `limit`, and `verdict`. It accepts an absent or null `unsynced`. It requires a `kernel_read` that is not null and a count of 0 hits reported from draining in each of the five phases.
+/// For the exit-0 record with printed arms, the checker requires null `teardown`, `unstopped`, `release`, `judge`, `limit`, `undelivered` and `verdict`. It accepts an absent or null `unsynced`. It requires a `kernel_read` that is not null and a count of 0 hits reported from draining in each of the five phases.
 #[test]
 fn a_record_of_exit_0_with_a_failure_mark_is_refused() {
     let dir = holding();
@@ -606,6 +606,7 @@ fn a_record_of_exit_0_with_a_failure_mark_is_refused() {
         "release",
         "judge",
         "limit",
+        "undelivered",
         "verdict",
     ] {
         assert_eq!(whole.get(mark), Some(&Value::Null), "{mark}");
@@ -679,6 +680,45 @@ fn a_failed_seal_s_record_reads_judged_cut_and_is_refused_with_exit_0() {
     record["exit"] = 0.into();
     std::fs::write(&name, format!("{record}\n")).unwrap();
     assert_eq!(checked(run.state.path()), (1, None), "with exit 0");
+}
+
+/// A run whose standard output refused its lines reads `judged:cut`: the measure case publishes its record ahead of the lines' delivery and, where a write of them fails, publishes it once more with exit 1 and the error's kind under `undelivered`, so the record of a command that ended with status 1 and delivered no output does not read `ok`. The record's `undelivered` is held to null or a text.
+#[test]
+fn a_run_whose_lines_were_not_delivered_reads_judged_cut() {
+    let run = Run::new(None);
+    let inputs = inputs(run.state.path(), false);
+    judge(&inputs, 0);
+    let ended = run.ended(&inputs, Ok(&run.none), true);
+    assert_eq!((ended.exit, ended.measures.len()), (0, 10), "both arms");
+    let exit = finished_sealed(&inputs, ended, true, &mut Refusing, || {});
+    assert_eq!(exit, 1, "the command's status");
+    let text = std::fs::read_to_string(run.state.path().join(RECORD)).unwrap();
+    let record: Value = serde_json::from_str(&text).unwrap();
+    assert_eq!(
+        (&record["exit"], &record["undelivered"], &record["cut"]),
+        (&json!(1), &json!("BrokenPipe"), &Value::Null)
+    );
+    let (exit, result) = checked(run.state.path());
+    let result = result.expect("a RESULT line");
+    assert_eq!(
+        (exit, &result["ok"], &result["reason_code"]),
+        (0, &json!(false), &json!("judged:cut"))
+    );
+
+    for (what, stated) in [
+        ("a number", Some(json!(1))),
+        ("a truth", Some(json!(true))),
+        ("no member", None),
+    ] {
+        let mut other = record.clone();
+        let members = other.as_object_mut().unwrap();
+        match stated {
+            Some(stated) => members.insert("undelivered".to_owned(), stated),
+            None => members.remove("undelivered"),
+        };
+        let read = resulted(&other.to_string(), ("made-run-1", 1), "made");
+        assert!(read.is_err(), "{what}: {read:?}");
+    }
 }
 
 /// The two figures are the record's seconds to the nearest microsecond: the first recovered hit in whole milliseconds, rounded down, and the refill time in seconds. A figure whose product with a thousand falls a hair short in binary still reads its millisecond. Each is printed only where the record states its event as seen: a record that states it as not seen, or as null, prints null for the figure, whatever the record's own member reads.
@@ -837,6 +877,7 @@ fn a_state_directory_with_no_record_of_this_cycle_ends_with_exit_1_and_no_line()
         "first_recovered_hit",
         "refill_time",
         "seen",
+        "undelivered",
         "form",
         "run",
         "cycle",
