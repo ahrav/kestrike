@@ -1104,6 +1104,10 @@ where
         let stops = AtomicBool::new(false);
         let turns = |owner: &mut Owner<'s, 'a, 'm, P, D, T>, now| {
             let duty = duties.turn(owner, now);
+            #[cfg(test)]
+            if duty.is_some() {
+                at(Point::DutyEnds);
+            }
             // Where the duties built this turn's ending status, the exit the owner's state named as their turn
             // left it: the hook's work is judged against it. It is read behind the duties' turn and not at
             // their build; no poll of the owner stands between the two, and the owner's state moves in a poll.
@@ -1305,6 +1309,8 @@ pub(crate) enum Point {
     Handed,
     /// [`incarnate`] ends the store lane next, behind the caller's stop.
     LaneEnds,
+    /// The duties' turn of a serving turn returned an exit, ahead of the caller's hook on that turn.
+    DutyEnds,
 }
 
 /// The hook a test build plants for the points inside an incarnation.

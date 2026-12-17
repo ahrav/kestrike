@@ -288,6 +288,8 @@ struct Ran {
     waits: Option<Role>,
     /// What the tenure's record writer and the bring-up's sink took.
     lines: (Vec<u8>, Vec<u8>),
+    /// For each serving turn whose duties returned an exit, the events that stood at the point of that exit.
+    duty_ends: Vec<usize>,
 }
 
 /// The custody a caller's stop was handed.
@@ -455,12 +457,17 @@ fn incarnation(world: &World, link: &Link, drive: Drive<'_>) -> Ran {
     let events = Rc::new(RefCell::new(Vec::new()));
     let note = |event| events.borrow_mut().push(event);
     let points = Rc::clone(&events);
+    let duty_ends = Rc::new(RefCell::new(Vec::new()));
+    let ends = Rc::clone(&duty_ends);
     let planted = move |point| {
-        points.borrow_mut().push(match point {
+        let event = match point {
             Point::Unbrought => "short",
             Point::Handed => "handed",
             Point::LaneEnds => "lane",
-        });
+            // The point of a duties' exit is counted apart from the events, which the cases hold in full.
+            Point::DutyEnds => return ends.borrow_mut().push(points.borrow().len()),
+        };
+        points.borrow_mut().push(event);
         if point == Point::Unbrought {
             short();
         }
@@ -646,6 +653,7 @@ fn incarnation(world: &World, link: &Link, drive: Drive<'_>) -> Ran {
         readings,
         waits,
         lines: (record, sink),
+        duty_ends: duty_ends.take(),
     }
 }
 
@@ -2951,6 +2959,44 @@ fn a_hook_that_changes_the_exit_of_a_turn_the_duties_ended_parks_on_the_status_b
     }
 }
 
+/// The point of a duties' exit runs once for a tenure the duties end, on the serving turn whose duties returned
+/// the exit and ahead of the caller's hook on that turn: the store log unwinds under a job of the duties once the
+/// owner has an entry to report, and the events that stand at the point are those ahead of that turn's hook. A
+/// tenure that its hook's exit ends runs the point on no turn.
+#[test]
+fn the_point_of_a_duties_exit_runs_once_ahead_of_that_turn_s_hook_and_on_no_turn_the_hook_ends() {
+    let (world, log, link) = (World::warm(false), MemLog::default(), Link::default());
+    let unwinding = log.clone();
+    let hooked = move |open| {
+        unwinding.unwind.set(open != Open::Stopped);
+        None
+    };
+    let drive = Drive {
+        log,
+        entered: true,
+        hooked: Some(Box::new(hooked)),
+        ..Drive::plain()
+    };
+    let ran = incarnation(&world, &link, drive);
+    let ending = ran.ending.expect("a restart role runs its sequence");
+    assert_eq!(ending.exit, Exit::Rerun(Rerun::Unwound), "the duties' exit");
+    let last = (ran.events.iter()).rposition(|event| *event == "turn");
+    let last = last.expect("the tenure served a turn");
+    assert_eq!(ran.duty_ends, [last], "{:?}", ran.events);
+
+    let (world, link) = (World::warm(false), Link::default());
+    let exit = Exit::Fault("the hook's".to_owned());
+    let drive = Drive {
+        exit: Some(exit.clone()),
+        ..Drive::plain()
+    };
+    let ran = incarnation(&world, &link, drive);
+    let ending = ran.ending.expect("a restart role runs its sequence");
+    assert_eq!(ending.exit, exit);
+    assert!(ran.events.contains(&"turn"), "{:?}", ran.events);
+    assert_eq!(ran.duty_ends, [0_usize; 0], "{:?}", ran.events);
+}
+
 /// A tenure that ends on its stop request publishes the status of the turn that read the request set, behind
 /// the hook. The link side holds the cell from the lane's start, so the cell takes no status of the tenure's
 /// turns. Where the hold lasts, that turn's status comes back unpublished with the turn's entry, for the
@@ -3560,7 +3606,7 @@ fn a_record_of_another_reach_is_refused_ahead_of_its_sequence_with_no_write_and_
         let start = started(recorder.clone(), &mut local, SpdkAttachError::Connect);
         let reach = record.reach;
         assert_eq!(
-            (local.persists, local.markers, local.held.get()),
+            (local.persists, local.markers, local.stands()),
             (0, 0, false),
             "{reach:?}: the local record and the hold stay unwritten"
         );

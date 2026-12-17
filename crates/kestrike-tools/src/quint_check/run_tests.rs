@@ -33,7 +33,7 @@ fn the_shard_deadline_outlasts_each_declared_case() {
         )
         .unwrap();
     let cases = crate::quint_check::DISPATCH.cases(&source).unwrap();
-    assert_eq!(cases.len(), 2607);
+    assert_eq!(cases.len(), 2721);
     for case in &cases {
         let fields = case.fields();
         let limit = deadline(fields.deadline.as_ref(), CASE_SECONDS).unwrap();
@@ -608,7 +608,7 @@ fn a_name_in_the_case_s_directory_is_one_plain_file_name() {
     for name in ["session.qnt", "witness²", "typecheck"] {
         assert_eq!(plain(name).unwrap(), Path::new(name), "{name}");
     }
-    for name in ["", ".", "..", "/etc", "a/b", "a/", "../x"] {
+    for name in ["", ".", "..", "/etc", "a/b", "a/", "../x", "a\0b"] {
         assert!(plain(name).is_err(), "{name}");
     }
 }

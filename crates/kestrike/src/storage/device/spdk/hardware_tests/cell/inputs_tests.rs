@@ -58,7 +58,7 @@ fn probed(
     let changed = given(whole, changes);
     let (sent, received) = std::sync::mpsc::channel();
     let probe = std::thread::spawn(move || {
-        let _ = sent.send(checked(&|name| changed.get(name).cloned().map(Into::into)).err());
+        let _ = sent.send(refusal(&changed, &[]));
     });
     match received.recv_timeout(std::time::Duration::from_secs(10)) {
         Ok(refused) => {
@@ -224,7 +224,18 @@ fn a_variable_that_is_present_and_undecodable_is_refused_by_its_name() {
 #[test]
 fn the_reader_admits_a_run_where_the_ledger_s_form_holds_it_and_refuses_every_other() {
     let (longest, past) = ("r".repeat(64), "r".repeat(65));
-    let inside = ["made-run-1", "A.z_0-9", "r", longest.as_str()];
+    let inside = [
+        "made-run-1",
+        "A.z_0-9",
+        "r",
+        longest.as_str(),
+        ".made-run",
+        "_made-run",
+        "-made-run",
+        ".",
+        "_",
+        "-",
+    ];
     let outside = [
         "",
         past.as_str(),
@@ -247,6 +258,27 @@ fn the_reader_admits_a_run_where_the_ledger_s_form_holds_it_and_refuses_every_ot
         let refused = "KESTRIKE_CELL_RUN".to_owned();
         assert_eq!(Reader(&var).run(), read.ok_or(refused), "{run:?}");
     }
+    let mut admitted = Vec::new();
+    for byte in 0..=127_u8 {
+        let word = matches!(byte, b'0'..=b'9' | b'A'..=b'Z' | b'a'..=b'z' | b'.' | b'_' | b'-');
+        let character = char::from(byte);
+        for run in [character.to_string(), format!("made{character}run")] {
+            let named = super::ledger::named(&run);
+            assert_eq!(named, word, "the ledger's form: byte {byte} in {run:?}");
+            let var = |name: &str| (name == "KESTRIKE_CELL_RUN").then(|| OsString::from(&run));
+            let read = named.then(|| run.clone());
+            let refused = "KESTRIKE_CELL_RUN".to_owned();
+            assert_eq!(Reader(&var).run(), read.ok_or(refused), "byte {byte}");
+        }
+        if word {
+            admitted.push(byte);
+        }
+    }
+    assert_eq!(
+        admitted.len(),
+        65,
+        "the ten digits, the two cases of 26 letters and the three marks"
+    );
 }
 
 fn changed(from: &str, to: &str) -> String {
@@ -1255,7 +1287,7 @@ fn the_reader_refuses_an_overlap_or_an_unread_state_path_and_returns_the_kind_of
     let stop = "pub(crate) fn stop_of(var: Var<'_>, kind: Kind<'_>) -> i32 {\n    let caller = (0, (own_euid(), &Host::system()));\n    let units = |base: &Base| Systemd::new(base.limit_s);\n    stop_as(\n        var,\n        &super::inputs::placed,\n        caller,\n        kind,\n        units,\n        &mut clock_us,\n    )\n}";
     assert_eq!(include_str!("commands.rs").matches(stop).count(), 1);
     let binders = include_str!("binding/kinds.rs");
-    let reread = "fn stopping(var: Var<'_>, binder: Binder) -> Result<Box<dyn Owner>, String> {\n    let local = Local::of(var, binder)?;\n    local.recorded()?;\n    let base = Reader(var).stop_base()?;";
+    let reread = "fn stopping(var: Var<'_>, binder: Binder) -> Result<Box<dyn Owner>, String> {\n    let local = Local::of(var, binder)?;\n    let recorded = local.recorded()?;\n    let base = Reader(var).stop_base()?;";
     assert_eq!(binders.matches(reread).count(), 1);
     assert_eq!(binders.matches("Reader(var).base()").count(), 0);
 }
@@ -1324,6 +1356,7 @@ fn a_malformed_step_or_a_descriptor_that_is_no_pipe_end_of_its_side_is_refused_b
     for pair in forms {
         assert_eq!(refusal(&whole, &[("STEP", pair)]), form, "{pair:?}");
     }
+    let quiet;
     let (go, release) = std::io::pipe().unwrap();
     let (word, ready) = std::io::pipe().unwrap();
     let file = std::fs::File::open(scratch.path().join("workload.json")).unwrap();
@@ -1350,7 +1383,30 @@ fn a_malformed_step_or_a_descriptor_that_is_no_pipe_end_of_its_side_is_refused_b
     }
     let one = Some("KESTRIKE_CELL_STEP: go and ready are ends of one pipe".to_owned());
     let pair = format!("{go_fd},{}", fd(&release));
+    // SAFETY: `F_GETFL` and `F_GETFD` take only the descriptor and command arguments, and `go` and `release` hold both open.
+    let status = || {
+        [go.as_raw_fd(), release.as_raw_fd()].map(|fd| unsafe {
+            [
+                libc::fcntl(fd, libc::F_GETFL),
+                libc::fcntl(fd, libc::F_GETFD),
+            ]
+        })
+    };
+    // `quiet` is declared ahead of the pipe ends, so an unwinding assertion closes each end whose close-on-exec flag is clear before the spawn guard unlocks.
+    quiet = super::binding::spawn_quiet();
+    for number in [go.as_raw_fd(), release.as_raw_fd()] {
+        // SAFETY: `F_SETFD` takes only the descriptor, command and flag arguments.
+        assert_eq!(unsafe { libc::fcntl(number, libc::F_SETFD, 0) }, 0);
+    }
+    let before = status();
+    assert!(before.iter().all(|[flags, fd_flags]| {
+        *flags >= 0 && flags & libc::O_NONBLOCK == 0 && *fd_flags == 0
+    }));
     assert_eq!(refusal(&whole, &[("STEP", &pair)]), one);
+    assert_eq!(status(), before);
+    // SAFETY: `F_SETFD` takes only the descriptor, command and flag arguments.
+    let closing = unsafe { libc::fcntl(release.as_raw_fd(), libc::F_SETFD, libc::FD_CLOEXEC) };
+    assert_eq!(closing, 0);
     assert!(!scratch.path().join("state").exists());
 
     let numbers = [go.as_raw_fd(), ready.as_raw_fd()];
@@ -1359,7 +1415,6 @@ fn a_malformed_step_or_a_descriptor_that_is_no_pipe_end_of_its_side_is_refused_b
         "KESTRIKE_CELL_STEP".to_owned(),
         format!("{go_fd},{ready_fd}"),
     );
-    let quiet = super::binding::spawn_quiet();
     for _ in 0..2 {
         for number in numbers {
             // SAFETY: `F_SETFD` takes only the descriptor, command and flag arguments.
@@ -1367,15 +1422,10 @@ fn a_malformed_step_or_a_descriptor_that_is_no_pipe_end_of_its_side_is_refused_b
         }
         let checked = on_low_cpus(|| checked(&|name| changed.get(name).cloned().map(Into::into)));
         let checked = checked.unwrap_or_else(|why| panic!("{why}"));
-        for number in numbers {
-            // SAFETY: `F_GETFD` takes only the descriptor and command arguments.
-            let flags = unsafe { libc::fcntl(number, libc::F_GETFD) };
-            assert!(flags >= 0, "{number}");
-            assert_eq!(flags & libc::FD_CLOEXEC, libc::FD_CLOEXEC, "{number}");
-        }
         assert!(checked.step.is_some());
-        for on_pipe in [held_on(&go), held_on(&ready)] {
+        for (number, on_pipe) in numbers.into_iter().zip([held_on(&go), held_on(&ready)]) {
             assert_eq!(on_pipe.len(), 3, "{on_pipe:?}");
+            assert!(on_pipe.contains(&number), "{number} {on_pipe:?}");
             for fd in on_pipe {
                 // SAFETY: `F_GETFD` takes only the descriptor and command arguments.
                 let flags = unsafe { libc::fcntl(fd, libc::F_GETFD) };
@@ -1405,4 +1455,138 @@ fn a_hugepage_share_of_another_form_is_refused_by_its_name() {
         assert_eq!(refusal(&whole, &[("HUGEPAGES", count)]), named, "{count:?}");
     }
     assert!(!scratch.path().join("state").exists());
+}
+
+/// `Inputs::read` reports the first empty variable in `USAGE` order.
+#[test]
+fn the_reader_s_first_refusal_follows_the_usage_s_order_of_the_variables() {
+    let listed: Vec<&str> = (super::inputs::USAGE.lines())
+        .filter_map(|line| {
+            let named = line.strip_prefix("  KESTRIKE_CELL_");
+            let named = named.or_else(|| line.strip_prefix("Optional: KESTRIKE_CELL_"))?;
+            let end = named.find(|letter: char| !(letter.is_ascii_uppercase() || letter == '_'));
+            Some(&named[..end.unwrap_or(named.len())])
+        })
+        .collect();
+    let order = [
+        "RUN",
+        "CYCLE",
+        "DEVICE",
+        "BYTES",
+        "STATE",
+        "LIMIT_S",
+        "WC_MANIFEST",
+        "WORKLOAD",
+        "SEED",
+        "COMMIT",
+        "TOOLS",
+        "TOP",
+        "CLASS",
+        "TARGETS",
+        "SHAPE",
+        "STEP",
+        "HUGEPAGES",
+    ];
+    assert_eq!(listed, order);
+    let scratch = Scratch::new();
+    let whole = admitted(&scratch);
+    for (at, first) in listed.iter().enumerate() {
+        let emptied: Vec<(&str, &str)> = listed[at..].iter().map(|name| (*name, "")).collect();
+        let changed = given(&whole, &emptied);
+        let read = Inputs::read(&|name| changed.get(name).cloned().map(Into::into));
+        let named = format!("KESTRIKE_CELL_{first}");
+        assert_eq!(read.err(), Some(named), "{first}");
+    }
+    assert!(!scratch.path().join("state").exists());
+}
+
+/// With a missing workload, a `SHAPE` of `state/cell-tape/below` triggers `KESTRIKE_CELL_SHAPE` during the collision check; `workload.json/below` reaches the workload read, which reports `KESTRIKE_CELL_WORKLOAD`.
+#[test]
+fn a_path_below_a_regular_file_is_refused_as_the_input_check_reads_it() {
+    let scratch = Scratch::new();
+    let whole = admitted(&scratch);
+    let workload = scratch.path().join("workload.json");
+    let below = workload.join("below");
+    let absent = scratch.path().join("absent");
+    let absent = absent.to_str().unwrap();
+    let state = std::fs::canonicalize(scratch.path()).unwrap().join("state");
+    assert!(!super::measure::collides(&state, &below).unwrap());
+    let named = Some("KESTRIKE_CELL_SHAPE".to_owned());
+    let shape = ("SHAPE", below.to_str().unwrap());
+    assert_eq!(refusal(&whole, &[shape]), named);
+    let read = Some("KESTRIKE_CELL_WORKLOAD".to_owned());
+    assert_eq!(refusal(&whole, &[shape, ("WORKLOAD", absent)]), read);
+    assert!(!state.exists());
+
+    let other = Scratch::new();
+    let whole = admitted(&other);
+    let state = std::fs::canonicalize(other.path()).unwrap().join("state");
+    std::fs::create_dir(&state).unwrap();
+    let reserved = state.join("cell-tape");
+    std::fs::write(&reserved, b"x").unwrap();
+    let below = reserved.join("below");
+    assert!(super::measure::collides(&state, &below).unwrap());
+    let shape = ("SHAPE", below.to_str().unwrap());
+    assert_eq!(refusal(&whole, &[shape]), named);
+    assert_eq!(refusal(&whole, &[shape, ("WORKLOAD", absent)]), named);
+    let walk = "The check walks the longest leading part of the path whose entries it reads, with each symbolic link that part crosses, and joins the rest of the path by its spelling to that part's resolved path; it refuses a path where an entry that walk visits, or the joined path, stands at or below such a name, and a path where that walk or that resolution fails.";
+    assert_eq!(usage_words().matches(walk).count(), 1);
+}
+
+/// `usage_words` joins the usage's words with one space each, so a sentence matches across the usage's line breaks and indents.
+pub(crate) fn usage_words() -> String {
+    let words: Vec<&str> = super::inputs::USAGE.split_whitespace().collect();
+    words.join(" ")
+}
+
+/// The collision check reserves the `state/cell-tape` subtree by spelling before the state directory exists. With a missing workload, `state/cell-tape/below` therefore yields `KESTRIKE_CELL_SHAPE` first; `state/other/below` yields `KESTRIKE_CELL_WORKLOAD`.
+#[test]
+fn a_path_below_a_kept_name_that_no_entry_stands_at_collides_by_its_spelling() {
+    let scratch = Scratch::new();
+    let whole = admitted(&scratch);
+    let absent = scratch.path().join("absent");
+    let absent = absent.to_str().unwrap();
+    let state = std::fs::canonicalize(scratch.path()).unwrap().join("state");
+    let below = state.join("cell-tape").join("below");
+    let beside = state.join("other").join("below");
+    assert!(super::measure::collides(&state, &below).unwrap());
+    assert!(!super::measure::collides(&state, &beside).unwrap());
+    let shape = ("SHAPE", below.to_str().unwrap());
+    let named = Some("KESTRIKE_CELL_SHAPE".to_owned());
+    assert_eq!(refusal(&whole, &[shape, ("WORKLOAD", absent)]), named);
+    let shape = ("SHAPE", beside.to_str().unwrap());
+    let read = Some("KESTRIKE_CELL_WORKLOAD".to_owned());
+    assert_eq!(refusal(&whole, &[shape, ("WORKLOAD", absent)]), read);
+    assert!(!state.exists());
+    let spelled = "The check compares each path's spelling with the state directory's resolved path; an input that reaches an entry at or below such a name through another mount of the state directory, of a directory above it or of an entry under it, or through a hard link to a file under it, is the operator's to keep out of a run.";
+    assert_eq!(usage_words().matches(spelled).count(), 1);
+}
+
+#[test]
+fn a_hard_link_outside_the_state_directory_to_a_kept_file_passes_the_collision_check() {
+    use std::os::unix::fs::MetadataExt;
+    let scratch = Scratch::new();
+    let whole = admitted(&scratch);
+    let absent = scratch.path().join("absent");
+    let absent = absent.to_str().unwrap();
+    let root = std::fs::canonicalize(scratch.path()).unwrap();
+    let state = root.join("state");
+    std::fs::create_dir(&state).unwrap();
+    let kept = state.join("cell-tape");
+    std::fs::write(&kept, b"x").unwrap();
+    let link = root.join("link");
+    std::fs::hard_link(&kept, &link).unwrap();
+    let identity = |path: &Path| {
+        let meta = std::fs::symlink_metadata(path).unwrap();
+        (meta.dev(), meta.ino())
+    };
+    assert_eq!(identity(&link), identity(&kept));
+    assert!(super::measure::collides(&state, &kept).unwrap());
+    assert!(!super::measure::collides(&state, &link).unwrap());
+    let named = Some("KESTRIKE_CELL_SHAPE".to_owned());
+    let shape = ("SHAPE", kept.to_str().unwrap());
+    assert_eq!(refusal(&whole, &[shape, ("WORKLOAD", absent)]), named);
+    let read = Some("KESTRIKE_CELL_WORKLOAD".to_owned());
+    let shape = ("SHAPE", link.to_str().unwrap());
+    assert_eq!(refusal(&whole, &[shape, ("WORKLOAD", absent)]), read);
 }

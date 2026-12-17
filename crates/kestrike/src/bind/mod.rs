@@ -113,7 +113,11 @@
 //!   reads as the calling thread's effective user, with all group and other
 //!   permission bits cleared. That user must differ from the kernel's
 //!   overflow user ID, and the caller must be able to read
-//!   `/proc/sys/kernel/overflowuid`. A bind refuses a device
+//!   `/proc/sys/kernel/overflowuid`. [`prepare_state_dir`] and
+//!   [`private_state_dir`] reject a state directory when the reported owner
+//!   of any checked entry matches the overflow user ID, or when reading
+//!   `/proc/sys/kernel/overflowuid` fails to yield a user ID. A bind refuses
+//!   a device
 //!   that another owner's directory, when given, records. A release takes
 //!   every recorded device's lock, then refuses when a given other owner's
 //!   directory records one of those devices, before it restores anything.
@@ -141,17 +145,38 @@
 //! - A tool the binder starts is polled and signaled through a process
 //!   descriptor only once `/proc` shows the value `pidfd_open` returned as
 //!   a process descriptor of the tool's PID and a wait by PID behind the
-//!   open finds the tool running (`tool`). The read of that record goes
+//!   open finds a running child at the tool's PID
+//!   (`tool`). The read of that record goes
 //!   through `openat2`, so a tool run needs Linux 5.6 or later, below the
 //!   5.14 that the ENI's capture needs, and a `/proc` that numbers the
 //!   binder's PID namespace; where either is missing every open is
-//!   refused: a run whose tool has exited at the wait behind the open
-//!   still returns its result, a run whose tool still runs then returns
-//!   the open's error, and a stop or a drop signals that tool by PID
-//!   behind a wait that found it running, as for every refused open
+//!   refused: a run returns its result where the wait by PID after the
+//!   open returns an exit status, and the open's error where that wait
+//!   finds a running child at the tool's PID. A stop or a drop retries
+//!   the open. Where the retry is refused and the subsequent wait by PID
+//!   finds a running child at the tool's PID, the runner signals by PID
 //!   (`tool`). The check refuses 0, which a seccomp filter's error answer
 //!   returns, and each value that `/proc` does not show as a process
-//!   descriptor of the tool's PID.
+//!   descriptor of the tool's PID. A wait by PID finds a running child at
+//!   the tool's PID, and that child is the tool itself only if the tool
+//!   held its PID from the spawn to that wait. The wait also matches
+//!   another child of the same process if the kernel assigns that child
+//!   the tool's PID. Before a signal by PID, the
+//!   runner reads the `SIGCHLD` disposition once, after that wait. Where
+//!   the read finds the handler set to `SIG_IGN` or the `SA_NOCLDWAIT`
+//!   flag set, the runner refuses to signal the tool by PID: a stop
+//!   reports the refusal as an error and a drop ends silently. The read
+//!   shows the disposition at that instant alone. Given a wait that found
+//!   the tool itself, the PID still names the tool at the signal if the
+//!   tool stays running or waitable from that wait through the signal,
+//!   which holds while the disposition keeps exited children waitable and
+//!   only the runner's waits reap the tool.
+//!   Where another thread ignores `SIGCHLD` or sets it with `SA_NOCLDWAIT`
+//!   between the wait and the signal, the kernel releases a tool that
+//!   exits under that disposition, even if the read finds a restored
+//!   disposition. Another waiter in the same process can also reap the
+//!   tool between the wait and the signal. The PID can then name another
+//!   process at the signal (`tool`).
 
 mod authority;
 #[cfg(test)]
@@ -309,7 +334,7 @@ pub use authority::FreshRecords;
 pub(crate) use authority::private_read;
 pub(crate) use authority::{
     ASSIGNMENT_NAME, AUTHORITY_NAME, AttachAuthority, HOST_KEY_NAME, REFUSAL_PREFIX,
-    UNCONFIRMED_PREFIX, authority_directory,
+    UNCONFIRMED_PREFIX, authority_directory, named_volatile,
 };
 pub use binder::{
     BindError, BindRequest, Binder, DeviceState, EniRequest, RELEASE_SCOPE, VfioPosture,
@@ -328,12 +353,13 @@ pub use identity::{Controller, IdentityError};
 pub(crate) use identity::{
     ControllerIdentity, SerialRule, format_pci, identity_reach, identity_row,
 };
+pub(crate) use kind::SERIAL_MAX;
 pub use kind::{DeviceKind, DeviceRequest, is_serial};
-pub(crate) use lock::{DEVICE_LOCKS, open_directory};
+pub(crate) use lock::{DEVICE_LOCKS, open_directory, overflow_uid};
 pub use lock::{DeviceLock, OverflowUserRefusal, OwnerLock};
 pub(crate) use mappings::FORMAT_VERSION as MAPPINGS_VERSION;
 pub use mappings::{EniBinding, Mappings, MappingsError, NvmeBinding};
-pub(crate) use mappings::{MAPPINGS_NAME, STAGING_SUFFIX};
+pub(crate) use mappings::{MAPPINGS_NAME, STAGING_SUFFIX, check_record_name, staged_record};
 #[cfg(test)]
 pub(crate) use mappings::{Unconfirmed, Unsynced};
 pub use metadata::{ENDPOINT, Imds, LIMITS, Limits, Metadata};

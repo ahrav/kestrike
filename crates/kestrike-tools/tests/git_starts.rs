@@ -66,7 +66,9 @@ const MAKERS: &[(&str, &str)] = &[
     ("src/tools/lane_quarantine/host.rs", "defaulted"),
     ("src/tools/lane_supervise/supervise.rs", "launched"),
     ("src/tools/mutants_diff/process.rs", "supervise"),
+    ("src/tools/native_install/cleared.rs", "cleared"),
     ("src/tools/pre_push_checks/worktree.rs", "checks_in"),
+    ("src/tools/reach_measure/hold.rs", "held"),
     ("src/tools/weaken_orderings/execute.rs", "supervised"),
     ("src/tools/weaken_orderings/run.rs", "differs"),
     ("src/tools/weaken_orderings/run.rs", "run"),
@@ -104,9 +106,14 @@ const MAKERS: &[(&str, &str)] = &[
     ),
     (
         "src/restart/mod.rs",
+        "red_green_keeps_the_line_an_uncaptured_child_prints_behind_the_opening_of_its_result_line",
+    ),
+    (
+        "src/restart/mod.rs",
         "sigchld_set_changes_the_action_only_behind_a_claim_of_started_alone",
     ),
-    ("src/tools/measure_judge.rs", "collected"),
+    // `launch` builds an `/usr/bin/env` command for the executable named by `--fio`.
+    ("src/tools/measure_judge.rs", "launch"),
     ("src/tools/measure_trace/linux/evidence.rs", "head"),
     ("src/tools/measure_trace/linux/evidence.rs", "tree"),
     ("src/tools/measure_trace/linux/trace.rs", "run"),

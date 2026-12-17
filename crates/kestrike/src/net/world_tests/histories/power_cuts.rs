@@ -14,6 +14,16 @@
 //!
 //! [`PROFILE`] states each history's record, point and end. Each power cut
 //! uses the handle that received the history's writes.
+//!
+//! Where its cut tears a root block, `pc1-root` carries that slot across the
+//! relaunch and judges what the successor's own volume holds for it: the
+//! torn-root rule holds when the successor's bootstrap took one verdict for
+//! the slot, `root-invalid`, behind a read of the slot's block that returned
+//! its bytes. When the cut leaves the old or new root intact, the relaunch
+//! step's preload, its [`ONE_RECORD`] premise, and the script's later steps
+//! determine the ending. The pinned
+//! roots of the family's tests each tear the slot, which those tests assert
+//! beside the ending.
 
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
@@ -35,19 +45,19 @@ use crate::storage::store::Key as StoreKey;
 use crate::storage::store::sim::{Arm, Shared};
 use crate::storage::store::{Outcome as Committed, Store, Write};
 use crate::storage::store_tests::{client, shard, stored};
-use crate::storage::volume_fixture::{RootProbe, RootRefusal, probed_root};
+use crate::storage::volume_fixture::{RootProbe, RootRefusal, forwarded_root, probed_root};
 use crate::storage::warm_sim::warm_device;
 use crate::storage::{
-    AttachError, IO_UNIT, LoadRefusal, MetadataOutcome, RecoveryReport, Session, Storage,
+    AttachError, IO_UNIT, LoadRefusal, MetadataOutcome, RecoveryReport, Session, Slot, Storage,
 };
 
 use super::warm_loads::{
     Advanced, BODY, CUT, KEPT, KEY_2, KEY_3, LOADED_OPEN, LOOKED_UP, LOST, OWNER_CLOSED,
     PAGES_FENCED, PASS_PUBLISHED, PASS_STARTED, PROBED, RELAUNCHED, SUFFIX_LANDED, SUFFIX_OPENED,
-    advance, arm_warm, bumped, close_first, fence_pages, fill_2, fill_3, hold as hold_entry,
-    judged as judged_restart, look_ready, look_up, mark_landed, one, open_tenure_suffix,
-    pass_ready, publish_2, publish_3, publish_pass, relaunch_warm, relaunchable, resident_unit,
-    start_pass, suffix_landed, warm_state, write,
+    advance, arm_warm, bumped, close_first, fence_pages, fill_2, fill_3, invalidate_at,
+    judged as judged_restart, look_ready, look_up, mark_landed, open_tenure_suffix, pass_ready,
+    publish_2, publish_3, publish_pass, relaunch_warm, relaunchable, resident_unit, start_pass,
+    suffix_landed, warm_state,
 };
 use super::*;
 
@@ -76,7 +86,9 @@ const HIDDEN: &str = "the device hides its cache";
 const IMAGE_OLD: &str = "the named block read its old image";
 const IMAGE_NEW: &str = "the named block read its new image";
 const IMAGE_TORN: &str = "the named block read its row";
-const ROOT_INVALID: &str = "the torn root slot read root-invalid";
+const ROOT_INVALID: &str = "the successor's gate read the torn root slot root-invalid";
+const ONE_VERDICT: &str = "the successor took one torn-slot verdict";
+const TORN_RETURNED: &str = "the torn root slot's read returned bytes";
 const ROOTS_READ: &str = "both root slots read a root ahead of the cut";
 const TAIL: &str = "the torn block ended the suffix before key 3";
 const KEY_1_UNSERVED: &str = "the invalidated key 1 was not served";
@@ -121,12 +133,18 @@ pub(super) struct Cuts {
     armed: u64,
     uncut: Option<Named>,
     block: Option<Block>,
+    /// The root slot whose block the cut tore; the relaunch step judges what the successor's volume holds for it.
+    torn: Option<Slot>,
 }
 
 thread_local! {
     /// Whether the last cut left whole old and whole new sectors of its named block.
     static MIXED: Cell<bool> = const { Cell::new(false) };
     static IMAGE: Cell<Option<&'static str>> = const { Cell::new(None) };
+    /// What the last relaunch's torn-root judgment made of the successor's volume.
+    static TORN_JUDGED: Cell<Option<TornRoot>> = const { Cell::new(None) };
+    /// The one verdict the last preload copy's bootstrap took for the root slot the cut tore.
+    static COPIED: Cell<Option<RootProbe>> = const { Cell::new(None) };
 }
 
 fn cuts<'w>(world: &'w mut Mixed<'_, '_, '_>) -> &'w mut Cuts {
@@ -136,6 +154,8 @@ fn cuts<'w>(world: &'w mut Mixed<'_, '_, '_>) -> &'w mut Cuts {
 fn arm_sealed(world: &mut Mixed<'_, '_, '_>, now: u64) -> u64 {
     MIXED.set(false);
     IMAGE.set(None);
+    TORN_JUDGED.set(None);
+    COPIED.set(None);
     world.history.cuts = Some(Box::default());
     let sealed = world.storage().block_write() == Some(BlockWrite::Sealed);
     if premised(world, sealed, SEALED) == 0 {
@@ -155,12 +175,11 @@ fn hide_cache(world: &mut Mixed<'_, '_, '_>, _: u64) -> u64 {
 }
 
 fn invalidate_1(world: &mut Mixed<'_, '_, '_>, now: u64) -> u64 {
-    let entry = (key(1), one(0));
-    let acked = hold_entry(world, entry) && write(world, now).is_some_and(|acked| acked == [entry]);
+    let acked = invalidate_at(world, now, (1, 0));
     premised(world, acked, INVALIDATED)
 }
 
-fn halt(world: &mut Mixed<'_, '_, '_>, _: u64) -> u64 {
+pub(super) fn halt(world: &mut Mixed<'_, '_, '_>, _: u64) -> u64 {
     world.scene.control.set_halted(true);
     1
 }
@@ -179,7 +198,7 @@ fn start_second(world: &mut Mixed<'_, '_, '_>, now: u64) -> u64 {
 
 type Seen = (Vec<HeldCommand>, Capture);
 
-fn seen(control: &SimControl) -> Seen {
+pub(super) fn seen(control: &SimControl) -> Seen {
     (control.held(), control.capture())
 }
 
@@ -208,12 +227,12 @@ fn waiting_write((held, capture): &Seen, start: u64) -> Option<CommandToken> {
     placed.find_map(|(token, _)| waiting(token).then_some(token))
 }
 
-fn delta_unit(layout: &Layout, lsn: u64) -> Option<u64> {
+pub(super) fn delta_unit(layout: &Layout, lsn: u64) -> Option<u64> {
     let blocks = delta_blocks(layout);
     Some(layout.units - blocks + lsn.checked_rem(blocks)?)
 }
 
-fn waiting_metadata(seen: &Seen, layout: &Layout) -> Option<(CommandToken, u64)> {
+pub(super) fn waiting_metadata(seen: &Seen, layout: &Layout) -> Option<(CommandToken, u64)> {
     let delta = delta_unit(layout, 0)? * IO_UNIT as u64..layout.units * IO_UNIT as u64;
     let mut region = writes(&seen.1).filter(|(_, device)| delta.contains(&device.start()));
     region.find_map(|(token, device)| {
@@ -509,7 +528,7 @@ fn between(
     media: &crate::storage::device::sim::Media,
     session: crate::storage::Session,
     seed: u64,
-) -> Result<Caught, &'static str> {
+) -> Result<(Slot, Caught), &'static str> {
     use crate::storage::owner_fixture::arena;
     let storage = super::super::Geometry::SealedWarm.storage();
     let buffers = arena(8);
@@ -517,18 +536,20 @@ fn between(
     let attached =
         crate::storage::volume_fixture::attach_under(&storage, &buffers, media, authority);
     let (mut volume, control) = attached.map_err(|_| ATTACHED)?;
-    let roots = [0, IO_UNIT as u64];
     let mut out = Vec::with_capacity(16);
     for _ in 0..1024 {
         let seen = seen(&control);
         if seen.1.overflow {
             return Err(CAPTURED);
         }
-        let waiting = |&at: &u64| Some((waiting_write(&seen, at)?, at));
-        if let Some((token, start)) = roots.iter().find_map(waiting) {
+        let waiting = |slot: Slot| {
+            let at = slot.block() * IO_UNIT as u64;
+            Some((slot, waiting_write(&seen, at)?, at))
+        };
+        if let Some((slot, token, start)) = [Slot::A, Slot::B].into_iter().find_map(waiting) {
             let cut = cut_waiting((&control, &seen), (token, start), seed).ok_or(NAMED)?;
             drop(volume);
-            return Ok(cut);
+            return Ok((slot, cut));
         }
         if volume.metadata_outcome() != MetadataOutcome::Bootstrapping {
             break;
@@ -541,39 +562,63 @@ fn between(
 }
 
 fn cut_root(world: &mut Mixed<'_, '_, '_>, _: u64) -> u64 {
-    cut_root_slot(world, TornSlot::Left)
-}
-
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum TornSlot {
-    Left,
-    Mended,
-}
-
-fn cut_root_slot(world: &mut Mixed<'_, '_, '_>, slot: TornSlot) -> u64 {
     let Some((_, session)) = bumped(world) else {
         return premised(world, false, BUMPED);
     };
     let media = world.scene.control.shared_media();
-    let rooted = [0, 1].map(|slot| probed_root(&media, slot)) == [RootProbe::Root; 2];
+    let rooted = [Slot::A, Slot::B].map(|slot| probed_root(&media, slot)) == [RootProbe::Root; 2];
     if premised(world, rooted, ROOTS_READ) == 0 {
         return 0;
     }
-    let cut = match between(&media, session, world.profile.root) {
+    let (slot, cut) = match between(&media, session, world.profile.root) {
         Ok(caught) => caught,
         Err(premise) => return premised(world, false, premise),
     };
     let recorded = record_cut(world, Some(&cut));
-    if recorded == 0 || !world.history.marks.contains(&IMAGE_TORN) {
-        return recorded;
+    if recorded != 0 && world.history.marks.contains(&IMAGE_TORN) {
+        cuts(world).torn = Some(slot);
     }
-    if slot == TornSlot::Mended {
-        media.borrow_mut()[cut.span.clone()].copy_from_slice(&cut.old);
+    recorded
+}
+
+/// What the torn-root rule makes of what the successor's volume holds for the torn slot.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum TornRoot {
+    Held,
+    Broken,
+    /// The named premise remains unformed, so the run yields no torn-root verdict.
+    Unformed(&'static str),
+}
+
+/// What a volume holds of its bootstrap's root gate for one slot: the one verdict the bootstrap took for the slot
+/// (`forwarded_root` of the volume fixture), and whether a probe read of the slot's own block returned its bytes
+/// ahead of that verdict (`Volume::root_returned`).
+type Gated = (Option<RootProbe>, bool);
+
+/// Two premises come ahead of the rule. The successor's bootstrap took exactly one verdict for the torn slot, and
+/// the slot's own read returned its bytes: a verdict behind a read that failed or was refused shows nothing of the
+/// torn bytes. Behind both, the rule holds for `root-invalid` and breaks for every other verdict, an unread slot
+/// included, which is a returned read that the successor took as unread.
+fn torn_root((forwarded, returned): Gated) -> TornRoot {
+    match (forwarded, returned) {
+        (None, _) => TornRoot::Unformed(ONE_VERDICT),
+        (Some(_), false) => TornRoot::Unformed(TORN_RETURNED),
+        (Some(RootProbe::Refused(RootRefusal::Invalid)), true) => TornRoot::Held,
+        (Some(_), true) => TornRoot::Broken,
     }
-    match probed_root(&media, cut.span.start / IO_UNIT) {
-        RootProbe::Refused(RootRefusal::Invalid) => mark(world, ROOT_INVALID),
-        RootProbe::Root | RootProbe::Refused(_) => fail(world, Obligation::Restart, TORN_ROOT),
-        RootProbe::Unread => premised(world, false, ROOT_INVALID),
+}
+
+/// [`torn_root`] judges `see`'s projection of what the successor's own volume holds for `torn`, the root slot the
+/// cut tore.
+fn judge_torn_root(world: &mut Mixed<'_, '_, '_>, torn: Slot, see: fn(Gated) -> Gated) -> u64 {
+    let owner = &world.scene.owner;
+    let seen = see((owner.forwarded_root(torn), owner.root_returned(torn)));
+    let judged = torn_root(seen);
+    TORN_JUDGED.set(Some(judged));
+    match judged {
+        TornRoot::Held => mark(world, ROOT_INVALID),
+        TornRoot::Broken => fail(world, Obligation::Restart, TORN_ROOT),
+        TornRoot::Unformed(premise) => premised(world, false, premise),
     }
 }
 
@@ -676,6 +721,8 @@ struct Loaded {
     outcome: MetadataOutcome,
     damage: u32,
     resident: Vec<u8>,
+    /// The one verdict the copy's bootstrap took for the root slot the cut tore.
+    torn: Option<RootProbe>,
 }
 
 const COPY_PAIR: (u64, u64) = (0x706f_7765_725f_6375, 0x745f_636f_7079_5f6c);
@@ -699,10 +746,12 @@ fn loaded_copy(
         MetadataOutcome::Open => resident_keys(&storage, &[1, 2, 3]),
         _ => Vec::new(),
     };
+    let torn = world.history.cuts.as_ref().and_then(|cuts| cuts.torn);
     Some(Loaded {
         outcome,
         damage: device.volume.recovery_report().warm.suffix_damage,
         resident,
+        torn: torn.and_then(|slot| forwarded_root(&device.volume, slot)),
     })
 }
 
@@ -783,6 +832,7 @@ fn preload(
     let torn = marks.contains(&IMAGE_TORN) && marks.contains(&KEY_3);
     let coverage = twin.fencing.coverage().filter(|_| covered);
     let loaded = loaded_copy(world, (&alter(named.record), layout, session), coverage);
+    COPIED.set(loaded.as_ref().and_then(|loaded| loaded.torn));
     match loaded.map(|loaded| (loaded.outcome, loaded.damage)) {
         Some((MetadataOutcome::Open, _)) => {
             mark(world, PRELOADED);
@@ -796,6 +846,11 @@ fn preload(
 }
 
 fn relaunch_reported(world: &mut Mixed<'_, '_, '_>, now: u64) -> u64 {
+    relaunch_seen(world, now, |seen| seen)
+}
+
+/// Where the cut tore a root slot, the relaunch ends with [`judge_torn_root`] under `see`.
+fn relaunch_seen(world: &mut Mixed<'_, '_, '_>, now: u64, see: fn(Gated) -> Gated) -> u64 {
     let named = match preload(world, |record| record, true) {
         Ok(named) => named,
         Err(ended) => return ended,
@@ -808,7 +863,11 @@ fn relaunch_reported(world: &mut Mixed<'_, '_, '_>, now: u64) -> u64 {
         record: *read.value(),
         session: warm.successor,
     });
-    premised(world, relaunched == Some(named), ONE_RECORD)
+    let recorded = premised(world, relaunched == Some(named), ONE_RECORD);
+    match cuts(world).torn {
+        Some(torn) if recorded != 0 => judge_torn_root(world, torn, see),
+        _ => recorded,
+    }
 }
 
 fn attach_reported(world: &mut Mixed<'_, '_, '_>, _: u64) -> u64 {
@@ -1447,21 +1506,24 @@ mod tests {
     use crate::failover::records::{Ancestry, ShardRecord};
     use crate::oracle::Obligation;
     use crate::storage::checkpoint::{PossiblyNamed, UnitDamage};
+    use crate::storage::volume_fixture::BootstrapPlant;
 
+    use super::super::super::relaunch::SUCCESSOR_PLANT;
     use super::super::super::{Geometry, LIMITS, mixed_run, sites_for};
     use super::super::tests::{ends_as_declared_at, first_failure};
     use super::super::{
         Expect, Failure, History, Mixed, Step, every, joined, named, replaced, step,
     };
     use super::{
-        ACKED_CHANGED, Behind, Block, BlockWrite, CAPTURED, COVERED, FIRST_NAMED, Fields, HDD_CD02,
-        HIDDEN, IMAGE, IMAGE_TORN, KEY_1_HELD, LOADED_OPEN, LYING, MIXED, MetadataOutcome,
-        OTHER_SLOT, Offer, PC1_BLOCK, PC1_NO_CUT, PC1_ROOT, PC1_UNIT, PC2_HIDDEN, PC3_REPORTED,
-        POWER_CUTS, PROBE_REFUSED, PROBED, PROFILE, RELAUNCHED, REOPENED, Tail, TornSlot,
-        WHOLE_LOAD, attach_over, bumped, certified_past, close_first, cut_block, cut_hidden,
-        cut_root_slot, cut_unit_stage, differs, hide_cache, invalidate_1, judge_cut_loaded,
-        open_tenure_suffix, pass_ready, preload, premised, probe_settled, probe_uncut_of,
-        probe_uncut_settled, publish_3_halted, relaunchable, shard, start_second, tail_ended,
+        ACKED_CHANGED, Behind, Block, BlockWrite, CAPTURED, COPIED, COVERED, FIRST_NAMED, Fields,
+        Gated, HDD_CD02, HIDDEN, IMAGE, IMAGE_TORN, KEY_1_HELD, LOADED_OPEN, LYING, MIXED,
+        MetadataOutcome, ONE_VERDICT, OTHER_SLOT, Offer, PC1_BLOCK, PC1_NO_CUT, PC1_ROOT, PC1_UNIT,
+        PC2_HIDDEN, PC3_REPORTED, POWER_CUTS, PROBE_REFUSED, PROBED, PROFILE, RELAUNCHED, REOPENED,
+        RootProbe, RootRefusal, TORN_JUDGED, TORN_RETURNED, Tail, TornRoot, WHOLE_LOAD,
+        attach_over, bumped, certified_past, close_first, cut_block, cut_hidden, cut_unit_stage,
+        differs, hide_cache, invalidate_1, judge_cut_loaded, open_tenure_suffix, pass_ready,
+        preload, premised, probe_settled, probe_uncut_of, probe_uncut_settled, probed_root,
+        publish_3_halted, relaunch_seen, relaunchable, shard, start_second, tail_ended, torn_root,
         warm_state,
     };
 
@@ -1568,6 +1630,8 @@ mod tests {
             for root in ROOTS {
                 ends_as_declared_at(listed(name), root);
                 assert_eq!(IMAGE.get(), Some(IMAGE_TORN), "{name} at {root}");
+                let held = (name == "pc1-root").then_some(TornRoot::Held);
+                assert_eq!(TORN_JUDGED.get(), held, "{name} at {root}");
                 neither += usize::from(!MIXED.get());
             }
             assert!(
@@ -1939,21 +2003,161 @@ mod tests {
         }
     }
 
-    fn cut_root_mended(world: &mut Mixed<'_, '_, '_>, _: u64) -> u64 {
-        cut_root_slot(world, TornSlot::Mended)
+    const TORN_BYTES: &str = "the torn slot bytes decode root-invalid";
+
+    /// Clears the successor plant that a relaunch which ended ahead of its successor's attach left armed.
+    struct Disarm;
+
+    impl Drop for Disarm {
+        fn drop(&mut self) {
+            SUCCESSOR_PLANT.set(None);
+        }
     }
 
-    const MENDED: [Step; 13] = replaced(
-        PC1_ROOT,
-        "cut-root",
-        step("cut-root", relaunchable, cut_root_mended),
-    );
+    /// A control's relaunch step. The history first decodes the torn slot's block on the media itself, through no
+    /// volume: where the cut carried no slot, or that decode is other than `root-invalid`, the run ends unsuccessful
+    /// under `TORN_BYTES` with no plant armed. The step then relaunches with `plant` armed for the successor's attach
+    /// alone, so the preload and probe copies forward the slot as they decode it, and judges the successor's volume
+    /// under `see`.
+    fn relaunch_gated(
+        world: &mut Mixed<'_, '_, '_>,
+        now: u64,
+        plant: Option<BootstrapPlant>,
+        see: fn(Gated) -> Gated,
+    ) -> u64 {
+        let torn = world.history.cuts.as_ref().and_then(|cuts| cuts.torn);
+        let media = world.scene.control.shared_media();
+        let invalid = RootProbe::Refused(RootRefusal::Invalid);
+        let intact = torn.is_some_and(|slot| probed_root(&media, slot) == invalid);
+        if premised(world, intact, TORN_BYTES) == 0 {
+            return 0;
+        }
+        let _disarm = Disarm;
+        SUCCESSOR_PLANT.set(plant);
+        relaunch_seen(world, now, see)
+    }
+
+    fn relaunch_unread(world: &mut Mixed<'_, '_, '_>, now: u64) -> u64 {
+        relaunch_gated(world, now, Some(BootstrapPlant::InvalidAsUnread), |seen| {
+            seen
+        })
+    }
+
+    fn relaunch_other_layout(world: &mut Mixed<'_, '_, '_>, now: u64) -> u64 {
+        let plant = BootstrapPlant::InvalidAsOtherLayout;
+        relaunch_gated(world, now, Some(plant), |seen| seen)
+    }
+
+    fn relaunch_read_as_root(world: &mut Mixed<'_, '_, '_>, now: u64) -> u64 {
+        relaunch_gated(world, now, None, |(_, returned)| {
+            (Some(RootProbe::Root), returned)
+        })
+    }
+
+    fn relaunch_no_verdict(world: &mut Mixed<'_, '_, '_>, now: u64) -> u64 {
+        relaunch_gated(world, now, None, |(_, returned)| (None, returned))
+    }
+
+    fn relaunch_unread_unreturned(world: &mut Mixed<'_, '_, '_>, now: u64) -> u64 {
+        let plant = BootstrapPlant::InvalidAsUnread;
+        relaunch_gated(world, now, Some(plant), |(forwarded, _)| (forwarded, false))
+    }
+
+    fn relaunch_invalid_unreturned(world: &mut Mixed<'_, '_, '_>, now: u64) -> u64 {
+        relaunch_gated(world, now, None, |(forwarded, _)| (forwarded, false))
+    }
+
+    const fn relaunched_by(run: fn(&mut Mixed<'_, '_, '_>, u64) -> u64) -> [Step; 13] {
+        replaced(PC1_ROOT, "relaunch", step("relaunch", relaunchable, run))
+    }
+
+    const FORWARDED_UNREAD: [Step; 13] = relaunched_by(relaunch_unread);
+    const FORWARDED_OTHER_LAYOUT: [Step; 13] = relaunched_by(relaunch_other_layout);
+    const READ_AS_ROOT: [Step; 13] = relaunched_by(relaunch_read_as_root);
+    const NO_VERDICT: [Step; 13] = relaunched_by(relaunch_no_verdict);
+    const UNREAD_UNRETURNED: [Step; 13] = relaunched_by(relaunch_unread_unreturned);
+    const INVALID_UNRETURNED: [Step; 13] = relaunched_by(relaunch_invalid_unreturned);
+
+    /// Each run of `script` in `pc1-root`'s place ends in `end` with `judged` as the torn-root judgment of the
+    /// successor's volume, and its preload copy, which no control plants, took `root-invalid` for the torn slot.
+    fn torn_root_ends(script: &'static [Step], judged: TornRoot, end: &Failure) {
+        let invalid = RootProbe::Refused(RootRefusal::Invalid);
+        for root in CONTROL_ROOTS {
+            let ended = ended_under(script, "pc1-root", root);
+            assert_eq!(ended.as_ref(), Some(end), "pc1-root at {root}");
+            assert_eq!(TORN_JUDGED.get(), Some(judged), "pc1-root at {root}");
+            assert_eq!(COPIED.get(), Some(invalid), "pc1-root at {root}: the copy");
+        }
+    }
+
+    fn broken(rule: &'static str) -> Failure {
+        Failure::Violation(Obligation::Restart, rule)
+    }
+
+    /// The history's own decode of the torn block and the preload copy both read `root-invalid`; the successor, under
+    /// `InvalidAsUnread` for its attach alone, takes the slot's returned read as unread.
+    #[test]
+    fn a_torn_root_slot_the_successor_forwards_as_unread_fails_through_the_torn_root_rule() {
+        let rule = "a torn sealed root slot read other than root-invalid";
+        torn_root_ends(&FORWARDED_UNREAD, TornRoot::Broken, &broken(rule));
+    }
+
+    /// As the unread control, with the successor under `InvalidAsOtherLayout`.
+    #[test]
+    fn a_torn_root_slot_the_successor_forwards_under_another_refusal_fails_through_the_torn_root_rule()
+     {
+        let rule = "a torn sealed root slot read other than root-invalid";
+        torn_root_ends(&FORWARDED_OTHER_LAYOUT, TornRoot::Broken, &broken(rule));
+    }
+
+    /// The judge sees a root as the successor's one verdict for the torn slot, behind the slot's returned read.
+    #[test]
+    fn a_torn_root_slot_the_successor_reads_as_a_root_fails_through_the_torn_root_rule() {
+        let rule = "a torn sealed root slot read other than root-invalid";
+        torn_root_ends(&READ_AS_ROOT, TornRoot::Broken, &broken(rule));
+    }
+
+    /// The judge ends a relaunch unsuccessful under its premise where it sees no single verdict for the torn slot,
+    /// and where it sees a verdict behind no returned read of the slot: the planted unread verdict that breaks the
+    /// rule behind a returned read, and the `root-invalid` verdict that holds it there.
+    #[test]
+    fn a_torn_root_slot_with_no_single_verdict_or_no_returned_read_ends_unsuccessful() {
+        let unformed = |premise| (TornRoot::Unformed(premise), Failure::Unsuccessful(premise));
+        let (judged, end) = unformed(ONE_VERDICT);
+        torn_root_ends(&NO_VERDICT, judged, &end);
+        let (judged, end) = unformed(TORN_RETURNED);
+        torn_root_ends(&UNREAD_UNRETURNED, judged, &end);
+        torn_root_ends(&INVALID_UNRETURNED, judged, &end);
+    }
 
     #[test]
-    fn a_torn_root_slot_that_reads_a_root_fails_through_the_torn_root_rule() {
-        let rule = "a torn sealed root slot read other than root-invalid";
-        let end = Failure::Violation(Obligation::Restart, rule);
-        ends(&[&MENDED], "pc1-root", &end);
+    fn the_torn_root_rule_holds_for_a_root_invalid_verdict_behind_a_returned_read_alone() {
+        let refused = |refusal| Some(RootProbe::Refused(refusal));
+        let verdicts = [
+            Some(RootProbe::Root),
+            Some(RootProbe::Unread),
+            refused(RootRefusal::Invalid),
+            refused(RootRefusal::ForeignLayout),
+            refused(RootRefusal::Unsupported { version: 1 }),
+            refused(RootRefusal::Foreign { version: 1 }),
+        ];
+        for forwarded in verdicts {
+            let held = forwarded == refused(RootRefusal::Invalid);
+            let returned = if held {
+                TornRoot::Held
+            } else {
+                TornRoot::Broken
+            };
+            assert_eq!(torn_root((forwarded, true)), returned, "{forwarded:?}");
+            assert_eq!(
+                torn_root((forwarded, false)),
+                TornRoot::Unformed(TORN_RETURNED),
+                "{forwarded:?}"
+            );
+        }
+        for returned in [true, false] {
+            assert_eq!(torn_root((None, returned)), TornRoot::Unformed(ONE_VERDICT));
+        }
     }
 
     fn cut_unit_forged(world: &mut Mixed<'_, '_, '_>, now: u64) -> u64 {

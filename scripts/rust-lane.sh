@@ -8,6 +8,16 @@ fi
 # With job control on, Bash's `wait` for a child returns when the child stops. The lane turns job
 # control off, so each `wait` for the tool returns at the tool's exit.
 set +m
+# The lanes name evidence files by brace expansion and by pathname expansion. `+B` leaves a brace list literal, and
+# `-f` or `noglob` in an inherited SHELLOPTS leaves a pathname pattern literal, so the lane turns both expansions on.
+set -B +f
+shopt -u failglob nocaseglob nocasematch nullglob
+# A `GLOBIGNORE` that the startup file set drops matches of the lane's pathname patterns.
+# If `GLOBIGNORE` is readonly, `unset` fails and the lane exits with status 2.
+unset GLOBIGNORE || {
+  printf 'rust-lane.sh: GLOBIGNORE does not unset, so a pathname pattern of the lane would skip the names it matches\n' >&2
+  exit 2
+}
 set -Eeuo pipefail
 # Noninteractive Bash runs the startup file BASH_ENV names, and an interactive `sh` runs the file ENV names.
 # Clearing `BASH_ENV` and `ENV` prevents those startup files from restoring variables the lane cleared.
@@ -74,12 +84,24 @@ if [ "${1:-}" = tlc ]; then
   rm -rf --one-file-system -- "$EVIDENCE/tlc"
 fi
 while [[ $EVIDENCE == ?*/ || $EVIDENCE == ?*/. ]]; do EVIDENCE=${EVIDENCE%.}; EVIDENCE=${EVIDENCE%/}; done
+# The summary and toolchain steps of a lane's job share the lane's EVIDENCE and its guard against a linked or `..`
+# path. The guard runs before the default summary path and `mkdir -p`. `%q` keeps the refusal on one line.
+guarded=
+case ${1:-} in
+  kani | genmc | miri | sweep | toolchains) guarded=$1 ;;
+  summary)
+    case ${2:-} in
+      '' | *[!abcdefghijklmnopqrstuvwxyz0123456789-]*) guarded=summary ;;
+      *) guarded="summary $2" ;;
+    esac
+    ;;
+esac
+if [[ -n $guarded && ( $EVIDENCE/ == */../* || -L $EVIDENCE ) ]]; then
+  printf '%s: the evidence path is a symbolic link or holds a `..` step: %q\n' "$guarded" "$EVIDENCE" >&2
+  exit 2
+fi
 case ${1:-} in
   kani | genmc)
-    if [[ $EVIDENCE/ == */../* || -L $EVIDENCE ]]; then
-      printf '%s: the evidence path is a symbolic link or holds a `..` step: %s\n' "$1" "$EVIDENCE" >&2
-      exit 2
-    fi
     # Cargo and rustup resolve a relative CARGO_HOME from their working directories. The lane anchors a nonempty
     # relative CARGO_HOME to its physical starting directory so Cargo and rustup resolve the same home in every
     # working directory.
@@ -90,6 +112,21 @@ case ${1:-} in
       }
       CARGO_HOME_ANCHOR=${CARGO_HOME_ANCHOR%$'\n.'}
       export CARGO_HOME=${CARGO_HOME_ANCHOR%/}/$CARGO_HOME
+    fi
+    ;;
+esac
+# The `kani` and `kani-compare` lanes and their provisioning child `kani-toolchain` enable `noclobber` before the
+# script installs the stop handler's trap.
+# With `noclobber`, Bash rejects `>` when the destination is a regular file or a symlink to one.
+# Each of the two lanes owns `$EVIDENCE/summary.md` when `GITHUB_STEP_SUMMARY` defaults to that path or names it
+# explicitly. `fail` replaces an owned summary; child processes inherit `GITHUB_STEP_SUMMARY=/dev/null`.
+OWN_SUMMARY=
+case ${1:-} in
+  kani | kani-compare | kani-toolchain)
+    set -o noclobber
+    if [ "$1" != kani-toolchain ] && [ "${GITHUB_STEP_SUMMARY:-$EVIDENCE/summary.md}" = "$EVIDENCE/summary.md" ]; then
+      OWN_SUMMARY=$EVIDENCE/summary.md
+      export GITHUB_STEP_SUMMARY=/dev/null
     fi
     ;;
 esac
@@ -152,7 +189,7 @@ TLC_MEASURED_SECONDS=6300
 # step, which holds the provision's and the listing's deadlines, the total and five minutes.
 KANI_MEASURED_SECONDS=12600
 # The cases of the ordinary suite that mount, one a line and each once. The first hides a process behind a `hidepid`
-# procfs in namespaces of its own, and the four behind it mount a tmpfs, a sysfs or a bind in a user namespace of
+# procfs in namespaces of its own, and the six behind it mount a tmpfs, a sysfs or a bind in a user namespace of
 # their own. The kernel refuses every mount(2) to a process of a Landlock domain that handles file-system rights, in
 # a user namespace of its own too, so a held test binary's run of each case takes its `not run` path and passes
 # without its body. The workspace lane runs the cases outside the hold in a step of its own, `unheld_case`, and
@@ -164,9 +201,33 @@ MOUNT_CASE=(
   bind::configfs_pin_tests::a_pin_whose_alias_reaches_the_held_directory_on_another_mount_refuses_by_statx
   bind::held_sysfs_tests::a_held_base_that_is_a_mount_s_root_certifies_a_miss_only_on_sysfs
   bind::identity_thread_view_tests::a_listing_covered_in_the_calling_thread_s_mount_namespace_alone_is_refused
+  bind::held_directory_tests::a_directory_bound_at_a_second_path_has_two_places_of_one_device_and_inode
+  soak::store::tests::a_store_directory_on_another_mount_than_the_state_directory_is_refused
 )
-mkdir -p "$EVIDENCE"
+# QUINT_UNCHECKED is nonempty from the start of a Quint lane until `quint` has checked EVIDENCE. A nonempty
+# QUINT_UNCHECKED keeps EVIDENCE read-only for the lane, including its failure and signal handlers.
+# QUINT_PHYSICAL is the physical path of EVIDENCE for a Quint lane: the deepest existing entry, resolved, and
+# the remaining steps of EVIDENCE as named. It is empty where that entry cannot be entered.
+QUINT_UNCHECKED=
+QUINT_PHYSICAL=
+if [ "${1:-}" = quint ]; then
+  QUINT_UNCHECKED=1
+  QUINT_STANDING=$EVIDENCE
+  QUINT_ABSENT=
+  while [ -n "$QUINT_STANDING" ] && [ ! -e "$QUINT_STANDING" ] && [ ! -L "$QUINT_STANDING" ]; do
+    QUINT_ABSENT=/${QUINT_STANDING##*/}$QUINT_ABSENT
+    QUINT_STANDING=${QUINT_STANDING%/*}
+  done
+  if QUINT_STANDING=$(CDPATH= cd -P -- "${QUINT_STANDING:-/}" 2>/dev/null && pwd -P && printf x); then
+    QUINT_PHYSICAL=${QUINT_STANDING%$'\nx'}
+    QUINT_PHYSICAL=${QUINT_PHYSICAL%/}$QUINT_ABSENT
+    : "${QUINT_PHYSICAL:=/}"
+  fi
+else
+  mkdir -p "$EVIDENCE"
+fi
 trap 'on_error "$LINENO" "$BASH_COMMAND"' ERR
+[ "${1:-}" != summary ] || trap - ERR
 
 CHILD=
 # The launcher by the lane's starting directory: a lane can change directory ahead of a `deadline`.
@@ -193,9 +254,15 @@ unset COPY_PID
 # own left to list. A TERM that reaches the launcher ahead of its `exec` ends
 # the launcher's shell alone: the build check it started runs on to its end,
 # outside the lane, and no command starts. The
-# tool ends inside its grace of 30 seconds and its reap of 10 seconds, which
-# bounds that wait. The handler waits only where its `kill` found the tool.
+# tool ends inside its grace of 30 seconds and its reap of 10 seconds, and with
+# `--end FILE` after up to 10 seconds to create FILE and up to 10 more to write
+# the line and close FILE. The handler's `wait` ends when the tool exits. If a
+# create, write, or close of FILE enters an uninterruptible wait, the tool can
+# exit only after the system call returns. The handler waits only if its `kill`
+# succeeds.
 # The lane exits 125 where that wait returns 125 and 143 after every other stop; exit.txt holds 143 in both.
+# Under `noclobber`, the handler writes 143 to `exit.txt` only if `rm -f` succeeds. If the removal or the write
+# fails, the handler continues the stop and reports the cause on stderr after it has reaped the tool.
 # Bash leaves a `wait` for a trapped signal by a jump out of its signal
 # handler, and where the kernel had just ended that `wait` with the tool's
 # exit, the jump drops the exit: the kernel has then reaped the tool, the
@@ -207,14 +274,19 @@ unset COPY_PID
 # if the tool's record names this shell as its parent. On every other reading
 # of that file the handler signals the tool by its ID alone.
 on_signal() {
-  local copier record code=143
+  local copier record unwritten said='' code=143
   if [ -n "$STARTING" ]; then
     STARTING=stopped
     return
   fi
   trap '' TERM INT
-  [[ $- != *C* ]] || rm -f -- "$EVIDENCE/exit.txt" 2>/dev/null || true
-  printf '143\n' > "$EVIDENCE/exit.txt"
+  if [ -n "${QUINT_UNCHECKED-}" ]; then
+    :
+  elif [[ $- == *C* ]] && ! unwritten=$(set +h; command -p rm -f -- "$EVIDENCE/exit.txt" 2>&1); then
+    said="rust-lane.sh: the lane could not unlink exit.txt in the evidence and wrote no 143 there: $unwritten"
+  elif ! unwritten=$({ printf '143\n' > "$EVIDENCE/exit.txt"; } 2>&1); then
+    said="rust-lane.sh: the lane could not create exit.txt in the evidence and wrote no 143 there: $unwritten"
+  fi
   if [ -n "$CHILD" ]; then
     record=''
     builtin read -r -d '' record 2>/dev/null < /proc/self/status || true
@@ -232,9 +304,12 @@ on_signal() {
     kill -KILL "$copier" 2>/dev/null || true
     wait "$copier" 2>/dev/null || true
   fi
+  if [ -n "$said" ]; then
+    trap '' PIPE
+    echo "$said" >&2 || true
+  fi
   exit "$code"
 }
-trap on_signal TERM INT
 
 # Runs a command under a limit through the tool `lane-supervise`, which starts the command as the leader of its own
 # session and process group and is the command's only waiter. The tool stops the group when the limit passes and
@@ -248,6 +323,13 @@ trap on_signal TERM INT
 # line behind. The tool is this shell's child, so this shell's `wait` reaps it; the tool's own run ends within
 # the two 10-second waits of its probe, the 60 seconds of the command's launch, the command's limit, the tool's
 # grace of 30 seconds and the tool's reap of 10 seconds. The tool's drain wait has a 30-second timeout.
+# With `--end FILE` the tool creates FILE ahead of the command's start and writes one line to it behind its reap
+# of the command. The tool waits up to 10 seconds on the monotonic clock to create FILE and up to 10 more to write
+# the line and close FILE. The tool exits 125 if either wait times out, if it cannot create FILE, or if it cannot
+# write the command status it read. The tool starts the command only after it creates FILE.
+# If the kernel holds a
+# create, a write or a close of FILE in an uninterruptible wait, this shell's `wait` returns only after the call
+# returns.
 deadline() {
   local code=0 started
   STARTING=1
@@ -260,24 +342,75 @@ deadline() {
 }
 
 fail() {
-  local unwritten
+  local unwritten summary=.
+  # While QUINT_UNCHECKED is nonempty, fail writes `::error::$1` to standard error. If QUINT_PHYSICAL is
+  # nonempty, fail attempts to append `- red: $1` when the resolved summary path lies outside EVIDENCE and its
+  # final entry is a non-symlink or is missing.
+  if [ -n "${QUINT_UNCHECKED-}" ]; then
+    echo "::error::$1" >&2
+    [ -n "${QUINT_PHYSICAL-}" ] || exit 1
+    [[ $GITHUB_STEP_SUMMARY != */* ]] || summary=${GITHUB_STEP_SUMMARY%/*}
+    summary=$(CDPATH= cd -P -- "${summary:-/}" 2>/dev/null && pwd -P && printf x) || exit 1
+    summary=${summary%$'\nx'}/${GITHUB_STEP_SUMMARY##*/}
+    [ -L "$summary" ] || [[ $summary == "${QUINT_PHYSICAL%/}"/* ]] || printf -- '- red: %s\n' "$1" >> "$summary" || true
+    exit 1
+  fi
   echo "::error::$1"
-  # Under `noclobber`, Bash can still open an existing FIFO for writing, and that open waits for a reader.
-  # `command -p` finds `rm` on the system's standard path even when the caller's `PATH` omits `rm`.
-  # The command substitution's subshell scopes `noclobber` to the write.
-  if unwritten=$(command -p rm -f -- "$EVIDENCE/failure.txt" 2>&1); then
-    unwritten=$({ set -o noclobber; printf '%s\n' "$1" > "$EVIDENCE/failure.txt"; } 2>&1) \
-      || echo "rust-lane.sh: the lane could not create failure.txt in the evidence for its refusal: $unwritten" >&2
+  # `command -p` uses the system's standard search path, independent of the caller's `PATH`, and `set +h` keeps
+  # each lookup off the command hash, which Bash 5.1 reads ahead of the standard path.
+  # Under `noclobber` Bash adds `O_EXCL` only where its `stat` of the name fails and opens an existing FIFO or
+  # device without it, so the step refuses an entry at the staging name ahead of the open. After the open, the
+  # step writes through `record` only if the descriptor checks identify an empty regular file.
+  # Bash opens under the umask 077 to restrict the new staging file to owner access.
+  # `ln -LT` hard-links the held file at `$EVIDENCE/failure.txt`. If that path already exists, `ln` fails and
+  # preserves the existing entry. The `-ef` test skips the cleanup where the staging name refers to another file
+  # than the held one at the test.
+  if unwritten=$(set +h; command -p rm -f -- "$EVIDENCE/failure.txt" 2>&1); then
+    unwritten=$(
+      exec 2>&1
+      set +h
+      opened='' linked=''
+      made=$(command -p mktemp -u "$EVIDENCE/failure.txt.XXXXXXXXXX") && {
+        if [[ -e $made || -L $made ]]; then
+          printf 'an entry stands at the staging name %s\n' "$made"
+        else
+          set -C
+          umask 077
+          if exec {record}> "$made"; then
+            [ -f "/proc/self/fd/$record" ] && [ ! -s "/proc/self/fd/$record" ] && opened=1 \
+              || printf 'the open of the staging name %s reached no new empty file\n' "$made"
+          fi
+        fi
+      }
+      [ -n "$opened" ] && command -p ln -LT -- "/proc/self/fd/$record" "$EVIDENCE/failure.txt" && linked=1
+      [ -z "$linked" ] || printf '%s\n' "$1" >&"$record" || linked=''
+      [ -z "$opened" ] || [ ! "$made" -ef "/proc/self/fd/$record" ] || command -p rm -f -- "$made" || linked=''
+      [ -n "$linked" ]
+    ) || echo "rust-lane.sh: the lane could not create failure.txt in the evidence for its refusal: $unwritten" >&2
   else
     echo "rust-lane.sh: the lane could not unlink failure.txt in the evidence and wrote no line there: $unwritten" >&2
   fi
-  printf -- '- red: %s\n' "$1" >> "$GITHUB_STEP_SUMMARY"
+  if [ -z "${OWN_SUMMARY-}" ]; then
+    printf -- '- red: %s\n' "$1" >> "$GITHUB_STEP_SUMMARY"
+  elif unwritten=$(set +h; command -p rm -f -- "$OWN_SUMMARY" 2>&1); then
+    unwritten=$({ set -o noclobber; printf -- '- red: %s\n' "$1" > "$OWN_SUMMARY"; } 2>&1) \
+      || echo "rust-lane.sh: the lane could not create summary.md in the evidence for its refusal: $unwritten" >&2
+  else
+    echo "rust-lane.sh: the lane could not unlink summary.md in the evidence and wrote no line there: $unwritten" >&2
+  fi
   exit 1
 }
 
 on_error() {
   fail "rust-lane.sh failed at line $1: ${2%%$'\n'*}"
 }
+
+# Clearing prior results before installing the trap keeps exit status 143 specific to the interrupted profiled
+# `kani` run.
+if [[ ${1:-} == kani && -n ${2:-} ]]; then
+  (trap - ERR; set +h; command -p rm -f -- "$EVIDENCE/report.json" "$EVIDENCE/receipt.json" "$EVIDENCE/credit.json")
+fi
+trap on_signal TERM INT
 
 # Runs the judge command that follows its first argument in this shell and sets the array that argument names to the
 # command's output lines. A refusal fails the lane with the command's words and its own reason; the command's
@@ -289,7 +422,7 @@ judged() {
   reason=$("$@" 2>&1 >"$EVIDENCE/judged.txt") || fail "$* refused: $reason"
   [ -z "$reason" ] || printf '%s\n' "$reason" >&2
   mapfile -t lines < "$EVIDENCE/judged.txt"
-  rm -f "$EVIDENCE/judged.txt"
+  (trap - ERR; set +h; command -p rm -f -- "$EVIDENCE/judged.txt")
 }
 
 summary() {
@@ -384,7 +517,7 @@ step() {
   echo "$name took $((SECONDS - began)) s${limit:+ of its $limit deadline}"
   [ "$code" -eq 0 ] || {
     if [ "$code" -eq 124 ]; then
-      [[ $- != *C* ]] || rm -f -- "$EVIDENCE/exit.txt"
+      [[ $- != *C* ]] || (trap - ERR; set +h; command -p rm -f -- "$EVIDENCE/exit.txt")
       printf '124\n' > "$EVIDENCE/exit.txt"
     fi
     if [ -z "$log" ] || [ -L "$EVIDENCE/$name.txt" ]; then
@@ -612,7 +745,7 @@ standing() {
 # left no regular file to list fails every line.
 unheld_case() {
   local -
-  local listed changed name gap code=0 began=$SECONDS log made= linked= shown=
+  local listed changed name gap code=0 began=$SECONDS log made= opened= linked= shown= mask
   listed=$(standing)
   for name in list.txt ignored.txt selection.json; do
     [[ $'\n'"$listed"$'\n' =~ $'\n'[0-9a-f]{64}"  ./$name"$'\n' ]] \
@@ -620,10 +753,14 @@ unheld_case() {
   done
   rm -f "$EVIDENCE/unheld.txt"
   set -o noclobber
-  made=$(mktemp "$EVIDENCE/unheld.txt.XXXXXXXXXX" 2> /dev/null) && { exec {log}<> "$made"; } 2> /dev/null \
-    && [ -f "/proc/self/fd/$log" ] && [ ! -s "/proc/self/fd/$log" ] \
-    && ln -LT -- "/proc/self/fd/$log" "$EVIDENCE/unheld.txt" 2> /dev/null && linked=1
-  [ -z "$made" ] || rm -f -- "$made"
+  mask=$(umask)
+  made=$(mktemp -u "$EVIDENCE/unheld.txt.XXXXXXXXXX" 2> /dev/null) && [[ ! -e $made && ! -L $made ]] && {
+    umask 077
+    { exec {log}> "$made"; } 2> /dev/null && [ -f "/proc/self/fd/$log" ] && [ ! -s "/proc/self/fd/$log" ] && opened=1
+    umask "$mask"
+  }
+  [ -n "$opened" ] && ln -LT -- "/proc/self/fd/$log" "$EVIDENCE/unheld.txt" 2> /dev/null && linked=1
+  [ -z "$opened" ] || [ ! "$made" -ef "/proc/self/fd/$log" ] || rm -f -- "$made"
   [ -n "$linked" ] \
     || fail "the lane could not open unheld.txt in the evidence for the run of the cases that mount outside the hold"
   deadline 60s env KESTRIKE_REQUIRE_BODY=1 "${STABLE_CARGO[@]}" test --locked --workspace --lib -- --exact \
@@ -1398,7 +1535,7 @@ CORPUS_FLAGS="-Zmiri-seed=0 $PROVENANCE_FLAG"
 # rebuilt per run, so no earlier job's copy is interpreted. Runs `miri setup`
 # and writes miri-env.txt and pins.txt.
 interpreter() {
-  local version survivors inputs
+  local version survivors inputs record unlinked made='' linked='' opened='' clobber=+C mask
   toolchain_pins
   # Cargo reads rustflags from CARGO_ENCODED_RUSTFLAGS before any config file,
   # so its empty value also overrides config-file rustflags. A fresh
@@ -1414,12 +1551,42 @@ interpreter() {
   export MIRIFLAGS=$1
   MIRI_SYSROOT=$(mktemp -d "${RUNNER_TEMP:-${TMPDIR:-/tmp}}/miri-sysroot.XXXXXX")
   export MIRI_SYSROOT
+  # Unlinking a stale symlink, hard link, or FIFO lets the lane create a fresh regular file at `miri-env.txt`.
+  # Reading via `/proc/self/fd/$record` keeps the check bound to the file the lane created even if another
+  # process replaces `miri-env.txt`.
+  # `command -p` finds `rm` on the system's standard path even when the caller's `PATH` omits `rm`, and `set +h`
+  # keeps the lookup off the command hash, which Bash 5.1 reads ahead of the standard path.
+  unlinked=$(set +h; command -p rm -f -- "$EVIDENCE/miri-env.txt" 2>&1) \
+    || fail "the lane could not unlink miri-env.txt in the evidence for the check of the variables that survive clearing: $unlinked"
+  # `mktemp -u` names the staging file without creating it. Under `noclobber` Bash adds `O_EXCL` only where its
+  # `stat` of the name fails and opens an existing FIFO or device without it, so the step refuses an entry at the
+  # staging name ahead of the open. After the open, the step writes through `record` only if the descriptor
+  # checks identify an empty regular file. Bash opens under the umask 077 to restrict the new staging file to
+  # owner access. The step restores the lane's umask and `noclobber` setting after the open. `ln -LT` hard-links
+  # the file held by `$record` at `$EVIDENCE/miri-env.txt`. If an entry occupies that path at link time, `ln`
+  # fails and leaves the entry intact. Cleanup runs `rm` only if `made` names the file held by `record` when
+  # `-ef` runs.
+  [[ $- != *C* ]] || clobber=-C
+  mask=$(umask)
+  made=$(mktemp -u "$EVIDENCE/miri-env.txt.XXXXXXXXXX" 2> /dev/null) && [[ ! -e $made && ! -L $made ]] && {
+    set -C
+    umask 077
+    { exec {record}> "$made"; } 2> /dev/null && [ -f "/proc/self/fd/$record" ] && [ ! -s "/proc/self/fd/$record" ] \
+      && opened=1
+    umask "$mask"
+    set "$clobber"
+  }
+  [ -n "$opened" ] && ln -LT -- "/proc/self/fd/$record" "$EVIDENCE/miri-env.txt" 2> /dev/null && linked=1
+  [ -z "$opened" ] || [ ! "$made" -ef "/proc/self/fd/$record" ] || rm -f -- "$made"
+  [ -n "$linked" ] \
+    || fail "the lane could not create miri-env.txt in the evidence for the check of the variables that survive clearing"
   # The lane's four exported variables match the filter, so `grep` exits 0 on a complete read.
   env -0 | LC_ALL=C grep -zaE '^(MIRI|RUSTFLAGS=|CARGO_ENCODED_RUSTFLAGS=|CARGO_BUILD_|CARGO_PROFILE_|CARGO_TARGET_|CARGO_ALIAS_|CARGO_HOST_|CARGO_UNSTABLE_|RUSTC_(WORKSPACE_)?WRAPPER=|CARGO_RESOLVER_LOCKFILE_PATH=)' \
-    | LC_ALL=C sort -z | tr '\0' '\n' > "$EVIDENCE/miri-env.txt" \
+    | LC_ALL=C sort -z | tr '\0' '\n' >&"$record" \
     || fail "the lane could not read its environment into miri-env.txt for the check of the variables that survive clearing"
-  survivors=$(cat "$EVIDENCE/miri-env.txt") \
+  survivors=$(cat "/proc/self/fd/$record") \
     || fail "the lane could not read miri-env.txt back for the check of the variables that survive clearing"
+  exec {record}>&-
   [ "$survivors" = "$(printf 'CARGO_ENCODED_RUSTFLAGS=\nCARGO_TARGET_DIR=%s\nMIRIFLAGS=%s\nMIRI_SYSROOT=%s' "$CARGO_TARGET_DIR" "$1" "$MIRI_SYSROOT")" ] \
     || fail "ambient Miri, rustc flag, profile, target, alias, host, unstable or lock file variables survived clearing"
   # Cargo's merged configuration files can define a target runner, a `miri` alias and a forced `[env]` value
@@ -1643,15 +1810,12 @@ kani_setup() {
 
 kani() {
   local profile=$1 root batches names name code argv jobs cbmc total
-  local index count stem remaining begun left listed=1 opened started recorded
-  # A run first removes every batch file of either form, the run record and the judgment, credit and failure of an
-  # earlier run, so nothing of an earlier run with other batches stays beside this one.
-  rm -f "$EVIDENCE"/kani.{argv,txt,exit} "$EVIDENCE"/kani-*.{argv,txt,exit} "$EVIDENCE"/kani-run.json{,.tmp} \
-    "$EVIDENCE/kani-list.json" "$EVIDENCE/report.json" "$EVIDENCE/receipt.json" "$EVIDENCE/credit.json" \
+  local index count stem remaining begun left listed=1 opened started recorded stopped=''
+  # Clearing both batch filename patterns keeps the evidence specific to this run when the batch set changes.
+  (trap - ERR; set +h; command -p rm -f -- "$EVIDENCE"/kani.{argv,txt,exit,end} "$EVIDENCE"/kani-*.{argv,txt,exit,end} \
+    "$EVIDENCE"/kani-run.json{,.tmp} "$EVIDENCE/kani-list.json" \
     "$EVIDENCE/exit.txt" "$EVIDENCE/failure.txt" "$EVIDENCE/cargo-config.json" "$EVIDENCE/Cargo.lock" \
-    "$EVIDENCE"/{config,list,inventory,identity,provision,judged}.txt
-  # With `noclobber`, Bash rejects `>` when the destination is a regular file or a symlink to one.
-  set -o noclobber
+    "$EVIDENCE"/{config,list,inventory,identity,provision,judged}.txt ${OWN_SUMMARY:+"$OWN_SUMMARY"})
   # One line a batch, its harnesses separated by spaces: the profile's sorted harnesses cut in order by the
   # declared weights within the profile's `batch_budget`. The judge refuses a profile the declaration lacks, which
   # fails the lane before Kani is provisioned.
@@ -1725,9 +1889,11 @@ kani() {
   # kestrike with its harness list, reusing the dependencies, about 20
   # seconds on an aarch64 host. They share one total on the run record's
   # monotonic clock: each gets the whole seconds that remain. A batch that fails
-  # is judged with the rest, so the run goes on to the next; the total running
-  # out, an interrupt, or a batch that exits 125 stops it. The judge reads each batch's argv, so the
-  # record and the run share one array, and reads kani-run.json, which records
+  # is judged with the rest, so the run goes on to the next. The run stops when
+  # the total runs out or a batch exits 125, 129, 130, 137 or 143. The lane
+  # writes each batch's `$stem.argv` from the argument array that launches the
+  # batch. The judge requires each batch's recorded `$stem.argv` to match the
+  # declared command for that batch's harnesses. kani-run.json records
   # each batch as its child exits. Behind each batch the lane writes the line a
   # step writes, under the batch's stem, with the seconds the total left it as
   # its limit, and behind the last one the line `kani-run`, the seconds since
@@ -1757,16 +1923,26 @@ kani() {
     done
     argv+=(-j "$jobs" --output-format terse --target-dir "$KANI_TARGET" -Z unstable-options --cbmc-args "${cbmc[@]}")
     printf '%s\n' "${argv[@]}" > "$EVIDENCE/$stem.argv"
+    # `lane-supervise` records the command's termination in `$EVIDENCE/$stem.end`; `wait` returns the supervisor's
+    # status.
     code=0 started=$SECONDS
-    deadline --drain "$remaining" "${argv[@]}" > "$EVIDENCE/$stem.txt" 2>&1 || code=$?
+    deadline --drain --end "$EVIDENCE/$stem.end" "$remaining" "${argv[@]}" > "$EVIDENCE/$stem.txt" 2>&1 || code=$?
     echo "$stem took $((SECONDS - started)) s of its ${remaining}s deadline"
     printf '%s\n' "$code" > "$EVIDENCE/$stem.exit"
     bash scripts/tool.sh judge-kani record batch --evidence "$EVIDENCE" --index $((index + 1)) --start "$begun"
+    # The exit file and the batch's record stand ahead of the reading of the end file.
+    [ "$code" -ne 137 ] || bash scripts/tool.sh lane-read killed "$stem" "$EVIDENCE/$stem.end"
     if [ "$code" -eq 124 ]; then
       bash scripts/tool.sh judge-kani record timeout --evidence "$EVIDENCE" --index $((index + 1))
       break
     fi
-    [ "$code" -ne 125 ] && [ "$code" -ne 130 ] && [ "$code" -ne 143 ] || break
+    case $code in
+      125 | 129 | 130 | 137 | 143)
+        stopped="$stem exited $code; the run stops at this batch"
+        echo "$stopped"
+        break
+        ;;
+    esac
   done
   echo "kani-run took $((SECONDS - opened)) s of its $KANI_TOTAL deadline"
   bash scripts/tool.sh judge-kani record complete --evidence "$EVIDENCE"
@@ -1776,21 +1952,34 @@ kani() {
   bash scripts/tool.sh judge-kani judge --profile "$profile" --kani-home "$KANI_HOME" --cargo-kani "$root/bin/cargo-kani" \
     --evidence "$EVIDENCE" > /dev/null || code=$?
   printf '%s\n' "$code" > "$EVIDENCE/exit.txt"
-  [ "$code" -eq 0 ] || fail "the Kani judgment refused: $(bash scripts/tool.sh json-field "$EVIDENCE/report.json" reason)"
+  [ "$code" -eq 0 ] || fail "the Kani judgment refused: $(bash scripts/tool.sh json-field "$EVIDENCE/report.json" reason)${stopped:+ ($stopped)}"
 }
 
 # Runs the named harnesses once without the declaration's CBMC arguments and once under them, each with every check
 # exported, records both commands and exit codes, and has the judge compare the two runs. The judge reads
 # compare-without.argv and compare-with.argv, so each record and its run share one array. A harness joins the
-# declaration's `compared` list after this lane passes for it.
+# declaration's `compared` list after this lane passes for it. The tool states each arm's end in compare-<arm>.end.
+# When the supervisor returns 137, `lane-read killed` uses the end file to distinguish the command's own exit 137
+# from SIGKILL of the command or supervisor.
+# Exit codes 125, 129, 130, 137 and 143 end the comparison loop.
 kani_compare() {
-  local root jobs cbmc arm argv code name
+  local root jobs cbmc arm argv code name log report reason
+  local -a stale
   [ "$#" -gt 0 ] || fail "usage: rust-lane.sh kani-compare HARNESS..."
+  # The lane unlinks stale evidence names before opening its outputs, so a leftover symlink, hard link or FIFO
+  # cannot redirect a write.
+  stale=("$EVIDENCE/compare.json" "$EVIDENCE/compare.txt" "$EVIDENCE/exit.txt" "$EVIDENCE/failure.txt"
+    "$EVIDENCE/provision.txt" "$EVIDENCE/judged.txt")
+  [ -z "$OWN_SUMMARY" ] || stale+=("$OWN_SUMMARY")
+  for arm in without with; do
+    stale+=("$EVIDENCE/compare-$arm.argv" "$EVIDENCE/compare-$arm.txt" "$EVIDENCE/compare-$arm.exit"
+      "$EVIDENCE/compare-$arm.end" "$EVIDENCE/compare-$arm.json")
+  done
+  (trap - ERR; set +h; command -p rm -f -- "${stale[@]}")
   kani_setup 2
   export KANI_TOTAL="${KANI_TOTAL:-30m}"
   judged cbmc bash scripts/tool.sh judge-kani arguments
   [ "${#cbmc[@]}" -gt 0 ] || fail "the Kani declaration names no CBMC arguments"
-  rm -f "$EVIDENCE"/compare-* "$EVIDENCE/compare.json"
   for arm in without with; do
     argv=(cargo kani -p kestrike --exact)
     for name in "$@"; do
@@ -1799,15 +1988,26 @@ kani_compare() {
     argv+=(-j "$jobs" --output-format terse --target-dir "$KANI_TARGET" -Z unstable-options --export-json "$EVIDENCE/compare-$arm.json")
     [ "$arm" = without ] || argv+=(--cbmc-args "${cbmc[@]}")
     printf '%s\n' "${argv[@]}" > "$EVIDENCE/compare-$arm.argv"
+    # A log setup failure aborts the lane before the arm starts or writes `compare-$arm.exit`.
+    { exec {log}> "$EVIDENCE/compare-$arm.txt"; } 2> /dev/null && [ -f "/proc/self/fd/$log" ] \
+      || fail "the lane could not create compare-$arm.txt in the evidence as a file of its own, so the run $arm the cbmc arguments did not start"
     code=0
-    deadline "$KANI_TOTAL" "${argv[@]}" > "$EVIDENCE/compare-$arm.txt" 2>&1 || code=$?
+    deadline --end "$EVIDENCE/compare-$arm.end" "$KANI_TOTAL" "${argv[@]}" >&"$log" 2>&1 {log}>&- || code=$?
+    exec {log}>&-
     printf '%s\n' "$code" > "$EVIDENCE/compare-$arm.exit"
-    [ "$code" -ne 125 ] && [ "$code" -ne 130 ] && [ "$code" -ne 143 ] || break
+    [ "$code" -ne 137 ] || bash scripts/tool.sh lane-read killed "compare-$arm" "$EVIDENCE/compare-$arm.end"
+    case $code in 125 | 129 | 130 | 137 | 143) break ;; esac
   done
+  # The failure message reads through `$reason` and `$report` so it uses the judge's output even if another process
+  # replaces the evidence paths.
+  { exec {report}> "$EVIDENCE/compare.json" {reason}> "$EVIDENCE/compare.txt"; } 2> /dev/null \
+    && [ -f "/proc/self/fd/$report" ] && [ -f "/proc/self/fd/$reason" ] \
+    || fail "the lane could not create compare.json and compare.txt in the evidence as files of its own, so it judged no comparison"
   code=0
-  bash scripts/tool.sh judge-kani compare --evidence "$EVIDENCE" > "$EVIDENCE/compare.json" 2> "$EVIDENCE/compare.txt" || code=$?
+  bash scripts/tool.sh judge-kani compare --evidence "$EVIDENCE" >&"$report" 2>&"$reason" {report}>&- {reason}>&- || code=$?
   printf '%s\n' "$code" > "$EVIDENCE/exit.txt"
-  [ "$code" -eq 0 ] || fail "the comparison refused: $(tail -n 1 "$EVIDENCE/compare.txt") $(head -c 2000 "$EVIDENCE/compare.json")"
+  [ "$code" -eq 0 ] || fail "the comparison refused: $(tail -n 1 "/proc/self/fd/$reason") $(head -c 2000 "/proc/self/fd/$report")"
+  exec {report}>&- {reason}>&-
 }
 
 # GenMC runs `cargo clean` and `cargo build` in the package it is given and
@@ -2116,6 +2316,7 @@ quint_judge() {
   local verdict=0
   bash scripts/tool.sh judge-quint judge --evidence "$EVIDENCE" > /dev/null || verdict=$?
   printf '%s\n' "$verdict" > "$EVIDENCE/exit.txt"
+  [ "$verdict" -eq 0 ] || [ -f "$EVIDENCE/report.json" ] || fail "the Quint judge exited $verdict and wrote no report"
   [ "$verdict" -eq 0 ] || fail "the Quint judgment refused: $(bash scripts/tool.sh json-field "$EVIDENCE/report.json" reason)"
 }
 
@@ -2125,73 +2326,162 @@ quint_judge() {
 # evidence directory under the name that shard's lane printed, and the judge rejudges both as the run the
 # environment names and writes the lane's receipt.
 quint() {
-  local prefix workers code=0 shard=$1 names name resolved tracked above nested refusal= held summary made head
-  local -a argv identity=() artifact=() sources=() inputs=() built own=(env -u GIT_DIR -u GIT_WORK_TREE -u GIT_INDEX_FILE -u GIT_COMMON_DIR)
+  local prefix workers code=0 shard=$1 names name resolved tracked listed pin above nested refusal= made head
+  local index born branch
+  local kind=run lead word found
+  local -a argv identity=() artifact=() sources=() inputs=() built old=() paths=() listing=()
+  # The lane must read HEAD from the checkout that `judge-quint sources` checks.
+  local -a own=(env -u GIT_DIR -u GIT_WORK_TREE -u GIT_INDEX_FILE -u GIT_COMMON_DIR -u GIT_OBJECT_DIRECTORY
+    -u GIT_LITERAL_PATHSPECS -u GIT_GLOB_PATHSPECS -u GIT_NOGLOB_PATHSPECS -u GIT_ICASE_PATHSPECS
+    GIT_NO_LAZY_FETCH=1)
   local -a assigned=(--assigned CARGO_PROFILE_DEV_OPT_LEVEL --assigned CARGO_PROFILE_DEV_DEBUG --assigned CARGO_TARGET_DIR)
-  local -a records=(results.json quint.exit quint.argv report.json receipt.json credit.json exit.txt failure.txt)
+  # A reused EVIDENCE directory can contain `cargo-config.json` and `config.txt` from an earlier run.
+  local -a records=(results.json quint.exit quint.argv report.json receipt.json credit.json exit.txt failure.txt
+    cargo-config.json config.txt)
+  # The join removes the first seven `joined` entries from EVIDENCE before invoking the judge. The lane writes
+  # `failure.txt` and `exit.txt`, and the judge writes the last four.
+  local -a joined=(failure.txt cargo-config.json config.txt credit.json exit.txt report.json receipt.json
+    quint-shards.json pins.txt)
   export GIT_NO_REPLACE_OBJECTS=1
-  if [ "$shard" = join ]; then
-    # The judge's writer and the tool `verify-receipts credit` refuse an evidence directory that is a link. The judge then
-    # writes no report, where the lane reads a refusal's reason, so the join names the link itself, ahead of the judge.
-    [ ! -L "$EVIDENCE" ] || fail "the Quint join reads EVIDENCE as it is named, and $EVIDENCE is a symbolic link"
-    [ -d "$EVIDENCE/shards" ] || fail "the Quint join needs both shards' evidence under $EVIDENCE/shards"
-    rm -f "$EVIDENCE/failure.txt"
-    quint_judge
-    return
-  fi
-  if [[ $EVIDENCE == *$'\n'* ]]; then
+  [ "$shard" != join ] || kind=join
+  lead="a Quint $kind removes the earlier records under EVIDENCE"
+  # These checks preserve EVIDENCE on refusal. A join's refusal of a linked EVIDENCE writes `failure.txt` through
+  # the link, so it runs after these checks accept the link's target.
+  if [ "$kind" = run ] && [[ $EVIDENCE == *$'\n'* ]]; then
     refusal="a Quint run writes its records under EVIDENCE, and the name of $EVIDENCE holds a line feed"
-  elif [ -L "$EVIDENCE" ]; then
-    refusal="a Quint run removes the earlier records under EVIDENCE, and $EVIDENCE is a symbolic link"
+  elif [ "$kind" = run ] && [ -L "$EVIDENCE" ]; then
+    refusal="$lead, and $EVIDENCE is a symbolic link"
   elif [[ /$EVIDENCE/ == */../* ]]; then
-    refusal="a Quint run removes the earlier records under EVIDENCE, and $EVIDENCE holds a .. step"
+    refusal="$lead, and $EVIDENCE holds a .. step"
   elif [ "$EVIDENCE" -ef . ]; then
-    refusal="a Quint run removes the earlier records under EVIDENCE, and $EVIDENCE is the checkout's top"
-  elif ! resolved=$(cd "$EVIDENCE" && pwd -P && printf x); then
-    refusal="EVIDENCE cannot be entered at $EVIDENCE, whose earlier records a Quint run removes"
+    refusal="$lead, and $EVIDENCE is the checkout's top"
+  elif [ -z "$QUINT_PHYSICAL" ]; then
+    refusal="EVIDENCE cannot be entered at $EVIDENCE, whose earlier records a Quint $kind removes"
   else
-    resolved=${resolved%$'\nx'}
+    resolved=$QUINT_PHYSICAL
+    # A run removes entries anywhere under EVIDENCE. A join removes and writes only the `joined` entries.
+    paths=("$resolved")
+    if [ "$kind" = join ]; then
+      paths=()
+      for name in "${joined[@]}"; do paths+=("$resolved/$name"); done
+    fi
+    [[ $resolved/ != */.git/* ]] || refusal="$lead, and $EVIDENCE stands in a directory named .git"
     above=$resolved
     while [ -z "$refusal" ]; do
-      if [ -e "${above:-/}/.git" ] || [ -L "${above:-/}/.git" ]; then
-        if ! tracked=$("${own[@]}" git --literal-pathspecs -C "${above:-/}" ls-files --full-name -- "$resolved"); then
-          refusal="git ls-files could not list $EVIDENCE, whose earlier records a Quint run removes"
-        elif [ -n "$tracked" ]; then
-          refusal="a Quint run removes the earlier records under EVIDENCE, and Git tracks ${tracked%%$'\n'*} under $EVIDENCE"
+      # A directory that holds `HEAD` beside `objects` or `commondir` has the shape of a Git directory. Each
+      # name counts even if it is a dangling symlink. At a directory that holds `.git`, Git names the Git
+      # directory and the common directory, which a linked work tree shares.
+      if { [ -e "${above:-/}/HEAD" ] || [ -L "${above:-/}/HEAD" ]; } \
+        && { [ -e "${above:-/}/objects" ] || [ -L "${above:-/}/objects" ] \
+          || [ -e "${above:-/}/commondir" ] || [ -L "${above:-/}/commondir" ]; }; then
+        refusal="$lead, and $EVIDENCE stands in the Git directory ${above:-/}"
+        break
+      elif [ -e "${above:-/}/.git" ] || [ -L "${above:-/}/.git" ]; then
+        for word in --git-dir --git-common-dir; do
+          if ! found=$("${own[@]}" git -C "${above:-/}" rev-parse --path-format=absolute "$word" && printf x) \
+            || [[ $found != /*$'\nx' ]] \
+            || ! found=$(cd -P -- "${found%$'\nx'}" && pwd -P && printf x); then
+            refusal="git rev-parse $word could not name a directory at ${above:-/} for $EVIDENCE, whose earlier records a Quint $kind removes"
+            break
+          fi
+          found=${found%$'\nx'}
+          if [[ $resolved/ == "${found%/}"/* ]]; then
+            refusal="$lead, and $EVIDENCE stands in the Git directory $found"
+            [ "$word" = --git-dir ] || refusal="$lead, and $EVIDENCE stands in the common directory $found"
+            break
+          fi
+        done
+        if [ -n "$refusal" ]; then
+          break
         fi
+        # Git reads a missing index file as an empty index and then lists no entry of the checked-out commit.
+        if ! index=$("${own[@]}" git -C "${above:-/}" rev-parse --path-format=absolute --git-path index && printf x) \
+          || [[ $index != /*$'\nx' ]]; then
+          refusal="git rev-parse --git-path could not name the index at ${above:-/} for $EVIDENCE, whose earlier records a Quint $kind removes"
+          break
+        fi
+        if [ ! -e "${index%$'\nx'}" ]; then
+          if ! branch=$("${own[@]}" git -C "${above:-/}" symbolic-ref HEAD) || [[ $branch != refs/* ]]; then
+            refusal="git symbolic-ref could not name the branch of HEAD at ${above:-/} for $EVIDENCE, whose earlier records a Quint $kind removes"
+            break
+          fi
+          born=0
+          "${own[@]}" git -C "${above:-/}" show-ref --exists "$branch" 2> /dev/null || born=$?
+          if [ "$born" -eq 0 ]; then
+            refusal="$lead, and the repository at ${above:-/} holds a commit and no index, so Git lists no tracked entry under $EVIDENCE"
+            break
+          elif [ "$born" -ne 2 ]; then
+            refusal="git show-ref could not read $branch at ${above:-/} for $EVIDENCE, whose earlier records a Quint $kind removes"
+            break
+          fi
+        fi
+        # `--work-tree=.` overrides `core.worktree` and sets `${above:-/}` as Git's work tree. The second listing
+        # reads the index against the work tree the repository is configured with.
+        for pin in --work-tree=. ''; do
+          listing=("${own[@]}" git -c core.fsmonitor=false --literal-pathspecs -C "${above:-/}")
+          [ -z "$pin" ] || listing+=("$pin")
+          listing+=(ls-files --full-name -- "${paths[@]}")
+          if ! listed=$("${listing[@]}" 2>&1); then
+            tracked=
+          elif [ -z "$listed" ]; then
+            continue
+          elif ! tracked=$("${listing[@]}" 2> /dev/null); then
+            tracked=
+          fi
+          if [ -n "$tracked" ]; then
+            refusal="$lead, and Git tracks ${tracked%%$'\n'*} under $EVIDENCE"
+          else
+            [ -z "$listed" ] || printf '%s\n' "$listed" >&2
+            refusal="git ls-files could not list $EVIDENCE, whose earlier records a Quint $kind removes"
+          fi
+          break
+        done
       fi
       [ -n "$above" ] || break
       above=${above%/*}
     done
-    if [ -z "$refusal" ]; then
+    if [ -n "$refusal" ]; then
+      :
+    elif [ "$kind" = join ]; then
+      [ ! -e "$resolved/.git" ] && [ ! -L "$resolved/.git" ] \
+        || refusal="$lead, and $EVIDENCE holds a Git work tree at $resolved"
+    else
       if [ -e "$EVIDENCE/shards" ] || [ -L "$EVIDENCE/shards" ]; then
+        QUINT_UNCHECKED=
         [ -z "$shard" ] || fail "Quint shard $shard writes its own evidence, and $EVIDENCE holds shards; name another evidence directory"
         fail "a single Quint run judges its own evidence, and $EVIDENCE holds shards; name another evidence directory"
       fi
-      if ! nested=$(find "$resolved" -name .git -print -quit); then
+      if [ ! -d "$resolved" ]; then
+        :
+      elif ! nested=$(find "$resolved" -name .git -print -quit); then
         refusal="find could not search $EVIDENCE, whose earlier records a Quint run removes"
       elif [ -n "$nested" ]; then
-        refusal="a Quint run removes the earlier records under EVIDENCE, and $EVIDENCE holds a Git work tree at ${nested%/.git}"
+        refusal="$lead, and $EVIDENCE holds a Git work tree at ${nested%/.git}"
       fi
     fi
-    if [ -z "$refusal" ]; then
+    if [ -z "$refusal" ] && [ "$kind" = run ]; then
       for name in "${records[@]}"; do
         [ ! -d "$resolved/$name" ] || [ -L "$resolved/$name" ] \
-          || refusal="a Quint run removes the earlier records under EVIDENCE, and $EVIDENCE/$name is a directory"
+          || refusal="$lead, and $EVIDENCE/$name is a directory"
       done
     fi
   fi
-  if [ -n "$refusal" ]; then
-    echo "::error::$refusal" >&2
-    summary=.
-    [[ $GITHUB_STEP_SUMMARY != */* ]] || summary=${GITHUB_STEP_SUMMARY%/*}
-    held=$(CDPATH= cd -P -- "$EVIDENCE" 2>/dev/null && pwd -P && printf x) || exit 1
-    summary=$(CDPATH= cd -P -- "${summary:-/}" 2>/dev/null && pwd -P && printf x) || exit 1
-    held=${held%$'\nx'} summary=${summary%$'\nx'}/${GITHUB_STEP_SUMMARY##*/}
-    [ -L "$summary" ] || [[ $summary == "${held%/}"/* ]] || printf -- '- red: %s\n' "$refusal" >> "$summary" || true
-    exit 1
+  [ -z "$refusal" ] || fail "$refusal"
+  QUINT_UNCHECKED=
+  mkdir -p -- "$EVIDENCE" || fail "the Quint lane could not make EVIDENCE at $EVIDENCE"
+  if [ "$kind" = join ]; then
+    # The judge's writer and the tool `verify-receipts credit` refuse an evidence directory that is a link. The judge then
+    # writes no report, where the lane reads a refusal's reason, so the join names the link itself, ahead of the judge.
+    [ ! -L "$EVIDENCE" ] || fail "the Quint join reads EVIDENCE as it is named, and $EVIDENCE is a symbolic link"
+    [ -d "$EVIDENCE/shards" ] || fail "the Quint join needs both shards' evidence under $EVIDENCE/shards"
+    for name in "${joined[@]:0:7}"; do old+=("$EVIDENCE/$name"); done
+    rm -f -- "${old[@]}"
+    quint_judge
+    return
   fi
-  for name in "${records[@]}"; do rm -f "$resolved/$name"; done
+  # `rm` continues with the remaining records after an unlink fails.
+  for name in "${records[@]}"; do old+=("$resolved/$name"); done
+  rm -f -- "${old[@]}"
   rm -rf --one-file-system "$resolved/quint"
   if [ -n "$shard" ]; then
     # A shard's evidence joins under its run's name, so a shard whose environment names no one run ends here,
@@ -2215,7 +2505,16 @@ quint() {
   fi
   workers=$(bash scripts/tool.sh json-field verification/quint/expected.json workers)
   export PATH="$prefix/jdk/bin:$prefix/node/bin:$PATH" QUINT_HOME="$prefix/home"
-  head=$("${own[@]}" git rev-parse --verify --quiet HEAD) || head=
+  # An empty revision represents an unborn HEAD to `judge-quint sources`. `LC_ALL=C` keeps Git's failure line
+  # untranslated for the comparison. The lane aborts on any other `show-ref` failure.
+  if head=$("${own[@]}" LC_ALL=C git show-ref --verify --hash HEAD 2>&1); then
+    [[ $head =~ ^([0-9a-f]{40}|[0-9a-f]{64})$ ]] \
+      || fail "git show-ref printed no commit ID for HEAD: ${head%%$'\n'*}"
+  elif [ "$head" = "fatal: 'HEAD' - not a valid ref" ]; then
+    head=
+  else
+    fail "git show-ref could not read the checkout's commit: ${head%%$'\n'*}"
+  fi
   step identity bash scripts/tool.sh judge-quint identity --java "$prefix/jdk/bin/java" --node "$prefix/node/bin/node" \
     --apalache "$prefix/home/$(quint_apalache)" \
     --quint "$prefix/npm/node_modules/.bin/quint" --evidence "$EVIDENCE" "${identity[@]}"
@@ -2251,8 +2550,9 @@ quint() {
   quint_judge
 }
 
-# The fuzz lane $1, `fuzz` or `fuzz-smoke`: the frame target, then the worker's
-# campaign and parser targets, each for the seconds its inventory row declares.
+# The fuzz lane $1, `fuzz` or `fuzz-smoke`: the doctests of the crates that hold `compile_fail` blocks, run under
+# the pinned nightly; then the frame target and the worker's campaign and parser targets, each for the seconds its
+# inventory row declares.
 fuzz() {
   local dir=crates/kestrike/fuzz seeds runs code
   read -r FRAME_SECONDS CAMPAIGN_SECONDS RECORD_SECONDS WIRE_SECONDS < <(bash scripts/tool.sh lane-read fuzz-seconds "$1")
@@ -2265,6 +2565,19 @@ fuzz() {
   git -C "$dir" ls-files -z corpus/frame | (cd "$dir" && xargs -0 -I{} cp {} "$EVIDENCE/seeds/")
   seeds=$(git -C "$dir" ls-files corpus/frame | wc -l)
   printf '{"seeds": %s}\n' "$seeds" > "$EVIDENCE/fuzz.json"
+  # The pinned nightly's rustdoc fails a `compile_fail` block whose stated error code the compiler does not give;
+  # the pinned stable's, under which the workspace lane runs the doctests, checks only that the block fails to
+  # compile. The step names the crates whose documentation holds such blocks. From an empty target directory on an
+  # aarch64 host of 16 processors, at four Cargo jobs and four test threads, the command took 86, 88 and 87 s,
+  # 79, 80 and 80 s of them the build, and 7 s on a built directory; the deadline holds four times the longest of
+  # these runs. The figures are of that aarch64 host; on the x86-64 runner classes that run the two lanes, the
+  # measure is the step's `took` line in the log of a job whose fuzz target directory held no build: a built
+  # directory's line of a few seconds says nothing of the cold build. The step stands behind the seeds-only
+  # fuzz.json and behind the removal of a former exit.txt, which `step` writes for a deadline's stop alone: a
+  # doctest run that fails or is stopped in an evidence directory an earlier attempt filled leaves neither that
+  # attempt's runs nor its exit.
+  rm -f -- "$EVIDENCE/exit.txt"
+  step doctests deadline 6m cargo "+$NIGHTLY" test --locked --doc -p kestrike -p campaign-supervisor -p kestrike-reconciler
   code=0
   deadline 20m cargo "+$NIGHTLY" fuzz run --fuzz-dir "$dir" --sanitizer address frame \
     "$EVIDENCE/seeds" -- -max_total_time="$FRAME_SECONDS" -dict="$PWD/$dir/frame.dict" \

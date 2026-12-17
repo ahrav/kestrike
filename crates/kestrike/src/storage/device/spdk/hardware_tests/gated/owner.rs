@@ -10,6 +10,9 @@
 //!   over the layout to be seeded initializes.
 //! - PAIR-BEFORE-CONNECT: The connect hands out the rig's driver only when the host-local record holds the caller's
 //!   whole pair and the adapter's driver issues as that pair.
+//! - FENCE-BEFORE-MEDIUM: The tenure's first medium command follows its fence. The connect takes the fencer's driver
+//!   from [`Inside::gated`], and the device adapter's driver admits reads and writes at the gate pass for its own
+//!   pair.
 //! - SEED-ONCE: The owner seeds an empty store with shard and volume records and refuses a half-seeded store.
 //! - TURNS-HAND-OFF: A serving turn delegates the open's record writes to a writer thread and polls for the write
 //!   result.
@@ -38,7 +41,7 @@ use super::super::cell::device::Spdk;
 use super::super::cell::exercise::{CHECKPOINT_US_PER_LIMIT_S, DRAIN_US_PER_LIMIT_S};
 use super::super::cell::measure::Stopped;
 use super::super::cell::ops::{Ops, Outcome};
-use super::super::cell::owner::{CellRig, Cut, FORM, Opened, Refused, Shape, variant};
+use super::super::cell::owner::{CellRig, Cut, FORM, MARKED, Opened, Refused, Shape, variant};
 use super::super::cell::shape::Planner;
 use super::super::cell::state;
 use super::ops::{Memory, Wire};
@@ -79,8 +82,8 @@ use crate::storage::portable::scripted::ScriptedClock;
 use crate::storage::recovery::suffix::SuffixLimits;
 use crate::storage::store::{Client, ITEM_LIMIT, Key, Store, StoreError, WatermarkLog};
 use crate::storage::{
-    BootClock, BufferArena, CaptureConfig, CpuSet, Disk, DomainReport, EngineBudget, OpenReason,
-    PoolKind, ReservationLimits, ServingAuthority, ServingClock, SpdkAttachError, Storage,
+    BootClock, BufferArena, CaptureConfig, Disk, DomainReport, EngineBudget, OpenReason, PoolKind,
+    ReservationLimits, ServingAuthority, ServingClock, SpdkAttachError, Storage,
 };
 
 const START_FORM: u64 = 1;
@@ -156,9 +159,13 @@ pub(crate) trait Inside<'a, R: CellRig<'a>> {
     /// Both timeouts are microseconds of the turn clock.
     fn limits(&self) -> ReservationLimits;
 
-    /// `issued` returns the pair under which the driver from `wrap(rig.driver(), caller)` issues reservation
+    /// `issued` returns the pair under which the driver from `wrap(self.gated(rig)?, caller)` issues reservation
     /// commands. The device adapter reads it from `rig`.
     fn issued(&self, rig: &R, caller: Pair) -> Pair;
+
+    /// `gated` starts the fresh driver of `rig` that the connect hands to the fencer. The device adapter starts it
+    /// under the rig's medium gate, where the driver admits reads and writes at the gate pass for its own pair.
+    fn gated(&mut self, rig: &mut R) -> Result<R::Disk, Refused>;
 
     /// `binds` returns `Ok(())` when it verifies that `rig`'s device matches `local`'s bound volume. On failure, it
     /// returns the reason in `Err`.
@@ -197,6 +204,10 @@ impl<'a, 'l> Inside<'a, Spdk<'a, 'l>> for Direct {
 
     fn issued(&self, rig: &Spdk<'a, 'l>, _: Pair) -> Pair {
         rig.pair
+    }
+
+    fn gated(&mut self, rig: &mut Spdk<'a, 'l>) -> Result<Capped<SpdkDisk<'l>>, Refused> {
+        rig.start_gated()
     }
 
     /// `binds` returns `Ok(())` when the rig attaches through `local`'s owner lock and that lock's mappings name
@@ -260,6 +271,9 @@ pub(crate) struct Gated<'g> {
     /// When `requested` is set, the owner closes request intake, drains pending work, then sets `stop`.
     pub(crate) requested: &'g AtomicBool,
     pub(crate) stop: &'g AtomicBool,
+    /// The unit's live stop: whether a stop of the unit is asked at the call. The tenure's tick copies it into
+    /// `requested`, and a hold of the tenure's watch reads it at its decision, behind that tick.
+    pub(crate) stop_asked: &'g dyn Fn() -> bool,
     /// The command's limit in seconds, which sets the drain window and the checkpoint deadline.
     pub(crate) limit_s: u64,
     pub(crate) patience_us: u64,
@@ -272,6 +286,15 @@ pub(crate) struct Gated<'g> {
     pub(crate) timed: &'g dyn Fn() -> bool,
     pub(crate) publish: &'g Publisher<'g>,
     pub(crate) launch: Option<String>,
+}
+
+impl Gated<'_> {
+    /// Whether the unit's stop is asked, or a stop of the tenure is requested or raised, at the call. It reads
+    /// the unit's live stop first, so that read is taken at every call.
+    pub(super) fn stopped(&self) -> bool {
+        let asked = (self.stop_asked)();
+        asked || self.requested.load(Ordering::Acquire) || self.stop.load(Ordering::Acquire)
+    }
 }
 
 #[derive(Debug)]
@@ -438,7 +461,6 @@ struct Scope<'d> {
     /// `accepted` sets `foreign` when `state::replaced` or `state::foreign_staging` matches the publication error, or
     /// when `failed.foreign` is true.
     foreign: AtomicBool,
-    /// `accepted` sets `spared` where `commands::published` linked the spare at the record name.
     spared: AtomicBool,
     /// `offered` holds the accepted line and the spare from the start of `accepted`.
     offered: OnceLock<(String, String)>,
@@ -898,10 +920,7 @@ fn prepared(
     // conditions `Scope::dir` states, whatever its state path names.
     match super::super::cell::owner::condemned_at_draw(&scope.dir) {
         Ok(false) => {}
-        Ok(true) => {
-            let why = "the retirement marker names the soak store".to_owned();
-            return Err(Ending::named("store")(why));
-        }
+        Ok(true) => return Err(Ending::named("store")(MARKED.to_owned())),
         Err(cut) => return Err(Ending::named("store")(cut.what)),
     }
     let (mut client, (shard, host, namespace)) =
@@ -1286,7 +1305,8 @@ where
             let refused = SpdkAttachError::Authority(AdmissionError::Key);
             return Err(ConnectError::Attach(refused));
         }
-        match rig.borrow_mut().driver() {
+        let started = inside.borrow_mut().gated(&mut **rig.borrow_mut());
+        match started {
             Ok(capped) => {
                 let capped = inside.borrow_mut().wrap(capped, pair);
                 Ok((Relayed::over(capped), pair))
@@ -1407,12 +1427,15 @@ where
         sink: &mut discarded,
         patience_us: gated.patience_us,
     };
-    // The tests' hooks at the points inside the incarnation, and what the tenure reads of two of them. Like the
+    // The tests' hooks at the points inside the incarnation, and what the tenure reads of three of them. Like the
     // agent's caller, the gated owner takes a handed final status from its link's cell, at the hand-over: only a
-    // take that returns the status counts as published, and that status goes to `HANDED` there.
+    // take that returns the status counts as published, and that status goes to `HANDED` there. The serving turn
+    // whose duties returned an exit sets `duty_ended` ahead of that turn's hook, and that turn ends the tenure.
     let (short, handed) = (Rc::new(Cell::new(false)), Rc::new(Cell::new(None)));
     let (ended_short, handed_over, cell) =
         (Rc::clone(&short), Rc::clone(&handed), Rc::clone(&link));
+    let duty_ended = Rc::new(Cell::new(false));
+    let duty_ends = Rc::clone(&duty_ended);
     let planted = move |point| match point {
         Point::Unbrought => {
             ended_short.set(true);
@@ -1434,6 +1457,7 @@ where
                 ends();
             }
         }),
+        Point::DutyEnds => duty_ends.set(true),
     };
     // The thread's hook comes back when the tenure returns or unwinds.
     let _replanted =
@@ -1598,8 +1622,7 @@ where
             // latches a failure.
             let started = match LANE_REFUSED.with(|refused| refused.replace(false)) {
                 true => Err(io::Error::from(io::ErrorKind::WouldBlock)),
-                false => CpuSet::current()
-                    .and_then(|cpus| Lane::start(&gate, threads, client, storage, cpus)),
+                false => Lane::start(&gate, threads, client, storage, storage.recovery.cpus),
             };
             if started.is_ok() {
                 LANE_STARTS.set(LANE_STARTS.get() + 1);
@@ -1609,6 +1632,7 @@ where
         };
         let gates = (&gate, StandbyGate::qualified());
         let starts = (lane, opened);
+        let published = |name: &str, bytes: &[u8]| scope.written(name, bytes, Put::Replacing);
         let incarnated = incarnate(
             gates,
             incarnation,
@@ -1628,10 +1652,23 @@ where
                     if let Write::Done(Err(why)) = &*write {
                         return Some(Exit::Fault(why.clone()));
                     }
+                    let (open, fresh, session) = accepted.get()?;
                     if let Err(why) = serving.turn(&gated, storage, now) {
                         return Some(Exit::Fault(why));
                     }
-                    let (open, fresh, session) = accepted.get()?;
+                    let stopped = || gated.stopped() || crate::host::serve::ended(owner).is_some();
+                    super::instants::turned(|| super::instants::Turn {
+                        now_us: now,
+                        acts: serving.wire.counts(),
+                        report: owner.volume_report(),
+                        table_commands: u64::from(owner.report().retained.commands),
+                        storage,
+                        session: session.1,
+                        ending: duty_ended.get() || serving.drain.is_some(),
+                        stopped: &stopped,
+                        dir: &scope.dir,
+                        publish: &published,
+                    });
                     match *write {
                         Write::Idle => {
                             let checkpoint = (duties.open() == Open::Opened)
