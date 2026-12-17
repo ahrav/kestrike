@@ -118,7 +118,8 @@ fn restart(record: &Value) -> Result<Option<(&str, &str, u16)>, String> {
 pub(super) fn resulted(text: &str, (run, cycle): (&str, u64), kind: &str) -> Result<Value, String> {
     let record: Value =
         serde_json::from_str(text).map_err(|_| "the record is no JSON text".to_owned())?;
-    if record.to_string() != text.strip_suffix('\n').unwrap_or(text) {
+    let written = record.to_string();
+    if written != text.strip_suffix('\n').unwrap_or(text) {
         return Err("the record is not the text the measure case writes".to_owned());
     }
     let own = record["form"] == FORM
