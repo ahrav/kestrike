@@ -16,6 +16,10 @@
 //! refuses. Every record and the watermark must be a file of this user with mode 0600. A volume whose roots hold a session at or
 //! above the store's next one refuses its bootstrap `StaleSession`.
 //!
+//! A lab cycle's reset (`emptied`, compiled for tests and under the lab cfg alone) ends that life: it removes
+//! every record and the watermark, so the next run is a first run and the sessions start again. It leaves the
+//! volume's bytes as they are, so a volume that is not wiped behind it refuses its bootstrap as above.
+//!
 //! HELD-DIRECTORY: [`store_dir`] opens the store directory once, checks the opened directory and returns it as a
 //! [`HeldDir`]. The store client and its watermark log name every record, staging file and the watermark through
 //! that descriptor, so each open, create, rename and directory sync reaches the directory the check admitted. After

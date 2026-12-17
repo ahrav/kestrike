@@ -34,15 +34,19 @@ fn entries(directory: &Path) -> Vec<PathBuf> {
 mod refusal {
     use std::fs;
     use std::path::PathBuf;
-    use std::process::Command;
+    use std::process::{Command, Stdio};
+    use std::time::{Duration, Instant};
 
     use super::{REFUSAL, entries, state_directory};
+
+    /// The longest one refusing process may run. A refusal reads no file and waits on nothing.
+    const DEADLINE: Duration = Duration::from_secs(30);
 
     /// A default build asked to serve, to initialize or for nothing exits 2 with the refusal alone on standard
     /// error and nothing on standard output, and the empty state directory it was started in, and named, stays
     /// empty. The two command lines a lab build answers, `init --config FILE` and `reset --config FILE`, are
     /// among the invocations. The case observes the process's exit, its two streams and that directory; it
-    /// reads no open the process makes.
+    /// reads no open the process makes. A process still running at [`DEADLINE`] is killed and fails the case.
     #[test]
     fn a_default_build_asked_to_serve_exits_2_with_the_refusal_and_leaves_an_empty_state_directory_empty()
      {
@@ -57,12 +61,25 @@ mod refusal {
             &[],
         ];
         for arguments in invocations {
-            let output = Command::new(env!("CARGO_BIN_EXE_kestrike-owner"))
+            let mut child = Command::new(env!("CARGO_BIN_EXE_kestrike-owner"))
                 .env_clear()
                 .current_dir(&state)
                 .args(arguments)
-                .output()
+                .stdin(Stdio::null())
+                .stdout(Stdio::piped())
+                .stderr(Stdio::piped())
+                .spawn()
                 .unwrap();
+            let deadline = Instant::now() + DEADLINE;
+            while child.try_wait().unwrap().is_none() {
+                if Instant::now() >= deadline {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    panic!("{arguments:?}: the process ran past {DEADLINE:?}");
+                }
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            let output = child.wait_with_output().unwrap();
             assert_eq!(output.status.code(), Some(2), "{arguments:?}");
             assert_eq!(
                 String::from_utf8_lossy(&output.stderr),

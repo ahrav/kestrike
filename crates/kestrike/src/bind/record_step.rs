@@ -1,5 +1,6 @@
 //! Tests can script individual filesystem calls in mappings record and
-//! single-reach hold operations.
+//! single-reach hold operations, and in the removals and directory syncs of
+//! a lab cycle's reset of the soak store.
 //!
 //! A scripted outcome governs one occurrence of its step on the calling
 //! thread: an errno fails the step before the call takes effect, an
@@ -34,6 +35,13 @@ use std::io::{self, Write};
 /// create when the probe fails. After the exclusive create, the hold's
 /// operation writes and syncs the hold file, then opens and syncs its
 /// directory.
+///
+/// A lab cycle's reset of the soak store (`soak::store::emptied`) unlinks each
+/// record of the store directory as [`RecordStep::Unlink`], opens and syncs
+/// that directory through
+/// [`Mappings::sync_directory_of`](super::Mappings::sync_directory_of), and
+/// removes each of the volume's local records through
+/// [`Mappings::remove_in`](super::Mappings::remove_in).
 #[derive(Clone, Copy)]
 #[cfg_attr(test, derive(Debug, PartialEq, Eq))]
 pub(crate) enum RecordStep {

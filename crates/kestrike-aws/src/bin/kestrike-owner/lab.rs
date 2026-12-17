@@ -9,9 +9,11 @@
 //!   refuses, or an assignment that does not verify, `init` ends short and writes nothing. It never writes the
 //!   configuration.
 //! - `reset --config FILE`, at the start of a cycle: it loads the configuration, admits the places of the
-//!   configuration and of its key file as `init` does, takes the owner lock, which refuses while an owner
-//!   holds it, and empties the store's records, its watermark and the volume's local records. It keeps the
-//!   host key, the assignment and the key file, and it seeds nothing.
+//!   configuration and of its key file as `init` does, takes the owner lock, which refuses while another
+//!   process holds it, an owner among them, and empties the store's records, its watermark and the volume's
+//!   local records. It keeps the
+//!   host key, the assignment and the key file, and it seeds nothing. It runs at the start of a lab cycle
+//!   alone: a restart and a takeover run none. It neither wipes nor reads the volume.
 //!
 //! Every other invocation is left to the binary's refusal, as a default build answers it: no serving word
 //! stands in this module.
@@ -40,7 +42,7 @@ pub(crate) const FAILED: u8 = 1;
 pub(crate) const REFUSED: u8 = 2;
 
 /// The two command lines this module answers.
-pub(crate) const USAGE: &str =
+const USAGE: &str =
     "usage: kestrike-owner init --config FILE\n       kestrike-owner reset --config FILE";
 
 /// What a subcommand reads and writes beside its files: the host, the source of the host's instance, and the
@@ -108,7 +110,7 @@ impl Lab<'_> {
         OwnerLock::acquire(&config.state).map_err(|error| {
             let line = match error.kind() {
                 io::ErrorKind::WouldBlock => {
-                    format!("{command}: refused: an owner holds the state directory's lock")
+                    format!("{command}: refused: the state directory's lock is held")
                 }
                 _ => format!("{command}: the state directory's lock: {error}"),
             };
@@ -135,7 +137,10 @@ impl Lab<'_> {
             Ok(lock) => lock,
             Err(status) => return status,
         };
-        match provision.write(&lock, &instance) {
+        // The lock is released ahead of the line, so a stream that blocks holds no owner out.
+        let ended = provision.write(&lock, &instance);
+        drop(lock);
+        match ended {
             Ok(files) => self.ended(DONE, format!("init: {files}")),
             Err(ended) => self.ended(FAILED, format!("init: {ended}")),
         }
@@ -159,7 +164,9 @@ impl Lab<'_> {
             Ok(lock) => lock,
             Err(status) => return status,
         };
-        match provision.reset(&mut lock) {
+        let ended = provision.reset(&mut lock);
+        drop(lock);
+        match ended {
             Ok(removed) => self.ended(DONE, format!("reset: {removed} entries removed")),
             Err(ended) => self.ended(FAILED, format!("reset: {ended}")),
         }

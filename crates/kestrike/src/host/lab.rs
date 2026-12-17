@@ -13,7 +13,8 @@
 //!   and the value it returns for the two commands that run behind it under the lock. Its `write` is the
 //!   provision `init` runs once a host: the principal key file, the host key and the assignment the host signs
 //!   itself, each only where absent. Its `reset` is the reset of a cycle's start: it empties the store's
-//!   records, its watermark and the volume's local records, keeps the host's identity and seeds nothing. No
+//!   records, its watermark and the volume's local records, keeps the host's identity and seeds nothing. A
+//!   restart and a takeover run none, and it leaves the volume's bytes as they are. No
 //!   item of the door resets a directory whose places were not admitted.
 //!
 //! Limits every record of a run under these items states: the fixture clock ran, so a lab owner's portable

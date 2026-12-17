@@ -147,6 +147,17 @@ fn a_provision_writes_three_files_the_loaders_accept_and_a_second_run_changes_no
         .map(|principal| (*principal, lab_key(*principal).to_vec()))
         .collect();
     assert_eq!(loaded, lab);
+    // The derivation by known answers, computed outside this crate: SHA-256 over the label and the principal's
+    // four little-endian bytes.
+    let hex = |key: [u8; 32]| -> String { key.iter().map(|byte| format!("{byte:02x}")).collect() };
+    assert_eq!(
+        hex(lab_key(11)),
+        "d92af7e0dda61d47785784ab4946cfe0e4a51f04ff9d5c54293cb53fbcbe4304"
+    );
+    assert_eq!(
+        hex(lab_key(0x0102_0304)),
+        "9eeb6a41c99f04250d1e9a78eae69358246fd25a1f525ac373f6e69c3f8ba74c"
+    );
     let verified = lock
         .verified_assignment()
         .expect("the host key verifies the assignment");
@@ -168,7 +179,14 @@ fn a_provision_writes_three_files_the_loaders_accept_and_a_second_run_changes_no
     }
     let before = rig.entries();
     let (again, _) = rig.provision();
-    assert_eq!(again.written(&lock, INSTANCE, no_draw), Ok([false; 3]));
+    let (kept, reached) = scripted_run(&[], |_| {}, || again.written(&lock, INSTANCE, no_draw));
+    assert_eq!(kept, Ok([false; 3]));
+    // A kept file is synced in its directory and neither staged nor renamed, which a replacement by the same
+    // bytes would be.
+    let synced = |(step, _): &(RecordStep, Option<Scripted>)| {
+        matches!(step, RecordStep::DirectoryOpen | RecordStep::DirectorySync)
+    };
+    assert!(reached.iter().all(synced), "{reached:?}");
     assert_eq!(rig.entries(), before, "a second run changes no byte");
     // A run that finds the host key standing and no assignment draws nothing, signs under the key it reads
     // and writes the assignment alone, which the owner lock verifies under that key.
@@ -368,9 +386,9 @@ fn a_write_that_failed_is_reported_by_what_its_name_links_and_stops_the_provisio
         device: files.dev(),
         inode: files.ino(),
     };
-    // The sync behind the rename fails, and then the sync of the kept file's directory, which is the key
-    // file's own and not the state directory.
-    for (publication, failed) in [("written", Scripted::Errno(libc::EIO)), ("kept", on_files)] {
+    // The sync behind the rename fails, and then the sync of the kept file's directory: each is the sync of
+    // the key file's own directory and not of the state directory.
+    for (publication, failed) in [("written", on_files), ("kept", on_files)] {
         let (ended, _) = run(&[(RecordStep::DirectorySync, failed)]);
         assert_eq!(ended, Err(unconfirmed.clone()), "{publication}");
         assert_eq!(provision.stand(&lock), stands, "{publication}");

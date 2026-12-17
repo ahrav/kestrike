@@ -41,7 +41,10 @@ in a default build, so it is no shipped owner process or supervisor. Under the l
 `init` and `reset`, which construct no gate and reach no owner process, device or reconciler write: `init`
 writes a lab host's principal key file, its host key and an assignment the host signs itself, through a signer
 that compiles for tests and under the lab cfg alone, and `reset` empties a volume's
-store records, their watermark and its local records and seeds nothing. A build made with the lab cfg stands
+store records, their watermark and its local records and seeds nothing. `reset` runs at the start of a lab
+cycle alone: a restart and a takeover run no `reset`. It neither wipes nor reads the volume, and the store's
+sessions start again behind it, so a volume whose roots still hold a session at or above the store's next one
+refuses its bootstrap until it is wiped. A build made with the lab cfg stands
 outside this procedure under three conditions, which no code enforces. A setter of the cfg built it: on this
 tree that is the lab step of the `workspace` lane alone, and a lab run of the hardware sweep becomes a setter
 when a role's lab build names the owner binary's package with a target directory of its own. Every artifact of
@@ -56,8 +59,10 @@ The files of a lab host, which a lab build's `init` reads and writes: `init` rea
 configuration at the path it is given and never writes it. It writes the principal key file that the
 configuration's `keys` line names, then the host key, then the assignment, each only where absent, each created
 exclusively and closed to group and others ahead of its first byte, synced, and published by one rename whose
-directory is synced. It refuses a configuration whose own path or whose `keys` line names an entry of the
-owner's state directory or a staging name, stands at or below the store directory, whose files `reset`
+directory is synced. It refuses a configuration whose own path or whose `keys` line names, in the owner's
+state directory, a name the owner uses there (the lock's file, the host key, the assignment, the authority
+record, the mappings, the store directory or a retained record; another name in that directory is admitted),
+names a staging name anywhere, stands at or below the store directory, whose files `reset`
 removes, or reaches its file through a process's own view; `reset` refuses the same places ahead of the owner
 lock. Where a write or a sync fails and the file's name links a file, `init` stops and reports the file as
 standing with its publication unconfirmed; where the name cannot be read behind the failure it says so; it
@@ -65,8 +70,9 @@ reports no earlier state as kept, and the next `init` syncs the directory of eac
 stands is kept only where a start accepts it: `init` loads a key file that stands and verifies an assignment
 that stands, and where either refuses it ends with status 1, names the file and writes nothing. A later change
 of the keys is no `init`'s. Its writer writes the whole new key file under a name no configuration has named,
-syncs that file and its directory, and then replaces the configuration, whose `keys` line names the new file,
-by one synced rename with its directory synced: that rename is the one publication point of both files. The
+syncs that file and its directory, and then replaces the configuration: it writes the new configuration, whose
+`keys` line names the new file, beside the old one, syncs that file, renames it into place and syncs the
+directory. That rename is the one publication point of both files. The
 earlier key file stays until every owner process that started before the replacement has ended and the
 directory sync behind the replacement has succeeded; until then both key files stand. The configuration, each
 key file and the directories that lead to them stand on storage that outlasts a boot and honours a sync.

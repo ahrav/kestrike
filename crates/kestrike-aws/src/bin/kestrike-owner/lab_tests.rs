@@ -30,7 +30,7 @@ use kestrike::host::{HostGate, LabQualification};
 use kestrike::storage::ReservationLimits;
 use kestrike::storage::portable::{ClockScale, Trust};
 
-use super::lab::{DONE, FAILED, Lab, REFUSED, USAGE};
+use super::lab::{DONE, FAILED, Lab, REFUSED};
 
 /// The host key the stored assignment's tag verifies under.
 const KEY: [u8; 32] = [0x42; 32];
@@ -526,7 +526,8 @@ fn a_bad_configuration_or_command_line_exits_2_ahead_of_the_owner_lock() {
         let usage = (
             Some(REFUSED),
             String::new(),
-            format!("kestrike-owner: {USAGE}\n"),
+            "kestrike-owner: usage: kestrike-owner init --config FILE\n       kestrike-owner reset --config FILE\n"
+                .to_owned(),
         );
         let lines: [&[&str]; 4] = [
             &[command],
@@ -600,7 +601,7 @@ fn init_under_another_instance_or_a_held_lock_fails_with_status_1_and_writes_not
     for path in &written {
         assert!(!path.exists(), "{} is not written", path.display());
     }
-    let held = "kestrike-owner: init: refused: an owner holds the state directory's lock\n";
+    let held = "kestrike-owner: init: refused: the state directory's lock is held\n";
     assert_eq!(
         invoked(&words, Some(INSTANCE)),
         (Some(FAILED), String::new(), held.to_owned())
@@ -683,7 +684,7 @@ fn reset_empties_the_volume_s_records_keeps_the_identities_and_refuses_under_a_h
         .expect("the store's client");
     std::fs::write(state.join("authority"), b"a local record").expect("the local record");
     let before = snapshot([&files, &state]);
-    let held = "kestrike-owner: reset: refused: an owner holds the state directory's lock\n";
+    let held = "kestrike-owner: reset: refused: the state directory's lock is held\n";
     assert_eq!(
         invoked(&["reset", "--config", config], Some(INSTANCE)),
         (Some(FAILED), String::new(), held.to_owned())
