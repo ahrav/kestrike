@@ -741,7 +741,8 @@ fn incarnation_through<S: Store, R>(
     result
 }
 
-pub(super) fn owner<'u, 's, 'a, 'm>(
+/// The owner a bring-up that ended short of `Live` returned in its custody; panics for a custody with no owner.
+pub(crate) fn owner<'u, 's, 'a, 'm>(
     unbrought: &'u crate::host::Unbrought<'s, 'a, 'm, TestPlatform, Reserving, Mux<'a>>,
 ) -> &'u crate::net::Owner<'s, 'a, 'm, TestPlatform, Reserving, Mux<'a>> {
     let Custody::Owner(owner) = &unbrought.custody else {
@@ -750,7 +751,8 @@ pub(super) fn owner<'u, 's, 'a, 'm>(
     owner
 }
 
-pub(super) fn commits(store: &Shared) -> usize {
+/// The commits `store` holds for the test shard's record.
+pub(crate) fn commits(store: &Shared) -> usize {
     let key = Key::Shard(crate::storage::store_tests::shard());
     store.0.borrow().commit_count(&key)
 }
