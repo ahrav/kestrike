@@ -3084,7 +3084,9 @@ pub(super) struct Mount<'a> {
     /// released instance's number to a later one, so texts of two tables
     /// settle nothing. Equality of the texts is the one comparison the
     /// field supports: the field keeps the record's own spelling, so equal
-    /// texts name one device and unequal texts leave the question open.
+    /// texts name one device and unequal texts leave the question open. It
+    /// is no decoded device number: a comparison with a numeric device
+    /// takes a decoding that the reader brings.
     pub(super) device: &'a str,
     /// The mount's source, the second field after the ` - ` separator.
     pub(super) source: &'a str,
