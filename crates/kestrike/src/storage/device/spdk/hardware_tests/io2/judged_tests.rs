@@ -532,6 +532,9 @@ fn a_cut_or_an_exit_comes_ahead_of_the_share_rule_and_that_ahead_of_a_missing_li
     let reason = |change: &dyn Fn(&mut Value)| {
         let mut record = whole.clone();
         change(&mut record);
+        if record["arms"]["none"]["targets"] == json!([]) {
+            record["seen"] = json!({"first_recovered_hit": null, "refill_time": null});
+        }
         let result = resulted(&record.to_string(), ("made-run-1", 1), "made").unwrap();
         (result["ok"].clone(), result["reason_code"].clone())
     };
@@ -654,6 +657,7 @@ fn a_record_of_exit_0_with_fewer_lines_than_its_printed_arms_is_refused() {
         record["arms"]["capture"] = withheld("share");
         record["measures"] = 0.into();
         record["verdict"] = "none".into();
+        record["seen"] = json!({"first_recovered_hit": null, "refill_time": null});
     });
     assert_eq!(no_line, share, "an end with no line and no printed arm");
 
@@ -831,7 +835,7 @@ fn a_run_whose_lines_were_not_delivered_reads_judged_cut() {
     }
 }
 
-/// The two figures are the record's seconds to the nearest microsecond: the first recovered hit in whole milliseconds, rounded down, and the refill time in seconds. A figure whose product with a thousand falls a hair short in binary still reads its millisecond. Each is printed only where the record states its event as seen: a record that states it as not seen, or as null, prints null for the figure, whatever the record's own member reads.
+/// The two figures are the record's seconds to the nearest microsecond: the first recovered hit in whole milliseconds, rounded down, and the refill time in seconds. A figure whose product with a thousand falls a hair short in binary still reads its millisecond. The first hit is printed only where the record states its event as seen: a record that states it as not seen, or as null, prints null beside the figure its own member reads.
 #[test]
 fn the_figures_are_the_record_s_seconds_as_whole_milliseconds_and_as_seconds() {
     let whole = whole();
@@ -848,10 +852,6 @@ fn the_figures_are_the_record_s_seconds_as_whole_milliseconds_and_as_seconds() {
         (json!(1005), json!(0.000001))
     );
     assert_eq!(figures(json!(0.000999), json!(60)), (json!(0), json!(60.0)));
-    assert_eq!(
-        figures(Value::Null, Value::Null),
-        (Value::Null, Value::Null)
-    );
 
     // The record's figures stand, 60.250999 s and 412.5 s, and what it states of their events changes.
     let seen = |hit: Value, refill: Value| {
@@ -863,19 +863,14 @@ fn the_figures_are_the_record_s_seconds_as_whole_milliseconds_and_as_seconds() {
     let (yes, no) = (json!(true), json!(false));
     assert_eq!(seen(yes.clone(), yes.clone()), (json!(60250), json!(412.5)));
     assert_eq!(
-        seen(yes.clone(), no.clone()),
-        (json!(60250), Value::Null),
-        "a refill not seen"
+        seen(Value::Null, yes.clone()),
+        (Value::Null, json!(412.5)),
+        "no word on the recovered hit"
     );
     assert_eq!(
         seen(no.clone(), yes.clone()),
         (Value::Null, json!(412.5)),
         "a recovered hit not seen"
-    );
-    assert_eq!(
-        seen(Value::Null, Value::Null),
-        (Value::Null, Value::Null),
-        "no word on either event"
     );
     for (what, stated) in [
         ("no seen", None),
@@ -1364,4 +1359,137 @@ fn a_withheld_capture_arm_and_a_record_of_another_exit_keep_their_reasons() {
         record["capture"]["judge"] = "made: refused".into();
     });
     assert_eq!(exit, reads("judged:cut"), "a record of exit 1");
+}
+
+fn unlisted(record: &mut Value, id: &str) {
+    let ids = record["arms"]["none"]["targets"].as_array_mut().unwrap();
+    ids.retain(|listed| listed != id);
+}
+
+/// The return value pairs the checker's exit code with the `RESULT` fields `(first_hit_ms, refill_s)`. `None` denotes a missing `RESULT` line.
+fn figured(state: &Path, change: Change) -> (i32, Option<(Value, Value)>) {
+    let mut record = whole();
+    change(&mut record);
+    std::fs::write(state.join(RECORD), format!("{record}\n")).unwrap();
+    let (exit, result) = checked(state);
+    let read = |result: Value| (result["first_hit_ms"].clone(), result["refill_s"].clone());
+    (exit, result.map(read))
+}
+
+/// For records with `exit` 0 or 1, the checker suppresses `RESULT` and exits 1 when `seen` conflicts with `targets_sha256`, the corresponding measurement, or membership in `arms.none.targets`.
+#[test]
+fn a_record_whose_seen_contradicts_its_own_members_is_refused() {
+    let dir = holding();
+    let state = dir.path();
+    let whole = whole();
+    let both = json!({"first_recovered_hit": true, "refill_time": true});
+    assert_eq!(
+        (&whole["targets_sha256"], &whole["seen"]),
+        (&Value::Null, &both)
+    );
+    assert!(whole["first_recovered_hit"].is_number() && whole["refill_time"].is_number());
+    assert_eq!(whole["arms"]["none"]["targets"], json!(NONE_IDS));
+    let read = (0, Some((json!(60250), json!(412.5))));
+    assert_eq!(figured(state, &|_| {}), read, "the whole record");
+
+    let refused: [(&str, Change); 8] = [
+        (
+            "a targets file beside two flags of true",
+            &|record: &mut Value| record["targets_sha256"] = "5e".repeat(32).into(),
+        ),
+        ("no targets_sha256", &|record: &mut Value| {
+            record.as_object_mut().unwrap().remove("targets_sha256");
+        }),
+        (
+            "a first hit seen beside a figure of null",
+            &|record: &mut Value| record["first_recovered_hit"] = Value::Null,
+        ),
+        (
+            "a refill seen beside a figure of null",
+            &|record: &mut Value| record["refill_time"] = Value::Null,
+        ),
+        (
+            "a first hit seen with no line of it",
+            &|record: &mut Value| unlisted(record, "made.first-recovered-hit"),
+        ),
+        ("a refill seen with no line of it", &|record: &mut Value| {
+            unlisted(record, "made.refill-time")
+        }),
+        (
+            "a refill not seen beside its line and figure",
+            &|record: &mut Value| record["seen"]["refill_time"] = false.into(),
+        ),
+        (
+            "no word on a refill beside its line and figure",
+            &|record: &mut Value| record["seen"]["refill_time"] = Value::Null,
+        ),
+    ];
+    for (what, change) in refused {
+        assert_eq!(figured(state, change), (1, None), "{what}");
+    }
+
+    let targeted = |hit: &Value, refill: &Value| {
+        figured(state, &|record| {
+            record["targets_sha256"] = "5e".repeat(32).into();
+            record["seen"] = json!({"first_recovered_hit": hit, "refill_time": refill});
+        })
+    };
+    let (unknown, yes, no) = (Value::Null, json!(true), json!(false));
+    let unread = (0, Some((Value::Null, Value::Null)));
+    assert_eq!(targeted(&unknown, &unknown), unread, "a targets file");
+    for flag in [&yes, &no] {
+        assert_eq!(targeted(flag, &unknown), (1, None), "a first hit: {flag}");
+        assert_eq!(targeted(&unknown, flag), (1, None), "a refill: {flag}");
+    }
+
+    let undelivered = |refill: &Value| {
+        figured(state, &|record| {
+            record["exit"] = 1.into();
+            record["undelivered"] = "BrokenPipe".into();
+            record["seen"]["refill_time"] = refill.clone();
+        })
+    };
+    assert_eq!(undelivered(&yes), read, "a failed delivery");
+    assert_eq!(undelivered(&no), (1, None), "a failed delivery");
+    assert_eq!(figured(state, &|_| {}), read, "the whole record once more");
+}
+
+/// With `targets_sha256` null, the checker emits `RESULT` when `seen.first_recovered_hit` is false at the 120 s restart boundary or null above it. For null `refill_time`, the checker accepts null `seen.refill_time` when `arms.none.targets` includes `made.refill-time` and false when the list omits that id.
+#[test]
+fn a_record_whose_seen_agrees_with_its_own_members_reads_its_figures() {
+    let dir = holding();
+    let state = dir.path();
+    let reads = |first: Value, refill: Value| (0, Some((first, refill)));
+    let sentinel = figured(state, &|record| {
+        record["first_recovered_hit"] = json!(120.0);
+        record["seen"]["first_recovered_hit"] = false.into();
+    });
+    assert_eq!(sentinel, reads(Value::Null, json!(412.5)), "the span's end");
+    let above = figured(state, &|record| {
+        record["first_recovered_hit"] = json!(130.5);
+        record["seen"]["first_recovered_hit"] = Value::Null;
+    });
+    assert_eq!(above, reads(Value::Null, json!(412.5)), "above the span");
+    let unrestated = figured(state, &|record| {
+        record["refill_time"] = Value::Null;
+        record["seen"]["refill_time"] = Value::Null;
+    });
+    assert_eq!(
+        unrestated,
+        reads(json!(60250), Value::Null),
+        "a null figure"
+    );
+    let no_line = figured(state, &|record| {
+        unlisted(record, "made.refill-time");
+        record["refill_time"] = Value::Null;
+        record["seen"]["refill_time"] = false.into();
+    });
+    assert_eq!(no_line, reads(json!(60250), Value::Null), "no refill line");
+    let rows = figured(state, &|record| {
+        unlisted(record, "made.first-recovered-hit");
+        unlisted(record, "made.refill-time");
+        (record["first_recovered_hit"], record["refill_time"]) = (Value::Null, Value::Null);
+        record["seen"] = json!({"first_recovered_hit": null, "refill_time": false});
+    });
+    assert_eq!(rows, reads(Value::Null, Value::Null), "the five rows alone");
 }
