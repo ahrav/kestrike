@@ -8,16 +8,19 @@ use std::time::{Duration, Instant};
 
 use super::SMOKE;
 use super::acceptance::{
-    CHANGED, Judged, STOPPED, Sink, Stepped, Threaded, UNREAD, Unjudged, accepted, attach,
-    concluded, exit_status, limits, printed, reported, step,
+    CHANGED, Deadline, Judged, PHASE, STOPPED, Sink, Stepped, Threaded, UNREAD, Unjudged, accepted,
+    attach, concluded, exit_status, limits, printed, reported, reserved, step,
 };
-use super::bound::{Recorded, names_mappings, recorded};
-use crate::bind::{DeviceKind, Host, NvmeBinding, OwnerLock, format_pci};
+use super::bound::{Recorded, SMOKE_BOUND, conclude, names_mappings, recorded, soak_bound};
+use crate::bind::{DEVICE_LOCKS, DeviceKind, DeviceLock, Host, NvmeBinding, OwnerLock, format_pci};
 use crate::failover::evidence::Pair;
 use crate::failover::identity::{Exhid, Key};
-use crate::native::{Environment, Watchdog, registration_tests};
+use crate::native::watchdog_tests::{Scripted as Clocked, reserved_for};
+use crate::native::{Environment, Reserved, Watchdog, registration_tests};
 use crate::sim::fork::threads;
-use crate::storage::device::connect::stop;
+use crate::storage::device::connect::{
+    HELD, Inspected, TEARDOWN, Within, parking_watchdog, stop, teardown_watchdog,
+};
 use crate::storage::device::{
     Call, Live, Scripted, calls, isolated, on_detach, recorded_attach, scripted_attached,
     scripted_connect_host_id, scripted_device_commanded,
@@ -164,6 +167,17 @@ fn run(row: usize, live: Live, bdf: &str, out: &mut dyn Sink) -> Ran {
 
 /// [`run`], with `hook` run once the script is set up and ahead of the step.
 fn hooked(row: usize, live: Live, bdf: &str, out: &mut dyn Sink, hook: impl FnOnce()) -> Ran {
+    reserving(row, live, bdf, out, hook, reserved)
+}
+
+fn reserving(
+    row: usize,
+    live: Live,
+    bdf: &str,
+    out: &mut dyn Sink,
+    hook: impl FnOnce(),
+    reserve: impl Fn(Deadline) -> Result<Reserved, String>,
+) -> Ran {
     let setup = recorded_attach(row, live, bdf);
     hook();
     let mappings = setup.lock.mappings().unwrap();
@@ -192,6 +206,7 @@ fn hooked(row: usize, live: Live, bdf: &str, out: &mut dyn Sink, hook: impl FnOn
         Named::of(&nvme).unwrap(),
         limits().unwrap(),
         out,
+        reserve,
     )
     .unwrap();
     let maps = mapped();
@@ -248,6 +263,23 @@ fn undelivered<T>(text: &str) -> Result<T, Unjudged> {
 
 fn child(name: &str, body: fn()) {
     isolated(&format!("soak::acceptance_tests::{name}"), body);
+}
+
+fn attaching<'l>(
+    setup: &'l crate::bind::authority_tests::Setup,
+    registration: &mut crate::native::ArenaRegistration<'_>,
+    provenance: Provenance<'_>,
+    nvme: &NvmeBinding,
+    limits: crate::storage::ReservationLimits,
+) -> Result<Inspected<'l, Scripted>, SpdkAttachError> {
+    let deadline = reserved(Deadline::Attach).unwrap().begin();
+    let mut claim = None;
+    let within = Within {
+        deadline: &deadline,
+        claim: &mut claim,
+    };
+    let (host, lock) = (setup.host(), &setup.lock);
+    attach::<Scripted>(host, lock, registration, provenance, nvme, limits, within)
 }
 
 /// The final flush follows `AllocQpair` and precedes `Disconnect`.
@@ -534,32 +566,46 @@ fn an_attach_refusal_other_than_unsupplied_prints_its_code_and_the_value_read() 
     );
 }
 
-#[derive(Default)]
 struct Counting {
     bytes: Vec<u8>,
-    threads: Vec<usize>,
+    /// At each print, the process's thread count and the step's running deadlines.
+    seen: Vec<(usize, Vec<Deadline>)>,
+    deadlines: Deadlines,
+    /// The thread count between the step's phases: the case's own threads and two reserved workers.
+    between: usize,
 }
 
 impl Sink for Counting {
     fn print(&mut self, record: String) -> std::io::Result<()> {
-        self.threads.push(threads().unwrap());
+        // The step joined the attach's worker just ahead of the print, and a joined thread can stay listed.
+        let settling = Instant::now();
+        let mut count = threads().unwrap();
+        while count > self.between && settling.elapsed() < Duration::from_secs(5) {
+            std::thread::yield_now();
+            count = threads().unwrap();
+        }
+        let running = [Deadline::Attach, Deadline::Stop, Deadline::Teardown]
+            .into_iter()
+            .filter(|deadline| clocked(&self.deadlines, *deadline, Clocked::running))
+            .collect();
+        self.seen.push((count, running));
         direct(&mut self.bytes, &record)
     }
 }
 
 #[test]
-fn each_print_ends_before_the_step_starts_its_teardown_watchdog() {
+fn each_print_runs_under_no_deadline_beside_the_two_workers_reserved_for_the_stop() {
     child(
-        "each_print_ends_before_the_step_starts_its_teardown_watchdog",
+        "each_print_runs_under_no_deadline_beside_the_two_workers_reserved_for_the_stop",
         || {
             let alone = threads().unwrap();
-            let watchdog = crate::storage::device::connect::teardown_watchdog().unwrap();
+            let worker = crate::storage::device::connect::teardown_reserved().unwrap();
             assert_eq!(
                 threads().unwrap(),
                 alone + 1,
-                "an armed watchdog runs one thread"
+                "a reserved worker runs one thread"
             );
-            drop(watchdog);
+            drop(worker);
             let cases = [
                 (0, Live::Recorded, "0000:5c:16.0", Judged::Accepted),
                 (1, Live::Recorded, "0000:5c:16.1", Judged::Refused),
@@ -580,13 +626,26 @@ fn each_print_ends_before_the_step_starts_its_teardown_watchdog() {
                     );
                     std::thread::yield_now();
                 }
-                let mut out = Counting::default();
-                let ran = run(row, live, bdf, &mut out);
+                let (deadlines, supervisor) =
+                    (Deadlines::default(), Arc::new(Contained::default()));
+                let mut out = Counting {
+                    bytes: Vec::new(),
+                    seen: Vec::new(),
+                    deadlines: deadlines.clone(),
+                    between: alone + 2,
+                };
+                let reserve = arming(deadlines, supervisor.clone());
+                let ran = reserving(row, live, bdf, &mut out, || {}, reserve);
                 assert!(!out.bytes.is_empty(), "{bdf}: the step printed");
                 assert_eq!((ran.printed, ran.judged), (Ok(()), judged), "{bdf}");
                 assert!(ran.armed, "{bdf}: the step returned a running watchdog");
-                assert_eq!(out.threads, [alone], "{bdf}: the threads at the print");
+                assert_eq!(
+                    out.seen,
+                    [(alone + 2, Vec::new())],
+                    "{bdf}: the threads and the running deadlines at the print"
+                );
                 assert_eq!(ran.log, TORN, "{bdf}");
+                assert_eq!(supervisor.0.load(Ordering::SeqCst), 0, "{bdf}");
             }
         },
     );
@@ -648,34 +707,50 @@ fn a_sigterm_ahead_of_the_attach_makes_no_native_call_and_ends_with_status_2() {
     );
 }
 
-fn holds_sigterm(status: &str, field: &str) -> bool {
+fn holds(signal: libc::c_int, status: &str, field: &str) -> bool {
     let set = status
         .lines()
         .find_map(|line| line.strip_prefix(field))
         .unwrap_or_else(|| panic!("a status record holds its {field} line"));
-    u64::from_str_radix(set.trim(), 16).unwrap() & (1u64 << (libc::SIGTERM - 1)) != 0
+    u64::from_str_radix(set.trim(), 16).unwrap() & (1u64 << (signal - 1)) != 0
+}
+
+fn holds_sigterm(status: &str, field: &str) -> bool {
+    holds(libc::SIGTERM, status, field)
+}
+
+fn tasks() -> std::collections::BTreeSet<std::ffi::OsString> {
+    std::fs::read_dir("/proc/self/task")
+        .unwrap()
+        .map(|task| task.unwrap().file_name())
+        .collect()
+}
+
+/// `None` for a thread that ended between its listing and the read of its status.
+fn blocks(task: &std::ffi::OsStr, signal: libc::c_int) -> Option<bool> {
+    let status = Path::new("/proc/self/task").join(task).join("status");
+    match std::fs::read_to_string(status) {
+        Ok(status) => Some(holds(signal, &status, "SigBlk:")),
+        Err(gone)
+            if gone.kind() == std::io::ErrorKind::NotFound
+                || gone.raw_os_error() == Some(libc::ESRCH) =>
+        {
+            None
+        }
+        Err(error) => panic!("a thread's status: {error}"),
+    }
 }
 
 fn every_thread_blocks_sigterm() -> bool {
     let me = std::fs::read_link("/proc/thread-self").unwrap();
     let me = me.file_name().expect("the thread-self link names its task");
     let mut read_me = false;
-    for task in std::fs::read_dir("/proc/self/task").unwrap() {
-        let task = task.unwrap();
-        let status = match std::fs::read_to_string(task.path().join("status")) {
-            Ok(status) => status,
-            Err(gone)
-                if gone.kind() == std::io::ErrorKind::NotFound
-                    || gone.raw_os_error() == Some(libc::ESRCH) =>
-            {
-                continue;
-            }
-            Err(error) => panic!("a thread's status: {error}"),
-        };
-        if !holds_sigterm(&status, "SigBlk:") {
-            return false;
+    for task in tasks() {
+        match blocks(&task, libc::SIGTERM) {
+            Some(true) => read_me |= task == me,
+            Some(false) => return false,
+            None => {}
         }
-        read_me |= task.file_name() == me;
     }
     read_me
 }
@@ -869,6 +944,7 @@ fn a_refused_unregistration_behind_a_refusal_ends_the_step_with_its_error_and_ke
                     Named::of(mappings.nvme.as_ref().unwrap()).unwrap(),
                     limits().unwrap(),
                     out,
+                    reserved,
                 );
                 let prefix = if closed {
                     "standard output: broken pipe; unregister: "
@@ -956,16 +1032,9 @@ fn the_step_s_driver_refuses_a_well_formed_read_write_and_reservation_command_no
                 instance: &instance,
                 boot: &boot,
             };
-            let mut disk = attach::<Scripted>(
-                setup.host(),
-                &setup.lock,
-                &mut registration,
-                provenance,
-                &nvme,
-                limits,
-            )
-            .unwrap()
-            .into_disk();
+            let mut disk = attaching(&setup, &mut registration, provenance, &nvme, limits)
+                .unwrap()
+                .into_disk();
             let attached = calls();
             let mut page = [0u8; 4096];
             let memory = DmaRange::new(NonNull::from(&mut page).cast(), 0, 4096);
@@ -1340,6 +1409,7 @@ fn scripted(
         device,
         limits().unwrap(),
         out,
+        reserved,
     )?;
     concluded(stepped, finishing(env, log), releasing(arena, log))
 }
@@ -1706,6 +1776,7 @@ fn a_failed_stop_after_a_failed_print_reports_the_output_error_then_the_stop_err
                 Named::of(mappings.nvme.as_ref().unwrap()).unwrap(),
                 limits().unwrap(),
                 &mut Closed,
+                reserved,
             );
             assert_eq!(
                 stepped.err(),
@@ -1766,6 +1837,7 @@ fn a_refused_attach_that_keeps_its_controller_parks_the_step_before_it_prints() 
                     Named::of(mappings.nvme.as_ref().unwrap()).unwrap(),
                     limits().unwrap(),
                     &mut Shared(out),
+                    reserved,
                 ));
             });
             let attaching = Instant::now();
@@ -1964,6 +2036,7 @@ fn stepping(
         Named::of(checked).unwrap(),
         limits().unwrap(),
         &mut out,
+        reserved,
     )
     .unwrap();
     (out, ended(env, arena, stepped))
@@ -2010,9 +2083,8 @@ fn the_attached_record_is_held_to_each_field_of_the_checked_binding() {
                 };
                 let (env, arena) = (Environment::detached(), registration_tests::new_arena());
                 let (mut registration, _) = registration_tests::registered_counted(&env, &arena);
-                let attached = attach::<Scripted>(
-                    setup.host(),
-                    &setup.lock,
+                let attached = attaching(
+                    &setup,
                     &mut registration,
                     provenance,
                     &nvme,
@@ -2021,7 +2093,9 @@ fn the_attached_record_is_held_to_each_field_of_the_checked_binding() {
                 let record = match attached {
                     Ok(disk) => {
                         let record = disk.acceptance().clone();
-                        disk.stop(registration, SMOKE.patience).unwrap();
+                        let deadline = reserved(Deadline::Stop).unwrap().begin();
+                        disk.stop(registration, SMOKE.patience, &deadline, teardown_watchdog)
+                            .unwrap();
                         record
                     }
                     Err(SpdkAttachError::Unsupplied(record)) => *record,
@@ -2275,6 +2349,22 @@ fn a_mappings_file_removed_behind_the_checked_read_prints_nothing_and_connects_n
     );
 }
 
+fn refuses_each_sibling_of_mappings(state: &Path) {
+    for path in [
+        state.join("sibling"),
+        state.join("mappings/"),
+        state.join("mappings/."),
+    ] {
+        let refused = super::acceptance::device_acceptance(&path, false);
+        assert!(
+            refused
+                .as_ref()
+                .is_err_and(|error| text(error).starts_with("a mappings path")),
+            "{path:?}: {refused:?}"
+        );
+    }
+}
+
 #[test]
 fn a_sibling_of_a_valid_mappings_record_is_refused_ahead_of_the_owner_lock() {
     child(
@@ -2283,19 +2373,7 @@ fn a_sibling_of_a_valid_mappings_record_is_refused_ahead_of_the_owner_lock() {
             let setup = recorded_attach(0, Live::Recorded, "0000:5c:1f.2");
             let state = setup.lock.state_dir().to_path_buf();
             assert!(setup.lock.mappings().is_ok(), "the record is valid");
-            for path in [
-                state.join("sibling"),
-                state.join("mappings/"),
-                state.join("mappings/."),
-            ] {
-                let refused = super::acceptance::device_acceptance(&path, false);
-                assert!(
-                    refused
-                        .as_ref()
-                        .is_err_and(|error| text(error).starts_with("a mappings path")),
-                    "{path:?}: {refused:?}"
-                );
-            }
+            refuses_each_sibling_of_mappings(&state);
             let held = super::acceptance::device_acceptance(&state.join("mappings"), false);
             assert!(
                 held.as_ref()
@@ -2325,19 +2403,7 @@ fn only_a_path_whose_last_component_is_mappings_names_the_mappings_file() {
 fn the_acceptance_mode_refuses_a_sibling_of_mappings_before_it_takes_the_owner_lock() {
     let state = crate::scratch::own_dir(&std::env::temp_dir(), "acceptance-sibling", 0o700);
     std::fs::write(state.join("mappings"), "").unwrap();
-    for path in [
-        state.join("sibling"),
-        state.join("mappings/"),
-        state.join("mappings/."),
-    ] {
-        let refused = super::acceptance::device_acceptance(&path, false);
-        assert!(
-            refused
-                .as_ref()
-                .is_err_and(|error| text(error).starts_with("a mappings path")),
-            "{path:?}: {refused:?}"
-        );
-    }
+    refuses_each_sibling_of_mappings(&state);
     assert!(!state.join("bind.lock").exists(), "no owner lock was taken");
     std::fs::remove_file(state.join("mappings")).unwrap();
     std::fs::remove_dir(&state).unwrap();
@@ -2439,6 +2505,819 @@ fn a_deadline_that_passes_behind_the_finish_s_last_check_contains_no_finished_te
         "{contained:?}"
     );
     assert_eq!(supervisor.0.load(Ordering::SeqCst), 1);
+}
+
+/// The clock reaches the deadline inside the last finalizer while the watchdog's worker stays in its wait, so the
+/// worker has published no expiry when the finish reaches its last check. That check reads the clock: the teardown
+/// ends contained, releases no arena, and the supervisor is asked to contain once.
+#[test]
+fn a_finalizer_that_crosses_the_deadline_ahead_of_the_owner_s_disarm_ends_in_containment() {
+    let supervisor = Arc::new(Contained::default());
+    let (watchdog, deadline) = crate::native::watchdog_tests::scripted(supervisor.clone());
+    let finalized = std::cell::Cell::new(0);
+    let contained = super::bound::torn_down(
+        watchdog,
+        |watchdog| {
+            Environment::detached().finish_with(watchdog, |_| {
+                finalized.set(finalized.get() + 1);
+                if finalized.get() == 2 {
+                    deadline.cross();
+                    assert!(!watchdog.expired(), "the worker published no expiry");
+                }
+            })
+        },
+        || panic!("a teardown that missed its deadline released its arena"),
+    );
+    assert!(
+        contained
+            .as_ref()
+            .is_err_and(|error| error.starts_with("environment finish: Contained")),
+        "{contained:?}"
+    );
+    assert_eq!(finalized.get(), 2, "both finalizers ran");
+    assert_eq!(supervisor.0.load(Ordering::SeqCst), 1);
+}
+
+/// The deadlines a step reserved over scripted clocks, in the order it reserved them.
+type Deadlines = Arc<Mutex<Vec<(Deadline, Clocked)>>>;
+
+fn allowed(deadline: Deadline) -> Duration {
+    match deadline {
+        Deadline::Attach | Deadline::Stop => PHASE,
+        Deadline::Teardown => TEARDOWN,
+    }
+}
+
+/// # Panics
+///
+/// If the step reserved no `deadline`.
+fn clocked<R>(deadlines: &Deadlines, deadline: Deadline, on: impl FnOnce(&Clocked) -> R) -> R {
+    let reserved = deadlines.lock().unwrap();
+    let (_, clock) = reserved
+        .iter()
+        .find(|(which, _)| *which == deadline)
+        .unwrap_or_else(|| panic!("the step reserved {deadline:?}"));
+    on(clock)
+}
+
+/// A reserve seam for [`step`]: each deadline it reserves runs on a scripted clock of its own, joins `deadlines`,
+/// and asks `supervisor` to contain at its expiry.
+fn arming(
+    deadlines: Deadlines,
+    supervisor: Arc<Contained>,
+) -> impl Fn(Deadline) -> Result<Reserved, String> {
+    move |deadline| {
+        let (reserved, clock) = reserved_for(allowed(deadline), supervisor.clone());
+        deadlines.lock().unwrap().push((deadline, clock));
+        Ok(reserved)
+    }
+}
+
+fn began(deadlines: &Deadlines) -> Vec<Deadline> {
+    let reserved = deadlines.lock().unwrap();
+    [Deadline::Attach, Deadline::Stop, Deadline::Teardown]
+        .into_iter()
+        .filter(|deadline| {
+            reserved
+                .iter()
+                .any(|(which, clock)| which == deadline && clock.begun())
+        })
+        .collect()
+}
+
+/// A reserve seam whose `nth` use, counted from one, answers the error a thread that cannot start gives.
+fn refusing(
+    nth: usize,
+    deadlines: Deadlines,
+    supervisor: Arc<Contained>,
+) -> impl Fn(Deadline) -> Result<Reserved, String> {
+    let (uses, reserve) = (std::cell::Cell::new(0), arming(deadlines, supervisor));
+    move |deadline| {
+        uses.set(uses.get() + 1);
+        if uses.get() == nth {
+            Err(format!("watchdog: no thread for {deadline:?}"))
+        } else {
+            reserve(deadline)
+        }
+    }
+}
+
+/// The real-time bound of each wait of a stalled step's test.
+const SETTLED: Duration = Duration::from_secs(60);
+
+struct Stalled {
+    deadlines: Deadlines,
+    supervisor: Arc<Contained>,
+    written: Arc<Mutex<Vec<u8>>>,
+    stepping: std::thread::JoinHandle<()>,
+    /// The native call log as the stalled call read it, sent from inside that call.
+    entered: std::sync::mpsc::Receiver<Vec<Call>>,
+    held: std::sync::mpsc::Receiver<(String, Vec<Call>)>,
+    locks: std::path::PathBuf,
+}
+
+/// Puts a hook on the calling thread's script, to run inside one scripted native call.
+type Install = fn(Box<dyn FnOnce()>);
+
+struct Hooks {
+    deadlines: Deadlines,
+    entering: std::sync::mpsc::Sender<Vec<Call>>,
+    unregistering: Box<dyn FnOnce()>,
+}
+
+fn apart(bdf: &'static str, hooks: impl FnOnce(&mut Hooks) + Send + 'static) -> Stalled {
+    let (deadlines, supervisor) = (Deadlines::default(), Arc::new(Contained::default()));
+    let written = Arc::new(Mutex::new(Vec::new()));
+    let (entering, entered) = std::sync::mpsc::channel();
+    let (holding, held) = std::sync::mpsc::channel();
+    let (locating, located) = std::sync::mpsc::channel();
+    let (armed, containing, out) = (deadlines.clone(), supervisor.clone(), written.clone());
+    let stepping = std::thread::spawn(move || {
+        let setup = recorded_attach(0, Live::Recorded, bdf);
+        let locks = setup.host().under_root(Path::new(DEVICE_LOCKS));
+        locating.send(locks).unwrap();
+        let mut installed = Hooks {
+            deadlines: armed.clone(),
+            entering,
+            unregistering: Box::new(|| {}),
+        };
+        hooks(&mut installed);
+        HELD.set(Some(Box::new(move |why: &str| {
+            holding.send((why.to_owned(), calls())).unwrap();
+        })));
+        let mappings = setup.lock.mappings().unwrap();
+        let provenance = Provenance {
+            instance: &mappings.instance,
+            boot: &mappings.boot,
+        };
+        let (env, arena) = (Environment::detached(), registration_tests::new_arena());
+        let registration =
+            registration_tests::unregistering_behind(&env, &arena, installed.unregistering);
+        drop(step::<Scripted>(
+            setup.host(),
+            &setup.lock,
+            registration,
+            provenance,
+            Named::of(mappings.nvme.as_ref().unwrap()).unwrap(),
+            limits().unwrap(),
+            &mut Shared(out),
+            arming(armed, containing),
+        ));
+    });
+    let locks = located
+        .recv_timeout(SETTLED)
+        .expect("the step's thread set up its script");
+    Stalled {
+        deadlines,
+        supervisor,
+        written,
+        stepping,
+        entered,
+        held,
+        locks,
+    }
+}
+
+/// Starts the step with a hook that `install` puts on the stepping thread's script. The hook sends the call log and
+/// then parks for good, so the native call it runs in never returns.
+fn stalled(bdf: &'static str, install: Install) -> Stalled {
+    apart(bdf, move |hooks| {
+        let entering = hooks.entering.clone();
+        install(Box::new(move || {
+            entering.send(calls()).unwrap();
+            loop {
+                std::thread::park();
+            }
+        }));
+    })
+}
+
+impl Stalled {
+    /// Waits until the stalled call sent its call log, and returns the log.
+    fn entered(&self) -> Vec<Call> {
+        self.entered
+            .recv_timeout(SETTLED)
+            .expect("the step entered the call that stalls")
+    }
+
+    fn contained(&self) -> usize {
+        self.supervisor.0.load(Ordering::SeqCst)
+    }
+
+    fn held(&self) -> (String, Vec<Call>) {
+        self.held
+            .recv_timeout(SETTLED)
+            .expect("the step's thread parked in `hold`")
+    }
+
+    fn contained_once(&self) {
+        let containing = Instant::now();
+        while self.contained() == 0 {
+            assert!(
+                containing.elapsed() < SETTLED,
+                "the expiry asked for no containment"
+            );
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        assert_eq!(self.contained(), 1, "the supervisor contained once");
+    }
+
+    /// Holds the deadline `which` of the step to its bound on that deadline's clock: nothing is contained one
+    /// nanosecond short of `bound`, and at `bound` the supervisor is asked to contain once while the step stays
+    /// inside its call.
+    fn contains_at(&self, which: Deadline, bound: Duration) {
+        assert_eq!(allowed(which), bound, "the bound of {which:?}");
+        let deadlines = self.deadlines.lock().unwrap();
+        let (_, deadline) = deadlines
+            .iter()
+            .find(|(reserved, _)| *reserved == which)
+            .expect("the step reserved the deadline");
+        assert!(
+            !deadline.wake_at(bound - Duration::from_nanos(1)),
+            "the deadline runs one nanosecond short of {bound:?}"
+        );
+        assert_eq!(
+            self.contained(),
+            0,
+            "nothing is contained short of {bound:?}"
+        );
+        assert!(deadline.wake_at(bound), "the deadline expired at {bound:?}");
+        let containing = Instant::now();
+        while self.contained() == 0 {
+            assert!(
+                containing.elapsed() < SETTLED,
+                "the expiry asked for no containment"
+            );
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        assert_eq!(self.contained(), 1, "the supervisor contained once");
+        assert!(
+            !self.stepping.is_finished(),
+            "the step returned from a call that never returns"
+        );
+    }
+
+    fn written(&self) -> String {
+        String::from_utf8(self.written.lock().unwrap().clone()).unwrap()
+    }
+}
+
+fn claimed(locks: &Path, bdf: &str) -> bool {
+    match DeviceLock::acquire(locks, bdf) {
+        Ok(_) => false,
+        Err(error) => {
+            assert_eq!(
+                error.kind(),
+                std::io::ErrorKind::WouldBlock,
+                "{bdf}: {error}"
+            );
+            true
+        }
+    }
+}
+
+/// The stop's admin poll never returns. The step armed a deadline of 30 seconds over its attach, which the attach's
+/// return ended with nothing contained, and a second of 30 seconds over its stop. At 30 seconds on the stop's
+/// clock, and no earlier, the supervisor is asked to contain, with the owner still inside the poll, the record
+/// printed and the controller attached.
+#[test]
+fn a_native_admin_poll_that_never_returns_ends_the_step_in_containment_at_30_seconds() {
+    child(
+        "a_native_admin_poll_that_never_returns_ends_the_step_in_containment_at_30_seconds",
+        || {
+            const BDF: &str = "0000:5c:1e.5";
+            let step = stalled(BDF, Scripted::on_admin_poll);
+            let log = step.entered();
+            assert_eq!(log.last(), Some(&Call::Admin), "{log:?}");
+            assert!(log.contains(&Call::Disconnect), "the stop began: {log:?}");
+            assert_eq!(
+                began(&step.deadlines),
+                [Deadline::Attach, Deadline::Stop],
+                "one deadline began for each phase"
+            );
+            assert!(
+                !clocked(&step.deadlines, Deadline::Attach, Clocked::pass),
+                "the attach's return ended the attach's deadline"
+            );
+            assert_eq!(PHASE, Duration::from_secs(30));
+            step.contains_at(Deadline::Stop, Duration::from_secs(30));
+            assert_eq!(step.written(), accepted_ebs(BDF), "the record printed once");
+            assert!(scripted_attached(BDF), "the controller stays attached");
+        },
+    );
+}
+
+/// The attach's connect never returns. The one deadline the step armed, ahead of the connect, asks the supervisor to
+/// contain at 30 seconds on its clock; the step printed nothing and armed no second deadline.
+#[test]
+fn a_native_connect_that_never_returns_ends_the_step_in_containment_at_30_seconds() {
+    child(
+        "a_native_connect_that_never_returns_ends_the_step_in_containment_at_30_seconds",
+        || {
+            let step = stalled("0000:5c:1e.6", Scripted::on_connect);
+            let log = step.entered();
+            assert_eq!(log, [Call::ConnectOptions, Call::Connect]);
+            step.contains_at(Deadline::Attach, Duration::from_secs(30));
+            assert_eq!(began(&step.deadlines), [Deadline::Attach]);
+            assert_eq!(step.written(), "", "the stalled attach printed nothing");
+        },
+    );
+}
+
+#[test]
+fn a_phase_that_returns_at_its_deadline_is_contained_and_the_step_judges_nothing() {
+    child(
+        "a_phase_that_returns_at_its_deadline_is_contained_and_the_step_judges_nothing",
+        || {
+            let refused = Live::Serial("vol0fedcba9876543210");
+            let rows = [
+                ("attach", Deadline::Attach, refused, "0000:5c:1e.7"),
+                ("stop", Deadline::Stop, Live::Recorded, "0000:5c:1f.0"),
+                ("stop", Deadline::Stop, Live::DetachRefused, "0000:5c:1f.1"),
+            ];
+            for (phase, which, live, bdf) in rows {
+                let detached = !matches!(live, Live::DetachRefused);
+                let setup = recorded_attach(0, live, bdf);
+                let (deadlines, supervisor) =
+                    (Deadlines::default(), Arc::new(Contained::default()));
+                let crossing = deadlines.clone();
+                on_detach(Box::new(move || clocked(&crossing, which, Clocked::cross)));
+                let mappings = setup.lock.mappings().unwrap();
+                let provenance = Provenance {
+                    instance: &mappings.instance,
+                    boot: &mappings.boot,
+                };
+                let (env, arena) = (Environment::detached(), registration_tests::new_arena());
+                let (registration, _) = registration_tests::registered_counted(&env, &arena);
+                let mut out = Vec::new();
+                let stepped = step::<Scripted>(
+                    setup.host(),
+                    &setup.lock,
+                    registration,
+                    provenance,
+                    Named::of(mappings.nvme.as_ref().unwrap()).unwrap(),
+                    limits().unwrap(),
+                    &mut out,
+                    arming(deadlines.clone(), supervisor.clone()),
+                );
+                assert_eq!(
+                    stepped.map(|stepped| stepped.judged),
+                    Err(Unjudged::Error(format!(
+                        "{phase}: the phase outlived its deadline"
+                    )))
+                );
+                assert_eq!(supervisor.0.load(Ordering::SeqCst), 1, "{phase}");
+                assert_eq!(calls().last(), Some(&Call::Detach), "{:?}", calls());
+                assert_eq!(scripted_attached(bdf), !detached, "{phase}: {bdf}");
+                let locks = setup.host().under_root(Path::new(DEVICE_LOCKS));
+                assert!(
+                    claimed(&locks, bdf),
+                    "{phase}: the device lock stays held behind the late detach"
+                );
+                let (began, out) = (began(&deadlines), String::from_utf8(out));
+                if phase == "attach" {
+                    assert_eq!((began, out.as_deref()), (vec![Deadline::Attach], Ok("")));
+                    assert!(!calls().contains(&Call::Disconnect), "{:?}", calls());
+                } else {
+                    let all = vec![Deadline::Attach, Deadline::Stop, Deadline::Teardown];
+                    assert_eq!((began, out), (all, Ok(accepted_ebs(bdf))));
+                }
+            }
+        },
+    );
+}
+
+#[test]
+fn a_step_that_ends_inside_its_deadlines_releases_the_device_lock() {
+    child(
+        "a_step_that_ends_inside_its_deadlines_releases_the_device_lock",
+        || {
+            let rows = [
+                (Live::Serial("vol0fedcba9876543210"), "0000:5d:03.0"),
+                (Live::Recorded, "0000:5d:03.1"),
+            ];
+            for (live, bdf) in rows {
+                let setup = recorded_attach(0, live, bdf);
+                let (deadlines, supervisor) =
+                    (Deadlines::default(), Arc::new(Contained::default()));
+                let mappings = setup.lock.mappings().unwrap();
+                let provenance = Provenance {
+                    instance: &mappings.instance,
+                    boot: &mappings.boot,
+                };
+                let (env, arena) = (Environment::detached(), registration_tests::new_arena());
+                let (registration, _) = registration_tests::registered_counted(&env, &arena);
+                let stepped = step::<Scripted>(
+                    setup.host(),
+                    &setup.lock,
+                    registration,
+                    provenance,
+                    Named::of(mappings.nvme.as_ref().unwrap()).unwrap(),
+                    limits().unwrap(),
+                    &mut Vec::new(),
+                    arming(deadlines.clone(), supervisor.clone()),
+                );
+                assert!(stepped.is_ok(), "{bdf}: {:?}", stepped.err());
+                assert_eq!(supervisor.0.load(Ordering::SeqCst), 0, "{bdf}");
+                let locks = setup.host().under_root(Path::new(DEVICE_LOCKS));
+                assert!(!claimed(&locks, bdf), "{bdf}: the step released the lock");
+            }
+        },
+    );
+}
+
+type Late = fn(&Clocked);
+
+const LATENESS: [(&str, Late); 2] = [
+    ("the owner's check latches the expiry", Clocked::cross),
+    ("the worker published the expiry", |clock| {
+        assert!(clock.pass(), "the worker published the expiry");
+    }),
+];
+
+fn parked(step: &Stalled, bdf: &str, why: &str) -> Vec<Call> {
+    let (reason, log) = step.held();
+    assert_eq!(reason, why, "{bdf}");
+    step.contained_once();
+    assert!(
+        claimed(&step.locks, bdf),
+        "{bdf}: the device lock stays held"
+    );
+    assert!(scripted_attached(bdf), "{bdf}: the address stays attached");
+    assert!(
+        !step.stepping.is_finished(),
+        "{bdf}: the owner stays parked"
+    );
+    log
+}
+
+#[test]
+fn a_connect_that_returns_at_the_attach_s_deadline_parks_the_owner_ahead_of_the_configuration() {
+    child(
+        "a_connect_that_returns_at_the_attach_s_deadline_parks_the_owner_ahead_of_the_configuration",
+        || {
+            for (bdf, (how, late)) in ["0000:5d:02.0", "0000:5d:02.1"].into_iter().zip(LATENESS) {
+                let step = apart(bdf, move |hooks| {
+                    let deadlines = hooks.deadlines.clone();
+                    Scripted::on_connect(Box::new(move || {
+                        clocked(&deadlines, Deadline::Attach, late);
+                    }));
+                });
+                let log = parked(
+                    &step,
+                    bdf,
+                    "the attach outlived its deadline at its connect",
+                );
+                assert_eq!(log, [Call::ConnectOptions, Call::Connect], "{how}");
+                assert_eq!(step.written(), "", "{how}: the late attach printed nothing");
+                assert_eq!(began(&step.deadlines), [Deadline::Attach], "{how}");
+            }
+        },
+    );
+}
+
+#[test]
+fn an_attach_due_ahead_of_the_device_lock_parks_the_owner_with_no_lock_and_no_native_call() {
+    child(
+        "an_attach_due_ahead_of_the_device_lock_parks_the_owner_with_no_lock_and_no_native_call",
+        || {
+            for (bdf, (how, late)) in ["0000:5d:08.0", "0000:5d:08.1"].into_iter().zip(LATENESS) {
+                let supervisor = Arc::new(Contained::default());
+                let containing = supervisor.clone();
+                let (holding, held) = std::sync::mpsc::channel();
+                let (locating, located) = std::sync::mpsc::channel();
+                let attaching = std::thread::spawn(move || {
+                    let setup = recorded_attach(0, Live::Recorded, bdf);
+                    let locks = setup.host().under_root(Path::new(DEVICE_LOCKS));
+                    locating.send(locks).unwrap();
+                    HELD.set(Some(Box::new(move |why: &str| {
+                        holding.send((why.to_owned(), calls())).unwrap();
+                    })));
+                    let mappings = setup.lock.mappings().unwrap();
+                    let provenance = Provenance {
+                        instance: &mappings.instance,
+                        boot: &mappings.boot,
+                    };
+                    let (env, arena) = (Environment::detached(), registration_tests::new_arena());
+                    let (mut registration, _) =
+                        registration_tests::registered_counted(&env, &arena);
+                    let (reserved, clock) = reserved_for(PHASE, containing);
+                    let deadline = reserved.begin();
+                    late(&clock);
+                    let mut claim = None;
+                    let within = Within {
+                        deadline: &deadline,
+                        claim: &mut claim,
+                    };
+                    let nvme = mappings.nvme.as_ref().unwrap();
+                    let (host, lock, limits) = (setup.host(), &setup.lock, limits().unwrap());
+                    let registration = &mut registration;
+                    drop(attach::<Scripted>(
+                        host,
+                        lock,
+                        registration,
+                        provenance,
+                        nvme,
+                        limits,
+                        within,
+                    ));
+                });
+                let locks = located
+                    .recv_timeout(SETTLED)
+                    .expect("the attach's thread set up its script");
+                let (why, log) = held
+                    .recv_timeout(SETTLED)
+                    .expect("the attach's thread parked in `hold`");
+                assert_eq!(
+                    why, "the attach outlived its deadline ahead of its device lock",
+                    "{how}"
+                );
+                assert_eq!(log, [], "{how}: the owner made no native call");
+                let containing = Instant::now();
+                while supervisor.0.load(Ordering::SeqCst) == 0 {
+                    assert!(
+                        containing.elapsed() < SETTLED,
+                        "{how}: the expiry asked for no containment"
+                    );
+                    std::thread::sleep(Duration::from_millis(1));
+                }
+                assert_eq!(supervisor.0.load(Ordering::SeqCst), 1, "{how}");
+                assert!(!scripted_attached(bdf), "{how}: no address is attached");
+                assert!(
+                    !claimed(&locks, bdf),
+                    "{how}: the device lock is free for a second acquisition"
+                );
+                assert!(!attaching.is_finished(), "{how}: the owner stays parked");
+            }
+        },
+    );
+}
+
+#[test]
+fn a_stop_stage_that_returns_at_the_stop_s_deadline_parks_the_owner_ahead_of_the_next_stage() {
+    child(
+        "a_stop_stage_that_returns_at_the_stop_s_deadline_parks_the_owner_ahead_of_the_next_stage",
+        || {
+            let bdfs = [
+                "0000:5d:04.0",
+                "0000:5d:04.1",
+                "0000:5d:04.2",
+                "0000:5d:04.3",
+            ];
+            let stages = [false, false, true, true];
+            let lates = LATENESS.into_iter().chain(LATENESS);
+            for ((bdf, unregistering), (how, late)) in bdfs.into_iter().zip(stages).zip(lates) {
+                let step = apart(bdf, move |hooks| {
+                    let deadlines = hooks.deadlines.clone();
+                    let crossing = Box::new(move || clocked(&deadlines, Deadline::Stop, late));
+                    if unregistering {
+                        hooks.unregistering = crossing;
+                    } else {
+                        Scripted::on_admin_poll(crossing);
+                    }
+                });
+                let (why, armed) = if unregistering {
+                    (
+                        "the stop outlived its deadline at its unregistration",
+                        vec![Deadline::Attach, Deadline::Stop, Deadline::Teardown],
+                    )
+                } else {
+                    (
+                        "the stop outlived its deadline at its proven disable",
+                        vec![Deadline::Attach, Deadline::Stop],
+                    )
+                };
+                let log = parked(&step, bdf, why);
+                assert!(
+                    log.contains(&Call::Free),
+                    "{how}: the disable was proven: {log:?}"
+                );
+                assert!(!log.contains(&Call::Detach), "{how}: {log:?}");
+                assert_eq!(
+                    began(&step.deadlines),
+                    armed,
+                    "{how}: the deadlines that began"
+                );
+                assert_eq!(step.written(), accepted_ebs(bdf), "{how}");
+            }
+        },
+    );
+}
+
+#[test]
+fn a_worker_that_cannot_start_refuses_the_step_ahead_of_its_first_native_call() {
+    child(
+        "a_worker_that_cannot_start_refuses_the_step_ahead_of_its_first_native_call",
+        || {
+            let order = [Deadline::Teardown, Deadline::Attach, Deadline::Stop];
+            for (nth, which) in order.into_iter().enumerate() {
+                let bdf = format!("0000:5d:05.{nth}");
+                let setup = recorded_attach(0, Live::Recorded, &bdf);
+                let (deadlines, supervisor) =
+                    (Deadlines::default(), Arc::new(Contained::default()));
+                let mappings = setup.lock.mappings().unwrap();
+                let provenance = Provenance {
+                    instance: &mappings.instance,
+                    boot: &mappings.boot,
+                };
+                let (env, arena) = (Environment::detached(), registration_tests::new_arena());
+                let (registration, _) = registration_tests::registered_counted(&env, &arena);
+                let mut out = Vec::new();
+                let stepped = step::<Scripted>(
+                    setup.host(),
+                    &setup.lock,
+                    registration,
+                    provenance,
+                    Named::of(mappings.nvme.as_ref().unwrap()).unwrap(),
+                    limits().unwrap(),
+                    &mut out,
+                    refusing(nth + 1, deadlines.clone(), supervisor.clone()),
+                );
+                assert_eq!(calls(), [], "{which:?}: the step made no native call");
+                assert!(!scripted_attached(&bdf), "{which:?}");
+                assert!(out.is_empty(), "{which:?}: the step printed nothing");
+                let error = format!("watchdog: no thread for {which:?}");
+                match stepped {
+                    Err(refused) => {
+                        assert_eq!(
+                            (nth, refused),
+                            (0, Unjudged::Error(error)),
+                            "the teardown's worker"
+                        );
+                        let (watchdog, _clock) =
+                            crate::native::watchdog_tests::scripted(supervisor.clone());
+                        let finished = env.finish_with(&watchdog, |finalizer| {
+                            panic!("{finalizer:?} ran with the registration live")
+                        });
+                        assert!(
+                            matches!(finished, Err(crate::native::Unfinished::Registered(_, 1))),
+                            "the registration stays live"
+                        );
+                    }
+                    Ok(stepped) => {
+                        assert!(nth > 0, "{which:?}: a phase's worker");
+                        assert_eq!(began(&deadlines), [Deadline::Teardown], "{which:?}");
+                        let ended = ended(env, arena, stepped);
+                        assert_eq!(
+                            (ended.judged, ended.printed),
+                            (Judged::Refused, Err(Unjudged::Error(error.clone()))),
+                            "{which:?}"
+                        );
+                        assert_eq!(ended.log, TORN, "{which:?}");
+                        assert_eq!(
+                            exit_status(ended.outcome),
+                            (2, Some(format!("kestrike-soak: {error}"))),
+                            "{which:?}"
+                        );
+                    }
+                }
+                assert_eq!(supervisor.0.load(Ordering::SeqCst), 0, "{which:?}");
+            }
+        },
+    );
+}
+
+/// If `detach` returns an error at `Deadline::Teardown`, `step` requests containment once.
+#[test]
+fn a_refused_detach_at_the_teardown_s_deadline_is_contained_and_one_inside_it_is_not() {
+    child(
+        "a_refused_detach_at_the_teardown_s_deadline_is_contained_and_one_inside_it_is_not",
+        || {
+            for (function, late) in [false, true].into_iter().enumerate() {
+                let bdf = format!("0000:5d:00.{function}");
+                let setup = recorded_attach(0, Live::DetachRefused, &bdf);
+                let (deadlines, supervisor) =
+                    (Deadlines::default(), Arc::new(Contained::default()));
+                if late {
+                    let crossing = deadlines.clone();
+                    on_detach(Box::new(move || {
+                        clocked(&crossing, Deadline::Teardown, Clocked::cross);
+                    }));
+                }
+                let mappings = setup.lock.mappings().unwrap();
+                let provenance = Provenance {
+                    instance: &mappings.instance,
+                    boot: &mappings.boot,
+                };
+                let (env, arena) = (Environment::detached(), registration_tests::new_arena());
+                let (registration, _) = registration_tests::registered_counted(&env, &arena);
+                let stepped = step::<Scripted>(
+                    setup.host(),
+                    &setup.lock,
+                    registration,
+                    provenance,
+                    Named::of(mappings.nvme.as_ref().unwrap()).unwrap(),
+                    limits().unwrap(),
+                    &mut Vec::new(),
+                    arming(deadlines.clone(), supervisor.clone()),
+                );
+                assert_eq!(
+                    stepped.err(),
+                    Some(Unjudged::Error("the controller stayed attached".to_owned())),
+                    "late {late}"
+                );
+                assert_eq!(
+                    supervisor.0.load(Ordering::SeqCst),
+                    usize::from(late),
+                    "late {late}: the containment requests"
+                );
+                assert_eq!(calls().last(), Some(&Call::Detach), "{:?}", calls());
+                assert!(scripted_attached(&bdf), "late {late}");
+            }
+        },
+    );
+}
+
+#[test]
+fn a_refused_unregistration_at_the_teardown_s_deadline_is_contained_and_one_inside_it_is_not() {
+    child(
+        "a_refused_unregistration_at_the_teardown_s_deadline_is_contained_and_one_inside_it_is_not",
+        || {
+            let refused = Live::Serial("vol0fedcba9876543210");
+            let rows = [
+                (refused, false),
+                (refused, true),
+                (Live::Recorded, false),
+                (Live::Recorded, true),
+            ];
+            for (function, (live, late)) in rows.into_iter().enumerate() {
+                let bdf = format!("0000:5d:01.{function}");
+                let setup = recorded_attach(0, live, &bdf);
+                let (deadlines, supervisor) =
+                    (Deadlines::default(), Arc::new(Contained::default()));
+                let crossing = deadlines.clone();
+                let mappings = setup.lock.mappings().unwrap();
+                let provenance = Provenance {
+                    instance: &mappings.instance,
+                    boot: &mappings.boot,
+                };
+                let (env, arena) = (Environment::detached(), registration_tests::new_arena());
+                let registration = registration_tests::unregister_refused_behind(
+                    &env,
+                    &arena,
+                    Box::new(move || {
+                        if late {
+                            clocked(&crossing, Deadline::Teardown, Clocked::cross);
+                        }
+                    }),
+                );
+                let stepped = step::<Scripted>(
+                    setup.host(),
+                    &setup.lock,
+                    registration,
+                    provenance,
+                    Named::of(mappings.nvme.as_ref().unwrap()).unwrap(),
+                    limits().unwrap(),
+                    &mut Vec::new(),
+                    arming(deadlines.clone(), supervisor.clone()),
+                );
+                let error = stepped.err().expect("a refused unregistration is an error");
+                assert!(text(&error).starts_with("unregister: "), "{bdf}: {error:?}");
+                assert_eq!(
+                    supervisor.0.load(Ordering::SeqCst),
+                    usize::from(late),
+                    "{bdf}: the containment requests"
+                );
+                let stopped = calls().contains(&Call::Disconnect);
+                assert_eq!(stopped, function >= 2, "{bdf}: {:?}", calls());
+            }
+        },
+    );
+}
+
+#[test]
+fn a_finish_refused_for_a_live_registration_at_the_deadline_is_contained_and_one_inside_it_is_not()
+{
+    for late in [false, true] {
+        let supervisor = Arc::new(Contained::default());
+        let (watchdog, deadline) = crate::native::watchdog_tests::scripted(supervisor.clone());
+        let env = Environment::detached();
+        env.registered();
+        let refused = super::bound::torn_down(
+            watchdog,
+            |watchdog| {
+                if late {
+                    deadline.cross();
+                }
+                assert!(!watchdog.expired(), "the worker published no expiry");
+                env.finish_with(watchdog, |finalizer| {
+                    panic!("{finalizer:?} ran with a registration live")
+                })
+            },
+            || panic!("a refused finish released its arena"),
+        );
+        assert!(
+            refused
+                .as_ref()
+                .is_err_and(|error| error.starts_with("environment finish: Registered(")),
+            "late {late}: {refused:?}"
+        );
+        assert_eq!(
+            supervisor.0.load(Ordering::SeqCst),
+            usize::from(late),
+            "late {late}: the containment requests"
+        );
+    }
 }
 
 /// The tail of a refused guard install or registration over the detached environment: the finish, then the release.
@@ -2690,6 +3569,48 @@ fn a_state_directory_the_rule_refuses_holds_no_lock_file_afterwards() {
         for dir in [&state, &base] {
             std::fs::remove_dir(dir).unwrap();
         }
+    }
+}
+
+#[test]
+fn the_owner_lock_refuses_a_state_directory_whose_owner_reads_as_the_overflow_user_id() {
+    use std::os::unix::fs::MetadataExt;
+    let owner = std::fs::metadata("/proc/self").unwrap().uid();
+    let base = owner_lock_scratch("overflow");
+    let state = state_dir(&base, 0o700);
+    let locked = |overflow: u32| {
+        let stand_in =
+            crate::bind::fixture::StandInOverflow::holding(&base, &format!("{overflow}\n"));
+        let locked = super::bound::owner_lock(&state.join("mappings"))
+            .map(|lock| lock.state_dir().to_owned());
+        drop(stand_in);
+        let listed: Vec<String> = entries(&state)
+            .into_iter()
+            .map(|name| name.into_string().unwrap())
+            .collect();
+        if state.join("bind.lock").exists() {
+            std::fs::remove_file(state.join("bind.lock")).unwrap();
+        }
+        (locked, listed)
+    };
+    assert_eq!(
+        [locked(owner), locked(u32::MAX)],
+        [
+            (
+                Err(format!("{RULE}: {state:?}")),
+                vec!["mappings".to_owned()]
+            ),
+            (
+                Ok(state.clone()),
+                vec!["bind.lock".to_owned(), "mappings".to_owned()]
+            )
+        ],
+        "(the lock's state directory, the state directory's entries) with the overflow user ID set to this \
+         user, then to one no file carries"
+    );
+    std::fs::remove_file(state.join("mappings")).unwrap();
+    for dir in [&state, &base] {
+        std::fs::remove_dir(dir).unwrap();
     }
 }
 
@@ -2973,6 +3894,7 @@ fn a_write_that_blocks_ends_as_an_output_error_at_the_bound_and_the_driver_still
                 Named::of(mappings.nvme.as_ref().unwrap()).unwrap(),
                 limits().unwrap(),
                 &mut out,
+                reserved,
             );
             assert_eq!(
                 stepped.err(),
@@ -3008,6 +3930,235 @@ fn a_write_that_ends_late_inside_the_bound_prints_the_whole_record_once() {
     assert_eq!(
         unflushed.print(record).map_err(|error| error.kind()),
         Err(std::io::ErrorKind::StorageFull)
+    );
+}
+
+/// Sets `SIGXFSZ` to its default action, unblocks it on the calling thread, and lowers the soft file size limit to
+/// zero bytes, so a write of one byte to a regular file raises the signal.
+fn cap_file_size() {
+    let signal = crate::net::serving::only(libc::SIGXFSZ);
+    let mut limit = MaybeUninit::<libc::rlimit>::zeroed();
+    // SAFETY: `SIG_DFL` installs no handler. `signal` is an initialized set and a null old mask is valid. `limit` is
+    // writable storage for one `rlimit`, which `getrlimit` fills before `assume_init` reads it, and `setrlimit`
+    // reads the lowered copy.
+    unsafe {
+        assert_ne!(libc::signal(libc::SIGXFSZ, libc::SIG_DFL), libc::SIG_ERR);
+        let unblocked = libc::pthread_sigmask(libc::SIG_UNBLOCK, &signal, std::ptr::null_mut());
+        assert_eq!(unblocked, 0);
+        assert_eq!(libc::getrlimit(libc::RLIMIT_FSIZE, limit.as_mut_ptr()), 0);
+        let mut limit = limit.assume_init();
+        limit.rlim_cur = 0;
+        assert_eq!(libc::setrlimit(libc::RLIMIT_FSIZE, &limit), 0);
+    }
+}
+
+const CAPPED_CHILD: &str = "soak::acceptance_tests::a_capped_notice_child";
+const CAPPED_DIR: &str = "KESTRIKE_CAPPED_NOTICE_DIR";
+const CAPPED_BDF: &str = "0000:5d:06.0";
+const EXPIRED: &str = "the deadline expired";
+
+#[test]
+fn a_capped_notice_child() {
+    use std::os::fd::AsRawFd;
+    if !crate::exact_child::is_child(CAPPED_CHILD) {
+        return;
+    }
+    crate::exact_child::report(&crate::exact_child::entered(CAPPED_CHILD));
+    let dir = std::env::var_os(CAPPED_DIR).expect("the parent names the directory");
+    let dir = Path::new(&dir);
+    let _custody = DeviceLock::acquire(dir, CAPPED_BDF).unwrap();
+    let notices = std::fs::File::create(dir.join("notices")).unwrap();
+    // SAFETY: `notices` is a live descriptor, and this child process reserves descriptor 2 for the redirection.
+    assert_eq!(unsafe { libc::dup2(notices.as_raw_fd(), 2) }, 2);
+    cap_file_size();
+    let watchdog = parking_watchdog(Duration::from_millis(20), EXPIRED).unwrap();
+    let expiring = Instant::now();
+    while !watchdog.expired() {
+        assert!(expiring.elapsed() < SETTLED, "the deadline passed");
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    crate::exact_child::report(EXPIRED);
+    drop(watchdog);
+    crate::exact_child::report("the drop returned");
+}
+
+#[test]
+fn a_notice_past_the_file_size_limit_leaves_the_parked_process_alive_with_its_custody() {
+    let dir = owner_lock_scratch("capped-notice");
+    let named = dir.to_str().expect("the scratch path is UTF-8");
+    let mut child =
+        crate::exact_child::ExactChild::spawn(CAPPED_CHILD, &[(CAPPED_DIR, named)]).unwrap();
+    let until = Instant::now() + SETTLED;
+    let reports: Vec<String> = (0..2).map_while(|_| child.next_report(until)).collect();
+    assert_eq!(
+        reports,
+        [
+            crate::exact_child::entered(CAPPED_CHILD),
+            EXPIRED.to_owned()
+        ]
+    );
+    std::thread::sleep(Duration::from_secs(1));
+    assert!(
+        claimed(&dir, CAPPED_BDF),
+        "the parked child holds its device lock"
+    );
+    let outcome = child.finish(Instant::now() + Duration::from_secs(1));
+    assert!(
+        matches!(outcome, crate::exact_child::Outcome::Stalled { .. }),
+        "the child stays parked until the supervisor ends it: {outcome:?}"
+    );
+    let written = std::fs::metadata(dir.join("notices")).unwrap().len();
+    assert_eq!(written, 0, "the capped file took no byte of the notice");
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
+fn a_record_past_the_file_size_limit_is_an_output_error_and_the_process_lives() {
+    child(
+        "a_record_past_the_file_size_limit_is_an_output_error_and_the_process_lives",
+        || {
+            let path = owner_lock_scratch("capped-record").join("record");
+            let file = std::fs::File::create(&path).unwrap();
+            cap_file_size();
+            let mut out = Threaded::new(file, SETTLED).unwrap();
+            let refused = printed(&mut out, &"record").unwrap_err();
+            assert!(
+                text(&refused).starts_with("standard output: File too large"),
+                "{refused:?}"
+            );
+            assert_eq!(std::fs::metadata(&path).unwrap().len(), 0);
+        },
+    );
+}
+
+/// The child starts with `SIGXFSZ` at its default action and unblocked, the soft file size limit at zero and
+/// descriptor 2 on a regular file, so one byte written there ends the process. The mode refuses a path that names
+/// no mappings file, its first refusal behind its block of the signal, and the block stays on the calling thread.
+/// The step that thread then runs reaches the stop's admin
+/// poll, a native call that writes to descriptor 2 with the controller attached and the device lock held. The
+/// write fails with `EFBIG`, the watchdog workers started behind the block hold it too, and the step goes on to
+/// detach its driver and release the lock.
+#[test]
+fn a_native_call_s_write_past_the_file_size_limit_fails_on_the_mode_s_owner_thread_and_the_step_stops_its_driver()
+ {
+    child(
+        "a_native_call_s_write_past_the_file_size_limit_fails_on_the_mode_s_owner_thread_and_the_step_stops_its_driver",
+        || {
+            use std::os::fd::AsFd;
+            const BDF: &str = "0000:5d:07.0";
+            let setup = recorded_attach(0, Live::Recorded, BDF);
+            let locks = setup.host().under_root(Path::new(DEVICE_LOCKS));
+            let log = owner_lock_scratch("capped-native-log").join("log");
+            let file = std::fs::File::create(&log).unwrap();
+            let wrote = std::rc::Rc::new(std::cell::Cell::new(None));
+            let (writing, probed) = (wrote.clone(), locks.clone());
+            let (refused, outcome) = crate::exact_child::on_standard_error(file.as_fd(), || {
+                cap_file_size();
+                let before = tasks();
+                let refused =
+                    super::acceptance::device_acceptance(&setup.state.join("sibling"), false);
+                Scripted::on_admin_poll(Box::new(move || {
+                    // SAFETY: the byte at the pointer is readable through the call.
+                    let written = unsafe { libc::write(2, b"x".as_ptr().cast(), 1) };
+                    let errno = std::io::Error::last_os_error().raw_os_error();
+                    let started: Vec<bool> = tasks()
+                        .difference(&before)
+                        .filter_map(|task| blocks(task, libc::SIGXFSZ))
+                        .collect();
+                    let held = (claimed(&probed, BDF), scripted_attached(BDF));
+                    writing.set(Some((written, errno, held, started)));
+                }));
+                let mappings = setup.lock.mappings().unwrap();
+                let provenance = Provenance {
+                    instance: &mappings.instance,
+                    boot: &mappings.boot,
+                };
+                let (env, arena) = (Environment::detached(), registration_tests::new_arena());
+                let (registration, _) = registration_tests::registered_counted(&env, &arena);
+                let stepped = step::<Scripted>(
+                    setup.host(),
+                    &setup.lock,
+                    registration,
+                    provenance,
+                    Named::of(mappings.nvme.as_ref().unwrap()).unwrap(),
+                    limits().unwrap(),
+                    &mut Vec::new(),
+                    reserved,
+                );
+                (
+                    refused,
+                    stepped.map(|stepped| ended(env, arena, stepped).outcome),
+                )
+            })
+            .unwrap();
+            assert!(
+                refused
+                    .as_ref()
+                    .is_err_and(|error| text(error).starts_with("a mappings path")),
+                "the mode refused the path at its owner lock: {refused:?}"
+            );
+            let (written, errno, held, started) =
+                wrote.take().expect("the stop's admin poll ran its hook");
+            assert_eq!(
+                (written, errno),
+                (-1, Some(libc::EFBIG)),
+                "the native call's write to descriptor 2"
+            );
+            assert_eq!(
+                held,
+                (true, true),
+                "the write ran with the device lock held and the controller attached"
+            );
+            assert!(
+                started.len() >= 2 && started.iter().all(|&blocked| blocked),
+                "the stop's and the teardown's workers block the signal: {started:?}"
+            );
+            assert_eq!(outcome, Ok(Ok(Judged::Accepted)));
+            assert_eq!(calls().last(), Some(&Call::Detach));
+            assert!(
+                !scripted_attached(BDF) && !claimed(&locks, BDF),
+                "the step detached its driver and released the lock"
+            );
+            assert_eq!(std::fs::metadata(&log).unwrap().len(), 0);
+        },
+    );
+}
+
+#[test]
+fn a_notice_past_the_file_size_limit_fails_on_the_soak_run_s_owner_thread_and_the_process_lives() {
+    child(
+        "a_notice_past_the_file_size_limit_fails_on_the_soak_run_s_owner_thread_and_the_process_lives",
+        || {
+            use std::os::fd::AsFd;
+            let scratch = owner_lock_scratch("capped-soak-notice");
+            let log = scratch.join("log");
+            let file = std::fs::File::create(&log).unwrap();
+            let (refused, blocked, concluded) =
+                crate::exact_child::on_standard_error(file.as_fd(), || {
+                    cap_file_size();
+                    let sibling = scratch.join("sibling");
+                    let refused = soak_bound(&sibling, SMOKE, SMOKE_BOUND, |_| Ok(Vec::new()));
+                    let me = std::fs::read_link("/proc/thread-self").unwrap();
+                    let me = me.file_name().expect("the thread-self link names its task");
+                    let blocked = blocks(me, libc::SIGXFSZ);
+                    let failure = Some(super::SoakFailure::Inconclusive);
+                    let concluded = conclude(Ok(failure), Err("drain: blocked".to_owned()));
+                    (refused.map(|_| ()), blocked, concluded)
+                })
+                .unwrap();
+            assert!(refused.is_err(), "the run refused: {refused:?}");
+            assert_eq!(
+                blocked,
+                Some(true),
+                "the refused run leaves the signal blocked on its thread"
+            );
+            assert_eq!(
+                concluded,
+                Ok(Some(super::SoakFailure::Inconclusive)),
+                "the notice's refused write leaves the run's result"
+            );
+            assert_eq!(std::fs::metadata(&log).unwrap().len(), 0);
+        },
     );
 }
 

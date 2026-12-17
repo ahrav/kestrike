@@ -3,7 +3,6 @@
 use std::fs;
 use std::io;
 use std::os::unix::fs::{MetadataExt, symlink};
-use std::os::unix::process::CommandExt;
 use std::process::Command;
 use std::thread;
 use std::time::{Duration, Instant};
@@ -17,7 +16,14 @@ use super::super::{
     refuse_evidence_aliases, string, text, written,
 };
 use super::KANI;
-use super::fixture::{BatchLane, HANG};
+use super::fixture::{BatchLane, HANG, ignoring, unheard};
+use super::left::{
+    EARLIER_LINE, Left, SUMMARY, Unwritable, assert_evidence_unlinked_by_the_standard_rm,
+    assert_failed_provision_spared, assert_own_file, assert_own_summary_replaced,
+    assert_stop_keeps_an_entry_it_cannot_unlink,
+    assert_stop_sends_no_byte_to_a_fifo_it_cannot_unlink, assert_stopped_in_the_lock_digest,
+    inert_rm, path_without_rm, stopped_in_the_lock_digest,
+};
 use crate::chaos_receipt_replay::defaulted;
 use crate::fis_support::process::Running;
 use crate::pre_push_checks::push::{Run, signal, which};
@@ -612,7 +618,11 @@ fn assert_batch_ends_the_run(
         "the {profile} profile plans a batch behind batch {through}"
     );
     let row = format!("{code} at batch {through} of {profile}");
-    let step = fixture.run(profile, &ending(planned[at][0].as_str(), code, signal));
+    let ends = ending(planned[at][0].as_str(), code, signal);
+    let step = match signal {
+        Some("HUP") => fixture.run_from(&[], profile, &ends, &[libc::SIGHUP]),
+        _ => fixture.run(profile, &ends),
+    };
     assert_eq!(fixture.ran(), planned[..through], "{row}: {step:?}");
     no_survivors(fixture);
     let stopped = format!("kani-{through} exited {code}; the run stops at this batch");
@@ -875,7 +885,7 @@ fn run_record_at_a_stop(ignored: bool) {
     let planned = &fixture.scheduled;
     let mut command = fixture.command("scheduled", &[("STUB_HANG", &planned[1][0])]);
     if ignored {
-        ignoring_term(&mut command);
+        ignoring(&mut command, libc::SIGTERM);
     }
     defaulted(&mut command, &[libc::SIGTERM]);
     let child = fixture.lane.start(command);
@@ -921,25 +931,12 @@ fn a_stop_during_a_drain_leaves_no_process_where_the_test_inherits_sigterm_ignor
     }
 }
 
-fn ignoring_term(command: &mut Command) {
-    // SAFETY: Between fork and `execve`, the closure uses async-signal-safe `libc::signal`. On
-    // `SIG_ERR`, `io::Error::last_os_error()` captures `errno` without allocating.
-    unsafe {
-        command.pre_exec(|| {
-            if libc::signal(libc::SIGTERM, libc::SIG_IGN) == libc::SIG_ERR {
-                return Err(io::Error::last_os_error());
-            }
-            Ok(())
-        });
-    }
-}
-
 fn stop_during_drain(stop: libc::c_int, ignored: bool) {
     const SIGINT_GRACE: Duration = Duration::from_millis(7500);
     let fixture = BatchLane::new();
     let mut command = fixture.command("scheduled", &[("STUB_LINGER", &fixture.scheduled[0][0])]);
     if ignored {
-        ignoring_term(&mut command);
+        ignoring(&mut command, libc::SIGTERM);
     }
     defaulted(&mut command, &[libc::SIGINT, libc::SIGTERM]);
     let child = fixture.lane.start(command);
@@ -1118,4 +1115,544 @@ fn a_link_made_at_a_log_name_while_the_kani_lane_runs_is_not_written_through() {
             "{name}: the lane wrote through the link"
         );
     }
+}
+
+const REFUSED: &str = "the Kani judgment refused: ";
+
+fn assert_summary_replaced(kind: Left) {
+    let row = format!("{kind:?}");
+    let fixture = BatchLane::new();
+    let failure = assert_own_summary_replaced(&fixture.lane, &fixture.evidence, kind, &row, || {
+        fixture.run_unnamed("pr", &[("STUB_FAIL", &fixture.pr[0][0])])
+    });
+    assert!(failure.starts_with(REFUSED), "{row}: {failure}");
+}
+
+#[test]
+fn a_link_left_at_the_kani_lane_s_own_summary_keeps_its_target_s_bytes() {
+    for kind in [Left::Symbolic, Left::Hard, Left::Dangling] {
+        assert_summary_replaced(kind);
+    }
+}
+
+/// Opening the summary FIFO for append blocks until a reader opens it.
+#[test]
+fn a_fifo_left_at_the_kani_lane_s_own_summary_is_replaced_by_a_file() {
+    assert_summary_replaced(Left::Fifo);
+}
+
+#[test]
+fn a_kani_run_that_passes_leaves_no_summary_of_an_earlier_refusal() {
+    let fixture = BatchLane::new();
+    let summary = fixture.evidence.join(SUMMARY);
+    let step = fixture.run_unnamed("pr", &[("STUB_FAIL", &fixture.pr[0][0])]);
+    assert_eq!(step.code, Some(1), "{step:?}");
+    let failure = read_file(&fixture.evidence.join("failure.txt"));
+    assert!(failure.starts_with(REFUSED), "{failure}");
+    assert_eq!(read_file(&summary), format!("- red: {failure}"));
+    let step = fixture.run_unnamed("pr", &[]);
+    assert_eq!(step.code, Some(0), "{step:?}");
+    assert_eq!(
+        member(&fixture.report(&step), "code"),
+        &count(0),
+        "{step:?}"
+    );
+    for name in [SUMMARY, "failure.txt"] {
+        assert!(
+            !exists(&fixture.evidence.join(name)),
+            "{name} of the refused run stands beside the run that passed: {step:?}"
+        );
+    }
+}
+
+#[test]
+fn a_summary_that_the_caller_names_keeps_its_lines_and_takes_the_kani_lane_s_refusal_by_append() {
+    let fixture = BatchLane::new();
+    let named = fixture.lane.path(SUMMARY);
+    written(&named, EARLIER_LINE);
+    let step = fixture.run("pr", &[("STUB_FAIL", &fixture.pr[0][0])]);
+    assert_eq!(step.code, Some(1), "{step:?}");
+    let failure = read_file(&fixture.evidence.join("failure.txt"));
+    assert!(failure.starts_with(REFUSED), "{failure}");
+    assert_eq!(read_file(&named), format!("{EARLIER_LINE}- red: {failure}"));
+    assert!(
+        !exists(&fixture.evidence.join(SUMMARY)),
+        "the lane wrote a summary of its own beside the one the caller named"
+    );
+}
+
+/// The stand-in `cargo` links the lane's own `summary.md` to `outside.md` and exits 7, which
+/// fails the provisioning child's install. The child's refusal and the lane's must leave
+/// `outside.md` unchanged.
+#[test]
+fn a_kani_provision_that_fails_writes_through_no_link_made_at_the_lane_s_own_summary() {
+    let fixture = BatchLane::new();
+    let complete = fixture
+        .lane
+        .path(&format!("home/.cache/kestrike-kani/{KANI}/home/complete"));
+    fs::remove_file(&complete).unwrap_or_else(|error| panic!("{}: {error}", complete.display()));
+    executable(
+        &fixture.lane.bin().join("cargo"),
+        "#!/usr/bin/env bash\n: > \"$STUB_DONE\"\nln -s \"$STUB_KEPT\" \"$STUB_LINK\"\nexit 7\n",
+    );
+    let (kept, done, summary) = (
+        fixture.lane.path("outside.md"),
+        fixture.lane.path("planted"),
+        fixture.evidence.join(SUMMARY),
+    );
+    written(&kept, EARLIER_LINE);
+    let path = |path: &std::path::Path| path.to_str().expect("a scratch path is UTF-8").to_owned();
+    let step = fixture.run_unnamed(
+        "pr",
+        &[
+            ("STUB_KEPT", &path(&kept)),
+            ("STUB_LINK", &path(&summary)),
+            ("STUB_DONE", &path(&done)),
+        ],
+    );
+    assert_failed_provision_spared(&fixture.lane, &fixture.evidence, &kept, &done, &step);
+}
+
+const JUDGED: [&str; 3] = ["report.json", "receipt.json", "credit.json"];
+
+#[test]
+fn a_stop_ahead_of_the_kani_lane_s_function_writes_143_through_no_entry_left_at_exit_txt() {
+    const EARLIER: &str = "{\"credited\": true}\n";
+    for kind in Left::ALL {
+        let fixture = BatchLane::new();
+        let listing = fixture.evidence.join("kani-list.json");
+        made(&fixture.evidence);
+        written(&listing, EARLIER);
+        for name in JUDGED {
+            written(&fixture.evidence.join(name), EARLIER);
+        }
+        let command = fixture.command("pr", &[]);
+        assert_stopped_in_the_lock_digest(&fixture.lane, &fixture.evidence, command, kind);
+        assert_eq!(
+            read_file(&listing),
+            EARLIER,
+            "{kind:?}: the stop arrived behind the lane function's opening removal"
+        );
+        for name in JUDGED {
+            assert!(
+                !exists(&fixture.evidence.join(name)),
+                "{kind:?}: {name} of an earlier run stands beside the stop's 143"
+            );
+        }
+    }
+}
+
+const CREDITED: &str = "### Kani pr profile: credited";
+
+#[test]
+fn a_kani_run_stopped_in_its_first_lock_digest_is_summarized_red_behind_a_credited_run() {
+    let fixture = BatchLane::new();
+    let passed = fixture.run("pr", &[]);
+    assert_eq!(passed.code, Some(0), "{passed:?}");
+    written(
+        &fixture.evidence.join("credit.json"),
+        "{\"refusals\": []}\n",
+    );
+    let earlier = fixture.summarized("pr");
+    assert!(earlier.contains(CREDITED), "the run that passed: {earlier}");
+    let command = fixture.command("pr", &[]);
+    let (status, stdout, stderr) =
+        stopped_in_the_lock_digest(&fixture.lane, command, "the stopped run");
+    assert_eq!(status.code(), Some(143), "{stdout}{stderr}");
+    assert_eq!(read_file(&fixture.evidence.join("exit.txt")), "143\n");
+    let stopped = fixture.summarized("pr");
+    assert!(
+        stopped.contains("### Kani pr profile: red") && !stopped.contains(CREDITED),
+        "the stopped run: {stopped}"
+    );
+    for name in JUDGED {
+        assert!(
+            !exists(&fixture.evidence.join(name)),
+            "{name} of the run that passed stands beside the stop's 143"
+        );
+    }
+}
+
+#[test]
+fn a_kani_call_with_no_profile_keeps_the_records_of_an_earlier_run() {
+    const EARLIER: &str = "{\"credited\": true}\n";
+    let fixture = BatchLane::new();
+    made(&fixture.evidence);
+    for name in JUDGED {
+        written(&fixture.evidence.join(name), EARLIER);
+    }
+    let step = fixture.run("", &[]);
+    assert_eq!(step.code, Some(1), "{step:?}");
+    assert!(
+        step.stderr
+            .contains("usage: rust-lane.sh kani pr|scheduled"),
+        "{step:?}"
+    );
+    for name in JUDGED {
+        assert_eq!(
+            read_file(&fixture.evidence.join(name)),
+            EARLIER,
+            "{name}: {step:?}"
+        );
+    }
+}
+
+#[test]
+fn an_earlier_judgment_that_the_kani_lane_cannot_unlink_ends_the_run_at_its_refusal() {
+    let fixture = BatchLane::new();
+    let report = fixture.evidence.join("report.json");
+    made(&report.join("kept"));
+    let step = fixture.run("pr", &[]);
+    assert_eq!(step.code, Some(1), "{step:?}");
+    assert!(step.stderr.contains("report.json"), "{step:?}");
+    let failure = fixture.lane.read("evidence/failure.txt");
+    assert!(
+        failure.starts_with("rust-lane.sh failed at line ")
+            && failure.contains("rm -f -- \"$EVIDENCE/report.json\""),
+        "{failure}"
+    );
+    assert!(report.join("kept").is_dir(), "{step:?}");
+    assert_eq!(fixture.ran(), Vec::<Vec<String>>::new(), "{step:?}");
+}
+
+#[test]
+fn a_kani_run_reuses_its_evidence_directory_with_pathname_expansion_off() {
+    assert_reused_under("noglob", &[], &[("SHELLOPTS", "noglob")], |_| Vec::new());
+}
+
+#[test]
+fn a_kani_run_reuses_its_evidence_directory_with_brace_expansion_off() {
+    assert_reused_under("+B", &["+B"], &[], |_| Vec::new());
+}
+
+#[test]
+fn a_kani_run_reuses_its_evidence_directory_with_failglob_inherited() {
+    assert_reused_under("failglob", &[], &[("BASHOPTS", "failglob")], |_| Vec::new());
+}
+
+#[test]
+fn a_kani_run_reuses_its_evidence_directory_with_failglob_inherited_beside_noglob() {
+    assert_reused_under(
+        "failglob beside noglob",
+        &[],
+        &[("BASHOPTS", "failglob"), ("SHELLOPTS", "noglob")],
+        |_| Vec::new(),
+    );
+}
+
+fn utf8(path: &std::path::Path) -> String {
+    path.to_str().expect("a scratch path is UTF-8").to_owned()
+}
+
+/// Bash reads the file `BASH_ENV` names before the script. With `GLOBIGNORE` set to `*`, Bash
+/// drops every match of a pathname pattern.
+#[test]
+fn a_kani_run_reuses_its_evidence_directory_with_globignore_set_by_its_startup_file() {
+    assert_reused_under("GLOBIGNORE", &[], &[], |fixture| {
+        let startup = fixture.lane.path("startup.sh");
+        written(&startup, "GLOBIGNORE='*'\n");
+        vec![("BASH_ENV", utf8(&startup))]
+    });
+}
+
+#[test]
+fn a_globignore_the_script_cannot_unset_ends_the_lane_ahead_of_its_evidence() {
+    let fixture = BatchLane::new();
+    let startup = fixture.lane.path("startup.sh");
+    written(&startup, "readonly GLOBIGNORE='*'\n");
+    let step = fixture.run("pr", &[("BASH_ENV", &utf8(&startup))]);
+    assert_eq!(step.code, Some(2), "{step:?}");
+    assert!(
+        step.stderr.ends_with(
+            "rust-lane.sh: GLOBIGNORE does not unset, so a pathname pattern of the lane would \
+             skip the names it matches\n"
+        ),
+        "{step:?}"
+    );
+    assert!(!exists(&fixture.evidence), "the lane made its evidence");
+}
+
+#[test]
+fn a_kani_run_reuses_its_evidence_directory_behind_an_rm_on_path_that_removes_nothing() {
+    let fixture = assert_reused_under("an rm on PATH", &[], &[], |fixture| {
+        let (name, log) = inert_rm(&fixture.lane);
+        vec![(name, utf8(std::path::Path::new(&log)))]
+    });
+    assert_evidence_unlinked_by_the_standard_rm(&fixture.lane, &fixture.evidence);
+}
+
+/// Under `nocaseglob` the pattern `kani-*.txt` matches `KANI-9.TXT`.
+#[test]
+fn a_kani_run_with_nocaseglob_inherited_keeps_the_files_whose_names_differ_in_case() {
+    const VARIANTS: [&str; 4] = ["KANI-9.ARGV", "KANI-9.TXT", "KANI-9.EXIT", "KANI-9.END"];
+    let fixture = BatchLane::new();
+    made(&fixture.evidence);
+    for name in VARIANTS {
+        written(&fixture.evidence.join(name), "kept\n");
+    }
+    let step = fixture.run("pr", &[("BASHOPTS", "nocaseglob")]);
+    assert_eq!(step.code, Some(0), "{step:?}");
+    assert_eq!(&fixture.ran(), &fixture.pr, "{step:?}");
+    let kept: Vec<&str> = VARIANTS
+        .into_iter()
+        .filter(|name| {
+            fs::read_to_string(fixture.evidence.join(name))
+                .ok()
+                .as_deref()
+                == Some("kept\n")
+        })
+        .collect();
+    assert_eq!(
+        kept, VARIANTS,
+        "the lane removed a file its pattern does not name"
+    );
+}
+
+fn root_ignores_the_mode() -> bool {
+    // SAFETY: `geteuid` takes no argument and cannot fail.
+    let root = unsafe { libc::geteuid() } == 0;
+    if root {
+        eprintln!("skipped: uid 0 changes the entries of a directory of mode 0500");
+    }
+    root
+}
+
+#[test]
+fn a_stop_keeps_a_link_at_exit_txt_that_it_cannot_unlink_and_writes_no_143() {
+    if root_ignores_the_mode() {
+        return;
+    }
+    for kind in [Left::Symbolic, Left::Hard, Left::Dangling] {
+        let fixture = BatchLane::new();
+        let command = fixture.command("pr", &[]);
+        assert_stop_keeps_an_entry_it_cannot_unlink(
+            &fixture.lane,
+            &fixture.evidence,
+            command,
+            kind,
+        );
+    }
+}
+
+/// With `noclobber`, Bash waits for a reader when opening a FIFO for writing.
+#[test]
+fn a_stop_keeps_a_fifo_at_exit_txt_that_it_cannot_unlink_and_ends_without_a_write() {
+    if root_ignores_the_mode() {
+        return;
+    }
+    let fixture = BatchLane::new();
+    let command = fixture.command("pr", &[]);
+    assert_stop_keeps_an_entry_it_cannot_unlink(
+        &fixture.lane,
+        &fixture.evidence,
+        command,
+        Left::Fifo,
+    );
+}
+
+#[test]
+fn a_stop_that_cannot_unlink_a_fifo_at_exit_txt_sends_its_reader_no_byte() {
+    if root_ignores_the_mode() {
+        return;
+    }
+    let fixture = BatchLane::new();
+    let command = fixture.command("pr", &[]);
+    assert_stop_sends_no_byte_to_a_fifo_it_cannot_unlink(&fixture.lane, &fixture.evidence, command);
+}
+
+#[test]
+fn a_stop_that_cannot_create_exit_txt_stops_the_lane_s_command_and_exits_143() {
+    if root_ignores_the_mode() {
+        return;
+    }
+    let fixture = BatchLane::new();
+    let mut command = fixture.command("pr", &[("STUB_HANG", &fixture.pr[0][0])]);
+    defaulted(&mut command, &[libc::SIGTERM]);
+    let child = fixture.lane.start(command);
+    wait_for_batch(&fixture, &child);
+    let exit = fixture.evidence.join("exit.txt");
+    assert!(!exists(&exit), "an exit record stands ahead of the stop");
+    {
+        let _held = Unwritable::new(&fixture.evidence);
+        signal(child.pid(), libc::SIGTERM);
+        let begun = Instant::now();
+        while !child.ended() {
+            assert!(
+                begun.elapsed() < HANG,
+                "the lane did not stop within {HANG:?}"
+            );
+            thread::sleep(Duration::from_millis(10));
+        }
+    }
+    no_survivors(&fixture);
+    let (status, stdout, stderr) = child.wait(HANG);
+    assert_eq!(status.code(), Some(143), "{stdout}{stderr}");
+    let log = read_file(&fixture.evidence.join("kani-1.txt"));
+    assert!(
+        log.contains(
+            "rust-lane.sh: the lane could not create exit.txt in the evidence and wrote no 143 \
+             there: "
+        ),
+        "the batch's log, which is the handler's standard error: {log}"
+    );
+    assert!(!exists(&exit), "an entry stands at exit.txt");
+}
+
+#[test]
+fn a_stop_with_no_rm_on_path_replaces_a_link_at_exit_txt_with_its_143() {
+    let fixture = BatchLane::new();
+    let mut command = fixture.command("pr", &[]);
+    command.env("PATH", path_without_rm(&fixture.lane));
+    assert_stopped_in_the_lock_digest(&fixture.lane, &fixture.evidence, command, Left::Symbolic);
+}
+
+#[test]
+fn a_stop_behind_an_rm_on_path_that_removes_nothing_replaces_a_link_at_exit_txt_with_its_143() {
+    let fixture = BatchLane::new();
+    let mut command = fixture.command("pr", &[]);
+    let (name, log) = inert_rm(&fixture.lane);
+    command.env(name, log);
+    assert_stopped_in_the_lock_digest(&fixture.lane, &fixture.evidence, command, Left::Symbolic);
+    assert_evidence_unlinked_by_the_standard_rm(&fixture.lane, &fixture.evidence);
+}
+
+/// If `exit.txt` names a directory, the handler's `rm -f` fails.
+#[test]
+fn a_stop_with_standard_error_closed_exits_143_and_writes_no_failure_txt() {
+    let fixture = BatchLane::new();
+    made(&fixture.evidence);
+    let exit = fixture.evidence.join("exit.txt");
+    made(&exit);
+    let mut command = fixture.command("pr", &[]);
+    unheard(&mut command);
+    let (status, stdout, stderr) =
+        stopped_in_the_lock_digest(&fixture.lane, command, "a closed standard error");
+    assert_eq!(status.code(), Some(143), "{stdout}{stderr}");
+    assert!(
+        !exists(&fixture.evidence.join("failure.txt")),
+        "the stop wrote failure.txt"
+    );
+    assert!(exit.is_dir(), "the directory at exit.txt is gone");
+}
+
+#[test]
+fn a_stop_during_the_provision_writes_143_through_no_link_at_exit_txt_it_cannot_unlink() {
+    if root_ignores_the_mode() {
+        return;
+    }
+    let fixture = BatchLane::new();
+    let complete = fixture
+        .lane
+        .path(&format!("home/.cache/kestrike-kani/{KANI}/home/complete"));
+    fs::remove_file(&complete).unwrap_or_else(|error| panic!("{}: {error}", complete.display()));
+    executable(
+        &fixture.lane.bin().join("cargo"),
+        "#!/usr/bin/env bash\necho \"$$\" >> \"$STUB_PIDS\"\nexec sleep 600\n",
+    );
+    let mut command = fixture.command("pr", &[]);
+    defaulted(&mut command, &[libc::SIGTERM]);
+    let child = fixture.lane.start(command);
+    wait_for_batch(&fixture, &child);
+    let (kept, exit) = (
+        fixture.lane.path("outside.txt"),
+        fixture.evidence.join("exit.txt"),
+    );
+    Left::Symbolic.plant(&kept, &exit, "0\n");
+    {
+        let _held = Unwritable::new(&fixture.evidence);
+        signal(child.pid(), libc::SIGTERM);
+        let begun = Instant::now();
+        while !child.ended() {
+            assert!(
+                begun.elapsed() < HANG,
+                "the lane did not stop within {HANG:?}"
+            );
+            thread::sleep(Duration::from_millis(10));
+        }
+    }
+    no_survivors(&fixture);
+    let (status, stdout, stderr) = child.wait(HANG);
+    assert_eq!(status.code(), Some(143), "{stdout}{stderr}");
+    assert_eq!(
+        read_file(&kept),
+        "0\n",
+        "a stop wrote through the link at exit.txt: {stdout}{stderr}"
+    );
+    assert_eq!(
+        fs::read_link(&exit).ok(),
+        Some(kept),
+        "another entry stands at exit.txt"
+    );
+}
+
+/// With the supplied shell options, the second run must leave only its own batch files and
+/// preserve the log symlink targets.
+fn assert_reused_under(
+    option: &str,
+    options: &[&str],
+    set: &[(&str, &str)],
+    arrange: impl Fn(&BatchLane) -> Vec<(&'static str, String)>,
+) -> BatchLane {
+    let fixture = BatchLane::new();
+    let arranged = arrange(&fixture);
+    let mut set = set.to_vec();
+    set.extend(arranged.iter().map(|(name, value)| (*name, value.as_str())));
+    let planned = fixture.pr.clone();
+    let planned = &planned;
+    assert!(planned.len() > 1, "the pr profile plans two batches");
+    let outside = fixture.lane.path("outside");
+    made(&outside);
+    let beyond = planned
+        .len()
+        .checked_add(1)
+        .expect("the extended batch count fits");
+    let unfinished = fixture.evidence.join(format!("{RECORD}.tmp"));
+    for run in ["first", "second"] {
+        let row = format!("{option}, the {run} run");
+        let step = fixture.run_from(options, "pr", &set, &[]);
+        assert_eq!(step.code, Some(0), "{row}: {step:?}");
+        assert_eq!(&fixture.ran(), planned, "{row}: {step:?}");
+        assert_eq!(
+            member(&fixture.report(&step), "code"),
+            &count(0),
+            "{row}: {step:?}"
+        );
+        assert_eq!(
+            listed_batches(&fixture),
+            expected_files(planned.len(), 1..=planned.len()),
+            "{row}: a batch file of another run stands beside this run's"
+        );
+        assert!(
+            !exists(&unfinished),
+            "{row}: an earlier run record's temporary file stands beside this run's record"
+        );
+        for name in LOGS {
+            let (kept, log) = (outside.join(name), fixture.evidence.join(name));
+            if name != "judged.txt" {
+                assert_own_file(&log, &row);
+            }
+            if run == "first" {
+                if name != "judged.txt" {
+                    fs::remove_file(&log).unwrap_or_else(|error| panic!("{row}: {name}: {error}"));
+                }
+                Left::Symbolic.plant(&kept, &log, &format!("{KEPT}\n"));
+            } else {
+                assert_eq!(
+                    read_file(&kept),
+                    format!("{KEPT}\n"),
+                    "{row}: the lane wrote through the link left at {name}"
+                );
+            }
+        }
+        if run == "first" {
+            for name in expected_files(1, 1..=1)
+                .into_iter()
+                .chain(expected_files(beyond, beyond..=beyond))
+            {
+                written(&fixture.evidence.join(name), "0\n");
+            }
+            written(&unfinished, "{}\n");
+        }
+    }
+    fixture
 }

@@ -737,9 +737,10 @@ fn supported_bind_and_release() {
 /// the device's index a route of another table, and the complete listing a
 /// multipath route with a next hop on the device and a route that names no
 /// device. Release replays every recorded address and route and shows no
-/// address and no rule; the listings it runs are the link listing that
-/// guards the device's index word and the route read, which refuses none of
-/// that state.
+/// address and no rule: of its commands, each one that holds `show` is,
+/// by its whole words and in this order, the link listing that guards the
+/// device's index word or one of the three listings of the route read,
+/// which refuses none of that state.
 fn release_restores_what_the_record_holds() {
     let fixture = scripted_fixture();
     let binder = new_binder(&fixture);
@@ -768,7 +769,7 @@ fn release_restores_what_the_record_holds() {
     let mut outputs = binder.kernel.outputs.borrow_mut();
     outputs.insert(ROUTE_READ[0].into(), Some(other_table.outputs[0].1.into()));
     outputs.insert(
-        ROUTE_READ[2].into(),
+        ROUTE_READ[1].into(),
         Some(
             "10.30.0.0/16 \\\tnexthop via 10.0.1.1 dev ens6 weight 1 \\\tnexthop via 10.0.2.1 dev ens5 weight 1 \n\
              10.40.0.0/16 nhid 7 via 10.0.2.1 \n"
@@ -782,7 +783,7 @@ fn release_restores_what_the_record_holds() {
     let shown: Vec<&str> = runs
         .iter()
         .map(String::as_str)
-        .filter(|run| super::replay_control::lists(run))
+        .filter(|run| run.contains("show"))
         .collect();
     assert_eq!(
         shown,
@@ -1657,6 +1658,17 @@ impl Kernel for Partial {
             Some(keep) => Ok(Box::new(Cut { started, keep })),
             None => Ok(started),
         }
+    }
+
+    /// A listing run is the real kernel's listing run, which fails on a
+    /// listing `ip` flags as interrupted: no batch that writes is one.
+    fn start_listing<'k>(
+        &'k self,
+        program: &str,
+        args: &[&str],
+        stdout: Option<usize>,
+    ) -> io::Result<Box<dyn Started + 'k>> {
+        self.real.start_listing(program, args, stdout)
     }
 
     fn solicit(&self, netdev: &str, hop: Ipv4Addr) -> io::Result<()> {

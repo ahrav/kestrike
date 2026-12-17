@@ -22,7 +22,8 @@ use std::fmt;
 use std::fs::{self, File};
 use std::io;
 use std::net::Ipv4Addr;
-use std::os::unix::fs::MetadataExt;
+use std::os::fd::{AsFd, BorrowedFd};
+use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
 use std::path::{Component, Path, PathBuf};
 use std::thread;
 use std::time::Duration;
@@ -31,13 +32,14 @@ use super::checkpoint;
 use super::count::recount;
 use super::eni::{
     ENA_DRIVER, ENA_PCI, Eni, EniError, HostRoutes, IP_SHOW, IpShows, NetState, Sighting, held_as,
-    link_index, replay_order,
+    link_index, parse_mac, replay_order,
 };
 use super::group::GroupError;
 use super::held_directory::HeldDirectory;
 use super::host::{Host, Kernel, batch, rereads_name_after_number, volume_id_of};
 use super::identity::{Controller, IdentityError, LINKS_FOLLOWED, Mounts};
 use super::kind::DeviceRequest;
+use super::local_fs;
 use super::lock::{DEVICE_LOCKS, DeviceLock, OwnerLock};
 use super::mappings::{EniBinding, MAPPINGS_NAME, Mappings, MappingsError, NvmeBinding};
 use super::metadata::Metadata;
@@ -250,18 +252,10 @@ pub fn mappings_path(state_dir: &Path) -> PathBuf {
 /// canonical form, and every entry the resolution of `state_dir` reads on
 /// the way, a link inside another link's target and the directories above
 /// it included, must be owned by root or `owner`, and every directory among
-/// them writable by neither group nor others.
-///
-/// # Errors
-///
-/// The first path, walking up the ancestors of `state_dir` as given and then
-/// those of its canonical form, whose `lstat` fails, such as a missing one,
-/// or reports an owner other than root or `owner`, or a non-link with a group
-/// or other write bit; `state_dir` itself when its canonical form or, for a
-/// relative path, the working directory cannot be resolved; otherwise the
-/// first such entry the resolution reads, from the root down, spelled by the
-/// link-free path that reaches it. A final component spelled with a trailing
-/// `/`, `//` or `/.` makes `lstat` read the entry that a final link names.
+/// them writable by neither group nor others. The kernel reports every owner
+/// that the caller's user namespace leaves unmapped as the overflow user ID
+/// of `/proc/sys/kernel/overflowuid`, so the check rejects an owner that
+/// reads as that ID even when the ID equals root or `owner`.
 pub fn private_state_dir(state_dir: &Path, owner: u32) -> Result<(), PathBuf> {
     private_canonical(state_dir, owner).map(drop)
 }
@@ -272,32 +266,90 @@ pub fn private_state_dir(state_dir: &Path, owner: u32) -> Result<(), PathBuf> {
 /// canonical form; one walk then checks both chains and the path is returned
 /// as given.
 pub(crate) fn private_canonical(state_dir: &Path, owner: u32) -> Result<PathBuf, PathBuf> {
-    canonical_where(state_dir, |component| private(component, owner))
+    let trusted = Trusted::read(owner).map_err(|_| state_dir.to_owned())?;
+    trusted.canonical(state_dir)
 }
 
+/// Checks `state_dir` as [`private_canonical`] does and returns its
+/// canonical form, and refuses each path the walk reads at or below `/proc`
+/// or a mount point in `proc_mounts`, naming that path, ahead of its owner
+/// and mode check.
 pub(crate) fn private_canonical_outside_proc(
     state_dir: &Path,
     owner: u32,
     proc_mounts: &[PathBuf],
 ) -> Result<PathBuf, PathBuf> {
+    let trusted = Trusted::read(owner).map_err(|_| state_dir.to_owned())?;
     canonical_where(state_dir, |component| {
         if component.starts_with("/proc")
             || proc_mounts.iter().any(|mount| component.starts_with(mount))
         {
             return Err(component.to_owned());
         }
-        private(component, owner)
+        trusted.private(component)
     })
 }
 
-fn private(component: &Path, owner: u32) -> Result<fs::Metadata, PathBuf> {
-    fs::symlink_metadata(component)
-        .ok()
-        .filter(|meta| {
-            (meta.uid() == 0 || meta.uid() == owner)
-                && (meta.file_type().is_symlink() || meta.mode() & 0o022 == 0)
-        })
-        .ok_or_else(|| component.to_owned())
+/// The owners the state-directory rule trusts: root and `owner`, each only
+/// where it differs from the kernel's overflow user ID.
+#[derive(Clone, Copy)]
+pub(super) struct Trusted {
+    owner: u32,
+    overflow: u32,
+}
+
+impl Trusted {
+    pub(super) fn read(owner: u32) -> io::Result<Self> {
+        let overflow = super::lock::overflow_uid()?;
+        Ok(Self { owner, overflow })
+    }
+
+    /// Each walk reuses the overflow UID that `Trusted::read` captured.
+    pub(super) fn canonical(self, state_dir: &Path) -> Result<PathBuf, PathBuf> {
+        canonical_where(state_dir, |component| self.private(component))
+    }
+
+    /// The descriptor pins the final component, including a symlink, so the
+    /// file system and metadata checks examine the same object even if the
+    /// path changes. `fstatfs` on a symlink's `O_PATH` descriptor reports the
+    /// file system of the directory that holds the link.
+    fn private(self, component: &Path) -> Result<fs::Metadata, PathBuf> {
+        fs::OpenOptions::new()
+            .read(true)
+            .custom_flags(libc::O_PATH | libc::O_NOFOLLOW)
+            .open(component)
+            .ok()
+            .filter(|held| file_system_type(held.as_fd()).is_ok_and(local_fs::local))
+            .and_then(|held| held.metadata().ok())
+            .filter(|meta| {
+                self.admits(meta.uid())
+                    && (meta.file_type().is_symlink() || meta.mode() & 0o022 == 0)
+            })
+            .ok_or_else(|| component.to_owned())
+    }
+
+    pub(super) fn admits(self, uid: u32) -> bool {
+        uid != self.overflow && (uid == 0 || uid == self.owner)
+    }
+}
+
+#[cfg(test)]
+thread_local! {
+    /// Each test thread can override file-system detection independently.
+    pub(super) static STAND_IN_TYPE: Cell<Option<TypeReader>> = const { Cell::new(None) };
+}
+
+#[cfg(test)]
+pub(super) type TypeReader = fn(BorrowedFd<'_>) -> io::Result<local_fs::Magic>;
+
+/// `file_system_type` reads the type of the file system that holds `held`'s object with `fstatfs`; on a test
+/// thread with [`STAND_IN_TYPE`] set, the stand-in answers in its place.
+pub(super) fn file_system_type(held: BorrowedFd<'_>) -> io::Result<local_fs::Magic> {
+    #[cfg(test)]
+    if let Some(stand_in) = STAND_IN_TYPE.get() {
+        return stand_in(held);
+    }
+    local_fs::type_of(held)
 }
 
 fn canonical_where(
@@ -305,8 +357,9 @@ fn canonical_where(
     check: impl Fn(&Path) -> Result<fs::Metadata, PathBuf>,
 ) -> Result<PathBuf, PathBuf> {
     // In such a path every entry it names is one of its ancestors, each
-    // spelled without a trailing separator, so each lstat reports the entry
-    // itself, whether link, directory or file.
+    // spelled without a trailing separator, so the `O_PATH | O_NOFOLLOW`
+    // descriptor that `Trusted::private` opens holds the entry itself,
+    // whether link, directory or file.
     let plain = state_dir.is_absolute()
         && !state_dir.components().any(|c| c == Component::ParentDir)
         && state_dir.components().collect::<PathBuf>().as_os_str() == state_dir.as_os_str();
@@ -375,19 +428,26 @@ fn canonical_where(
 ///
 /// # Errors
 ///
-/// `PermissionDenied` naming the component another user owns or could write;
-/// otherwise the creation error.
+/// `prepare_state_dir` propagates errors from `Trusted::read(owner)` before
+/// creating any directory. If `canonical_where` returns an error,
+/// `prepare_state_dir` returns `PermissionDenied` with a message naming the
+/// failing component. `prepare_state_dir` propagates unhandled directory
+/// creation errors.
+/// The message states the owner, write bits and file system type that the
+/// rule requires of the failing component.
 pub fn prepare_state_dir(state_dir: &Path, owner: u32) -> io::Result<()> {
     use std::os::unix::fs::DirBuilderExt;
+    let trusted = Trusted::read(owner)?;
     let shared = |component: PathBuf| {
         io::Error::new(
             io::ErrorKind::PermissionDenied,
             format!(
-                "{} must be a root-owned directory only root can write",
+                "{} must be root's or the owner's, writable by them alone, on a local file system type",
                 component.display()
             ),
         )
     };
+    let private = |path: &Path| trusted.canonical(path).map(drop).map_err(shared);
     let levels: Vec<&Path> = state_dir
         .ancestors()
         .map(|ancestor| {
@@ -403,7 +463,7 @@ pub fn prepare_state_dir(state_dir: &Path, owner: u32) -> io::Result<()> {
         .take_while(|level| fs::symlink_metadata(level).is_err())
         .count();
     let existing = levels.get(missing).copied().unwrap_or(Path::new("/"));
-    private_state_dir(existing, owner).map_err(shared)?;
+    private(existing)?;
     if missing == 0 {
         // Nothing to create: an existing entry that is no directory fails
         // as its creation does.
@@ -414,7 +474,7 @@ pub fn prepare_state_dir(state_dir: &Path, owner: u32) -> io::Result<()> {
     }
     for depth in (0..missing).rev() {
         if depth + 1 < missing {
-            private_state_dir(levels[depth + 1], owner).map_err(shared)?;
+            private(levels[depth + 1])?;
         }
         match fs::DirBuilder::new().mode(0o700).create(levels[depth]) {
             Ok(()) => {}
@@ -422,7 +482,7 @@ pub fn prepare_state_dir(state_dir: &Path, owner: u32) -> io::Result<()> {
             Err(error) => return Err(error),
         }
     }
-    private_state_dir(state_dir, owner).map_err(shared)
+    private(state_dir)
 }
 
 impl<K: Kernel> Binder<K> {
@@ -1186,9 +1246,10 @@ impl<K: Kernel> Binder<K> {
     /// already stands behind that route, and would otherwise write over the
     /// first route there: the recorded route then gets no command where the device's own
     /// listing already holds it, and `route append` where it does not, which
-    /// adds it behind the other route. A failed read of the routes, a
-    /// line of the complete listing the reader cannot read, a read whose
-    /// link lines stand out of their order or lead two lines with `index`,
+    /// adds it behind the other route. A failed read of the routes, a read
+    /// `ip` flags as interrupted among them, a
+    /// line of either route listing the reader cannot read, a read with a
+    /// line behind its first link line that no index leads or with two lines led by `index`,
     /// a read that lists no device at `index` and one that lists another
     /// device holding `if<index>` fail the step
     /// behind the addresses and ahead of every route command. The read's
@@ -1205,7 +1266,30 @@ impl<K: Kernel> Binder<K> {
     /// takes it behind the read's link lines takes the route commands. A
     /// word another device holds at the first listing, and a first listing
     /// that does not lead exactly one line with the index, fail the step as
-    /// `NotFound` before any command runs.
+    /// `NotFound` before any command runs. A first listing `ip` flags as
+    /// interrupted may lack the device that holds the word, and fails the
+    /// step as a failed read before any command runs; so does the route
+    /// read `ip` flags, ahead of every route command. Both are listing
+    /// runs ([`Kernel::list`]); the batches that write are not, and no
+    /// sentence on their standard error fails them.
+    ///
+    /// `ip` looks the word `all` up among the host's table names before it
+    /// reads it as every table, and the route listings of a host that
+    /// names a table `all` hold that one table. A read whose listings no
+    /// route shows to be of every table ([`HostRoutes::of_every_table`])
+    /// fails the step ahead of every route command, unless the record
+    /// holds no route.
+    ///
+    /// The index names the ENI while the ENI stays registered in its
+    /// network namespace, and the kernel gives a freed index to another
+    /// device. The first listing and the route read's link lines each show
+    /// the device at `index` with its hardware address: a line of `index`
+    /// that names another address than the recorded MAC
+    /// ([`index_holds_mac`]) fails the step as `NotFound`, before any
+    /// command at the first listing and ahead of every route command at the
+    /// route read. A rename keeps the index and the address and fails
+    /// neither. A device that takes the index behind the route read, or
+    /// one that was given the recorded MAC, takes the commands that follow.
     pub(super) fn restore_net_at(&self, binding: &EniBinding, index: u32) -> Result<(), BindError> {
         let failed = |error| BindError::Step {
             step: "network",
@@ -1216,10 +1300,21 @@ impl<K: Kernel> Binder<K> {
         let netdev = device.as_str();
         let listing = self
             .kernel
-            .run("ip", &["-o", "link", "show"], "")
+            .list("ip", &["-o", "link", "show"], "")
             .map_err(failed)?;
         if held_elsewhere(&listing, netdev, index) {
             return Err(failed(io::ErrorKind::NotFound.into()));
+        }
+        // The index names the ENI only while the ENI stays registered. The lookup found the ENI at this
+        // index by its MAC and function; a device that took the index behind the ENI's leave shows another
+        // MAC on the index's link line.
+        let another = || {
+            let text =
+                "the link line of the interface index holds another MAC than the recorded one";
+            failed(io::Error::new(io::ErrorKind::NotFound, text))
+        };
+        if !index_holds_mac(&listing, index, binding.eni.mac) {
+            return Err(another());
         }
         let NetState {
             mtu,
@@ -1269,9 +1364,22 @@ impl<K: Kernel> Binder<K> {
         // The read prints every link line beside the routes, so its run captures up to twice one run's bound.
         let shown = self
             .kernel
-            .run_within("ip", &IP_SHOW, &shows, HostRoutes::STDOUT)
+            .list_within("ip", &IP_SHOW, &shows, HostRoutes::STDOUT)
             .map_err(failed)?;
         let host = HostRoutes::read(&shown, index).map_err(failed)?;
+        // The read's link lines show the device at the index again, behind the addresses: it is held to
+        // the recorded MAC as the first listing's was, ahead of every route command.
+        if !index_holds_mac(&shown, index, binding.eni.mac) {
+            return Err(another());
+        }
+        // A record with no route runs no route command, so the judgment of the tables is not asked of
+        // its listings. Its release still runs the route read, and fails where the read fails.
+        if ordered.is_empty() {
+            return Ok(());
+        }
+        // Each verb is chosen behind that judgment: listings of one table may have left out the route
+        // a replace would write over.
+        let host = host.of_every_table().map_err(failed)?;
         let routes = ordered.iter().filter_map(|route| {
             // A recorded route that stands on the device beside another route of its key gets no command.
             let verb = host.verb(route)?;
@@ -1553,4 +1661,24 @@ pub(super) fn held_elsewhere(listing: &str, word: &str, index: u32) -> bool {
             }
         });
     held || own != 1
+}
+
+/// Whether a line of `listing`, the output of `ip -o link show` or of a
+/// run that printed it beside route lines, that the interface index
+/// `index` leads names `mac` as its device's hardware address, behind the
+/// word `link/ether`: `3: d1: <BROADCAST> ...\    link/ether
+/// 0a:11:22:33:44:55 brd ff:ff:ff:ff:ff:ff`. The kernel gives an index to
+/// another device only once the device that held it has left the network
+/// namespace, so the line of a device that took the ENI's index names
+/// another address, unless that device was given the ENI's.
+pub(super) fn index_holds_mac(listing: &str, index: u32, mac: [u8; 6]) -> bool {
+    listing.lines().any(|line| {
+        let mut words = line.split_ascii_whitespace();
+        words.next().and_then(link_index) == Some(index)
+            && words
+                .skip_while(|word| *word != "link/ether")
+                .nth(1)
+                .and_then(parse_mac)
+                == Some(mac)
+    })
 }

@@ -1261,24 +1261,102 @@ fn the_kind_word_comes_with_the_pattern_and_shape_of_the_same_bytes() {
     };
     exercise.base.bytes = 1 << 30;
     let text = include_str!("fixtures/workload.json");
-    let (word, pattern, shape) = exercise.kinded(text.as_bytes()).unwrap();
+    let (word, pattern, shape) = exercise.kinded(text.as_bytes(), None).unwrap();
     assert_eq!(word, "made-warm");
     assert_eq!(pattern, self::pattern());
     assert_eq!(
         (shape.bytes, shape.keys, shape.concurrency, &shape.classes),
         (1 << 30, 2 * KEYS, 1, &self::shape().classes)
     );
-    assert_eq!(exercise.shaped(text.as_bytes()), Ok((pattern, shape)));
+    let set = crate::storage::CpuSet::from_cpus(&[3, 7, 11]).unwrap();
+    let pair = super::owner::cpus_of(Ok(set), Ok(7)).unwrap();
+    let paired = exercise.kinded(text.as_bytes(), Some(pair)).unwrap();
+    let placed = Shape {
+        cpus: Some(pair),
+        ..shape.clone()
+    };
+    assert_eq!((&paired.0, &paired.1), (&word, &pattern));
+    assert_eq!(paired.2, placed, "the shape holds the pair it is given");
+    let both = exercise.shaped(text.as_bytes(), Some(pair));
+    assert_eq!(both, Ok((paired.1, placed)));
+    assert_eq!(exercise.shaped(text.as_bytes(), None), Ok((pattern, shape)));
     let other = text.replace("\"made-warm\"", "\"made-cold\"");
-    let (word, _, _) = exercise.kinded(other.as_bytes()).unwrap();
+    let (word, _, _) = exercise.kinded(other.as_bytes(), None).unwrap();
     assert_eq!(word, "made-cold", "the word of the bytes given");
     let unnamed = text.replace("\"made-warm\"", "\"Made\"");
-    let refused = exercise.kinded(unnamed.as_bytes()).unwrap_err();
+    let refused = exercise.kinded(unnamed.as_bytes(), None).unwrap_err();
     assert!(refused.starts_with("KESTRIKE_CELL_WORKLOAD: "), "{refused}");
-    assert_eq!(exercise.shaped(unnamed.as_bytes()), Err(refused));
+    assert_eq!(exercise.shaped(unnamed.as_bytes(), None), Err(refused));
     exercise.base.bytes = 1;
-    let sized = exercise.kinded(text.as_bytes()).map(|(word, _, _)| word);
+    let sized = exercise
+        .kinded(text.as_bytes(), None)
+        .map(|(word, _, _)| word);
     assert_eq!(sized, Err("KESTRIKE_CELL_BYTES".to_owned()));
+}
+
+/// `kinded` plans the shape using the supplied CPU pair. In the `UNPAIRED` control, the fixture calls `sched_getaffinity`, and the filter terminates the child with `SIGSYS`.
+#[test]
+fn a_kinded_shape_that_holds_a_pair_is_planned_on_that_pair() {
+    const CASE: &str = concat!(
+        "storage::device::spdk::hardware_tests::cell::exercise_tests::",
+        "a_kinded_shape_that_holds_a_pair_is_planned_on_that_pair",
+    );
+    const UNPAIRED: &str = "KESTRIKE_CELL_CASE_UNPAIRED";
+    const HELD: &str = "KESTRIKE_CELL_CASE_HELD_SCRATCH";
+    if crate::exact_child::is_child(CASE) {
+        super::tools_tests::coreless();
+        let held = std::env::var_os(HELD).expect("the parent's scratch");
+        let scratch = Scratch::under(Path::new(&held));
+        let mut exercise = Exercise {
+            base: base(scratch.path()),
+            workload: scratch.path().join("absent.json"),
+            seed: SEED,
+            keys: KEYS,
+            event: Event::Plain,
+            arm: super::rules::Arm::Event,
+            peer: None,
+        };
+        exercise.base.bytes = 1 << 30;
+        let text = include_str!("fixtures/workload.json");
+        let set = crate::storage::CpuSet::from_cpus(&[3, 7, 11]).unwrap();
+        let pair = super::owner::cpus_of(Ok(set), Ok(7)).unwrap();
+        let cpus = std::env::var_os(UNPAIRED).is_none().then_some(pair);
+        let kinded = || {
+            super::tools_tests::end_at_calls(&[libc::SYS_sched_getaffinity]);
+            let (_, _, shape) = exercise.kinded(text.as_bytes(), cpus)?;
+            let (_, config, _) = shape.plan(false)?;
+            exercise.keys = 1 << 20;
+            let crowded = exercise.kinded(text.as_bytes(), cpus).map(drop);
+            Ok((shape.cpus, config.volume().recovery.cpus, crowded))
+        };
+        let planned: Result<_, String> =
+            std::thread::scope(|scope| scope.spawn(kinded).join().unwrap());
+        let refused = "KESTRIKE_CELL_KEYS: bytes: the metadata prefix fills the volume";
+        let held = (Some(pair), pair.recovery(), Err(refused.to_owned()));
+        assert_eq!(planned, Ok(held));
+        return;
+    }
+    assert_eq!(super::tools::children_awaited(), Ok(()));
+    let limit = std::time::Duration::from_secs(super::commands_tests::CHILD_LIMIT_S);
+    if let Err(premise) = super::tools_tests::filter_premise(limit) {
+        eprintln!("skipped: {premise}");
+        return;
+    }
+    let held = Scratch::new();
+    let ended = |env: &[(&str, &str)]| {
+        let env = [&[(HELD, held.path().to_str().unwrap())], env].concat();
+        let ended = super::tools_tests::ended_by(CASE, &env, limit);
+        let left = std::fs::read_dir(held.path()).map_err(|error| error.kind());
+        (ended, left.map(Iterator::count))
+    };
+    assert_eq!(ended(&[]), (Ok(None), Ok(0)), "a shape that holds a pair");
+    let unpaired = ended(&[(UNPAIRED, "1")]);
+    let read = (Ok(Some(libc::SIGSYS)), Ok(1));
+    assert_eq!(unpaired, read, "the fixture's read, and its scratch");
+    let path = held.path().to_owned();
+    drop(held);
+    let stands = path.try_exists().map_err(|error| error.kind());
+    assert_eq!(stands, Ok(false), "the case removes its children's scratch");
 }
 
 #[test]
@@ -1306,6 +1384,10 @@ fn the_usage_text_says_which_commands_refuse_noncharacters_in_state_paths() {
 #[test]
 fn the_usage_text_says_a_failed_open_write_exits_one() {
     assert!(USAGE.contains("start exits 1 if writing or flushing its OPEN line fails."));
+    let unwrapped = USAGE.replace('\n', " ");
+    assert!(unwrapped.contains(
+        "start waits one limit for standard output to take that line, and a line that standard output has not taken at that limit is a failed write: start ends its unit and releases the device as behind a failed wait, and waits one limit as well for that release's RELEASE line."
+    ));
 }
 
 #[test]
@@ -1342,8 +1424,21 @@ fn the_usage_text_says_the_owner_runs_from_the_test_build() {
         "From an unproven stop until its mark stands, the owner asks the service manager to extend its unit's stop timeout, once at the stop and again each second, or each quarter of that timeout where that is shorter.",
         "While the manager takes the asks, a stop of the unit by stop or by a failed start reaches that command's limit with the owner running: the command releases nothing and exits 1.",
         "A reload of the service manager during that stop can end the owner at its unit's own stop timeout, which is a killed owner.",
-        "Over a state directory of another identity stop ends the cycle's units and releases nothing: it exits 1 where it ended a unit now or a unit's end failed, and 2 where it ended none and no custody mark holds it at 1",
-        "While another command holds the state directory's lifecycle lock, stop tries to end the cycle's units and retries taking the lock within one limit. If stop cannot take the lock within that limit, it exits 1 and releases nothing.",
+        "Over a state directory of another identity stop ends its units of the cycle and releases nothing: it exits 1 where it ended a unit now, a unit's end failed or it left a unit running, and 2 where it ended none and no custody mark holds it at 1",
+        "The measure command takes that lock ahead of its admission and keeps it until its tenure holds the owner lock, or until it has handed the device back where no tenure does.",
+        "A stop beside it ends no unit and releases nothing while the measure command keeps the lock, and its release is refused at the owner lock while the tenure runs.",
+        "stop opens the state directory once: it takes its lock, reads its records and releases in that directory, whatever the path names later.",
+        "stop ends a listed unit of the cycle only where the unit's environment holds exactly one KESTRIKE_CELL_STATE_ID and that entry names the directory stop opened.",
+        "Every other listed unit stays running: a unit that names another state directory, a unit that states no such entry or more than one, and a unit whose environment stop could not read.",
+        "stop names each such unit with its reason behind the end of its own units, makes its release where the state directory's identity admits one, and exits 1.",
+        "End such a unit with a stop over its own state directory, or by its name through the service manager.",
+        "stop's read of a unit and its stop request are two calls: a unit that ends between them, and whose name a start over another state directory takes in that interval, receives the request.",
+        "while a start, a stop, a fill, a check or a measure command holds the lock",
+        "While another command holds the state directory's lifecycle lock, stop ends no unit and retries taking the lock within one limit. If stop cannot take the lock within that limit, it exits 1 and releases nothing.",
+        "stop makes that read when it begins, where a refusal takes no lock, and again under the lifecycle lock.",
+        "A command that keeps the lock holds each stop at exit 1 with its unit running until that command returns or is ended.",
+        "Under that lock, which a start holds from ahead of its bind through its wait for its owner's open, stop reads its kind's standing record ahead of its first unit's stop.",
+        "stop waits one limit for standard output to take its RELEASE line, and start does so for the RELEASE line of a release ahead of its unit's launch: a line that standard output has not taken at that limit is a failed write, and the command exits 1.",
         "appends each acknowledged refill to the ledger and reads those keys again",
         "An owner whose session is below the ledger's last row's gets no refill, and a check with no event, of a cut or of a replace then exits 1.",
         "answers an accepted open under another session than its open record's",

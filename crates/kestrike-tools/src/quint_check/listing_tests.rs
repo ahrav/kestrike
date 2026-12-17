@@ -97,8 +97,8 @@ fn the_listing_holds_the_frozen_listing_row_by_row() {
     }
     let projections = recorded_tests::rows(RECORD, "joins").unwrap();
     let digests = recorded_tests::rows(RECORD, "rows").unwrap();
-    assert_eq!(projections.len(), 23);
-    assert_eq!(digests.len(), 2607);
+    assert_eq!(projections.len(), 25);
+    assert_eq!(digests.len(), 2721);
 
     let listing = listed(top(), RUN_TABLE).unwrap();
     let names: Vec<_> = listing
@@ -115,13 +115,21 @@ fn the_listing_holds_the_frozen_listing_row_by_row() {
         })
         .collect();
     assert_eq!(names, recorded);
+    let mut departed = 0;
     for (case, row) in listing.iter().zip(&digests) {
         let [name, digest] = array(row) else {
             panic!("a digest row has a name and digest");
         };
-        let actual = format!("sha256:{}", hexdigest(json::text(case).as_bytes()));
-        assert_eq!(actual, text(digest), "{}", text(name));
+        let digest_of = |text: &str| format!("sha256:{}", hexdigest(text.as_bytes()));
+        if digest_of(&json::text(case)) == text(digest) {
+            continue;
+        }
+        let untraced = recorded_tests::untraced_text(case);
+        let frozen = untraced.as_deref().map(digest_of);
+        assert_eq!(frozen.as_deref(), Some(text(digest)), "{}", text(name));
+        departed += 1;
     }
+    assert_eq!(departed, 176);
     let modules = listing
         .iter()
         .enumerate()

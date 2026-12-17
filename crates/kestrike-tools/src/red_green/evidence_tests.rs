@@ -1,3 +1,5 @@
+#[cfg(target_os = "linux")]
+use std::cell::Cell;
 use std::fs::{self, DirBuilder, OpenOptions};
 #[cfg(target_os = "linux")]
 use std::io;
@@ -30,6 +32,10 @@ pub(crate) fn mkfifo(path: &Path) {
 #[cfg(target_os = "linux")]
 const F_SETSIG: libc::c_int = 10;
 
+/// The value of `F_GETSIG` in Linux's `fcntl.h`.
+#[cfg(target_os = "linux")]
+const F_GETSIG: libc::c_int = 11;
+
 /// `LEASE_WAIT` bounds how long [`write_leased`] repeats `F_SETLEASE` after `EAGAIN` for a file
 /// outside NFS and SMB.
 #[cfg(target_os = "linux")]
@@ -56,7 +62,16 @@ const NETWORK_WAIT: Duration = Duration::from_secs(2);
 /// and SMB once [`LEASE_WAIT`] has passed.
 #[cfg(target_os = "linux")]
 pub(crate) fn write_leased(file: &fs::File, shown: &Path) -> bool {
-    write_leased_within(file, shown, LEASE_WAIT, &on_a_network_file_system)
+    write_leased_acting(file, shown, &|| {})
+}
+
+#[cfg(target_os = "linux")]
+fn write_leased_acting(file: &fs::File, shown: &Path, at_first_refusal: &dyn Fn()) -> bool {
+    let networked = |file: &fs::File| {
+        at_first_refusal();
+        on_a_network_file_system(file)
+    };
+    write_leased_within(file, shown, LEASE_WAIT, &networked)
 }
 
 #[cfg(target_os = "linux")]
@@ -67,18 +82,19 @@ fn write_leased_within(
     networked: &dyn Fn(&fs::File) -> bool,
 ) -> bool {
     let descriptor = file.as_raw_fd();
-    // SAFETY: `file` keeps the descriptor open, and `F_SETSIG` takes an integer argument.
-    let set = unsafe { libc::fcntl(descriptor, F_SETSIG, libc::SIGURG as libc::c_ulong) };
-    assert_eq!(
-        set,
-        0,
-        "{}: F_SETSIG: {}",
-        shown.display(),
-        io::Error::last_os_error()
-    );
     let began = Instant::now();
     let mut classified = None;
     loop {
+        // After `networked(file)` returns, `F_GETSIG` can report 0 (the default `SIGIO`).
+        // SAFETY: `file` keeps the descriptor open, and `F_SETSIG` takes an integer argument.
+        let set = unsafe { libc::fcntl(descriptor, F_SETSIG, libc::SIGURG as libc::c_ulong) };
+        assert_eq!(
+            set,
+            0,
+            "{}: F_SETSIG: {}",
+            shown.display(),
+            io::Error::last_os_error()
+        );
         // SAFETY: `file` keeps the descriptor open, and `F_SETLEASE` takes an integer argument.
         let taken =
             unsafe { libc::fcntl(descriptor, libc::F_SETLEASE, libc::F_WRLCK as libc::c_ulong) };
@@ -89,8 +105,8 @@ fn write_leased_within(
         match error.raw_os_error() {
             Some(libc::EINVAL) => return false,
             Some(libc::EAGAIN) => {
-                let network = *classified.get_or_insert_with(|| networked(file));
                 let waited = began.elapsed();
+                let network = *classified.get_or_insert_with(|| networked(file));
                 if network && waited >= limit.min(NETWORK_WAIT) {
                     return false;
                 }
@@ -137,10 +153,39 @@ impl Lease {
     /// `take` panics if opening `path` fails or [`write_leased`] panics.
     pub(crate) fn take(path: &Path) -> Option<Self> {
         let file = fs::File::open(path).expect("the leased file opens");
-        if !write_leased(&file, path) {
+        write_leased(&file, path).then(|| Self::holding(file))
+    }
+
+    /// `take_behind_refusal` requests a lease on `path` through [`write_leased_acting`], which runs
+    /// `at_first_refusal` at the request's first `EAGAIN`, and returns `None` if
+    /// [`write_leased_acting`] returns `false`.
+    ///
+    /// # Panics
+    ///
+    /// `take_behind_refusal` panics if opening `path` fails, if [`write_leased_within`] panics, if
+    /// `at_first_refusal` panics, or if `F_SETLEASE` grants the lease before `at_first_refusal`
+    /// runs.
+    fn take_behind_refusal(path: &Path, at_first_refusal: impl FnOnce()) -> Option<Self> {
+        let file = fs::File::open(path).expect("the leased file opens");
+        let pending = Cell::new(Some(at_first_refusal));
+        let granted = write_leased_acting(&file, path, &|| {
+            if let Some(act) = pending.take() {
+                act();
+            }
+        });
+        if !granted {
             return None;
         }
-        Some(Self(std::thread::spawn(move || {
+        assert!(
+            pending.take().is_none(),
+            "{}: F_SETLEASE granted the lease with no refusal ahead of the grant",
+            path.display()
+        );
+        Some(Self::holding(file))
+    }
+
+    fn holding(file: fs::File) -> Self {
+        Self(std::thread::spawn(move || {
             let deadline = Instant::now() + Duration::from_secs(30);
             while Instant::now() < deadline {
                 // SAFETY: `file` is owned by this thread and open for each call.
@@ -154,7 +199,7 @@ impl Lease {
                 std::thread::sleep(Duration::from_millis(1));
             }
             false
-        })))
+        }))
     }
 
     /// Whether a lease break began and the lease was released.
@@ -724,6 +769,17 @@ fn leasable() -> Option<(Scratch, PathBuf)> {
         eprintln!("the filesystem refuses a write lease, so the property is not exercised");
         return None;
     }
+    unleased(&file);
+    Some((scratch, path))
+}
+
+/// `unleased` removes the write lease that `file`'s open file description holds.
+///
+/// # Panics
+///
+/// `unleased` panics if `F_SETLEASE` fails.
+#[cfg(target_os = "linux")]
+fn unleased(file: &fs::File) {
     // SAFETY: `file` keeps the descriptor open, and `F_SETLEASE` takes an integer argument.
     let removed = unsafe {
         libc::fcntl(
@@ -733,7 +789,6 @@ fn leasable() -> Option<(Scratch, PathBuf)> {
         )
     };
     assert_eq!(removed, 0, "F_SETLEASE: {}", io::Error::last_os_error());
-    Some((scratch, path))
 }
 
 #[cfg(target_os = "linux")]
@@ -743,12 +798,13 @@ fn a_write_lease_is_taken_once_the_file_s_other_open_file_description_closes() {
         return;
     };
     let other = fs::File::open(&path).expect("the file opens");
-    let closer = std::thread::spawn(move || {
-        std::thread::sleep(Duration::from_millis(50));
+    let closed = Cell::new(false);
+    let lease = Lease::take_behind_refusal(&path, || {
         drop(other);
-    });
-    let lease = Lease::take(&path).expect("the lease is taken once the other description closes");
-    closer.join().expect("the closer ends");
+        closed.set(true);
+    })
+    .expect("the lease is taken once the other description closes");
+    assert!(closed.get(), "the closure runs at the refusal");
     let opened = OpenOptions::new()
         .read(true)
         .custom_flags(libc::O_NONBLOCK)
@@ -823,6 +879,79 @@ fn a_refusal_on_a_network_file_system_is_retried_and_reads_as_no_lease_past_its_
         "the lease is granted once the other description closes"
     );
     closer.join().expect("the closer ends");
+}
+
+/// `mknodat` creates the inode; the requester's `open` creates its sole open file description.
+/// [`leasable`] establishes that the scratch file system grants leases, so a request that returns
+/// no lease for the made file fails the case.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_lease_granted_with_no_refusal_ahead_of_it_is_a_panic_that_names_the_file() {
+    use rustix::fs::{CWD, FileType, Mode, mknodat};
+    let Some((scratch, _probed)) = leasable() else {
+        return;
+    };
+    let path = scratch.0.join("made.txt");
+    mknodat(
+        CWD,
+        &path,
+        FileType::RegularFile,
+        Mode::from_raw_mode(0o600),
+        0,
+    )
+    .expect("the file is made");
+    let ran = Cell::new(false);
+    let taken = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        Lease::take_behind_refusal(&path, || ran.set(true)).is_some()
+    }));
+    match taken {
+        Ok(false) => panic!(
+            "the request returned no lease on a file system that grants one: the closure ran: {}",
+            ran.get()
+        ),
+        Ok(true) => panic!("the request returned a lease where it met no other description"),
+        Err(payload) => {
+            assert_eq!(
+                payload.downcast_ref::<String>(),
+                Some(&format!(
+                    "{}: F_SETLEASE granted the lease with no refusal ahead of the grant",
+                    path.display()
+                ))
+            );
+            assert!(!ran.get(), "the grant comes ahead of the closure");
+        }
+    }
+}
+
+/// `write_leased_within` retries a lease request refused before the bound even when the classifier
+/// returns after the bound. The classifier closes the competing file description and waits until
+/// every inherited copy of it is closed, so the retry acquires the write lease.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_request_behind_a_classifier_that_outlasts_the_bound_is_granted() {
+    let Some((_scratch, path)) = leasable() else {
+        return;
+    };
+    let other = Cell::new(Some(fs::File::open(&path).expect("the file opens")));
+    let file = fs::File::open(&path).expect("the file opens");
+    let limit = Duration::from_millis(20);
+    let slow = |file: &fs::File| {
+        drop(other.take());
+        assert!(
+            write_leased(file, &path),
+            "the file's other descriptions close"
+        );
+        unleased(file);
+        std::thread::sleep(2 * limit);
+        false
+    };
+    assert!(
+        write_leased_within(&file, &path, limit, &slow),
+        "the lease is granted once the other description closes"
+    );
+    // SAFETY: `file` keeps the descriptor open, and `F_GETSIG` takes no argument.
+    let signal = unsafe { libc::fcntl(file.as_raw_fd(), F_GETSIG) };
+    assert_eq!(signal, libc::SIGURG, "the granted lease breaks with SIGURG");
 }
 
 /// An announcement through links nested past `DEPTH` is an error, where a chain of `DEPTH` links resolves.

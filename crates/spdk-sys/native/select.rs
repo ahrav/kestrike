@@ -4,7 +4,8 @@
 //! controlled native build records: the `Source`, `Patches`, `Build inputs`,
 //! `Compilers` and `Configure` lines and one `Archive` line per archive.
 //! Selection normalizes the install's include root, so a relocated install
-//! matches the record of the same headers.
+//! matches the record of the same headers, and [`prefixes`] gives the two
+//! prefixes the header digest of such an install is taken with.
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -14,6 +15,10 @@ use std::{fs, io};
 
 /// Stands in for the install's include root in a normalized target line.
 pub const INCLUDE_ROOT: &str = "-I<includedir>";
+
+/// The name of an include root under its prefix, with the slash ahead of it.
+/// [`prefixes`] takes a prefix from an include root that ends in it.
+const INCLUDE: &str = "/include";
 
 /// The directory of install records under `src/generated`.
 pub const INSTALLS: &str = "installs";
@@ -209,6 +214,12 @@ pub fn flags_line(target: &str, sanitizer: Option<&str>, cflags: &[String]) -> S
     }
 }
 
+/// Whether `token` of a target line names an include root other than the
+/// crate's own `-Inative`. The first such token of a line is the install's.
+fn names_include_root(token: &str) -> bool {
+    token.starts_with("-I") && token != "-Inative"
+}
+
 /// `line` with its first `-I` token other than `-Inative`, the install's
 /// include root, replaced by [`INCLUDE_ROOT`]; every other token stays as
 /// recorded.
@@ -216,7 +227,7 @@ pub fn normalized(line: &str) -> String {
     let mut replaced = false;
     line.split(' ')
         .map(|token| {
-            if !replaced && token.starts_with("-I") && token != "-Inative" {
+            if !replaced && names_include_root(token) {
                 replaced = true;
                 INCLUDE_ROOT.to_string()
             } else {
@@ -242,10 +253,61 @@ pub fn include_root(cflags: &[String], includedir: &str) -> Result<(), String> {
     }
 }
 
+/// The install's prefix and the record's, for `native/header-digest.sh` to
+/// take the install's header digest with the first replaced by the second,
+/// or `None` for the digest of the raw bytes. `prefix` is the `prefix`
+/// variable of the install's libdpdk metadata, which names the configured
+/// prefix that the one line of the installed `rte_build_config.h` that holds
+/// it is formed from, and `includedir` its include root. The record's prefix
+/// is the include root of its target line `recorded` without [`INCLUDE`]. An
+/// install whose include root is another path than its prefix and
+/// [`INCLUDE`], and a record whose line names no include root or one that
+/// does not end in [`INCLUDE`], give `None`. The word `digest-prefixes` of
+/// the tool `native-install` holds the same rule for
+/// `native/install.sh record`.
+pub fn prefixes<'a>(prefix: &'a str, includedir: &str, recorded: &'a str) -> Option<[&'a str; 2]> {
+    let root = recorded
+        .split(' ')
+        .find(|token| names_include_root(token))?
+        .strip_prefix("-I")?;
+    let record = root.strip_suffix(INCLUDE)?;
+    (includedir.strip_suffix(INCLUDE) == Some(prefix)).then_some([prefix, record])
+}
+
+/// The words `native/header-digest.sh` takes ahead of the install's flags
+/// for the digest the build compares with the record of the target line
+/// `recorded`: the option `--prefixes` with the install's prefix and the
+/// record's where [`prefixes`] gives them, then the include root. `printed`
+/// is what `pkg-config` printed for the `prefix` variable of the install's
+/// libdpdk metadata. The install's prefix is that text without its final
+/// line feeds and otherwise byte for byte, as the command substitution of
+/// `native/install.sh record` reads it for the word `digest-prefixes` of the
+/// tool `native-install`, so both callers compare one value
+/// with the include root: a prefix that a space ends is another path than
+/// the parent of an include root without that space, and both then take the
+/// digest of the raw bytes. Text that is no UTF-8 names no prefix.
+pub fn digest_words<'a>(printed: &'a [u8], includedir: &'a str, recorded: &'a str) -> Vec<&'a str> {
+    let prefix = std::str::from_utf8(printed)
+        .ok()
+        .map(|text| text.trim_end_matches('\n'));
+    match prefix.and_then(|prefix| prefixes(prefix, includedir, recorded)) {
+        Some([install, record]) => std::vec!["--prefixes", install, record, includedir],
+        None => std::vec![includedir],
+    }
+}
+
 /// A libdpdk install that links `-lasan` requires exactly one Rust sanitizer
 /// selection: `address`, joined or as the two tokens `-Z sanitizer=address`.
+/// `native` is what `pkg-config` printed for libdpdk's static libraries,
+/// without its final line feeds. It links `-lasan` where that word stands
+/// between two spaces or at an end of the text, as the pattern of
+/// `native/install.sh record`, `regenerate.sh` and the lane reads it: behind
+/// a tab, a line feed or a no-break space it is part of another word for
+/// each of them. The link plan of `native/metadata.rs` splits the same text
+/// at every white space and refuses such a word where this selection is
+/// `None`.
 pub fn sanitizer(native: &str, rust: &[String]) -> Result<Option<&'static str>, String> {
-    if !native.split_whitespace().any(|token| token == "-lasan") {
+    if !native.split(' ').any(|token| token == "-lasan") {
         return Ok(None);
     }
     let mut sanitizers: Vec<&str> = Vec::new();

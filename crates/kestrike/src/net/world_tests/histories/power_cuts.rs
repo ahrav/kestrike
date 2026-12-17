@@ -54,10 +54,10 @@ use crate::storage::{
 use super::warm_loads::{
     Advanced, BODY, CUT, KEPT, KEY_2, KEY_3, LOADED_OPEN, LOOKED_UP, LOST, OWNER_CLOSED,
     PAGES_FENCED, PASS_PUBLISHED, PASS_STARTED, PROBED, RELAUNCHED, SUFFIX_LANDED, SUFFIX_OPENED,
-    advance, arm_warm, bumped, close_first, fence_pages, fill_2, fill_3, hold as hold_entry,
-    judged as judged_restart, look_ready, look_up, mark_landed, one, open_tenure_suffix,
-    pass_ready, publish_2, publish_3, publish_pass, relaunch_warm, relaunchable, resident_unit,
-    start_pass, suffix_landed, warm_state, write,
+    advance, arm_warm, bumped, close_first, fence_pages, fill_2, fill_3, invalidate_at,
+    judged as judged_restart, look_ready, look_up, mark_landed, open_tenure_suffix, pass_ready,
+    publish_2, publish_3, publish_pass, relaunch_warm, relaunchable, resident_unit, start_pass,
+    suffix_landed, warm_state,
 };
 use super::*;
 
@@ -175,12 +175,11 @@ fn hide_cache(world: &mut Mixed<'_, '_, '_>, _: u64) -> u64 {
 }
 
 fn invalidate_1(world: &mut Mixed<'_, '_, '_>, now: u64) -> u64 {
-    let entry = (key(1), one(0));
-    let acked = hold_entry(world, entry) && write(world, now).is_some_and(|acked| acked == [entry]);
+    let acked = invalidate_at(world, now, (1, 0));
     premised(world, acked, INVALIDATED)
 }
 
-fn halt(world: &mut Mixed<'_, '_, '_>, _: u64) -> u64 {
+pub(super) fn halt(world: &mut Mixed<'_, '_, '_>, _: u64) -> u64 {
     world.scene.control.set_halted(true);
     1
 }
@@ -199,7 +198,7 @@ fn start_second(world: &mut Mixed<'_, '_, '_>, now: u64) -> u64 {
 
 type Seen = (Vec<HeldCommand>, Capture);
 
-fn seen(control: &SimControl) -> Seen {
+pub(super) fn seen(control: &SimControl) -> Seen {
     (control.held(), control.capture())
 }
 
@@ -228,12 +227,12 @@ fn waiting_write((held, capture): &Seen, start: u64) -> Option<CommandToken> {
     placed.find_map(|(token, _)| waiting(token).then_some(token))
 }
 
-fn delta_unit(layout: &Layout, lsn: u64) -> Option<u64> {
+pub(super) fn delta_unit(layout: &Layout, lsn: u64) -> Option<u64> {
     let blocks = delta_blocks(layout);
     Some(layout.units - blocks + lsn.checked_rem(blocks)?)
 }
 
-fn waiting_metadata(seen: &Seen, layout: &Layout) -> Option<(CommandToken, u64)> {
+pub(super) fn waiting_metadata(seen: &Seen, layout: &Layout) -> Option<(CommandToken, u64)> {
     let delta = delta_unit(layout, 0)? * IO_UNIT as u64..layout.units * IO_UNIT as u64;
     let mut region = writes(&seen.1).filter(|(_, device)| delta.contains(&device.start()));
     region.find_map(|(token, device)| {

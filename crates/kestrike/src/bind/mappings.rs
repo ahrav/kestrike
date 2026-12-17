@@ -518,7 +518,13 @@ impl Mappings {
         Self::read_opened(file, bound, accept)
     }
 
-    fn read_opened(
+    /// Reads the opened regular `file` in full when `accept` admits its metadata.
+    ///
+    /// # Errors
+    ///
+    /// The metadata and read errors, and `InvalidData` as [`read_bytes`](Self::read_bytes) returns it for the file
+    /// it opened.
+    pub(crate) fn read_opened(
         file: File,
         bound: u64,
         accept: impl FnOnce(&fs::Metadata) -> bool,

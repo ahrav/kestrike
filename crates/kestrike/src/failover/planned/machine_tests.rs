@@ -31,6 +31,11 @@ pub(crate) fn planted(plant: Plant) -> bool {
     PLANTED.with(Cell::get) == Some(plant)
 }
 
+/// Whether a plant of the planned machine is set on the calling thread, whichever [`Plant`] it is.
+pub(crate) fn armed() -> bool {
+    PLANTED.with(Cell::get).is_some()
+}
+
 /// The count of outstanding device commands that [`Plant::WaitOnBlockers`] reads while [`drive`] runs; the planted
 /// machine waits while the count is positive.
 pub(super) fn blockers() -> Option<u32> {

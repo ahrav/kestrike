@@ -43,7 +43,7 @@ pub(crate) struct Function<'a> {
     /// The byte offset of the `fn` keyword in the source.
     offset: usize,
     /// The token position of the `fn` keyword.
-    start: usize,
+    pub(crate) start: usize,
     /// The token positions of the body's opening and closing braces.
     body: Range<usize>,
 }
@@ -65,7 +65,7 @@ fn starts_a_name(token: &str) -> bool {
 /// The type an item-level `impl` at `tokens[at]` implements for: the last
 /// path segment ahead of the type's generic arguments, after `for` when
 /// the block implements a trait.
-fn implemented<'a>(tokens: &[&'a str], at: usize) -> (&'a str, bool) {
+pub(crate) fn implemented<'a>(tokens: &[&'a str], at: usize) -> (&'a str, bool) {
     let mut i = at + 1;
     if tokens.get(i) == Some(&"<") {
         let mut level = 0;

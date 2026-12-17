@@ -1927,7 +1927,7 @@ fn a_kept_child_stopped_under_the_callers_trace_stays_in_the_list() {
         drop(child);
         assert_eq!(unreaped(), 1, "premise: the cleanup lists its child");
         let traced = Word::from(libc::pid_t::try_from(pid).unwrap());
-        let ptrace = |request: libc::c_uint| {
+        let ptrace = |request| {
             // SAFETY: each request of the case takes the process ID by
             // value. `PTRACE_SEIZE` requires a zero address and takes zero
             // as an empty option mask. `PTRACE_INTERRUPT` ignores both
@@ -2790,6 +2790,31 @@ fn value(val: i64) -> libc::seccomp_notif_resp {
     }
 }
 
+/// `Thread::this` captures the calling thread's `pthread_t` so another
+/// thread in the process can signal the captured thread through
+/// [`Thread::interrupt`].
+#[derive(Clone, Copy)]
+struct Thread(libc::pthread_t);
+
+// SAFETY: a `pthread_t` names its thread to every thread of the process,
+// and each of them may pass it to `pthread_kill`.
+unsafe impl Send for Thread {}
+
+impl Thread {
+    fn this() -> Self {
+        // SAFETY: any thread may call `pthread_self` to obtain its own ID.
+        Self(unsafe { libc::pthread_self() })
+    }
+
+    /// # Safety
+    ///
+    /// The captured thread is live through the call.
+    unsafe fn interrupt(self) -> libc::c_int {
+        // SAFETY: the caller keeps the thread of `self.0` live.
+        unsafe { libc::pthread_kill(self.0, libc::SIGUSR1) }
+    }
+}
+
 /// A response that fails the reported call with `errno`.
 fn failure(errno: libc::c_int) -> libc::seccomp_notif_resp {
     libc::seccomp_notif_resp {
@@ -3257,8 +3282,7 @@ fn a_listener_answers_its_own_call_alone_and_holds_it_past_a_signal() {
         );
         assert_eq!((answered, errno), (-1, Some(libc::ENOSYS)));
 
-        // SAFETY: any thread may call `pthread_self` to obtain its own ID.
-        let this = unsafe { libc::pthread_self() };
+        let this = Thread::this();
         let holder = answering(
             id,
             listened(libc::SYS_getpgid),
@@ -3267,7 +3291,7 @@ fn a_listener_answers_its_own_call_alone_and_holds_it_past_a_signal() {
             move |_| {
                 // SAFETY: this case's thread joins the holder, so `this`
                 // names a live thread through `pthread_kill`.
-                let sent = unsafe { libc::pthread_kill(this, libc::SIGUSR1) };
+                let sent = unsafe { this.interrupt() };
                 if sent != 0 {
                     return Err(format!("the signal is refused: {sent}"));
                 }
@@ -3683,59 +3707,145 @@ const POLLS: &[libc::c_long] = &[libc::SYS_ppoll];
 
 const WAITS: &[libc::c_long] = &[libc::SYS_waitid];
 
-/// `interrupting` starts a thread that sends `SIGUSR1` to the calling
-/// thread each time `/proc` shows that thread blocked in one of `calls`,
-/// at most once every 100 ms, until the returned flag is set. After the
-/// `after`th signal it runs `then`. The thread returns the count of
-/// signals it sent, or an error once [`REAP`] passes before the flag.
-fn interrupting(
+const SLEEPS: &[libc::c_long] = &[libc::SYS_nanosleep, libc::SYS_clock_nanosleep];
+
+/// Runs `during` on the calling thread while a scoped sender signals the
+/// calling thread each time `/proc` shows that thread blocked in one of
+/// `calls`, at most once every 100 ms. After the `after`th signal the
+/// sender runs `then`. Returning or unwinding from `during` requests a
+/// stop, and [`joining`] joins the sender before `interrupting` returns or
+/// resumes the panic. Returns what `during` returned and the sender's count
+/// of signals or an error if the sender detects [`REAP`] expiry or
+/// `target.interrupt()` returns a nonzero value.
+fn interrupting<R>(
     calls: &'static [libc::c_long],
     after: usize,
-    then: impl FnOnce() + Send + 'static,
-) -> (
-    Arc<AtomicBool>,
-    std::thread::JoinHandle<Result<usize, String>>,
-) {
-    // SAFETY: any thread may call `pthread_self` to obtain its own ID.
-    let target = unsafe { libc::pthread_self() };
+    then: impl FnOnce() + Send,
+    during: impl FnOnce() -> R,
+) -> (R, Result<usize, String>) {
+    let target = Thread::this();
     let thread = caller();
-    let stop = Arc::new(AtomicBool::new(false));
-    let stopped = Arc::clone(&stop);
-    let sender = std::thread::spawn(move || {
-        let (mut then, mut sent) = (Some(then), 0);
-        let until = Instant::now() + REAP;
-        while !stopped.load(Ordering::SeqCst) {
-            if Instant::now() >= until {
-                return Err(format!(
-                    "the case's thread runs past {REAP:?} after {sent} signals"
-                ));
+    let stop = AtomicBool::new(false);
+    std::thread::scope(|scope| {
+        let stopped = &stop;
+        let sender = scope.spawn(move || {
+            let (mut then, mut sent) = (Some(then), 0);
+            let until = Instant::now() + REAP;
+            while !stopped.load(Ordering::SeqCst) {
+                if Instant::now() >= until {
+                    return Err(format!(
+                        "the case's thread runs past {REAP:?} after {sent} signals"
+                    ));
+                }
+                let record = fs::read_to_string(format!("/proc/self/task/{thread}/syscall"));
+                let number = record.ok().and_then(|record| {
+                    let number = record.split_ascii_whitespace().next()?;
+                    number.parse::<libc::c_long>().ok()
+                });
+                if !number.is_some_and(|number| calls.contains(&number)) {
+                    std::thread::sleep(Duration::from_millis(5));
+                    continue;
+                }
+                // SAFETY: `joining` joins this thread before the calling
+                // thread leaves `interrupting`, on return and on unwind, so
+                // `target` names a live thread through `pthread_kill`.
+                let refused = unsafe { target.interrupt() };
+                if refused != 0 {
+                    return Err(format!("the signal is refused: {refused}"));
+                }
+                sent += 1;
+                if sent == after
+                    && let Some(then) = then.take()
+                {
+                    then();
+                }
+                std::thread::sleep(Duration::from_millis(100));
             }
-            let record = fs::read_to_string(format!("/proc/self/task/{thread}/syscall"));
-            let number = record.ok().and_then(|record| {
-                let number = record.split_ascii_whitespace().next()?;
-                number.parse::<libc::c_long>().ok()
-            });
-            if !number.is_some_and(|number| calls.contains(&number)) {
-                std::thread::sleep(Duration::from_millis(5));
-                continue;
-            }
-            // SAFETY: the case's thread joins this one, so `target` names
-            // a live thread through `pthread_kill`.
-            let refused = unsafe { libc::pthread_kill(target, libc::SIGUSR1) };
-            if refused != 0 {
-                return Err(format!("the signal is refused: {refused}"));
-            }
-            sent += 1;
-            if sent == after
-                && let Some(then) = then.take()
-            {
-                then();
-            }
-            std::thread::sleep(Duration::from_millis(100));
+            Ok(sent)
+        });
+        joining(sender, || {
+            let _stopping = Stopping(&stop);
+            during()
+        })
+    })
+}
+
+/// Runs `during` on the calling thread and then joins `worker`, on return
+/// and on unwind. A panic of `during` resumes behind the join, with a panic
+/// payload of `worker` forgotten; a panic of `worker` alone resumes with
+/// its payload.
+fn joining<R, W>(
+    worker: std::thread::ScopedJoinHandle<'_, W>,
+    during: impl FnOnce() -> R,
+) -> (R, W) {
+    let returned = std::panic::catch_unwind(std::panic::AssertUnwindSafe(during));
+    match (returned, worker.join()) {
+        (Ok(returned), Ok(worked)) => (returned, worked),
+        (Err(panic), worked) => {
+            forget_payload(worked);
+            std::panic::resume_unwind(panic)
         }
-        Ok(sent)
+        (Ok(_), Err(panic)) => std::panic::resume_unwind(panic),
+    }
+}
+
+struct Stopping<'a>(&'a AtomicBool);
+
+impl Drop for Stopping<'_> {
+    fn drop(&mut self) {
+        self.0.store(true, Ordering::SeqCst);
+    }
+}
+
+#[test]
+fn an_interrupting_sender_ends_before_a_panic_of_its_target_leaves_the_helper() {
+    let id =
+        "child::tests::an_interrupting_sender_ends_before_a_panic_of_its_target_leaves_the_helper";
+    run(id, DEADLINE, || {
+        handling(libc::SIGUSR1);
+        let threads = || fs::read_dir("/proc/self/task").map(Iterator::count).ok();
+        let before = threads();
+        let detached = detaches();
+        let ended = AtomicBool::new(false);
+        let guard = Stopping(&ended);
+        let left = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            interrupting(
+                SLEEPS,
+                0,
+                move || drop(guard),
+                || -> () {
+                    let until = Instant::now() + REAP;
+                    while INTERRUPTS.load(Ordering::SeqCst) == 0 && Instant::now() < until {
+                        std::thread::sleep(Duration::from_millis(1));
+                    }
+                    std::panic::resume_unwind(Box::new("the target's own panic"))
+                },
+            )
+        }));
+        let ended = ended.load(Ordering::SeqCst);
+        let detached = detaches() - detached;
+        let until = Instant::now() + Duration::from_secs(1);
+        let mut after = threads();
+        while after != before && Instant::now() < until {
+            std::thread::sleep(Duration::from_millis(5));
+            after = threads();
+        }
+        let payload = left
+            .err()
+            .and_then(|payload| payload.downcast_ref::<&str>().copied());
+        assert_eq!(payload, Some("the target's own panic"));
+        assert!(
+            INTERRUPTS.load(Ordering::SeqCst) > 0,
+            "premise: the sender signals the target ahead of the panic"
+        );
+        assert!(ended, "the sender ended ahead of the panic");
+        assert_eq!(detached, 0, "the unwind detached no thread");
+        assert!(before.is_some(), "premise: the case lists its threads");
+        assert_eq!(
+            after, before,
+            "the sender's thread left the task list inside a second"
+        );
     });
-    (stop, sender)
 }
 
 /// Under a handler installed without `SA_RESTART`, a signal fails a blocked
@@ -3754,10 +3864,12 @@ fn a_wait_and_a_launch_repeat_a_call_that_a_signal_interrupts() {
         let mut launch = Launch::of("cat");
         launch.stdin(read);
         let mut reading = launch.spawn().expect("premise: `cat` starts");
-        let (stop, sender) = interrupting(WAITS, 2, move || drop(write));
-        let waited = reading.wait().map_err(|error| error.kind());
-        stop.store(true, Ordering::SeqCst);
-        let sent = sender.join().unwrap();
+        let (waited, sent) = interrupting(
+            WAITS,
+            2,
+            move || drop(write),
+            || reading.wait().map_err(|error| error.kind()),
+        );
         assert_eq!(waited.map(|status| status.code()), Ok(Some(0)));
         assert!(
             sent.as_ref().is_ok_and(|sent| *sent >= 2),
@@ -3768,12 +3880,16 @@ fn a_wait_and_a_launch_repeat_a_call_that_a_signal_interrupts() {
 
         let listener = listened(libc::SYS_execve);
         let bound = Duration::from_secs(1);
-        let (stop, sender) = interrupting(POLLS, 0, || {});
-        let began = Instant::now();
-        let held = Launch::of("/bin/sh").spawn_within(bound);
-        let took = began.elapsed();
-        stop.store(true, Ordering::SeqCst);
-        let sent = sender.join().unwrap();
+        let ((held, took), sent) = interrupting(
+            POLLS,
+            0,
+            || {},
+            || {
+                let began = Instant::now();
+                let held = Launch::of("/bin/sh").spawn_within(bound);
+                (held, began.elapsed())
+            },
+        );
         assert!(
             sent.as_ref().is_ok_and(|sent| *sent >= 2),
             "premise: the signals reach the blocked poll: {sent:?}"

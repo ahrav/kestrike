@@ -53,12 +53,23 @@ pub(crate) fn private_read(path: &Path, bound: usize, owner: u32) -> std::io::Re
     })
 }
 
+#[cfg(test)]
+thread_local! {
+    /// How many times the calling test thread has asked [`private_read_in`] for the `assignment` file. It is a
+    /// count alone: nothing the reader returns depends on it.
+    pub(super) static ASSIGNMENT_READS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 fn private_read_in(
     directory: &HeldDirectory,
     name: &str,
     bound: usize,
     owner: u32,
 ) -> std::io::Result<Vec<u8>> {
+    #[cfg(test)]
+    if name == ASSIGNMENT_NAME {
+        ASSIGNMENT_READS.set(ASSIGNMENT_READS.get() + 1);
+    }
     Mappings::read_bytes_in(directory, OsStr::new(name), bound as u64, |meta| {
         meta.mode() & 0o777 == 0o600 && meta.uid() == owner
     })
@@ -121,6 +132,8 @@ fn hold_name(record: &LocalRecord) -> String {
 ///
 /// # Errors
 ///
+/// The state directory check can report `OverflowUser` or `StateDirectory`.
+///
 /// `authority_directory` returns `StateDirectory` when the directory fails the type, owner or mode check, when
 /// `private_canonical` refuses its path, when [`volatile`] reads the canonical path as volatile, and when a
 /// lookup fails: of the directory, of `/proc/self`, or of the canonical path or a directory above it. After a
@@ -133,14 +146,23 @@ pub(crate) fn authority_directory(state_dir: &Path) -> Result<u32, AdmissionErro
 
 /// [`authority_directory`]'s rule with the directory's type, owner and mode taken from `meta`; the ancestors and
 /// the canonical form are those of `state_dir`.
-fn admitted_directory(state_dir: &Path, meta: &fs::Metadata) -> Result<u32, AdmissionError> {
+pub(super) fn admitted_directory(
+    state_dir: &Path,
+    meta: &fs::Metadata,
+) -> Result<u32, AdmissionError> {
     let owner = fs::metadata("/proc/self")
         .map_err(|_| AdmissionError::StateDirectory)?
         .uid();
-    if meta.uid() != owner || !meta.is_dir() || meta.mode() & 0o777 != 0o700 {
+    let trusted = super::binder::Trusted::read(owner).map_err(|_| AdmissionError::OverflowUser)?;
+    if meta.uid() != owner
+        || !trusted.admits(meta.uid())
+        || !meta.is_dir()
+        || meta.mode() & 0o777 != 0o700
+    {
         return Err(AdmissionError::StateDirectory);
     }
-    let path = super::binder::private_canonical(state_dir, owner)
+    let path = trusted
+        .canonical(state_dir)
         .map_err(|_| AdmissionError::StateDirectory)?;
     durable(volatile(&path))?;
     Ok(owner)
@@ -226,7 +248,8 @@ pub(super) fn volatile(path: &Path) -> std::io::Result<bool> {
     Ok(false)
 }
 
-pub(super) fn named_volatile(path: &Path) -> bool {
+/// Whether `path`, as written, starts with all path components of a volatile root. It looks nothing up.
+pub(crate) fn named_volatile(path: &Path) -> bool {
     over_roots(|roots| roots.iter().any(|root| path.starts_with(root)))
 }
 
@@ -447,11 +470,12 @@ impl OwnerLock {
         Ok(())
     }
 
-    /// `check_authority_directory` applies [`authority_directory`]'s rule to the locked directory: its type, owner
-    /// and mode are read from the held descriptor, and the state directory's path, read without following a final
-    /// link, must name that directory by device and inode. The answer describes the directory and the path at
-    /// these two reads. The lock's record reads, writes and removals that follow the check resolve their names in
-    /// the held directory, whatever directory the path names by then.
+    /// `check_authority_directory` applies [`authority_directory`]'s rule to the locked directory. The check reads
+    /// the file system type, owner and mode from the held descriptor and requires the state directory path's own
+    /// final entry to match the held directory by device and inode. The check rejects the directory before record
+    /// access if the type read fails or `local_fs::local` rejects the type. The check establishes the directory and
+    /// path conditions only at the time of the reads. The lock's record reads, writes and removals that follow the
+    /// check resolve their names in the held directory, whatever directory the path names by then.
     ///
     /// Before walking the path, the check rejects a saved path that [`volatile`] classifies as volatile and a
     /// held directory that [`held_volatile`] classifies as volatile. `volatile` checks the saved path first:
@@ -461,6 +485,9 @@ impl OwnerLock {
     pub(crate) fn check_authority_directory(&self) -> Result<u32, AdmissionError> {
         let refused = |_| AdmissionError::StateDirectory;
         let held = self.directory().metadata().map_err(refused)?;
+        if !self.directory().is_local() {
+            return Err(AdmissionError::StateDirectory);
+        }
         durable(volatile(self.state_dir()))?;
         durable(held_volatile(self.directory()))?;
         #[cfg(test)]
@@ -493,11 +520,44 @@ impl OwnerLock {
         let assignment = assignment::verify(&bytes, &key).map_err(AdmissionError::Assignment)?;
         Ok((owner, assignment))
     }
+    /// The host's verified assignment: the `host.key` and `assignment` files of the held state directory, read
+    /// behind the directory check, the assignment's tag verified under the host key. It writes nothing.
+    ///
+    /// # Errors
+    ///
+    /// `StateDirectory`, `HostKey` and `Assignment` for the state directory, host key and assignment.
+    /// `Assignment(Length)` also stands for an assignment file that cannot be read as a private regular file of
+    /// the directory's owner, an absent one among them.
+    pub fn verified_assignment(&self) -> Result<AuthenticatedAssignment, AdmissionError> {
+        self.assignment().map(|(_, assignment)| assignment)
+    }
+    /// The lock's verified assignment with the binding of instance, volume and attachment that the admission
+    /// checks admit for it, confirming the instance through `metadata`: the binding [`FreshRecords`] takes. It
+    /// writes nothing. The pair comes from one read and one verification of the assignment, so the binding is of
+    /// the assignment returned beside it.
+    ///
+    /// # Errors
+    ///
+    /// The errors of [`verified_assignment`](Self::verified_assignment); `Instance` for a host whose instance or
+    /// boot ID cannot be read, an instance `metadata` does not confirm and an assignment that names another
+    /// instance; `Volume` for a mappings file that cannot be read or holds no NVMe mapping and `Binding` for one
+    /// that is not of this instance and boot; and the admission checks' errors.
+    pub fn admitted_binding(
+        &self,
+        host: &Host,
+        metadata: &dyn Metadata,
+    ) -> Result<(AuthenticatedAssignment, Binding), AdmissionError> {
+        let (_, assignment) = self.assignment()?;
+        let (binding, _) = self.binding(host, metadata, &assignment)?;
+        Ok((assignment, binding))
+    }
     /// Prepares the authority a connect uses, confirming the instance through `metadata`: the admission checks, then the existing local record, which must be present, valid and bound to the assignment's instance, volume and attachment. It writes nothing.
     ///
     /// A present record does not by itself authorize a connect: after a fresh first acquisition, the caller connects only after its `E` compare-and-swap succeeded with an acknowledgment, and a failed or unacknowledged compare-and-swap is never followed by a connect.
     ///
     /// # Errors
+    ///
+    /// The state directory check can report `OverflowUser` or `StateDirectory`.
     ///
     /// `StateDirectory`, `HostKey` and `Assignment` for the state directory, host key and assignment, and `Instance` for an instance `metadata` does not confirm; the admission checks' errors; `Binding` for a mappings file that names another instance or boot; `Record` when no `authority` file exists; `RecordCodec(Length)` for an `authority` file that cannot be inspected or read or is not a private regular file of at most one sector, and `RecordCodec` for a sector that fails decoding; `Binding` for a record bound to another instance, volume or attachment; `Key` for a record that holds another key incarnation than the assignment; `Retained` for a refused attachment.
     pub(crate) fn prepare_authority(
@@ -523,6 +583,8 @@ impl OwnerLock {
     /// The admission checks run first. At `attempt = 0` the step then durably writes the local record, and only after that write calls `cas`, the caller's `E: 0 -> 1` compare-and-swap. Once a valid record of the same binding and incarnation has landed, the step writes that record again with its full stored key and host ID, so a rerun at `E = 0`, one handed a stale `E = 0` included, keeps the host ID an earlier run wrote. An absent record, a sector that fails decoding and a record bound elsewhere get a newly drawn host ID. A record file that exists and cannot be read, and a record of the same binding with another key incarnation, refuse before any write. A failed `cas` leaves the record written. The step returns no record: the connect that follows reads it through `prepare_authority`.
     ///
     /// # Errors
+    ///
+    /// The state directory check can report `Admission(OverflowUser)` or `Admission(StateDirectory)`.
     ///
     /// `Admission` with `StateDirectory`, `HostKey`, `Assignment` or `Instance` for the state directory, host key, assignment and metadata service; the admission checks' errors; `Unattached` for a mapped device the driver's attach refuses before its connect, ahead of the record read and any write; `Retained` for a refused attachment, before any write; `AttemptConsumed` when `attempt > 0`, before the record read and any write; `RecordCodec(Length)` for a record file that exists and cannot be read; `Key`; `Entropy`; `RecordCodec`; or `DurableWrite`. `Cas` with `cas`'s error after the record is written.
     pub fn prepare_fresh<C>(
@@ -595,6 +657,8 @@ impl OwnerLock {
     /// always carries `key`.
     ///
     /// # Errors
+    ///
+    /// The state directory check can report `OverflowUser` or `StateDirectory`.
     ///
     /// `StateDirectory`, `HostKey`, `Assignment` and `Instance`, and the admission checks' errors; `Unattached` for a
     /// mapped device the driver's attach refuses before its connect, ahead of the record read; `Key` for a `key`

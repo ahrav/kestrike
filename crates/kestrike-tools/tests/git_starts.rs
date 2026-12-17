@@ -112,7 +112,8 @@ const MAKERS: &[(&str, &str)] = &[
         "src/restart/mod.rs",
         "sigchld_set_changes_the_action_only_behind_a_claim_of_started_alone",
     ),
-    ("src/tools/measure_judge.rs", "collected"),
+    // `launch` builds an `/usr/bin/env` command for the executable named by `--fio`.
+    ("src/tools/measure_judge.rs", "launch"),
     ("src/tools/measure_trace/linux/evidence.rs", "head"),
     ("src/tools/measure_trace/linux/evidence.rs", "tree"),
     ("src/tools/measure_trace/linux/trace.rs", "run"),

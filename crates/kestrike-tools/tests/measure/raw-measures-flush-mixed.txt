@@ -1,7 +1,7 @@
-MEASURE {"target": "made.raw-read-p50", "value": 0.733, "low": 0.733, "high": 0.733}
-MEASURE {"target": "made.raw-read-p90", "value": 1.003, "low": 1.003, "high": 1.003}
-MEASURE {"target": "made.raw-read-p99", "value": 1.003, "low": 1.003, "high": 1.003}
-MEASURE {"target": "made.raw-read-large-p99", "value": 0.806, "low": 0.806, "high": 0.806}
-MEASURE {"target": "made.raw-write-p99", "value": 3.457, "low": 3.457, "high": 3.457}
-MEASURE {"target": "made.raw-read-rate", "value": 32755724, "low": 32295936, "high": 33423360}
-MEASURE {"target": "made.raw-write-rate", "value": 9689638, "low": 9183232, "high": 10048512}
+MEASURE {"target": "made.raw-read-p50", "value": 0.978, "low": 0.978, "high": 0.978}
+MEASURE {"target": "made.raw-read-p90", "value": 1.236, "low": 1.236, "high": 1.236}
+MEASURE {"target": "made.raw-read-p99", "value": 1.236, "low": 1.236, "high": 1.236}
+MEASURE {"target": "made.raw-read-large-p99", "value": 1.187, "low": 1.187, "high": 1.187}
+MEASURE {"target": "made.raw-write-p99", "value": 1.941, "low": 1.941, "high": 1.941}
+MEASURE {"target": "made.raw-read-rate", "value": 27624471, "low": 26787840, "high": 28289024}
+MEASURE {"target": "made.raw-write-rate", "value": 9714189, "low": 7536640, "high": 13230080}

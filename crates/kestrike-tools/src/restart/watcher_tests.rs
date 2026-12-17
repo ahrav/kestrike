@@ -1,8 +1,9 @@
 use std::ffi::{CStr, OsString};
 use std::fs::{self, File, TryLockError};
 use std::io::{self, Read as _};
-use std::os::fd::{AsRawFd as _, BorrowedFd, IntoRawFd as _, OwnedFd, RawFd};
+use std::os::fd::{AsRawFd as _, BorrowedFd, FromRawFd as _, IntoRawFd as _, OwnedFd, RawFd};
 use std::os::unix::ffi::OsStrExt as _;
+use std::os::unix::fs::OpenOptionsExt as _;
 use std::os::unix::process::{CommandExt as _, ExitStatusExt as _};
 use std::panic::AssertUnwindSafe;
 use std::path::{Path, PathBuf};
@@ -21,7 +22,7 @@ use super::{
     ACK, ANSWER_MS, Arranged, FLOOR, GO, GROUPED, HANDED, Held, Info, Queued, REPORT, Record,
     SPARE, Sender, UNHANDED, UNREQUESTED, UNSIGNALLED, WATCHED, Word, ZERO, acknowledge, answer,
     answered, arranged, exempt, followed, handed, look, own_child, pair, polled, queued, received,
-    record, said, sent, signalled, stands, turned,
+    record, said, sent, signalled, stands, told, turned, unwaited,
 };
 use crate::chaos_harness::Stopper;
 use crate::fixtures::tests::script;
@@ -30,7 +31,7 @@ use crate::paths::tests::Scratch;
 use crate::process::{Interrupt, pidfd};
 use crate::process_support::{Pinned, marker};
 use crate::restart::bounded::bounded_started;
-use crate::restart::{Start, case_id, rerun, started_again};
+use crate::restart::{Start, case_id, rerun, started_again, started_alone};
 use crate::rust_tokens::{self, Bracket, Kind};
 use crate::stand_in::waitable;
 
@@ -153,6 +154,8 @@ fn settled(child: Child, input: Option<ChildStdin>) -> Output {
     bounded_started(child, LIMIT)
 }
 
+/// `ended_carriers` sends SIGKILL to each process that `Pinned::carrying` pins by the bench's
+/// token and counts each pinned carrier, regardless of whether the SIGKILL attempt succeeds.
 fn ended_carriers(bench: &Path) -> usize {
     let token = [TOKEN.as_bytes(), b"=", bench.as_os_str().as_bytes()].concat();
     let carries = |id: &libc::pid_t| {
@@ -175,6 +178,8 @@ fn ended_carriers(bench: &Path) -> usize {
 
 const SWEEPS: usize = 50;
 
+/// A second sweep can find a carrier forked during the first scan of `/proc`, so `cleared`
+/// requires two sweeps in a row that find none, within [`SWEEPS`] sweeps.
 fn cleared(mut sweep: impl FnMut() -> usize) -> bool {
     let mut empty = 0;
     for _ in 0..SWEEPS {
@@ -391,8 +396,11 @@ impl Owned {
         }
     }
 
-    fn within(mut self, bound: Duration, name: &str) -> libc::c_int {
-        let begun = Instant::now();
+    fn within(self, bound: Duration, name: &str) -> libc::c_int {
+        self.until(Instant::now(), bound, name)
+    }
+
+    fn until(mut self, begun: Instant, bound: Duration, name: &str) -> libc::c_int {
         loop {
             if let Some(status) = self.status() {
                 return status;
@@ -1283,8 +1291,33 @@ fn the_watcher_starts_in_a_descriptor_table_with_two_free_slots() {
 }
 
 const REFUSED: u32 = libc::SECCOMP_RET_ERRNO | libc::EPERM as u32;
+const ENDED: u32 = libc::SECCOMP_RET_KILL_PROCESS;
+const WAITING: [[libc::c_long; 2]; 3] = [
+    [libc::SYS_write, libc::SYS_writev],
+    [libc::SYS_pwrite64, libc::SYS_pwritev],
+    [libc::SYS_sendto, libc::SYS_sendmsg],
+];
+
+fn sealed(descriptor: RawFd) {
+    let number = u32::try_from(descriptor).expect("a descriptor's number");
+    for written in WAITING.into_iter().chain([[libc::SYS_pwritev2; 2]]) {
+        filtered(written, Some(number), ENDED).expect("the role's filter is set");
+    }
+}
+
+#[derive(Clone, Copy)]
+enum Taking {
+    EachCall,
+    FirstOperand(u32),
+    SixthOperandOtherThan(u32),
+}
 
 fn filtered(calls: [libc::c_long; 2], first: Option<u32>, action: u32) -> io::Result<()> {
+    let taking = first.map_or(Taking::EachCall, Taking::FirstOperand);
+    sifted(calls, taking, action)
+}
+
+fn sifted(calls: [libc::c_long; 2], taking: Taking, action: u32) -> io::Result<()> {
     let step = |code: u32, jt, jf, k| libc::sock_filter {
         code: code as u16,
         jt,
@@ -1296,13 +1329,18 @@ fn filtered(calls: [libc::c_long; 2], first: Option<u32>, action: u32) -> io::Re
         libc::BPF_JMP | libc::BPF_JEQ | libc::BPF_K,
         libc::BPF_RET | libc::BPF_K,
     );
-    let operand = if cfg!(target_endian = "big") { 20 } else { 16 };
+    let (index, word, same, other) = match taking {
+        Taking::EachCall => (0, 0, 1, 1),
+        Taking::FirstOperand(word) => (0, word, 1, 0),
+        Taking::SixthOperandOtherThan(word) => (5, word, 0, 1),
+    };
+    let operand = 16 + 8 * index + if cfg!(target_endian = "big") { 4 } else { 0 };
     let mut steps = [
         step(load, 0, 0, 0),
         step(equal, 1, 0, calls[0] as u32),
         step(equal, 0, 2, calls[1] as u32),
         step(load, 0, 0, operand),
-        step(equal, 1, u8::from(first.is_none()), first.unwrap_or(0)),
+        step(equal, same, other, word),
         step(give, 0, 0, libc::SECCOMP_RET_ALLOW),
         step(give, 0, 0, action),
     ];
@@ -1424,6 +1462,494 @@ fn a_child_whose_request_for_sigkill_is_refused_ends_before_its_program_starts()
     const NAME: &str =
         "a_child_whose_request_for_sigkill_is_refused_ends_before_its_program_starts";
     a_failed_start_ends_the_child(NAME, Failing::Request);
+}
+
+static FILLING: AtomicBool = AtomicBool::new(false);
+static UNMASKING: AtomicBool = AtomicBool::new(false);
+
+/// `before_the_line` runs in `forked` just before the line of a failed start. Where a case set
+/// [`FILLING`], it fills descriptor 2, as another writer of a shared pipe can after a check that
+/// the pipe has room. Where a case set [`UNMASKING`], it installs a filter that fails each
+/// `rt_sigprocmask` call of the child, and the child exits with status 3 if the kernel refuses
+/// the filter.
+pub(super) fn before_the_line() {
+    if FILLING.load(Ordering::SeqCst) {
+        fill(libc::STDERR_FILENO);
+    }
+    if UNMASKING.load(Ordering::SeqCst)
+        && filtered([libc::SYS_rt_sigprocmask; 2], None, REFUSED).is_err()
+    {
+        // SAFETY: `_exit` is async-signal-safe after `fork`.
+        unsafe { libc::_exit(3) };
+    }
+}
+
+/// `fill` uses single-byte writes to consume any space left after the 4096-byte writes.
+fn fill(descriptor: RawFd) {
+    let part = [b'.'; 4096];
+    for size in [part.len(), 1] {
+        for _ in 0..part.len() {
+            let wrote = unwaited(descriptor, &part[..size]);
+            if usize::try_from(wrote).ok() != Some(size) {
+                break;
+            }
+        }
+    }
+}
+
+/// A successful probe write puts `.` on `descriptor` and makes `full` return false.
+fn full(descriptor: RawFd) -> bool {
+    unwaited(descriptor, b".") == -1
+        && io::Error::last_os_error().raw_os_error() == Some(libc::EAGAIN)
+}
+
+/// When `readable_within(stream, 0)` returns false, `drained` returns the accumulated bytes even
+/// if a write end remains open.
+fn drained(stream: &OwnedFd) -> Vec<u8> {
+    let (mut held, mut part) = (Vec::new(), [0; 512]);
+    while readable_within(stream, 0) {
+        match rustix::io::read(stream, &mut part[..]).expect("the stream reads") {
+            0 => break,
+            read => held.extend_from_slice(&part[..read]),
+        }
+    }
+    held
+}
+
+fn events(descriptor: &OwnedFd) -> libc::c_short {
+    let mut seen = [look(descriptor.as_raw_fd())];
+    polled(&mut seen, 0).expect("the descriptor is polled");
+    seen[0].revents
+}
+
+/// The count includes the descriptor that lists `/proc/self/fd`.
+fn descriptors() -> usize {
+    let listed = fs::read_dir("/proc/self/fd").expect("the descriptors list");
+    let listed: io::Result<Vec<_>> = listed.collect();
+    listed.expect("each descriptor's entry reads").len()
+}
+
+/// `ended_on` fails a start through a record socket whose far end is dropped, with `descriptor`
+/// on descriptor 2 in the child, and returns the child's status. The parent samples `begun`
+/// after capturing the fork error and before restoring descriptor 2, and the wait's bound counts
+/// from `begun`.
+///
+/// [`REPORT`] identifies that record socket during the fork. `ended_on` then restores the value
+/// [`REPORT`] held and closes the socket.
+fn ended_on(descriptor: RawFd, name: &str, step: Option<&AtomicBool>) -> ExitStatus {
+    let [far, near] = pair().expect("the record socket is made");
+    drop(far);
+    let found = REPORT.swap(near.as_raw_fd(), Ordering::SeqCst);
+    let kept = fcntl_dupfd_cloexec(io::stderr(), FLOOR).expect("the role's standard error is kept");
+    step.inspect(|step| step.store(true, Ordering::SeqCst));
+    // SAFETY: the role writes nothing while descriptor 2 names `descriptor`. The child runs the
+    // fork handler and then `_exit`, an async-signal-safe call.
+    let (forked, begun, restored) = unsafe {
+        let placed = libc::dup2(descriptor, libc::STDERR_FILENO) == 2;
+        let child = if placed { libc::fork() } else { -1 };
+        if child == 0 {
+            libc::_exit(0);
+        }
+        let forked = (child, io::Error::last_os_error());
+        let begun = Instant::now();
+        let restored = libc::dup2(kept.as_raw_fd(), libc::STDERR_FILENO) == 2;
+        (forked, begun, restored)
+    };
+    step.inspect(|step| step.store(false, Ordering::SeqCst));
+    REPORT.store(found, Ordering::SeqCst);
+    drop((near, kept));
+    let (child, error) = forked;
+    assert!(
+        child > 0,
+        "the case places {name} on descriptor 2 and forks: {error}"
+    );
+    let child = Owned::forked(child);
+    assert!(restored, "the role's standard error is put back");
+    let name = format!("the child of {name}");
+    ExitStatus::from_raw(child.until(begun, BOUND, &name))
+}
+
+/// The role keeps `heard` open and unread while `ended_on` waits, so a blocking write to the
+/// full pipe would outlast [`BOUND`].
+#[test]
+fn a_failed_start_whose_pipe_on_descriptor_2_fills_ahead_of_its_line_ends_by_sigkill() {
+    const NAME: &str =
+        "a_failed_start_whose_pipe_on_descriptor_2_fills_ahead_of_its_line_ends_by_sigkill";
+    if started_alone(START, &case_id(module_path!(), NAME)).is_none() {
+        again(NAME, |_| ());
+        return;
+    }
+    let (mut heard, said) = io::pipe().expect("the pipe is made");
+    let status = ended_on(said.as_raw_fd(), "a full pipe", Some(&FILLING));
+    assert_eq!(status.signal(), Some(libc::SIGKILL), "{status}");
+    let full = full(said.as_raw_fd());
+    assert!(full, "the step filled the pipe ahead of the line");
+    drop(said);
+    let mut held = Vec::new();
+    heard.read_to_end(&mut held).expect("the pipe reads");
+    assert!(
+        held.iter().all(|byte| *byte == b'.'),
+        "the full pipe holds the step's bytes and no byte of the line"
+    );
+}
+
+/// A role inherits its starter's disposition and mask. `defaulted` restores the default action
+/// of `signal` and unblocks it in the calling thread.
+fn defaulted(signal: libc::c_int) -> bool {
+    // SAFETY: `SIG_DFL` is a valid disposition of `signal`, and `set` is a valid signal set that
+    // outlives the calls that write and read it.
+    unsafe {
+        let mut set: libc::sigset_t = std::mem::zeroed();
+        libc::signal(signal, libc::SIG_DFL) != libc::SIG_ERR
+            && libc::sigemptyset(&raw mut set) == 0
+            && libc::sigaddset(&raw mut set, signal) == 0
+            && libc::pthread_sigmask(libc::SIG_UNBLOCK, &raw const set, std::ptr::null_mut()) == 0
+    }
+}
+
+/// With the default disposition, a write to descriptor 2 can terminate the child with SIGPIPE.
+#[test]
+fn a_failed_start_whose_descriptor_2_has_no_reader_ends_by_sigkill() {
+    const NAME: &str = "a_failed_start_whose_descriptor_2_has_no_reader_ends_by_sigkill";
+    if started_alone(START, &case_id(module_path!(), NAME)).is_none() {
+        again(NAME, |_| ());
+        return;
+    }
+    assert!(
+        defaulted(libc::SIGPIPE),
+        "the role sets SIGPIPE to its default action, unblocked"
+    );
+    let (heard, said) = io::pipe().expect("the pipe is made");
+    drop(heard);
+    let (near, far) = std::os::unix::net::UnixStream::pair().expect("the sockets are made");
+    drop(near);
+    let (sink, taking) = io::pipe().expect("the pipe is made");
+    let sink = OwnedFd::from(sink);
+    let (peer, joined) = std::os::unix::net::UnixStream::pair().expect("the sockets are made");
+    let peer = OwnedFd::from(peer);
+    let open = descriptors();
+    let rows = [
+        (said.as_raw_fd(), "a pipe with no reader"),
+        (far.as_raw_fd(), "a socket with no peer"),
+        (taking.as_raw_fd(), "a pipe with a reader"),
+    ];
+    for (descriptor, name) in rows {
+        let status = ended_on(descriptor, name, None);
+        assert_eq!(status.signal(), Some(libc::SIGKILL), "{name}: {status}");
+    }
+    assert_eq!(
+        String::from_utf8_lossy(&drained(&sink)),
+        String::from_utf8_lossy(UNHANDED),
+        "a pipe with a reader takes the line"
+    );
+    for (descriptor, name) in [rows[0], rows[2]] {
+        let name = format!("{name} behind a refused signal mask");
+        let status = ended_on(descriptor, &name, Some(&UNMASKING));
+        assert_eq!(status.signal(), Some(libc::SIGKILL), "{name}: {status}");
+    }
+    assert_eq!(
+        events(&sink),
+        0,
+        "a pipe with a reader holds no byte of the line behind a refused signal mask"
+    );
+    let status = ended_on(joined.as_raw_fd(), "a socket with a peer", None);
+    assert_eq!(status.signal(), Some(libc::SIGKILL), "{status}");
+    assert_eq!(
+        String::from_utf8_lossy(&drained(&peer)),
+        String::from_utf8_lossy(UNHANDED),
+        "a socket with a peer takes the line of a start behind the refused masks"
+    );
+    assert_eq!(
+        descriptors(),
+        open,
+        "each failed start closes the record socket it opened"
+    );
+}
+
+const SIZE: u64 = 1 << 20;
+
+/// `near_its_size_limit` holds the soft file size limit of the process at [`SIZE`] while `write`
+/// runs and restores the saved limit when `write` returns normally. `write` receives a file on
+/// tmpfs whose offset is its length, `room` bytes below [`SIZE`].
+fn near_its_size_limit<T>(room: u64, write: impl FnOnce(&OwnedFd) -> T) -> T {
+    use rustix::process::{Resource, Rlimit, getrlimit, setrlimit};
+
+    let found = getrlimit(Resource::Fsize);
+    let limit = Rlimit {
+        current: Some(SIZE),
+        ..found
+    };
+    setrlimit(Resource::Fsize, limit).expect("the file size limit is set");
+    let file = rustix::fs::memfd_create("watcher-limit", rustix::fs::MemfdFlags::CLOEXEC)
+        .expect("a file on tmpfs is made");
+    rustix::fs::ftruncate(&file, SIZE - room).expect("the file is sized");
+    let end = rustix::fs::seek(&file, rustix::fs::SeekFrom::End(0));
+    assert_eq!(end.expect("the offset moves"), SIZE - room);
+    let wrote = write(&file);
+    setrlimit(Resource::Fsize, found).expect("the file size limit is put back");
+    wrote
+}
+
+fn size_limit() -> rustix::process::Rlimit {
+    rustix::process::getrlimit(rustix::process::Resource::Fsize)
+}
+
+fn length(file: &OwnedFd) -> u64 {
+    let found = rustix::fs::fstat(file).expect("the file's record reads");
+    u64::try_from(found.st_size).expect("a length is no negative number")
+}
+
+/// With the default disposition, a write that starts at the file size limit can terminate the
+/// child with SIGXFSZ.
+#[test]
+fn a_failed_start_whose_descriptor_2_is_a_file_at_its_size_limit_ends_by_sigkill() {
+    const NAME: &str =
+        "a_failed_start_whose_descriptor_2_is_a_file_at_its_size_limit_ends_by_sigkill";
+    if started_alone(START, &case_id(module_path!(), NAME)).is_none() {
+        again(NAME, |_| ());
+        return;
+    }
+    assert!(
+        defaulted(libc::SIGXFSZ),
+        "the role sets SIGXFSZ to its default action, unblocked"
+    );
+    let found = size_limit();
+    let status = near_its_size_limit(0, |file| {
+        let status = ended_on(file.as_raw_fd(), "a file at its size limit", None);
+        let kept = fs::read(format!("/proc/self/fd/{}", file.as_raw_fd())).expect("the file reads");
+        let blank = u64::try_from(kept.len()) == Ok(SIZE) && kept.iter().all(|byte| *byte == 0);
+        assert!(blank, "the file holds no byte of the line");
+        status
+    });
+    assert_eq!(status.signal(), Some(libc::SIGKILL), "{status}");
+    assert_eq!(
+        size_limit(),
+        found,
+        "the role's file size limit is put back"
+    );
+}
+
+/// A blocking write to a terminal whose output is stopped would outlast [`BOUND`].
+#[test]
+fn a_failed_start_whose_descriptor_2_is_a_terminal_with_stopped_output_ends_by_sigkill() {
+    const NAME: &str =
+        "a_failed_start_whose_descriptor_2_is_a_terminal_with_stopped_output_ends_by_sigkill";
+    if started_alone(START, &case_id(module_path!(), NAME)).is_none() {
+        again(NAME, |_| ());
+        return;
+    }
+    let [controller, end] = terminal().expect("a pseudo-terminal opens");
+    assert!(
+        paired(&controller, &end),
+        "the controller reads what its terminal takes"
+    );
+    // SAFETY: `tcflow` takes both the descriptor and the action by value.
+    let stopped = unsafe { libc::tcflow(end.as_raw_fd(), libc::TCOOFF) } == 0;
+    let error = io::Error::last_os_error();
+    assert!(stopped, "the terminal's output is stopped: {error}");
+    let status = ended_on(end.as_raw_fd(), "a terminal with stopped output", None);
+    assert_eq!(status.signal(), Some(libc::SIGKILL), "{status}");
+}
+
+/// `terminal` opens a new pseudo-terminal and returns its controller and its terminal end. The
+/// kernel opens the terminal end from the controller's descriptor (`TIOCGPTPEER`), so the
+/// terminal end is the controller's peer.
+fn terminal() -> io::Result<[OwnedFd; 2]> {
+    let flags = libc::O_RDWR | libc::O_NOCTTY | libc::O_CLOEXEC;
+    // SAFETY: `controller` keeps `raw` valid for `unlockpt` and for the `TIOCGPTPEER` request,
+    // whose operands pass by value. Each `OwnedFd` takes a descriptor that `posix_openpt` or the
+    // request has just returned.
+    unsafe {
+        let controller = libc::posix_openpt(flags);
+        if controller < 0 {
+            return Err(io::Error::last_os_error());
+        }
+        let controller = OwnedFd::from_raw_fd(controller);
+        let raw = controller.as_raw_fd();
+        if libc::unlockpt(raw) != 0 {
+            return Err(io::Error::last_os_error());
+        }
+        let end = libc::syscall(
+            libc::SYS_ioctl,
+            Word::from(raw),
+            libc::TIOCGPTPEER as Word,
+            Word::from(flags),
+            ZERO,
+            ZERO,
+            ZERO,
+        );
+        match RawFd::try_from(end) {
+            Ok(end) if end >= 0 => Ok([controller, OwnedFd::from_raw_fd(end)]),
+            _ => Err(io::Error::last_os_error()),
+        }
+    }
+}
+
+fn paired(controller: &OwnedFd, end: &OwnedFd) -> bool {
+    let mut read = [0; 2];
+    rustix::io::write(end, b".") == Ok(1)
+        && readable(controller)
+        && rustix::io::read(controller, &mut read[..]) == Ok(1)
+        && read[0] == b'.'
+}
+
+/// The pipe and socket receive the line through [`unwaited`].
+#[test]
+fn the_line_is_written_whole_where_descriptor_2_takes_it_at_once_and_left_out_elsewhere() {
+    const NAME: &str =
+        "the_line_is_written_whole_where_descriptor_2_takes_it_at_once_and_left_out_elsewhere";
+    if started_alone(START, &case_id(module_path!(), NAME)).is_none() {
+        again(NAME, |_| ());
+        return;
+    }
+    let (mut heard, said) = io::pipe().expect("the pipe is made");
+    let (mut near, far) = std::os::unix::net::UnixStream::pair().expect("the sockets are made");
+    let waits_given = |action: u32| {
+        for unwritten in [said.as_raw_fd(), far.as_raw_fd()] {
+            let number = u32::try_from(unwritten).expect("a descriptor's number");
+            for waiting in WAITING {
+                filtered(waiting, Some(number), action).expect("the role's filter is set");
+            }
+        }
+        let waiting = Taking::SixthOperandOtherThan(libc::RWF_NOWAIT.unsigned_abs());
+        sifted([libc::SYS_pwritev2; 2], waiting, action).expect("the role's filter is set");
+    };
+    waits_given(REFUSED);
+    let byte = libc::iovec {
+        iov_base: b".".as_ptr().cast_mut().cast(),
+        iov_len: 1,
+    };
+    // SAFETY: `byte` and the byte it names remain valid until `pwritev2` returns, and the call
+    // only reads them.
+    let waited = unsafe {
+        libc::syscall(
+            libc::SYS_pwritev2,
+            Word::from(said.as_raw_fd()),
+            (&raw const byte) as Word,
+            Word::from(1_u8),
+            Word::from(-1_i8),
+            Word::from(-1_i8),
+            ZERO,
+        )
+    };
+    let refused = waited == -1 && io::Error::last_os_error().raw_os_error() == Some(libc::EPERM);
+    assert!(refused, "a `pwritev2` call without `RWF_NOWAIT` is refused");
+    waits_given(ENDED);
+    let mut line = vec![0; UNHANDED.len() + 1];
+    assert!(told(said.as_raw_fd(), UNHANDED), "a pipe with room");
+    let read = heard.read(&mut line).expect("the pipe reads");
+    assert_eq!(&line[..read], UNHANDED);
+    assert!(told(far.as_raw_fd(), UNHANDED), "a socket with room");
+    let read = near.read(&mut line).expect("the socket reads");
+    assert_eq!(&line[..read], UNHANDED);
+    fill(said.as_raw_fd());
+    assert!(full(said.as_raw_fd()), "the pipe is full");
+    assert!(!told(said.as_raw_fd(), UNHANDED), "a full pipe");
+    fill(far.as_raw_fd());
+    assert!(full(far.as_raw_fd()), "the socket is full");
+    assert!(!told(far.as_raw_fd(), UNHANDED), "a full socket");
+    let memory = rustix::fs::memfd_create("watcher-line", rustix::fs::MemfdFlags::CLOEXEC)
+        .expect("a file on tmpfs is made");
+    assert!(
+        told(memory.as_raw_fd(), UNHANDED),
+        "a regular file on tmpfs"
+    );
+    let kept = fs::read(format!("/proc/self/fd/{}", memory.as_raw_fd()));
+    assert_eq!(kept.expect("the file reads"), UNHANDED);
+    let found = size_limit();
+    near_its_size_limit(5, |short| {
+        assert!(
+            !told(short.as_raw_fd(), UNHANDED),
+            "a regular file with room for five bytes of the line"
+        );
+        assert_eq!(length(short), SIZE, "the write stops at the size limit");
+    });
+    assert_eq!(
+        size_limit(),
+        found,
+        "the role's file size limit is put back"
+    );
+    let [null, zero] = [("/dev/null", 3), ("/dev/zero", 5)].map(|(path, minor)| {
+        use std::os::unix::fs::{FileTypeExt as _, MetadataExt as _};
+
+        let device = File::options()
+            .write(true)
+            .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+            .open(path)
+            .unwrap_or_else(|error| panic!("{path} opens: {error}"));
+        let found = device.metadata().expect("the opened file's record reads");
+        assert!(
+            found.file_type().is_char_device() && found.rdev() == libc::makedev(1, minor),
+            "{path} is the character device of major number 1 and minor number {minor}"
+        );
+        device
+    });
+    assert!(told(null.as_raw_fd(), UNHANDED), "the null device");
+    sealed(zero.as_raw_fd());
+    assert!(
+        !told(zero.as_raw_fd(), UNHANDED),
+        "a memory device other than the null device"
+    );
+    let [controller, end] = terminal().expect("a pseudo-terminal opens");
+    assert!(
+        paired(&controller, &end),
+        "the controller reads what its terminal takes"
+    );
+    let number = u32::try_from(end.as_raw_fd()).expect("a descriptor's number");
+    filtered([libc::SYS_ioctl; 2], Some(number), REFUSED).expect("the role's filter is set");
+    sealed(end.as_raw_fd());
+    assert!(!told(end.as_raw_fd(), UNHANDED), "a terminal");
+    assert_eq!(events(&controller), 0, "the terminal holds no line");
+    let bench = Scratch::new("watcher-line");
+    let named = bench.0.join("fifo");
+    let mode = rustix::fs::Mode::RUSR | rustix::fs::Mode::WUSR;
+    rustix::fs::mknodat(rustix::fs::CWD, &named, rustix::fs::FileType::Fifo, mode, 0)
+        .expect("a FIFO is made");
+    rustix::fs::chmodat(rustix::fs::CWD, &named, mode, rustix::fs::AtFlags::empty())
+        .expect("the FIFO's mode is set");
+    let reading = File::options()
+        .read(true)
+        .custom_flags(libc::O_NONBLOCK)
+        .open(&named);
+    let reading = OwnedFd::from(reading.expect("the FIFO's read end opens"));
+    let found = rustix::fs::fstat(&reading).expect("the opened file's record reads");
+    assert_eq!(
+        found.st_mode & (libc::S_IFMT | 0o7777),
+        libc::S_IFIFO | mode.bits(),
+        "the opened file is a FIFO whose owner alone reads and writes it"
+    );
+    let writing = File::options().write(true).open(&named);
+    let writing = writing.expect("the FIFO's write end opens");
+    let unsupported = unwaited(writing.as_raw_fd(), b".") == -1
+        && io::Error::last_os_error().raw_os_error() == Some(libc::EOPNOTSUPP);
+    assert!(
+        unsupported,
+        "this kernel refuses `RWF_NOWAIT` on a named FIFO"
+    );
+    assert!(!told(writing.as_raw_fd(), UNHANDED), "a named FIFO");
+    assert_eq!(events(&reading), 0, "the named FIFO holds no byte");
+    // SAFETY: `eventfd` takes its operands by value, and `counter` takes the descriptor the call
+    // has just returned.
+    let counter = unsafe {
+        let counter = libc::eventfd(0, libc::EFD_CLOEXEC | libc::EFD_NONBLOCK);
+        assert!(counter >= 0, "{}", io::Error::last_os_error());
+        OwnedFd::from_raw_fd(counter)
+    };
+    let mut count = 1_u64.to_ne_bytes();
+    assert_eq!(rustix::io::write(&counter, &count), Ok(count.len()));
+    assert!(
+        readable_within(&counter, 0),
+        "an event counter takes a plain write of eight bytes"
+    );
+    assert_eq!(rustix::io::read(&counter, &mut count[..]), Ok(count.len()));
+    sealed(counter.as_raw_fd());
+    assert!(
+        !told(counter.as_raw_fd(), &count),
+        "an event counter, whose type selects no write"
+    );
+    assert_eq!(events(&counter), 0, "the event counter holds no count");
+    sealed(RawFd::MAX);
+    assert!(!told(RawFd::MAX, UNHANDED), "a closed descriptor");
 }
 
 #[test]

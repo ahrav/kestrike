@@ -665,13 +665,13 @@ fn a_malformed_record_is_refused_by_the_variable_s_name_and_its_member() {
         true => Some(odd.clone()),
         false => whole.get(asked).cloned().map(Into::into),
     };
-    assert_eq!(checked(&raw).err(), named);
+    assert_eq!(on_low_cpus(|| checked(&raw).err()), named);
     for name in whole.keys() {
         let empty = |asked: &str| match asked == name {
             true => Some(std::ffi::OsString::new()),
             false => whole.get(asked).cloned().map(Into::into),
         };
-        assert_eq!(checked(&empty).err().as_ref(), Some(name));
+        assert_eq!(on_low_cpus(|| checked(&empty).err()).as_ref(), Some(name));
     }
 }
 

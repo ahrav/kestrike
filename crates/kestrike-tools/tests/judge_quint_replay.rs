@@ -29,7 +29,11 @@
 //!
 //! [`RETIRED`] lists the row names that [`replayed`] skips. Retire a row when `judge-quint`
 //! intentionally changes its expected result, and document why.
+//!
+//! [`DEPARTED`] lists the rows whose frozen evidence the tool refuses at a reach twin's four-state log,
+//! where the script credited that log.
 
+use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fs::{self, DirBuilder, OpenOptions};
 use std::io::{Read, Write};
@@ -44,8 +48,10 @@ use kestrike_tools::environ::Environ;
 use kestrike_tools::json::{self, Object, Value};
 use kestrike_tools::judge_quint::{model_digests, model_files, with_judge};
 use kestrike_tools::python::hexdigest;
+use kestrike_tools::quint_check::DISPATCH;
 use kestrike_tools::temp_dir::make_temp_dir;
 
+use crate::quint_replay_report::swept;
 use crate::restart::bounded;
 use crate::scratch_support::scratch_root;
 
@@ -53,6 +59,11 @@ use crate::scratch_support::scratch_root;
 const COMMIT: &str = "4494d456b96cb52fcb07f995ac13388bd4719ed1";
 /// `BLOB` identifies the script blob at that commit.
 const BLOB: &str = "e3587bee08aafa337d0784ca114dd9bfb4770ab1";
+/// [`overlay`] requires exactly one line of the head's program to match `CLEAN`.
+const CLEAN: &str = r#"assert git("status", "--porcelain", "--untracked-files=all") == "", "the worktree holds a change""#;
+/// [`overlay`] requires `over.step` to be `STEP`.
+const STEP: &str = "step 5 of command";
+const PROGRAM: &str = "91fa760c57b4239f4db6ca75c2f0c9a229c08ca9991d24f240fb0b4bb06342ff";
 
 /// `ROWS` pairs each word with the count of rows the document holds for it.
 const ROWS: [(&str, usize); 6] = [
@@ -108,6 +119,7 @@ const APART: &str = "KESTRIKE_TOOLS_JUDGE_QUINT_REPLAY_APART";
 const CASE: Duration = Duration::from_secs(3600);
 
 const REGISTRY: &str = "verification/quint/expected.json";
+const REGISTRY_SHA256: &str = "a3daac1221b953547d1f64c0b999ffbda31acfb4036e87ee8602ebbe93956de5";
 const RECORDED: &str = "tests/judge_quint_replay_recorded.json";
 
 #[derive(Clone, Debug, PartialEq)]
@@ -243,6 +255,78 @@ fn held_of(value: &Value, shared: &[String], of: &str) -> Result<Held, String> {
     }
 }
 
+/// `file_name` accepts a single `Component::Normal` and rejects any name containing `/`, including
+/// a trailing slash.
+fn file_name(name: &str) -> bool {
+    let mut parts = Path::new(name).components();
+    matches!(
+        (parts.next(), parts.next()),
+        (Some(Component::Normal(_)), None)
+    ) && !name.contains('/')
+}
+
+/// `model_of` returns the validated `(path, sha256)` pair from `row["model"]`.
+fn model_of(
+    row: &Object,
+    word: &str,
+    arguments: &[String],
+    stdout: &Held,
+    of: &str,
+) -> Result<Option<(String, String)>, String> {
+    let printed = match stdout {
+        Held::Text(text) if word == "properties" => match json::parse(text) {
+            Ok(Value::Object(printed)) => match printed.get("sha256") {
+                Some(digest) => Some(text_of(digest, of)?),
+                None => None,
+            },
+            _ => None,
+        },
+        _ => None,
+    };
+    let Some(model) = row.get("model") else {
+        return match printed {
+            Some(_) => Err(format!("{of} prints a model's digest and holds no model")),
+            None => Ok(None),
+        };
+    };
+    if word != "properties" {
+        return Err(format!(
+            "{of} holds a model, which a row of properties alone holds"
+        ));
+    }
+    let model = object_of(model, of)?;
+    let path = text_of(member(model, "path", of)?, of)?;
+    let sha256 = text_of(member(model, "sha256", of)?, of)?;
+    if model.len() != 2 {
+        return Err(format!(
+            "{of} holds a model of other members than its path and its digest"
+        ));
+    }
+    let [_, name] = arguments else {
+        return Err(format!("{of} holds other arguments than one model"));
+    };
+    if !file_name(name) {
+        return Err(format!(
+            "{of} names the model {name:?}, which is no file name"
+        ));
+    }
+    if path != format!("quint/{name}") {
+        return Err(format!(
+            "{of} names the model {path}, and its argument quint/{name}"
+        ));
+    }
+    let hexadecimal = sha256.len() == 64
+        && sha256
+            .bytes()
+            .all(|byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f'));
+    if !hexadecimal || printed.as_deref() != Some(sha256.as_str()) {
+        return Err(format!(
+            "{of} holds the model digest {sha256:?}, which its recorded output does not print"
+        ));
+    }
+    Ok(Some((path, sha256)))
+}
+
 fn row_of(value: &Value, shared: &[String]) -> Result<Row, String> {
     let row = object_of(value, "a row")?;
     let word = text_of(member(row, "word", "a row")?, "a row's word")?;
@@ -259,18 +343,11 @@ fn row_of(value: &Value, shared: &[String]) -> Result<Row, String> {
         .iter()
         .map(|(path, held)| Ok((path.to_string(), held_of(held, shared, &of)?)))
         .collect::<Result<_, String>>()?;
-    let model = match row.get("model") {
-        Some(model) => {
-            let model = object_of(model, &of)?;
-            Some((
-                text_of(member(model, "path", &of)?, &of)?,
-                text_of(member(model, "sha256", &of)?, &of)?,
-            ))
-        }
-        None => None,
-    };
+    let arguments = texts_of(member(row, "arguments", &of)?, &of)?;
+    let stdout = held_of(member(row, "stdout", &of)?, shared, &of)?;
+    let model = model_of(row, &word, &arguments, &stdout, &of)?;
     Ok(Row {
-        arguments: texts_of(member(row, "arguments", &of)?, &of)?,
+        arguments,
         at_top: text_of(member(row, "directory", &of)?, &of)? == "checkout",
         environment: pairs_of(member(row, "environment", &of)?, &of)?,
         head: row.get("head") == Some(&Value::Bool(true)),
@@ -280,7 +357,7 @@ fn row_of(value: &Value, shared: &[String]) -> Result<Row, String> {
             None => Vec::new(),
         },
         status,
-        stdout: held_of(member(row, "stdout", &of)?, shared, &of)?,
+        stdout,
         stderr: held_of(member(row, "stderr", &of)?, shared, &of)?,
         written,
         word,
@@ -308,11 +385,33 @@ fn fixture_of(value: &Value) -> Result<Fixture, String> {
             }),
             _ => Err(format!("{of} holds a case of another form")),
         })
-        .collect::<Result<_, String>>()?;
+        .collect::<Result<Vec<Made>, String>>()?;
+    let commands = texts_of(member(fixture, "commands", of)?, of)?;
+    let tails = texts_of(member(fixture, "tails", of)?, of)?;
+    let logs = texts_of(member(fixture, "logs", of)?, of)?;
+    for case in &cases {
+        let name = &case.name;
+        if !file_name(name) {
+            return Err(format!(
+                "{of} holds the case {name:?}, which is no file name"
+            ));
+        }
+        for (place, table, length) in [
+            (case.command, "commands", commands.len()),
+            (case.tail, "tails", tails.len()),
+            (case.log, "logs", logs.len()),
+        ] {
+            if place >= length {
+                return Err(format!(
+                    "{of} holds the case {name}, which names the place {place} of {table}, past its end"
+                ));
+            }
+        }
+    }
     Ok(Fixture {
-        commands: texts_of(member(fixture, "commands", of)?, of)?,
-        tails: texts_of(member(fixture, "tails", of)?, of)?,
-        logs: texts_of(member(fixture, "logs", of)?, of)?,
+        commands,
+        tails,
+        logs,
         cases,
     })
 }
@@ -352,6 +451,125 @@ fn held(rows: &[Row]) -> Result<(), String> {
     Ok(())
 }
 
+/// `invocation` returns the exact text [`overlay`] requires for the head's `command`.
+fn invocation(
+    base: &str,
+    over: &str,
+    blobs: &[(String, String)],
+    registry: &str,
+    sha256: &str,
+) -> String {
+    let paths: Vec<&str> = blobs.iter().map(|(path, _)| path.as_str()).collect();
+    let pinned: Vec<String> = blobs
+        .iter()
+        .map(|(path, blob)| format!("{path} {blob}"))
+        .collect();
+    format!(
+        "1. A new checkout TREE at the base {base}. \
+         2. In TREE, `git restore --source {over} --worktree -- {paths}`, then, for each path of \
+         over.changed, the text of its blob of over.blobs written at that path, and the registry \
+         of SHA-256 {sha256} written at {registry}: the model's text is `model` of the head of \
+         crates/kestrike-tools/tests/quint_replay_report/watermark_run_recorded.json, the check \
+         program's is the lines of \
+         crates/kestrike-tools/src/quint_check/watermark_check_recorded.json, each with a line \
+         feed behind it, and the registry is the one of the commit that holds these rows. \
+         3. The check of the tree the rows come from, in TREE: `git rev-parse HEAD` prints the \
+         base; `git status --porcelain --untracked-files=all` prints the line ` M PATH` for \
+         {registry} and for each path of over.paths, and no other line; `git hash-object PATH` \
+         gives the blob over.blobs names for each path: {pinned}; `sha256sum {registry}` gives \
+         {sha256}. \
+         4. At the top of TREE, `LC_ALL=C.UTF-8 python3 -I -B -c \"$LIFTED\" \"$PROGRAM\" {base}`, \
+         its standard output written to a new file outside TREE, with PROGRAM the text under \
+         program and LIFTED that text with its one line `{CLEAN}` replaced by the line `pass`: \
+         the program's assertion of a clean worktree is lifted for the overlay, and the check \
+         of step 3 stands in its place. \
+         5. The head the program prints holds no over, and its normalization ends ahead of the \
+         two entries on incidental data: this step lays over behind commit, sets command to \
+         this text and appends those two entries to normalization.",
+        paths = paths.join(" "),
+        pinned = pinned.join(", "),
+    )
+}
+
+/// `overlay` validates the head's `over` and `command` against its commit, program, registry,
+/// and `sweep`, the `over` of the sweep recording.
+fn overlay(head: &Object, sweep: &Object) -> Result<(), String> {
+    let base = text_of(member(head, "commit", "the head")?, "the head's commit")?;
+    let over = object_of(member(head, "over", "the head")?, "the head's over")?;
+    let of = "the head's over";
+    let second = text_of(member(over, "commit", of)?, "over.commit")?;
+    let paths = texts_of(member(over, "paths", of)?, "over.paths")?;
+    let blobs = pairs_of(member(over, "blobs", of)?, "over.blobs")?;
+    if !blobs.iter().map(|(path, _)| path).eq(&paths) {
+        return Err("over.blobs names other paths than over.paths".into());
+    }
+    let changed = texts_of(member(over, "changed", of)?, "over.changed")?;
+    if let Some(path) = changed.iter().find(|path| !paths.contains(path)) {
+        return Err(format!(
+            "over.changed names {path}, which over.paths does not list"
+        ));
+    }
+    let registry = object_of(member(head, "registry", "the head")?, "the head's registry")?;
+    let path = text_of(
+        member(registry, "path", "the head's registry")?,
+        "the registry's path",
+    )?;
+    let sha256 = text_of(
+        member(registry, "sha256", "the head's registry")?,
+        "the digest",
+    )?;
+    let laid = text_of(member(over, "registry", of)?, "over.registry")?;
+    if laid != path {
+        return Err(format!(
+            "over.registry names {laid}, and the head's registry is {path}"
+        ));
+    }
+    if path != REGISTRY {
+        return Err(format!(
+            "the head's registry is {path}, and the rows were recorded over {REGISTRY}"
+        ));
+    }
+    if sha256 != REGISTRY_SHA256 {
+        return Err(format!(
+            "the head's registry digests to {sha256}, and the rows were recorded over {REGISTRY_SHA256}"
+        ));
+    }
+    if over.len() != 6 {
+        return Err("the head's over holds other members than its six".into());
+    }
+    let step = text_of(member(over, "step", of)?, "over.step")?;
+    if step != STEP {
+        return Err(format!(
+            "over.step reads {step:?}, and {STEP:?} writes the member"
+        ));
+    }
+    let program = text_of(member(head, "program", "the head")?, "the program")?;
+    let asserted = program.lines().filter(|line| *line == CLEAN).count();
+    if asserted != 1 {
+        return Err(format!(
+            "the program asserts a clean worktree on {asserted} lines"
+        ));
+    }
+    if program.contains("\"over\"") {
+        return Err("the program writes a member over".into());
+    }
+    if hexdigest(program.as_bytes()) != PROGRAM {
+        return Err("the program is another text than the one the command starts".into());
+    }
+    let command = text_of(member(head, "command", "the head")?, "the command")?;
+    if command != invocation(&base, &second, &blobs, &path, &sha256) {
+        return Err(
+            "the head's command is not the invocation its commit, over and registry give".into(),
+        );
+    }
+    for key in ["commit", "paths", "blobs", "changed"] {
+        if member(over, key, of)? != member(sweep, key, "the sweep recording's over")? {
+            return Err(format!("over.{key} is not the sweep recording's"));
+        }
+    }
+    Ok(())
+}
+
 /// `document` reads the recorded document from `text`.
 ///
 /// # Errors
@@ -377,6 +595,7 @@ fn document(text: &str) -> Result<Document, String> {
             "the document was recorded from the blob {blob}, and the replay holds it to {BLOB}"
         ));
     }
+    overlay(head, swept()?)?;
     let shared = texts_of(member(whole, "shared", "the document")?, "the shared texts")?;
     let rows = items_of(member(whole, "rows", "the document")?, "the rows")?
         .iter()
@@ -740,12 +959,12 @@ fn cases(path: &Path, entry: &Object, fixture: &Fixture) {
     let pairs =
         |files: Option<&Value>| files.map_or_else(Vec::new, |files| pairs_of(files, of).expect(of));
     for case in selected.into_iter().take(first) {
-        let directory = path.join(&case.name);
-        make(&directory);
         let listed = &inputs()
             .get(&case.name)
             .unwrap_or_else(|| panic!("the checkout's runner lists no case {}", case.name))
             .texts;
+        let directory = path.join(&case.name);
+        make(&directory);
         let mut texts: Vec<(&str, &str)> = listed
             .iter()
             .map(|(file, text)| (file.as_str(), text.as_str()))
@@ -1006,7 +1225,7 @@ fn the_receipt_model_group_requires_every_remaining_model() {
 }
 
 /// What one start gave, with each normalization of the document's head applied.
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 struct Given {
     status: Option<i32>,
     stdout: String,
@@ -1255,6 +1474,140 @@ fn differences(row: &Row, given: &Given) -> Vec<String> {
     found
 }
 
+const DEPARTED: [(&str, &str); 19] = [
+    ("judge", "complete_evidence_credits_every_case"),
+    ("judge", "a_connect_replay_of_fewer_traces_is_a_mismatch"),
+    (
+        "judge",
+        "an_average_that_is_not_finite_is_malformed_evidence",
+    ),
+    ("judge", "a_join_under_a_github_run_credits_every_case"),
+    ("judge", "a_join_under_a_host_run_credits_every_case"),
+    (
+        "judge",
+        "a_refused_second_shard_leaves_the_first_in_the_manifest",
+    ),
+    ("pins", "complete_evidence_credits_every_case"),
+    (
+        "pins",
+        "a_count_other_than_its_pin_is_a_mismatch_and_pins_prints_it",
+    ),
+    ("pins", "a_connect_replay_of_fewer_traces_is_a_mismatch"),
+    (
+        "pins",
+        "an_average_that_is_not_finite_is_malformed_evidence",
+    ),
+    ("pins", "a_join_under_a_github_run_credits_every_case"),
+    ("pins", "a_join_under_a_host_run_credits_every_case"),
+    (
+        "pins",
+        "a_refused_second_shard_leaves_the_first_in_the_manifest",
+    ),
+    ("derive", "complete_evidence_credits_every_case"),
+    ("derive", "a_connect_replay_of_fewer_traces_is_a_mismatch"),
+    (
+        "derive",
+        "an_average_that_is_not_finite_is_malformed_evidence",
+    ),
+    ("derive", "a_join_under_a_github_run_credits_every_case"),
+    ("derive", "a_join_under_a_host_run_credits_every_case"),
+    (
+        "derive",
+        "a_refused_second_shard_leaves_the_first_in_the_manifest",
+    ),
+];
+
+/// The refusals of the [`DEPARTED`] rows identify a four-state trace for the first reach twin the tool
+/// judges: the first by name of a single run's cases, then the first by name of a join's first shard.
+const SHORT_REACH: [&str; 2] = [
+    "allowance-run-mass-invalidation-reached: raw evidence refused: \
+     allowance-run-mass-invalidation-reached: the violation's trace holds 4 states, not states 1 to 11 \
+     in order",
+    "board-run-later-generation-reached: raw evidence refused: board-run-later-generation-reached: the \
+     violation's trace holds 4 states, not states 1 to 9 in order",
+];
+
+/// `MISMATCH` maps serialized tool-failure fields to their outcome-mismatch replacements.
+const MISMATCH: [(&str, &str); 3] = [
+    ("\"code\": 2", "\"code\": 1"),
+    (
+        "\"verdict\": \"tool failure\"",
+        "\"verdict\": \"outcome mismatch\"",
+    ),
+    (
+        "\"completion\": \"tool failure\"",
+        "\"completion\": \"completed\"",
+    ),
+];
+
+fn refusal(row: &Row, rows: &[Row]) -> Row {
+    let (refused, short_reach) = match row.name.as_str() {
+        "complete_evidence_credits_every_case"
+        | "a_count_other_than_its_pin_is_a_mismatch_and_pins_prints_it" => {
+            ("a_log_the_runner_refuses_is_a_mismatch", SHORT_REACH[0])
+        }
+        own @ ("a_connect_replay_of_fewer_traces_is_a_mismatch"
+        | "an_average_that_is_not_finite_is_malformed_evidence") => (own, SHORT_REACH[0]),
+        "a_join_under_a_github_run_credits_every_case"
+        | "a_refused_second_shard_leaves_the_first_in_the_manifest" => {
+            ("a_link_in_a_shard_s_case_is_a_tool_failure", SHORT_REACH[1])
+        }
+        "a_join_under_a_host_run_credits_every_case" => (
+            "a_host_shard_started_outside_its_window_is_a_tool_failure",
+            SHORT_REACH[1],
+        ),
+        name => panic!("{name} is no departed row"),
+    };
+    let frozen = |word: &str| {
+        rows.iter()
+            .find(|held| held.word == word && held.name == refused)
+            .unwrap_or_else(|| panic!("the document holds no row {word} {refused}"))
+    };
+    let read = |held: &Held| match held {
+        Held::Text(text) => text.clone(),
+        Held::Digest { .. } => panic!("{refused} holds a digest in place of a text"),
+    };
+    let judged = frozen("judge");
+    let said = read(&judged.stderr);
+    let sentence = said
+        .strip_prefix("judge-quint: ")
+        .and_then(|said| said.strip_suffix('\n'))
+        .unwrap_or_else(|| panic!("{refused} names no refusal: {said:?}"));
+    let failure = judged.status == 2;
+    let job = row
+        .environment
+        .iter()
+        .find(|(name, _)| name == "GITHUB_JOB");
+    let end = |held: &Held| {
+        let mut text = read(held).replace(sentence, short_reach);
+        if failure {
+            for (failed, mismatched) in MISMATCH {
+                text = text.replace(failed, mismatched);
+            }
+        }
+        if let Some((_, job)) = job {
+            text = text.replace(
+                "\"GITHUB_JOB\": null",
+                &format!("\"GITHUB_JOB\": \"{job}\""),
+            );
+        }
+        Held::Text(text)
+    };
+    let held = frozen(&row.word);
+    Row {
+        derived: held.derived.clone(),
+        status: if held.status == 2 { 1 } else { held.status },
+        stdout: end(&held.stdout),
+        stderr: end(&held.stderr),
+        written: held
+            .written
+            .iter()
+            .map(|(path, held)| (path.clone(), end(held)))
+            .collect(),
+        ..row.clone()
+    }
+}
+
 /// What a replay of one word gave: the count of rows that ran and each difference found.
 #[derive(Debug)]
 struct Replayed {
@@ -1303,7 +1656,10 @@ fn replayed(
                     row.name
                 );
             }
-            _ => rows.push(row),
+            _ if DEPARTED.contains(&(row.word.as_str(), row.name.as_str())) => {
+                rows.push(Cow::Owned(refusal(row, &document.rows)));
+            }
+            _ => rows.push(Cow::Borrowed(row)),
         }
     }
     if rows.is_empty() {
@@ -1510,6 +1866,134 @@ fn a_document_recorded_from_another_commit_or_blob_is_refused() {
     }
 }
 
+fn nested<'a>(head: &'a mut Object, key: &str) -> &'a mut Object {
+    match head.get_mut(key) {
+        Some(Value::Object(inner)) => inner,
+        _ => panic!("the head holds no object {key}"),
+    }
+}
+
+#[test]
+fn a_head_whose_over_or_command_disagrees_with_its_base_blobs_or_registry_is_refused() {
+    let text = text();
+    let Ok(Value::Object(whole)) = json::parse_unique(&text) else {
+        panic!("the document is no JSON object");
+    };
+    let Some(Value::Object(head)) = whole.get("recorded") else {
+        panic!("the document holds no head");
+    };
+    let sweep = swept().expect("the sweep recording holds its over");
+    assert_eq!(overlay(head, sweep), Ok(()));
+    let refused = |sweep: &Object, change: &dyn Fn(&mut Object)| {
+        let mut head = head.clone();
+        change(&mut head);
+        overlay(&head, sweep).expect_err("a changed head is refused")
+    };
+    let word = |text: &str| Value::String(text.into());
+    let invoked = "the head's command is not the invocation its commit, over and registry give";
+    let (model, joins) = ("quint/watermark.qnt", "quint/joins.qnt");
+    let other = "0".repeat(40);
+    assert_eq!(
+        refused(sweep, &|head| head.insert("commit", word(&other))),
+        invoked
+    );
+    assert_eq!(
+        refused(sweep, &|head| nested(head, "registry")
+            .insert("sha256", word(&"0".repeat(64)))),
+        format!(
+            "the head's registry digests to {}, and the rows were recorded over {REGISTRY_SHA256}",
+            "0".repeat(64)
+        )
+    );
+    for path in [model, joins] {
+        assert_eq!(
+            refused(sweep, &|head| nested(nested(head, "over"), "blobs")
+                .insert(path, word(&other))),
+            invoked,
+            "{path}"
+        );
+    }
+    assert_eq!(
+        refused(sweep, &|head| nested(head, "over")
+            .insert("commit", word(&other))),
+        invoked
+    );
+    let stated = text_of(head.get("command").expect("a command"), "the command").unwrap();
+    let program = text_of(head.get("program").expect("a program"), "the program").unwrap();
+    assert_eq!(
+        refused(sweep, &|head| head.insert(
+            "command",
+            word(&stated.replace("is lifted for the overlay", "holds"))
+        )),
+        invoked
+    );
+    assert_eq!(
+        refused(sweep, &|head| head
+            .insert("program", word(&program.replace(CLEAN, "pass")))),
+        "the program asserts a clean worktree on 0 lines"
+    );
+    assert_eq!(
+        refused(sweep, &|head| head.insert(
+            "program",
+            word(&format!("{program}\nHEAD[\"over\"] = OVER\n"))
+        )),
+        "the program writes a member over"
+    );
+    let cut = program
+        .find(CLEAN)
+        .expect("the program holds its clean line")
+        + CLEAN.len();
+    for other in [
+        format!("{}\n", &program[..cut]),
+        format!("{program}HEAD['over'] = OVER\n"),
+    ] {
+        assert_eq!(
+            refused(sweep, &|head| head.insert("program", word(&other))),
+            "the program is another text than the one the command starts"
+        );
+    }
+    assert_eq!(
+        refused(sweep, &|head| nested(head, "over")
+            .insert("step", word("step 4 of command"))),
+        format!("over.step reads \"step 4 of command\", and {STEP:?} writes the member")
+    );
+    assert_eq!(
+        refused(sweep, &|head| nested(head, "over")
+            .insert("registry", word("verification/quint/other.json"))),
+        format!(
+            "over.registry names verification/quint/other.json, and the head's registry is {REGISTRY}"
+        )
+    );
+    assert_eq!(
+        refused(sweep, &|head| nested(head, "over")
+            .insert("changed", Value::Array(vec![word("quint/window.qnt")]))),
+        "over.changed names quint/window.qnt, which over.paths does not list"
+    );
+    assert_eq!(
+        refused(sweep, &|head| {
+            nested(nested(head, "over"), "blobs").remove(joins);
+        }),
+        "over.blobs names other paths than over.paths"
+    );
+    assert_eq!(
+        refused(sweep, &|head| nested(head, "over")
+            .insert("tree", word(&other))),
+        "the head's over holds other members than its six"
+    );
+    let mut moved = Object::new();
+    for (key, value) in sweep.iter() {
+        moved.insert(key.clone(), value.clone());
+    }
+    nested(&mut moved, "blobs").insert(joins, word(&other));
+    assert_eq!(
+        refused(&moved, &|_| ()),
+        "over.blobs is not the sweep recording's"
+    );
+    let wired = document(&text.replace(STEP, "step 4 of command"))
+        .expect_err("the document's reader holds the head to its overlay");
+    assert!(wired.starts_with("over.step reads "), "{wired}");
+}
+
 #[test]
 fn a_row_without_one_of_its_outputs_is_refused() {
     let Ok(Value::Object(whole)) = json::parse_unique(&text()) else {
@@ -1531,6 +2015,204 @@ fn a_row_without_one_of_its_outputs_is_refused() {
             "{refusal}"
         );
     }
+}
+
+fn watermark_row() -> Object {
+    let Ok(Value::Object(whole)) = json::parse_unique(&text()) else {
+        panic!("the document is no JSON object");
+    };
+    let Some(Value::Array(rows)) = whole.get("rows") else {
+        panic!("the document holds no rows");
+    };
+    let name = Value::String("the_properties_of_watermark_qnt".into());
+    let found = rows.iter().find_map(|row| match row {
+        Value::Object(row) if row.get("name") == Some(&name) => Some(row.clone()),
+        _ => None,
+    });
+    found.expect("the document holds the row")
+}
+
+#[test]
+fn a_properties_row_whose_model_disagrees_with_its_argument_or_its_output_is_refused() {
+    let row = watermark_row();
+    let read = row_of(&Value::Object(row.clone()), &[]).expect("the recorded row reads");
+    let (path, digest) = read.model.expect("the row holds its model");
+    assert_eq!(path, "quint/watermark.qnt");
+    let refused = |change: &dyn Fn(&mut Object)| {
+        let mut row = row.clone();
+        change(&mut row);
+        row_of(&Value::Object(row), &[])
+            .map(|_| ())
+            .expect_err("a changed row is refused")
+    };
+    let word = |text: &str| Value::String(text.into());
+    let of = "the row properties the_properties_of_watermark_qnt";
+    let (zeros, upper) = ("0".repeat(64), digest.to_uppercase());
+    for other in ["", zeros.as_str(), upper.as_str(), &digest[..63]] {
+        assert_eq!(
+            refused(&|row| nested(row, "model").insert("sha256", word(other))),
+            format!(
+                "{of} holds the model digest {other:?}, which its recorded output does not print"
+            ),
+        );
+    }
+    assert_eq!(
+        refused(&|row| nested(row, "model").insert("path", word("quint/window.qnt"))),
+        format!("{of} names the model quint/window.qnt, and its argument quint/watermark.qnt")
+    );
+    assert_eq!(
+        refused(&|row| nested(row, "model").insert("blob", word(&zeros))),
+        format!("{of} holds a model of other members than its path and its digest")
+    );
+    assert_eq!(
+        refused(&|row| {
+            row.remove("model");
+        }),
+        format!("{of} prints a model's digest and holds no model")
+    );
+    let outside = "../verification/quint/expected.json";
+    assert_eq!(
+        refused(&|row| {
+            row.insert(
+                "arguments",
+                Value::Array(vec![word("properties"), word(outside)]),
+            );
+            nested(row, "model").insert("path", word(&format!("quint/{outside}")));
+        }),
+        format!("{of} names the model {outside:?}, which is no file name")
+    );
+    assert_eq!(
+        refused(&|row| row.insert("word", word("judge"))),
+        "the row judge the_properties_of_watermark_qnt holds a model, which a row of properties alone holds"
+    );
+    let stated = format!("\"sha256\": \"{digest}\"");
+    let text = text();
+    assert_eq!(text.matches(&stated).count(), 1);
+    let wired = document(&text.replace(&stated, "\"sha256\": \"\""))
+        .map(|_| ())
+        .expect_err("the document's reader holds each row to its model");
+    assert_eq!(
+        wired,
+        format!("{of} holds the model digest \"\", which its recorded output does not print")
+    );
+}
+
+#[test]
+fn a_head_that_names_another_registry_in_every_copy_is_refused() {
+    let text = text();
+    let Ok(Value::Object(whole)) = json::parse_unique(&text) else {
+        panic!("the document is no JSON object");
+    };
+    let Some(Value::Object(head)) = whole.get("recorded") else {
+        panic!("the document holds no head");
+    };
+    let sweep = swept().expect("the sweep recording holds its over");
+    assert_eq!(overlay(head, sweep), Ok(()));
+    let registry = object_of(head.get("registry").expect("a registry"), "the registry").unwrap();
+    let digest = text_of(registry.get("sha256").expect("a digest"), "the digest").unwrap();
+    assert_eq!(digest, REGISTRY_SHA256);
+    let stated = text_of(head.get("command").expect("a command"), "the command").unwrap();
+    let word = |text: &str| Value::String(text.into());
+    let other = "0".repeat(64);
+    assert_eq!(stated.matches(&digest).count(), 2);
+    let mut moved = head.clone();
+    nested(&mut moved, "registry").insert("sha256", word(&other));
+    moved.insert("command", word(&stated.replace(&digest, &other)));
+    assert_eq!(
+        overlay(&moved, sweep),
+        Err(format!(
+            "the head's registry digests to {other}, and the rows were recorded over {digest}"
+        ))
+    );
+    let elsewhere = "verification/quint/other.json";
+    assert_eq!(stated.matches(REGISTRY).count(), 3);
+    let mut moved = head.clone();
+    nested(&mut moved, "registry").insert("path", word(elsewhere));
+    nested(&mut moved, "over").insert("registry", word(elsewhere));
+    moved.insert("command", word(&stated.replace(REGISTRY, elsewhere)));
+    assert_eq!(
+        overlay(&moved, sweep),
+        Err(format!(
+            "the head's registry is {elsewhere}, and the rows were recorded over {REGISTRY}"
+        ))
+    );
+    let wired = document(&text.replace(&digest, &other))
+        .map(|_| ())
+        .expect_err("the document's reader holds the head to the recorded registry");
+    assert!(
+        wired.starts_with("the head's registry digests to "),
+        "{wired}"
+    );
+}
+
+fn fixture(change: impl FnOnce(&mut Vec<Value>)) -> Value {
+    let Ok(Value::Object(mut whole)) = json::parse_unique(&text()) else {
+        panic!("the document is no JSON object");
+    };
+    let Some(Value::Object(mut fixture)) = whole.remove("fixture") else {
+        panic!("the document holds no fixture");
+    };
+    let Some(Value::Array(cases)) = fixture.get_mut("cases") else {
+        panic!("the fixture holds no cases");
+    };
+    let Some(Value::Array(case)) = cases.first_mut() else {
+        panic!("the fixture holds no case");
+    };
+    change(case);
+    Value::Object(fixture)
+}
+
+#[test]
+fn a_fixture_case_of_no_file_name_or_of_a_place_past_its_table_is_refused() {
+    assert!(fixture_of(&fixture(|_| ())).is_ok());
+    for name in ["", ".", "..", "../outside", "a/b", "/absolute"] {
+        let refusal = fixture_of(&fixture(|case| case[0] = Value::String(name.into())))
+            .map(|_| ())
+            .expect_err("a name that is no file name is refused");
+        assert_eq!(
+            refusal,
+            format!("the fixture holds the case {name:?}, which is no file name")
+        );
+    }
+    for (place, table) in [(4, "commands"), (5, "tails"), (6, "logs")] {
+        let past = fixture(|case| case[place] = Value::Integer(1_000_000u64.into()));
+        let refusal = fixture_of(&past)
+            .map(|_| ())
+            .expect_err("a place past its table is refused");
+        assert!(
+            refusal.ends_with(&format!("names the place 1000000 of {table}, past its end")),
+            "{refusal}"
+        );
+    }
+}
+
+#[test]
+fn a_case_the_runner_does_not_list_makes_no_directory() {
+    let mut document = recorded();
+    let unlisted = "a-case-the-runner-does-not-list";
+    document.fixture.cases[0].name = unlisted.into();
+    let shard = document.fixture.cases[0].shard;
+    let root = scratch_root()
+        .canonicalize()
+        .expect("the scratch root resolves");
+    let made = Scratch(make_temp_dir("judge-quint-cases-", &root).expect("the directory is made"));
+    let path = made.0.join("cases");
+    let mut entry = Object::new();
+    let shard = u64::try_from(shard).expect("a shard is a small count");
+    entry.insert("select", Value::Integer(shard.into()));
+    let fixture = &document.fixture;
+    let ended = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        cases(&path, &entry, fixture);
+    }));
+    let panicked = ended.expect_err("an unlisted case fails");
+    let said = panicked
+        .downcast_ref::<String>()
+        .expect("the failure is a sentence");
+    assert_eq!(
+        said,
+        &format!("the checkout's runner lists no case {unlisted}")
+    );
+    assert!(!path.join(unlisted).exists());
 }
 
 #[test]
@@ -1596,6 +2278,240 @@ fn a_row_with_an_altered_verdict_fails_the_replay() {
                 altered.differences[0].contains("status: the script exited 0, the tool Some(1)"),
                 "{:?}",
                 altered.differences
+            );
+        },
+    );
+}
+
+/// The control alters the frozen receipt that [`refusal`] copies into a departed row, so that the
+/// row expects `credited: true` for a refused log.
+#[test]
+fn a_departed_row_held_to_a_credited_receipt_fails_the_replay() {
+    apart(
+        stringify!(a_departed_row_held_to_a_credited_receipt_fails_the_replay),
+        || {
+            let mut document = recorded();
+            let only = |row: &Row| row.name == "complete_evidence_credits_every_case";
+            let unaltered = replayed(&document, "judge", &only).expect("the row runs");
+            assert_eq!((unaltered.executed, unaltered.differences), (1, Vec::new()));
+            let refused = "a_log_the_runner_refuses_is_a_mismatch";
+            let receipt = document
+                .rows
+                .iter_mut()
+                .find(|row| row.word == "judge" && row.name == refused)
+                .and_then(|row| row.written.get_mut("evidence/receipt.json"))
+                .expect("the document holds the refused row's receipt");
+            let Held::Text(text) = receipt else {
+                panic!("the document holds the receipt as a digest");
+            };
+            let credited = text.replace("\"credited\": false", "\"credited\": true");
+            assert_ne!(credited, *text);
+            *text = credited;
+            let altered = replayed(&document, "judge", &only).expect("the row runs");
+            assert_eq!(altered.differences.len(), 1, "{:?}", altered.differences);
+            let found = &altered.differences[0];
+            let of = "judge complete_evidence_credits_every_case: evidence/receipt.json: ";
+            assert!(found.starts_with(of), "{found}");
+            assert!(found.contains("\\\"credited\\\": true"), "{found}");
+            assert!(found.contains("\\\"credited\\\": false"), "{found}");
+        },
+    );
+}
+
+fn at_declared_length(document: &Document) -> (Document, Vec<(String, usize, usize)>) {
+    static HEADER: OnceLock<regex::Regex> = OnceLock::new();
+    let header = HEADER.get_or_init(|| regex::Regex::new(r"^State \d+: ").expect("a pattern"));
+    let cases = DISPATCH
+        .cases(&top().join("quint"))
+        .expect("the runner lists its cases");
+    let mut document = document.clone();
+    let fixture = &mut document.fixture;
+    let mut moved = Vec::new();
+    for case in &cases {
+        let f = case.fields();
+        let Some(trace) = &f.trace else { continue };
+        let declared: usize = trace.to_string().parse().expect("a trace length counts");
+        let at = fixture
+            .cases
+            .iter()
+            .position(|made| made.name == f.name)
+            .expect("the fixture holds the twin");
+        let log = fixture.logs[fixture.cases[at].log].clone();
+        let tail = fixture.tails[fixture.cases[at].tail].clone();
+        let held = log.lines().filter(|l| header.is_match(l)).count();
+        if held == declared {
+            continue;
+        }
+        let head = log.split_inclusive('\n').filter(|l| !header.is_match(l));
+        let states = (1..=declared).map(|at| format!("State {at}: fixture\n"));
+        let count = format!("\"trace\": {held}");
+        assert!(tail.contains(&count), "{}: {tail}", f.name);
+        fixture
+            .logs
+            .push(head.map(str::to_owned).chain(states).collect());
+        fixture
+            .tails
+            .push(tail.replace(&count, &format!("\"trace\": {declared}")));
+        fixture.cases[at].log = fixture.logs.len() - 1;
+        fixture.cases[at].tail = fixture.tails.len() - 1;
+        moved.push((f.name.clone(), held, declared));
+    }
+    (document, moved)
+}
+
+fn at_frozen_length(text: &str, moved: &[(String, usize, usize)]) -> String {
+    let mut text = text.to_owned();
+    for (name, held, declared) in moved {
+        let entry = format!("\"{name}\": {{");
+        let was = format!("\"trace\": {declared}");
+        let mut from = 0;
+        while let Some(at) = text[from..].find(&entry) {
+            from += at + entry.len();
+            let mut open = 1;
+            let close = text[from..].find(|c| {
+                open += usize::from(c == '{');
+                open -= usize::from(c == '}');
+                open == 0
+            });
+            let end = from + close.expect("a twin's entry closes");
+            let Some(count) = text[from..end].find("\"trace\": ") else {
+                continue;
+            };
+            let count = from + count;
+            let digit = |c: char| c.is_ascii_digit();
+            assert!(
+                text[count..end].starts_with(&was) && !text[count + was.len()..].starts_with(digit),
+                "{name}"
+            );
+            text.replace_range(count..count + was.len(), &format!("\"trace\": {held}"));
+        }
+    }
+    text
+}
+
+/// `shard_logs` computes `case_logs_sha256` by hashing the concatenated lowercase hexadecimal
+/// SHA-256 digests of the shard's case logs in case-name order.
+fn shard_logs(fixture: &Fixture, shard: usize) -> String {
+    let mut cases: Vec<&Made> = fixture
+        .cases
+        .iter()
+        .filter(|case| case.shard == shard)
+        .collect();
+    cases.sort_unstable_by(|a, b| a.name.cmp(&b.name));
+    let digests: String = cases
+        .iter()
+        .map(|case| hexdigest(fixture.logs[case.log].as_bytes()))
+        .collect();
+    hexdigest(digests.as_bytes())
+}
+
+fn at_frozen_evidence(
+    row: &Row,
+    frozen: &Fixture,
+    document: &Document,
+    moved: &[(String, usize, usize)],
+) -> Given {
+    let logs: Vec<(String, String)> = (0..2)
+        .map(|shard| {
+            (
+                shard_logs(frozen, shard),
+                shard_logs(&document.fixture, shard),
+            )
+        })
+        .collect();
+    let mut declared = row.clone();
+    for (_, text) in &mut declared.derived {
+        for (frozen, lengthened) in &logs {
+            *text = text.replace(frozen.as_str(), lengthened);
+        }
+    }
+    let mut given = started(&declared, document);
+    let frozen_form = |text: &str| {
+        let mut text = at_frozen_length(text, moved);
+        for (frozen, lengthened) in &logs {
+            text = text.replace(lengthened.as_str(), frozen);
+        }
+        text
+    };
+    given.stdout = frozen_form(&given.stdout);
+    for text in given.written.values_mut() {
+        *text = frozen_form(text);
+    }
+    given
+}
+
+#[test]
+fn the_tool_gives_each_departed_row_s_frozen_end_on_evidence_at_the_declared_length() {
+    apart(
+        stringify!(
+            the_tool_gives_each_departed_row_s_frozen_end_on_evidence_at_the_declared_length
+        ),
+        || {
+            let frozen = recorded();
+            let (document, moved) = at_declared_length(&frozen);
+            assert_eq!(moved.len(), 161, "{moved:?}");
+            for (name, held, declared) in &moved {
+                let twin = name.ends_with("-reached") && *held == 4;
+                assert!(twin, "{name}: {held} and {declared}");
+            }
+            let mut shortened: Vec<_> = moved
+                .iter()
+                .filter(|(_, held, declared)| declared < held)
+                .map(|(name, _, declared)| (name.as_str(), *declared))
+                .collect();
+            shortened.sort_unstable();
+            assert_eq!(
+                shortened,
+                [
+                    ("settle-run-rowless-settle-reached", 3),
+                    ("window-run-startHoldingNothing-reached", 2),
+                ]
+            );
+            for (first, declared) in [
+                ("allowance-run-mass-invalidation-reached", 11),
+                ("board-run-later-generation-reached", 9),
+            ] {
+                assert!(
+                    moved.contains(&(first.to_owned(), 4, declared)),
+                    "{moved:?}"
+                );
+            }
+            let rows: Vec<&Row> = DEPARTED
+                .iter()
+                .map(|(word, name)| {
+                    let named = |row: &&Row| row.word == *word && row.name == *name;
+                    frozen
+                        .rows
+                        .iter()
+                        .find(named)
+                        .expect("the document holds the row")
+                })
+                .collect();
+            let next = AtomicUsize::new(0);
+            let work = || {
+                let mut found = Vec::new();
+                while let Some(row) = rows.get(next.fetch_add(1, Ordering::Relaxed)) {
+                    found.extend(differences(
+                        row,
+                        &at_frozen_evidence(row, &frozen.fixture, &document, &moved),
+                    ));
+                }
+                found
+            };
+            let found: Vec<String> = std::thread::scope(|scope| {
+                let starts: Vec<_> = (0..most().min(rows.len()))
+                    .map(|_| scope.spawn(work))
+                    .collect();
+                starts
+                    .into_iter()
+                    .flat_map(|start| start.join().expect("a row's start ends"))
+                    .collect()
+            });
+            assert!(
+                found.is_empty(),
+                "{} differences:\n{}",
+                found.len(),
+                found.join("\n")
             );
         },
     );

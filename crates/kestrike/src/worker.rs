@@ -118,7 +118,7 @@ mod cases {
 
     /// Every case the worker runs, in listing order; a build under
     /// `cfg(protocol_contract)` ends it with the protocol contract case.
-    pub(super) const CASES: [Case; 63 + cfg!(protocol_contract) as usize] = [
+    pub(super) const CASES: [Case; 64 + cfg!(protocol_contract) as usize] = [
         (
             "choice::derivation_vectors_match_in_a_fresh_process",
             vectors_hold,
@@ -276,6 +276,10 @@ mod cases {
             NEXT_GENERATION,
             a_next_generation_load_is_refused_on_the_pinned_roots,
         ),
+        (
+            HELD_WRITE,
+            held_write_takeovers_pass_on_the_pinned_roots_and_roots_1_to_16,
+        ),
         (FLEET_REPORT, fleet_report),
         (
             "fleet::two_fresh_processes_report_one_digest_for_every_pinned_run",
@@ -342,6 +346,10 @@ mod cases {
     const NEXT_GENERATION: &str =
         "histories::a_next_generation_load_is_refused_on_the_pinned_roots";
 
+    /// The long-run lane selects `HELD_WRITE` with `--ignored`.
+    const HELD_WRITE: &str =
+        "histories::held_write_takeovers_pass_on_the_pinned_roots_and_roots_1_to_16";
+
     const FLEET_REPORT: &str = "fleet::pinned_runs_report_their_digests";
 
     /// The long-run lane selects `FLEET_ROOTS` with `--ignored` to exercise both fleet shapes on roots 1 through 16.
@@ -395,7 +403,7 @@ mod cases {
     /// attribute. Each names, after its last `::`, a function of this
     /// file whose ignore attribute carries the registry's cause text; the
     /// run reads this list, and the attribute only states the cause.
-    pub(super) const IGNORED: [&str; 19] = [
+    pub(super) const IGNORED: [&str; 20] = [
         LONG_RUN,
         SEEDS,
         GEOMETRIES,
@@ -403,6 +411,7 @@ mod cases {
         CYCLES,
         TORN,
         NEXT_GENERATION,
+        HELD_WRITE,
         FLEET_ROOTS,
         PUBLISHING,
         ROLLING,
@@ -5779,6 +5788,17 @@ pretty format to stdout only. Its nightly-only flags are refused as unknown.
         next_generation_loads(|line| println!("{line}"))
     }
 
+    /// The held-write takeover histories and their control under the three pinned roots and roots 1 to 16: one line
+    /// a root and a closing line. A root whose run panics fails the case with that root's line.
+    #[ignore = "the held-write takeover histories and their control on 3 pinned roots and roots 1 to 16; the long-run lane runs it with --ignored"]
+    fn held_write_takeovers_pass_on_the_pinned_roots_and_roots_1_to_16() -> Result<(), String> {
+        use crate::net::takeover_history_tests::held_write::pinned_and_discovery_roots;
+        for line in pinned_and_discovery_roots()? {
+            println!("{line}");
+        }
+        Ok(())
+    }
+
     /// Every pinned fleet run's digest line, then the crash table's line over all its cells.
     fn fleet_pinned() -> Result<Vec<String>, String> {
         use crate::net::takeover_history_tests::fleet;
@@ -5997,9 +6017,11 @@ pretty format to stdout only. Its nightly-only flags are refused as unknown.
         Ok(())
     }
 
-    /// On roots 1 to 16, reading an unpublished key that shares the resident object's fingerprint returns `Missing`.
-    /// On root 1, the test also reads the unpublished key when the two fingerprints differ and counts no false positive.
-    #[ignore = "the fingerprint-collision scenario on 16 roots and root 1 with the keys apart; the long-run lane runs it with --ignored"]
+    /// On roots 1 to 16, reading an unpublished key that shares the resident object's fingerprint returns `Missing`,
+    /// in the scenario's one-tenure run and in the restart run, whose first tenure publishes a checkpoint and whose
+    /// successor loads it warm and serves the resident key its exact bytes before that read. On root 1, the test also
+    /// reads the unpublished key when the two fingerprints differ and counts no false positive.
+    #[ignore = "the fingerprint-collision scenario on 16 roots, each with a run behind a warm restart, and root 1 with the keys apart; the long-run lane runs it with --ignored"]
     fn a_key_on_a_resident_fingerprint_reads_missing_on_roots_1_to_16() -> Result<(), String> {
         for line in crate::net::world_tests::boundary::tests::collision_lines()? {
             println!("{line}");

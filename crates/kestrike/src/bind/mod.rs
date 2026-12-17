@@ -129,10 +129,15 @@
 //!   reads as the calling thread's effective user, with all group and other
 //!   permission bits cleared. That user must differ from the kernel's
 //!   overflow user ID, and the caller must be able to read
-//!   `/proc/sys/kernel/overflowuid`. A bind refuses a device
+//!   `/proc/sys/kernel/overflowuid`. [`prepare_state_dir`] and
+//!   [`private_state_dir`] reject a state directory when the reported owner
+//!   of any checked entry matches the overflow user ID, or when reading
+//!   `/proc/sys/kernel/overflowuid` fails to yield a user ID. A bind refuses
+//!   a device
 //!   that another owner's directory, when given, records. A release takes
 //!   every recorded device's lock, then refuses when a given other owner's
 //!   directory records one of those devices, before it restores anything.
+//!   The state directory must reside on a local file system type.
 //! - A file or directory under `proc` or `sys` is evidence only as the
 //!   kernel's own. A mount the tool's mount table lists over one, as a
 //!   container runtime's tmpfs and bind mounts are, shows the mount's text
@@ -232,6 +237,8 @@ mod fault_tests;
 pub(crate) mod fixture;
 #[cfg(test)]
 mod fixture_tests;
+#[cfg(test)]
+mod fuse_base_tests;
 mod group;
 #[cfg(test)]
 mod group_hardware_tests;
@@ -248,6 +255,8 @@ mod identity;
 mod identity_tests;
 #[cfg(test)]
 mod identity_thread_view_tests;
+#[cfg(test)]
+mod interrupted_listing_tests;
 mod joined_threads;
 #[cfg(test)]
 mod joined_threads_tests;
@@ -256,6 +265,7 @@ mod kind;
 mod kind_guard_tests;
 #[cfg(test)]
 mod kind_tests;
+pub(crate) mod local_fs;
 mod lock;
 #[cfg(test)]
 mod lock_contention_tests;
@@ -350,7 +360,7 @@ pub use authority::FreshRecords;
 pub(crate) use authority::private_read;
 pub(crate) use authority::{
     ASSIGNMENT_NAME, AUTHORITY_NAME, AttachAuthority, HOST_KEY_NAME, REFUSAL_PREFIX,
-    UNCONFIRMED_PREFIX, authority_directory,
+    UNCONFIRMED_PREFIX, authority_directory, named_volatile,
 };
 pub use binder::{
     BindError, BindRequest, Binder, DeviceState, EniRequest, RELEASE_SCOPE, VfioPosture,
@@ -371,7 +381,7 @@ pub(crate) use identity::{
 };
 pub(crate) use kind::SERIAL_MAX;
 pub use kind::{DeviceKind, DeviceRequest, is_serial};
-pub(crate) use lock::{DEVICE_LOCKS, open_directory};
+pub(crate) use lock::{DEVICE_LOCKS, open_directory, overflow_uid};
 pub use lock::{DeviceLock, OverflowUserRefusal, OwnerLock};
 pub(crate) use mappings::FORMAT_VERSION as MAPPINGS_VERSION;
 pub use mappings::{EniBinding, Mappings, MappingsError, NvmeBinding};

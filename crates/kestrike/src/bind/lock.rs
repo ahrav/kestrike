@@ -139,6 +139,8 @@ impl OwnerLock {
     ///   leads to a non-directory. The kernel resolves the spelling as given: `ENAMETOOLONG` for `PATH_MAX`
     ///   bytes or more, `EACCES` for a final link it declines under `fs.protected_symlinks`, and `ELOOP` for a
     ///   link on a `nosymfollow` mount.
+    /// - `PermissionDenied` where the held directory's own descriptor reads a file system type that
+    ///   `local_fs::local` refuses, or where that read fails, ahead of any `bind.lock` entry.
     /// - `WouldBlock` while another holder has the lock, `PermissionDenied` for an opened non-regular lock
     ///   entry such as a FIFO with a reader, and the entry's open error otherwise; a FIFO without a reader
     ///   fails the open with `ENXIO`.
@@ -166,6 +168,9 @@ impl OwnerLock {
         #[cfg(test)]
         super::replay_control::act_ahead_of("ownerLockOpen");
         let directory = HeldDirectory::open(given)?;
+        if !directory.is_local() {
+            return Err(io::ErrorKind::PermissionDenied.into());
+        }
         #[cfg(test)]
         super::replay_control::act_ahead_of("ownerLockFile");
         let flags = libc::O_WRONLY | libc::O_CREAT | libc::O_NOFOLLOW | libc::O_NONBLOCK;
@@ -319,7 +324,6 @@ impl DeviceLock {
             return Err(OverflowUserRefusal::error(
                 Path::new(OVERFLOW_UID),
                 OverflowUserCause::ExpectedOwner(owner),
-                io::ErrorKind::PermissionDenied,
                 format!(
                     "device lock directory {} refused: expected owner {owner} is the kernel's overflow user ID",
                     dir.display()
@@ -358,6 +362,15 @@ impl DeviceLock {
         Ok(Self { _file: file })
     }
 
+    /// Both guards share the lock. The kernel releases it when the last guard drops.
+    ///
+    /// # Errors
+    ///
+    /// `share` returns an error if descriptor duplication fails.
+    pub(crate) fn share(&self) -> io::Result<Self> {
+        self._file.try_clone().map(|file| Self { _file: file })
+    }
+
     /// [`acquire`](Self::acquire) with `owner` as the expected owner, so a test can exercise owner-mismatch
     /// rejection on its own directory by supplying a different UID.
     #[cfg(test)]
@@ -367,33 +380,53 @@ impl DeviceLock {
 }
 
 /// Reads the user ID that the kernel reports for every user the caller's user namespace leaves unmapped.
-fn overflow_uid() -> io::Result<u32> {
+pub(crate) fn overflow_uid() -> io::Result<u32> {
+    #[cfg(test)]
+    if let Some(path) = STAND_IN_OVERFLOW.with_borrow(Clone::clone) {
+        return overflow_uid_at(&path);
+    }
     overflow_uid_at(Path::new(OVERFLOW_UID))
 }
 
-/// Reads the user ID in `path` as decimal digits and one line feed. A failed read keeps its kind, and every
-/// error's message names `path`.
+#[cfg(test)]
+thread_local! {
+    /// When set, [`overflow_uid`] on the calling test thread reads this file in place of
+    /// `/proc/sys/kernel/overflowuid`.
+    pub(super) static STAND_IN_OVERFLOW: std::cell::RefCell<Option<PathBuf>> =
+        const { std::cell::RefCell::new(None) };
+}
+
+/// A regular file at `path` must contain ASCII decimal digits representing a `u32`, followed by one line feed. The
+/// function reports `InvalidData` for input longer than [`OVERFLOW_BYTES`] bytes. A failed open or read keeps its
+/// kind, and every error's message names `path`.
 pub(super) fn overflow_uid_at(path: &Path) -> io::Result<u32> {
-    let text = fs::read_to_string(path).map_err(|error| {
+    let unread = |error: io::Error| {
         OverflowUserRefusal::error(
             path,
             OverflowUserCause::Unread(error.kind()),
-            error.kind(),
             format!("{}: {error}", path.display()),
         )
-    })?;
+    };
+    let malformed = |shown: String| {
+        OverflowUserRefusal::error(
+            path,
+            OverflowUserCause::Malformed,
+            format!("{} reads {shown}", path.display()),
+        )
+    };
+    let bytes = super::host::Host::regular(path)
+        .and_then(|file| super::host::Host::bytes_within(file, OVERFLOW_BYTES))
+        .map_err(unread)?
+        .ok_or_else(|| malformed(format!("more than {OVERFLOW_BYTES} bytes")))?;
+    let text = String::from_utf8(bytes).map_err(|error| malformed(format!("{error}")))?;
     text.strip_suffix('\n')
         .filter(|digits| !digits.is_empty() && digits.bytes().all(|byte| byte.is_ascii_digit()))
         .and_then(|digits| digits.parse().ok())
-        .ok_or_else(|| {
-            OverflowUserRefusal::error(
-                path,
-                OverflowUserCause::Malformed,
-                io::ErrorKind::InvalidData,
-                format!("{} reads {text:?}", path.display()),
-            )
-        })
+        .ok_or_else(|| malformed(format!("{text:?}")))
 }
+
+/// The length of `u32::MAX` in decimal digits with its line feed, the longest text of a valid overflow user ID.
+const OVERFLOW_BYTES: u64 = 11;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum OverflowUserCause {
@@ -402,8 +435,16 @@ enum OverflowUserCause {
     ExpectedOwner(u32),
 }
 
-/// `OverflowUserRefusal` identifies the overflow UID file path and the condition that caused [`DeviceLock::acquire`]
-/// to fail: a read error, malformed text, or an expected owner equal to the overflow UID.
+impl OverflowUserCause {
+    fn kind(self) -> io::ErrorKind {
+        match self {
+            Self::Unread(kind) => kind,
+            Self::Malformed => io::ErrorKind::InvalidData,
+            Self::ExpectedOwner(_) => io::ErrorKind::PermissionDenied,
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct OverflowUserRefusal {
     path: PathBuf,
@@ -411,8 +452,6 @@ pub struct OverflowUserRefusal {
 }
 
 impl OverflowUserRefusal {
-    /// An overflow UID error from [`DeviceLock::acquire`] yields `Some(refusal)`; other acquisition errors yield
-    /// `None`.
     pub fn of(error: &io::Error) -> Option<Self> {
         let carried = error.get_ref()?.downcast_ref::<Carried>()?;
         Some(carried.refusal.clone())
@@ -426,17 +465,12 @@ impl OverflowUserRefusal {
         }
     }
 
-    fn error(
-        path: &Path,
-        cause: OverflowUserCause,
-        kind: io::ErrorKind,
-        message: String,
-    ) -> io::Error {
+    fn error(path: &Path, cause: OverflowUserCause, message: String) -> io::Error {
         let refusal = Self {
             path: path.to_owned(),
             cause,
         };
-        io::Error::new(kind, Carried { refusal, message })
+        io::Error::new(cause.kind(), Carried { refusal, message })
     }
 }
 

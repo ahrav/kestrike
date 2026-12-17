@@ -211,15 +211,12 @@ fn class_labels() -> Vec<&'static str> {
     labels
 }
 
-/// The reader's action on a class of damage, as the table's action column names it.
+/// The reader's action on a class of damage, as the table's action column names it. The lead paragraph of the
+/// corruption table in `recovery/mod.rs` defines each word.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Action {
-    /// The reader proceeds and loses nothing beyond what the damage destroyed.
     Recover,
-    /// The damaged unit, or the damaged record of a decoded delta block, yields nothing, and the load continues without
-    /// what depends on it.
     Skip,
-    /// The load or the attach ends with a typed outcome and installs nothing.
     Refuse,
 }
 

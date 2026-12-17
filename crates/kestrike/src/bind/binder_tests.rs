@@ -15,7 +15,7 @@ use super::binder::{
 use super::eni::EniError;
 use super::fixture::{
     BDF, BOOT, CONFIG, ENI, ENI_BDF, ENS6_ADDRESS, FakeKernel, FakeMetadata, Fixture, INSTANCE,
-    RELEASE, ROUTE_READ, SRCVERSION, VOLUME, group_of, make_fifo, neighbor_entry,
+    RELEASE, ROUTE_READ, SRCVERSION, StandInOverflow, VOLUME, group_of, make_fifo, neighbor_entry,
 };
 use super::group::{CONTAINER_SET, VIABLE};
 use super::host::{Host, Kernel};
@@ -3103,6 +3103,208 @@ fn preparing_a_state_dir_creates_nothing_through_a_shared_directory() {
     );
 }
 
+fn carrier(path: &Path, owner: u32) -> &Path {
+    use std::os::unix::fs::MetadataExt;
+    path.ancestors()
+        .find(|entry| fs::symlink_metadata(entry).unwrap().uid() == owner)
+        .unwrap()
+}
+
+fn aliased(owner: u32) -> Vec<u32> {
+    let mut ids = vec![owner];
+    if owner != 0 {
+        ids.push(0);
+    }
+    ids
+}
+
+fn euid() -> u32 {
+    // SAFETY: `geteuid` has no caller preconditions.
+    unsafe { libc::geteuid() }
+}
+
+fn private_scratch(name: &str) -> super::fixture::ReplayScratch {
+    let base = std::env::var_os("HOME")
+        .map_or_else(
+            || std::env::current_dir().unwrap(),
+            std::path::PathBuf::from,
+        )
+        .join(".tmp/kestrike-binder-tests");
+    prepare_state_dir(&base, euid()).unwrap();
+    super::fixture::ReplayScratch::create(&fs::canonicalize(&base).unwrap(), name)
+}
+
+/// The controls' overflow user ID. `chown` treats `u32::MAX`, `(uid_t)-1`, as a request to keep a file's owner.
+const UNBORNE: u32 = u32::MAX;
+
+/// When the overflow UID equals the effective UID or 0, the three path-returning checks report the nearest path entry
+/// with that UID, starting at the directory. `prepare_state_dir` returns `PermissionDenied` naming that entry. With
+/// [`UNBORNE`] as the ID, all four admit the directory.
+#[test]
+fn the_state_dir_rule_refuses_an_owner_that_reads_as_the_overflow_user_id() {
+    use std::os::unix::fs::{DirBuilderExt, MetadataExt};
+    let scratch = private_scratch("overflow");
+    let state = scratch.path().join("state");
+    fs::DirBuilder::new().mode(0o700).create(&state).unwrap();
+    let owner = euid();
+    let judged = |overflow: u32| {
+        let _overflow = StandInOverflow::holding(scratch.path(), &format!("{overflow}\n"));
+        (
+            private_state_dir(&state, owner),
+            super::binder::private_canonical(&state, owner).map(drop),
+            super::binder::private_canonical_outside_proc(&state, owner, &[]).map(drop),
+            prepare_state_dir(&state, owner).map_err(|error| (error.kind(), error.to_string())),
+        )
+    };
+    assert_eq!(
+        judged(UNBORNE),
+        (Ok(()), Ok(()), Ok(()), Ok(())),
+        "the control: (private_state_dir, private_canonical, private_canonical_outside_proc, \
+         prepare_state_dir) with an overflow user ID no file carries"
+    );
+    for overflow in aliased(owner) {
+        let refused = carrier(&state, overflow).to_owned();
+        assert_eq!(
+            judged(overflow),
+            (
+                Err(refused.clone()),
+                Err(refused.clone()),
+                Err(refused.clone()),
+                Err((
+                    io::ErrorKind::PermissionDenied,
+                    format!(
+                        "{} must be root's or the owner's, writable by them alone, on a local file system type",
+                        refused.display()
+                    )
+                ))
+            ),
+            "(private_state_dir, private_canonical, private_canonical_outside_proc, prepare_state_dir) with \
+             the overflow user ID {overflow}"
+        );
+    }
+    let rooted = 4242;
+    let root = fs::symlink_metadata("/").unwrap();
+    assert_eq!(
+        (root.uid(), root.mode() & 0o022),
+        (0, 0),
+        "the premise: / is root's and neither its group nor others can write it"
+    );
+    let _overflow = StandInOverflow::holding(scratch.path(), &format!("{rooted}\n"));
+    let slash = Path::new("/");
+    assert_eq!(
+        (
+            private_state_dir(slash, rooted),
+            super::binder::private_canonical(slash, rooted).map(drop),
+            super::binder::private_canonical_outside_proc(slash, rooted, &[]).map(drop),
+            prepare_state_dir(slash, rooted).map_err(|error| error.kind()),
+        ),
+        (Ok(()), Ok(()), Ok(()), Ok(())),
+        "(private_state_dir, private_canonical, private_canonical_outside_proc, prepare_state_dir) of root's / \
+         with an expected owner equal to the overflow user ID"
+    );
+}
+
+/// When an owner on the path reads as the overflow user ID, `prepare_state_dir` refuses and leaves the nearest
+/// existing ancestor empty. With [`UNBORNE`] as the ID, it creates every missing level.
+#[test]
+fn a_preparation_refused_for_an_owner_that_reads_as_the_overflow_user_id_creates_nothing() {
+    use std::os::unix::fs::DirBuilderExt;
+    let scratch = private_scratch("overflow");
+    let base = scratch.path().join("base");
+    fs::DirBuilder::new().mode(0o700).create(&base).unwrap();
+    let state = base.join("missing").join("state");
+    let owner = euid();
+    let entries = || {
+        fs::read_dir(&base)
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name())
+            .collect::<Vec<_>>()
+    };
+    let prepared = |overflow: u32| {
+        let _overflow = StandInOverflow::holding(scratch.path(), &format!("{overflow}\n"));
+        prepare_state_dir(&state, owner).map_err(|error| (error.kind(), error.to_string()))
+    };
+    for overflow in aliased(owner) {
+        let refused = carrier(&base, overflow);
+        assert_eq!(
+            (prepared(overflow), entries()),
+            (
+                Err((
+                    io::ErrorKind::PermissionDenied,
+                    format!(
+                        "{} must be root's or the owner's, writable by them alone, on a local file system type",
+                        refused.display()
+                    )
+                )),
+                Vec::new()
+            ),
+            "(the preparation, the entries of its nearest existing ancestor) with the overflow user ID \
+             {overflow}"
+        );
+    }
+    assert_eq!(
+        (prepared(UNBORNE), state.is_dir()),
+        (Ok(()), true),
+        "the control: (the preparation, its directory standing) with an overflow user ID no file carries"
+    );
+}
+
+/// When the overflow UID file is absent or malformed, the three path-returning checks report the directory itself,
+/// and `prepare_state_dir` returns the read's error kind and leaves the state directory's nearest existing ancestor
+/// empty.
+#[test]
+fn the_state_dir_rule_refuses_where_the_overflow_user_id_is_unread_or_malformed() {
+    use std::os::unix::fs::DirBuilderExt;
+    let scratch = private_scratch("overflow");
+    let base = scratch.path().join("base");
+    fs::DirBuilder::new().mode(0o700).create(&base).unwrap();
+    let state = base.join("state");
+    let owner = euid();
+    let judged = |overflow: StandInOverflow| {
+        let judged = (
+            private_state_dir(&base, owner),
+            super::binder::private_canonical(&base, owner).map(drop),
+            super::binder::private_canonical_outside_proc(&base, owner, &[]).map(drop),
+            prepare_state_dir(&state, owner).map_err(|error| {
+                (
+                    error.kind(),
+                    super::OverflowUserRefusal::of(&error).is_some(),
+                )
+            }),
+            fs::read_dir(&base).unwrap().count(),
+        );
+        drop(overflow);
+        judged
+    };
+    let refused = || Err(base.clone());
+    assert_eq!(
+        judged(StandInOverflow::reading(&scratch.path().join("absent"))),
+        (
+            refused(),
+            refused(),
+            refused(),
+            Err((io::ErrorKind::NotFound, true)),
+            0
+        ),
+        "(private_state_dir, private_canonical, private_canonical_outside_proc, prepare_state_dir, the entries \
+         of the preparation's nearest existing ancestor) with an absent overflow user ID file"
+    );
+    for text in ["", "65534", "65534\n\n", " 65534\n", "-1\n", "4294967296\n"] {
+        assert_eq!(
+            judged(StandInOverflow::holding(scratch.path(), text)),
+            (
+                refused(),
+                refused(),
+                refused(),
+                Err((io::ErrorKind::InvalidData, true)),
+                0
+            ),
+            "(private_state_dir, private_canonical, private_canonical_outside_proc, prepare_state_dir, the \
+             entries of the preparation's nearest existing ancestor) with the overflow user ID text {text:?}"
+        );
+    }
+}
+
 #[test]
 fn bind_refuses_before_any_write_when_the_original_override_cannot_be_read() {
     use std::os::unix::fs::PermissionsExt;
@@ -5629,7 +5831,7 @@ fn released_processes_beside(routes: &str, host: &str) -> Vec<Vec<String>> {
     bind_eni(&binder, None, &FakeMetadata::new()).expect("the bind");
     if !host.is_empty() {
         let mut outputs = binder.kernel.outputs.borrow_mut();
-        outputs.insert(ROUTE_READ[2].into(), Some(host.to_owned()));
+        outputs.insert(ROUTE_READ[1].into(), Some(host.to_owned()));
     }
     binder.kernel.runs.borrow_mut().clear();
     binder.kernel.processes.borrow_mut().clear();
@@ -5657,9 +5859,13 @@ fn released_processes_beside(routes: &str, host: &str) -> Vec<Vec<String>> {
 /// resolved. The state lasts for the process: every command of one
 /// `ip -batch` shares it. `ip` reads a word as a number when it is decimal,
 /// or hexadecimal after `0x`, and a type of service that no name matches
-/// in base 16 whatever opens it, so `c` and `a0` are numbers there.
+/// in base 16 whatever opens it, so `c` and `a0` are numbers there. It
+/// reads a realm's word as a pair at its first `/` and resolves each side
+/// in turn, and resolves the word of every other attribute whole.
 fn first_misread_name(processes: &[Vec<String>]) -> Option<&String> {
-    /// The slot of the type of service among the four attributes.
+    /// The slots of the realm and of the type of service among the four
+    /// attributes.
+    const REALM: usize = 2;
     const TOS: usize = 3;
     let numbered = |slot: usize, word: &str| {
         let hexadecimal = |digits: &str| u32::from_str_radix(digits, 16).is_ok();
@@ -5699,8 +5905,9 @@ fn first_misread_name(processes: &[Vec<String>]) -> Option<&String> {
                 else {
                     continue;
                 };
-                // A realm word may hold a source and a destination realm, each resolved in turn.
-                for word in text.split('/') {
+                // A realm word may hold a source and a destination realm, each resolved in turn; a
+                // word of another attribute is one name or number, whatever it holds.
+                for word in text.splitn(if slot == REALM { 2 } else { 1 }, '/') {
                     match &mut kept[slot] {
                         Some((name, stale)) if *name == word => misread |= *stale,
                         Some((_, stale)) if numbered(slot, word) => *stale = true,
@@ -5764,7 +5971,8 @@ fn a_named_protocol_replayed_after_a_numbered_route_that_is_appended_keeps_its_o
     let [first, second] = TWO_PREFIX_ROUTES;
     let processes = released_processes_beside(
         &format!("{first}\n10.0.2.0/24 proto 250 scope link\n{second}\n"),
-        "10.0.2.0/24 dev ens7 proto static scope link \n",
+        "10.0.2.0/24 dev ens7 proto static scope link \n\
+         local 10.0.1.5 dev ens6 table local proto kernel scope host src 10.0.1.5 \n",
     );
     let written: Vec<Vec<&String>> = processes
         .iter()
@@ -5817,6 +6025,37 @@ fn a_named_type_of_service_replayed_after_a_bare_hexadecimal_one_keeps_its_own_n
         misread.is_none(),
         "ip writes {misread:?} at the number its process read before it\n{processes:#?}"
     );
+}
+
+/// A type of service is one whole word to `ip`, which takes a realm's word
+/// alone apart at `/`. On a host whose table names a type of service
+/// `0x0c/0x0c`, a route under that name, a route at the number `0x0c` and
+/// a third under the name again are a name, a number and the name read
+/// again, and one `ip` process would write the third at the number 12. So
+/// the third opens a process of its own, as the second `bulk` does behind
+/// `0x0c` in the control.
+#[test]
+fn a_type_of_service_named_with_a_slash_replayed_after_a_number_keeps_its_own_number() {
+    let [first, second] = TWO_PREFIX_ROUTES;
+    for name in ["0x0c/0x0c", "bulk"] {
+        let processes = released_processes(&format!(
+            "{first}\n10.0.2.0/24 tos {name} scope link\n10.0.4.0/24 tos 0x0c scope link\n\
+             10.0.5.0/24 tos {name} scope link\n{second}\n"
+        ));
+        let again = format!("ip route replace 10.0.5.0/24 tos {name} scope link dev if6");
+        let opened: Vec<&String> = (processes.iter())
+            .filter_map(|commands| commands.first())
+            .collect();
+        assert!(
+            opened.contains(&&again),
+            "the second `tos {name}` opens a process: {processes:#?}"
+        );
+        let misread = first_misread_name(&processes);
+        assert!(
+            misread.is_none(),
+            "ip writes {misread:?} at the number its process read before it\n{processes:#?}"
+        );
+    }
 }
 
 /// The same hazard through the scope: a link route at a scope number the
@@ -5931,6 +6170,8 @@ fn the_name_judge_flags_a_name_read_again_after_a_number_in_one_process() {
         ("scope link", "scope 100"),
         ("tos AF11 scope link", "tos 0x10 scope link"),
         ("dsfield AF11 scope link", "tos 0x10 scope link"),
+        ("tos 0x0c/0x0c scope link", "tos 0x0c scope link"),
+        ("scope 7/7", "scope 7"),
         ("scope link realm red", "scope link realm 9"),
     ] {
         let named = format!("ip route replace 10.0.1.0/24 {first} dev if6");

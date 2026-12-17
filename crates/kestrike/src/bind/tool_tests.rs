@@ -11,8 +11,9 @@ use std::os::unix::net::UnixDatagram;
 use std::path::Path;
 use std::process::{Child, Command, Stdio};
 use std::thread;
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
+use super::host::{Kernel, SysfsKernel};
 use super::lock_directory_tests::body;
 use super::tool::{self, Act, Bound, By, Found, LIMITS, Limits, Running, Stopped};
 use super::walk::{Directory, shares_leader_table};
@@ -31,6 +32,9 @@ const RUNNING: Act = polled(By::Pid, Found::Running);
 const ECHILD: Found = Found::Failed(Some(libc::ECHILD));
 const BY_DESCRIPTOR: Act = Act::Signal(By::Descriptor);
 const BY_PID: Act = Act::Signal(By::Pid);
+
+/// A run with an instant, in one of the kernel's two forms of it.
+type Run<'r> = &'r dyn Fn(Instant) -> std::io::Result<String>;
 
 const fn polled(by: By, found: Found) -> Act {
     Act::Wait {
@@ -106,6 +110,120 @@ fn a_run_whose_error_read_fails_still_returns_the_tool_s_output() {
     running.feed("");
     let output = running.run().map_err(|error| error.to_string());
     assert_eq!(output.as_deref(), Ok("listed\n"));
+}
+
+/// A listing run is judged by its standard error beside its exit: the tool
+/// prints a line and ends with status 0, and the run fails as `InvalidData`
+/// with an error that names `ip`'s sentence where the tool's standard error
+/// holds that sentence, alone or among other lines. The same run succeeds
+/// where standard error holds other text, the sentence cut short among it,
+/// and a run that is no listing run succeeds beside the whole sentence, as
+/// a run of `ip` that writes does. A nonzero exit answers as it does for
+/// every run, with the tool's standard error.
+#[test]
+fn a_listing_run_fails_where_its_standard_error_holds_ip_s_sentence_and_no_other_run_does() {
+    let flagged = tool::DUMP_INTERRUPTED;
+    assert_eq!(flagged, "Dump was interrupted and may be inconsistent.");
+    let run = |listing: bool, stderr: &str, status: u8| {
+        let script = format!("echo listed; printf '%s' '{stderr}' >&2; exit {status}");
+        let running = Running::new(spawn_sh_quiet(&script));
+        let mut running = match listing {
+            true => running.listing(),
+            false => running,
+        };
+        running.feed("");
+        (running.run()).map_err(|error| (error.kind(), error.to_string()))
+    };
+    let refused = Err((
+        ErrorKind::InvalidData,
+        format!("`ip` flagged its listing: {flagged}"),
+    ));
+    let listed = Ok("listed\n".to_owned());
+    let among = format!("a line ahead\n{flagged}\na line behind\n");
+    let short = "Dump was interrupted and may be\n";
+    assert_eq!(
+        [
+            run(true, &format!("{flagged}\n"), 0),
+            run(true, &among, 0),
+            run(true, "a line that flags no listing\n", 0),
+            run(true, short, 0),
+            run(true, "", 0),
+            run(false, &format!("{flagged}\n"), 0),
+            run(true, &format!("{flagged}\n"), 1),
+        ],
+        [
+            refused.clone(),
+            refused,
+            listed.clone(),
+            listed.clone(),
+            listed.clone(),
+            listed,
+            Err((ErrorKind::Other, format!("{flagged}\n"))),
+        ],
+        "(a listing run beside the sentence, beside it among other lines, beside another line, beside the \
+         sentence cut short, beside nothing; a run that is no listing run beside the sentence; a listing \
+         run that ends with status 1)"
+    );
+}
+
+/// `ip` prints `Dump terminated` on its standard error where a listing's
+/// dump ended with an error ahead of its last reply, and its link and
+/// address listings then end with status 0 and no line of that listing.
+/// A listing run that ends with status 0 beside those words fails as
+/// `InvalidData` with an error that names them, as it does beside the
+/// sentence of an interrupted dump, alone or among other lines. A run
+/// that is no listing run succeeds beside them, and so does a listing run
+/// beside the words cut short.
+#[test]
+fn a_listing_run_fails_where_its_standard_error_holds_ip_s_words_of_a_dump_it_ended() {
+    let flagged = tool::DUMP_TERMINATED;
+    assert_eq!(flagged, "Dump terminated");
+    let run = |listing: bool, stderr: &str| {
+        let script = format!("echo listed; printf '%s' '{stderr}' >&2");
+        let running = Running::new(spawn_sh_quiet(&script));
+        let mut running = match listing {
+            true => running.listing(),
+            false => running,
+        };
+        running.feed("");
+        (running.run()).map_err(|error| (error.kind(), error.to_string()))
+    };
+    let refused = Err((
+        ErrorKind::InvalidData,
+        format!("`ip` flagged its listing: {flagged}"),
+    ));
+    let listed = Ok("listed\n".to_owned());
+    assert_eq!(
+        [
+            run(true, "Dump terminated\n"),
+            run(
+                true,
+                "RTNETLINK answers: Operation not permitted\nDump terminated\n"
+            ),
+            run(true, "Dump term\n"),
+            run(false, "Dump terminated\n"),
+        ],
+        [refused.clone(), refused, listed.clone(), listed],
+        "(a listing run beside the words, beside them behind another line, beside the words cut \
+         short; a run that is no listing run beside the words)"
+    );
+}
+
+/// A listing run whose read of standard error fails cannot tell whether
+/// `ip` flagged the listing, and fails with that read's error, where a run
+/// that is no listing run goes on
+/// ([`a_run_whose_error_read_fails_still_returns_the_tool_s_output`]). The
+/// tool prints a line and exits 0, and the run reads a directory in the
+/// place of its error pipe.
+#[test]
+fn a_listing_run_whose_error_read_fails_returns_the_read_s_error() {
+    let mut child = spawn_sh_quiet("echo listed");
+    let directory: OwnedFd = std::fs::File::open("/").expect("open /").into();
+    child.stderr = Some(directory.into());
+    let mut running = Running::new(child).listing();
+    running.feed("");
+    let error = (running.run()).expect_err("a listing run whose standard error cannot be read");
+    assert_eq!(error.raw_os_error(), Some(libc::EISDIR), "{error}");
 }
 
 /// A run given a standard-output bound of its own captures up to that
@@ -365,23 +483,24 @@ fn a_refused_descriptor_leaves_stop_and_the_drop_one_kill_by_pid_each_behind_a_w
             let error = stopping.run().expect_err("the run past its bound");
             assert_eq!(error.kind(), ErrorKind::FileTooLarge, "{error}");
             let stopped = tool::acts();
-            let reaped = match stopped[..] {
-                [UNOPENED, RUNNING, BY_PID, UNOPENED, RUNNING] => false,
-                [UNOPENED, RUNNING, BY_PID, UNOPENED, EXITED] => true,
-                _ => panic!("the stop: {stopped:?}"),
+            // The open of the descriptor is refused again behind the kill, and the stop waits on
+            // by PID until the exit.
+            let [UNOPENED, RUNNING, BY_PID, UNOPENED, running @ .., EXITED] = &stopped[..] else {
+                panic!("the stop: {stopped:?}");
             };
+            assert!(
+                running.iter().all(|act| *act == RUNNING),
+                "the stop: {stopped:?}"
+            );
             assert_eq!(
                 stop_record(&error),
                 Some(Stopped {
                     pid,
                     bound: Bound::Stdout,
-                    reaped,
+                    reaped: true,
                 }),
                 "{error}"
             );
-            if !reaped {
-                assert_eq!(ended(pid), (libc::CLD_KILLED, libc::SIGKILL), "the stop");
-            }
             assert!(!is_child(pid), "the stop left {pid} unreaped");
             drop(stopping);
             assert_eq!(tool::acts(), [], "the drop acted on a stopped tool");
@@ -406,14 +525,565 @@ fn a_refused_descriptor_leaves_stop_and_the_drop_one_kill_by_pid_each_behind_a_w
                 .run()
                 .expect_err("the run of a tool past its pipes");
             assert_eq!(refused.raw_os_error(), Some(libc::ENOSYS), "{refused}");
-            assert_eq!(
-                tool::acts(),
-                [UNOPENED, RUNNING],
-                "the run of a tool past its pipes"
+            // The wait for the exit fails on the refused open, and the run kills the tool by PID
+            // behind a wait and waits on by PID until the exit, ahead of its answer.
+            let ran = tool::acts();
+            let [
+                UNOPENED,
+                RUNNING,
+                UNOPENED,
+                RUNNING,
+                BY_PID,
+                UNOPENED,
+                running @ ..,
+                EXITED,
+            ] = &ran[..]
+            else {
+                panic!("the run of a tool past its pipes: {ran:?}");
+            };
+            assert!(
+                running.iter().all(|act| *act == RUNNING),
+                "the run of a tool past its pipes: {ran:?}"
             );
+            assert!(!is_child(pid), "the run left {pid} unreaped");
             drop(outlived);
-            assert_eq!(tool::acts(), KILLED_AND_REAPED, "the drop behind that run");
-            assert!(!is_child(pid), "the drop left {pid} unreaped");
+            assert_eq!(tool::acts(), [], "the drop acted on a tool the run settled");
+        },
+    );
+}
+
+/// A run that fails leaves no live tool to the drop, whose reap has no
+/// bound: where the capture of its output fails and where its wait for
+/// the exit fails, the run sends the tool its kill and awaits its reap
+/// inside the cleanup bound, and answers the error it met first. The tool
+/// here sleeps for a minute. A filter answers each `poll` of this thread
+/// with `EPERM`, so the capture fails at its first `poll` with the tool
+/// alive; the run answers that error with the tool reaped, inside the
+/// cleanup bound, and the drop behind it neither signals nor waits.
+#[test]
+fn a_run_whose_capture_fails_kills_and_reaps_its_live_tool_ahead_of_its_answer() {
+    exact_child::run(
+        "bind::tool_tests::a_run_whose_capture_fails_kills_and_reaps_its_live_tool_ahead_of_its_answer",
+        CHILD_DEADLINE,
+        || {
+            let child = spawn_sh("exec sleep 60");
+            let pid = child.id();
+            let mut running = Running::new(child);
+            assert_eq!(tool::acts(), [OPENED, RUNNING], "new");
+            running.feed("");
+            #[cfg(target_arch = "x86_64")]
+            refuse(libc::SYS_poll, libc::EPERM);
+            refuse(libc::SYS_ppoll, libc::EPERM);
+            let started = Instant::now();
+            let error = running.run().expect_err("a run whose capture cannot poll");
+            let took = started.elapsed();
+            assert_eq!(error.raw_os_error(), Some(libc::EPERM), "{error}");
+            let acts = tool::acts();
+            assert!(!is_child(pid), "the run left {pid} unreaped: {acts:?}");
+            assert!(
+                acts.first() == Some(&BY_DESCRIPTOR) && reaped_through_descriptor(&acts[1..]),
+                "one signal, then waits through the descriptor alone: {acts:?}"
+            );
+            assert!(took < LIMITS.cleanup, "the run took {took:?}");
+            drop(running);
+            assert_eq!(tool::acts(), [], "the drop acted on a tool the run settled");
+        },
+    );
+}
+
+/// A tool that still runs when the read of its standard output fails is
+/// killed and reaped by that run, whose answer, the read's error, records
+/// no tool for a caller to reap. Each tool here sleeps for a minute, and
+/// the run reads a directory in the place of its output pipe, so the read
+/// fails with `EISDIR` while the tool is alive; the kernel then lists the
+/// tool as no child of this process, asked ahead of any wait of the case's
+/// own. With a confirmed descriptor the run signals through it once and
+/// reaps through it. Where no descriptor can be opened, the run signals by
+/// PID once, behind a wait, and waits on by PID, without blocking, until a
+/// wait returns the exit.
+///
+/// The case's hook ([`tool::hold_behind_signal`]) answers the run's first
+/// wait behind its signal as a tool that still runs, whenever the kernel
+/// ends the tool, so each run must wait again to reap it: a run that gave
+/// the tool up behind one wait that does not block leaves it a child of
+/// this process, and its waits end with no exit.
+#[test]
+fn a_run_whose_output_read_fails_kills_a_live_tool_and_reaps_it_by_descriptor_or_by_pid() {
+    exact_child::run(
+        "bind::tool_tests::a_run_whose_output_read_fails_kills_a_live_tool_and_reaps_it_by_descriptor_or_by_pid",
+        CHILD_DEADLINE,
+        || {
+            let unread = |descriptor: &str| {
+                let mut child = spawn_sh("exec sleep 60");
+                let pid = child.id();
+                let directory: OwnedFd = std::fs::File::open("/").expect("open /").into();
+                child.stdout = Some(directory.into());
+                let mut running = Running::new(child);
+                let opened = tool::acts();
+                running.feed("");
+                tool::hold_behind_signal(1);
+                let error =
+                    (running.run()).expect_err("a run whose standard output cannot be read");
+                assert_eq!(error.raw_os_error(), Some(libc::EISDIR), "{error}");
+                let acts = tool::acts();
+                assert!(
+                    !is_child(pid),
+                    "the run with {descriptor} left {pid} unreaped: {acts:?}"
+                );
+                drop(running);
+                assert_eq!(tool::acts(), [], "the drop acted on a tool the run settled");
+                (opened, acts)
+            };
+
+            let held = polled(By::Descriptor, Found::Running);
+            let (opened, acts) = unread("a confirmed descriptor");
+            assert_eq!(opened, [OPENED, RUNNING], "new");
+            assert!(
+                acts.starts_with(&[BY_DESCRIPTOR, held]) && reaped_through_descriptor(&acts[1..]),
+                "the run with a confirmed descriptor: {acts:?}"
+            );
+
+            refuse(libc::SYS_pidfd_open, libc::ENOSYS);
+            let (opened, acts) = unread("a refused descriptor");
+            assert_eq!(opened, [UNOPENED, RUNNING], "new");
+            let [
+                UNOPENED,
+                RUNNING,
+                BY_PID,
+                UNOPENED,
+                RUNNING,
+                running @ ..,
+                EXITED,
+            ] = &acts[..]
+            else {
+                panic!("the run with a refused descriptor: {acts:?}");
+            };
+            assert!(
+                running.iter().all(|act| *act == RUNNING),
+                "the run with a refused descriptor: {acts:?}"
+            );
+        },
+    );
+}
+
+/// Behind a failed read of its standard output the run kills the tool and
+/// waits for it in `poll` on its confirmed descriptor. Where that `poll`
+/// fails with an error that is no interrupted call, the run waits on
+/// through the descriptor, without blocking, until the exit: it reaps the
+/// tool inside the cleanup bound, behind its one signal, and makes no wait
+/// and no signal by PID while the confirmed descriptor stands. The case's
+/// hooks answer the run's first wait behind its signal as a tool that
+/// still runs and fail each `poll` behind that signal with `ENOMEM`, so a
+/// run that gave the tool up at the failed `poll` leaves it a child of
+/// this process.
+#[test]
+fn a_run_whose_output_read_fails_reaps_a_killed_tool_whose_descriptor_poll_fails() {
+    exact_child::run(
+        "bind::tool_tests::a_run_whose_output_read_fails_reaps_a_killed_tool_whose_descriptor_poll_fails",
+        CHILD_DEADLINE,
+        || {
+            let mut child = spawn_sh("exec sleep 60");
+            let pid = child.id();
+            let directory: OwnedFd = std::fs::File::open("/").expect("open /").into();
+            child.stdout = Some(directory.into());
+            let mut running = Running::new(child);
+            assert_eq!(tool::acts(), [OPENED, RUNNING], "new");
+            running.feed("");
+            tool::hold_behind_signal(1);
+            tool::refuse_polls_behind_signal(Some(libc::ENOMEM));
+            let started = Instant::now();
+            let error = (running.run()).expect_err("a run whose standard output cannot be read");
+            let took = started.elapsed();
+            tool::refuse_polls_behind_signal(None);
+            assert_eq!(error.raw_os_error(), Some(libc::EISDIR), "{error}");
+            let acts = tool::acts();
+            assert!(!is_child(pid), "the run left {pid} unreaped: {acts:?}");
+            let held = polled(By::Descriptor, Found::Running);
+            assert!(
+                acts.starts_with(&[BY_DESCRIPTOR, held]) && reaped_through_descriptor(&acts[1..]),
+                "one signal, then waits through the descriptor alone: {acts:?}"
+            );
+            assert!(took < LIMITS.cleanup, "the run took {took:?}");
+            drop(running);
+            assert_eq!(tool::acts(), [], "the drop acted on a tool the run settled");
+        },
+    );
+}
+
+/// Where the run waits on for a killed tool without blocking, it pauses
+/// between two waits, and a pause that fails ends at once with no panic:
+/// the run waits again, reads its bound behind every pause, and answers
+/// the read's error inside the cleanup bound with the tool reaped. The
+/// case's hooks answer the run's first four waits behind its signal as a
+/// tool that still runs and fail each `poll` behind that signal with
+/// `EPERM`, the pause's among them, so the run pauses at least three times
+/// and each pause fails. A filter answers the two sleep calls of this
+/// thread with `EPERM` as well, as a host's system call policy can: a
+/// pause that slept through the standard library panics on that answer,
+/// with the tool's handle taken from the runner.
+#[test]
+fn a_run_whose_output_read_fails_reaps_a_killed_tool_where_each_pause_between_its_waits_fails() {
+    exact_child::run(
+        "bind::tool_tests::a_run_whose_output_read_fails_reaps_a_killed_tool_where_each_pause_between_its_waits_fails",
+        CHILD_DEADLINE,
+        || {
+            let mut child = spawn_sh("exec sleep 60");
+            let pid = child.id();
+            let directory: OwnedFd = std::fs::File::open("/").expect("open /").into();
+            child.stdout = Some(directory.into());
+            let mut running = Running::new(child);
+            assert_eq!(tool::acts(), [OPENED, RUNNING], "new");
+            running.feed("");
+            tool::hold_behind_signal(4);
+            tool::refuse_polls_behind_signal(Some(libc::EPERM));
+            refuse(libc::SYS_clock_nanosleep, libc::EPERM);
+            refuse(libc::SYS_nanosleep, libc::EPERM);
+            let _counted = tool::pauses();
+            let started = Instant::now();
+            let error = (running.run()).expect_err("a run whose standard output cannot be read");
+            let took = started.elapsed();
+            tool::refuse_polls_behind_signal(None);
+            assert_eq!(error.raw_os_error(), Some(libc::EISDIR), "{error}");
+            let acts = tool::acts();
+            assert!(!is_child(pid), "the run left {pid} unreaped: {acts:?}");
+            let held = polled(By::Descriptor, Found::Running);
+            assert!(
+                acts.starts_with(&[BY_DESCRIPTOR, held, held, held, held])
+                    && reaped_through_descriptor(&acts[1..]),
+                "one signal, then waits through the descriptor alone, four of them held: {acts:?}"
+            );
+            // The first wait behind the signal stands ahead of the `poll` that fails, and a pause
+            // stands between each two of the waits that follow it: one pause for each of those waits
+            // that found the tool running.
+            let paused = tool::pauses();
+            assert_eq!(
+                paused,
+                acts.len() - 3,
+                "the pauses between the waits of {acts:?}"
+            );
+            assert!(paused >= 3, "the run paused {paused} times");
+            assert!(took < LIMITS.cleanup, "the run took {took:?}");
+            drop(running);
+            assert_eq!(tool::acts(), [], "the drop acted on a tool the run settled");
+        },
+    );
+}
+
+/// The kernel's wait for an interval, and for the instant of a run that
+/// has one, is a `poll` with no descriptor repeated to its end, on no path
+/// through the standard library's sleep. A filter answers the two sleep
+/// calls of this thread with `EPERM`, as a host's system call policy can,
+/// and a sleep through the standard library panics on that answer, here
+/// with the run's tool started. Under the filter the wait lasts its
+/// interval, and a listing run and a plain run with an instant each give
+/// their tool its input no earlier than the instant and return its output.
+#[test]
+fn a_wait_and_a_run_with_an_instant_take_no_sleep_call_the_host_can_refuse() {
+    exact_child::run(
+        "bind::tool_tests::a_wait_and_a_run_with_an_instant_take_no_sleep_call_the_host_can_refuse",
+        CHILD_DEADLINE,
+        || {
+            refuse(libc::SYS_clock_nanosleep, libc::EPERM);
+            refuse(libc::SYS_nanosleep, libc::EPERM);
+            let kernel = SysfsKernel;
+            let wait = Duration::from_millis(60);
+            let started = Instant::now();
+            kernel.settle(wait);
+            let settled = started.elapsed();
+            assert!(settled >= wait, "the wait took {settled:?}");
+
+            let stamp = [
+                "-c",
+                "IFS= read -r line; date +%s%N; printf '%s\\n' \"$line\"",
+            ];
+            let listing = |at: Instant| kernel.list_at("sh", &stamp, "neigh show\n", at);
+            let plain = |at: Instant| kernel.run_at("sh", &stamp, "neigh show\n", at);
+            let forms: [(&str, Run<'_>); 2] =
+                [("a listing run", &listing), ("a plain run", &plain)];
+            for (form, run) in forms {
+                // The wall-clock sample precedes the monotonic baseline even if the thread pauses
+                // between the readings.
+                let system = SystemTime::now();
+                let instant = Instant::now();
+                let output = run(instant + wait).unwrap_or_else(|error| panic!("{form}: {error}"));
+                let (received, line) = output.split_once('\n').expect("the stamp's line");
+                let received = Duration::from_nanos(received.trim().parse().expect("a stamp"));
+                let earliest = (system + wait)
+                    .duration_since(UNIX_EPOCH)
+                    .expect("the epoch");
+                assert!(received >= earliest, "{form}: {received:?} < {earliest:?}");
+                assert_eq!(line, "neigh show\n", "{form}");
+            }
+        },
+    );
+}
+
+/// A wait whose `poll` fails ends there, ahead of its interval, and is no
+/// loop to the interval's end. A filter answers each `poll` of this thread
+/// with `EPERM`: the kernel's wait of three seconds returns at once, and a
+/// listing run and a plain run with an instant three seconds ahead each
+/// fail inside a second with an error that names the wait, with no input
+/// given to the tool ahead of the instant and the tool finished.
+#[test]
+fn a_wait_whose_poll_fails_ends_ahead_of_its_interval_and_fails_a_run_with_an_instant() {
+    exact_child::run(
+        "bind::tool_tests::a_wait_whose_poll_fails_ends_ahead_of_its_interval_and_fails_a_run_with_an_instant",
+        CHILD_DEADLINE,
+        || {
+            #[cfg(target_arch = "x86_64")]
+            refuse(libc::SYS_poll, libc::EPERM);
+            refuse(libc::SYS_ppoll, libc::EPERM);
+            let kernel = SysfsKernel;
+            let interval = Duration::from_secs(3);
+            let brief = Duration::from_secs(1);
+            let started = Instant::now();
+            kernel.settle(interval);
+            let settled = started.elapsed();
+            assert!(settled < brief, "the wait went on for {settled:?}");
+
+            let echo = ["-c", "cat; echo fed"];
+            let listing = |at: Instant| kernel.list_at("sh", &echo, "neigh flush\n", at);
+            let plain = |at: Instant| kernel.run_at("sh", &echo, "neigh flush\n", at);
+            let forms: [(&str, Run<'_>); 2] =
+                [("a listing run", &listing), ("a plain run", &plain)];
+            for (form, run) in forms {
+                let started = Instant::now();
+                let error = run(started + interval).expect_err(form);
+                let took = started.elapsed();
+                assert_eq!(error.kind(), ErrorKind::Other, "{form}: {error}");
+                assert!(
+                    error.to_string().contains("ended ahead of it"),
+                    "{form}: {error}"
+                );
+                assert!(took < brief, "{form} took {took:?}");
+            }
+        },
+    );
+}
+
+/// A run with an instant starts its tool ahead of its wait, and the
+/// runner counts the tool's deadline from that start. An instant that
+/// lies the deadline or further ahead leaves the run no time: it is
+/// refused as `InvalidInput` ahead of the wait, inside a few seconds, with
+/// no input given to the tool and the tool finished, in a listing run and
+/// in a plain run. A run whose instant lies inside the deadline gives its
+/// tool the input.
+#[test]
+fn a_run_whose_instant_lies_its_tool_s_deadline_ahead_is_refused_ahead_of_its_wait() {
+    exact_child::run(
+        "bind::tool_tests::a_run_whose_instant_lies_its_tool_s_deadline_ahead_is_refused_ahead_of_its_wait",
+        CHILD_DEADLINE,
+        || {
+            let kernel = SysfsKernel;
+            let echo = ["-c", "cat; echo fed"];
+            let listing = |at: Instant| kernel.list_at("sh", &echo, "neigh flush\n", at);
+            let plain = |at: Instant| kernel.run_at("sh", &echo, "neigh flush\n", at);
+            let forms: [(&str, Run<'_>); 2] =
+                [("a listing run", &listing), ("a plain run", &plain)];
+            for (form, run) in forms {
+                let started = Instant::now();
+                let error = run(started + LIMITS.total + Duration::from_secs(1)).expect_err(form);
+                let took = started.elapsed();
+                assert_eq!(error.kind(), ErrorKind::InvalidInput, "{form}: {error}");
+                assert!(took < LIMITS.cleanup, "{form} took {took:?}");
+                let inside = run(Instant::now() + Duration::from_millis(20));
+                assert_eq!(
+                    inside.map_err(|error| error.to_string()),
+                    Ok("neigh flush\nfed\n".to_owned()),
+                    "{form} with an instant inside the deadline"
+                );
+            }
+        },
+    );
+}
+
+/// The run's wait for a tool's exit pauses where the tool's descriptor
+/// reads as exited and a wait still finds the tool, as for a traced tool
+/// whose tracer holds its status, and waits again behind each pause. The
+/// tool here writes past its standard-output bound and is stopped; the
+/// case's hook answers the stop's first five waits behind its signal as a
+/// tool that still runs, with every `poll` the kernel's. The stop's wait
+/// in `poll` finds the descriptor readable and the tool running twice over
+/// two waits each, pauses once behind each of the two, and reaps the tool
+/// at its sixth wait: the case reads both pauses.
+#[test]
+fn a_wait_for_an_exit_pauses_where_the_descriptor_reads_as_exited_and_a_wait_finds_the_tool() {
+    exact_child::run(
+        "bind::tool_tests::a_wait_for_an_exit_pauses_where_the_descriptor_reads_as_exited_and_a_wait_finds_the_tool",
+        CHILD_DEADLINE,
+        || {
+            let past = spawn_sh("head -c 1048577 /dev/zero; exec sleep 60");
+            let pid = past.id();
+            let mut stopping = Running::new(past);
+            assert_eq!(tool::acts(), [OPENED, RUNNING], "new");
+            stopping.feed("");
+            tool::hold_behind_signal(5);
+            let _counted = tool::pauses();
+            let error = stopping.run().expect_err("the run past its bound");
+            let held = polled(By::Descriptor, Found::Running);
+            let mut waits = vec![BY_DESCRIPTOR];
+            waits.extend([held; 5]);
+            waits.push(polled(By::Descriptor, Found::Exited));
+            assert_eq!(
+                (tool::acts(), tool::pauses()),
+                (waits, 2),
+                "(the stop's signal and waits, its pauses)"
+            );
+            assert_eq!(
+                stop_record(&error),
+                Some(Stopped {
+                    pid,
+                    bound: Bound::Stdout,
+                    reaped: true,
+                }),
+                "{error}"
+            );
+        },
+    );
+}
+
+/// The run's wait for a tool's exit pauses between two waits where the
+/// tool's descriptor reads as exited and a wait still finds the tool, as
+/// for a traced tool whose tracer holds its status. A pause that fails
+/// ends that wait with its error: the wait does not go on as a loop with
+/// no pause between its waits. The tool here writes past its
+/// standard-output bound and is stopped; the case's hooks answer the
+/// stop's waits behind its signal as a tool that still runs and fail the
+/// pause between them with `EPERM`. The stop's wait in `poll` ends at that
+/// pause, behind two waits, and the stop waits on with no `poll` on the
+/// tool's descriptor, one wait a pause, until the hook lets a wait find
+/// the exit: it records the tool as reaped. A wait that went on in `poll`
+/// behind the pause that failed would take two waits a pause.
+#[test]
+fn a_wait_for_a_tool_s_exit_ends_with_the_error_of_a_pause_that_fails() {
+    exact_child::run(
+        "bind::tool_tests::a_wait_for_a_tool_s_exit_ends_with_the_error_of_a_pause_that_fails",
+        CHILD_DEADLINE,
+        || {
+            let past = spawn_sh("head -c 1048577 /dev/zero; exec sleep 60");
+            let pid = past.id();
+            let mut stopping = Running::new(past);
+            assert_eq!(tool::acts(), [OPENED, RUNNING], "new");
+            stopping.feed("");
+            tool::hold_behind_signal(8);
+            tool::refuse_pauses_behind_signal(Some(libc::EPERM));
+            let _counted = tool::pauses();
+            let error = stopping.run().expect_err("the run past its bound");
+            tool::refuse_pauses_behind_signal(None);
+            tool::hold_behind_signal(0);
+            let held = polled(By::Descriptor, Found::Running);
+            let mut waits = vec![BY_DESCRIPTOR];
+            waits.extend([held; 8]);
+            waits.push(polled(By::Descriptor, Found::Exited));
+            assert_eq!(
+                (tool::acts(), tool::pauses()),
+                (waits, 7),
+                "(the stop's signal and waits, its pauses): two waits ahead of the first pause, then \
+                 one wait a pause"
+            );
+            assert_eq!(
+                stop_record(&error),
+                Some(Stopped {
+                    pid,
+                    bound: Bound::Stdout,
+                    reaped: true,
+                }),
+                "{error}"
+            );
+            assert!(!is_child(pid), "the stop left {pid} unreaped");
+        },
+    );
+}
+
+/// The wait for a tool's exit reads its deadline behind a wait, so a
+/// status that arrives inside its last pause, with the deadline passing in
+/// that pause, is returned and the tool is not given up. The tool here
+/// writes past its standard-output bound and is stopped; the case's hooks
+/// answer the stop's first two waits behind its signal as a tool that
+/// still runs, and lengthen the pause behind them past the cleanup bound.
+/// The wait behind that pause finds the exit, and the stop records the
+/// tool as reaped.
+#[test]
+fn a_status_that_arrives_inside_the_last_pause_of_a_wait_for_an_exit_is_taken() {
+    exact_child::run(
+        "bind::tool_tests::a_status_that_arrives_inside_the_last_pause_of_a_wait_for_an_exit_is_taken",
+        CHILD_DEADLINE,
+        || {
+            let past = spawn_sh("head -c 1048577 /dev/zero; exec sleep 60");
+            let pid = past.id();
+            let mut stopping = Running::new(past);
+            assert_eq!(tool::acts(), [OPENED, RUNNING], "new");
+            stopping.feed("");
+            tool::hold_behind_signal(2);
+            let longer = LIMITS.cleanup + Duration::from_millis(200);
+            tool::lengthen_pauses_behind_signal(Some(longer));
+            let _counted = tool::pauses();
+            let error = stopping.run().expect_err("the run past its bound");
+            tool::lengthen_pauses_behind_signal(None);
+            let held = polled(By::Descriptor, Found::Running);
+            let exited = polled(By::Descriptor, Found::Exited);
+            assert_eq!(
+                (tool::acts(), tool::pauses()),
+                (vec![BY_DESCRIPTOR, held, held, exited], 1),
+                "(the stop's signal and waits, its pauses)"
+            );
+            assert_eq!(
+                stop_record(&error),
+                Some(Stopped {
+                    pid,
+                    bound: Bound::Stdout,
+                    reaped: true,
+                }),
+                "{error}"
+            );
+            assert!(!is_child(pid), "the stop left {pid} unreaped");
+        },
+    );
+}
+
+/// The waits that do not block never follow one another with no call
+/// that sleeps or yields. Where the `poll` of the pause between two of
+/// them fails, the pause sleeps its millisecond in `nanosleep` in its
+/// place, so a run that waits on for a killed tool behind a `poll` that
+/// keeps failing does not spin through its cleanup bound. The case's
+/// hooks answer the run's first 200 waits behind its signal as a tool that
+/// still runs and fail each `poll` behind that signal with `EPERM`: 199
+/// pauses stand between those waits, and the run takes 150 ms at the
+/// least, where a loop with no sleep makes its 200 waits within a few
+/// milliseconds. The run answers the read's error with the tool reaped.
+#[test]
+fn the_waits_that_do_not_block_sleep_between_two_of_them_where_the_pause_s_poll_fails() {
+    exact_child::run(
+        "bind::tool_tests::the_waits_that_do_not_block_sleep_between_two_of_them_where_the_pause_s_poll_fails",
+        CHILD_DEADLINE,
+        || {
+            let mut child = spawn_sh("exec sleep 60");
+            let pid = child.id();
+            let directory: OwnedFd = std::fs::File::open("/").expect("open /").into();
+            child.stdout = Some(directory.into());
+            let mut running = Running::new(child);
+            assert_eq!(tool::acts(), [OPENED, RUNNING], "new");
+            running.feed("");
+            tool::hold_behind_signal(200);
+            tool::refuse_polls_behind_signal(Some(libc::EPERM));
+            let _counted = tool::pauses();
+            let started = Instant::now();
+            let error = (running.run()).expect_err("a run whose standard output cannot be read");
+            let took = started.elapsed();
+            tool::refuse_polls_behind_signal(None);
+            assert_eq!(error.raw_os_error(), Some(libc::EISDIR), "{error}");
+            let acts = tool::acts();
+            assert!(!is_child(pid), "the run left {pid} unreaped");
+            assert!(
+                acts.first() == Some(&BY_DESCRIPTOR) && reaped_through_descriptor(&acts[1..]),
+                "one signal, then waits through the descriptor alone"
+            );
+            let paused = tool::pauses();
+            assert!(paused >= 199, "the run paused {paused} times");
+            assert!(
+                took >= Duration::from_millis(150) && took < LIMITS.cleanup,
+                "the run's {paused} pauses took {took:?}"
+            );
         },
     );
 }
@@ -1069,39 +1739,6 @@ fn is_child(pid: u32) -> bool {
         "waitid {pid}: {error}"
     );
     false
-}
-
-fn ended(pid: u32) -> (libc::c_int, libc::c_int) {
-    let id = libc::id_t::from(pid);
-    let started = Instant::now();
-    loop {
-        // SAFETY: `info` is a zeroed `siginfo_t` that outlives the call, and
-        // `waitid` writes only to `info`.
-        let (waited, info) = unsafe {
-            let mut info: libc::siginfo_t = std::mem::zeroed();
-            let waited = libc::waitid(
-                libc::P_PID,
-                id,
-                &raw mut info,
-                libc::WEXITED | libc::WNOHANG,
-            );
-            (waited, info)
-        };
-        assert_eq!(
-            waited,
-            0,
-            "waitid {pid}: {}",
-            std::io::Error::last_os_error()
-        );
-        // SAFETY: a `waitid` that returned 0 wrote the child fields of `info`
-        // or left them zeroed.
-        let (ended, status) = unsafe { (info.si_pid() != 0, info.si_status()) };
-        if ended {
-            return (info.si_code, status);
-        }
-        assert!(started.elapsed() < RELEASE, "{pid} still runs");
-        thread::sleep(Duration::from_millis(5));
-    }
 }
 
 fn await_state(pid: u32, name: Option<&str>, state: char) {

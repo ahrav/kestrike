@@ -375,7 +375,7 @@ impl Drop for ReplayScratch {
 
 /// `temp_base` supplies the root for test scratch trees.
 pub(crate) fn temp_base() -> PathBuf {
-    crate::scratch::temp_base(euid(), super::prepare_state_dir)
+    crate::scratch::temp_base(euid())
 }
 
 pub(crate) fn euid() -> u32 {
@@ -872,6 +872,70 @@ pub(super) fn host_at(root: &Path) -> Host {
     }
 }
 
+/// A `StandInOverflow` selects an overflow user ID file for the calling thread while the guard lives. Dropping the
+/// guard clears the selection and removes a file that [`holding`](Self::holding) made. The guard stays on the thread
+/// that made it.
+#[must_use]
+pub(crate) struct StandInOverflow {
+    made: Option<PathBuf>,
+    _one_thread: std::marker::PhantomData<*const ()>,
+}
+
+impl StandInOverflow {
+    /// `reading` selects `path` as the calling thread's overflow user ID file. The guard leaves the file as it finds
+    /// it.
+    ///
+    /// # Panics
+    ///
+    /// When another guard of the calling thread lives.
+    pub(crate) fn reading(path: &Path) -> Self {
+        super::lock::STAND_IN_OVERFLOW.with_borrow_mut(|standing| {
+            assert!(
+                standing.is_none(),
+                "a thread reads one stand-in overflow file at a time"
+            );
+            *standing = Some(path.to_owned());
+        });
+        Self {
+            made: None,
+            _one_thread: std::marker::PhantomData,
+        }
+    }
+
+    /// `holding` creates `overflowuid` exclusively in `dir` with mode `0o600`, writes `text` to it and selects it as
+    /// the calling thread's overflow user ID file. The guard's drop removes that file.
+    ///
+    /// # Panics
+    ///
+    /// When another guard of the calling thread lives, or when the file's creation or write fails.
+    pub(crate) fn holding(dir: &Path, text: &str) -> Self {
+        use std::io::Write;
+        let path = dir.join("overflowuid");
+        let mut guard = Self::reading(&path);
+        let mut file = fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .mode(0o600)
+            .open(&path)
+            .unwrap();
+        guard.made = Some(path);
+        file.write_all(text.as_bytes()).unwrap();
+        guard
+    }
+}
+
+impl Drop for StandInOverflow {
+    fn drop(&mut self) {
+        drop(super::lock::STAND_IN_OVERFLOW.try_with(|standing| standing.replace(None)));
+        if let Some(made) = &self.made {
+            let removed = fs::remove_file(made);
+            if !std::thread::panicking() {
+                removed.unwrap();
+            }
+        }
+    }
+}
+
 impl Drop for Fixture {
     fn drop(&mut self) {
         use std::io::Write;
@@ -1019,14 +1083,27 @@ pub(super) const ENS6_ADDRESS: &str = "3: ens6    inet 10.0.1.5/24 metric 1003 b
 pub(super) const ENS6_LINK: &str = "3: ens6: <BROADCAST,MULTICAST,UP,LOWER_UP> mtu 9001 qdisc mq state UP mode DEFAULT group default qlen 1000\\    link/ether 0a:11:22:33:44:55 brd ff:ff:ff:ff:ff:ff\n";
 
 /// The command lines of the route read a restore of the fixture's ENI runs
-/// between its addresses and its routes: the ENI's routes by its interface
-/// index, the host's links and every IPv4 route of the host. The last two
-/// name no device.
+/// between its addresses and its routes, in the order it runs them: the
+/// ENI's routes by its interface index, every IPv4 route of the host and
+/// the host's links. The last two name no device.
 pub(super) const ROUTE_READ: [&str; 3] = [
     "ip -4 -o route show table all dev if6",
-    "ip -4 -o link show",
     "ip -4 -o route show table all",
+    "ip -4 -o link show",
 ];
+
+/// The local-table entry the kernel derives from the ENI's address, as the
+/// complete listing of the host's IPv4 routes prints it. The fake kernel
+/// prints it for that listing until a case scripts the listing.
+pub(super) const ENS6_LOCAL: &str =
+    "local 10.0.1.5 dev ens6 table local proto kernel scope host src 10.0.1.5 \n";
+
+/// The local-table entry the kernel derives from the loopback's IPv6
+/// address, as the complete listing of the host's IPv6 routes prints it.
+/// The fake kernel prints it for that listing until a case scripts the
+/// listing.
+pub(super) const LOOPBACK6_LOCAL: &str =
+    "local ::1 dev lo table local proto kernel metric 0 pref medium \n";
 
 /// A change another actor makes to the fixture host.
 pub(super) type Action = Box<dyn FnOnce()>;
@@ -1158,6 +1235,19 @@ impl FakeKernel {
             (
                 "ip -4 -o route show table all dev ens6".to_owned(),
                 Some("10.0.1.0/24 proto kernel scope link src 10.0.1.5 metric 1003\n".to_owned()),
+            ),
+            // The local-table entry of the ENI's address, as the listing of every table prints it: a
+            // route outside the main table lists its table.
+            (
+                ROUTE_READ[1].to_owned(),
+                Some(ENS6_LOCAL.to_owned()),
+            ),
+            // The local-table entry of the loopback's IPv6 address, as the listing of every IPv6 table
+            // prints it on a host with IPv6. The capture asks for that listing only where the fixture
+            // holds an IPv6 address table.
+            (
+                "ip -6 -o route show table all".to_owned(),
+                Some(LOOPBACK6_LOCAL.to_owned()),
             ),
             (
                 "ip -4 -o link show dev ens6".to_owned(),

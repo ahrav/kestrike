@@ -21,7 +21,7 @@ use super::binder::{BindError, Binder, mappings_path};
 use super::binder_tests::{bind_eni, new_binder};
 use super::eni::NetState;
 use super::fixture::{FakeKernel, FakeMetadata, Fixture, make_fifo, release};
-use super::host::{Kernel, Started};
+use super::host::{Kernel, Started, run_once_finished};
 
 /// What batch commands set on the device, whatever its name was.
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
@@ -145,6 +145,17 @@ impl Kernel for Reuse<'_> {
 
     fn start<'k>(&'k self, program: &str, args: &[&str]) -> io::Result<Box<dyn Started + 'k>> {
         self.inner.start(program, args)
+    }
+
+    /// A listing run goes through [`run`](Self::run), which answers the
+    /// link listing.
+    fn start_listing<'k>(
+        &'k self,
+        program: &str,
+        args: &[&str],
+        stdout: Option<usize>,
+    ) -> io::Result<Box<dyn Started + 'k>> {
+        Ok(run_once_finished(self, program, args, stdout))
     }
 
     fn run(&self, program: &str, args: &[&str], input: &str) -> io::Result<String> {

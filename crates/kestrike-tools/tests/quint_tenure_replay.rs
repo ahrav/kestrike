@@ -7,7 +7,7 @@ use std::process::Stdio;
 
 use kestrike_tools::json::{self, Value};
 
-use crate::quint_check::{ended, scratch, tool, tree};
+use crate::quint_check::{ended, head_read, scratch, tool, tree};
 use crate::quint_family_cli::{
     Refusal, Sources, array, authority, check_with, comparison, exclusive, member, object, text,
 };
@@ -147,7 +147,7 @@ fn tenure_refuses_each_trace_fault_before_cargo_starts() {
         let root = &dir.0;
         let top = root.join("checkout");
         prepare(&top, leaf, kind);
-        executable(&root.join("bin/git"), git);
+        executable(&root.join("bin/git"), &head_read(git));
         executable(&root.join("bin/python3"), "#!/bin/sh\nexit 99\n");
         executable(
             &root.join("bin/cargo"),

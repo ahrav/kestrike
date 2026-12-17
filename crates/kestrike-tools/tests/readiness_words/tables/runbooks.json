@@ -775,6 +775,7 @@
           "0 cases ran on a block device.",
           "No run has shown the label a caller without `CAP_SYS_PTRACE` prints on a host: that it is `processes-capability` is the check's code, which tests the caller's capability and user namespace ahead of its first reading of the rings, and which a case over a fixture tree holds.",
           "as an unprivileged user, against three scratch holders of `/dev/zero`",
+          "step 1's block ran against the sysfs of that host's own controller",
           "The read ran 0 times as root",
           "No read has shown a holder of an NVMe namespace, or shown a namespace that no process holds.",
           "The script of step 2, `scripts/bind-holders.sh`, whose scans are those scans",
