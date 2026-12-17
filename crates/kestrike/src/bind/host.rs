@@ -94,8 +94,20 @@ pub trait Kernel {
     /// of the kernel's state. Where the implementation captures a run's
     /// standard error, a listing run that ends with status 0 fails where
     /// `ip` wrote there that the kernel flagged the listing as interrupted.
-    /// A run of `ip` that writes is no listing run. An implementation
-    /// that captures no standard error starts the program as `start` does.
+    /// A run of `ip` that writes is no listing run. `stdout` is the most
+    /// standard output the run captures, in the place of the
+    /// implementation's own bound, where the implementation bounds a run's
+    /// output, as [`run_within`](Self::run_within) takes it; `None` keeps
+    /// that bound.
+    ///
+    /// This is the one listing primitive: [`list`](Self::list),
+    /// [`list_within`](Self::list_within) and [`list_at`](Self::list_at)
+    /// are built on it, so an implementation that judges a listing run, or
+    /// answers one itself, does so here and in none of the three. The
+    /// provided primitive serves an implementation that captures no
+    /// standard error: with no bound it starts the program as `start`
+    /// does, and with one it runs the program through `run_within` once it
+    /// is fed and finished.
     ///
     /// # Errors
     ///
@@ -104,23 +116,32 @@ pub trait Kernel {
         &'k self,
         program: &str,
         args: &[&str],
+        stdout: Option<usize>,
     ) -> io::Result<Box<dyn Started + 'k>> {
-        self.start(program, args)
+        match stdout {
+            None => self.start(program, args),
+            Some(_) => Ok(run_once_finished(self, program, args, stdout)),
+        }
     }
 
-    /// Runs `program` as [`run`](Self::run) does, as a listing run
-    /// ([`start_listing`](Self::start_listing)).
+    /// Runs `program` as [`run`](Self::run) does, as a listing run: it is
+    /// started through [`start_listing`](Self::start_listing), fed and
+    /// finished.
     ///
     /// # Errors
     ///
     /// As [`run`](Self::run), and the implementation's refusal of a
     /// listing `ip` flagged.
     fn list(&self, program: &str, args: &[&str], input: &str) -> io::Result<String> {
-        self.run(program, args, input)
+        self.start_listing(program, args, None)?
+            .feed(input)
+            .finish()
     }
 
     /// Runs `program` as [`run_within`](Self::run_within) does, as a
-    /// listing run ([`start_listing`](Self::start_listing)).
+    /// listing run: it is started through
+    /// [`start_listing`](Self::start_listing) with `stdout` as its bound,
+    /// fed and finished.
     ///
     /// # Errors
     ///
@@ -132,11 +153,14 @@ pub trait Kernel {
         input: &str,
         stdout: usize,
     ) -> io::Result<String> {
-        self.run_within(program, args, input, stdout)
+        self.start_listing(program, args, Some(stdout))?
+            .feed(input)
+            .finish()
     }
 
-    /// Runs `program` as [`run_at`](Self::run_at) does, as a listing run
-    /// ([`start_listing`](Self::start_listing)).
+    /// Runs `program` as [`run_at`](Self::run_at) does, as a listing run:
+    /// it is started through [`start_listing`](Self::start_listing), and
+    /// fed and finished no earlier than `at`.
     ///
     /// # Errors
     ///
@@ -148,7 +172,7 @@ pub trait Kernel {
         input: &str,
         at: Instant,
     ) -> io::Result<String> {
-        self.run_at(program, args, input, at)
+        finish_at(self, self.start_listing(program, args, None)?, input, at)
     }
 
     /// Sends `hop` one empty datagram through `netdev`, so the kernel
@@ -273,6 +297,55 @@ pub trait Fed {
     fn finish(self: Box<Self>) -> io::Result<String>;
 }
 
+/// A listing run of `program` with `args` on `kernel` that starts once it
+/// is fed and finished: it then runs through [`Kernel::run`], or through
+/// [`Kernel::run_within`] under the bound `stdout`. For a kernel that
+/// captures no standard error and answers a run in one of those two, as
+/// the provided [`Kernel::start_listing`] is under a bound.
+pub(crate) fn run_once_finished<'k, K: Kernel + ?Sized>(
+    kernel: &'k K,
+    program: &str,
+    args: &[&str],
+    stdout: Option<usize>,
+) -> Box<dyn Started + 'k> {
+    Box::new(Unstarted {
+        kernel,
+        program: program.to_owned(),
+        args: args.iter().map(|arg| (*arg).to_owned()).collect(),
+        stdout,
+        input: String::new(),
+    })
+}
+
+/// A run [`run_once_finished`] holds until its finish.
+struct Unstarted<'k, K: Kernel + ?Sized> {
+    kernel: &'k K,
+    program: String,
+    args: Vec<String>,
+    stdout: Option<usize>,
+    input: String,
+}
+
+impl<K: Kernel + ?Sized> Started for Unstarted<'_, K> {
+    fn feed<'s>(mut self: Box<Self>, input: &str) -> Box<dyn Fed + 's>
+    where
+        Self: 's,
+    {
+        input.clone_into(&mut self.input);
+        self
+    }
+}
+
+impl<K: Kernel + ?Sized> Fed for Unstarted<'_, K> {
+    fn finish(self: Box<Self>) -> io::Result<String> {
+        let args: Vec<&str> = self.args.iter().map(String::as_str).collect();
+        match self.stdout {
+            Some(stdout) => (self.kernel).run_within(&self.program, &args, &self.input, stdout),
+            None => self.kernel.run(&self.program, &args, &self.input),
+        }
+    }
+}
+
 /// `SysfsKernel` writes control values through sysfs, runs tools with `PATH`
 /// as their whole environment, and sends solicitations from a UDP socket
 /// bound to the device.
@@ -362,39 +435,20 @@ impl Kernel for SysfsKernel {
     }
 
     /// The run is a listing run of the tool runner (`Running::listing`),
-    /// as each run below is.
+    /// inside the runner's bounds with `stdout`, where one is given, in the
+    /// place of their standard-output bound (`Running::within`).
     fn start_listing<'k>(
         &'k self,
         program: &str,
         args: &[&str],
+        stdout: Option<usize>,
     ) -> io::Result<Box<dyn Started + 'k>> {
-        Ok(Box::new(Self::spawn(program, args)?.listing()))
-    }
-
-    fn list(&self, program: &str, args: &[&str], input: &str) -> io::Result<String> {
-        self.start_listing(program, args)?.feed(input).finish()
-    }
-
-    fn list_within(
-        &self,
-        program: &str,
-        args: &[&str],
-        input: &str,
-        stdout: usize,
-    ) -> io::Result<String> {
-        let mut running = Self::spawn(program, args)?.within(stdout).listing();
-        running.feed(input);
-        running.run()
-    }
-
-    fn list_at(
-        &self,
-        program: &str,
-        args: &[&str],
-        input: &str,
-        at: Instant,
-    ) -> io::Result<String> {
-        finish_at(self, self.start_listing(program, args)?, input, at)
+        let running = Self::spawn(program, args)?;
+        let running = match stdout {
+            Some(stdout) => running.within(stdout),
+            None => running,
+        };
+        Ok(Box::new(running.listing()))
     }
 
     fn solicit(&self, netdev: &str, hop: Ipv4Addr) -> io::Result<()> {

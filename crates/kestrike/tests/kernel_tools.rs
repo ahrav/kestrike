@@ -10,9 +10,11 @@
 
 use std::fs;
 use std::io;
+use std::net::Ipv4Addr;
+use std::path::Path;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-use kestrike::bind::{Kernel, SysfsKernel};
+use kestrike::bind::{Kernel, Started, SysfsKernel};
 
 /// The PIDs of this thread's children the kernel still lists, running or unreaped.
 fn children() -> Vec<u32> {
@@ -173,7 +175,7 @@ fn a_listing_run_that_prints_ip_s_interrupted_dump_sentence_fails_in_each_listin
             kernel.list("sh", &args, "show\n"),
             kernel.list_within("sh", &args, "show\n", 1 << 20),
             kernel.list_at("sh", &args, "show\n", now),
-            (kernel.start_listing("sh", &args)).and_then(|run| run.feed("show\n").finish()),
+            (kernel.start_listing("sh", &args, None)).and_then(|run| run.feed("show\n").finish()),
         ];
         let others = [
             kernel.run("sh", &args, "set\n"),
@@ -206,7 +208,146 @@ fn a_listing_run_that_prints_ip_s_interrupted_dump_sentence_fails_in_each_listin
     assert_eq!(children(), before, "each tool is reaped");
 }
 
-/// Runs of tools that stall, ignore their input, flood a stream or fail,
+/// A kernel that forwards its two starts to the real runner, with every
+/// listing form the trait's own: what an implementation holds that wraps
+/// a kernel and overrides the listing primitive alone.
+struct Forwarding;
+
+impl Kernel for Forwarding {
+    fn write(&self, _: &Path, _: &str) -> io::Result<()> {
+        unreachable!("the cases write no control file")
+    }
+
+    fn start<'k>(&'k self, program: &str, args: &[&str]) -> io::Result<Box<dyn Started + 'k>> {
+        SysfsKernel.start(program, args)
+    }
+
+    fn start_listing<'k>(
+        &'k self,
+        program: &str,
+        args: &[&str],
+        stdout: Option<usize>,
+    ) -> io::Result<Box<dyn Started + 'k>> {
+        SysfsKernel.start_listing(program, args, stdout)
+    }
+
+    fn solicit(&self, _: &str, _: Ipv4Addr) -> io::Result<()> {
+        unreachable!("the cases solicit no neighbor")
+    }
+
+    fn settle(&self, interval: Duration) {
+        SysfsKernel.settle(interval);
+    }
+
+    fn now(&self) -> Instant {
+        SysfsKernel.now()
+    }
+
+    fn open_group(&self, _: &Path) -> io::Result<fs::File> {
+        unreachable!("the cases open no group")
+    }
+
+    fn group_status(&self, _: &fs::File) -> io::Result<u32> {
+        unreachable!("the cases open no group")
+    }
+
+    fn open_device(&self, _: &Path, _: bool) -> io::Result<fs::File> {
+        unreachable!("the cases open no device")
+    }
+
+    fn device_geometry(&self, _: &fs::File) -> io::Result<(u32, u64)> {
+        unreachable!("the cases open no device")
+    }
+
+    fn block_size(&self, _: &fs::File) -> io::Result<u32> {
+        unreachable!("the cases open no device")
+    }
+
+    fn set_block_size(&self, _: &fs::File, _: u32) -> io::Result<()> {
+        unreachable!("the cases open no device")
+    }
+
+    fn sync_device(&self, _: &fs::File) -> io::Result<()> {
+        unreachable!("the cases open no device")
+    }
+}
+
+/// The three listing forms of a kernel are built on its one listing
+/// primitive, so a kernel that forwards that primitive alone to the real
+/// runner has each form judged as a listing run, with the form's bound and
+/// its instant. Through such a kernel each form fails as `InvalidData` on
+/// the sentence `ip` prints for a listing the kernel flagged, and returns
+/// the listing beside another line on standard error. The form with a
+/// bound of its own returns a listing of one byte more than the runner's
+/// 1 MiB under a bound of 2 MiB, where the plain form and the same form
+/// under 1 MiB are stopped. The form with an instant gives the tool its
+/// input no earlier than that instant.
+#[test]
+fn a_kernel_that_forwards_the_listing_primitive_has_each_listing_form_judged_with_its_bound_and_instant()
+ {
+    const SENTENCE: &str = "Dump was interrupted and may be inconsistent.";
+    let flagged = format!("cat; echo '{SENTENCE}' >&2");
+    let noted = "cat; echo 'a line that flags no listing' >&2";
+    let kernel = Forwarding;
+    let before = children();
+    let kind = |run: io::Result<String>| run.map_err(|error| error.kind());
+    let forms = |script: &str| {
+        let args = ["-c", script];
+        [
+            kind(kernel.list("sh", &args, "show\n")),
+            kind(kernel.list_within("sh", &args, "show\n", 2 << 20)),
+            kind(kernel.list_at("sh", &args, "show\n", Instant::now())),
+        ]
+    };
+    let refused = || Err(io::ErrorKind::InvalidData);
+    let listed = || Ok("show\n".to_owned());
+    assert_eq!(
+        [forms(&flagged), forms(noted)],
+        [
+            [refused(), refused(), refused()],
+            [listed(), listed(), listed()]
+        ],
+        "(the plain form, the form with a bound, the form with an instant) beside the sentence and \
+         beside another line"
+    );
+
+    const PRINTED: usize = (1 << 20) + 1;
+    let args = ["-c", "1048577", "/dev/zero"];
+    let length =
+        |run: io::Result<String>| run.map(|output| output.len()).map_err(|error| error.kind());
+    assert_eq!(
+        [
+            length(kernel.list("head", &args, "")),
+            length(kernel.list_within("head", &args, "", 1 << 20)),
+            length(kernel.list_within("head", &args, "", 2 << 20)),
+        ],
+        [
+            Err(io::ErrorKind::FileTooLarge),
+            Err(io::ErrorKind::FileTooLarge),
+            Ok(PRINTED),
+        ],
+        "a listing of one byte past the runner's bound, in the plain form and under 1 MiB and 2 MiB"
+    );
+
+    let stamp_input = [
+        "-c",
+        "IFS= read -r line; date +%s%N; printf '%s\\n' \"$line\"",
+    ];
+    let wait = Duration::from_millis(200);
+    // The wall-clock sample precedes the monotonic baseline even if the
+    // thread pauses between the readings.
+    let system = SystemTime::now();
+    let instant = Instant::now();
+    let output = kernel
+        .list_at("sh", &stamp_input, "neigh show\n", instant + wait)
+        .unwrap();
+    let (received, line) = output.split_once('\n').unwrap();
+    let received = Duration::from_nanos(received.trim().parse().unwrap());
+    let earliest = (system + wait).duration_since(UNIX_EPOCH).unwrap();
+    assert!(received >= earliest, "{received:?} < {earliest:?}");
+    assert_eq!(line, "neigh show\n");
+    assert_eq!(children(), before, "each tool is reaped");
+}
 /// each inside the production envelope: 1 MiB of each stream, 30 seconds
 /// from spawn and 5 seconds of reaping after a kill.
 mod envelope {

@@ -26,7 +26,7 @@ use super::binder::{BindError, BindRequest, Binder, EniRequest, mappings_path};
 use super::binder_tests::{ALLOWLISTED, PEERS, bind_eni, new_binder, observed};
 use super::eni::EniError;
 use super::fixture::{ENI, ENI_BDF, FakeKernel, FakeMetadata, Fixture, spawn_quiet};
-use super::host::{Fed, Kernel, Started, SysfsKernel};
+use super::host::{Fed, Kernel, Started, SysfsKernel, run_once_finished};
 use super::replay_control::lists;
 use super::tool::DUMP_INTERRUPTED;
 
@@ -76,7 +76,7 @@ fn stand_ins(listings: &[(Read, &str)]) -> Vec<(Read, Box<dyn Started>)> {
     let started = (listings.iter())
         .map(|&(read, text)| {
             let stand_in = RUNNER
-                .start_listing("sh", &["-c", STAND_IN, "ip", text])
+                .start_listing("sh", &["-c", STAND_IN, "ip", text], None)
                 .expect("premise: the stand-in starts");
             (read, stand_in)
         })
@@ -94,15 +94,6 @@ impl StoodIn {
         Some(stand_ins.remove(next).1)
     }
 
-    /// What the binder reads for the listing run `read`, for which the fake
-    /// answered `listing`.
-    fn listed(&self, read: Read, listing: io::Result<String>) -> io::Result<String> {
-        match self.stand_in(read) {
-            Some(stand_in) => stand_in.feed(&listing?).finish(),
-            None => listing,
-        }
-    }
-
     /// The listing of each stand-in that no listing run took.
     fn unused(&self) -> Vec<Read> {
         (self.stand_ins.borrow().iter())
@@ -111,11 +102,16 @@ impl StoodIn {
     }
 }
 
-/// A capture's program on the fake, with the stand-in that prints what it
-/// lists.
+/// A listing run on the fake, with the stand-in that prints what it lists.
+/// The run is told by its words once it is fed: the restore's link listing
+/// by its arguments, its route read by the bound it runs within, a
+/// capture's IPv6 program by its family, and the neighbor listing from a
+/// capture's IPv4 program by its input.
 struct Relisted<'k> {
-    started: Box<dyn Started + 'k>,
-    stand_in: Box<dyn Started>,
+    kernel: &'k StoodIn,
+    program: String,
+    args: Vec<String>,
+    stdout: Option<usize>,
 }
 
 impl Started for Relisted<'_> {
@@ -123,20 +119,31 @@ impl Started for Relisted<'_> {
     where
         Self: 's,
     {
-        let Relisted { started, stand_in } = *self;
-        match started.feed(input).finish() {
-            Ok(listing) => stand_in.feed(&listing),
-            Err(error) => Box::new(Unlisted(error)),
+        let args: Vec<&str> = self.args.iter().map(String::as_str).collect();
+        let read = match (args.as_slice(), self.stdout) {
+            (["-o", "link", "show"], _) => Read::Links,
+            (_, Some(_)) => Read::Routes,
+            (args, None) if args.contains(&"-6") => Read::Capture6,
+            _ if input.starts_with("neigh ") => Read::Neighbors,
+            _ => Read::Capture,
+        };
+        let fake = &self.kernel.inner;
+        let listing = run_once_finished(fake, &self.program, &args, self.stdout)
+            .feed(input)
+            .finish();
+        match (listing, self.kernel.stand_in(read)) {
+            (Ok(listing), Some(stand_in)) => stand_in.feed(&listing),
+            (listing, _) => Box::new(Listed(listing)),
         }
     }
 }
 
-/// A run the fake refused, which no stand-in prints.
-struct Unlisted(io::Error);
+/// A run the fake answered, which no stand-in prints.
+struct Listed(io::Result<String>);
 
-impl Fed for Unlisted {
+impl Fed for Listed {
     fn finish(self: Box<Self>) -> io::Result<String> {
-        Err(self.0)
+        self.0
     }
 }
 
@@ -163,46 +170,20 @@ impl Kernel for StoodIn {
         self.inner.run_within(program, args, input, stdout)
     }
 
+    /// Every listing run of the binder comes through here, the one
+    /// listing primitive: the three listing forms are the trait's own.
     fn start_listing<'k>(
         &'k self,
         program: &str,
         args: &[&str],
+        stdout: Option<usize>,
     ) -> io::Result<Box<dyn Started + 'k>> {
-        let read = match args.contains(&"-6") {
-            true => Read::Capture6,
-            false => Read::Capture,
-        };
-        let started = self.inner.start(program, args)?;
-        Ok(match self.stand_in(read) {
-            Some(stand_in) => Box::new(Relisted { started, stand_in }),
-            None => started,
-        })
-    }
-
-    fn list(&self, program: &str, args: &[&str], input: &str) -> io::Result<String> {
-        self.listed(Read::Links, self.inner.run(program, args, input))
-    }
-
-    fn list_within(
-        &self,
-        program: &str,
-        args: &[&str],
-        input: &str,
-        stdout: usize,
-    ) -> io::Result<String> {
-        let listing = self.inner.run_within(program, args, input, stdout);
-        self.listed(Read::Routes, listing)
-    }
-
-    fn list_at(
-        &self,
-        program: &str,
-        args: &[&str],
-        input: &str,
-        at: Instant,
-    ) -> io::Result<String> {
-        let listing = self.inner.run_at(program, args, input, at);
-        self.listed(Read::Neighbors, listing)
+        Ok(Box::new(Relisted {
+            kernel: self,
+            program: program.to_owned(),
+            args: args.iter().map(|arg| (*arg).to_owned()).collect(),
+            stdout,
+        }))
     }
 
     fn solicit(&self, netdev: &str, hop: Ipv4Addr) -> io::Result<()> {

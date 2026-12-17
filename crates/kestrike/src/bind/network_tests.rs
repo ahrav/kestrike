@@ -1660,6 +1660,17 @@ impl Kernel for Partial {
         }
     }
 
+    /// A listing run is the real kernel's listing run, which fails on a
+    /// listing `ip` flags as interrupted: no batch that writes is one.
+    fn start_listing<'k>(
+        &'k self,
+        program: &str,
+        args: &[&str],
+        stdout: Option<usize>,
+    ) -> io::Result<Box<dyn Started + 'k>> {
+        self.real.start_listing(program, args, stdout)
+    }
+
     fn solicit(&self, netdev: &str, hop: Ipv4Addr) -> io::Result<()> {
         self.real.solicit(netdev, hop)
     }

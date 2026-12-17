@@ -276,8 +276,8 @@ pub(crate) struct IpShows<'k> {
 impl<'k> IpShows<'k> {
     pub(crate) fn start(kernel: &'k dyn Kernel) -> io::Result<Self> {
         Ok(Self {
-            ip: kernel.start_listing("ip", &IP_SHOW)?,
-            ip6: kernel.start_listing("ip", &IP_SHOW6)?,
+            ip: kernel.start_listing("ip", &IP_SHOW, None)?,
+            ip6: kernel.start_listing("ip", &IP_SHOW6, None)?,
         })
     }
 }
