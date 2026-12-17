@@ -199,7 +199,7 @@ fn expiring<'s, 'a>(
 
 /// Ticks until the block of LSN `lsn` is submitted and returns that first write's token while it is pending, or
 /// `None` when eight ticks submit no such block.
-fn first_write(
+pub(in crate::storage::volume) fn first_write(
     dev: &mut Device<'_, '_>,
     lsn: u64,
 ) -> Option<super::super::super::device::CommandToken> {

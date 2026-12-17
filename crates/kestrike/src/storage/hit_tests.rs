@@ -31,7 +31,7 @@ use super::volume_fixture::{
     BUFFER, DEPTH, Device, SESSION, TICK, ample_io, arena, arena_with, bootstrap, device_with,
     drive, extent, place, record_bytes, settle, step,
 };
-use super::writable_tests::{bytes, reserve, wide};
+use super::writable_tests::{bytes, partition, reserve, reserve_until_refused, wide, wide_over};
 use super::{
     AttachError, FillPublishError, KeyReadError, ReadEvent, ReadOp, ReadRefusal, ReadStatus,
     ReceiveError, Volume,
@@ -131,15 +131,25 @@ fn read_by<'s>(
     }
 }
 
+/// Payload units of the volume that a held read's object of three chunks is published on: the object's seven,
+/// three reservations of two and the clean reserve's one. The reservations beside the object's extent therefore
+/// end for want of units, with the reserve's unit alone left free: a fourth would charge two units beside that
+/// reserve. The fixture's configuration is refused on a smaller volume.
+const HELD_READ_UNITS: usize = 7 + 3 * 2 + 1;
+
 /// `s4n-read-requires-lease-right`, `s4n-right-released-last-terminal`: a
 /// read takes over its lease's right before its first submit and returns the
 /// lease's credit; with its command held and the object invalidated, that
 /// right alone keeps the retired slot held through grace and service, so the
-/// extent is never reused under the read; the right is released once, at
-/// the read's last terminal, and service then returns the slot.
+/// extent is never reused under the read: the reservations taken until the
+/// storage refuses one share no unit with it, the refusal is the one for
+/// want of units, and fewer units stay free than the extent holds, so an
+/// extent returned early would have been granted in part wherever the
+/// allocator places a grant; the right is released once, at the read's last
+/// terminal, and service then returns the slot.
 #[test]
 fn a_read_holds_its_lease_s_right_until_its_last_terminal() {
-    let storage = wide(2, 8);
+    let storage = wide_over(2, 8, HELD_READ_UNITS);
     let buffers = arena();
     let mut dev = Device::new(&storage, &buffers);
     let payload = bytes(3 * 8192, 1);
@@ -181,25 +191,24 @@ fn a_read_holds_its_lease_s_right_until_its_last_terminal() {
         SlotState::Retired
     );
     // No reservation receives the extent while the read is in flight.
-    let mut others = Vec::new();
-    let exhausted = loop {
-        match storage.reserve(Some(0), Some(IO_UNIT), &mut budget()) {
-            Ok(other) => {
-                let at = other.locator();
-                let overlap = at.start_unit()
-                    < locator.start_unit() + u64::from(locator.len_units())
-                    && locator.start_unit() < at.start_unit() + u64::from(at.len_units());
-                assert!(!overlap, "a reservation reused the extent under a read");
-                others.push(other);
-            }
-            Err(error) => break error,
-        }
-    };
+    let (others, exhausted) = reserve_until_refused(&storage);
+    for other in &others {
+        let at = other.locator();
+        let overlap = at.start_unit() < locator.start_unit() + u64::from(locator.len_units())
+            && locator.start_unit() < at.start_unit() + u64::from(at.len_units());
+        assert!(!overlap, "a reservation reused the extent under a read");
+    }
     assert!(!others.is_empty(), "the overlap check saw a reservation");
     assert_eq!(
         exhausted,
-        ReserveError::ObjectSlotsFull,
-        "reservations stop at the slots, the read's retired slot among them"
+        ReserveError::CleanReserve,
+        "reservations stop for want of free units, with the read's extent held"
+    );
+    let free = partition(&storage).0.free / IO_UNIT;
+    assert!(
+        free < locator.len_units() as usize,
+        "fewer units stay free than the held extent holds: {free} free, {} held",
+        locator.len_units()
     );
     drop(others);
     assert!(
@@ -1048,11 +1057,14 @@ pub(super) fn settle_dones(dev: &mut Device<'_, '_>, now: u64) -> Vec<(ReadOp, R
 /// its deadline ends `Done { TimedOut }` while its command is held, and its
 /// right alone keeps the retired slot through the object's
 /// invalidation, grace and service, so no reservation receives the extent
-/// under the pending command. The late terminal delivers nothing more and
-/// releases the right, after which service returns the slot.
+/// under the pending command: the reservations taken until the storage
+/// refuses one share no unit with it, the refusal is the one for want of
+/// units, and fewer units stay free than the extent holds. The late terminal
+/// delivers nothing more and releases the right, after which service returns
+/// the slot.
 #[test]
 fn a_timed_out_read_keeps_its_extent_and_right_until_the_real_terminal() {
-    let storage = wide(2, 8);
+    let storage = wide_over(2, 8, HELD_READ_UNITS);
     let buffers = arena();
     let mut dev = Device::new(&storage, &buffers);
     let payload = bytes(3 * 8192, 5);
@@ -1072,8 +1084,8 @@ fn a_timed_out_read_keeps_its_extent_and_right_until_the_real_terminal() {
         storage.slot_state(SlotIndex(slot)).unwrap().0,
         SlotState::Retired
     );
-    let mut others = Vec::new();
-    while let Ok(other) = storage.reserve(Some(0), Some(IO_UNIT), &mut budget()) {
+    let (others, refusal) = reserve_until_refused(&storage);
+    for other in &others {
         let at = other.locator();
         let overlap = at.start_unit() < locator.start_unit() + u64::from(locator.len_units())
             && locator.start_unit() < at.start_unit() + u64::from(at.len_units());
@@ -1081,8 +1093,22 @@ fn a_timed_out_read_keeps_its_extent_and_right_until_the_real_terminal() {
             !overlap,
             "a reservation reused the extent under a timed-out read"
         );
-        others.push(other);
     }
+    assert!(
+        !others.is_empty(),
+        "premise: the storage grants a reservation beside the held extent"
+    );
+    assert_eq!(
+        refusal,
+        ReserveError::CleanReserve,
+        "reservations stop for want of free units, with the timed-out read's extent held"
+    );
+    let free = partition(&storage).0.free / IO_UNIT;
+    assert!(
+        free < locator.len_units() as usize,
+        "fewer units stay free than the held extent holds: {free} free, {} held",
+        locator.len_units()
+    );
     drop(others);
     dev.control.release(token);
     assert!(settle_dones(&mut dev, 10).is_empty(), "one Done per read");

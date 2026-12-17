@@ -1,19 +1,22 @@
 //! A submitted read buffer, its token and the read it serves stay held until the command's
 //! terminal, also after a tick at the read's deadline delivered `Done { TimedOut }`. One object
-//! is published through the device fixture, a lease read with deadline 10 begins and the
-//! simulated device holds its command. Ticks at time 10 deliver the one `Done`; the object is
-//! then invalidated, grace certification and service run, every reservation the storage grants
-//! is taken, ticks run again at time 20, the command is released and ticks run until the device
-//! is idle. After each step the test reads `Volume::read_drained`, the rights counted on the
-//! object's slot, the read-response pool's free and quarantined buffers, the command table's
-//! pending and abandoned commands and the slot's state.
+//! of three units is published through the device fixture on a volume of fourteen payload units, a
+//! lease read with deadline 10 begins and the simulated device holds its command. Ticks at time
+//! 10 deliver the one `Done`; the object is then invalidated, grace certification and service
+//! run, reservations are taken until the storage refuses one, ticks run again at time 20, the
+//! command is released and ticks run until the device is idle. After each step the test reads
+//! `Volume::read_drained`, the rights counted on the object's slot, the read-response pool's
+//! free and quarantined buffers, the command table's pending and abandoned commands and the
+//! slot's state.
 //!
 //! From the `Done` until the device ends the command the record lives, one buffer is
 //! quarantined, the table counts one abandoned command, the right stays counted, the slot stays
-//! `Retired` and no reservation overlaps the extent. The terminal delivers no event and frees
-//! all of them, and the next service frees the slot. On a device that holds nothing the command
-//! ends in the tick that delivers the `Done`, so that tick frees the record, the buffer and the
-//! right, and service frees the slot with no terminal to wait for.
+//! `Retired` and no reservation overlaps the extent: the storage refuses the next reservation
+//! for want of units, with fewer units free than the extent holds, so an extent returned early
+//! would have been granted in part wherever the allocator places a grant. The terminal delivers
+//! no event and frees all of them, and the next service frees the slot. On a device that holds
+//! nothing the command ends in the tick that delivers the `Done`, so that tick frees the record,
+//! the buffer and the right, and service frees the slot with no terminal to wait for.
 //!
 //! Each run decides its readings into a value and lets the fixtures go before any assertion.
 
@@ -21,17 +24,25 @@ use super::attempt_tests::invalidate;
 use super::device::{IO_UNIT, PoolKind};
 use super::grace_tests::refs;
 use super::hit_tests::{drain, last_read, published, settle_dones};
-use super::publish_tests::{budget, key};
+use super::publish_tests::key;
 use super::tables::{SlotIndex, SlotState};
 use super::test_platform::TestPlatform;
 use super::volume_fixture::{Device, arena};
-use super::writable_tests::{bytes, wide};
-use super::{BufferArena, ReadOp, ReadStatus, Storage};
+use super::writable_tests::{bytes, partition, reserve_until_refused, wide_over};
+use super::{BufferArena, ReadOp, ReadStatus, ReserveError, Storage};
 
 /// The read's deadline, and the time of the ticks that end it.
 const DEADLINE: u64 = 10;
 /// The time of the ticks after the read's `Done`.
 const LATER: u64 = 20;
+/// The object's payload bytes: two units, so its record with the header spans three units.
+const PAYLOAD: usize = 2 * IO_UNIT;
+/// Payload units of the run's volume: the object's three, five reservations of two and the clean reserve's one.
+/// With the object's extent held, the reservations therefore end for want of units, and the reserve's unit alone is
+/// left free, fewer than the extent's three: a sixth would charge two units beside that reserve. The fixture's
+/// configuration is refused on a smaller volume, and on this one an object of fewer units leaves as many units
+/// free as it holds.
+const UNITS: usize = 3 + 5 * 2 + 1;
 
 /// The books read after one step.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -53,6 +64,8 @@ struct Books {
 
 struct Seen {
     op: ReadOp,
+    /// Units of the object's extent.
+    extent_units: u32,
     /// Every `Done` of the ticks at the deadline.
     ended: Vec<(ReadOp, ReadStatus)>,
     /// After those ticks.
@@ -61,6 +74,8 @@ struct Seen {
     retired: Books,
     /// How many reservations the storage granted, and whether one overlapped the object's extent.
     reservations: (usize, bool),
+    /// Why the storage refused the next reservation, and the units the pool ledger counted free at that refusal.
+    refused: (ReserveError, usize),
     /// Every `Done` of the ticks at `LATER`, before the device ends the command.
     later: Vec<(ReadOp, ReadStatus)>,
     /// After those ticks.
@@ -101,11 +116,11 @@ fn books(
 /// Runs the steps. With `held` the sim device holds the read's command from its submit until the step
 /// that releases it.
 fn run(held: bool) -> Seen {
-    let storage = wide(2, 8);
+    let storage = wide_over(2, 8, UNITS);
     let buffers = arena();
     let mut dev = Device::new(&storage, &buffers);
     let k = key(1);
-    let lease = published(&storage, &mut dev, &k, 0, &bytes(100, 5));
+    let lease = published(&storage, &mut dev, &k, 0, &bytes(PAYLOAD, 5));
     let slot = lease.id().slot_index();
     let locator = storage.live_pool().unwrap().records()[slot].locator();
     let free = buffers.report(PoolKind::ReadResponse).free;
@@ -123,15 +138,14 @@ fn run(held: bool) -> Seen {
     drain(&storage);
     let retired = books(&storage, &buffers, &dev, at);
 
-    let mut others = Vec::new();
-    let mut overlapped = false;
-    while let Ok(other) = storage.reserve(Some(0), Some(IO_UNIT), &mut budget()) {
+    let (others, refusal) = reserve_until_refused(&storage);
+    let overlapped = others.iter().any(|other| {
         let got = other.locator();
-        overlapped |= got.start_unit() < locator.start_unit() + u64::from(locator.len_units())
-            && locator.start_unit() < got.start_unit() + u64::from(got.len_units());
-        others.push(other);
-    }
+        got.start_unit() < locator.start_unit() + u64::from(locator.len_units())
+            && locator.start_unit() < got.start_unit() + u64::from(got.len_units())
+    });
     let reservations = (others.len(), overlapped);
+    let refused = (refusal, partition(&storage).0.free / IO_UNIT);
     drop(others);
 
     let later = settle_dones(&mut dev, LATER);
@@ -147,10 +161,12 @@ fn run(held: bool) -> Seen {
     let serviced = books(&storage, &buffers, &dev, at);
     Seen {
         op,
+        extent_units: locator.len_units(),
         ended,
         at_done,
         retired,
         reservations,
+        refused,
         later,
         waiting,
         after_terminal,
@@ -212,6 +228,17 @@ fn a_timed_out_read_holds_its_record_buffer_and_right_until_the_device_ends_its_
         seen.reservations.0 > 0 && !seen.reservations.1,
         "a reservation received the extent under a timed-out read: {:?}",
         seen.reservations
+    );
+    let (refusal, free) = seen.refused;
+    assert_eq!(
+        refusal,
+        ReserveError::CleanReserve,
+        "the storage refuses the next reservation for want of free units"
+    );
+    assert!(
+        free < seen.extent_units as usize,
+        "fewer units stay free than the held extent holds: {free} free, {} held",
+        seen.extent_units
     );
     assert_eq!(seen.later, [], "one Done per read");
     assert_eq!(

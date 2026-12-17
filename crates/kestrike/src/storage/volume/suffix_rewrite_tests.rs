@@ -24,9 +24,11 @@
 //! `observe` reads every value before the fixtures drop and asserts nothing about the property, so a failed
 //! expectation ends the test with a result line. Its own `expect`s cover only the steps before the fault.
 //!
-//! The tenure is `warm::sim_tests::tenure` and the ticks are `bootstrap_tests::tick`. `observe` faults the first
-//! write itself, after it read the write's bytes: `fail_first_write` of `warm::suffix_sim_tests` is private to
-//! that module and hands back neither the token nor the bytes.
+//! The tenure is `warm::sim_tests::tenure` and the ticks are `bootstrap_tests::tick`. The block's first write is
+//! the one `first_write` of `warm::suffix_sim_tests` returns, which `warm::sim_tests` hands on; its ticks also
+//! release a parked helper pool's terminals, and this tenure parks none. `observe` checks the unit that write
+//! names and faults the write itself, after it read the write's bytes: `fail_first_write` of that module hands
+//! back neither the token nor the bytes.
 
 use std::sync::atomic::Ordering;
 
@@ -42,8 +44,7 @@ use super::super::test_platform::TestPlatform;
 use super::super::volume_fixture::{Device, arena_with};
 use super::super::{CommandToken, IO_UNIT, Storage};
 use super::bootstrap_tests::{submitted, tick};
-use super::metadata::{JOURNAL, Target};
-use super::warm::sim_tests::{PREFIX, predecessor_session, storage, tenure};
+use super::warm::sim_tests::{PREFIX, first_write, predecessor_session, storage, tenure};
 
 /// The first prefix unit of `layout`'s delta region, `9 + K * S`, which holds the block of LSN 0.
 pub(super) const DELTA: u64 = crate::failover::records::FIRST_SLOT_UNIT + 3 * 3;
@@ -149,17 +150,14 @@ fn observe(fault: bool) -> Observed {
     drop(publish(&storage, &mut dev, &key(1), &[1; 40]).expect("the fill publishes"));
 
     // The next delta stage seals the block and submits its write, which stays pending until the next device tick.
-    let mut first = None;
-    for _ in 0..8 {
-        tick(&mut dev.volume, &dev.control);
-        let staged = (dev.volume.metadata.commands[JOURNAL].as_ref()).map(|command| command.target);
-        if staged == Some(Target::Delta(LSN)) {
-            first = delta_writes(&dev.control).last().copied();
-            break;
-        }
-    }
-    let (first, unit) = first.expect("the block of LSN 0 was submitted");
-    assert_eq!(unit, DELTA + LSN, "the block's write names its prefix unit");
+    let first = first_write(&mut dev, LSN).expect("the block of LSN 0 was submitted");
+    let unit = (delta_writes(&dev.control).into_iter())
+        .find_map(|(token, unit)| (token == first).then_some(unit));
+    assert_eq!(
+        unit,
+        Some(DELTA + LSN),
+        "the block's write names its prefix unit"
+    );
     let first_bytes = (dev.control.submitted(first)).expect("the first write is pending");
     if fault {
         (dev.control).fault(first, Fault::Status(DeviceStatus::Kernel(-5)));
