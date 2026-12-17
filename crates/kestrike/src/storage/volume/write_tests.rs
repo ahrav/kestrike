@@ -21,7 +21,7 @@ use super::super::grace_tests::refs;
 use super::super::ledger::SlotPartition;
 use super::super::lookup_tests::lookup;
 use super::super::owner::{Pool, Storage};
-use super::super::owner_fixture::{key_chain, write_tokens, writes_from};
+use super::super::owner_fixture::{key_chain, write_tokens};
 use super::super::publish_tests::{RETRIES, TRIES, budget, key};
 use super::super::record::HeaderMismatch;
 use super::super::recovery::CaptureEntry;
@@ -753,7 +753,7 @@ struct Snapshot {
 /// one poll of the volume applied, of which the written one's command and attempt stand here.
 struct Terminal {
     /// The byte range on the media that the terminal's command submitted, read from the device's capture of the
-    /// commands it accepted, by the command's token.
+    /// commands it accepted, with the command's token.
     submitted: Range<usize>,
     /// The write attempt the device recorded for the command, of a written terminal. A terminal of the injected
     /// failed status has none.
@@ -1018,27 +1018,33 @@ fn held_write(layout: Layout, late: Late, refill: Key, sibling: Sibling, mode: M
         Ok(len),
         "premise: fill A takes its whole payload"
     );
-    let commands = writes_from(&dev.control, extent.start as u64);
-    let [faulted, plain, header] = commands[..] else {
+    // Fill A's write commands as the device's capture of the commands it accepted holds them, in submission order:
+    // each write at or past the extent's first byte, as its token with the byte range it submitted.
+    let commands: Vec<(CommandToken, Range<usize>)> = (dev.control.capture().events.iter())
+        .filter_map(|event| match *event {
+            Captured::Submitted {
+                token,
+                operation: Operation::Write,
+                device,
+                ..
+            } if device.start() >= extent.start as u64 => {
+                Some((token, device.start() as usize..device.end() as usize))
+            }
+            _ => None,
+        })
+        .collect();
+    let [
+        (faulted, ref faulted_range),
+        (plain, ref plain_range),
+        (header, ref header_range),
+    ] = commands[..]
+    else {
         panic!("premise: fill A's record is three write commands, not {commands:?}");
     };
-    // The byte range each command submitted: its device range in the device's capture of the commands it accepted,
-    // by the command's token. The three commands are the latest the device accepted, so the search runs from the
-    // capture's end.
-    let capture = dev.control.capture();
-    let [faulted_range, plain_range, header_range] = [faulted, plain, header].map(|command| {
-        (capture.events.iter().rev())
-            .find_map(|event| match *event {
-                Captured::Submitted { token, device, .. } if token == command => {
-                    Some(device.start() as usize..device.end() as usize)
-                }
-                _ => None,
-            })
-            .expect("premise: the device's capture holds each command it accepted")
-    });
-    assert_eq!(
-        writes_from(&dev.control, extent.start as u64 + 1),
-        commands[..2],
+    assert!(
+        header_range.start == extent.start
+            && extent.start < faulted_range.start
+            && extent.start < plain_range.start,
         "premise: the last command writes the header at the extent's first byte"
     );
     dev.control.fault(faulted, FAILED);
@@ -1104,8 +1110,8 @@ fn held_write(layout: Layout, late: Late, refill: Key, sibling: Sibling, mode: M
                             siblings: &mut Vec<Terminal>,
                             order: &mut Vec<Reading>| {
         let in_turn = [
-            (faulted, &faulted_range, false, FAILED_SIBLING),
-            (plain, &plain_range, true, WRITTEN_SIBLING),
+            (faulted, faulted_range, false, FAILED_SIBLING),
+            (plain, plain_range, true, WRITTEN_SIBLING),
         ];
         for (command, range, written, phase) in in_turn {
             let attempt = deliver(dev, command, written);
@@ -1323,7 +1329,7 @@ fn held_write(layout: Layout, late: Late, refill: Key, sibling: Sibling, mode: M
         _ => {}
     }
     let late_terminal = Terminal {
-        submitted: header_range,
+        submitted: header_range.clone(),
         attempt,
         recovery: snapshot(&dev, SERVED),
     };
