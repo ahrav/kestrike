@@ -82,14 +82,17 @@ impl Trial {
         }
     }
 
-    /// The trial's word. A landing stands whatever failed behind it. A failure is a faulted step, a fence that
-    /// did not end with success, a confirming Report that does not show the issuer as the one holder, or a
-    /// failed scan.
+    /// The trial's word. A landing stands whatever failed behind it. A failure is a faulted step, a writer the
+    /// fence never met, a fence that did not end with success, a confirming Report that does not show the issuer
+    /// as the one holder, or a failed scan: a writer's trial counts by the meeting its record holds, and none
+    /// reads `counted` without one.
     pub(super) fn word(&self) -> Word {
         let (writes, scans) = (self.writes.as_ref(), self.scans.as_ref());
         let landed = writes.is_some_and(|writes| writes.served_behind().is_some())
             || scans.is_some_and(|scans| scans.landing.is_some());
+        let unmet = writes.is_some_and(|writes| writes.met.is_none());
         let failed = self.fault.is_some()
+            || unmet
             || self.fence.as_ref().is_some_and(Fence::failed)
             || scans.is_some_and(|scans| scans.failure.is_some());
         let apart = writes
@@ -107,17 +110,19 @@ impl Trial {
     pub(super) fn json(&self) -> Value {
         let note = |(at, note): &(u64, String)| json!([at, note]);
         let report = |(step, at, table): &(&'static str, u64, Table)| table.json(step, *at);
-        json!({
+        let mut line = json!({
             "trial": self.number,
             "word": self.word().name(),
             "region": self.region,
             "fault": self.fault,
             "notes": self.notes.iter().map(note).collect::<Vec<_>>(),
             "reports": self.reports.iter().map(report).collect::<Vec<_>>(),
-            "writes": self.writes.as_ref().map(Writer::json),
             "fence": self.fence.as_ref().map(Fence::json),
             "scans": self.scans.as_ref().map(Scans::json),
-        })
+        });
+        // The writer's rows move into the line: as a member of `json!` they would be built once more.
+        line["writes"] = self.writes.as_ref().map_or(Value::Null, Writer::json);
+        line
     }
 
     /// The side's counts of the trial's `TRIAL` line.

@@ -1,0 +1,432 @@
+//! The holder's refusals without hardware: an input, a plan, a table, a Report or a line that the side refuses,
+//! or that refuses the side, each as a value, and the next trial's start behind a trial that counted.
+
+use std::ffi::OsString;
+use std::os::unix::ffi::OsStringExt;
+use std::rc::Rc;
+
+use serde_json::json;
+use sha2::{Digest, Sha256};
+
+use super::super::super::cell::tools::hex;
+use super::super::pace::Pace;
+use super::super::reading::{Trial, Word};
+use super::super::session::{Inputs, hold, holding, pair, take};
+use super::super::stamp::{BLOCK, Stamp, UNIT};
+use super::super::writer::Writer;
+use super::{MS, PLAN, Rig, status};
+use crate::failover::evidence::{PREEMPT_ABORTED, Pair, Registrant};
+use crate::storage::device::sim::{Fault, QuiesceMode, Stage};
+use crate::storage::gate_fixture::Registry;
+use crate::storage::{QuiesceProgress, RefusalReason, ReportError, ReservationCommand, Terminal};
+
+/// The inputs a lookup holds: the three with no default, then `extra`, whose entries stand ahead of them.
+fn inputs(extra: &[(&str, OsString)]) -> Result<Inputs, String> {
+    let named =
+        |(name, value): &(&str, OsString)| (format!("KESTRIKE_FENCE_{name}"), value.clone());
+    let needed = [("RECORD", "/records"), ("REGION", "16384"), ("SEED", "7")];
+    let needed = needed.map(|(name, value)| (name, OsString::from(value)));
+    let held: Vec<(String, OsString)> = extra.iter().chain(&needed).map(named).collect();
+    let lookup = |name: &str| held.iter().find(|(held, _)| held == name);
+    Inputs::read(|name| lookup(name).map(|(_, value)| value.clone()))
+}
+
+/// A variable that is absent takes its default, and one that is set to other than a whole number is refused by
+/// its name, text that is no UTF-8 among it: no default stands in for a value the launcher gave. A count of
+/// milliseconds past 63 bits of nanoseconds, a region off the unit and trials whose regions pass 64 bits are
+/// refused the same way, ahead of any attach.
+#[test]
+fn a_variable_set_to_other_than_a_whole_number_is_refused_by_its_name() {
+    let defaults = inputs(&[]).unwrap();
+    let read = (
+        defaults.region_bytes,
+        defaults.trials,
+        defaults.window,
+        defaults.interval,
+    );
+    assert_eq!(read, (1 << 20, 1, 120_000 * MS, 100 * MS));
+    let (no_text, half_text) = (vec![0xff], vec![b'1', 0xfe]);
+    let refused = [
+        (
+            "REGION_BYTES",
+            OsString::from_vec(no_text),
+            "KESTRIKE_FENCE_REGION_BYTES is a whole number",
+        ),
+        (
+            "WINDOW_MS",
+            OsString::from_vec(half_text),
+            "KESTRIKE_FENCE_WINDOW_MS is a whole number",
+        ),
+        (
+            "TRIALS",
+            "two".into(),
+            "KESTRIKE_FENCE_TRIALS is a whole number",
+        ),
+        (
+            "INTERVAL_MS",
+            "18446744073710".into(),
+            "KESTRIKE_FENCE_INTERVAL_MS is a count of milliseconds whose nanoseconds fit 63 bits",
+        ),
+        (
+            "REGION",
+            "4096".into(),
+            "KESTRIKE_FENCE_REGION and KESTRIKE_FENCE_REGION_BYTES are whole counts of 16384 bytes, the second \
+             above zero",
+        ),
+        (
+            "TRIALS",
+            "0".into(),
+            "KESTRIKE_FENCE_INTERVAL_MS and KESTRIKE_FENCE_TRIALS are above zero",
+        ),
+    ];
+    for (name, value, refusal) in refused {
+        let read = inputs(&[(name, value)]);
+        assert_eq!(read.err().as_deref(), Some(refusal));
+    }
+    // Trial 1 would start at byte 2^64.
+    let wrapping = [
+        ("REGION_BYTES", "9223372036854759424".into()),
+        ("TRIALS", "2".into()),
+    ];
+    let wrapped = "the trials' regions of KESTRIKE_FENCE_REGION end past 64 bits";
+    assert_eq!(inputs(&wrapping).err().as_deref(), Some(wrapped));
+    let unset = "set KESTRIKE_FENCE_RECORD; see the module documentation";
+    assert_eq!(Inputs::read(|_| None).err().as_deref(), Some(unset));
+}
+
+/// A run whose regions do not lie whole on the volume takes no step: eight trials that end on the volume's last
+/// byte fit, one unit further they do not, and neither does a plan whose second trial would start at byte 2^64.
+/// The holder's trial then reads `failure` with no reservation command sent and no write attempted.
+#[test]
+fn a_run_whose_regions_pass_the_volume_takes_no_step() {
+    let (rig, [holder, _]) = Rig::new();
+    let mut side = rig.side(1, 9, PLAN);
+    let (mut table, device) = (rig.table(holder, 1), &rig.pace.devices[0]);
+    device.record_attempts();
+    let (unit, capacity) = (u64::from(UNIT), 64 * u64::from(UNIT));
+    // Eight regions of four units, two region lengths apart from unit 4, end at unit 64.
+    (side.inputs.region, side.inputs.trials) = (4 * unit, 8);
+    assert!(side.inputs.fits(0, capacity) && side.inputs.fits(7, capacity));
+    let wrapping = Inputs {
+        region: 2 * unit,
+        region_bytes: (1 << 63) - unit,
+        trials: 2,
+        ..side.inputs.clone()
+    };
+    assert!(!wrapping.fits(0, u64::MAX));
+    side.inputs.region += unit;
+    assert!(!side.inputs.fits(0, capacity));
+    let trial = hold(&mut side, &mut table, &rig.arenas[0], (0, 1), pair(2));
+    let fault = "the trials' regions do not lie whole on the volume";
+    assert_eq!(
+        (trial.fault.as_deref(), trial.word()),
+        (Some(fault), Word::Failure)
+    );
+    assert!(rig.registry.borrow().log.is_empty() && device.attempts().is_empty());
+}
+
+/// A Report that the driver's own check refused names no table: with the own host identifier on two rows, with
+/// it under another key, or with the check not run, the holder's trial reads `failure` and holds the Report's
+/// bytes in its fault. Behind that one Report the holder sends no reservation command, the table stands as it
+/// stood, and the medium is neither opened nor written.
+#[test]
+fn a_report_the_drivers_check_refused_is_followed_by_no_reservation_command() {
+    let own = pair(1);
+    let row = |pair: Pair| Registrant {
+        cntlid: 1,
+        pair,
+        holder: false,
+    };
+    let rekeyed = Pair {
+        key: pair(2).key,
+        ..own
+    };
+    let refused = [
+        (vec![row(own), row(own)], None, "DuplicateOwnHostId"),
+        (vec![row(rekeyed)], None, "OwnHostIdKey"),
+        (Vec::new(), Some(ReportError::Unchecked), "Unchecked"),
+    ];
+    for (entries, check, refusal) in refused {
+        let (rig, [holder, _]) = Rig::new();
+        let mut side = rig.side(1, 9, PLAN);
+        let mut table = rig.table(holder, 1);
+        let mut planted = rig.registry.borrow_mut();
+        (planted.entries, planted.report_check) = (entries.clone(), check);
+        drop(planted);
+        let trial = hold(&mut side, &mut table, &rig.arenas[0], (0, 1), pair(2));
+        let fault = trial.fault.as_deref().expect("the refused Report");
+        let start = format!("the driver's check refused the Report, Some({refusal}");
+        assert!(fault.starts_with(&start), "{fault}");
+        let registry = rig.registry.borrow();
+        assert!(
+            matches!(registry.log[..], [ReservationCommand::Report { .. }]),
+            "{:?}",
+            registry.log
+        );
+        let touched = (registry.admissions.len(), registry.medium);
+        assert_eq!((&registry.entries, touched), (&entries, (0, 0)));
+        assert_eq!(trial.word(), Word::Failure);
+    }
+}
+
+/// A first Report that shows the holder's own pair holding is another table: a trial starts from the table the
+/// cell cleared or the issuer's fence left. The trial keeps that Report, reads `failure`, and sends no further
+/// command and no write. A confirming Report that does not show the own pair holding opens no medium either.
+#[test]
+fn a_table_the_first_step_does_not_expect_ends_the_trial_ahead_of_any_write() {
+    let (rig, [holder, _]) = Rig::new();
+    let mut side = rig.side(1, 9, PLAN);
+    let mut table = rig.table(holder, 1);
+    // A run before this one left the holder holding.
+    take(&mut side, &mut table, &mut Trial::new(0, 0), pair(2)).unwrap();
+    let logged = rig.registry.borrow().log.len();
+    let trial = hold(&mut side, &mut table, &rig.arenas[0], (0, 1), pair(2));
+    let fault = trial.fault.as_deref().expect("the step that met the table");
+    let table_shown = "the first Report shows another table: One(";
+    assert!(fault.starts_with(table_shown), "{fault}");
+    let writes = trial.writes.as_ref().map(|writer| writer.writes.len());
+    assert_eq!((trial.reports.len(), writes), (1, Some(0)));
+    let registry = rig.registry.borrow();
+    assert_eq!((registry.log.len(), registry.medium), (logged + 1, 0));
+    drop(registry);
+
+    let (rig, [holder, _]) = Rig::new();
+    let mut side = rig.side(1, 9, PLAN);
+    let mut table = rig.table(holder, 1);
+    // The Acquire leaves the reservation's type at none, so the confirming Report shows nobody holding.
+    rig.registry.borrow_mut().acquired_rtype = 0;
+    let trial = hold(&mut side, &mut table, &rig.arenas[0], (0, 1), pair(2));
+    let unheld = "the Report does not show the own pair as the one holder";
+    assert_eq!(
+        (trial.fault.as_deref(), trial.word()),
+        (Some(unheld), Word::Failure)
+    );
+    let registry = rig.registry.borrow();
+    let touched = (registry.admissions.len(), registry.medium);
+    assert_eq!((registry.log.len(), touched), (4, (0, 0)));
+}
+
+/// A reservation step that fails ends the trial with its cause and opens no medium: a Report that ends with an
+/// error status, a Register the device refuses, a submit the driver refuses, and a completion that never comes,
+/// which passes the step's deadline.
+#[test]
+fn a_reservation_step_that_fails_ends_the_trial_with_its_cause() {
+    type Plant = fn(&mut Registry);
+    let failing: [(Plant, &str); 4] = [
+        (
+            |registry| registry.report_status = Some(status(0x80)),
+            "the Report ended ",
+        ),
+        (
+            |registry| registry.mutation_status = Some(status(0x83)),
+            "Register { ",
+        ),
+        (
+            |registry| registry.refuse = Some(RefusalReason::QueueFull),
+            "Report { not_before: 0 } was refused: ",
+        ),
+        (
+            |registry| registry.budget = Some(0),
+            "Report { not_before: 0 } passed its deadline",
+        ),
+    ];
+    for (plant, cause) in failing {
+        let (rig, [holder, _]) = Rig::new();
+        let mut side = rig.side(1, 9, PLAN);
+        let mut table = rig.table(holder, 1);
+        plant(&mut rig.registry.borrow_mut());
+        let trial = hold(&mut side, &mut table, &rig.arenas[0], (0, 1), pair(2));
+        let fault = trial.fault.as_deref().expect("the failed step");
+        assert!(fault.starts_with(cause), "{fault}");
+        let registry = rig.registry.borrow();
+        let touched = (registry.admissions.len(), registry.medium);
+        assert_eq!((touched, trial.word()), ((0, 0), Word::Failure));
+    }
+}
+
+/// A `READY` that the side's output refuses is a failed step and no panic, with another write kept at the
+/// device: the trial reads `failure`, the side says and records nothing behind the refused line and ends at a
+/// status other than 0, and the kept write is still the table's, which the case's proven stop then ends.
+#[test]
+fn an_output_that_refuses_ready_fails_the_trial_and_leaves_its_writes_to_the_proven_stop() {
+    let (rig, [holder, _]) = Rig::new();
+    let mut side = rig.side(1, 9, PLAN);
+    let mut table = rig.table(holder, 2);
+    rig.lines.1.set(Some("READY"));
+    let (device, mut kept) = (rig.pace.devices[0].clone(), false);
+    *rig.pace.script.borrow_mut() = Box::new(move |_| {
+        if let Some(&second) = device.ready(Stage::Execute).get(1).filter(|_| !kept) {
+            device.hold(second);
+            kept = true;
+        }
+    });
+    let trial = hold(&mut side, &mut table, &rig.arenas[0], (0, 2), pair(2));
+    let fault = trial.fault.as_deref().expect("the refused line");
+    let refused = "the side's output refused a line of ";
+    assert!(fault.starts_with(refused), "{fault}");
+    let outstanding = trial.writes.as_ref().map(Writer::tokens);
+    let outstanding = outstanding.expect("the trial's writer");
+    assert_eq!((outstanding.len(), table.report().pending), (1, 1));
+    assert_eq!(side.record.trial(&trial), Word::Failure);
+    assert!(
+        !side.end(),
+        "a refused line ends the side at a status other than 0"
+    );
+    assert_eq!(side.record.refused(), Some(fault));
+    let (_, lines) = rig.record("holder");
+    assert_eq!((rig.said().as_str(), lines.len()), ("", 1));
+    // The case's proven stop: the controller's reset ends the kept write, and the table gives its driver back.
+    rig.pace.devices[0].set_quiesce(QuiesceMode::Reset);
+    let mut out = Vec::with_capacity(4);
+    let stopped = (0..8).any(|_| matches!(table.quiesce(&mut out), QuiesceProgress::Quiesced(_)));
+    let ended = |terminal: &Terminal<'_>| matches!(terminal, Terminal::Quiesced { token, .. } if *token == outstanding[0]);
+    assert!(stopped && out.iter().any(ended), "{out:?}");
+    assert!(table.release_idle().is_ok());
+}
+
+/// A `TRIAL` line that the output refuses, behind a collection that passed its deadline with a write kept at the
+/// device: no panic, the trial's line stands in the record with its fault and the kept write's row without an
+/// end, no `RESULT` follows, and the side ends at a status other than 0.
+#[test]
+fn an_output_that_refuses_a_trials_line_behind_a_late_collection_ends_the_side_unclean() {
+    let (rig, [holder, _]) = Rig::new();
+    let mut side = rig.side(1, 9, PLAN);
+    let mut table = rig.table(holder, 2);
+    let (device, mut fenced) = (rig.pace.devices[0].clone(), false);
+    *rig.pace.script.borrow_mut() = Box::new(move |now| {
+        let ready = device.ready(Stage::Execute);
+        if now > 20 * MS && !fenced && ready.len() == 2 {
+            device.fault(ready[0], Fault::Status(status(PREEMPT_ABORTED)));
+            device.hold(ready[1]);
+            fenced = true;
+        }
+    });
+    let trial = hold(&mut side, &mut table, &rig.arenas[0], (0, 2), pair(2));
+    assert_eq!(
+        trial.fault.as_deref(),
+        Some("the writer passed its deadline")
+    );
+    rig.lines.1.set(Some("TRIAL"));
+    assert_eq!(side.record.trial(&trial), Word::Failure);
+    assert!(side.record.refused().is_some() && !side.end());
+    assert_eq!(rig.said(), "READY other-keys 0\n");
+    let (_, lines) = rig.record("holder");
+    let [_, line] = lines.as_slice() else {
+        panic!("a header and the trial's line: {lines:?}");
+    };
+    assert_eq!(line["fault"], json!("the writer passed its deadline"));
+    let rows = line["writes"]["rows"].as_array().expect("the writes' rows");
+    let kept = rows.last().expect("the kept write");
+    assert_eq!((&kept[4], &kept[6]), (&json!("in-flight"), &json!(null)));
+}
+
+/// The digest of `RESULT` is taken over the bytes the side wrote, whatever stands at the record's name when the
+/// side ends: with the record moved away and another file put in its place, `RESULT` still names the SHA-256 of
+/// the moved record, end line and all, and the other file is neither read nor written.
+#[test]
+fn the_results_digest_names_the_bytes_the_side_wrote_whatever_stands_at_the_records_name() {
+    let (rig, [_, _]) = Rig::new();
+    let mut side = rig.side(1, 9, PLAN);
+    let mut trial = Trial::new(0, side.inputs.region_of(0));
+    trial.fault = Some("a step failed".to_owned());
+    side.record.trial(&trial);
+    let name = format!("fence-premise.holder.{:016x}.jsonl", side.nonce);
+    let (record, moved) = (rig.dir.join(name), rig.dir.join("moved"));
+    std::fs::rename(&record, &moved).unwrap();
+    std::fs::write(&record, "another file\n").unwrap();
+    assert!(
+        !side.end(),
+        "a failure ends the side at a status other than 0"
+    );
+    let written = std::fs::read(&moved).unwrap();
+    assert_eq!(written.iter().filter(|byte| **byte == b'\n').count(), 3);
+    let digest = format!(" record-sha256={}\n", hex(&Sha256::digest(&written)));
+    assert!(rig.said().ends_with(&digest), "{}", rig.said());
+    assert_eq!(std::fs::read(&record).unwrap(), b"another file\n");
+}
+
+/// The holder's trials one behind the other, each fence scripted: the writes at the device end with the
+/// preempt's abort status and the table reads as the issuer's fence leaves it. The second trial starts no sooner
+/// than the window and five seconds behind the first fence's meeting, and by the hand-back: its first Report
+/// shows the issuer holding, so the holder registers again and preempts the issuer's key. It writes its own
+/// region, two region lengths further, under its own number.
+#[test]
+fn the_next_trial_starts_by_the_hand_back_behind_the_window_and_five_seconds() {
+    let (rig, [holder, _]) = Rig::new();
+    let mut side = rig.side(1, 9, PLAN);
+    side.inputs.trials = 2;
+    let mut table = rig.table(holder, 2);
+    let (device, registry) = (rig.pace.devices[0].clone(), Rc::clone(&rig.registry));
+    let mut fences = [20 * MS, 5_100 * MS].into_iter().peekable();
+    *rig.pace.script.borrow_mut() = Box::new(move |now| {
+        let ready = device.ready(Stage::Execute);
+        if fences.peek().is_some_and(|at| now > *at) && !ready.is_empty() {
+            fences.next();
+            for write in ready {
+                device.fault(write, Fault::Status(status(PREEMPT_ABORTED)));
+            }
+            let issuer = Registrant {
+                cntlid: 2,
+                pair: pair(2),
+                holder: true,
+            };
+            let mut fenced = registry.borrow_mut();
+            (fenced.entries, fenced.rtype) = (vec![issuer], 2);
+        }
+    });
+    holding(&mut side, &mut table, &rig.arenas[0], 2, pair(2));
+    assert!(side.end(), "two counted trials end the side at status 0");
+    let (_, lines) = rig.record("holder");
+    let [_, first, second, _] = lines.as_slice() else {
+        panic!("a header, two trials and an end: {lines:?}");
+    };
+    let words = [&first["word"], &second["word"]];
+    assert_eq!(words, [&json!("counted"), &json!("counted")]);
+    let met = first["writes"]["fence_met"]["at"]
+        .as_u64()
+        .expect("the meeting");
+    let shown = &second["reports"][0];
+    let started = shown["at"].as_u64().expect("the first Report's time");
+    assert!(
+        started >= met + PLAN.0 + 5_000 * MS,
+        "{started} behind {met}"
+    );
+    let steps = [&shown["step"], &second["reports"][1]["step"]];
+    assert_eq!(steps, [&json!("first"), &json!("held")]);
+    assert_eq!(shown["registrants"][0]["holder"], json!(true));
+    let log = &rig.registry.borrow().log;
+    let handed_back =
+        |command: &ReservationCommand| matches!(command, ReservationCommand::PreemptLineage(_));
+    assert_eq!(log.iter().filter(|command| handed_back(command)).count(), 1);
+    // Trial 1's region starts nine units into the volume.
+    assert_eq!(second["region"], json!(9 * u64::from(UNIT)));
+    let stamped = Stamp::at(&rig.pace.devices[0].device(9 * UNIT as usize, BLOCK), 0);
+    let stamped = stamped.map(|stamp| (stamp.nonce, stamp.trial, stamp.block));
+    assert_eq!(stamped, Some((side.nonce, 1, 36)));
+}
+
+/// A writer the fence never met reads `failure`: by the reading alone, for a writer with no fault, and by the
+/// holder's deadline, where every write stays at the device past the window and a minute.
+#[test]
+fn a_writer_the_fence_never_met_reads_failure() {
+    let (rig, [holder, _]) = Rig::new();
+    let mut side = rig.side(1, 9, PLAN);
+    let mut unmet = Trial::new(0, side.inputs.region_of(0));
+    unmet.writes = Some(side.writer(0, 1));
+    assert_eq!(
+        (unmet.fault.as_deref(), unmet.word()),
+        (None, Word::Failure)
+    );
+    let (mut table, device) = (rig.table(holder, 1), rig.pace.devices[0].clone());
+    *rig.pace.script.borrow_mut() = Box::new(move |_| {
+        let ready = device.ready(Stage::Execute);
+        ready.iter().for_each(|write| device.hold(*write));
+    });
+    let trial = hold(&mut side, &mut table, &rig.arenas[0], (0, 1), pair(2));
+    let late = "the writer passed its deadline";
+    assert_eq!(
+        (trial.fault.as_deref(), trial.word()),
+        (Some(late), Word::Failure)
+    );
+    assert!(rig.pace.now() > PLAN.0 + 60_000 * MS);
+}

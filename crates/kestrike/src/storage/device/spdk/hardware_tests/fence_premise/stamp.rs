@@ -11,8 +11,9 @@ const CELL: usize = 32;
 const MARK: [u8; 3] = *b"kfp";
 /// The bytes of a stamped block in words, as a record's header states them.
 pub(super) const LAYOUT: &str = "every 32-byte cell of a 4096-byte block, little-endian: the nonce (8 bytes), the \
-                                 write's sequence number (8), the block's number (8), the trial (4), the form \
-                                 (1; 0 other-keys, 1 restart), the bytes 'kfp'";
+                                 write's sequence number (8), which counts from zero in each trial, the block's \
+                                 number (8), the trial (4), the form (1; 0 other-keys, 1 restart), the bytes \
+                                 'kfp'; the nonce, the trial and the sequence number together name one write";
 
 /// The two forms of the case, each run and recorded apart.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -34,7 +35,8 @@ impl Form {
 }
 
 /// What one block of a stamped write names: the form and the nonce of the writer's run, the trial, the write's
-/// sequence number in that run and the block's number on the device, in blocks of [`BLOCK`] bytes.
+/// sequence number, which counts from zero in each trial, and the block's number on the device, in blocks of
+/// [`BLOCK`] bytes. The nonce, the trial and the sequence number together name one write.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) struct Stamp {
     pub(super) form: Form,

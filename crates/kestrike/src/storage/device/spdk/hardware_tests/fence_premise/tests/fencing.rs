@@ -6,6 +6,7 @@ use std::rc::Rc;
 use serde_json::json;
 use sha2::{Digest, Sha256};
 
+use super::super::super::cell::tools::hex;
 use super::super::issue::{close, fence};
 use super::super::pace::Pace;
 use super::super::reading::{Trial, Word};
@@ -15,7 +16,6 @@ use super::super::stamp::{BLOCK, Form, Stamp, UNIT};
 use super::super::writer::Class;
 use super::{MS, PLAN, Rig, drained, kept, status};
 use crate::failover::evidence::{Holding, PREEMPT_ABORTED, RESERVATION_CONFLICT, Registrant};
-use crate::failover::report::tests::hex;
 use crate::host::fencer::Release;
 use crate::storage::Operation;
 use crate::storage::device::sim::{Fault, Stage};
@@ -73,21 +73,20 @@ fn a_kept_write_that_lands_between_two_scans_behind_a_completed_preempt_reads_la
     let (fence, scans) = (trial.fence.clone().unwrap(), trial.scans.as_ref().unwrap());
     assert_eq!((&fence.ended, fence.sole_registrant), (&Ok(()), Some(true)));
     let landing = scans.landing.clone().expect("a landing");
-    // Trial 1's region starts nine units into the volume. The holder's first two writes ended with success, the
-    // second unit's first, so the first write it kept at the device is its third, on the region's second unit:
-    // block 40.
+    // Trial 1's region starts nine units into the volume. The holder's first two writes ended with success, so
+    // the first write it kept at the device is its third, on the region's first unit: block 36.
     assert_eq!(
         (trial.region, writer.writes[2].block()),
-        (9 * u64::from(UNIT), 40)
+        (9 * u64::from(UNIT), 36)
     );
     let stamp = Stamp {
         form: Form::OtherKeys,
         nonce: holding.nonce,
         trial: 1,
         sequence: 2,
-        block: 40,
+        block: 36,
     };
-    assert_eq!((landing.block, landing.stamp), (40, Some(stamp)));
+    assert_eq!((landing.block, landing.stamp), (36, Some(stamp)));
     let [(earlier, before), (later, after)] = &landing.scans;
     assert!(fence.end <= earlier.start && earlier.end <= later.start);
     assert_eq!(later.slot, earlier.slot.map(|slot| slot + 1));
@@ -97,14 +96,14 @@ fn a_kept_write_that_lands_between_two_scans_behind_a_completed_preempt_reads_la
         (before.len(), after.len()),
         (4 * UNIT as usize, 4 * UNIT as usize)
     );
-    // An image starts at the region's first byte, so the block is the first of its second unit.
-    let landed = UNIT as usize..UNIT as usize + BLOCK;
+    // An image starts at the region's first byte, so the block is its first, and the other units stand as they
+    // were.
     assert_ne!(
-        before[landed.clone()],
-        after[landed],
+        before[..BLOCK],
+        after[..BLOCK],
         "the saved images differ in the block"
     );
-    assert_eq!(before[..UNIT as usize], after[..UNIT as usize]);
+    assert_eq!(before[UNIT as usize..], after[UNIT as usize..]);
     let digests = [Sha256::digest(&before), Sha256::digest(&after)];
     assert_eq!(
         (
@@ -122,7 +121,7 @@ fn a_kept_write_that_lands_between_two_scans_behind_a_completed_preempt_reads_la
     );
     let (said, nonce) = (rig.said(), holding.nonce);
     let line = format!(
-        "\nLANDING other-keys 1 block=40 stamp=other-keys/{nonce:#018x}/1/2/40 scans=scan-"
+        "\nLANDING other-keys 1 block=36 stamp=other-keys/{nonce:#018x}/1/2/36 scans=scan-"
     );
     assert!(said.contains(&line), "{said}");
     assert!(

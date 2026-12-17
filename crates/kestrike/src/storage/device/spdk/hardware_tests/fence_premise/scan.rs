@@ -8,9 +8,9 @@ use std::path::{Path, PathBuf};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 
+use super::super::cell::tools::hex;
 use super::pace::Pace;
 use super::stamp::{BLOCK, Stamp, UNIT};
-use crate::failover::report::tests::hex;
 use crate::storage::device::persistence_contract::{first_difference, read_units};
 use crate::storage::owner_fixture::TestPlatform;
 use crate::storage::{BufferArena, DeviceRange, Disk};

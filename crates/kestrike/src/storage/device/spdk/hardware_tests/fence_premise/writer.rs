@@ -1,9 +1,14 @@
 //! The stamped writes one side keeps in flight over a trial's region, one write a unit, and each write's record:
 //! its dispatch, its terminal and whether it was in flight when the fence met the writer.
+//!
+//! Every time is the side's clock at a step of this host: a write's dispatch is read as the write is set up, and
+//! the terminals one poll returns share the one reading taken behind that poll. None is a time of the device,
+//! and none is compared with the other host's clock.
 
 use serde_json::{Value, json};
 
 use super::super::dispatch_writes;
+use super::pace::Pace;
 use super::stamp::{BLOCK, Form, Stamp, UNIT};
 use crate::failover::evidence::PREEMPT_ABORTED;
 use crate::storage::owner_fixture::TestPlatform;
@@ -11,17 +16,26 @@ use crate::storage::{
     BufferArena, Classification, CommandTable, CommandToken, DeviceStatus, Disk, Refusal, Terminal,
 };
 
+/// The writes a trial sets up at most, the table's refusals among them. A writer at this budget sets up no
+/// further write and its trial ends as a failure that names the budget, so a fence that never comes leaves a
+/// record the side's memory holds: each write stays a row until the trial's line is written.
+pub(super) const BUDGET: usize = 1 << 20;
+
 /// What became of a write by the time the fence met its writer, or by the trial's end for a write set up behind
 /// it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum Class {
     /// The table refused the write, so the device never got it.
     Unsubmitted,
-    /// The write's terminal was seen and carried a device success.
+    /// The write's terminal was seen and carried a device success, and the write was not in flight when the fence
+    /// met the writer.
     Success,
-    /// The write's terminal was seen and carried another status.
+    /// The write's terminal was seen and carried another status, and the write was not in flight when the fence
+    /// met the writer. The write the preempt's abort status ended at the meeting is not of this class: it was in
+    /// flight.
     Failed,
-    /// The write was accepted and no terminal of it was seen.
+    /// The write was accepted and was in flight when the fence met the writer, whatever terminal came behind the
+    /// meeting; or it was set up behind the meeting and no terminal of it was seen.
     InFlight,
 }
 
@@ -46,6 +60,7 @@ impl Class {
 /// One stamped write of [`UNIT`] bytes.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) struct Write {
+    /// The write's number in its trial, from zero: its place in the writer's list.
     pub(super) sequence: u64,
     /// The write's unit on the device: its bytes start at `unit * UNIT`.
     pub(super) unit: u64,
@@ -85,7 +100,7 @@ pub(super) struct Met {
     pub(super) in_flight: usize,
     /// A write of the trial had ended with success ahead of it.
     pub(super) ready: bool,
-    /// The place in the writer's list of the first write set up behind it.
+    /// The place in the writer's list, and so the sequence number, of the first write set up behind it.
     behind: usize,
 }
 
@@ -99,13 +114,14 @@ pub(super) struct Writer {
     first: u64,
     /// The token of the write in flight on each unit, with the write's place in `writes`.
     units: Vec<Option<(CommandToken, usize)>>,
+    /// Every write the trial set up, in the order of their sequence numbers, from zero in each trial.
     pub(super) writes: Vec<Write>,
-    /// The sequence number of the next write, from zero in each trial.
-    next: u64,
     /// When the trial's first write ended with success.
     pub(super) ready: Option<u64>,
     pub(super) met: Option<Met>,
     closed: bool,
+    /// The writes the trial sets up at most: [`BUDGET`], which a case lowers.
+    pub(super) budget: usize,
 }
 
 impl Writer {
@@ -123,23 +139,37 @@ impl Writer {
             first: region / u64::from(UNIT),
             units: vec![None; in_flight],
             writes: Vec::new(),
-            next: 0,
             ready: None,
             met: None,
             closed: false,
+            budget: BUDGET,
         }
     }
 
-    /// Sets up a write on every unit that holds none.
+    /// Sets up a write on every unit that holds none, each at its own reading of `pace`. A writer that is closed,
+    /// or that the fence met, sets up none.
     pub(super) fn start<'a, D: Disk>(
         &mut self,
         table: &mut CommandTable<'a, D>,
         arena: &'a BufferArena<TestPlatform>,
-        now: u64,
+        pace: &dyn Pace,
     ) {
-        for at in 0..self.units.len() {
-            if self.units[at].is_none() {
-                self.dispatch(at, table, arena, now);
+        if !self.closed && self.met.is_none() {
+            self.fill(0..self.units.len(), table, arena, pace);
+        }
+    }
+
+    /// Sets up a write on each unit of `places` that holds none, while the trial's budget lasts.
+    fn fill<'a, D: Disk>(
+        &mut self,
+        places: impl IntoIterator<Item = usize>,
+        table: &mut CommandTable<'a, D>,
+        arena: &'a BufferArena<TestPlatform>,
+        pace: &dyn Pace,
+    ) {
+        for at in places {
+            if self.units[at].is_none() && self.writes.len() < self.budget {
+                self.dispatch(at, table, arena, pace.now());
             }
         }
     }
@@ -151,8 +181,7 @@ impl Writer {
         arena: &'a BufferArena<TestPlatform>,
         now: u64,
     ) {
-        let (unit, sequence) = (self.first + at as u64, self.next);
-        self.next += 1;
+        let (unit, sequence) = (self.first + at as u64, self.writes.len() as u64);
         let mut write = Write {
             sequence,
             unit,
@@ -168,7 +197,7 @@ impl Writer {
             sequence,
             block: write.block(),
         };
-        let sent = dispatch_writes(table, arena, [unit], |_, bytes| stamp.fill(bytes)).pop();
+        let sent = dispatch_writes(table, arena, [unit], |_, bytes| stamp.fill(bytes)).next();
         let sent = sent.expect("one write, one result");
         self.units[at] = sent.ok().map(|token| (token, self.writes.len()));
         write.refusal = sent.err();
@@ -229,30 +258,66 @@ impl Writer {
         });
     }
 
-    /// One round: polls `table` once, takes each terminal in order, and sets up the next write on each unit whose
-    /// write ended with success. The round that meets the fence finishes, so it still replaces each success it
-    /// holds behind the refusal, and no later round sets a write up.
+    /// One round, in two phases. The first polls `table` once, reads `pace` behind the poll, and takes every
+    /// terminal the poll returned at that one reading, in the poll's order, with no write set up between two of
+    /// them: the fence's meeting counts writes of earlier rounds alone, a write whose terminal stands behind the
+    /// first refused completion in the poll among them, and every write this round sets up lies behind the
+    /// meeting. The second phase sets writes up, each at its own reading. Ahead of the fence, a round that took a
+    /// terminal fills every empty unit: a unit whose write ended, with success or with a status that does not
+    /// depose, and a unit whose write the table refused, which so waits for the table to move. The round that
+    /// meets the fence replaces the successes it took and nothing else, each of them a write set up behind the
+    /// first refused completion, and no later round sets a write up. Returns the count of terminals the round
+    /// took.
     ///
     /// # Errors
     ///
-    /// The errors of [`take`](Self::take).
+    /// In words, behind every terminal of the poll: the first error of [`take`](Self::take); and, ahead of the
+    /// fence, the trial's budget of writes spent, or no write in flight with none the table took. Each closes the
+    /// writer, whose writes in flight still end.
     pub(super) fn round<'a, D: Disk>(
         &mut self,
         table: &mut CommandTable<'a, D>,
         arena: &'a BufferArena<TestPlatform>,
-        now: u64,
-    ) -> Result<(), String> {
+        pace: &dyn Pace,
+    ) -> Result<usize, String> {
         let mut out = Vec::with_capacity(self.units.len());
         table.poll(&mut out);
+        let (seen, took) = (pace.now(), out.len());
+        let (mut served, mut fault) = (Vec::new(), None);
         for terminal in out {
-            if let Some(at) = self.take(terminal, now)?
-                && !self.closed
-            {
-                self.dispatch(at, table, arena, now);
+            match self.take(terminal, seen) {
+                Ok(place) => served.extend(place),
+                Err(error) => fault = fault.or(Some(error)),
             }
         }
-        self.closed |= self.met.is_some();
-        Ok(())
+        if fault.is_none() && !self.closed {
+            let places = match self.met {
+                Some(_) => served,
+                None if took > 0 => (0..self.units.len()).collect(),
+                None => Vec::new(),
+            };
+            self.fill(places, table, arena, pace);
+            fault = self.stalled();
+        }
+        self.closed |= self.met.is_some() || fault.is_some();
+        fault.map_or(Ok(took), Err)
+    }
+
+    /// Why a writer the fence has yet to meet sets up no further write, in words: the trial's budget is spent, or
+    /// no write is in flight and the table took none, which no later round can change.
+    fn stalled(&self) -> Option<String> {
+        if self.met.is_some() {
+            return None;
+        }
+        if self.writes.len() >= self.budget {
+            let spent = format!("the trial's budget of {} writes is spent", self.budget);
+            return Some(spent);
+        }
+        let idle = self.units.iter().all(Option::is_none);
+        let newest = self.writes.last().map(|write| (write.refusal, write.end));
+        idle.then(|| {
+            format!("no write is in flight and the table took none; the newest write: {newest:?}")
+        })
     }
 
     /// Ends the setting up of writes; the writes in flight still end.
@@ -299,7 +364,9 @@ impl Writer {
         format!(" writes={}{}", self.writes.len(), classes.concat())
     }
 
-    /// The writer's part of its trial's record line: every write as one row.
+    /// The writer's part of its trial's record line: the count of its units, the depth it kept in flight at most;
+    /// the fence's meeting, whose `behind` is the sequence number of the first write set up behind the first
+    /// refused completion, so every row below it was set up ahead of that completion; and every write as one row.
     pub(super) fn json(&self) -> Value {
         let row = |write: &Write| {
             let status = match (write.refusal, write.end) {
@@ -318,15 +385,17 @@ impl Writer {
                 end
             ])
         };
-        let met =
-            |met: Met| json!({"at": met.at, "in_flight": met.in_flight, "ready_ahead": met.ready});
-        json!({
+        let met = |met: Met| json!({"at": met.at, "in_flight": met.in_flight, "ready_ahead": met.ready, "behind": met.behind});
+        let mut line = json!({
+            "depth": self.units.len(),
             "ready": self.ready,
             "fence_met": self.met.map(met),
             "served_behind": self.served_behind().map(|write| write.sequence),
             "columns": ["sequence", "block", "blocks", "dispatched", "class", "status", "end"],
-            "rows": self.writes.iter().map(row).collect::<Vec<_>>(),
-        })
+        });
+        // The rows move into the line: as a member of `json!` they would be built a second time.
+        line["rows"] = Value::Array(self.writes.iter().map(row).collect());
+        line
     }
 
     /// Takes what a proven stop with writes outstanding left in `terminals`: the writes that ended ahead of the

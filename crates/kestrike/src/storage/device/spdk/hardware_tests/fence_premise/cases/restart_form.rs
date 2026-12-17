@@ -42,11 +42,11 @@ fn earlier<'a>(
     let mut writer = side.writer(trial.number, in_flight);
     let wait = side.inputs.wait(trial.number);
     let wrote = held(side, &mut table, trial).and_then(|()| {
-        writer.start(&mut table, arena, pace.now());
+        writer.start(&mut table, arena, pace);
         let waited = |writer: &Writer| writer.ready.is_some_and(|at| pace.now() >= at + wait);
         write_until(side, &mut writer, (&mut table, arena), waited, STEP)?;
         writer.close();
-        writer.round(&mut table, arena, pace.now())
+        writer.round(&mut table, arena, pace).map(drop)
     });
     trial.fault = wrote.err();
     let (tokens, at) = (writer.tokens(), pace.now());

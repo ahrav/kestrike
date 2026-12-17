@@ -2,6 +2,7 @@
 //! `session` and `issue`, writes its record's end and its `RESULT`, ends every driver through the shared proven
 //! stop, and only then reports its status. `restart_form` holds the restart's form.
 
+use std::io::Write;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -9,10 +10,10 @@ use super::super::super::connect;
 use super::super::super::disk::{SpdkConfig, SpdkDisk};
 use super::super::{AbortOnUnwind, CONFIG, Unreachable, arena_on, attach_as, bound, stop_released};
 use super::issue::{close, fence};
-use super::pace::{Pace, Wall};
+use super::pace::Wall;
 use super::reserve::Steps;
-use super::session::{Inputs, Side, hold, limits, pair};
-use super::stamp::{Form, UNIT};
+use super::session::{Inputs, Side, holding, limits, pair};
+use super::stamp::Form;
 use crate::bind::{Host, OwnerLock};
 use crate::failover::evidence::Pair;
 use crate::host::fencer::Release;
@@ -36,39 +37,17 @@ const STOP: Duration = Duration::from_secs(30);
 ///
 /// # Panics
 ///
-/// With the variable's name, when one is missing or no whole number, and when the region is no positive count of
-/// whole units or the interval or the trial count is zero.
+/// With the refusal of [`Inputs::read`], which names the variable.
 fn inputs() -> Inputs {
-    let number = |name: &str, default: Option<u64>| {
-        let name = format!("KESTRIKE_FENCE_{name}");
-        match (std::env::var(&name), default) {
-            (Ok(text), _) => text
-                .parse()
-                .unwrap_or_else(|_| panic!("{name} is a whole number")),
-            (Err(_), Some(default)) => default,
-            (Err(_), None) => panic!("set {name}; see the module documentation"),
-        }
-    };
-    let record = std::env::var_os("KESTRIKE_FENCE_RECORD");
-    let inputs = Inputs {
-        record: record.expect("set KESTRIKE_FENCE_RECORD").into(),
-        region: number("REGION", None),
-        seed: number("SEED", None),
-        region_bytes: number("REGION_BYTES", Some(1 << 20)),
-        trials: u32::try_from(number("TRIALS", Some(1))).expect("a trial count"),
-        window: number("WINDOW_MS", Some(120_000)) * 1_000_000,
-        interval: number("INTERVAL_MS", Some(100)) * 1_000_000,
-    };
-    let whole = |bytes: u64| bytes.is_multiple_of(u64::from(UNIT));
-    assert!(
-        whole(inputs.region) && whole(inputs.region_bytes) && inputs.region_bytes > 0,
-        "the region is a positive count of whole {UNIT}-byte units"
-    );
-    assert!(inputs.interval > 0 && inputs.trials > 0);
-    inputs
+    let read = Inputs::read(|name| std::env::var_os(name));
+    read.unwrap_or_else(|refusal| panic!("{refusal}"))
 }
 
 /// Opens the side `name` of `form` under `own` on this host, with its lines on standard output.
+///
+/// # Panics
+///
+/// When the host's boot identifier does not read, or as [`inputs`] and [`Side::open`] do.
 fn open<'p>(
     (form, name): (Form, &str),
     (own, limits): (Pair, ReservationLimits),
@@ -76,7 +55,7 @@ fn open<'p>(
     pairs: &[(&str, Pair)],
 ) -> Side<'p> {
     let boot = Host::system().instance_and_boot();
-    let boot = boot.map_or(String::new(), |(_, boot)| boot);
+    let (_, boot) = boot.expect("the host's instance and boot identifier read");
     let steps = Steps::new(own, limits, pace);
     let lines = Box::new(std::io::stdout());
     Side::open((form, name), inputs(), steps, (&boot, pairs), lines)
@@ -110,11 +89,18 @@ fn finish(env: Environment, guard: AbortOnUnwind, clean: bool) {
     let watchdog = Watchdog::arm(STOP, Arc::new(Unreachable)).unwrap();
     env.finish(&watchdog).unwrap();
     drop(guard);
-    assert!(clean, "the side ends with a landing or a failure");
+    assert!(
+        clean,
+        "the side ends with a landing, a failure or a refused line"
+    );
 }
 
 pub(super) fn holder() {
     let (lock, env) = bound();
+    assert!(
+        connect::file_size_signal_blocked(),
+        "the case blocks the file size signal on its thread"
+    );
     let (pace, own, issuer) = (Wall(Instant::now()), pair(1), pair(2));
     let pairs = [("holder", own), ("issuer", issuer)];
     let mut side = open((Form::OtherKeys, "holder"), (own, limits()), &pace, &pairs);
@@ -122,24 +108,23 @@ pub(super) fn holder() {
     let (registration, mut table, in_flight) = writing((&lock, &env, &arena), (own, limits()));
     // Declared after the table, so an unwind aborts before the table returns a buffer the controller may still access.
     let guard = AbortOnUnwind;
-    for number in 0..side.inputs.trials {
-        let trial = hold(&mut side, &mut table, &arena, (number, in_flight), issuer);
-        let met = trial.writes.as_ref().and_then(|writer| writer.met);
-        let word = side.record.trial(&trial);
-        let Some(met) = met.filter(|_| !word.stops()) else {
-            break;
-        };
-        if number + 1 < side.inputs.trials {
-            pace.until(met.at + side.inputs.window + 5_000_000_000);
-        }
-    }
+    holding(&mut side, &mut table, &arena, in_flight, issuer);
     let clean = side.end();
+    let refused = side.record.refused().map(str::to_owned);
     drop(connect::stop_table(table, registration, STOP).unwrap());
+    if let Some(refused) = refused {
+        // Behind the proven stop, and dropped where standard error refuses it too.
+        let _ = writeln!(std::io::stderr(), "{refused}");
+    }
     finish(env, guard, clean);
 }
 
 pub(super) fn issuer() {
     let (lock, env) = bound();
+    assert!(
+        connect::file_size_signal_blocked(),
+        "the case blocks the file size signal on its thread"
+    );
     let (pace, own, holder) = (Wall(Instant::now()), pair(2), pair(1));
     let pairs = [("issuer", own), ("holder", holder)];
     let mut side = open((Form::OtherKeys, "issuer"), (own, limits()), &pace, &pairs);
@@ -159,7 +144,7 @@ pub(super) fn issuer() {
         let word = side.record.trial(&trial);
         holds = trial.scans.is_some();
         watched.extend(trial.scans.take().map(|scans| (number, scans)));
-        if word.stops() || !matches!(held, Release::Driver(_)) {
+        if word.stops() || side.record.refused().is_some() || !matches!(held, Release::Driver(_)) {
             break;
         }
     }
@@ -169,6 +154,16 @@ pub(super) fn issuer() {
         unsafe { close(&mut side, disk, &arena, &watched) };
     }
     let clean = side.end();
+    let refused = side.record.refused().map(str::to_owned);
     drop(stop_released(held, registration, STOP).unwrap());
+    say_refused(refused);
     finish(env, guard, clean);
+}
+
+/// Says the line a side's record refused on standard error, behind the case's proven stop; it is dropped where
+/// standard error refuses it too.
+fn say_refused(refused: Option<String>) {
+    if let Some(refused) = refused {
+        let _ = writeln!(std::io::stderr(), "{refused}");
+    }
 }

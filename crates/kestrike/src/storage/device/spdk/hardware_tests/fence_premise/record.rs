@@ -1,7 +1,13 @@
 //! One side's record and its output lines. The record is one file of JSON lines in the record directory: a header
 //! line, one line a trial, synced at the trial's end, one line for each trial's closing scan, and an end line. The
-//! lines `READY`, `TRIAL`, `LANDING` and `RESULT` go to the side's output as they happen. A record line that the
-//! file refuses panics: the side has then no record to end with.
+//! lines `READY`, `TRIAL`, `LANDING` and `RESULT` go to the side's output as they happen.
+//!
+//! A line that the record's file or the side's output refuses ends neither the case nor its process, which would
+//! skip the case's proven stop with writes outstanding. The record keeps the first refusal in words, writes and
+//! says nothing behind it, and its side ends at a status other than 0. A hardware case blocks the file size
+//! signal on its thread, so a record past the file size limit is such a refusal and no signal. The SHA-256 of
+//! `RESULT` is taken over the bytes the file took, as it took them: the record reads no file back, so the digest
+//! names what this side wrote whatever stands at the record's name.
 
 use std::fs::File;
 use std::io::Write;
@@ -10,10 +16,10 @@ use std::path::{Path, PathBuf};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 
+use super::super::cell::tools::hex;
 use super::reading::{Trial, Word};
 use super::scan::{Images, Scans};
 use super::stamp::Form;
-use crate::failover::report::tests::hex;
 
 /// One side's record file and its output.
 pub(super) struct Record {
@@ -26,6 +32,17 @@ pub(super) struct Record {
     words: Vec<(u32, Word)>,
     /// The closing scans taken so far.
     closings: usize,
+    /// The SHA-256 over every line the file took, each with its newline.
+    digest: Sha256,
+    /// The first line the file or the output refused, in words.
+    refused: Option<String>,
+}
+
+/// The bytes of `line` as the record's file holds it.
+fn bytes_of(line: &Value) -> Vec<u8> {
+    let mut bytes = line.to_string().into_bytes();
+    bytes.push(b'\n');
+    bytes
 }
 
 impl Record {
@@ -42,9 +59,9 @@ impl Record {
         lines: Box<dyn Write>,
     ) -> std::io::Result<Self> {
         let stem = dir.join(format!("fence-premise.{side}.{nonce:016x}"));
-        let path = Self::path(&stem);
+        let (path, header) = (Self::path(&stem), bytes_of(header));
         let mut file = File::create_new(&path)?;
-        writeln!(file, "{header}")?;
+        file.write_all(&header)?;
         file.sync_all()?;
         crate::bind::Mappings::sync_directory_of(&path)?;
         Ok(Self {
@@ -54,6 +71,8 @@ impl Record {
             form,
             words: Vec::new(),
             closings: 0,
+            digest: Sha256::new_with_prefix(&header),
+            refused: None,
         })
     }
 
@@ -68,19 +87,49 @@ impl Record {
         path.into()
     }
 
+    /// Writes `line` into the file, synced, and takes its bytes into the digest once the file took them.
     fn append(&mut self, line: &Value) {
-        let written = writeln!(self.file, "{line}").and_then(|()| self.file.sync_all());
-        written.expect("the record takes its line and syncs");
+        if self.refused.is_some() {
+            return;
+        }
+        let bytes = bytes_of(line);
+        let written = self.file.write_all(&bytes);
+        match written.and_then(|()| self.file.sync_all()) {
+            Ok(()) => self.digest.update(&bytes),
+            Err(error) => self.refuse("the record's file", &error),
+        }
     }
 
     fn say(&mut self, line: &str) {
+        if self.refused.is_some() {
+            return;
+        }
         let said = writeln!(self.lines, "{line}").and_then(|()| self.lines.flush());
-        said.expect("the side's output takes its line");
+        if let Err(error) = said {
+            self.refuse("the side's output", &error);
+        }
+    }
+
+    fn refuse(&mut self, what: &str, error: &std::io::Error) {
+        let record = Self::path(&self.stem);
+        let refused = format!("{what} refused a line of {}: {error}", record.display());
+        self.refused = Some(refused);
+    }
+
+    /// The first line the record's file or the side's output refused, in words. Behind it the record writes and
+    /// says nothing, and its side ends at a status other than 0.
+    pub(super) fn refused(&self) -> Option<&str> {
+        self.refused.as_deref()
     }
 
     /// Says `READY` for `trial`: its first stamped write ended with success.
-    pub(super) fn ready(&mut self, trial: u32) {
+    ///
+    /// # Errors
+    ///
+    /// The record's refusal, where it holds one.
+    pub(super) fn ready(&mut self, trial: u32) -> Result<(), String> {
         self.say(&format!("READY {} {trial}", self.form.name()));
+        self.refused.clone().map_or(Ok(()), Err)
     }
 
     /// Says a `LANDING` line of `trial`.
@@ -118,18 +167,18 @@ impl Record {
 
     /// Writes the record's end line, synced, with `clocks`, the count of closing scans taken and the four
     /// words' counts, and says `RESULT` with those counts and the record's SHA-256. Returns whether the side
-    /// ends at status 0: no landing and no failure.
+    /// ends at status 0: a trial recorded, no landing, no failure, and no line refused.
     pub(super) fn close(&mut self, clocks: &Value) -> bool {
         let count = |word: Word| self.words.iter().filter(|(_, read)| *read == word).count();
         let counts = Word::ALL.map(|word| format!("{}={}", word.name(), count(word)));
         let end = json!({"clocks": clocks, "closing_scans": self.closings});
         self.append(&json!({"end": end, "counts": counts}));
-        let record = std::fs::read(Self::path(&self.stem)).expect("the record reads back");
-        let (form, digest) = (self.form.name(), hex(&Sha256::digest(&record)));
+        let (form, digest) = (self.form.name(), hex(&self.digest.clone().finalize()));
         self.say(&format!(
             "RESULT {form} {} record-sha256={digest}",
             counts.join(" ")
         ));
-        !self.words.iter().any(|(_, word)| word.stops())
+        let stopped = self.words.iter().any(|(_, word)| word.stops());
+        self.refused.is_none() && !self.words.is_empty() && !stopped
     }
 }
