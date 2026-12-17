@@ -2622,8 +2622,7 @@ fn a_report_that_can_be_neither_cut_nor_removed_refuses_the_start_s_bind_step() 
             Armed::Later(HELD, 1),
             Some(node),
         );
-        let bound = Steps::bind(&worded, SERIAL, &manifest(&scratch), false);
-        bound.expect_err("a scratch host binds nothing")
+        unbound_free(&worded, &manifest(&scratch))
     };
     let plain = bind();
     assert!(!plain.why.contains(READING), "the binder's own: {plain:?}");
@@ -4317,7 +4316,7 @@ fn a_read_or_a_record_s_line_past_the_exercise_s_bytes_is_refused_and_asks_the_n
             bytes: 2 * UNIT,
             ..fixture
         };
-        capped.read(&host, &state, SERIAL);
+        read_free(&capped, &host, &state, SERIAL);
         let report = standing(&state).unwrap().expect("the start's report");
         let why = report.observed.unread.clone().unwrap_or_default();
         assert!(
@@ -4335,7 +4334,7 @@ fn a_read_or_a_record_s_line_past_the_exercise_s_bytes_is_refused_and_asks_the_n
             bytes: 3 * UNIT,
             ..fixture
         };
-        wider.read(&host, &state, SERIAL);
+        read_free(&wider, &host, &state, SERIAL);
         let report = standing(&state).unwrap().expect("the start's report");
         assert_eq!(report.writer, Some(1), "{what}: {report:?}");
         assert_eq!(asked.lock().unwrap()[..2], [0, UNIT], "{what}");
@@ -4377,7 +4376,8 @@ fn manifest_of(dir: &Path) -> Manifest {
 
 /// `bound` runs the bind step of a start that found the cycle's record of the start 1: the reading through
 /// `prebind`, where one is given, then the binder's own bind. It returns that bind's refusal: a host under a
-/// scratch root binds nothing.
+/// scratch root binds nothing. A refusal that names the state directory's admission is waited out
+/// ([`unbound_free`]).
 fn bound(setup: &Setup, scratch: &Scratch, host: &Host, prebind: Option<Prebind>) -> Unbound {
     let binder = Binder::new(host.clone(), setup.state.clone());
     let cased = Worded(
@@ -4385,14 +4385,15 @@ fn bound(setup: &Setup, scratch: &Scratch, host: &Host, prebind: Option<Prebind>
         Armed::Later(HELD, 1),
         prebind,
     );
-    let bound = Steps::bind(&cased, SERIAL, &manifest(scratch), false);
-    bound.expect_err("a scratch host binds nothing")
+    unbound_free(&cased, &manifest(scratch))
 }
 
-/// `read_free` makes the reading of `prebind` over `state` behind a reading of the same directory whose
-/// thread has yet to let its node go. Such a thread holds the state directory's admission until then, and
-/// a reading that finds the admission held is refused with no report written. The case waits that
-/// refusal out, for twenty seconds at most, and returns what the reading it then made returned.
+/// `read_free` makes the reading of `prebind` over `state` behind an earlier reading or bind step of the
+/// same directory, whose admission can still be held: by the earlier reading's thread, until it has let its
+/// node go, and for a moment behind the release, by a child that another thread of the test's process
+/// forked while the admission's file stood open, until that child's exec. A reading that finds the
+/// admission held is refused with no report written. The case waits that refusal out, for twenty seconds
+/// at most, and returns what the reading it then made returned.
 fn read_free(prebind: &Prebind, host: &Host, state: &Path, serial: &str) -> Option<String> {
     let until = std::time::Instant::now() + Duration::from_secs(20);
     loop {
@@ -4400,6 +4401,22 @@ fn read_free(prebind: &Prebind, host: &Host, state: &Path, serial: &str) -> Opti
         let held = (refused.as_deref()).is_some_and(|why| why.contains(ADMISSION));
         if !held || std::time::Instant::now() >= until {
             return refused;
+        }
+        std::thread::sleep(Duration::from_millis(5));
+    }
+}
+
+/// `unbound_free` runs the bind step of `worded` behind an earlier reading or bind step of the same state
+/// directory and returns its refusal: a host under a scratch root binds nothing. A bind step that finds
+/// the directory's admission held, as [`read_free`] says it can be, makes no reading and does not enter
+/// the binder. The case waits that refusal out, for twenty seconds at most.
+fn unbound_free(worded: &Worded, manifest: &Manifest) -> Unbound {
+    let until = std::time::Instant::now() + Duration::from_secs(20);
+    loop {
+        let bound = Steps::bind(worded, SERIAL, manifest, false);
+        let unbound = bound.expect_err("a scratch host binds nothing");
+        if !unbound.why.contains(ADMISSION) || std::time::Instant::now() >= until {
+            return unbound;
         }
         std::thread::sleep(Duration::from_millis(5));
     }
@@ -4674,8 +4691,9 @@ fn a_node_that_is_not_the_volume_s_or_gives_no_read_leaves_the_reading_unread_an
             Ok(Arming::Owed(_))
         )
     };
+    // Each row's reading stands behind an earlier reading of the directory and waits a held admission out.
     for (what, fault, serial, why) in rows {
-        prebind(&host, &bytes, fault).read(&host, &state, serial);
+        read_free(&prebind(&host, &bytes, fault), &host, &state, serial);
         let report = standing(&state).unwrap().expect("the start's report");
         let read = (report.road, report.settled, report.observed.read);
         assert_eq!(read, (Road::Kernel, 1, 0), "{what}");
@@ -4710,19 +4728,29 @@ fn a_node_that_is_not_the_volume_s_or_gives_no_read_leaves_the_reading_unread_an
     assert!(!owes(), "a report that states no record");
     // A refused read's report is the start 2's own, with its record stated and its pieces unread. A start of
     // the same ordinal whose record states another clock reading is another start: the report owes it nothing.
-    prebind(&host, &bytes, Fault::Refused).read(&host, &state, SERIAL);
+    read_free(
+        &prebind(&host, &bytes, Fault::Refused),
+        &host,
+        &state,
+        SERIAL,
+    );
     let another = start_record(&base(&state), 2, SECOND_BOOT, (2, None, None), true);
     state::publish(&state, &record_name("start", 2), another.as_bytes()).unwrap();
     assert!(!owes(), "a report another start of the same ordinal left");
     started(&state, 2);
     assert!(owes(), "the report of the start whose record stands");
-    prebind(&host, &bytes, Fault::None).read(&host, &state, SERIAL);
+    read_free(&prebind(&host, &bytes, Fault::None), &host, &state, SERIAL);
     let whole = standing(&state).unwrap().expect("the start's report");
     assert_eq!(whole.fact(&start(2), Some((1, 1))), None);
     assert!(!owes(), "a whole reading owes nothing");
     // Blanks behind the serial are the field's padding, which the cell's reading of an identity takes off:
     // the node is the volume's, and the reading is whole.
-    prebind(&host, &bytes, Fault::Padded).read(&host, &state, SERIAL);
+    read_free(
+        &prebind(&host, &bytes, Fault::Padded),
+        &host,
+        &state,
+        SERIAL,
+    );
     let padded = standing(&state).unwrap().expect("the start's report");
     assert_eq!(padded.fact(&start(2), Some((1, 1))), None, "{padded:?}");
 }

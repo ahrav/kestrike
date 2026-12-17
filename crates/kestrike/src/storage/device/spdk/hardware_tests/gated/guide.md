@@ -486,9 +486,12 @@ name holds behind the lock's take. The kernel drops the lock with its last holde
 behind the node's release and the bind's return, and at the death of the process that holds it; no entry
 that expires stands for a release. The lock belongs to the file's open description and every take opens
 the file anew, so a second take in the holder's own process, by any thread, conflicts as another
-process's does. The binder's own checks stand behind the admission as before, its in-use check and its
-count ahead of the driver's move among them. The file is one more entry of the state directory, inside the
-reserve the start confirms, and the gated module removes it at no time.
+process's does. A child that the holder's process forks while the file stands open holds a descriptor of
+that description until its exec or its end, and the kernel keeps the lock until then: a `start` that
+comes inside that window finds the lock held, refuses as above, and can be made again. The binder's own
+checks stand behind the admission as before, its in-use check and its count ahead of the driver's move
+among them. The file is one more entry of the state directory, inside the reserve the start confirms, and
+the gated module removes it at no time.
 
 The owner of a start whose reading left something unread finds its own start's report with no piece failed,
 and takes the second road ahead of the cache's first command. The report is that start's own only where it

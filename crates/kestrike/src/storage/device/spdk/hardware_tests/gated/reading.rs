@@ -2434,8 +2434,11 @@ pub(crate) const ADMISSION: &str = "cell-node.lock";
 /// refused; this lock is the state directory's and stands across its starts. It is the kernel's `flock` on
 /// the file's open description. Every take opens the file anew, so a second take conflicts with a held
 /// one whatever process and whatever thread makes it, a second take of the holder's own process among
-/// them. The kernel drops the lock with the last descriptor of the description, which is the last
-/// reference to this value, and at the holder's death: nothing that expires stands for a release.
+/// them. The kernel drops the lock with the last descriptor of the description and at the holder's death:
+/// nothing that expires stands for a release. The last reference to this value is the last descriptor of
+/// its own process. A child that the process forks while the description stands open holds a descriptor
+/// of it until its exec or its end, and the kernel keeps the lock until then: a take inside that window
+/// finds the lock held and refuses.
 #[derive(Debug)]
 pub(crate) struct Admission(std::fs::File);
 
