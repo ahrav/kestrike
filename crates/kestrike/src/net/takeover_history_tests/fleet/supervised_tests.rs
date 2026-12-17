@@ -235,7 +235,8 @@ fn edited(report: &Report, edit: impl FnOnce(&mut Vec<Supervised>)) -> Option<&'
 /// The oracle's three rules, each over the legal log of root 1 with one edit: a recovery with no `Starting`
 /// status of its run ahead of it, a `Starting` status that a store request or a reservation command of the
 /// incarnation preceded, or one in another phase, fails "Starting precedes the recovery"; a hand-over that
-/// closes behind the successor's `Starting` status fails "hand-over precedes Starting"; and a second `Starting`
+/// closes behind the successor's `Starting` status, or whose close names another incarnation, fails "hand-over
+/// precedes Starting", while a close that abandoned its hand-over ends it as a published one does; and a second `Starting`
 /// status of the first run, a `Starting` status under another number than its start gave, and a start under no
 /// greater number than the start ahead of it fail "incarnations increase". The unedited log passes.
 #[test]
@@ -283,6 +284,25 @@ fn the_starting_order_oracle_fails_a_log_that_breaks_one_of_its_three_rules() {
         log.push(handed);
     });
     assert_eq!(open, Some(HAND_OVER_FIRST));
+    // A close ends its hand-over whether or not the cell took the status, and a close that names another
+    // incarnation ends none.
+    let abandoned = edited(&report, |log| {
+        let at = place(log, 0, closed);
+        let Supervised::HandedOver { published, .. } = &mut log[at] else {
+            unreachable!("a HandedOver entry");
+        };
+        *published = false;
+    });
+    assert_eq!(abandoned, None);
+    let foreign = edited(&report, |log| {
+        let at = place(log, 0, closed);
+        let Supervised::HandedOver { incarnation, .. } = &mut log[at] else {
+            unreachable!("a HandedOver entry");
+        };
+        let other = crate::host::link::Incarnation::new(incarnation.get() + 1);
+        *incarnation = other.expect("a number above zero");
+    });
+    assert_eq!(foreign, Some(HAND_OVER_FIRST));
     let reused = edited(&report, |log| {
         let (first, second) = (place(log, 0, starting), place(log, 1, starting));
         log[second] = log[first];
