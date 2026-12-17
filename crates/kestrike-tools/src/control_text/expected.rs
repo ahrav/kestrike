@@ -10,17 +10,23 @@
 //! above it is not read. `const` or `extern "C"` on a line of its own is such code; `pub` and
 //! `async` on a line of their own belong to the header, so the attributes above them are read.
 //!
-//! The text is the reader's. A root holds each included file in the place of its `include!`
-//! call, with no mark of where the file starts or ends: an attribute on the call reads as one of
-//! the file's first function, and a line comment that ends the file with no line feed runs on
+//! The text is the reader's. A root holds each included sibling that the reader splices in the
+//! place of its `include!` call, with no mark of where the file starts or ends: an attribute on
+//! the call reads as one of the file's first function where no other code stands between them,
+//! the file's own interpreter line stands as a line of the root and at no file's head, and a
+//! line comment that ends the file with no line feed runs on
 //! through the rest of the call's line. A carriage return with no line feed behind it, of a root
 //! or a module file, stands in the text as a line feed, where the compiler ends no line comment
 //! at one. The read rests on the case
 //! `no_rust_source_of_the_workspace_s_crates_holds_a_lone_carriage_return`, which fails where a
 //! Rust source below `crates` holds such a byte. The case also fails where a `#[path]` attribute
-//! that the reader follows names another file than a `.rs` file below `crates`, and where a link
-//! to a directory stands there, so every root and module file the reader takes is a source the
-//! case reads. An offset of a scope's masked code is the same offset of its text.
+//! of such a source names another file than a `.rs` file below `crates` or spells its path with
+//! a backslash, which the compiler can decode and the reader takes as written, and where a link
+//! to a directory stands there, so a root or a module file that those sources name is a source
+//! the case reads. Two kinds of module file stay outside it: one that a `#[path]` attribute of
+//! an included sibling of another extension names, and one below an inline module whose own
+//! `#[path]` names a directory. An offset of a scope's masked code is the same offset of its
+//! text.
 
 use std::ops::Range;
 use std::sync::LazyLock;
@@ -47,8 +53,8 @@ pub enum ExpectedPanic {
     Text(String),
     /// `should_panic` stands in another form: in an outer attribute of another shape, in two
     /// attributes, inside a `cfg_attr`, or in an inner attribute at the head of the body. A
-    /// reader also gives this answer for one definition that stands at several places whose
-    /// attributes say different things.
+    /// reader also gives this answer for one definition that stands at several places where
+    /// this read gives two answers, as a text at one place and none at another.
     Unreadable,
 }
 
@@ -107,7 +113,7 @@ pub(super) fn expected_panic(source: &str, code: &str, item: Range<usize>) -> Ex
 /// one behind it that stands outside every `(..)`, `[..]` and `<..>` of the signature and
 /// behind no macro's name. A `{` inside one of those groups, as the block of an array's length
 /// or of a const argument, and the input of a macro call are passed over with what they hold.
-/// The item's span ends at the first `{` of all, so the body can open behind its end. `None`
+/// The item's span ends with the first block of all, so the body can open behind its end. `None`
 /// where a `;` outside those groups ends a declaration with no body, and where the text ends
 /// first.
 fn body_open(code: &str, from: usize) -> Option<usize> {

@@ -30,7 +30,8 @@ static NEVER: LazyLock<Regex> = LazyLock::new(|| {
 });
 /// A `#[path]` attribute whose value is one string literal, with the path between its quotes
 /// as the one group. The walk follows a module's path where this matches in the code of its
-/// attributes, and gives an empty scope for every other attribute that holds the word.
+/// attributes, and gives an empty scope for a module none of whose attributes matches while one
+/// holds the word.
 pub(super) static PATH: LazyLock<Regex> = LazyLock::new(|| {
     compiled(&format!(
         r##"#\[{SPACE}*path{SPACE}*={SPACE}*(?:r#*)?"([^"]+)"#*{SPACE}*\]"##

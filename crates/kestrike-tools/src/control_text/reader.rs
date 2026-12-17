@@ -155,7 +155,7 @@ impl<'a> Reader<'a> {
     /// `expected_panic` reads the attributes of the one `fn` whose text
     /// [`Reader::control_text`] gives for `test` in `crate_name`, at each place where that
     /// definition stands: [`ExpectedPanic::NoText`] for an id with no such `fn`, and
-    /// [`ExpectedPanic::Unreadable`] where two places differ in what their attributes say.
+    /// [`ExpectedPanic::Unreadable`] where the read gives two answers at two places.
     ///
     /// # Errors
     ///

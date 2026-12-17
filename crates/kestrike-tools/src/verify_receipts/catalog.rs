@@ -374,8 +374,10 @@ impl<'a> Catalog<'a> {
     }
 
     /// `control_text` returns the text of a control's test: a TLC or Quint runner case's
-    /// declared outcome, or the attributes, signature and body of the one `fn` the test's module
-    /// path reaches in `krate`, `*` for any crate. A control's violation is judged against that
+    /// declared outcome, or the reader's item of the one `fn` the test's module path reaches in
+    /// `krate`, `*` for any crate: its run of one-line attributes, its header and the text
+    /// through its first block, which is the body where the signature holds no block. A
+    /// control's violation is judged against that
     /// text where its test names no expected panic text, and [`unmet`] states the judgment of a
     /// test that names one. An unmatched name yields an
     /// empty string. So does a `test` that holds a lone surrogate: behind the listing of the
@@ -476,8 +478,9 @@ fn lane_name(job: &Text, module: Option<&Text>) -> Text {
 
 /// `unmet` is the reason a control of `test` is refused for its violation `written`, or `None`
 /// where the violation is admitted. `stands` says whether the text of the control's test holds
-/// the violation, or for a tag comparison the flags of its site, and `expected` is what the
-/// test's attributes say of its panic.
+/// the violation, or for a tag comparison the flags of its site, and `expected` is the
+/// reader's answer on the test's expected panic text, which is no text also for a control
+/// whose test no `fn` was read for.
 /// With no expected text the violation is admitted where it stands. With one, it is admitted
 /// where the expected text holds it, whole or as a part, also where the function's text as
 /// written lacks it: the test passes on a panic whose message holds the expected text, so a
