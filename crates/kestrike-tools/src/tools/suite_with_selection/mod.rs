@@ -100,8 +100,12 @@
 //! `was canceled` or `timed out`, a line that holds `(signal: N, SIGKILL` or `(signal: N, SIGTERM`, and
 //! the lines `Killed` and `Terminated`. The tool keeps that refusal. Behind the last stream's text it
 //! appends to the judge's text each line of the standard-error sections it printed that the selector's
-//! reader of a run refuses, alone, as such a marker: the line is cut at the line breaks that reader
-//! knows and stands in the judge's text as a line of its own, without the space around it. The judge
+//! reader of a run refuses, alone, as such a marker. It reads the sections for this as the judge reads
+//! its input, through the selector's own reader of an input: a carriage return ends a line, and a
+//! terminal control sequence, as the colors of a line are, is taken out ahead of the parser. A line is
+//! cut at the line breaks that reader
+//! knows and stands in the judge's text as a line of its own, without its control sequences and without
+//! the space around it. The judge
 //! then refuses the run with its line on the marker, and the suite's status and the listings' stay as
 //! they were. No other byte of FILE reaches the judge. A `--doc` call carries no such word: rustdoc
 //! starts each doc test
@@ -243,7 +247,9 @@
 //! of the work directory that cannot be made, read, written or shared with a command, a work file's
 //! name that holds an entry, a
 //! tools binary whose path the system does not name, a tools binary, a top level or a work directory
-//! whose path is no UTF-8 text, and a `uname` whose output is no UTF-8
+//! whose path is no UTF-8 text, a line of a standard-error file of more bytes than the selector's
+//! reader takes of an input, which the tool does not read as a line with no marker, and a `uname`
+//! whose output is no UTF-8
 //! text or holds more than 256 bytes, behind which the tool starts no judge. The tool first sends
 //! SIGTERM to each command that
 //! runs, waits for each and removes the directory. A stop signal of another number that arrives during
@@ -313,8 +319,9 @@ mod linux {
         /// failed; `uname` printed no UTF-8 text or more than the tool reads of it; the system did not
         /// name the tools binary; the path of
         /// the tools binary, of the top level or of the work directory is no UTF-8 text; a work file's
-        /// name held an entry; or a file of the work directory could not be made, opened, read, written
-        /// or shared with a command.
+        /// name held an entry; a line of a standard-error file held more bytes than the selector's
+        /// reader takes of an input; or a file of the work directory could not be made, opened, read,
+        /// written or shared with a command.
         /// The text is the tool's line without its name.
         Fault(String),
     }
@@ -577,11 +584,21 @@ mod linux {
     /// With one command such a line stood in the run's text, and the judge refused the run for it.
     /// A test program's standard error now stands apart from the judged text, so the tool carries each
     /// such line into that text itself, behind the streams' texts. A line is cut and judged by the
-    /// judge's own rule: a text between two line ends, cut again at each line break the judge's reader
+    /// judge's own rule. A text between two line ends goes through the selector's reader of an input,
+    /// [`read_bytes`](crate::selector::read_bytes), as the run's text does ahead of the judge's parser:
+    /// a carriage return reads as a line end and each terminal control sequence is taken out. That
+    /// text, cut again at each line break the judge's reader
     /// knows, with the space around it taken off, is a marker where the selector's reader of a run
-    /// refuses that line alone as a cancel or timeout marker. A byte sequence that is no UTF-8 text is
+    /// refuses that line alone as a cancel or timeout marker. The tool cuts at a line feed ahead of
+    /// that reader, where the judge's input goes through it whole, and finds the same lines: a
+    /// control sequence holds no line break, so none stands across a line feed, and the reader turns a
+    /// carriage return into a line end ahead of the sequences in a line as in a whole text.
+    ///
+    /// A byte sequence that is no UTF-8 text is
     /// read as the replacement character. The tool holds one line of a standard-error file at a time
-    /// for this.
+    /// for this. A line that the selector's reader refuses, one of more bytes than its bound on an
+    /// input, is a fault that ends the tool: it is never read as a line with no marker, since the
+    /// judge refused a run's text of that size from one command.
     #[derive(Default)]
     struct Markers {
         /// The bytes behind the last line end of the pieces taken so far.
@@ -591,21 +608,30 @@ mod linux {
     }
 
     impl Markers {
-        /// Takes the next piece of a standard-error file.
-        fn take(&mut self, piece: &[u8]) {
+        /// Takes the next piece of a standard-error file, and returns the fault of a line in it that
+        /// the selector's reader refuses.
+        fn take(&mut self, piece: &[u8]) -> Result<(), End> {
             let mut rest = piece;
             while let Some(end) = rest.iter().position(|&byte| byte == b'\n') {
                 self.open.extend_from_slice(&rest[..end]);
-                self.close();
+                self.close()?;
                 rest = &rest[end + 1..];
             }
             self.open.extend_from_slice(rest);
+            Ok(())
         }
 
-        /// Reads the bytes behind the last line end as a line, at a line end and at a file's end.
-        fn close(&mut self) {
-            let text = crate::text::Text::from(String::from_utf8_lossy(&self.open).into_owned());
+        /// Reads the bytes behind the last line end as a line, at a line end and at a file's end. The
+        /// selector's reader of an input refuses more bytes than its bound,
+        /// [`READ_BYTES`](crate::selector::READ_BYTES), and that refusal is the fault this returns. Its
+        /// other refusal, of bytes that are no UTF-8 text, does not arise: the line is decoded ahead
+        /// of it.
+        fn close(&mut self) -> Result<(), End> {
+            let decoded = String::from_utf8_lossy(&self.open).into_owned();
             self.open.clear();
+            let source = "a line of a standard-error file";
+            let text = crate::selector::read_bytes(source, decoded.into_bytes())
+                .map_err(|refusal| End::Fault(format!("cannot look for a marker: {refusal}")))?;
             for line in text.splitlines() {
                 let line = line.strip();
                 let refused = match crate::selector::parse_summaries(&line) {
@@ -620,6 +646,7 @@ mod linux {
                     self.found.push(line.to_owned());
                 }
             }
+            Ok(())
         }
     }
 
@@ -627,7 +654,8 @@ mod linux {
     /// the file `errors` from its position onward: one line of the tool's that says whose text follows
     /// and that it stands apart from the judged text, the file's bytes, and a line end where the last
     /// of them is none. It writes nothing for a file that holds no byte. It gives `markers` the bytes
-    /// it writes, and ends the file's last line there.
+    /// it writes, and ends the file's last line there; a line that `markers` cannot read is the fault
+    /// it returns.
     fn section(name: &str, errors: &mut File, markers: &mut Markers) -> Result<(), End> {
         let mut last = None;
         pieces(errors, |piece| {
@@ -640,10 +668,9 @@ mod linux {
             }
             last = piece.last().copied();
             put(OUT, piece)?;
-            markers.take(piece);
-            Ok(())
+            markers.take(piece)
         })?;
-        markers.close();
+        markers.close()?;
         match last {
             Some(byte) if byte != b'\n' => put(OUT, b"\n"),
             _ => Ok(()),

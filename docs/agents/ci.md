@@ -557,7 +557,14 @@ reaches the judge: a cancel or timeout marker, which with one command stood
 in the run's text and made the judge refuse the run. The tool appends each
 line of the standard-error sections it printed that the selector's reader of
 a run refuses as such a marker to the judged text, behind the streams' texts,
-so the judge refuses that run as before and no other status changes. The runner is no shell,
+so the judge refuses that run as before and no other status changes. It reads
+the sections for this through the selector's own reader of an input, as the
+judge reads a run's text: a carriage return ends a line and a terminal control
+sequence is taken out ahead of the parser, so a marker inside a color sequence
+is found, and it stands in the judged text as a whole line of its own without
+the sequence. No other line of a test program's standard error enters the
+judged text. A line of more bytes than that reader takes of an input is a
+fault of the tool, which ends 1. The runner is no shell,
 because a host's shell hands the program it starts another environment.
 rustdoc starts each doc test itself and captures both of its streams, so a
 `--doc` call carries no word. The tool prints a stream's standard-error file

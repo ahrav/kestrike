@@ -2245,6 +2245,51 @@ fn a_cancel_or_timeout_marker_on_a_test_program_s_standard_error_reaches_the_jud
     assert_eq!(sorted_steps(&ended.records), whole());
 }
 
+/// A cancel or timeout marker that carries terminal formatting reaches the judge as well. The judge
+/// reads a run's text through the selector's reader of an input, which takes each terminal control
+/// sequence out ahead of the parser, and the marker's pattern stands at a line's start: with one
+/// command, a marker inside a color sequence made the judge refuse the run. The tool reads a test
+/// program's standard error for markers through that same reader. This run passes otherwise: every
+/// call ends 0 and every listed test is reported. A test program of the row `library` writes one line
+/// to standard error, the workflow runner's cancel marker between a color sequence and its reset. The
+/// judge refuses the run for the marker, and the tool ends with the judge's status behind the closing
+/// line, with each stream's status 0. The file the tool hands the judge, which the first listing call
+/// copies for the case, holds the three streams' text and behind it the marker as a line of its own
+/// without the two sequences. Standard output holds the line as the program wrote it, under the tool's
+/// line. A tool that judged the line as the program wrote it would find no marker there, since the
+/// line starts with the sequence, and would end 0 with the run credited.
+#[test]
+fn a_marker_inside_terminal_formatting_on_standard_error_reaches_the_judge() {
+    let case = Case::new();
+    let mut planned = passing();
+    let kept = case.dir.join("judged");
+    planned.step("list-tools").keep = Some(kept.clone());
+    let canceled = "##[error]The operation was canceled.";
+    let written = format!("\u{1b}[1;31m{canceled}\u{1b}[0m\n");
+    planned
+        .step("library")
+        .chunks
+        .push(chunk(Writer::Program, written.clone()));
+    let ended = case.judged(&planned, &[]);
+    assert_eq!(ended.code, 4, "{}", ended.err);
+    let judged = report(&planned, &ended.out);
+    assert_eq!(field(&judged, &["credited"]), &Value::Bool(false));
+    let reason = word(field(&judged, &["reason"]));
+    assert!(
+        reason.starts_with("cancel or timeout marker: ") && reason.contains(canceled),
+        "{reason}"
+    );
+    let closed = closing(4, [0, 0, 0, 4]);
+    assert!(ended.err.ends_with(&closed), "{}", ended.err);
+    assert!(ended.out.contains(&(marker("library") + &written)));
+    let streams: String = STREAMS
+        .iter()
+        .map(|(_, calls)| planned.text(calls))
+        .collect();
+    let judged_text = fs::read_to_string(kept).expect("the listing call copied the judged text");
+    assert_eq!(judged_text, format!("{streams}\n{canceled}\n"));
+}
+
 /// The made program of the runner's case. By the path its first argument gives, it records its
 /// environment as the kernel handed it over, its arguments, its working directory and the process that
 /// started it, and then it writes a line to standard output and one to standard error and ends 7.
