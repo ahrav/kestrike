@@ -1399,6 +1399,8 @@ impl Fleet<'_> {
                 (cell.cold, cell.cold_start_due) = (true, true);
                 // The cell's queue ends with its holds.
                 self.end_displaced(at);
+                // The displaced volume's supervisors end with it: the replacement's first start reads no end.
+                self.retire_supervisors(at);
                 let cell = &mut self.cells[at];
                 let fresh =
                     crate::storage::device::sim::media(crate::storage::volume_fixture::MEDIA);

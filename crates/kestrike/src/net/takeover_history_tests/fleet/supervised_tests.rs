@@ -481,6 +481,64 @@ fn an_owner_a_committed_transfer_stopped_ends_at_once_and_its_host_s_next_proces
     }
 }
 
+/// ONE-CORE-A-VOLUME across a replacement. On a seeded fleet H0's supervisors start a child for s1 and for s2,
+/// and s1's child exits `Rerun`. The cell's supervisors then end with its volume
+/// ([`Fleet::retire_supervisors`]): s1's holds an idle core that assigned no incarnation, an empty keeper, an
+/// empty cell and no child, and s2's stands as it stood. The next start for s1 reads no end: the log gains one
+/// start under no label, with a greater incarnation. In the lone-loss run of root 1 H0 takes the shard of the
+/// lost volume over, holds, and activates the replacement by the fresh path: the start ahead of that activation's
+/// `Starting` status carries no label, and the entry ahead of it is no end, where the displaced volume's
+/// supervisor read its held child's end there and gave the replacement's first start that child's label.
+#[test]
+fn a_replacement_volume_s_first_start_comes_from_a_supervisor_that_read_no_end() {
+    let config = Config::supervised_kill(1);
+    let fleet = hosted(&config);
+    let (first, beside) = (fleet.start_run(0, KILLED), fleet.start_run(0, 1));
+    fleet.note_exit(0, KILLED, &Exit::Rerun(crate::host::Rerun::Records));
+    let logged = fleet.cells[KILLED].supervised.borrow().len();
+    fleet.retire_supervisors(KILLED);
+    {
+        let supervisors = fleet.supervisors.borrow();
+        let of = &supervisors[&(0, KILLED)];
+        assert!(
+            matches!(of.core.state(), State::Idle),
+            "{:?}",
+            of.core.state()
+        );
+        assert_eq!(of.core.last(), None);
+        assert!(of.child.is_none());
+        assert_eq!(of.keeper, Unpublished::new());
+        assert!(!of.cell.waiting());
+        let other = supervisors[&(0, 1)].child.as_ref();
+        assert_eq!(other.map(|child| child.incarnation), Some(beside.1));
+    }
+    let next = fleet.start_run(0, KILLED);
+    assert!(next.1 > first.1, "{next:?} follows {first:?}");
+    let started = Supervised::Start {
+        host: fleet.topology.members[0].host,
+        incarnation: next.1,
+        ended: None,
+    };
+    assert_eq!(fleet.cells[KILLED].supervised.borrow()[logged..], [started]);
+
+    let report = run_shared(&Config::lost_alone(1)).expect("a run inside the limits");
+    assert_eq!(starting_order(&report), None, "{}", report.summary());
+    let shard = &report.shards[hosts::FAULTED];
+    let own: Vec<Supervised> = (shard.supervised.iter())
+        .filter(|entry| entry.host().get() == H0)
+        .copied()
+        .collect();
+    let starting = |entry: &Supervised| matches!(entry, Supervised::Starting { .. });
+    let fresh = own.iter().rposition(starting);
+    let fresh = fresh.unwrap_or_else(|| panic!("no Starting status of H0: {own:?}"));
+    assert!(fresh >= 2, "{own:?}");
+    assert!(
+        matches!(own[fresh - 1], Supervised::Start { ended: None, .. }),
+        "{own:?}"
+    );
+    assert!(!matches!(own[fresh - 2], Supervised::End { .. }), "{own:?}");
+}
+
 /// `config`'s seeded fleet with its hosts started.
 fn hosted(config: &Config) -> Fleet<'_> {
     let mut draws = Draws::record(config.root);

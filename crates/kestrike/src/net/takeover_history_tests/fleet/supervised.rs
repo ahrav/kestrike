@@ -46,7 +46,9 @@
 //!   the fleet carries another number, but under the two plants that break the order
 //!   ([`Plant::EarlyStart`], [`Plant::ReusedIncarnation`]).
 //! - ONE-CORE-A-VOLUME: a host's supervisors are kept by member and cell, and an end, a status and a publish try
-//!   reach the supervisor of the cell whose process they are of and no other. The core and the keeper tell ends
+//!   reach the supervisor of the cell whose process they are of and no other. A cell's supervisors start again
+//!   where a replacement takes the cell's volume ([`Fleet::retire_supervisors`]), so no core serves two volumes.
+//!   The core and the keeper tell ends
 //!   apart by incarnation alone, so nothing in their types refuses another volume's; [`Fleet::end_child`] refuses
 //!   a final status that names another volume than its cell's, and the fleet's case
 //!   `an_end_and_a_final_status_of_one_volume_leave_the_core_and_keeper_of_another_as_they_stood` holds the
@@ -200,6 +202,18 @@ impl Supervisor {
     fn read(&mut self, round: u64) -> u64 {
         self.read_us = (round * ROUND_US).max(self.read_us + 1);
         self.read_us
+    }
+
+    /// Starts the supervisor again, as its host's boot starts it: an idle core that assigned no incarnation, an
+    /// empty keeper, an empty cell and no child. Its clock keeps its last reading, so the next start carries a
+    /// greater incarnation than every start ahead of it, and what a plant made of it stays.
+    fn restart(&mut self) {
+        *self = Self {
+            read_us: self.read_us,
+            stamped: self.stamped,
+            planted: self.planted,
+            ..Self::idle()
+        };
     }
 
     /// The hand-over of the final status of `incarnation`: one publish try into the volume's cell for each
@@ -506,21 +520,27 @@ impl Fleet<'_> {
         taken
     }
 
-    /// The supervisors of `member`'s host start again with a boot of the host: each holds an idle core that
-    /// assigned no incarnation, an empty keeper and no child. The host's stop ended its supervisors with its
-    /// processes, so no core reads an end. Each supervisor's clock keeps its last reading, so a start behind the
-    /// boot carries a greater incarnation than every start ahead of it.
+    /// The supervisors of `member`'s host start again with a boot of the host ([`Supervisor::restart`]): each
+    /// holds an idle core that assigned no incarnation, an empty keeper and no child. The host's stop ended its
+    /// supervisors with its processes, so no core reads an end. Each supervisor's clock keeps its last reading, so
+    /// a start behind the boot carries a greater incarnation than every start ahead of it.
     pub(super) fn reset_supervisors(&self, member: usize) {
         let mut supervisors = self.supervisors.borrow_mut();
         let own = supervisors.iter_mut().filter(|((of, _), _)| *of == member);
         for (_, supervisor) in own {
-            let (read_us, stamped) = (supervisor.read_us, supervisor.stamped);
-            *supervisor = Supervisor {
-                read_us,
-                stamped,
-                planted: supervisor.planted,
-                ..Supervisor::idle()
-            };
+            supervisor.restart();
+        }
+    }
+
+    /// The supervisors of cell `at` end with the volume a first fresh activation displaces: each member's
+    /// supervisor for the cell starts again ([`Supervisor::restart`]) and reads no end, so the replacement's first
+    /// start comes from a core that assigned no incarnation, carries no exit label of a process of the displaced
+    /// volume, and no process of the replacement publishes under a displaced child's run (ONE-CORE-A-VOLUME).
+    pub(super) fn retire_supervisors(&self, at: usize) {
+        let mut supervisors = self.supervisors.borrow_mut();
+        let own = supervisors.iter_mut().filter(|((_, of), _)| *of == at);
+        for (_, supervisor) in own {
+            supervisor.restart();
         }
     }
 
