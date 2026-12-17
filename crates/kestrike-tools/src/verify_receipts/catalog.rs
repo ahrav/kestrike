@@ -379,36 +379,17 @@ impl<'a> Catalog<'a> {
         Ok(&self.runners[job])
     }
 
-    /// `control_text` returns the text a control's violation is judged against: a TLC or Quint
-    /// runner case's declared outcome, or the attributes, signature and body of the one `fn` the
-    /// test's module path reaches in `krate`, `*` for any crate. An unmatched name yields an
-    /// empty string. So does a `test` that holds a lone surrogate: behind the listing of the
-    /// runner's cases for a `tlc` or `quint` job, whatever `krate` holds, and with no read of an
-    /// item for another job, where a `krate` that holds one yields the empty string as well.
-    /// A tag comparison control is judged against its site's [`Self::flags`].
-    ///
-    /// # Errors
-    ///
-    /// `control_text` returns the fault of [`Runner::outcomes`] when the Quint runner's cases
-    /// cannot be listed and propagates declaration read and module lookup faults.
-    pub(super) fn control_text(
-        &mut self,
-        test: &Text,
-        job: &str,
-        krate: &Text,
-    ) -> Result<Text, Fault> {
-        if let Some(text) = self.runner_text(test, job)? {
-            return Ok(text);
-        }
-        // A test id or a crate name that holds a lone surrogate names no item.
-        self.item_text(test, krate, Origin::Roots)
-    }
-
     /// `runner_text` returns the declared outcome of the case `test` names where `job` is `tlc`
     /// or `quint`, whose controls are judged against their runner's cases and never against a
     /// Rust item, and `None` for every other job. A name that no case holds yields an empty
-    /// text.
-    fn runner_text(&mut self, test: &Text, job: &str) -> Result<Option<Text>, Fault> {
+    /// text, and so does a `test` that holds a lone surrogate, behind the listing of the
+    /// runner's cases.
+    ///
+    /// # Errors
+    ///
+    /// `runner_text` returns the fault of [`Runner::outcomes`] when the Quint runner's cases
+    /// cannot be listed.
+    pub(super) fn runner_text(&mut self, test: &Text, job: &str) -> Result<Option<Text>, Fault> {
         let Some(runner) = ["tlc", "quint"].into_iter().find(|runner| *runner == job) else {
             return Ok(None);
         };
@@ -715,7 +696,7 @@ impl Catalog<'_> {
 
     /// `resolved_text` returns the text a control of `test` is judged against where `resolved`
     /// places the test. For a `tlc` job that is the runner case's declared outcome, wherever the
-    /// test is placed and also where two targets share it, as [`Self::control_text`] gives it; a
+    /// test is placed and also where two targets share it, as [`Self::runner_text`] gives it; a
     /// `quint` control and a tag comparison control are judged before a placement is asked. For
     /// a job that reads Rust source it is the function of the test's own target for a test
     /// another crate lists, the function a holder resolves for a holder's test (from each root
@@ -851,9 +832,9 @@ impl Catalog<'_> {
             if !declared.contains(&test) {
                 continue;
             }
-            let any = Text::from("*");
             let reason = if word == "quint" {
-                (*written != self.control_text(&test, word, &any)?)
+                let outcome = self.runner_text(&test, word)?.unwrap_or_default();
+                (*written != outcome)
                     .then(|| text!(written.repr(), " differs from the outcome of ", test))
             } else {
                 let stands = if TAG_COMPARE.contains(&word) {

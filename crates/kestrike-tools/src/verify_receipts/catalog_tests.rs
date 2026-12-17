@@ -328,7 +328,8 @@ fn a_control_s_test_id_that_holds_a_lone_surrogate_names_no_item() {
 
 /// The listing holds a case named by the empty text. A Quint control's test id that holds a lone
 /// surrogate names no case, so its text is empty, where the empty name reads that case's
-/// outcome.
+/// outcome. A job that reads Rust source has no runner case: the same name gives it no text, so
+/// no lookup among the crates' sources stands behind a runner's.
 #[test]
 fn a_quint_control_s_test_id_that_holds_a_lone_surrogate_names_no_listed_case() {
     let top = Scratch::new("catalog-quint-surrogate");
@@ -336,16 +337,14 @@ fn a_quint_control_s_test_id_that_holds_a_lone_surrogate_names_no_listed_case() 
     let quint = listing(&top, &cases);
     let inventory = json::parse(INVENTORY).unwrap();
     let mut judge = Catalog::new(&top.0, &quint, &inventory, &[], &[]);
-    let any = Text::from("*");
-    let mut outcome = |test: Text| judge.control_text(&test, "quint", &any).unwrap();
+    let mut outcome = |test: Text| judge.runner_text(&test, "quint").unwrap().unwrap();
     assert_eq!(outcome(Text::from("")), "ok Safety");
     let lone = Text::from_code_points([0xd800]).unwrap();
-    assert_eq!(outcome(lone.clone()), "");
-    // A crate's name is no part of a runner case's lookup.
-    assert_eq!(
-        judge.control_text(&Text::from(""), "quint", &lone).unwrap(),
-        "ok Safety"
-    );
+    assert_eq!(outcome(lone), "");
+    for job in ["workspace", "miri"] {
+        let text = judge.runner_text(&Text::from(""), job).unwrap();
+        assert!(text.is_none(), "{job}");
+    }
 }
 
 /// A Quint record's control states the outcome of its case: the word the case expects and the
@@ -397,10 +396,9 @@ fn a_listing_that_fails_is_a_crash_for_a_test_id_that_holds_a_lone_surrogate() {
     let quint = listing(&top, "no listing");
     let inventory = json::parse(INVENTORY).unwrap();
     let mut judge = Catalog::new(&top.0, &quint, &inventory, &[], &[]);
-    let any = Text::from("*");
     let lone = Text::from_code_points([0xd800]).unwrap();
     for test in [Text::from("suffix-safety"), lone] {
-        let fault = judge.control_text(&test, "quint", &any).unwrap_err();
+        let fault = judge.runner_text(&test, "quint").unwrap_err();
         assert_eq!(fault.class(), "Crash", "{fault}");
     }
 }
