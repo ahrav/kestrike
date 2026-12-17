@@ -601,16 +601,15 @@ impl<'a> Catalog<'a> {
         Ok(declared)
     }
 
-    /// `origin` returns where the sources of `place` are read from, by [`rooting`]. A place that
-    /// a committed list of a target that is no holder gives a test, of another crate or of the
-    /// holder's own, reads the one root of its target: the crate's first
-    /// root, its binary root, `tests/<target>.rs` where the manifest builds the target
-    /// there, or the file directly in `src` that the target's table names. Such a target that
-    /// the manifest declares with `harness = false` holds no test function under a cited id:
-    /// its cited ids are case strings, and its root is asked for its table of cases
-    /// ([`Read::Cases`]). A holder's place whose target is rooted in `src` reads each root of its crate, and
-    /// a holder's place the manifest builds at `tests/<target>.rs` reads that file. Every other
-    /// place is refused with [`Rooting::cited_refusal`]'s message.
+    /// `origin` returns where the sources of `place` are read from, by [`rooting`]: the one root
+    /// of its target, for a holder's place and for a place that a committed list of a target
+    /// that is no holder gives a test, of another crate or of the holder's own. That root is
+    /// the crate's library file, its binary root, `tests/<target>.rs` where the manifest builds
+    /// the target there, or the file directly in `src` that the target's table names. A target
+    /// that is no holder and that the manifest declares with `harness = false` holds no test
+    /// function under a cited id: its cited ids are case strings, and its root is asked for its
+    /// table of cases ([`Read::Cases`]). Every other place is refused with
+    /// [`Rooting::cited_refusal`]'s message.
     /// A holder's place at its crate's library reads
     /// each root of the crate directly. For every other place `origin` reads the crate's
     /// manifest once. A lone surrogate in a place's crate or target makes the place
@@ -648,7 +647,6 @@ impl<'a> Catalog<'a> {
             }
         };
         Ok(match rooting {
-            Rooting::First | Rooting::Binary | Rooting::Source(_) if holder => read(Origin::Roots),
             Rooting::First => read(Origin::Library),
             Rooting::Binary => read(Origin::Binary),
             Rooting::Tests => read(Origin::Target(target.to_owned())),
@@ -882,9 +880,12 @@ impl Catalog<'_> {
                 return Ok(Some(text!(listed, ", and ", reason)));
             }
         };
-        // A holder read from its crate's roots is named by the crate, and a target read from
-        // its own root by the target and the crate.
-        let whole = holder && !matches!(origin, Some(Origin::Target(_)));
+        // Reads across all crate roots identify a place by crate name, and a read of one
+        // root identifies it by target and crate.
+        let whole = match &origin {
+            Some(origin) => *origin == Origin::Roots,
+            None => holder,
+        };
         let declared = match origin {
             Some(origin) => self.declares_test(test, place.krate, origin)?,
             None => false,

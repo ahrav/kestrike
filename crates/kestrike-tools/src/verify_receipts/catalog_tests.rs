@@ -1400,6 +1400,56 @@ fn a_holder_s_target_the_manifest_does_not_build_under_tests_is_refused() {
     }
 }
 
+#[test]
+fn a_holder_s_target_that_is_no_library_is_read_from_its_one_root() {
+    let (library, unit) = (declaring("library"), declaring("unit"));
+    let binary = format!("{}\nfn main() {{}}\n", declaring("binary"));
+    let absent = |call: &str| {
+        let reason =
+            "c::t is no #[test] fn under its module path in the target probe of the far sources";
+        let mut found = vec![("nonexistent-test".to_owned(), reason.to_owned())];
+        found.extend(lacking(call).unwrap());
+        Ok(found)
+    };
+    let package = "[package]\nname = \"far\"\n";
+    let table = |kind: &str, path: &str| {
+        format!("{package}\n[[{kind}]]\nname = \"probe\"\npath = \"{path}\"\n")
+    };
+    let tested = [
+        ("src/lib.rs", library.as_str()),
+        ("src/main.rs", "fn main() {}\n"),
+    ];
+    let run = [
+        ("src/lib.rs", "pub fn helper() {}\n"),
+        ("src/main.rs", binary.as_str()),
+    ];
+    for kind in ["bin", "test"] {
+        let manifest = table(kind, "src/main.rs");
+        let files = [("Cargo.toml", manifest.as_str()), tested[0], tested[1]];
+        assert_eq!(held(&files, "library"), absent("library"), "{kind}");
+        let files = [("Cargo.toml", manifest.as_str()), run[0], run[1]];
+        assert_eq!(held(&files, "binary"), Ok(Vec::new()), "{kind}");
+    }
+    let manifest = table("test", "src/lib.rs");
+    let files = [("Cargo.toml", manifest.as_str()), run[0], run[1]];
+    assert_eq!(held(&files, "binary"), absent("binary"));
+    let files = [("Cargo.toml", manifest.as_str()), tested[0], tested[1]];
+    assert_eq!(held(&files, "library"), Ok(Vec::new()));
+    let manifest = table("test", "src/unit.rs");
+    let files = [
+        ("Cargo.toml", manifest.as_str()),
+        tested[0],
+        ("src/unit.rs", unit.as_str()),
+    ];
+    let refused = unrooted(
+        "probe",
+        "roots probe at src/unit.rs, and a cited test is read from src/lib.rs or src/main.rs alone",
+    );
+    for call in ["library", "unit"] {
+        assert_eq!(held(&files, call), refused, "{call}");
+    }
+}
+
 /// The source reader takes the crate name `*` for every crate. An ordinary crate of that name
 /// that requires tests ends the judgment with a fault, so its list places no test: the cited
 /// test is a test of the library of `duo` with the control's text, no other list names it, and a
