@@ -1,7 +1,8 @@
 //! The reading of one side's trial: one function of the plain values the side recorded, the same with and without
 //! hardware. It cites no status the owner publishes.
 
-use serde_json::{Value, json};
+use serde::ser::{Serialize, SerializeMap, Serializer};
+use serde_json::Value;
 
 use super::reserve::Table;
 use super::writer::Writer;
@@ -83,23 +84,6 @@ impl Trial {
         }
     }
 
-    /// The trial's line of the record, with its word.
-    pub(super) fn json(&self) -> Value {
-        let note = |(at, note): &(u64, String)| json!([at, note]);
-        let report = |(step, at, table): &(&'static str, u64, Table)| table.json(step, *at);
-        let mut line = json!({
-            "trial": self.number,
-            "word": self.word().name(),
-            "region": self.region,
-            "fault": self.fault,
-            "notes": self.notes.iter().map(note).collect::<Vec<_>>(),
-            "reports": self.reports.iter().map(report).collect::<Vec<_>>(),
-        });
-        // The writer's rows move into the line: as a member of `json!` they would be built once more.
-        line["writes"] = self.writes.as_ref().map_or(Value::Null, Writer::json);
-        line
-    }
-
     /// The side's counts of the trial's `TRIAL` line.
     pub(super) fn counts(&self) -> String {
         let writes = self.writes.as_ref().map(Writer::counts);
@@ -110,5 +94,23 @@ impl Trial {
     pub(super) fn landings(&self) -> Vec<String> {
         let served = self.writes.as_ref().and_then(Writer::landing);
         served.into_iter().collect()
+    }
+}
+
+/// The trial's line of the record, with its word. A writer's rows are written from its writes as the line is
+/// written, and the members stand in the order of their names.
+impl Serialize for Trial {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        let report = |(step, at, table): &(&'static str, u64, Table)| table.json(step, *at);
+        let reports: Vec<Value> = self.reports.iter().map(report).collect();
+        let mut line = serializer.serialize_map(Some(7))?;
+        line.serialize_entry("fault", &self.fault)?;
+        line.serialize_entry("notes", &self.notes)?;
+        line.serialize_entry("region", &self.region)?;
+        line.serialize_entry("reports", &reports)?;
+        line.serialize_entry("trial", &self.number)?;
+        line.serialize_entry("word", self.word().name())?;
+        line.serialize_entry("writes", &self.writes)?;
+        line.end()
     }
 }

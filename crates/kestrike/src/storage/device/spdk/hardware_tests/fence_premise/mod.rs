@@ -28,8 +28,8 @@
 //! further trial. The case sends no clear and removes no file, and a run leaves the volume reserved by its last
 //! holder.
 //!
-//! The holder writes, and keeps every write's row in memory, until the fence meets it, the window and a minute
-//! pass, or its budget of 4,194,304 writes a trial is spent. It writes its record's header ahead of its attach,
+//! The holder writes, and keeps every write in memory, until the fence meets it, the window and a minute pass, or
+//! its budget of 8,388,608 writes a trial is spent. It writes its record's header ahead of its attach,
 //! so a record that holds its header alone is a side that ended ahead of its first trial's end, a failed attach
 //! among the causes. A line that the record's file or the side's output refuses ends the side at a status other
 //! than 0 behind its proven stop, with no line behind the refused one. The record's header states what a run

@@ -10,9 +10,10 @@
 //! names what this side wrote whatever stands at the record's name.
 
 use std::fs::File;
-use std::io::Write;
+use std::io::{BufWriter, Write};
 use std::path::{Path, PathBuf};
 
+use serde::Serialize;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 
@@ -35,11 +36,31 @@ pub(super) struct Record {
     refused: Option<String>,
 }
 
-/// The bytes of `line` as the record's file holds it.
-fn bytes_of(line: &Value) -> Vec<u8> {
-    let mut bytes = line.to_string().into_bytes();
-    bytes.push(b'\n');
-    bytes
+/// The record's file and its digest as one sink: the digest takes each run of bytes once the file took it.
+struct Taken<'a> {
+    file: &'a mut File,
+    digest: &'a mut Sha256,
+}
+
+impl Write for Taken<'_> {
+    fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+        self.file.write_all(bytes)?;
+        self.digest.update(bytes);
+        Ok(bytes.len())
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+/// Writes `line` and its newline into `taken` as the line is serialized, a buffer's length at a time, so a line
+/// stands whole in memory nowhere.
+fn written(taken: Taken<'_>, line: &impl Serialize) -> std::io::Result<()> {
+    let mut buffered = BufWriter::new(taken);
+    serde_json::to_writer(&mut buffered, line)?;
+    buffered.write_all(b"\n")?;
+    buffered.flush()
 }
 
 impl Record {
@@ -56,9 +77,13 @@ impl Record {
         lines: Box<dyn Write>,
     ) -> std::io::Result<Self> {
         let stem = dir.join(format!("fence-premise.{side}.{nonce:016x}"));
-        let (path, header) = (Self::path(&stem), bytes_of(header));
+        let (path, mut digest) = (Self::path(&stem), Sha256::new());
         let mut file = File::create_new(&path)?;
-        file.write_all(&header)?;
+        let taken = Taken {
+            file: &mut file,
+            digest: &mut digest,
+        };
+        written(taken, header)?;
         file.sync_all()?;
         crate::bind::Mappings::sync_directory_of(&path)?;
         Ok(Self {
@@ -67,7 +92,7 @@ impl Record {
             lines,
             form,
             words: Vec::new(),
-            digest: Sha256::new_with_prefix(&header),
+            digest,
             refused: None,
         })
     }
@@ -79,16 +104,18 @@ impl Record {
         path.into()
     }
 
-    /// Writes `line` into the file, synced, and takes its bytes into the digest once the file took them.
-    fn append(&mut self, line: &Value) {
+    /// Writes `line` into the file as it is serialized, then syncs the file; the digest takes the line's bytes as
+    /// the file takes them.
+    fn append(&mut self, line: &impl Serialize) {
         if self.refused.is_some() {
             return;
         }
-        let bytes = bytes_of(line);
-        let written = self.file.write_all(&bytes);
-        match written.and_then(|()| self.file.sync_all()) {
-            Ok(()) => self.digest.update(&bytes),
-            Err(error) => self.refuse("the record's file", &error),
+        let taken = Taken {
+            file: &mut self.file,
+            digest: &mut self.digest,
+        };
+        if let Err(error) = written(taken, line).and_then(|()| self.file.sync_all()) {
+            self.refuse("the record's file", &error);
         }
     }
 
@@ -133,7 +160,7 @@ impl Record {
     /// and a `LANDING` line for each landing it holds. Returns the trial's word.
     pub(super) fn trial(&mut self, trial: &Trial) -> Word {
         let (word, form) = (trial.word(), self.form.name());
-        self.append(&trial.json());
+        self.append(trial);
         self.words.push((trial.number, word));
         let (number, counts) = (trial.number, trial.counts());
         self.say(&format!("TRIAL {form} {number} {}{counts}", word.name()));
