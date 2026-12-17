@@ -94,7 +94,7 @@ impl Chain<'_> {
         BuildScratch::unmounted(&named, mounted)
     }
 
-    /// `stands` requires `root` to match `own` and each `below` entry's descriptor and parent-relative name to match its admitted device and inode. Its first pass also reads the mount state at each name through `mounted`, and its second pass repeats the identity checks behind those reads. Any error sets `moved`, which remains set across successful checks.
+    /// `stands` requires `root` to match `own`. For each `below` entry, the descriptor and parent-relative name must match the admitted device and inode, and the name must resolve on `self.mount`. After all mount-state reads succeed, `stands` rechecks the root and every link. Any error sets `moved`; later successes preserve it.
     fn stands(&mut self) -> Result<(), String> {
         let read = |named: bool| {
             if BuildScratch::identity(self.root)? != self.own {
@@ -119,7 +119,7 @@ impl Chain<'_> {
         stands
     }
 
-    /// `entered` calls `stands` after the boundary check, even when the boundary check fails. A `stands` error takes precedence. Admission requires both checks to succeed and `name` in the last directory to identify `dir`.
+    /// `entered` calls `stands` after the boundary check, even when the boundary check fails. A `stands` error takes precedence. Admission requires both checks to succeed and `Chain::linked` to hold for `name` in the last directory and `dir`.
     ///
     /// `plain_name` restricts each call to a single normal component, so `boundary` checks one directory per walk step.
     fn entered(&mut self, name: &std::ffi::OsStr, dir: std::fs::File) -> Result<(), String> {
