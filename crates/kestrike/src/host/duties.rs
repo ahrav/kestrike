@@ -500,14 +500,37 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
     ///
     /// When `lane` holds an outstanding job: every completion the duties adopt is of a job they submitted.
     pub fn new(
-        (_gate, standby): (&HostGate, StandbyGate),
+        gates: (&HostGate, StandbyGate),
         lane: Lane<'l, S, L, P>,
         records: Records<'l>,
         plane: Option<Plane>,
         bounds: SuffixBounds,
         periods: Periods,
     ) -> Self {
-        assert_eq!(lane.outstanding(), 0, "the duties start over an idle lane");
+        Self::over(gates, &mut Some(lane), records, plane, bounds, periods)
+    }
+
+    /// [`Duties::new`] over the lane `started` holds, for a caller that keeps the lane where this builder unwinds.
+    /// The lane leaves `started` as the builder's last step, behind every step that can unwind, so an unwind
+    /// leaves it there, with its thread running and its client held.
+    ///
+    /// # Panics
+    ///
+    /// When `started` holds no lane, or a lane with an outstanding job, which stays in `started`.
+    pub fn over(
+        (_gate, standby): (&HostGate, StandbyGate),
+        started: &mut Option<Lane<'l, S, L, P>>,
+        records: Records<'l>,
+        plane: Option<Plane>,
+        bounds: SuffixBounds,
+        periods: Periods,
+    ) -> Self {
+        let delivered = Vec::with_capacity(super::link::INBOX);
+        #[cfg(test)]
+        tests::building(tests::Builder::New);
+        let lane = started
+            .take_if(|lane| lane.outstanding() == 0)
+            .expect("the duties start over an idle lane");
         Self {
             standby: Some(standby),
             lane,
@@ -556,7 +579,7 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
             linking: None,
             target: None,
             request: None,
-            delivered: Vec::with_capacity(super::link::INBOX),
+            delivered,
             roll_unpublished: false,
             rolling: None,
             open_again: false,

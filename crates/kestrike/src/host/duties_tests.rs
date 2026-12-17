@@ -1435,6 +1435,35 @@ pub(super) fn unbounded() -> bool {
     UNBOUNDED_BINDING.with(Cell::get)
 }
 
+/// A builder of the duties, as a case that plants an unwind inside one names it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Builder {
+    New,
+    Capturing,
+    Rolling,
+    Requesting,
+    Linked,
+}
+
+thread_local! {
+    /// The builder whose next run on this thread unwinds.
+    static UNWINDING: Cell<Option<Builder>> = const { Cell::new(None) };
+}
+
+/// Plants an unwind inside the next run of `builder` on this thread.
+pub(crate) fn unwind_in(builder: Builder) {
+    UNWINDING.set(Some(builder));
+}
+
+/// Runs inside each builder of the duties, ahead of the step that changes them: unwinds once where a case planted
+/// an unwind inside `builder`.
+pub(in crate::host) fn building(builder: Builder) {
+    if UNWINDING.get() == Some(builder) {
+        UNWINDING.set(None);
+        panic!("the builder {builder:?} unwinds");
+    }
+}
+
 /// Whether a planted control that a turn of the serving duties reaches with no capture policy and no planned exit
 /// is set on this thread: the view's snapshot after its reads, the unbounded last binding, a zeroed observation of
 /// the duties' status, the default signal of a step that sampled none, the unguarded drop of ended pairs, or the

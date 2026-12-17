@@ -204,10 +204,18 @@ impl<S: Store, L: WatermarkLog, P: Platform> Duties<'_, S, L, P> {
     /// client's upload `Unknown` unless a replay of the retained terminal reaches the client before the withdrawal;
     /// the object stays in the retained cut under the INVALIDATE and expiry rules of every other object.
     pub fn rolling(mut self, deadline: Deadline) -> Self {
+        self.set_rolling(deadline);
+        self
+    }
+
+    /// [`Duties::rolling`] on duties that stay where their caller keeps them, so an unwind of this builder leaves
+    /// the duties, and the lane they hold, with that caller.
+    pub(in crate::host) fn set_rolling(&mut self, deadline: Deadline) {
+        #[cfg(test)]
+        super::tests::building(super::tests::Builder::Rolling);
         self.rolling
             .get_or_insert_with(|| Box::new(Roll::new()))
             .roll_deadline = Some(deadline);
-        self
     }
 
     /// Takes planned requests sealed for this host under `key` as the owner's one request intake, each requested exit
@@ -218,10 +226,18 @@ impl<S: Store, L: WatermarkLog, P: Platform> Duties<'_, S, L, P> {
     /// share the tenure's one ledger. A later call keeps that ledger and any running exit, and its cap applies to the
     /// requests accepted after it.
     pub fn requesting(mut self, key: RequestKey, deadline: Deadline) -> Self {
+        self.set_requesting(key, deadline);
+        self
+    }
+
+    /// [`Duties::requesting`] on duties that stay where their caller keeps them, so an unwind of this builder
+    /// leaves the duties, and the lane they hold, with that caller.
+    pub(in crate::host) fn set_requesting(&mut self, key: RequestKey, deadline: Deadline) {
+        #[cfg(test)]
+        super::tests::building(super::tests::Builder::Requesting);
         self.rolling
             .get_or_insert_with(|| Box::new(Roll::new()))
             .requests = Some((key, deadline));
-        self
     }
 
     /// Which builders these duties were built through, in the order capture policy, roll cap, request intake and

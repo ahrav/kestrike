@@ -87,6 +87,15 @@ pub(super) struct Linking<'l> {
 
 impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
     pub fn linked(mut self, linked: Linked<'l>) -> Self {
+        self.set_linked(linked);
+        self
+    }
+
+    /// [`Duties::linked`] on duties that stay where their caller keeps them, so an unwind of this builder leaves
+    /// the duties, and the lane they hold, with that caller.
+    pub(in crate::host) fn set_linked(&mut self, linked: Linked<'l>) {
+        #[cfg(test)]
+        super::tests::building(super::tests::Builder::Linked);
         self.linking = Some(Linking {
             linked,
             status_at: 0,
@@ -94,7 +103,6 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
             unpublished: None,
             ending: None,
         });
-        self
     }
 
     /// The driver's part of the owner's entry. `enumeration` is the listing result of the last poll: the check of the

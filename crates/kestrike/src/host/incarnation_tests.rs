@@ -2061,11 +2061,10 @@ fn build_at<R>(
     };
     let gates = (&HostGate::qualified(), StandbyGate::qualified());
     let linking = (&link, run(2), RecoveryStatus::NO_ATTEMPT);
-    let lane = Lane::inline(client, &volume);
-    let duties = dutied(gates, lane, records, serving, linking, (budget, now_us));
-    duties
-        .map(|duties| read(&duties))
-        .map_err(|(fault, _)| fault)
+    let (mut started, mut built) = (Some(Lane::inline(client, &volume)), None);
+    let building = (&mut started, &mut built);
+    dutied(gates, building, records, serving, linking, (budget, now_us))?;
+    Ok(read(built.as_ref().expect("the build left its duties")))
 }
 
 fn build(serving: Serving, budget: &mut EngineBudget) -> Result<[bool; 4], Exit> {
@@ -2271,8 +2270,7 @@ fn uncaptured() -> Serving {
 /// stop: a lane that fails to start, duties that refuse their capture policy, and a lane whose start unwinds. The
 /// caller's hook runs in no turn and the owner tears down to its driver. A lane that never started, or whose
 /// start unwound, leaves no store client; duties that refused their policy hold the started lane, which ends
-/// behind the caller's stop and returns its client, as every started lane does but the one a build of the
-/// duties that unwound took with it.
+/// behind the caller's stop and returns its client, as every started lane does.
 #[test]
 fn a_tenure_whose_duties_are_not_built_is_a_refused_open_told_once_ahead_of_the_stop() {
     let fault = |text: &str| Exit::Fault(text.to_owned());
@@ -2326,8 +2324,7 @@ fn a_tenure_whose_duties_are_not_built_is_a_refused_open_told_once_ahead_of_the_
 /// STOP-BEFORE-WAIT behind a lane that started and no duties were built over: the reading the duties are built
 /// at unwinds, or the lane came from its start with a job outstanding. The tenure ends through the owner's
 /// teardown and the caller's stop with the started lane kept, so the lane ends behind the stop, as every started
-/// lane does but the one a build of the duties that unwound took with it, and returns its client. The hook runs
-/// in no turn.
+/// lane does, and returns its client. The hook runs in no turn.
 #[test]
 fn a_started_lane_no_duties_were_built_over_ends_behind_the_stop() {
     let unwound = Exit::Rerun(Rerun::Unwound);
@@ -2364,6 +2361,54 @@ fn a_started_lane_no_duties_were_built_over_ends_behind_the_stop() {
             "{start:?}: the lane's end returns the client"
         );
     }
+}
+
+/// STOP-BEFORE-WAIT behind a builder of the duties that unwinds: an unwind planted inside each of the five
+/// builders, behind the start of an idle lane, ends the tenure through the owner's teardown and the caller's stop
+/// with the lane still started. The stop takes the driver while the lane's client lives: the client holds the
+/// store's log, and the log one count of a flag the stop reads, two with the stop's own. The lane ends behind
+/// the stop, and its end returns the client. The hook runs in no turn.
+#[test]
+fn a_builder_of_the_duties_that_unwinds_leaves_its_started_lane_to_end_behind_the_stop() {
+    use crate::host::duties::tests::{Builder, unwind_in};
+    let unwound = Exit::Rerun(Rerun::Unwound);
+    let builders = [
+        Builder::New,
+        Builder::Capturing,
+        Builder::Rolling,
+        Builder::Requesting,
+        Builder::Linked,
+    ];
+    // For each builder: the exit; the custody the stop took, the stop's result and the count of the log's flag
+    // at the stop; the caller's closures and the lane's end, in order; and whether the lane's end returned the
+    // client.
+    let seen = builders.map(|planted| {
+        let (world, link, log) = (World::warm(false), Link::default(), MemLog::default());
+        let held = Rc::clone(&log.fail);
+        let at_stop = Rc::new(Cell::new(0));
+        let counted = Rc::clone(&at_stop);
+        let drive = Drive {
+            log,
+            serving: builder([true; 4]),
+            started: Box::new(move || unwind_in(planted)),
+            stopping: Box::new(move || counted.set(Rc::strong_count(&held))),
+            ..Drive::plain()
+        };
+        let ran = incarnation(&world, &link, drive);
+        let ending = ran.ending.expect("a restart role runs its sequence");
+        let refused = Opening::Refused(Cause::Exit(unwound.clone()));
+        assert_eq!(ending.open, refused, "{planted:?}");
+        assert_eq!(ran.opened, Some(refused), "{planted:?}");
+        let stopped = (ran.custody, ending.stopped, at_stop.get());
+        let returned = ending.client.is_some();
+        (planted, ending.exit, stopped, ran.events, returned)
+    });
+    let kept = builders.map(|planted| {
+        let stopped = (Some(Handed::Driver), Stopped::Custody(Ok(())), 2);
+        let events = vec!["told", "stop", "lane"];
+        (planted, unwound.clone(), stopped, events, true)
+    });
+    assert_eq!(seen, kept);
 }
 
 /// STOP-BEFORE-WAIT for an end that took no custody of a disk and parks: a retired role connects nothing, and a
