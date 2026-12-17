@@ -10,6 +10,11 @@
 //!   reads over the simulated disk alone and a cell's report states the pieces unread.
 //!   A later tenure of the cycle runs only behind a report of its own start ([`tied`]): the owner of a start
 //!   that left none, as one that read nothing, is refused ahead of its first device command.
+//! - ONE-ADMISSION: A gated start's reading opens the kernel's node, and its bind enters the binder, only
+//!   under the state directory's admission ([`Admission`]): an exclusive lock of that directory, taken
+//!   without waiting ahead of both, a bind with no reading among them, and refused where another holder has
+//!   it. The reading's thread keeps a reference until it has let the node go, so no later start of the
+//!   directory reads or binds beside a thread that outlived its own start's bind step.
 //!   On either road the reading precedes every write of the start and passes through no serving owner. Its
 //!   report is written and synced under a staging name, renamed over the report's name, and the directory is
 //!   synced, each before the cache opens; a reading whose publish fails at any of those steps cuts the entry at
@@ -2281,14 +2286,39 @@ impl Prebind {
     /// read returned inside the publish, still refuses the bind: the report may not hold what that read
     /// observed, a failed piece among it.
     ///
-    /// It returns `None`, and the start goes on to its bind, in every case but two. Where the report did not
+    /// It returns `None`, and the start goes on to its bind, in every case but three. Where the report did not
     /// publish and the entry at its name could be neither cut to no byte nor removed
     /// ([`Unpublished::stands`]), it returns the reason, and the bind step refuses with it: an entry may then
     /// stand that the check would judge with no proof of a published report, so no owner is launched over it.
-    /// And where the reading's thread still holds its admission at the end of the wait, it returns that
+    /// Where the reading's thread still holds its admission at the end of the wait, it returns that
     /// reason, and the bind step refuses with it: no bind starts beside a thread that may open or read the
-    /// node.
+    /// node. And where the state directory's admission is not taken ([`Admission::taken`]), it returns that
+    /// reason with no reading made and no report written: another start's reading or bind holds it.
+    ///
+    /// `read` takes the state directory's admission for the reading alone and gives its own reference up at
+    /// its return; a start's bind step, which holds the admission through its bind, hands it to
+    /// [`Prebind::read_under`].
     pub(crate) fn read(&self, host: &Host, dir: &Path, serial: &str) -> Option<String> {
+        match Admission::taken(dir) {
+            Ok(admission) => self.read_under(host, dir, serial, &admission),
+            Err(why) => {
+                told(format_args!("{READING}: no reading is made: {why}"));
+                Some(why)
+            }
+        }
+    }
+
+    /// `read_under` is [`Prebind::read`] under the state directory's admission its caller holds. The
+    /// reading's thread takes a reference of its own to `admission` ahead of its open of the node and gives
+    /// it up once it has let the node go, so a thread that outlives the start's wait keeps the admission
+    /// held behind the caller's own reference, and behind the bind step that refuses beside it.
+    pub(crate) fn read_under(
+        &self,
+        host: &Host,
+        dir: &Path,
+        serial: &str,
+        admission: &Arc<Admission>,
+    ) -> Option<String> {
         let Some(ordinal) = last_start(dir).ok().filter(|ordinal| *ordinal > 0) else {
             told(format_args!(
                 "{READING}: the start's own record does not read; check reads {UNREAD}"
@@ -2310,6 +2340,7 @@ impl Prebind {
         // Whether the reading's thread held its admission at the end of the start's wait.
         let mut held = false;
         let at_end = &mut held;
+        let across = Arc::clone(admission);
         let read = move |settled: &[Judged]| {
             let (settled, count) = (settled.to_vec(), settled.len() as u64);
             // What the reads have observed so far.
@@ -2334,6 +2365,9 @@ impl Prebind {
                 };
                 // The node is let go by here, and the thread opens and reads nothing further.
                 admitting.release();
+                // The thread's own reference to the state directory's admission goes behind the node: until
+                // here it kept every other start of the directory from its reading and its bind.
+                drop(across);
                 observed
             };
             let stop = || stopping.close();
@@ -2381,6 +2415,99 @@ impl Prebind {
 /// Why a start goes no further behind a reading whose thread gave no answer inside the start's wait.
 const ADMITTED: &str = "the reading's thread still holds its admission to the kernel's node behind the \
                         start's wait: it may open, read or hold the node, and no bind starts beside it";
+
+/// The name, in the state directory, of the file whose lock is the directory's admission of a gated
+/// start's reading and bind ([`Admission`]).
+pub(crate) const ADMISSION: &str = "cell-node.lock";
+
+/// The admission of a state directory's gated starts to the kernel's node and to the driver bind: an
+/// exclusive lock on the file [`ADMISSION`] of that directory, taken without waiting. A gated start takes
+/// it at its bind step, ahead of its reading's open of the node and of the binder's own bind, a bind with
+/// no reading among them, and holds it through that bind. The reading's thread holds a reference of its
+/// own, which it gives up once it has let the node go; so a thread that outlives its start's wait, and its
+/// start's bind step, which refuses beside it, keeps the admission for as long as it may open, read or
+/// hold the node, and no later start of the directory reads or binds beside it.
+///
+/// The [`Gate`] is one start's memory, and a start gives the cell's lifecycle lock up once its bind step has
+/// refused; this lock is the state directory's and stands across its starts. It is the kernel's `flock` on
+/// the file's open description. Every take opens the file anew, so a second take conflicts with a held
+/// one whatever process and whatever thread makes it, a second take of the holder's own process among
+/// them. The kernel drops the lock with the last descriptor of the description, which is the last
+/// reference to this value, and at the holder's death: nothing that expires stands for a release.
+#[derive(Debug)]
+pub(crate) struct Admission(std::fs::File);
+
+impl Admission {
+    /// `taken` takes the admission of the state directory `dir`, or refuses. `dir` is the directory as the
+    /// start holds it: a gated start's binder spells its state directory through the descriptor the start
+    /// opened, so the file is opened in that directory, whatever its configured path names by then. The
+    /// open creates a file of mode 0600 where none stands, follows no link at the name and waits on
+    /// nothing; the lock is taken without waiting.
+    ///
+    /// # Errors
+    ///
+    /// The reason, with nothing held: another holder has the lock; or the exclusion cannot be established,
+    /// since the file does not open, the opened entry is no regular file, the lock's take fails for
+    /// another cause, or the name does not hold the locked file behind the take, as where the entry was
+    /// replaced under the open, so that another start would lock another file.
+    pub(crate) fn taken(dir: &Path) -> Result<Arc<Self>, String> {
+        let unheld = |why: String| format!("{ADMISSION}: {why}");
+        let failed = |what: &str, error: io::Error| {
+            unheld(format!(
+                "the admission to the kernel's node and to the driver bind cannot be established: \
+                 {what}: {:?}",
+                error.kind()
+            ))
+        };
+        let path = dir.join(ADMISSION);
+        let file = std::fs::OpenOptions::new()
+            .write(true)
+            .create(true)
+            .truncate(false)
+            .mode(0o600)
+            .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+            .open(&path)
+            .map_err(|error| failed("the open", error))?;
+        let opened = (file.metadata()).map_err(|error| failed("the opened file", error))?;
+        if !opened.is_file() {
+            let kind = io::ErrorKind::InvalidInput.into();
+            return Err(failed("the entry is no regular file", kind));
+        }
+        if let Err(error) = file.try_lock().map_err(io::Error::from) {
+            return Err(match error.kind() {
+                io::ErrorKind::WouldBlock => unheld(HELD_ELSEWHERE.to_owned()),
+                _ => failed("the lock", error),
+            });
+        }
+        // The lock excludes the holders of this file alone: a name that holds another file by now would
+        // have the next start lock that one beside this.
+        let held = Self(file);
+        match held.named_by(&path) {
+            Ok(true) => Ok(Arc::new(held)),
+            Ok(false) => {
+                let kind = io::ErrorKind::NotFound.into();
+                Err(failed(
+                    "the name holds another file than the locked one",
+                    kind,
+                ))
+            }
+            Err(error) => Err(failed("the name", error)),
+        }
+    }
+
+    /// Whether `path` names the file this admission holds locked, by its device and inode, with no link
+    /// followed at the name.
+    fn named_by(&self, path: &Path) -> io::Result<bool> {
+        let (held, named) = (self.0.metadata()?, std::fs::symlink_metadata(path)?);
+        Ok((held.dev(), held.ino()) == (named.dev(), named.ino()))
+    }
+}
+
+/// Why a start goes no further where another holder has the state directory's admission.
+const HELD_ELSEWHERE: &str = "another start's reading or bind holds the state directory's admission to the \
+                              kernel's node and to the driver bind: no reading opens the node and no bind \
+                              starts beside it; a reading gives the admission up once it has let the node \
+                              go, and the kernel drops it at its holder's end";
 
 /// The admission to the kernel's node that a start and its reading's thread share. The thread takes it ahead
 /// of its open of the node and gives it back once it has let the node go; the start closes the gate where its

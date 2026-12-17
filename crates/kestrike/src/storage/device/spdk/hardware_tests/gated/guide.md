@@ -39,7 +39,8 @@ the cache's own owner.
   still writes; and beside a `start` at its bind step, which holds neither and holds the directory's
   lifecycle lock, `cell-lifecycle.lock`, it removes that lock's name under its holder, so that another
   command locks a new file beside it, and the records that start reads and the report `cell-reading` it
-  writes. No command of
+  writes; it removes the name of that start's admission to the node and to the bind, `cell-node.lock`,
+  under its holder in the same way. No command of
   the cell is started while a wipe runs. Where the cell cannot establish each of these, it leaves every entry as it stands. The state
   directory stands on the host's system disk.
 - **`prepare`** runs the case `storage::device::spdk::hardware_tests::gated::commands::prepare` once in a cycle,
@@ -467,6 +468,26 @@ behind that, as one whose last read returned while the report was published, sti
 the report may not hold what that read observed. A node that holds one read past a quarter of the limit, and a reading that was
 let through and then stood still, are the cases in which a `start` ends
 behind its reading, by its bind's refusal, with the report stating the pieces unread.
+
+That gate is one start's own, and a `start` whose bind step refused gives the directory's lifecycle lock
+up while its reading may still open, read or hold the node. Across the starts of a state directory the
+exclusion is a lock of the directory's: the file `cell-node.lock`. A gated `start` opens it at its bind
+step in the state directory it holds, creating it where none stands and following no link, and takes the
+kernel's exclusive lock on it (`flock`) without waiting, ahead of its reading's open of the node and of the
+binder's bind, also where it makes no reading. The start holds the lock through its bind. Its reading holds
+a reference of its own, which it gives up once it has let the node go, so a reading that outlives its
+start's wait keeps the lock behind the bind step that refused beside it, for as long as it may open, read
+or hold the node. A later `start` of the directory that finds the lock held refuses at its bind step, with
+`cell-node.lock` named in its reason, and ends as a `start` does for a refused bind: it waits for nothing,
+its reading opens no node and writes no report, and its bind does not enter the binder. So does a `start`
+that cannot establish the exclusion: the file does not open, is no regular file, or is not the file its
+name holds behind the lock's take. The kernel drops the lock with its last holder's reference, which is
+behind the node's release and the bind's return, and at the death of the process that holds it; no entry
+that expires stands for a release. The lock belongs to the file's open description and every take opens
+the file anew, so a second take in the holder's own process, by any thread, conflicts as another
+process's does. The binder's own checks stand behind the admission as before, its in-use check and its
+count ahead of the driver's move among them. The file is one more entry of the state directory, inside the
+reserve the start confirms, and the gated module removes it at no time.
 
 The owner of a start whose reading left something unread finds its own start's report with no piece failed,
 and takes the second road ahead of the cache's first command. The report is that start's own only where it

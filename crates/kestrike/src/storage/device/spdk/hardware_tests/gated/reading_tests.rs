@@ -4087,8 +4087,13 @@ enum Fault {
 }
 
 fn hosted(scratch: &Scratch) -> Host {
+    hosted_at(scratch.path())
+}
+
+/// The host of a case whose scratch directory is `dir`: its entries stand under `dir`'s `host`.
+fn hosted_at(dir: &Path) -> Host {
     let mappings = crate::bind::mappings_tests::sample(None);
-    let root = scratch.path().join("host");
+    let root = dir.join("host");
     Host::rooted(&root, &mappings.instance, &mappings.boot)
 }
 
@@ -4360,6 +4365,12 @@ fn manifest(scratch: &Scratch) -> Manifest {
     let path = scratch.path().join("wc");
     std::fs::write(&path, text).unwrap();
     std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600)).unwrap();
+    manifest_of(scratch.path())
+}
+
+/// The manifest that [`manifest`] wrote in the scratch directory `dir`, read again.
+fn manifest_of(dir: &Path) -> Manifest {
+    let path = dir.join("wc");
     let owner = std::os::unix::fs::MetadataExt::uid(&std::fs::metadata(&path).unwrap());
     Manifest::read(&path, owner).unwrap()
 }
@@ -4376,6 +4387,22 @@ fn bound(setup: &Setup, scratch: &Scratch, host: &Host, prebind: Option<Prebind>
     );
     let bound = Steps::bind(&cased, SERIAL, &manifest(scratch), false);
     bound.expect_err("a scratch host binds nothing")
+}
+
+/// `read_free` makes the reading of `prebind` over `state` behind a reading of the same directory whose
+/// thread has yet to let its node go. Such a thread holds the state directory's admission until then, and
+/// a reading that finds the admission held is refused with no report written. The case waits that
+/// refusal out, for twenty seconds at most, and returns what the reading it then made returned.
+fn read_free(prebind: &Prebind, host: &Host, state: &Path, serial: &str) -> Option<String> {
+    let until = std::time::Instant::now() + Duration::from_secs(20);
+    loop {
+        let refused = prebind.read(host, state, serial);
+        let held = (refused.as_deref()).is_some_and(|why| why.contains(ADMISSION));
+        if !held || std::time::Instant::now() >= until {
+            return refused;
+        }
+        std::thread::sleep(Duration::from_millis(5));
+    }
 }
 
 /// The whole report of the start 2 by `road` over the record that stands in `dir`, which settles `settled`.
@@ -4450,11 +4477,12 @@ fn behind_a_killed_tenure_the_next_start_reads_each_settled_piece_back_and_check
     let worded_bind = &source[source.find("\nimpl Steps for Worded {").unwrap()..];
     let bind = &worded_bind[worded_bind.find("\n    fn bind(\n").unwrap()..];
     let bind = &bind[..bind.find("\n    }\n").unwrap()];
-    let read = bind.find("ahead.read(").expect("the reading");
-    let driver = bind.find("Steps::bind(&self.0").expect("the binder's bind");
+    let admission = bind.find("self.0.admission()?").expect("the admission");
+    let read = bind.find("ahead.read_under(").expect("the reading");
+    let driver = (bind.find(".bind_under(&admission")).expect("the binder's bind");
     assert!(
-        read < driver,
-        "the reading stands ahead of the bind: {bind}"
+        admission < read && read < driver,
+        "the admission stands ahead of the reading, and the reading ahead of the bind: {bind}"
     );
     let arming = recorded(&base(&setup.state), 2, Armed::Later(HELD, 1)).unwrap();
     assert!(matches!(arming, Arming::Plain), "nothing is left to read");
@@ -4660,13 +4688,15 @@ fn a_node_that_is_not_the_volume_s_or_gives_no_read_leaves_the_reading_unread_an
     // The exercise's commands touch the device inside the bytes its words admit, and so does the reading. A
     // record whose lines lie inside them is read whole. One byte fewer, and the write's line states a byte
     // past them: it is none the wrapper stated, the record does not replay for the reading, and the node is
-    // asked for nothing.
+    // asked for nothing. The last row's thread stood inside a read until its double went, and it holds the
+    // state directory's admission until it has let the node go: the next reading waits that refusal out.
     for (cap, read) in [(UNIT, 1), (UNIT - 1, 0)] {
         let capped = Prebind {
             bytes: cap,
             ..prebind(&host, &bytes, Fault::None)
         };
-        capped.read(&host, &state, SERIAL);
+        let refused = read_free(&capped, &host, &state, SERIAL);
+        assert_eq!(refused, None, "{cap}");
         let report = standing(&state).unwrap().expect("the start's report");
         assert_eq!(report.observed.read, read, "{cap}");
         let why = report.observed.unread.as_deref();
@@ -4991,7 +5021,9 @@ fn a_piece_that_read_with_other_bytes_stays_failed_past_a_refused_read_and_past_
 /// let through and then stood still, here inside its open of the node, keeps the bind from starting: at the
 /// end of the start's wait the admission is still out, the bind step refuses with the reading's reason, ahead
 /// of the binder's own bind, and the report states that the thread may hold the node. Let go behind that, the
-/// open returns to a closed gate: the thread asks the node for no read and lets it go.
+/// open returns to a closed gate: the thread asks the node for no read and lets it go. While the thread
+/// stands there it holds the state directory's admission too: a second bind step of the same process, on
+/// another thread, is refused ahead of the binder, and behind the node's release one enters it.
 #[test]
 fn a_reading_s_thread_that_still_holds_its_admission_keeps_the_bind_from_starting() {
     let gate = Gate::default();
@@ -5073,6 +5105,23 @@ fn a_reading_s_thread_that_still_holds_its_admission_keeps_the_bind_from_startin
     let why = report.observed.unread.as_deref().expect("the reason");
     assert!(why.contains("it may hold the node"), "{why}");
     assert_eq!(report.observed.read, 0);
+    // The state directory's admission is still the thread's. A second bind step of this process, on
+    // another thread and with no reading, is refused ahead of the binder, as another process's is: the
+    // lock is the file's open description's, and each take opens the file anew.
+    let lock = state.join(super::super::cell::exercise::OWNER_LOCK);
+    let plain = || {
+        let binder = Binder::new(host.clone(), state.clone());
+        let worded = Worded(Cased(binder, Given::default()), Armed::First(HELD), None);
+        let bound = Steps::bind(&worded, SERIAL, &manifest_of(scratch.path()), false);
+        bound.expect_err("a scratch host binds nothing").why
+    };
+    let beside = std::thread::scope(|scope| scope.spawn(plain).join().unwrap());
+    assert_eq!(
+        (beside.contains(ADMISSION), lock.exists()),
+        (true, false),
+        "whether the admission refused a second thread's bind step beside the reading's thread, and \
+         whether that bind entered the binder: {beside}"
+    );
     release.send(()).unwrap();
     let let_go = gone.recv_timeout(Duration::from_secs(20));
     assert_eq!(
@@ -5082,6 +5131,321 @@ fn a_reading_s_thread_that_still_holds_its_admission_keeps_the_bind_from_startin
     );
     let none: Vec<u64> = Vec::new();
     assert_eq!(*asked.lock().unwrap(), none, "no read behind the close");
+    // Behind the node the thread gives the admission up, and a bind step of this process enters the binder.
+    let until = std::time::Instant::now() + Duration::from_secs(20);
+    let behind = loop {
+        let why = plain();
+        if !why.contains(ADMISSION) || std::time::Instant::now() >= until {
+            break why;
+        }
+        std::thread::sleep(Duration::from_millis(5));
+    };
+    assert_eq!(
+        (behind.contains(ADMISSION), lock.exists()),
+        (false, true),
+        "behind the node's release: {behind}"
+    );
+}
+
+const ADMISSION_CASE: &str = "storage::device::spdk::hardware_tests::gated::reading_tests::\
+                              a_retry_start_does_not_enter_the_binder_beside_an_earlier_start_s_reader_that_holds_the_node";
+/// The variable that names, for a child of [`ADMISSION_CASE`], the case's directory: the host's root, the
+/// manifest, the state directories and the marks stand under it.
+const ADMISSION_DIR: &str = "KESTRIKE_GATED_ADMISSION_DIR";
+/// The variable that names what a child of [`ADMISSION_CASE`] is: the `earlier` start, whose reading's
+/// thread stays inside a read of the node, a `retry` that finds the cycle's record, or a `plain` start,
+/// which makes no reading.
+const ADMISSION_ROLE: &str = "KESTRIKE_GATED_ADMISSION_ROLE";
+/// The variable that names the state directory of a child of [`ADMISSION_CASE`], under the case's directory.
+const ADMISSION_STATE: &str = "KESTRIKE_GATED_ADMISSION_STATE";
+/// The variable that names the mark a child of [`ADMISSION_CASE`] leaves of its bind step.
+const ADMISSION_MARK: &str = "KESTRIKE_GATED_ADMISSION_MARK";
+/// The name of the file whose lock is the state directory's admission, as a refusal names it.
+const ADMISSION: &str = "cell-node.lock";
+
+/// Writes the mark `name` in `marks` in one rename, so that its reader finds it whole or not at all.
+fn mark(marks: &Path, name: &str, text: &str) {
+    let staged = marks.join(format!("{name}.staged"));
+    std::fs::write(&staged, text).unwrap();
+    std::fs::rename(staged, marks.join(name)).unwrap();
+}
+
+/// Waits up to two minutes for the mark `name` in `marks` and returns its text.
+fn mark_of(marks: &Path, name: &str) -> String {
+    let until = std::time::Instant::now() + Duration::from_secs(120);
+    loop {
+        if let Ok(text) = std::fs::read_to_string(marks.join(name)) {
+            return text;
+        }
+        assert!(std::time::Instant::now() < until, "no mark {name}");
+        std::thread::sleep(Duration::from_millis(10));
+    }
+}
+
+/// What the mark of a start's bind step states: whether the start took the cell's lifecycle lock, whether
+/// its bind entered the binder, the count of the reads its reading asked the node for, and the reason its
+/// bind step gave.
+fn bind_step(marks: &Path, name: &str) -> (bool, bool, usize, String) {
+    let text = mark_of(marks, name);
+    let (facts, why) = text.split_once('\n').expect("the facts and the reason");
+    let facts: Vec<&str> = facts.split(' ').collect();
+    let [lifecycle, entered, reads] = facts.as_slice() else {
+        panic!("three facts: {text}");
+    };
+    (
+        *lifecycle == "true",
+        *entered == "true",
+        reads.parse().unwrap(),
+        why.to_owned(),
+    )
+}
+
+/// Leaves a mark where it is dropped: the double of the node holds one, so the mark stands once the
+/// reading's thread has let the node go.
+struct Gone(std::path::PathBuf, String);
+
+impl Drop for Gone {
+    fn drop(&mut self) {
+        mark(&self.0, &self.1, "");
+    }
+}
+
+/// One start's bind step, in a child of [`ADMISSION_CASE`] under the case's directory `dir`. The start
+/// holds the cell's lifecycle lock across its bind step and gives it up behind it, as the cell's launch
+/// does, and then leaves its mark: whether it took that lock, whether its bind entered the binder, the
+/// reads its reading asked the node for, and the bind step's reason. The binder is the cell's own over a
+/// scratch host, which binds nothing; its bind's first step takes the owner lock, which creates
+/// `bind.lock` in a state directory that holds none, so that entry is the binder's entry.
+///
+/// The `earlier` start's node stands still inside its first read until the case lets it go, and the
+/// start's wait ends once the thread stands there: its bind step refuses beside the thread, and the
+/// process then stays, as a start does whose told line blocks, until the case ends it.
+fn admission_child(dir: &Path) {
+    let var = |name: &str| std::env::var(name).unwrap_or_else(|_| panic!("{name}"));
+    let (role, state, name) = (
+        var(ADMISSION_ROLE),
+        var(ADMISSION_STATE),
+        var(ADMISSION_MARK),
+    );
+    let (marks, host, bytes) = (dir.join("marks"), hosted_at(dir), piece(3));
+    let released = marks.join(format!("release.{state}"));
+    let state_name = state.clone();
+    let state = dir.join(state);
+    let cycle = super::super::cell::commands::lifecycle(&state);
+    let lifecycle = cycle.is_ok();
+    let (armed, node, asked) = match role.as_str() {
+        "earlier" => {
+            let (entered, reading) = mpsc::channel::<()>();
+            let (medium, at) = (Arc::new(bytes.clone()), marks.clone());
+            let open: Open = Arc::new(move |_: &Path| {
+                let (medium, entered) = (Arc::clone(&medium), entered.clone());
+                let gone = Gone(at.clone(), format!("gone.{state_name}"));
+                let released = released.clone();
+                Ok(Found {
+                    rdev: libc::makedev(259, 1),
+                    block: true,
+                    read: Box::new(move |into, start| {
+                        let _held_until_the_node_goes = &gone;
+                        direct_unit(into, start)?;
+                        let _ = entered.send(());
+                        while !released.exists() {
+                            std::thread::sleep(Duration::from_millis(5));
+                        }
+                        let from = start as usize;
+                        into.copy_from_slice(&medium[from..from + into.len()]);
+                        Ok(into.len())
+                    }),
+                })
+            });
+            // The wait's first part ends, with no answer, once the thread stands in its read; the second
+            // ends with none at once.
+            let reading = Mutex::new(reading);
+            let first = std::sync::atomic::AtomicBool::new(true);
+            let wait: Wait = Arc::new(move |_, _| {
+                if first.swap(false, std::sync::atomic::Ordering::SeqCst) {
+                    reading.lock().unwrap().recv().unwrap();
+                }
+                None
+            });
+            let node = Prebind {
+                run: RUN.to_owned(),
+                cycle: CYCLE,
+                namespace: NODE.to_owned(),
+                bytes: u64::MAX,
+                bound: Duration::from_secs(60),
+                open,
+                wait,
+            };
+            (Armed::Later(HELD, 1), Some(node), Arc::default())
+        }
+        "retry" => {
+            let (node, asked) = prebind_asked(&host, &bytes, Fault::None);
+            (Armed::Later(HELD, 1), Some(node), asked)
+        }
+        "plain" => (Armed::First(HELD), None, Arc::default()),
+        role => panic!("the role {role}"),
+    };
+    let binder = Binder::new(host.clone(), state.clone());
+    let worded = Worded(Cased(binder, Given::default()), armed, node);
+    let bound = Steps::bind(&worded, SERIAL, &manifest_of(dir), false);
+    drop(cycle);
+    let why = bound.expect_err("a scratch host binds nothing").why;
+    let entered = state
+        .join(super::super::cell::exercise::OWNER_LOCK)
+        .exists();
+    let reads = asked.lock().unwrap().len();
+    mark(
+        &marks,
+        &name,
+        &format!("{lifecycle} {entered} {reads}\n{why}"),
+    );
+    if role == "earlier" {
+        mark_of(&marks, &format!("exit.{name}"));
+    }
+}
+
+/// The admission to the kernel's node and to the driver bind is the state directory's, across its starts,
+/// and the kernel's to release. Two start processes run here, each a child of this case, over one state
+/// directory, a double of the node and the cell's binder over a scratch host. The earlier start's reading
+/// is admitted and stands inside a read of the node; its wait ends, its bind step refuses beside its own
+/// thread, it gives the cell's lifecycle lock up and stays, as a start does whose told line blocks. A
+/// retry with the same writes record takes the lifecycle lock and is refused at its bind step with the
+/// admission's reason: its reading asks the node for nothing and writes no report, and its bind does not
+/// enter the binder, whose first step would leave `bind.lock` in the state directory. A start that makes
+/// no reading is refused there as well. Behind the node's release, with the earlier process still there,
+/// the admission bars no retry: the retry reads, enters the binder and gets the binder's own refusal of a
+/// scratch host, so every other check of the bind applies. In a second state directory the earlier
+/// start's process is killed with its thread inside the read, and the retry behind its death enters the
+/// binder as well.
+#[test]
+fn a_retry_start_does_not_enter_the_binder_beside_an_earlier_start_s_reader_that_holds_the_node() {
+    if crate::exact_child::is_child(ADMISSION_CASE) {
+        let dir = std::env::var_os(ADMISSION_DIR).expect("the case's directory");
+        return admission_child(Path::new(&dir));
+    }
+    let scratch = Scratch::new();
+    let dir = scratch.path();
+    let marks = dir.join("marks");
+    std::fs::create_dir(&marks).unwrap();
+    let (host, bytes) = (hosted(&scratch), piece(3));
+    // The host's entries of the node and the manifest are laid once, ahead of every start.
+    drop(prebind(&host, &bytes, Fault::None));
+    manifest(&scratch);
+    let lines = [write(0, 0, &bytes), completed(0, true)];
+    for state in ["state", "second"] {
+        let state = dir.join(state);
+        state_dir(&state);
+        std::fs::write(state.join(WRITES), record(&lines)).unwrap();
+        tenured(&state, 1);
+        started(&state, 2);
+    }
+    let spawned = |role: &str, state: &str, name: &str| {
+        let env = [
+            (ADMISSION_DIR, dir.to_str().unwrap()),
+            (ADMISSION_ROLE, role),
+            (ADMISSION_STATE, state),
+            (ADMISSION_MARK, name),
+        ];
+        crate::exact_child::ExactChild::spawn(ADMISSION_CASE, &env).unwrap()
+    };
+    let deadline = || std::time::Instant::now() + Duration::from_secs(120);
+    // A start that runs to its end: its bind step's mark, behind the child's own end.
+    let start = |role: &str, state: &str, name: &str| {
+        let outcome = spawned(role, state, name).finish(deadline());
+        let completed = matches!(outcome, crate::exact_child::Outcome::Completed { .. });
+        assert!(completed, "{name}: {outcome:?}");
+        bind_step(&marks, name)
+    };
+    let held = "another start's reading or bind holds the state directory's admission";
+    let first = dir.join("state");
+    // A retry behind a release: the earlier reading's thread gives the admission up just behind the node,
+    // so the retry is made again, for twenty seconds at most, while the admission's refusal stands.
+    let behind = |state: &str, name: &str| {
+        let until = std::time::Instant::now() + Duration::from_secs(20);
+        let mut attempt = 0;
+        loop {
+            let step = start("retry", state, &format!("{name}.{attempt}"));
+            if !step.3.contains(ADMISSION) || std::time::Instant::now() >= until {
+                break step;
+            }
+            attempt += 1;
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    };
+
+    // The earlier start: its bind step refused beside its own reading's thread, and it gave the lifecycle
+    // lock up. Its thread stands inside its read of the node.
+    let earlier = spawned("earlier", "state", "earlier");
+    let (lifecycle, entered, _, why) = bind_step(&marks, "earlier");
+    assert!(
+        lifecycle && !entered && why.contains("still holds its admission"),
+        "the earlier start's own bind step refuses: {why}"
+    );
+    let left = standing(&first)
+        .unwrap()
+        .expect("the earlier start's report");
+
+    let (lifecycle, entered, reads, why) = start("retry", "state", "retry");
+    assert!(lifecycle, "the earlier start gave the lifecycle lock up");
+    assert_eq!(
+        (entered, reads),
+        (false, 0),
+        "whether the retry's bind entered the binder, and the reads its reading asked the node for, \
+         beside the earlier start's reader: {why}"
+    );
+    assert!(why.contains(ADMISSION) && why.contains(held), "{why}");
+    assert_eq!(
+        standing(&first),
+        Ok(Some(left)),
+        "the retry wrote no report"
+    );
+    let (_, entered, _, why) = start("plain", "state", "plain");
+    assert!(
+        !entered && why.contains(ADMISSION) && why.contains(held),
+        "a bind with no reading takes the admission too: {why}"
+    );
+
+    // Behind the node's release, with the earlier process still there, the admission bars no retry.
+    mark(&marks, "release.state", "");
+    mark_of(&marks, "gone.state");
+    let (lifecycle, entered, reads, why) = behind("state", "released");
+    assert_eq!(
+        (lifecycle, entered, reads),
+        (true, true, 1),
+        "behind the node's release: {why}"
+    );
+    assert!(!why.contains(ADMISSION), "the binder's own refusal: {why}");
+    mark(&marks, "exit.earlier", "");
+    let outcome = earlier.finish(deadline());
+    let completed = matches!(outcome, crate::exact_child::Outcome::Completed { .. });
+    assert!(completed, "the earlier start ends: {outcome:?}");
+
+    // Behind the earlier process's death, its thread still inside the read, the kernel has let the
+    // admission go.
+    let second = spawned("earlier", "second", "second");
+    let (_, entered, _, why) = bind_step(&marks, "second");
+    assert!(
+        !entered && why.contains("still holds its admission"),
+        "{why}"
+    );
+    let (_, entered, reads, why) = start("retry", "second", "beside");
+    assert_eq!(
+        (entered, reads),
+        (false, 0),
+        "beside the live reader: {why}"
+    );
+    drop(second.kill());
+    assert!(
+        !marks.join("gone.second").exists(),
+        "the thread stood in the read"
+    );
+    let (lifecycle, entered, reads, why) = behind("second", "dead");
+    assert_eq!(
+        (lifecycle, entered, reads),
+        (true, true, 1),
+        "behind the earlier process's death: {why}"
+    );
+    assert!(!why.contains(ADMISSION), "the binder's own refusal: {why}");
 }
 
 /// A start's kind builds the reading for a start that finds its cycle's record, and for no other. With no

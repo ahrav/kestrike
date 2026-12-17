@@ -28,7 +28,7 @@ use super::hold::{self, Arming, Header, WRITES, Writes};
 use super::instant::{self, Instant};
 use super::instants::{self, Armed, Given};
 use super::owner::{BOUNDS, Direct, Gated, Tenured, boot_ticks, limits};
-use super::reading::{self, Prebind};
+use super::reading::{self, Admission, Prebind};
 use super::sizing::{self, Pattern};
 use crate::failover::evidence::Pair;
 use crate::failover::record::Binding;
@@ -190,6 +190,36 @@ impl Reads for Cased {
     }
 }
 
+impl Cased {
+    /// `admission` takes the admission of the binder's state directory to the kernel's node and to the
+    /// driver bind ([`Admission::taken`]): every bind step of a gated start takes it first, with or
+    /// without a reading, and holds it through the binder's own bind.
+    ///
+    /// # Errors
+    ///
+    /// The bind step's refusal with the admission's reason: another start's reading or bind holds the
+    /// admission, or the exclusion cannot be established. The binder is not entered.
+    fn admission(&self) -> Result<Arc<Admission>, Unbound> {
+        Admission::taken(Steps::state_dir(&self.0)).map_err(|why| Unbound {
+            why,
+            unrestored: false,
+            manifest: false,
+        })
+    }
+
+    /// `bind_under` is the binder's own bind under the state directory's admission, which its caller took
+    /// ahead of it and holds until it returns. It is the one call of that bind on a gated start's road.
+    fn bind_under(
+        &self,
+        _held: &Admission,
+        serial: &str,
+        manifest: &Manifest,
+        allow_no_iommu: bool,
+    ) -> Result<Option<Recorded>, Unbound> {
+        Steps::bind(&self.0, serial, manifest, allow_no_iommu)
+    }
+}
+
 impl Steps for Cased {
     fn attached(&self, kind: &str) -> Result<(), String> {
         Steps::attached(&self.0, kind)
@@ -199,13 +229,16 @@ impl Steps for Cased {
         Steps::state_dir(&self.0)
     }
 
+    /// The binder's bind under the state directory's admission, which this step takes first and refuses
+    /// without: a bind that makes no reading is as much another start's to be kept from as one that does.
     fn bind(
         &self,
         serial: &str,
         manifest: &Manifest,
         allow_no_iommu: bool,
     ) -> Result<Option<Recorded>, Unbound> {
-        Steps::bind(&self.0, serial, manifest, allow_no_iommu)
+        let admission = self.admission()?;
+        self.bind_under(&admission, serial, manifest, allow_no_iommu)
     }
 
     fn bound(
@@ -314,14 +347,23 @@ impl Steps for Worded {
     /// may open, read or hold the node, and no bind starts beside it. And a report that did not publish, whose
     /// entry the reading could neither cut to no byte nor remove:
     /// the check would judge that entry with no proof of a published report.
+    ///
+    /// The step takes the state directory's admission first ([`Admission`]), with or without a reading, and
+    /// holds it through the binder's bind. The gate above is this start's own memory, and a start whose
+    /// bind step refused gives the cell's lifecycle lock up while its reading's thread may still open, read
+    /// or hold the node; that thread keeps a reference to the admission until it has let the node go. So a
+    /// later start of the directory that finds the admission held refuses here, ahead of its own reading's
+    /// open of the node and of the binder's bind, and does not wait.
     fn bind(
         &self,
         serial: &str,
         manifest: &Manifest,
         allow_no_iommu: bool,
     ) -> Result<Option<Recorded>, Unbound> {
+        let admission = self.0.admission()?;
         if let Some(ahead) = &self.2 {
-            let refused = ahead.read(Reads::host(&self.0), Steps::state_dir(&self.0), serial);
+            let (host, dir) = (Reads::host(&self.0), Steps::state_dir(&self.0));
+            let refused = ahead.read_under(host, dir, serial, &admission);
             if let Some(why) = refused {
                 return Err(Unbound {
                     why,
@@ -330,7 +372,8 @@ impl Steps for Worded {
                 });
             }
         }
-        Steps::bind(&self.0, serial, manifest, allow_no_iommu)
+        self.0
+            .bind_under(&admission, serial, manifest, allow_no_iommu)
     }
 
     fn bound(
