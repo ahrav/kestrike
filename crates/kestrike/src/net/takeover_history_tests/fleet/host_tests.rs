@@ -8777,11 +8777,16 @@ fn a_returned_host_s_held_restart_completes_its_return_at_its_rerun() {
         heal: None,
     });
     let report = scripted(&Config::host_loss(1), script);
-    assert!(
-        report.hosts.takeovers.is_empty(),
-        "{:?}",
-        report.hosts.takeovers
-    );
+    let periods = &report.hosts.takeovers;
+    let rounds: Vec<u64> = periods.iter().map(|period| period.round).collect();
+    let stale = report.hosts.stale_refusals.iter();
+    let stale: Vec<u64> = stale.map(|&(round, ..)| round).collect();
+    assert_eq!(stale, rounds, "{periods:?}");
+    let unwritten = |period: &hosts::Attempt| {
+        period.refused.as_deref() == Some("Stopped") && period.commands.is_empty()
+    };
+    assert!(periods.iter().all(unwritten), "{periods:?}");
+    assert_eq!(report.takeovers, 0);
     let s3 = &report.shards[3];
     let last = s3.recoveries.last().expect("a recovery");
     assert_eq!((s3.recoveries.len(), last.host.get()), (2, H3));

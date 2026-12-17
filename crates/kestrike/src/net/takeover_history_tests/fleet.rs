@@ -1217,6 +1217,10 @@ impl Config {
         Self::repair(root, Scenario::ImpairedBrief)
     }
 
+    pub(crate) fn impaired_reread(root: u64) -> Self {
+        Self::repair(root, Scenario::ImpairedReread)
+    }
+
     pub(crate) fn stall(root: u64) -> Self {
         Self::repair(root, Scenario::Stall)
     }
@@ -2848,9 +2852,8 @@ struct Cell {
     /// The coverage pages the seeded shard record declares.
     pages: u16,
     recoveries: Vec<Recovered>,
-    /// Each tenure of the shard that a crash of its host dropped while its bring-up ran, before its client session
-    /// opened (`Fleet::lose_host`): it entered no activation in the shard's history and reached no sweep, so the
-    /// retained-set check counts no sweep due from it ([`Retention::activations`]).
+    /// A shard tenure qualifies when a host crash (`Fleet::lose_host`) or takeover (`Fleet::take_over`) ends its
+    /// bring-up before the client session opens.
     dropped_rising: Vec<Tenure>,
     /// Each entry pairs a sweep's tenure with an eligible object that the sweep's exact count excludes.
     unserved: Vec<(Tenure, u8)>,

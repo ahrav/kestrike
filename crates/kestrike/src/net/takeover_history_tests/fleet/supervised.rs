@@ -320,13 +320,6 @@ impl Fleet<'_> {
     /// The exit label the statuses of the run `incarnation` of `member`'s process for cell `at` carry: the label
     /// the start of the supervisor's child carried, its predecessor's, where that child publishes as
     /// `incarnation`, and none for another run's status.
-    ///
-    /// One label is not carried: `Held`. The fleet keeps a held process as a standing hold, whose `Held` statuses
-    /// it builds until its queue runs the process's next incarnation, and the host agent reads a status that
-    /// shows the `Held` exit of the run ahead of it as a held process until that run serves (HOST-HEALTH of
-    /// `host::agent`). A successor that carried the label would keep its host read held through its bring-up,
-    /// which moves which standbys are nominated: the fleet's histories would change beyond the runs and the
-    /// statuses' contents. The successor of a hold therefore carries no label.
     pub(super) fn behind(
         &self,
         member: usize,
@@ -335,8 +328,7 @@ impl Fleet<'_> {
     ) -> Option<Ended> {
         let supervisors = self.supervisors.borrow();
         let child = supervisors.get(&(member, at))?.child.as_ref()?;
-        let carried = |label: &Ended| child.stamp == incarnation && *label != Ended::Held;
-        child.behind.filter(carried)
+        child.behind.filter(|_| child.stamp == incarnation)
     }
 
     /// Notes that the incarnation of `member`'s process for cell `at` ended with `exit`: the end its supervisor
