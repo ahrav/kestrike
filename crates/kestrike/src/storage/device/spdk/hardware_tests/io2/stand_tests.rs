@@ -13,7 +13,7 @@ use super::super::cell::sim::Sim;
 use super::super::cell::tape::Tape;
 use super::cell_form::{agreed, tenures};
 use super::stand::{ELSEWHERE, ELSEWHERE_NAMED, Held, TWO_ADMITTED, UNREAD, Volume, tenured};
-use super::tenure::{Stand, admitted, captured, held_form, held_path, identity};
+use super::tenure::{Stand, admitted, captured, held_form, held_path, identity, numbers_of};
 use super::tenure_tests::{
     Dir, FIRST_US, Restored, STEP_US, Swap, TAPE, entries, furnished, plan, swapped, zeroed,
 };
@@ -166,39 +166,92 @@ impl Steps for Locking {
     }
 }
 
-/// The tenure runs only in the directory the run was admitted in. With the admitted directory parked and another private directory at its name, which holds a kept store of its own, the lock the tenure's bind takes by that name holds the other directory, and the tenure is refused directly behind the bind: no stop mark is lodged, no store recovered, `run` is not called, no lock goes into custody, and that directory keeps every entry and byte. A run whose admitted directory was not read is refused by its own words.
+/// The tenure runs only in the directory the run was admitted in, and the numbers it holds its lock to are the ones it reads from the descriptor it is lent. The descriptor is opened at the state directory's name while that name leads to the admitted directory. Then the name is moved to another directory: the admitted one is parked, and another private directory, which holds a kept store of its own, stands at its name. The lock the tenure's bind takes by that name holds the other directory. A read by the name at the call would give that directory's numbers and agree with the lock; the numbers read from the descriptor are the parked directory's, and the tenure is refused directly behind the bind: no stop mark is lodged, no store recovered, `run` is not called, no lock goes into custody, and the directory at the name keeps every entry and byte. A run that lends no descriptor is refused by its own words.
+///
+/// What keeps the admitted directory alive from the read of its numbers through both comparisons is the borrow in `tenured`'s signature, which the compiler holds every caller to, and no check: no case can show it, since no case can end a lent descriptor inside the call or make the file system hand an inode out again.
 #[test]
 fn the_tenure_is_refused_where_its_lock_holds_another_directory_than_the_admitted_one() {
     const BOOT: &str = "01234567-89ab-cdef-0123-456789abcdef";
     let (plan, dir, other, park) = (plan(), Dir::new(), Dir::new(), Dir::new());
-    let admitted = identity(&OwnerLock::acquire(dir.path()).unwrap());
+    let lent = std::fs::File::open(dir.path()).unwrap();
+    let admitted = numbers_of(&lent);
     furnished(other.path(), "another cell");
     assert_eq!(keep_store(other.path()), Ok(()));
     drop(OwnerLock::acquire(other.path()).unwrap());
     let moved = park.path().join("held");
     let pair = Restored::of(dir.path(), other.path(), &moved);
     pair.swap();
+    let named = numbers_of(&std::fs::File::open(dir.path()).unwrap());
     let before = entries(dir.path());
     let (binding, _) = Record::sample().standing(Check::Current).unwrap();
     let (mut io, mut custody, mut ran) = (None, None, 0);
-    let mut refused = |admitted: Option<(u64, u64)>| {
+    let mut refused = |lent: Option<&std::fs::File>| {
         let scope = (plan.run.as_str(), 1);
         let held = (dir.path(), admitted);
         let of = tenures(held, &binding, &plan.shape, scope, u64::MAX, BOOT, &Locking);
-        let ended = tenured(&of, &mut io, &mut custody, admitted, |_| ran += 1, |_| None);
+        let ended = tenured(&of, &mut io, &mut custody, lent, |_| ran += 1, |_| None);
         ended.err().map(|refused| refused.why().to_owned())
     };
-    let (elsewhere, unread) = (refused(admitted), refused(None));
+    let (elsewhere, unread) = (refused(Some(&lent)), refused(None));
     let at_path = entries(dir.path());
     drop(pair);
     assert!(
-        admitted.is_some(),
-        "premise: the admitted directory was read"
+        admitted.is_some() && named.is_some() && admitted != named,
+        "premise: the descriptor's numbers and the ones a read by the name gives are two"
     );
+    assert_eq!(admitted, numbers_of(&lent), "the descriptor's own numbers");
     assert_eq!(elsewhere.as_deref(), Some(ELSEWHERE));
     assert_eq!(unread.as_deref(), Some(UNREAD));
     assert!(ran == 0 && custody.is_none() && io.is_none());
     assert_eq!(at_path, before, "the directory at the name");
+}
+
+/// The tenure holds its lock to the directory behind the descriptor it is lent, with no name moved. The state directory's name leads to one directory, which the lock of the tenure's bind holds. Lent a descriptor of another directory, with the cell's values built from that descriptor's numbers, the tenure is refused directly behind the bind, by its own words. Lent a descriptor of the directory the lock holds, it passes both comparisons and goes on to its next step, the held form of the lock's directory: the case ends the tenure there with no device, by a directory that lost its private mode, which that step refuses in the cell's words. Neither tenure calls `run` or leaves a lock in custody, and both directories keep every entry and byte.
+#[test]
+fn the_tenure_holds_its_lock_to_the_directory_behind_the_descriptor_it_is_lent() {
+    use std::os::unix::fs::PermissionsExt;
+    const BOOT: &str = "01234567-89ab-cdef-0123-456789abcdef";
+    let (plan, dir, other) = (plan(), Dir::new(), Dir::new());
+    for (dir, word) in [(&dir, "the locked cell"), (&other, "another cell")] {
+        furnished(dir.path(), word);
+        drop(OwnerLock::acquire(dir.path()).unwrap());
+    }
+    let open = |dir: &Dir| std::fs::File::open(dir.path()).unwrap();
+    let (own, another) = (open(&dir), open(&other));
+    let mode = |mode: u32| {
+        std::fs::set_permissions(dir.path(), PermissionsExt::from_mode(mode)).unwrap();
+    };
+    mode(0o755);
+    let before = (entries(dir.path()), entries(other.path()));
+    let (binding, _) = Record::sample().standing(Check::Current).unwrap();
+    let (mut io, mut custody, mut ran) = (None, None, 0);
+    let mut asked = |lent: &std::fs::File| {
+        let scope = (plan.run.as_str(), 1);
+        let held = (dir.path(), numbers_of(lent));
+        let of = tenures(held, &binding, &plan.shape, scope, u64::MAX, BOOT, &Locking);
+        let ended = tenured(
+            &of,
+            &mut io,
+            &mut custody,
+            Some(lent),
+            |_| ran += 1,
+            |_| None,
+        );
+        ended.err().map(|refused| refused.why().to_owned())
+    };
+    let (elsewhere, held) = (asked(&another), asked(&own));
+    let after = (entries(dir.path()), entries(other.path()));
+    mode(0o700);
+    let numbers = (numbers_of(&own), numbers_of(&another));
+    assert!(
+        numbers.0.is_some() && numbers.1.is_some() && numbers.0 != numbers.1,
+        "premise: two directories, each read from its descriptor"
+    );
+    assert_eq!(elsewhere.as_deref(), Some(ELSEWHERE));
+    let unprivate = "the state directory is no private directory";
+    assert_eq!(held.as_deref(), Some(unprivate));
+    assert!(ran == 0 && custody.is_none() && io.is_none());
+    assert_eq!(after, before, "every entry of both directories");
 }
 
 /// The steps of a kind that a tenure asks for nothing: each of them ends the case.
@@ -246,7 +299,7 @@ impl Steps for Unasked {
     }
 }
 
-/// A tenure whose admitted directory was not read is refused ahead of its bind, by its own words. The cell's values of such a tenure hold no numbers of that directory, zeros over a cell that has a member for them, and the tenure takes the same unread numbers as its own argument: the kind's steps are asked for nothing, so no owner lock is taken and no entry of a bind is made, no stop mark is lodged, no store is recovered, `run` is not called, no lock goes into custody, and the directory keeps every entry and byte.
+/// A tenure whose admitted directory was not read is refused ahead of its bind, by its own words: one that is lent no descriptor, and one that is lent a descriptor of no directory, a file of the kept store here. The cell's values of such a tenure hold no numbers of that directory, zeros over a cell that has a member for them: the kind's steps are asked for nothing, so no owner lock is taken and no entry of a bind is made, no stop mark is lodged, no store is recovered, `run` is not called, no lock goes into custody, and the directory keeps every entry and byte.
 #[test]
 fn a_tenure_whose_admitted_directory_was_not_read_is_refused_ahead_of_every_step() {
     const BOOT: &str = "01234567-89ab-cdef-0123-456789abcdef";
@@ -266,21 +319,25 @@ fn a_tenure_whose_admitted_directory_was_not_read_is_refused_ahead_of_every_step
         BOOT,
         &Unasked,
     );
+    let file = std::fs::File::open(dir.path().join(KEPT).join("watermark")).unwrap();
+    assert_eq!(numbers_of(&file), None, "a file's descriptor gives none");
     let (mut io, mut custody, mut ran) = (None, None, 0);
-    let ended = tenured(&of, &mut io, &mut custody, None, |_| ran += 1, |_| None);
-    let refused = ended.err().map(|refused| refused.why().to_owned());
-    assert_eq!(refused.as_deref(), Some(UNREAD));
+    for lent in [None, Some(&file)] {
+        let ended = tenured(&of, &mut io, &mut custody, lent, |_| ran += 1, |_| None);
+        let refused = ended.err().map(|refused| refused.why().to_owned());
+        assert_eq!(refused.as_deref(), Some(UNREAD), "{lent:?}");
+    }
     assert!(ran == 0 && custody.is_none() && io.is_none());
     assert_eq!(entries(dir.path()), before, "the admitted directory");
     assert!(dir.path().join(KEPT).exists(), "the kept store stays aside");
-    let read = identity(&OwnerLock::acquire(dir.path()).unwrap());
+    let read = numbers_of(&std::fs::File::open(dir.path()).unwrap());
     assert!(
         read.is_some(),
         "premise: the directory's numbers can be read"
     );
 }
 
-/// The tenure is held to one admitted directory. The cell's values of a tenure can state the admitted directory beside the numbers the tenure is asked with, and the two could differ: values built for one directory, and a tenure asked for at another directory's path with that directory's numbers, which the lock taken by the path would match. Where the cell's values hold the numbers, such a tenure is refused ahead of its bind, by its own words: the kind's steps are asked for no lock, `run` is not called, no lock goes into custody, and both directories keep every entry and byte. The form for a cell whose values hold no numbers agrees with every numbers, and there the tenure is held to the numbers it is asked with alone.
+/// The tenure is held to one admitted directory. The cell's values of a tenure can state the admitted directory beside the descriptor the tenure is lent, and the two could differ: values built for one directory, and a tenure asked for at another directory's path with a descriptor of that directory, which the lock taken by the path would match. Where the cell's values hold the numbers, such a tenure is refused ahead of its bind, by its own words: the kind's steps are asked for no lock, `run` is not called, no lock goes into custody, and both directories keep every entry and byte. The form for a cell whose values hold no numbers agrees with every numbers, and there the tenure is held to the numbers it reads from the descriptor alone.
 #[test]
 fn a_tenure_whose_values_state_another_admitted_directory_is_refused_ahead_of_its_bind() {
     const BOOT: &str = "01234567-89ab-cdef-0123-456789abcdef";
@@ -288,8 +345,9 @@ fn a_tenure_whose_values_state_another_admitted_directory_is_refused_ahead_of_it
     furnished(dir.path(), "the cell the values state");
     furnished(other.path(), "the cell the tenure is asked for");
     assert_eq!(keep_store(other.path()), Ok(()));
-    let numbers = |dir: &Dir| identity(&OwnerLock::acquire(dir.path()).unwrap());
-    let (stated, asked) = (numbers(&dir), numbers(&other));
+    let open = |dir: &Dir| std::fs::File::open(dir.path()).unwrap();
+    let lent = open(&other);
+    let (stated, asked) = (numbers_of(&open(&dir)), numbers_of(&lent));
     let before = (entries(dir.path()), entries(other.path()));
     let (binding, _) = Record::sample().standing(Check::Current).unwrap();
     let scope = (plan.run.as_str(), 1);
@@ -307,7 +365,14 @@ fn a_tenure_whose_values_state_another_admitted_directory_is_refused_ahead_of_it
         return;
     }
     let (mut io, mut custody, mut ran) = (None, None, 0);
-    let ended = tenured(&of, &mut io, &mut custody, asked, |_| ran += 1, |_| None);
+    let ended = tenured(
+        &of,
+        &mut io,
+        &mut custody,
+        Some(&lent),
+        |_| ran += 1,
+        |_| None,
+    );
     let refused = ended.err().map(|refused| refused.why().to_owned());
     assert_eq!(refused.as_deref(), Some(TWO_ADMITTED));
     assert!(ran == 0 && custody.is_none() && io.is_none());

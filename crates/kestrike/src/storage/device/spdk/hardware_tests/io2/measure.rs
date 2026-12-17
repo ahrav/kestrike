@@ -495,6 +495,11 @@ impl AdmittedDir {
         Some((held.dev(), held.ino()))
     }
 
+    /// The open descriptor of the directory, lent for a read of the directory's numbers from the descriptor itself: `stand::tenured` takes it so and holds the tenure's lock to those numbers, with the borrow keeping the descriptor open through its comparisons. The run's guard is a lock on this descriptor, so a borrower reads through it and does nothing else with it.
+    fn descriptor(&self) -> &std::fs::File {
+        &self.0
+    }
+
     /// The cell's admission under this guard, held to the directory its lock holds ([`admitted_held`]) and to the guarded directory: the run is refused with [`GUARDED_ELSEWHERE`] unless the admission's lock holds the directory the guard was taken on, by that directory's numbers. The guard was taken by the state directory's name and the lock is taken by the name again, and the two can differ. The refusal comes behind the admission: where another directory took the name between the guard and the admission, the cell's admission has by then taken that directory's owner lock and probed under it, since it takes its lock by the name alone.
     pub(super) fn admitting(
         self,
@@ -1084,7 +1089,7 @@ fn measured(var: &dyn Fn(&str) -> Option<std::ffi::OsString>) -> i32 {
                     &of,
                     &mut provenance.io,
                     &mut custody,
-                    admitted.identity(),
+                    Some(admitted.descriptor()),
                     run,
                     Arms::last_session,
                 )
