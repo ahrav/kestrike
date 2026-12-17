@@ -454,7 +454,7 @@ pub(crate) fn held_dir_with(
 
 /// `Sessions` draws sessions for a run's opens from the soak store in the owner lock's state directory. Each draw requires exclusive access to the lock.
 pub(crate) struct Sessions<'b> {
-    lock: &'b mut OwnerLock,
+    pub(crate) lock: &'b mut OwnerLock,
     pub(crate) drawn: VecDeque<Result<Queued, Refused>>,
 }
 
@@ -520,7 +520,7 @@ pub(crate) struct Bound<'a, 'b> {
 }
 
 impl Bound<'_, '_> {
-    fn stopped(&self) -> Result<(), Cut> {
+    pub(crate) fn stopped(&self) -> Result<(), Cut> {
         match self.unstopped {
             true => Err(Cut::unproven("a driver's stop is unproven")),
             false => Ok(()),
