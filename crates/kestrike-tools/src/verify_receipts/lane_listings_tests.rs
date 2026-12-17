@@ -144,17 +144,51 @@ const DECLARED: &str = r#"{
 }"#;
 
 fn planted(name: &str, library: &str) -> Scratch {
+    planted_with(name, MANIFEST, library)
+}
+
+fn planted_with(name: &str, manifest: &str, library: &str) -> Scratch {
     let scratch = Scratch::new(name);
     written(
         &scratch.0,
         &[
-            ("crates/demo/Cargo.toml", MANIFEST),
+            ("crates/demo/Cargo.toml", manifest),
             ("crates/demo/src/lib.rs", library),
             ("crates/demo/tests/service.rs", "#[test]\nfn runs() {}\n"),
             ("crates/bare/Cargo.toml", "[package]\n"),
         ],
     );
     scratch
+}
+
+#[test]
+fn a_required_target_is_skipped_for_a_test_table_with_harness_false_and_for_no_line_of_a_string() {
+    let inventory = json::parse(DECLARED).unwrap();
+    let targets = |manifest: &str| {
+        let checkout = planted_with("listings-harness", manifest, LIBRARY);
+        libtest_roots(&checkout.0, &inventory).map(|roots| {
+            let named = roots.into_iter();
+            named.map(|(_, target, _)| target).collect::<Vec<String>>()
+        })
+    };
+    let quoted = "[package]\nname = \"demo\"\ndescription = \"\"\"\n[[test]]\nname = \"service\"\n\
+                  harness = false\n\"\"\"\n\n[[test]]\nname = \"bench\"\nharness = false\n";
+    assert_eq!(
+        targets(quoted),
+        Ok(vec!["demo".to_owned(), "service".to_owned()])
+    );
+    assert_eq!(targets(MANIFEST), targets(quoted));
+    let commented = MANIFEST.replace("harness = false", "harness = false # its own");
+    assert_ne!(commented, MANIFEST);
+    assert_eq!(targets(&commented), targets(MANIFEST));
+    let fault = targets("[package]\nname = \"demo\"\n\n[[test]\nname = \"bench\"\n").unwrap_err();
+    assert_eq!(fault.class(), "Refusal", "{fault}");
+    let reason = fault.reason().to_str().unwrap();
+    let named = reason.split_once("crates/demo/Cargo.toml: ");
+    assert!(
+        named.is_some_and(|(start, _)| start.starts_with("unreadable input ")),
+        "{reason}"
+    );
 }
 
 #[test]
