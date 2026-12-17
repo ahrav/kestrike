@@ -803,9 +803,40 @@ pub(crate) fn gated_client(
 /// The file store's client for a lab owner, over the store directory of the locked state directory, with the
 /// store's one shard, its owner's host and its namespace. It is the client [`held`] states, with no scripted
 /// wrapper: it preserves the shard record's presence and contents and creates no record, so a volume's records
-/// come from the lab's own seeding. The client's lifetime is independent of `lock`, so a lane thread can own the
-/// client while the caller retains the lock, which holds the store's one-writer exclusion for the process.
+/// come from the lab's own seeding. The client borrows `lock` for its life, so the lock outlives it; the
+/// borrow is shared, so a lane thread of a scope the lock outlives can own the client while the caller reads
+/// through the lock.
 /// The store's requests reach files of this host alone, so one host reads and writes it.
+///
+/// The constructor works when it is called and not at the client's first request: it reads the shard record
+/// behind a sync of its file, and over a store with no shard record and no watermark it writes the
+/// watermark's first form. A caller that owes a status ahead of its first store read builds the client behind
+/// that status.
+///
+/// The caller's duties, which no type holds: one client of a lock at a time. The lock excludes another
+/// process's writer and no second client of this process, and the store's exact-version write and the
+/// watermark log's slot table are right only with one writer, so two clients over one directory can
+/// acknowledge one bump twice or lose a mark.
+///
+/// The client does not outlive the lock: this function, whose client is dropped behind its lock, is refused.
+/// The block is compiled where this item is, under the lab cfg alone, so a run of the documentation's cases
+/// without that cfg holds none of it:
+///
+/// ```compile_fail
+/// fn outlives(lock: kestrike::bind::OwnerLock, nvme: &kestrike::bind::NvmeBinding) {
+///     let client = kestrike::host::lab::lab_client(&lock, nvme);
+///     drop(lock);
+///     drop(client);
+/// }
+/// ```
+///
+/// Limits of the file store that a lab run's record states, each the store's own and none this
+/// constructor's: a record file or the watermark that is bind-mounted into the store directory is not told
+/// from the directory's own files, since the mount check reads the directory alone; a slot whose writeback
+/// failed can be read back from the page cache as durable by a later descriptor; and a create whose directory
+/// sync failed is followed by exact writes that sync the record's file alone. A lab host's store directory
+/// stands on one file system of the host's own with no mount inside it, and a store request that ended
+/// unknown ends the lab cycle: the next cycle starts with a reset.
 ///
 /// # Errors
 ///
@@ -816,12 +847,12 @@ pub(crate) fn gated_client(
 /// [`open`]'s own check, so a record whose kind and identity state no ownership mechanism yields no client;
 /// then the failures of [`held`] and of `Client::open`. The first two stand ahead of the store directory.
 #[cfg(kestrike_lab)]
-pub fn lab_client(
-    lock: &OwnerLock,
+pub fn lab_client<'l>(
+    lock: &'l OwnerLock,
     nvme: &NvmeBinding,
 ) -> Result<
     (
-        Client<impl Store + Send + use<>, impl WatermarkLog + Send + use<>>,
+        Client<impl Store + Send + use<'l>, impl WatermarkLog + Send + use<'l>>,
         (Shard, Host, Namespace),
     ),
     String,

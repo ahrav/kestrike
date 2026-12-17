@@ -3,7 +3,8 @@
 //! under that cfg in the file that declares it.
 //!
 //! - [`lab_client`]: the client of the state directory's file store, which one host reads and writes. It
-//!   refuses a mapping of another reach than `Shared`.
+//!   refuses a mapping of another reach than `Shared`, borrows the owner lock for its life, and is the one
+//!   client of that lock at a time, which is its caller's duty.
 //! - [`LabListing`]: the configured listing, which names the configuration's own attachment in place of a
 //!   control plane's listing; `Config::listing` is its one constructor.
 //! - [`LabStop`]: the guard of the process's SIGTERM and the flag its handler sets, which an incarnation reads
@@ -12,7 +13,10 @@
 //!
 //! Limits every record of a run under these items states: the fixture clock ran, so a lab owner's portable
 //! deadlines do not advance across a restart; the listing is configured; a volume written under the fixture is
-//! wiped before any use outside the lab. No such run is evidence for a trusted clock on aarch64, for expiry
+//! wiped before any use outside the lab; the file store is the soak's, with the limits [`lab_client`] states: it
+//! tells no file mounted into its directory from the directory's own, and after a store request that ended
+//! unknown it can read back from the page cache what the medium does not hold, so such a request ends the
+//! cycle. No such run is evidence for a trusted clock on aarch64, for expiry
 //! across a restart or a takeover, or for a control plane that reports the loss of an attachment.
 
 pub use super::config::LabListing;

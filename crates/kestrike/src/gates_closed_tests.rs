@@ -1816,14 +1816,14 @@ fn each_planted_opening_fails_its_own_clause() {
     let plants: [(&str, &str, &str, &str); 109] = [
         (
             STORE,
-            "#[cfg(kestrike_lab)]\npub fn lab_client(",
-            "pub fn lab_client(",
+            "#[cfg(kestrike_lab)]\npub fn lab_client<'l>(",
+            "pub fn lab_client<'l>(",
             "clause 6: crates/kestrike/src/soak/store.rs: a build without kestrike_lab compiles lab_client",
         ),
         (
             STORE,
-            "#[cfg(kestrike_lab)]\npub fn lab_client(",
-            "#[cfg(any(test, kestrike_lab))]\npub fn lab_client(",
+            "#[cfg(kestrike_lab)]\npub fn lab_client<'l>(",
+            "#[cfg(any(test, kestrike_lab))]\npub fn lab_client<'l>(",
             "clause 6: crates/kestrike/src/soak/store.rs: a build without kestrike_lab compiles lab_client",
         ),
         (
