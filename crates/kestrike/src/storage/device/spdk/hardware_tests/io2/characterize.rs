@@ -552,7 +552,7 @@ impl Raw<'_> {
         }
     }
 
-    /// The bytes of the regular file `name` in the directory the run's lock holds, read once with no link followed at the name. A file above [`RAW_BYTES`] is refused, as the judge refuses an output of that length.
+    /// The bytes of the regular file `name` in the directory the run's lock holds, read once with no link followed at the name. A file above [`RAW_BYTES`] is refused, as the judge refuses an output of that length. The read is bounded by that length and takes no reading of the clock.
     fn read(&self, name: &str) -> Result<Vec<u8>, String> {
         let read = state::read_bounded(&self.held(), name, RAW_BYTES);
         match read.map_err(|error| format!("{name}: {:?}", error.kind()))? {
@@ -734,7 +734,12 @@ impl Raw<'_> {
             .map_err(|refused| format!("KESTRIKE_CELL_DEVICE: {}", refused.why()))?;
         let collected = self.collected(clock);
         let proven = proven(&collected);
-        Ok((self.finished(stated, collected, clock, load), proven))
+        Ok((
+            self.finished(stated, collected, clock, load, &|collected| {
+                self.lifted(collected)
+            }),
+            proven,
+        ))
     }
 
     /// The run of [`run`](Self::run) as a case takes it, which prints nothing: its end, behind the hold of [`mark_held`](Self::mark_held) where the end of the writer is unproven.
@@ -778,16 +783,17 @@ impl Raw<'_> {
         }
     }
 
-    /// The run's end behind the two tool runs, from what they left or what ended them: a reading of `clock`, which a run at or past its limit ends with no line, the mark's lift, a reading of `load`, and what [`concluded`](Self::concluded) makes of them. The reading and the load are taken behind a collection that held as behind one that was cut.
+    /// The run's end behind the two tool runs, from what they left or what ended them: a reading of `clock`, which a run at or past its limit ends with no line, what `lift` answers of the mark, a reading of `load`, and what [`concluded`](Self::concluded) makes of them. The reading and the load are taken behind a collection that held as behind one that was cut.
     pub(super) fn finished(
         &self,
         stated: &Stated<'_>,
         collected: Result<Collected, Stopped>,
         clock: &mut dyn FnMut() -> Option<u64>,
         load: &dyn Fn() -> Option<String>,
+        lift: &dyn Fn(&Result<Collected, Stopped>) -> Result<Option<String>, String>,
     ) -> Ended {
         let late = !inside(clock(), self.limit_us);
-        let mark = self.lifted(&collected);
+        let mark = lift(&collected);
         self.concluded(stated, collected, (late, load()), mark)
     }
 
@@ -851,7 +857,7 @@ fn member<'m>(members: &'m [(String, json::Value)], key: &str) -> Option<&'m jso
     (members.iter().find(|(name, _)| name == key)).map(|(_, value)| value)
 }
 
-/// Holds a receipt of `fio-run` to the run: its `workload_sha256` is the digest of the sealed copy of the workload file's bytes, which `fio-run` was handed, its `job_sha256` is the digest of the job text as it stands saved under the run's name, its `output_sha256` is the digest of fio's output as this case read and sealed it, and its `device` is a block device of the number `rdev`, the number the node was held to ahead of the run. That device is what `fio-run` read through its own opens of the name: a run whose `fio-run` opened a node of another type or number prints no line. The receipt shows neither which device fio opened nor a serial, so a node that stood at the name for fio's open alone, and another volume under the same number, pass this check; the serial under that number is held by the driver's second check of the node behind `fio-run`. The saved job text is held to the text the receipt hashes; that shows the file as it stands behind the run, and does not show which bytes fio opened at its name. The receipt is also held to this invocation by the four names in `handed`, fio's program, the device, the job text and the output, as this run handed them to `fio-run`: the first word of its argument vector is fio's program, the fifth names the output, the sixth is the job text, and its device's path is the device, so a receipt and an output of another run or cycle, which name other files, give no line. Equal names do not authenticate a receipt, and a pair of the same names that was moved away and put back is not told from the run's own. The receipt's other members are the tool's own and are not compared here: its form and status, the second, third and fourth words of its argument vector, which the judge holds to the device's word and the workload's span, and the word, the length and the file identity of its device. The judge binds the receipt to the workload and the output it is handed, the same sealed copies; this holds the two to the bytes whose digests `RECORD` states, ahead of the judge's run. The receipt is read by the cell's own reader of JSON, which refuses a key that repeats in an object: a receipt that states a member twice is read as no receipt, where a reader that keeps the last member would hold it to that one.
+/// Holds a receipt of `fio-run` to the run: its `workload_sha256` is the digest of the sealed copy of the workload file's bytes, which `fio-run` was handed, its `job_sha256` is the digest of the job text as it stands saved under the run's name, its `output_sha256` is the digest of fio's output as this case read and sealed it, and its `device` is a block device of the number `rdev`, the number the node was held to ahead of the run. That device is what `fio-run` read through its own opens of the name: a run whose `fio-run` opened a node of another type or number prints no line. The receipt shows neither which device fio opened nor a serial, so a node that stood at the name for fio's open alone, and another volume under the same number, pass this check; the serial under that number is held by the driver's second check of the node behind `fio-run`. The saved job text is held to the text the receipt hashes; that shows the file as it stands behind the run, and does not show which bytes fio opened at its name. The receipt is also held to this invocation by the four names in `handed`, fio's program, the device, the job text and the output, as this run handed them to `fio-run`: the first word of its argument vector is fio's program, the fifth names the output, the sixth is the job text, and its device's path is the device, so a receipt and an output of another run or cycle, which name other files, give no line. Equal names do not authenticate a receipt, and a pair of the same names that was moved away and put back is not told from the run's own. The receipt's other members are the tool's own and are not compared here: its form and status, the second and third words of its argument vector, which the judge holds to the device's word and the workload's span, the fourth, which names the output's format, and the word, the length and the file identity of its device. The judge binds the receipt to the workload and the output it is handed, the same sealed copies; this holds the two to the bytes whose digests `RECORD` states, ahead of the judge's run. The receipt is read by the cell's own reader of JSON, which refuses a key that repeats in an object: a receipt that states a member twice is read as no receipt, where a reader that keeps the last member would hold it to that one.
 fn receipt_bound(
     receipt: &[u8],
     (workload, job, output): (&str, &str, &str),

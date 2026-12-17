@@ -432,7 +432,7 @@ fn a_record_of_exit_0_with_fewer_lines_than_its_printed_arms_is_refused() {
     }
 }
 
-/// For the exit-0 record with printed arms, the checker requires null `teardown`, `unstopped`, `release`, `judge`, `limit`, and `verdict`. It accepts an absent or null `unsynced`.
+/// For the exit-0 record with printed arms, the checker requires null `teardown`, `unstopped`, `release`, `judge`, `limit`, and `verdict`. It accepts an absent or null `unsynced`. It requires a `kernel_read` that is not null and a count of 0 hits reported from draining in each of the five phases.
 #[test]
 fn a_record_of_exit_0_with_a_failure_mark_is_refused() {
     let dir = holding();
@@ -471,6 +471,26 @@ fn a_record_of_exit_0_with_a_failure_mark_is_refused() {
     }
     assert_eq!(marked("unsynced", Some(Value::Null)), ok, "a null unsynced");
     assert_eq!(marked("unsynced", None), ok, "the whole record again");
+    // The cell's merge refuses an exit of 0 beside two more members: a read of the kernel node that is null, and a hit that a phase reported from draining.
+    assert!(whole["kernel_read"].is_string(), "{}", whole["kernel_read"]);
+    for value in [Some(Value::Null), None] {
+        let unread = marked("kernel_read", value.clone());
+        assert_eq!(unread, (1, None), "kernel_read: {value:?}");
+    }
+    for phase in ["load", "steady", "saturation", "restart", "refill"] {
+        let counts = &whole["gets_reported_from_draining"][phase];
+        assert_eq!(counts["hit"], 0, "{phase}");
+        let hit = changed(state, &|record| {
+            record["gets_reported_from_draining"][phase]["hit"] = json!(1);
+        });
+        assert_eq!(hit, (1, None), "{phase}: a hit reported from draining");
+        let uncounted = changed(state, &|record| {
+            let counts = record["gets_reported_from_draining"][phase].as_object_mut();
+            counts.unwrap().remove("hit");
+        });
+        assert_eq!(uncounted, (1, None), "{phase}: no count of hits");
+    }
+    assert_eq!(changed(state, &|_| {}), ok, "the whole record once more");
 }
 
 /// A failed seal preserves both arms' `printed` flags even though the record reports zero `measures`. The checker accepts the exit-1 record with `reason_code` `judged:cut` and rejects the same record with exit 0.

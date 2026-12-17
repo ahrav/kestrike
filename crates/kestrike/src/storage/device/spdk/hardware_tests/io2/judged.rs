@@ -63,8 +63,10 @@ for the value the record parses to, with at most one line feed behind it. That r
 states a member twice, at any depth, and one with a space between its members or a second line feed. Exit 1 as
 well for a record whose own members contradict its exit 0: a teardown, unstopped, release, judge, limit or
 unsynced that is not null, where an absent unsynced reads as null; a measures, the record's count of lines,
-that is no unsigned whole number or is less than the number of arms the record states as printed; or a
-verdict that is not null beside such an arm. A record of another exit is held to none of the three. Exit 1 as
+that is no unsigned whole number or is less than the number of arms the record states as printed; a
+verdict that is not null beside such an arm; a kernel_read that is null; or, under
+gets_reported_from_draining, a phase with a hit or with no count of them. A record of another exit is held
+to none of these. Exit 1 as
 well where standard output refuses the line. Exit 2 with this text for a variable that is refused, and where
 the case cannot set the process to ignore SIGXFSZ, the signal of a write that meets the process's file size
 limit.";
@@ -100,7 +102,7 @@ fn arm<'r>(arms: &'r Value, name: &str) -> Result<(bool, Option<&'r str>), Strin
     }
 }
 
-/// For exit 0, `consistent` requires null failure marks in [`MARKS`] and an unsigned integer `measures` at least as large as the printed-arm count. When `printed > 0`, it also requires a null `verdict`.
+/// For exit 0, `consistent` requires null failure marks in [`MARKS`] and an unsigned integer `measures` at least as large as the printed-arm count. When `printed > 0`, it also requires a null `verdict`. It requires a `kernel_read` that is not null and, under `gets_reported_from_draining`, a count of 0 hits for each of the five phases: the cell's merge refuses an exit of 0 beside each of these as well.
 fn consistent(record: &Value, printed: u64) -> Result<(), String> {
     for mark in MARKS {
         let value = match mark {
@@ -118,9 +120,25 @@ fn consistent(record: &Value, printed: u64) -> Result<(), String> {
         return Err(format!("the record's measures, {lines}, {below}"));
     }
     match printed > 0 && !stated(record, "verdict")?.is_null() {
-        true => Err("the record states exit 0 and a verdict beside a printed arm".to_owned()),
-        false => Ok(()),
+        true => {
+            return Err("the record states exit 0 and a verdict beside a printed arm".to_owned());
+        }
+        false => {}
     }
+    // The cell's merge refuses an exit of 0 beside two more of the record's members: a null read of the kernel node behind the release, and a hit that a phase reported from draining.
+    if stated(record, "kernel_read")?.is_null() {
+        return Err("the record states exit 0 with no kernel_read".to_owned());
+    }
+    let drained = stated(record, "gets_reported_from_draining")?;
+    for phase in ["load", "steady", "saturation", "restart", "refill"] {
+        let hits = drained.get(phase).and_then(|counts| counts.get("hit"));
+        if hits.and_then(Value::as_u64) != Some(0) {
+            return Err(format!(
+                "the record states exit 0 beside a hit of {phase} reported from draining, or no count of them"
+            ));
+        }
+    }
+    Ok(())
 }
 
 /// The seconds the record states under `member`, as whole microseconds: `None` for null, and the refusal of a value that is no number of seconds from 0 to 2^32. The judge writes a time in seconds with six decimals, so the nearest microsecond is the figure it wrote.

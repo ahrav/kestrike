@@ -1844,7 +1844,15 @@ fn a_collection_that_held_is_ended_by_a_reading_at_the_limit_and_states_the_load
         output_sha256: "0".repeat(64),
         receipt_sha256: "1".repeat(64),
     };
-    let at_limit = run.finished(&stated(), Ok(collected()), &mut || Some(1_000), &loaded);
+    // The case installs no mark, so it hands the end a mark that left and no lift of its own: the end's reading and its load are what it reads.
+    let left = |_: &Result<Collected, _>| Ok(None);
+    let at_limit = run.finished(
+        &stated(),
+        Ok(collected()),
+        &mut || Some(1_000),
+        &loaded,
+        &left,
+    );
     assert_eq!((at_limit.exit, at_limit.measures.len()), (1, 0));
     assert_eq!(
         at_limit.record["cut"],
@@ -1853,7 +1861,13 @@ fn a_collection_that_held_is_ended_by_a_reading_at_the_limit_and_states_the_load
     assert!(at_limit.record["limit"].is_string(), "{}", at_limit.record);
     assert_eq!(at_limit.record["raw"]["lines"], json!(raw_lines()));
     assert_eq!(at_limit.record["load_end"], "0.70 0.80 0.90");
-    let inside = run.finished(&stated(), Ok(collected()), &mut || Some(999), &loaded);
+    let inside = run.finished(
+        &stated(),
+        Ok(collected()),
+        &mut || Some(999),
+        &loaded,
+        &left,
+    );
     assert_eq!((inside.exit, inside.measures.len()), (0, 8));
     assert_eq!(inside.record["limit"], Value::Null);
     assert_eq!(inside.record["load_end"], "0.70 0.80 0.90");
@@ -1976,7 +1990,7 @@ fn a_shared_input_at_a_capture_samples_name_is_refused_by_its_own_variable() {
     }
 }
 
-/// A regular file at the node's name is refused where the host shows everything else of the volume: the kernel's attribute under that name states a device number, and the serial under that number is the probe's. The node's own open reads it as no block device. A block device at the name needs root to make, which the module's cases run without, so the case behind this one hands the check what an open of such a node gives.
+/// A regular file at the node's name is refused where the kernel's attribute under that name states a device number: the open of a regular file gives no block device and the number 0, which the name's attribute does not show. The refusal of an open that gives the name's own number and no block device is held by the case behind this one, which hands the check what an open gives: a block device at the name needs root to make, which the module's cases run without.
 #[test]
 fn a_regular_file_at_the_node_s_name_is_refused_though_the_host_shows_its_number() {
     let root = Dir::new();
