@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 22 |
+| Revision | 23 |
 | Status | DRAFT |
 | Outcome | The stall's cause is named and removed by the act its section states, and the loop's own reclamation frees the slot; this runbook has no reclaim command. |
 | Applies to / excludes | A shard whose standby attach is closed by an attach bound, and the three stalls an operator can act on. Excludes a full census ([RB-census](RB-census.md)). |
@@ -67,7 +67,8 @@ overrides a timer reaches that bound earlier or later than the default says.
 On this tree neither half of the reclamation runs in a production process. The reconciler service runs no reclaim
 step: it surveys, and the loop's actuation takes a `StandbyGate`. The owner's pair drop runs in the owner's duties
 on the host, after each poll that read the volume record (`Volume::owner_reclaim` in `storage/volume/authority.rs`,
-called from `host/duties.rs`), and it takes the same gate. Only test builds construct a `StandbyGate`
+called from `host/duties.rs`), and it takes the same gate. Only test builds, and a lab build under the lab cfg
+`kestrike_lab`, which no shipped binary is, construct a `StandbyGate`
 (`failover/reconcile.rs`), and no owner process ships on this tree. The expected invariants of steps E1, P1 and K2
 hold once the gate opens; until then each reads `TBD - BLOCKS EXECUTION`.
 
