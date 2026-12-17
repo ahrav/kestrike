@@ -6860,3 +6860,134 @@ fn a_read_that_returns_inside_the_publish_refuses_the_bind_by_the_admission_at_t
     let (result, _) = checked(&state, None, &passing_cell());
     assert_eq!(verdict(&result), (false, UNREAD));
 }
+
+const UNPROVEN_END: &str = "storage::device::spdk::hardware_tests::gated::reading_tests::\
+                            a_report_through_the_driver_that_is_neither_cut_nor_removed_ends_the_owner_behind_its_told_line";
+/// The variable that names, for the child of [`UNPROVEN_END`], the directory it leaves its marks in.
+const UNPROVEN_MARKS: &str = "KESTRIKE_GATED_READING_UNPROVEN_MARKS";
+
+/// On the attached road a report that did not publish and could be neither cut nor removed ends the owner's
+/// process ahead of the cache's open, behind the reading's line of the three failures. The owner's command
+/// holds a scope of the cell's lines around its tenure, which queues each line until the tenure's end; the
+/// case holds that by the command's text, and runs itself in a child that runs the owner's tenure of the
+/// start 2 under such a scope. There the reading through the driver reads its pieces, its publish fails at
+/// its directory's sync with the report renamed into place, a directory then stands at the name, which no
+/// write opens, and the removal fails at its unlink. The child ends by the abort's signal behind one panic,
+/// the stop's, and its error stream holds the reading's told line whole: the three failures and the entry
+/// to remove. The cache did not open, and no caller came back from the stop. An owner that ended with the
+/// line still in the queue would leave its operator the stop's words and none of the failures.
+#[test]
+fn a_report_through_the_driver_that_is_neither_cut_nor_removed_ends_the_owner_behind_its_told_line()
+{
+    if !crate::exact_child::is_child(UNPROVEN_END) {
+        // The scope the owner's command holds: the cell's owner entry opens with it, and the gated owner's
+        // command runs its tenure through that entry.
+        let cell = include_str!("../cell/commands.rs");
+        let owned = &cell[cell.find("\npub(crate) fn owned(").expect("the entry")..];
+        let owned = &owned[..owned.find("\n}\n").unwrap()];
+        let scope = "-> i32 {\n    let _said = super::said::Deferred::begin();\n";
+        assert_eq!(owned.matches(scope).count(), 1, "{owned}");
+        let gated = include_str!("commands.rs");
+        assert!(
+            gated.contains(" = commands::owned("),
+            "the gated owner's tenure"
+        );
+        let marks = Scratch::new();
+        let env = [(UNPROVEN_MARKS, marks.path().to_str().unwrap())];
+        let child = crate::exact_child::ExactChild::spawn(UNPROVEN_END, &env).unwrap();
+        let outcome = child.finish(std::time::Instant::now() + Duration::from_secs(120));
+        let crate::exact_child::Outcome::Crashed { signal, stderr, .. } = &outcome else {
+            panic!("the child did not end by a signal: {outcome:?}");
+        };
+        assert_eq!(*signal, libc::SIGABRT, "the guard's abort: {stderr:?}");
+        let mark = |name: &str| std::fs::read_to_string(marks.path().join(name)).ok();
+        assert_eq!(
+            mark("swapped").as_deref(),
+            Some(""),
+            "the publish failed at its directory's sync, the report renamed into place: {stderr:?}"
+        );
+        let panics: Vec<&String> = (stderr.iter())
+            .filter(|line| line.contains("panicked"))
+            .collect();
+        let one = matches!(panics.as_slice(), [stop] if stop.contains("panicked at"));
+        assert!(one, "one panic ahead of the abort: {stderr:?}");
+        let stop = "could be neither cut to no byte nor removed";
+        assert!(stderr.iter().any(|line| line.contains(stop)), "{stderr:?}");
+        let told: Vec<&String> = (stderr.iter())
+            .filter(|line| line.contains("cell-reading did not publish"))
+            .collect();
+        let [line] = told.as_slice() else {
+            panic!(
+                "the reading's line of the failed publication stands once in the owner's error \
+                 stream: {stderr:?}"
+            );
+        };
+        let parts = [
+            "cell: cell-reading did not publish: ",
+            "the entry at its name could not be cut to no byte: IsADirectory",
+            "the removal of the name failed too: PermissionDenied",
+            "the start goes no further",
+        ];
+        for part in parts {
+            assert!(line.contains(part), "{part}: {line}");
+        }
+        let remove = "Remove cell-reading from the state directory ahead of the next start";
+        assert!(line.ends_with(remove), "the line stands whole: {line}");
+        assert_eq!(mark("opened"), None, "the cache did not open");
+        assert_eq!(mark("returned"), None, "no caller came back from the stop");
+        return;
+    }
+    let marks = std::env::var_os(UNPROVEN_MARKS).expect("the parent's directory");
+    let marks = std::path::PathBuf::from(marks);
+    let setup = owner_setup();
+    let arena = shape().arena(TestPlatform::heap(4096));
+    let fresh = shape().arena(TestPlatform::heap(4096));
+    let (mut rig, doubled, mut owed, _) = owing(&setup, &arena, &fresh);
+    let devices: Rc<RefCell<Vec<SimControl>>> = Rc::default();
+    let (attached, ticked) = (Rc::clone(&devices), Rc::clone(&devices));
+    rig.watch = Some(Box::new(move |control| {
+        attached.borrow_mut().extend(control.cloned());
+    }));
+    // The reading's first turn, with its first read outstanding, scripts the publish that follows the reads:
+    // no other record is published on this thread between the two.
+    let (entry, at_sync) = (setup.state.join(READING), marks.join("swapped"));
+    let scripted = Cell::new(false);
+    owed.turn = Box::new(move || {
+        if !scripted.replace(true) {
+            let (entry, at_sync) = (entry.clone(), at_sync.clone());
+            let mut swapped = false;
+            SCRIPT.set(Some(Script {
+                outcomes: vec![
+                    (RecordStep::DirectorySync, Scripted::Errno(libc::EIO)),
+                    (RecordStep::Unlink, Scripted::Errno(libc::EACCES)),
+                ],
+                reached: Vec::new(),
+                observe: Box::new(move |step| {
+                    if step == RecordStep::DirectorySync && !swapped {
+                        swapped = true;
+                        std::fs::remove_file(&entry).unwrap();
+                        std::fs::create_dir(&entry).unwrap();
+                        std::fs::write(&at_sync, "").unwrap();
+                    }
+                }),
+            }));
+        }
+        for control in ticked.borrow().iter() {
+            control.tick(u32::MAX);
+        }
+    });
+    let at_open = marks.join("opened");
+    let opened = move |_: &Setup| std::fs::write(&at_open, "").unwrap();
+    let run = Run {
+        opened: &opened,
+        pattern: super::commands::counted(&acts()),
+        ..Run::of(2)
+    };
+    // The scope the owner's command holds around its tenure: each line of the cell waits in its queue.
+    let said = super::super::cell::said::Deferred::begin();
+    let tenure = || hold::tenured(&mut rig, doubled, Arming::Owed(owed), By(&setup, run));
+    let contained = std::panic::catch_unwind(std::panic::AssertUnwindSafe(tenure));
+    // Reached only where nothing ended the process.
+    std::fs::write(marks.join("returned"), contained.is_err().to_string()).unwrap();
+    drop(said);
+}

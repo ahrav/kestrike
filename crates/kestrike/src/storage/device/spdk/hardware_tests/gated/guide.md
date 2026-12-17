@@ -521,8 +521,8 @@ cut fails and the removal fails too, an entry may stand that no publish proved, 
 file was synced and whose directory's sync did not return, or an earlier reading's. The reading then tells the three failures and the start goes
 no further: on the first road the bind step refuses with the reading's reason and `start` ends as it does
 for a refused bind, with no owner launched; on the second the owner's process ends ahead of the cache's
-open. An operator then finds in the state directory the start's record, the entry `cell-reading` that could
-be neither cut nor removed, and no open record of that start; the start's output names the three failures
+open, behind the lines its command had queued by then, written to its error stream. An operator then finds in the state directory the start's record, the entry `cell-reading` that could
+be neither cut nor removed, and no open record of that start; the start's output, or on the second road its owner's, names the three failures
 and says to remove `cell-reading` ahead of the next start, whose reading replaces the entry by its own
 publish where it stays. A report whose line would pass the 1 MiB that its readers take is not
 published where it holds no failed piece: the reading tells the two counts, cuts and removes `cell-reading`,

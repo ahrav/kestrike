@@ -102,6 +102,7 @@ use super::super::cell::inputs::Base;
 use super::super::cell::measure::{node_serial, read_label, shown_attribute, shown_identity};
 use super::super::cell::owner::{CellRig, Refused};
 use super::super::cell::rules::Composition;
+use super::super::cell::said::Deferred;
 use super::super::cell::state;
 use super::super::cell::tools::sha256_of;
 use super::super::cell::units::digest_formed;
@@ -2395,7 +2396,10 @@ impl<D: Disk> Medium for Driven<'_, D> {
 /// adapter hands out, ahead of handing that driver to the cache, and gives every driver on and back unchanged.
 /// The inner adapter hands out a driver with no command outstanding, as the rig's does: [`Driven`] reads on
 /// that ground. A reading that unwinds ends the process: a read may then be with the device, so no caller
-/// that contains the unwind may submit to that driver again or let the arena's memory go.
+/// that contains the unwind may submit to that driver again or let the arena's memory go. So does a report
+/// that did not publish and could be neither cut nor removed ([`Unpublished::stands`]). Either end comes
+/// behind the cell's lines queued by then, written and flushed: the owner's command queues its lines for the
+/// length of its tenure, and the end of the process would take the queue with it.
 ///
 /// The hand-over stands ahead of the tenure's fence. The device adapter's driver starts under the medium
 /// gate and refuses every read until its fence's gate pass, so on a cell each read here is refused, the
@@ -2455,6 +2459,11 @@ impl<'a, R: CellRig<'a>, W: Inside<'a, R>> Inside<'a, R> for Attached<'a, W> {
                 observed(&mut driven, settled)
             };
             let guard = AbortOnUnwind;
+            // The owner's command runs its tenure under a scope that queues the cell's lines. A scope
+            // declared behind the guard drops ahead of it: where the reading unwinds, and at the stop
+            // below, the lines queued by then are written and flushed ahead of the guard's end of the
+            // process, the reading's own line of the failed publication among them.
+            let unwound = Deferred::begin();
             let under = Under {
                 by: &owed.by,
                 road: Road::Attach,
@@ -2465,9 +2474,12 @@ impl<'a, R: CellRig<'a>, W: Inside<'a, R>> Inside<'a, R> for Attached<'a, W> {
             let taken = taken(&owed.dir, &under, read);
             told_of(&taken);
             // The guard ends the process here: the driver is not handed to the cache over an entry that the
-            // check would judge with no proof of a published report.
+            // check would judge with no proof of a published report. The line `told_of` told just above
+            // names the three failures and the entry to remove; it waits in the queue, and the scope
+            // behind the guard writes it ahead of the end.
             let stands = taken.as_ref().is_err_and(Unpublished::stands);
             assert!(!stands, "{READING}: {UNPROVEN}");
+            drop(unwound);
             drop(guard);
         }
         capped
