@@ -29,9 +29,10 @@ fn a_success_ahead_of_the_refusal_in_one_poll_is_replaced_behind_the_meeting() {
     device.fault(tokens[1], Fault::Status(status(PREEMPT_ABORTED)));
     tokens.iter().for_each(|token| device.post(*token));
     writer.round(&mut table, arena, &rig.pace).unwrap();
+    // The success shares its poll with the refusal: it ended ahead of it, and no round said the trial ready.
     assert_eq!(
         writer.met.map(|met| (met.in_flight, met.ready)),
-        Some((1, true))
+        Some((1, false))
     );
     let flying = writer.writes.iter().filter(|write| write.in_flight);
     let flying: Vec<u64> = flying.map(|write| write.sequence).collect();
@@ -54,6 +55,45 @@ fn a_success_ahead_of_the_refusal_in_one_poll_is_replaced_behind_the_meeting() {
     assert_eq!(landed, Some(expected));
     trial.writes = Some(writer);
     assert_eq!(side.record.trial(&trial), Word::Landing);
+}
+
+/// A trial's first success that shares its poll with the first refused completion leaves the meeting not ready,
+/// in either order of the two: no round ahead of the meeting's had a success, so the side had said no `READY`
+/// ahead of that poll, and the record does not show a write that ended ahead of the fence's start. With the write
+/// set up behind the meeting refused in its turn, the trial reads `apart`.
+#[test]
+fn a_first_success_in_the_poll_of_the_first_refusal_reads_apart_in_either_order() {
+    for (first, in_flight) in [(0, 1), (1, 2)] {
+        let (rig, [holder, _]) = Rig::new();
+        let mut side = rig.side(1, 9, PLAN);
+        let (mut table, arena) = (rig.table(holder, 2), &rig.arenas[0]);
+        let device = &rig.pace.devices[0];
+        let mut trial = Trial::new(0, side.inputs.region_of(0));
+        take(&mut side, &mut table, &mut trial, pair(2)).unwrap();
+        let mut writer = side.writer(0, 2);
+        writer.start(&mut table, arena, &rig.pace);
+        let tokens = device.ready(Stage::Execute);
+        device.fault(tokens[1], Fault::Status(status(PREEMPT_ABORTED)));
+        // The success stands ahead of the refusal, then behind it.
+        device.post(tokens[first]);
+        device.post(tokens[1 - first]);
+        writer.round(&mut table, arena, &rig.pace).unwrap();
+        assert_eq!(
+            writer.met.map(|met| (met.in_flight, met.ready)),
+            Some((in_flight, false))
+        );
+        let behind = device.ready(Stage::Execute);
+        assert_eq!(behind.len(), 1, "the round replaced the success it took");
+        device.fault(behind[0], Fault::Status(status(RESERVATION_CONFLICT)));
+        drained(&rig, &mut side, &mut table, &mut writer);
+        trial.writes = Some(writer);
+        assert_eq!(side.record.trial(&trial), Word::Apart);
+        let said = rig.said();
+        assert!(
+            said.starts_with("TRIAL other-keys 0 apart writes=3 "),
+            "{said}"
+        );
+    }
 }
 
 /// A success ahead of a reservation conflict in one poll, at depth two: the conflict answers a write that reached

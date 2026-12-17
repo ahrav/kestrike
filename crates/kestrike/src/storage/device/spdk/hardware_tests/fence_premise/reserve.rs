@@ -146,7 +146,8 @@ impl<'p> Steps<'p> {
     }
 
     /// Submits `command` and polls `table` until its terminal, and returns its token and the status it ended
-    /// with.
+    /// with. The deadline bounds the wait and not the result: a terminal a poll returns is the step's result
+    /// whenever it comes, and the step ends without one only at a poll that returned none behind [`STEP`].
     ///
     /// # Errors
     ///

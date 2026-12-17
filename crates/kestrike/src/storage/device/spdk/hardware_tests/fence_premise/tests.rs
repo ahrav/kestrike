@@ -5,7 +5,9 @@
 //! The cases here are the writer's; `fencing` holds the cases that need a fence.
 
 use std::cell::{Cell, RefCell};
-use std::path::PathBuf;
+use std::io::Write as _;
+use std::os::unix::fs::MetadataExt;
+use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
 use serde_json::{Value, json};
@@ -80,18 +82,37 @@ impl std::io::Write for Lines {
 }
 
 /// One simulated volume between two hosts: each host's arena, the holder's first, the registrant table the two
-/// host doubles share, the clock, the sides' record directory and their lines.
+/// host doubles share, the clock, the sides' record directory with the device and inode it had when the rig made
+/// it, and the sides' lines.
 struct Rig {
     arenas: [BufferArena<TestPlatform>; 2],
     registry: Control,
     pace: Stepped,
     dir: PathBuf,
+    made: (u64, u64),
     lines: Lines,
 }
 
+/// The device and inode of the directory `path` names, a link not followed; `None` where it names no directory.
+fn identity(path: &Path) -> Option<(u64, u64)> {
+    let found = std::fs::symlink_metadata(path).ok()?;
+    found.is_dir().then(|| (found.dev(), found.ino()))
+}
+
 impl Drop for Rig {
+    /// Removes the record directory only where its name names the directory the rig made, by device and inode,
+    /// on the device of the directory above it, so no mount point: a name that came to stand for another tree
+    /// ahead of the drop is left as it is, with a line on standard error. The check and the removal each read
+    /// the name, so a name that is swapped between the two is beyond this guard.
     fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.dir);
+        let above = self.dir.parent().and_then(identity);
+        let mounted = above.is_none_or(|(device, _)| device != self.made.0);
+        if identity(&self.dir) == Some(self.made) && !mounted {
+            let _ = std::fs::remove_dir_all(&self.dir);
+        } else {
+            let kept = "is not the directory this rig made: nothing is removed";
+            let _ = writeln!(std::io::stderr(), "{} {kept}", self.dir.display());
+        }
     }
 }
 
@@ -115,6 +136,7 @@ impl Rig {
         };
         let ((holder, first), (issuer, second)) = (host(1), host(2));
         let arena = || arena_on(TestPlatform::heap(4096), 16, 5);
+        let dir = crate::scratch::own_dir(&std::env::temp_dir(), "fence-premise", 0o700);
         let rig = Self {
             arenas: [arena(), arena()],
             registry,
@@ -123,7 +145,8 @@ impl Rig {
                 devices: [first, second],
                 script: RefCell::new(Box::new(|_| {})),
             },
-            dir: crate::scratch::own_dir(&std::env::temp_dir(), "fence-premise", 0o700),
+            made: identity(&dir).expect("the directory the rig made"),
+            dir,
             lines: Lines::default(),
         };
         (rig, [holder, issuer])
@@ -279,6 +302,24 @@ fn a_kept_report_names_its_generation_its_persistence_state_and_its_registrants(
     assert_eq!(table.json("first", 5), held);
 }
 
+/// A rig removes only the directory it made: with that directory moved away and another tree put at its name,
+/// the drop removes nothing, and both trees stand whole.
+#[test]
+fn a_rig_removes_only_the_directory_it_made() {
+    let (rig, _) = Rig::new();
+    let (dir, made) = (rig.dir.clone(), rig.made);
+    let moved = PathBuf::from(format!("{}-moved", dir.display()));
+    std::fs::rename(&dir, &moved).unwrap();
+    std::fs::create_dir(&dir).unwrap();
+    std::fs::write(dir.join("kept"), "another tree").unwrap();
+    drop(rig);
+    let kept = std::fs::read_to_string(dir.join("kept"));
+    assert_eq!(kept.ok().as_deref(), Some("another tree"));
+    assert_eq!(identity(&moved), Some(made), "the moved directory stands");
+    std::fs::remove_dir_all(&dir).unwrap();
+    std::fs::remove_dir(&moved).unwrap();
+}
+
 /// No two writes of one block carry the same bytes: over two runs of one seed on one region, each with its own
 /// nonce and each from the table a cell's clear leaves, every executed write of a block differs from every other,
 /// and each block read back names its own block.
@@ -363,6 +404,10 @@ fn the_holders_trial_ends_at_its_first_refused_completion_with_every_terminal_co
     let [header, line, end] = lines.as_slice() else {
         panic!("a header, one trial and an end: {text}");
     };
+    // Each line as the record wrote it, the trial's from its writes, is the line a parsed value writes.
+    for (written, parsed) in text.lines().zip(&lines) {
+        assert_eq!(written, parsed.to_string());
+    }
     assert_eq!(
         (&header["side"], &header["form"]),
         (&json!("holder"), &json!("other-keys"))

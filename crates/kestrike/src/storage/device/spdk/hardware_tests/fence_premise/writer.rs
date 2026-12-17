@@ -5,7 +5,8 @@
 //! the terminals one poll returns share the one reading taken behind that poll. None is a time of the device,
 //! and none is compared with the other host's clock.
 
-use serde_json::{Value, json};
+use serde::ser::{Serialize, SerializeMap, Serializer};
+use serde_json::json;
 
 use super::super::dispatch_writes;
 use super::pace::Pace;
@@ -18,10 +19,10 @@ use crate::storage::{
 
 /// The writes a trial sets up at most, the table's refusals among them. A writer at this budget sets up no
 /// further write and its trial ends as a failure that names the budget, so a fence that never comes leaves a
-/// record the side's memory holds: each write stays a row until the trial's line is written, about two gigabytes
-/// of rows and line at the budget. A volume that takes 23,000 of the stamped writes a second spends it in the
-/// window and a minute a holder waits by default, and a faster one spends it sooner.
-pub(super) const BUDGET: usize = 1 << 22;
+/// record the side's memory holds: each write stays in memory until the trial's line is written, about 600
+/// megabytes of writes at the budget. A volume that takes 46,000 of the stamped writes a second spends it in
+/// the window and a minute a holder waits by default, and a faster one spends it sooner.
+pub(super) const BUDGET: usize = 1 << 23;
 
 /// What became of a write by the time the fence met its writer, or by the trial's end for a write set up behind
 /// it.
@@ -100,7 +101,8 @@ pub(super) struct Met {
     /// where the preempt's abort status ended it, and not where the device refused it with a reservation conflict,
     /// the answer to a write that reached the device behind the fence.
     pub(super) in_flight: usize,
-    /// A write of the trial had ended with success ahead of it.
+    /// A write of the trial had ended with success in a round ahead of the one that met it, so the side had said
+    /// `READY` ahead of the poll that returned the first refused completion.
     pub(super) ready: bool,
     /// The place in the writer's list, and so the sequence number, of the first write set up behind it.
     behind: usize,
@@ -120,6 +122,11 @@ pub(super) struct Writer {
     pub(super) writes: Vec<Write>,
     /// When the trial's first write ended with success.
     pub(super) ready: Option<u64>,
+    /// A write had ended with success by the end of the round before the one at work. A meeting reads this and
+    /// not `ready`: a success that shares its poll with the first refused completion ended ahead of that
+    /// completion, and is not shown to have ended ahead of the fence's start, since `READY` is said between two
+    /// rounds.
+    ready_ahead: bool,
     pub(super) met: Option<Met>,
     closed: bool,
     /// The writes the trial sets up at most: [`BUDGET`], which a case lowers.
@@ -142,6 +149,7 @@ impl Writer {
             units: vec![None; in_flight],
             writes: Vec::new(),
             ready: None,
+            ready_ahead: false,
             met: None,
             closed: false,
             budget: BUDGET,
@@ -255,7 +263,7 @@ impl Writer {
         self.met = Some(Met {
             at: now,
             in_flight: flying.len(),
-            ready: self.ready.is_some(),
+            ready: self.ready_ahead,
             behind: self.writes.len(),
         });
     }
@@ -264,7 +272,9 @@ impl Writer {
     /// terminal the poll returned at that one reading, in the poll's order, with no write set up between two of
     /// them: the fence's meeting counts writes of earlier rounds alone, a write whose terminal stands behind the
     /// first refused completion in the poll among them, and every write this round sets up lies behind the
-    /// meeting. The second phase sets writes up, each at its own reading. Ahead of the fence, a round that took a
+    /// meeting. A meeting reads whether the trial was ready as the round before left it, so a first success that
+    /// shares its poll with the first refused completion, in either order, leaves the meeting not ready. The
+    /// second phase sets writes up, each at its own reading. Ahead of the fence, a round that took a
     /// terminal fills every empty unit: a unit whose write ended, with success or with a status that does not
     /// depose, and a unit whose write the table refused, which so waits for the table to move. The round that
     /// meets the fence replaces the successes it took and nothing else, each of them a write set up behind the
@@ -302,6 +312,7 @@ impl Writer {
             fault = self.stalled();
         }
         self.closed |= self.met.is_some() || fault.is_some();
+        self.ready_ahead = self.ready.is_some();
         fault.map_or(Ok(took), Err)
     }
 
@@ -365,41 +376,72 @@ impl Writer {
         let classes = Class::ALL.map(|class| format!(" {}={}", class.name(), of(class)));
         format!(" writes={}{}", self.writes.len(), classes.concat())
     }
+}
 
-    /// The writer's part of its trial's record line: the count of its units, the depth it kept in flight at most;
-    /// the fence's meeting, whose `behind` is the sequence number of the first write set up behind the first
-    /// refused completion, so every row below it was set up ahead of that completion; and every write as one row.
-    pub(super) fn json(&self) -> Value {
-        let row = |write: &Write| {
-            let status = match (write.refusal, write.end) {
-                (Some(refusal), _) => Some(format!("{refusal:?}")),
-                (None, end) => end.map(|(_, status)| format!("{status:?}")),
-            };
-            let (blocks, end) = (UNIT as usize / BLOCK, write.end.map(|(at, _)| at));
-            let class = write.class().name();
-            json!([
-                write.sequence,
-                write.block(),
-                blocks,
-                write.dispatched,
-                class,
-                status,
-                end
-            ])
+/// One write as a row of its trial's line, under the columns the line names.
+struct Row<'a>(&'a Write);
+
+impl Serialize for Row<'_> {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        let write = self.0;
+        let status = match (write.refusal, write.end) {
+            (Some(refusal), _) => Some(format!("{refusal:?}")),
+            (None, end) => end.map(|(_, status)| format!("{status:?}")),
         };
-        let met = |met: Met| json!({"at": met.at, "in_flight": met.in_flight, "ready_ahead": met.ready, "behind": met.behind});
-        let mut line = json!({
-            "depth": self.units.len(),
-            "ready": self.ready,
-            "fence_met": self.met.map(met),
-            "served_behind": self.served_behind().map(|write| write.sequence),
-            "columns": ["sequence", "block", "blocks", "dispatched", "class", "status", "end"],
-        });
-        // The rows move into the line: as a member of `json!` they would be built a second time.
-        line["rows"] = Value::Array(self.writes.iter().map(row).collect());
-        line
+        let (blocks, end) = (UNIT as usize / BLOCK, write.end.map(|(at, _)| at));
+        let class = write.class().name();
+        let row = (
+            write.sequence,
+            write.block(),
+            blocks,
+            write.dispatched,
+            class,
+            status,
+            end,
+        );
+        row.serialize(serializer)
     }
+}
 
+/// A writer's writes as the rows of its trial's line.
+struct Rows<'a>(&'a [Write]);
+
+impl Serialize for Rows<'_> {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.collect_seq(self.0.iter().map(Row))
+    }
+}
+
+/// The writer's part of its trial's record line: the count of its units, the depth it kept in flight at most;
+/// the fence's meeting, whose `behind` is the sequence number of the first write set up behind the first
+/// refused completion, so every row below it was set up ahead of that completion; and every write as one row.
+/// The rows are written from the writes as the line is written: a trial's rows are built in no second form, so
+/// what a trial holds in memory is its writes alone. The members stand in the order of their names.
+impl Serialize for Writer {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        let met = |met: Met| json!({"at": met.at, "in_flight": met.in_flight, "ready_ahead": met.ready, "behind": met.behind});
+        let columns = [
+            "sequence",
+            "block",
+            "blocks",
+            "dispatched",
+            "class",
+            "status",
+            "end",
+        ];
+        let served = self.served_behind().map(|write| write.sequence);
+        let mut line = serializer.serialize_map(Some(6))?;
+        line.serialize_entry("columns", &columns)?;
+        line.serialize_entry("depth", &self.units.len())?;
+        line.serialize_entry("fence_met", &self.met.map(met))?;
+        line.serialize_entry("ready", &self.ready)?;
+        line.serialize_entry("rows", &Rows(&self.writes))?;
+        line.serialize_entry("served_behind", &served)?;
+        line.end()
+    }
+}
+
+impl Writer {
     /// Takes what a proven stop with writes outstanding left in `terminals`: the writes that ended ahead of the
     /// disable, then, as in flight at the disable, each write the stop ended. The disable is the meeting of the
     /// restart's form, and its count is taken from the stop alone. `at` is the time read ahead of the stop's call,
