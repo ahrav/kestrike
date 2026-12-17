@@ -1215,6 +1215,124 @@ fn a_helper_path_through_a_type_alias_of_another_module_fails_the_scan() {
 }
 
 #[test]
+fn a_qualified_impl_helper_name_fails_the_scan_unless_its_prefix_names_a_namesake() {
+    let owner = "struct Checker;\nimpl Checker { fn check(&self, rule: &'static str) { Failure::Violation(0, rule); } fn make(rule: &'static str) { Failure::Violation(0, rule); } }";
+    let chain = "mod aliases { pub(super) type First = super::Checker; pub(super) type Alias = self::First; }";
+    let single = "mod aliases { pub(super) type Alias = super::Checker; }";
+    let wrap = "macro_rules! wrap { ($($t:tt)*) => { $($t)* }; }";
+    let method = "aliases::Alias::check(&Checker, \"uncataloged\");";
+    let refused = "lib.rs:4:16: check used as a qualified method call";
+    for (items, body, failure) in [
+        (chain.to_owned(), method, refused),
+        (
+            chain.to_owned(),
+            "aliases::Alias::make(\"uncataloged\");",
+            "lib.rs:4:16: cannot resolve helper path aliases::Alias::make",
+        ),
+        (
+            chain.to_owned(),
+            "let f = aliases::Alias::check;",
+            "lib.rs:4:24: cannot resolve helper path aliases::Alias::check",
+        ),
+        (
+            format!("use aliases as al; {single}"),
+            "al::Alias::check(&Checker, \"uncataloged\");",
+            refused,
+        ),
+        (
+            format!("use aliases::Alias as Renamed; {single}"),
+            "Renamed::check(&Checker, \"uncataloged\");",
+            refused,
+        ),
+        (
+            "type First = self::Checker; type Alias = self::First;".to_owned(),
+            "Alias::check(&Checker, \"uncataloged\");",
+            refused,
+        ),
+        (
+            "mod aliases { pub(super) use super::*; }".to_owned(),
+            "aliases::Checker::check(&Checker, \"uncataloged\");",
+            refused,
+        ),
+        (
+            format!("use aliases::*; {single}"),
+            "Alias::check(&Checker, \"uncataloged\");",
+            refused,
+        ),
+        (
+            "mod aliases { use super::*; pub(super) type Alias = Checker; }".to_owned(),
+            method,
+            refused,
+        ),
+        (
+            format!("{wrap} mod aliases {{ wrap! {{ pub(super) type Alias = super::Checker; }} }}"),
+            method,
+            refused,
+        ),
+        (
+            "trait Named { type Out; } struct Wrapper; impl Named for Wrapper { type Out = Checker; }".to_owned(),
+            "<Wrapper as Named>::Out::check(&Checker, \"uncataloged\");",
+            refused,
+        ),
+        (
+            "extern crate self as me;".to_owned(),
+            "::me::Checker::check(&Checker, \"uncataloged\");",
+            refused,
+        ),
+        (
+            format!("{single} impl aliases::Alias {{ fn other(&self) {{ Self::check(self, \"uncataloged\"); }} }}"),
+            "",
+            "lib.rs:3:97: check used as a qualified method call",
+        ),
+        (
+            format!("mod other {{ pub struct Other; impl Other {{ pub fn make(_rule: &str) {{}} }} }} #[cfg(unix)] use other::Other as Either; #[cfg(not(unix))] use aliases::Alias as Either; {single}"),
+            "Either::make(\"uncataloged\");",
+            "lib.rs:4:16: cannot resolve helper path Either::make",
+        ),
+        (
+            format!("trait Probe {{ fn check(&self, _rule: &str); }} {chain} impl Probe for aliases::Alias {{ fn check(&self, _rule: &str) {{}} }}"),
+            method,
+            refused,
+        ),
+        (
+            format!("{chain} #[cfg(feature = \"never\")] impl aliases::Alias {{ fn check(&self, _rule: &str) {{}} }}"),
+            method,
+            refused,
+        ),
+        (
+            format!("{chain} impl aliases::Alias {{ #[cfg(feature = \"never\")] fn check(&self, _rule: &str) {{}} }}"),
+            method,
+            refused,
+        ),
+        (
+            format!("{chain} #[cfg(feature = \"never\")] mod twins {{ impl super::aliases::Alias {{ fn check(&self, _rule: &str) {{}} }} }}"),
+            method,
+            refused,
+        ),
+        (
+            format!("{chain} #[cfg(feature = \"never\")] fn twin() {{ impl aliases::Alias {{ fn check(&self, _rule: &str) {{}} }} }}"),
+            method,
+            refused,
+        ),
+    ] {
+        let root = format!("{owner}\n{items}\npub fn run() {{ {body} }}");
+        assert_ast_refusals(&ast_fixture(&[("lib.rs", &root)], false).scan(), &[failure]);
+    }
+    let namesake = "struct Other; impl Other { fn check(&self, _rule: &str) {} fn make(_rule: &str) {} } mod other { pub struct Third; impl Third { pub fn make(_rule: &str) {} } } use other::Third as Renamed;";
+    let root = format!(
+        "{owner}\n{namesake}\npub fn run() {{ Other::check(&Other, \"plain\"); Other::make(\"plain\"); Renamed::make(\"plain\"); Checker::make(\"cataloged\"); }}"
+    );
+    let report = ast_fixture(&[("lib.rs", &root)], false).scan();
+    let helpers: Vec<_> = report
+        .helpers
+        .iter()
+        .map(|(_, name, _, method)| (name.as_str(), *method))
+        .collect();
+    assert_eq!(helpers, [("check", true), ("make", false)]);
+    assert_ast_rules(report, &["cataloged"]);
+}
+
+#[test]
 fn a_block_import_named_for_a_module_helper_fails_the_scan() {
     let send = "fn send(rule: &str) { Failure::Violation(0, rule); } macro_rules! wrap { ($($t:tt)*) => {}; } mod provider { pub type other = u32; }";
     let fixture =

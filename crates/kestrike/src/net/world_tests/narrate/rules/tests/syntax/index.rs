@@ -348,6 +348,9 @@ struct Index {
     /// scanned sources. An expression or type macro clears it, since the
     /// functions it writes stand outside the item list.
     is_trait_impl: bool,
+    /// Whether an enclosing impl stands under a `cfg` predicate the scan
+    /// cannot decide.
+    conditional_impl: bool,
     impl_owner: Option<Vec<String>>,
     /// The names of the macros whose parsed inputs enclose the visited
     /// node, outermost first.
@@ -397,6 +400,7 @@ pub(super) fn parse(path: &str, text: &str) -> File {
         is_failure_impl: false,
         is_violation_impl: false,
         is_trait_impl: false,
+        conditional_impl: false,
         impl_owner: None,
         macro_names: Vec::new(),
         macro_block: None,
@@ -1083,6 +1087,7 @@ impl Index {
             // module's free functions, so it shadows no helper for certain.
             definite: self.macro_names.is_empty()
                 && !conditional(attrs)
+                && !self.conditional_impl
                 && !(self.is_trait_impl && !associated),
             changed: false,
             returns: Vec::new(),
@@ -1551,6 +1556,8 @@ impl<'ast> Visit<'ast> for Index {
 
     fn visit_item_impl(&mut self, item: &'ast syn::ItemImpl) {
         let previous_trait = std::mem::replace(&mut self.is_trait_impl, item.trait_.is_some());
+        let conditional_impl = self.conditional_impl || conditional(&item.attrs);
+        let previous_conditional = std::mem::replace(&mut self.conditional_impl, conditional_impl);
         let owner = inherent_owner(item).map(|owner| self.module_path(owner));
         let previous_owner = std::mem::replace(&mut self.impl_owner, owner);
         let previous = self.is_failure_impl;
@@ -1563,6 +1570,7 @@ impl<'ast> Visit<'ast> for Index {
         self.is_violation_impl = violation;
         self.is_failure_impl = previous;
         self.is_trait_impl = previous_trait;
+        self.conditional_impl = previous_conditional;
         self.impl_owner = previous_owner;
     }
 

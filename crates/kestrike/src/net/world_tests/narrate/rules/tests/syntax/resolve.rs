@@ -1368,23 +1368,36 @@ impl<'a> Solver<'a> {
         let function = &self.corpus.files[owner].functions[id];
         let group = self.corpus.group(owner, &function.site.inline);
         let namespace = self.corpus.helper_namespace(owner, function);
-        let ambiguous = namespace.as_ref().is_some_and(|namespace| {
-            self.corpus.files.iter().enumerate().any(|(file, source)| {
-                source
-                    .functions
-                    .iter()
-                    .enumerate()
-                    .any(|(other, candidate)| {
-                        (file, other) != (owner, id)
-                            && self.corpus.same_root(file, owner)
-                            && !candidate.local
-                            && !self.corpus.pruned[file][candidate.site.owner]
-                            && candidate.name == function.name
-                            && self.corpus.helper_namespace(file, candidate).as_ref()
-                                == Some(namespace)
-                    })
-            })
-        });
+        let corpus = self.corpus;
+        let mut ambiguous = false;
+        let mut namesakes = BTreeSet::new();
+        for (file, source) in corpus.files.iter().enumerate() {
+            for (other, candidate) in source.functions.iter().enumerate() {
+                if (file, other) == (owner, id)
+                    || !corpus.same_root(file, owner)
+                    || corpus.pruned[file][candidate.site.owner]
+                    || candidate.name != function.name
+                {
+                    continue;
+                }
+                let Some(other_namespace) = corpus.helper_namespace(file, candidate) else {
+                    continue;
+                };
+                ambiguous |= !candidate.local && Some(&other_namespace) == namespace.as_ref();
+                // A function that stands in every build beside the helper
+                // belongs to another type, and so does a function of a
+                // type that a block declares.
+                let another_type = if candidate.local {
+                    other_namespace.contains('@') && !other_namespace.contains("@?")
+                } else {
+                    candidate.definite
+                        && !corpus.conditional_module(&corpus.group(file, &candidate.site.inline))
+                };
+                if another_type {
+                    namesakes.insert(other_namespace);
+                }
+            }
+        }
         let owner_type = function
             .site
             .impl_owner
@@ -1641,18 +1654,30 @@ impl<'a> Solver<'a> {
                                 || prefix == ["Self"] && target.is_none()
                                 || matches!(prefix, [root] if root.is_empty())
                                 || prefix.first().is_some_and(|first| first.ends_with("@?")));
+                        let reason = || {
+                            if function.method && call.is_some() {
+                                format!("{last} used as a qualified method call")
+                            } else {
+                                format!("cannot resolve helper path {}", path.join("::"))
+                            }
+                        };
+                        let namesake = |reading: &Option<String>| {
+                            reading
+                                .as_ref()
+                                .is_some_and(|reading| namesakes.contains(reading))
+                        };
+                        let named_elsewhere = if target.is_some() {
+                            namesake(&target)
+                        } else {
+                            !aliases.is_empty() && aliases.iter().all(namesake)
+                        };
                         if unplaced
                             || namespace.is_some()
                                 && (aliases.contains(&namespace)
                                     || module_aliases.contains(&namespace))
                             || in_group && module_aliases.iter().any(Option::is_none)
                         {
-                            let reason = if function.method && call.is_some() {
-                                format!("{last} used as a qualified method call")
-                            } else {
-                                format!("cannot resolve helper path {}", path.join("::"))
-                            };
-                            self.error(file, site, &reason);
+                            self.error(file, site, &reason());
                         } else if !function.method
                             && self.corpus.same_root(file, owner)
                             && target
@@ -1695,6 +1720,13 @@ impl<'a> Solver<'a> {
                             // module when the site belongs to the helper's
                             // group or the path spells that group.
                             self.error(file, site, &format!("{last} may name {hiding}"));
+                        } else if in_group && function.associated && !named_elsewhere {
+                            // An alias, a glob or a macro's item can bind
+                            // the prefix to the helper's type. At a site of
+                            // the helper's group the scan reports a
+                            // qualified use of an impl helper's name whose
+                            // prefix can still refer to that type.
+                            self.error(file, site, &reason());
                         }
                         false
                     }
