@@ -20,7 +20,9 @@
 //!   with the exit's label and no entry. A park reads the role through the store client: an exit that parks
 //!   behind a lane whose end unwound has no client left and runs no park, which the result shows as an exit
 //!   that parks beside no park's end and no client. An unwind of the caller's `stop` or `park`, or of
-//!   [`bring_up`]'s setup ahead of its first turn, is no exit: it leaves through [`incarnate`].
+//!   [`bring_up`]'s setup ahead of its first turn, is no exit: it leaves through [`incarnate`]. A vetting step
+//!   that [`begin`] did not call is dropped inside an unwind boundary of [`incarnate`]: a drop that unwinds
+//!   leaves through nothing, and the incarnation ends [`Rerun::Unwound`] with its open reported.
 //! - FALLBACK-PAIRED: a bring-up that ends short of `Live` reaches [`settle`], which calls [`fall_back`] exactly
 //!   once, inside an unwind boundary, ahead of the hand-over and of the custody's release. A bring-up whose
 //!   setup unwinds ahead of its first turn ends with nothing returned and reaches no fallback (ONE-EXIT).
@@ -848,7 +850,8 @@ pub enum Incarnated<S, L, Z, T> {
     /// role is [`stand_by`](super::recover::stand_by), which the driver does not run. The driver consumed the
     /// incarnation's fencer, its serving clock and the standby's gate, so a caller that meets this variant can
     /// run no recovery from it. No disk was connected; the transport comes back unstopped, and its device is the
-    /// caller's to stop.
+    /// caller's to stop. A role that waits whose vetting step unwound as the driver dropped it uncalled ends
+    /// [`Incarnated::Ended`] with [`Rerun::Unwound`] in this variant's place.
     Waits {
         role: Role,
         client: Client<S, L>,
@@ -864,7 +867,13 @@ pub enum Incarnated<S, L, Z, T> {
 ///
 /// `now_us` is the owner's turn clock, the one timeline of every phase. `vet` is the caller's vetting step, which
 /// [`begin`] calls as it states: once, for a restart or fresh role, with the store client and the records of the
-/// role read, ahead of every write of the sequence. `lane` starts the store lane over the
+/// role read, ahead of every write of the sequence. A step [`begin`] did not call, and the step of periods refused
+/// ahead of [`begin`], is dropped uncalled inside an unwind boundary. Every path that reaches a device step called
+/// the step first, so such an end holds no custody of a disk. Where the drop unwinds, the incarnation ends
+/// [`Rerun::Unwound`] in the place of the exit its phases named: the refused open keeps its cause and `opened`
+/// is told of it once, no stop and no park run, since that exit does not park, and the transport and the
+/// client return. A role that waits refused no open, so behind such a drop it ends [`Incarnated::Ended`] with a
+/// refused open whose cause is that exit. `lane` starts the store lane over the
 /// client, which it takes from the place it is given, so a thread scope stays with the caller; a start that
 /// fails ends the tenure with [`Exit::Fault`] before it serves, as duties that refuse their capture policy do,
 /// whose started lane ends behind the caller's stop and returns its client; and a start, a reading of the turn
@@ -984,6 +993,10 @@ where
     let (shard, holder) = (inputs.shard(), *inputs.holder());
     let (cell, run, tries) = (&announce.link.status, announce.run, announce.tries.get());
     let mut opened = Some(opened);
+    // The caller's vetting step has its one owner here. The closure `begin` is given takes the step out for the
+    // one call `begin` makes, which consumes it inside `begin`'s unwind boundary; a step `begin` did not call
+    // is dropped by `unvetted`.
+    let mut vet = Some(vet);
     let starting = Status::idle(shard, holder.volume, run, Phase::Starting);
     let mut refusal = None;
     // The client stands here for the lane's start, which takes it once its lane stands: a start that fails or
@@ -998,7 +1011,7 @@ where
             let fault = Exit::Fault(UNWINDOWED.to_owned());
             break 'ended Unstopped {
                 open: Opening::Refused(Cause::Exit(fault.clone())),
-                exit: fault,
+                exit: unvetted(&mut vet).unwrap_or(fault),
                 fallback: None,
                 unpublished: None,
                 held: Err(endpoint.transport),
@@ -1013,15 +1026,39 @@ where
             plane,
             refusals,
         };
-        let selecting = (inputs, instance, execution, vet);
+        // `begin` drops a vetting step it does not call as it returns, outside every unwind boundary, so it is
+        // given this closure in the step's place, which owns nothing. `begin` calls its step at most once; a
+        // call that found the step taken would refuse the records.
+        let vetting = |client: &mut Client<S, L>,
+                       role: Role,
+                       volume: &VolumeRecord,
+                       record: &ShardRecord| match vet.take() {
+            Some(vet) => vet(client, role, volume, record),
+            None => Err("the vetting step was taken".to_owned()),
+        };
+        let selecting = (inputs, instance, execution, vetting);
         let dated = (&mut *recovery, &mut now_us);
         let begun = begin(gate, &announce, selecting, sources, device, clock, dated);
         let (tenure, role) = match begun {
             Begun::Waits(role) => {
-                return Incarnated::Waits {
-                    role,
-                    client,
-                    transport: endpoint.transport,
+                // A role that waits refused no open and carries no exit: where its vetting step unwound as it
+                // dropped uncalled, the incarnation ends on that unwind's exit, as a refused open.
+                let Some(exit) = unvetted(&mut vet) else {
+                    return Incarnated::Waits {
+                        role,
+                        client,
+                        transport: endpoint.transport,
+                    };
+                };
+                break 'ended Unstopped {
+                    open: Opening::Refused(Cause::Exit(exit.clone())),
+                    exit,
+                    fallback: None,
+                    unpublished: None,
+                    held: Err(endpoint.transport),
+                    store: Kept::Client(client),
+                    parks_on: None,
+                    parking: None,
                 };
             }
             Begun::Tenure { tenure, role } => (tenure, role),
@@ -1035,6 +1072,9 @@ where
                     parking,
                     unpublished,
                 } = *ended;
+                // An end `begin` reached with its vetting step uncalled: where the step's drop unwinds, that
+                // unwind's exit replaces the end's, and the refused open keeps its cause.
+                let exit = unvetted(&mut vet).unwrap_or(exit);
                 refusal = refused;
                 let transport = endpoint.transport;
                 let held = match device {
@@ -1329,6 +1369,15 @@ where
         stopped,
         client,
     })
+}
+
+/// Drops a vetting step that [`begin`] did not call, inside an unwind boundary, and returns the exit of an
+/// incarnation whose step unwound in that drop: [`Rerun::Unwound`]. `None` for a drop that returned and for a
+/// step [`begin`] called, which that call consumed.
+fn unvetted<V>(vet: &mut Option<V>) -> Option<Exit> {
+    contain(|| drop(vet.take()))
+        .is_err()
+        .then_some(Exit::Rerun(Rerun::Unwound))
 }
 
 /// Where the store client stands when an incarnation's work ends.

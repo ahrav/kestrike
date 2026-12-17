@@ -723,13 +723,9 @@ fn incarnation(world: &World, link: &Link, drive: Drive<'_>) -> Ran {
     }
 }
 
-/// Serving periods are checked against the bounds the tenure serves under, the bounds of the incarnation's
-/// inputs, ahead of its `Starting` status. Periods validated under a window one microsecond above their sum,
-/// composed with inputs whose window equals the sum, start no incarnation: the caller is told of a refused open,
-/// no status is published, no store request is issued, nothing connects, no stop and no lane run, and the client
-/// returns. The same periods under other bounds that hold them run their incarnation to its stop.
-#[test]
-fn serving_periods_that_pass_the_window_of_the_inputs_bounds_start_no_incarnation() {
+/// Serving periods validated under a window one microsecond above their sum, with that sum: inputs whose window
+/// is the sum do not hold them.
+fn periods_past_their_sum() -> (u64, Periods) {
     let (view_us, store_us, listing_us) = (2_500, 500, 1_000);
     // The sum POLL-WITHIN-WINDOW keeps below the window: the Report deadline, the view period, the longer of the
     // listing deadline and two store calls, and the two store calls of a view.
@@ -737,6 +733,17 @@ fn serving_periods_that_pass_the_window_of_the_inputs_bounds_start_no_incarnatio
     let above = bounds_with(limits(), sum + 1, 0);
     let periods = Periods::new(&above, view_us, 50 * view_us, (store_us, listing_us))
         .expect("a window one microsecond above the sum admits the periods");
+    (sum, periods)
+}
+
+/// Serving periods are checked against the bounds the tenure serves under, the bounds of the incarnation's
+/// inputs, ahead of its `Starting` status. Periods validated under a window one microsecond above their sum,
+/// composed with inputs whose window equals the sum, start no incarnation: the caller is told of a refused open,
+/// no status is published, no store request is issued, nothing connects, no stop and no lane run, and the client
+/// returns. The same periods under other bounds that hold them run their incarnation to its stop.
+#[test]
+fn serving_periods_that_pass_the_window_of_the_inputs_bounds_start_no_incarnation() {
+    let (sum, periods) = periods_past_their_sum();
     for window in [Some(sum), None] {
         let (world, link) = (World::warm(false), Link::default());
         let connected = Rc::new(Cell::new(false));
@@ -4090,6 +4097,231 @@ fn records_the_vetting_step_refuses_are_a_refused_open_and_a_role_with_no_sequen
     let ran = incarnation(&world, &link, drive);
     let ending = ran.ending.expect("a retired role ends its incarnation");
     assert_eq!(ending.exit, Exit::Retired);
+}
+
+/// What a case's vetting step holds: it counts its drops, and its drop unwinds where `bursts`.
+struct Captured {
+    drops: Rc<Cell<u32>>,
+    bursts: bool,
+}
+
+impl Drop for Captured {
+    fn drop(&mut self) {
+        self.drops.set(self.drops.get() + 1);
+        assert!(
+            !self.bursts,
+            "the drop of the vetting step's capture unwinds"
+        );
+    }
+}
+
+/// A vetting step that admits and counts its calls, over a capture that counts its drops.
+fn capturing_step(calls: &Rc<Cell<u32>>, drops: &Rc<Cell<u32>>, bursts: bool) -> Vet {
+    let calls = Rc::clone(calls);
+    let captured = Captured {
+        drops: Rc::clone(drops),
+        bursts,
+    };
+    Box::new(move |_, _, _, _| {
+        let _held = &captured;
+        calls.set(calls.get() + 1);
+        Ok(())
+    })
+}
+
+/// A path of an incarnation on which [`begin`] does not call the vetting step.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Uncalled {
+    /// A retired role, whose end parks.
+    Retired,
+    /// An unnamed role, which waits.
+    Waits,
+    /// A restart role over a record of another reach, whose refusal parks.
+    Reach,
+    /// Serving periods that pass the window of the inputs' bounds, refused ahead of [`begin`].
+    Periods,
+}
+
+impl Uncalled {
+    const ALL: [Self; 4] = [Self::Retired, Self::Waits, Self::Reach, Self::Periods];
+
+    /// The refused open's cause on this path, `None` for the role that waits, which refuses no open.
+    fn cause(self) -> Option<Cause> {
+        use crate::failover::single_reach::SingleReachCheck;
+        match self {
+            Self::Retired => Some(Cause::Exit(Exit::Retired)),
+            Self::Waits => None,
+            Self::Reach => {
+                let check = SingleReachCheck::Reach(Reach::Attached);
+                Some(Cause::Open(OpenReason::SingleReach(check)))
+            }
+            Self::Periods => Some(Cause::Exit(Exit::Fault(UNWINDOWED.to_owned()))),
+        }
+    }
+}
+
+/// What one incarnation on a path that leaves the vetting step uncalled left.
+struct Dropped {
+    ran: Ran,
+    /// The calls of the vetting step and the drops of its capture.
+    step: (u32, u32),
+    /// The device commands the registry took.
+    commands: usize,
+}
+
+/// One incarnation on `path`, with a vetting step whose capture's drop unwinds where `bursts`.
+fn uncalled(path: Uncalled, bursts: bool) -> Dropped {
+    use crate::failover::single_reach::tests::single;
+    let world = match path {
+        Uncalled::Retired => World::retired(),
+        Uncalled::Waits | Uncalled::Reach | Uncalled::Periods => World::warm(false),
+    };
+    match path {
+        Uncalled::Waits => rewrite(&world.store, |record| ShardRecord {
+            owner: c_host(),
+            standby: None,
+            ..record
+        }),
+        Uncalled::Reach => rewrite(&world.store, |record| single(record, Reach::Attached)),
+        Uncalled::Retired | Uncalled::Periods => {}
+    }
+    let (calls, drops) = (Rc::new(Cell::new(0)), Rc::new(Cell::new(0)));
+    let (sum, periods) = periods_past_their_sum();
+    let drive = Drive {
+        vet: capturing_step(&calls, &drops, bursts),
+        ..Drive::plain()
+    };
+    let drive = match path {
+        Uncalled::Periods => Drive {
+            window: Some(sum),
+            serving: Serving {
+                periods,
+                ..linked()
+            },
+            ..drive
+        },
+        Uncalled::Retired | Uncalled::Waits | Uncalled::Reach => drive,
+    };
+    let ran = incarnation(&world, &Link::default(), drive);
+    Dropped {
+        ran,
+        step: (calls.get(), drops.get()),
+        commands: commands(&world.registry).len(),
+    }
+}
+
+/// A vetting step that [`begin`] does not call is dropped inside an unwind boundary of the driver, and a drop
+/// that unwinds ends the incarnation [`Rerun::Unwound`] as a refused open, on each path that leaves the step
+/// uncalled: a retired role, a role that waits, a restart role the reach check refuses, and serving periods
+/// refused ahead of [`begin`]. No unwind leaves through [`incarnate`]; the caller is told of the refused open
+/// once, which keeps the cause of its refusal and reads the exit for the role that waits; the exit does not park
+/// and no path took a custody, so no stop, no park and no lane's end run and the transport returns; the store
+/// client returns; the step was not called to dispose of it and its capture dropped once; and no device command
+/// was issued.
+#[test]
+fn a_vetting_step_whose_drop_unwinds_uncalled_ends_the_incarnation_unwound_as_a_refused_open() {
+    let unwound = Exit::Rerun(Rerun::Unwound);
+    let mut left = Vec::new();
+    for path in Uncalled::ALL {
+        let run = std::panic::AssertUnwindSafe(|| uncalled(path, true));
+        let Ok(dropped) = std::panic::catch_unwind(run) else {
+            left.push(path);
+            continue;
+        };
+        let Dropped {
+            ran,
+            step,
+            commands,
+        } = dropped;
+        assert_eq!(ran.waits, None, "{path:?}: the incarnation ended");
+        let ending = ran.ending.expect("an incarnation that ended");
+        assert_eq!(ending.exit, unwound, "{path:?}");
+        let cause = path.cause().unwrap_or(Cause::Exit(unwound.clone()));
+        assert_eq!(ending.open, Opening::Refused(cause), "{path:?}");
+        assert_eq!(ran.opened, Some(ending.open), "{path:?}");
+        assert_eq!(ran.events, ["told"], "{path:?}: one report alone");
+        assert_eq!(
+            (ending.stopped, ending.left, ran.custody),
+            (Stopped::Nothing(()), None, None),
+            "{path:?}: no stop and no park, and the transport returns"
+        );
+        assert!(ending.client.is_some(), "{path:?}: the client returns");
+        assert!(ending.unpublished.is_none(), "{path:?}");
+        assert_eq!(step, (0, 1), "{path:?}: no call, and one drop");
+        assert_eq!(commands, 0, "{path:?}: no device command");
+    }
+    assert!(
+        left.is_empty(),
+        "an unwind left through incarnate on {left:?}"
+    );
+}
+
+/// The controls of the case above. A vetting step whose capture drops in quiet leaves each path that does not
+/// call it as a step that admits leaves it: a retired role and a refused reach park behind the stop of their
+/// transport, a role that waits returns that it waits and is told of no open, and the refused periods end on
+/// their fault with no stop; the step is not called and its capture drops once. A restart role and a fresh role
+/// call the step once, and its capture drops once, with that call.
+#[test]
+fn a_vetting_step_that_drops_in_quiet_leaves_each_path_as_it_was_and_a_sequence_calls_it_once() {
+    for path in Uncalled::ALL {
+        let Dropped {
+            ran,
+            step,
+            commands,
+        } = uncalled(path, false);
+        assert_eq!(step, (0, 1), "{path:?}: no call, and one drop");
+        assert_eq!(commands, 0, "{path:?}: no device command");
+        let Some(cause) = path.cause() else {
+            assert!(ran.ending.is_none() && ran.opened.is_none(), "{path:?}");
+            assert_eq!(ran.waits, Some(Role::Unnamed), "{path:?}");
+            assert!(ran.events.is_empty(), "{path:?}: {:?}", ran.events);
+            continue;
+        };
+        let ending = ran.ending.expect("an incarnation that ended");
+        assert_eq!(ending.open, Opening::Refused(cause.clone()), "{path:?}");
+        assert_eq!(ran.opened, Some(ending.open), "{path:?}");
+        assert!(ending.client.is_some(), "{path:?}: the client returns");
+        let parks = path != Uncalled::Periods;
+        let exit = match cause {
+            Cause::Exit(exit) => exit,
+            _ => Exit::Refused(Refusal::SingleReach(
+                crate::failover::single_reach::SingleReachCheck::Reach(Reach::Attached),
+            )),
+        };
+        assert_eq!(exit.parks(), parks, "{path:?}");
+        assert_eq!(ending.exit, exit, "{path:?}");
+        let (events, stopped, left, custody) = match parks {
+            true => (
+                &["told", "stop", "park", "park"][..],
+                Stopped::Custody(Ok(())),
+                Some(Exit::Stopped),
+                Some(Handed::Transport),
+            ),
+            false => (&["told"][..], Stopped::Nothing(()), None, None),
+        };
+        assert_eq!(ran.events, events, "{path:?}");
+        assert_eq!(
+            (ending.stopped, ending.left, ran.custody),
+            (stopped, left, custody),
+            "{path:?}"
+        );
+    }
+
+    for world in [World::warm(false), World::fresh()] {
+        let (calls, drops) = (Rc::new(Cell::new(0)), Rc::new(Cell::new(0)));
+        let drive = Drive {
+            vet: capturing_step(&calls, &drops, false),
+            ..Drive::plain()
+        };
+        let ran = incarnation(&world, &Link::default(), drive);
+        let ending = ran.ending.expect("an owner role runs its sequence");
+        assert_eq!(ending.exit, Exit::Stopped);
+        assert_eq!(
+            (calls.get(), drops.get()),
+            (1, 1),
+            "one call, which consumed the step"
+        );
+    }
 }
 
 /// A run carries the exit label its starter gave it in each status it publishes while it runs: the `Starting`
