@@ -9,6 +9,7 @@ use regex::Regex;
 use crate::classes::{SPACE, WORD, compiled, word_edges};
 use crate::{rust_text, text};
 
+use super::generated::attributed;
 use super::items::{identifier, lists};
 use super::walk::Walk;
 
@@ -41,6 +42,19 @@ static DISABLED: LazyLock<Regex> = LazyLock::new(|| {
 static PATH: LazyLock<Regex> = LazyLock::new(|| {
     compiled(&format!(
         r##"#\[{SPACE}*path{SPACE}*={SPACE}*(r#*)?"([^"]+)"#*{SPACE}*\]"##
+    ))
+});
+/// One direct attribute of a header's run in masked code, whose bracket nests brackets one
+/// deep, as [`HEADER`] reads each attribute of the run.
+static DIRECT: LazyLock<Regex> = LazyLock::new(|| compiled(r"#\[(?:[^\[\]]|\[[^\[\]]*\])*\]"));
+/// A whole direct `path` attribute in masked code, where its one literal is blank.
+static MASKED_PATH: LazyLock<Regex> =
+    LazyLock::new(|| compiled(&format!(r"\A#\[{SPACE}*path{SPACE}*={SPACE}*\]\z")));
+/// A whole direct `path` attribute in source: group 1 holds the marks of a raw literal, group 2
+/// the literal's text and group 3 the marks behind its closing quote.
+static WHOLE_PATH: LazyLock<Regex> = LazyLock::new(|| {
+    compiled(&format!(
+        r##"\A#\[{SPACE}*path{SPACE}*={SPACE}*(?:r(#*))?"([^"]+)"(#*){SPACE}*\]\z"##
     ))
 });
 /// The head of a `macro_rules!` definition whose rules stand in braces, through the opening
@@ -277,13 +291,65 @@ impl Scan {
     }
 }
 
+/// The file a strict walk takes from the run of attributes that a module's header owns.
+enum Override<'a> {
+    /// No attribute of the run names `path`: the module's file is its default one.
+    Default,
+    /// One whole direct `path` attribute names this file.
+    File(&'a str),
+    /// The run names `path` in a form the reader does not read.
+    Unread,
+}
+
+/// `owned_path` reads the path override of the header that starts at `start`, whose run of
+/// attributes is `run`, a span of `source` and of its masked `code`. One header owns one whole
+/// run, and a path is taken from one whole direct attribute alone: `#[path = "<file>"]`, with
+/// one literal that runs to the attribute's own closing bracket in masked code. A raw literal
+/// names its file byte for byte and closes with the marks it opens with; a cooked literal
+/// that holds a backslash is not read, since Rust decodes its escapes. Everything else that
+/// names `path` is [`Override::Unread`]: a run whose head stands ahead of `start`, the word
+/// inside another attribute's arguments, a second `path` attribute, and a literal the pattern
+/// does not read to the closing bracket.
+fn owned_path<'a>(source: &'a str, code: &str, run: Range<usize>, start: usize) -> Override<'a> {
+    if attributed(&code[..start]) {
+        return Override::Unread;
+    }
+    let mut found = Override::Default;
+    for direct in DIRECT.find_iter(&code[run.clone()]) {
+        let masked = direct.as_str();
+        let mut named = masked.match_indices("path");
+        if !named.any(|(at, _)| word_edges(masked, at, at + 4)) {
+            continue;
+        }
+        let span = run.start + direct.start()..run.start + direct.end();
+        let whole = WHOLE_PATH.captures(&source[span.clone()]);
+        let read = whole
+            .filter(|_| MASKED_PATH.is_match(masked))
+            .and_then(|path| {
+                let opened = path.get(1).map(|marks| marks.len());
+                let closed = path.get(3).map_or(0, |marks| marks.len());
+                let file = path.get(2)?;
+                let cooked = opened.is_none() && file.as_str().contains('\\');
+                (opened.unwrap_or(0) == closed && !cooked).then_some(file.range())
+            });
+        match (read, &found) {
+            (Some(file), Override::Default) => {
+                found = Override::File(&source[span.start + file.start..span.start + file.end]);
+            }
+            _ => return Override::Unread,
+        }
+    }
+    found
+}
+
 /// `scan` is the [`Scan`] of `source`. For [`Walk::Placed`], only declarations at the text's
 /// outer depth contribute modules to the scope, a declaration whose attributes are
 /// [`disabled`] contributes none, and a declaration is one whose name libtest lists as `name`:
 /// its NFC form, with `r#` kept ahead of a keyword alone. Every other walk compares the name
-/// as written. Rust decodes the escapes of a cooked `#[path]`
-/// literal, so on a strict walk a cooked literal that holds a backslash is
-/// [`Declaration::Unknown`]; a raw literal names its file byte for byte.
+/// as written. A strict walk takes a module's path override by [`owned_path`], and a run that
+/// names `path` in a form it does not read is [`Declaration::Unknown`], never another
+/// attribute's argument and never the default file. The walk over a package's roots takes the
+/// first `path` attribute its pattern finds in the run, with a cooked literal as written.
 pub(super) fn declarations<'a>(
     source: &'a str,
     scan: &Scan,
@@ -323,12 +389,21 @@ pub(super) fn declarations<'a>(
         {
             continue;
         }
-        let path = PATH
-            .captures_iter(&source[attrs.range()])
-            .find(|p| code.as_bytes()[attrs.start() + p.get_match().start()] == b'#')
-            .filter(|p| !walk.strict() || p.get(1).is_some() || !p[2].contains('\\'))
-            .and_then(|p| p.get(2))
-            .map(|m| m.as_str());
+        let path = if walk.strict() {
+            match owned_path(source, code, attrs.range(), header.start()) {
+                Override::Default => None,
+                Override::File(path) => Some(path),
+                Override::Unread => {
+                    result.push(Declaration::Unknown);
+                    continue;
+                }
+            }
+        } else {
+            PATH.captures_iter(&source[attrs.range()])
+                .find(|p| code.as_bytes()[attrs.start() + p.get_match().start()] == b'#')
+                .and_then(|p| p.get(2))
+                .map(|m| m.as_str())
+        };
         if path.is_none()
             && attrs
                 .as_str()

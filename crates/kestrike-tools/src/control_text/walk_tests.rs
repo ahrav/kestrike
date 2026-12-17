@@ -324,7 +324,9 @@ fn a_nested_file_this_process_may_not_read_is_a_fault_ahead_of_the_flat_file_s_t
 /// Rust drops one U+FEFF at a source file's start, so a `#[path]` behind it on the first line
 /// belongs to the module declared below. A placed read drops the mark from a target's root, a
 /// library's root and a module file, so `#[path]` selects `actual.rs` over `cases.rs`. A second
-/// mark stays as text and hides the attribute. The read over a package's roots keeps the mark.
+/// mark stays as text, which Rust refuses: the attribute behind it stands ahead of the header's
+/// line in no run the header owns, so a placed read gives the module an empty scope and takes
+/// neither file. The read over a package's roots keeps the mark and takes the default file.
 #[test]
 fn a_placed_read_drops_one_byte_order_mark_at_a_file_s_start() {
     let marked = "\u{feff}#[path = \"actual.rs\"]\nmod cases;\n";
@@ -360,10 +362,14 @@ fn a_placed_read_drops_one_byte_order_mark_at_a_file_s_start() {
         let text = reader.control_text_from(id, k, start).unwrap();
         assert!(text.contains("actual()"), "{start:?}: {text}");
     }
-    for start in [Start::Target("twice"), Start::Roots] {
-        let text = reader.control_text_from("cases::t", k, start).unwrap();
-        assert!(text.contains("decoy()"), "{start:?}: {text}");
-    }
+    let twice = Start::Target("twice");
+    assert!(!reader.declares_test_from("cases::t", k, twice).unwrap());
+    let text = reader.control_text_from("cases::t", k, twice).unwrap();
+    assert_eq!(text, "");
+    let text = reader
+        .control_text_from("cases::t", k, Start::Roots)
+        .unwrap();
+    assert!(text.contains("decoy()"), "{text}");
     let scopes = scopes_from(
         &top.0,
         "t",
@@ -816,4 +822,72 @@ fn a_walk_is_refused_at_the_state_that_passes_its_bound() {
     let first = Input::Body(ordered.to_owned(), scratch.0.clone(), source.clone());
     let found = listing_walk(first, &["a"], &mut Declared::default()).unwrap();
     assert_eq!(found, ["\n    first();\n", "\n    second();\n"]);
+}
+
+/// A strict walk takes a module's path from one whole direct `path` attribute of the run its
+/// header owns. A `path` inside another attribute's arguments, a raw literal that holds a
+/// quote and a bracket ahead of its own end, and a second `path` attribute select no file:
+/// the module's scope is empty, and neither the file a part of the run names nor the default
+/// file answers. A direct attribute, alone or behind another attribute, and a raw literal
+/// that names a plain file are read. The walk over a package's roots takes the first `path`
+/// its pattern finds.
+#[test]
+fn a_strict_walk_takes_a_path_from_one_whole_direct_attribute_alone() {
+    let body = |call: &str| format!("#[test]\nfn t() {{\n    {call}()\n}}\n");
+    let root = concat!(
+        "#[rustfmt::skip::attributes(#[path = \"other.rs\"])]\nmod nested;\n",
+        "#[path = r#\"leaf.rs\"]tail\"#]\nmod cut;\n",
+        "#[path = \"other.rs\"]\n#[path = \"leaf.rs\"]\nmod twice;\n",
+        "#[allow(unused)]\n#[path = \"other.rs\"]\nmod direct;\n",
+        "#[path = r#\"leaf.rs\"#]\nmod raw;\n",
+        "#[cfg(test)]\nmod plain;\n",
+    );
+    let (default, other, leaf, plain) =
+        (body("default"), body("other"), body("leaf"), body("plain"));
+    let mut files = Vec::new();
+    for (directory, name) in [("tests", "probe.rs"), ("src", "lib.rs")] {
+        for (file, text) in [
+            (name, root),
+            ("nested.rs", &*default),
+            ("cut.rs", &*default),
+            ("twice.rs", &*default),
+            ("other.rs", &*other),
+            ("leaf.rs", &*leaf),
+            ("plain.rs", &*plain),
+        ] {
+            files.push((format!("crates/k/{directory}/{file}"), text));
+        }
+    }
+    let files: Vec<(&str, &str)> = files.iter().map(|(file, text)| (&**file, *text)).collect();
+    let top = planted("walk-whole-path", &files);
+    let k = OsStr::new("k");
+    let mut reader = Reader::new(&top.0);
+    for start in [Start::Target("probe"), Start::Library] {
+        for id in ["nested::t", "cut::t", "twice::t"] {
+            let declared = reader.declares_test_from(id, k, start).unwrap();
+            assert!(!declared, "{start:?} {id}");
+            let text = reader.control_text_from(id, k, start).unwrap();
+            assert_eq!(text, "", "{start:?} {id}");
+        }
+        for (id, call) in [
+            ("direct::t", "other()"),
+            ("raw::t", "leaf()"),
+            ("plain::t", "plain()"),
+        ] {
+            let declared = reader.declares_test_from(id, k, start).unwrap();
+            assert!(declared, "{start:?} {id}");
+            let text = reader.control_text_from(id, k, start).unwrap();
+            assert!(text.contains(call), "{start:?} {id}: {text}");
+        }
+    }
+    let tests = top.0.join("crates/k/tests");
+    let first = || Input::Body(root.to_owned(), tests.clone(), tests.join("probe.rs"));
+    for name in ["nested", "cut", "twice"] {
+        let listed = listing_walk(first(), &[name], &mut Declared::default());
+        assert_eq!(listed.unwrap(), [""], "{name}");
+    }
+    let listed = listing_walk(first(), &["direct"], &mut Declared::default());
+    assert_eq!(listed.unwrap(), [other.clone()]);
+    let read = walk(first(), &["nested"], &mut Declared::default());
+    assert_eq!(read.unwrap(), [other]);
 }
