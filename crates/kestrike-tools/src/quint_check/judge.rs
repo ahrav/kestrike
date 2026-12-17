@@ -216,8 +216,9 @@ fn blocks<'l>(log: &'l str, name: &str) -> Result<BTreeMap<Integer, &'l str>, Re
     let mut states = BTreeMap::new();
     for (at, header) in headers.iter().enumerate() {
         let next = headers.get(at + 1);
-        let end = next.map_or(log.len(), |next| next.get_match().start());
-        let text = &log[header.get_match().end()..end];
+        let start = header.get_match().end();
+        let end = next.map_or_else(|| last_end(log, start), |next| next.get_match().start());
+        let text = &log[start..end];
         let (line, below) = text.split_once('\n').unwrap_or((text, ""));
         if stutters(line) {
             if let Some(next) = next {
@@ -244,6 +245,18 @@ fn blocks<'l>(log: &'l str, name: &str) -> Result<BTreeMap<Integer, &'l str>, Re
         states.insert(number(&header[1])?, text);
     }
     Ok(states)
+}
+
+/// `last_end` returns the byte offset of the first `COUNTS` match below `start`'s line that also matches
+/// `STATES`, or the length of `log` where no such match follows.
+fn last_end(log: &str, start: usize) -> usize {
+    let below = log[start..]
+        .find('\n')
+        .map_or(log.len(), |at| start + at + 1);
+    let summary = COUNTS
+        .find_iter(&log[below..])
+        .find(|line| STATES.is_match(line.as_str()));
+    summary.map_or(log.len(), |line| below + line.start())
 }
 
 /// `events` collects the event of each consecutive state number from `from` while `within` holds. The

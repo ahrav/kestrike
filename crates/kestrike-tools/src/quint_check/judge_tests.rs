@@ -942,6 +942,71 @@ fn the_state_counts_and_each_state_header_are_read_before_a_verdict() {
 }
 
 #[test]
+fn the_last_state_s_text_ends_at_tlc_s_summary_below_its_header() {
+    let session = recorded_session();
+    let failing = Value::Integer(Integer::from(1u64));
+    let violated = Case::try_from(CaseFields {
+        invariant: Some("safety".into()),
+        expected: Expected::Violation,
+        ..CaseFields::new("stray")
+    })
+    .unwrap();
+    let head = "[violation] Found an issue\nError: Invariant q_inv is violated.\n";
+    let counts = "4 states generated, 3 distinct states found, 0 states left on queue\n";
+    let depth = "The depth of the complete state graph search is 2.\n";
+    let first = "State 1: <Initial predicate>\n/\\ x = 0\n\n";
+    let label = "<step line 4, col 3 to line 6, col 9 of module session>";
+    let empty = Err("stray: the trace's state 2 holds no state under its header");
+    for (log, outcome) in [
+        (format!("{head}{first}State 2: <step>\n{counts}"), empty),
+        (
+            format!("{head}{first}State 2: <step>\n\n{counts}{depth}"),
+            empty,
+        ),
+        (
+            format!("{head}{first}State 2: {label}\n{counts}{depth}"),
+            empty,
+        ),
+        (format!("{head}{counts}{first}State 2: <step>\n"), empty),
+        (
+            format!("{head}{first}State 2: <step>\n/\\ x = 1\n\n{counts}{depth}"),
+            Ok(()),
+        ),
+        (
+            format!("{head}{first}State 2: <step>\n/\\ x = 1\n{counts}"),
+            Ok(()),
+        ),
+        (
+            format!("{head}{counts}{first}State 2: <step>\n/\\ x = 1\n\n"),
+            Ok(()),
+        ),
+        (format!("{head}{first}State 2: x = 1\n{counts}"), Ok(())),
+    ] {
+        let found = verdict(
+            &violated,
+            &log,
+            &failing,
+            Ok(false),
+            Ok(None),
+            None,
+            &session,
+        );
+        match outcome {
+            Err(sentence) => assert_eq!(
+                class(&found.unwrap_err()),
+                ("mismatch", sentence),
+                "{log:?}"
+            ),
+            Ok(()) => {
+                let facts = found.unwrap_or_else(|refused| panic!("{log:?}: {refused:?}"));
+                let two = Value::Integer(Integer::from(2u64));
+                assert_eq!(facts.get("trace"), Some(&two), "{log:?}");
+            }
+        }
+    }
+}
+
+#[test]
 fn the_depth_of_the_search_is_read_from_a_whole_line() {
     let session = recorded_session();
     let zero = Value::Integer(Integer::from(0u64));
