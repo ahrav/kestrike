@@ -1573,18 +1573,22 @@ where
             // stop of it is proven, whatever the transport that is left.
             Held::Unwound(_) => Err(Cut::unproven("release unwound")),
             // An end that parks with no disk hands over its transport alone. The gated transport is the
-            // in-memory link, which holds no device. This stop answers from every source the tenure's result
-            // reads: where the connect left a driver's start with its stop unproven or unfinished, or the rig
-            // records a stop it could not prove, that verdict stands for this stop too, so no park and no
-            // parked status follow it.
+            // in-memory link, which holds no device. This stop answers where the connect left a driver's start
+            // with its stop unproven or unfinished: that verdict stands for this stop too.
             Held::Transport(_) => match barred.borrow().as_ref().map(|barred| &barred.stopped) {
                 Some(Stopped::Unproven(what)) => Err(Cut::unproven(what.clone())),
                 Some(Stopped::Unfinished(what)) => Err(Cut::new(what.clone())),
-                _ if inside.borrow().unproven(&**rig.borrow()) => {
-                    Err(Cut::unproven("rig-unstopped"))
-                }
                 _ => Ok(()),
             },
+        };
+        // The tenure's result reads the rig's own record of a stop it could not prove. This stop answers from
+        // it too, for every custody: a release that returned clean over such a rig is no proven stop, so no
+        // park and no parked status follow it.
+        let released = match released {
+            Ok(()) if inside.borrow().unproven(&**rig.borrow()) => {
+                Err(Cut::unproven("rig-unstopped"))
+            }
+            released => released,
         };
         match serving.and_then(|serving| serving.closed(closed)) {
             Some(cut) => Err(Cut::new(cut).behind(released)),

@@ -1523,10 +1523,18 @@ fn a_driver_start_that_failed_unproven_behind_the_bump_runs_no_park_and_publishe
     }
 }
 
-#[test]
-fn a_serving_tenure_that_ends_through_a_retirement_request_parks_and_returns() {
+/// A tenure over `doubled` that serves and then ends through a request to retire: a publisher's client marks
+/// the bound volume's record as modified inside the open record's publication, and the duties take that as
+/// the request. Returns the tenure, what its incarnation left of a park (the park's exit, and the status in
+/// the link's cell), and the rig's counts of stops and contained disks.
+fn retired_while_serving(
+    doubled: &mut Doubled,
+) -> (
+    Tenured,
+    (Option<crate::host::Exit>, Option<crate::host::link::Status>),
+    (u32, u32),
+) {
     use crate::failover::records::Modification;
-    use crate::failover::report::Phase;
     let setup = owner_setup();
     let arena = shape().arena(TestPlatform::heap(4096));
     let (mut rig, _) = rig(&arena);
@@ -1572,23 +1580,31 @@ fn a_serving_tenure_that_ends_through_a_retirement_request_parks_and_returns() {
         stops_at_open: false,
         ..Run::of(1)
     };
-    let tenured = tenured_by(&mut rig, &mut Doubled::new(), &setup, run);
+    let tenured = tenured_by(&mut rig, doubled, &setup, run);
     assert!(
         !held_out.load(Ordering::Acquire),
         "premise: the driver's stop released the open record's writer: {tenured:?}"
     );
     assert_eq!(
-        (tenured.open, tenured.code.as_str(), &tenured.stopped),
-        (Opened::Cold, "opened fresh", &Stopped::Clean),
+        (tenured.open, tenured.code.as_str()),
+        (Opened::Cold, "opened fresh"),
         "premise: the tenure served: {tenured:?}"
     );
     assert!(
         (tenured.ended.as_deref()).is_some_and(|ended| ended.starts_with("Exit::Retire(")),
         "the duties took the volume's recorded modification as a request to retire: {tenured:?}"
     );
-    let (left, last) = super::owner::PARKED
+    let parked = super::owner::PARKED
         .take()
         .expect("an incarnation that ended");
+    (tenured, parked, (rig.stops, rig.contained))
+}
+
+#[test]
+fn a_serving_tenure_that_ends_through_a_retirement_request_parks_and_returns() {
+    use crate::failover::report::Phase;
+    let (tenured, (left, last), counts) = retired_while_serving(&mut Doubled::new());
+    assert_eq!(tenured.stopped, Stopped::Clean, "{tenured:?}");
     assert_eq!(
         (left, last.as_ref().map(|status| status.phase)),
         (Some(crate::host::Exit::Stopped), Some(Phase::Parked)),
@@ -1600,7 +1616,32 @@ fn a_serving_tenure_that_ends_through_a_retirement_request_parks_and_returns() {
         (true, true),
         "the gated duties hold no status link, so the parked status carries the exit's label and no entry"
     );
-    assert_eq!((rig.stops, rig.contained), (1, 0));
+    assert_eq!(counts, (1, 0));
+}
+
+/// The driver's stop returns clean and the rig records, from that stop on, a stop it could not prove. The
+/// tenure's result reads that record, and so does the stop the incarnation is answered with: the exit parks,
+/// and no park and no parked status follow a stop that is not proven.
+#[test]
+fn a_returned_driver_whose_stop_the_rig_could_not_prove_runs_no_park_and_publishes_no_parked_status()
+ {
+    use crate::failover::report::Phase;
+    let mut doubled = Doubled {
+        unstopped: Unstopped::AtStop,
+        ..Doubled::new()
+    };
+    let (tenured, (left, last), counts) = retired_while_serving(&mut doubled);
+    assert_eq!(
+        tenured.stopped,
+        Stopped::Unproven("rig-unstopped".to_owned()),
+        "{tenured:?}"
+    );
+    assert_eq!(
+        (left, last.map(|status| status.phase)),
+        (None, Some(Phase::Starting)),
+        "no park ran behind the stop the rig could not prove, and the link's cell holds no parked status"
+    );
+    assert_eq!(counts, (1, 0), "the driver was stopped once");
 }
 
 #[test]
