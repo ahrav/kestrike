@@ -42,6 +42,9 @@ enum Refusing {
     Faults,
     /// A rolling tenure, which refuses from its roll's due round to its drain.
     Rolling,
+    /// A rolling tenure whose duties' store requests go unanswered from its serving round of the first number for
+    /// as many rounds as the second.
+    Outage(u64, u64),
 }
 
 /// The capture ceiling with no time trigger: a tenure reaches its log's bound with checkpoint slots free.
@@ -82,7 +85,9 @@ fn before(
             based.shape.faults = Some(seed);
             Ok(based)
         }
-        (Refusing::Bound | Refusing::Rolling, _) => made(make, || based(seed, prior, reach)),
+        (Refusing::Bound | Refusing::Rolling | Refusing::Outage(..), _) => {
+            made(make, || based(seed, prior, reach))
+        }
     }
 }
 
@@ -99,6 +104,7 @@ fn refusing(
     match state {
         Refusing::Bound => with_plant(Plant::StandbyRequired, run),
         Refusing::Cold => standing(layout().slots, refusals, run),
+        Refusing::Outage(from, rounds) => unanswered((from, rounds), run),
         Refusing::Faults | Refusing::Rolling => run(),
     }
 }
@@ -108,7 +114,7 @@ fn pooled(left: &Left) -> String {
     let pool = &left.pool;
     let (first, last) = (pool.span.0.unwrap_or(left.rounds), pool.span.1);
     format!(
-        "rounds {}..={} ledger {} ended {} History {} fills refused {} of {} bytes from round {first} to {last}; retired most {} last {} free least {:?} returned {} waited sum {} longest {}; reserves {:?}",
+        "rounds {}..={} ledger {} ended {} History {} fills refused {} of {} bytes from round {first} to {last}; retired most {} last {} free least {:?} returned {} waited sum {} longest {}; reserves {:?}; resumed {}",
         left.first,
         left.rounds,
         left.acked.len(),
@@ -123,6 +129,7 @@ fn pooled(left: &Left) -> String {
         pool.waited.0,
         pool.waited.1,
         pool.reserves,
+        pool.resumed,
     )
 }
 
@@ -288,26 +295,46 @@ fn a_tenure_under_store_faults_that_runs_out_of_slots_with_no_watermarks_rolls_u
 }
 
 #[test]
+fn behind_a_store_outage_a_tenure_under_watermarks_acknowledges_fills_again_and_one_with_none_stalls()
+ {
+    let state = Refusing::Outage(60, 400);
+    let based = before(state, 1, 1, None, serviced).expect("the volume");
+    let left = refusing(state, &based, serviced, (u64::MAX, NEVER), None).expect("the tenure");
+    assert_eq!(left.ended, PLANNED, "{}", pooled(&left));
+    let pool = &left.pool;
+    assert!(pool.refused.0 > 20 && pool.resumed > 0, "{}", pooled(&left));
+    assert!(
+        pool.retired.0 <= 6 && pool.waited.1 <= REST,
+        "{}",
+        pooled(&left)
+    );
+    let based = before(state, 1, 1, None, plain_storage).expect("the volume");
+    let stalled = refusing(state, &based, plain_storage, (u64::MAX, NEVER), None);
+    let Err(failure) = stalled else {
+        panic!("the tenure with no watermarks ran to its end")
+    };
+    assert!(failure.contains("the tenure stalled past"), "{failure}");
+}
+
+#[test]
 fn a_cut_at_every_round_of_a_long_refusal_under_watermarks_restarts_on_a_durable_prefix_of_the_ledger()
  {
-    for (state, reach, prior, ceiling) in [
-        (Refusing::Bound, Some(false), 1, SLOTS),
-        (Refusing::Bound, Some(true), 1, NEVER),
-        (Refusing::Cold, None, 0, SLOTS),
-        (Refusing::Cold, Some(false), 0, SLOTS),
-        (Refusing::Faults, None, 1, NEVER),
-        (Refusing::Rolling, None, 1, NEVER),
+    for (state, reach, prior, ceiling, stride) in [
+        (Refusing::Bound, Some(false), 1, SLOTS, 1),
+        (Refusing::Bound, Some(true), 1, NEVER, 1),
+        (Refusing::Cold, None, 0, SLOTS, 1),
+        (Refusing::Cold, Some(false), 0, SLOTS, 1),
+        (Refusing::Faults, None, 1, NEVER, 1),
+        (Refusing::Rolling, None, 1, NEVER, 1),
+        (Refusing::Outage(60, 100), None, 1, NEVER, 2),
     ] {
         let name = format!("{state:?} {reach:?}");
-        let (whole, rolls) = sweep_refusing(
-            state,
-            (1, prior),
-            reach,
-            serviced,
-            (THROUGH, ceiling),
-            (4, 1),
-        )
-        .unwrap_or_else(|failure| panic!("{name}: {failure}"));
+        let roll = match state {
+            Refusing::Outage(..) => (u64::MAX, ceiling),
+            _ => (THROUGH, ceiling),
+        };
+        let (whole, rolls) = sweep_refusing(state, (1, prior), reach, serviced, roll, (4, stride))
+            .unwrap_or_else(|failure| panic!("{name}: {failure}"));
         let marked: Vec<&String> = (rolls.lines.iter())
             .filter(|line| line.contains("MARKS"))
             .collect();

@@ -136,6 +136,8 @@ struct Pooled {
     reserves: BTreeMap<String, u64>,
     /// The first round at which a FILL publication was refused `History`, and the last round read.
     span: (Option<u64>, u64),
+    /// The mutations acknowledged behind the end of the tenure's [`OUTAGE`].
+    resumed: u64,
 }
 
 impl Pooled {
@@ -195,6 +197,11 @@ thread_local! {
     /// While set to `refusals`, a tenure under a [`Press`] mutates past its suffix log's bound until the log refused
     /// `refusals` FILL publications and INVALIDATEs.
     static LONG: Cell<Option<u64>> = const { Cell::new(None) };
+    /// While set to `(from, rounds)`, each store request of a tenure's duties goes unanswered from the tenure's
+    /// serving round `from` for `rounds` rounds: a read returns no value, and a write is unknown and does not apply.
+    static OUTAGE: Cell<Option<(u64, u64)>> = const { Cell::new(None) };
+    /// The first serving round of the tenure that runs and its current round.
+    static ROUNDS: Cell<(u64, u64)> = const { Cell::new((u64::MAX, 0)) };
     /// The refused reservations of the tenure that runs, by the refusal's name.
     static RESERVES: RefCell<BTreeMap<String, u64>> = const { RefCell::new(BTreeMap::new()) };
 }
@@ -235,6 +242,27 @@ fn pressed<R>(press: Press, body: impl FnOnce() -> R) -> R {
     let _cleared = Cleared;
     PRESS.set(Some(press));
     body()
+}
+
+/// Runs `body` with [`OUTAGE`] set to `outage`.
+fn unanswered<R>(outage: (u64, u64), body: impl FnOnce() -> R) -> R {
+    struct Cleared;
+    impl Drop for Cleared {
+        fn drop(&mut self) {
+            OUTAGE.set(None);
+        }
+    }
+    let _cleared = Cleared;
+    OUTAGE.set(Some(outage));
+    body()
+}
+
+/// Whether the store of the tenure that runs is inside its [`OUTAGE`].
+fn out() -> bool {
+    let (first, now) = ROUNDS.get();
+    OUTAGE.get().is_some_and(|(from, rounds)| {
+        now >= first.saturating_add(from) && now - first - from < rounds
+    })
 }
 
 /// Runs `body` with [`LONG`] set to `refusals`.
@@ -557,6 +585,9 @@ impl crate::storage::store::Store for Faulty {
             self.inner
                 .schedule([Arm::Unavailable, Arm::Unsent][arms.next(2) as usize]);
         }
+        if out() {
+            self.inner.schedule(Arm::Unavailable);
+        }
         self.inner.read(key)
     }
 
@@ -580,6 +611,9 @@ impl crate::storage::store::Store for Faulty {
                 Arm::Duplicate,
             ][arms.next(9) as usize];
             self.inner.schedule(arm);
+        }
+        if out() {
+            self.inner.schedule(Arm::Unavailable);
         }
         if self.lost_publishes > 0 && self.publishes(key, write) {
             self.lost_publishes -= 1;
@@ -720,6 +754,8 @@ fn tenure(
             let covers_acked = Cell::new(0);
             let adopted = RefCell::new(Vec::<[u8; 32]>::new());
             let span = Cell::new((u64::MAX, 0));
+            ROUNDS.set(span.get());
+            let disturbed = shape.faults.is_some() || OUTAGE.get().is_some();
             let mut turns = 0;
             RESERVES.with_borrow_mut(BTreeMap::clear);
             let pool = RefCell::new(Pooled::default());
@@ -736,6 +772,7 @@ fn tenure(
             let (served, _) = stage.serve_until(
                 |rounds, turn, stop| {
                     span.set((span.get().0.min(turn), turn));
+                    ROUNDS.set(span.get());
                     if let Some(offset) = press.and_then(|press| press.probe)
                         && turn >= span.get().0 + offset
                     {
@@ -1030,7 +1067,7 @@ fn tenure(
                                     Err(InvalidateError::History) => histories.set(histories.get() + 1),
                                     Err(InvalidateError::Contended) => {}
                                     Err(InvalidateError::Closed | InvalidateError::Withdrawn)
-                                        if shape.faults.is_some() || leaving => {}
+                                        if disturbed || leaving => {}
                                     Err(other) => {
                                         failure.replace(Some(format!(
                                             "object {n}: the INVALIDATE refused {other:?}"
@@ -1072,7 +1109,7 @@ fn tenure(
                                         target = None;
                                     }
                                     Some(Err(FillPublishError::Closed))
-                                        if shape.faults.is_some() || leaving =>
+                                        if disturbed || leaving =>
                                     {
                                         target = None;
                                     }
@@ -1088,6 +1125,12 @@ fn tenure(
                     }
                     if first_ack.get().is_none() && !acked.borrow().is_empty() {
                         first_ack.set(Some(turns));
+                    }
+                    let (first, round) = span.get();
+                    if acked.borrow().len() != before
+                        && OUTAGE.get().is_some_and(|(from, rounds)| round >= first + from + rounds)
+                    {
+                        pool.borrow_mut().resumed += 1;
                     }
                     if ABRUPT.get() && duties.roll_due() && acked.borrow().len() != before {
                         owner.authority_event(Event::Withdraw(Cause::Planned), now);
@@ -1106,7 +1149,7 @@ fn tenure(
                 return Ok(None);
             }
             let planned = roll.is_some() && served.exit == Exit::Rerun(crate::host::Rerun::Planned);
-            if served.exit != Exit::Stopped && shape.faults.is_none() && !planned {
+            if served.exit != Exit::Stopped && !disturbed && !planned {
                 return Err(format!("the tenure ended {:?}", served.exit));
             }
             stage.store.0.borrow_mut().unschedule();
