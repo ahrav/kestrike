@@ -125,7 +125,7 @@ Pull requests and pushes to `main` run, in dependency order:
    those of the seven test modules that define their own `unit_test!`, the
    Quint replays and the two modules of the `isa-aarch64` lane's tests,
    which those lanes run in the library's target by name; and
-   `storage_unit`, which holds the tests of `storage` but those of the 34
+   `storage_unit`, which holds the tests of `storage` but those of the 35
    modules that define their own `unit_test!`: the SPDK hardware tests with
    the measurement cell and `warm_cycle`, which the hardware lane runs and
    whose release build is the executable each measurement runs, and the

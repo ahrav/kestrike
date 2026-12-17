@@ -74,7 +74,7 @@ impl Writer {
 
 /// Each `case.qnt` text is the case module of one directed and, where the writer writes one, one seeded trace
 /// of the model.
-const WRITERS: [Writer; 23] = [
+const WRITERS: [Writer; 24] = [
     Writer {
         tool: "escrow_fixtures",
         style: Style::Format,
@@ -774,6 +774,28 @@ const WRITERS: [Writer; 23] = [
             "step_2185",
             "module creationCase {\n  import creation(BOUND = 24).* from \"./creation\"\n}\n",
         )),
+        seed: None,
+        extra: None,
+    },
+    Writer {
+        tool: "capture_fixtures",
+        style: Style::Record,
+        count: 4,
+        recipes: &["reuse", "boundExcluded", "overflow", "visited"],
+        model: "capture",
+        fixtures: "crates/kestrike/src/storage/capture_replay_fixtures",
+        directed: (
+            "visited",
+            concat!(
+                "module captureCase {\n  import capture(BOUND = 11).* from \"./capture\"\n",
+                "  action recipe = any {\n    all { Set(0).contains(turn), bind(0,0) },\n",
+                "    all { Set(1).contains(turn), publish(0) },\n    all { Set(2).contains(turn), start },\n",
+                "    all { Set(3, 6, 7).contains(turn), scan },\n    all { Set(4).contains(turn), remove(0) },\n",
+                "    all { Set(5).contains(turn), release(0) },\n    all { Set(8).contains(turn), complete },\n",
+                "    all { Set(9).contains(turn), crash },\n    all { Set(10).contains(turn), load },\n  }\n}\n",
+            ),
+        ),
+        seeded: None,
         seed: None,
         extra: None,
     },
