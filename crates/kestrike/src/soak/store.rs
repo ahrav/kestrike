@@ -817,11 +817,13 @@ type Named = (Shard, Host, Namespace);
 /// outlives can own it while the caller's thread keeps the view.
 /// The store's requests reach files of this host alone, so one host reads and writes it.
 ///
-/// The constructor works when it is called and not at the client's first request: it reads the mappings
-/// record of the locked directory, creates the store directory where it is absent, reads the shard record
-/// behind a sync of its file, and over a store with no shard record and no watermark it writes the
-/// watermark's first form. A caller that owes a status ahead of its first store read builds the client behind
-/// that status.
+/// The call itself works, and not the client's first request. It reads the mappings record of the locked
+/// directory. It creates the store directory where it is absent and syncs the state directory. It opens the
+/// shard record's file and, where one is there, syncs that file's data and reads the record. Over a store
+/// with neither shard record nor watermark it writes the watermark's first form. It then reads the
+/// watermark, writes its bytes back and syncs the file's data and the store directory, so the watermark the
+/// client works under is durable ahead of its first request. A caller that owes a status ahead of its first
+/// store read builds the client behind that status.
 ///
 /// Three functions are refused, each by the borrow the constructor takes: one that drops the lock ahead of
 /// its client, one that calls the constructor a second time while the first client lives, and one that

@@ -264,8 +264,8 @@ const DAMAGED: &[u8] = b"damaged";
 /// shared mapping its directory does not record, or records with another address, by the comparison with the
 /// directory's record. Each refusal's whole text is compared, and each stands ahead of the store directory.
 /// Behind the admitted open, whose view reads the directory's record while the client lives, the store holds
-/// the watermark and no record; a second open writes nothing; and an open over a damaged watermark is
-/// refused and leaves its bytes.
+/// the watermark and no record; a second open leaves the store's names and the watermark's bytes as they
+/// stood; and an open over a damaged watermark is refused and leaves its bytes.
 #[test]
 fn the_lab_client_serves_a_shared_mapping_and_refuses_every_other_ahead_of_the_store_directory() {
     let ebs = || mapping(DeviceKind::Ebs, 0x8061);
@@ -368,7 +368,10 @@ fn the_lab_client_serves_a_shared_mapping_and_refuses_every_other_ahead_of_the_s
             assert_eq!(seeded.0, names, "{row}: a store with no record");
             assert!(seeded.1.is_some(), "{row}: the watermark reads");
             assert_eq!(second, Ok(()), "{row}: a second open of the store");
-            assert_eq!(kept, seeded, "{row}: the second open writes nothing");
+            assert_eq!(
+                kept, seeded,
+                "{row}: the second open leaves the store as it stood"
+            );
             assert_eq!(
                 damaged,
                 Err(UNREAD.to_owned()),
