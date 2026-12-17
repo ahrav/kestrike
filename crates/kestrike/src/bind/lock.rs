@@ -179,6 +179,8 @@ impl OwnerLock {
     ///   leads to a non-directory. The kernel resolves the spelling as given: `ENAMETOOLONG` for `PATH_MAX`
     ///   bytes or more, `EACCES` for a final link it declines under `fs.protected_symlinks`, and `ELOOP` for a
     ///   link on a `nosymfollow` mount.
+    /// - `PermissionDenied` where the held directory's own descriptor reads a file system type that
+    ///   `local_fs::local` refuses, or where that read fails, ahead of any `bind.lock` entry.
     /// - The error of the opened directory's metadata read. Then the error of the read of
     ///   `/proc/sys/kernel/overflowuid`, which keeps the read's kind and names the path, `InvalidData` for
     ///   text there other than decimal digits and one line feed, and `PermissionDenied` that carries
@@ -238,6 +240,9 @@ impl OwnerLock {
         #[cfg(test)]
         super::replay_control::act_ahead_of("ownerLockOpen");
         let directory = HeldDirectory::open(given)?;
+        if !directory.is_local() {
+            return Err(io::ErrorKind::PermissionDenied.into());
+        }
         #[cfg(test)]
         super::replay_control::act_ahead_of("ownerLockFile");
         let owner = match owner {

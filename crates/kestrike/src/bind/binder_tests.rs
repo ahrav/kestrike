@@ -3170,7 +3170,7 @@ fn the_state_dir_rule_refuses_an_owner_that_reads_as_the_overflow_user_id() {
                 Err((
                     io::ErrorKind::PermissionDenied,
                     format!(
-                        "{} must be a root-owned directory only root can write",
+                        "{} must be root's or the owner's, writable by them alone, on a local file system type",
                         refused.display()
                     )
                 ))
@@ -3229,7 +3229,7 @@ fn a_preparation_refused_for_an_owner_that_reads_as_the_overflow_user_id_creates
                 Err((
                     io::ErrorKind::PermissionDenied,
                     format!(
-                        "{} must be a root-owned directory only root can write",
+                        "{} must be root's or the owner's, writable by them alone, on a local file system type",
                         refused.display()
                     )
                 )),
