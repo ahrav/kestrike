@@ -108,7 +108,9 @@
 //! terminal control sequence, as the colors of a line are, is taken out ahead of the parser. A line is
 //! cut at the line breaks that reader
 //! knows and stands in the judge's text as a line of its own, without its control sequences and without
-//! the space around it. The judge
+//! the space around it, and with the replacement character in the place of an escape character that
+//! the reader's one pass left, so that the judge's reader, which reads the line again, leaves it as
+//! it stands. The judge
 //! then refuses the run with its line on the marker, and the suite's status and the listings' stay as
 //! they were. No other byte of FILE reaches the judge. A `--doc` call carries no such word: rustdoc
 //! starts each doc test
@@ -617,6 +619,15 @@ mod linux {
     /// control sequence holds no line break, so none stands across a line feed, and the reader turns a
     /// carriage return into a line end ahead of the sequences in a line as in a whole text.
     ///
+    /// The judge reads the carried line through that reader a second time, in the judged text. The
+    /// reader takes the control sequences out in one pass, which can leave an escape character that
+    /// stood ahead of a whole sequence, and in a second pass that character would open a sequence with
+    /// the text behind it: of `ESC ESC [ m [ t i m e d` the first pass leaves `ESC [ t i m e d`, and a
+    /// second would take `ESC [ t` out. So a marker is kept with the replacement character in the place
+    /// of each escape character the pass left. The kept line holds no escape character, so the
+    /// judge's reader leaves it as it stands, and it is the marker it was: a marker's rule names no
+    /// escape character, and the character it reads in the place of one is any character.
+    ///
     /// A byte sequence that is no UTF-8 text is
     /// read as the replacement character. The tool holds one line of a standard-error file at a time
     /// for this, and no more of a line than the selector's reader takes of an input: a line of more
@@ -706,7 +717,10 @@ mod linux {
                     .and_then(|refusal| refusal.reason().to_str())
                     .is_some_and(|reason| reason.starts_with("cancel or timeout marker: "));
                 if let (true, Some(line)) = (marks, line.to_str()) {
-                    self.found.push(line.to_owned());
+                    // The judge's reader takes the carried line through its input processing once
+                    // more, and an escape character that the first pass left would there open a
+                    // control sequence with the text behind it.
+                    self.found.push(line.replace('\u{1b}', "\u{fffd}"));
                 }
             }
             Ok(())

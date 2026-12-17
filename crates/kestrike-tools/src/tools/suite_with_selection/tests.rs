@@ -3,7 +3,8 @@
 //! [`appended`], which opens the file its look holds. Each open names its descriptor in the calling
 //! thread's own table, `/proc/thread-self/fd`, and holds the opened file to the device and inode of
 //! the descriptor. A third case holds where the entry's line goes where the entry has no copy of its
-//! standard error, and a fourth holds the bound on a line that the tool reads for a marker.
+//! standard error, a fourth holds the bound on a line that the tool reads for a marker, and a fifth
+//! holds that a marker the tool carries is one the judge's reader leaves as it stands.
 
 use std::ffi::OsString;
 use std::fs::{self, File};
@@ -15,6 +16,7 @@ use std::path::Path;
 use super::linux::{End, Markers, read_of};
 use super::runner::{appended, entered};
 use crate::paths::tests::Scratch;
+use crate::selector;
 
 /// The count of the descriptors under which [`apart`] has the leader hold the decoy: more than the
 /// descriptors that a case's thread holds open at once.
@@ -214,4 +216,53 @@ fn a_line_of_more_bytes_than_the_bound_is_a_fault_at_the_piece_that_passes_it() 
     whole.take(b"nated").unwrap();
     whole.close().unwrap();
     assert_eq!(whole.found(), ["Terminated", "Terminated"]);
+}
+
+/// Whether the judge, which reads the judged text through the selector's reader of an input, reads
+/// `line` there as it stands and refuses it as a cancel or timeout marker.
+fn judged_as_it_stands(line: &str) -> bool {
+    let read = selector::read_bytes("the judged text", line.as_bytes().to_vec())
+        .expect("the selector's reader takes the line");
+    let marks = match selector::parse_summaries(&read) {
+        Err(selector::Error::Refused(refusal)) => refusal
+            .reason()
+            .to_str()
+            .is_some_and(|reason| reason.starts_with("cancel or timeout marker: ")),
+        _ => false,
+    };
+    read.to_str() == Some(line) && marks
+}
+
+/// A marker that the tool carries into the judged text is a line that the judge's reader leaves as
+/// it stands and that the judge refuses as a marker. The reader's one pass over a line of a
+/// standard-error file leaves an escape character that stood ahead of a whole control sequence, and
+/// the judge's reader would take that character out with the text behind it: of the first row it
+/// would leave `imed out`, which is no marker. Each row is a line of a standard-error file and the
+/// marker kept for it, with the replacement character where the pass left an escape character: the
+/// kept line is the row's, and the judge reads it as it stands, as a marker. The first row's line
+/// with its escape character kept is none the judge reads so.
+#[test]
+fn a_carried_marker_is_a_marker_that_the_judge_s_reader_leaves_as_it_stands() {
+    let rows = [
+        (
+            "##[error]x \u{1b}\u{1b}[m[timed out\n",
+            "##[error]x \u{fffd}[timed out",
+        ),
+        (
+            "\u{1b}\u{1b}[0m[1mthe program ended (signal: 9, SIGKILL)\n",
+            "\u{fffd}[1mthe program ended (signal: 9, SIGKILL)",
+        ),
+        (
+            "\u{1b}[31m##[error]The operation was canceled.\u{1b}\n",
+            "##[error]The operation was canceled.\u{fffd}",
+        ),
+        ("  Killed \r\n", "Killed"),
+    ];
+    for (written, kept) in rows {
+        let mut markers = Markers::within(selector::READ_BYTES);
+        markers.take(written.as_bytes()).unwrap();
+        assert_eq!(markers.found(), [kept], "{written:?}");
+        assert!(judged_as_it_stands(kept), "{written:?}");
+    }
+    assert!(!judged_as_it_stands("##[error]x \u{1b}[timed out"));
 }
