@@ -220,6 +220,17 @@ impl Run {
 
     /// The run's end over `inputs`, with the capture arm where `capture` is set.
     pub(super) fn ended(&self, inputs: &Inputs, ran: Result<&Ran, String>, capture: bool) -> Ended {
+        self.ended_shaped(inputs, ran, capture, None)
+    }
+
+    /// [`ended`](Self::ended) for a run whose input check laid `shape` as the shape record it was given.
+    fn ended_shaped(
+        &self,
+        inputs: &Inputs,
+        ran: Result<&Ran, String>,
+        capture: bool,
+        shape: Option<Value>,
+    ) -> Ended {
         let end = End {
             inputs,
             kind: "made",
@@ -237,6 +248,7 @@ impl Run {
         // The record states a targets digest for a run that was given a targets file, and null for one that was given none.
         let provenance = Provenance {
             targets_sha256: inputs.targets.as_ref().map(|_| "b".repeat(64)),
+            shape,
             ..provenance()
         };
         end.judged(ran, arm, released, provenance)
@@ -2675,6 +2687,40 @@ fn a_state_name_that_leads_elsewhere_ahead_of_the_capture_judge_starts_no_judge_
         ended.record["capture"]["judge"],
         "the state directory's path names another directory than the locked one"
     );
+}
+
+/// The cell's input check lays the shape a run was given into its provenance, and the run's end hands it to the record unchanged: a run given a shape record states that record, its digest and its six members, under `shape` in the published `RECORD`, and a run given none states null there. A row's counts are those of the default shape, so a reader that counts a run for a row holds it to this member.
+#[test]
+fn the_published_record_states_the_shape_record_a_run_was_given_or_null() {
+    use super::super::cell::record::RECORD;
+    use super::super::cell::shape::Record;
+    let run = Run::new(None);
+    let inputs = inputs(run.state.path(), false);
+    stand_in(&inputs, &CAPTURE_LINES, 0);
+    let published = |shape: Option<Value>| {
+        let ended = run.ended_shaped(&inputs, Ok(&run.none), true, shape);
+        let mut out = Vec::new();
+        let exit = finished_sealed(&inputs, ended, true, &mut out, || ());
+        let text = std::fs::read_to_string(run.state.path().join(RECORD)).unwrap();
+        let record: Value = serde_json::from_str(&text).unwrap();
+        let printed = String::from_utf8(out).unwrap();
+        let line = format!("\nRECORD {}\n", text.trim_end());
+        assert!(
+            printed.ends_with(&line),
+            "the record printed is the one published"
+        );
+        (exit, record)
+    };
+    let text = br#"{"read_ops": 4, "read_commands": 4, "read_ahead": 0, "buffer_bytes": 16384, "table_depth": 64, "metadata_commands": 2}"#;
+    let given = Record::parse(text).unwrap().json();
+    let members = given.as_object().unwrap();
+    assert_eq!(members.len(), 7, "the digest and the six members: {given}");
+    assert_eq!(given["sha256"], sha256_of(text).as_str());
+
+    let (exit, record) = published(Some(given.clone()));
+    assert_eq!((exit, record.get("shape")), (0, Some(&given)));
+    let (exit, record) = published(None);
+    assert_eq!((exit, record.get("shape")), (0, Some(&Value::Null)));
 }
 
 /// A run whose arm "none" has no verdict prints no line of either arm, and its record still holds the capture arm's member; a run with no capture tenure ends as the cell's run does.
