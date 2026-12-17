@@ -244,9 +244,15 @@ type Outlasted = (
 
 /// Before the first `SIGKILL`, `live` reports `Ok(false)` so the grace period ends when the
 /// command exits. `pass` controls the post-`SIGKILL` liveness check.
-fn outlasted(command: &[&str], drain: bool, refused: bool, pass: Pass) -> Outlasted {
+fn outlasted(
+    command: &[&str],
+    drain: bool,
+    refused: bool,
+    pass: Pass,
+) -> (Outlasted, Option<Duration>) {
     let (sends, lines) = (RefCell::new(Vec::new()), RefCell::new(Vec::new()));
     let (group, termed, killed) = (Cell::new(0), Cell::new(None), Cell::new(None));
+    let stopping = Cell::new(None);
     let signal = |to: libc::pid_t, signal: libc::c_int| {
         group.set(to);
         sends.borrow_mut().push(signal);
@@ -267,10 +273,16 @@ fn outlasted(command: &[&str], drain: bool, refused: bool, pass: Pass) -> Outlas
             Ok(false)
         }
     };
+    let say = |line: String| {
+        if line.ends_with("; stopping it") {
+            stopping.set(stopping.get().or_else(|| Some(Instant::now())));
+        }
+        lines.borrow_mut().push(line);
+    };
     let kernel = Kernel {
         signal: &signal,
         live: &live,
-        say: &|line| lines.borrow_mut().push(line),
+        say: &say,
         ..Kernel::REAL
     };
     let command = words(command);
@@ -282,6 +294,8 @@ fn outlasted(command: &[&str], drain: bool, refused: bool, pass: Pass) -> Outlas
     let began = Instant::now();
     let code = supervised(&request, &kernel, &Interrupt::new());
     let killed = killed.get().unwrap_or(began);
+    let stop = stopping.get().zip(termed.get());
+    let stop = stop.map(|(said, termed)| termed.duration_since(said));
     let termed = termed.get().unwrap_or(began);
     let spans = (killed.duration_since(termed), killed.elapsed());
     let reaped = left(group.get().unsigned_abs()) == Some(Held::Gone);
@@ -291,7 +305,7 @@ fn outlasted(command: &[&str], drain: bool, refused: bool, pass: Pass) -> Outlas
         .iter()
         .map(|line| line.replace(&named, "(ID)"))
         .collect();
-    (code, sends.into_inner(), lines, spans, reaped)
+    ((code, sends.into_inner(), lines, spans, reaped), stop)
 }
 
 /// A stop and a drain return `UNREAD` where each pass behind the SIGKILL, up to `REAP`, reads a
@@ -346,11 +360,20 @@ fn a_member_that_a_pass_reads_behind_the_kill_gives_the_code_of_an_unread_exit()
     ];
     let read: Vec<_> = ends
         .iter()
-        .map(|(code, _, lines, ..)| (*code, lines.clone()))
+        .map(|((code, _, lines, ..), _)| (*code, lines.clone()))
         .collect();
     assert_eq!(read, said);
-    for ((_, sends, _, (between, behind), reaped), (wanted, said)) in ends.into_iter().zip(said) {
+    let rows = ends.into_iter().zip(said).zip(rows);
+    for (((end, stop), (wanted, said)), (_, drain, ..)) in rows {
+        let (_, sends, _, (between, behind), reaped) = end;
         assert_eq!(sends, [libc::SIGTERM, libc::SIGKILL], "{said:?}");
+        let prompt = stop.map(|stop| stop < REAP);
+        let late = "from the line of the stop to the first SIGTERM";
+        assert_eq!(
+            prompt,
+            (!drain).then_some(true),
+            "{late}, {stop:?}: {said:?}"
+        );
         assert!(between < REAP, "{between:?}: {said:?}");
         assert_eq!(behind >= REAP, wanted == UNREAD, "{behind:?}: {said:?}");
         assert!(behind < REAP + REAP, "{behind:?}: {said:?}");
@@ -962,7 +985,7 @@ type Cut = (
 /// is given. A child of the command reports its ID to the case and then stalls ahead of its
 /// `execve`. The child of a run is the one that reported, or the leader of the group the tool
 /// signalled where no report arrived, and a run with neither showed no child.
-fn cut(launch: Duration, stop: Option<Stop>) -> Cut {
+fn cut(launch: Duration, stop: Option<Stop>) -> (Cut, Duration) {
     let scratch = Scratch::new("lane-supervise");
     let (mark, end) = (scratch.0.join("ran"), scratch.0.join("end"));
     let command = words(&[
@@ -1022,9 +1045,11 @@ fn cut(launch: Duration, stop: Option<Stop>) -> Cut {
     };
     let began = Instant::now();
     let code = supervised(&request, &kernel, &interrupt);
-    let took = began.elapsed();
-    let signalled = sent.get().unwrap_or_else(Instant::now);
+    let returned = Instant::now();
+    let took = returned.duration_since(began);
+    let signalled = sent.get().unwrap_or(returned);
     let behind = signalled.duration_since(at.get().unwrap_or(began));
+    let after = returned.duration_since(signalled);
     // A report that arrived behind the tool's last pause is read here.
     let arrived = child.get().or_else(|| report.get().and_then(reported));
     let child = arrived.unwrap_or(group.get().unsigned_abs());
@@ -1037,7 +1062,7 @@ fn cut(launch: Duration, stop: Option<Stop>) -> Cut {
         .collect();
     let ran = mark.exists();
     let stated = std::fs::read_to_string(&end).expect("the end file reads");
-    (
+    let run = (
         code,
         sends.into_inner(),
         lines,
@@ -1046,15 +1071,21 @@ fn cut(launch: Duration, stop: Option<Stop>) -> Cut {
         reaped,
         ran,
         stated,
-    )
+    );
+    (run, after)
 }
 
 #[test]
 fn a_stop_while_the_exec_stalls_ends_the_child_and_gives_the_signal_s_code() {
-    let (code, sends, lines, took, behind, reaped, ran, stated) = cut(HANG, Some(Stop::AtTheStall));
+    let ((code, sends, lines, took, behind, reaped, ran, stated), after) =
+        cut(HANG, Some(Stop::AtTheStall));
     assert_eq!((code, lines), (143, Vec::new()));
     assert_eq!(sends, [libc::SIGTERM, libc::SIGKILL]);
     assert!(behind < REAP && took < super::GRACE, "{behind:?} {took:?}");
+    assert!(
+        after < REAP,
+        "{after:?} from the first signal to the return"
+    );
     assert_eq!(reaped, Some(true), "the child stays unreaped");
     assert!(!ran, "the command's program ran");
     assert_eq!(stated, "signal 9\n");
@@ -1065,7 +1096,8 @@ fn a_stop_while_the_exec_stalls_ends_the_child_and_gives_the_signal_s_code() {
 /// reports to the case, and no group gets a signal.
 #[test]
 fn a_stop_recorded_ahead_of_the_start_starts_no_command_and_sends_no_signal() {
-    let (code, sends, lines, _, _, reaped, ran, stated) = cut(HANG, Some(Stop::AheadOfTheStart));
+    let ((code, sends, lines, _, _, reaped, ran, stated), _) =
+        cut(HANG, Some(Stop::AheadOfTheStart));
     assert_eq!((code, lines), (143, Vec::new()));
     assert_eq!(sends, [] as [libc::c_int; 0]);
     assert_eq!(reaped, None, "the tool forked a child for the command");
@@ -1079,12 +1111,16 @@ fn a_stop_recorded_ahead_of_the_start_starts_no_command_and_sends_no_signal() {
 #[test]
 fn a_start_that_outlasts_its_launch_bound_ends_the_child_and_gives_the_code_of_an_unread_exit() {
     let launch = Duration::from_millis(300);
-    let (code, sends, lines, took, behind, reaped, ran, stated) = cut(launch, None);
+    let ((code, sends, lines, took, behind, reaped, ran, stated), after) = cut(launch, None);
     let said = "deadline: the start of sh passed its 300ms; stopping it".to_owned();
     assert_eq!((code, lines), (UNREAD, vec![said]));
     assert_eq!(sends, [libc::SIGTERM, libc::SIGKILL]);
     assert!(took >= launch && took < super::GRACE, "{took:?}");
     assert!(behind < REAP, "{behind:?}");
+    assert!(
+        after < REAP,
+        "{after:?} from the first signal to the return"
+    );
     assert_eq!(reaped, Some(true), "the child stays unreaped");
     assert!(!ran, "the command's program ran");
     assert_eq!(stated, "signal 9\n");
