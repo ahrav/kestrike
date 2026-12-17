@@ -197,8 +197,10 @@ fn expiring<'s, 'a>(
     lease
 }
 
-/// Ticks until the block of LSN `lsn` is submitted and returns that first write's token while it is pending, or
-/// `None` when eight ticks submit no such block.
+/// Ticks until the journal cell holds the command of the block of LSN `lsn`, staged or submitted, and returns the
+/// token of the last write the device accepted, of any region, or `None` when eight ticks stage no such command.
+/// Where the device accepted no write of the block before the call, the unit that write names shows whether it is
+/// the block's first write, still pending; the callers outside this module check it.
 pub(in crate::storage::volume) fn first_write(
     dev: &mut Device<'_, '_>,
     lsn: u64,

@@ -13,7 +13,7 @@
 //!
 //! In the held run the interval's first command is held on the device while the other two reach their
 //! terminals, the fill is aborted, storage service runs once and reservations are taken until one is
-//! refused, which the volume's sixteen payload units make a refusal for want of units; those reservations
+//! refused, which the volume's [`UNITS`] payload units make a refusal for want of units; those reservations
 //! are then cancelled, so each extent returns at once and the last service has the fill's slot alone to act
 //! on; then the command is released and the device settles. In the counterpart run nothing is held: the
 //! second interval reaches its last terminal before the abort.

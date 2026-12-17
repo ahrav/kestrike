@@ -1,6 +1,6 @@
 //! A submitted read buffer, its token and the read it serves stay held until the command's
 //! terminal, also after a tick at the read's deadline delivered `Done { TimedOut }`. One object
-//! of three units is published through the device fixture on a volume of fourteen payload units, a
+//! of [`PAYLOAD`] bytes is published through the device fixture on a volume of [`UNITS`] payload units, a
 //! lease read with deadline 10 begins and the simulated device holds its command. Ticks at time
 //! 10 deliver the one `Done`; the object is then invalidated, grace certification and service
 //! run, reservations are taken until the storage refuses one, ticks run again at time 20, the
@@ -10,13 +10,14 @@
 //! slot's state.
 //!
 //! From the `Done` until the device ends the command the record lives, one buffer is
-//! quarantined, the table counts one abandoned command, the right stays counted, the slot stays
-//! `Retired` and no reservation overlaps the extent: the storage refuses the next reservation
-//! for want of units, with fewer units free than the extent holds, so an extent returned early
-//! would have been granted in part wherever the allocator places a grant. The terminal delivers
-//! no event and frees all of them, and the next service frees the slot. On a device that holds
-//! nothing the command ends in the tick that delivers the `Done`, so that tick frees the record,
-//! the buffer and the right, and service frees the slot with no terminal to wait for.
+//! quarantined, the table counts one abandoned command and the right stays counted; from the
+//! object's invalidation on the slot stays `Retired` and no reservation overlaps the extent: the
+//! storage refuses the next reservation for want of units, with fewer units free than the extent
+//! holds, so an extent returned early would have been granted in part wherever the allocator
+//! places a grant. The terminal delivers no event and frees all of them, and the next service
+//! frees the slot. On a device that holds nothing the command ends in the tick that delivers the
+//! `Done`, so that tick frees the record, the buffer and the right, and service frees the slot
+//! with no terminal to wait for.
 //!
 //! Each run decides its readings into a value and lets the fixtures go before any assertion.
 

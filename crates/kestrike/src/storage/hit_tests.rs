@@ -131,10 +131,10 @@ fn read_by<'s>(
     }
 }
 
-/// Payload units of the volume that a held read's object of three chunks is published on: the object's seven,
-/// three reservations of two and the clean reserve's one. The reservations beside the object's extent therefore
-/// end for want of units, with the reserve's unit alone left free: a fourth would charge two units beside that
-/// reserve. The fixture's configuration is refused on a smaller volume.
+/// Payload units of the volume that a held read's object is published on, an object whose payload is three chunk
+/// lengths: the object's seven, three reservations of two and the clean reserve's one. The reservations beside the
+/// object's extent therefore end for want of units, with the reserve's unit alone left free: a fourth would charge
+/// two units beside that reserve. The fixture's configuration is refused on a smaller volume.
 const HELD_READ_UNITS: usize = 7 + 3 * 2 + 1;
 
 /// `s4n-read-requires-lease-right`, `s4n-right-released-last-terminal`: a

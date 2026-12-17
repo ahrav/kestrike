@@ -26,9 +26,10 @@
 //!
 //! The tenure is `warm::sim_tests::tenure` and the ticks are `bootstrap_tests::tick`. The block's first write is
 //! the one `first_write` of `warm::suffix_sim_tests` returns, which `warm::sim_tests` hands on; its ticks also
-//! release a parked helper pool's terminals, and this tenure parks none. `observe` checks the unit that write
-//! names and faults the write itself, after it read the write's bytes: `fail_first_write` of that module hands
-//! back neither the token nor the bytes.
+//! release a parked helper pool's terminals, and this tenure parks none. `first_write` returns the last write the
+//! device accepted, of any region, so `observe` holds the token to the block's unit among the delta region's
+//! writes: the check shows that the write is the block's. `observe` faults the write itself, after it read the
+//! write's bytes: `fail_first_write` of `warm::suffix_sim_tests` hands back neither the token nor the bytes.
 
 use std::sync::atomic::Ordering;
 
