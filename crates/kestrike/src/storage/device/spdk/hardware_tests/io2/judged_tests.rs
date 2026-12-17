@@ -1,7 +1,8 @@
-//! The checker case over records of runs of the simulated rig: each record is made by the run's end over both arms and published in the state directory as a run publishes it, and the case reads it there.
+//! The checker case over records of runs of the simulated rig: each record is made by the run's end over both arms and published in the state directory as a run publishes it, and the case reads it there. The cases that only change a whole run's record, or read it, share one published text and write it at the record's name in a directory of their own.
 
 use std::ffi::OsString;
 use std::path::Path;
+use std::sync::LazyLock;
 
 use serde_json::{Value, json};
 
@@ -13,7 +14,7 @@ use super::judged::{judged_as, resulted};
 use super::measure::finished_sealed;
 use super::measure_tests::{CAPTURE_LINES, Run, inputs, stand_in};
 use super::relay::{self, CAPTURED, SUFFIX};
-use super::tenure_tests::FIRST_US;
+use super::tenure_tests::{Dir, FIRST_US};
 
 /// The arm "none"'s lines of a run with no targets file: one measure of the arm and the two recovery figures.
 const NONE: [&str; 3] = [
@@ -35,6 +36,26 @@ fn published(inputs: &Inputs, ended: Ended) -> Value {
     finished_sealed(inputs, ended, true, &mut printed, || {});
     let text = std::fs::read_to_string(inputs.state.join(RECORD)).unwrap();
     serde_json::from_str(&text).unwrap()
+}
+
+/// [`WHOLE`] preserves the published text of a complete two-arm run for reuse across cases.
+static WHOLE: LazyLock<String> = LazyLock::new(|| {
+    let run = Run::new(None);
+    let inputs = inputs(run.state.path(), false);
+    judge(&inputs, 0);
+    published(&inputs, run.ended(&inputs, Ok(&run.none), true));
+    std::fs::read_to_string(run.state.path().join(RECORD)).unwrap()
+});
+
+fn whole() -> Value {
+    serde_json::from_str(&WHOLE).unwrap()
+}
+
+/// Each case can modify its copy of [`WHOLE`] independently.
+fn holding() -> Dir {
+    let state = Dir::new();
+    std::fs::write(state.path().join(RECORD), &*WHOLE).unwrap();
+    state
 }
 
 /// The variables of the case for the run of `measure_tests` in `state`, with `cycle` as the cycle.
@@ -240,10 +261,7 @@ fn a_run_that_lacks_an_arm_s_lines_for_another_cause_reads_judged_lines() {
 /// The result's `open` is the word of the record's second open, whichever of the three it reads, with that open's reason code where `ok` is true. A record with one open states null for the word, the code and the version, and an open of another word is refused.
 #[test]
 fn the_result_states_the_word_of_the_record_s_second_open_or_null() {
-    let run = Run::new(None);
-    let inputs = inputs(run.state.path(), false);
-    judge(&inputs, 0);
-    let record = published(&inputs, run.ended(&inputs, Ok(&run.none), true));
+    let record = whole();
     let resulted = |record: &Value| resulted(&record.to_string(), ("made-run-1", 1), "made");
     for word in ["warm", "cold", "refused"] {
         let mut stated = record.clone();
@@ -269,11 +287,9 @@ fn the_result_states_the_word_of_the_record_s_second_open_or_null() {
 /// The checker requires `opens[1].format_version` to be a `u16`, the type the cell's `check` prints. If the member is missing or is no `u16`, the checker exits with status 1 and prints no `RESULT` line.
 #[test]
 fn a_second_open_whose_format_version_is_no_u16_is_refused() {
-    let run = Run::new(None);
-    let state = run.state.path();
-    let inputs = inputs(state, false);
-    judge(&inputs, 0);
-    let record = published(&inputs, run.ended(&inputs, Ok(&run.none), true));
+    let dir = holding();
+    let state = dir.path();
+    let record = whole();
     let versioned = |version: Option<Value>| {
         let mut record = record.clone();
         let open = record["opens"][1].as_object_mut().unwrap();
@@ -311,10 +327,7 @@ fn a_second_open_whose_format_version_is_no_u16_is_refused() {
 /// The reasons stand in one order, read from records of a whole run with one member changed: a cut with exit 0 reads `judged:cut`, beside the word `share` as well, and so does an exit other than 0 beside that word; the arm "none" withheld with exit 0 reads `judged:lines`, whatever its word, as the capture arm does; and the word `share` of the capture arm beside a withheld arm "none" reads `judged:capture-withheld`.
 #[test]
 fn a_cut_or_an_exit_comes_ahead_of_the_share_rule_and_that_ahead_of_a_missing_line() {
-    let run = Run::new(None);
-    let inputs = inputs(run.state.path(), false);
-    judge(&inputs, 0);
-    let whole = published(&inputs, run.ended(&inputs, Ok(&run.none), true));
+    let whole = whole();
     let withheld = |word: &str| json!({"printed": false, "withheld": word});
     let reason = |change: &dyn Fn(&mut Value)| {
         let mut record = whole.clone();
@@ -349,10 +362,7 @@ fn a_cut_or_an_exit_comes_ahead_of_the_share_rule_and_that_ahead_of_a_missing_li
 /// The two figures are the record's seconds to the nearest microsecond: the first recovered hit in whole milliseconds, rounded down, and the refill time in seconds. A figure whose product with a thousand falls a hair short in binary still reads its millisecond.
 #[test]
 fn the_figures_are_the_record_s_seconds_as_whole_milliseconds_and_as_seconds() {
-    let run = Run::new(None);
-    let inputs = inputs(run.state.path(), false);
-    judge(&inputs, 0);
-    let whole = published(&inputs, run.ended(&inputs, Ok(&run.none), true));
+    let whole = whole();
     let figures = |first: Value, refill: Value| {
         let mut record = whole.clone();
         (record["first_recovered_hit"], record["refill_time"]) = (first, refill);
@@ -373,12 +383,9 @@ fn the_figures_are_the_record_s_seconds_as_whole_milliseconds_and_as_seconds() {
 /// A standard output that refuses the line ends the case with exit 1.
 #[test]
 fn a_refused_write_of_the_line_ends_with_exit_1() {
-    let run = Run::new(None);
-    let inputs = inputs(run.state.path(), false);
-    judge(&inputs, 0);
-    published(&inputs, run.ended(&inputs, Ok(&run.none), true));
-    assert_eq!(checked(run.state.path()).0, 0, "the control");
-    let var = variables(run.state.path(), "1");
+    let state = holding();
+    assert_eq!(checked(state.path()).0, 0, "the control");
+    let var = variables(state.path(), "1");
     assert_eq!(judged_as(&var, "made", &mut Refusing), 1);
 }
 
@@ -400,14 +407,13 @@ fn the_entry_sets_limits_as_errors_ahead_of_the_case() {
 /// The case ends with exit 1 and no line where the state directory holds no record, a record of another cycle or run, a record that is no regular file, or a record it cannot read as a run's of this module: no JSON text, or one that lacks a member the case reads.
 #[test]
 fn a_state_directory_with_no_record_of_this_cycle_ends_with_exit_1_and_no_line() {
-    let run = Run::new(None);
-    let state = run.state.path();
+    let dir = Dir::new();
+    let state = dir.path();
     assert_eq!(checked(state), (1, None), "no record");
     assert_eq!(checked(&state.join("absent")), (1, None), "no directory");
 
-    let inputs = inputs(state, false);
-    judge(&inputs, 0);
-    let record = published(&inputs, run.ended(&inputs, Ok(&run.none), true));
+    std::fs::write(state.join(RECORD), &*WHOLE).unwrap();
+    let record = whole();
     assert_eq!(checked(state).0, 0, "the control: the record as published");
     assert_eq!(
         checked_under(&variables(state, "2")),
@@ -499,11 +505,9 @@ fn a_state_directory_with_no_record_of_this_cycle_ends_with_exit_1_and_no_line()
 /// The checker requires the published JSON spelling with an optional final line feed. `serde_json::Value` ignores formatting whitespace and keeps the last value for each duplicate key, so distinct spellings can parse to the same value.
 #[test]
 fn a_record_that_states_a_member_twice_or_in_another_spelling_is_refused() {
-    let run = Run::new(None);
-    let state = run.state.path();
-    let inputs = inputs(state, false);
-    judge(&inputs, 0);
-    let whole = published(&inputs, run.ended(&inputs, Ok(&run.none), true));
+    let dir = holding();
+    let state = dir.path();
+    let whole = whole();
     let text = std::fs::read_to_string(state.join(RECORD)).unwrap();
     let bare = text.strip_suffix('\n').expect("the record's line feed");
     assert!(!bare.ends_with('\n'), "one line feed");
@@ -544,11 +548,8 @@ fn a_record_that_states_a_member_twice_or_in_another_spelling_is_refused() {
 /// The case ends with exit 2 and no line for each variable it refuses: a run's name the cell refuses, a cycle that is no whole number, and a state path that is relative or holds a `..` component; and for each that is missing.
 #[test]
 fn a_refused_variable_ends_with_exit_2_and_no_line() {
-    let run = Run::new(None);
-    let state = run.state.path();
-    let inputs = inputs(state, false);
-    judge(&inputs, 0);
-    published(&inputs, run.ended(&inputs, Ok(&run.none), true));
+    let dir = holding();
+    let state = dir.path();
     assert_eq!(checked(state).0, 0, "the control");
     let stepped = state.join("..").join(state.file_name().unwrap());
     assert!(stepped.join(RECORD).exists());
