@@ -765,12 +765,13 @@ fn a_stop_before_the_grant_ends_the_tool_with_the_command_unstarted() {
     }
 }
 
+/// The member writes its process ID file once its shell ignores HUP, INT and TERM.
 #[test]
 fn a_group_member_that_outlives_its_leader_ends_before_the_status_line() {
     own_proc();
     let case = Case::new();
     let (pid, member) = (case.path("pid"), case.path("member"));
-    let lines = "(trap '' HUP INT TERM; exec sleep 120) & echo $! > \"$2\"; echo $$ > \"$1\"; wait";
+    let lines = "(trap '' HUP INT TERM; exec sh -c 'echo $$ > \"$1\"; exec sleep 120' sh \"$2\") & echo $$ > \"$1\"; wait";
     let words = [
         "--group",
         "3",
