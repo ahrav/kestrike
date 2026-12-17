@@ -129,15 +129,18 @@
 //!   entry: the runtime's read-only bind of `/proc/sys` on itself, whose
 //!   record names the `sys` directory of the `proc` instance mounted whole
 //!   at `/proc` by its root, its parent and its device, shows the
-//!   directory path lookup reaches without it, and `Host::shown` reads the
-//!   entries below it as the kernel's own. Every other bind of a subtree
-//!   covers, the runtime's read-only binds of other directories on
-//!   themselves included. The admission is derived: its evidence is the
-//!   kernel's path lookup, the runtimes' sources and one run of their two
-//!   mount calls on one kernel family. A mount table read inside a
-//!   container is outside that evidence, and the table's other records
-//!   there, the container's root, the runtime's other binds and masks and
-//!   the mount at `/sys` among them, are judged as every record is.
+//!   directory path lookup reaches without it, and `Host::shown` passes
+//!   the paths below it as the kernel's own. The record's place, type,
+//!   root, parent and device make the layout, not its access mode: the
+//!   same bind ahead of its read-only remount passes as well. Every other
+//!   bind of a subtree covers, the runtime's read-only binds of other
+//!   directories on themselves included. The admission is derived: its
+//!   evidence is the kernel's path lookup, the runtimes' sources and runs
+//!   of their two mount calls on one kernel family (6.12, aarch64). A
+//!   mount table read inside a container is outside that evidence, and the
+//!   table's other records there, the container's root, the runtime's
+//!   other binds and masks and the mount at `/sys` among them, are judged
+//!   as every record is.
 //!   [`DeviceLock::acquire`] reads the owner
 //!   of `/proc/thread-self`, reads `/proc/sys/kernel/overflowuid` and opens
 //!   its lock entry under
