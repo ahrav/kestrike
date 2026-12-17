@@ -803,9 +803,14 @@ pub(crate) fn gated_client(
 /// The file store's client for a lab owner, over the store directory of the locked state directory, with the
 /// store's one shard, its owner's host and its namespace. It is the test build's gated client with no scripted
 /// wrapper: it preserves the shard record's presence and contents and creates no record, so a store with no
-/// shard record stays without one. The client borrows `lock` for its life, so the lock outlives it; the
-/// borrow is shared, so a lane thread of a scope the lock outlives can own the client while the caller reads
-/// through the lock.
+/// shard record stays without one. The constructor takes `lock` exclusively for the client's life and returns
+/// the shared view of it beside the client: the lock outlives the client, the caller reads the mappings, the
+/// local records and the disk through the view while the client lives, and no second call takes the lock
+/// until the client and the view are gone, so a lock has one client at a time. The lock excludes another
+/// process's writer and this borrow a second client of this process, and the store's exact-version write and
+/// the watermark log's slot table are right only with one writer: two clients over one directory can
+/// acknowledge one bump twice or lose a mark. The client is `Send`, so a lane thread of a scope the lock
+/// outlives can own it while the caller's thread keeps the view.
 /// The store's requests reach files of this host alone, so one host reads and writes it.
 ///
 /// The constructor works when it is called and not at the client's first request: it reads the mappings
@@ -814,20 +819,32 @@ pub(crate) fn gated_client(
 /// watermark's first form. A caller that owes a status ahead of its first store read builds the client behind
 /// that status.
 ///
-/// The caller's duties, which no type holds: one client of a lock at a time. The lock excludes another
-/// process's writer and no second client of this process, and the store's exact-version write and the
-/// watermark log's slot table are right only with one writer, so two clients over one directory can
-/// acknowledge one bump twice or lose a mark.
-///
-/// The client does not outlive the lock: this function, whose client is dropped behind its lock, is refused.
-/// The block is compiled where this item is, under the lab cfg alone, so a run of the documentation's cases
-/// without that cfg holds none of it:
+/// Three functions are refused, each by the borrow the constructor takes: one that drops the lock ahead of
+/// its client, one that calls the constructor a second time while the first client lives, and one that
+/// passes a shared borrow of the lock, under which a second call would compile. The blocks are compiled
+/// where this item is, under the lab cfg alone, so a run of the documentation's cases without that cfg holds
+/// none of them:
 ///
 /// ```compile_fail,E0505
-/// fn outlives(lock: kestrike::bind::OwnerLock, nvme: &kestrike::bind::NvmeBinding) {
-///     let client = kestrike::host::lab::lab_client(&lock, nvme);
+/// fn outlives(mut lock: kestrike::bind::OwnerLock, nvme: &kestrike::bind::NvmeBinding) {
+///     let client = kestrike::host::lab::lab_client(&mut lock, nvme);
 ///     drop(lock);
 ///     drop(client);
+/// }
+/// ```
+///
+/// ```compile_fail,E0499
+/// fn twice(mut lock: kestrike::bind::OwnerLock, nvme: &kestrike::bind::NvmeBinding) {
+///     let first = kestrike::host::lab::lab_client(&mut lock, nvme);
+///     let second = kestrike::host::lab::lab_client(&mut lock, nvme);
+///     drop(first);
+///     drop(second);
+/// }
+/// ```
+///
+/// ```compile_fail,E0308
+/// fn shared(lock: &kestrike::bind::OwnerLock, nvme: &kestrike::bind::NvmeBinding) {
+///     drop(kestrike::host::lab::lab_client(lock, nvme));
 /// }
 /// ```
 ///
@@ -854,15 +871,17 @@ pub(crate) fn gated_client(
 /// `Client::open` refuses.
 #[cfg(kestrike_lab)]
 pub fn lab_client<'l>(
-    lock: &'l OwnerLock,
+    lock: &'l mut OwnerLock,
     nvme: &NvmeBinding,
 ) -> Result<
     (
+        &'l OwnerLock,
         Client<impl Store + Send + use<'l>, impl WatermarkLog + Send + use<'l>>,
         (Shard, Host, Namespace),
     ),
     String,
 > {
+    let lock: &'l OwnerLock = lock;
     super::policy::admitted(nvme, reach(nvme)).map_err(|refused| refused.to_string())?;
     attachable(nvme)?;
     let recorded = lock
@@ -876,7 +895,7 @@ pub fn lab_client<'l>(
     }
     let (store, log, shard, host) = held(lock)?;
     let client = Client::open(store, log).map_err(|error| unopened(error).text())?;
-    Ok((client, (shard, host, NAMESPACE)))
+    Ok((lock, client, (shard, host, NAMESPACE)))
 }
 
 /// A fixture authority under the next session of the soak store in the locked state directory, so attaches of the

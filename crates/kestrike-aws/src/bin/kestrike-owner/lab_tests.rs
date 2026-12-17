@@ -263,8 +263,9 @@ const DAMAGED: &[u8] = b"damaged";
 /// refused by the driver's rule; a mapping that breaks the reach's rule and the driver's by the reach's; and a
 /// shared mapping its directory does not record, or records with another address, by the comparison with the
 /// directory's record. Each refusal's whole text is compared, and each stands ahead of the store directory.
-/// Behind the admitted open the store holds the watermark and no record; a second open writes nothing; and
-/// an open over a damaged watermark is refused and leaves its bytes.
+/// Behind the admitted open, whose view reads the directory's record while the client lives, the store holds
+/// the watermark and no record; a second open writes nothing; and an open over a damaged watermark is
+/// refused and leaves its bytes.
 #[test]
 fn the_lab_client_serves_a_shared_mapping_and_refuses_every_other_ahead_of_the_store_directory() {
     let ebs = || mapping(DeviceKind::Ebs, 0x8061);
@@ -327,24 +328,29 @@ fn the_lab_client_serves_a_shared_mapping_and_refuses_every_other_ahead_of_the_s
     ];
     for (row, recorded, nvme, refusal) in rows {
         let state = state_dir(row);
-        let lock = OwnerLock::acquire(&state).expect("the state directory's owner lock");
+        let mut lock = OwnerLock::acquire(&state).expect("the state directory's owner lock");
         if let Some(recorded) = &recorded {
             record(&state, recorded);
         }
         let store = state.join(kestrike::soak::STORE_DIR);
         let watermark = store.join("watermark");
-        let first = lab_client(&lock, &nvme).map(drop);
+        // The view the call returns reads the directory's record while the client lives.
+        let first = lab_client(&mut lock, &nvme).map(|(view, client, _)| {
+            let read = view.mappings().ok().and_then(|mappings| mappings.nvme);
+            drop(client);
+            read
+        });
         let made = std::fs::symlink_metadata(&store)
             .map(|entry| entry.is_dir())
             .map_err(|error| error.kind());
         // Behind an admitted open: what it left, a second open, and an open over a damaged watermark.
         let reopened = refusal.is_none().then(|| {
             let seeded = (stored(&store), std::fs::read(&watermark).ok());
-            let second = lab_client(&lock, &nvme).map(drop);
+            let second = lab_client(&mut lock, &nvme).map(drop);
             let kept = (stored(&store), std::fs::read(&watermark).ok());
             let damaged = std::fs::write(&watermark, DAMAGED)
                 .map_err(|error| error.to_string())
-                .and_then(|()| lab_client(&lock, &nvme).map(drop));
+                .and_then(|()| lab_client(&mut lock, &nvme).map(drop));
             (
                 seeded,
                 second,
@@ -357,7 +363,7 @@ fn the_lab_client_serves_a_shared_mapping_and_refuses_every_other_ahead_of_the_s
         std::fs::remove_dir_all(&state).expect("the state directory's removal");
         let Some(text) = refusal else {
             let (seeded, second, kept, damaged, left) = reopened.expect("an admitted row");
-            assert_eq!((first, made), (Ok(()), Ok(true)), "{row}");
+            assert_eq!((first, made), (Ok(Some(nvme)), Ok(true)), "{row}");
             let names = Ok(vec!["watermark".to_owned()]);
             assert_eq!(seeded.0, names, "{row}: a store with no record");
             assert!(seeded.1.is_some(), "{row}: the watermark reads");
