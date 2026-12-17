@@ -230,7 +230,12 @@ pub(crate) fn gate_of(workload: &Workload, seed: u64) -> Vec<String> {
         let slot = usize::from(free[1] < free[0]);
         let admitted = attempted.max(free[slot]);
         let decided = pass(admitted + 300 + (i * 7919 % 4001) * 3 / 2);
-        let end = decided + if (decided - first) / 3 % 4 == 0 { 3 } else { 2 };
+        let end = decided
+            + if ((decided - first) / 3).is_multiple_of(4) {
+                3
+            } else {
+                2
+            };
         free[slot] = decided + 3;
         let record = hit_gate::draw(seed, i, workload.weights()).expect("the weights sum above 0");
         if i % 1000 == 7 && i / 1000 < requests / 1000 {
