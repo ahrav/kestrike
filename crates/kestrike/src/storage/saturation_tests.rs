@@ -1,10 +1,10 @@
 //! Recovery history under full resources and stalled dependencies: an indefinite store outage, unresolved Publishes,
 //! a capture side list at its cap, a suffix writer that stops, failed tenures that fill the ancestry, and the recovery
 //! I/O share. The test of each checks its bound against the state at every step. The outage, unresolved-Publish,
-//! side-list, ancestry and slot-share tests then recover the named checkpoint from the store record and the prefix
-//! image, so a bound that held by discarding retained entries fails the recovery; the suffix queue and suffix drain
-//! tests check the log's own state and recover nothing. The late-named-cut test checks one recovery: the checkpoint
-//! that a held Publish named behind its tenure's end loads from the record's own cut and ancestry.
+//! side-list and ancestry tests then recover the named checkpoint from the store record and the prefix image, so a
+//! bound that held by discarding retained entries fails the recovery; the suffix queue and suffix drain tests check
+//! the log's own state and recover nothing. The late-named-cut test checks one recovery: the checkpoint that a held
+//! Publish named behind its tenure's end loads from the record's own cut and ancestry.
 
 use super::*;
 use crate::failover::records::MAX_CHAIN;
@@ -513,7 +513,7 @@ fn a_late_named_checkpoint_loads_whole_with_the_journal_above_its_own_cut() {
             attempts: after.attempts + 1,
             ..after
         },
-        "the successor's bump moves the attempt count alone: the name, the cut and the ancestry stay"
+        "the bump moves the attempt count alone: the name, the cut and the ancestry stay"
     );
     let successor_session = (bumped.generation.get() << 32) | (2 * u64::from(bumped.attempts));
 
