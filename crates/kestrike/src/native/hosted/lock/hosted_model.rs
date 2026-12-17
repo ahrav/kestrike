@@ -265,12 +265,18 @@ impl Actor {
             };
             after.push(Report::Retired { started });
         }
-        match self.polling {
-            Polling::WithoutWake => publish_without_wake(shared, &mut self.reports),
+        // The table takes each report of a polling actor that answers each start once.
+        let refused = match self.polling {
+            Polling::WithoutWake => {
+                publish_without_wake(shared, &mut self.reports);
+                0
+            }
             _ => shared.publish(&mut self.reports),
-        }
+        };
+        assert_eq!(refused, 0, "the table refused a terminal of the turn");
         if !self.retirements.is_empty() {
-            shared.publish(&mut self.retirements);
+            let refused = shared.publish(&mut self.retirements);
+            assert_eq!(refused, 0, "the table refused a retirement of the turn");
             shared.timer.retired.store(true, Relaxed);
         }
         closed
