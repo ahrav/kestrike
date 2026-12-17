@@ -65,8 +65,8 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use kestrike::failover::attachments::InstanceId;
-use kestrike::failover::loss::{CreateError, Provider, SettleError};
+use kestrike::failover::attachments::{InstanceId, Unlisted};
+use kestrike::failover::loss::{CreateError, ListedLayout, Provider, SettleError};
 use kestrike::failover::records::{Layout, LayoutRefusal, VolumeId};
 use kestrike::failover::zone_loop::config::ZoneBounds;
 use kestrike::failover::zone_loop::sources::{
@@ -78,6 +78,7 @@ use crate::client::Client;
 use crate::clock::{Clock, SystemClock};
 use crate::ec2::pages::serves;
 use crate::ec2::query;
+use crate::ec2::volumes::{listed_layout, one_volume};
 use crate::ec2::xml::Element;
 use crate::wire::{Reply, Wire};
 
@@ -364,6 +365,16 @@ impl<W: Wire, C: Clock> Provider for VolumeActions<W, C> {
             }
             _ => Err(SettleError::Ambiguous),
         }
+    }
+
+    /// Sends one `DescribeVolumes` request for `volume` and returns the
+    /// row's capacity and the layout stated in its `tagSet`. A row that
+    /// holds an unreadable tag item returns `None` for the layout.
+    /// `read_volume` returns `Unlisted` if the exchange fails, the reply does
+    /// not identify the last page, or `volumeSet` does not contain exactly
+    /// one item with `volumeId` equal to `volume`.
+    fn read_volume(&mut self, volume: VolumeId) -> Result<ListedLayout, Unlisted> {
+        one_volume(&mut self.client, &volume, listed_layout)
     }
 }
 

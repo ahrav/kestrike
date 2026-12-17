@@ -7,6 +7,8 @@
 //! and the roots and module tree under `crates/kestrike/src` to `crates/kestrike/Cargo.toml` and the
 //! inventory; and the packages the step `doctests` names to the sources of each package under `crates/`.
 //! A test checks that the guides and the install script state one trust model for a controlled build.
+//! On Linux, the two usage cases also run `scripts/rust-lane.sh` as a child process and read
+//! the usage line it prints on standard error.
 //!
 //! The patterns read text by the character classes of Python 3.9's `str` patterns, whose tables are those
 //! of Unicode 13.0: [`DIGIT`], [`WORD`] and [`NAME`] hold the code points of that version, and [`SPACE`]
@@ -1458,6 +1460,51 @@ fn the_workspace_step_budget_holds_the_lints_the_builds_the_listings_the_suite_t
         margin >= 5 * 60,
         "workflow budgets {budgets:?}, lane deadlines {nested:?} minutes and {seconds:?} seconds"
     );
+}
+
+#[test]
+fn each_build_step_s_deadline_holds_two_to_three_times_its_recorded_build_and_the_lints_hold_above_four_times_theirs()
+ {
+    let script = read(LANE_SCRIPT);
+    let lane = function(&script, "workspace");
+    let comment = lane.replace("\n  # ", " ");
+    let deadline = |name: &str| {
+        let minutes = &matched(&format!(r"\n  step {name} deadline (\d+)m "), lane)[1];
+        times(int(minutes), 60)
+    };
+    let builds = matched(
+        r"the seven build steps took (\d+) s, (\d+) s, (\d+) s, (\d+) s, (\d+) s, (\d+) s and (\d+) s,",
+        &comment,
+    );
+    for (index, name) in [
+        "build-worker",
+        "build-net",
+        "build-failover",
+        "build-storage",
+        "build-library",
+        "build-tools-library",
+        "build",
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let (took, limit) = (int(&builds[index + 1]), deadline(name));
+        assert!(
+            times(took, 2) <= limit && limit <= times(took, 3),
+            "{name} has {limit} s for a build of {took} s"
+        );
+    }
+    let lints = matched(
+        r"`check` took (\d+) s and `clippy` on its one job (\d+) s\.",
+        &comment,
+    );
+    for (index, name) in ["check", "clippy"].into_iter().enumerate() {
+        let (took, limit) = (int(&lints[index + 1]), deadline(name));
+        assert!(
+            limit > times(took, 4),
+            "{name} has {limit} s for a run of {took} s"
+        );
+    }
 }
 
 /// The lab step is the lane's last and sets the lab cfg in the flags of its two commands alone. Each command

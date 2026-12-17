@@ -96,7 +96,7 @@
   {"case": "a_committed_cleanup_ends_its_stop_at_an_issued_receipt_of_a_refused_layout_by_the_settlement",
    "document": "docs/runbooks/failover/RB-orphan-cleanup.md",
    "region": [{"row": "Revision"}],
-   "equals": "30"},
+   "equals": "31"},
   {"case": "a_committed_cleanup_ends_its_stop_at_an_issued_receipt_of_a_refused_layout_by_the_settlement",
    "document": "docs/runbooks/failover/RB-orphan-cleanup.md",
    "region": [{"row": "Global abort"}],

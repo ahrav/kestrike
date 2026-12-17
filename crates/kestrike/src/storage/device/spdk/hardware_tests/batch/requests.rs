@@ -26,26 +26,31 @@ impl Row {
             Self::Hit => "hit",
         }
     }
+
+    pub(super) fn parse(word: &str) -> Option<Self> {
+        [Self::Fill, Self::Hit]
+            .into_iter()
+            .find(|row| row.word() == word)
+    }
 }
 
-/// One batch: the row, the pattern of the seed over the keys `0..fills`, the two counts, the shape of the tenure and the reading of the monotonic clock at which the run's limit passes.
+/// One batch: the row, the pattern of the seed over its keys, which are the fills, the count of hits, the shape of the tenure and the reading of the monotonic clock at which the run's limit passes.
 ///
-/// A batch that a run sends holds `pattern` over `shape.classes`, in their order, and over `fills` keys, and counts one request or more: the pattern gives a request its class and the shape that class's lengths. The run refuses another batch ahead of its first act. Its caller bounds the two counts: the rows of a stretch stand in memory together, in room that is reserved ahead of the stretch's open.
+/// The count of fills stands once, as the pattern's count of keys: the fills are the keys `0..pattern.keys`. A batch that a run sends holds `pattern` over `shape.classes`, in their order, and counts one request or more: the pattern gives a request its class and the shape that class's lengths. The run refuses another batch ahead of its first act. Its caller bounds the two counts: the rows of a stretch stand in memory together, in room that is reserved ahead of the stretch's open.
 #[derive(Debug, Clone)]
 pub(super) struct Batch {
     pub(super) row: Row,
     pub(super) pattern: Pattern,
-    pub(super) fills: u64,
     pub(super) hits: u64,
     pub(super) shape: Shape,
     pub(super) limit_us: u64,
 }
 
 impl Batch {
-    /// The count of the requests the row counts: the fills of row `fill` and the hits of row `hit`.
+    /// The count of the requests the row counts: the fills of row `fill`, which are the pattern's keys, and the hits of row `hit`.
     pub(super) fn count(&self) -> u64 {
         match self.row {
-            Row::Fill => self.fills,
+            Row::Fill => self.pattern.keys,
             Row::Hit => self.hits,
         }
     }

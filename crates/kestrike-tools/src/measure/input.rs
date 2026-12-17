@@ -7,12 +7,12 @@ use std::io::{self, Read};
 use std::os::unix::fs::OpenOptionsExt;
 use std::path::Path;
 
-/// Opening a FIFO read-only with `O_NONBLOCK` lets `open_regular` check the file type before a
-/// writer connects.
-const O_NONBLOCK: i32 = 0o4000;
+/// Opening a FIFO read-only with `O_NONBLOCK` lets the caller check the file type before a writer
+/// connects.
+pub(crate) const O_NONBLOCK: i32 = 0o4000;
 
 /// Opening a terminal device with `O_NOCTTY` preserves the process's controlling-terminal state.
-const O_NOCTTY: i32 = 0o400;
+pub(crate) const O_NOCTTY: i32 = 0o400;
 
 /// `flags` reads `args` as pairs `--name value` and returns one entry per name in `names` order,
 /// with `None` for an omitted flag. `flags` returns `Err` for a repeated flag, an unknown flag, or
@@ -101,32 +101,54 @@ pub fn file(path: &Path, limit: u64) -> Result<Vec<u8>, String> {
             if length > limit {
                 return Err(longer());
             }
-            let bytes = reserved(length).map_err(|_| longer())??;
+            let bytes = reserved(usize::try_from(length).map_err(|_| longer())?)?;
             filled(file, bytes, length)
         });
     read.map_err(|error| error.to_string())
 }
 
 /// `filled` reads up to one extra byte to detect a source that yields more than `length` bytes.
-fn filled(source: impl Read, mut bytes: Vec<u8>, length: u64) -> io::Result<Vec<u8>> {
+pub(crate) fn filled(source: impl Read, bytes: Vec<u8>, length: u64) -> io::Result<Vec<u8>> {
+    bounded_into(source, bytes, length).map_err(|unfilled| match unfilled {
+        Unfilled::Unread(error) => error,
+        Unfilled::Longer => {
+            io::Error::other("the file yields more bytes than the length it reported")
+        }
+    })
+}
+
+/// `Unfilled` tells why a bounded read returned no bytes: `Unread` holds the error of the read, and
+/// `Longer` means that the source yielded a byte past the limit.
+pub(crate) enum Unfilled {
+    Unread(io::Error),
+    Longer,
+}
+
+/// `bounded` reads up to one byte past `limit` to tell a source of `limit` bytes from a longer one.
+pub(crate) fn bounded(source: impl Read, limit: u64) -> Result<Vec<u8>, Unfilled> {
+    bounded_into(source, Vec::new(), limit)
+}
+
+fn bounded_into(source: impl Read, mut bytes: Vec<u8>, limit: u64) -> Result<Vec<u8>, Unfilled> {
     let read = source
-        .take(length.saturating_add(1))
-        .read_to_end(&mut bytes)?;
-    match read as u64 > length {
-        true => Err(io::Error::other(
-            "the file yields more bytes than the length it reported",
-        )),
+        .take(limit.saturating_add(1))
+        .read_to_end(&mut bytes)
+        .map_err(Unfilled::Unread)?;
+    match read as u64 > limit {
+        true => Err(Unfilled::Longer),
         false => Ok(bytes),
     }
 }
 
-fn reserved(length: u64) -> Result<io::Result<Vec<u8>>, std::num::TryFromIntError> {
-    let room = usize::try_from(length)?.saturating_add(1);
+/// `reserved` returns an empty buffer with room for `length` bytes and the probe byte of
+/// `bounded_into`, or `ErrorKind::OutOfMemory` where the capacity check or the allocator refuses
+/// that room.
+pub(crate) fn reserved(length: usize) -> io::Result<Vec<u8>> {
     let mut bytes = Vec::new();
-    Ok(bytes
-        .try_reserve_exact(room)
+    bytes
+        .try_reserve_exact(length.saturating_add(1))
         .map(|()| bytes)
-        .map_err(|_| io::Error::from(io::ErrorKind::OutOfMemory)))
+        .map_err(|_| io::Error::from(io::ErrorKind::OutOfMemory))
 }
 
 #[cfg(test)]
