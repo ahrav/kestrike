@@ -1632,7 +1632,12 @@ impl<'ast> Visit<'ast> for Index {
             ty = elem;
         }
         let source = match ty {
-            syn::Type::Path(ty) if ty.qself.is_none() => self.block_path(fact_path(&ty.path)),
+            syn::Type::Path(ty)
+                if ty.qself.is_none()
+                    && ty.path.segments.iter().all(|seg| seg.arguments.is_none()) =>
+            {
+                self.block_path(fact_path(&ty.path))
+            }
             // A single empty source segment marks the alias target as opaque
             // to path resolution.
             _ => vec![String::new()],

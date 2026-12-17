@@ -1106,6 +1106,44 @@ fn a_type_alias_of_a_projection_or_a_reference_leaves_a_helper_path_through_it_u
     }
 }
 
+/// The scan refuses a helper path through a type alias whose target
+/// carries generic arguments: an impl of the generic type can hold a helper
+/// with the requested name.
+#[test]
+fn a_type_alias_with_generic_arguments_leaves_a_helper_path_through_it_unresolved() {
+    let owner = "struct Checker;\nimpl Checker { fn check(&self, rule: &'static str) { Failure::Violation(0, rule); } fn make(rule: &'static str) { Failure::Violation(0, rule); } }";
+    for (alias, body, failure) in [
+        (
+            "Vec<Checker>",
+            "Alias::check(&Checker, \"uncataloged\");",
+            "fixture.rs:4:16: cannot resolve helper path Alias::check",
+        ),
+        (
+            "(Vec<Checker>)",
+            "Alias::check(&Checker, \"uncataloged\");",
+            "fixture.rs:4:16: cannot resolve helper path Alias::check",
+        ),
+        (
+            "std::vec::Vec<Checker>",
+            "Alias::check(&Checker, \"uncataloged\");",
+            "fixture.rs:4:16: cannot resolve helper path Alias::check",
+        ),
+        (
+            "Vec<Checker>",
+            "Alias::make(\"uncataloged\");",
+            "fixture.rs:4:16: cannot resolve helper path Alias::make",
+        ),
+        (
+            "Vec<Checker>",
+            "let f = Alias::check;",
+            "fixture.rs:4:24: cannot resolve helper path Alias::check",
+        ),
+    ] {
+        let source = format!("{owner}\ntype Alias = {alias};\npub fn run() {{ {body} }}");
+        assert_ast_refusals(&ast_scan(&source), &[failure]);
+    }
+}
+
 #[test]
 fn a_block_import_named_for_a_module_helper_fails_the_scan() {
     let send = "fn send(rule: &str) { Failure::Violation(0, rule); } macro_rules! wrap { ($($t:tt)*) => {}; } mod provider { pub type other = u32; }";
