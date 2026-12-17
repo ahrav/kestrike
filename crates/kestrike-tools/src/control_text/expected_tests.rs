@@ -1,9 +1,11 @@
 //! The rows and cases of [`Reader::expected_panic`]. Each row's source is the root of a crate
 //! `k`, and its answer is what the attributes of the `fn t` the reader selects there say. The
-//! case of the scope that holds the item plants crates and roots of its own.
+//! case of the scope that holds the item plants crates and roots of its own, and the last two
+//! cases hold the premise of the read on a carriage return in this checkout's own sources.
 
 use std::ffi::OsStr;
 use std::fs;
+use std::path::Path;
 
 use super::{ExpectedPanic, Reader};
 use crate::paths::tests::Scratch;
@@ -339,4 +341,72 @@ fn a_several_line_attribute_below_the_test_attribute_leaves_the_item_no_test_fn(
         "fn t() {\n    work()\n}"
     );
     assert_eq!(reader.expected_panic("t", any).unwrap(), text("a text"));
+}
+
+/// The offset of the first carriage return of `bytes` that no line feed follows.
+fn lone_return(bytes: &[u8]) -> Option<usize> {
+    (0..bytes.len()).find(|&at| bytes[at] == b'\r' && bytes.get(at + 1) != Some(&b'\n'))
+}
+
+/// The count of the `.rs` files below `directory`, and each of them that holds a carriage
+/// return with no line feed behind it, as its path below `directory` and the offset of the
+/// first such byte, in the paths' order. A link to a file is read, and a link to a directory is
+/// not entered, since its files are read where they stand.
+fn lone_returns(directory: &Path) -> (usize, Vec<String>) {
+    let mut pending = vec![directory.to_owned()];
+    let (mut read, mut held) = (0, Vec::new());
+    while let Some(listed) = pending.pop() {
+        for entry in fs::read_dir(&listed).unwrap() {
+            let path = entry.unwrap().path();
+            if path.is_dir() {
+                if !path.is_symlink() {
+                    pending.push(path);
+                }
+            } else if path.extension() == Some(OsStr::new("rs")) && path.is_file() {
+                read += 1;
+                if let Some(offset) = lone_return(&fs::read(&path).unwrap()) {
+                    let below = path.strip_prefix(directory).unwrap();
+                    held.push(format!("{}: byte {offset}", below.display()));
+                }
+            }
+        }
+    }
+    held.sort();
+    (read, held)
+}
+
+/// The read takes the text of a root and of a module file as the reader holds it, where a
+/// carriage return with no line feed behind it stands as a line feed. The compiler ends no line
+/// comment at such a byte, so behind one the two would part: the reader's text would show the
+/// comment's tail as code, a `should_panic` spelled there as an attribute, and a comment between
+/// an attribute and its `fn` as the end of the run. The read rests on what this case holds: no
+/// Rust source below `crates` of this checkout, the directory that every root and every module
+/// file of the workspace's crates is read from, holds such a byte.
+#[test]
+fn no_rust_source_of_the_workspace_s_crates_holds_a_lone_carriage_return() {
+    let crates = Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
+    let (read, held) = lone_returns(&crates);
+    assert!(read > 0, "no source was read below {}", crates.display());
+    assert_eq!(held, [] as [String; 0]);
+}
+
+/// The judgment of the case above names a real byte with its file and its offset: one that a
+/// line comment runs through, and one that ends a file. A carriage return ahead of a line feed
+/// is no such byte, and a file that is no Rust source is not read.
+#[test]
+fn a_lone_carriage_return_of_a_rust_source_is_named_with_its_file_and_offset() {
+    let top = Scratch::new("lone-return");
+    let source = top.0.join("k/src");
+    fs::create_dir_all(&source).unwrap();
+    let commented = "// a note\r#[should_panic(expected = \"a text\")]\n#[test]\nfn t() {}\n";
+    for (name, text) in [
+        ("lib.rs", commented),
+        ("paired.rs", "// a note\r\nfn t() {}\r\n"),
+        ("last.rs", "fn t() {}\r"),
+        ("notes.txt", "a note\r"),
+    ] {
+        fs::write(source.join(name), text).unwrap();
+    }
+    let held = ["k/src/last.rs: byte 9", "k/src/lib.rs: byte 9"].map(str::to_owned);
+    assert_eq!(lone_returns(&top.0), (3, held.to_vec()));
 }

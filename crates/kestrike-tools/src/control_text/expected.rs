@@ -8,8 +8,11 @@
 //! a form the read does not take gives [`ExpectedPanic::Unreadable`] and never reads as no
 //! attribute. Other code between an attribute and the `fn` line, such as a qualifier on a line
 //! of its own, ends the run, and an attribute above it is not read. The text is the reader's:
-//! a lone carriage return of a root or module file stands in it as a line feed. An offset of a
-//! scope's masked code is the same offset of its text.
+//! a carriage return with no line feed behind it, of a root or a module file, stands in it as a
+//! line feed, where the compiler ends no line comment at one. The read rests on the case
+//! `no_rust_source_of_the_workspace_s_crates_holds_a_lone_carriage_return`, which fails where a
+//! Rust source below `crates` holds such a byte. An offset of a scope's masked code is the same
+//! offset of its text.
 
 use std::ops::Range;
 use std::sync::LazyLock;
