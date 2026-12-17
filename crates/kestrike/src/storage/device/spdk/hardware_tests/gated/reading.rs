@@ -534,6 +534,8 @@ impl Unsettled {
 /// - Where each of them states the image the completed write under the piece settled, by its length and
 ///   its digest, the piece holds that image under every order. It is compared with that one image, and each
 ///   of the writes keeps its unit over its other pieces.
+///   If an unresolved write over the piece is unqualified, other bytes there pass and count in
+///   [`Observed::neither`].
 /// - Where each of them is qualified and a completed write stands under the piece, the piece holds the
 ///   image it stood as or one of theirs. It is compared with that set, and no other bytes pass. This is the
 ///   whole judgment only for writes of that one piece. A qualified write of more than one piece that

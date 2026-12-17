@@ -3799,7 +3799,7 @@ fn a_longer_write_and_two_writes_with_no_seen_terminal_are_judged_at_each_settle
     assert!(refused.contains(shares), "{refused}");
 
     // A longer write whose completion states a failure opens its pieces: the record says nothing of which of
-    // its bytes the device holds, none is read, and each is counted as unjudged.
+    // its bytes the device holds, so each is read and judged by nothing, and counted as unjudged.
     let (long, torn) = (pieces_of(0x10, 8), pieces_of(0x20, 8));
     let opened = [
         write(0, 0, &long),

@@ -299,7 +299,7 @@ impl Read {
 /// record beside the report. The verdict is the comparison of that replay's plan with the kept reads, the
 /// one the reading ran on them, and the report's line is held to it ([`reading::Report::judged`]): a line
 /// that states a whole reading over reads that show a piece of no admitted image reads
-/// `check:completed-write`, and a report with no reads kept, or with fewer than its counts state, reads
+/// `check:completed-write`, and a report that keeps fewer reads than the replay's plan has pieces reads
 /// `check:reading`. The record counts as one that does not
 /// replay where the check does not admit it as the cycle's second start does, or where the report is not of
 /// it: a record whose header states another instant than `instant`, the one the check's words name, or whose
