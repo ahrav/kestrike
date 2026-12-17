@@ -24,10 +24,11 @@ use crate::failover::assignment::AuthenticatedAssignment;
 use crate::storage::{AttachShape, BufferArena, Disk, Platform, ShapeRefusal, Storage};
 
 // `env!` refuses an unset marker when the macro expands, and the assertion refuses an empty one when the constant
-// is evaluated, each with the guard's one message.
+// is evaluated, each with the guard's one message. Both macros are named through `::core`, so a macro that a
+// `use` or a `macro_rules!` of the crate brings into scope under either name replaces neither.
 #[cfg(kestrike_lab)]
-const _: () = assert!(
-    !env!(
+const _: () = ::core::assert!(
+    !::core::env!(
         "KESTRIKE_LAB_SETTER",
         "kestrike lab guard: the cfg kestrike_lab reached this build with no setter named in KESTRIKE_LAB_SETTER"
     )

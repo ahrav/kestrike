@@ -1,6 +1,6 @@
 //! The closed-gates rule over the workspace's sources: no default build compiles a constructor of a gate type,
-//! no file the rule reads sets the lab cfg, and the kernel crate's lab guard stands with its marker set nowhere
-//! but in the lane's lab step. The rule is judged over a map of files, as the closed-clients
+//! no file the rule reads sets the lab cfg or the lab guard's marker but the lane script, in its lab step, and the
+//! kernel crate's lab guard stands. The rule is judged over a map of files, as the closed-clients
 //! guard is (`clients_closed_tests`), so a test can plant a constructor or a setter in a copy of the map.
 //!
 //! The gate types are `HostGate`, `StandbyGate` and `OperatorRelease`. Each has one private field, so only its
@@ -284,8 +284,8 @@ const LANE_MARKER: &str = "\n  lab_marker=\"KESTRIKE_LAB_SETTER=workspace-lane\"
 /// `env!` refuses an unset marker and the assertion an empty one, each with the guard's message.
 const GUARD: &str = concat!(
     "#[cfg(kestrike_lab)]\n",
-    "const _: () = assert!(\n",
-    "    !env!(\n",
+    "const _: () = ::core::assert!(\n",
+    "    !::core::env!(\n",
     "        \"KESTRIKE_LAB_SETTER\",\n",
     "        \"kestrike lab guard: the cfg kestrike_lab reached this build with no setter named in KESTRIKE_LAB_SETTER\"\n",
     "    )\n",
@@ -1284,7 +1284,8 @@ fn followed(manifest: &str) -> bool {
 /// its own, holds `include!`, `include_str!` or `include_bytes!`, whose text the rule does not read as the
 /// script's, or emits a cfg under a name its text does not spell ([`EMITS`]); a manifest of
 /// [`PACKAGES`] that holds a line the manifest readers do not follow ([`followed`]) or that names a build
-/// script in a form the rule does not read; and a build
+/// script in a form the rule does not read, a path that holds a backslash among them, since the readers decode
+/// no escape and Cargo runs the script of the decoded path; and a build
 /// script that a manifest of [`PACKAGES`] names outside the files the rule reads.
 fn setting_findings(files: &Files) -> Vec<String> {
     let mut found = Vec::new();
@@ -1326,17 +1327,18 @@ fn setting_findings(files: &Files) -> Vec<String> {
             ));
         }
         let named = named_scripts(files, package);
-        if built(&files[&manifest]) != named.len() {
+        let escaped = |script: &String| script.contains('\\');
+        if built(&files[&manifest]) != named.len() || named.iter().any(escaped) {
             found.push(format!(
                 "clause 4: {manifest} names a build script in a form the rule does not read"
             ));
         }
-        for script in named {
-            match files.get(&script) {
+        for script in named.iter().filter(|script| !escaped(script)) {
+            match files.get(script) {
                 None => found.push(format!(
                     "clause 4: {manifest}: build script {script}, which the rule does not read"
                 )),
-                Some(text) if text.contains(LAB) && !sets_cfgs(&script) => found.push(format!(
+                Some(text) if text.contains(LAB) && !sets_cfgs(script) => found.push(format!(
                     "clause 4: {script} holds {LAB}, and the file can set a cfg"
                 )),
                 Some(_) => {}
@@ -1407,22 +1409,27 @@ fn unspelled(script: &str, directive: &str, ends: &[char]) -> usize {
         .count()
 }
 
-/// Whether the tokens `item`, an item with its attributes, stand in `tokens` once, at the file's top level and
-/// with no further attribute above them: no bracket of any kind stands open ahead of them, and the token ahead
-/// of them closes no attribute. A copy of the item's text inside a comment or a string has no such tokens.
-fn stands_alone(tokens: &[&str], item: &[&str]) -> bool {
-    let mut places = (0..tokens.len()).filter(|at| tokens[*at..].starts_with(item));
-    let (Some(at), None) = (places.next(), places.next()) else {
+/// Whether the one text `item` of `file`, an item with its attributes, is code that stands at the file's top
+/// level with no further attribute above it. The tokens of the text ahead of `item`, of `item` and of the text
+/// behind it, joined, are the file's tokens only where those bytes are code: a comment or a string that holds
+/// them gives the file none of the item's tokens. Ahead of the item no bracket of any kind stands open, and the
+/// token ahead of it closes no attribute. So an item of the same tokens elsewhere in the file, which reads
+/// another variable or states another message, stands in for no copy of the text that is no code.
+fn stands_alone(file: &str, item: &str) -> bool {
+    let Some((ahead, behind)) = file.split_once(item) else {
         return false;
     };
-    let ahead = &tokens[..at];
+    let (ahead, behind) = (tokens(ahead), tokens(behind));
+    let joined = [ahead.as_slice(), &tokens(item), &behind].concat();
     let count = |brackets: [&str; 3]| {
         ahead
             .iter()
             .filter(|token| brackets.contains(token))
             .count()
     };
-    ahead.last() != Some(&"]") && count(["(", "[", "{"]) == count([")", "]", "}"])
+    joined == tokens(file)
+        && ahead.last() != Some(&"]")
+        && count(["(", "[", "{"]) == count([")", "]", "}"])
 }
 
 /// The findings of clause 6 over `files`: a file that holds the marker's name ([`MARKER`]) and is neither the
@@ -1431,8 +1438,9 @@ fn stands_alone(tokens: &[&str], item: &[&str]) -> bool {
 /// the compiler's environment under a name its text does not spell ([`SETS`]); a lane script ([`LANE`]) that
 /// holds the name another count of times than once or elsewhere than in the assignment of its lab step's marker
 /// ([`LANE_MARKER`]); a gate's file that holds the lab guard another count of times than once with the text
-/// [`GUARD`] holds; and a guard whose tokens do not stand alone in the file's ([`stands_alone`]): under a
-/// further attribute, inside another item, or as text of a comment or a string.
+/// [`GUARD`] holds; and a guard whose one text does not stand alone in the file ([`stands_alone`]): under a
+/// further attribute, inside another item, or as text of a comment or a string, whatever item of the same tokens
+/// stands beside it.
 fn marker_findings(files: &Files) -> Vec<String> {
     let mut found = Vec::new();
     for (path, _) in files.iter().filter(|(_, text)| text.contains(MARKER)) {
@@ -1466,7 +1474,7 @@ fn marker_findings(files: &Files) -> Vec<String> {
         found.push(format!(
             "clause 6: {GATE} holds the lab guard {guards} times with the text the rule lists, where the rule lists one"
         ));
-    } else if !stands_alone(&tokens(text(GATE)), &tokens(GUARD)) {
+    } else if !stands_alone(text(GATE), GUARD) {
         found.push(format!(
             "clause 6: {GATE} holds the lab guard under a further attribute, inside another item or as text that is no code, where the rule lists one item at the file's top level under cfg({LAB}) alone"
         ));
@@ -2282,11 +2290,13 @@ fn each_planted_opening_fails_its_own_clause() {
     // The rows of clause 6, the lab guard's: a Cargo configuration file that sets the marker for every build, a
     // source that names it, a build script that sets a variable under a name it does not spell, a second setting
     // in the lane script and the step's one setting moved out of its assignment, the gate's file with the guard
-    // removed, and the guard's own text under a second attribute, inside a comment and inside a module.
+    // removed, and the guard's own text under a second attribute, inside a comment, inside a module and inside a
+    // comment beside an item of the guard's tokens that reads another variable.
     const UNDER: &str = "clause 6: crates/kestrike/src/host/gate.rs holds the lab guard under a further attribute, inside another item or as text that is no code, where the rule lists one item at the file's top level under cfg(kestrike_lab) alone";
     let commented = format!("/*\n{GUARD}*/\n");
     let nested = format!("#[cfg(test)]\nmod guarded {{\n{GUARD}}}\n");
-    let marked: [(&str, &str, &str, &str); 9] = [
+    let decoyed = format!("{commented}{}", GUARD.replace(MARKER, "CARGO_PKG_NAME"));
+    let marked: [(&str, &str, &str, &str); 10] = [
         (
             ".cargo/config.toml",
             "",
@@ -2325,12 +2335,13 @@ fn each_planted_opening_fails_its_own_clause() {
         ),
         (
             GATE,
-            "#[cfg(kestrike_lab)]\nconst _: () = assert!(",
-            "#[cfg(not(test))]\n#[cfg(kestrike_lab)]\nconst _: () = assert!(",
+            "#[cfg(kestrike_lab)]\nconst _: () = ::core::assert!(",
+            "#[cfg(not(test))]\n#[cfg(kestrike_lab)]\nconst _: () = ::core::assert!(",
             UNDER,
         ),
         (GATE, GUARD, &commented, UNDER),
         (GATE, GUARD, &nested, UNDER),
+        (GATE, GUARD, &decoyed, UNDER),
     ];
     let mut files = tree().clone();
     for (path, from, to, finding) in plants.into_iter().chain(marked) {
@@ -2339,6 +2350,39 @@ fn each_planted_opening_fails_its_own_clause() {
         assert_eq!(findings(&files), [finding], "{path}: {to}");
         files.insert(path.to_owned(), original);
     }
+}
+
+/// A manifest that names its build script through an escape fails the rule, whatever stands at the name's raw
+/// spelling: the manifest readers decode no escape, so behind one they would read a file of the raw name where
+/// Cargo runs the script of the decoded one. The decoded script here sets a variable of the compiler's
+/// environment under a name it does not spell, and the file of the raw name sets none.
+#[test]
+fn a_build_script_named_through_an_escape_fails_the_rule_beside_a_file_of_its_raw_name() {
+    const MANIFEST: &str = "crates/kestrike-aws/Cargo.toml";
+    let named = |text: &str| {
+        text.replacen(
+            "publish = false\n",
+            "publish = false\nbuild = \"src/b\\u0075ild.rs\"\n",
+            1,
+        )
+    };
+    let mut files = edited(tree().clone(), MANIFEST, named);
+    assert!(files[MANIFEST].contains("\nbuild = \"src/b\\u0075ild.rs\"\n"));
+    files.insert(
+        "crates/kestrike-aws/src/b\\u0075ild.rs".to_owned(),
+        "fn main() {}\n".to_owned(),
+    );
+    files.insert(
+        "crates/kestrike-aws/src/build.rs".to_owned(),
+        "fn main() {\n    println!(\"cargo::rustc-env={}=lane\", std::env::var(\"NAMED\").unwrap_or_default());\n}\n"
+            .to_owned(),
+    );
+    assert_eq!(
+        findings(&files),
+        [
+            "clause 4: crates/kestrike-aws/Cargo.toml names a build script in a form the rule does not read"
+        ]
+    );
 }
 
 const RECONCILER: &str = "crates/kestrike-reconciler/src/lib.rs";

@@ -19,7 +19,8 @@ use std::process::ExitCode;
 #[cfg(all(test, kestrike_lab))]
 mod lab_tests;
 
-/// The one line a refusing build prints.
+/// The refusal's line: the one line a default build prints, and the line a build under the lab cfg prints behind
+/// its lab line.
 const REFUSAL: &str = "kestrike-owner: refused: this build constructs no host gate, so it serves no volume and opens no device, table or store";
 
 /// The first line a build under the lab cfg prints, ahead of every other act of the process.
