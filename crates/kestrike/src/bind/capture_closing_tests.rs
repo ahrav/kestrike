@@ -22,6 +22,7 @@ use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
+use std::time::Duration;
 
 use super::binder::{BindError, Binder, mappings_path};
 use super::binder_tests::{ALLOWLISTED, bind_volume, new_binder, observed, untouched};
@@ -30,6 +31,11 @@ use super::fixture::{BDF, FakeKernel, Fixture, VOLUME, hold_ring, ring_info};
 use super::identity::IdentityError;
 use super::lock::{DeviceLock, OwnerLock};
 use super::mappings::Mappings;
+use super::tool_tests::refuse;
+use crate::exact_child;
+
+/// The time a case's child has to end.
+const CHILD_DEADLINE: Duration = Duration::from_secs(60);
 
 /// The descriptor number the ring holds in each table of a ring history.
 const RING: u32 = 3;
@@ -108,6 +114,25 @@ impl Bound {
             "a namespace in use at every instant of the bind's last check: {:?}",
             self.result
         );
+        self.rolled_back_at_the_second_capture(fixture, steps, sighted);
+        assert_eq!(
+            fixture.host.check_unused("nvme1n1").map(drop),
+            Err(IdentityError::InUse("nvme1n1".into())),
+            "premise: the entered task holds the namespace"
+        );
+    }
+
+    /// Asserts that a bind the second capture refused rolled back: the
+    /// bind's reads reached each of the history's `steps`, `sighted`,
+    /// taken inside the second capture, shows the record published and
+    /// the device lock held, and after the bind the record is gone, both
+    /// locks are free and no driver file was written.
+    fn rolled_back_at_the_second_capture(
+        &self,
+        fixture: &Fixture,
+        steps: usize,
+        sighted: &Mutex<Sighted>,
+    ) {
         assert_eq!(
             self.made, steps,
             "premise: the bind made every read the history holds"
@@ -129,12 +154,59 @@ impl Bound {
             self.binder.kernel.writes.borrow()
         );
         assert_eq!(observed(fixture, BDF), (Some("nvme".into()), None));
-        assert_eq!(
-            fixture.host.check_unused("nvme1n1").map(drop),
-            Err(IdentityError::InUse("nvme1n1".into())),
-            "premise: the entered task holds the namespace"
-        );
     }
+}
+
+/// A wait behind a closing pass that the host refuses fails the reading
+/// that made it, and the bind refuses as it does for any reading of its
+/// second capture that has no answer. A filter answers the two sleep
+/// calls of the thread that binds with `EPERM`, as a host's system call
+/// policy can; the early check waits for no window, so the first wait is
+/// the second capture's, behind the first closing pass of its first ring
+/// reading. The bind refuses under the rings' unread label, with its
+/// record published and its device lock held at that reading, and rolls
+/// back: the record is gone, both locks are free and no driver file was
+/// written. A wait that panicked would pass that rollback by and leave
+/// the record, which refuses the next bind.
+#[test]
+fn a_bind_whose_closing_wait_the_host_refuses_is_refused_as_unread_and_rolls_back() {
+    exact_child::run(
+        "bind::capture_closing_tests::a_bind_whose_closing_wait_the_host_refuses_is_refused_as_unread_and_rolls_back",
+        CHILD_DEADLINE,
+        || {
+            let fixture = Fixture::new(4096);
+            let sighted = Mutex::new(None);
+            // The early check reads no count of entered tasks, so this read
+            // of `stat` is the second capture's first count.
+            let steps = vec![Step::at(
+                &fixture.host.proc.join("stat"),
+                "processes 1\n",
+                || sight(&fixture, &sighted),
+            )];
+            let binder = new_binder(&fixture);
+            let (result, made) = played(steps, || {
+                refuse(libc::SYS_clock_nanosleep, libc::EPERM);
+                refuse(libc::SYS_nanosleep, libc::EPERM);
+                bind_volume(&binder, VOLUME, ALLOWLISTED)
+            });
+            let bound = Bound {
+                result,
+                made,
+                binder,
+            };
+            assert!(
+                matches!(
+                    &bound.result,
+                    Err(BindError::Identity(IdentityError::Unverifiable(
+                        "rings-unread"
+                    )))
+                ),
+                "a bind whose first closing wait the host refused: {:?}",
+                bound.result
+            );
+            bound.rolled_back_at_the_second_capture(&fixture, 1, &sighted);
+        },
+    );
 }
 
 /// The namespace's node and the paths a walk history scripts: the walk's

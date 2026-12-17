@@ -1132,7 +1132,7 @@ fn rounds<P: Ord>(
 /// Ends a walk whose rounds have ended, or fails it. Each closing `pass`
 /// lists the process table and every listed process's threads, reads each
 /// table the walk has yet to read, and fails with the cause of a listing
-/// of its own that failed or of a walker that failed. `count` reads the
+/// of its own that failed or of a walker that failed in it. `count` reads the
 /// tasks the host has entered
 /// in the process table since boot, and `wait` waits [`ENTRY`]. `closed`
 /// counts, runs a pass, waits and counts again, and ends the walk with the
@@ -1161,8 +1161,8 @@ fn rounds<P: Ord>(
 /// [`Unanswered::Unread`] at once for a count that cannot be read, and for
 /// a wait that failed, ahead of the count behind it; the cause of a failed
 /// pass at once, ahead of its wait, which for a walk's pass is also the
-/// cause of a walker that failed in a round or in that pass, as [`ended`]
-/// states; and [`Unanswered::Moving`] when the count moved across each of
+/// cause of a walker that failed in that pass, as [`ended`] states; and
+/// [`Unanswered::Moving`] when the count moved across each of
 /// [`CLOSINGS`] windows, each one pass with the wait and the count behind
 /// it.
 pub(super) fn closed(
