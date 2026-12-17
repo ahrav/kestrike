@@ -285,10 +285,11 @@ The judge reads a GitHub run and attempt from those two variables alone. It
 refuses a directory with no `shards/`, which it judges as a single run, and
 shards judged with no run identity or with another run's. A passing shard's
 artifact is kept 14 days and a failed one's 90, a join whose workflow uploads
-its `shards` directory keeps a copy of both shard runs under `shards/` of its
-own artifact for the 14 days of a passing join or the 90 of any other, and a
-refused join's shards are also kept 90 days as `quint-refused-RUN-ATTEMPT`,
-so a join is re-derivable while those artifacts or a saved copy of them
+its `shards` directory keeps the shard files it received under `shards/` of
+its own artifact, both shard runs where both reached it, for the 14 days of a
+passing join or the 90 of any other, and a refused join's shards are also
+kept 90 days as `quint-refused-RUN-ATTEMPT`, so a join that received both
+shard runs is re-derivable while those artifacts or a saved copy of them
 exist.
 
 Outside GitHub the two shards and their join run under a host run, which

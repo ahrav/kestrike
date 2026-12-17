@@ -1135,14 +1135,15 @@ impl Children for InProcess<'_> {
 
 /// Where a run uploads several evidence artifacts, the gate's download leaves the Quint join's
 /// artifact as one directory of the lane collection, named for the lane, the run and the
-/// attempt: the join's five saved files and, where the join uploads its `shards` directory,
-/// both raw shard runs under `shards/`. The gate credits the lane from its own second judgment
-/// of those runs alone: the saved report and the saved credit claim a pass in every state, and
-/// the stand-in judges agree with the saved report and refuse no credit, so the three states
-/// turn on the shard runs. Without `shards/` the lane is incomplete under `saved-join-only` and
-/// no judge derives a receipt. With shard runs that derive another receipt than the saved one
-/// the lane is incomplete under `unbound-input`. With the shard runs the join judged, the
-/// derived receipt is the saved one and the lane is complete.
+/// attempt: the join's five saved files and, where the join received both shard runs and
+/// uploads its `shards` directory, both raw shard runs under `shards/`. The gate credits the
+/// lane from its own second judgment of those runs alone: the saved report and the saved
+/// credit claim a pass in every state, and the stand-in judges agree with the saved report and
+/// refuse no credit, so the three states turn on the shard runs. Without `shards/` the lane is
+/// incomplete under `saved-join-only` and no judge derives a receipt. With shard runs that
+/// derive another receipt than the saved one the lane is incomplete under `unbound-input`.
+/// With the shard runs the join judged, the derived receipt is the saved one and the lane is
+/// complete.
 #[test]
 fn the_quint_lane_is_credited_only_where_the_shard_runs_its_artifact_carries_derive_the_saved_receipt()
  {
