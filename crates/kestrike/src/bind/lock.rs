@@ -19,7 +19,11 @@
 //!   Where none stands, a caller that is the directory's owner makes the
 //!   file, with that mode and by a create that fails where an entry
 //!   stands by then; any other caller is refused with nothing made, so
-//!   root leaves no file of its own in another user's directory. On the
+//!   root leaves no file of its own in another user's directory. Ahead of
+//!   that open it refuses, with [`OverflowUserRefusal`], a directory
+//!   whose owner reads as the kernel's overflow user ID: every user the
+//!   caller's user namespace leaves unmapped reads as that ID, so a lock
+//!   file that reads it too shows no owner of the directory. On the
 //!   descriptor it opened it refuses, with [`LockOwnerRefusal`], a file
 //!   whose owner is another user than the opened directory's, whoever the
 //!   caller is, so root takes a lock the directory's owner made. Behind
@@ -168,7 +172,11 @@ impl OwnerLock {
     ///   leads to a non-directory. The kernel resolves the spelling as given: `ENAMETOOLONG` for `PATH_MAX`
     ///   bytes or more, `EACCES` for a final link it declines under `fs.protected_symlinks`, and `ELOOP` for a
     ///   link on a `nosymfollow` mount.
-    /// - The error of the opened directory's metadata read. Then, where the directory holds no `bind.lock`
+    /// - The error of the opened directory's metadata read. Then the error of the read of
+    ///   `/proc/sys/kernel/overflowuid`, which keeps the read's kind and names the path, `InvalidData` for
+    ///   text there other than decimal digits and one line feed, and `PermissionDenied` that carries
+    ///   [`OverflowUserRefusal`] for a directory whose owner reads as that ID; each stands ahead of the lock
+    ///   entry's open. Then, where the directory holds no `bind.lock`
     ///   entry: the error of the read of `/proc/thread-self`, whose owner is the calling thread's effective
     ///   user; `PermissionDenied`, with no file made, for a caller that is another user than the directory's
     ///   owner; and the create's error. A create that finds an entry another acquisition made meanwhile
@@ -229,6 +237,17 @@ impl OwnerLock {
             Some(owner) => owner,
             None => directory.metadata()?.uid(),
         };
+        // LOCK-FILE: every user the caller's user namespace leaves unmapped reads as the overflow ID, so a directory and a lock file that both read it can be two users'. Refused ahead of the lock entry's open.
+        let overflow = overflow_uid()?;
+        if owner == overflow {
+            return Err(OverflowUserRefusal::error(
+                Path::new(OVERFLOW_UID),
+                OverflowUserCause::ExpectedOwner(owner),
+                format!(
+                    "owner lock refused: its directory's owner {owner} is the kernel's overflow user ID"
+                ),
+            ));
+        }
         // LOCK-FILE: the open makes no file. A file is made only where none stands, by a caller that is the directory's owner.
         let file = match directory.entry(OsStr::new(LOCK_NAME), LOCK_FLAGS, 0) {
             Err(absent) if absent.kind() == io::ErrorKind::NotFound => {

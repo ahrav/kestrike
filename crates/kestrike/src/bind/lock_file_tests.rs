@@ -2,6 +2,7 @@
 //!
 //! - LOCK-FILE: `OwnerLock::acquire` opens `bind.lock` and makes none; where none stands, a caller that is
 //!   the directory's owner makes it, with mode `0o600`, and any other caller is refused with nothing made.
+//!   Ahead of that open it refuses a directory whose owner reads as the kernel's overflow user ID.
 //!   It refuses on the descriptor it opened
 //!   a lock file whose owner is another user than the opened directory's, and sets the mode of a lock file it
 //!   opened to `0o600` where it reads another, ahead of the lock's attempt, so a lock file a wider mode was
@@ -24,8 +25,8 @@ use std::os::unix::fs::{MetadataExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 
 use super::binder::BindError;
-use super::fixture::{Live, euid, temp_base};
-use super::lock::{LockOwnerRefusal, OwnerLock};
+use super::fixture::{Live, StandInOverflow, euid, temp_base};
+use super::lock::{LockOwnerRefusal, OverflowUserRefusal, OwnerLock};
 
 fn scratch(name: &str) -> PathBuf {
     crate::scratch::own_dir(&temp_base(), &format!("lock-file-{name}"), 0o700)
@@ -106,6 +107,42 @@ fn a_caller_that_is_not_the_directory_s_owner_leaves_no_lock_file_behind_its_ref
     };
     assert_eq!(refusal, Some(expected), "{stands:?}");
     assert_eq!(kept, 1, "the lock file that stood is left");
+}
+
+/// A directory whose owner reads as the kernel's overflow user ID is refused with `OverflowUserRefusal` ahead
+/// of the lock entry's open: an empty directory holds no `bind.lock` behind the refusal, and a lock file that
+/// stands there at mode `0o644` keeps that mode. The overflow ID is a stand-in file's, which holds this
+/// user's ID. The control reads the next user ID as the overflow ID: the same directory's lock file is then
+/// set to `0o600` and taken.
+#[test]
+fn a_directory_whose_owner_reads_as_the_overflow_user_is_refused_ahead_of_the_lock_entry_s_open() {
+    let (dir, aside) = (scratch("overflow"), scratch("overflow-id"));
+    let _live = Live::enter();
+    let own = euid();
+    let acquired_under = |overflow: u32| {
+        let _overflow = StandInOverflow::holding(&aside, &format!("{overflow}\n"));
+        OwnerLock::acquire(&dir).map(drop)
+    };
+    let empty = acquired_under(own);
+    let left = fs::read_dir(&dir).unwrap().count();
+    let entry = dir.join("bind.lock");
+    fs::write(&entry, b"").unwrap();
+    fs::set_permissions(&entry, fs::Permissions::from_mode(0o644)).unwrap();
+    let standing = acquired_under(own);
+    let stood = mode(&dir);
+    let control = acquired_under(own.wrapping_add(1)).map(|()| mode(&dir));
+    let _ = fs::remove_dir_all(&dir);
+    let _ = fs::remove_dir_all(&aside);
+    let expected = Some(OverflowUserRefusal::expected_owner(own));
+    for (what, refused) in [("an empty directory", empty), ("a lock file", standing)] {
+        let kind = refused.as_ref().err().map(io::Error::kind);
+        assert_eq!(kind, Some(io::ErrorKind::PermissionDenied), "{what}");
+        let refusal = refused.as_ref().err().and_then(OverflowUserRefusal::of);
+        assert_eq!(refusal, expected, "{what}: {refused:?}");
+    }
+    assert_eq!(left, 0, "the refused call opened and made no lock entry");
+    assert_eq!(stood, 0o644, "the refused call changed no mode");
+    assert_eq!(control.unwrap(), 0o600, "the control: another overflow ID");
 }
 
 /// A lock file whose owner is another user than the one it is held to is refused with `LockOwnerRefusal`,
