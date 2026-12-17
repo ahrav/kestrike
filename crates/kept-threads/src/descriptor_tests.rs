@@ -582,11 +582,12 @@ fn a_premise_file_whose_open_answers_a_number_that_names_no_descriptor_is_refuse
         });
         let read = premise_file(Path::new(OVERFLOW), 16);
         assert_eq!(answers.join().unwrap(), Ok(()));
-        let refused = format!("premise: {:?} is unread: ", Path::new(OVERFLOW));
-        assert!(
-            read.as_ref().is_err_and(|told| told.starts_with(&refused)),
-            "{read:?}"
+        let refused = format!(
+            "premise: {:?} is unread: `openat` returned {vacant}, which names no open descriptor: {}",
+            Path::new(OVERFLOW),
+            io::Error::from_raw_os_error(libc::EBADF)
         );
+        assert_eq!(read, Err(refused));
     });
 }
 
@@ -596,72 +597,213 @@ fn a_premise_file_whose_open_answers_a_number_that_names_no_descriptor_is_refuse
 fn a_premise_file_whose_f_getfd_answers_a_value_below_the_error_range_is_refused() {
     let id = "child::tests::descriptor::a_premise_file_whose_f_getfd_answers_a_value_below_the_error_range_is_refused";
     run(id, DEADLINE, || {
-        let status = fs::File::open("/proc/thread-self/status").unwrap();
-        let count = || {
-            let mut text = String::new();
-            (&status).rewind().unwrap();
-            (&status).read_to_string(&mut text).unwrap();
-            let counted = text
-                .lines()
-                .find_map(|line| line.strip_prefix("Seccomp_filters:"));
-            counted.and_then(|counted| counted.trim().parse::<usize>().ok())
-        };
-        // The test thread starts the `answers` thread before installing the
-        // filter, so the `answers` thread keeps its original filters.
-        let (give, take) = std::sync::mpsc::channel::<OwnedFd>();
-        let answers = std::thread::spawn(move || {
-            let listener = take
-                .recv_timeout(DEADLINE)
-                .map_err(|error| format!("{id}: no listener reaches the answers: {error}"))?;
-            let get_fd = u64::try_from(libc::F_GETFD).unwrap();
-            let answered = answering(id, listener, libc::SYS_fcntl, 1, move |notice| {
-                if notice.data.args[1] != get_fd {
-                    return Err(format!("the `fcntl` command is {}", notice.data.args[1]));
-                }
-                Ok(Some(value(-5000)))
+        let (read, answered) = std::thread::scope(|scope| {
+            let (give, take) = std::sync::mpsc::channel::<OwnedFd>();
+            // The scope starts the `answers` thread before the case thread
+            // installs the filter, so the `answers` thread keeps its
+            // original filters.
+            let answers = scope.spawn(move || {
+                let listener = take
+                    .recv_timeout(DEADLINE)
+                    .map_err(|error| format!("{id}: no listener reaches the answers: {error}"))?;
+                let get_fd = u64::try_from(libc::F_GETFD).unwrap();
+                let answered = answering(id, listener, libc::SYS_fcntl, 1, move |notice| {
+                    if notice.data.args[1] != get_fd {
+                        return Err(format!("the `fcntl` command is {}", notice.data.args[1]));
+                    }
+                    Ok(Some(value(-5000)))
+                });
+                answered.join().unwrap()
             });
-            answered.join().unwrap()
+            let case = scope.spawn(move || {
+                let status = fs::File::open("/proc/thread-self/status").unwrap();
+                let count = || {
+                    let mut text = String::new();
+                    (&status).rewind().unwrap();
+                    (&status).read_to_string(&mut text).unwrap();
+                    let counted = text
+                        .lines()
+                        .find_map(|line| line.strip_prefix("Seccomp_filters:"));
+                    counted.and_then(|counted| counted.trim().parse::<usize>().ok())
+                };
+                let mut filter = [
+                    statement(libc::BPF_LD | libc::BPF_W | libc::BPF_ABS, 0),
+                    libc::sock_filter {
+                        jf: 1,
+                        ..statement(
+                            libc::BPF_JMP | libc::BPF_JEQ | libc::BPF_K,
+                            u32::try_from(libc::SYS_fcntl).unwrap(),
+                        )
+                    },
+                    statement(libc::BPF_RET, libc::SECCOMP_RET_USER_NOTIF),
+                    statement(libc::BPF_RET, libc::SECCOMP_RET_ALLOW),
+                ];
+                let flags = libc::SECCOMP_FILTER_FLAG_NEW_LISTENER
+                    | libc::SECCOMP_FILTER_FLAG_WAIT_KILLABLE_RECV;
+                let before = count();
+                let number = RawFd::try_from(installed(&mut filter, flags)).unwrap();
+                let added = count();
+                let names = fs::read_link(format!("/proc/thread-self/fd/{number}"));
+                assert!(
+                    before
+                        .and_then(|before| before.checked_add(1))
+                        .is_some_and(|after| Some(after) == added)
+                        && names
+                            .as_ref()
+                            .is_ok_and(|names| names.as_os_str() == "anon_inode:seccomp notify"),
+                    "{NO_LISTENER}: {before:?} filters before, {added:?} after, and {number} names {names:?}"
+                );
+                // SAFETY: `number` names the seccomp listener that the `seccomp`
+                // call above created with the one filter it added, and `listener`
+                // takes sole ownership of that descriptor.
+                let listener = unsafe { OwnedFd::from_raw_fd(number) };
+                give.send(listener).unwrap();
+                premise_file(Path::new(OVERFLOW), 16)
+            });
+            joined(case, answers)
         });
-        let mut filter = [
-            statement(libc::BPF_LD | libc::BPF_W | libc::BPF_ABS, 0),
-            libc::sock_filter {
-                jf: 1,
-                ..statement(
-                    libc::BPF_JMP | libc::BPF_JEQ | libc::BPF_K,
-                    u32::try_from(libc::SYS_fcntl).unwrap(),
-                )
-            },
-            statement(libc::BPF_RET, libc::SECCOMP_RET_USER_NOTIF),
-            statement(libc::BPF_RET, libc::SECCOMP_RET_ALLOW),
-        ];
-        let flags =
-            libc::SECCOMP_FILTER_FLAG_NEW_LISTENER | libc::SECCOMP_FILTER_FLAG_WAIT_KILLABLE_RECV;
-        let before = count();
-        let number = RawFd::try_from(installed(&mut filter, flags)).unwrap();
-        let added = count();
-        let names = fs::read_link(format!("/proc/thread-self/fd/{number}"));
-        assert!(
-            before
-                .and_then(|before| before.checked_add(1))
-                .is_some_and(|after| Some(after) == added)
-                && names
-                    .as_ref()
-                    .is_ok_and(|names| names.as_os_str() == "anon_inode:seccomp notify"),
-            "{NO_LISTENER}: {before:?} filters before, {added:?} after, and {number} names {names:?}"
-        );
-        // SAFETY: `number` names the seccomp listener that the `seccomp`
-        // call above created with the one filter it added, and `listener`
-        // takes sole ownership of that descriptor.
-        let listener = unsafe { OwnedFd::from_raw_fd(number) };
-        give.send(listener).unwrap();
-        let read = premise_file(Path::new(OVERFLOW), 16);
-        assert_eq!(answers.join().unwrap(), Ok(()));
+        assert_eq!(answered, Ok(()));
         let refused = format!("premise: {:?} is unread: ", Path::new(OVERFLOW));
         assert!(
             read.as_ref()
                 .is_err_and(|told| told.starts_with(&refused) && told.contains("names no open")),
             "{read:?}"
         );
+    });
+}
+
+fn joined<C, A>(
+    case: std::thread::ScopedJoinHandle<'_, C>,
+    answers: std::thread::ScopedJoinHandle<'_, A>,
+) -> (C, A) {
+    match (case.join(), answers.join()) {
+        (Ok(case), Ok(answers)) => (case, answers),
+        (Err(panic), answers) => {
+            // Dropping the answering thread's panic payload during the
+            // case's unwind could trigger a second panic.
+            forget_payload(answers);
+            std::panic::resume_unwind(panic)
+        }
+        (Ok(_), Err(panic)) => std::panic::resume_unwind(panic),
+    }
+}
+
+struct Unruly;
+
+impl Drop for Unruly {
+    fn drop(&mut self) {
+        panic!("the answering thread's payload panics as it drops");
+    }
+}
+
+/// A second panic during an unwind aborts the process, so the case runs in
+/// a fresh child, whose abort fails the case.
+#[test]
+fn a_join_where_both_threads_panic_resumes_the_case_s_panic_and_drops_no_other_payload() {
+    let id = "child::tests::descriptor::a_join_where_both_threads_panic_resumes_the_case_s_panic_and_drops_no_other_payload";
+    run(id, DEADLINE, || {
+        let left = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            std::thread::scope(|scope| {
+                let answers = scope.spawn(|| std::panic::resume_unwind(Box::new(Unruly)));
+                let case =
+                    scope.spawn(|| std::panic::resume_unwind(Box::new("the case's own panic")));
+                joined(case, answers)
+            })
+        }));
+        let payload = left
+            .err()
+            .and_then(|payload| payload.downcast_ref::<&str>().copied());
+        assert_eq!(payload, Some("the case's own panic"));
+    });
+}
+
+#[test]
+fn a_joining_where_the_caller_and_the_worker_panic_resumes_the_caller_s_panic() {
+    let id = "child::tests::descriptor::a_joining_where_the_caller_and_the_worker_panic_resumes_the_caller_s_panic";
+    run(id, DEADLINE, || {
+        let before = detaches();
+        let left = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            std::thread::scope(|scope| {
+                let worker = scope.spawn(|| std::panic::resume_unwind(Box::new(Unruly)));
+                joining(worker, || -> () {
+                    std::panic::resume_unwind(Box::new("the caller's own panic"))
+                })
+            })
+        }));
+        let payload = left
+            .err()
+            .and_then(|payload| payload.downcast_ref::<&str>().copied());
+        assert_eq!(payload, Some("the caller's own panic"));
+        assert_eq!(detaches() - before, 0, "the join detached no thread");
+    });
+}
+
+#[test]
+fn a_case_thread_s_panic_leaves_the_join_once_the_answering_thread_has_ended() {
+    let ended = std::sync::atomic::AtomicUsize::new(0);
+    let (left, ended) = std::thread::scope(|scope| {
+        let ended = &ended;
+        let (hold, held) = std::sync::mpsc::channel::<()>();
+        let answers = scope.spawn(move || {
+            let _ = held.recv_timeout(DEADLINE);
+            std::thread::sleep(Duration::from_millis(50));
+            ended.store(1, Ordering::SeqCst);
+        });
+        let case = scope.spawn(move || {
+            let _hold = hold;
+            std::panic::resume_unwind(Box::new("the case's own panic"));
+        });
+        let left = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| joined(case, answers)));
+        (left.err(), ended.load(Ordering::SeqCst))
+    });
+    let payload = left.and_then(|payload| payload.downcast_ref::<&str>().copied());
+    assert_eq!(payload, Some("the case's own panic"));
+    assert_eq!(ended, 1, "the answering thread ended ahead of the panic");
+}
+
+#[test]
+fn a_premise_file_s_refusals_leave_the_count_of_open_descriptors_as_it_stood() {
+    let id = "child::tests::descriptor::a_premise_file_s_refusals_leave_the_count_of_open_descriptors_as_it_stood";
+    run(id, DEADLINE, || {
+        let executable = std::env::current_exe().expect("premise: the test executable has a path");
+        let absent = io::Error::from_raw_os_error(libc::ENOENT).to_string();
+        let refusals = [
+            (
+                Path::new("/proc/sys/kernel"),
+                16,
+                "a directory",
+                "the entry is no regular file",
+            ),
+            (
+                executable.as_path(),
+                16,
+                "a regular file outside procfs",
+                "the entry stands outside the process file system",
+            ),
+            (
+                Path::new(OVERFLOW),
+                1,
+                "a procfs file past its limit",
+                "the entry is longer than 1 bytes",
+            ),
+            (
+                Path::new("/proc/self/no-such-entry"),
+                16,
+                "a path with no entry",
+                absent.as_str(),
+            ),
+        ];
+        let before = open_descriptors();
+        for (path, limit, kind, refusal) in refusals {
+            let read = premise_file(path, limit);
+            let after = open_descriptors();
+            assert_eq!(
+                read,
+                Err(format!("premise: {path:?} is unread: {refusal}")),
+                "{kind} is refused at its own check"
+            );
+            assert_eq!(after, before, "the refusal of {kind} closes what it opened");
+        }
     });
 }
 
@@ -1663,20 +1805,24 @@ fn a_bounded_read_repeats_an_interrupted_call() {
         let installed =
             unsafe { libc::sigaction(libc::SIGUSR1, &raw const action, std::ptr::null_mut()) };
         assert_eq!(installed, 0, "premise: the case installs a handler");
-        // SAFETY: Any thread may call `pthread_self` to obtain its own ID.
-        let reader = unsafe { libc::pthread_self() };
+        let reader = Thread::this();
         let (read, mut write) = io::pipe().expect("premise: the case makes a pipe");
-        let writer = std::thread::spawn(move || {
-            std::thread::sleep(Duration::from_millis(300));
-            // SAFETY: The calling thread joins `writer`, so `reader`
-            // remains valid through `pthread_kill`.
-            let sent = unsafe { libc::pthread_kill(reader, libc::SIGUSR1) };
-            std::thread::sleep(Duration::from_millis(300));
-            write.write_all(b"whole").unwrap();
-            sent
+        let (text, sent) = std::thread::scope(|scope| {
+            let writer = scope.spawn(move || {
+                std::thread::sleep(Duration::from_millis(300));
+                // SAFETY: `joining` joins `writer` before the reading
+                // thread leaves the scope, on return and on unwind, so
+                // `reader` names a live thread through `pthread_kill`.
+                let sent = unsafe { reader.interrupt() };
+                std::thread::sleep(Duration::from_millis(300));
+                write.write_all(b"whole").unwrap();
+                sent
+            });
+            joining(writer, || {
+                bounded(read.as_fd(), 64).map_err(|error| error.kind())
+            })
         });
-        let text = bounded(read.as_fd(), 64).map_err(|error| error.kind());
-        assert_eq!(writer.join().unwrap(), 0, "premise: the signal is sent");
+        assert_eq!(sent, 0, "premise: the signal is sent");
         assert_eq!(
             INTERRUPTS.load(Ordering::SeqCst),
             1,

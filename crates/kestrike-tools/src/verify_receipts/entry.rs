@@ -33,7 +33,7 @@ fn deliver(stream: &mut dyn Write, bytes: &[u8]) -> io::Result<()> {
 fn judged(top: &Path, values: &Values, environ: &Environ, results: Option<&[u8]>) -> Output {
     match values.get("command").and_then(OsStr::to_str) {
         #[cfg(target_os = "linux")]
-        Some("admit") => admit::admit(top, values.get("--base"), environ),
+        Some("admit") => admit::admit(top, values.get("--base"), values.all("--ledger"), environ),
         #[cfg(target_os = "linux")]
         Some("aggregate") => aggregate_command::aggregate_command(top, values, environ),
         Some("gate") => gate::judge(values.get("--event"), values.get("--action"), results),
