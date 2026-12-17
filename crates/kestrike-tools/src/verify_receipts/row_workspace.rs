@@ -22,11 +22,11 @@ use super::row_copy::Scratch;
 use super::row_receipt::{Outcome, refusal};
 use crate::environ::{self, Environ};
 use crate::json::{Text, Value};
-use crate::process::INTERRUPT;
+use crate::process::{self, INTERRUPT, Leader};
 use crate::red_green::evidence::STREAMS;
 use crate::red_green::expected::unframed;
 use crate::red_green::runner::{INTERRUPTED, NOT_REPRODUCED, REPRODUCED, WATCHDOG};
-use crate::test_run::{Stop, Supervised, supervise};
+use crate::test_run::{Stop, Supervised, supervised};
 
 #[cfg(test)]
 #[path = "row_workspace_tests.rs"]
@@ -84,29 +84,55 @@ enum Ended {
 /// What the arm makes of the supervisor's outcome for a child.
 #[derive(Debug, PartialEq, Eq)]
 enum Held {
-    /// The child ran and is gone, with its group.
+    /// The child ran and is gone: it exited, or a signal stopped it and its leader was seen to
+    /// be gone behind the stop.
     Ended(Ended),
     /// No child ran: the spawn failed, or the supervisor refused the run ahead of it.
     Unstarted(String),
-    /// The supervisor ended in a fault, which says nothing certain of the child: it may still
-    /// run, as where the stop of its group failed.
+    /// The child was not seen to stop: the supervisor ended in a fault, as where the stop of
+    /// the child's group failed, or it ended on a signal with the child's leader still
+    /// running behind the stop, or in a state that cannot be read.
     Unconfirmed(String),
 }
 
 /// `held` reads the supervisor's outcome for a child, with `signal` as the signal recorded for
-/// this process. A spawn that failed and a refusal other than the interruption stand ahead of
-/// any child. An interruption comes behind the stop of the child's group. A fault is every
-/// other end of the supervisor, a stop that failed among them, and none of them shows that
-/// the child is gone.
-fn held(outcome: Result<Supervised, Stop>, signal: Option<i32>) -> Held {
+/// this process and `leader` as the state of the child's leader read behind the supervisor's
+/// return, `None` where no child started. A spawn that failed and a refusal other than the
+/// interruption stand ahead of any child. The supervisor returns an interruption behind its
+/// stop of the child's group, and returns the same where that stop left the leader running:
+/// the interruption shows that the child is gone only where the leader's state reads as
+/// exited or reaped. A fault is every other end of the supervisor, a stop that failed among
+/// them, and none of them shows that the child is gone.
+fn held(
+    outcome: Result<Supervised, Stop>,
+    signal: Option<i32>,
+    leader: Option<std::io::Result<Leader>>,
+) -> Held {
     match outcome {
         Ok(Supervised::Exited(status)) => Held::Ended(Ended::Exit(status)),
         Ok(Supervised::Unstarted(error)) => Held::Unstarted(error.to_string()),
-        Err(Stop::Refused { code, .. }) if code == INTERRUPTED => {
-            Held::Ended(Ended::Signal(signal.unwrap_or_default()))
-        }
+        Err(Stop::Refused { code, reason }) if code == INTERRUPTED => match leader {
+            Some(Ok(Leader::Running)) => Held::Unconfirmed(format!(
+                "{reason}, and its leader was still running behind the stop of its group"
+            )),
+            Some(Err(error)) => Held::Unconfirmed(format!(
+                "{reason}, and the state of its leader cannot be read: {error}"
+            )),
+            _ => Held::Ended(Ended::Signal(signal.unwrap_or_default())),
+        },
         Err(refused @ Stop::Refused { .. }) => Held::Unstarted(refused.to_string()),
         Err(fault @ Stop::Fault(_)) => Held::Unconfirmed(fault.to_string()),
+    }
+}
+
+/// `settled` is the end of a child named `name` in `copy` as [`held`] read it: how the child
+/// ended, a refusal for a child that did not run, and for a child that was not seen to stop a
+/// refusal that names the copy, which is kept through [`Scratch::kept`].
+fn settled(copy: &Scratch<'_>, name: &str, held: Held) -> Result<Ended, Fault> {
+    match held {
+        Held::Ended(ended) => Ok(ended),
+        Held::Unstarted(why) => Err(refusal(format!("{name} did not run: {why}"))),
+        Held::Unconfirmed(why) => Err(copy.kept(name, &why)),
     }
 }
 
@@ -119,9 +145,9 @@ fn held(outcome: Result<Supervised, Stop>, signal: Option<i32>) -> Held {
 ///
 /// # Errors
 ///
-/// The temporary directory cannot be made or the child cannot start. Where the supervisor
-/// ends in a fault, the child was not seen to stop: the copy is kept, through
-/// [`Scratch::kept`], and the refusal names it.
+/// The temporary directory cannot be made or the child cannot start. Where the child was not
+/// seen to stop, as [`held`] reads the supervisor's outcome and the state of the child's
+/// leader behind it, the copy is kept, through [`Scratch::kept`], and the refusal names it.
 fn child(
     copy: &Scratch<'_>,
     name: &str,
@@ -131,17 +157,22 @@ fn child(
     let argv: Vec<OsString> = argv.iter().map(OsString::from).collect();
     let [stdout, stderr] =
         ["stdout", "stderr"].map(|stream| copy.beside(&format!("{name}.{stream}")));
-    let unstarted = |why: &dyn std::fmt::Display| refusal(format!("{name} did not run: {why}"));
     let (tree, tmp) = (copy.tree(), copy.beside("tmp"));
     fs::create_dir_all(&tmp).map_err(|error| Fault::system(&tmp, &error))?;
     let mut environ = environ.clone();
     environ::set(&mut environ, "TMPDIR", tmp.into());
-    let outcome = supervise(&INTERRUPT, &argv, &stdout, &stderr, Some(&tree), &environ);
-    match held(outcome, INTERRUPT.recorded()) {
-        Held::Ended(ended) => Ok(ended),
-        Held::Unstarted(why) => Err(unstarted(&why)),
-        Held::Unconfirmed(why) => Err(copy.kept(name, &why)),
-    }
+    let mut started = None;
+    let outcome = supervised(
+        &INTERRUPT,
+        &argv,
+        &stdout,
+        &stderr,
+        Some(&tree),
+        &environ,
+        &mut |child| started = Some(child.id()),
+    );
+    let leader = started.map(process::leader);
+    settled(copy, name, held(outcome, INTERRUPT.recorded(), leader))
 }
 
 /// One test of a selection as the reproducer takes it.

@@ -10,12 +10,14 @@ use std::path::Path;
 use super::super::admit::WORKFLOW;
 use super::super::row_copy::Scratch;
 use super::{
-    Ended, Held, JOBS, LINE_BOUNDS, RECIPE, STREAM_LIMIT, THREADS, child, halt, held, stored,
+    Ended, Held, JOBS, LINE_BOUNDS, RECIPE, STREAM_LIMIT, THREADS, child, halt, held, settled,
+    stored,
 };
 use crate::environ;
 use crate::measurement_frame::tracked_tree::{self, commit, repository};
 use crate::ownership::foreign_toolchain_paths;
 use crate::paths::tests::Scratch as Directory;
+use crate::process::Leader;
 use crate::red_green::evidence::STREAMS;
 use crate::red_green::runner::{INTERRUPTED, NOT_REPRODUCED, REJECTED, REPRODUCED, WATCHDOG};
 use crate::temp_dir::make_temp_dir;
@@ -204,37 +206,49 @@ fn a_stream_past_the_bound_or_behind_a_link_is_no_output_the_arm_searches() {
 }
 
 /// The arm reads the supervisor's outcome for a child as one of three: the child ran and is
-/// gone (its exit, or the signal that stopped it and its group), no child ran (a failed spawn,
-/// a refusal ahead of it), or the child was not seen to stop, which is every fault of the
-/// supervisor, a failed stop of the group among them. A copy in which a child was not seen to
-/// stop is kept: the run ends as a refusal that names the directory, the copy holds its files
-/// and stays a worktree, and the refusal's own words clear it. Where the build's directory is
-/// one another user can write, no copy is made, and the case ends behind the outcomes.
+/// gone (its exit, or a signal that stopped it where its leader reads as exited or reaped
+/// behind the stop), no child ran (a failed spawn, a refusal ahead of it), or the child was
+/// not seen to stop: every fault of the supervisor, a failed stop of the group among them,
+/// and an interruption behind which the leader still runs or its state cannot be read. The
+/// arm settles a child that never ran as a refusal behind which the copy is removed, and a
+/// child that was not seen to stop as a refusal that names the copy, which is kept: it holds
+/// its files and stays a worktree, and the refusal's own words clear it. Where the build's
+/// directory is one another user can write, no copy is made, and the case ends behind the
+/// outcomes.
 #[test]
 fn a_child_not_seen_to_stop_keeps_its_copy_and_one_that_never_ran_does_not() {
-    let ended = held(Ok(Supervised::Exited(3)), None);
+    let gone = || Some(Ok(Leader::Reaped));
+    let ended = held(Ok(Supervised::Exited(3)), None, gone());
     assert_eq!(ended, Held::Ended(Ended::Exit(3)));
     let spawn = std::io::Error::from_raw_os_error(libc::ENOENT);
-    let unstarted = held(Ok(Supervised::Unstarted(spawn)), None);
+    let unstarted = held(Ok(Supervised::Unstarted(spawn)), None, None);
     assert!(matches!(unstarted, Held::Unstarted(_)), "{unstarted:?}");
     let refused = |code: i32, reason: &str| Stop::Refused {
         code,
         reason: Text::from(reason),
     };
-    let interrupted = held(
-        Err(refused(INTERRUPTED, "interrupted by signal 15")),
-        Some(15),
-    );
-    assert_eq!(interrupted, Held::Ended(Ended::Signal(15)));
+    let interrupted = || Err(refused(INTERRUPTED, "interrupted by signal 15"));
+    for leader in [gone(), Some(Ok(Leader::Exited)), None] {
+        let stopped = held(interrupted(), Some(15), leader);
+        assert_eq!(stopped, Held::Ended(Ended::Signal(15)));
+    }
+    let unread = std::io::Error::from_raw_os_error(libc::EACCES);
+    for leader in [Ok(Leader::Running), Err(unread)] {
+        let running = held(interrupted(), Some(15), Some(leader));
+        assert!(matches!(running, Held::Unconfirmed(_)), "{running:?}");
+    }
     let ahead = held(
         Err(refused(REJECTED, "the artifact directory refused a")),
+        None,
         None,
     );
     assert!(matches!(ahead, Held::Unstarted(_)), "{ahead:?}");
     let fault = Stop::Fault(Text::from("supervise: the group of 7 cannot be stopped"));
-    let Held::Unconfirmed(why) = held(Err(fault), Some(15)) else {
-        panic!("a fault of the supervisor does not show that the child is gone");
-    };
+    let unconfirmed = held(Err(fault), Some(15), Some(Ok(Leader::Running)));
+    assert!(
+        matches!(unconfirmed, Held::Unconfirmed(_)),
+        "a fault of the supervisor does not show that the child is gone: {unconfirmed:?}"
+    );
 
     let repository = repository("row-kept", &[("a.txt", b"a\n")]);
     let top = repository.0.as_path();
@@ -249,10 +263,24 @@ fn a_child_not_seen_to_stop_keeps_its_copy_and_one_that_never_ran_does_not() {
     if !shared.is_empty() {
         return;
     }
+    let copies = || {
+        fs::read_dir(&scratch.0)
+            .expect("the directory lists")
+            .count()
+    };
+    let never = Scratch::within(top, &environ, &head, |copy| {
+        settled(copy, "lane-0", Held::Unstarted("no such program".into()))
+    });
+    let reason = never.expect_err("a child that never ran");
+    assert_eq!(
+        reason.reason().to_string(),
+        "lane-0 did not run: no such program"
+    );
+    assert_eq!(copies(), 0, "the copy of a child that never ran is removed");
     let mut made = None;
     let ended = Scratch::within(top, &environ, &head, |copy| {
         made = Some(copy.tree());
-        Err::<(), _>(copy.kept("lane-0", &why))
+        settled(copy, "lane-0", unconfirmed)
     });
     let tree = made.expect("the copy was made");
     let reason = ended.expect_err("the run ends as a refusal");
