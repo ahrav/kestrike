@@ -206,6 +206,7 @@ pub(super) struct Catalog<'a> {
     tests: HashMap<Item, bool>,
     rooted: HashMap<(String, String), Rooting>,
     harnesses: HashMap<String, BTreeSet<Text>>,
+    cases: HashMap<(String, Origin), Result<Vec<String>, String>>,
     reader: Reader<'a>,
 }
 
@@ -232,6 +233,7 @@ impl<'a> Catalog<'a> {
             tests: HashMap::new(),
             rooted: HashMap::new(),
             harnesses: HashMap::new(),
+            cases: HashMap::new(),
             reader: Reader::new(top),
         }
     }
@@ -479,6 +481,37 @@ impl<'a> Catalog<'a> {
         Ok(self.harnesses[krate].contains(target))
     }
 
+    /// `case_problem` returns why `test` names no case of the target of `krate` whose root
+    /// `origin` names, a target that runs its own harness, or `None` where the table of cases
+    /// in that root holds the case: the entry itself, and not the same spelling elsewhere in
+    /// the source. The table is read once a root.
+    ///
+    /// # Errors
+    ///
+    /// The fault of the root's read.
+    fn case_problem(
+        &mut self,
+        test: &Text,
+        krate: &Text,
+        origin: Origin,
+    ) -> Result<Option<Text>, Fault> {
+        let (Some(name), Some(krate)) = (test.to_str(), krate.to_str()) else {
+            return Ok(Some(Text::from("its name names no case")));
+        };
+        let key = (krate.to_owned(), origin);
+        if !self.cases.contains_key(&key) {
+            let found = self.reader.cases_from(OsStr::new(krate), key.1.start())?;
+            self.cases.insert(key.clone(), found);
+        }
+        Ok(match &self.cases[&key] {
+            Ok(cases) if cases.iter().any(|case| case == name) => None,
+            Ok(_) => Some(Text::from(
+                "the table of cases in its root holds no such case",
+            )),
+            Err(problem) => Some(text!("its root ", problem.as_str())),
+        })
+    }
+
     /// `scoped` returns why the library of `krate`, the crate a lane that runs one library
     /// names, has no root to read, or `None` where the crate's manifest roots its library at
     /// `src/lib.rs`: the one file both queries of such a lane's citation read.
@@ -573,8 +606,9 @@ impl<'a> Catalog<'a> {
     /// holder's own, reads the one root of its target: the crate's first
     /// root, its binary root, `tests/<target>.rs` where the manifest builds the target
     /// there, or the file directly in `src` that the target's table names. Such a target that
-    /// the manifest declares with `harness = false` is asked for no source: its cited ids are
-    /// case strings of its own table. A holder's place whose target is rooted in `src` reads each root of its crate, and
+    /// the manifest declares with `harness = false` holds no test function under a cited id:
+    /// its cited ids are case strings, and its root is asked for its table of cases
+    /// ([`Read::Cases`]). A holder's place whose target is rooted in `src` reads each root of its crate, and
     /// a holder's place the manifest builds at `tests/<target>.rs` reads that file. Every other
     /// place is refused with [`Rooting::cited_refusal`]'s message.
     /// A holder's place at its crate's library reads
@@ -603,12 +637,16 @@ impl<'a> Catalog<'a> {
                 rooting
             }
         };
-        let read = |origin| Read::From(origin);
         // A target that runs its own harness lists cases by strings of its own and holds no
-        // test function under a cited id, so the readers of functions are asked nothing.
-        if !holder && self.custom(krate, place.target)? {
-            return Ok(Read::Unasked);
-        }
+        // test function under a cited id, so its root is asked for its table of cases.
+        let custom = !holder && self.custom(krate, place.target)?;
+        let read = |origin| {
+            if custom {
+                Read::Cases(origin)
+            } else {
+                Read::From(origin)
+            }
+        };
         Ok(match rooting {
             Rooting::First | Rooting::Binary | Rooting::Source(_) if holder => read(Origin::Roots),
             Rooting::First => read(Origin::Library),
@@ -628,13 +666,14 @@ impl<'a> Catalog<'a> {
 }
 
 /// What [`Catalog::origin`] finds for a place: where its sources are read from, that its names
-/// name no item, that no source is asked for it, or why its target has no root to read.
+/// name no item, that its root is asked for a table of cases, or why its target has no root
+/// to read.
 enum Read {
     From(Origin),
     Nothing,
-    /// The place is a target that runs its own harness: its cited ids are case strings of its
-    /// own table and no path of a function, and no source is asked for them.
-    Unasked,
+    /// The place is a target that runs its own harness: its cited ids are case strings of the
+    /// table of cases in its root, read from where the origin names, and no path of a function.
+    Cases(Origin),
     Refused(Text),
 }
 
@@ -784,7 +823,9 @@ impl Catalog<'_> {
     /// `tests/<target>.rs`, or does not build, is refused with that reason. A test of a lane
     /// that runs one crate's library is asked of that crate's library file alone, under the
     /// lane's build, and is refused where the inventory names no crate for the lane or the
-    /// crate's manifest roots no library the reader takes.
+    /// crate's manifest roots no library the reader takes. A cited id of a target that runs
+    /// its own harness is asked of the table of cases in that target's root, and is refused
+    /// where the table holds no such case or is in a form the reader does not read.
     ///
     /// # Errors
     ///
@@ -831,7 +872,11 @@ impl Catalog<'_> {
         let origin = match self.origin(place, holder)? {
             Read::From(origin) => Some(origin),
             Read::Nothing => None,
-            Read::Unasked => return Ok(None),
+            Read::Cases(origin) => {
+                let problem = self.case_problem(test, place.krate, origin)?;
+                let listed = text!(listed(), " of crate ", place.krate);
+                return Ok(problem.map(|words| text!(listed, ", and ", words)));
+            }
             Read::Refused(reason) => {
                 let listed = text!(listed(), " of crate ", place.krate);
                 return Ok(Some(text!(listed, ", and ", reason)));
@@ -900,7 +945,7 @@ impl Catalog<'_> {
         Ok(match self.origin(place, holder)? {
             Read::From(origin) => Some(self.item_text(test, place.krate, origin)?),
             Read::Nothing => Some(Text::default()),
-            Read::Unasked => Some(self.item_text(test, &Text::from("*"), Origin::Roots)?),
+            Read::Cases(_) => Some(self.item_text(test, &Text::from("*"), Origin::Roots)?),
             Read::Refused(_) => None,
         })
     }

@@ -9,6 +9,7 @@ use std::rc::Rc;
 use crate::ownership::PathError;
 use unicode_normalization::is_nfc;
 
+use super::cases::table_cases;
 use super::declarations::{inline_spans, nested};
 use super::items::{
     attributes, coded_spans, direct_items, header_behind, identifier, placed_items,
@@ -255,6 +256,28 @@ impl<'a> Reader<'a> {
             }
         }
         Ok(selected.unwrap_or_default().to_owned())
+    }
+
+    /// `cases_from` returns the names of the cases that the root `start` names for
+    /// `crate_name` declares in its table of cases, as [`table_cases`] reads it: the cases of
+    /// a target that runs its own harness. The root is read as a placed test's source, with
+    /// its sibling includes. The inner `Err` says why the root gives no case: no root file
+    /// stands there, or its table is in a form the reader does not read.
+    ///
+    /// # Errors
+    ///
+    /// The errors of [`Self::control_text_from`] for the root's read.
+    pub fn cases_from(
+        &mut self,
+        crate_name: &OsStr,
+        start: Start<'_>,
+    ) -> Result<Result<Vec<String>, String>, PathError> {
+        // An id with no module path reaches the root's own scope.
+        let scopes = self.rooted("case", crate_name, start, "", &mut constant_gate)?;
+        Ok(match &scopes[..] {
+            [root] => table_cases(&root.text),
+            _ => Err("has no root file to read a table of cases from".to_owned()),
+        })
     }
 
     /// `declares_test` gives [`declares_test`]'s answer for `test` in `crate_name`.

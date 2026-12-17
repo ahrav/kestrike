@@ -434,3 +434,50 @@ fn each_citation_of_a_lane_that_runs_the_kernel_s_library_is_a_test_of_that_libr
     }
     assert!(cited >= 15, "{cited} citations of the two lanes");
 }
+
+/// The checkout's records cite tests that the committed lists of five targets of the kernel
+/// crate hold, none of them a holder: three unit targets at their own files of `src`, the
+/// integration target `soak_cli` and the worker `sim_worker`, which runs its own harness. Each
+/// citation that a committed list places in a target that is no holder holds there: as a test
+/// function of the target's own source, or for the worker as a case of the table of cases in
+/// its root.
+#[test]
+fn each_citation_of_a_second_target_of_the_kernel_is_held_by_that_target_s_source() {
+    use std::collections::BTreeMap;
+
+    use crate::selector::cited_tests;
+    use crate::verify_receipts::placement::{Required, Resolved};
+
+    let top = checkout();
+    let read = Checkout::read(&top).unwrap();
+    let required = Required::read(&read.inventory, &read.catalog, &read.fuzz).unwrap();
+    let mut catalog = read.catalog();
+    let mut cited: BTreeMap<String, usize> = BTreeMap::new();
+    for record in records(&read.catalog) {
+        let Value::Object(fields) = record else {
+            continue;
+        };
+        let Some(Value::String(job)) = fields.get("job") else {
+            continue;
+        };
+        for test in cited_tests(record) {
+            let Resolved::Target(place) = required.resolved(&test, job) else {
+                continue;
+            };
+            let target = format!("{:?}/{:?}", place.krate, place.target);
+            let resolved = required.resolved(&test, job);
+            assert_eq!(catalog.unresolved(&test, resolved), Ok(None), "{test:?}");
+            *cited.entry(target).or_default() += 1;
+        }
+    }
+    for target in [
+        "failover_unit",
+        "net_unit",
+        "sim_worker",
+        "soak_cli",
+        "storage_unit",
+    ] {
+        let place = format!("'kestrike'/'{target}'");
+        assert!(cited.contains_key(&place), "{target}: {cited:?}");
+    }
+}

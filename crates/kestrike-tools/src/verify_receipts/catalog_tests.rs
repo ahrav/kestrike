@@ -2089,7 +2089,8 @@ const KERNEL: &str = r#"{"baseline": "b1", "loom": {}, "qualified": {}, "ordinar
       "failover_unit": {"tests": ["failover::holds", "failover::absent"]},
       "storage_unit": {"tests": ["storage::holds", "storage::absent"]},
       "soak_cli": {"tests": ["soaks", "absent"]},
-      "sim_worker": {"tests": ["bundle::two_processes_agree"]}},
+      "sim_worker": {"tests": ["bundle::two_processes_agree", "bundle::by_a_constant",
+                               "bundle::absent", "bundle::in_a_comment"]}},
     "ignored": {}}}}"#;
 
 /// The sources of [`KERNEL`]: a crate whose library, three unit targets and custom worker share
@@ -2115,8 +2116,11 @@ const KERNEL_SOURCES: [(&str, &str); 9] = [
         "crates/k/src/worker.rs",
         concat!(
             "include!(\"mod.rs\");\n",
-            "const CASES: [(&str, fn()); 1] = [(\"bundle::two_processes_agree\", agree)];\n",
-            "fn agree() {}\nfn main() {}\n",
+            "// (\"bundle::in_a_comment\", agree),\n",
+            "const NAMED: &str = \"bundle::by_a_constant\";\n",
+            "const CASES: [(&str, fn()); 2] = [\n",
+            "    (\"bundle::two_processes_agree\", agree),\n    (NAMED, agree),\n];\n",
+            "fn agree() {\n    let _ = \"bundle::absent\";\n}\nfn main() {}\n",
         ),
     ),
     (
@@ -2191,9 +2195,20 @@ fn a_cited_test_of_an_integration_target_of_the_holder_s_crate_is_asked_of_its_f
     a_second_target_answers("soak_cli", "soaks", "soak", "absent");
 }
 
-/// A target that runs its own harness lists case strings of its own table. Until that table is
-/// read, a citation of such a case is asked for no source, as at the base.
+/// A target that runs its own harness lists the cases of the table in its root, and a cited
+/// id of it is a case string and no path of a function. The admission asks the table for the
+/// case itself: an entry by its literal and an entry by a string constant are admitted, and a
+/// name that the target's list holds and its table does not is refused, also where the same
+/// spelling stands in a comment or in a function of the root.
 #[test]
-fn a_cited_case_of_a_custom_harness_target_is_asked_for_no_source() {
-    assert_eq!(kernel(&["bundle::two_processes_agree"], &[]), []);
+fn a_cited_case_of_a_custom_harness_target_is_asked_of_its_table_of_cases() {
+    let held = ["bundle::two_processes_agree", "bundle::by_a_constant"];
+    assert_eq!(kernel(&held, &[]), []);
+    let listed = "is listed for the target sim_worker of crate k";
+    let absent = "the table of cases in its root holds no such case";
+    for case in ["bundle::absent", "bundle::in_a_comment"] {
+        let reason = format!("{case} {listed}, and {absent}");
+        let refused = [("nonexistent-test".to_owned(), reason)];
+        assert_eq!(kernel(&[case], &[]), refused, "{case}");
+    }
 }

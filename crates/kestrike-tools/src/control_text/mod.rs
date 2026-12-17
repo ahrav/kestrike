@@ -4,6 +4,7 @@
 //! build script declares that crate's tool modules and cases, and `generated` reads them by the
 //! script's rule.
 
+mod cases;
 mod cfg;
 #[cfg(test)]
 mod cfg_tests;
