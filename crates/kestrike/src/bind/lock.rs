@@ -19,7 +19,11 @@
 //!   descriptor it opened it refuses, with [`LockOwnerRefusal`], a file
 //!   whose owner is another user than the opened directory's, whoever the
 //!   caller is, so root takes a lock the directory's owner made. Behind
-//!   that check and ahead of the lock's attempt it sets, on the same
+//!   that check it refuses a lock file that is no inode of its own, one
+//!   with another count of names than one or on another mount than the
+//!   directory, and leaves its mode as it stood: a second name of a
+//!   record would give the change of mode that record's inode. Behind
+//!   both checks and ahead of the lock's attempt it sets, on the same
 //!   descriptor, a mode other than `0o600` to `0o600`: a lock file of the
 //!   directory's owner that an earlier acquisition left at a wider mode
 //!   is tightened by the first acquisition that opens it, one the lock's
@@ -157,8 +161,11 @@ impl OwnerLock {
     ///   entry such as a FIFO with a reader, and the entry's open error otherwise; a FIFO without a reader
     ///   fails the open with `ENXIO`. Ahead of the lock's attempt: the error of either metadata read, then,
     ///   for an opened lock file, `PermissionDenied` that carries [`LockOwnerRefusal`] where its owner is
-    ///   another user than the opened directory's, then the error of the mode's change where its mode is not
-    ///   `0o600` and the caller may not change it.
+    ///   another user than the opened directory's, then the `statx` error of its mount's read or of the
+    ///   directory's and `Unsupported` where the kernel reports no mount ID, then `PermissionDenied`
+    ///   where it has another count of names than one or stands on another mount than the directory,
+    ///   then the error of the mode's change where its mode is not `0o600` and the caller may not
+    ///   change it.
     /// - The error of `fs::canonicalize` on `state_dir`, then the lookup error of the canonical path or of
     ///   `state_dir`, each `NotFound` for a path that names no entry by then.
     /// - `Other` when the final entry of the canonical path or the directory resolved from `state_dir` differs
@@ -216,6 +223,8 @@ impl OwnerLock {
         }
         // LOCK-FILE: the mode is set on the opened descriptor ahead of the lock's attempt, so a lock file whose lock another open holds is tightened by the call that holder refuses.
         if found.is_file() {
+            // LOCK-FILE: the change of mode reaches the inode the entry names, so the entry is held to an inode of its own first: a second name of a record would have that record's mode changed.
+            Self::sole(found.nlink(), directory.shares_mount(&file)?)?;
             Self::tightened(&file, found.mode())?;
         }
         let file = locked(file)?;
@@ -235,6 +244,28 @@ impl OwnerLock {
             named,
             _one_thread: std::marker::PhantomData,
         })
+    }
+
+    /// LOCK-FILE: holds a lock file to an inode of its own, from what the descriptor the caller opened reads:
+    /// `links`, the names of its inode, and `mounted`, whether it stands on the mount of the directory it was
+    /// opened in.
+    ///
+    /// # Errors
+    ///
+    /// `PermissionDenied` for an inode with another count of names than one, then for one on another mount.
+    pub(super) fn sole(links: u64, mounted: bool) -> io::Result<()> {
+        let refused = |why: String| Err(io::Error::new(io::ErrorKind::PermissionDenied, why));
+        if links != 1 {
+            return refused(format!(
+                "the lock file {LOCK_NAME} has {links} names, and a lock file has one"
+            ));
+        }
+        if !mounted {
+            return refused(format!(
+                "the lock file {LOCK_NAME} stands on another mount than its directory"
+            ));
+        }
+        Ok(())
     }
 
     /// LOCK-FILE: sets the mode of `file`, a lock file of the expected owner that the caller opened and whose

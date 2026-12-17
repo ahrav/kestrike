@@ -448,6 +448,47 @@ fn check_prints_one_result_line_and_exits_zero() {
     let _ = fs::remove_dir_all(&root);
 }
 
+/// A `bind.lock` entry that is a second name of the state directory's `end` record, left at mode 0666, is no
+/// lock file: `check` answers `check:state`, with the refusal on the error stream, and the record keeps its
+/// mode and both its names, so the step sets no record another user could have written to a mode it then
+/// admits. The control, the same record with no second name, is refused as a record: `check:record`, or
+/// `check:count` on a host that shows no readable count.
+#[test]
+fn check_refuses_a_lock_file_that_is_a_second_name_of_the_end_record_and_leaves_its_mode() {
+    let root = scratch("second-name");
+    let dir = root.join("state");
+    fs::create_dir(&dir).unwrap();
+    mode(&dir, 0o700);
+    let (end, lock) = (dir.join("end"), dir.join("bind.lock"));
+    let counts = ["2048kB:10", "2048kB:6", "2048kB:10"];
+    end_record(&end, ("serve", "a"), counts, "none", true);
+    mode(&end, 0o666);
+    let check = || {
+        let output = client(&["check".as_ref(), "--state".as_ref(), dir.as_os_str()]);
+        let stderr = String::from_utf8_lossy(&output.stderr).into_owned();
+        assert_eq!(output.status.code(), Some(0), "{stderr}");
+        let found = fs::metadata(&end).unwrap();
+        let stood = (found.mode() & 0o7777, found.nlink());
+        (String::from_utf8(output.stdout).unwrap(), stderr, stood)
+    };
+    let control = check();
+    fs::remove_file(&lock).unwrap();
+    fs::hard_link(&end, &lock).unwrap();
+    let linked = check();
+    let _ = fs::remove_dir_all(&root);
+    let unread = match host_count() {
+        Some(_) => "\"check:record\"",
+        None => "\"check:count\"",
+    };
+    let (line, _, stood) = control;
+    assert_eq!(line, result(false, unread), "the control");
+    assert_eq!(stood, (0o666, 1), "the control: the record stands");
+    let (line, said, stood) = linked;
+    assert_eq!(line, result(false, "\"check:state\""), "{said}");
+    assert!(said.contains("has 2 names"), "{said}");
+    assert_eq!(stood, (0o666, 2), "the record's mode as it stood");
+}
+
 /// `stop` runs the words behind `--` whatever the records read, so a unit
 /// that is still coming up, with no ready record yet, gets its stop. It
 /// exits 0 only where the words ended at 0, a whole ready record stood

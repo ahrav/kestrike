@@ -5,6 +5,8 @@
 //!   opened to `0o600` where it reads another, ahead of the lock's attempt, so a lock file a wider mode was
 //!   left on is tightened by the acquisition that opens it, whether that acquisition takes the lock or its
 //!   holder refuses it.
+//! - LOCK-FILE: ahead of that change `acquire` refuses a lock file that is no inode of its own, one with a
+//!   second name or on another mount than its directory, and leaves the mode of its inode as it stood.
 //! - A second `OwnerLock::acquire` of a directory whose lock is held ends with an error of the bare kind
 //!   `WouldBlock`, which `BindError::Lock` displays as `Lock(Kind(WouldBlock))`.
 //!
@@ -164,4 +166,61 @@ fn a_held_lock_file_left_at_a_wider_mode_is_tightened_by_the_acquisition_its_hol
     assert_eq!(kind, Some(io::ErrorKind::WouldBlock), "{refused:?}");
     assert_eq!(tightened, 0o600, "a held lock file left at 644");
     free.expect("the lock is free once its holder let go");
+}
+
+/// A `bind.lock` entry that is a second name of another file, here an `end` record left at mode `0o666`, is
+/// refused with `PermissionDenied` ahead of the change of mode: the record's inode keeps its mode and both its
+/// names, and the refused call took no lock on it. The control, the same record with no second name, stands
+/// beside a lock file of its own that the acquisition makes and takes.
+#[test]
+fn a_lock_file_that_is_a_second_name_of_a_record_is_refused_with_the_record_s_mode_as_it_stood() {
+    let dir = scratch("second-name");
+    let _live = Live::enter();
+    let (entry, record) = (dir.join("bind.lock"), dir.join("end"));
+    let stand = |linked: bool| {
+        let _ = fs::remove_file(&entry);
+        let _ = fs::remove_file(&record);
+        fs::write(&record, b"format=1\n").unwrap();
+        fs::set_permissions(&record, fs::Permissions::from_mode(0o666)).unwrap();
+        if linked {
+            fs::hard_link(&record, &entry).unwrap();
+        }
+        let acquired = OwnerLock::acquire(&dir).map(drop);
+        let found = fs::metadata(&record).unwrap();
+        let free = fs::File::open(&record).and_then(|record| Ok(record.try_lock()?));
+        (acquired, found.mode() & 0o7777, found.nlink(), free.is_ok())
+    };
+    let (alone, linked) = (stand(false), stand(true));
+    let _ = fs::remove_dir_all(&dir);
+    let (acquired, mode, links, _) = alone;
+    acquired.expect("the control: a lock file of its own beside the record is taken");
+    assert_eq!((mode, links), (0o666, 1), "the control: the record stands");
+    let (refused, mode, links, free) = linked;
+    let kind = refused.as_ref().err().map(io::Error::kind);
+    assert_eq!(kind, Some(io::ErrorKind::PermissionDenied), "{refused:?}");
+    let said = refused.err().map(|error| error.to_string());
+    assert_eq!(
+        said.as_deref(),
+        Some("the lock file bind.lock has 2 names, and a lock file has one")
+    );
+    assert_eq!((mode, links), (0o666, 2), "the record's mode as it stood");
+    assert!(free, "the refused call took no lock on the record's inode");
+}
+
+/// The judgment `acquire` holds a lock file's inode to: one name, on the mount of the directory it was opened
+/// in. No case stands a lock file on another mount, which takes a mount only root makes, so this case calls
+/// the judgment with what such a file's descriptor reads.
+#[test]
+fn a_lock_file_on_another_mount_than_its_directory_is_refused_by_the_judgment_of_its_inode() {
+    OwnerLock::sole(1, true).expect("one name, on the directory's mount");
+    for (links, mounted) in [(1, false), (2, true), (0, true), (2, false)] {
+        let refused = OwnerLock::sole(links, mounted).map_err(|error| error.kind());
+        let denied = Err(io::ErrorKind::PermissionDenied);
+        assert_eq!(refused, denied, "{links} names, mounted {mounted}");
+    }
+    let said = OwnerLock::sole(1, false).unwrap_err().to_string();
+    assert_eq!(
+        said,
+        "the lock file bind.lock stands on another mount than its directory"
+    );
 }
