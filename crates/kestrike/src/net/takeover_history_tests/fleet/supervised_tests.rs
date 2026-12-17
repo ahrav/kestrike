@@ -384,7 +384,8 @@ fn a_hand_over_the_cell_refuses_on_every_try_is_abandoned_ahead_of_the_next_star
     let first = fleet.start_run(0, 0);
     let placement = fleet.cells[0].placement;
     let last = Status::idle(placement.shard, placement.volume, first, Phase::Serving);
-    let cell = Rc::clone(&fleet.supervisors.borrow()[&(0, 0)].cell);
+    let wire = Rc::clone(&fleet.supervisors.borrow()[&(0, 0)].wire);
+    let cell = &wire.link.status;
     {
         let held = cell.hold();
         fleet.end_child(0, 0, Some(Box::new(last)));
@@ -443,7 +444,12 @@ fn an_end_and_a_final_status_of_one_volume_leave_the_core_and_keeper_of_another_
         let supervisors = fleet.supervisors.borrow();
         let of = &supervisors[&(0, 1)];
         let child = of.child.as_ref().map(|child| child.incarnation);
-        (of.core.clone(), of.keeper.clone(), child, of.cell.waiting())
+        (
+            of.core.clone(),
+            of.keeper.clone(),
+            child,
+            of.wire.link.status.waiting(),
+        )
     };
     let (before, logged) = (other(), fleet.cells[1].supervised.borrow().clone());
     let last = Status::idle(
@@ -463,7 +469,7 @@ fn an_end_and_a_final_status_of_one_volume_leave_the_core_and_keeper_of_another_
         );
         assert!(of.child.is_none());
         assert_eq!(of.keeper.status(first.1), Some(&last));
-        assert_eq!(*of.cell.hold(), Some(last));
+        assert_eq!(*of.wire.link.status.hold(), Some(last));
     }
     assert_eq!(other(), before);
     assert!(matches!(before.0.state(), State::Running { .. }));
@@ -561,7 +567,7 @@ fn a_replacement_volume_s_first_start_comes_from_a_supervisor_that_read_no_end()
         assert_eq!(of.core.last(), None);
         assert!(of.child.is_none());
         assert_eq!(of.keeper, Unpublished::new());
-        assert!(!of.cell.waiting());
+        assert!(!of.wire.link.status.waiting());
         let other = supervisors[&(0, 1)].child.as_ref();
         assert_eq!(other.map(|child| child.incarnation), Some(beside.1));
     }
@@ -796,7 +802,8 @@ fn the_agent_reads_the_later_publication_of_a_final_status_and_its_successor_s()
 
     let mut fleet = hosted(&legal);
     let (first, volume) = ended(&fleet);
-    let cell = Rc::clone(&fleet.supervisors.borrow()[&(0, KILLED)].cell);
+    let wire = Rc::clone(&fleet.supervisors.borrow()[&(0, KILLED)].wire);
+    let cell = &wire.link.status;
     assert!(cell.waiting(), "the final status stands untaken");
     let next = fleet.start_run(0, KILLED);
     assert!(next.1 > first.1, "{next:?} follows {first:?}");

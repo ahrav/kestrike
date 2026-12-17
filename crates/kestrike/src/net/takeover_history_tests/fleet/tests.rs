@@ -2339,7 +2339,12 @@ fn a_restart_that_unwinds_inside_recover_fails_the_incarnation() {
     let mut refusals = crate::failover::fresh::Refusals::default();
     let _ = owners::incarnate(
         (cell, fleet.topology.members[member], cell.pair),
-        (fleet.round, fleet.run_or_start(member, 0), None),
+        (
+            fleet.round,
+            fleet.run_or_start(member, 0),
+            None,
+            fleet.wire(member, 0),
+        ),
         &grounds,
         &mut client,
         (&mut local, &mut plane, &mut refusals),
