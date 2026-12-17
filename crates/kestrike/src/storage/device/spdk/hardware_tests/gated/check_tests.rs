@@ -9,6 +9,8 @@ use serde_json::{Value, json};
 use super::super::cell::commands::own_euid;
 use super::super::cell::measure::tagged;
 use super::check::{READING_TAG, Read, check_by, printed, resulted};
+use super::instant::WORDS;
+use super::instant_tests::{crash_list, heard};
 use super::reading::{UNREAD, UNSTORED};
 
 fn cell(ok: bool, reason: &str) -> Value {
@@ -240,5 +242,64 @@ fn the_case_runs_the_cell_s_check_once_and_prints_only_behind_its_status_0() {
     assert!(
         !read.contains("Reader("),
         "the judgment reads no word: {read}"
+    );
+}
+
+/// The check calls no reader of a crash's instant. Under the event arm, named or left unset, each word of the
+/// crash reader's own list ends the case with 2, with the cell's check not run and nothing printed, and tells
+/// one refusal: the instant's variable with the reason, the gated module's text of the two words and the
+/// cell's usage text, each once. Read as no instant, as the writes record's reader reads it for a start,
+/// such a word would print the cell's pass with no hold and no reading. Under the control arm, which reads
+/// no instant's word, the same word prints the cell's verdict.
+#[test]
+fn the_check_refuses_a_crash_s_instant_under_the_event_arm_and_reads_none_under_control() {
+    // The child writes the cell's lines to its own descriptors, so its standard error holds what was told.
+    crate::exact_child::run(
+        "storage::device::spdk::hardware_tests::gated::check_tests::the_check_refuses_a_crash_s_instant_under_the_event_arm_and_reads_none_under_control",
+        std::time::Duration::from_secs(120),
+        || {
+            let whole = printed_by(&[&cell(true, "Warm").to_string()], &["{}"]);
+            let crash = crash_list();
+            assert!(!crash.is_empty(), "the crash reader lists its words");
+            let arms = [(None, 2, 0), (Some("event"), 2, 0), (Some("control"), 0, 1)];
+            for (word, (arm, exit, ran)) in
+                crash.iter().flat_map(|word| arms.map(|arm| (word, arm)))
+            {
+                let var = |name: &str| match name {
+                    "KESTRIKE_CELL_INSTANT" => Some(OsString::from(word)),
+                    "KESTRIKE_CELL_ARM" => arm.map(OsString::from),
+                    _ => None,
+                };
+                let runs = Cell::new(0);
+                let cell = |printed: &mut Vec<u8>| {
+                    runs.set(runs.get() + 1);
+                    printed.extend_from_slice(&whole);
+                    0
+                };
+                let mut out = Vec::new();
+                let (ended, told) = heard(|| check_by(&var, own_euid(), cell, &mut out));
+                let what = format!("{word} under {arm:?}");
+                assert_eq!((ended, runs.get()), (Some(exit), ran), "{what}: {told}");
+                let text = String::from_utf8(out).unwrap();
+                if exit == 0 {
+                    let passed =
+                        text.contains("\"ok\":true") && text.contains("\"reason_code\":\"Warm\"");
+                    assert!(passed, "{what}: the cell's verdict: {text}");
+                    assert!(told.is_empty(), "{what}: {told}");
+                    continue;
+                }
+                assert!(text.is_empty(), "{what}: nothing printed: {text}");
+                let line =
+                    "KESTRIKE_CELL_INSTANT: a crash's instant names no state of the write path";
+                let usage = super::super::cell::exercise::USAGE;
+                for (part, stated) in [("line", line), ("words", WORDS), ("usage", usage)] {
+                    assert_eq!(
+                        told.matches(stated).count(),
+                        1,
+                        "{what}: the {part}: {told}"
+                    );
+                }
+            }
+        },
     );
 }

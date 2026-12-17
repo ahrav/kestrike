@@ -12,7 +12,9 @@
 //!   [`named`] reads an empty word and a word of that reader's three as no state. So a command arms by at most
 //!   one of the two readers and hands its unit that reader's settings alone, and a word that neither takes is
 //!   refused once, by the crash's reader, which both commands call first, with this module's text beside its
-//!   line ([`beside`]).
+//!   line ([`beside`]). The gated check calls no reader of a crash: it takes its words through [`alone`],
+//!   which refuses a crash's word under the event arm, so no check takes that word's absence to [`named`]
+//!   for a cycle that names no instant.
 
 use std::ffi::OsString;
 
@@ -159,6 +161,38 @@ pub(crate) fn observed(var: Var<'_>) -> impl Fn(&str) -> Option<OsString> + '_ {
         true => word.clone(),
         false => var(asked),
     }
+}
+
+/// `alone` is `var` as a command that calls no reader of a crash's instant takes it, the gated check: the
+/// arm's word and the instant's word are read once, at this call, and every other variable reads as `var`
+/// gives it.
+///
+/// # Errors
+///
+/// [`refused`], where the arm's word reads as the event arm and the instant's word is one of a crash's three
+/// ([`super::instants::Instant`]). [`named`] reads such a word as no state, because a start and its owner
+/// route it to the crash's reader. A command with no such reader would take that absence for a cycle that
+/// names no instant, and under the event arm it would then judge nothing.
+pub(crate) fn alone(var: Var<'_>) -> Result<impl Fn(&str) -> Option<OsString> + '_, String> {
+    let names = read_names();
+    let words = [var(&names[0]), var(&names[1])];
+    let observed = move |asked: &str| match names.iter().position(|name| name == asked) {
+        Some(read) => words[read].clone(),
+        None => var(asked),
+    };
+    let reader = Reader(&observed);
+    let event =
+        matches!(reader.set(ARM), Ok(word) if Arm::parse(word.as_deref()) == Some(Arm::Event));
+    let crash = matches!(
+        reader.set(INSTANT),
+        Ok(Some(word)) if super::instants::Instant::parse(&word).is_some()
+    );
+    if event && crash {
+        let rule = "a crash's instant names no state of the write path, and the check calls no reader of \
+                    a crash: under the event arm it takes one of the nine named states or no word";
+        return Err(refused(rule));
+    }
+    Ok(observed)
 }
 
 /// `beside` is the one refusal of a gated start and of a gated owner for what the crash's reader refused,

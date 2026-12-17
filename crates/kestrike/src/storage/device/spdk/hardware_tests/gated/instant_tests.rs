@@ -118,7 +118,7 @@ fn the_instant_s_word_is_read_under_the_event_arm_alone() {
 
 /// The crash reader's own list of its words, as its refusal states it: the words between "one of" and the
 /// line's end, whatever their count.
-fn crash_list() -> Vec<String> {
+pub(super) fn crash_list() -> Vec<String> {
     let listed = Given::read(&words(None, Some("no state"))).unwrap_err();
     let listed = listed.strip_prefix("KESTRIKE_CELL_INSTANT: it admits one of ");
     let listed = listed.expect("the crash reader's list");
@@ -336,7 +336,7 @@ fn the_start_and_the_owner_route_one_observed_value_and_hand_the_unit_one_reader
 
 /// `heard` runs `body` and returns it with what the process wrote to its standard error meanwhile. Its caller
 /// is a child that writes the cell's lines to its own descriptors.
-fn heard<T>(body: impl FnOnce() -> T) -> (Option<T>, String) {
+pub(super) fn heard<T>(body: impl FnOnce() -> T) -> (Option<T>, String) {
     use std::io::{Read, Seek};
     use std::os::fd::AsFd;
     let path = std::env::temp_dir().join(format!("kestrike-instant-{}", std::process::id()));
