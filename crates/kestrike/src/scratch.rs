@@ -285,7 +285,7 @@ fn push_steps(pending: &mut Vec<Step>, path: &Path) {
 ///
 /// The walk opens each child with [`LEVEL`] relative to its parent's
 /// descriptor and takes its next step only after the child passes
-/// [`admitted`] under the private rule, which admits no sticky directory.
+/// [`admitted`] under the private rule.
 /// After creating a child, the walk opens it and applies the same check.
 /// The walk admits a link through [`link_below`], walks its target in its
 /// place, and a `..` step returns to the parent the walk held.

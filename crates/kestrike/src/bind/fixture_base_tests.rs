@@ -254,12 +254,13 @@ fn the_selection_judges_the_owner_by_one_overflow_reading_and_reads_no_type_behi
     );
 }
 
-/// The fallback's walk admits private directories alone: a sticky directory that root owns passes [`checked`] as
-/// a temporary base and refuses the fallback at itself with nothing made below it. A link on the fallback's path
+/// The fallback rejects sticky directories with group or other write permission.
+/// A link on the fallback's path
 /// is judged by its own descriptor: a link whose own inode reads as FUSE refuses the fallback at the link, and its
 /// target stays empty.
 #[test]
-fn the_fallback_walk_refuses_a_sticky_level_and_a_link_whose_own_descriptor_reads_a_served_type() {
+fn the_fallback_walk_refuses_a_sticky_level_others_can_write_and_a_link_whose_own_descriptor_reads_a_served_type()
+ {
     let Some(sticky) = ["/tmp", "/var/tmp", "/dev/shm"]
         .into_iter()
         .map(Path::new)
@@ -283,7 +284,7 @@ fn the_fallback_walk_refuses_a_sticky_level_and_a_link_whose_own_descriptor_read
         read_overflow().as_deref(),
         &type_of,
     )
-    .expect_err("a fallback below a sticky directory is refused");
+    .expect_err("a fallback below a sticky directory that others can write is refused");
     assert!(
         refusal.ends_with(&format!(" refused at {}", sticky.display())),
         "the refusal names the sticky directory: {refusal}"
