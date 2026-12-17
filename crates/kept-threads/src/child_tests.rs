@@ -3707,58 +3707,106 @@ const POLLS: &[libc::c_long] = &[libc::SYS_ppoll];
 
 const WAITS: &[libc::c_long] = &[libc::SYS_waitid];
 
-/// `interrupting` starts a thread that sends `SIGUSR1` to the calling
-/// thread each time `/proc` shows that thread blocked in one of `calls`,
-/// at most once every 100 ms, until the returned flag is set. After the
-/// `after`th signal it runs `then`. The thread returns the count of
-/// signals it sent, or an error once [`REAP`] passes before the flag.
-fn interrupting(
+/// Runs `during` on the calling thread while a scoped sender signals the
+/// calling thread each time `/proc` shows that thread blocked in one of
+/// `calls`, at most once every 100 ms. After the `after`th signal the
+/// sender runs `then`. Returning or unwinding from `during` requests a
+/// stop, and the scope joins the sender before `interrupting` returns or
+/// resumes the panic. Returns what `during` returned and the sender's count
+/// of signals or an error if the sender detects [`REAP`] expiry or
+/// `target.interrupt()` returns a nonzero value.
+fn interrupting<R>(
     calls: &'static [libc::c_long],
     after: usize,
-    then: impl FnOnce() + Send + 'static,
-) -> (
-    Arc<AtomicBool>,
-    std::thread::JoinHandle<Result<usize, String>>,
-) {
+    then: impl FnOnce() + Send,
+    during: impl FnOnce() -> R,
+) -> (R, Result<usize, String>) {
     let target = Thread::this();
     let thread = caller();
-    let stop = Arc::new(AtomicBool::new(false));
-    let stopped = Arc::clone(&stop);
-    let sender = std::thread::spawn(move || {
-        let (mut then, mut sent) = (Some(then), 0);
-        let until = Instant::now() + REAP;
-        while !stopped.load(Ordering::SeqCst) {
-            if Instant::now() >= until {
-                return Err(format!(
-                    "the case's thread runs past {REAP:?} after {sent} signals"
-                ));
+    let stop = AtomicBool::new(false);
+    std::thread::scope(|scope| {
+        let stopped = &stop;
+        let sender = scope.spawn(move || {
+            let (mut then, mut sent) = (Some(then), 0);
+            let until = Instant::now() + REAP;
+            while !stopped.load(Ordering::SeqCst) {
+                if Instant::now() >= until {
+                    return Err(format!(
+                        "the case's thread runs past {REAP:?} after {sent} signals"
+                    ));
+                }
+                let record = fs::read_to_string(format!("/proc/self/task/{thread}/syscall"));
+                let number = record.ok().and_then(|record| {
+                    let number = record.split_ascii_whitespace().next()?;
+                    number.parse::<libc::c_long>().ok()
+                });
+                if !number.is_some_and(|number| calls.contains(&number)) {
+                    std::thread::sleep(Duration::from_millis(5));
+                    continue;
+                }
+                // SAFETY: the scope joins this thread before the calling
+                // thread leaves `interrupting`, on return and on unwind, so
+                // `target` names a live thread through `pthread_kill`.
+                let refused = unsafe { target.interrupt() };
+                if refused != 0 {
+                    return Err(format!("the signal is refused: {refused}"));
+                }
+                sent += 1;
+                if sent == after
+                    && let Some(then) = then.take()
+                {
+                    then();
+                }
+                std::thread::sleep(Duration::from_millis(100));
             }
-            let record = fs::read_to_string(format!("/proc/self/task/{thread}/syscall"));
-            let number = record.ok().and_then(|record| {
-                let number = record.split_ascii_whitespace().next()?;
-                number.parse::<libc::c_long>().ok()
-            });
-            if !number.is_some_and(|number| calls.contains(&number)) {
-                std::thread::sleep(Duration::from_millis(5));
-                continue;
-            }
-            // SAFETY: the case's thread joins this one, so `target` names
-            // a live thread through `pthread_kill`.
-            let refused = unsafe { target.interrupt() };
-            if refused != 0 {
-                return Err(format!("the signal is refused: {refused}"));
-            }
-            sent += 1;
-            if sent == after
-                && let Some(then) = then.take()
-            {
-                then();
-            }
-            std::thread::sleep(Duration::from_millis(100));
+            Ok(sent)
+        });
+        let stopping = Stopping(&stop);
+        let returned = during();
+        drop(stopping);
+        let sent = sender
+            .join()
+            .unwrap_or_else(|panic| std::panic::resume_unwind(panic));
+        (returned, sent)
+    })
+}
+
+struct Stopping<'a>(&'a AtomicBool);
+
+impl Drop for Stopping<'_> {
+    fn drop(&mut self) {
+        self.0.store(true, Ordering::SeqCst);
+    }
+}
+
+#[test]
+fn an_interrupting_sender_ends_before_a_panic_of_its_target_leaves_the_helper() {
+    let id =
+        "child::tests::an_interrupting_sender_ends_before_a_panic_of_its_target_leaves_the_helper";
+    run(id, DEADLINE, || {
+        let threads = || fs::read_dir("/proc/self/task").map(Iterator::count).ok();
+        let before = threads();
+        let left = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            interrupting(
+                POLLS,
+                0,
+                || {},
+                || -> () { std::panic::resume_unwind(Box::new("the target's own panic")) },
+            )
+        }));
+        let until = Instant::now() + Duration::from_secs(1);
+        let mut after = threads();
+        while after != before && Instant::now() < until {
+            std::thread::sleep(Duration::from_millis(5));
+            after = threads();
         }
-        Ok(sent)
+        let payload = left
+            .err()
+            .and_then(|payload| payload.downcast_ref::<&str>().copied());
+        assert_eq!(payload, Some("the target's own panic"));
+        assert!(before.is_some(), "premise: the case lists its threads");
+        assert_eq!(after, before, "the sender ended ahead of the panic");
     });
-    (stop, sender)
 }
 
 /// Under a handler installed without `SA_RESTART`, a signal fails a blocked
@@ -3777,10 +3825,12 @@ fn a_wait_and_a_launch_repeat_a_call_that_a_signal_interrupts() {
         let mut launch = Launch::of("cat");
         launch.stdin(read);
         let mut reading = launch.spawn().expect("premise: `cat` starts");
-        let (stop, sender) = interrupting(WAITS, 2, move || drop(write));
-        let waited = reading.wait().map_err(|error| error.kind());
-        stop.store(true, Ordering::SeqCst);
-        let sent = sender.join().unwrap();
+        let (waited, sent) = interrupting(
+            WAITS,
+            2,
+            move || drop(write),
+            || reading.wait().map_err(|error| error.kind()),
+        );
         assert_eq!(waited.map(|status| status.code()), Ok(Some(0)));
         assert!(
             sent.as_ref().is_ok_and(|sent| *sent >= 2),
@@ -3791,12 +3841,16 @@ fn a_wait_and_a_launch_repeat_a_call_that_a_signal_interrupts() {
 
         let listener = listened(libc::SYS_execve);
         let bound = Duration::from_secs(1);
-        let (stop, sender) = interrupting(POLLS, 0, || {});
-        let began = Instant::now();
-        let held = Launch::of("/bin/sh").spawn_within(bound);
-        let took = began.elapsed();
-        stop.store(true, Ordering::SeqCst);
-        let sent = sender.join().unwrap();
+        let ((held, took), sent) = interrupting(
+            POLLS,
+            0,
+            || {},
+            || {
+                let began = Instant::now();
+                let held = Launch::of("/bin/sh").spawn_within(bound);
+                (held, began.elapsed())
+            },
+        );
         assert!(
             sent.as_ref().is_ok_and(|sent| *sent >= 2),
             "premise: the signals reach the blocked poll: {sent:?}"

@@ -678,8 +678,43 @@ fn joined<C, A>(
 ) -> (C, A) {
     match (case.join(), answers.join()) {
         (Ok(case), Ok(answers)) => (case, answers),
-        (Err(panic), _) | (_, Err(panic)) => std::panic::resume_unwind(panic),
+        (Err(panic), answers) => {
+            // Dropping the answering thread's panic payload during the
+            // case's unwind could trigger a second panic.
+            forget_payload(answers);
+            std::panic::resume_unwind(panic)
+        }
+        (Ok(_), Err(panic)) => std::panic::resume_unwind(panic),
     }
+}
+
+struct Unruly;
+
+impl Drop for Unruly {
+    fn drop(&mut self) {
+        panic!("the answering thread's payload panics as it drops");
+    }
+}
+
+/// A second panic during an unwind aborts the process, so the case runs in
+/// a fresh child, whose abort fails the case.
+#[test]
+fn a_join_where_both_threads_panic_resumes_the_case_s_panic_and_drops_no_other_payload() {
+    let id = "child::tests::descriptor::a_join_where_both_threads_panic_resumes_the_case_s_panic_and_drops_no_other_payload";
+    run(id, DEADLINE, || {
+        let left = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            std::thread::scope(|scope| {
+                let answers = scope.spawn(|| std::panic::resume_unwind(Box::new(Unruly)));
+                let case =
+                    scope.spawn(|| std::panic::resume_unwind(Box::new("the case's own panic")));
+                joined(case, answers)
+            })
+        }));
+        let payload = left
+            .err()
+            .and_then(|payload| payload.downcast_ref::<&str>().copied());
+        assert_eq!(payload, Some("the case's own panic"));
+    });
 }
 
 #[test]
@@ -1731,17 +1766,21 @@ fn a_bounded_read_repeats_an_interrupted_call() {
         assert_eq!(installed, 0, "premise: the case installs a handler");
         let reader = Thread::this();
         let (read, mut write) = io::pipe().expect("premise: the case makes a pipe");
-        let writer = std::thread::spawn(move || {
-            std::thread::sleep(Duration::from_millis(300));
-            // SAFETY: The calling thread joins `writer`, so `reader`
-            // remains valid through `pthread_kill`.
-            let sent = unsafe { reader.interrupt() };
-            std::thread::sleep(Duration::from_millis(300));
-            write.write_all(b"whole").unwrap();
-            sent
+        let (text, sent) = std::thread::scope(|scope| {
+            let writer = scope.spawn(move || {
+                std::thread::sleep(Duration::from_millis(300));
+                // SAFETY: The scope joins `writer` before the reading
+                // thread leaves it, on return and on unwind, so `reader`
+                // names a live thread through `pthread_kill`.
+                let sent = unsafe { reader.interrupt() };
+                std::thread::sleep(Duration::from_millis(300));
+                write.write_all(b"whole").unwrap();
+                sent
+            });
+            let text = bounded(read.as_fd(), 64).map_err(|error| error.kind());
+            (text, writer.join().unwrap())
         });
-        let text = bounded(read.as_fd(), 64).map_err(|error| error.kind());
-        assert_eq!(writer.join().unwrap(), 0, "premise: the signal is sent");
+        assert_eq!(sent, 0, "premise: the signal is sent");
         assert_eq!(
             INTERRUPTS.load(Ordering::SeqCst),
             1,
