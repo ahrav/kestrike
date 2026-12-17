@@ -386,7 +386,8 @@ pub enum EniError {
     /// the kernel's
     /// link-local entries (`"routes"`), a line behind the first address or
     /// rule, or behind the first IPv6 rule or the link line, that no index
-    /// leads, as the words behind a newline of an address's label or of a
+    /// leads, as the words behind a newline of an address's label, of the
+    /// device name a rule selects by or of a
     /// link's alias print (`"text"`), IPv4 route listings in which no
     /// route without an `encap` block lists a `table`, as `ip` prints the
     /// one table a host names `all` (`"tables"`), an IPv4 rule naming the device, one of its

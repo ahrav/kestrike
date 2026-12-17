@@ -4009,8 +4009,9 @@ fn the_capture_refuses_route_listings_in_which_no_route_lists_a_table() {
     );
 }
 
-/// `ip` prints an address's label and a link's alias as they stand, so the
-/// words behind a newline in one print on a line of their own. No route
+/// `ip` prints an address's label, a rule's device name and a link's
+/// alias as they stand, so the words behind a newline in one print on a
+/// line of their own. No route
 /// command printed such a line. The capture asks for both route listings
 /// ahead of every listing that prints such a text, takes a line for a
 /// route only ahead of the first line an index leads, and refuses with
@@ -4018,9 +4019,11 @@ fn the_capture_refuses_route_listings_in_which_no_route_lists_a_table() {
 /// and no witness of the tables out of it. Here the listings hold the one
 /// route of the table a host names `all`, and the only word `table`
 /// stands behind the newline of the address's label, `ens6` and the line
-/// `nat 1 table 1`, or behind the newline of the link's alias, as a
+/// `nat 1 table 1`, behind the newline of the device name a rule selects
+/// by, as a `throw` route of table 7, or behind the newline of the link's
+/// alias, as a
 /// local-table entry of the loopback device. Each refuses, also beside a
-/// route that lists its table. The controls print neither text: the
+/// route that lists its table. The controls print none of the texts: the
 /// listings alone refuse with `tables`, and beside another device's
 /// local-table entry the capture succeeds. A second line of the alias
 /// that is blank, or that an index leads, is a line the link listing
@@ -4032,16 +4035,28 @@ fn the_capture_reads_no_route_and_no_table_witness_behind_a_label_s_or_an_alias_
     const OTHER_LOCAL: &str =
         "local 10.2.64.5 dev ens5 table local proto kernel scope host src 10.2.64.5\n";
     const LABELLED: &str = "3: ens6    inet 10.0.1.5/24 metric 1003 brd 10.0.1.255 scope global dynamic ens6\nnat 1 table 1\\       valid_lft 3000sec preferred_lft 3000sec\n";
+    const SELECTED: &str = "0:\tfrom all lookup local\n100:\tfrom all iif x\nthrow 10.9.0.0/16 table 7 lookup 9\n32766:\tfrom all lookup main\n32767:\tfrom all lookup default\n";
+    #[derive(Clone, Copy)]
+    enum Text {
+        Label,
+        Rule,
+    }
     let aliased = |behind: &str| format!("{}\\    alias x\n{behind}\n", ENS6_LINK.trim_end());
     let entry = "local 10.9.9.9 dev lo table local proto kernel scope host src 10.9.9.9";
-    let captured = |address: Option<&str>, link: Option<String>, complete: &str| {
+    let captured = |text: Option<Text>, link: Option<String>, complete: &str| {
         let fixture = Fixture::new(512);
         let kernel = FakeKernel::new(&fixture.host);
         let mut outputs = kernel.outputs.borrow_mut();
         outputs.insert(format!("ip -4 -o {ROUTES}"), Some(String::new()));
         outputs.insert(format!("ip -4 -o {COMPLETE}"), Some(complete.to_owned()));
-        if let Some(address) = address {
-            outputs.insert(format!("ip -4 -o {ADDRESSES}"), Some(address.to_owned()));
+        match text {
+            Some(Text::Label) => {
+                outputs.insert(format!("ip -4 -o {ADDRESSES}"), Some(LABELLED.to_owned()));
+            }
+            Some(Text::Rule) => {
+                outputs.insert(format!("ip -4 -o {RULES}"), Some(SELECTED.to_owned()));
+            }
+            None => {}
         }
         if let Some(link) = link {
             for family in ["-4", "-6"] {
@@ -4060,17 +4075,28 @@ fn the_capture_reads_no_route_and_no_table_witness_behind_a_label_s_or_an_alias_
     let witnessed = format!("{NAMED}{OTHER_LOCAL}");
     assert_eq!(
         [
-            captured(Some(LABELLED), None, NAMED),
+            captured(Some(Text::Label), None, NAMED),
+            captured(Some(Text::Rule), None, NAMED),
             captured(None, Some(aliased(entry)), NAMED),
-            captured(Some(LABELLED), None, &witnessed),
+            captured(Some(Text::Label), None, &witnessed),
+            captured(Some(Text::Rule), None, &witnessed),
             captured(None, Some(aliased(entry)), &witnessed),
             captured(None, None, NAMED),
             captured(None, None, &witnessed),
         ],
-        [text(), text(), text(), text(), tables(), Ok(vec![])],
-        "(the routes recorded, or the refusal) with the word `table` behind the label's newline and \
-         behind the alias's, each beside the named table's route alone and beside a route that lists its \
-         table; the controls, the same listings with neither text"
+        [
+            text(),
+            text(),
+            text(),
+            text(),
+            text(),
+            text(),
+            tables(),
+            Ok(vec![])
+        ],
+        "(the routes recorded, or the refusal) with the word `table` behind the label's newline, \
+         behind the rule's and behind the alias's, each beside the named table's route alone and \
+         beside a route that lists its table; the controls, the same listings with none of the texts"
     );
     assert_eq!(
         [
