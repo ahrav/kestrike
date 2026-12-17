@@ -10,14 +10,14 @@ use std::time::{Duration, Instant};
 use super::super::bringup::{self, ReleaseReport, ReleaseStage};
 use super::super::bringup_tests::{self, hosted_start, process_latch};
 use super::super::ena::{CAUSE_TURNS, Cadence};
-use super::config::Config;
+use super::config::{Config, ConfigError};
 use super::config_tests::{self, config};
 use super::handle::{Completion, Handle, Refusal, Shell, Taken, Ticket};
 use super::runtime::{
     Failure, PLANT, Parts, Plant, Runtime, Stage, StageRefusal, StartError, serve, source_slots,
     spawn,
 };
-use crate::net::driver::{DriverError, Outcome, Request};
+use crate::net::driver::{DriverError, INVALIDATED_INBOX, Outcome, Request};
 use crate::net::driver_tests::{Linked, heap_arena, linked, linked_client, scenario};
 use crate::net::{ClientError, EntropyError, FRAGMENT_LEN, Status};
 use crate::storage::{EngineBudget, PoolKind, PoolSpec};
@@ -170,9 +170,13 @@ impl Scripted {
         plant: Option<Plant>,
     ) -> Result<Runtime, StartError> {
         let (gate, reached) = (Arc::clone(&self.gate), Arc::clone(&self.reached));
+        // The scripted stages hold the ring's bound and the reserve they are given to the configuration's own.
+        let dataplane = config.dataplane.config();
+        let sized = (dataplane.receive, dataplane.reserve);
         hosted_start(config, self.latch, move |script| {
             reached.fetch_add(1, Ordering::SeqCst);
             script.fail.set(fail);
+            script.sized.set(Some(sized));
             PLANT.set(plant);
             Box::new(move |_| gate.pass())
         })
@@ -535,6 +539,41 @@ fn a_refused_configuration_names_its_field_acquires_no_stage_and_its_corrected_v
         assert_eq!(reached, 0, "{}: no stage ran", row.bound);
     }
     let runtime = (scene.start(config(), None, None)).expect("the corrected value starts");
+    assert_eq!(runtime.stop().outcome, Some(Outcome::Stopped));
+}
+
+/// A configuration whose one client has `batch`, with a reserve and a receive pool that hold every batch the row's cases try, so the endpoint's own check of the batch against the reserve passes and the row on the batch alone decides.
+fn batched(batch: u32) -> Config {
+    let mut config = config();
+    let reserve = INVALIDATED_INBOX + 1;
+    let receive = |pool: &&mut PoolSpec| pool.kind == PoolKind::PacketReceive;
+    let pool = config.dataplane.pools.iter_mut().find(receive);
+    pool.expect("a receive pool").count = reserve + 31;
+    config.dataplane.reserve = reserve;
+    config.clients[0].batch = batch;
+    config
+}
+
+/// The row of the hosted configuration on a client's batch, through the start: a batch of zero and one above the request driver's own bound are each refused as the configuration's, naming the client's batch, with no stage called and no start spent; the bound itself then starts in the same process.
+#[cfg_attr(
+    miri,
+    ignore = "the packet layout comes from a native size computation"
+)]
+#[test]
+fn a_client_s_batch_outside_one_through_the_driver_s_bound_is_refused_ahead_of_any_stage() {
+    let scene = Scripted::new();
+    for batch in [INVALIDATED_INBOX + 1, 0] {
+        let refused = scene.start(batched(batch), None, None).err();
+        let Some(StartError::Config(error)) = refused else {
+            panic!("a batch of {batch} is refused as a configuration: {refused:?}");
+        };
+        assert_eq!(error, ConfigError::Batch, "a batch of {batch}");
+        assert_eq!(error.field(), "clients.batch");
+        let reached = scene.reached.load(Ordering::SeqCst);
+        assert_eq!(reached, 0, "a batch of {batch}: no stage ran");
+    }
+    let bound = scene.start(batched(INVALIDATED_INBOX), None, None);
+    let runtime = bound.expect("a batch at the driver's bound starts, in the same process");
     assert_eq!(runtime.stop().outcome, Some(Outcome::Stopped));
 }
 
