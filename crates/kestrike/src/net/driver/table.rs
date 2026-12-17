@@ -11,7 +11,7 @@
 //!
 //! # What the table trusts
 //!
-//! The table checks the state of the entry a call names and no identity of the caller. A [`Ticket`], a [`Lent`] and a [`Done`] are valid with the table that issued them alone. A [`Lent`] or a [`Done`] that is dropped keeps its entry for the table's life, so the handle that wraps the table returns each one. For one [`Work::Start`] the polling side reports under its [`Started`] either the start unstarted, ahead of any admission, or at most one admission and then one publication with one retirement behind it. A report whose key names an earlier request of its entry, or an entry that owes none, is refused or ignored and changes nothing. A report that brings a buffer back is held to the buffer its turn handed out, by the buffer's address: a published terminal that carries another buffer is refused as a report under a stale key is, and so is a returned start, which is also held to its entry's request and instants. A buffer moves and is never copied, so its address names it among the buffers that hold a byte; buffers that hold none share one address, so in a table whose caps are both zero a terminal or a start swapped between two requests that are both with the polling side is taken as the named one's. Each call's time is its caller's: the table compares it with a deadline alone, so the caller reads it at or after the `attempted_us` and the admission of every request the call can end.
+//! The table checks the state of the entry a call names and no identity of the caller. A [`Ticket`], a [`Lent`] and a [`Done`] are valid with the table that issued them alone. A [`Lent`] or a [`Done`] that is dropped keeps its entry for the table's life, so the handle that wraps the table returns each one. For one [`Work::Start`] the polling side reports under its [`Started`] either the start unstarted, ahead of any admission, or at most one admission and then one publication with one retirement behind it. A report whose key names an earlier request of its entry, or an entry that owes none, is refused or ignored and changes nothing. A report that brings a buffer back is held to the buffer its turn handed out, by the buffer's address and length: a published terminal that carries another buffer is refused as a report under a stale key is, and so is a returned start, which is also held to its entry's request and instants. A buffer moves and is never copied, so while it lives its address names it among the buffers that hold a byte. The comparison does not catch a buffer the polling side freed and replaced by one of the same length at the same address, and buffers that hold no byte share one address, so in a table whose caps are both zero a terminal or a start swapped between two requests that are both with the polling side is taken as the named one's. Each call's time is its caller's: the table compares it with a deadline alone, so the caller reads it at or after the `attempted_us` and the admission of every request the call can end.
 //!
 //! # What the late count rests on
 //!
@@ -153,8 +153,8 @@ struct Entry {
     ticketed: bool,
     /// The buffer while it stands in the entry: at home, and with a queued request until the polling side starts it.
     buffer: Option<Box<[u8]>>,
-    /// The address of the buffer a turn handed the polling side with the entry's request; a report that brings a buffer back is held to it.
-    out: usize,
+    /// The address and the length of the buffer a turn handed the polling side with the entry's request; a report that brings a buffer back is held to both of them.
+    out: (usize, usize),
     /// A [`Lent`] or a [`Done`] of this entry is out.
     held: bool,
     owed: Owed,
@@ -269,7 +269,7 @@ impl Entry {
             generation,
             ticketed: false,
             buffer: Some(vec![0; room].into_boxed_slice()),
-            out: 0,
+            out: (0, 0),
             held: false,
             owed: Owed::Nothing,
             phase: Phase::Idle,
@@ -548,7 +548,7 @@ impl Table {
         // ONE BUFFER: a queued request's buffer stands in its entry.
         let buffer = (entry.buffer.take()).expect("a queued entry holds its buffer");
         (entry.owed, entry.phase) = (Owed::Terminal, Phase::Driven);
-        entry.out = buffer.as_ptr().addr();
+        entry.out = (buffer.as_ptr().addr(), buffer.len());
         let submit = Submit {
             key: entry.key,
             request: entry.request,
@@ -642,7 +642,7 @@ impl Table {
                 (entry.intended_us, entry.attempted_us, entry.deadline_us)
                     == (submit.intended_us, submit.attempted_us, submit.deadline_us)
             })
-            .filter(|entry| entry.out == submit.buffer.as_ptr().addr());
+            .filter(|entry| entry.out == (submit.buffer.as_ptr().addr(), submit.buffer.len()));
         let Some(entry) = owing else {
             return Err(submit);
         };

@@ -1181,7 +1181,7 @@ fn a_start_that_returns_behind_its_request_s_end_frees_the_entry() {
     );
 }
 
-/// A start whose admission was reported is the driver's and does not go back: `unstarted` refuses it, hands the submit back whole and changes nothing. The put it names stays with the polling side, so its deadline ends it `Expired` with its admission, as a driven put, and no turn hands it out again.
+/// A start whose admission was reported is the driver's and does not go back: `unstarted` refuses it, hands the submit back whole and changes nothing, while its request is pending and behind the request's end alike. The put it names stays with the polling side, so its deadline ends it `Expired` with its admission, as a driven put, and no turn hands it out again.
 #[test]
 fn a_start_whose_admission_was_reported_does_not_go_back() {
     let mut table = Table::new(1, LIMITS);
@@ -1204,13 +1204,15 @@ fn a_start_whose_admission_was_reported_does_not_go_back() {
         "the admitted put ends as a driven one"
     );
     table.release(expired);
+    let submit = (table.unstarted(started, submit))
+        .expect_err("an admitted start stays the driver's behind its request's end");
     let unknown = Terminal::of(submit, Outcome::Unknown, 101);
     assert_eq!(table.publish(started, unknown, 102), Ok(false));
     assert!(table.retired(started));
     assert_eq!(table.counters(), counters(0, 0, 0));
 }
 
-/// A returned start is held to its entry's own request and buffer. Two puts of one key, request and instants differ in their bytes alone, and each start returned under the other's key is refused: its buffer is not the one that entry's turn handed out. A submit that carries the entry's own buffer and differs in its key, its request or one of its three instants is refused as well, and so is one that carries a copy of the buffer. Each comes back whole and nothing changes; each start then returns under its own key, and its put starts again with its own bytes.
+/// A returned start is held to its entry's own request and buffer. Two puts of one key, request and instants differ in their bytes alone, and each start returned under the other's key is refused: its buffer is not the one that entry's turn handed out. A submit that carries the entry's own buffer and differs in its key, its request or one of its three instants is refused as well, and so is one that carries a copy of the buffer. Each comes back whole and nothing changes; each start then returns under its own key, and its put starts again with its own bytes. The entry's own buffer cut one byte short is refused at the end, whether or not the cut kept its address.
 #[test]
 fn a_start_returned_as_another_request_s_is_refused() {
     let mut table = Table::new(2, LIMITS);
@@ -1266,6 +1268,43 @@ fn a_start_returned_as_another_request_s_is_refused() {
     assert_eq!((again, submit.buffer[0]), (b, 0xB));
     let (again, submit) = begin(&mut table, 21);
     assert_eq!((again, submit.buffer[0]), (a, 0xA));
+    let mut cut = submit.buffer.into_vec();
+    cut.truncate(15);
+    let short = Submit {
+        buffer: cut.into_boxed_slice(),
+        ..submit
+    };
+    assert!(
+        table.unstarted(a, short).is_err(),
+        "a buffer shorter than the one handed out"
+    );
+}
+
+/// The debt alone refuses a start that is back or published. In a table whose buffers hold no byte every buffer stands at one address, so a second return of a start and a return behind its publication carry a buffer the address does not tell from the entry's own: each is refused because the entry owes no start.
+#[test]
+fn a_start_that_is_back_or_published_does_not_return_again() {
+    let empty = Limits {
+        metadata_cap: 0,
+        body_cap: 0,
+    };
+    let mut table = Table::new(1, empty);
+    let _ticket = get(&mut table, 1, 10, 100).unwrap();
+    let (started, submit) = begin(&mut table, 20);
+    let twin = Submit {
+        buffer: Box::default(),
+        ..submit
+    };
+    assert!(table.unstarted(started, submit).is_ok());
+    let twin = (table.unstarted(started, twin)).expect_err("the start is back already");
+
+    let (again, terminal) = start(&mut table, 21, Outcome::Complete);
+    assert_eq!(again, started);
+    assert_eq!(table.publish(again, terminal, 22), Ok(true));
+    assert!(
+        table.unstarted(again, twin).is_err(),
+        "the start was answered"
+    );
+    assert_eq!(table.counters(), counters(1, 0, 0));
 }
 
 /// A published terminal is held to the buffer its request was started with. With three requests with the polling side, a result published under another request's key is refused and handed back whole, also under the key of a cancelled request, where a publication is dropped: nothing is counted and no request gets a terminal. Each result then goes in under its own key, and each ticket reads its own.

@@ -253,9 +253,9 @@ impl Terminal {
         self.buffer
     }
 
-    /// Whether the terminal's buffer stands at `address`. A buffer moves from holder to holder and is never copied, so the address it had when its operation began names it among the buffers that hold a byte; buffers that hold none share one address.
-    pub(super) fn stands_at(&self, address: usize) -> bool {
-        self.buffer.as_ptr().addr() == address
+    /// Whether the terminal's buffer is the one `place` names by its address and its length. A buffer moves from holder to holder and is never copied, so while it lives the address it had when its operation began names it among the buffers that hold a byte; buffers that hold none share one address.
+    pub(super) fn stands_at(&self, place: (usize, usize)) -> bool {
+        (self.buffer.as_ptr().addr(), self.buffer.len()) == place
     }
 }
 
