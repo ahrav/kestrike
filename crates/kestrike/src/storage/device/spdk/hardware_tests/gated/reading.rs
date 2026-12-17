@@ -2065,7 +2065,11 @@ impl Prebind {
     /// the admission ahead of its open and gives it back once it has let the node go, and the stop closes the
     /// gate. A thread that reaches the gate behind the stop opens nothing. One that was admitted and has not
     /// answered by the end of the wait still holds its admission, whether it stands ahead of its open,
-    /// inside it, inside a read or between two: the start then goes no further.
+    /// inside it, inside a read or between two: the start then goes no further. The start reads the
+    /// admission once, at the end of its wait: ahead of its look at what the thread noted and ahead of the
+    /// report's publish. A thread that gives the admission back behind that reading, as one whose last
+    /// read returned inside the publish, still refuses the bind: the report may not hold what that read
+    /// observed, a failed piece among it.
     ///
     /// It returns `None`, and the start goes on to its bind, in every case but two. Where the report did not
     /// publish and the entry at its name could be neither cut to no byte nor removed
@@ -2093,6 +2097,9 @@ impl Prebind {
         let cap = self.bytes;
         let gate = Arc::new(Gate::default());
         let (admitting, stopping) = (Arc::clone(&gate), Arc::clone(&gate));
+        // Whether the reading's thread held its admission at the end of the start's wait.
+        let mut held = false;
+        let at_end = &mut held;
         let read = move |settled: &[Judged]| {
             let (settled, count) = (settled.to_vec(), settled.len() as u64);
             // What the reads have observed so far.
@@ -2120,6 +2127,14 @@ impl Prebind {
             };
             let stop = || stopping.close();
             within(reading, bound, &wait, stop).unwrap_or_else(|stopped| {
+                // The admission is read once, here: at the end of the wait, ahead of the look at what the
+                // thread noted and ahead of the report's publish. A thread that holds it by now refuses the
+                // bind, whatever it does behind this reading: its last read may return behind the look,
+                // with a failed piece the report then does not hold, and a reading of the admission behind
+                // the publish would find it given back and let the bind go on beside that report. A thread
+                // that has given it back by now noted each piece it observed ahead of that, so the look
+                // below holds them all.
+                *at_end = gate.out();
                 // The thread's own answer holds each observation up to the stop; without one, what it noted.
                 let noted = || seen.lock().unwrap_or_else(PoisonError::into_inner).clone();
                 let by_then = stopped.ended.unwrap_or_else(noted);
@@ -2145,9 +2160,9 @@ impl Prebind {
         let unproven = (taken.err())
             .filter(Unpublished::stands)
             .map(|_| format!("{READING}: {UNPROVEN}"));
-        // The thread answers behind its release, so an admission that is still out is a thread that gave no
-        // answer by the end of the wait.
-        let admitted = gate.out().then(|| format!("{READING}: {ADMITTED}"));
+        // The thread answers behind its release, so an admission that was out at the end of the wait is a
+        // thread that gave no answer by then.
+        let admitted = held.then(|| format!("{READING}: {ADMITTED}"));
         unproven.or(admitted)
     }
 }

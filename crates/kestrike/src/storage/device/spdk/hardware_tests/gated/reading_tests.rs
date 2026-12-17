@@ -6748,3 +6748,115 @@ fn a_record_cut_back_behind_a_kernel_replay_that_failed_leaves_the_refusal_and_n
         assert!(!owed, "cut {cut}: a report that states no record owes none");
     }
 }
+
+/// The start reads its reading's admission once, at the end of its wait: ahead of its look at what the
+/// reading's thread noted and ahead of the report's publish. The thread here stands inside the read of its
+/// second piece when both parts of the start's wait end with no answer. The case lets that read go inside
+/// the report's publish, at the first step of it, and holds the publish there until the thread has ended:
+/// the read gave the piece with other bytes than its write's, and the thread noted the failed piece, let
+/// the node go and gave its admission back, each ahead of the publish's end. The report holds what the
+/// reads had observed when the wait ended, one piece and none failed, with the reason that the thread may
+/// hold the node, and the reading refuses the bind by the admission that was out then. A start that read
+/// the admission behind the publish would find it given back: its bind would go on beside a report with
+/// no failed piece, which leaves the reading owed to the start's owner.
+#[test]
+fn a_read_that_returns_inside_the_publish_refuses_the_bind_by_the_admission_at_the_wait_s_end() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    let bytes = [piece(3), piece(4), piece(5)].concat();
+    let lines = [write(0, 0, &bytes), completed(0, true)];
+    let mut other = bytes.clone();
+    other[PIECE] ^= 1;
+    let scratch = Scratch::new();
+    let (host, state) = (hosted(&scratch), scratch.path().join("state"));
+    state_dir(&state);
+    tenured(&state, 1);
+    started(&state, 2);
+    std::fs::write(state.join(WRITES), record(&lines)).unwrap();
+    let (reading, asked) = three_pieces(&host, &other, Second::Outstanding);
+    // The reading's thread names itself at its open of the node, by its entry among the process's tasks:
+    // the entry goes with the thread, behind the thread's release of its admission and its answer.
+    let (naming, named) = mpsc::channel();
+    let (opening, naming) = (Arc::clone(&reading.open), Mutex::new(naming));
+    let open: Open = Arc::new(move |path: &Path| {
+        let own = std::fs::read_link("/proc/thread-self").ok();
+        let entry = own.map(|own| Path::new("/proc").join(own));
+        naming.lock().unwrap().send(entry).unwrap();
+        opening(path)
+    });
+    // The count of the parts of the start's wait that have ended.
+    let parts = Arc::new(AtomicUsize::new(0));
+    let (waiting, ended) = (Arc::clone(&reading.wait), Arc::clone(&parts));
+    let wait: Wait = Arc::new(move |answer: &mpsc::Receiver<Observed>, bound: Duration| {
+        let answered = waiting(answer, bound);
+        ended.fetch_add(1, Ordering::SeqCst);
+        answered
+    });
+    let reading = Prebind {
+        open,
+        wait,
+        ..reading
+    };
+    let Asked {
+        release,
+        ended: node,
+        starts,
+    } = asked;
+    // What the publish's first step found and did: the parts of the wait that had ended, whether the node
+    // was let go behind the read it let go, and whether the thread ended.
+    let stepped = Rc::new(Cell::new(None));
+    let (at_step, mut held) = (Rc::clone(&stepped), Some((release, node, named)));
+    SCRIPT.set(Some(Script {
+        outcomes: Vec::new(),
+        reached: Vec::new(),
+        observe: Box::new(move |_| {
+            let Some((release, node, named)) = held.take() else {
+                return;
+            };
+            let patience = Duration::from_secs(20);
+            let waited = parts.load(Ordering::SeqCst);
+            release.send(()).unwrap();
+            let let_go = node.recv_timeout(patience) == Err(mpsc::RecvTimeoutError::Disconnected);
+            let entry = named.recv_timeout(patience).ok().flatten();
+            let until = std::time::Instant::now() + patience;
+            let gone = entry.is_some_and(|entry| {
+                while entry.exists() && std::time::Instant::now() < until {
+                    std::thread::yield_now();
+                }
+                !entry.exists()
+            });
+            at_step.set(Some((waited, let_go, gone)));
+        }),
+    }));
+    let refused = reading.read(&host, &state, SERIAL);
+    let script = SCRIPT.take().expect("the script");
+    assert!(!script.reached.is_empty(), "the report's publish ran");
+    assert_eq!(
+        stepped.get(),
+        Some((2, true, true)),
+        "inside the publish, behind both parts of the wait, the read returned and the thread ended"
+    );
+    assert_eq!(
+        *starts.lock().unwrap(),
+        [0, UNIT],
+        "no read behind the wait"
+    );
+    let report = standing(&state).unwrap().expect("the start's report");
+    let observed = (report.observed.read, report.observed.failed.clone());
+    assert_eq!(
+        observed,
+        (1, None),
+        "what the reads had observed by the wait's end"
+    );
+    let why = report.observed.unread.as_deref().expect("the reason");
+    assert!(why.contains("it may hold the node"), "{why}");
+    let refused = refused.expect(
+        "the bind goes on beside a report that holds no failed piece, and the thread's last read \
+         observed one",
+    );
+    assert!(
+        refused.contains(READING) && refused.contains("still holds its admission"),
+        "the admission that was out at the end of the wait refuses the bind: {refused}"
+    );
+    let (result, _) = checked(&state, None, &passing_cell());
+    assert_eq!(verdict(&result), (false, UNREAD));
+}

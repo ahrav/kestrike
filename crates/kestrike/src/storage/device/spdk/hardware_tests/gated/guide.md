@@ -459,7 +459,10 @@ for the reads closes the gate. A reading that comes to the gate behind that clos
 was admitted and has not answered by the end of the last eighth still holds its admission, wherever it
 stands: ahead of its open, inside it, inside a read or between two. The bind step then refuses by itself,
 with the reading's reason and ahead of the binder's own check, so no bind starts beside a reading that may
-yet open or read the node. A node that holds one read past a quarter of the limit, and a reading that was
+yet open or read the node. The start reads the admission once, at the end of that eighth: ahead of its look
+at what the reads had observed and ahead of the report's publish. A reading that gives the admission back
+behind that, as one whose last read returned while the report was published, still refuses the bind, since
+the report may not hold what that read observed. A node that holds one read past a quarter of the limit, and a reading that was
 let through and then stood still, are the cases in which a `start` ends
 behind its reading, by its bind's refusal, with the report stating the pieces unread.
 
