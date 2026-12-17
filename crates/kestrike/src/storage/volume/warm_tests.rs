@@ -3668,11 +3668,19 @@ const PAGES: std::num::NonZeroU16 = std::num::NonZeroU16::new(2).unwrap();
 /// the key read missing.
 type Shown = ([u8; 32], Option<Vec<u8>>);
 
+/// What a load counted: the entries it installed and the entries it omitted, by its recovery report, and the units it
+/// left free beyond the writer's.
+struct Counts {
+    installed: u64,
+    omitted: u64,
+    freed: u64,
+}
+
 /// The values of coverage page `page` of [`PAGES`] before and after its saturation, built by the merge function under
-/// a cap of one entry: an invalidation of `key(held)` at version 0, then one of `key(over)`, whose entry would pass
-/// the cap. Asserts as premises that both keys lie on `page`, that the first value holds its one entry and reads
-/// unsaturated, and that the second reads saturated.
-fn saturating(page: u16, [held, over]: [u8; 2]) -> [CoveragePage; 2] {
+/// a cap of one entry from the entries that two invalidations at version 0 would write: that of `key(held)`, then
+/// that of `key(over)`, which would pass the cap. Asserts as premises that both keys lie on `page`, that the first
+/// value holds its one entry and reads unsaturated, and that the second reads saturated.
+fn saturating(page: u16, [held, over]: [u8; 2]) -> (CoveragePage, CoveragePage) {
     use super::super::super::cache::coverage::{
         Interval, Limits, decode_entries, merged, page_len, page_of,
     };
@@ -3687,23 +3695,23 @@ fn saturating(page: u16, [held, over]: [u8; 2]) -> [CoveragePage; 2] {
     let after = merged(&before, entry(over), limits).unwrap();
     assert_eq!(decode_entries(&before.entries), Some(vec![entry(held)]));
     assert_eq!((before.saturated, after.saturated), (false, true));
-    [before, after]
+    (before, after)
 }
 
-/// The bytes [`written`] published under each of its two keys, as a read delivers them. Keys 1 and 2 lie on pages 1
-/// and 0 of [`PAGES`], which the function asserts as a premise.
+/// The bytes [`written`] published under each of its two keys, as a read delivers them.
 fn published() -> [([u8; 32], Vec<u8>); 2] {
-    use super::super::super::cache::coverage::page_of;
-    assert_eq!([1, 2].map(|n| page_of(&key(n), PAGES)), [1, 0]);
     [1, 2].map(|n| (key(n), payload(&key(n), &[n; 40])))
 }
 
 /// Runs a warm load of the two entries [`written`] captured, under the coverage of `pages`, the values of pages 0 and
-/// 1, to `Live`. The load ends open. Returns the entries it installed, the entries it omitted and the units it left
-/// free beyond the writer's, and what a read of each captured key showed, in key order.
-fn loaded_under(pages: &[CoveragePage; 2]) -> ((u64, u64, u64), Vec<Shown>) {
-    use super::super::super::cache::coverage::Coverage;
+/// 1, to `Live`. Asserts as premises that keys 1 and 2 lie on pages 1 and 0 and that each captured entry stands at
+/// version 0, then that the load ends open and that its recovery report holds the counts the standing omission cases
+/// read from the attempt. Returns what the load counted and what a read of each captured key showed, in key order.
+fn loaded_under(pages: &[CoveragePage; 2]) -> (Counts, Vec<Shown>) {
+    use super::super::super::cache::coverage::{Coverage, page_of};
+    assert_eq!([1, 2].map(|n| page_of(&key(n), PAGES)), [1, 0]);
     let (store, entries, writer) = written(2);
+    assert!(entries.iter().all(|entry| entry.version == 0));
     relaunch_under(
         narrow,
         &store,
@@ -3713,7 +3721,16 @@ fn loaded_under(pages: &[CoveragePage; 2]) -> ((u64, u64, u64), Vec<Shown>) {
             settle(volume, control);
             assert_eq!(volume.metadata_outcome(), MetadataOutcome::Open);
             let warm = volume.metadata.warm.as_ref().unwrap();
-            let counts = (warm.rows(), warm.omitted, units(storage).0 - writer.0);
+            let report = volume.recovery_report().warm;
+            assert_eq!(
+                (report.installed, report.omitted),
+                (warm.rows(), warm.omitted)
+            );
+            let counts = Counts {
+                installed: report.installed,
+                omitted: report.omitted,
+                freed: units(storage).0 - writer.0,
+            };
             live(storage, volume);
             let mut reader = storage.register().unwrap();
             let mut shown: Vec<Shown> = (entries.iter())
@@ -3768,11 +3785,11 @@ fn judged(
 /// page values and the published bytes.
 #[test]
 fn a_load_handed_a_saturated_coverage_page_omits_its_member_and_serves_the_other_entry() {
-    let [_, saturated] = saturating(1, [3, 5]);
+    let (_, saturated) = saturating(1, [3, 5]);
     let pages = [CoveragePage::default(), saturated];
     let [_, (_, two)] = published();
     let (counts, shown) = loaded_under(&pages);
-    assert_eq!(counts, (1, 1, 1));
+    assert_eq!((counts.installed, counts.omitted, counts.freed), (1, 1, 1));
     assert_eq!(shown, [(key(1), None), (key(2), Some(two))]);
     assert_eq!(judged(&shown, &pages, &published()), Ok(()));
 }
@@ -3782,9 +3799,10 @@ fn a_load_handed_a_saturated_coverage_page_omits_its_member_and_serves_the_other
 /// bytes; held to the saturated value of page 1, that load fails by the judge's first rule.
 #[test]
 fn a_served_member_of_a_saturated_page_fails_the_judge_of_the_page_values() {
-    let [before, saturated] = saturating(1, [3, 5]);
+    let (before, saturated) = saturating(1, [3, 5]);
     let (counts, shown) = loaded_under(&[CoveragePage::default(), before]);
-    assert_eq!(counts, (2, 0, 0), "premise: nothing is omitted");
+    let counted = (counts.installed, counts.omitted, counts.freed);
+    assert_eq!(counted, (2, 0, 0), "premise: nothing is omitted");
     let served = published().map(|(key, bytes)| (key, Some(bytes)));
     assert_eq!(shown, served, "premise: key 1 is served its exact bytes");
     assert_eq!(
@@ -3798,9 +3816,11 @@ fn a_served_member_of_a_saturated_page_fails_the_judge_of_the_page_values() {
 /// that load fails by the judge's second rule.
 #[test]
 fn an_omitted_entry_that_nothing_excludes_fails_the_judge_of_the_page_values() {
-    let ([_, zero], [_, one]) = (saturating(0, [4, 6]), saturating(1, [3, 5]));
+    let (_, zero) = saturating(0, [4, 6]);
+    let (_, one) = saturating(1, [3, 5]);
     let (counts, shown) = loaded_under(&[zero, one.clone()]);
-    assert_eq!(counts, (0, 2, 2), "premise: both entries are omitted");
+    let counted = (counts.installed, counts.omitted, counts.freed);
+    assert_eq!(counted, (0, 2, 2), "premise: both entries are omitted");
     assert_eq!(
         shown,
         [(key(1), None), (key(2), None)],
