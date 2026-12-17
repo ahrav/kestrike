@@ -7,9 +7,10 @@
 //! the reader waits out; a prompt fill, the control, in which the owner
 //! answers no GET frame of a request it does not hold parked; and an owner
 //! that stops answering one GET, which then ends by its reader's own wait
-//! one ladder behind its last answer. Two further cases hold the owner's
-//! rule for its answers and the frames a parked GET costs each end, read
-//! from both ends' counters.
+//! one ladder behind its last answer. Further cases hold the owner's rule
+//! for its answers; the frames a parked GET costs each end, read from both
+//! ends' counters; an answer the link carries twice; the owner's
+//! allocations while it answers; and the reply ring's stated limit.
 
 use crate::net::fetch::{Decider, FetchConfig, Outcome};
 use crate::net::frame::{Header, Kind, Status, parse};
@@ -683,6 +684,60 @@ fn the_owners_turns_allocate_nothing_while_it_answers_parked_gets() {
             (allocations, report.answers, report.answers_dropped),
             (0, 8, 0),
             "the allocations of the owner's turns, and the answers it queued and dropped in them"
+        );
+    });
+}
+
+/// The reply ring's stated limit, under a ring of one entry and two GETs of
+/// one peer parked in one turn. Both resend in one turn for as long as they
+/// wait, the owner takes the two frames in one receive step, and the ring
+/// takes the first GET's answer and drops the second's in every round. The
+/// second GET draws no answer and ends `OwnerUnavailable` by its reader's
+/// own wait at its ladder's end, on a healthy owner whose count of dropped
+/// answers holds one for each of that GET's frames. The first waits on.
+#[test]
+fn a_ring_narrower_than_one_peers_parked_gets_drops_the_same_gets_answers_each_round() {
+    let config = OwnerConfig {
+        serve: ServeConfig {
+            replies: 1,
+            ..OWNER.serve
+        },
+        ..OWNER
+    };
+    scene_with(config, &PRINCIPALS, |mut scene| {
+        let _open = open_upload(&mut scene);
+        settle(&mut scene);
+        let before = scene.owner.report().parked;
+        let (first, second) = (get(&mut scene, 1, WAIT_US), get(&mut scene, 1, WAIT_US));
+        let first_wire = scene.clients[1].get_wire(first).expect("a live request");
+        let fetch = client_config(1).fetch;
+        let ladder = ladder_us(&fetch);
+        let mut wire = Wire::default();
+        for _ in 0..(ladder + ladder / 10) / TURN_US {
+            turn_watched(&mut scene, &mut wire, |_| false);
+        }
+        let ended =
+            (scene.clients[1].terminal(second)).map(|ended| (ended.outcome, ended.decided_by));
+        let report = scene.owner.report().parked;
+        assert_eq!(
+            (
+                ended,
+                report.answers_dropped - before.answers_dropped,
+                wire.answers
+                    .iter()
+                    .all(|(_, request)| *request == first_wire),
+            ),
+            (
+                Some((Outcome::Failed(Status::OwnerUnavailable), Decider::Wait)),
+                u64::from(fetch.attempts) + 1,
+                true,
+            ),
+            "the second GET's ending, the answers the ring dropped, one for each of its frames, and whether every answer sent names the first GET"
+        );
+        assert_eq!(
+            (scene.clients[1].outcome(first), wire.lost),
+            (None, 0),
+            "the first GET, each of its frames answered, waits on"
         );
     });
 }

@@ -2490,6 +2490,7 @@
             "net::parked_tests::answers::a_get_whose_owner_stops_answering_ends_owner_unavailable_by_its_own_wait",
             "net::parked_tests::answers::a_parked_frame_the_link_carries_twice_counts_once",
             "net::parked_tests::answers::a_parked_get_costs_each_end_one_frame_in_each_capped_wait",
+            "net::parked_tests::answers::a_ring_narrower_than_one_peers_parked_gets_drops_the_same_gets_answers_each_round",
             "net::parked_tests::answers::negative_control_a_reader_that_restarts_on_another_requests_frame_fails_the_silent_owner",
             "net::parked_tests::answers::negative_control_an_owner_that_answers_every_duplicate_fails_the_prompt_fill",
             "net::parked_tests::answers::negative_control_an_owner_that_queues_no_answer_fails_the_slow_fill",
