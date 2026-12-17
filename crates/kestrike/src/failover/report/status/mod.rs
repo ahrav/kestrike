@@ -16,6 +16,7 @@
 //!   no status. [`StatusReader::accept`] reads only the magic, the schema, the byte length and the writer before
 //!   the tag verifies in constant time, and reads the zone count after it.
 //! - STATUS-BOUNDED: a status holds at most [`MAX_ZONES`] parts and each part at most [`MAX_ROWS`] exception rows,
+//!   with [`ZonePart::omitted`] counting the remaining rows,
 //!   so a status is at most [`MAX_LEN`] bytes, which a compile-time assertion holds within 17 KiB.
 //! - CLOSED-LABELS: every label byte selects from a closed table and the decoder refuses any other byte; each
 //!   count array is indexed by a closed table (`part`), and the conversions from the steps' types match
@@ -49,10 +50,10 @@ pub use build::{Builder, Clock, Memory};
 pub use codec::{StatusKey, StatusReader, StatusWriter};
 pub use part::{
     ATTACHES, AttachOutcome, Attaches, BLOCKERS, Budgets, CLASSES, CREATES, Class, Create,
-    DECISIONS, Decided, ENROLLMENTS, Enrollment, Events, ExceptionRow, Flags, Hosts, RECEIPTS,
-    RECLAIMS, REFUSED, RESERVATIONS, ReceiptCount, Reclaim, Refused, Reservation, STANDBYS,
-    STEP_ERRORS, STORE_ALARMS, Standby, StepError, StoreAlarm, StoreState, ZonePart, closed_at,
-    health_at, need_at, positions, verdict_at,
+    DECISIONS, Decided, ENROLLMENTS, Enrollment, Events, ExceptionRow, Flags, Hosts, LSN_BUDGET,
+    RECEIPTS, RECLAIMS, REFUSED, RESERVATIONS, ReceiptCount, Reclaim, Refused, Reservation,
+    STANDBYS, STEP_ERRORS, STORE_ALARMS, Standby, StepError, StoreAlarm, StoreState, ZonePart,
+    closed_at, health_at, need_at, positions, verdict_at,
 };
 
 /// The body version this module encodes and the only one its reader accepts.

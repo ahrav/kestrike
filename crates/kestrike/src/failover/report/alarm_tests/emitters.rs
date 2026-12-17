@@ -1228,11 +1228,11 @@ fn the_records_next_lsn_gives_the_lsn_budget_row() {
     let shard_at = |number: u32, end: u64| {
         let records = survey::records(|r| {
             r.record.shard = crate::net::ownership::Shard::new(number).unwrap();
-            let generation = r.record.generation.get() as u32;
+            let generation = u32::try_from(r.record.generation.get()).unwrap();
             r.record.ancestry = Ancestry::new(&[Suffix {
                 session: crate::net::ownership::session_of(generation, 2),
-                start: end - 1,
-                certified: end,
+                start: end - 2,
+                certified: end - 1,
                 end,
             }])
             .unwrap();

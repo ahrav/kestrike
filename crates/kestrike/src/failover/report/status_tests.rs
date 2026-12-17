@@ -410,6 +410,38 @@ fn status_fields_and_fixtures() {
     );
 }
 
+/// `StatusReader::accept` returns `Schema { found: 2 }` for the contract's sealed schema-2 status before key lookup,
+/// and the reader keeps the state it had.
+#[test]
+fn a_sealed_schema_2_status_refuses_by_schema() {
+    let contract: Value = serde_json::from_str(CONTRACT).unwrap();
+    let bytes = unhex(contract["refusals"]["schema-2"]["bytes"].as_str().unwrap());
+    // Each schema-2 zone contributes a 570-byte fixed part. The two zones contain 35 rows in total.
+    assert_eq!(
+        (&bytes[..6], bytes.len()),
+        (&b"RSTS\0\x02"[..], 48 + 2 * 570 + 35 * ROW_LEN + 32)
+    );
+    let (body, tag) = bytes.split_at(bytes.len() - 32);
+    let label: &[u8] = b"ebs-recon-status";
+    assert_eq!(
+        crate::failover::assignment::hmac(&status_key().0, &[label, body]),
+        tag
+    );
+    let mut reader = StatusReader::default();
+    reader.accept(&sealed(&[sample(1, 3)]), key_of).unwrap();
+    let kept = format!("{reader:?}");
+    let calls = std::cell::Cell::new(0);
+    let refused = reader.accept(&bytes, |host| {
+        calls.set(calls.get() + 1);
+        key_of(host)
+    });
+    assert_eq!(
+        (refused, calls.get()),
+        (Err(ReportError::Schema { found: 2 }), 0)
+    );
+    assert_eq!(format!("{reader:?}"), kept);
+}
+
 /// The field at the dotted `path` of `scope`, `None` when a key is missing.
 fn at_path<'a>(scope: &'a Value, path: &str) -> Option<&'a Value> {
     path.split('.').try_fold(scope, |value, key| value.get(key))
@@ -703,23 +735,21 @@ fn label_bytes_past_their_tables_and_unknown_schemas_refuse() {
         field,
         "a generation budget whose limit is not GENERATION_MAX"
     );
-    for limit in [LSN_LIMIT, LSN_LIMIT + 2] {
-        assert_eq!(
-            writer().seal(
-                &[ZonePart {
-                    budgets: Budgets {
-                        lsn: known(30, limit),
-                        ..sample(1, 3).budgets
-                    },
-                    ..sample(1, 3)
-                }],
-                SEALED,
-                0
-            ),
-            field,
-            "an LSN budget of limit {limit}, where LSN_LIMIT + 1 is its one limit"
-        );
-    }
+    assert_eq!(
+        refused(|z| z[0].budgets.lsn = known(30, LSN_LIMIT)),
+        field,
+        "an LSN budget of limit LSN_LIMIT"
+    );
+    assert_eq!(
+        refused(|z| z[0].budgets.lsn = known(30, LSN_LIMIT + 2)),
+        field,
+        "an LSN budget of limit LSN_LIMIT + 2"
+    );
+    assert_eq!(
+        refused(|z| z[0].budgets.lsn = known(LSN_LIMIT + 2, LSN_LIMIT + 1)),
+        field,
+        "an LSN budget whose next LSN passes its limit"
+    );
     let spent = refused(|z| z[0].budgets.lsn = known(LSN_LIMIT + 1, LSN_LIMIT + 1));
     let accepted = StatusReader::default()
         .accept(&spent.unwrap(), key_of)
@@ -800,7 +830,7 @@ fn each_non_canonical_byte_refuses_with_its_rule() {
     let reasons = crate::failover::rollout::Reason::COUNT as u8;
     let ended = row - 9;
     let enrolling = row - 5;
-    let cases: [Edit<'_>; 27] = [
+    let cases: [Edit<'_>; 28] = [
         ("a flag byte of 2", &[(stale, 2)], 0, ReportError::Flag),
         (
             "one more shard enrolling past the stuck bound than shards that read enrolling",
@@ -919,6 +949,12 @@ fn each_non_canonical_byte_refuses_with_its_rule() {
         (
             "an LSN budget of limit LSN_LIMIT + 1 + 2^32",
             &[(lsn + 12, 0x01)],
+            0,
+            ReportError::Field,
+        ),
+        (
+            "an LSN budget whose next LSN, 2^32 + 30, passes its limit",
+            &[(lsn + 4, 0x01)],
             0,
             ReportError::Field,
         ),

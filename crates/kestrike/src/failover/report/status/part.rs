@@ -276,9 +276,9 @@ pub struct Budgets {
     pub generation: Members,
     /// The highest next LSN, with the limit [`LSN_BUDGET`]. A shard record's next LSN is
     /// [`suffix_start`](crate::storage::checkpoint::suffix_start): the end of its last suffix, or its cut when it
-    /// holds no suffix. A record with no checkpoint reads its cut, 0, and a chain that ends at `LSN_LIMIT + 1` reads
-    /// the limit. The shard record codec holds every recorded end and cut at or below `LSN_LIMIT + 1`
-    /// (BOUNDED-MANIFEST), so every record's next LSN lies within [`LSN_BUDGET`].
+    /// holds no suffix. A record that holds neither a checkpoint nor a suffix reads 0, and a chain that ends at
+    /// `LSN_LIMIT + 1` reads the limit. The shard record codec holds every recorded end and cut at or below
+    /// `LSN_LIMIT + 1` (BOUNDED-MANIFEST), so every record's next LSN lies within [`LSN_BUDGET`].
     pub lsn: Members,
 }
 

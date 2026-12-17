@@ -1759,11 +1759,11 @@ fn the_lsn_budget_reads_the_highest_next_lsn_of_the_records_read() {
     use crate::failover::records::{Ancestry, NamedCheckpoint, Suffix};
     use crate::net::ownership::session_of;
     use crate::storage::LSN_LIMIT;
-    let session = |epoch: u32| session_of(record().generation.get() as u32, epoch);
+    let session = |epoch: u32| session_of(u32::try_from(record().generation.get()).unwrap(), epoch);
     let shard_at = |number: u32, cut: u64, ends: &[u64]| {
         let mut records = records(number, v3(), vec![]);
         let r = &mut records.record;
-        r.attempts = ends.len().max(1) as u32;
+        r.attempts = u32::try_from(ends.len().max(1)).unwrap();
         if cut > 0 {
             r.checkpoint = Some(NamedCheckpoint {
                 slot: 0,
@@ -1776,8 +1776,8 @@ fn the_lsn_budget_reads_the_highest_next_lsn_of_the_records_read() {
         let suffixes: Vec<Suffix> = (ends.iter().zip(1..))
             .map(|(&end, k)| Suffix {
                 session: session(2 * k),
-                start: end - 1,
-                certified: end,
+                start: end - 2,
+                certified: end - 1,
                 end,
             })
             .collect();
@@ -1789,55 +1789,51 @@ fn the_lsn_budget_reads_the_highest_next_lsn_of_the_records_read() {
         );
         (row(number, ShardState::Protected, None), Some(records))
     };
-    let lsn = |shards: &[(ShardStatus, Option<ShardRecords>)]| {
+    let budgets = |shards: &[(ShardStatus, Option<ShardRecords>)]| {
         build(&[], shards, &mut Memory::default(), &wide(), 5).budgets
     };
     let limit = LSN_LIMIT + 1;
-    let unavailable = lsn(&[]);
     assert_eq!(
-        (
-            unavailable.attempts,
-            unavailable.generation,
-            unavailable.lsn
-        ),
-        (
-            Members::Unavailable,
-            Members::Unavailable,
-            Members::Unavailable
-        ),
+        budgets(&[]),
+        Budgets {
+            attempts: Members::Unavailable,
+            generation: Members::Unavailable,
+            lsn: Members::Unavailable,
+        },
         "a tick that read no record"
     );
     let unread = (row(3, ShardState::Protected, None), None);
-    assert_eq!(lsn(std::slice::from_ref(&unread)).lsn, Members::Unavailable);
-    let empty = shard_at(1, 0, &[]);
     assert_eq!(
-        lsn(std::slice::from_ref(&empty)).lsn,
-        known(0, limit),
-        "no checkpoint"
+        budgets(std::slice::from_ref(&unread)).lsn,
+        Members::Unavailable
     );
-    let cut = shard_at(2, 40, &[]);
-    assert_eq!(
-        lsn(std::slice::from_ref(&cut)).lsn,
-        known(40, limit),
-        "a cut and no suffix"
+    let (empty, cut, chain) = (
+        shard_at(1, 0, &[]),
+        shard_at(2, 40, &[]),
+        shard_at(4, 40, &[70, 90]),
     );
-    let chain = shard_at(4, 40, &[70, 90]);
-    assert_eq!(
-        lsn(std::slice::from_ref(&chain)).lsn,
-        known(90, limit),
-        "the last suffix's end"
-    );
+    for (shard, next, why) in [
+        (&empty, 0, "neither a checkpoint nor a suffix"),
+        (&cut, 40, "a cut and no suffix"),
+        (&chain, 90, "the last suffix's end, above its certified end"),
+    ] {
+        assert_eq!(
+            budgets(std::slice::from_ref(shard)).lsn,
+            known(next, limit),
+            "{why}"
+        );
+    }
     for shards in [
         [empty.clone(), chain.clone(), cut.clone(), unread.clone()],
         [unread, cut, chain, empty],
     ] {
         assert_eq!(
-            lsn(&shards).lsn,
+            budgets(&shards).lsn,
             known(90, limit),
             "the highest of the records read"
         );
     }
-    let spent = [shard_at(5, 0, &[limit])];
+    let spent = [shard_at(5, 40, &[limit])];
     let part = build(&[], &spent, &mut Memory::default(), &wide(), 5);
     assert_eq!(
         part.budgets.lsn,

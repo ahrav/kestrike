@@ -250,12 +250,15 @@ fn fields(part: &mut ZonePart, f: &mut impl Fields) -> Result<(), ReportError> {
     f.members(&mut part.hosts.silent)?;
     field(within(part.hosts.silent, MAX_HOSTS as u64))?;
     f.count(&mut part.hosts.self_suspect)?;
-    f.members(&mut part.budgets.attempts)?;
-    field(limit_is(part.budgets.attempts, u64::from(ATTEMPTS_MAX)))?;
-    f.members(&mut part.budgets.generation)?;
-    field(limit_is(part.budgets.generation, GENERATION_MAX))?;
-    f.members(&mut part.budgets.lsn)?;
-    field(limit_is(part.budgets.lsn, LSN_BUDGET))?;
+    let b = &mut part.budgets;
+    for (budget, limit) in [
+        (&mut b.attempts, u64::from(ATTEMPTS_MAX)),
+        (&mut b.generation, GENERATION_MAX),
+        (&mut b.lsn, LSN_BUDGET),
+    ] {
+        f.members(budget)?;
+        field(limit_is(*budget, limit))?;
+    }
     f.label(STORE_ALARMS, &mut part.store.alarm)?;
     f.counts(&mut part.store.outcomes)?;
     let e = &mut part.events;

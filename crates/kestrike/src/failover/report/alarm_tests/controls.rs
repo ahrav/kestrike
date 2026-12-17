@@ -493,33 +493,24 @@ pub(crate) fn host_silent() -> Twin<Members> {
     }
 }
 
-pub(crate) fn budget_attempts() -> Twin<Members> {
-    let limit = u64::from(crate::failover::records::ATTEMPTS_MAX);
+fn nine_tenths(limit: u64) -> Twin<Members> {
     let at = (limit * 9).div_ceil(10);
     Twin {
         fault: members(at, limit),
         clean: members(at - 1, limit),
     }
+}
+
+pub(crate) fn budget_attempts() -> Twin<Members> {
+    nine_tenths(u64::from(crate::failover::records::ATTEMPTS_MAX))
 }
 
 pub(crate) fn budget_generation() -> Twin<Members> {
-    let limit = u64::from(u32::MAX) - 1;
-    let at = (limit * 9).div_ceil(10);
-    Twin {
-        fault: members(at, limit),
-        clean: members(at - 1, limit),
-    }
+    nine_tenths(u64::from(u32::MAX) - 1)
 }
 
-/// The fault sets the budget's next LSN to nine tenths of `LSN_LIMIT + 1`, rounded up; the clean twin sets it one
-/// LSN lower.
 pub(crate) fn budget_lsn() -> Twin<Members> {
-    let limit = crate::storage::LSN_LIMIT + 1;
-    let at = (limit * 9).div_ceil(10);
-    Twin {
-        fault: members(at, limit),
-        clean: members(at - 1, limit),
-    }
+    nine_tenths(crate::storage::LSN_LIMIT + 1)
 }
 
 pub(crate) fn store_regression_reconciler() -> Twin<StoreAlarm> {
