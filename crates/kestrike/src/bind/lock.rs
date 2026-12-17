@@ -15,15 +15,38 @@
 //!   entry with the file it locked once, as its last lookup.
 //! - LOCK-FILE: the `bind.lock` file is its directory's owner's, with mode
 //!   `0o600`, so no other user can open it and hold the lock against the
-//!   directory's owner. `acquire` makes the file with that mode. On the
+//!   directory's owner. `acquire` opens the lock entry and makes none.
+//!   Where none stands, a caller that is the directory's owner makes the
+//!   file, with that mode and by a create that fails where an entry
+//!   stands by then; any other caller is refused with nothing made, so
+//!   root leaves no file of its own in another user's directory. Ahead of
+//!   that open it refuses, with [`OverflowUserRefusal`], a directory
+//!   whose owner reads as the kernel's overflow user ID: every user the
+//!   caller's user namespace leaves unmapped reads as that ID, so a lock
+//!   file that reads it too shows no owner of the directory. On the
 //!   descriptor it opened it refuses, with [`LockOwnerRefusal`], a file
 //!   whose owner is another user than the opened directory's, whoever the
 //!   caller is, so root takes a lock the directory's owner made. Behind
-//!   that check and ahead of the lock's attempt it sets, on the same
+//!   that check it refuses a lock file that is no inode of its own, one
+//!   with another count of names than one or on another mount than the
+//!   directory, and leaves its mode as it stood: a second name of a
+//!   record would give the change of mode that record's inode. Behind
+//!   both checks and ahead of the lock's attempt it sets, on the same
 //!   descriptor, a mode other than `0o600` to `0o600`: a lock file of the
 //!   directory's owner that an earlier acquisition left at a wider mode
 //!   is tightened by the first acquisition that opens it, one the lock's
 //!   holder then refuses included, and refuses no caller for its mode.
+//!   With the lock in hand it reads the mode back on that descriptor and
+//!   refuses, giving the lock back, a file on which a group or other
+//!   permission bit still stands: a file system can take a change of
+//!   mode without an error and not make it. The change of mode keeps out
+//!   later opens only. A descriptor that another user opened while the
+//!   file stood at a wider mode stays open, and that user still takes
+//!   the lock through it: it then refuses later acquisitions, and reads
+//!   to each of them as a holder. `acquire` neither sees nor closes such
+//!   a descriptor. That no other process has the lock file open is the
+//!   operator's to show, by the read of the lock file's descriptors in
+//!   `docs/runbooks/failover/RB-bind-volume.md`.
 //!
 //! Each PCI address has one exclusive device lock, `<bdf>.lock`, named by the
 //! address's canonical sysfs name. Every holder of a
@@ -86,6 +109,9 @@ const LOCK_NAME: &str = "bind.lock";
 
 /// LOCK-FILE: the mode of an owner lock's file.
 const LOCK_MODE: u32 = 0o600;
+
+/// The flags an owner lock's entry is opened with: the open follows no final link and waits on no FIFO.
+const LOCK_FLAGS: libc::c_int = libc::O_WRONLY | libc::O_NOFOLLOW | libc::O_NONBLOCK;
 
 fn lock_file(path: &Path, mode: u32) -> io::Result<File> {
     let file = OpenOptions::new()
@@ -153,12 +179,27 @@ impl OwnerLock {
     ///   leads to a non-directory. The kernel resolves the spelling as given: `ENAMETOOLONG` for `PATH_MAX`
     ///   bytes or more, `EACCES` for a final link it declines under `fs.protected_symlinks`, and `ELOOP` for a
     ///   link on a `nosymfollow` mount.
+    /// - The error of the opened directory's metadata read. Then the error of the read of
+    ///   `/proc/sys/kernel/overflowuid`, which keeps the read's kind and names the path, `InvalidData` for
+    ///   text there other than decimal digits and one line feed, and `PermissionDenied` that carries
+    ///   [`OverflowUserRefusal`] for a directory whose owner reads as that ID; each stands ahead of the lock
+    ///   entry's open. Then, where the directory holds no `bind.lock`
+    ///   entry: the error of the read of `/proc/thread-self`, whose owner is the calling thread's effective
+    ///   user; `PermissionDenied`, with no file made, for a caller that is another user than the directory's
+    ///   owner; and the create's error. A create that finds an entry another acquisition made meanwhile
+    ///   opens that entry, with the errors of the open below.
     /// - `WouldBlock` while another holder has the lock, `PermissionDenied` for an opened non-regular lock
     ///   entry such as a FIFO with a reader, and the entry's open error otherwise; a FIFO without a reader
-    ///   fails the open with `ENXIO`. Ahead of the lock's attempt: the error of either metadata read, then,
+    ///   fails the open with `ENXIO`. Ahead of the lock's attempt: the error of the entry's metadata read, then,
     ///   for an opened lock file, `PermissionDenied` that carries [`LockOwnerRefusal`] where its owner is
-    ///   another user than the opened directory's, then the error of the mode's change where its mode is not
-    ///   `0o600` and the caller may not change it.
+    ///   another user than the opened directory's, then the `statx` error of its mount's read or of the
+    ///   directory's and `Unsupported` where the kernel reports no mount ID, then `PermissionDenied`
+    ///   where it has another count of names than one or stands on another mount than the directory,
+    ///   then the error of the mode's change where its mode is not `0o600` and the caller may not
+    ///   change it.
+    /// - The error of the locked file's metadata read, then `PermissionDenied` where the mode it reads
+    ///   holds a group or other permission bit behind that change, as on a file system that takes a
+    ///   change of mode without an error and does not make it.
     /// - The error of `fs::canonicalize` on `state_dir`, then the lookup error of the canonical path or of
     ///   `state_dir`, each `NotFound` for a path that names no entry by then.
     /// - `Other` when the final entry of the canonical path or the directory resolved from `state_dir` differs
@@ -199,14 +240,30 @@ impl OwnerLock {
         let directory = HeldDirectory::open(given)?;
         #[cfg(test)]
         super::replay_control::act_ahead_of("ownerLockFile");
-        let flags = libc::O_WRONLY | libc::O_CREAT | libc::O_NOFOLLOW | libc::O_NONBLOCK;
-        let file = directory.entry(OsStr::new(LOCK_NAME), flags, LOCK_MODE)?;
-        // LOCK-FILE: the owner is read from the descriptor the lock is taken on, ahead of the lock.
-        let found = file.metadata()?;
         let owner = match owner {
             Some(owner) => owner,
             None => directory.metadata()?.uid(),
         };
+        // LOCK-FILE: every user the caller's user namespace leaves unmapped reads as the overflow ID, so a directory and a lock file that both read it can be two users'. Refused ahead of the lock entry's open.
+        let overflow = overflow_uid()?;
+        if owner == overflow {
+            return Err(OverflowUserRefusal::error(
+                Path::new(OVERFLOW_UID),
+                OverflowUserCause::ExpectedOwner(owner),
+                format!(
+                    "owner lock refused: its directory's owner {owner} is the kernel's overflow user ID"
+                ),
+            ));
+        }
+        // LOCK-FILE: the open makes no file. A file is made only where none stands, by a caller that is the directory's owner.
+        let file = match directory.entry(OsStr::new(LOCK_NAME), LOCK_FLAGS, 0) {
+            Err(absent) if absent.kind() == io::ErrorKind::NotFound => {
+                Self::made(&directory, owner)?
+            }
+            opened => opened?,
+        };
+        // LOCK-FILE: the owner is read from the descriptor the lock is taken on, ahead of the lock.
+        let found = file.metadata()?;
         if found.is_file() && found.uid() != owner {
             let refusal = LockOwnerRefusal {
                 owner: found.uid(),
@@ -216,6 +273,10 @@ impl OwnerLock {
         }
         // LOCK-FILE: the mode is set on the opened descriptor ahead of the lock's attempt, so a lock file whose lock another open holds is tightened by the call that holder refuses.
         if found.is_file() {
+            // LOCK-FILE: the change of mode reaches the inode the entry names, so the entry is held to an inode of its own first: a second name of a record would have that record's mode changed.
+            Self::sole(found.nlink(), directory.shares_mount(&file)?)?;
+            #[cfg(test)]
+            super::replay_control::act_ahead_of("ownerLockMode");
             Self::tightened(&file, found.mode())?;
         }
         let file = locked(file)?;
@@ -237,6 +298,55 @@ impl OwnerLock {
         })
     }
 
+    /// LOCK-FILE: makes the lock file of `directory`, where the caller's open found no entry, for a caller that
+    /// is `owner`, the user the directory's lock file is held to. The create fails where an entry stands by
+    /// then, and the entry another acquisition made in between is opened as it stands.
+    ///
+    /// # Errors
+    ///
+    /// The error of the read of `/proc/thread-self`, whose owner is the calling thread's effective user;
+    /// `PermissionDenied`, with no file made, for a caller that is another user than `owner`; the create's
+    /// error; and, for an entry that stood at the create, the error of its open.
+    fn made(directory: &HeldDirectory, owner: u32) -> io::Result<File> {
+        let caller = fs::metadata("/proc/thread-self")?.uid();
+        if caller != owner {
+            let absent = format!(
+                "the directory of user {owner} holds no lock file {LOCK_NAME}, and user {caller} makes none there"
+            );
+            return Err(io::Error::new(io::ErrorKind::PermissionDenied, absent));
+        }
+        let name = OsStr::new(LOCK_NAME);
+        let create = LOCK_FLAGS | libc::O_CREAT | libc::O_EXCL;
+        match directory.entry(name, create, LOCK_MODE) {
+            Err(stands) if stands.kind() == io::ErrorKind::AlreadyExists => {
+                directory.entry(name, LOCK_FLAGS, 0)
+            }
+            made => made,
+        }
+    }
+
+    /// LOCK-FILE: holds a lock file to an inode of its own, from what the descriptor the caller opened reads:
+    /// `links`, the names of its inode, and `mounted`, whether it stands on the mount of the directory it was
+    /// opened in.
+    ///
+    /// # Errors
+    ///
+    /// `PermissionDenied` for an inode with another count of names than one, then for one on another mount.
+    pub(super) fn sole(links: u64, mounted: bool) -> io::Result<()> {
+        let refused = |why: String| Err(io::Error::new(io::ErrorKind::PermissionDenied, why));
+        if links != 1 {
+            return refused(format!(
+                "the lock file {LOCK_NAME} has {links} names, and a lock file has one"
+            ));
+        }
+        if !mounted {
+            return refused(format!(
+                "the lock file {LOCK_NAME} stands on another mount than its directory"
+            ));
+        }
+        Ok(())
+    }
+
     /// LOCK-FILE: sets the mode of `file`, a lock file of the expected owner that the caller opened and whose
     /// mode read `mode` at that open, to `0o600` where it is another.
     fn tightened(file: &File, mode: u32) -> io::Result<()> {
@@ -246,11 +356,30 @@ impl OwnerLock {
         file.set_permissions(fs::Permissions::from_mode(LOCK_MODE))
     }
 
+    /// LOCK-FILE: judges `mode`, which a lock file's descriptor reads behind the change of its mode to `0o600`.
+    ///
+    /// # Errors
+    ///
+    /// `PermissionDenied` where a group or other permission bit stands in `mode`.
+    pub(super) fn closed(mode: u32) -> io::Result<()> {
+        if mode & 0o077 == 0 {
+            return Ok(());
+        }
+        let open = format!(
+            "the lock file {LOCK_NAME} reads mode {:o} behind its change to {LOCK_MODE:o}",
+            mode & 0o7777
+        );
+        Err(io::Error::new(io::ErrorKind::PermissionDenied, open))
+    }
+
     /// `checked` requires the caller to hold the lock on `file`. It returns the canonical path of `given`
-    /// when that path and `given` each name `directory` and the `bind.lock` entry of `directory` is `file`.
+    /// when `file` reads a mode no other user can open it by, that path and `given` each name `directory`
+    /// and the `bind.lock` entry of `directory` is `file`.
     fn checked(given: &Path, directory: &HeldDirectory, file: &File) -> io::Result<PathBuf> {
         #[cfg(test)]
         super::replay_control::act_ahead_of("ownerLockHeld");
+        // LOCK-FILE: the mode is read back on the locked descriptor, since the change's return is no proof of it.
+        Self::closed(file.metadata()?.mode())?;
         let canonical = fs::canonicalize(given)?;
         #[cfg(test)]
         super::replay_control::act_ahead_of("ownerLockNames");
