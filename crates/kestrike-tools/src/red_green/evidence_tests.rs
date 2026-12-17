@@ -32,6 +32,10 @@ pub(crate) fn mkfifo(path: &Path) {
 #[cfg(target_os = "linux")]
 const F_SETSIG: libc::c_int = 10;
 
+/// The value of `F_GETSIG` in Linux's `fcntl.h`.
+#[cfg(target_os = "linux")]
+const F_GETSIG: libc::c_int = 11;
+
 /// `LEASE_WAIT` bounds how long [`write_leased`] repeats `F_SETLEASE` after `EAGAIN` for a file
 /// outside NFS and SMB.
 #[cfg(target_os = "linux")]
@@ -78,18 +82,19 @@ fn write_leased_within(
     networked: &dyn Fn(&fs::File) -> bool,
 ) -> bool {
     let descriptor = file.as_raw_fd();
-    // SAFETY: `file` keeps the descriptor open, and `F_SETSIG` takes an integer argument.
-    let set = unsafe { libc::fcntl(descriptor, F_SETSIG, libc::SIGURG as libc::c_ulong) };
-    assert_eq!(
-        set,
-        0,
-        "{}: F_SETSIG: {}",
-        shown.display(),
-        io::Error::last_os_error()
-    );
     let began = Instant::now();
     let mut classified = None;
     loop {
+        // After `networked(file)` returns, `F_GETSIG` can report 0 (the default `SIGIO`).
+        // SAFETY: `file` keeps the descriptor open, and `F_SETSIG` takes an integer argument.
+        let set = unsafe { libc::fcntl(descriptor, F_SETSIG, libc::SIGURG as libc::c_ulong) };
+        assert_eq!(
+            set,
+            0,
+            "{}: F_SETSIG: {}",
+            shown.display(),
+            io::Error::last_os_error()
+        );
         // SAFETY: `file` keeps the descriptor open, and `F_SETLEASE` takes an integer argument.
         let taken =
             unsafe { libc::fcntl(descriptor, libc::F_SETLEASE, libc::F_WRLCK as libc::c_ulong) };
@@ -793,8 +798,13 @@ fn a_write_lease_is_taken_once_the_file_s_other_open_file_description_closes() {
         return;
     };
     let other = fs::File::open(&path).expect("the file opens");
-    let lease = Lease::take_behind_refusal(&path, || drop(other))
-        .expect("the lease is taken once the other description closes");
+    let closed = Cell::new(false);
+    let lease = Lease::take_behind_refusal(&path, || {
+        drop(other);
+        closed.set(true);
+    })
+    .expect("the lease is taken once the other description closes");
+    assert!(closed.get(), "the closure runs at the refusal");
     let opened = OpenOptions::new()
         .read(true)
         .custom_flags(libc::O_NONBLOCK)
@@ -872,12 +882,16 @@ fn a_refusal_on_a_network_file_system_is_retried_and_reads_as_no_lease_past_its_
 }
 
 /// `mknodat` creates the inode; the requester's `open` creates its sole open file description.
+/// [`leasable`] establishes that the scratch file system grants leases, so a request that returns
+/// no lease for the made file fails the case.
 #[cfg(target_os = "linux")]
 #[test]
 fn a_lease_granted_with_no_refusal_ahead_of_it_is_a_panic_that_names_the_file() {
     use rustix::fs::{CWD, FileType, Mode, mknodat};
-    let scratch = Scratch::new("red-green-lease");
-    let path = scratch.0.join("leased.txt");
+    let Some((scratch, _probed)) = leasable() else {
+        return;
+    };
+    let path = scratch.0.join("made.txt");
     mknodat(
         CWD,
         &path,
@@ -891,9 +905,10 @@ fn a_lease_granted_with_no_refusal_ahead_of_it_is_a_panic_that_names_the_file() 
         Lease::take_behind_refusal(&path, || ran.set(true)).is_some()
     }));
     match taken {
-        Ok(false) => {
-            eprintln!("the filesystem refuses a write lease, so the property is not exercised");
-        }
+        Ok(false) => panic!(
+            "the request returned no lease on a file system that grants one: the closure ran: {}",
+            ran.get()
+        ),
         Ok(true) => panic!("the request returned a lease where it met no other description"),
         Err(payload) => {
             assert_eq!(
@@ -934,6 +949,9 @@ fn a_request_behind_a_classifier_that_outlasts_the_bound_is_granted() {
         write_leased_within(&file, &path, limit, &slow),
         "the lease is granted once the other description closes"
     );
+    // SAFETY: `file` keeps the descriptor open, and `F_GETSIG` takes no argument.
+    let signal = unsafe { libc::fcntl(file.as_raw_fd(), F_GETSIG) };
+    assert_eq!(signal, libc::SIGURG, "the granted lease breaks with SIGURG");
 }
 
 /// An announcement through links nested past `DEPTH` is an error, where a chain of `DEPTH` links resolves.
