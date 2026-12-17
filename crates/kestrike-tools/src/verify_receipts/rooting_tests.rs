@@ -377,3 +377,43 @@ fn the_library_is_the_first_root_where_the_manifest_leaves_its_name_and_path() {
     assert!(names_library("far-kit", "far_kit"));
     assert!(!names_library("far-kit", "far-kit") && !names_library("far", "probe"));
 }
+
+/// With `package.autolib = false`, Cargo requires `[lib]` to declare the library even when a
+/// `[[bin]]` target shares its name. The `[lib].path` field defaults to `src/lib.rs`. Test
+/// target discovery is independent of `package.autolib`.
+#[test]
+fn a_library_whose_discovery_is_off_is_rooted_by_a_lib_table_alone() {
+    let off = "[package]\nname = \"far\"\nautolib = false\n";
+    let clause = "turns the discovery of its library off and holds no [lib] table";
+    let undeclared = [
+        off.to_owned(),
+        "package = { name = \"far\", autolib = false }\n".to_owned(),
+        format!("{off}\n[[bin]]\nname = \"far\"\npath = \"src/main.rs\"\n"),
+    ];
+    for manifest in undeclared {
+        let found = library("far", &manifest).unwrap();
+        assert_eq!(found, unread(clause), "{manifest}");
+        let words = found.refusal("far", "far", "a cited test");
+        assert_eq!(words, Some(format!("the manifest of far {clause}")));
+    }
+    let declared = [
+        format!("{off}\n[lib]\n"),
+        format!("{off}\n[lib]\npath = \"src/lib.rs\"\n"),
+        format!("{OPEN}autolib = true\n"),
+    ];
+    for manifest in declared {
+        assert_eq!(library("far", &manifest), Ok(Rooting::First), "{manifest}");
+    }
+    let moved = format!("{off}\n[lib]\npath = \"src/actual.rs\"\n");
+    let elsewhere = unread("roots its library at src/actual.rs");
+    assert_eq!(library("far", &moved), Ok(elsewhere));
+    assert_eq!(rooted(off, FLAT), Ok(Rooting::Tests));
+    let untyped = "[package]\nname = \"far\"\nautolib = \"false\"\n";
+    for fault in [library("far", untyped), rooted(untyped, FLAT)] {
+        let fault = fault.unwrap_err();
+        assert_eq!(fault.class(), "ValueError", "{fault}");
+        let reason = fault.reason().to_str().unwrap();
+        let tail = "crates/far/Cargo.toml: package.autolib is no boolean";
+        assert!(reason.contains(tail), "{reason}");
+    }
+}

@@ -91,7 +91,9 @@ struct Library {
 struct Declared {
     package: Option<String>,
     automatic: bool,
-    library: Library,
+    /// An explicit `[lib]` table takes precedence over Cargo's library discovery. Without
+    /// `[lib]`, `package.autolib = false` yields `None`.
+    library: Option<Library>,
     tables: Vec<Table>,
     /// Whether a `[[bin]]` table of the target's name writes no path.
     binary: bool,
@@ -119,26 +121,32 @@ fn written(table: &DeTable<'_>) -> Written {
     }
 }
 
+/// Cargo enables target discovery by default when `[package]` omits `key`.
+fn discovery(package: &DeTable<'_>, key: &str) -> Result<bool, String> {
+    match member(package, key) {
+        None => Ok(true),
+        Some(DeValue::Boolean(on)) => Ok(*on),
+        Some(_) => Err(format!("package.{key} is no boolean")),
+    }
+}
+
 fn declared(text: &str, target: &str) -> Result<Declared, String> {
     let document = DeTable::parse(text).map_err(|error| error.message().to_owned())?;
     let tables = document.get_ref();
     let Some(DeValue::Table(package)) = member(tables, "package") else {
         return Err("the manifest holds no [package] table".to_owned());
     };
-    let automatic = match member(package, "autotests") {
-        None => true,
-        Some(DeValue::Boolean(on)) => *on,
-        Some(_) => return Err("package.autotests is no boolean".to_owned()),
-    };
+    let automatic = discovery(package, "autotests")?;
+    let discovered = discovery(package, "autolib")?;
     let library = match member(tables, "lib") {
-        None => Library {
+        None => discovered.then_some(Library {
             name: None,
             path: Written::Absent,
-        },
-        Some(DeValue::Table(library)) => Library {
+        }),
+        Some(DeValue::Table(library)) => Some(Library {
             name: string(library, "name", "lib.name")?,
             path: written(library),
-        },
+        }),
         Some(_) => return Err("lib is no table".to_owned()),
     };
     let mut found = Vec::new();
@@ -208,7 +216,11 @@ pub(super) fn names_library(krate: &str, target: &str) -> bool {
 }
 
 fn library(declared: &Declared, target: &str) -> Rooting {
-    let named = declared.library.name.as_ref();
+    let Some(library) = &declared.library else {
+        let clause = "turns the discovery of its library off and holds no [lib] table";
+        return Rooting::Unread(clause.to_owned());
+    };
+    let named = library.name.as_ref();
     if let Some(name) = named.filter(|name| *name != target) {
         return Rooting::Unread(format!("names its library {name}"));
     }
@@ -221,7 +233,7 @@ fn library(declared: &Declared, target: &str) -> Rooting {
     if declared.binary || !declared.tables.is_empty() {
         return Rooting::Unread(format!("declares the target {target} more than once"));
     }
-    match &declared.library.path {
+    match &library.path {
         Written::Absent => Rooting::First,
         Written::Text(path) if components(path).as_deref() == Some(&["src", "lib.rs"]) => {
             Rooting::First
@@ -236,8 +248,10 @@ fn library(declared: &Declared, target: &str) -> Rooting {
 /// `rooting` returns how the manifest of the crate `krate` roots `target`, read as TOML from
 /// the target's own tables. For a target named as the crate's library it reads the `[package]`
 /// and `[lib]` tables; a caller that reads the library with no manifest tests
-/// [`names_library`] ahead of the call. The 2015 edition's rule that a written test table
-/// turns automatic discovery off is not read: `package.autotests` alone decides. For a target
+/// [`names_library`] ahead of the call. With `package.autolib = false`, `rooting` requires an
+/// explicit `[lib]` table to recognize the library; otherwise it returns [`Rooting::Unread`].
+/// `rooting` uses `package.autotests` alone to determine automatic test discovery, including
+/// for 2015-edition crates with explicit `[[test]]` tables. For a target
 /// no table names, a file that a `[[test]]` table of another name writes as its path gives
 /// [`Rooting::Unbuilt`].
 ///
@@ -246,9 +260,9 @@ fn library(declared: &Declared, target: &str) -> Rooting {
 /// `rooting` returns the manifest's read faults and the fault of the status lookup of
 /// `tests/<target>.rs` or `tests/<target>/main.rs`; a `ValueError` fault that names the
 /// manifest where it is no TOML document, holds no `[package]` table, or holds a
-/// `package.name`, `package.autotests`, `lib`, `test` or `bin` member or a target's `name` of
-/// another type than Cargo reads; and a `ValueError` fault if `krate` or `target` is empty,
-/// equals `.` or `..`, or contains `/` or NUL.
+/// `package.name`, `package.autotests`, `package.autolib`, `lib`, `test` or `bin` member or a
+/// target's `name` with the wrong TOML type; and a `ValueError` fault if `krate` or `target`
+/// is empty, equals `.` or `..`, or contains `/` or NUL.
 pub(super) fn rooting(top: &Path, krate: &str, target: &str) -> Result<Rooting, Fault> {
     let target = component(target, "target")?;
     let package = top.join("crates").join(component(krate, "crate")?);
