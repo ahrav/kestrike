@@ -955,30 +955,49 @@ fn a_command_reads_the_null_device_and_a_variable_name_the_start_refuses_stops_t
 
 #[test]
 fn the_commands_of_one_probe_share_its_deadline() {
+    const TURNS: u32 = 8;
+    const GH_CUT: &str = "gh ran past the probe's 120 s";
     let stand = Stand::new();
-    stand.program("gh", r#"echo "$$" > "$STAND/pid"; exec /usr/bin/sleep 600"#);
     let limit = Duration::from_secs(120);
+    let slack = Duration::from_secs(30);
     let mut probe = Probe::new(&stand.environ(&[]), limit);
-    let first = probe.run(&["id", "-un"]);
-    assert_eq!(first, Ok((0, "tsw\n".to_owned(), String::new())));
-    let shares = (0..8).map(|doubling| Duration::from_millis(250 << doubling));
-    let mut cut_behind = |left: Duration| {
+    let written = |turn: u32| {
+        let pid = fs::read_to_string(stand.0.0.join(format!("pid.{turn}")));
+        pid.ok().filter(|pid| pid.ends_with('\n'))
+    };
+    let mut cut_behind = |turn: u32| {
+        let left = Duration::from_millis(250 << turn);
+        let body = format!(r#"echo "$$" > "$STAND/pid.{turn}"; exec /usr/bin/sleep 600"#);
+        stand.program("gh", &body);
         let now = std::time::Instant::now();
         let start = now.checked_sub(limit.saturating_sub(left));
         probe.start = start.expect("the clock holds the probe's start");
-        let cut = probe.run(&["gh", "api", "user"]);
+        let cut = probe.identity().expect_err("the probe's time runs out");
         let waited = now.elapsed();
-        assert_eq!(cut, Err("gh ran past the probe's 120 s".to_owned()));
         assert!(
             waited >= left && waited < limit,
+            "the probe ended {waited:?} after it had {left:?} left: {cut}"
+        );
+        let short = [
+            GH_CUT,
+            "id ran past the probe's 120 s",
+            "the probe's 120 s ran out before id",
+            "the probe's 120 s ran out before gh",
+        ];
+        assert!(short.contains(&cut.as_str()), "{cut}");
+        let pid = written(turn).filter(|_| cut == GH_CUT)?;
+        assert!(
+            waited < left.saturating_add(slack),
             "the second command ended {waited:?} after the probe had {left:?} left"
         );
-        let pid = fs::read_to_string(stand.0.0.join("pid")).unwrap_or_default();
-        pid.ends_with('\n').then_some(pid)
+        Some(pid)
     };
-    let pid = shares.into_iter().find_map(&mut cut_behind);
+    let pid = (0..TURNS).find_map(&mut cut_behind);
     let pid = pid.expect("the stand-in writes its ID inside 32 s of the probe's time");
     assert!(absent(&pid), "the command was reaped");
+    for pid in (0..TURNS).filter_map(written) {
+        assert!(absent(&pid), "the command of a share was reaped");
+    }
     let probe = Probe::new(&stand.environ(&[]), Duration::from_millis(50));
     std::thread::sleep(Duration::from_millis(60));
     stand.program("id", r#"echo ran > "$STAND/id-ran""#);
