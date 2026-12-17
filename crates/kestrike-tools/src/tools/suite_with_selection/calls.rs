@@ -1,0 +1,167 @@
+//! The Cargo calls of one run: the build step's, each stream's and the listings', each with the caller's
+//! words.
+//!
+//! [`STREAMS`] is the table of the streams, and [`SELECTIONS`] holds the two selections of the build
+//! step and of the listings. Between them the selections select every package of the workspace once, and
+//! each call of a stream selects within one of them, so a stream's Cargo finds its test programs built.
+//! [`Words`] cuts the caller's words and routes them: a word that selects a package goes to the calls that
+//! hold `--workspace`, where Cargo narrows nothing by it, and to no other, where it would add a package
+//! to a row's selection.
+
+use std::ffi::{OsStr, OsString};
+use std::process::Command;
+
+/// The program of every call.
+pub(super) const CARGO: &str = "cargo";
+
+/// The package whose test programs the first two streams run and the last stream excludes.
+const TOOLS: &str = "kestrike-tools";
+
+/// The two selections of the build step and of each listing, in the order of their calls.
+const SELECTIONS: [&[&str]; 2] = [&["-p", TOOLS], &["--workspace", "--exclude", TOOLS]];
+
+/// The streams in the table's order: each row's name, which names its files in the work directory, and
+/// the words of its `cargo test` calls, which run one after the other. A package that no row names
+/// runs in the last row, which selects by exclusion.
+pub(super) const STREAMS: [(&str, &[&[&str]]); 3] = [
+    ("tools", &[&["-p", TOOLS, "--test", "tools"]]),
+    (
+        "library",
+        &[&["-p", TOOLS, "--lib"], &["-p", TOOLS, "--doc"]],
+    ),
+    (
+        "others",
+        &[
+            &["--workspace", "--exclude", TOOLS, "--tests"],
+            &["--workspace", "--exclude", TOOLS, "--doc"],
+        ],
+    ),
+];
+
+/// Whether `word` selects a package in one of Cargo's five spellings, and whether the package's name is
+/// the next word: `-p` and `--package` take it from the next word, and `-pNAME`, `-p=NAME` and
+/// `--package=NAME` hold it.
+fn package(word: &OsStr) -> Option<bool> {
+    let bytes = word.as_encoded_bytes();
+    if bytes == b"-p" || bytes == b"--package" {
+        Some(true)
+    } else if bytes.starts_with(b"-p") || bytes.starts_with(b"--package=") {
+        Some(false)
+    } else {
+        None
+    }
+}
+
+/// `text` as a TOML basic string: between quotes, with a quote and a backslash behind a backslash and
+/// each control character as `\uXXXX`.
+fn quoted(text: &str) -> String {
+    let mut quoted = String::from('"');
+    for letter in text.chars() {
+        match letter {
+            '"' | '\\' => quoted.extend(['\\', letter]),
+            control if control.is_control() => {
+                quoted.push_str(&format!("\\u{:04X}", u32::from(control)));
+            }
+            other => quoted.push(other),
+        }
+    }
+    quoted.push('"');
+    quoted
+}
+
+/// The Cargo configuration under which Cargo starts each test program of a call through `sh`, which
+/// appends the program's standard error to the file `errors` and replaces itself with the program. The
+/// key `cfg(all())` holds for every target.
+fn runner(errors: &str) -> String {
+    format!(
+        r#"target."cfg(all())".runner=["sh","-c","exec \"$@\" 2>>\"$0\"",{}]"#,
+        quoted(errors)
+    )
+}
+
+/// The caller's words, cut at the first `--`.
+pub(super) struct Words<'a> {
+    /// The words ahead of the cut.
+    ahead: &'a [OsString],
+    /// The words ahead of the cut without those that select a package.
+    unpackaged: Vec<&'a OsString>,
+    /// The cut and the words behind it.
+    behind: &'a [OsString],
+}
+
+impl<'a> Words<'a> {
+    pub(super) fn of(arguments: &'a [OsString]) -> Self {
+        let cut = arguments
+            .iter()
+            .position(|argument| argument == "--")
+            .unwrap_or(arguments.len());
+        let (ahead, behind) = arguments.split_at(cut);
+        let mut unpackaged = Vec::new();
+        let mut words = ahead.iter();
+        while let Some(word) = words.next() {
+            match package(word) {
+                Some(true) => {
+                    words.next();
+                }
+                Some(false) => {}
+                None => unpackaged.push(word),
+            }
+        }
+        Self {
+            ahead,
+            unpackaged,
+            behind,
+        }
+    }
+
+    /// `cargo test` with the words `selection`, then `mode`, then the caller's words ahead of the cut:
+    /// all of them where the selection holds `--workspace`, and those that select no package elsewhere.
+    fn cargo(&self, selection: &[&str], mode: &[&str]) -> Command {
+        let mut call = Command::new(CARGO);
+        call.arg("test").args(selection).args(mode);
+        if selection.contains(&"--workspace") {
+            call.args(self.ahead);
+        } else {
+            call.args(&self.unpackaged);
+        }
+        call
+    }
+
+    /// The build step's calls, one for each selection.
+    pub(super) fn build(&self) -> Vec<Command> {
+        SELECTIONS
+            .iter()
+            .map(|selection| self.cargo(selection, &["--no-run"]))
+            .collect()
+    }
+
+    /// The calls of a stream whose row holds `rows` and whose standard-error file is `errors`: each with
+    /// `--no-fail-fast` and the caller's words on both sides of the cut. A call that starts test programs
+    /// through Cargo, which is each but a `--doc` call, carries the [`runner`] of `errors`.
+    pub(super) fn stream(&self, rows: &[&[&str]], errors: &str) -> Vec<Command> {
+        let runner = runner(errors);
+        rows.iter()
+            .map(|row| {
+                let mut call = if row.contains(&"--doc") {
+                    self.cargo(row, &["--no-fail-fast"])
+                } else {
+                    self.cargo(row, &["--no-fail-fast", "--config", &runner])
+                };
+                call.args(self.behind);
+                call
+            })
+            .collect()
+    }
+
+    /// The calls of one listing, one for each selection: `-- --list` and then `last`.
+    pub(super) fn listing(&self, last: Option<&str>) -> Vec<Command> {
+        SELECTIONS
+            .iter()
+            .map(|selection| {
+                let mut call = self.cargo(selection, &[]);
+                call.args(["--", "--list"]).args(last);
+                call
+            })
+            .collect()
+    }
+}

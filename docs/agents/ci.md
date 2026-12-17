@@ -463,7 +463,7 @@ not run yet is named as one, with the commands it takes.
 | `rust-format` | the pinned stable rustfmt over every tracked Rust file, the Verus, GenMC and fuzz sources outside the workspace among them | every landing: `rustup run "$STABLE" rustfmt --check` over the files `git ls-files -z '*.rs'` lists |
 | `workspace` | format, check and clippy, the peak bound, the protocol contract case, the receipt and its credit | every two hours: `bash scripts/rust-lane.sh workspace`, then the job's credit command |
 | `campaigns`, `search` | each row's witness, member and bound lines, the receipt and its credit | every two hours: `bash scripts/rust-lane.sh campaigns` and `bash scripts/rust-lane.sh search`, each followed by its job's credit command |
-| `workspace` | the selection judge's listing and execution checks | every two hours, as a step of the workspace lane's run. Not run at a landing today: the gate takes that entry next, with `bash scripts/tool.sh suite-with-selection` as its suite command in place of `cargo test --workspace --no-fail-fast`. The tool runs the suite, its two listings and then judges, in its own process, the selector's `run --cfg ordinary --arch ARCH` over the listings, the suite's output and its exit status |
+| `workspace` | the selection judge's listing and execution checks | every two hours, as a step of the workspace lane's run. Not run at a landing today: the gate takes that entry next, with `bash scripts/tool.sh suite-with-selection` as its suite command in place of `cargo test --workspace --no-fail-fast`. The tool builds the suite's test programs in one build step, runs the suite as three streams side by side, takes its two listings and then judges once, in its own process, the selector's `run --cfg ordinary --arch ARCH` over the listings, the streams' output and the suite's status |
 | `rc11` | the pinned herd7, each litmus outcome, the receipt and its credit | the workflow's own runs alone. Not run by the gate today: it takes this entry next, once its host has run the lane green and red with its herd7, as `bash scripts/rust-lane.sh herdtools`, `bash scripts/rust-lane.sh rc11`, then the job's credit command |
 | `preflight` | the native pins, the install's identity and the count of the registry tests listed and passed | the workflow's own runs alone |
 | `fuzz-smoke` | the pinned cargo-fuzz, the instrumented build, each target's seeds and timed run, the planted control, the receipt and its credit | the workflow's own runs alone |
@@ -475,17 +475,66 @@ of its command: the suite's output and the listings
 `cargo test --workspace -- --list --ignored`. The gate takes the entry next,
 with `bash scripts/tool.sh suite-with-selection` as its suite command, which
 makes the three files itself, so one command holds the suite's output, its
-exit status and both listings. The tool runs
-`cargo test --workspace --no-fail-fast` with the arguments and the environment
-its caller gives it, prints the suite's output as the suite writes it, takes
-the listings in the same target directory and profile so that they build
-nothing, and runs the judge. It ends with the suite's exit status where that
+exit status and both listings, and judges them once, as one whole run. The
+tool takes the arguments and the environment its caller gives it and starts a
+run in two steps. The build step is `cargo test --no-run` with the caller's
+words ahead of `--`, once for `-p kestrike-tools` and once for
+`--workspace --exclude kestrike-tools`, one after the other; where it fails,
+no stream starts and its status is the suite's. Behind it the suite runs as
+three streams side by side in the one target directory, the rows of this
+table, each call a `cargo test` with its row's words, `--no-fail-fast` and the
+caller's words:
+
+| Stream | Its calls, one after the other |
+| --- | --- |
+| `tools` | `-p kestrike-tools --test tools` |
+| `library` | `-p kestrike-tools --lib`, then `-p kestrike-tools --doc` |
+| `others` | `--workspace --exclude kestrike-tools --tests`, then `--workspace --exclude kestrike-tools --doc` |
+
+Each stream's Cargo finds its test programs built and compiles nothing. A
+call runs whatever the call ahead of it in its row ended with, and a stream
+runs to its end whatever another's status. A package that no row names runs in
+the last stream. A selection builds its dependencies with the features its
+own packages enable, so the streams' test programs are built under two
+selections where `cargo test --workspace` builds them under one. The suite's
+status is the first status above 0 among the streams in the table's order, a
+stream's being the first above 0 of its calls: Cargo's 101 where a test
+failed. Each listing is two Cargo calls in the build step's two selections,
+joined in one file, so it reads the builds the streams ran and builds nothing.
+The tool prints the build step's output and then each stream's output whole in
+the table's order, the first stream's as it is written, and runs the judge
+over the joined listings, the streams' outputs in the table's order and the
+suite's status.
+
+Each call of a stream that starts test programs through Cargo, which is each
+but the two `--doc` calls, carries a Cargo runner word, under which a test
+program starts through `sh` with its standard error appended to a file of its
+stream. The judged text so holds Cargo's lines and the test programs' standard
+output, and no line that a test program, or a process that inherits its
+standard error, writes to standard error: libtest writes an outcome's word and
+its line end in two writes, and such a line between the two leaves the judge
+an outcome it cannot read. rustdoc starts each doc test itself and captures
+both of its streams, so a `--doc` call carries no word. The tool prints a
+stream's standard-error file behind the stream's output, under one line of
+its own. Beside the word, a runner that the caller's Cargo configuration
+declares under a `cfg` key is Cargo's refusal, status 101, and a runner keyed
+by the target triple takes precedence over the word with no line: the judged
+text then holds the test programs' standard error again, which can make the
+judge refuse a sound run and cannot make it credit one. A process that
+inherits a test program's standard output writes into the judged text under
+either runner. A package word of the caller, `-p NAME` or one of Cargo's four
+other spellings of it, goes to the calls that hold `--workspace` and to no
+other; beside `--exclude` Cargo neither narrows by such a word nor checks it,
+so the run is the whole suite whatever package the word names. The tool's
+module documentation states each of these rules in full.
+
+The tool ends with the suite's exit status where that
 is nonzero, else with the status of a listing that failed, else with the
 judge's: a suite that passed is red where its build lacks a required test,
 ignores a test that has no registry row, or ran with a listed test filtered
-out. The judge's report and its line follow the suite's output, and the tool
+out. The judge's report and its line follow the streams' output, and the tool
 then writes one line that names the four statuses and the status they give,
-`exit N`. The tool keeps its three files in a
+`exit N`. The tool keeps its files in a
 directory it makes under `TMPDIR`, or under `/tmp`, and removes at its end. A
 removal that fails ends the tool 1 behind one more line, which names the
 directory and the error and stands behind the line of the four statuses: a
@@ -493,15 +542,17 @@ run whose statuses are each 0 then ends 1 with `exit 0` in its second to last
 line. The tool
 ends 1 with one line, having started no command, where a user other than its
 own and root owns that parent, where the parent's group or other users can
-write it without the sticky bit, and where the tool is started with
-SIGCHLD ignored. It keeps a stop signal ignored that it inherits ignored, so
+write it without the sticky bit, where the path of its directory there is no
+UTF-8 text, which the runner word cannot hold, and where the tool is started
+with SIGCHLD ignored. It keeps a stop signal ignored that it inherits ignored, so
 a caller that wants SIGINT or SIGHUP to stop the suite starts the tool with
-that signal at its default action. [The pre-push hook](#pre-push-checks) runs
+that signal at its default action. A stop signal reaches each command that
+runs, once, and the tool waits for each. [The pre-push hook](#pre-push-checks) runs
 the tool's cases for a push that changes the tool, its cases, the judge or a
 file the judge loads. The `workspace` lane does not call the tool: the lane
 judges its listings ahead of the suite, copies the suite's output through a
 pipe so that no test process holds `run.txt`, and binds each file in its
-receipt.
+receipt. A run of the tool writes no receipt and credits no record.
 
 `ARCH` is the gate host's `uname -m`, `x86_64` or `aarch64`. With
 `--arch` the judge requires no control of a module that
