@@ -142,7 +142,11 @@ CONTRACT_CASE=contract::the_supervisor_parses_every_worker_form
 LAB_CASES=(lab_tests::a_qualification_names_the_instance_and_the_volume_of_its_verified_assignment
   lab_tests::the_host_gate_s_lab_constructor_returns_a_gate_for_a_qualification
   lab_tests::the_standby_gate_s_lab_constructor_returns_a_gate_for_a_qualification
-  lab_tests::the_stored_assignment_under_another_key_verifies_to_no_assignment)
+  lab_tests::the_stored_assignment_under_another_key_verifies_to_no_assignment
+  lab_tests::the_lab_clock_reads_the_same_trusted_interval_twice
+  lab_tests::the_configured_listing_names_its_one_attachment_for_its_own_volume_alone
+  lab_tests::the_lab_client_refuses_a_mapping_of_single_reach_ahead_of_the_store_directory
+  lab_tests::the_lab_stop_s_flag_reads_set_behind_a_sigterm_and_one_guard_holds_the_signal)
 # With four test threads, the workspace lane caps each process matched by `UNIT_TEST_PROCESSES` at
 # `LIBRARY_PEAK_MIB` MiB of peak resident memory. With every unit test in the
 # library's process, that process peaked at 2.2 to 3.1 GiB on aarch64 and at 2385 MiB in the lane's run on the

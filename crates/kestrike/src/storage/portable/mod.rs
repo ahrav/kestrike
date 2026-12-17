@@ -23,7 +23,7 @@ mod reason_tests;
 pub(crate) mod recovery;
 #[cfg(test)]
 mod recovery_tests;
-#[cfg(test)]
+#[cfg(any(test, kestrike_lab))]
 pub(crate) mod scripted;
 mod segment_v2;
 #[cfg(all(

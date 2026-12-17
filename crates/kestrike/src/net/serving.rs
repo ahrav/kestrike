@@ -218,3 +218,35 @@ impl Drop for Serving {
         ACTIVE.store(false, Ordering::Relaxed);
     }
 }
+
+/// The stop request of a lab owner process: the guard of the process's SIGTERM and the flag its handler sets.
+/// While the value lives, SIGTERM's action is the close handler and the signal is open on the thread that
+/// installed it, as [`Serving`] states; dropping it on that thread restores the action the install replaced.
+/// At most one guard holds the disposition, a [`Serving`] of the same process among them.
+#[cfg(kestrike_lab)]
+pub struct LabStop {
+    /// Restores the action the install replaced when the value drops.
+    _serving: Serving,
+}
+
+#[cfg(kestrike_lab)]
+impl LabStop {
+    /// Installs the close handler for SIGTERM and opens the signal on the calling thread. The install clears
+    /// the flag; a SIGTERM pending for the thread runs the handler inside the install, so the flag can read set
+    /// at the return.
+    ///
+    /// # Errors
+    ///
+    /// As [`Serving::installed_on`] states: `ErrorKind::Other` while another guard holds the disposition, and
+    /// the error number of a refused `sigaction` or `pthread_sigmask`.
+    pub fn install() -> std::io::Result<Self> {
+        Serving::try_installed().map(|serving| Self { _serving: serving })
+    }
+
+    /// The flag the handler sets: it reads `true` once a SIGTERM reached the handler since the install. It is
+    /// the process's one request word, which outlives the guard: a caller reads it as its stop request for as
+    /// long as this guard lives, and the next install clears it.
+    pub fn flag(&self) -> &'static AtomicBool {
+        &REQUESTED
+    }
+}

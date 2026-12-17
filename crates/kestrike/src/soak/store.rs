@@ -738,25 +738,17 @@ fn volume_session(lock: &mut OwnerLock, volume: &str) -> Result<Session, String>
     volume_open(lock, volume, Reach::Shared).map(|opened| opened.session)
 }
 
-/// `gated_client` preserves the shard record's presence and contents. The client's lifetime is independent of
-/// `lock`, so a lane thread can own the client while the caller retains the lock. `gated_client` seeds
-/// `Watermark::default()` only when the shard record is absent and `log.load()` returns `NotFound`.
+/// The store and the watermark log over the store directory of the locked state directory, with the store's
+/// one shard and its owner's host, for a client that preserves the shard record's presence and contents. `held`
+/// seeds `Watermark::default()` only when the shard record is absent and `log.load()` returns `NotFound`.
 ///
 /// # Errors
 ///
-/// `gated_client` propagates failures from `store_dir`, the shard lookup, the watermark's seeding and
-/// `Client::open`. For an absent shard record, it also returns an error if `log.load()` fails with a kind other than
-/// `NotFound` or the loaded watermark contains the shard's mark.
-#[cfg(test)]
-pub(crate) fn gated_client(
-    lock: &OwnerLock,
-) -> Result<
-    (
-        Client<impl Store + Send + use<>, impl WatermarkLog + Send + use<>>,
-        (Shard, Host, Namespace),
-    ),
-    String,
-> {
+/// `held` propagates failures from `store_dir`, the shard lookup and the watermark's seeding. For an absent shard
+/// record, it also returns an error if `log.load()` fails with a kind other than `NotFound` or the loaded
+/// watermark contains the shard's mark.
+#[cfg(any(test, kestrike_lab))]
+fn held(lock: &OwnerLock) -> Result<(LocalStore, HeldLog, Shard, Host), String> {
     let (dir, owner) = store_dir(lock)?;
     let mut log = HeldLog::in_dir(&dir).map_err(|error| format!("soak watermark: {error}"))?;
     let store = LocalStore { dir, owner };
@@ -780,10 +772,67 @@ pub(crate) fn gated_client(
             Err(error) => return Err(format!("soak watermark: {error}")),
         }
     }
+    Ok((store, log, shard, host))
+}
+
+/// `gated_client` preserves the shard record's presence and contents, as [`held`] states. The client's lifetime
+/// is independent of `lock`, so a lane thread can own the client while the caller retains the lock.
+///
+/// # Errors
+///
+/// `gated_client` propagates the failures of [`held`] and of `Client::open`.
+#[cfg(test)]
+pub(crate) fn gated_client(
+    lock: &OwnerLock,
+) -> Result<
+    (
+        Client<impl Store + Send + use<>, impl WatermarkLog + Send + use<>>,
+        (Shard, Host, Namespace),
+    ),
+    String,
+> {
+    let (store, log, shard, host) = held(lock)?;
     let (store, log) = (
         super::scripted::Scripted(store),
         super::scripted::Scripted(log),
     );
+    let client = Client::open(store, log).map_err(|error| unopened(error).text())?;
+    Ok((client, (shard, host, NAMESPACE)))
+}
+
+/// The file store's client for a lab owner, over the store directory of the locked state directory, with the
+/// store's one shard, its owner's host and its namespace. It is the client [`held`] states, with no scripted
+/// wrapper: it preserves the shard record's presence and contents and creates no record, so a volume's records
+/// come from the lab's own seeding. The client's lifetime is independent of `lock`, so a lane thread can own the
+/// client while the caller retains the lock, which holds the store's one-writer exclusion for the process.
+///
+/// The store's requests reach files of this host alone, so one host reads and writes it: it is the first store
+/// of a lab owner on one host, and the exchange two hosts read replaces this constructor.
+///
+/// # Errors
+///
+/// A mapping whose [`reach`] is not `Shared` is refused ahead of the store directory, by the comparison
+/// [`open`] makes of a record's reach, with the code of that refusal: a lab owner fences through reservations
+/// alone. Otherwise the failures of [`held`] and of `Client::open`.
+#[cfg(kestrike_lab)]
+pub fn lab_client(
+    lock: &OwnerLock,
+    nvme: &NvmeBinding,
+) -> Result<
+    (
+        Client<impl Store + Send + use<>, impl WatermarkLog + Send + use<>>,
+        (Shard, Host, Namespace),
+    ),
+    String,
+> {
+    let mapped = reach(nvme);
+    if mapped != Reach::Shared {
+        let code = OpenReason::SingleReach(SingleReachCheck::Reach(mapped));
+        return Err(format!(
+            "soak store: the mappings record a device of {mapped:?} reach, {code}; a lab owner serves a volume of shared reach"
+        ));
+    }
+    let (store, log, shard, host) = held(lock)?;
     let client = Client::open(store, log).map_err(|error| unopened(error).text())?;
     Ok((client, (shard, host, NAMESPACE)))
 }
