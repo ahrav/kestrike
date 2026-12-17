@@ -205,8 +205,8 @@ pub struct Unbegun<'a, D: Disk> {
     /// The role the records named for the host, `None` where the incarnation ended ahead of its role read or on
     /// an unwind of the caller's code ahead of the sequence.
     pub role: Option<Role>,
-    /// The role a park behind this end waits in. `None` where the incarnation ended ahead of its role read,
-    /// through an exit that does not park.
+    /// The role a park behind this end waits in. `None` where the incarnation ended ahead of its role read or on
+    /// an unwind of the caller's code ahead of the sequence, through an exit that does not park.
     pub parking: Option<Parking>,
     /// The [`held_status`] of a restart held behind its bump, whether the bump's reply is unknown or the bump was
     /// refused as unsent, where its hand-over failed on every
@@ -234,7 +234,7 @@ pub struct Unbegun<'a, D: Disk> {
 /// A role read that fails ends [`Rerun::Records`], and one that unwinds ends [`Rerun::Unwound`], each with
 /// no device touched. So does an unwind of the caller's own code ahead of the sequence: the reading of `now_us`
 /// that dates the start, ahead of the `Starting` status, and behind that status a reading of the wait for the
-/// take, the lookup of `instance` and the vetting step.
+/// take, the lookup of `instance`, which a restart role alone asks, and the vetting step.
 ///
 /// `vet` is the caller's vetting step. For a restart or fresh role whose record passed the reach check it is
 /// called once, with the store client the sequence then reads and writes through and with the role, the volume
