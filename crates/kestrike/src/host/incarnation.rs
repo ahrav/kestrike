@@ -823,9 +823,9 @@ pub struct Ending<S, L, Z, T> {
     pub unpublished: Option<Box<Status>>,
     /// What became of the custody the incarnation left.
     pub stopped: Stopped<Z, T>,
-    /// The store client, where it survived: a lane's start that took the client and then failed or unwound, and
-    /// a lane whose end unwound, drop it. An exit that parks runs no park where the client is lost, and `left` is
-    /// `None` then.
+    /// The store client, where it survived: a lane's start that took the client and then failed or unwound, a
+    /// start that lost the lane it had begun among them, and a lane whose end unwound, drop it. An exit that
+    /// parks runs no park where the client is lost, and `left` is `None` then.
     pub client: Option<Client<S, L>>,
 }
 

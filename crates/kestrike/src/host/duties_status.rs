@@ -187,7 +187,8 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
     /// it waits for [`Duties::take_unpublished`], so both describe that one snapshot. Each call builds the status
     /// again: on a turn the duties themselves ended, the build replaces the status they built ahead of the
     /// caller's work, as the ending status and as its unpublished copy, so a caller calls it on such a turn only
-    /// where its work changed what ends the turn. Duties with no link publish nothing and read no clock.
+    /// where its work changed what ends the turn or what the status reports of the serving machine: its state,
+    /// its withdrawal cause or its flip request. Duties with no link publish nothing and read no clock.
     pub fn end_turn<'a, D: Disk, T: Datagrams<'a>>(
         &mut self,
         owner: &Owner<'_, 'a, '_, P, D, T>,
