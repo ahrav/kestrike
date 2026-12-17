@@ -313,6 +313,18 @@ impl Shape {
         Ok(guard.filter(|&guard| guard <= GUARD_LIMIT))
     }
 
+    pub(crate) fn fixture(
+        &self,
+        payload: usize,
+        units: u64,
+        slots: usize,
+    ) -> crate::storage::VolumeConfig {
+        match self.cpus {
+            Some(cpus) => super::binding::volume_on(cpus.recovery(), payload, units, slots),
+            None => crate::storage::test_volume_with(payload, units, slots),
+        }
+    }
+
     pub(super) fn plan(
         &self,
         warm: bool,
@@ -321,7 +333,7 @@ impl Shape {
         let payload = self.payload(&layout)?;
         let largest = self.largest()?;
         let slots = usize::try_from(self.keys).map_err(|_| "keys: past usize")? + 1;
-        let mut volume = crate::storage::test_volume_with(payload, layout.units, slots);
+        let mut volume = self.fixture(payload, layout.units, slots);
         volume.record.chunk_len = CHUNK_LEN;
         let record_units = (largest / IO_UNIT) as u64 + 2;
         volume.alloc_search_words =
@@ -334,9 +346,6 @@ impl Shape {
         volume.block_roots = self.roots()?;
         let jobs = (crate::storage::checkpoint::WINDOWS + 2) as u32;
         (volume.recovery.jobs, volume.recovery.adopt) = (jobs, jobs);
-        if let Some(cpus) = self.cpus {
-            volume.recovery.cpus = cpus.recovery();
-        }
         // A warm load reads windows bounded by both the maintenance buffer size and `checkpoint::READ_LEN`. Attach
         // requires the recovery limits to hold one window's input and output.
         let recovery = &mut volume.recovery;
