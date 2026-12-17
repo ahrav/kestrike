@@ -2907,6 +2907,83 @@ fn a_connect_refuses_stale_ahead_of_the_device_claim_where_a_mount_covers_the_ho
     );
 }
 
+/// Under the same covers a connect whose device lock is free makes no lock entry for the address: the refusal
+/// stands ahead of an attempt at the device claim, which the case with the lock held cannot tell from a claim
+/// that failed. Where no entry stands, an acquisition behind the refusal makes the entry the case looks for.
+#[test]
+fn a_connect_makes_no_device_lock_entry_ahead_of_its_stale_refusal_where_a_mount_covers_the_host_s_instance_or_boot()
+ {
+    use super::connect_tests::{held_device_lock, lock_entry_stands};
+    use crate::bind::authority_tests::{assert_covered, covering_tables};
+    let [instance, boot] = covering_tables();
+    let rows = [(instance, "0000:ae:00.5"), (boot, "0000:ae:00.6")].map(|(table, bdf)| {
+        let setup = recorded_attach(0, Live::Recorded, bdf);
+        let shown = setup.host().proc.join("thread-self/mountinfo");
+        std::fs::write(shown, crate::bind::fixture::mountinfo(&table, "/")).unwrap();
+        assert_covered(&setup, &table);
+        assert!(
+            !lock_entry_stands(&setup, bdf),
+            "premise: {bdf} has no lock entry ahead of the connect"
+        );
+        let refused = attach_refusal(&setup);
+        let entry = lock_entry_stands(&setup, bdf);
+        if !entry {
+            drop(held_device_lock(&setup, bdf));
+            assert!(
+                lock_entry_stands(&setup, bdf),
+                "control: an acquisition of {bdf} makes the entry the case looks for"
+            );
+        }
+        (refused, calls(), entry)
+    });
+    let refused = (Some(SpdkAttachError::Stale), Vec::<Call>::new(), false);
+    assert_eq!(
+        rows,
+        [refused.clone(), refused],
+        "the refusal, the native calls and whether a lock entry stands, under the board asset tag's cover, then \
+         under the boot ID's"
+    );
+}
+
+/// A mount table that cannot be read refuses the connect `Stale` and a restart's attach `Authority(Instance)`,
+/// each ahead of the connect's driver check, which judges the same table and refuses `KernelBinding`. Both
+/// identifier files read the recorded values, so the refusal rests on the table alone.
+#[test]
+fn a_connect_and_a_restart_attach_refuse_ahead_of_the_driver_check_where_the_host_s_mount_table_cannot_be_read()
+ {
+    use crate::failover::admission::AdmissionError;
+    let rows = [("0000:ae:00.7", false), ("0000:ae:01.3", true)].map(|(bdf, restart)| {
+        let setup = recorded_attach(0, Live::Recorded, bdf);
+        std::fs::remove_file(setup.host().proc.join("thread-self/mountinfo")).unwrap();
+        let recorded = setup.lock.mappings().unwrap();
+        assert_eq!(
+            setup.host().instance_and_boot(),
+            Some((recorded.instance, recorded.boot)),
+            "premise: both identifier files read the recorded values"
+        );
+        assert_eq!(
+            setup.host().driver(bdf),
+            None,
+            "premise: the driver check reads no driver without the table"
+        );
+        let refused = if restart {
+            restart_refusal(&setup)
+        } else {
+            attach_refusal(&setup)
+        };
+        (refused, calls(), attached().contains(bdf))
+    });
+    let instance = SpdkAttachError::Authority(AdmissionError::Instance);
+    assert_eq!(
+        rows,
+        [
+            (Some(SpdkAttachError::Stale), Vec::<Call>::new(), false),
+            (Some(instance), Vec::new(), false),
+        ],
+        "the connect, then the restart's attach"
+    );
+}
+
 #[test]
 fn spdk_attach_error_connect() {
     let bdf = "0000:ae:00.2";
