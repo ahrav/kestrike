@@ -75,11 +75,11 @@
   },
   {
    "path": "crates/kestrike/src/storage/device/spdk/hardware_tests/io2/judged.rs",
-   "sha256": "8ce829353cef40765cbb00e19a5af04629a76d1337f5b07f18c03622206afc5e"
+   "sha256": "1b415dc3bb6256d221f5cf14fc18ea63242fa60ee195f93b2ea45ae2c2a7adf4"
   },
   {
    "path": "crates/kestrike/src/storage/device/spdk/hardware_tests/io2/measure.rs",
-   "sha256": "56826878a8f686bbbc8d4beb0a889df8c250f13d2f50f580847c0662086e6292"
+   "sha256": "3072beff6645cd0708b05ee88dbbc4070e02da0c6e00227ba35aa43ad4f172d7"
   },
   {
    "path": "crates/kestrike/src/storage/device/spdk/hardware_tests/io2/mod.rs",
@@ -91,7 +91,7 @@
   },
   {
    "path": "crates/kestrike/src/storage/device/spdk/hardware_tests/io2/relay.rs",
-   "sha256": "d90801ebd9eb4420bda7e90a4cce1f21bdb16e90f6272580d4a1f3a13ec9d138"
+   "sha256": "da9e34531a925fbbed8c477c4f2edd064ad9c2653bc96c07b4d783a6255db997"
   },
   {
    "path": "crates/kestrike/src/storage/device/spdk/hardware_tests/io2/stand.rs",
@@ -103,7 +103,7 @@
   },
   {
    "path": "verification/measurement/targets/value-rules-io2.md",
-   "sha256": "c43cec6c0d187ce0253b8fb660d80a13a46ca00220a7a2ba8f5f5e5061ed73b1"
+   "sha256": "40e5ab2090843fc988bb3acb36bebf239ed2c857cdf296acb0f1e2e4244552c1"
   }
  ],
  "sizes": {

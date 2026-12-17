@@ -94,10 +94,19 @@ first_recovered_hit and refill_time are the values of the lines of those names a
 from the arm none's judge, in seconds as that judge wrote them, or null where the run took no line of the
 name: a run with a targets file states null for both, since the
 arm none's copy of that file holds no row of either measure. A figure is stated only where its number restates
-the judge's digits: one that a double would round, of sixteen digits or more, is stated as null. A value stated
+the judge's digits: one that a double would round, of sixteen digits or more, is stated as null, and a figure
+with a point is stated only below 2^33 seconds. A value stated
 is the judge's own: where the
 restart holds no recovered hit inside its span, the judge's line reads the restart span's seconds, so a value
 of first_recovered_hit does not by itself show a recovered hit.
+RECORD's seen states for each of the two figures whether its event was seen, under first_recovered_hit and
+refill_time: true where it was seen, false where the arm none's lines show that it was not, and null where the
+run took no line that can show it, which is a run with a targets file, an end that took no line of that judge,
+and a figure that the record does not restate. A recovered hit was seen where the first figure lies below the
+workload's restart_span_s and was not where the figure equals it, so a hit that ends exactly at the span's end
+reads as not seen; a figure above the span is no figure of that judge and reads null. The refill was seen where
+the lines hold the line refill-time, which the judge prints only where the acknowledged fills hold every key of
+the population, and was not where they hold no such line.
 RECORD's saturation states the arm none's saturation span: completed, the rows the span sampled, which hold
 each get that missed and the fill it queued; hits, refused and failed, the gets among those rows answered with
 a hit, refused and failed; length_us, the span's microseconds; and cpu_us with cpu_window_us, the serving
@@ -925,7 +934,7 @@ pub(super) fn saturated(
     })
 }
 
-/// What the end of a run judges with: the run's inputs and kind, the pinned tools, the owner lock the samples files were published under, the sealed copy of the arm "none"'s samples, the run's limit, the workload's open-loop rate, the arm "none"'s saturation span and the seal of an arm's targets copy.
+/// What the end of a run judges with: the run's inputs and kind, the pinned tools, the owner lock the samples files were published under, the sealed copy of the arm "none"'s samples, the run's limit, the workload's open-loop rate, the plan's restart span, the arm "none"'s saturation span and the seal of an arm's targets copy.
 pub(super) struct End<'e> {
     pub(super) inputs: &'e Inputs,
     pub(super) kind: &'e str,
@@ -935,6 +944,8 @@ pub(super) struct End<'e> {
     pub(super) samples: Option<&'e Pinned>,
     pub(super) limit_us: u64,
     pub(super) rate: u64,
+    /// The plan's restart span in seconds, against which `RECORD` reads whether the first recovered hit was seen.
+    pub(super) restart_span_s: u64,
     pub(super) saturation: Option<Saturated>,
     pub(super) seal: Seal<'e>,
 }
@@ -1011,6 +1022,7 @@ impl End<'_> {
         let driven = Driven {
             saturation: self.saturation,
             owed,
+            restart_span_s: self.restart_span_s,
             rate: self.rate,
             install_run,
         };
@@ -1300,6 +1312,7 @@ fn measured(var: &dyn Fn(&str) -> Option<std::ffi::OsString>) -> i32 {
         samples: copy.as_ref(),
         limit_us,
         rate: plan.rate,
+        restart_span_s: plan.restart_span_s,
         saturation,
         seal: &Pinned::of,
     };

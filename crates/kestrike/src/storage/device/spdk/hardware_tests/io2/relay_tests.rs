@@ -350,11 +350,12 @@ fn ended(exit: i32, measures: &[&str]) -> Ended {
     }
 }
 
-/// What a driver hands `amended` for a run of the kind `io2` with no targets file at a rate of 1,200: `saturation` as its saturation span and `install_run` as its executable's tick.
+/// What a driver hands `amended` for a run of the kind `io2` with no targets file at a rate of 1,200 and a restart span of 120 seconds: `saturation` as its saturation span and `install_run` as its executable's tick.
 fn driven(saturation: Option<Saturated>, install_run: usize) -> Driven {
     Driven {
         saturation,
         owed: Owed::plain("io2"),
+        restart_span_s: 120,
         rate: 1200,
         install_run,
     }
@@ -755,6 +756,11 @@ fn the_record_states_the_recovery_figures_of_the_arm_none_s_lines_and_its_satura
     let stated = amended(ended(0, &lines), None, None, driven(Some(saturation), 16));
     assert_eq!(stated.record["first_recovered_hit"], json!(60.25));
     assert_eq!(stated.record["refill_time"], json!(412.5));
+    let both = json!({"first_recovered_hit": true, "refill_time": true});
+    assert_eq!(
+        stated.record["seen"], both,
+        "a first figure below the span of 120 s, and the line of the refill"
+    );
     let span = json!({
         "completed": 2_400_000, "hits": 2_399_000, "refused": 40, "failed": 2,
         "length_us": 60_000_500, "cpu_us": 59_980_000, "cpu_window_us": 59_990_000,
@@ -786,6 +792,11 @@ fn the_record_states_the_recovery_figures_of_the_arm_none_s_lines_and_its_satura
     );
     let null = Some(&Value::Null);
     assert_eq!(nulls, (null, null, null), "each member stated as null");
+    let unshown = json!({"first_recovered_hit": null, "refill_time": false});
+    assert_eq!(
+        other.record["seen"], unshown,
+        "no line of the first hit shows nothing, and lines with no line of the refill show none"
+    );
     let ebs = "MEASURE {\"target\": \"ebs.first-recovered-hit\", \"value\": 3}";
     let foreign = amended(ended(0, &[ebs]), None, None, driven(None, 16));
     assert_eq!(
@@ -793,6 +804,96 @@ fn the_record_states_the_recovery_figures_of_the_arm_none_s_lines_and_its_satura
         Some(&Value::Null),
         "another kind's line"
     );
+    assert_eq!(foreign.record["seen"], unshown, "another kind's line");
+}
+
+/// `seen` states for each of the two recovery figures whether its event was seen. A first figure below the restart span states the recovered hit as seen, and one equal to the span as not seen, as a whole number or with its six places: the judge's line reads the span where no hit was recovered inside it. A figure above the span is no figure of that judge and states null. Lines that hold the line of the refill state it as seen, and lines of a run with no targets file that hold none state it as not seen. A run with a targets file, an end that took no line and a figure the record does not restate each state null: no line of theirs can show the event.
+#[test]
+fn the_record_states_whether_each_recovery_event_was_seen() {
+    let member = ", \"members\": {\"warm_install_run\": 16}}";
+    let line = |name: &str, value: &str| {
+        format!(
+            "MEASURE {{\"target\": \"io2.{name}\", \"value\": {value}, \"low\": 0, \"high\": 9{member}"
+        )
+    };
+    let seen = |first: Option<&str>, refill: Option<&str>| {
+        let mut lines = vec![line("hit-throughput", "81920000")];
+        lines.extend(first.map(|value| line("first-recovered-hit", value)));
+        lines.extend(refill.map(|value| line("refill-time", value)));
+        let given: Vec<&str> = lines.iter().map(String::as_str).collect();
+        let record = amended(ended(0, &given), None, None, driven(None, 16)).record;
+        (
+            record["seen"]["first_recovered_hit"].clone(),
+            record["seen"]["refill_time"].clone(),
+        )
+    };
+    let refill = Some("412.500000");
+    assert_eq!(
+        driven(None, 16).restart_span_s,
+        120,
+        "the span of these runs"
+    );
+    for below in ["60.250000", "119.999999", "0.000001", "7"] {
+        assert_eq!(
+            seen(Some(below), refill),
+            (json!(true), json!(true)),
+            "{below}"
+        );
+    }
+    for span in ["120.000000", "120"] {
+        let at = seen(Some(span), refill);
+        assert_eq!(
+            at,
+            (json!(false), json!(true)),
+            "{span}: the span's own seconds"
+        );
+    }
+    for above in ["120.000001", "121", "300.000000"] {
+        let past = seen(Some(above), refill);
+        assert_eq!(
+            past,
+            (Value::Null, json!(true)),
+            "{above}: no figure of the judge"
+        );
+    }
+    assert_eq!(
+        seen(Some("60.250000"), None),
+        (json!(true), json!(false)),
+        "lines with no line of the refill"
+    );
+    assert_eq!(
+        seen(None, None),
+        (Value::Null, json!(false)),
+        "no line of either"
+    );
+    // A figure the record does not restate is stated as null, and so is what it would show.
+    assert_eq!(
+        seen(Some("6.025e1"), Some("4.125e2")),
+        (Value::Null, Value::Null),
+        "two figures with an exponent"
+    );
+
+    let lines = [
+        line("hit-throughput", "81920000"),
+        line("first-recovered-hit", "60.250000"),
+        line("refill-time", "412.500000"),
+    ];
+    let given: Vec<&str> = lines.iter().map(String::as_str).collect();
+    let nulls = json!({"first_recovered_hit": null, "refill_time": null});
+    let mut targeted = ended(0, &given[..1]);
+    targeted.record["targets_sha256"] = "b".repeat(64).into();
+    let targeted = amended(targeted, None, None, driven(None, 16));
+    assert_eq!(targeted.record["seen"], nulls, "a run with a targets file");
+    let mut both = ended(0, &given);
+    both.record["targets_sha256"] = "b".repeat(64).into();
+    let both = amended(both, None, None, driven(None, 16));
+    assert_eq!(
+        (&both.record["seen"], &both.record["first_recovered_hit"]),
+        (&nulls, &json!(60.25)),
+        "a run with a targets file states a figure it took and no word on its event"
+    );
+    let cut = amended(ended(1, &[]), None, None, driven(None, 16));
+    assert_eq!(cut.record["seen"], nulls, "an end that took no line");
 }
 
 /// The two recovery figures of a record whose arm "none" printed `first` and `refill` as the values of its two recovery lines, with what [`line_value`] gave for each.

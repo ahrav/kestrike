@@ -681,10 +681,12 @@ fn a_failed_seal_s_record_reads_judged_cut_and_is_refused_with_exit_0() {
     assert_eq!(checked(run.state.path()), (1, None), "with exit 0");
 }
 
-/// The two figures are the record's seconds to the nearest microsecond: the first recovered hit in whole milliseconds, rounded down, and the refill time in seconds. A figure whose product with a thousand falls a hair short in binary still reads its millisecond.
+/// The two figures are the record's seconds to the nearest microsecond: the first recovered hit in whole milliseconds, rounded down, and the refill time in seconds. A figure whose product with a thousand falls a hair short in binary still reads its millisecond. Each is printed only where the record states its event as seen: a record that states it as not seen, or as null, prints null for the figure, whatever the record's own member reads.
 #[test]
 fn the_figures_are_the_record_s_seconds_as_whole_milliseconds_and_as_seconds() {
     let whole = whole();
+    let both = json!({"first_recovered_hit": true, "refill_time": true});
+    assert_eq!(whole["seen"], both, "the whole run saw both events");
     let figures = |first: Value, refill: Value| {
         let mut record = whole.clone();
         (record["first_recovered_hit"], record["refill_time"]) = (first, refill);
@@ -699,6 +701,84 @@ fn the_figures_are_the_record_s_seconds_as_whole_milliseconds_and_as_seconds() {
     assert_eq!(
         figures(Value::Null, Value::Null),
         (Value::Null, Value::Null)
+    );
+
+    // The record's figures stand, 60.250999 s and 412.5 s, and what it states of their events changes.
+    let seen = |hit: Value, refill: Value| {
+        let mut record = whole.clone();
+        record["seen"] = json!({"first_recovered_hit": hit, "refill_time": refill});
+        let result = resulted(&record.to_string(), ("made-run-1", 1), "made").unwrap();
+        (result["first_hit_ms"].clone(), result["refill_s"].clone())
+    };
+    let (yes, no) = (json!(true), json!(false));
+    assert_eq!(seen(yes.clone(), yes.clone()), (json!(60250), json!(412.5)));
+    assert_eq!(
+        seen(yes.clone(), no.clone()),
+        (json!(60250), Value::Null),
+        "a refill not seen"
+    );
+    assert_eq!(
+        seen(no.clone(), yes.clone()),
+        (Value::Null, json!(412.5)),
+        "a recovered hit not seen"
+    );
+    assert_eq!(
+        seen(Value::Null, Value::Null),
+        (Value::Null, Value::Null),
+        "no word on either event"
+    );
+    for (what, stated) in [
+        ("no seen", None),
+        ("a seen that is no object", Some(json!(true))),
+        (
+            "no member of the refill",
+            Some(json!({"first_recovered_hit": true})),
+        ),
+        (
+            "a word in place of the truth",
+            Some(json!({"first_recovered_hit": "seen", "refill_time": true})),
+        ),
+        (
+            "a number in place of the truth",
+            Some(json!({"first_recovered_hit": true, "refill_time": 1})),
+        ),
+    ] {
+        let mut record = whole.clone();
+        let members = record.as_object_mut().unwrap();
+        match stated {
+            Some(stated) => members.insert("seen".to_owned(), stated),
+            None => members.remove("seen"),
+        };
+        let read = resulted(&record.to_string(), ("made-run-1", 1), "made");
+        assert!(read.is_err(), "{what}: {read:?}");
+    }
+}
+
+/// A run whose first figure equals the restart span reads `ok` and prints no first hit: the judge's line reads the span's seconds where no hit was recovered inside the span, so the record states the recovered hit as not seen, and the case prints null where the span's milliseconds stand in the record. The run's lines hold no line of the refill, so the record states the refill as not seen and the case prints null for it as well.
+#[test]
+fn a_run_whose_first_figure_equals_the_restart_span_prints_no_first_hit_beside_ok() {
+    let run = Run::new(None);
+    let inputs = inputs(run.state.path(), false);
+    let span = r#"MEASURE {"target": "made.first-recovered-hit", "value": 120.000000, "low": 120.000000, "high": 120.000000}"#;
+    let lines = [NONE[0], NONE[1], NONE[2], NONE[3], NONE[4], span];
+    judge_with(&inputs, &lines, 0);
+    let record = published(&inputs, run.ended(&inputs, Ok(&run.none), true));
+    assert_eq!(
+        (&record["first_recovered_hit"], &record["refill_time"]),
+        (&json!(120.0), &Value::Null)
+    );
+    let unseen = json!({"first_recovered_hit": false, "refill_time": false});
+    assert_eq!(record["seen"], unseen);
+    let (exit, result) = checked(run.state.path());
+    let result = result.expect("a RESULT line");
+    assert_eq!(
+        (
+            exit,
+            &result["ok"],
+            &result["first_hit_ms"],
+            &result["refill_s"]
+        ),
+        (0, &json!(true), &Value::Null, &Value::Null)
     );
 }
 
@@ -756,6 +836,7 @@ fn a_state_directory_with_no_record_of_this_cycle_ends_with_exit_1_and_no_line()
         "cut",
         "first_recovered_hit",
         "refill_time",
+        "seen",
         "form",
         "run",
         "cycle",

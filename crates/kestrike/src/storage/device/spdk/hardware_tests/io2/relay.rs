@@ -401,13 +401,47 @@ pub(crate) struct Driven {
     pub(crate) saturation: Option<Saturated>,
     /// The ids each arm owes a line of: those of the targets copies the run sealed, or of a run with no targets file.
     pub(crate) owed: Owed,
+    /// The plan's restart span in seconds, which the judge's line of the first recovered hit reads where the span holds no recovered hit.
+    pub(crate) restart_span_s: u64,
     /// The workload's open-loop rate.
     pub(crate) rate: u64,
     /// The install tick of the run's executable, which each relayed line carries as its member.
     pub(crate) install_run: usize,
 }
 
-/// `amended` adds to a run's end what the case states beside the cell's record. `capture` is the capture tenure with its samples' digest, where one ran, and `judged` what its judge run gave; its record goes under `capture`. A successful `judged` holds the capture judge's lines already kept and renamed for the capture arm, as [`renamed`] gives them for [`CAPTURED`] and [`SUFFIX`] and as `measure::relayed` returns them, with no `members` yet. Of the lines it is handed `amended` takes those of the arm's measures under the suffix alone and adds the member to each: a judge's output handed as the judge printed it holds none, so it prints no line under the arm "none"'s names and none of a measure the capture arm did not run, and the arm reads as one whose judge printed none. Where the run ended with exit 0, the capture lines follow the arm "none"'s lines with the same member, and the record's count states the lines of both arms; a run that ended otherwise prints no line of either arm. The cell's record reads the verdict `none` only for a run that ended with exit 0 and no line, so a record that gains capture lines reads no verdict, as the cell's own reads with a line. `arms` states for each arm whether its lines were printed and, where they were withheld, one word of why. Beside them it states under `targets` the target ids of the lines the arm relayed, in their order, and under `owed` the ids of the rows it owes, as `driven.owed` holds them, or null. For the arm "none" the relayed ids are those of the lines in `ended.measures` as the cell's end took them, the lines of a run with no targets file that are no row of the arm among them; for the capture arm they are those of the lines added here, under the suffix; an arm that relayed no line states an empty list. `arms` states what the run's end selected ahead of the final seal: a record whose `unsynced` is not null or whose `exit` is not 0 printed no line, whatever `arms` reads. `first_recovered_hit` and `refill_time` hold the values of the lines of those names in `ended.measures`, the lines the run took from the arm "none"'s judge, in seconds as the judge wrote them, or null where `ended.measures` holds no line of the name or holds one whose figure [`line_value`] refuses: an end that took no line of that judge states null for both, whatever the judge wrote. A value is the judge's own figure. A figure with a point is stated only below 2^33 seconds, and the record states none at or above it: from there on two figures of six places can read as one double, and the record's writer can state another last digit than the judge wrote, where no run's clock reaches. The judge's line of the first recovered hit reads the restart span's seconds where that span holds no recovered hit, so a value stated does not by itself show a recovered hit. A run with a targets file states null for both: the arm "none"'s copy of that file holds the rows of its five measures and no row of either of these, so its judge prints no line of them. `saturation` holds the arm "none"'s saturation span, or null.
+/// The member `seen` of `RECORD`: for each of the two recovery figures, whether the arm "none"'s lines show that its event was seen, as true or false, or null where the run took no line that can show it. `told` says that the lines can show the events: the run was given no targets file and its end took lines of the arm "none"'s judge. `first` and `refill` are the two figures as [`line_value`] read them, and `refilled` says that the lines hold the line `refill-time`.
+///
+/// A recovered hit was seen where the figure of the first recovered hit lies below `restart_span_s`, the plan's restart span, and was not where the figure equals it: the judge's line reads the span's seconds where the span holds no recovered hit. It reads them for a hit that ends exactly at the span's end as well, so such a hit reads as not seen. A figure above the span is no figure of that judge, and `seen` states null for it, as for a line with no figure and for a figure that the record refuses to restate. The refill was seen where the lines hold the line `refill-time` with a figure the record states, which the judge prints only where the acknowledged fills hold every key of the population, and was not where the lines hold no such line.
+fn seen(
+    told: bool,
+    (first, refill): (&Result<Value, String>, &Result<Value, String>),
+    refilled: bool,
+    restart_span_s: u64,
+) -> Value {
+    use std::cmp::Ordering::{Equal, Greater, Less};
+    let span = restart_span_s as f64;
+    let hit = match first {
+        Ok(figure) if told => {
+            figure
+                .as_f64()
+                .and_then(|seconds| match seconds.partial_cmp(&span)? {
+                    Less => Some(true),
+                    Equal => Some(false),
+                    Greater => None,
+                })
+        }
+        _ => None,
+    };
+    let refill = match refill {
+        _ if !told => None,
+        Ok(figure) if refilled => (!figure.is_null()).then_some(true),
+        Ok(_) => Some(false),
+        Err(_) => None,
+    };
+    json!({"first_recovered_hit": hit, "refill_time": refill})
+}
+
+/// `amended` adds to a run's end what the case states beside the cell's record. `capture` is the capture tenure with its samples' digest, where one ran, and `judged` what its judge run gave; its record goes under `capture`. A successful `judged` holds the capture judge's lines already kept and renamed for the capture arm, as [`renamed`] gives them for [`CAPTURED`] and [`SUFFIX`] and as `measure::relayed` returns them, with no `members` yet. Of the lines it is handed `amended` takes those of the arm's measures under the suffix alone and adds the member to each: a judge's output handed as the judge printed it holds none, so it prints no line under the arm "none"'s names and none of a measure the capture arm did not run, and the arm reads as one whose judge printed none. Where the run ended with exit 0, the capture lines follow the arm "none"'s lines with the same member, and the record's count states the lines of both arms; a run that ended otherwise prints no line of either arm. The cell's record reads the verdict `none` only for a run that ended with exit 0 and no line, so a record that gains capture lines reads no verdict, as the cell's own reads with a line. `arms` states for each arm whether its lines were printed and, where they were withheld, one word of why. Beside them it states under `targets` the target ids of the lines the arm relayed, in their order, and under `owed` the ids of the rows it owes, as `driven.owed` holds them, or null. For the arm "none" the relayed ids are those of the lines in `ended.measures` as the cell's end took them, the lines of a run with no targets file that are no row of the arm among them; for the capture arm they are those of the lines added here, under the suffix; an arm that relayed no line states an empty list. `arms` states what the run's end selected ahead of the final seal: a record whose `unsynced` is not null or whose `exit` is not 0 printed no line, whatever `arms` reads. `first_recovered_hit` and `refill_time` hold the values of the lines of those names in `ended.measures`, the lines the run took from the arm "none"'s judge, in seconds as the judge wrote them, or null where `ended.measures` holds no line of the name or holds one whose figure [`line_value`] refuses: an end that took no line of that judge states null for both, whatever the judge wrote. A value is the judge's own figure. A figure with a point is stated only below 2^33 seconds, and the record states none at or above it: from there on two figures of six places can read as one double, and the record's writer can state another last digit than the judge wrote, where no run's clock reaches. The judge's line of the first recovered hit reads the restart span's seconds where that span holds no recovered hit, so a value stated does not by itself show a recovered hit: `seen` states for each of the two figures whether its event was seen, as [`seen`] reads the lines against `driven.restart_span_s`. Each of its two members, `first_recovered_hit` and `refill_time`, is true where the event was seen, false where the lines show that it was not, and null where the run took no line that can show it: a run with a targets file, which the record states by a `targets_sha256` that is not null, an end that took no line of that judge, and a figure that the record does not restate. A hit that ends exactly at the restart span's end reads as not seen, and a first figure above the span is no figure of that judge and reads null. A run with a targets file states null for both figures: the arm "none"'s copy of that file holds the rows of its five measures and no row of either of these, so its judge prints no line of them. `saturation` holds the arm "none"'s saturation span, or null.
 pub(crate) fn amended(
     mut ended: Ended,
     capture: Option<(&Captured, Option<&str>)>,
@@ -417,12 +451,16 @@ pub(crate) fn amended(
     let Driven {
         saturation,
         owed,
+        restart_span_s,
         rate,
         install_run,
     } = driven;
     let none = none_withheld(&ended);
     let relayed = targets_of(&ended.measures);
     let kind = ended.record["kind"].as_str().unwrap_or_default().to_owned();
+    // The lines can show the two recovery events only in a run with no targets file whose end took lines of the arm "none"'s judge.
+    let told = ended.record["targets_sha256"].is_null() && !ended.measures.is_empty();
+    let refilled = relayed.contains(&format!("{kind}.refill-time"));
     let own = |line: &&String| {
         let named = |name: &&str| {
             line.starts_with(&format!(
@@ -443,6 +481,7 @@ pub(crate) fn amended(
         ("first-recovered-hit", "first_recovered_hit"),
     );
     let refill = line_value(&ended.measures, &kind, ("refill-time", "refill_time"));
+    ended.record["seen"] = seen(told, (&first, &refill), refilled, restart_span_s);
     let mut added = Vec::new();
     if let (None, Some(Ok(lines))) = (withheld, judged) {
         added = targets_of(lines);

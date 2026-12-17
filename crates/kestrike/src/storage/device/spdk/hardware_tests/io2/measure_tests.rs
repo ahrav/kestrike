@@ -228,12 +228,18 @@ impl Run {
             samples: self.copies.0.as_ref(),
             limit_us: clock_us().unwrap() + 600_000_000,
             rate: 3,
+            restart_span_s: 120,
             saturation: None,
             seal: &Pinned::of,
         };
         let arm = capture.then_some((&self.capture, self.copies.1.as_ref()));
         let released = Ok("ok".to_owned());
-        end.judged(ran, arm, released, provenance())
+        // The record states a targets digest for a run that was given a targets file, and null for one that was given none.
+        let provenance = Provenance {
+            targets_sha256: inputs.targets.as_ref().map(|_| "b".repeat(64)),
+            ..provenance()
+        };
+        end.judged(ran, arm, released, provenance)
     }
 
     fn words(&self) -> Vec<String> {
@@ -627,6 +633,7 @@ fn a_capture_arm_that_does_not_stand_has_no_targets_copy_made_or_sealed() {
             samples: run.copies.0.as_ref(),
             limit_us: clock_us().unwrap() + 600_000_000,
             rate: 3,
+            restart_span_s: 120,
             saturation: None,
             seal: &seal,
         };
@@ -2381,6 +2388,7 @@ fn recorded(span: Option<Saturated>) -> Value {
         saturation: span,
         owed: Owed::plain("made"),
         rate: 3,
+        restart_span_s: 120,
         install_run: 16,
     };
     amended(ended, None, None, driven).record["saturation"].clone()
@@ -2644,6 +2652,7 @@ fn a_state_name_that_leads_elsewhere_ahead_of_the_capture_judge_starts_no_judge_
         samples: run.copies.0.as_ref(),
         limit_us: clock_us().unwrap() + 600_000_000,
         rate: 3,
+        restart_span_s: 120,
         saturation: None,
         seal: &Pinned::of,
     };
@@ -3005,6 +3014,7 @@ fn a_capture_seal_that_fails_and_a_late_capture_arm_leave_the_arm_none_s_verdict
         samples: run.copies.0.as_ref(),
         limit_us,
         rate: 3,
+        restart_span_s: 120,
         saturation: None,
         seal: &seal,
     };
