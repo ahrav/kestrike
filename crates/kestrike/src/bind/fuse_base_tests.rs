@@ -6,7 +6,7 @@ use std::io::{self, Read, Write};
 use std::os::fd::{AsFd, AsRawFd, BorrowedFd};
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -15,7 +15,7 @@ use super::configfs_pin_tests::{in_a_copy, mount_code, own_user_namespace};
 use super::fixture::{euid, not_run, run_body, temp_base};
 use super::local_fs::{Magic, type_of};
 use crate::bind::{prepare_state_dir, private_state_dir};
-use crate::scratch::{checked, own_dir, select};
+use crate::scratch::{HOME_BASE, checked, own_dir, select};
 
 const CHILD_DEADLINE: Duration = Duration::from_secs(60);
 
@@ -422,7 +422,10 @@ fn held_link(path: &Path) -> File {
 
 #[test]
 fn a_state_directory_entry_on_a_served_type_or_an_unread_type_is_refused() {
-    let dir = own_dir(&temp_base(), "bind-served-state", 0o700);
+    let home = PathBuf::from(std::env::var_os("HOME").expect("premise: HOME is set"));
+    let base = home.join(HOME_BASE);
+    prepare_state_dir(&base, euid()).expect("premise: the home fallback is private");
+    let dir = own_dir(&base, "bind-served-state", 0o700);
     let state = dir.join("state");
     fs::create_dir(&state).unwrap();
     fs::set_permissions(&state, fs::Permissions::from_mode(0o700)).unwrap();
