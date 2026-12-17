@@ -1860,7 +1860,18 @@ fn a_record_of_a_lane_that_runs_one_library_is_asked_of_that_library_s_file_alon
                   miri entry names no crate";
     let refused = ("nonexistent-test".to_owned(), reason.to_owned());
     let found = judged(&unnamed, &held);
-    assert_eq!(found[..2], [unknown, refused]);
+    assert_eq!(found[..2], [unknown.clone(), refused]);
+    // The binary root's function is no text of the lane's control either: a control on the
+    // name that the binary root alone holds is refused for its name and for its violation,
+    // which that function holds.
+    let binary = control("only::binary", "assert!(main_root())");
+    let text = "'assert!(main_root())' is absent from the attributes and body of only::binary";
+    let expected = [
+        unknown,
+        untested("only::binary"),
+        ("missing-violation".to_owned(), text.to_owned()),
+    ];
+    assert_eq!(judged(&inventory, &lane("[]", &[binary])), expected);
 }
 
 /// A record whose job's own holder does not list its test is judged by the last holder of that
@@ -2588,4 +2599,48 @@ fn a_custom_harness_table_whose_name_holds_a_hyphen_is_its_target_s_by_the_execu
                   cases in its root holds no such case";
     let expected = [("nonexistent-test".to_owned(), absent.to_owned())];
     assert_eq!(harnessed(&["held::absent"], &[]), expected);
+}
+
+/// The inventory of the case on the gates of a module on the way: the holder `k` lists a
+/// test below each gated module of its library.
+const GATED: &str = r#"{"baseline": "b1", "loom": {}, "qualified": {}, "ordinary": {
+  "k": {"required": {"k": {"catalog": "workspace",
+      "tests": ["comma::t", "off::t", "linted::t", "applied::t"]}},
+    "ignored": {}}}}"#;
+
+/// The library of [`GATED`]: a module under a predicate that ends in a comma and holds in the
+/// lane's build, one under such a predicate that does not hold, one under a `cfg_attr` that
+/// applies a lint, and one under a `cfg_attr` that applies a `cfg`.
+const GATED_LIBRARY: &str = concat!(
+    "#[cfg(all(test, target_os = \"linux\",))]\nmod comma {\n    #[test]\n    fn t() {}\n}\n",
+    "#[cfg(all(test, any(target_os = \"windows\", miri,),))]\n",
+    "mod off {\n    #[test]\n    fn t() {}\n}\n",
+    "#[cfg_attr(test, allow(dead_code))]\nmod linted {\n    #[test]\n    fn t() {}\n}\n",
+    "#[cfg_attr(test, cfg(any()))]\nmod applied {\n    #[test]\n    fn t() {}\n}\n",
+);
+
+/// The gate of a module on the way is weighed for the lane's build as the build reads it. A
+/// predicate with a trailing comma is a predicate: the module it holds for is followed and
+/// its test admitted, and a test below a compound predicate that does not hold is refused
+/// with its target and crate. A `cfg_attr` that applies a lint gates nothing. A `cfg_attr`
+/// that applies a `cfg` is expanded by no reader: the citation below it ends the judgment
+/// with the file's path, and is not read as though the module stood in the build.
+#[test]
+fn a_gate_on_the_way_with_a_trailing_comma_is_weighed_and_an_applied_cfg_is_refused() {
+    let sources = [
+        ("crates/k/Cargo.toml", "[package]\nname = \"k\"\n"),
+        ("crates/k/src/lib.rs", GATED_LIBRARY),
+    ];
+    let inventory = json::parse(GATED).unwrap();
+    let judged = |tests: &[&str]| {
+        let found = judging(&sources, &inventory, &[cites("a", tests, &[])]);
+        found.map(|found| of_record(&found, "a"))
+    };
+    assert_eq!(judged(&["comma::t", "linted::t"]), Ok(Vec::new()));
+    let absent = "off::t is no #[test] fn under its module path in the target k of the k sources";
+    let expected = [("nonexistent-test".to_owned(), absent.to_owned())];
+    assert_eq!(judged(&["off::t"]), Ok(expected.to_vec()));
+    let fault = judged(&["applied::t"]).unwrap_err();
+    let words = fault.to_string();
+    assert!(words.contains("crates/k/src/lib.rs"), "{words}");
 }

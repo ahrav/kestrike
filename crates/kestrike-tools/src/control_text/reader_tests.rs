@@ -700,6 +700,32 @@ fn a_read_from_one_root_takes_no_part_of_an_attribute_run_for_the_whole() {
     assert_eq!(placed_read(&top.0, "after"), (true, after.to_owned()));
 }
 
+const HEADERS: &str = concat!(
+    "#[cfg(any())] #[allow(dead_code)]\nmod packed {\n    #[test]\n    fn t() {}\n}\n\n",
+    "# [cfg(any())]\nmod spaced {\n    #[test]\n    fn t() {}\n}\n\n",
+    "struct Before; #[cfg(any())]\nmod trailing {\n    #[test]\n    fn t() {}\n}\n\n",
+    "#[allow(dead_code)] #[cfg(any())] mod inline {\n    #[test]\n    fn t() {}\n}\n\n",
+    "#[allow(dead_code)]\nmod open {\n    #[test]\n    fn t() {}\n}\n",
+);
+
+/// A module's header is read with its run of attributes as a function's is. A gate that
+/// names a `cfg` alone and takes the module out of every build stands in each layout the
+/// build reads: packed on one line with a second attribute, written with a blank behind its
+/// `#`, at the end of the line ahead of the header, and on the header's own line behind
+/// another attribute. A lookup from one root follows none of those modules: a test below
+/// each is no test of the root and has no text. A module under a lint attribute alone is
+/// followed.
+#[test]
+fn a_read_from_one_root_follows_no_module_whose_gate_stands_in_another_layout_of_its_run() {
+    let top = placed_sources("reader-headers", HEADERS);
+    for module in ["packed", "spaced", "trailing", "inline"] {
+        let id = format!("{module}::t");
+        assert_eq!(placed_read(&top.0, &id), (false, String::new()), "{id}");
+    }
+    let (declared, text) = placed_read(&top.0, "open::t");
+    assert!(declared && text.contains("fn t() {}"), "{text}");
+}
+
 const BODIES: &str = concat!(
     "#![allow(dead_code)]\n\n",
     "#[test]\nfn gated() {\n    #![cfg(any())]\n    inner()\n}\n\n",

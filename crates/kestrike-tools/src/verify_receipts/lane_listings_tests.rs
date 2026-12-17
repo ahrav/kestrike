@@ -326,6 +326,37 @@ fn tools_package(top: &Path, files: &[(&str, &str)]) {
     written(&package, files);
 }
 
+/// A required id of a generated module is listed where the declaration that holds in the
+/// build carries `#[test]`: handing the lane's reader an id as required lists nothing on its
+/// own. Of three required ids of one tool's module, the reader lists the marked function
+/// alone: a plain function is no test, and neither is a name whose marked declaration is
+/// out of every build while the declaration that holds carries no marker.
+#[test]
+fn a_required_id_of_a_generated_module_is_listed_by_the_marker_of_the_declaration_that_holds() {
+    let scratch = Scratch::new("lane-listing-marked");
+    let top = &scratch.0;
+    let module = concat!(
+        "#[test]\nfn marked() {}\n\nfn plain() {}\n\n",
+        "#[cfg(any())]\n#[test]\nfn swapped() {}\n\n",
+        "#[cfg(not(any()))]\nfn swapped() {}\n",
+    );
+    tools_package(top, &[("src/tools/gamma.rs", module)]);
+    let required = ["marked", "plain", "swapped"].map(|name| format!("tools::gamma::{name}"));
+    let required: Vec<&str> = required.iter().map(String::as_str).collect();
+    let root = libtest_root(top, "kestrike-tools", "kestrike_tools").unwrap();
+    for arch in Arch::LANE {
+        let listing = root
+            .lane()
+            .lane_listing(&required, &["tools::gamma"], &[], arch);
+        assert_eq!(
+            listing.unwrap(),
+            ["tools::gamma::marked"],
+            "{}",
+            arch.name()
+        );
+    }
+}
+
 /// A tools package below a directory whose name holds a quote, a backslash, a combining mark
 /// and the word `target_arch`: the lane's reader lists a tool's test of the library and a case's
 /// test of `tools` on both lane architectures. The roots it reads declare each module from the

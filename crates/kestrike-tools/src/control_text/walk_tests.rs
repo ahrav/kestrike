@@ -825,6 +825,15 @@ fn a_strict_walk_refuses_a_module_that_two_files_stand_for() {
     }
     let text = reader.control_text("named::t", k).unwrap();
     assert!(text.contains("flat()"), "{text}");
+    // The listing walk, which the lane's reader takes, refuses the same module at the same
+    // file and follows the module that one file stands for.
+    let tests = top.0.join("crates/k/tests");
+    let first = || Input::Body(root.to_owned(), tests.clone(), tests.join("probe.rs"));
+    let error = listing_walk(first(), &["named"], &mut Declared::default()).unwrap_err();
+    assert_eq!(error.path(), tests.join("named.rs"));
+    assert_eq!(error.error().kind(), ErrorKind::InvalidData);
+    let single = listing_walk(first(), &["single"], &mut Declared::default()).unwrap();
+    assert_eq!(single, [flat]);
     let tests = top.0.join("crates/k/tests");
     let first = || Input::Body(root.to_owned(), tests.clone(), tests.join("probe.rs"));
     let listed = listing_walk(first(), &["named"], &mut Declared::default());
