@@ -801,14 +801,15 @@ pub(crate) fn gated_client(
 }
 
 /// The file store's client for a lab owner, over the store directory of the locked state directory, with the
-/// store's one shard, its owner's host and its namespace. It is the client [`held`] states, with no scripted
-/// wrapper: it preserves the shard record's presence and contents and creates no record, so a volume's records
-/// come from the lab's own seeding. The client borrows `lock` for its life, so the lock outlives it; the
+/// store's one shard, its owner's host and its namespace. It is the test build's gated client with no scripted
+/// wrapper: it preserves the shard record's presence and contents and creates no record, so a store with no
+/// shard record stays without one. The client borrows `lock` for its life, so the lock outlives it; the
 /// borrow is shared, so a lane thread of a scope the lock outlives can own the client while the caller reads
 /// through the lock.
 /// The store's requests reach files of this host alone, so one host reads and writes it.
 ///
-/// The constructor works when it is called and not at the client's first request: it reads the shard record
+/// The constructor works when it is called and not at the client's first request: it reads the mappings
+/// record of the locked directory, creates the store directory where it is absent, reads the shard record
 /// behind a sync of its file, and over a store with no shard record and no watermark it writes the
 /// watermark's first form. A caller that owes a status ahead of its first store read builds the client behind
 /// that status.
@@ -845,7 +846,12 @@ pub(crate) fn gated_client(
 /// opens its store (`policy::admitted`) and with that refusal's text and code, since a lab owner fences
 /// through reservations alone; a mapping the driver does not attach, by the rule and with the text of
 /// [`open`]'s own check, so a record whose kind and identity state no ownership mechanism yields no client;
-/// then the failures of [`held`] and of `Client::open`. The first two stand ahead of the store directory.
+/// a mappings record of the locked directory that does not read, or that records another binding than `nvme`,
+/// so the binding judged is the one the lock serializes and a binding of another directory or of an earlier
+/// bind opens no store. These three stand ahead of the store directory. Then, each with the soak store's
+/// text: a state directory or a store directory the store's rule refuses; a shard record or a watermark that
+/// does not load; a shard record absent while the watermark holds its mark; and a watermark log that
+/// `Client::open` refuses.
 #[cfg(kestrike_lab)]
 pub fn lab_client<'l>(
     lock: &'l OwnerLock,
@@ -859,6 +865,15 @@ pub fn lab_client<'l>(
 > {
     super::policy::admitted(nvme, reach(nvme)).map_err(|refused| refused.to_string())?;
     attachable(nvme)?;
+    let recorded = lock
+        .mappings()
+        .map_err(|error| format!("mappings: {error:?}"))?;
+    if recorded.nvme.as_ref() != Some(nvme) {
+        return Err(
+            "soak store: the mappings of the locked state directory record another binding"
+                .to_owned(),
+        );
+    }
     let (store, log, shard, host) = held(lock)?;
     let client = Client::open(store, log).map_err(|error| unopened(error).text())?;
     Ok((client, (shard, host, NAMESPACE)))

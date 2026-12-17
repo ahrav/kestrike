@@ -7,23 +7,26 @@
 //! the kernel crate's case `gates_closed_tests::the_lab_cases_assignment_is_the_one_the_test_build_signs` holds
 //! the stored bytes to it, so a change of the assignment format fails that case with the bytes to store.
 
+use std::fs::{DirBuilder, File};
+use std::io::{ErrorKind, Read};
 use std::os::unix::fs::{DirBuilderExt, MetadataExt};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::Ordering;
 use std::time::{Duration, Instant};
 
-use kestrike::bind::{DeviceKind, NvmeBinding, OwnerLock};
+use kestrike::bind::{DeviceKind, Mappings, MappingsError, NvmeBinding, OwnerLock, WcManifest};
 use kestrike::failover::assignment::{self, AssignmentError, AuthenticatedAssignment};
 use kestrike::failover::attachments::{ControlPlane, InstanceId, Unlisted};
 use kestrike::failover::bounds::Bounds;
 use kestrike::failover::reconcile::StandbyGate;
-use kestrike::failover::records::VolumeId;
+use kestrike::failover::records::{Reach, VolumeId};
+use kestrike::failover::single_reach::SingleReachCheck;
 use kestrike::host::config::{Client, Config, RESERVATION_COMMANDS};
 use kestrike::host::duties::Periods;
-use kestrike::host::lab::{LabStop, lab_client, lab_clock};
+use kestrike::host::lab::{LabListing, LabStop, lab_client, lab_clock};
 use kestrike::host::{HostGate, LabQualification};
-use kestrike::storage::ReservationLimits;
 use kestrike::storage::portable::{ClockScale, Trust};
+use kestrike::storage::{OpenReason, ReservationLimits};
 
 /// The host key the stored assignment's tag verifies under.
 const KEY: [u8; 32] = [0x42; 32];
@@ -133,16 +136,20 @@ fn configured(attachment: &str) -> Config {
 }
 
 /// The configured listing names the configuration's own attachment for its own volume, the same at every
-/// call, and lists nothing of another volume.
+/// call, and lists nothing of another volume: one whose ID has the same length and differs in its last digit,
+/// so a listing that compared lengths fails here. The listing is named through the lab door.
 #[test]
 fn the_configured_listing_names_the_configuration_s_attachment_for_its_own_volume_alone() {
     let volume = VolumeId::new("vol-0123456789abcdef0").expect("a volume ID");
-    let mut listing = configured("i-0123456789abcdef0").listing(volume);
+    let mut listing: LabListing = configured("i-0123456789abcdef0").listing(volume);
     let listed = Ok(vec!["i-0123456789abcdef0".to_owned()]);
     assert_eq!(listing.attachments(&volume), listed);
     assert_eq!(listing.attachments(&volume), listed);
-    let other = VolumeId::new("vol-0a").expect("a volume ID");
+    let other = VolumeId::new("vol-0123456789abcdef1").expect("a volume ID");
     assert_eq!(listing.attachments(&other), Err(Unlisted));
+    let mut foreign = configured("i-0123456789abcdef0").listing(other);
+    assert_eq!(foreign.attachments(&volume), Err(Unlisted));
+    assert_eq!(foreign.attachments(&other), listed);
     let mut second = configured("i-0fedcba9876543210").listing(volume);
     assert_eq!(
         second.attachments(&volume),
@@ -152,20 +159,31 @@ fn the_configured_listing_names_the_configuration_s_attachment_for_its_own_volum
 }
 
 /// A fresh state directory for one row of a case: a 0700 directory of this user under the scratch root of the
-/// user's home, which the state-directory rule admits where the temporary directory is open to others.
+/// user's home, which the state-directory rule admits where the temporary directory is open to others, or
+/// under this package's directory where the environment names no absolute home. The directory is made with
+/// one exclusive `mkdir` under a name with a random part, so it belongs to this call alone, whichever process
+/// shares the root: a name another entry holds is passed over, and that entry stays as it is.
 fn state_dir(row: &str) -> PathBuf {
-    let home = std::env::var_os("HOME").map_or_else(std::env::temp_dir, PathBuf::from);
-    let root = home.join(".tmp/kestrike-owner-lab-tests");
+    let base = std::env::var_os("HOME")
+        .map(PathBuf::from)
+        .filter(|home| home.is_absolute())
+        .unwrap_or_else(|| PathBuf::from(env!("CARGO_MANIFEST_DIR")));
+    let root = base.join(".tmp/kestrike-owner-lab-tests");
     let owner = std::fs::metadata("/proc/self").expect("this process").uid();
     kestrike::bind::prepare_state_dir(&root, owner).expect("the scratch root");
-    let state = root.join(format!("{}-{row}", std::process::id()));
-    // A run that died under the same process ID can have left the directory behind.
-    let _ = std::fs::remove_dir_all(&state);
-    std::fs::DirBuilder::new()
-        .mode(0o700)
-        .create(&state)
-        .expect("a state directory");
-    state
+    let mut urandom = File::open("/dev/urandom").expect("/dev/urandom opens");
+    for _ in 0..8 {
+        let mut random = [0; 8];
+        urandom.read_exact(&mut random).expect("/dev/urandom reads");
+        let random = u64::from_ne_bytes(random);
+        let state = root.join(format!("{row}-{}-{random:016x}", std::process::id()));
+        match DirBuilder::new().mode(0o700).create(&state) {
+            Ok(()) => return state,
+            Err(error) if error.kind() == ErrorKind::AlreadyExists => {}
+            Err(error) => panic!("create {}: {error}", state.display()),
+        }
+    }
+    panic!("eight names under {} were all taken", root.display());
 }
 
 /// The mappings of a controller of `kind` at the PCI device `device` of Amazon's vendor ID. A record of the
@@ -189,72 +207,180 @@ fn mapping(kind: DeviceKind, device: u16) -> NvmeBinding {
     }
 }
 
-/// The file store's lab client serves a mapping of shared reach and no other. The mappings of an EBS volume
-/// yield a client, and the state directory gains its store with the watermark and no record. A local NVMe
-/// device, which one instance reaches, an EBS volume recorded as a disk one attachment reaches, a record
-/// whose kind the controller's identity contradicts and one whose kind and identity state no ownership
-/// mechanism each yield no client, ahead of the store directory.
+/// Writes the mappings record of `state` with `nvme` as its bound controller, as a bind leaves it.
+fn record(state: &Path, nvme: &NvmeBinding) {
+    let mappings = Mappings {
+        instance: "i-0123456789abcdef0".into(),
+        boot: "6f2a9a1c-0000-4000-8000-000000000001".into(),
+        wc: WcManifest {
+            kernel: "6.1.0-wc".into(),
+            config_sha256: "aa".repeat(32),
+            patch: "wc-1".into(),
+            modules: Vec::new(),
+        },
+        nvme: Some(nvme.clone()),
+        eni: None,
+    };
+    let written = mappings.write(&state.join("mappings"));
+    written.expect("the mappings record");
+}
+
+/// The bound soak's refusal of a mapping of `kind` whose single reach is `reach`, with its code.
+fn single(kind: &str, reach: Reach) -> String {
+    let code = OpenReason::SingleReach(SingleReachCheck::Reach(reach));
+    format!(
+        "the mappings record kind {kind} on single reach, whose store the soak does not open: {code}"
+    )
+}
+
+/// The driver's refusal of a mapping whose kind and controller state no ownership mechanism.
+fn unattached(kind: &str) -> String {
+    format!("the mappings record kind {kind}, which the driver does not attach")
+}
+
+/// The names in the directory `store`, in order, or the kind of the error that kept them unread.
+fn stored(store: &Path) -> Result<Vec<String>, ErrorKind> {
+    let entries = std::fs::read_dir(store).map_err(|error| error.kind())?;
+    let named = entries.map(|entry| {
+        let name = entry.map_err(|error| error.kind())?.file_name();
+        name.into_string().map_err(|_| ErrorKind::InvalidData)
+    });
+    let mut names = named.collect::<Result<Vec<String>, ErrorKind>>()?;
+    names.sort_unstable();
+    Ok(names)
+}
+
+/// The text the store gives for a watermark whose bytes are [`DAMAGED`].
+const UNREAD: &str = "soak watermark: invalid data";
+
+/// Bytes no watermark log decodes from.
+const DAMAGED: &[u8] = b"damaged";
+
+/// The file store's lab client serves the shared mapping its locked directory records and no other. Of the
+/// nine pairs of a kind and a controller of Amazon's, the EBS volume's yields a client; the three of single
+/// reach are refused with the bound soak's text and code, and the five that state no ownership mechanism with
+/// the driver's. A shared mapping with another volume's serial, with no namespace or with no sector size is
+/// refused by the driver's rule; a mapping that breaks the reach's rule and the driver's by the reach's; and a
+/// shared mapping its directory does not record, or records with another address, by the comparison with the
+/// directory's record. Each refusal's whole text is compared, and each stands ahead of the store directory.
+/// Behind the admitted open the store holds the watermark and no record; a second open writes nothing; and
+/// an open over a damaged watermark is refused and leaves its bytes.
 #[test]
 fn the_lab_client_serves_a_shared_mapping_and_refuses_every_other_ahead_of_the_store_directory() {
+    let ebs = || mapping(DeviceKind::Ebs, 0x8061);
+    let local = || mapping(DeviceKind::Nvme, 0xcd01);
+    let pair = |row, kind, device, refusal| {
+        let nvme = mapping(kind, device);
+        (row, Some(nvme.clone()), nvme, refusal)
+    };
+    let broken = |row, nvme: NvmeBinding, refusal: String| (row, None, nvme, Some(refusal));
+    let serial = NvmeBinding {
+        serial: "vol0123456789abcdef1".into(),
+        ..ebs()
+    };
+    let moved = NvmeBinding {
+        bdf: "0000:00:1e.0".into(),
+        ..ebs()
+    };
+    let absent = std::io::Error::from_raw_os_error(2);
     let rows = [
-        ("shared", mapping(DeviceKind::Ebs, 0x8061), None),
-        (
-            "instance",
-            mapping(DeviceKind::Nvme, 0xcd01),
-            Some("kind nvme on single reach"),
+        pair("shared", DeviceKind::Ebs, 0x8061, None),
+        pair("instance", DeviceKind::Nvme, 0xcd01, Some(single("nvme", Reach::Instance))),
+        pair("attached", DeviceKind::Hdd, 0x8061, Some(single("hdd", Reach::Attached))),
+        pair("disk", DeviceKind::Hdd, 0xcd02, Some(single("hdd", Reach::Instance))),
+        pair("ebs-local", DeviceKind::Ebs, 0xcd01, Some(unattached("ebs"))),
+        pair("ebs-disk", DeviceKind::Ebs, 0xcd02, Some(unattached("ebs"))),
+        pair("nvme-volume", DeviceKind::Nvme, 0x8061, Some(unattached("nvme"))),
+        pair("nvme-disk", DeviceKind::Nvme, 0xcd02, Some(unattached("nvme"))),
+        pair("hdd-local", DeviceKind::Hdd, 0xcd01, Some(unattached("hdd"))),
+        broken(
+            "serial",
+            serial,
+            "the mappings record kind ebs with serial \"vol0123456789abcdef1\", whose identity row the driver refuses for volume vol-0123456789abcdef0".to_owned(),
+        ),
+        broken(
+            "namespace",
+            NvmeBinding { nsid: 0, ..ebs() },
+            "the mappings record namespace ID 0x0, which names no single namespace".to_owned(),
+        ),
+        broken(
+            "geometry",
+            NvmeBinding { sector_size: 0, ..ebs() },
+            "the mappings record sector size 0 and capacity 1073741824, which no attach accepts".to_owned(),
+        ),
+        broken(
+            "both",
+            NvmeBinding { nsid: 0, ..local() },
+            single("nvme", Reach::Instance),
+        ),
+        broken(
+            "unrecorded",
+            ebs(),
+            format!("mappings: {:?}", MappingsError::Io(absent)),
         ),
         (
-            "attached",
-            mapping(DeviceKind::Hdd, 0x8061),
-            Some("kind hdd on single reach"),
-        ),
-        (
-            "contradicted",
-            mapping(DeviceKind::Ebs, 0xcd01),
-            Some("the driver"),
-        ),
-        (
-            "unowned",
-            mapping(DeviceKind::Nvme, 0x8061),
-            Some("the driver"),
+            "moved",
+            Some(moved),
+            ebs(),
+            Some("soak store: the mappings of the locked state directory record another binding".to_owned()),
         ),
     ];
-    for (row, nvme, refusal) in rows {
+    for (row, recorded, nvme, refusal) in rows {
         let state = state_dir(row);
         let lock = OwnerLock::acquire(&state).expect("the state directory's owner lock");
-        let client = lab_client(&lock, &nvme).map(drop);
+        if let Some(recorded) = &recorded {
+            record(&state, recorded);
+        }
         let store = state.join(kestrike::soak::STORE_DIR);
-        let stored: Vec<String> = std::fs::read_dir(&store).map_or_else(
-            |_| Vec::new(),
-            |entries| {
-                entries
-                    .map(|entry| {
-                        entry
-                            .expect("an entry")
-                            .file_name()
-                            .into_string()
-                            .expect("a name")
-                    })
-                    .collect()
-            },
-        );
-        let existed = store.exists();
+        let watermark = store.join("watermark");
+        let first = lab_client(&lock, &nvme).map(drop);
+        let made = std::fs::symlink_metadata(&store)
+            .map(|entry| entry.is_dir())
+            .map_err(|error| error.kind());
+        // Behind an admitted open: what it left, a second open, and an open over a damaged watermark.
+        let reopened = refusal.is_none().then(|| {
+            let seeded = (stored(&store), std::fs::read(&watermark).ok());
+            let second = lab_client(&lock, &nvme).map(drop);
+            let kept = (stored(&store), std::fs::read(&watermark).ok());
+            let damaged = std::fs::write(&watermark, DAMAGED)
+                .map_err(|error| error.to_string())
+                .and_then(|()| lab_client(&lock, &nvme).map(drop));
+            (
+                seeded,
+                second,
+                kept,
+                damaged,
+                std::fs::read(&watermark).ok(),
+            )
+        });
         drop(lock);
         std::fs::remove_dir_all(&state).expect("the state directory's removal");
-        match refusal {
-            None => {
-                assert_eq!(client, Ok(()), "{row}");
-                assert_eq!(stored, ["watermark"], "{row}: a store with no record");
-            }
-            Some(text) => {
-                let refused = client.expect_err("a mapping of another reach yields no client");
-                assert!(refused.contains(text), "{row}: {refused}");
-                assert!(
-                    !existed,
-                    "{row}: the refusal stands ahead of the store directory"
-                );
-            }
-        }
+        let Some(text) = refusal else {
+            let (seeded, second, kept, damaged, left) = reopened.expect("an admitted row");
+            assert_eq!((first, made), (Ok(()), Ok(true)), "{row}");
+            let names = Ok(vec!["watermark".to_owned()]);
+            assert_eq!(seeded.0, names, "{row}: a store with no record");
+            assert!(seeded.1.is_some(), "{row}: the watermark reads");
+            assert_eq!(second, Ok(()), "{row}: a second open of the store");
+            assert_eq!(kept, seeded, "{row}: the second open writes nothing");
+            assert_eq!(
+                damaged,
+                Err(UNREAD.to_owned()),
+                "{row}: a damaged watermark"
+            );
+            assert_eq!(
+                left.as_deref(),
+                Some(DAMAGED),
+                "{row}: the refused open's bytes"
+            );
+            continue;
+        };
+        assert_eq!(first, Err(text), "{row}");
+        assert_eq!(
+            made,
+            Err(ErrorKind::NotFound),
+            "{row}: the refusal stands ahead of the store directory"
+        );
     }
 }
 
@@ -266,39 +392,51 @@ fn catches_sigterm() -> bool {
     caught & (1 << 14) != 0
 }
 
+/// The libtest ID of the lab stop's case, which its child runs alone.
+const STOP_CASE: &str =
+    "lab_tests::the_lab_stop_s_flag_reads_set_behind_a_sigterm_and_one_guard_holds_the_signal";
+
 /// The lab stop's flag reads unset behind the install and set once a SIGTERM reached the process, and one
-/// guard holds the signal: a second install is refused while the first lives and admitted behind its drop,
-/// where it clears the flag. The case holds every use of the guard, since the disposition is the process's, and
-/// sends its signal only where the process catches it.
+/// guard holds the signal: a second install is refused while the first lives, with the request it holds left
+/// set, and admitted behind its drop, where it clears the flag. The case holds every use of the guard, since
+/// the disposition is the process's, and sends its signal only where the process catches it. It runs in a
+/// process of its own, so the test runner keeps its own action for SIGTERM, and that process's deadline
+/// bounds the sender and the wait for the flag.
 #[test]
 fn the_lab_stop_s_flag_reads_set_behind_a_sigterm_and_one_guard_holds_the_signal() {
-    let stop = LabStop::install().expect("the first guard");
-    assert!(!stop.flag().load(Ordering::Acquire));
-    let second = LabStop::install()
-        .err()
-        .expect("one guard holds the signal");
-    assert_eq!(
-        (second.kind(), second.raw_os_error()),
-        (std::io::ErrorKind::Other, None)
-    );
-    assert!(catches_sigterm(), "the install set no handler for SIGTERM");
-    let sent = std::process::Command::new("kill")
-        .args(["-TERM", &std::process::id().to_string()])
-        .status()
-        .expect("the kill command runs");
-    assert!(sent.success(), "{sent:?}");
-    let bound = Instant::now() + Duration::from_secs(10);
-    while !stop.flag().load(Ordering::Acquire) {
-        assert!(
-            Instant::now() < bound,
-            "the handler set no flag in ten seconds"
+    kept_threads::child::run(STOP_CASE, Duration::from_secs(60), || {
+        let stop = LabStop::install().expect("the first guard");
+        assert!(!stop.flag().load(Ordering::Acquire));
+        assert!(catches_sigterm(), "the install set no handler for SIGTERM");
+        let sent = std::process::Command::new("kill")
+            .args(["-TERM", &std::process::id().to_string()])
+            .status()
+            .expect("the kill command runs");
+        assert!(sent.success(), "{sent:?}");
+        let bound = Instant::now() + Duration::from_secs(10);
+        while !stop.flag().load(Ordering::Acquire) {
+            assert!(
+                Instant::now() < bound,
+                "the handler set no flag in ten seconds"
+            );
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        let second = LabStop::install()
+            .err()
+            .expect("one guard holds the signal");
+        assert_eq!(
+            (second.kind(), second.raw_os_error()),
+            (ErrorKind::Other, None)
         );
-        std::thread::sleep(Duration::from_millis(1));
-    }
-    drop(stop);
-    let next = LabStop::install().expect("a guard behind the first one's drop");
-    assert!(
-        !next.flag().load(Ordering::Acquire),
-        "the install clears the flag"
-    );
+        assert!(
+            stop.flag().load(Ordering::Acquire),
+            "the refused install left the live guard's request set"
+        );
+        drop(stop);
+        let next = LabStop::install().expect("a guard behind the first one's drop");
+        assert!(
+            !next.flag().load(Ordering::Acquire),
+            "the install clears the flag"
+        );
+    });
 }
