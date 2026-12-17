@@ -1,0 +1,11 @@
+{
+  "id": "contract-change-the-hosted-shell-adds-its-instants-and-its-stop-to-two-driver-records",
+  "kind": "contract-change",
+  "changed": "Two obligation records of the request driver gain one clause each for the hosted runtime that turns the driver on a polling thread: b-every-request-ends-once gains the order of a completion's instants as the runtime's handle gives them, with none of them the request's deadline, and b-unsettled-put-stays-unknown gains the outcome of a sent put that the runtime's stop ends, Stopped and never NotStarted. Each record gains the case and the control of its clause, which run a hosted runtime over the simulated link beside the simulated owner. No clause that stood in either record changes, no rule text and no model changes, and the driver gains two readers and no behavior.",
+  "property_action": {
+    "action": "added",
+    "place": "obligation",
+    "reference": "b-every-request-ends-once",
+    "reason": "The record's invariant states the new clause in its last sentence: the attempt at or before the admission, the admission at or before the decision, the decision at or before the end, and no instant equal to the deadline, for a completion read through the hosted handle. The invariant of b-unsettled-put-stays-unknown states the stop's clause in its last sentence. Both clauses are the hosted shell's part of the driver's properties: the driver stamps a terminal with its turn's time and the table adds the clock read behind the turn, and the stop writes its own outcome for a request the driver had not ended, so neither could be stated before a shell existed."
+  }
+}

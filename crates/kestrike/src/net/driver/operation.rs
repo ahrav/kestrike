@@ -325,6 +325,11 @@ impl Operation {
         self.pending() && self.admitted_us.is_none()
     }
 
+    /// The time of the turn whose engine call admitted the operation, once one did.
+    pub(super) fn admitted_us(&self) -> Option<u64> {
+        self.admitted_us
+    }
+
     /// Whether the entry's record may be removed: the terminal was taken and the engine's request retired.
     pub(super) fn released(&self) -> bool {
         !self.pending() && self.terminal.is_none() && matches!(self.engine, Engine::Idle)

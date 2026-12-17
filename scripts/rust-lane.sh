@@ -1258,10 +1258,11 @@ asan() {
 }
 
 # The ThreadSanitizer run over the library tests of the storage, index and
-# client route modules, on aarch64 alone, and the planted race it must report.
+# client route modules and of the hosted client's handle and runtime, on
+# aarch64 alone, and the planted race it must report.
 # The filters select by substring; the listing check requires, per filter, a
 # test whose ID starts with it.
-TSAN_FILTERS=(storage:: index:: net::client::route)
+TSAN_FILTERS=(storage:: index:: net::client::route native::hosted)
 TSAN_CONTROL=storage::gate::tests::negative_control_a_relaxed_take_races_the_guarded_counter
 # The production gate under the control's contention workload; its passing
 # line ties the control's report to the control's Relaxed take.

@@ -48,7 +48,7 @@ const TSAN_CONTROL: &str =
 const TSAN_POSITIVE: &str =
     "storage::gate::tests::contending_takers_and_waiters_never_overlap_and_see_each_other";
 
-const TSAN_RESULT: &str = "test result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 6100 filtered out; finished in 9.10s\n";
+const TSAN_RESULT: &str = "test result: ok. 4 passed; 0 failed; 0 ignored; 0 measured; 6100 filtered out; finished in 9.10s\n";
 
 /// A test of `storage` that `storage_unit` builds, and the result line of that executable's run.
 const TSAN_MOVED: &str = "storage::hit_tests::a_lost_volume_refuses_a_ready_fills_publication";
@@ -89,7 +89,8 @@ fn tsan_list() -> String {
         "     Running unittests src/lib.rs (/target/tsan/debug/deps/kestrike-0000000000000003)\n\
          storage::gate::tests::gate_is_exclusive_and_reopens_on_release: test\n{TSAN_POSITIVE}: test\n{TSAN_CONTROL}: test\n\
          index::bucket::tests::a_bucket_holds_its_chains: test\n\
-         net::client::route_tests::a_route_reaches_its_peer: test\n\n5 tests, 0 benchmarks\n\
+         net::client::route_tests::a_route_reaches_its_peer: test\n\
+         native::hosted::runtime_tests::four_callers_complete_their_gets: test\n\n6 tests, 0 benchmarks\n\
          {STORAGE_UNIT}{TSAN_MOVED}: test\n\n1 test, 0 benchmarks\n"
     )
 }
@@ -98,7 +99,8 @@ fn tsan_list() -> String {
 fn tsan_passed() -> String {
     format!(
         "test {TSAN_POSITIVE} ... ok\ntest index::bucket::tests::a_bucket_holds_its_chains ... ok\n\
-         test net::client::route_tests::a_route_reaches_its_peer ... ok\n"
+         test net::client::route_tests::a_route_reaches_its_peer ... ok\n\
+         test native::hosted::runtime_tests::four_callers_complete_their_gets ... ok\n"
     )
 }
 
@@ -496,7 +498,7 @@ fn tsan_lane<'a>(lane: &'a Lane, options: &Tsan) -> Ran<'a> {
     );
     let run = options.run.clone().unwrap_or_else(|| {
         format!(
-            "     Running unittests src/lib.rs (@EXE@)\n\nrunning 3 tests\n{}\n{TSAN_RESULT}\n{}",
+            "     Running unittests src/lib.rs (@EXE@)\n\nrunning 4 tests\n{}\n{TSAN_RESULT}\n{}",
             tsan_passed(),
             moved_passed()
         )
@@ -505,7 +507,7 @@ fn tsan_lane<'a>(lane: &'a Lane, options: &Tsan) -> Ran<'a> {
     new_file(&run_dir.join("list.txt"), listing.as_bytes());
     let run = run.replace("@EXE@", utf8(&exe));
     let command = format!(
-        "${{1}} `${{2}} 'storage::' 'index::' 'net::client::route' --skip '{TSAN_CONTROL}'`\n"
+        "${{1}} `${{2}} 'storage::' 'index::' 'net::client::route' 'native::hosted' --skip '{TSAN_CONTROL}'`\n"
     );
     let colored = STATUS.replace_all(&run, "\x1b[1m\x1b[92m${1}\x1b[0m${2}");
     let forms = [
@@ -594,7 +596,9 @@ fn the_tsan_step_runs_the_selection_then_requires_the_control_to_race() {
     let build = format!("{sanitized} --lib --test storage_unit --");
     let listed = format!("{build} --list | RUSTFLAGS=-Zsanitizer=thread -C target-feature=+lse |");
     assert!(calls.contains(&listed), "{calls}");
-    let selected = format!("{build} storage:: index:: net::client::route --skip {TSAN_CONTROL} |");
+    let selected = format!(
+        "{build} storage:: index:: net::client::route native::hosted --skip {TSAN_CONTROL} |"
+    );
     assert!(calls.contains(&selected), "{calls}");
     let run_reports = utf8(&evidence.join("tsan-run/report")).to_owned();
     let control_reports = utf8(&evidence.join("tsan-control/report")).to_owned();
@@ -674,6 +678,7 @@ fn the_tsan_step_runs_the_selection_then_requires_the_control_to_race() {
         "storage::",
         "index::",
         "net::client::route",
+        "native::hosted",
         "--skip",
         TSAN_CONTROL,
     ]));
@@ -708,11 +713,17 @@ fn the_tsan_step_runs_the_selection_then_requires_the_control_to_race() {
     );
     assert!(pins.contains(&symbolizer), "{pins}");
     let summary = ran.summary();
-    for (filter, listed) in [("storage::", 4), ("index::", 1), ("net::client::route", 1)] {
+    let filters = [
+        ("storage::", 4, 2),
+        ("index::", 1, 1),
+        ("net::client::route", 1, 1),
+        ("native::hosted", 1, 1),
+    ];
+    for (filter, listed, _) in filters {
         let line = format!("- ThreadSanitizer filter {filter} lists {listed} tests by prefix\n");
         assert!(summary.contains(&line), "{summary}");
     }
-    for (filter, passed) in [("storage::", 2), ("index::", 1), ("net::client::route", 1)] {
+    for (filter, _, passed) in filters {
         let line = format!("- ThreadSanitizer filter {filter} passed {passed} tests\n");
         assert!(summary.contains(&line), "{summary}");
     }
@@ -1056,7 +1067,7 @@ fn the_tsan_step_fails_each_unclean_run_before_the_control() {
         "index::bucket::tests::a_bucket_holds_its_chains ... ignored\ntest storage::index::bucket::tests::a_nested_bucket ... ok",
     );
     let failed =
-        format!("{passed}test storage::x ... FAILED\n\ntest result: FAILED. 3 passed; 1 failed;");
+        format!("{passed}test storage::x ... FAILED\n\ntest result: FAILED. 4 passed; 1 failed;");
     let zero = "test result: ok. 0 passed; 0 failed; 0 ignored;".to_owned();
     let no_positive = passed.replace(&format!("test {TSAN_POSITIVE} ... ok\n"), "") + TSAN_RESULT;
     let executed = format!("{passed}test {TSAN_CONTROL} ... ok\n{TSAN_RESULT}");

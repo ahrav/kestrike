@@ -73,13 +73,13 @@ pub(super) fn config() -> Config {
 }
 
 /// One bound of the configuration: a change that breaks it, and the field its refusal names.
-struct Row {
-    bound: &'static str,
-    field: &'static str,
-    change: fn(&mut Config),
+pub(super) struct Row {
+    pub(super) bound: &'static str,
+    pub(super) field: &'static str,
+    pub(super) change: fn(&mut Config),
 }
 
-const ROWS: &[Row] = &[
+pub(super) const ROWS: &[Row] = &[
     Row {
         bound: "a node mask of no node",
         field: "dataplane.nodes",

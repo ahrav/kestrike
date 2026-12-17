@@ -1,0 +1,1119 @@
+//! The hosted runtime over the bring-up's scripted stages, where no owner answers, and over the simulated link beside an owner, with the polling thread and the callers on real threads.
+//!
+//! Every case bounds its waits: a deadline far above the case's own run time stands where a wake must come first, so a lost wake fails the case's time bound and does not hang it.
+
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard};
+use std::thread;
+use std::time::{Duration, Instant};
+
+use super::super::bringup::{self, ReleaseReport, ReleaseStage};
+use super::super::bringup_tests::{self, hosted_start, process_latch};
+use super::super::ena::{CAUSE_TURNS, Cadence};
+use super::config::Config;
+use super::config_tests::{self, config};
+use super::handle::{Completion, Handle, Refusal, Shell, Taken, Ticket};
+use super::runtime::{
+    Failure, PLANT, Parts, Plant, Runtime, Stage, StageRefusal, StartError, serve, source_slots,
+    spawn,
+};
+use crate::net::driver::{DriverError, Outcome, Request};
+use crate::net::driver_tests::{Linked, heap_arena, linked, linked_client, scenario};
+use crate::net::{ClientError, EntropyError, FRAGMENT_LEN, Status};
+use crate::storage::{EngineBudget, PoolKind, PoolSpec};
+
+const KEY: [u8; 32] = [9; 32];
+
+/// A deadline no case reaches: one minute, in microseconds.
+const FAR_US: u64 = 60_000_000;
+
+/// The time a case's wakes must arrive within.
+const PROMPT: Duration = Duration::from_secs(30);
+
+/// The seed of every link.
+const SEED: u64 = 0x5EED_3102;
+
+/// The release of a start that came up and handed its port back: every stage behind the burst's, in order.
+const RELEASE: [ReleaseStage; 11] = [
+    ReleaseStage::CallerStop,
+    ReleaseStage::PortStop,
+    ReleaseStage::ReceivePool,
+    ReleaseStage::HeaderPool,
+    ReleaseStage::PayloadPool,
+    ReleaseStage::Undo,
+    ReleaseStage::PortClose,
+    ReleaseStage::CallerDetach,
+    ReleaseStage::EnvironmentFinish,
+    ReleaseStage::ViewDrop,
+    ReleaseStage::ArenaRelease,
+];
+
+/// Where a case holds its polling thread between two turns, and what it counts there.
+#[derive(Default)]
+struct Gate {
+    /// Whether the gate is shut, whether the polling thread waits at it, and the passes a shut gate still lets through.
+    state: Mutex<(bool, bool, u32)>,
+    changed: Condvar,
+    /// The passes the polling thread made: one behind each turn.
+    passes: AtomicU64,
+    /// Whether the owner's side takes no turn.
+    silent: AtomicBool,
+    /// The `ReadResponse` buffers that were out of their pool at the last pass.
+    sources: AtomicUsize,
+    /// The instants of the passes a case asked to have timed, and how many it still wants.
+    timed: Mutex<(Vec<Instant>, usize)>,
+}
+
+impl Gate {
+    /// The polling thread's pass between two turns: it waits here while the gate is shut and lets no pass through.
+    fn pass(&self) {
+        self.passes.fetch_add(1, Ordering::SeqCst);
+        {
+            let mut timed = self.timed.lock().unwrap();
+            if timed.1 > 0 {
+                timed.0.push(Instant::now());
+                timed.1 -= 1;
+            }
+        }
+        let mut state = self.state.lock().unwrap();
+        while state.0 && state.2 == 0 {
+            state.1 = true;
+            self.changed.notify_all();
+            state = self.changed.wait(state).unwrap();
+        }
+        state.2 = state.2.saturating_sub(1);
+        state.1 = false;
+    }
+
+    /// Shuts the gate and returns once the polling thread waits at it.
+    fn stall(&self) {
+        let mut state = self.state.lock().unwrap();
+        state.0 = true;
+        drop(self.waited(state));
+    }
+
+    /// Returns once the polling thread waits at the shut gate.
+    fn waited<'g>(
+        &self,
+        mut state: MutexGuard<'g, (bool, bool, u32)>,
+    ) -> MutexGuard<'g, (bool, bool, u32)> {
+        let began = Instant::now();
+        while !state.1 {
+            assert!(
+                began.elapsed() < PROMPT,
+                "the polling thread reaches the gate"
+            );
+            state = (self.changed.wait_timeout(state, PROMPT).unwrap()).0;
+        }
+        state
+    }
+
+    /// Lets the polling thread, which waits at the shut gate, make one turn, and returns once it waits there again: one poll of the driver and, behind it, one turn of the owner's side.
+    fn step(&self) {
+        let mut state = self.waited(self.state.lock().unwrap());
+        (state.1, state.2) = (false, 1);
+        self.changed.notify_all();
+        drop(self.waited(state));
+    }
+
+    fn open(&self) {
+        self.state.lock().unwrap().0 = false;
+        self.changed.notify_all();
+    }
+
+    /// The instants of the polling thread's next `count` passes.
+    fn instants(&self, count: usize) -> Vec<Instant> {
+        *self.timed.lock().unwrap() = (Vec::with_capacity(count), count);
+        let began = Instant::now();
+        loop {
+            let mut timed = self.timed.lock().unwrap();
+            if timed.1 == 0 {
+                return std::mem::take(&mut timed.0);
+            }
+            drop(timed);
+            assert!(began.elapsed() < PROMPT, "the polling thread turns");
+            thread::sleep(Duration::from_micros(500));
+        }
+    }
+
+    /// Returns once the polling thread made `more` further passes.
+    fn passed(&self, more: u64) {
+        let (from, began) = (self.passes.load(Ordering::SeqCst), Instant::now());
+        while self.passes.load(Ordering::SeqCst) < from + more {
+            assert!(began.elapsed() < PROMPT, "the polling thread turns");
+            thread::sleep(Duration::from_micros(200));
+        }
+    }
+}
+
+/// One scripted process: the latch its starts share, the gate of its polling threads, and the starts whose polling thread reached its stages.
+struct Scripted {
+    latch: &'static AtomicBool,
+    gate: Arc<Gate>,
+    reached: Arc<AtomicUsize>,
+}
+
+impl Scripted {
+    fn new() -> Self {
+        Self {
+            latch: process_latch(),
+            gate: Arc::default(),
+            reached: Arc::default(),
+        }
+    }
+
+    /// A start from `config` over the process's scripted stages, whose acquisition stage `fail` refuses, with `plant` on its polling thread.
+    fn start(
+        &self,
+        config: Config,
+        fail: Option<bringup::Stage>,
+        plant: Option<Plant>,
+    ) -> Result<Runtime, StartError> {
+        let (gate, reached) = (Arc::clone(&self.gate), Arc::clone(&self.reached));
+        hosted_start(config, self.latch, move |script| {
+            reached.fetch_add(1, Ordering::SeqCst);
+            script.fail.set(fail);
+            PLANT.set(plant);
+            Box::new(move |_| gate.pass())
+        })
+    }
+}
+
+/// A get of `key` whose deadline no case reaches.
+fn get(handle: &Handle, key: [u8; 32]) -> Ticket {
+    let submitted = handle.get(key, 0, handle.now_us() + FAR_US);
+    submitted.expect("the table takes the get").ticket
+}
+
+fn done(taken: Taken) -> Completion {
+    match taken {
+        Taken::Done(completion) => completion,
+        other => panic!("the request has its completion: {other:?}"),
+    }
+}
+
+/// The contract's order of a completion's instants, for a request whose submitting call was entered at `attempted_us` and whose deadline `deadline_us` lies behind its end: where present, the admission stands between the attempt and the decision, and no instant is the deadline.
+fn in_order(completion: &Completion, attempted_us: u64, deadline_us: u64) {
+    assert_eq!(completion.attempted_us(), attempted_us);
+    let admitted_us = completion.admitted_us().unwrap_or(attempted_us);
+    let instants = [admitted_us, completion.decided_us(), completion.end_us()];
+    assert!(
+        instants.iter().all(|instant| *instant < deadline_us),
+        "an instant of a completion is its deadline: {completion:?} with deadline {deadline_us}"
+    );
+    assert!(attempted_us <= admitted_us, "{completion:?}");
+    assert!(admitted_us <= completion.decided_us(), "{completion:?}");
+    assert!(
+        completion.decided_us() <= completion.end_us(),
+        "{completion:?}"
+    );
+}
+
+/// The configuration of a runtime over the simulated link: the client the link's owner admits, eight entries of the scenario's caps, and an arena of packet buffers for the client's batch beside eight `ReadResponse` buffers.
+fn link_config() -> Config {
+    let (client, key, key_epoch) = linked_client(8);
+    let pool = |kind, count, buffer_len| PoolSpec {
+        kind,
+        count,
+        buffer_len,
+    };
+    let mut config = config();
+    config.dataplane.pools = vec![
+        pool(PoolKind::ReadResponse, SOURCES, 16_384),
+        pool(PoolKind::PacketReceive, client.batch + 24, 16_384),
+        pool(PoolKind::PacketHeader, 8, 4_096),
+    ];
+    config.dataplane.reserve = client.batch;
+    config.dataplane.engine_bytes = 1 << 26;
+    (config.principal, config.key, config.key_epoch) = (client.principal, key, key_epoch);
+    config.clients = vec![client];
+    config.entries = 8;
+    (config.metadata_cap, config.body_cap) = (64, 26 * FRAGMENT_LEN);
+    config.idle_sleep_us = 1_000;
+    config
+}
+
+/// The `ReadResponse` buffers of a link's arena.
+const SOURCES: u32 = 8;
+
+/// What a link's polling thread does ahead of its runtime's body.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Custody {
+    /// Nothing: the body runs at once.
+    Lent,
+    /// Two builds the driver refuses over the same transport, an early one and one behind the boot nonce's draws, ahead of the body's own.
+    RefusedTwice,
+    /// A planted defect: the body takes its source slots from another arena than the one the receive view stands over.
+    ForeignSources,
+    /// The thread reports a release that ran no stage, as one whose port stop was not proven.
+    Unproven,
+}
+
+/// A runtime from `config` over the simulated link beside an owner: the polling thread builds the link, the owner and the driver's side, runs the runtime's body over the lent end, and turns the owner between two turns unless `gate` says it is silent. The link has no stage to release, so the thread reports a release of the port's proven stop alone, or of no stage under [`Custody::Unproven`].
+fn link_start(
+    config: Config,
+    plant: Option<Plant>,
+    gate: &Arc<Gate>,
+    custody: Custody,
+) -> Result<Runtime, StartError> {
+    let valid = config.validate().map_err(StartError::Config)?;
+    let shell = Shell::new(valid.table());
+    let gate = Arc::clone(gate);
+    spawn(shell, move |shell, tell| {
+        PLANT.set(plant);
+        let pools = valid.config.dataplane.pools.clone();
+        let sizes = (
+            valid.config.dataplane.reserve,
+            valid.config.clients[0].batch,
+        );
+        linked(SEED, &pools, sizes, |link| {
+            let Linked {
+                mut end,
+                arena,
+                view,
+                releases,
+                mut owner,
+            } = link;
+            let mut budget = valid.budget;
+            let fixed = |nonce: &mut [u8; 16]| {
+                *nonce = [0xC0; 16];
+                Ok(())
+            };
+            let sourced = match custody {
+                Custody::ForeignSources => {
+                    let foreign = heap_arena(&pools, &mut EngineBudget::new(1 << 24));
+                    &*Box::leak(Box::new(foreign))
+                }
+                Custody::Lent | Custody::RefusedTwice | Custody::Unproven => arena,
+            };
+            let parts = || Parts {
+                view,
+                releases,
+                arena: sourced,
+            };
+            assert_eq!(source_slots(arena), SOURCES);
+            if custody == Custody::RefusedTwice {
+                let mut early = valid.clone();
+                early.config.entries = 0;
+                let unlent = || panic!("a refused build lends nothing");
+                let refused = serve(
+                    &early,
+                    shell,
+                    &mut end,
+                    parts(),
+                    &mut budget,
+                    fixed,
+                    unlent,
+                    |_| {},
+                );
+                let entries = Failure::Driver(DriverError::Entries);
+                assert_eq!(refused, Err((Stage::Driver, entries)));
+                let spent = |_: &mut [u8; 16]| Err(EntropyError::Zero);
+                let refused = serve(
+                    &valid,
+                    shell,
+                    &mut end,
+                    parts(),
+                    &mut budget,
+                    spent,
+                    unlent,
+                    |_| {},
+                );
+                let entropy = DriverError::Client(ClientError::Entropy(EntropyError::Zero));
+                assert_eq!(refused, Err((Stage::Driver, Failure::Driver(entropy))));
+            }
+            let free = || arena.pools().pool(PoolKind::ReadResponse).free_count();
+            assert_eq!(free(), SOURCES, "a refused build returned its source slots");
+            let lent = || drop(tell.send(Ok(Vec::new())));
+            let served = serve(
+                &valid,
+                shell,
+                &mut end,
+                parts(),
+                &mut budget,
+                fixed,
+                lent,
+                |_| {
+                    if !gate.silent.load(Ordering::SeqCst) {
+                        owner.turn(shell.lock.now_us());
+                    }
+                    gate.sources
+                        .store((SOURCES - free()) as usize, Ordering::SeqCst);
+                    gate.pass();
+                },
+            );
+            if let Err((stage, cause)) = served {
+                let release = Ok(ReleaseReport::default());
+                let refused = StartError::stage(stage, cause, release, Vec::new());
+                drop(tell.send(Err(refused)));
+            }
+            // THE TRANSPORT IS ON LOAN: the end is this frame's still, behind every build and the body's whole run.
+            drop(end);
+        });
+        let stages = match custody {
+            Custody::Unproven => Vec::new(),
+            Custody::Lent | Custody::RefusedTwice | Custody::ForeignSources => {
+                vec![ReleaseStage::PortStop]
+            }
+        };
+        Ok(ReleaseReport { stages })
+    })
+}
+
+/// A start over the scripted stages with every owner dark, under `plant`: it gives a runtime.
+fn dark_start(scene: &Scripted, plant: Option<Plant>) -> Runtime {
+    (scene.start(config(), None, plant)).expect("the start returned with no owner reachable")
+}
+
+/// Record `b-start-needs-no-owner-and-runs-once`: with no owner reachable the start returns behind the bring-up's sixteen stages, a request ends `OwnerUnavailable`, and the stop releases every stage in order behind the port's proven stop.
+#[cfg_attr(
+    miri,
+    ignore = "the packet layout comes from a native size computation"
+)]
+#[test]
+fn a_start_returns_with_no_owner_reachable_and_its_request_ends_owner_unavailable() {
+    let scene = Scripted::new();
+    let runtime = dark_start(&scene, None);
+    let stages: Vec<_> = runtime.stages().iter().map(|(stage, _)| *stage).collect();
+    assert_eq!(stages, bringup_tests::UP);
+    let handle = runtime.handle();
+    let deadline_us = handle.now_us() + FAR_US;
+    let submitted = handle
+        .get(KEY, 7, deadline_us)
+        .expect("the table takes the get");
+    let completion = done(handle.wait(submitted.ticket));
+    assert_eq!(completion.outcome(), Outcome::OwnerUnavailable);
+    assert_eq!(
+        (
+            completion.status(),
+            completion.endpoint(),
+            completion.admitted_us()
+        ),
+        (None, None, None),
+        "nothing was sent and no reply decided"
+    );
+    assert_eq!(completion.intended_us(), 7);
+    in_order(&completion, submitted.attempted_us, deadline_us);
+    drop(completion);
+    let counters = handle.counters();
+    assert!(
+        counters.fetch.is_some(),
+        "a turn finished and left its report"
+    );
+    let report = runtime.stop();
+    assert_eq!(report.outcome, Some(Outcome::Stopped));
+    let release = report.release.expect("the release ran to its end");
+    assert_eq!(release.stages, RELEASE);
+    assert_eq!(handle.lend().unwrap_err().cause, Refusal::Stopped);
+    assert_eq!(scene.reached.load(Ordering::SeqCst), 1);
+}
+
+/// The control of `b-start-needs-no-owner-and-runs-once`: a start that waits for its first READY gives no runtime while every owner is dark.
+#[cfg_attr(
+    miri,
+    ignore = "the packet layout comes from a native size computation"
+)]
+#[test]
+#[should_panic(expected = "the start returned with no owner reachable")]
+fn negative_control_a_start_that_waits_for_its_first_ready_returns_none_with_every_owner_dark() {
+    drop(dark_start(&Scripted::new(), Some(Plant::AwaitsReady)));
+}
+
+/// Record `b-start-needs-no-owner-and-runs-once`: a second start in the process reads `Started`, while the first runs and behind its stop, and reaches no stage.
+#[cfg_attr(
+    miri,
+    ignore = "the packet layout comes from a native size computation"
+)]
+#[test]
+fn a_second_start_in_the_process_returns_started_also_behind_a_stop() {
+    let scene = Scripted::new();
+    let runtime = dark_start(&scene, None);
+    let second = scene.start(config(), None, None).err();
+    assert_eq!(
+        second,
+        Some(StartError::Started),
+        "beside a running runtime"
+    );
+    let release = runtime.stop().release.expect("the release ran to its end");
+    assert_eq!(release.stages, RELEASE);
+    let third = scene.start(config(), None, None).err();
+    assert_eq!(third, Some(StartError::Started), "behind a stop");
+}
+
+/// Record `b-start-needs-no-owner-and-runs-once`: a stage that refuses returns its typed error with the stage's name behind a release that ran to its end, for each stage of the bring-up and for the runtime's own driver stage, which stands behind the burst's.
+#[cfg_attr(
+    miri,
+    ignore = "the packet layout comes from a native size computation"
+)]
+#[test]
+fn a_failed_stage_returns_its_error_with_every_release_run() {
+    for (at, stage) in bringup_tests::UP.into_iter().enumerate() {
+        // The runtime's own caller stage leases no device and refuses nothing.
+        if matches!(
+            stage,
+            bringup::Stage::CallerAttach | bringup::Stage::CallerCheck
+        ) {
+            continue;
+        }
+        let scene = Scripted::new();
+        let refused = scene.start(config(), Some(stage), None).err();
+        let Some(StartError::Stage(refusal)) = refused else {
+            panic!("{stage:?} refuses the start: {refused:?}");
+        };
+        let StageRefusal {
+            stage: named,
+            cause,
+            release,
+            times,
+        } = *refusal;
+        assert_eq!(named, Stage::Dataplane(stage));
+        let Failure::Dataplane(error) = cause else {
+            panic!("{stage:?} refuses with the bring-up's own error: {cause:?}");
+        };
+        assert_eq!(error.stage(), Some(stage));
+        let completed: Vec<_> = times.iter().map(|(stage, _)| *stage).collect();
+        assert_eq!(completed, bringup_tests::UP[..at], "{stage:?}");
+        let release = release.expect("the release ran to its end").stages;
+        let unmapped = release.last() == Some(&ReleaseStage::ArenaRelease);
+        assert_eq!(
+            unmapped,
+            at > 0,
+            "{stage:?}: a mapped arena is released last"
+        );
+        // The arena's stage refuses ahead of the point where the environment spends the process's one start.
+        let again = scene.start(config(), None, None);
+        match again {
+            Ok(runtime) => {
+                assert_eq!(at, 0, "{stage:?}: a start behind a spent environment");
+                drop(runtime);
+            }
+            Err(error) => assert_eq!((at > 0, error), (true, StartError::Started), "{stage:?}"),
+        }
+    }
+    // The driver's stage: the engine's client refuses fetch boxes the receive view cannot hold, on the polling thread, and the port goes back to the ordered release with its proof.
+    let scene = Scripted::new();
+    let mut unheld = config();
+    unheld.clients[0].fetch.boxes = 1 << 20;
+    let refused = scene.start(unheld, None, None).err();
+    let Some(StartError::Stage(refusal)) = refused else {
+        panic!("the driver's stage refuses the start: {refused:?}");
+    };
+    let StageRefusal {
+        stage,
+        cause,
+        release,
+        times,
+    } = *refusal;
+    let pool = Failure::Driver(DriverError::Client(ClientError::Pool));
+    assert_eq!((stage, cause), (Stage::Driver, pool));
+    assert_eq!(
+        times.len(),
+        bringup_tests::UP.len(),
+        "every stage of the bring-up ran"
+    );
+    assert_eq!(release.expect("the release ran to its end").stages, RELEASE);
+}
+
+/// A refusal the start makes ahead of any native step names its field, spawns no polling thread, so no stage is acquired, and the corrected value starts in the same process: every bound of the configuration's own cases, refused here by the start.
+#[cfg_attr(
+    miri,
+    ignore = "the packet layout comes from a native size computation"
+)]
+#[test]
+fn a_refused_configuration_names_its_field_acquires_no_stage_and_its_corrected_value_starts() {
+    let scene = Scripted::new();
+    for row in config_tests::ROWS {
+        let mut refused = config();
+        (row.change)(&mut refused);
+        match scene.start(refused, None, None).err() {
+            Some(StartError::Config(error)) => {
+                assert_eq!(error.field(), row.field, "{}: {error:?}", row.bound);
+            }
+            other => panic!("{} is refused as a configuration: {other:?}", row.bound),
+        }
+        let reached = scene.reached.load(Ordering::SeqCst);
+        assert_eq!(reached, 0, "{}: no stage ran", row.bound);
+    }
+    let runtime = (scene.start(config(), None, None)).expect("the corrected value starts");
+    assert_eq!(runtime.stop().outcome, Some(Outcome::Stopped));
+}
+
+/// A budget that holds the table's buffers and no byte more is refused at the arena's stage, behind the buffers' charge: the arena's backing is the next charge to the same budget. That stage stands ahead of the environment's reservation, so the corrected budget starts in the same process.
+#[cfg_attr(
+    miri,
+    ignore = "the packet layout comes from a native size computation"
+)]
+#[test]
+fn a_budget_that_holds_the_buffers_and_not_the_backing_is_refused_at_the_arena_s_stage() {
+    let scene = Scripted::new();
+    let mut short = config();
+    let room = short.metadata_cap as usize + short.body_cap as usize;
+    short.dataplane.engine_bytes = short.entries as usize * room;
+    let refused = scene.start(short, None, None).err();
+    let Some(StartError::Stage(refusal)) = refused else {
+        panic!("the arena's stage refuses the start: {refused:?}");
+    };
+    assert_eq!(refusal.stage, Stage::Dataplane(bringup::Stage::Arena));
+    let Failure::Dataplane(error) = &refusal.cause else {
+        panic!("the bring-up's own error: {:?}", refusal.cause);
+    };
+    assert_eq!(error.stage(), Some(bringup::Stage::Arena));
+    assert!(refusal.times.is_empty(), "no stage completed");
+    assert_eq!(scene.reached.load(Ordering::SeqCst), 1);
+    let runtime = (scene.start(config(), None, None)).expect("the corrected budget starts");
+    assert_eq!(runtime.stop().outcome, Some(Outcome::Stopped));
+}
+
+/// A stop with requests pending ends each `Stopped` behind the port's proven stop and the whole release; a completion read before the stop, one left unread and a loan held across it stay valid, and the loan's put is refused.
+#[cfg_attr(
+    miri,
+    ignore = "the packet layout comes from a native size computation"
+)]
+#[test]
+fn a_stop_with_requests_pending_ends_each_stopped_and_leaves_completions_readable() {
+    let scene = Scripted::new();
+    let mut roomy = config();
+    roomy.entries = 6;
+    let runtime = (scene.start(roomy, None, None)).expect("the start needs no owner");
+    let handle = runtime.handle();
+    // Two requests the dark owner ends: one stays unread, the other's completion is held across the stop.
+    let (unread, read) = (get(&handle, KEY), get(&handle, KEY));
+    let held = done(handle.wait(read));
+    scene.gate.stall();
+    let pending = [get(&handle, KEY), get(&handle, KEY)];
+    let mut lent = handle.lend().expect("an entry is free");
+    assert!(lent.write(b"body"));
+    let stopper = thread::spawn(move || runtime.stop());
+    // Admission closes ahead of everything else the stop does; a loan taken before that goes back.
+    let began = Instant::now();
+    while handle.lend().map(drop).map_err(|refused| refused.cause) != Err(Refusal::Stopped) {
+        assert!(began.elapsed() < PROMPT, "the stop closes admission");
+        thread::yield_now();
+    }
+    assert!(
+        matches!(handle.take(pending[0]), Taken::Pending),
+        "the release is not through"
+    );
+    scene.gate.open();
+    let report = stopper.join().expect("the stop returns");
+    assert_eq!(report.outcome, Some(Outcome::Stopped));
+    assert_eq!(
+        report.release.expect("the release ran to its end").stages,
+        RELEASE
+    );
+    for ticket in pending {
+        let completion = done(handle.take(ticket));
+        assert_eq!(completion.outcome(), Outcome::Stopped);
+        assert_eq!(completion.decided_us(), completion.end_us());
+        assert_eq!((completion.status(), completion.endpoint()), (None, None));
+    }
+    assert_eq!(
+        done(handle.take(unread)).outcome(),
+        Outcome::OwnerUnavailable
+    );
+    assert_eq!(held.outcome(), Outcome::OwnerUnavailable);
+    let deadline_us = handle.now_us() + FAR_US;
+    let refused = lent.put(KEY, 1, 0, 4, 1_000, 0, deadline_us).unwrap_err();
+    assert_eq!(refused.cause, Refusal::Stopped);
+    drop(held);
+    assert_eq!(handle.counters().entries_in_use, 0);
+}
+
+/// A stop whose release shows no proven stop of the port gives the requests it finds pending no outcome: the report names none, the request stays pending behind the stop, and it ends at its own deadline.
+#[cfg_attr(
+    miri,
+    ignore = "the packet layout comes from a native size computation"
+)]
+#[test]
+fn a_stop_with_no_proven_port_stop_writes_no_outcome_and_its_request_ends_at_its_deadline() {
+    let gate: Arc<Gate> = Arc::default();
+    let runtime = link_up(None, &gate, Custody::Unproven);
+    let handle = runtime.handle();
+    gate.stall();
+    let deadline_us = handle.now_us() + 2_000_000;
+    let submitted = handle.get(KEY, 0, deadline_us);
+    let ticket = submitted.expect("the table takes the get").ticket;
+    let stopper = thread::spawn(move || runtime.stop());
+    let began = Instant::now();
+    while handle.lend().map(drop).map_err(|refused| refused.cause) != Err(Refusal::Stopped) {
+        assert!(began.elapsed() < PROMPT, "the stop closes admission");
+        thread::yield_now();
+    }
+    gate.open();
+    let report = stopper.join().expect("the stop returns");
+    assert_eq!(report.outcome, None, "no stop of the port was proven");
+    assert_eq!(report.release, Ok(ReleaseReport::default()));
+    assert!(
+        matches!(handle.take(ticket), Taken::Pending),
+        "the stop wrote the request no outcome"
+    );
+    let expired = done(handle.wait(ticket));
+    assert_eq!(expired.outcome(), Outcome::Expired);
+    assert!(expired.decided_us() >= deadline_us);
+}
+
+/// With the polling side stalled, a waiter returns at its deadline with `Expired`, stamped by its own clock read and never by the deadline.
+#[cfg_attr(
+    miri,
+    ignore = "the packet layout comes from a native size computation"
+)]
+#[test]
+fn with_the_polling_side_stalled_waiters_return_at_their_deadlines() {
+    let scene = Scripted::new();
+    let runtime = dark_start(&scene, None);
+    scene.gate.stall();
+    let waiters: Vec<_> = (0..4)
+        .map(|_| {
+            let handle = runtime.handle();
+            thread::spawn(move || {
+                let deadline_us = handle.now_us() + 40_000;
+                let submitted = handle.get(KEY, 0, deadline_us).expect("an entry is free");
+                let completion = done(handle.wait(submitted.ticket));
+                assert_eq!(completion.outcome(), Outcome::Expired);
+                assert!(completion.decided_us() >= deadline_us);
+                assert_eq!(completion.decided_us(), completion.end_us());
+                assert_eq!(completion.admitted_us(), None);
+                assert!(
+                    handle.now_us() - deadline_us < 20_000_000,
+                    "the wait is prompt"
+                );
+            })
+        })
+        .collect();
+    for waiter in waiters {
+        waiter.join().expect("the waiter returns at its deadline");
+    }
+    scene.gate.open();
+    assert_eq!(runtime.stop().outcome, Some(Outcome::Stopped));
+}
+
+/// A put of `object`, its first `metadata_len` bytes the metadata, at cache `version`, through a loan written in one call; returns the completion, with its instants judged.
+fn put(
+    handle: &Handle,
+    key: [u8; 32],
+    version: u64,
+    object: &[u8],
+    metadata_len: u32,
+) -> Completion {
+    let mut lent = handle.lend().expect("an entry is free");
+    assert!(lent.write(object), "the object fits the caps");
+    let deadline_us = handle.now_us() + FAR_US;
+    let body_len = object.len() as u32 - metadata_len;
+    let submitted = lent
+        .put(key, version, metadata_len, body_len, 60_000, 0, deadline_us)
+        .expect("the table takes the put");
+    let completion = done(handle.wait(submitted.ticket));
+    in_order(&completion, submitted.attempted_us, deadline_us);
+    completion
+}
+
+/// A get of `key` waited for to its completion, with its instants in order.
+fn fetched(handle: &Handle, key: [u8; 32]) -> Completion {
+    let deadline_us = handle.now_us() + FAR_US;
+    let submitted = loop {
+        match handle.get(key, 0, deadline_us) {
+            Ok(submitted) => break submitted,
+            Err(refused) => assert_eq!(refused.cause, Refusal::Busy),
+        }
+        thread::yield_now();
+    };
+    let completion = done(handle.wait(submitted.ticket));
+    in_order(&completion, submitted.attempted_us, deadline_us);
+    completion
+}
+
+/// A runtime over the simulated link whose session serves: the start awaited no session, so the case waits here, by gets of a key nothing holds, until the owner answers one.
+fn link_up(plant: Option<Plant>, gate: &Arc<Gate>, custody: Custody) -> Runtime {
+    let runtime = link_start(link_config(), plant, gate, custody).expect("the link starts");
+    let (handle, began) = (runtime.handle(), Instant::now());
+    while fetched(&handle, [0xEE; 32]).outcome() == Outcome::OwnerUnavailable {
+        assert!(began.elapsed() < PROMPT, "the session opens");
+        thread::sleep(Duration::from_micros(200));
+    }
+    runtime
+}
+
+/// The threaded example: over the loopback a put of 200,000 bytes is published, four threads each complete 25 gets of it through clones of one handle, a get the owner refused under pressure being submitted afresh, every thread is joined, and a miss and an invalidate each give one completion; every completion's instants stand in the contract's order.
+#[cfg_attr(
+    miri,
+    ignore = "the packet layout comes from a native size computation"
+)]
+#[test]
+fn four_threads_complete_their_gets_and_a_put_a_miss_and_an_invalidate_each_give_one_completion() {
+    let gate = Arc::default();
+    let runtime = link_up(None, &gate, Custody::Lent);
+    let handle = runtime.handle();
+    let [stored, _, absent, invalidate] = scenario(SEED);
+    let Request::Put { version, .. } = stored.request else {
+        panic!("the scenario's first step is its put");
+    };
+    let published = put(
+        &handle,
+        stored.key,
+        version.0,
+        &stored.object,
+        stored.metadata_len,
+    );
+    assert_eq!(published.outcome(), Outcome::Published);
+    assert_eq!((published.status(), published.endpoint()), (None, Some(0)));
+    drop(published);
+    let object = Arc::new(stored.object);
+    let callers: Vec<_> = (0..4)
+        .map(|_| {
+            let (handle, object) = (handle.clone(), Arc::clone(&object));
+            thread::spawn(move || {
+                for _ in 0..25 {
+                    // A get the owner refuses under pressure is a result, not a fault: the caller submits a fresh one.
+                    let completion = loop {
+                        let completion = fetched(&handle, stored.key);
+                        if completion.outcome() != Outcome::Pressure {
+                            break completion;
+                        }
+                        assert!(completion.status().is_some(), "the owner's status");
+                        assert!(completion.bytes().is_empty());
+                        drop(completion);
+                        thread::yield_now();
+                    };
+                    assert_eq!(completion.outcome(), Outcome::Complete);
+                    assert_eq!(completion.bytes(), &object[..]);
+                    assert_eq!(completion.metadata_len(), stored.metadata_len);
+                    assert_eq!(completion.endpoint(), Some(0));
+                    assert!(completion.allocation().is_some());
+                }
+            })
+        })
+        .collect();
+    for caller in callers {
+        caller.join().expect("every caller completes its gets");
+    }
+    let missed = fetched(&handle, absent.key);
+    assert_eq!(missed.outcome(), Outcome::Missing);
+    assert_eq!((missed.status(), missed.allocation()), (None, None));
+    assert!(missed.bytes().is_empty());
+    drop(missed);
+    let deadline_us = handle.now_us() + FAR_US;
+    let submitted = handle
+        .invalidate(invalidate.key, version.0, version.0, 0, deadline_us)
+        .expect("the table takes the invalidate");
+    let acknowledged = done(handle.wait(submitted.ticket));
+    assert_eq!(acknowledged.outcome(), Outcome::Acknowledged);
+    in_order(&acknowledged, submitted.attempted_us, deadline_us);
+    drop(acknowledged);
+    assert_eq!(fetched(&handle, stored.key).outcome(), Outcome::Missing);
+    let counters = handle.counters();
+    assert_eq!((counters.entries_in_use, counters.late_results), (0, 0));
+    assert!(
+        counters
+            .fetch
+            .is_some_and(|fetch| fetch.outcomes.total() >= 102)
+    );
+    assert_eq!(runtime.stop().outcome, Some(Outcome::Stopped));
+}
+
+/// The transport stays with its owner: the same link end, which is not `Clone`, serves behind a build the driver refused early, behind one it refused once the boot nonce's draws were spent, and behind the loan that the runtime's body ran on. Each refused build returned its source slots.
+#[cfg_attr(
+    miri,
+    ignore = "the packet layout comes from a native size computation"
+)]
+#[test]
+fn the_lent_transport_serves_behind_two_refused_builds_and_a_whole_run() {
+    let gate = Arc::default();
+    let runtime = link_up(None, &gate, Custody::RefusedTwice);
+    let handle = runtime.handle();
+    assert_eq!(fetched(&handle, KEY).outcome(), Outcome::Missing);
+    assert_eq!(runtime.stop().outcome, Some(Outcome::Stopped));
+}
+
+/// A put of one byte over a link whose polling thread does `custody`: the put publishes, every `ReadResponse` buffer of the arena the receive view stands over is out of its pool as a source slot of the runtime's one uploading client, and a get reads the byte back.
+fn one_byte_publication(custody: Custody) {
+    let gate: Arc<Gate> = Arc::default();
+    let runtime = link_up(None, &gate, custody);
+    let handle = runtime.handle();
+    let published = put(&handle, KEY, 1, b"b", 0);
+    assert_eq!(published.outcome(), Outcome::Published);
+    drop(published);
+    gate.passed(1);
+    assert_eq!(
+        gate.sources.load(Ordering::SeqCst),
+        SOURCES as usize,
+        "every read-response buffer of the lent arena is a source slot of the one client"
+    );
+    let read = fetched(&handle, KEY);
+    assert_eq!(
+        (read.outcome(), read.bytes()),
+        (Outcome::Complete, &b"b"[..])
+    );
+    drop(read);
+    assert_eq!(runtime.stop().outcome, Some(Outcome::Stopped));
+}
+
+/// A put of one byte publishes from a source slot of the arena the receive view stands over: the runtime's one uploading client holds every `ReadResponse` buffer of that arena as a source slot, and no other count names them.
+#[cfg_attr(
+    miri,
+    ignore = "the packet layout comes from a native size computation"
+)]
+#[test]
+fn a_put_of_one_byte_publishes_from_the_lent_arena_s_read_response_buffers() {
+    one_byte_publication(Custody::Lent);
+}
+
+/// The control of the source slots' arena: a body that takes its source slots from a foreign arena leaves the lent arena's `ReadResponse` pool whole, and fails the same check. The link copies a source's bytes and so carries them; the native burst refuses a source of another arena than its payload pool's.
+#[cfg_attr(
+    miri,
+    ignore = "the packet layout comes from a native size computation"
+)]
+#[test]
+#[should_panic(
+    expected = "every read-response buffer of the lent arena is a source slot of the one client"
+)]
+fn negative_control_source_slots_of_a_foreign_arena() {
+    one_byte_publication(Custody::ForeignSources);
+}
+
+/// A stop while a put that was sent stands unsettled: under `plant`, returns the outcome the put's ticket reads behind the stop and whether its completion names an admission. The owner takes no turn once the session is up, so nothing settles the put.
+fn stopped_put(plant: Option<Plant>) -> (Outcome, bool) {
+    let gate: Arc<Gate> = Arc::default();
+    let runtime = link_up(plant, &gate, Custody::Lent);
+    let handle = runtime.handle();
+    assert_eq!(fetched(&handle, KEY).outcome(), Outcome::Missing);
+    gate.silent.store(true, Ordering::SeqCst);
+    let mut lent = handle.lend().expect("an entry is free");
+    assert!(lent.write(b"unsettled"));
+    let deadline_us = handle.now_us() + FAR_US;
+    let submitted = lent.put(KEY, 1, 0, 9, 60_000, 0, deadline_us);
+    let ticket = submitted.expect("the table takes the put").ticket;
+    // The turn behind the submit offers the put to the engine, whose BEGIN leaves in that turn's poll or the next.
+    gate.passed(4);
+    assert!(matches!(handle.take(ticket), Taken::Pending));
+    assert_eq!(runtime.stop().outcome, Some(Outcome::Stopped));
+    let completion = done(handle.take(ticket));
+    (completion.outcome(), completion.admitted_us().is_some())
+}
+
+/// The stop's clause of `b-unsettled-put-stays-unknown`: a sent put the stop ends reads `Stopped`, which says it may be published, with its admission known.
+#[cfg_attr(
+    miri,
+    ignore = "the packet layout comes from a native size computation"
+)]
+#[test]
+fn a_sent_put_ended_by_the_stop_reads_stopped_as_possibly_published() {
+    let (outcome, admitted) = stopped_put(None);
+    assert_eq!(
+        outcome,
+        Outcome::Stopped,
+        "a sent put ended {outcome:?} at the stop"
+    );
+    assert!(
+        admitted,
+        "the turn that admitted the put published its admission"
+    );
+}
+
+/// The control of the stop's clause: a stop that ends the puts it holds `NotStarted` fails the same check.
+#[cfg_attr(
+    miri,
+    ignore = "the packet layout comes from a native size computation"
+)]
+#[test]
+#[should_panic(expected = "a sent put ended NotStarted at the stop")]
+fn negative_control_a_stop_that_ends_a_sent_put_not_started() {
+    let (outcome, _) = stopped_put(Some(Plant::StopNotStarted));
+    assert_eq!(
+        outcome,
+        Outcome::Stopped,
+        "a sent put ended {outcome:?} at the stop"
+    );
+}
+
+/// A miss over the link under `plant`: its completion's instants are judged by [`in_order`].
+fn timed_miss(plant: Option<Plant>) {
+    let gate = Arc::default();
+    let runtime = link_up(plant, &gate, Custody::Lent);
+    let missed = fetched(&runtime.handle(), KEY);
+    assert_eq!(missed.outcome(), Outcome::Missing);
+    assert!(
+        missed.admitted_us().is_some(),
+        "the engine admitted the get"
+    );
+    drop(missed);
+    assert_eq!(runtime.stop().outcome, Some(Outcome::Stopped));
+}
+
+/// The shell's clause of `b-every-request-ends-once`: a completion the driver decided holds the contract's order of instants, and none is the deadline.
+#[cfg_attr(
+    miri,
+    ignore = "the packet layout comes from a native size computation"
+)]
+#[test]
+fn a_completion_s_instants_hold_the_contract_s_order_and_none_is_the_deadline() {
+    timed_miss(None);
+}
+
+/// The control of the shell's clause: a completion stamped with its deadline fails the same check.
+#[cfg_attr(
+    miri,
+    ignore = "the packet layout comes from a native size computation"
+)]
+#[test]
+#[should_panic(expected = "an instant of a completion is its deadline")]
+fn negative_control_a_completion_stamped_with_its_deadline() {
+    timed_miss(Some(Plant::DeadlineStamped));
+}
+
+/// An idle runtime services its device at a period of its own: with the session up, no request and no time from the driver, the polling thread turns once in each idle period. The port's check runs on a turn's first service and on every 64th behind it, so of 129 idle services the first, the 65th and the last check the device, and two checks stand 64 idle periods apart or more: 320 milliseconds at a period of five, 1.28 seconds at a period of twenty. The timed wait bounds each gap from below alone.
+#[cfg_attr(
+    miri,
+    ignore = "the packet layout comes from a native size computation"
+)]
+#[test]
+fn an_idle_polling_thread_spaces_its_device_s_checks_by_sixty_four_idle_periods() {
+    for period_us in [5_000, 20_000] {
+        let gate: Arc<Gate> = Arc::default();
+        let mut idle = link_config();
+        idle.idle_sleep_us = period_us;
+        let runtime = link_start(idle, None, &gate, Custody::Lent).expect("the link starts");
+        let handle = runtime.handle();
+        let began = Instant::now();
+        while fetched(&handle, KEY).outcome() == Outcome::OwnerUnavailable {
+            assert!(began.elapsed() < PROMPT, "the session opens");
+            thread::sleep(Duration::from_micros(200));
+        }
+        // The turns behind the last request retire it; the thread is idle from then on.
+        gate.passed(8);
+        let services = gate.instants(2 * CAUSE_TURNS as usize + 1);
+        let mut cadence = Cadence::START;
+        let checks: Vec<Instant> = (services.into_iter())
+            .filter(|_| cadence.check_due())
+            .collect();
+        assert_eq!(checks.len(), 3, "the first, the 65th and the last service");
+        let spacing = Duration::from_micros(u64::from(CAUSE_TURNS) * period_us);
+        for pair in checks.windows(2) {
+            let spaced = pair[1] - pair[0];
+            assert!(
+                spaced >= spacing,
+                "two checks stand {spaced:?} apart at a period of {period_us} microseconds"
+            );
+        }
+        assert_eq!(runtime.stop().outcome, Some(Outcome::Stopped));
+    }
+}
+
+/// The wait of a quiet miss's deadline, in microseconds: far above the time its polls take.
+const MISS_WAIT_US: u64 = 500_000;
+
+/// A quiet miss ends by its schedule of polls. The engine expires a get ahead of reading a poll's receive batch, so of two gets of one absent key, queued alone with the same wait and polled by the case's steps, the one whose polls follow each other at once ends `Missing` at the poll that reads the owner's reply, and the one polled as often strictly before its deadline and then not until it has passed ends `Expired`, by the engine's own wait, with the owner's reply standing in that poll's batch unread. `Expired` does not show that the peer failed to answer.
+#[cfg_attr(
+    miri,
+    ignore = "the packet layout comes from a native size computation"
+)]
+#[test]
+fn a_quiet_miss_ends_missing_polled_at_its_reply_and_expired_polled_next_at_its_deadline() {
+    let gate: Arc<Gate> = Arc::default();
+    let runtime = link_up(None, &gate, Custody::Lent);
+    let handle = runtime.handle();
+    gate.stall();
+    let decided = || {
+        let fetch = handle.counters().fetch.expect("a turn left its report");
+        let outcomes = fetch.outcomes;
+        (outcomes.missing, outcomes.timed_out, outcomes.cancelled)
+    };
+    let (missing, timed_out, cancelled) = decided();
+    // A wake at the reply's arrival: each poll follows the one before at once.
+    let deadline_us = handle.now_us() + MISS_WAIT_US;
+    let submitted = handle.get(KEY, 0, deadline_us);
+    let ticket = submitted.expect("the table takes the get").ticket;
+    let mut polls = 0;
+    let missed = loop {
+        gate.step();
+        polls += 1;
+        match handle.take(ticket) {
+            Taken::Pending => assert!(polls < 64, "the owner answers the miss"),
+            taken => break done(taken),
+        }
+    };
+    assert_eq!(missed.outcome(), Outcome::Missing);
+    assert!(
+        missed.end_us() < deadline_us,
+        "the reply's poll ran ahead of the deadline: {missed:?}"
+    );
+    drop(missed);
+    assert_eq!(decided(), (missing + 1, timed_out, cancelled));
+    // The same polls but the last strictly before the expiry, and the last behind it.
+    let deadline_us = handle.now_us() + MISS_WAIT_US;
+    let submitted = handle.get(KEY, 0, deadline_us);
+    let ticket = submitted.expect("the table takes the get").ticket;
+    for _ in 1..polls {
+        gate.step();
+    }
+    let early_us = handle.now_us();
+    assert!(
+        early_us < deadline_us,
+        "every poll but the last ran strictly before the expiry"
+    );
+    assert!(matches!(handle.take(ticket), Taken::Pending));
+    while handle.now_us() <= deadline_us {
+        thread::sleep(Duration::from_millis(1));
+    }
+    gate.step();
+    let expired = done(handle.take(ticket));
+    assert_eq!(expired.outcome(), Outcome::Expired);
+    assert!(
+        expired.decided_us() > deadline_us && expired.decided_us() < expired.end_us(),
+        "the poll behind the deadline decided: {expired:?}"
+    );
+    drop(expired);
+    assert_eq!(
+        decided(),
+        (missing + 1, timed_out + 1, cancelled),
+        "the engine's wait ended the get, and the reply in the same batch decided nothing"
+    );
+    gate.open();
+    assert_eq!(runtime.stop().outcome, Some(Outcome::Stopped));
+}
+
+/// The guide's example of versions behind an invalidate, and the two histories a service's own grouping rests on, as records of the present behaviour: an acknowledged invalidate of 5 to 5 fences version 0 and version 5 of its key, so a put at 0 and a put of the old read at 5 each end `Failed` with the contended status, a put at 6 ends `Published`, and a get behind it reads the object at 6; and two gets of one key ahead of any fill each get a ticket and each end `Missing`.
+#[cfg_attr(
+    miri,
+    ignore = "the packet layout comes from a native size computation"
+)]
+#[test]
+fn an_acknowledged_invalidate_fences_version_zero_and_its_interval_and_two_early_gets_each_miss() {
+    let gate = Arc::default();
+    let runtime = link_up(None, &gate, Custody::Lent);
+    let handle = runtime.handle();
+    let (first, second) = (get(&handle, KEY), get(&handle, KEY));
+    assert_ne!(first, second, "each get has a ticket of its own");
+    for ticket in [first, second] {
+        assert_eq!(done(handle.wait(ticket)).outcome(), Outcome::Missing);
+    }
+    let deadline_us = handle.now_us() + FAR_US;
+    let submitted = handle.invalidate(KEY, 5, 5, 0, deadline_us);
+    let ticket = submitted.expect("the table takes the invalidate").ticket;
+    assert_eq!(done(handle.wait(ticket)).outcome(), Outcome::Acknowledged);
+    for fenced in [0, 5] {
+        let refused = put(&handle, KEY, fenced, b"old", 0);
+        assert_eq!(refused.outcome(), Outcome::Failed, "version {fenced}");
+        assert_eq!(
+            refused.status(),
+            Some(Status::Contended as u16),
+            "version {fenced}"
+        );
+        assert_eq!(
+            refused.endpoint(),
+            Some(0),
+            "the owner's reply decided version {fenced}"
+        );
+    }
+    assert_eq!(
+        put(&handle, KEY, 6, b"new", 0).outcome(),
+        Outcome::Published
+    );
+    let read = fetched(&handle, KEY);
+    assert_eq!(
+        (read.outcome(), read.bytes()),
+        (Outcome::Complete, &b"new"[..])
+    );
+    drop(read);
+    assert_eq!(handle.counters().late_results, 0);
+    assert_eq!(runtime.stop().outcome, Some(Outcome::Stopped));
+}

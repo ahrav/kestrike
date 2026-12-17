@@ -176,10 +176,7 @@ use std::process::Command;
 use std::sync::{Arc, mpsc};
 use std::time::{Duration, Instant};
 
-use super::bringup::{
-    CallerStage, DataplaneConfig, Ended, Held, Native, Returned, Stage, Stages, StartError,
-    run as start,
-};
+use super::bringup::{self, CallerStage, DataplaneConfig, Ended, Held, Native, Returned, Stages};
 use super::dma::DmaPolicy;
 use super::registration::{ArenaRegistration, DeviceStopped, Unregistered};
 use super::watchdog::Supervisor;
@@ -191,39 +188,24 @@ use crate::storage::{
     PoolKind, PoolSpec,
 };
 
-#[cfg_attr(
-    not(test),
-    expect(
-        dead_code,
-        reason = "the configuration's checks have no caller in this crate but their cases until the runtime's start calls them"
-    )
-)]
 mod config;
 #[cfg(all(test, not(loom)))]
 mod config_tests;
-#[cfg_attr(
-    not(test),
-    expect(
-        dead_code,
-        reason = "a handle's shell is built by its cases alone until the runtime's start builds one"
-    )
-)]
 mod handle;
 #[cfg(all(test, not(loom)))]
 mod handle_tests;
-#[cfg_attr(
-    not(test),
-    expect(
-        dead_code,
-        reason = "the lock's polling side is called by its Loom model and its cases alone"
-    )
-)]
 mod lock;
 #[cfg(all(test, not(loom)))]
 mod lock_tests;
+pub(super) mod runtime;
+#[cfg(all(test, not(loom)))]
+mod runtime_tests;
 
 pub use config::{Config, ConfigError, Dataplane};
 pub use handle::{Completion, Counters, Handle, Lent, Refusal, Refused, Submitted, Taken, Ticket};
+pub use runtime::{
+    Failure, OUTSTANDING_PERIOD_US, Runtime, Stage, StageRefusal, StartError, StopReport, start,
+};
 
 /// The usage line of every refused command line.
 pub(crate) const USAGE: &str = "usage: kestrike-client serve|start-fail --state <dir> --mappings <bind dir>/mappings --peer <IPv4>:<port>... --pool <kind>:<count>x<bytes>... --page 2M|1G --node <n> --reserve <buffers> --descriptors <count> --batch <datagrams> --port <UDP port> --hugepage-dir <dir> --engine-bytes <bytes> --recovery-ms <n> --teardown-ms <n> --no-iommu allowed|refused\n       kestrike-client stop --state <dir> -- <words>\n       kestrike-client check --state <dir>\n       --state and --mappings take absolute paths that read no entry of a proc file system; <bind dir> is the directory kestrike-bind wrote; <kind> is packet-receive, packet-header, read-response, receive-write, maintenance or reservation; --batch takes at most 65535";
@@ -687,7 +669,7 @@ impl Record {
     }
 
     /// The record with each stage's time in microseconds, in the start's order.
-    fn timed(mut self, times: &[(Stage, Duration)]) -> Self {
+    fn timed(mut self, times: &[(bringup::Stage, Duration)]) -> Self {
         for (stage, took) in times {
             self = self.with(format!("us.{stage:?}"), took.as_micros());
         }
@@ -767,7 +749,7 @@ pub(crate) fn served_run(state: &HeldDirectory, trusted: Trusted) -> Option<Stri
     let took = text("start_us")?;
     let timed = number::<u128>(took).is_some_and(|micros| micros.to_string() == took);
     // RECORDS: a `serve` publishes its ready record behind the bring-up's last stage, so that stage's time is the record's last pair.
-    let whole = last == format!("us.{:?}", Stage::Burst);
+    let whole = last == format!("us.{:?}", bringup::Stage::Burst);
     (served && counted && timed && whole).then(|| run.to_owned())
 }
 
@@ -812,7 +794,7 @@ impl End {
     /// After process exit, `check` compares the host's count with the first count.
     fn unmet(&self) -> Option<&'static str> {
         let came_up = self.failed == "none";
-        let at_stations = self.failed == format!("{:?}", Stage::Stations);
+        let at_stations = self.failed == format!("{:?}", bringup::Stage::Stations);
         match self.kind {
             Kind::Serve if !self.ready => return Some("ready went unreported"),
             Kind::Serve if !came_up => return Some("a served start names a stage that refused"),
@@ -901,7 +883,7 @@ impl End {
         remainder(self.first.as_ref(), self.third.as_ref())
     }
 
-    fn record(&self, times: &[(Stage, Duration)]) -> Record {
+    fn record(&self, times: &[(bringup::Stage, Duration)]) -> Record {
         let asked = |count: &Option<Option<Free>>| match count {
             Some(count) => counted(count.as_ref()),
             None => "unasked".to_owned(),
@@ -970,7 +952,7 @@ impl End {
 /// is first asked for.
 struct Probe<'c> {
     clock: Instant,
-    times: Vec<(Stage, Duration)>,
+    times: Vec<(bringup::Stage, Duration)>,
     counts: &'c mut dyn FnMut() -> Option<Free>,
     /// `Some(None)` marks an unreadable arena count.
     arena: Option<Option<Free>>,
@@ -1012,13 +994,13 @@ impl<P: Platform> CallerStage<P> for Probe<'_> {
     }
 
     /// The arena maps its hugepages first, so the drop in free pages from `Stage::Arena` to `Stage::Environment` measures the environment's share.
-    fn completed(&mut self, stage: Stage) {
+    fn completed(&mut self, stage: bringup::Stage) {
         let now = Instant::now();
         self.times.push((stage, now - self.clock));
         self.clock = now;
         let count = match stage {
-            Stage::Arena => &mut self.arena,
-            Stage::Environment => &mut self.environment,
+            bringup::Stage::Arena => &mut self.arena,
+            bringup::Stage::Environment => &mut self.environment,
             _ => return,
         };
         *count = Some((self.counts)());
@@ -1208,7 +1190,7 @@ pub(crate) fn started<P: Platform, S: Stages<P>>(
     };
     let (config, mut budget) = (words.config(), EngineBudget::new(words.budget));
     let mut unready = None;
-    let Ended { body, release } = start(
+    let Ended { body, release } = bringup::run(
         stages,
         &config,
         mappings,
@@ -1240,7 +1222,7 @@ pub(crate) fn started<P: Platform, S: Stages<P>>(
         },
     );
     let third = (probe.counts)();
-    let unstarted = |error: &StartError<Infallible>| match error.stage() {
+    let unstarted = |error: &bringup::StartError<Infallible>| match error.stage() {
         Some(stage) => format!("{stage:?}"),
         None => "unstarted".to_owned(),
     };

@@ -280,6 +280,127 @@ fn scene(seed: u64, body: impl FnOnce(Scene<'_, '_>)) {
     scene_with(seed, slot_zero, &[], body);
 }
 
+/// What a caller that builds its own driver gets over one link beside one owner: the driver's end, a receive view and a release board over an arena of the caller's pools, and the owner's side, which the caller turns.
+pub(crate) struct Linked<'s, 'm> {
+    /// The driver's end of the link.
+    pub(crate) end: LinkEnd<'m>,
+    /// The arena of the caller's pools, whose `ReadResponse` buffers serve a put's source slots.
+    pub(crate) arena: &'m crate::storage::BufferArena<TestPlatform>,
+    pub(crate) view: &'m PacketPool<'m>,
+    pub(crate) releases: &'m Releases,
+    pub(crate) owner: OwnerSide<'s, 'm>,
+}
+
+/// The client a [`linked`] owner admits, with a batch of `batch`, its principal's key and that key's epoch.
+pub(crate) fn linked_client(batch: u32) -> (ClientConfig, [u8; 32], u32) {
+    let client = ClientConfig {
+        batch,
+        ..client_config(0)
+    };
+    let key = entries()[0].key.try_into().expect("a key of 32 bytes");
+    (client, key, 1)
+}
+
+/// The owner's side of a [`Linked`] scene, turned by the scene's caller.
+pub(crate) struct OwnerSide<'s, 'm> {
+    owner: TestOwner<'s, 'm, 'm>,
+    control: SimControl,
+    net: Rc<RefCell<Net<'m>>>,
+    coverage: StoreClient<Shared, MemLog>,
+    turn: u64,
+}
+
+impl OwnerSide<'_, '_> {
+    /// One turn of the owner's side at `now_us`: the link's advance, the device's tick, and the owner's poll with its coverage of the INVALIDATEs it holds. What the driver sent before the call reaches the owner in it, and what the owner sends is on the link for the driver's next receive behind the next call's advance.
+    pub(crate) fn turn(&mut self, now_us: u64) {
+        self.net.borrow_mut().advance(self.turn);
+        self.control.tick(64);
+        self.owner.poll(now_us);
+        let covered = (self.owner).cover_pending(&mut self.coverage, &mut Vec::new(), now_us);
+        assert!(covered.is_ok(), "the owner keeps its fencing");
+        self.turn += 1;
+    }
+}
+
+/// A heap arena of `pools`, charged to `budget`.
+pub(crate) fn heap_arena(
+    pools: &[crate::storage::PoolSpec],
+    budget: &mut EngineBudget,
+) -> crate::storage::BufferArena<TestPlatform> {
+    let config = crate::storage::BufferConfig {
+        hugepage: crate::storage::HugepageSize::TwoMiB,
+        nodes: crate::storage::NodeMask::from_nodes(&[0]).expect("node 0"),
+        pools,
+    };
+    crate::storage::BufferArena::initialize(
+        &config.validate().expect("the caller's pools are valid"),
+        TestPlatform::heap(4096),
+        budget,
+    )
+    .unwrap_or_else(|failure| panic!("the heap arena maps: {:?}", failure.error))
+}
+
+/// A link of seed `seed` beside an owner as [`scene_sized`] starts one, with an empty volume, for a driver that `body` builds: the driver's side is an arena of `pools`, its receive view with `reserve` control buffers and a release board of the fixtures' request slots. Each direction of the link carries 64 datagrams or two of the client's `batch`, whichever is more; the owner grants the client's principal PUT and holds a fenced coverage.
+pub(crate) fn linked(
+    seed: u64,
+    pools: &[crate::storage::PoolSpec],
+    (reserve, batch): (u32, u32),
+    body: impl FnOnce(Linked<'_, '_>),
+) {
+    let _sessions = crate::storage::restart_sessions();
+    let shape = Shape {
+        units: 512,
+        slots: 8,
+    };
+    let mut storage = sequence_storage_with_body(LIMITS.body_cap as usize, shape);
+    storage.install_hasher(crate::index::KeyHasher::with_key_pair(
+        seed,
+        seed.rotate_left(32),
+    ));
+    let buffers = crate::storage::volume_fixture::arena_with(
+        (super::BUFFERS_PER_READ * OWNER.request_slots).max(16),
+        (2 * storage.fill_capacity() as u32).max(4),
+    );
+    let owner_receive = pool();
+    let mut budget = EngineBudget::new(1 << 24);
+    let arena = heap_arena(pools, &mut budget);
+    let receive = PacketPool::new(&arena, crate::storage::PoolKind::PacketReceive, reserve)
+        .expect("the arena's receive view");
+    let releases = Releases::new(SHAPE.request_slots, &mut budget).unwrap();
+    let capacity = 64.max(2 * batch as usize);
+    let (end, owner_end, net) = network(capacity, 8384, seed, [super::link::Faults::default(); 2]);
+    let device = Device::new(&storage, &buffers);
+    let (mut owner, control) = super::put_tests::start_on(
+        device,
+        &storage,
+        &owner_receive,
+        vec![owner_end],
+        (OWNER, &PRINCIPALS[..1]),
+        fixed(0xA0),
+    )
+    .map_err(|(refused, _)| refused)
+    .expect("the owner starts");
+    let store = crate::storage::store_tests::seeded_under(owner.tenure());
+    let (fencing, coverage) = super::put_tests::fenced_coverage(&store, owner.tenure());
+    assert!(
+        owner.install_coverage(fencing).is_ok(),
+        "the coverage installs"
+    );
+    body(Linked {
+        end,
+        arena: &arena,
+        view: &receive,
+        releases: &releases,
+        owner: OwnerSide {
+            owner,
+            control,
+            net,
+            coverage,
+            turn: 0,
+        },
+    });
+}
+
 impl<'m> Scene<'_, 'm> {
     /// The time of the next round.
     fn now(&self) -> u64 {
@@ -2126,6 +2247,47 @@ fn a_turn_returns_the_next_time_it_has_work() {
         let late = scene.driver.counters().late_results;
         assert_eq!(late, 1, "the late INVALIDATED");
         scene.drain();
+    });
+}
+
+/// The driver tells its caller an operation's admission and its retirement: no admission ahead of the turn whose engine call admits the operation, and that turn's time from then on, as the terminal carries it; not retired while the operation is pending, while its terminal stands untaken, and while the engine's request waits behind a transport that refuses its CANCEL, and retired once the request left the engine.
+#[test]
+fn the_driver_tells_an_operation_s_admission_and_its_retirement() {
+    scene(0xAD41, |mut scene| {
+        scene.open(1);
+        scene.silent = true;
+        let get = scene.submit(key(1), Request::Get, &[], 40_000);
+        assert_eq!(
+            scene.driver.admitted_us(get),
+            None,
+            "no turn offered the get"
+        );
+        assert!(!scene.driver.retired(get));
+        let admitted_us = scene.now();
+        scene.round();
+        assert_eq!(scene.driver.admitted_us(get), Some(admitted_us));
+        let blocked = super::link::Faults {
+            would_block: 100,
+            ..Default::default()
+        };
+        scene.net.borrow_mut().set_faults(1, blocked);
+        assert!(scene.cancel(get));
+        scene.round();
+        assert!(!scene.driver.retired(get), "the terminal stands untaken");
+        let Taken::Done(cancelled) = scene.take(get) else {
+            panic!("the cancel ended the get");
+        };
+        assert_eq!(cancelled.admitted_us, Some(admitted_us));
+        assert!(!scene.driver.retired(get), "the CANCEL waits to leave");
+        scene.net.borrow_mut().set_faults(1, Default::default());
+        scene.silent = false;
+        scene.drain();
+        assert!(scene.driver.retired(get), "the request left the engine");
+        assert_eq!(
+            scene.driver.admitted_us(get),
+            None,
+            "a handle of no operation"
+        );
     });
 }
 

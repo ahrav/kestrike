@@ -1139,6 +1139,38 @@ impl Drop for Uncached<'_> {
     }
 }
 
+/// A latch of a scripted process that several hosted starts share, as the
+/// starts of one process share its one environment.
+pub(super) fn process_latch() -> &'static AtomicBool {
+    Box::leak(Box::new(AtomicBool::new(false)))
+}
+
+/// The hosted runtime's start from `config` over the scripted stages of a
+/// process whose latch is `latch`, on a fresh heap platform. `prepare` runs
+/// on the polling thread ahead of the stages, with the process's script,
+/// where a case plants its faults, and gives what the runtime's body runs
+/// between two turns. The stages are the start's own and drop with its
+/// polling thread, behind the release, so no mock stays cached over the
+/// start's arena.
+pub(super) fn hosted_start(
+    config: hosted::Config,
+    latch: &'static AtomicBool,
+    prepare: impl FnOnce(&Script) -> Box<dyn FnMut(u64)> + Send + 'static,
+) -> Result<hosted::Runtime, hosted::StartError> {
+    hosted::runtime::start_over(config, move |_| {
+        let process = Process::under(latch);
+        let between = prepare(&process.script);
+        Ok(hosted::runtime::Rig {
+            stages: process.stages,
+            platform: TestPlatform::heap(4096),
+            supervisor: process.supervisor,
+            mappings: process.inventory,
+            guard: None,
+            between,
+        })
+    })
+}
+
 fn ups(log: &[Step]) -> Vec<Stage> {
     let up = |step: &Step| match step {
         Step::Up(stage) => Some(*stage),
