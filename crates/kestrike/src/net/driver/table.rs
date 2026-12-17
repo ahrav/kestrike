@@ -4,7 +4,7 @@
 //!
 //! - BOUNDED: the entries and their buffers are allocated at construction, and the free list, the inbox and the cancel list are threaded through the entries' own links, so no call allocates. A call that finds no free entry is refused `Busy` and changes nothing but the count of such refusals.
 //! - ONE BUFFER: an entry's buffer stands in exactly one place: in its entry, at home or with a queued request; with a [`Lent`]; with the polling side, from the start of its request to the terminal it publishes; in that unread terminal; or in a [`Done`] a take removed. It moves between them and no call copies a byte of it.
-//! - ONE TERMINAL: a request's terminal is written at most once, by whichever comes first of the polling side's [`Table::publish`], a [`Table::take`] at or after the deadline, the polling side's [`Table::next`] at or after the deadline of a request that waits in its entry while admission is open, and [`Table::stop`]. It stays as written; a result the polling side publishes behind it is dropped, and counted as [`Counters::late_results`] states. A cancel writes none: it ends its request unread.
+//! - ONE TERMINAL: a request's terminal is written at most once, by whichever comes first of the polling side's [`Table::publish`], a [`Table::take`] at or after the deadline, the polling side's [`Table::next`] at or after the deadline of a request that waits in its entry while admission is open, and [`Table::stop`]. A put that still waits in its entry when one of the last three writes its terminal ends `NotStarted`: no send call was offered a frame of it. A terminal stays as written; a result the polling side publishes behind it is dropped, and counted as [`Counters::late_results`] states. A cancel writes none: it ends its request unread.
 //! - GENERATIONS: a [`Ticket`] names an entry and the entry's generation at the submit. [`Table::new`] starts every entry at generation 1, so no ticket it issues is all zero: the ticket of entry 0 at generation 0 names no request, and a take of it reads `Gone` and a cancel of it false. An entry takes another request only once its buffer is home, no [`Lent`] or [`Done`] of it is out and the polling side owes nothing for it: a request it started is published and reported retired, or returned unstarted. Where a ticket named its generation, the generation then rises by one, and an entry whose last generation a ticket named takes no further request. So no ticket reads the terminal of another request than its own.
 //!
 //! The handle's side calls [`Table::lend`], [`Table::put`], [`Table::submit`], [`Table::take`], [`Table::cancel`], [`Table::unlend`] and [`Table::release`]; the polling side calls [`Table::next`], [`Table::admitted`], [`Table::publish`], [`Table::retired`] and [`Table::unstarted`]; a stop calls [`Table::close`] and then [`Table::stop`].
@@ -108,7 +108,7 @@ pub enum Work {
     Start { started: Started, submit: Submit },
     /// The caller cancelled the request the polling side holds under `started`.
     Cancel { started: Started },
-    /// A queued request reached its deadline unstarted: its terminal reads `Expired`, and its waiters are to be woken.
+    /// A queued request reached its deadline unstarted: its terminal reads `Expired`, or `NotStarted` for a put, and its waiters are to be woken.
     Expired { entry: u32 },
 }
 
@@ -256,6 +256,11 @@ pub struct Table {
 }
 
 impl Entry {
+    /// Whether the entry holds a put that waits in it, started by no polling turn: no send call was offered a frame of it, so a terminal the table writes for it reads `NotStarted`.
+    fn holds_unstarted_put(&self) -> bool {
+        self.phase == Phase::Queued && matches!(self.request, Request::Put { .. })
+    }
+
     /// A free entry at `generation` with a buffer of `room` bytes at home.
     fn free(room: usize, generation: u64) -> Self {
         Self {
@@ -424,7 +429,7 @@ impl Table {
         self.put(lent, key, request, intended_us, deadline_us, now_us)
     }
 
-    /// Reads and removes the terminal of `ticket`'s request at `now_us`. A request with no terminal at or after its deadline gets `Expired` here, stamped `now_us`, and that terminal is returned: a queued one never starts, and a driven one's later result is dropped.
+    /// Reads and removes the terminal of `ticket`'s request at `now_us`. A request with no terminal at or after its deadline gets one here, stamped `now_us`, and that terminal is returned: `Expired`, or `NotStarted` for a put that still waits in its entry. A queued request never starts, and a driven one's later result is dropped.
     pub fn take(&mut self, ticket: Ticket, now_us: u64) -> Taken {
         let Some(entry) = self.named(ticket) else {
             return Taken::Gone;
@@ -434,7 +439,11 @@ impl Table {
             if now_us < deadline_us {
                 return Taken::Pending { deadline_us };
             }
-            self.end(at, Outcome::Expired, now_us);
+            let outcome = match entry.holds_unstarted_put() {
+                true => Outcome::NotStarted,
+                false => Outcome::Expired,
+            };
+            self.end(at, outcome, now_us);
         }
         let entry = &mut self.entries[at as usize];
         // ONE TERMINAL: an ended request holds its terminal until this take or a cancel removes it.
@@ -498,7 +507,7 @@ impl Table {
         self.closed || !self.cancels.is_empty() || !self.inbox.is_empty()
     }
 
-    /// The next piece of work for the polling side's turn at `now_us`: each cancel, then each queued request in submit order. A request queued at or after its deadline never starts and gets `Expired`, stamped `now_us`. Once admission is closed it hands out cancels alone and writes no terminal: a queued request starts no more and ends at a take at or after its deadline, or at the stop.
+    /// The next piece of work for the polling side's turn at `now_us`: each cancel, then each queued request in submit order. A request queued at or after its deadline never starts and gets its terminal here, stamped `now_us`: `Expired`, or `NotStarted` for a put. Once admission is closed it hands out cancels alone and writes no terminal: a queued request starts no more and ends at a take at or after its deadline, or at the stop.
     #[must_use = "a start that is dropped keeps its entry and its buffer for the table's life"]
     pub fn next(&mut self, now_us: u64) -> Option<Work> {
         if let Some(at) = self.cancels.pop(&mut self.entries) {
@@ -517,7 +526,11 @@ impl Table {
         }
         let entry = &mut self.entries[at as usize];
         if now_us >= entry.deadline_us {
-            self.end(at, Outcome::Expired, now_us);
+            let outcome = match entry.holds_unstarted_put() {
+                true => Outcome::NotStarted,
+                false => Outcome::Expired,
+            };
+            self.end(at, outcome, now_us);
             return Some(Work::Expired { entry: at });
         }
         // ONE BUFFER: a queued request's buffer stands in its entry.
@@ -633,19 +646,22 @@ impl Table {
         self.closed
     }
 
-    /// Closes admission and ends every request that has no terminal `Stopped`, stamped `now_us`: the stop's outcome. Its caller calls it behind a proven stop alone: the table checks no proof. Written terminals stay readable, a [`Lent`] and a [`Done`] stay valid, and the polling side is handed no further work.
+    /// Closes admission and ends every request that has no terminal, stamped `now_us`: `Stopped`, the stop's outcome, or `NotStarted` for a put that still waits in its entry. Its caller calls it behind a proven stop alone: the table checks no proof. Written terminals stay readable, a [`Lent`] and a [`Done`] stay valid, and the polling side is handed no further work.
     pub fn stop(&mut self, now_us: u64) {
         self.closed = true;
         while let Some(at) = self.cancels.pop(&mut self.entries) {
             self.entries[at as usize].cancelled = false;
         }
         for at in 0..self.entries() {
-            if matches!(
-                self.entries[at as usize].phase,
-                Phase::Queued | Phase::Driven
-            ) {
-                self.end(at, Outcome::Stopped, now_us);
+            let entry = &self.entries[at as usize];
+            if !matches!(entry.phase, Phase::Queued | Phase::Driven) {
+                continue;
             }
+            let outcome = match entry.holds_unstarted_put() {
+                true => Outcome::NotStarted,
+                false => Outcome::Stopped,
+            };
+            self.end(at, outcome, now_us);
         }
     }
 

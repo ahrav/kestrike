@@ -1075,3 +1075,139 @@ fn the_all_zero_ticket_names_no_request_of_a_new_table() {
 fn negative_control_a_table_started_at_zero_issues_the_all_zero_ticket() {
     the_zero_ticket_beside_the_first(Table::starting_at(1, LIMITS, 0));
 }
+
+/// A put of two bytes queued at `now_us` through a buffer lent at that time, with its deadline `wait_us` later.
+fn queue_put(table: &mut Table, now_us: u64, wait_us: u64) -> Ticket {
+    let lent = table.lend(now_us).unwrap();
+    let (request, deadline_us) = (put(1, 1, 1), now_us + wait_us);
+    (table.put(lent, KEY, request, 1, deadline_us, now_us)).unwrap()
+}
+
+/// A take at or after the deadline ends a put that still waits in its entry `NotStarted`, stamped with the take's time: no send call was offered a frame of it.
+#[test]
+fn a_take_at_the_deadline_ends_a_queued_put_not_started() {
+    let mut table = Table::new(1, LIMITS);
+    let queued = queue_put(&mut table, 10, 90);
+    assert!(matches!(
+        table.take(queued, 99),
+        Taken::Pending { deadline_us: 100 }
+    ));
+    let ended = done(table.take(queued, 100));
+    assert_eq!(stamps(&ended), (Outcome::NotStarted, 100, 100, None));
+    assert!(table.next(101).is_none(), "the put never starts");
+    table.release(ended);
+    assert_eq!(table.counters(), counters(0, 0, 0));
+}
+
+/// A turn that finds a queued put at or after its deadline ends it `NotStarted`, stamped with the turn's time, and hands its entry on to wake.
+#[test]
+fn a_turn_at_the_deadline_ends_a_queued_put_not_started() {
+    let mut table = Table::new(1, LIMITS);
+    let queued = queue_put(&mut table, 10, 90);
+    assert!(matches!(
+        table.next(100),
+        Some(Work::Expired { entry }) if entry == queued.entry
+    ));
+    let ended = done(table.take(queued, 105));
+    assert_eq!(stamps(&ended), (Outcome::NotStarted, 100, 100, None));
+}
+
+/// A stop ends a queued put `NotStarted`, stamped with the stop's time, beside a queued get that it ends `Stopped`.
+#[test]
+fn a_stop_ends_a_queued_put_not_started() {
+    let mut table = Table::new(2, LIMITS);
+    let queued = queue_put(&mut table, 10, 90);
+    let beside = get(&mut table, 2, 11, 90).unwrap();
+    table.stop(50);
+    let ended = done(table.take(queued, 51));
+    assert_eq!(stamps(&ended), (Outcome::NotStarted, 50, 50, None));
+    let stopped = done(table.take(beside, 52));
+    assert_eq!(stamps(&stopped), (Outcome::Stopped, 50, 50, None));
+}
+
+/// A take at or after the deadline ends a put the polling side holds `Expired`, as it ends every driven request: a frame of it may have been sent.
+#[test]
+fn a_take_at_the_deadline_ends_a_driven_put_expired() {
+    let mut table = Table::new(1, LIMITS);
+    let driven = queue_put(&mut table, 10, 90);
+    let _held = begin(&mut table, 20);
+    let ended = done(table.take(driven, 100));
+    assert_eq!(stamps(&ended), (Outcome::Expired, 100, 100, None));
+}
+
+/// A stop ends a put the polling side holds `Stopped`, as it ends every driven request.
+#[test]
+fn a_stop_ends_a_driven_put_stopped() {
+    let mut table = Table::new(1, LIMITS);
+    let driven = queue_put(&mut table, 10, 90);
+    let _held = begin(&mut table, 20);
+    table.stop(50);
+    let ended = done(table.take(driven, 51));
+    assert_eq!(stamps(&ended), (Outcome::Stopped, 50, 50, None));
+}
+
+/// A put the polling side drained and reported no admission of is driven, whatever its absent admission stamp: a waiter at the deadline reads `Expired` at its own time with no polling turn, a stop that comes first writes `Stopped` at the stop's time, and a publication behind either rewrites neither and is counted late.
+#[test]
+fn a_drained_put_with_no_admission_report_ends_as_a_driven_one() {
+    let mut table = Table::new(1, LIMITS);
+    let waited = queue_put(&mut table, 10, 90);
+    let (started, submit) = begin(&mut table, 20);
+    let expired = done(table.take(waited, 100));
+    assert_eq!(stamps(&expired), (Outcome::Expired, 100, 100, None));
+    let late = Terminal::of(submit, Outcome::Published, 110);
+    assert_eq!(table.publish(started, late, 111), Ok(false));
+    assert_eq!(
+        stamps(&expired),
+        (Outcome::Expired, 100, 100, None),
+        "the late publication rewrote nothing"
+    );
+    assert!(matches!(table.take(waited, 112), Taken::Gone));
+    assert_eq!(table.counters(), counters(1, 0, 1));
+
+    let mut table = Table::new(1, LIMITS);
+    let stopped = queue_put(&mut table, 10, 90);
+    let (started, submit) = begin(&mut table, 20);
+    table.stop(60);
+    let late = Terminal::of(submit, Outcome::Published, 70);
+    assert_eq!(table.publish(started, late, 71), Ok(false));
+    let read = done(table.take(stopped, 100));
+    assert_eq!(
+        stamps(&read),
+        (Outcome::Stopped, 60, 60, None),
+        "the stop's terminal stands at the deadline, behind the late publication"
+    );
+    assert_eq!(table.counters().late_results, 1);
+}
+
+/// A put whose terminal the polling side published first keeps it: neither a stop behind it nor a take at or after the deadline writes another, and the waiter reads the published stamps.
+#[test]
+fn a_put_published_first_keeps_its_terminal_past_the_stop_and_the_deadline() {
+    let mut table = Table::new(1, LIMITS);
+    let ticket = queue_put(&mut table, 10, 90);
+    let (started, submit) = begin(&mut table, 20);
+    let published = Terminal::of(submit, Outcome::Published, 30);
+    assert_eq!(table.publish(started, published, 31), Ok(true));
+    table.stop(60);
+    let read = done(table.take(ticket, 100));
+    assert_eq!(stamps(&read), (Outcome::Published, 30, 31, None));
+    assert!(matches!(table.take(ticket, 101), Taken::Gone));
+    assert_eq!(table.counters().late_results, 0);
+}
+
+/// Behind a close with no stop, a put ends at its deadline by its phase and never `Stopped`: the waiter of a queued one reads `NotStarted` and the waiter of a driven one `Expired`, each at its own time and with no polling turn.
+#[test]
+fn behind_a_close_with_no_stop_a_put_ends_at_its_deadline_by_its_phase() {
+    let mut table = Table::new(2, LIMITS);
+    let driven = queue_put(&mut table, 10, 90);
+    let _held = begin(&mut table, 20);
+    let queued = queue_put(&mut table, 21, 79);
+    table.close();
+    assert!(
+        table.next(100).is_none(),
+        "a closed table's turn writes no terminal"
+    );
+    let waited = done(table.take(queued, 100));
+    assert_eq!(stamps(&waited), (Outcome::NotStarted, 100, 100, None));
+    let expired = done(table.take(driven, 101));
+    assert_eq!(stamps(&expired), (Outcome::Expired, 101, 101, None));
+}
