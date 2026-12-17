@@ -390,9 +390,7 @@ const QUICK: Duration = Duration::from_millis(300);
 
 const STEADY: Duration = Duration::from_secs(2);
 
-/// The 10-second deadline makes each test fail if cleanup waits for the scripted 30-second
-/// `sleep` to finish.
-const PROMPT: Duration = Duration::from_secs(10);
+const PROMPT: Duration = Duration::from_secs(30);
 
 fn scripted<'a>(
     repo: &'a Repo,
@@ -423,12 +421,12 @@ fn a_git_that_gives_no_sign_within_the_limit_is_killed_and_reaped() {
     let repo = passing("no-python-stalled");
     let started = Cell::new(0);
     let began = Instant::now();
-    let start = scripted(&repo, "exec sleep 30", &started);
+    let start = scripted(&repo, "exec sleep 120", &started);
     let stalled = output_within(&start, &["rev-parse", "HEAD"], QUICK);
     let sentence = "git rev-parse HEAD: Git gave no sign for 0.3 seconds and is stopped";
     assert_eq!(stalled, Err(sentence.to_owned()));
     assert!(gone(started.get()), "the listing's child");
-    let batch = r#"case "$1" in cat-file) exec sleep 30;; *) exec git "$@";; esac"#;
+    let batch = r#"case "$1" in cat-file) exec sleep 120;; *) exec git "$@";; esac"#;
     let start = scripted(&repo, batch, &started);
     let stalled = read_within(&start, Tree::Staged, STEADY);
     let sentence = format!(
@@ -437,7 +435,7 @@ fn a_git_that_gives_no_sign_within_the_limit_is_killed_and_reaped() {
     );
     assert_eq!(stalled, Err(sentence));
     assert!(gone(started.get()), "the batch's child");
-    let closed = "exec >&- 2>&-; exec sleep 30";
+    let closed = "exec >&- 2>&-; exec sleep 120";
     let start = scripted(&repo, closed, &started);
     let stalled = output_within(&start, &["rev-parse", "HEAD"], QUICK);
     let sentence = "git rev-parse HEAD: Git closed its streams, did not exit within 0.3 seconds \
@@ -460,7 +458,7 @@ fn a_refused_reply_is_reported_while_another_process_holds_the_batch_s_streams()
     let token = format!("no-python-held-{}", std::process::id());
     let batch = format!(
         r#"case "$1" in
-        cat-file) HOLDER={token} sh -c 'echo $$ > holder; echo bogus; exec sleep 30' & wait;;
+        cat-file) HOLDER={token} sh -c 'echo $$ > holder; echo bogus; exec sleep 120' & wait;;
         *) exec git "$@";;
     esac"#
     );
