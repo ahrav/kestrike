@@ -411,6 +411,68 @@ fn the_block_of_the_conversion_is_the_block_the_tools_round_a_class_up_to() {
     assert!(source.contains("u128::from(bytes).div_ceil(BLOCK) * BLOCK"));
 }
 
+/// The run and its stand-in depend on `measure-judge`'s command name, `fio-run` and `fio` flags, receipt keys, and `block` device type. `fio-run` rejects an existing entry at the job, output, receipt, or `.part` path, including a dangling symlink.
+#[test]
+fn the_flags_the_receipt_s_members_and_the_refused_names_are_the_tools_own() {
+    let source = include_str!("../../../../../../../kestrike-tools/src/tools/measure_judge.rs");
+    let between = |start: &str, end: &str| {
+        let behind = source.split_once(start).map(|(_, behind)| behind);
+        let stated = behind.and_then(|behind| behind.split_once(end));
+        stated.map_or_else(|| panic!("{start} to {end}"), |(stated, _)| stated)
+    };
+    let flags = "input::flags(rest, names)";
+    let run_flags = between(r#"Some("fio-run") => {"#, flags);
+    let judge_flags = between(r#"Some("fio") => {"#, flags);
+    let members = between("const RECEIPT_KEYS: ", "];");
+    let device = between("const DEVICE_KEYS: ", "];");
+    let absent = between("fn absent(path: &Path) -> Result<(), String> {", "\n}\n");
+    let held: [(&str, &[&str]); 6] = [
+        (
+            run_flags,
+            &[
+                r#""--workload""#,
+                r#""--device""#,
+                r#""--fio""#,
+                r#""--job""#,
+                r#""--output""#,
+                r#""--receipt""#,
+            ],
+        ),
+        (
+            judge_flags,
+            &[r#""--workload""#, r#""--output""#, r#""--receipt""#],
+        ),
+        (
+            members,
+            &[r#""workload_sha256""#, r#""device""#, r#""output_sha256""#],
+        ),
+        (device, &[r#""rdev""#, r#""type""#]),
+        (absent, &["fs::symlink_metadata(path)", "Ok(_) => Err("]),
+        (
+            source,
+            &[
+                r#"pub const NAME: &str = "measure-judge";"#,
+                r#"DeviceFileType::Block => "block","#,
+                r#"part.push(".part");"#,
+                "let names = [&run.job, &run.output, &run.receipt, &part];",
+                "absent(name)?;",
+            ],
+        ),
+    ];
+    let unstated: Vec<&str> = (held.iter())
+        .flat_map(|(text, fragments)| {
+            fragments
+                .iter()
+                .filter(move |fragment| !text.contains(**fragment))
+        })
+        .copied()
+        .collect();
+    assert!(
+        unstated.is_empty(),
+        "the tools' source no longer states {unstated:?}"
+    );
+}
+
 /// The rows the characterization prints are the kind's eight: its five measures are the arm "none"'s, each once, and its capture rows are the capture arm's three. A hit's rows take the raw read figures and a fill's the raw write figures.
 #[test]
 fn the_characterization_s_rows_are_the_rows_of_the_measure_case_s_two_arms() {
