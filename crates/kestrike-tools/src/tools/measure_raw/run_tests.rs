@@ -236,20 +236,20 @@ fn watched() -> io::Result<OwnedFd> {
 /// the record stands at the command's return where the publication returned inside it. The
 /// case sets that bound 600 s away and reads the order at the diagnostic's start: the record of
 /// exit 1 stands there, and the case's clock reads ahead of the bound. A diagnostic written
-/// ahead of the publication finds no record at its start.
+/// ahead of the publication finds no record at its start. The bound of the refusal's reads has
+/// passed at the diagnostic's start, and the diagnostic takes its second from that start.
 #[test]
 fn a_refusal_that_replaces_a_record_of_exit_0_is_published_ahead_of_its_diagnostic() {
     let scratch = Scratch::new("measure-raw-run-superseded");
     let far = Duration::from_secs(600);
-    let mut run = admitted_in(&scratch, far, far);
+    let mut run = admitted_in(&scratch, Duration::ZERO, far);
     run.err = watched;
     let record = scratch.0.join("state").join(RECORD);
     WATCHED
         .set((record.clone(), std::sync::Mutex::new(Vec::new())))
         .expect("one case of the process watches its record");
-    let begun = Instant::now();
     let code = run.superseded("signal 15 arrived", Collected::default(), ungiven());
-    let took = begun.elapsed();
+    let returned = Instant::now();
     assert_eq!(code, 1);
     let (_, readings) = WATCHED.get().expect("the case set its record");
     let readings = readings.lock().expect("no reading panicked");
@@ -267,9 +267,10 @@ fn a_refusal_that_replaces_a_record_of_exit_0_is_published_ahead_of_its_diagnost
         .as_ref()
         .expect("the record of exit 1 is published ahead of its diagnostic");
     assert!(found.ends_with("\"exit\": 1}\n"), "{found}");
+    let waited = returned.saturating_duration_since(*started);
     assert!(
-        took >= SAID,
-        "the diagnostic took {took:?}, less than a standard error that takes no byte leaves it"
+        waited >= SAID,
+        "the diagnostic took {waited:?}, less than a standard error that takes no byte leaves it"
     );
     let stands = fs::read_to_string(&record).expect("the record of exit 1 stands at the return");
     assert_eq!(&stands, found, "the record the diagnostic found stands");
@@ -278,8 +279,9 @@ fn a_refusal_that_replaces_a_record_of_exit_0_is_published_ahead_of_its_diagnost
 /// The command leaves a refused run's read at `bounds.reads` and publishes the record with each
 /// member that read would give as null. The read of this case returns once the case has
 /// dropped `word`, behind the command's return, and 30 s on at the latest, so a command that
-/// waits for the read returns behind the read's own word. The publication's bound stands 600 s
-/// away.
+/// waits for the read returns behind the read's own word. At `bounds.reads` by its own clock
+/// the read finds its watch refusing, which a later bound of the read leaves open. The
+/// publication's bound stands 600 s away.
 #[test]
 fn a_refused_run_s_read_held_past_its_bound_leaves_the_record_its_publication() {
     let scratch = Scratch::new("measure-raw-run-reads");
@@ -288,9 +290,12 @@ fn a_refused_run_s_read_held_past_its_bound_leaves_the_record_its_publication() 
     let patient = Duration::from_secs(30);
     let (word, released) = std::sync::mpsc::channel::<()>();
     let (told, returned) = std::sync::mpsc::channel();
-    let held = move |_: &Admitted, _: &Inputs, _: &Watch| {
+    let held = move |admitted: &Admitted, _: &Inputs, watch: &Watch| {
+        let bound = admitted.bounds.reads;
+        std::thread::sleep(bound.saturating_duration_since(Instant::now()));
+        let refused = watch.open().is_err();
         let _ = released.recv_timeout(patient);
-        let _ = told.send(());
+        let _ = told.send(refused);
         Collected::default()
     };
     assert_eq!(run.refused_by(Left::Unread, held), 1);
@@ -305,9 +310,13 @@ fn a_refused_run_s_read_held_past_its_bound_leaves_the_record_its_publication() 
         "{record}"
     );
     drop(word);
-    returned
+    let refused = returned
         .recv_timeout(patient)
         .expect("the read the command left returns once the case releases it");
+    assert!(
+        refused,
+        "the read's watch was open at the bound of the refused run's reads"
+    );
 }
 
 #[test]
