@@ -3883,7 +3883,13 @@ steps inside one record write, the content of the two captures, which a
 `bindPreflight` or `secondCapture` input accepts or refuses whole, and the
 kernel's handling of each write, which the replay's fixture stands in for.
 The ENI's network state is one bit for each of its MTU, link state, address
-and route and one for its resolved next hops.
+and route and one for its resolved next hops. A restore's route read between
+its addresses and its routes is no step of the model, and neither are its
+outcomes: a failed or unreadable read, a recorded route that is appended and
+one that already stands and gets no command. The replay's fixture lists no
+route under a recorded key, so every replayed restore writes its route with
+`route replace`, and the cases of `bind::release_same_key_tests` hold the
+other paths.
 
 ## Fill authority model
 
