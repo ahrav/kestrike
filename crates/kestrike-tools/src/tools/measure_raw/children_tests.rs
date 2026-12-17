@@ -61,6 +61,19 @@ fn later() -> Instant {
     Instant::now() + Duration::from_secs(60)
 }
 
+const HANG: Duration = Duration::from_secs(60);
+const STILL_OUT: &str = "the thread of a start the command left still runs ";
+
+fn released(gate: &mpsc::Receiver<()>) -> io::Result<()> {
+    match gate.recv_timeout(HANG) {
+        Err(mpsc::RecvTimeoutError::Disconnected) => Ok(()),
+        Ok(()) | Err(mpsc::RecvTimeoutError::Timeout) => Err(io::Error::new(
+            io::ErrorKind::TimedOut,
+            "the case did not release the start",
+        )),
+    }
+}
+
 #[test]
 fn a_child_at_its_bound_gets_sigterm_through_its_descriptor_and_a_bystander_keeps_running() {
     let scratch = Scratch::new("measure-raw-children-bound");
@@ -220,8 +233,9 @@ fn a_standard_output_above_its_bound_is_refused() {
 fn a_start_that_passes_its_bound_is_left_on_its_thread_which_stops_the_child_it_hands_back() {
     let made = Arc::new(AtomicU32::new(0));
     let seen = Arc::clone(&made);
+    let (release, gate) = mpsc::channel::<()>();
     let start = move || {
-        std::thread::sleep(Duration::from_millis(600));
+        released(&gate)?;
         let child = Command::new("sleep")
             .arg("600")
             .stdin(Stdio::null())
@@ -229,19 +243,18 @@ fn a_start_that_passes_its_bound_is_left_on_its_thread_which_stops_the_child_it_
         seen.store(child.id(), Ordering::Release);
         Ok(child)
     };
-    let begun = Instant::now();
     let starts = Starts::default();
     let Err(reason) = launched(start, "own", soon(), &Interrupt::new(), &PATIENT, &starts) else {
         panic!("a start behind its bound is refused");
     };
-    let took = begun.elapsed();
-    assert!(took < Duration::from_millis(500), "{took:?}");
     assert_eq!(
         reason,
         "the start of the supervisor of own did not return by the bound the command holds own \
          to; the command left the start on its thread, which stops a supervisor that the start \
          still hands back"
     );
+    assert!(starts.out(), "the left start runs on its thread");
+    drop(release);
     let reaped = || {
         let id = made.load(Ordering::Acquire);
         let gone = id != 0 && process::held(id).expect("the kernel answers") == Held::Gone;
@@ -293,8 +306,9 @@ fn a_left_start_s_thread_stops_by_its_id_a_supervisor_with_no_process_descriptor
         let mark = scratch.0.join(format!("term-{at}"));
         let made = Arc::new(AtomicU32::new(0));
         let (seen, ready_at, term_at) = (Arc::clone(&made), set.clone(), mark.clone());
+        let (release, gate) = mpsc::channel::<()>();
         let start = move || {
-            std::thread::sleep(Duration::from_millis(600));
+            released(&gate)?;
             let script = format!("trap 'echo term > \"$2\"; exit 0' TERM; : > \"$1\"; {LOOP}");
             let child = shell(&script, &[&ready_at, &term_at], Stdio::null());
             ready(&ready_at);
@@ -307,6 +321,7 @@ fn a_left_start_s_thread_stops_by_its_id_a_supervisor_with_no_process_descriptor
             panic!("{row}: a start behind its bound is refused");
         };
         assert!(starts.out(), "{row}: {reason}");
+        drop(release);
         settled(&starts);
         let id = made.load(Ordering::Acquire);
         assert_ne!(id, 0, "{row}: the start handed back a child");
@@ -344,8 +359,9 @@ fn the_reason_of_a_late_stop_that_fails_is_read_once_behind_the_end_of_its_threa
     let open = move |_: u32| handle.try_clone();
     let made = Arc::new(AtomicU32::new(0));
     let (seen, ready_at) = (Arc::clone(&made), set.clone());
+    let (release, gate) = mpsc::channel::<()>();
     let start = move || {
-        std::thread::sleep(Duration::from_millis(600));
+        released(&gate)?;
         let child = shell(&format!(": > \"$1\"; {LOOP}"), &[&ready_at], Stdio::null());
         ready(&ready_at);
         seen.store(child.id(), Ordering::Release);
@@ -367,6 +383,7 @@ fn the_reason_of_a_late_stop_that_fails_is_read_once_behind_the_end_of_its_threa
         Vec::<String>::new(),
         "a thread that still runs gives no reason"
     );
+    drop(release);
     settled(&starts);
     assert_eq!(
         starts.unstopped(),
@@ -418,21 +435,21 @@ fn a_signal_reads_as_ignored_under_sig_ign_alone() {
 fn a_start_is_cut_by_a_recorded_signal_and_one_inside_its_bound_hands_its_child_over() {
     let interrupt = Interrupt::new();
     interrupt.record(libc::SIGTERM);
-    let slow = || {
-        std::thread::sleep(Duration::from_millis(300));
+    let (release, gate) = mpsc::channel::<()>();
+    let slow = move || {
+        released(&gate)?;
         Err(io::Error::from_raw_os_error(libc::ENOENT))
     };
-    let begun = Instant::now();
     let starts = Starts::default();
     let Err(reason) = launched(slow, "own", later(), &interrupt, &PATIENT, &starts) else {
         panic!("a start behind a recorded signal is refused");
     };
-    assert!(begun.elapsed() < Duration::from_millis(250), "{reason}");
     assert!(
         reason.starts_with("the start of the supervisor of own did not return ahead of signal 15"),
         "{reason}"
     );
     assert!(starts.out(), "the thread of the cut start still runs");
+    drop(release);
     let ended = || Ok((!starts.out()).then_some(()));
     let ended = process::polled(Duration::from_secs(60), POLL, &|| false, ended);
     assert_eq!(
@@ -472,11 +489,11 @@ fn the_last_wait_calls_no_wait_while_a_left_start_s_thread_runs_and_refuses_one_
     interrupt.record(libc::SIGTERM);
     let starts = Starts::default();
     let (release, gate) = mpsc::channel::<()>();
-    let held = move || {
-        let _ = gate.recv();
+    let start = move || {
+        released(&gate)?;
         Err(io::Error::from_raw_os_error(libc::ENOENT))
     };
-    let Err(_) = launched(held, "own", later(), &interrupt, &PATIENT, &starts) else {
+    let Err(_) = launched(start, "own", later(), &interrupt, &PATIENT, &starts) else {
         panic!("a start behind a recorded signal is refused");
     };
     let calls = std::cell::Cell::new(0_u32);
@@ -530,8 +547,9 @@ fn the_last_wait_runs_no_wait_until_a_left_start_s_thread_has_stopped_the_child_
     let starts = Starts::default();
     let made = Arc::new(AtomicU32::new(0));
     let seen = Arc::clone(&made);
+    let (release, gate) = mpsc::channel::<()>();
     let start = move || {
-        std::thread::sleep(Duration::from_millis(300));
+        released(&gate)?;
         let child = Command::new("sleep")
             .arg("600")
             .stdin(Stdio::null())
@@ -539,11 +557,13 @@ fn the_last_wait_runs_no_wait_until_a_left_start_s_thread_has_stopped_the_child_
         seen.store(child.id(), Ordering::Release);
         Ok(child)
     };
-    let begun = Instant::now();
     let Err(reason) = launched(start, "own", later(), &interrupt, &PATIENT, &starts) else {
         panic!("a start behind a recorded signal is refused");
     };
-    assert!(begun.elapsed() < Duration::from_millis(250), "{reason}");
+    assert!(
+        reason.starts_with("the start of the supervisor of own did not return ahead of signal 15"),
+        "{reason}"
+    );
     let mut wait = || {
         let id = made.load(Ordering::Acquire);
         assert_ne!(
@@ -558,6 +578,16 @@ fn the_last_wait_runs_no_wait_until_a_left_start_s_thread_has_stopped_the_child_
         );
         Ok(Wait::Childless)
     };
+    let out = reaped_to(
+        soon(),
+        &Interrupt::new(),
+        (Duration::ZERO, Duration::ZERO),
+        &starts,
+        &mut wait,
+    )
+    .expect_err("the start is out at the bound");
+    assert!(out.starts_with(STILL_OUT), "{out}");
+    drop(release);
     let alone = reaped_to(
         later(),
         &Interrupt::new(),
@@ -573,12 +603,13 @@ fn the_thread_of_a_left_start_is_the_one_waiter_of_the_child_it_hands_back() {
     let starts = Starts::default();
     let made = Arc::new(AtomicU32::new(0));
     let seen = Arc::clone(&made);
+    let (release, gate) = mpsc::channel::<()>();
     let start = move || {
         let child = Command::new("true").stdin(Stdio::null()).spawn()?;
         seen.store(child.id(), Ordering::Release);
         let ended = || Ok(matches!(process::held(child.id())?, Held::Ended(_)).then_some(()));
         process::polled(Duration::from_secs(30), POLL, &|| false, ended)?;
-        std::thread::sleep(Duration::from_millis(200));
+        released(&gate)?;
         Ok(child)
     };
     let Err(reason) = launched(start, "own", soon(), &Interrupt::new(), &PATIENT, &starts) else {
@@ -595,6 +626,16 @@ fn the_thread_of_a_left_start_is_the_one_waiter_of_the_child_it_hands_back() {
             _ => Ok(Wait::Reaped),
         }
     };
+    let out = reaped_to(
+        soon(),
+        &Interrupt::new(),
+        (Duration::ZERO, Duration::ZERO),
+        &starts,
+        &mut wait,
+    )
+    .expect_err("the start is out at the bound");
+    assert!(out.starts_with(STILL_OUT), "{out}");
+    drop(release);
     let alone = reaped_to(
         later(),
         &Interrupt::new(),

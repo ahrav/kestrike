@@ -119,14 +119,23 @@ fn gone(pid: u32) -> bool {
 
 fn lines(path: &Path, count: usize) -> bool {
     let limit = Instant::now() + Duration::from_secs(10);
-    while Instant::now() < limit {
+    loop {
         let read = fs::read_to_string(path).unwrap_or_default();
         if read.ends_with('\n') && read.lines().count() >= count {
             return true;
         }
+        if Instant::now() >= limit {
+            return false;
+        }
         thread::sleep(Duration::from_millis(5));
     }
-    false
+}
+
+fn both_written(_: &Child, directory: &Path) {
+    assert!(
+        lines(&directory.join("pids"), 2),
+        "the leader writes both IDs"
+    );
 }
 
 fn gone_now(pid: u32) -> bool {
@@ -211,10 +220,13 @@ fn the_deadline_stops_the_leader_and_its_child() {
         &leader_of("sleep 60"),
         (SHORT, SHORT),
         &Interrupt::new(),
-        &mut |_, _| (),
+        &mut both_written,
     );
     assert_eq!(run.ended, Ok(Bounded::Deadline));
-    assert!(run.took < SHORT * 10);
+    assert!(
+        run.took < LONG,
+        "the run returns ahead of the child's own end"
+    );
     let pids = run.pids();
     assert_eq!(pids.len(), 2);
     assert!(pids.into_iter().all(gone));
@@ -312,7 +324,7 @@ fn the_deadline_kills_a_descendant_that_ignores_sigterm() {
         &leader_of(child),
         (SHORT, LONG),
         &Interrupt::new(),
-        &mut |_, _| (),
+        &mut both_written,
     );
     assert_eq!(run.ended, Ok(Bounded::Deadline));
     assert!(run.took < LONG, "the grace ends at the leader's exit");
@@ -322,7 +334,12 @@ fn the_deadline_kills_a_descendant_that_ignores_sigterm() {
 #[test]
 fn the_deadline_kills_a_leader_that_ignores_sigterm_behind_the_grace() {
     let script = format!("trap '' TERM; {}", leader_of("sleep 60"));
-    let run = ran(&script, (SHORT, SHORT), &Interrupt::new(), &mut |_, _| ());
+    let run = ran(
+        &script,
+        (SHORT, SHORT),
+        &Interrupt::new(),
+        &mut both_written,
+    );
     assert_eq!(run.ended, Ok(Bounded::Deadline));
     assert!(
         run.took >= SHORT * 2,
