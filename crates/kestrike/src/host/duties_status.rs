@@ -12,7 +12,8 @@
 //!   device, a poisoned owner, or an authority that withdrew or closed with an exit. A turn that the caller's
 //!   work behind the duties ended builds its status through [`Duties::end_turn`], from the owner as that work
 //!   left it; on a turn the duties ended too, that build replaces theirs, and the caller makes it where the
-//!   state its work left names another exit than the one the duties' status was built under. An exit the
+//!   state its work left names another exit than the one the duties' status was built under, or where its work
+//!   changed the serving machine's state, its withdrawal cause or its flip request. An exit the
 //!   owner's state first shows at the serving loop's own reading, behind the caller's work, has no status built
 //!   behind it: the tenure's ending status is the one this turn built ahead of that reading, and none where the
 //!   turn built none.

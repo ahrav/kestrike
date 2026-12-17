@@ -214,9 +214,10 @@ struct Drive<'d> {
     /// The hook of the first serving turn withdraws the authority for a recorded force detach, returns no exit
     /// and sets no stop: the state it leaves the owner in ends the tenure with a request to retire.
     detached: bool,
-    /// The hook withdraws the authority for a recorded force detach in the turn for which this returns true,
-    /// from the state of the duties' open; it returns no exit and sets no stop in any turn.
-    withdrawing: Option<Box<dyn FnMut(Open) -> bool>>,
+    /// The hook withdraws the authority for the cause this returns in a turn, and withdraws nothing in a turn
+    /// for which it returns none. It is given the state of the duties' open; the hook returns no exit and sets
+    /// no stop in any turn.
+    withdrawing: Option<Box<dyn FnMut(Open) -> Option<Withdrawal>>>,
     /// Holds the hook back until the owner has an entry to report: its turns return no exit and set no stop
     /// before the first serving turn whose owner holds a recorded view.
     entered: bool,
@@ -632,8 +633,8 @@ fn incarnation(world: &World, link: &Link, drive: Drive<'_>) -> Ran {
                 return never;
             }
             if let Some(withdraws) = withdrawing.as_mut() {
-                if withdraws(duties.open()) {
-                    owner.authority_event(Event::Withdraw(Withdrawal::ForceDetach), now);
+                if let Some(cause) = withdraws(duties.open()) {
+                    owner.authority_event(Event::Withdraw(cause), now);
                     over.set(true);
                 }
                 return never;
@@ -3058,14 +3059,14 @@ fn a_hook_that_changes_the_exit_of_a_turn_the_duties_ended_parks_on_the_status_b
         let withdraws = move |open| {
             if open != Open::Stopped {
                 unwinding.unwind.set(true);
-                return false;
+                return None;
             }
             settled.unwind.set(false);
             fired.set(true);
             if freed {
                 drop(freeing.borrow_mut().take());
             }
-            true
+            Some(Withdrawal::ForceDetach)
         };
         let stopped = Rc::new(Cell::new(None));
         let taking = Rc::clone(&stopped);
@@ -3134,6 +3135,81 @@ fn a_hook_that_changes_the_exit_of_a_turn_the_duties_ended_parks_on_the_status_b
             "{row:?}: the entry of the state the hook left"
         );
     }
+}
+
+/// What the status cell held of a tenure whose duties ended a turn unwound while the owner served, with the
+/// hook of that turn withdrawing the authority for `withdrawal`: the tenure's exit, the status the hook took
+/// from the cell ahead of its withdrawal, which is the duties' build, and the status the cell held at the
+/// caller's stop, which is a build behind the hook.
+fn ended_unwound_under(withdrawal: Option<Withdrawal>) -> (Exit, Option<Status>, Option<Status>) {
+    let (world, log) = (World::warm(false), MemLog::default());
+    let link: &'static Link = Box::leak(Box::default());
+    let (unwinding, settled) = (log.clone(), log.clone());
+    let built = Rc::new(Cell::new(None));
+    let (taken, stopped) = (Rc::clone(&built), Rc::new(Cell::new(None)));
+    let taking = Rc::clone(&stopped);
+    let withdraws = move |open| {
+        if open != Open::Stopped {
+            unwinding.unwind.set(true);
+            return None;
+        }
+        settled.unwind.set(false);
+        taken.set(link.status.take());
+        withdrawal
+    };
+    let drive = Drive {
+        log,
+        entered: true,
+        withdrawing: Some(Box::new(withdraws)),
+        stopping: Box::new(move || taking.set(link.status.take())),
+        ..Drive::plain()
+    };
+    let ran = incarnation(&world, link, drive);
+    let ending = ran.ending.expect("a restart role runs its sequence");
+    assert!(ending.unpublished.is_none(), "{:?}", ending.unpublished);
+    (ending.exit, built.take(), stopped.take())
+}
+
+/// A hook that withdraws the authority on the turn the duties ended, for a cause that names no exit, leaves the
+/// turn's exit the duties' and has the status built again: the duties end the turn unwound while the owner
+/// serves, so their status reads `Serving` with no withdrawal, and the hook of that turn withdraws for an unheld
+/// registrant, which the owner's state answers with no exit. The status the cell holds at the caller's stop is
+/// the one of the state the hook left: `Withdrawn`, with that cause and no flip flag.
+#[test]
+fn a_hook_that_withdraws_for_no_exit_on_a_turn_the_duties_ended_has_the_status_built_behind_it() {
+    let (exit, built, last) = ended_unwound_under(Some(Withdrawal::Unheld));
+    assert_eq!(exit, Exit::Rerun(Rerun::Unwound), "the duties' exit");
+    let built = built.expect("the cell took the status the duties built");
+    let entry = built.entry.expect("the duties' status has an entry");
+    assert_eq!(
+        (built.phase, entry.serving, entry.withdrawal, entry.flip),
+        (Phase::Serving, Some(State::Serving), None, false),
+        "the duties' build, ahead of the hook"
+    );
+    let last = last.expect("the status built behind the hook");
+    let entry = last.entry.expect("the status behind the hook has an entry");
+    assert_eq!(
+        (last.phase, entry.serving, entry.withdrawal, entry.flip),
+        (
+            Phase::Withdrawn,
+            Some(State::Withdrawn),
+            Some(Withdrawal::Unheld.into()),
+            false
+        ),
+        "the state the hook left"
+    );
+}
+
+/// A hook that changes nothing on the turn the duties ended leaves their status as the tenure's last one, built
+/// and published once: the hook takes the duties' status from the cell, and the cell holds none at the caller's
+/// stop.
+#[test]
+fn a_hook_that_changes_nothing_on_a_turn_the_duties_ended_leaves_their_status_built_once() {
+    let (exit, built, last) = ended_unwound_under(None);
+    assert_eq!(exit, Exit::Rerun(Rerun::Unwound), "the duties' exit");
+    let built = built.expect("the cell took the status the duties built");
+    assert_eq!(built.phase, Phase::Serving);
+    assert_eq!(last, None, "no status was built behind the hook");
 }
 
 /// The point of a duties' exit runs once for a tenure the duties end, on the serving turn whose duties returned
