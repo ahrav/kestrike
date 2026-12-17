@@ -817,8 +817,9 @@ type Jobs<'j> = (&'j [Text], &'j dyn Fn(&str) -> Option<&'j WorkflowJob>);
 impl Catalog<'_> {
     /// `unresolved` returns why the cited `test` names no one test function where `resolved`
     /// places it, or `None` for a test that does and for one no rule places. A test whose
-    /// place, a holder's or another crate's, is a target its manifest builds elsewhere than
-    /// `tests/<target>.rs`, or does not build, is refused with that reason. A test of a lane
+    /// place, a holder's, another crate's or that of a target no holder answers for, is a
+    /// target its manifest roots at a path no reader follows, or does not build, is refused
+    /// with that reason. A test of a lane
     /// that runs one crate's library is asked of that crate's library file alone, under the
     /// lane's build, and is refused where the inventory names no crate for the lane or the
     /// crate's manifest roots no library the reader takes. A cited id of a target that runs
