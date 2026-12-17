@@ -339,7 +339,7 @@ a fifth, which the section on the fifth exclusion names.
 | An expiry | The row's deadline, under EXPIRY-CLOCK and under the premises that the row EXPIRY-CLOCK of `docs/storage-assumptions.md` names. | `crates/kestrike/src/storage/volume/warm.rs`, RETAINED-OR-REFUSED: an entry is "omitted only on evidence that it left the retained set or never joined it: a portable pair that every later" load judges expired too. |
 | A tombstone on the frontier at or above the cut's LSN | A whole removal record on the medium. | `crates/kestrike/src/storage/recovery/delta_replay.rs`, the module's documentation: "FRONTIER: every REMOVE, and the REMOVE half of every REPLACE, in a whole record of any suffix excludes its" identity. |
 | Accounted damage | A damaged unit, which takes with it every entry with a row or its payload on it. | `quint/README.md`, the preservation model's definitions: "A damage set is the set of entries a damaged unit takes with it". The section on losses gives the code's causes. |
-| An entry whose invalidation has an ambiguous outcome | The decision that the section on the fifth exclusion names. After a crash or a host loss the boundary UNRECORDED-INVALIDATE ends it. At a planned transfer the boundary's point on a planned transfer states what the code does with an INVALIDATE that left no record; how a decision reads that case is "not stated". | No line of code states this exclusion; the section on the fifth exclusion gives the places that carry part of it. |
+| An entry whose invalidation has an ambiguous outcome | The decision that the section on the fifth exclusion names. After a crash or a host loss the boundary UNRECORDED-INVALIDATE ends it. At a planned transfer the boundary's point on a planned transfer discusses an unacknowledged INVALIDATE that removed an object before withdrawal but left neither a committed coverage write carrying its entry nor a record of its removal read whole in the sealed suffix; how a decision reads that request, apart from a removal reflected in the checkpoint the target loads, is "not stated". | No line of code states this exclusion; the section on the fifth exclusion gives the places that carry part of it. |
 
 The places differ: the code's load omits two kinds of entry that the model's definition does not name. The
 section on losses holds both, in the loss of an entry that the load's conversion omits.
@@ -655,11 +655,17 @@ loss.
 ### The membership that was eligible at the withdrawal
 
 For a planned handoff, the membership that was eligible at the withdrawal is S at the withdrawal, with the
-five exclusions above, by the decision that defines the eligible membership. The fifth holds at a planned
-transfer where the invalidation left a committed coverage write or a whole removal record. An INVALIDATE
-that left neither excludes nothing by the fifth exclusion: the object that the owner removed for it is out of
-the membership by that removal, and the boundary's point on a planned transfer states what the target's FILL
-admission does with its versions; how a decision reads the case is "not stated". `quint/README.md`, the suffix
+five exclusions above, by the decision that defines the eligible membership. At a planned transfer with every
+coverage page fenced and an installable recovery, the fifth holds for what each record names: if a coverage
+write carrying the request's entry committed, the target's fenced coverage bars versions of that key in the
+request's interval at the load and at a later FILL; a record of this removal read whole in the sealed suffix
+excludes the incarnation it names from the load. For an INVALIDATE of a resident object, a required suffix
+must accept the removal record before the clear; a cold, unrequired log permits a clear without a record, and
+a required but unopened log refuses the removal. If the unacknowledged request left neither record for the
+target to read, but the target loads the drain's checkpoint whose pass started after the owner removed that
+incarnation, it is out by the removal reflected in the snapshot. The checkpoint does not bar a later FILL in
+the interval; the boundary points to the coverage and PUT checks. How a decision treats that request at a
+planned transfer beyond the omission of the old incarnation is "not stated". `quint/README.md`, the suffix
 model's `HandoffCutIsExact`:
 "The recovery after a planned transfer loads exactly the membership at the withdrawal, the drain's checkpoint and its sealed suffix certified through the head",
 "unless a fault damaged a block from the cut to the head and the replay reports damage".
