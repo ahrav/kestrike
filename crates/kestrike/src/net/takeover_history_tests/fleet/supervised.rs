@@ -48,9 +48,9 @@
 //! - ONE-CORE-A-VOLUME: a host's supervisors are kept by member and cell, and an end, a status and a publish try
 //!   reach the supervisor of the cell whose process they are of and no other. A cell's supervisors start again
 //!   where a replacement takes the cell's volume ([`Fleet::retire_supervisors`]), so no core serves two volumes.
-//!   The core and the keeper tell ends
-//!   apart by incarnation alone, so nothing in their types refuses another volume's; [`Fleet::end_child`] refuses
-//!   a final status that names another volume than its cell's, and the fleet's case
+//!   The core and the keeper tell ends apart by incarnation alone, so nothing in their types refuses another
+//!   volume's; [`Fleet::end_child`] refuses a final status that names another volume than its cell's or another
+//!   run than its child's, and the fleet's case
 //!   `an_end_and_a_final_status_of_one_volume_leave_the_core_and_keeper_of_another_as_they_stood` holds the
 //!   routing.
 
@@ -463,7 +463,8 @@ impl Fleet<'_> {
     ///
     /// # Panics
     ///
-    /// When `unpublished` names another volume than the cell's (ONE-CORE-A-VOLUME).
+    /// When `unpublished` names another volume than the cell's, or another run than the one the supervisor's
+    /// child publishes as (ONE-CORE-A-VOLUME): the core and the keeper would take either for the child's own.
     fn end_child(&self, member: usize, at: usize, unpublished: Option<Box<Status>>) {
         let host = self.topology.members[member].host;
         let early = self.config.planted_at(Plant::EarlyStart, at);
@@ -479,6 +480,11 @@ impl Fleet<'_> {
         let Some(child) = of.child.take() else {
             return;
         };
+        let run = (Self::pid(member, at), child.stamp);
+        assert!(
+            (unpublished.iter()).all(|status| status.run() == run),
+            "a final status of another run reached the supervisor of cell {at}"
+        );
         let now_us = of.read(self.round);
         let (ended, label) = (child.incarnation, child.exit);
         let output = (of.keeper).end(&mut of.core, ended, now_us, label, unpublished);

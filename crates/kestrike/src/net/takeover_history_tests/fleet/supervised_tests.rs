@@ -614,6 +614,39 @@ fn a_park_s_end_keeps_the_parking_exit_as_the_label_of_the_incarnation_s_end() {
     assert_eq!((label, behind), (Some(parking), Some(parking)), "{own:?}");
 }
 
+/// ONE-CORE-A-VOLUME, the refusal of another volume's final status. H0's supervisors for s1 and s2 start a child
+/// each in one round, so both children carry one incarnation, and the end of s2's child comes with a final
+/// status of s1's volume. The keeper and the core tell the two by incarnation alone and would hand that status
+/// over into s2's cell: the fleet's one end site refuses it.
+#[test]
+#[should_panic(expected = "a final status of another volume reached the supervisor of cell 1")]
+fn the_supervisor_of_a_cell_refuses_a_final_status_of_another_volume() {
+    let config = Config::supervised_kill(1);
+    let fleet = hosted(&config);
+    let (first, second) = (fleet.start_run(0, 0), fleet.start_run(0, 1));
+    assert_eq!(first.1, second.1, "one incarnation on both volumes");
+    let placement = fleet.cells[0].placement;
+    let last = Status::idle(placement.shard, placement.volume, first, Phase::Serving);
+    fleet.end_child(0, 1, Some(Box::new(last)));
+}
+
+/// The refusal of another run's final status. H0's and H1's supervisors for s1 start a child each in one round:
+/// the two processes of one volume carry one incarnation and two process ids. The end of H0's child comes with
+/// a final status of H1's run, which names the cell's volume and the child's incarnation: the fleet's one end
+/// site refuses it by its run.
+#[test]
+#[should_panic(expected = "a final status of another run reached the supervisor of cell 0")]
+fn the_supervisor_of_a_cell_refuses_a_final_status_of_another_run() {
+    let config = Config::supervised_kill(1);
+    let fleet = hosted(&config);
+    let (own, other) = (fleet.start_run(0, 0), fleet.start_run(1, 0));
+    assert_eq!(own.1, other.1, "one incarnation on both hosts");
+    assert_ne!(own.0, other.0, "two processes");
+    let placement = fleet.cells[0].placement;
+    let last = Status::idle(placement.shard, placement.volume, other, Phase::Serving);
+    fleet.end_child(0, 0, Some(Box::new(last)));
+}
+
 /// `config`'s seeded fleet with its hosts started.
 fn hosted(config: &Config) -> Fleet<'_> {
     let mut draws = Draws::record(config.root);
