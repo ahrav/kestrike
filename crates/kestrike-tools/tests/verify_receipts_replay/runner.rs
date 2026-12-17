@@ -11,7 +11,7 @@ use std::ffi::OsString;
 use std::fs;
 use std::io::Write;
 use std::os::unix::ffi::OsStringExt;
-use std::os::unix::fs::symlink;
+use std::os::unix::fs::{PermissionsExt, symlink};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
@@ -544,7 +544,9 @@ fn differing(name: &str, ran: &Outcome, recorded: &Outcome) -> Result<(), String
 /// crate's name, at the crate's `src` or at the crate's `src/lib.rs`, and for a metadata error
 /// other than `NotFound` on one of those paths. On a creation error other than `AlreadyExists`,
 /// or on a write error, `manifests` reports the crate's name. It also returns an error for a
-/// crate name outside UTF-8.
+/// crate name outside UTF-8. On a `read_dir` error for `crates`, or an error on one of the
+/// listing's entries, `manifests` reports `crates`. If `crates` is missing, `manifests` returns
+/// `Ok(())`.
 pub(crate) fn manifests(top: &Path) -> Result<(), String> {
     let own = |path: &Path| {
         let place = path.strip_prefix(top).unwrap_or(path).display();
@@ -559,11 +561,12 @@ pub(crate) fn manifests(top: &Path) -> Result<(), String> {
     };
     let directory = |path: &Path| Ok::<_, String>(own(path)?.is_some_and(|kind| kind.is_dir()));
     let crates = top.join("crates");
-    own(&crates)?;
-    let Ok(listing) = fs::read_dir(&crates) else {
+    if own(&crates)?.is_none() {
         return Ok(());
-    };
-    for entry in listing.flatten() {
+    }
+    let unlisted = |error: std::io::Error| format!("crates cannot be listed: {error}");
+    for entry in fs::read_dir(&crates).map_err(unlisted)? {
+        let entry = entry.map_err(unlisted)?;
         let package = entry.path();
         let source = package.join("src");
         if !(directory(&package)? && directory(&source)?) {
@@ -1160,6 +1163,46 @@ pub(super) fn manifesting(seam: &dyn Seam) {
     assert_eq!(snapshot(&outside), held);
     assert_eq!(snapshot(&dangling), planted);
     assert_eq!(passed, Ok(()));
+}
+
+/// If `crates` is missing, [`manifests`] returns `Ok(())`. If `crates` is a regular file, or a
+/// directory this process lacks permission to list, [`manifests`] reports `crates`.
+pub(super) fn scanning(seam: &dyn Seam) {
+    let (scratch, _removed) = seam.scratch();
+    let top = scratch.join("checkout");
+    fs::create_dir(&top).expect("the directory is made");
+    assert_eq!(manifests(&top), Ok(()));
+    assert_eq!(snapshot(&top), Tree::new());
+    let unlisted = |found: Result<(), String>| {
+        let named = matches!(&found, Err(error) if error.starts_with("crates cannot be listed: "));
+        assert!(named, "{found:?}");
+    };
+    let crates = top.join("crates");
+    fs::write(&crates, "").expect("the file is written");
+    unlisted(manifests(&top));
+    fs::remove_file(&crates).expect("the file is removed");
+    let mut files = Object::new();
+    files.insert(
+        "crates/made/src/lib.rs",
+        Value::String(String::new().into()),
+    );
+    plant(&top, &files).expect("the files are planted");
+    let planted = snapshot(&top);
+    let mode = |mode| {
+        fs::set_permissions(&crates, fs::Permissions::from_mode(mode)).expect("the mode is set");
+    };
+    mode(0o000);
+    let closed = fs::read_dir(&crates).is_err();
+    let found = manifests(&top);
+    mode(0o700);
+    if closed {
+        unlisted(found);
+        assert_eq!(snapshot(&top), planted);
+    } else {
+        eprintln!("this process passes permission checks, so no denial is exercised");
+    }
+    assert_eq!(manifests(&top), Ok(()));
+    assert!(top.join("crates/made/Cargo.toml").is_file());
 }
 
 /// A seam whose rows run in a directory of the given name, made in a scratch directory of the
