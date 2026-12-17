@@ -10,23 +10,59 @@ use kestrike_tools::json::{self, Value};
 use kestrike_tools::python;
 use kestrike_tools::text::{self, Text};
 
-use super::cuts::{Cut, Fault, Region, Step, cut_all, cut_element};
+use super::cuts::{Cut, Fault, Found, Reading, Step, cut_element, cut_reading};
 use super::read::{Form, Keys, Row, read_file};
-use super::{shown, top};
+use super::{markdown, shown, source, top};
 
-/// `document` reads `path` relative to the tree's top as UTF-8, normalizes `\r\n` and `\r` to
-/// `\n`, and returns the text as [`without_comments`] returns it. A row's cuts and keys read the
-/// result.
+/// `document` reads `path` relative to the tree's top as UTF-8 and returns the text as
+/// [`reading`] returns it. A row's cuts and keys read the result.
 ///
 /// # Errors
 ///
 /// `document` returns `Err` for an absolute path, a `..` component, a non-regular file, invalid
-/// UTF-8, and the refusal of [`without_comments`].
+/// UTF-8, and the refusal of [`reading`].
 pub(crate) fn document(path: &str) -> Result<String, String> {
     document_in(&top(), path)
 }
 
+/// `written` reads the Rust source at `path` relative to the tree's top as the file stands, with
+/// its comments, and normalizes `\r\n` and `\r` to `\n`. A hand case that reads a comment, a doc
+/// comment included, reads the file through `written`; `document` keeps each literal's words.
+///
+/// # Errors
+///
+/// `written` returns `Err` for a `path` with another suffix than `.rs`, an absolute path, a `..`
+/// component, a non-regular file and invalid UTF-8.
+pub(crate) fn written(path: &str) -> Result<String, String> {
+    if !path.ends_with(".rs") {
+        return Err("the path names no `.rs` file".to_owned());
+    }
+    source_in(&top(), path).map(text::newlines)
+}
+
 pub(super) fn document_in(root: &Path, path: &str) -> Result<String, String> {
+    reading(path, source_in(root, path)?)
+}
+
+/// `read_as` returns the reading of the document at `path` with its mask. `text` holds the line
+/// endings of its file. A Rust file is read as [`source::code`] gives it, with each literal's
+/// content veiled. Every other text has `\r\n` and `\r` read as `\n`: a Markdown document that
+/// [`markdown::shown`] passes veils each link's destination and each fence's info string, and
+/// every other text veils nothing.
+pub(super) fn read_as(path: &str, text: String) -> Result<Reading, String> {
+    if path.ends_with(".rs") {
+        return source::code(&text);
+    }
+    let text = text::newlines(text);
+    if path.ends_with(".md") {
+        let veils = markdown::shown(&text)?;
+        Ok(Reading::veiled(text, &veils))
+    } else {
+        Ok(Reading::plain(text))
+    }
+}
+
+fn source_in(root: &Path, path: &str) -> Result<String, String> {
     let relative = Path::new(path);
     if relative.is_absolute() {
         return Err("the path is absolute".to_owned());
@@ -37,37 +73,28 @@ pub(super) fn document_in(root: &Path, path: &str) -> Result<String, String> {
     {
         return Err("the path holds ..".to_owned());
     }
-    let text = read_file(&root.join(relative)).map(text::newlines)?;
-    without_comments(path, text)
+    read_file(&root.join(relative))
 }
 
-/// `without_comments` returns `text` as it stands: for a `path` that does not end in `.md`, and
-/// for a Markdown `text` that holds no `<!--`. The reader removes nothing from a document, so each
-/// row reads the lines the file holds, and a Markdown document holds no text that a rendered page
-/// hides in a comment.
+/// `reading` returns the text of the document at `path` that a row's cuts and keys read. `text`
+/// holds the line endings of its file.
+///
+/// For a `path` that ends in `.rs`, the result is the code [`source::code`] gives, with one blank
+/// in place of each character of each comment. Every other `text` has `\r\n` and `\r` read as
+/// `\n`: for a `path` that ends in `.md`, the result is that text once [`markdown::shown`] passes
+/// it, and for every other `path` it is that text.
 ///
 /// # Errors
 ///
-/// For a `path` that ends in `.md` whose `text` holds `<!--`, inside a fenced block or outside
-/// one, the error names the first line that holds it, counted from 1. `text` ends its lines with
-/// line feeds.
-pub(crate) fn without_comments(path: &str, text: String) -> Result<String, String> {
-    if !path.ends_with(".md") {
-        return Ok(text);
-    }
-    match text.find("<!--") {
-        None => Ok(text),
-        Some(at) => Err(format!(
-            "line {} holds `<!--`; a Markdown document that the word tables read holds no HTML \
-             comment and no comment opener, inside a fenced block or outside one, so the writer \
-             takes it out of the document",
-            text[..at].matches('\n').count() + 1
-        )),
-    }
+/// `reading` returns the refusal of [`markdown::shown`] or of [`source::code`], which names a line
+/// of `text` counted from 1.
+pub(crate) fn reading(path: &str, text: String) -> Result<String, String> {
+    read_as(path, text).map(Reading::into_text)
 }
 
 struct Read {
-    text: Result<String, String>,
+    source: Result<String, String>,
+    text: Result<Reading, String>,
     parsed: OnceCell<Result<Value, String>>,
 }
 
@@ -75,10 +102,7 @@ impl Read {
     fn parsed(&self) -> Result<&Value, String> {
         let text = self.text.as_ref().map_err(Clone::clone)?;
         self.parsed
-            .get_or_init(|| {
-                json::parse_unique(text)
-                    .map_err(|error| format!("the document is no JSON: {error}"))
-            })
+            .get_or_init(|| text.json())
             .as_ref()
             .map_err(Clone::clone)
     }
@@ -100,16 +124,26 @@ impl<'a> Documents<'a> {
 
     fn get(&mut self, path: &str) -> &Read {
         let root = self.root;
-        self.read.entry(path.to_owned()).or_insert_with(|| Read {
-            text: document_in(root, path),
-            parsed: OnceCell::new(),
+        self.read.entry(path.to_owned()).or_insert_with(|| {
+            let source = source_in(root, path);
+            Read {
+                text: source.clone().and_then(|text| read_as(path, text)),
+                source: source.map(text::newlines),
+                parsed: OnceCell::new(),
+            }
         })
     }
 
-    /// When the first cut is `Cut::Member`, `region` applies the cuts to the document's cached JSON
-    /// value; otherwise it applies them to the document's text.
-    fn region(&mut self, path: &str, region: &[Cut]) -> Result<Region, String> {
+    /// `region` applies the cuts to one of the document's texts. When the first cut is
+    /// `Cut::Member`, it reads the cached JSON value of the document's reading. When the first cut
+    /// is `Cut::Written`, the later cuts read the file's text as it stands, and every place of a
+    /// mark holds. Every other region reads the document's reading.
+    fn region(&mut self, path: &str, region: &[Cut]) -> Result<Found, String> {
         let read = self.get(path);
+        if let Some((Cut::Written, rest)) = region.split_first() {
+            let source = read.source.as_ref().map_err(Clone::clone)?;
+            return cut_reading(&Reading::plain(source.clone()), rest);
+        }
         let text = read.text.as_ref().map_err(Clone::clone)?;
         match region.first() {
             Some(first @ Cut::Member(_)) => {
@@ -118,7 +152,7 @@ impl<'a> Documents<'a> {
                     .map_err(|reason| format!("{first}: {reason}"))?;
                 cut_element(value, region).map_err(|failure| failure.line)
             }
-            _ => cut_all(text, region),
+            _ => cut_reading(text, region),
         }
     }
 }
@@ -176,7 +210,7 @@ pub(super) fn held_on(documents: &mut Documents<'_>, row: &Row) -> Vec<String> {
         .collect()
 }
 
-fn words(region: Result<Region, String>, keys: &Keys) -> Vec<String> {
+fn words(region: Result<Found, String>, keys: &Keys) -> Vec<String> {
     let region = match region {
         Ok(region) => region,
         Err(failure) => return vec![failure],
@@ -193,13 +227,13 @@ fn words(region: Result<Region, String>, keys: &Keys) -> Vec<String> {
     } = keys;
     let mut failures = Vec::new();
     let text = match &region {
-        Region::Text(text) => Some(text.as_str()),
-        Region::Value(_) => None,
+        Found::Text(reading) => Some(reading),
+        Found::Value(_) => None,
     };
     let textual = |key: &str, mark: &str| format!("key {key} {mark:?}: the region is no text");
     if *nonempty {
         match text {
-            Some(text) if !text.is_empty() => {}
+            Some(reading) if !reading.text().is_empty() => {}
             Some(_) => failures.push("key nonempty: the region is empty".to_owned()),
             None => failures.push("key nonempty: the region is no text".to_owned()),
         }
@@ -207,19 +241,22 @@ fn words(region: Result<Region, String>, keys: &Keys) -> Vec<String> {
     for mark in within {
         match contains(&region, mark) {
             Ok(true) => {}
+            Ok(false) if present(&region, mark) == Ok(true) => {
+                failures.push(format!("key in {mark:?}: {VEILED}"));
+            }
             Ok(false) => failures.push(format!("key in {mark:?}: absent from the region")),
             Err(failure) => failures.push(format!("key in {mark:?}: {failure}")),
         }
     }
     for mark in out {
-        match contains(&region, mark) {
+        match present(&region, mark) {
             Ok(false) => {}
             Ok(true) => failures.push(format!("key out {mark:?}: present in the region")),
             Err(failure) => failures.push(format!("key out {mark:?}: {failure}")),
         }
     }
     for (mark, asked) in count {
-        match text.map(|text| text.matches(mark.as_str()).count()) {
+        match text.map(|reading| reading.count(mark)) {
             Some(stands) if stands == *asked => {}
             Some(stands) => failures.push(format!(
                 "key count {mark:?}: stands {stands} times, and {asked} are asked"
@@ -229,8 +266,8 @@ fn words(region: Result<Region, String>, keys: &Keys) -> Vec<String> {
     }
     if let Some(asked) = equals {
         let found = match &region {
-            Region::Text(text) => Value::String(Text::from(text.as_str())),
-            Region::Value(value) => value.clone(),
+            Found::Text(reading) => Value::String(Text::from(reading.text())),
+            Found::Value(value) => value.clone(),
         };
         if !python::equal(&found, asked) {
             failures.push(format!(
@@ -242,7 +279,7 @@ fn words(region: Result<Region, String>, keys: &Keys) -> Vec<String> {
     }
     let mut last: Option<(usize, &str)> = None;
     for mark in order {
-        match text.map(|text| text.find(mark.as_str())) {
+        match text.map(|reading| reading.find(mark)) {
             None => failures.push(textual("order", mark)),
             Some(None) => failures.push(format!("key order {mark:?}: absent from the region")),
             Some(Some(at)) => {
@@ -257,16 +294,16 @@ fn words(region: Result<Region, String>, keys: &Keys) -> Vec<String> {
             }
         }
     }
-    let starting: fn(&str, &str) -> bool = |text, mark| text.starts_with(mark);
-    let ending: fn(&str, &str) -> bool = |text, mark| text.ends_with(mark);
+    let starting: fn(&Reading, &str) -> bool = Reading::starts_with;
+    let ending: fn(&Reading, &str) -> bool = Reading::ends_with;
     let edges = [("starts", starts, starting), ("ends", ends, ending)];
     for (key, mark, holds) in edges {
         let Some(mark) = mark else { continue };
         match text {
-            Some(text) if holds(text, mark) => {}
-            Some(text) => failures.push(format!(
+            Some(reading) if holds(reading, mark) => {}
+            Some(reading) => failures.push(format!(
                 "key {key} {mark:?}: the region is {:?}",
-                shortened(text)
+                shortened(reading.text())
             )),
             None => failures.push(textual(key, mark)),
         }
@@ -283,15 +320,31 @@ fn shortened(text: &str) -> String {
     format!("{head} ... {}", tail.iter().rev().collect::<String>())
 }
 
-fn contains(region: &Region, mark: &str) -> Result<bool, String> {
+/// What an `in` key reports for a mark whose every place in the region stands veiled: inside a
+/// literal's content, a link's destination or a fence's info string.
+const VEILED: &str = "stands in the region only inside a literal's content, a link's destination or a \
+                      fence's info string";
+
+/// `contains` is `true` where a place of `mark` in a text region holds, and where a list holds an
+/// element equal to `mark` or an object holds it as a key.
+fn contains(region: &Found, mark: &str) -> Result<bool, String> {
     match region {
-        Region::Text(text) => Ok(text.contains(mark)),
-        Region::Value(Value::Array(items)) => {
+        Found::Text(reading) => Ok(reading.find(mark).is_some()),
+        region => present(region, mark),
+    }
+}
+
+/// `present` is `true` where a text region holds `mark` at any place, a veiled one included, and
+/// where a list holds an element equal to `mark` or an object holds it as a key.
+fn present(region: &Found, mark: &str) -> Result<bool, String> {
+    match region {
+        Found::Text(reading) => Ok(reading.text().contains(mark)),
+        Found::Value(Value::Array(items)) => {
             let mark = Value::String(Text::from(mark));
             Ok(items.iter().any(|item| python::same(item, &mark)))
         }
-        Region::Value(Value::Object(object)) => Ok(object.get(mark).is_some()),
-        Region::Value(_) => Err("the region is no text, list or object".to_owned()),
+        Found::Value(Value::Object(object)) => Ok(object.get(mark).is_some()),
+        Found::Value(_) => Err("the region is no text, list or object".to_owned()),
     }
 }
 
@@ -308,7 +361,7 @@ fn entries(
         return vec![failure.clone()];
     }
     let items = match documents.region(document, std::slice::from_ref(&each)) {
-        Ok(Region::Value(Value::Array(items))) => items,
+        Ok(Found::Value(Value::Array(items))) => items,
         Ok(_) => return vec![format!("each {each}: the region is no list")],
         Err(failure) => return vec![format!("each {failure}")],
     };

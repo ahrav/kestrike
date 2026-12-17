@@ -21,7 +21,7 @@ use kestrike_tools::readiness::{self, Effect};
 use kestrike_tools::temp_dir::make_temp_dir;
 use kestrike_tools::text::{self, Text};
 
-use crate::readiness_words::{Region, cut, document, hand, hand_rows, table, top};
+use crate::readiness_words::{Region, cut, document, hand, hand_rows, table, top, written};
 use crate::scratch_support::scratch_root;
 
 const TABLES: [&str; 7] = [
@@ -88,7 +88,12 @@ const READ: [(&str, &str, &str, &[&str]); 27] = [
         "steps",
         &["document", "step", "steps"],
     ),
-    ("RB-activation", RETIRE, "code", &["marker", "counts"]),
+    (
+        "RB-activation",
+        RETIRE,
+        "code",
+        &["marker", "counts", "docs"],
+    ),
     (
         "RB-activation",
         RETIRE,
@@ -867,7 +872,8 @@ fn a_committed_wave_and_the_gates_docs_end_a_halt_by_a_rollback_the_gate_install
     let row = words("RB-wave", DOCS, "docs");
     let source = string(at(&row, "source"));
     let marker = mark(at(&row, "marker"));
-    let text_lines = lines(&read(source));
+    let source_text = written(source).unwrap_or_else(|failure| panic!("{source}: {failure}"));
+    let text_lines = lines(&source_text);
     let docs: Vec<&str> = text_lines
         .iter()
         .filter_map(|line| text::strip_str(line).strip_prefix(marker))
@@ -1099,13 +1105,23 @@ fn retire_sweep() {
 fn retire_codes() {
     let code = words("RB-activation", RETIRE, "code");
     let marker = mark(at(&code, "marker"));
-    let Value::Object(sources) = at(&code, "counts") else {
+    counted(at(&code, "counts"), &|source| joined(&read(source)));
+    counted(at(&code, "docs"), &|source| {
+        let text = written(source).unwrap_or_else(|failure| panic!("{source}: {failure}"));
+        joined(&text.replace(marker, " "))
+    });
+}
+
+/// `counted` holds each count of `sources`, an object of a source's path to an object of marks and
+/// their counts, against the text `flat` gives for the path.
+fn counted(sources: &Value, flat: &dyn Fn(&str) -> String) {
+    let Value::Object(sources) = sources else {
         panic!("the counts are no object");
     };
     assert!(!sources.is_empty(), "the counts name no source");
     for (source, codes) in sources.iter() {
         let source = key(source);
-        let flat = joined(&read(source).replace(marker, " "));
+        let flat = flat(source);
         let asked = counts(codes);
         assert!(!asked.is_empty(), "{source}: no code is counted");
         for (code, asked) in asked {
