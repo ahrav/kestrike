@@ -2217,8 +2217,8 @@ fn pins_that_the_replay_today_applies_a_removal_that_names_a_later_tenures_ident
 /// record changes the test with it. The first control's history holds the REMOVE alone: its suffix is one block at
 /// sequence 0, certified to its end, O is live, N's identity is the one exclusion, and the judge fails by its first
 /// reading. The second control gives N a second extent, past the payload area: N fails the reader's limits, the
-/// REPLACE's block is a content hole among the damage, both identities are still excluded, and the judge fails by its
-/// reading of the damage cause.
+/// REPLACE's block is a content hole among the damage, which the malformed pair keeps out of the limited count, both
+/// identities are still excluded, and the judge fails by its reading of the damage cause.
 #[test]
 fn pins_that_the_replay_today_names_no_damage_under_a_replace_with_a_malformed_pair_that_is_then_removed()
  {
@@ -2229,12 +2229,12 @@ fn pins_that_the_replay_today_names_no_damage_under_a_replace_with_a_malformed_p
     assert!(malformed(pair), "premise: the present pair is malformed");
     assert!(!malformed(formed), "premise: the other pair is well-formed");
     let o = owner(1, &[(8, 1)]);
-    let new = |(deadline_ns, lifetime_ms): (u64, u32)| {
-        let mut n = owner(2, &[(16, 1)]);
-        n.key = o.key;
-        (n.deadline_ns, n.lifetime_ms) = (deadline_ns, lifetime_ms);
-        n
-    };
+    // N has O's key and another allocation and carries the malformed pair; its twin carries the well-formed pair.
+    let mut n = owner(2, &[(16, 1)]);
+    n.key = o.key;
+    (n.deadline_ns, n.lifetime_ms) = pair;
+    let mut twin = n.clone();
+    (twin.deadline_ns, twin.lifetime_ms) = formed;
     // The REPLACE of O by `entry` and behind it the REMOVE of `entry`.
     let history = |entry: &CaptureEntry| {
         let replace = Record::Replace {
@@ -2244,7 +2244,6 @@ fn pins_that_the_replay_today_names_no_damage_under_a_replace_with_a_malformed_p
         };
         [replace, remove(entry, Cause::Evict)]
     };
-    let (n, twin) = (new(pair), new(formed));
     assert_ne!(
         history(&n),
         history(&twin),
@@ -2311,6 +2310,7 @@ fn pins_that_the_replay_today_names_no_damage_under_a_replace_with_a_malformed_p
         report: SuffixReport {
             excluded: gone.clone(),
             damage: hole(0),
+            limited: 0,
             ..SuffixReport::default()
         },
     };
