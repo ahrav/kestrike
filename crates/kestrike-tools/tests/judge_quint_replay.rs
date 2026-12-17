@@ -181,8 +181,6 @@ struct Fixture {
 
 #[derive(Clone, Debug)]
 struct Document {
-    /// The SHA-256 of the registry at the recorded commit.
-    registry: String,
     fixture: Fixture,
     /// The files of a row's directory, by the row's name.
     files: HashMap<String, Vec<Value>>,
@@ -615,12 +613,7 @@ fn document(text: &str) -> Result<Document, String> {
     if let Some(row) = rows.iter().find(|row| !files.contains_key(&row.name)) {
         return Err(format!("the document holds no files of {}", row.name));
     }
-    let registry = object_of(member(head, "registry", "the head")?, "the head's registry")?;
     Ok(Document {
-        registry: text_of(
-            member(registry, "sha256", "the head's registry")?,
-            "the digest",
-        )?,
         fixture: fixture_of(member(whole, "fixture", "the document")?)?,
         files,
         rows,
@@ -2127,21 +2120,13 @@ fn replayed(
     })
 }
 
-/// `settled` replays every row of `word` and fails with each difference. The failure also says
-/// whether the checkout's registry differs from the recorded one, since every row but an argument
-/// fault rests on the registry's cases.
 fn settled(word: &str) {
     let document = recorded();
     let replayed =
         replayed(&document, word, &|_| true).unwrap_or_else(|refusal| panic!("{refusal}"));
-    let moved = if checkout_digest(REGISTRY) == document.registry {
-        ""
-    } else {
-        "\nthe checkout's verification/quint/expected.json differs from the recorded registry"
-    };
     assert!(
         replayed.differences.is_empty(),
-        "{} differences over {} rows of {word}:\n{}{moved}",
+        "{} differences over {} rows of {word}:\n{}",
         replayed.differences.len(),
         replayed.executed,
         replayed.differences.join("\n")
