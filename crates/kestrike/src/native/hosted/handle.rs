@@ -3,7 +3,7 @@
 //! Invariants owned by this module:
 //!
 //! - NO NATIVE MEMORY: a [`Handle`] shares the table and its heap buffers with the runtime and every other handle, and the table lives until the last of them is gone. Completions, the clock and the counters stay readable through it behind a stop.
-//! - A CALL WAITS FOR THE TABLE'S LOCK ALONE, whose sections are bounded, and [`Handle::counters`] beside it for the lock of the engine's last report, which is held for one copy; [`Handle::wait`] alone blocks, and no longer than its request's deadline.
+//! - A CALL WAITS FOR THE TABLE'S LOCK ALONE, whose sections are bounded, and [`Handle::counters`] beside it for the lock of the polling thread's last report, which is held for one copy; [`Handle::wait`] alone blocks, and no longer than its request's deadline.
 //! - A BUFFER MOVES: a [`Lent`] and a [`Completion`] each hold one entry's buffer and return it once, in their drop, a put by handing it on. No call copies an object byte under the lock: the caller writes a `Lent` and reads a `Completion` outside it.
 //! - A WRITTEN PREFIX ALONE IS PUBLISHED: a [`Lent`] is written through [`Lent::write`] alone, which counts the bytes of this loan from zero, and it hands out no slice and no pointer. A put whose declared lengths pass that count is refused ahead of its queueing, so no byte an earlier loan left in the buffer leaves with a later put.
 //! - A REFUSAL CHANGES NOTHING but the count of `Busy` refusals: it starts no request and issues no ticket, and a refused put returns its entry. Its cause is numbered as the contract numbers it: 1 `Busy`, 2 `Invalid`, 3 `Stopped`.
@@ -21,10 +21,19 @@ pub use super::lock::{Refused, Submitted};
 pub use crate::net::driver::table::Ticket;
 pub use crate::net::driver::{Outcome, Refusal};
 
-/// What a runtime and its handles share: the completion table under its lock, and the engine's counters as the last finished turn of the polling thread left them, under a lock of their own that no section of the table's takes.
+/// What a runtime and its handles share: the completion table under its lock, and what the polling thread's finished turns left, under a lock of their own that no section of the table's takes: the engine's counters as the last turn left them, and the count of the reports the table refused.
 pub(crate) struct Shell {
     pub(crate) lock: Shared<Monotonic>,
-    engine: Mutex<Option<driver::Counters>>,
+    turns: Mutex<Turns>,
+}
+
+/// What the polling thread's finished turns left.
+#[derive(Clone, Copy, Default)]
+struct Turns {
+    /// The engine's counters at the end of the last finished turn; absent until one has finished.
+    engine: Option<driver::Counters>,
+    /// The reports the table refused over every finished turn: zero for a polling side that answers each start once under the start's key.
+    refused_reports: u64,
 }
 
 impl Shell {
@@ -32,13 +41,22 @@ impl Shell {
     pub(crate) fn new(table: table::Table) -> Arc<Self> {
         Arc::new(Self {
             lock: Shared::new(table, Monotonic::start()),
-            engine: Mutex::new(None),
+            turns: Mutex::default(),
         })
     }
 
-    /// Records the driver's counters at the end of a polling turn.
-    pub(crate) fn report(&self, counters: driver::Counters) {
-        *self.engine.lock().unwrap_or_else(PoisonError::into_inner) = Some(counters);
+    /// Records the end of a polling turn: the driver's counters, and `refused`, the count of the turn's reports that the table refused, added to the count of the turns before it.
+    pub(crate) fn report(&self, counters: driver::Counters, refused: usize) {
+        let mut turns = self.turns.lock().unwrap_or_else(PoisonError::into_inner);
+        turns.engine = Some(counters);
+        turns.refused_reports = (turns.refused_reports).saturating_add(refused as u64);
+    }
+
+    /// The reports the table refused over every finished turn.
+    #[cfg(test)]
+    pub(crate) fn refused_reports(&self) -> u64 {
+        let turns = self.turns.lock().unwrap_or_else(PoisonError::into_inner);
+        turns.refused_reports
     }
 
     /// A handle to this shell's requests.
@@ -153,7 +171,9 @@ impl Handle {
     /// An owned snapshot of the counters: the table's at this call, and the engine's as the last finished turn left them.
     pub fn counters(&self) -> Counters {
         let table = self.shell.lock.counters();
-        let engine = *(self.shell.engine.lock()).unwrap_or_else(PoisonError::into_inner);
+        let engine = (self.shell.turns.lock())
+            .unwrap_or_else(PoisonError::into_inner)
+            .engine;
         Counters {
             fetch: engine.map(|engine| engine.fetch),
             refusals: engine.map(|engine| engine.refusals),

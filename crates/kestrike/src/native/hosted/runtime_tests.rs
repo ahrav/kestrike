@@ -960,6 +960,61 @@ fn negative_control_a_completion_stamped_with_its_deadline() {
     timed_miss(Some(Plant::DeadlineStamped));
 }
 
+/// One get over the link under `plant`, waited for to its completion, and the reports the table had refused once the polling side held the get no more: the get's outcome and that count.
+fn keyed_get(plant: Option<Plant>) -> (Outcome, u64) {
+    let gate: Arc<Gate> = Arc::default();
+    let runtime = link_start(link_config(), plant, &gate, Custody::Lent).expect("the link starts");
+    let handle = runtime.handle();
+    let submitted = handle.get(KEY, 0, handle.now_us() + 50_000);
+    let ticket = submitted.expect("the table takes the get").ticket;
+    let outcome = done(handle.wait(ticket)).outcome();
+    // The polling side takes the driver's terminal and reports the retirement within a few turns of the get's end.
+    let began = Instant::now();
+    while plant.is_some() && runtime.refused_reports() < 2 {
+        assert!(began.elapsed() < PROMPT, "the polling side reports");
+        gate.passed(1);
+    }
+    gate.passed(4);
+    let refused = runtime.refused_reports();
+    assert_eq!(runtime.stop().outcome, Some(Outcome::Stopped));
+    (outcome, refused)
+}
+
+/// The polling side answers each start once under the start's key, so the table refuses none of its reports and the get reads the driver's own terminal.
+#[cfg_attr(
+    miri,
+    ignore = "the packet layout comes from a native size computation"
+)]
+#[test]
+fn the_table_refuses_no_report_of_a_polling_side_that_answers_under_its_start_s_key() {
+    let (outcome, refused) = keyed_get(None);
+    assert_ne!(
+        outcome,
+        Outcome::Expired,
+        "the driver's terminal reached the ticket"
+    );
+    assert_eq!(refused, 0);
+}
+
+/// A terminal and a retirement reported under another key than their start's reach no request: the table hands the terminal back and refuses the retirement, the shell counts both, and the get ends at its own deadline.
+#[cfg_attr(
+    miri,
+    ignore = "the packet layout comes from a native size computation"
+)]
+#[test]
+fn a_terminal_and_a_retirement_under_another_key_are_refused_by_the_table_and_counted() {
+    let (outcome, refused) = keyed_get(Some(Plant::StaleKey));
+    assert_eq!(
+        outcome,
+        Outcome::Expired,
+        "the terminal the table handed back reached no ticket"
+    );
+    assert_eq!(
+        refused, 2,
+        "the terminal the table handed back and the retirement it refused"
+    );
+}
+
 /// An idle runtime services its device at a period of its own: with the session up, no request and no time from the driver, the polling thread turns once in each idle period. The port's check runs on a turn's first service and on every 64th behind it, so of 129 idle services the first, the 65th and the last check the device, and two checks stand 64 idle periods apart or more: 320 milliseconds at a period of five, 1.28 seconds at a period of twenty. The timed wait bounds each gap from below alone.
 #[cfg_attr(
     miri,

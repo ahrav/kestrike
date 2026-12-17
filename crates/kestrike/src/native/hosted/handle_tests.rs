@@ -323,14 +323,16 @@ fn the_counters_join_the_table_s_with_the_engine_s_last_report() {
         request_pressure: 4,
         ..AdmissionRefusals::default()
     };
-    shell.report(driver::Counters {
+    let engine = driver::Counters {
         fetch: FetchReport::default(),
         refusals,
         entries_in_use: 0,
         late_results: 2,
         failed_polls: 0,
         last_failure: None,
-    });
+    };
+    shell.report(engine, 0);
+    assert_eq!(shell.refused_reports(), 0);
     // A result published behind a cancel is the table's own late result.
     let ticket = get(&handle);
     let (mut work, mut reports) = (Vec::new(), Vec::new());
