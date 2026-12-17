@@ -10,8 +10,9 @@
 //!   the cell's check admits its own, and keeps that descriptor to the end of its judgment. It reads the last
 //!   start, the cell's check report, the reading's report, the writes record and the start and tenure records
 //!   through that descriptor alone, whatever the configured path names later. It judges a reading only where
-//!   [`tied`] ties that directory and that start to the ones the cell's check judged; every other reading
-//!   reads `check:reading`.
+//!   the cell's own invocation was seen, by the seams the command hands it, to judge that directory and that
+//!   start ([`Witness`]), and where [`tied`] ties both to the report the cell's check left; every other
+//!   reading reads `check:reading`.
 
 use std::fs::File;
 use std::io::{self, Write};
@@ -24,9 +25,11 @@ use super::super::cell::binding::Host;
 use super::super::cell::commands::{
     self, Var, answering, own_euid, pinned, remote, state_held, told,
 };
-use super::super::cell::exercise::{last_start, record_name};
+use super::super::cell::exercise::{Exercise, last_start, record_name};
 use super::super::cell::inputs::{Base, Reader};
 use super::super::cell::measure::{clock_us, tagged};
+use super::super::cell::pattern::Pattern;
+use super::super::cell::rules::Opening;
 use super::super::cell::state;
 use super::super::cell::tools::Printed;
 use super::commands::{judging, usage, written};
@@ -35,13 +38,74 @@ use super::instant::Instant;
 use super::reading::{self, Start, UNREAD};
 
 /// The gated check's command: [`check_by`] over the cell's own check with its own seams, for the owner of the
-/// state directory that the cell's check demands.
+/// state directory that the cell's check demands. Each seam is the cell's own behind one note: from inside
+/// the cell's invocation it notes the state directory that invocation holds ([`Witness::note`]), so the gated
+/// check ties its judgment to the directory and the start the cell's check itself judged, and to no report
+/// that another writer left.
 pub(crate) fn check_command(var: Var<'_>) -> i32 {
     let caller = (0, (own_euid(), &Host::system()));
-    let cell = |printed: &mut Vec<u8>| {
-        commands::check_as(var, caller, (answering, remote), &mut clock_us, printed)
+    let cell = |printed: &mut Vec<u8>, seen: &Witness| {
+        let answers = |dir: &Path| {
+            seen.note(dir);
+            answering(dir)
+        };
+        let calls = |exercise: &Exercise, pattern: &Pattern, opening: &Opening| {
+            seen.note(&exercise.base.state);
+            remote(exercise, pattern, opening)
+        };
+        commands::check_as(var, caller, (answers, calls), &mut clock_us, printed)
     };
     check_by(var, caller.0, cell, &mut Printed)
+}
+
+/// What the cell's check of one invocation was seen to judge: the state directory it holds, by its device
+/// and inode, and the last start that stood there with the digest of that start's record, as a seam of that
+/// invocation found them.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Seen {
+    dir: (u64, u64),
+    ordinal: u64,
+    launch: Option<String>,
+}
+
+/// The witness of one cell's check, which the seams the gated command hands that check fill from inside it.
+/// It holds nothing where no seam ran, and nothing an invocation can be tied by where two notes differ.
+#[derive(Default)]
+pub(crate) struct Witness(std::cell::RefCell<Option<Result<Seen, ()>>>);
+
+impl Witness {
+    /// `note` notes what the cell's check judges through `dir`, the state directory its invocation holds:
+    /// the directory's device and inode, its last start and the digest of that start's record. A note that
+    /// does not read, and a second note that differs from the first, void the witness.
+    pub(crate) fn note(&self, dir: &Path) {
+        let noted = (std::fs::metadata(dir).ok())
+            .zip(last_start(dir).ok())
+            .map(|(meta, ordinal)| Seen {
+                dir: (meta.dev(), meta.ino()),
+                ordinal,
+                launch: reading::launched(dir, ordinal),
+            })
+            .ok_or(());
+        let mut held = self.0.borrow_mut();
+        *held = match held.take() {
+            None => Some(noted),
+            Some(first) if first == noted => Some(first),
+            Some(_) => Some(Err(())),
+        };
+    }
+
+    /// Whether the cell's check was seen to judge the directory and the start of `held`: the directory `held`
+    /// keeps open, by its device and inode, with the start that stood last in it ahead of the cell's check
+    /// and that start's record, by its digest.
+    fn saw(&self, held: &Held) -> bool {
+        let kept = held.dir.metadata().ok().map(|meta| Seen {
+            dir: (meta.dev(), meta.ino()),
+            ordinal: held.by.ordinal,
+            launch: held.launch.clone(),
+        });
+        let noted = self.0.borrow().clone().and_then(Result::ok);
+        held.launch.is_some() && kept.is_some() && noted == kept
+    }
 }
 
 /// `check_by` runs the cell's check `cell` with a buffer as its writer and prints the gated result to `out`.
@@ -53,11 +117,14 @@ pub(crate) fn check_command(var: Var<'_>) -> i32 {
 /// word that ends a gated start there, by the crash's reader, ends no check. It returns the status of
 /// `cell` where that is not 0, with nothing printed; and behind a status of 0 what [`judged`] returns. Under an
 /// instant it holds the state directory of `owner` from ahead of `cell` to the end of its judgment
-/// ([`Held::admitted`]).
+/// ([`Held::admitted`]). It hands `cell` a [`Witness`], which the cell's check fills from inside its own
+/// invocation, and judges a reading only where that witness is of the held directory and start
+/// ([`Witness::saw`]): a check report in the held directory shows that some check wrote there since the hold,
+/// and the witness shows that this invocation judged there.
 pub(crate) fn check_by(
     var: Var<'_>,
     owner: u32,
-    cell: impl FnOnce(&mut Vec<u8>) -> i32,
+    cell: impl FnOnce(&mut Vec<u8>, &Witness) -> i32,
     out: &mut impl Write,
 ) -> i32 {
     let instant = match judging(var) {
@@ -66,11 +133,13 @@ pub(crate) fn check_by(
     };
     let held = instant.map(|instant| (instant, Held::admitted(var, owner)));
     let mut printed = Vec::new();
-    match cell(&mut printed) {
+    let seen = Witness::default();
+    match cell(&mut printed, &seen) {
         0 => {
+            let witnessed = |held: &&Held| seen.saw(held);
             let under = held
                 .as_ref()
-                .map(|(instant, held)| (*instant, held.as_ref()));
+                .map(|(instant, held)| (*instant, held.as_ref().filter(witnessed)));
             judged(under, &printed, out)
         }
         exit => exit,

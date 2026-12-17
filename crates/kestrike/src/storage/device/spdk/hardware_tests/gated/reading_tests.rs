@@ -24,7 +24,7 @@ use super::super::cell::rules::{Arm, Event};
 use super::super::cell::sim::{CYCLE, RUN, Sim};
 use super::super::cell::state;
 use super::super::cell::tools::sha256_of;
-use super::check::{READING_TAG, check_by, filed};
+use super::check::{READING_TAG, Witness, check_by, filed};
 use super::commands::{Cased, Worded, counted, recorded, start_under, worded};
 use super::commands_tests::custody::Cycle;
 use super::commands_tests::{Lingering, SECOND_BOOT, acts, judge, killed, rebooted, served};
@@ -1107,9 +1107,11 @@ fn check_reported(state: &Path, ordinal: u64, cell: &Value) {
 }
 
 /// A stand-in for the cell's check over `state` whose result is `cell`: as the cell's check does, it publishes
-/// the check report of the directory's last start ahead of its two lines, and ends 0.
-fn celled<'c>(state: &'c Path, cell: &'c Value) -> impl FnOnce(&mut Vec<u8>) -> i32 + 'c {
-    move |printed| {
+/// the check report of the directory's last start ahead of its two lines, and ends 0. Its invocation judges
+/// `state`, and notes it so, as the seams of the cell's own check do.
+fn celled<'c>(state: &'c Path, cell: &'c Value) -> impl FnOnce(&mut Vec<u8>, &Witness) -> i32 + 'c {
+    move |printed, seen| {
+        seen.note(state);
         check_reported(state, last_start(state).unwrap(), cell);
         tagged(printed, "RESULT", &cell.to_string()).unwrap();
         tagged(printed, "CLOCK", "{\"source\":\"none\"}").unwrap();
@@ -1526,7 +1528,8 @@ fn a_start_that_an_unreadable_header_refuses_leaves_no_report_and_the_check_read
             "{planted:?}: no ordinal"
         );
         assert_eq!(standing(&cycle.state), Ok(None), "{planted:?}: no report");
-        let stand_in = |printed: &mut Vec<u8>| {
+        let stand_in = |printed: &mut Vec<u8>, seen: &Witness| {
+            seen.note(&cycle.state);
             check_reported_of(&cycle.state, (&base.run, base.cycle), 1, &cell);
             tagged(printed, "RESULT", &cell.to_string()).unwrap();
             tagged(printed, "CLOCK", "{\"source\":\"none\"}").unwrap();
@@ -1549,7 +1552,7 @@ fn a_start_that_an_unreadable_header_refuses_leaves_no_report_and_the_check_read
         "KESTRIKE_CELL_ARM" => Some(OsString::from("control")),
         name => cycle.var()(name),
     };
-    let stand_in = |printed: &mut Vec<u8>| {
+    let stand_in = |printed: &mut Vec<u8>, _: &Witness| {
         tagged(printed, "RESULT", &cell.to_string()).unwrap();
         tagged(printed, "CLOCK", "{}").unwrap();
         0
@@ -1593,7 +1596,7 @@ fn the_check_judges_the_directory_and_the_start_it_held_ahead_of_the_cell_s_chec
     let (cell, whole) = (passing_cell(), whole_report());
     let (unread, passed) = ((false, UNREAD), (true, "Warm"));
     let reported = ["RESULT", "CLOCK", READING_TAG];
-    let ran = |path: &Path, stand_in: &dyn Fn(&mut Vec<u8>) -> i32| {
+    let ran = |path: &Path, stand_in: &dyn Fn(&mut Vec<u8>, &Witness) -> i32| {
         let (var, mut out) = (words(path, None), Vec::new());
         assert_eq!(check_by(&var, own_euid(), stand_in, &mut out), 0);
         let text = String::from_utf8(out.clone()).unwrap();
@@ -1617,8 +1620,8 @@ fn the_check_judges_the_directory_and_the_start_it_held_ahead_of_the_cell_s_chec
         let (path, other) = (root.path().join("state"), root.path().join("other"));
         evidenced(&path, original);
         evidenced(&other, Some(&whole));
-        let behind = |printed: &mut Vec<u8>| {
-            let ended = celled(&path, &cell)(printed);
+        let behind = |printed: &mut Vec<u8>, seen: &Witness| {
+            let ended = celled(&path, &cell)(printed, seen);
             std::fs::rename(&path, root.path().join("aside")).unwrap();
             std::fs::rename(&other, &path).unwrap();
             ended
@@ -1656,10 +1659,10 @@ fn the_check_judges_the_directory_and_the_start_it_held_ahead_of_the_cell_s_chec
         passed,
         "each check leaves a report of its own"
     );
-    let ahead = |printed: &mut Vec<u8>| {
+    let ahead = |printed: &mut Vec<u8>, seen: &Witness| {
         std::fs::rename(&path, root.path().join("aside")).unwrap();
         std::fs::rename(&other, &path).unwrap();
-        celled(&path, &cell)(printed)
+        celled(&path, &cell)(printed, seen)
     };
     let elsewhere = ran(&path, &ahead);
     assert_eq!(
@@ -1677,7 +1680,10 @@ fn the_check_judges_the_directory_and_the_start_it_held_ahead_of_the_cell_s_chec
     let root = Scratch::new();
     let path = root.path().join("state");
     evidenced(&path, Some(&whole));
-    let printing = |printed: &mut Vec<u8>| {
+    // Each of these stand-ins judges the held directory, as its note states, so that what fails the tie is
+    // the check report it leaves there, or the one it does not.
+    let printing = |printed: &mut Vec<u8>, seen: &Witness| {
+        seen.note(&path);
         tagged(printed, "RESULT", &cell.to_string()).unwrap();
         tagged(printed, "CLOCK", "{}").unwrap();
         0
@@ -1691,7 +1697,8 @@ fn the_check_judges_the_directory_and_the_start_it_held_ahead_of_the_cell_s_chec
     // another run, cycle or start than the held ones: each of the tie's comparisons has a row of its own.
     let misstated = |run: &'static str, cycle: u64, ordinal: u64| {
         let (path, cell) = (path.clone(), cell.clone());
-        move |printed: &mut Vec<u8>| {
+        move |printed: &mut Vec<u8>, seen: &Witness| {
+            seen.note(&path);
             let report = json!({
                 "form": 1, "run": run, "cycle": cycle, "ordinal": ordinal, "arm": "event",
                 "result": cell, "missed_fills": 0,
@@ -1708,24 +1715,28 @@ fn the_check_judges_the_directory_and_the_start_it_held_ahead_of_the_cell_s_chec
         misstated(RUN, CYCLE + 1, 2),
         misstated(RUN, CYCLE, 1),
     );
-    type StandIn<'s> = &'s dyn Fn(&mut Vec<u8>) -> i32;
-    let later = |printed: &mut Vec<u8>| {
-        let ended = celled(&path, &cell)(printed);
+    type StandIn<'s> = &'s dyn Fn(&mut Vec<u8>, &Witness) -> i32;
+    let later = |printed: &mut Vec<u8>, seen: &Witness| {
+        let ended = celled(&path, &cell)(printed, seen);
         started(&path, 3);
         ended
     };
     let untied: [(&str, bool, StandIn<'_>); 8] = [
         ("no check report", false, &printing),
-        ("a check report of another result", false, &|printed| {
-            check_reported(&path, 2, &failed);
-            printing(printed)
-        }),
+        (
+            "a check report of another result",
+            false,
+            &|printed, seen| {
+                check_reported(&path, 2, &failed);
+                printing(printed, seen)
+            },
+        ),
         (
             "a check report at another start's name",
             false,
-            &|printed| {
+            &|printed, seen| {
                 check_reported(&path, 1, &cell);
-                printing(printed)
+                printing(printed, seen)
             },
         ),
         (
@@ -1773,8 +1784,8 @@ fn the_check_judges_the_directory_and_the_start_it_held_ahead_of_the_cell_s_chec
         started: Some(sha256_of(another.as_bytes())),
         ..whole.clone()
     };
-    let replaced = |printed: &mut Vec<u8>| {
-        let ended = celled(&path, &cell)(printed);
+    let replaced = |printed: &mut Vec<u8>, seen: &Witness| {
+        let ended = celled(&path, &cell)(printed, seen);
         state::publish(&path, &record_name("start", 2), another.as_bytes()).unwrap();
         state::publish(&path, READING, its_report.line().as_bytes()).unwrap();
         ended
@@ -1808,7 +1819,7 @@ fn the_check_judges_the_directory_and_the_start_it_held_ahead_of_the_cell_s_chec
     );
 
     std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
-    let open = ran(&path, &|printed| celled(&path, &cell)(printed));
+    let open = ran(&path, &|printed, seen| celled(&path, &cell)(printed, seen));
     assert_eq!(
         read(&open),
         (false, UNREAD.to_owned()),
@@ -1818,7 +1829,7 @@ fn the_check_judges_the_directory_and_the_start_it_held_ahead_of_the_cell_s_chec
     std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o700)).unwrap();
     let link = root.path().join("link");
     std::os::unix::fs::symlink(&path, &link).unwrap();
-    let linked = ran(&link, &|printed| celled(&path, &cell)(printed));
+    let linked = ran(&link, &|printed, seen| celled(&path, &cell)(printed, seen));
     assert_eq!(
         read(&linked),
         (false, UNREAD.to_owned()),
@@ -1938,12 +1949,59 @@ fn a_record_replays_inside_its_bounds_and_one_that_settles_no_piece_passes_with_
     );
     assert_eq!(tags, ["RESULT", "CLOCK", READING_TAG]);
     let (var, mut out) = (words(empty.path(), None), Vec::new());
-    let lineless = |printed: &mut Vec<u8>| {
+    let lineless = |printed: &mut Vec<u8>, _: &Witness| {
         printed.extend_from_slice(b"CLOCK {}\n");
         0
     };
     let lineless = check_by(&var, own_euid(), lineless, &mut out);
     assert_eq!((lineless, out.is_empty()), (1, true), "no RESULT line");
+}
+
+/// The check ties its judgment to the directory and the start that the cell's own invocation was seen to
+/// judge. A report at the held start's name, written since the hold with the printed result, shows only that
+/// some check wrote there: here the cell's check judges another directory, as its seams note, while a second
+/// writer leaves such a report in the held one. The held directory's whole reading is credited nothing, and
+/// the check reads `check:reading`. So does a cell's check that notes nothing, and one whose seams note two
+/// directories. The same stand-in that judges the held directory passes.
+#[test]
+fn a_check_report_another_writer_left_ties_nothing_where_the_cell_s_check_judged_elsewhere() {
+    let (cell, whole) = (passing_cell(), whole_report());
+    let root = Scratch::new();
+    let (path, other) = (root.path().join("state"), root.path().join("other"));
+    evidenced(&path, Some(&whole));
+    evidenced(&other, Some(&whole));
+    let ran = |noted: &[&Path]| {
+        let stand_in = |printed: &mut Vec<u8>, seen: &Witness| {
+            for dir in noted {
+                seen.note(dir);
+            }
+            // The report a second check of the held directory leaves: its start, the printed result.
+            check_reported(&path, 2, &cell);
+            tagged(printed, "RESULT", &cell.to_string()).unwrap();
+            tagged(printed, "CLOCK", "{}").unwrap();
+            0
+        };
+        let (var, mut out) = (words(&path, None), Vec::new());
+        assert_eq!(check_by(&var, own_euid(), stand_in, &mut out), 0);
+        let (result, tags) = lines_of(out);
+        let (ok, reason) = verdict(&result);
+        (ok, reason.to_owned(), tags)
+    };
+    let unread = (false, UNREAD.to_owned());
+    let (ok, reason, tags) = ran(&[&other]);
+    assert_eq!(
+        (ok, reason),
+        unread,
+        "the cell's check judged another directory"
+    );
+    assert_eq!(tags, ["RESULT", "CLOCK"], "no report is credited");
+    let (ok, reason, _) = ran(&[]);
+    assert_eq!((ok, reason), unread, "a cell's check that noted nothing");
+    let (ok, reason, _) = ran(&[&path, &other]);
+    assert_eq!((ok, reason), unread, "seams that note two directories");
+    let (ok, reason, tags) = ran(&[&path]);
+    assert_eq!((ok, reason.as_str()), (true, "Warm"), "the held directory");
+    assert_eq!(tags, ["RESULT", "CLOCK", READING_TAG]);
 }
 
 /// READ-FIRST, the synced act: a reading reads its pieces ahead of its one publish, whose file is synced ahead

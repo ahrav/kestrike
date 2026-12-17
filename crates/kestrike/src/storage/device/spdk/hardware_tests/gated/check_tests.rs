@@ -8,7 +8,7 @@ use serde_json::{Value, json};
 
 use super::super::cell::commands::own_euid;
 use super::super::cell::measure::tagged;
-use super::check::{READING_TAG, Read, check_by, printed, resulted};
+use super::check::{READING_TAG, Read, Witness, check_by, printed, resulted};
 use super::reading::{UNREAD, UNSTORED};
 
 fn cell(ok: bool, reason: &str) -> Value {
@@ -155,7 +155,7 @@ fn an_event_check_refuses_a_word_of_a_crash_s_instant_and_a_control_check_reads_
                 _ => None,
             };
             let runs = Cell::new(0);
-            let cell = |printed: &mut Vec<u8>| {
+            let cell = |printed: &mut Vec<u8>, _: &Witness| {
                 runs.set(runs.get() + 1);
                 printed.extend_from_slice(&whole);
                 0
@@ -220,7 +220,7 @@ fn the_case_runs_the_cell_s_check_once_and_prints_only_behind_its_status_0() {
             _ => None,
         };
         let runs = Cell::new(0);
-        let cell = |printed: &mut Vec<u8>| {
+        let cell = |printed: &mut Vec<u8>, _: &Witness| {
             runs.set(runs.get() + 1);
             printed.extend_from_slice(&whole);
             status
@@ -258,7 +258,7 @@ fn the_case_runs_the_cell_s_check_once_and_prints_only_behind_its_status_0() {
     let by = &by[..by.find("\n}\n").unwrap()];
     let steps = [
         "Held::admitted(var, owner)",
-        "cell(&mut printed)",
+        "cell(&mut printed, &seen)",
         "judged(under, &printed, out)",
     ];
     let places = steps.map(|step| by.find(step).unwrap_or_else(|| panic!("{step}")));
