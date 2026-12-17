@@ -127,6 +127,8 @@ struct Scene<'s, 'm> {
     begins: BTreeSet<u64>,
     /// Heap allocations on this thread inside the driver's calls; the link keeps its own out of the count.
     allocated: usize,
+    /// The most source slots a device reference held behind a turn of the driver, read while the datagrams that turn sent stand on the link, ahead of the owner's receive.
+    in_flight: usize,
 }
 
 /// A boot nonce of sixteen `byte`s, so both ends send the same frames in every run.
@@ -268,6 +270,7 @@ fn scene_sized(
         lost: false,
         begins: BTreeSet::new(),
         allocated: 0,
+        in_flight: 0,
     };
     afresh(|| body(scene));
 }
@@ -297,6 +300,7 @@ impl<'m> Scene<'_, 'm> {
             lost,
             begins,
             allocated,
+            in_flight,
             ..
         } = self;
         let mut next = None;
@@ -311,6 +315,8 @@ impl<'m> Scene<'_, 'm> {
             let before = crate::instrument::allocations();
             next = driver.turn(now);
             *allocated += crate::instrument::allocations() - before;
+            let lent = driver.client().sources().iter();
+            *in_flight = (*in_flight).max(lent.filter(|slot| slot.device_held()).count());
             // Every datagram toward the owner is in flight here at least once, since the owner receives after the driver's turn.
             net.borrow_mut().retain(1, |bytes| {
                 let begin = Message::decode(0, 1, 0, bytes)
@@ -742,6 +748,8 @@ struct Shown {
     waited: u64,
     /// With the put's terminal taken: the entries in use, and the source slots a device reference held.
     at_terminal: (u32, usize),
+    /// The most source slots a device reference held behind a turn of the driver during the put, read while the PUT DATA that turn sent stood on the link: a link that returns a reference at send holds none there.
+    in_flight: usize,
 }
 
 /// The scenario's put, then its get, over a link that returns the source reference of each delivered PUT DATA as `release` says, with a [`Watch`] reading the custody behind every round of the put. Where the link withholds, the script selects each return: none for [`HOLD`] rounds behind the first receipt, then the oldest copy, and from there the oldest copy in each round whose receipt has passed that copy's fragment, while the put has a fragment left to supply. The copies still out stay out for [`HOLD`] rounds past the put's terminal, until the link releases all it holds. Where the link withholds nothing, the same steps select nothing. The put ends `Published`, each fragment left once and in order, the get, which runs with returns at delivery, gives the exact bytes of the seed's object, and the driver drains.
@@ -843,6 +851,7 @@ fn put_and_get_under(release: TxRelease) -> Shown {
             }
         };
         judge(&put, &terminal, began * ROUND_US);
+        let in_flight = scene.in_flight;
         let at_terminal = (
             scene.driver.counters().entries_in_use,
             device_held(&custody),
@@ -889,6 +898,7 @@ fn put_and_get_under(release: TxRelease) -> Shown {
             at_receipt,
             waited,
             at_terminal,
+            in_flight,
         });
     });
     shown.expect("the scene ran")
@@ -901,17 +911,19 @@ fn a_put_reuses_no_source_slot_ahead_of_its_late_return_and_retires_at_the_relea
         at_receipt: (4, 4, 4),
         waited: HOLD + 1,
         at_terminal: (1, 4),
+        in_flight: 4,
     };
     assert_eq!(put_and_get_under(TxRelease::Withheld), late);
 }
 
-/// The control of the late-return case: the same steps over a link that returns each reference at delivery wait for no return. The turn that takes the first receipt finds no copy withheld and no slot under a device reference, and supplies the next four fragments at once; the put's entry is free as soon as its terminal is taken.
+/// The control of the late-return case: the same steps over a link that returns each reference at delivery wait for no return. The turn that takes the first receipt finds no copy withheld and no slot under a device reference, and supplies the next four fragments at once; the put's entry is free as soon as its terminal is taken. A reference returns at delivery and not before: while the PUT DATA of a turn stand on the link, a device reference holds the slot of each, four at the most. A link that returned each reference at send would hold none there and give every other reading of this run alike.
 #[test]
 fn a_put_whose_sources_return_at_delivery_waits_for_no_return() {
     let prompt = Shown {
         at_receipt: (0, 0, 8),
         waited: 0,
         at_terminal: (0, 0),
+        in_flight: 4,
     };
     assert_eq!(put_and_get_under(TxRelease::AtDelivery), prompt);
 }
@@ -1951,6 +1963,88 @@ fn an_outcome_decided_inside_the_offers_is_written_in_that_turn(sent: bool) {
 fn an_outcome_the_engine_decides_inside_the_offers_is_written_in_that_turn() {
     an_outcome_decided_inside_the_offers_is_written_in_that_turn(false);
     an_outcome_decided_inside_the_offers_is_written_in_that_turn(true);
+}
+
+/// The pass that reads every operation's engine outcome once more, behind an INVALIDATE that stayed unsent, leaves an operation the engine has not decided as it stands: it supplies no fragment. The owner lets the driver's principal run two PUTs at once, and the link loses every PUT ACK, so the put that started first keeps its fragments in all four source slots, and the one admitted behind it, which stands ahead of it in entry order, waits for a slot. The caller cancels the slot holder and submits an invalidate while the transport refuses every send and the owner takes no turn. That turn's step reads the waiting put first, which finds no slot, and then cancels the holder, which frees all four; the offer of the INVALIDATE stays unsent, so the second pass runs over two undecided puts. Behind that turn the four slots are free: the waiting put took none in the second pass. The next turn, whose poll receives nothing, supplies its two fragments in its step.
+#[test]
+fn an_undecided_put_is_supplied_no_fragment_in_the_pass_behind_an_unsent_invalidate() {
+    let fragment = FRAGMENT_LEN as usize;
+    let (held, waiting) = (payload(8 * fragment, 7), payload(2 * fragment, 8));
+    let put = |body: &[u8]| Request::Put {
+        version: CacheVersion(1),
+        metadata_len: 0,
+        body_len: body.len() as u32,
+        ttl_ms: 60_000,
+    };
+    let asked = Request::Invalidate { low: 0, high: 1 };
+    let sizes = Sizes {
+        peer_puts: 2,
+        ..SIZES
+    };
+    scene_sized(0x5E7, slot_zero, &[], sizes, |mut scene| {
+        scene.open(1);
+        let rule = Rule::new(Selector::Kind(Kind::PutAck), Effect::Drop);
+        let chain = Chain::new(vec![rule], &[], &MANIFEST).expect("a chain within the manifest");
+        scene.net.borrow_mut().set_rules(chain);
+        // An invalidate takes the first entry and frees it at its terminal, so the put submitted behind the holder takes that entry and stands ahead of the holder in the step's order.
+        let first = scene.submit(key(1), asked, &[], 40_000);
+        let holder = scene.submit(key(2), put(&held), &held, 400_000);
+        assert_eq!(scene.end(first, 100).outcome, Outcome::Acknowledged);
+        // The slots that hold a piece, and those of them a device reference holds.
+        let slots = |scene: &Scene<'_, '_>| {
+            let sources = scene.driver.client().sources();
+            let pieces = sources.iter().filter(|slot| slot.piece().is_some());
+            let lent = sources.iter().filter(|slot| slot.device_held());
+            (pieces.count(), lent.count())
+        };
+        let waiter = scene.submit(key(3), put(&waiting), &waiting, 400_000);
+        for _ in 0..20 {
+            scene.round();
+        }
+        assert_eq!(
+            slots(&scene),
+            (4, 0),
+            "the holder's fragments fill the slots, each delivered and none acknowledged"
+        );
+        let blocked = super::link::Faults {
+            would_block: 100,
+            ..Default::default()
+        };
+        scene.net.borrow_mut().set_faults(1, blocked);
+        scene.silent = true;
+        assert!(scene.cancel(holder));
+        let unsent = scene.submit(key(1), asked, &[], 40_000);
+        let now = scene.now();
+        let next = scene.round();
+        assert!(
+            next.is_some_and(|at| at <= now),
+            "the INVALIDATE waits to leave: {next:?}"
+        );
+        assert_eq!(
+            (slots(&scene), scene.net.borrow().pending(0)),
+            ((0, 0), 0),
+            "an undecided put was supplied in the pass behind the unsent INVALIDATE"
+        );
+        scene.round();
+        assert_eq!(
+            slots(&scene),
+            (2, 0),
+            "the next turn's step supplies the put that waited for a slot"
+        );
+        scene.silent = false;
+        scene.net.borrow_mut().set_faults(1, Default::default());
+        let open = Chain::new(Vec::new(), &[], &MANIFEST).expect("an empty chain");
+        scene.net.borrow_mut().set_rules(open);
+        assert_eq!(scene.end(waiter, 2_000).outcome, Outcome::Published);
+        assert_eq!(scene.end(unsent, 100).outcome, Outcome::Acknowledged);
+        let cancelled = scene.end(holder, 2_000);
+        assert_eq!(
+            (cancelled.outcome, cancelled.status, cancelled.endpoint),
+            (Outcome::Failed, Some(Status::Cancelled), Some(0)),
+            "the owner answers the holder's PUT CANCEL"
+        );
+        scene.drain();
+    });
 }
 
 /// A complete get of an object with no byte carries zero bytes, both lengths zero and no allocation: it has no fragment, so the driver took no lease and did not observe the manifest. Beside it, a complete get of one fragment carries its bytes, its lengths and the manifest's allocation.
