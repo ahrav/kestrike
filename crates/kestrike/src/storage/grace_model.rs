@@ -148,8 +148,8 @@
 //!   one substitution; the reader's right released `Relaxed` with the
 //!   anchor-last reuse left to a later sighting, so the race lands on the
 //!   reader-last reuse; and a service visit that reports the slot's return
-//!   and skips its reuse, so a later gate-held visit returns incarnation
-//!   one again. Loom reports each ordering control as a causality
+//!   and skips its reuse, so a later gate-held visit reports incarnation
+//!   one's return again. Loom reports each ordering control as a causality
 //!   violation on the report, the table or the payload; the last control
 //!   fails the assertion on the table cell's count,
 //!   `protection violated: the slot returned twice`.
@@ -583,7 +583,7 @@ fn release_if_releasable(
 /// word's count holds the anchor until its release and the next
 /// incarnation's anchor after a reuse, so a zero count is incarnation one's
 /// last release. The return-without-reuse control reports the return and
-/// leaves the word, so a later visit reads the same zero count at
+/// skips the reuse, so a later visit reads the same zero count at
 /// incarnation one.
 fn service(slot: &Slot, certified: u64, fault: Fault) -> Reclaimed {
     let sighting = if fault == Fault::RelaxedSighting {
