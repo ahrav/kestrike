@@ -81,6 +81,20 @@ fn owner_check(cell: &Cell) -> Option<Result<(), Mismatch>> {
     owner_listing(&holder, &reads)
 }
 
+fn host_of(step: &Step) -> Option<Host> {
+    match *step {
+        Step::Reserve { host, .. }
+        | Step::RecordAttach { host, .. }
+        | Step::Attach { host, .. }
+        | Step::Designate { host, .. }
+        | Step::Release { host, .. }
+        | Step::End { host, .. }
+        | Step::Detach { host, .. }
+        | Step::ReleaseAttach { host, .. } => Some(host),
+        Step::Replace { host, .. } => host,
+    }
+}
+
 fn attaching(steps: &[Step]) -> Option<Host> {
     steps.iter().find_map(|step| match *step {
         Step::Attach { host, .. } => Some(host),
@@ -386,11 +400,15 @@ fn detach_row(hosts: u64, settle_us: u64, enrolls: bool, listed: bool) {
     let mut relisted = None;
     let mut protected = 0;
     let mut overdue = None;
+    let (mut quiet, mut named_steps) = (0, 0);
     LISTED_STANDBY.set(listed);
     for tick in 1..=120 {
         let (survey, _) = pair.cell.tick();
         let row = &survey.status().shards[0];
         protected += usize::from(row.state == ShardState::Protected);
+        quiet += usize::from(row.blocker.is_none() && row.exposure_us.is_none());
+        let steps = survey.plan().steps.iter();
+        named_steps += steps.filter(|step| host_of(step) == Some(first)).count();
         if overdue.is_none() && row.overdue {
             overdue = Some(tick);
         }
@@ -402,7 +420,8 @@ fn detach_row(hosts: u64, settle_us: u64, enrolls: bool, listed: bool) {
     println!(
         "row: detach hosts {hosts} settle {} s enrolls {enrolls} listed standby rule {listed} stop {} s breaks \
          {breaks} owner {owner:?} listed again after {relisted:?} ticks, named standby at the horizon {named}, \
-         surveys reading Protected {protected} of 120, overdue from tick {overdue:?}",
+         surveys reading Protected {protected} of 120, with no blocker and no exposure clock {quiet} of 120, \
+         steps that name the host {named_steps}, overdue from tick {overdue:?}",
         settle_us / S,
         (reached - held.at_us) / S + 10,
     );
@@ -410,6 +429,8 @@ fn detach_row(hosts: u64, settle_us: u64, enrolls: bool, listed: bool) {
     if enrolls {
         assert_eq!((relisted, named), (None, true));
         assert_eq!(protected, if listed { 0 } else { 120 });
+        assert_eq!(quiet, protected);
+        assert_eq!(named_steps, 0);
         assert_eq!(overdue.is_some(), listed);
         assert!(pair.cell.volume(1).enrolled(first).is_some());
         let owner = pair.cell.shard(1).owner;
