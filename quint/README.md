@@ -208,7 +208,11 @@ checks of the runner's names, of the `tests` list, of the `cases` map and of
 the `blocked` map, over parsed values, to rows recorded from the judge, and
 require the committed entry of each control an obligation record of the Quint
 job cites to equal the text that `control_text` of the receipt verifier gave
-for that control when the rows were recorded. The rows that the member
+for that control when the rows were recorded. A control of a family that
+`crates/kestrike-tools/tests/quint_starts/born_in_rust.json` lists is left
+out of that comparison: no row was recorded for such a family, and its own
+`tests/quint_<family>_cli.rs` of the tools crate holds its registry entries
+to the tool's listing. The rows that the member
 `written` of `crates/kestrike-tools/src/judge_quint/registry_recorded.json`
 lists were written by hand: for each of them the cases require the row's
 `control_text` to equal the committed entry and what `outcome` of
