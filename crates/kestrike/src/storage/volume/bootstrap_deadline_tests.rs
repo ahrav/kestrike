@@ -1,5 +1,4 @@
 //! Each bootstrap metadata command's deadline starts at the platform's monotonic sample for its accepted submission.
-//! A check whose valid sample exceeds that stamp by more than [`BOOTSTRAP_COMMAND_BOUND_US`](super::metadata::BOOTSTRAP_COMMAND_BOUND_US) ends the open held.
 //! Timeout cases script the platform's clock samples and hold the selected command's completion in the simulated device.
 
 use std::cell::Cell;

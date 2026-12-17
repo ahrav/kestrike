@@ -40,7 +40,6 @@ pub(super) const JOURNAL: usize = 1;
 /// The first read cell; a warm bootstrap's reads take any free cell.
 pub(super) const READS: usize = 2;
 
-/// An outstanding bootstrap metadata command expires when a monotonic clock sample exceeds its stamp by more than 30 seconds.
 /// The bootstrap assumes this 30-second working bound, and the value of 30,000,000 microseconds is unmeasured.
 pub(super) const BOOTSTRAP_COMMAND_BOUND_US: u64 = 30_000_000;
 
@@ -91,10 +90,10 @@ impl Sample {
 
 /// Each deadline check classifies the bootstrap's outstanding commands against a monotonic clock sample.
 enum Deadline {
-    /// The bootstrap runs no outstanding command, the check read no sample at or above the floor, or every outstanding
-    /// command holds a stamp and none expired.
+    /// `Quiet` applies when the outstanding set is empty, the sample is unavailable or below the floor, or every
+    /// outstanding command holds a stamp that remains unexpired at this check.
     Quiet,
-    /// The check's sample, read while an outstanding command lacks its stamp and no stamped command expired.
+    /// The check's sample, read while an outstanding command lacks its stamp.
     Unstamped(u64),
     /// The check's sample, read in a tick whose `pick_drained` holds, past the bound of a stamped outstanding command.
     Expired(u64),
