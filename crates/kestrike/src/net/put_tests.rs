@@ -535,7 +535,10 @@ mod scope {
     /// outstanding then gets its stop proof from its next quiesce, which
     /// ends as many of those commands, and so returns as many of their
     /// buffers, as its output has room for: it reports `Delivering` while
-    /// commands remain and `Quiesced(DeviceStopped)` with the last.
+    /// commands remain and `Quiesced(DeviceStopped)` with the last. The
+    /// controls cover their own builder's arenas alone: such a table's
+    /// commands name memory of the body's arena, which has to outlive the
+    /// builder.
     ///
     /// `'a` is the lifetime of the arenas the builder scopes. The type is
     /// invariant in `'a` and has a destructor, so each arena it scopes
