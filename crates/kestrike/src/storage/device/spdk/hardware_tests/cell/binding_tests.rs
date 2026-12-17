@@ -1950,17 +1950,45 @@ const BINDER: &str = concat!("bind-", trees!());
 const PAIR: &str = concat!("pair-", trees!(), ".sha256");
 const COUNT: &str = concat!("measure-", trees!(), ".units");
 const FOUND: &str = "install_run found ";
-/// The filters of a later block's listing in their order, each a whole line of the block; [`COMPARE`]
-/// follows the last of them.
+macro_rules! tool {
+    ($words:literal) => {
+        concat!(
+            "env -u CARGO_RESOLVER_LOCKFILE_PATH bash \"$root/scripts/tool.sh\" kind-receipt ",
+            $words
+        )
+    };
+}
 const FILTERS: [&str; 6] = [
-    "LC_ALL=C command grep -v -x -F 'unit-test-attribute v0.1.0 (proc-macro) (crates/unit-test-attribute)' <<<\"$listed\" \\",
+    "compared=\"$(LC_ALL=C command grep -v -x -F 'unit-test-attribute v0.1.0 (proc-macro) (crates/unit-test-attribute)' <<<\"$listed\" \\",
     "  | LC_ALL=C command grep -v -x -F 'kept-threads v0.1.0 (crates/kept-threads) child' \\",
     "  | LC_ALL=C command grep -v -x -F 'litrs v1.1.0' \\",
     "  | LC_ALL=C command grep -v -x -F 'proc-macro2 v1.0.107 default,proc-macro,span-locations' \\",
     "  | LC_ALL=C command grep -v -x -F 'quote v1.0.47 proc-macro' \\",
-    "  | LC_ALL=C command grep -v -x -F 'syn v2.0.119 clone-impls,default,derive,full,parsing,printing,proc-macro,visit' \\",
+    "  | LC_ALL=C command grep -v -x -F 'syn v2.0.119 clone-impls,default,derive,full,parsing,printing,proc-macro,visit')\"",
 ];
-const COMPARE: &str = r#"  | cmp - "$kind/closure.txt""#;
+macro_rules! listed {
+    () => {
+        r#"test -n "$compared" || { echo "no listing of this tree was taken" >&2; false; }"#
+    };
+}
+macro_rules! compare {
+    () => {
+        tool!(r#"listing "$kind" | cmp - /dev/fd/3 3<<<"$compared""#)
+    };
+}
+const LISTED: &str = listed!();
+const LISTED_IN: &str = concat!("  ", listed!());
+const COMPARE: &str = compare!();
+const COMPARE_IN: &str = concat!("  ", compare!());
+const COPIED_IN: &str = concat!("  (set -C; ", tool!(r#"lock "$kind" > Cargo.lock)"#));
+const TREE_LISTED_IN: &str = r#"  compared="$(listing)""#;
+const HELD_COPY: &str = tool!(r#"lock "$kind" | cmp Cargo.lock -"#);
+const LOCKSUM: &str = concat!("locksum=\"$(", tool!(r#"lock "$kind" | sha256sum)""#));
+const LISTSUM: &str = concat!("listsum=\"$(", tool!(r#"listing "$kind" | sha256sum)""#));
+const TREESUM: &str = r#"treesum="$(sha256sum Cargo.lock)""#;
+const DIGESTED: &str = r#"test "${#locksum}:${#treesum}:${#listsum}" = 67:76:67 || { printf 'no digest was taken of a kept file of %s or of Cargo.lock\n' "$kind" >&2; false; }"#;
+const SUMS: &str = r#"sums="${locksum%% *}  $kind/start-form.lock"$'\n'"$treesum"$'\n'"${listsum%% *}  $kind/closure.txt""#;
+const DIGESTS: [&str; 5] = [LOCKSUM, LISTSUM, TREESUM, DIGESTED, SUMS];
 const CONTINUED: &str = "  --message-format=json-render-diagnostics | bound)\"";
 const DEPENDS: [&str; 2] = [
     "depends unit-test-attribute ''",
@@ -1975,7 +2003,7 @@ const MEASURED_TAIL: &str = "  2>&1 | units)\"";
 const CLEARED: [&str; 8] = [
     "set -- IFS name exported names start head cell measure volume parent overlay probe root tree kind seeded closure sown noted \\",
     "  listed whole lane held release program measured copy kept pair staged paired earlier summed counted made mated aside blank filed tallied \\",
-    "  digest binder second sums counts mask CARGO_TARGET_DIR CARGO_BUILD_BUILD_DIR CARGO_RESOLVER_LOCKFILE_PATH CARGO_TERM_COLOR \\",
+    "  digest binder second sums locksum listsum treesum compared counts mask CARGO_TARGET_DIR CARGO_BUILD_BUILD_DIR CARGO_RESOLVER_LOCKFILE_PATH CARGO_TERM_COLOR \\",
     "  CARGO_TERM_QUIET CARGO_TERM_VERBOSE LC_ALL",
     "unset -n \"$@\" GIT_NO_REPLACE_OBJECTS KESTRIKE_MEASURE_INSTALL_RUN CARGO_PROFILE_DEV_OPT_LEVEL \\",
     "  CARGO_PROFILE_DEV_DEBUG CARGO_PROFILE_RELEASE_CODEGEN_UNITS ROOT",
@@ -2021,10 +2049,9 @@ const UNSEEDED: &str = r#"    if owned "$kind/start-form.lock" "$sown"; test "$?
 const STANDING: &str = r#"  test ! -e "$kind.seed" && test ! -L "$kind.seed" || { printf '%s stands, the receipt of an earlier seeding\n' "$kind.seed" >&2; false; }"#;
 macro_rules! hold {
     () => {
-        "env -u CARGO_RESOLVER_LOCKFILE_PATH bash \"$root/scripts/tool.sh\" kind-receipt check \"$kind\""
+        tool!("check \"$kind\"")
     };
 }
-const HOLD: &str = hold!();
 const HOLD_IN: &str = concat!("  ", hold!());
 const SEEDING: &str = r#"  env -u CARGO_RESOLVER_LOCKFILE_PATH bash "$root/scripts/tool.sh" kind-receipt seed "$kind" "$head" "${whole%% *}" "${listed%% *}""#;
 const LAUNCHER: &str = concat!(
@@ -2032,6 +2059,7 @@ const LAUNCHER: &str = concat!(
     "printf '%s\\0' \"$#\" \"$@\" \"${CARGO_RESOLVER_LOCKFILE_PATH+a lock file path}\" >> \"$0.calls\"\n",
     "if test -e \"$0.refuses\" && test \"$(cat \"$0.refuses\")\" = \"$2\"; then\n",
     "  echo \"kind-receipt: the row's refusal\" >&2\n  exit 1\nfi\n",
+    "case \"$2\" in lock) cat -- \"$3/start-form.lock\" ;; listing) cat -- \"$3/closure.txt\" ;; esac\n",
 );
 const RESOLVING: &str = "  cargo metadata --format-version 1 > /dev/null";
 const LISTING: &str = concat!(
@@ -2436,8 +2464,10 @@ fn sequenced(block: &str, first: bool) -> Result<(), String> {
         keys.extend(held_kind);
         keys.extend([
             r#"  regular "$kind/start-form.lock" "$kind/closure.txt""#,
-            HOLD_IN,
-            r#"  (set -C; cat "$kind/start-form.lock" > Cargo.lock)"#,
+            COPIED_IN,
+            TREE_LISTED_IN,
+            LISTED_IN,
+            COMPARE_IN,
             STANDING,
             r#"  (set -C; git -C "$root" cat-file blob "$head:Cargo.lock" > Cargo.lock)"#,
             "  adapted",
@@ -2459,9 +2489,9 @@ fn sequenced(block: &str, first: bool) -> Result<(), String> {
             r#"printf '%s  the whole listing of %s\n' "${whole%% *}" "$head""#,
         ]);
         keys.extend(DEPENDS);
-        keys.extend([r#"regular "$kind/closure.txt""#, HOLD]);
+        keys.push(both);
         keys.extend(FILTERS);
-        keys.push(COMPARE);
+        keys.extend([LISTED, COMPARE]);
     }
     keys.extend([
         "lane=\"$(CARGO_PROFILE_DEV_OPT_LEVEL=1 CARGO_PROFILE_DEV_DEBUG=line-tables-only \\",
@@ -2486,18 +2516,12 @@ fn sequenced(block: &str, first: bool) -> Result<(), String> {
     keys.extend(measure_copy);
     keys.extend(binder_copy);
     if first {
-        keys.extend([
-            both,
-            "overlaid",
-            held_tree,
-            r#"cmp Cargo.lock "$kind/start-form.lock""#,
-        ]);
+        keys.extend([both, "overlaid", held_tree, HELD_COPY]);
     } else {
         keys.extend(["locked", held_tree, both]);
     }
+    keys.extend(DIGESTS);
     keys.extend([
-        r#"sums="$(sha256sum "$kind/start-form.lock" Cargo.lock "$kind/closure.txt")""#,
-        HOLD,
         r#"if regular "$copy" "$kept" "$pair"; then"#,
         "  (cd \"$kind\" && sha256sum -- \"${copy##*/}\" \"${kept##*/}\" | cmp -s -- - \"${pair##*/}\") \\",
         r#"    && echo "the earlier pair passes its check" >&2 || echo "the earlier pair fails its check" >&2"#,
@@ -2581,7 +2605,7 @@ fn sequenced(block: &str, first: bool) -> Result<(), String> {
     if (follows.iter()).any(|(line, before)| prior(line) != Some(*before)) {
         return Err("a command stands between a build, its digest hold and its probe".to_owned());
     }
-    let windows = [measure_copy, binder_copy]
+    let windows = [measure_copy, binder_copy, &DIGESTS[..]]
         .into_iter()
         .chain(first.then_some(seeding));
     let raw: Vec<&str> = block.split('\n').collect();
@@ -2604,11 +2628,11 @@ fn sequenced(block: &str, first: bool) -> Result<(), String> {
         return Err("a command stands between the lines of the tail".to_owned());
     }
     let counting = |line: &&str| line.contains("codegen-units=1");
-    let summed = |line: &&str| line.starts_with("sums=\"$(sha256sum ");
+    let summed = |line: &&str| *line == SUMS;
     if lines.iter().position(counting) < lines.iter().position(summed) {
         return Err("a count line stands ahead of the end of the second read".to_owned());
     }
-    let chain: Vec<&str> = FILTERS.into_iter().chain([COMPARE]).collect();
+    let chain: Vec<&str> = FILTERS.into_iter().chain([LISTED, COMPARE]).collect();
     if !first && chain.windows(2).any(|pair| prior(pair[1]) != Some(pair[0])) {
         return Err("a command stands between a filter and the compare".to_owned());
     }
@@ -2622,6 +2646,7 @@ fn sequenced(block: &str, first: bool) -> Result<(), String> {
         let line = line.trim_start();
         line.contains("cargo ")
             || line.contains("scripts/tool.sh")
+            || line.contains("$(listing)")
             || line.starts_with("listing ")
             || line.starts_with("depends ")
     };
@@ -2632,13 +2657,70 @@ fn sequenced(block: &str, first: bool) -> Result<(), String> {
     let second = lines.iter().rposition(|line| *line == read);
     let end_of_read = lines.iter().position(summed);
     let behind = |(at, line): (usize, &&str)| {
-        let final_check = *line == HOLD && at.checked_sub(1) == end_of_read;
+        let final_check = [HELD_COPY, LOCKSUM, LISTSUM].contains(line) && Some(at) < end_of_read;
         cargo(line) && Some(at) > second && !final_check
     };
     if lines.iter().enumerate().any(behind) {
         return Err("a Cargo command stands behind the second read".to_owned());
     }
+    let further = [COPIED_IN, TREE_LISTED_IN, LISTED_IN, COMPARE_IN, "else"];
+    if first
+        && further
+            .windows(2)
+            .any(|pair| prior(pair[1]) != Some(pair[0]))
+    {
+        return Err("a command stands between the further tree's copy and its compare".to_owned());
+    }
+    if first && prior(LOCKSUM) != Some(HELD_COPY) {
+        return Err(
+            "a command stands between the working copy's compare and the digests".to_owned(),
+        );
+    }
     Ok(())
+}
+
+#[test]
+fn a_publishing_block_names_a_kept_file_in_its_tests_its_seeding_and_its_record_alone() {
+    fn named(block: &str) -> Vec<&str> {
+        (block.lines().map(str::trim))
+            .filter(|line| line.contains("start-form.lock") || line.contains("closure.txt"))
+            .collect()
+    }
+    let both = r#"regular "$kind/start-form.lock" "$kind/closure.txt""#;
+    let first_names = [
+        r#"test -e "$kind/start-form.lock" || mkdir "$kind""#,
+        r#"if test -e "$kind/start-form.lock"; then"#,
+        both,
+        r#"mv -T "$closure" "$kind/closure.txt"; closure="#,
+        r#"mv -T "$seeded" "$kind/start-form.lock" || {"#,
+        r#"if owned "$kind/start-form.lock" "$sown"; test "$?" = 1 && owned "$kind/closure.txt" "$noted"; then rm -f -- "$kind/closure.txt"; fi"#,
+        r#"printf 'start-form.lock is seeded from the tracked Cargo.lock of %s\n' "$head""#,
+        both,
+        SUMS,
+    ];
+    let later_names = [both, both, SUMS];
+    let [first, later] = blocks();
+    let plain = "\nplain \"$copy\" \"$kept\" \"$pair\"";
+    let by_name = "\nsha256sum \"$kind/start-form.lock\" Cargo.lock \"$kind/closure.txt\"";
+    for (block, is_first, names) in [
+        (first, true, &first_names[..]),
+        (later, false, &later_names[..]),
+    ] {
+        assert_eq!(
+            named(block),
+            names,
+            "each line that names a kept file tests its entry, renames or removes a staged file, \
+             tells of the seeding or composes the record; the scan reads the literal names alone"
+        );
+        let planted = block.replacen(plain, &[by_name, plain].concat(), 1);
+        assert_ne!(planted, block, "the line ahead of the earlier pair's test");
+        assert_eq!(sequenced(&planted, is_first), Ok(()), "the key lines stand");
+        assert_ne!(
+            named(&planted),
+            names,
+            "a read by name behind the second read"
+        );
+    }
 }
 
 #[test]
@@ -2689,9 +2771,74 @@ fn each_block_of_the_recipe_sets_the_variable_on_the_measure_build_alone_and_pro
             "a Cargo command carries",
         ),
         (
-            "\nsums=\"$(sha256sum",
-            "\ncargo build --locked \nsums=\"$(sha256sum",
+            "\nlocksum=\"$(",
+            "\ncargo build --locked \nlocksum=\"$(",
             "a Cargo command stands behind",
+        ),
+        (
+            "\ntreesum=\"$(",
+            "\ncargo build --locked \ntreesum=\"$(",
+            between,
+        ),
+        (
+            "\nsums=\"${locksum%% *}",
+            "\ncargo build --locked \nsums=\"${locksum%% *}",
+            between,
+        ),
+        (format!("{LOCKSUM}\n").as_str(), "", key),
+        (format!("{LISTSUM}\n").as_str(), "", key),
+        (format!("{TREESUM}\n").as_str(), "", key),
+        (format!("{DIGESTED}\n").as_str(), "", key),
+        (
+            format!("{LOCKSUM}\n{LISTSUM}\n").as_str(),
+            format!("{LOCKSUM} {LISTSUM}\n").as_str(),
+            key,
+        ),
+        (
+            format!("{LOCKSUM}\n{LISTSUM}\n").as_str(),
+            format!("{LOCKSUM} && {LISTSUM}\n").as_str(),
+            key,
+        ),
+        ("\" = 67:76:67 || {", "\" = 67:76:67 || true || {", key),
+        (
+            "test \"${#locksum}:${#treesum}:${#listsum}\" = 67:76:67 ",
+            "test \"${#locksum}:${#listsum}\" = 67:67 ",
+            key,
+        ),
+        (
+            "$'\\n'\"$treesum\"$'\\n'",
+            "$'\\n'\"$(sha256sum Cargo.lock)\"$'\\n'",
+            key,
+        ),
+        (
+            "\nlocksum=\"$(env -u CARGO_RESOLVER_LOCKFILE_PATH bash \"$root/scripts/tool.sh\" kind-receipt lock \"$kind\" | sha256sum)\"\n",
+            "\nlocksum=\"$(sha256sum < \"$kind/start-form.lock\")\"\n",
+            key,
+        ),
+        (
+            "\nlistsum=\"$(env -u CARGO_RESOLVER_LOCKFILE_PATH bash \"$root/scripts/tool.sh\" kind-receipt listing \"$kind\" | sha256sum)\"\n",
+            "\nlistsum=\"$(sha256sum < \"$kind/closure.txt\")\"\n",
+            key,
+        ),
+        (
+            "\nlocksum=\"$(env -u CARGO_RESOLVER_LOCKFILE_PATH bash ",
+            "\nlocksum=\"$(bash ",
+            key,
+        ),
+        (
+            "\nlistsum=\"$(env -u CARGO_RESOLVER_LOCKFILE_PATH bash ",
+            "\nlistsum=\"$(bash ",
+            key,
+        ),
+        (
+            "kind-receipt lock \"$kind\" | sha256sum)\"\n",
+            "kind-receipt lock \"$kind\")\"\n",
+            key,
+        ),
+        (
+            "\nlocksum=\"$(env -u CARGO_RESOLVER_LOCKFILE_PATH bash \"$root/scripts/tool.sh\" kind-receipt lock \"$kind\" | sha256sum)\"\n",
+            "\nlocksum=\"$(sha256sum < <(env -u CARGO_RESOLVER_LOCKFILE_PATH bash \"$root/scripts/tool.sh\" kind-receipt lock \"$kind\"))\"\n",
+            key,
         ),
         (
             "  CARGO_RESOLVER_LOCKFILE_PATH=",
@@ -3012,8 +3159,8 @@ fn each_block_of_the_recipe_sets_the_variable_on_the_measure_build_alone_and_pro
             "a command stands between",
         ),
         (
-            "\nsums=\"$(sha256sum",
-            "\nprintf '%s  codegen-units=1\\n' \"${digest%% *}\"\nsums=\"$(sha256sum",
+            "\nlocksum=\"$(",
+            "\nprintf '%s  codegen-units=1\\n' \"${digest%% *}\"\nlocksum=\"$(",
             "a count line stands ahead",
         ),
         (format!("{PROBED}\n").as_str(), "", key),
@@ -3137,10 +3284,27 @@ fn each_block_of_the_recipe_sets_the_variable_on_the_measure_build_alone_and_pro
         refused.starts_with("a Cargo command stands ahead"),
         "{refused}"
     );
-    let listing = "  listing | cmp - \"$kind/closure.txt\"\n";
-    let filtered = "  listing | grep -v -x -F 'a line' | cmp - \"$kind/closure.txt\"\n";
-    let compare = "  | cmp - \"$kind/closure.txt\"\n";
-    let further = "  | grep -v -x -F 'a line' \\\n  | cmp - \"$kind/closure.txt\"\n";
+    let listing = [TREE_LISTED_IN, "\n"].concat();
+    let listing = listing.as_str();
+    let filtered = "  compared=\"$(listing | grep -v -x -F 'a line')\"\n";
+    let guarded = format!("{}\n{LISTED}\n", FILTERS[5]);
+    let staged_ahead = format!(
+        "{}\ncompared=\"$(sed -e 's/ child$//' <<<\"$compared\")\"\n{LISTED}\n",
+        FILTERS[5]
+    );
+    let compared = format!("{LISTED}\n{COMPARE}\n");
+    let staged_behind =
+        format!("{LISTED}\ncompared=\"$(sed -e 's/ child$//' <<<\"$compared\")\"\n{COMPARE}\n");
+    let by_name = "cmp - \"$kind/closure.txt\" <<<\"$compared\"";
+    let digests = format!("{LOCKSUM}\n{LISTSUM}\n");
+    let digests_by_name = concat!(
+        hold!(),
+        "\nlocksum=\"$(sha256sum < \"$kind/start-form.lock\")\"\n",
+        "listsum=\"$(sha256sum < \"$kind/closure.txt\")\"\n",
+    );
+    let copy_by_name = "  (set -C; cat \"$kind/start-form.lock\" > Cargo.lock)";
+    let further_by_name = "  listing | cmp - \"$kind/closure.txt\"\n";
+    let further_read = format!("{TREE_LISTED_IN}\n{LISTED_IN}\n{COMPARE_IN}\n");
     let placed = "  mv -T \"$closure\" \"$kind/closure.txt\"; closure=\n  mv -T \"$seeded\" \"$kind/start-form.lock\" ||";
     let swapped = "  mv -T \"$seeded\" \"$kind/start-form.lock\"\n  mv -T \"$closure\" \"$kind/closure.txt\" ||";
     let made = "test -e \"$kind/start-form.lock\" || mkdir \"$kind\"\n";
@@ -3250,8 +3414,8 @@ fn each_block_of_the_recipe_sets_the_variable_on_the_measure_build_alone_and_pro
         (
             later,
             false,
-            "regular \"$kind/closure.txt\"\n",
-            "regular \"$kind/closure.txt\"\ngrep -v -x -F 'a line' <<<\"$listed\" > /dev/null\n",
+            "\ncompared=\"$(LC_ALL=C command grep ",
+            "\ngrep -v -x -F 'a line' <<<\"$listed\" > /dev/null\ncompared=\"$(LC_ALL=C command grep ",
             "a filter of the listing",
         ),
         (
@@ -3290,35 +3454,132 @@ fn each_block_of_the_recipe_sets_the_variable_on_the_measure_build_alone_and_pro
             "\nlocked\nregular",
             key,
         ),
-        (later, false, "regular \"$kind/closure.txt\"\n", "", key),
         (
             later,
             false,
-            concat!("regular \"$kind/closure.txt\"\n", hold!(), "\n"),
-            "regular \"$kind/closure.txt\"\n",
+            "regular \"$kind/start-form.lock\" \"$kind/closure.txt\"\nlocksum=",
+            "locksum=",
             key,
         ),
         (
             later,
             false,
-            concat!("\")\"\n", hold!(), "\nif regular "),
-            "\")\"\nif regular ",
+            "\nregular \"$kind/start-form.lock\" \"$kind/closure.txt\"\ncompared=\"$(LC_ALL=C command grep ",
+            "\ncompared=\"$(LC_ALL=C command grep ",
+            key,
+        ),
+        (later, false, COMPARE, by_name, key),
+        (
+            later,
+            false,
+            COMPARE,
+            concat!(hold!(), "\ncmp - \"$kind/closure.txt\" <<<\"$compared\""),
+            key,
+        ),
+        (
+            later,
+            false,
+            COMPARE,
+            concat!("cmp - <(", tool!("listing \"$kind\""), ") <<<\"$compared\""),
+            key,
+        ),
+        (
+            later,
+            false,
+            COMPARE,
+            "bash \"$root/scripts/tool.sh\" kind-receipt listing \"$kind\" | cmp - /dev/fd/3 3<<<\"$compared\"",
+            key,
+        ),
+        (
+            later,
+            false,
+            guarded.as_str(),
+            [FILTERS[5], "\n"].concat().as_str(),
+            key,
+        ),
+        (
+            later,
+            false,
+            "\" || { echo \"no listing of this tree was taken\" >&2; false; }",
+            "\" || true || { echo \"no listing of this tree was taken\" >&2; false; }",
+            key,
+        ),
+        (later, false, digests.as_str(), digests_by_name, key),
+        (first, true, digests.as_str(), digests_by_name, key),
+        (
+            first,
+            true,
+            HELD_COPY,
+            "cmp Cargo.lock \"$kind/start-form.lock\"",
+            key,
+        ),
+        (first, true, [HELD_COPY, "\n"].concat().as_str(), "", key),
+        (
+            first,
+            true,
+            [HELD_COPY, "\n"].concat().as_str(),
+            [HELD_COPY, "\nsync\n"].concat().as_str(),
+            "a command stands between the working copy's compare",
+        ),
+        (first, true, COPIED_IN, copy_by_name, key),
+        (
+            first,
+            true,
+            COPIED_IN,
+            ["  ", hold!(), "\n", copy_by_name].concat().as_str(),
             key,
         ),
         (
             first,
             true,
-            concat!("\")\"\n", hold!(), "\nif regular "),
-            "\")\"\nif regular ",
-            key,
+            [COPIED_IN, "\n"].concat().as_str(),
+            [COPIED_IN, "\n  sync\n"].concat().as_str(),
+            "a command stands between the further tree's copy",
         ),
         (
             first,
             true,
-            concat!("  ", hold!(), "\n  (set -C; cat "),
-            "  (set -C; cat ",
+            [TREE_LISTED_IN, "\n"].concat().as_str(),
+            [TREE_LISTED_IN, "\n  sync\n"].concat().as_str(),
+            "a command stands between the further tree's copy",
+        ),
+        (
+            first,
+            true,
+            [LISTED_IN, "\n"].concat().as_str(),
+            [LISTED_IN, "\n  sync\n"].concat().as_str(),
+            "a command stands between the further tree's copy",
+        ),
+        (
+            first,
+            true,
+            [COMPARE_IN, "\nelse\n"].concat().as_str(),
+            [COMPARE_IN, "\n  sync\nelse\n"].concat().as_str(),
+            "a command stands between the further tree's copy",
+        ),
+        (
+            first,
+            true,
+            [LOCKSUM, "\n"].concat().as_str(),
+            [LOCKSUM, "\nsync\n"].concat().as_str(),
+            "a command stands between the 5 lines of the run that opens with `locksum=",
+        ),
+        (
+            later,
+            false,
+            [LOCKSUM, "\n"].concat().as_str(),
+            [LOCKSUM, "\nsync\n"].concat().as_str(),
+            "a command stands between the 5 lines of the run that opens with `locksum=",
+        ),
+        (first, true, further_read.as_str(), further_by_name, key),
+        (
+            first,
+            true,
+            further_read.as_str(),
+            ["  ", hold!(), "\n", further_by_name].concat().as_str(),
             key,
         ),
+        (first, true, [LISTED_IN, "\n"].concat().as_str(), "", key),
         (
             first,
             true,
@@ -3350,15 +3611,8 @@ fn each_block_of_the_recipe_sets_the_variable_on_the_measure_build_alone_and_pro
         (
             first,
             true,
-            "\")\"\nenv -u CARGO_RESOLVER_LOCKFILE_PATH bash \"$root/scripts/tool.sh\" kind-receipt check ",
-            "\")\"\nbash \"$root/scripts/tool.sh\" kind-receipt check ",
-            key,
-        ),
-        (
-            later,
-            false,
-            "\")\"\nenv -u CARGO_RESOLVER_LOCKFILE_PATH bash \"$root/scripts/tool.sh\" kind-receipt check ",
-            "\")\"\nbash \"$root/scripts/tool.sh\" kind-receipt check ",
+            "\n  env -u CARGO_RESOLVER_LOCKFILE_PATH bash \"$root/scripts/tool.sh\" kind-receipt check \"$kind\"\n",
+            "\n  bash \"$root/scripts/tool.sh\" kind-receipt check \"$kind\"\n",
             key,
         ),
         (
@@ -3460,8 +3714,15 @@ fn each_block_of_the_recipe_sets_the_variable_on_the_measure_build_alone_and_pro
         (
             first,
             true,
-            "  (set -C; cat \"$kind/start-form.lock\" > Cargo.lock)\n",
-            "  cp \"$kind/start-form.lock\" Cargo.lock\n",
+            COPIED_IN,
+            concat!("  ", tool!("lock \"$kind\" > Cargo.lock")),
+            key,
+        ),
+        (
+            first,
+            true,
+            COPIED_IN,
+            "  (set -C; bash \"$root/scripts/tool.sh\" kind-receipt lock \"$kind\" > Cargo.lock)",
             key,
         ),
         (
@@ -3562,18 +3823,37 @@ fn each_block_of_the_recipe_sets_the_variable_on_the_measure_build_alone_and_pro
         (
             later,
             false,
-            compare,
-            further,
+            guarded.as_str(),
+            staged_ahead.as_str(),
             "a command stands between a filter",
         ),
         (
             later,
             false,
-            compare,
-            "  | sed -e 's/ child$//' \\\n  | cmp - \"$kind/closure.txt\"\n",
+            compared.as_str(),
+            staged_behind.as_str(),
             "a command stands between a filter",
         ),
-        (first, true, listing, filtered, "a filter of the listing"),
+        (
+            later,
+            false,
+            "visit')\"\n",
+            "visit' | sed -e 's/ child$//')\"\n",
+            key,
+        ),
+        (first, true, listing, filtered, key),
+        (
+            first,
+            true,
+            [LISTED_IN, "\n"].concat().as_str(),
+            [
+                LISTED_IN,
+                "\n  compared=\"$(grep -v -x -F 'a line' <<<\"$compared\")\"\n",
+            ]
+            .concat()
+            .as_str(),
+            "a filter of the listing",
+        ),
         (
             first,
             true,
@@ -3732,14 +4012,17 @@ fn each_block_of_the_recipe_sets_the_variable_on_the_measure_build_alone_and_pro
         }
     }
     let tail = |block: &'static str| &block[block.find("\nlane=\"$(").expect("the lane build")..];
-    let second =
-        "overlaid\nconfigured \"$tree\" \"$start\"\ncmp Cargo.lock \"$kind/start-form.lock\"\n";
+    let second = "overlaid\nconfigured \"$tree\" \"$start\"\n";
+    let copy = [HELD_COPY, "\n"].concat();
+    let copy = copy.as_str();
     assert_eq!(tail(first).matches(LISTING).count(), 1);
     assert_eq!(tail(first).matches(second).count(), 1);
+    assert_eq!(tail(first).matches(copy).count(), 1);
     let own = "\nlocked\nconfigured \"$root\" \"$head\"\n";
     assert_eq!(tail(later).matches(own).count(), 1);
     assert_eq!(tail(first).matches(UNITS).count(), 4);
     let folded = (tail(first).replacen(LISTING, "", 1).replacen(second, "", 1))
+        .replacen(copy, "", 1)
         .replace("$start-$head", "$head-$head")
         .replace(UNITS, "");
     assert_eq!(folded, tail(later).replacen(own, "\n", 1));
@@ -5392,9 +5675,11 @@ fn undecodable(dir: &std::path::Path) -> Vec<(&'static str, Vec<u8>)> {
 #[test]
 fn a_later_block_s_filters_take_the_named_lines_whole_and_leave_every_other_line_to_the_compare() {
     let [_, later] = blocks();
-    let check = "regular \"$kind/closure.txt\"\n";
+    let check = "regular \"$kind/start-form.lock\" \"$kind/closure.txt\"\n";
     let build = [BUILT, "\n"].concat();
-    let from = later.find(check).expect("the check of the kind's listing");
+    let from = later
+        .find(check)
+        .expect("the check of the kind's two files");
     let to = later[from..].find(&build).expect("the first build") + from + build.len();
     let script = [
         "set -e -o pipefail\nkind=\"$PWD\"\nroot=\"$PWD\"\nlisted=\"$LISTED\"\n",
@@ -5423,6 +5708,7 @@ fn a_later_block_s_filters_take_the_named_lines_whole_and_leave_every_other_line
     executable(&dir.join("bin/cargo"), cargo);
     let kind = ["anyhow v1.0.105 default,std", "zmij v1.0.23"];
     std::fs::write(dir.join("closure.txt"), kind.join("\n") + "\n").unwrap();
+    std::fs::write(dir.join("start-form.lock"), "adapted-lock\n").unwrap();
     let found = |script: &str, added: &[&[u8]], set: &[(&str, &std::ffi::OsStr)]| {
         let mut listed: Vec<&[u8]> = kind.iter().map(|line| line.as_bytes()).collect();
         listed.extend(added);
@@ -5433,7 +5719,7 @@ fn a_later_block_s_filters_take_the_named_lines_whole_and_leave_every_other_line
         all.extend([("LISTED", listed.as_os_str()), ("MARK", mark.as_os_str())]);
         let _ = std::fs::remove_file(&mark);
         let (code, output) = ran(dir, script, &all);
-        let differ = output.contains("closure.txt differ: ");
+        let differ = output.contains("- /dev/fd/3 differ: ");
         ((code, differ, mark.exists()), output)
     };
     let judged = |row: &str, added: &[&[u8]], passes: bool, set: &[(&str, &std::ffi::OsStr)]| {
@@ -6119,11 +6405,13 @@ fn the_recipe_s_functions_run_on_stand_ins_pass_what_a_block_admits_and_end_at_w
 
     let renames = dir.join("units.bind.measure.renames");
     let kind = renames.join("kind");
-    let from = later.find("regular \"$kind/start-form.lock\" \"$kind/closure.txt\"\nsums=");
+    let from = later.find("regular \"$kind/start-form.lock\" \"$kind/closure.txt\"\nlocksum=\"$(");
     let segment = &later[from.expect("the tail's first read of the kind")..];
     let segment = segment.strip_suffix("\n)").expect("the block's end");
     let tails = [first, later].map(|block| {
-        let from = block.find("\nsums=\"$(sha256sum").expect("the tail") + 1;
+        let held = block.find(&format!("\n{HELD_COPY}\n"));
+        let from = held.or_else(|| block.find(&format!("\n{LOCKSUM}\n")));
+        let from = from.expect("the tail") + 1;
         block[from..].strip_suffix("\n)").expect("the block's end")
     });
     let from = later.find("test ! -L \"$kind\"\n").expect("the lock");
@@ -7976,7 +8264,7 @@ fn the_recipe_s_functions_run_on_stand_ins_pass_what_a_block_admits_and_end_at_w
                 "\noverlaid --ignored\n",
                 "test ! -L \"$tree/target\"",
             ),
-            ("its second read", "\noverlaid\n", "cmp Cargo.lock "),
+            ("its second read", "\noverlaid\n", HELD_COPY),
         ] {
             let from = first
                 .find(from)
@@ -8050,12 +8338,16 @@ fn the_recipe_s_functions_run_on_stand_ins_pass_what_a_block_admits_and_end_at_w
     );
     assert_eq!(found, (Some(1), pair("old"), false), "{output}");
     assert!(verifies(&linked.join("kind")) && quiet(&output), "{output}");
-    let copied = "  (set -C; cat \"$kind/start-form.lock\" > Cargo.lock)\n";
+    let copied = [COPIED_IN, "\n"].concat();
+    let copied = copied.as_str();
     assert_eq!(first.matches(copied).count(), 1);
     let kept_form = dir.join("kept-form");
     std::fs::create_dir(&kept_form).unwrap();
     std::fs::write(kept_form.join("start-form.lock"), "kept-form\n").unwrap();
-    let from_kept = [strict, "kind=\"$KIND\"\n"].concat();
+    let printing = dir.join("kept-form-launcher");
+    std::fs::create_dir_all(printing.join("scripts")).unwrap();
+    std::fs::write(printing.join("scripts/tool.sh"), LAUNCHER).unwrap();
+    let from_kept = [strict, "kind=\"$KIND\" root=\"$LAUNCHED\"\n"].concat();
     let from_blob = raw.strip_suffix(write).expect("the raw write's lines");
     for (name, lead, line, bytes) in [
         ("the kept file", from_kept.as_str(), copied, "kept-form\n"),
@@ -8074,7 +8366,11 @@ fn the_recipe_s_functions_run_on_stand_ins_pass_what_a_block_admits_and_end_at_w
             let start = dir.join("writes").join(name).join(row).join("tree");
             std::fs::create_dir_all(&start).unwrap();
             let script = [lead, setup, "\n", line].concat();
-            let set = [("KIND", kept_form.as_os_str()), ("ROOT", tree.as_os_str())];
+            let set = [
+                ("KIND", kept_form.as_os_str()),
+                ("ROOT", tree.as_os_str()),
+                ("LAUNCHED", printing.as_os_str()),
+            ];
             let (code, output) = ran(&start, &script, &set);
             let written = start.join("Cargo.lock");
             let plain = std::fs::symlink_metadata(&written).is_ok_and(|meta| meta.is_file());
@@ -8094,13 +8390,16 @@ fn the_recipe_s_functions_run_on_stand_ins_pass_what_a_block_admits_and_end_at_w
             assert!(!start.with_file_name("nowhere").exists(), "{name}, {row}");
         }
     }
-    let start = dir.join("writes").join("a plain cp").join("tree");
+    let start = dir.join("writes").join("a plain redirect").join("tree");
     std::fs::create_dir_all(&start).unwrap();
     let plain = concat!(
         "echo other > ../other\nln -s ../other Cargo.lock\n",
-        "cp \"$kind/start-form.lock\" Cargo.lock\n",
+        tool!("lock \"$kind\" > Cargo.lock\n"),
     );
-    let set = [("KIND", kept_form.as_os_str())];
+    let set = [
+        ("KIND", kept_form.as_os_str()),
+        ("LAUNCHED", printing.as_os_str()),
+    ];
     let (code, output) = ran(&start, &[from_kept.as_str(), plain].concat(), &set);
     let other = std::fs::read_to_string(start.with_file_name("other")).ok();
     assert_eq!(
@@ -8862,9 +9161,12 @@ pub(crate) fn on_driver(host: &Host, bdf: &str, driver: &str) -> PathBuf {
 
 impl Bound {
     pub(crate) fn on(driver: &str) -> Self {
-        let scratch = Scratch::new();
+        Self::under(Scratch::new(), driver)
+    }
+
+    pub(crate) fn under(scratch: Scratch, driver: &str) -> Self {
         let state = scratch.path().join("state");
-        std::fs::create_dir(scratch.held_at(&state)).unwrap();
+        super::owner_tests::private(&scratch.held_at(&state));
         let sample = Record::sample();
         let pair = sample.pair();
         let host = made_host(scratch.path(), pair.0, pair.1);
@@ -13118,6 +13420,7 @@ fn the_seeding_and_each_later_read_start_the_kind_s_receipt_tool_and_end_where_i
         )
     };
     let checked = |kind: &std::path::Path| format!("kind-receipt check {} ", kind.display());
+    let started = |word: &str| format!("kind-receipt {word} {} ", kind.display());
 
     let staging = between(
         first,
@@ -13398,8 +13701,8 @@ fn the_seeding_and_each_later_read_start_the_kind_s_receipt_tool_and_end_where_i
 
     let compared = between(
         later,
-        "regular \"$kind/closure.txt\"\n",
-        "  | cmp - \"$kind/closure.txt\"\n",
+        "regular \"$kind/start-form.lock\" \"$kind/closure.txt\"\n",
+        concat!(compare!(), "\n"),
     );
     let at_first = [
         &set_up(later),
@@ -13409,10 +13712,9 @@ fn the_seeding_and_each_later_read_start_the_kind_s_receipt_tool_and_end_where_i
         "echo passed\n",
     ]
     .concat();
-    let summed =
-        "sums=\"$(sha256sum \"$kind/start-form.lock\" Cargo.lock \"$kind/closure.txt\")\"\n";
+    let summed = [SUMS, "\n"].concat();
     let at_second = |block: &'static str| {
-        let held = between(block, summed, concat!(hold!(), "\n"));
+        let held = between(block, &[LOCKSUM, "\n"].concat(), &summed);
         [
             &set_up(block),
             &named,
@@ -13426,12 +13728,22 @@ fn the_seeding_and_each_later_read_start_the_kind_s_receipt_tool_and_end_where_i
         at_second(later),
         "the second read's lines are the same text in both publishing blocks"
     );
+    assert!(at_second(later).contains(&DIGESTS.join("\n")));
     let further = between(
         first,
         "if test -e \"$kind/start-form.lock\"; then\n",
-        concat!("  ", hold!(), "\n"),
+        concat!("  ", compare!(), "\n"),
     );
-    let at_copy = [&set_up(first), &named, further, "  echo passed\nfi\n"].concat();
+    let relisting = "listing() { printf '%s' \"$LISTING\"; }\n";
+    let at_copy = [
+        &set_up(first),
+        &named,
+        relisting,
+        "rm -f Cargo.lock\n",
+        further,
+        "  echo passed\nfi\ncmp Cargo.lock \"$kind/start-form.lock\"\n",
+    ]
+    .concat();
     let digests = {
         let kind = kind.display();
         format!(
@@ -13443,34 +13755,54 @@ fn the_seeding_and_each_later_read_start_the_kind_s_receipt_tool_and_end_where_i
     };
     let listed = [("LISTED", os(listing.trim_end()))];
     let set = [&set[..], &listed[..]].concat();
-    for (read, script, passed) in [
-        ("a later build's first read", &at_first, "passed\n"),
+    let unfed = "cmp: EOF on - which is empty\n";
+    type Row<'a> = (&'a str, &'a String, &'a str, &'a [&'a str], &'a [&'a str]);
+    let rows: [Row; 3] = [
+        (
+            "a later build's first read",
+            &at_first,
+            "passed\n",
+            &["listing"],
+            &[unfed],
+        ),
         (
             "a publishing block's second read",
             &at_second(later),
             digests.as_str(),
+            &["lock", "listing"],
+            &["", ""],
         ),
         (
-            "a further tree's copy of the kept lock",
+            "a further tree's copy of the kept lock and its compare",
             &at_copy,
             "passed\n",
+            &["lock", "listing"],
+            &["", unfed],
         ),
-    ] {
+    ];
+    for (read, script, passed, words, unread) in rows {
+        let starts = |count: usize| -> Vec<String> {
+            words[..count].iter().map(|word| started(word)).collect()
+        };
         let (code, output) = ran(&tree, script, &set);
         assert_eq!(
             (code, output.as_str(), calls(dir)),
-            (Some(0), passed, vec![checked(&kind)]),
-            "{read}, where the tool passes"
+            (Some(0), passed, starts(words.len())),
+            "{read}, where the tool passes: it starts the tool once for each kept file it takes, \
+             with no lock file path set"
         );
-        std::fs::write(&refuses, "check\n").unwrap();
-        let (code, output) = ran(&tree, script, &set);
-        std::fs::remove_file(&refuses).unwrap();
-        assert_eq!(
-            (code, output.as_str(), calls(dir)),
-            (Some(1), refusal, vec![checked(&kind)]),
-            "{read}, where the tool refuses"
-        );
+        for (at, word) in words.iter().enumerate() {
+            std::fs::write(&refuses, format!("{word}\n")).unwrap();
+            let (code, output) = ran(&tree, script, &set);
+            std::fs::remove_file(&refuses).unwrap();
+            assert_eq!(
+                (code, output, calls(dir)),
+                (Some(1), format!("{refusal}{}", unread[at]), starts(at + 1)),
+                "{read}, where the tool refuses its word {word}"
+            );
+        }
     }
+    std::fs::write(tree.join("Cargo.lock"), lock).unwrap();
 
     let kept = dir.join("receipt");
     let mut pair = String::new();
@@ -13802,7 +14134,7 @@ fn the_first_block_ends_where_target_in_the_recipe_s_checkout_is_a_link_ahead_of
     let commands = commands(first);
     let at = |wanted: &str| commands.iter().position(|found| *found == wanted);
     assert!(
-        at(line) < at(HOLD_IN) && at(line) < at(SEEDING),
+        at(line) < at(HOLD_IN) && at(line) < at(SEEDING) && at(line) < at(COPIED_IN),
         "the test stands ahead of each start of the launcher"
     );
     let scratch = Scratch::new();

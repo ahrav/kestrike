@@ -98,6 +98,9 @@ mod oracle;
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 mod clients_closed_tests;
 
+#[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
+mod gates_closed_tests;
+
 #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
 #[cfg_attr(test, warn(clippy::disallowed_methods))]
 mod sim;
