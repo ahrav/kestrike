@@ -799,7 +799,10 @@ fn continued(bytes: &[u8], copy: &mut Option<Vec<u8>>) {
     }
 }
 
-fn is_white(c: char) -> bool {
+/// Whether `c` is white space to the compiler's lexer, which passes over it between two tokens:
+/// the tab, the line feed, the vertical tab, the form feed, the carriage return, the space, the
+/// next line, the two direction marks and the two separators of lines and paragraphs.
+pub(crate) fn is_white(c: char) -> bool {
     matches!(
         c,
         '\t' | '\n'

@@ -33,7 +33,7 @@ use super::items::attribute_run;
 use crate::classes::compiled;
 use crate::production_text::closing;
 use crate::rust_text::{self, Lexeme};
-use crate::rust_tokens::shebang_end;
+use crate::rust_tokens::{is_white, shebang_end};
 
 /// What the attributes of a test's `fn` say of the text its panic must hold.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -54,22 +54,15 @@ pub enum ExpectedPanic {
 
 const SHOULD_PANIC: &str = "should_panic";
 
-/// The white space of the compiler's lexer, which stands between two tokens: the tab, the line
-/// feed, the vertical tab, the form feed, the carriage return, the space, the next line, the two
-/// direction marks and the two separators of lines and paragraphs. The mask of a comment or a
-/// literal is made of two of them, the space and the line feed.
-const BLANK: [char; 11] = [
-    '\t', '\n', '\u{b}', '\u{c}', '\r', ' ', '\u{85}', '\u{200e}', '\u{200f}', '\u{2028}',
-    '\u{2029}',
-];
-
 /// One attribute whose path is the word alone: bare, or with `expected` and the blanked place
 /// of its value, which the one group holds, and an optional comma behind it. Between two of its
-/// tokens stands [`BLANK`] alone.
+/// tokens stands the white space of the compiler's lexer alone, which [`is_white`] of the token
+/// reader states. The mask of a comment or a literal is made of two of those characters, the
+/// space and the line feed.
 static SHAPE: LazyLock<Regex> = LazyLock::new(|| {
-    let class: String = BLANK
-        .iter()
-        .map(|blank| format!(r"\x{{{:x}}}", u32::from(*blank)))
+    let class: String = ('\0'..=char::MAX)
+        .filter(|c| is_white(*c))
+        .map(|white| format!(r"\x{{{:x}}}", u32::from(white)))
         .collect();
     compiled(&format!(
         r"\A#{GAP}*\[{GAP}*{SHOULD_PANIC}{GAP}*(?:\({GAP}*expected{GAP}*=({GAP}*)(?:,{GAP}*)?\){GAP}*)?\]\z",
@@ -99,7 +92,7 @@ pub(super) fn expected_panic(source: &str, code: &str, item: Range<usize>) -> Ex
     }
     // The header's line can open with the end of a block comment, which the mask blanks. The
     // scan starts at the header's first token, so each gap it reads holds its comments whole.
-    let token = code.len() - code[header..].trim_start_matches(blank).len();
+    let token = code.len() - code[header..].trim_start_matches(is_white).len();
     let mut said = outer_attributes(source, code, token)
         .into_iter()
         .filter_map(|span| attribute(source, code, span));
@@ -108,11 +101,6 @@ pub(super) fn expected_panic(source: &str, code: &str, item: Range<usize>) -> Ex
         (Some(one), None) => one,
         (Some(_), Some(_)) => ExpectedPanic::Unreadable,
     }
-}
-
-/// Whether the compiler passes over `c` between two tokens: a member of [`BLANK`].
-fn blank(c: char) -> bool {
-    BLANK.contains(&c)
 }
 
 /// The `{` that opens the body of the `fn` whose header starts at `from` in `code`: the first
@@ -149,10 +137,10 @@ fn body_open(code: &str, from: usize) -> Option<usize> {
 /// is an identifier, plain or raw. The `!` of the never type follows none: it stands behind an
 /// arrow, behind a lifetime, or behind the `const` or `mut` of a pointer or a reference.
 fn macro_call(head: &str) -> bool {
-    let Some(path) = head.trim_end_matches(blank).strip_suffix('!') else {
+    let Some(path) = head.trim_end_matches(is_white).strip_suffix('!') else {
         return false;
     };
-    let path = path.trim_end_matches(blank);
+    let path = path.trim_end_matches(is_white);
     let ahead = path.trim_end_matches(is_xid_continue);
     let name = &path[ahead.len()..];
     let qualifier = ["const", "mut"].contains(&name) && !ahead.ends_with("r#");
@@ -172,14 +160,14 @@ fn literals(source: &str) -> impl Iterator<Item = (Lexeme, usize, usize)> {
 fn outer_attributes(source: &str, code: &str, mut at: usize) -> Vec<Range<usize>> {
     let mut found = Vec::new();
     loop {
-        let end = code[..at].trim_end_matches(blank).len();
+        let end = code[..at].trim_end_matches(is_white).len();
         if !code[..end].ends_with(']') || literals(&source[end..at]).next().is_some() {
             return found;
         }
         let Some(open) = pair(code.as_bytes(), end - 1) else {
             return found;
         };
-        let sign = code[..open].trim_end_matches(blank);
+        let sign = code[..open].trim_end_matches(is_white);
         if !sign.ends_with('#') {
             return found;
         }
@@ -191,12 +179,12 @@ fn outer_attributes(source: &str, code: &str, mut at: usize) -> Vec<Range<usize>
 /// Whether an inner attribute of the run that starts at `at` in `code`, the head of a block,
 /// names `should_panic`.
 fn inner_names(code: &str, at: usize) -> bool {
-    let mut rest = code[at..].trim_start_matches(blank);
+    let mut rest = code[at..].trim_start_matches(is_white);
     loop {
         let list = rest
             .strip_prefix('#')
-            .and_then(|sign| sign.trim_start_matches(blank).strip_prefix('!'))
-            .map(|mark| mark.trim_start_matches(blank))
+            .and_then(|sign| sign.trim_start_matches(is_white).strip_prefix('!'))
+            .map(|mark| mark.trim_start_matches(is_white))
             .filter(|list| list.starts_with('['));
         let Some(list) = list else {
             return false;
@@ -207,7 +195,7 @@ fn inner_names(code: &str, at: usize) -> bool {
         if names(&list[..close]) {
             return true;
         }
-        rest = list[close + 1..].trim_start_matches(blank);
+        rest = list[close + 1..].trim_start_matches(is_white);
     }
 }
 
@@ -246,7 +234,7 @@ fn names(code: &str) -> bool {
         let head = head.strip_suffix("r#").unwrap_or(head);
         !head.ends_with(is_xid_continue)
             && !code[at + word.len()..].starts_with(is_xid_continue)
-            && !head.trim_end_matches(blank).ends_with("::")
+            && !head.trim_end_matches(is_white).ends_with("::")
     })
 }
 
