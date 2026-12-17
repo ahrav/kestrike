@@ -1573,14 +1573,16 @@ impl<'a> Solver<'a> {
                                 &format!("cannot resolve helper path {}", path.join("::")),
                             );
                         } else if let Some(hiding @ Hiding::Rebound) = module
-                            && path_group_matches(
-                                &self.corpus.group(file, &site.inline),
-                                path,
-                                &group,
-                            )
+                            && (in_group
+                                || path_group_matches(
+                                    &self.corpus.group(file, &site.inline),
+                                    path,
+                                    &group,
+                                ))
                         {
-                            // A path matching the helper's group may still
-                            // name the helper when the module is rebound.
+                            // A rebound module can stand for the helper's
+                            // module when the site belongs to the helper's
+                            // group or the path spells that group.
                             self.error(file, site, &format!("{last} may name {hiding}"));
                         }
                         false

@@ -1040,6 +1040,38 @@ fn a_qualified_helper_use_through_a_block_import_of_its_module_name_fails_the_sc
 }
 
 #[test]
+fn a_rebound_qualifier_in_the_helpers_own_group_fails_the_scan() {
+    let owner = "struct S;\nimpl S { fn send(&self, rule: &'static str) { Failure::Violation(0, rule); } fn make(rule: &'static str) { Failure::Violation(0, rule); } }\nmod real { pub fn send(_: &'static str) {} }\nmod provider {\nfn send(rule: &'static str) { Failure::Violation(0, rule); }\npub fn run() {\nmacro_rules! alias { () => { use crate::provider as other; }; }\nalias!();\nother::send(\"module\");\n}\n}\npub fn run() {\nmacro_rules! alias { () => { use self::S as Alias; }; }\nalias!();";
+    for (body, failure) in [
+        (
+            "Alias::send(&S, \"method\");",
+            "fixture.rs:15:1: send may name a helper of a rebound module",
+        ),
+        (
+            "Alias::make(\"associated\");",
+            "fixture.rs:15:1: make may name a helper of a rebound module",
+        ),
+        (
+            "let f = Alias::send;",
+            "fixture.rs:15:9: send may name a helper of a rebound module",
+        ),
+    ] {
+        assert_ast_refusals(
+            &ast_scan(&format!("{owner}\n{body}\n}}")),
+            &[
+                failure,
+                "fixture.rs:9:1: send may name a helper of a rebound module",
+            ],
+        );
+    }
+    let renamed = "struct Checker; impl Checker { fn send(rule: &'static str) { Failure::Violation(0, rule); } } mod names { pub(super) type Actual = crate::Checker; } pub fn run() { use crate::names::Actual as Checker; Checker::send(\"lost\"); }";
+    assert_ast_refusals(
+        &ast_scan(renamed),
+        &["fixture.rs:1:202: send may name a helper of a rebound module"],
+    );
+}
+
+#[test]
 fn a_block_import_named_for_a_module_helper_fails_the_scan() {
     let send = "fn send(rule: &str) { Failure::Violation(0, rule); } macro_rules! wrap { ($($t:tt)*) => {}; } mod provider { pub type other = u32; }";
     let fixture =

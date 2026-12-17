@@ -147,7 +147,8 @@ pub(super) enum Event {
     /// A call, whose arguments can reach a helper's rule parameter.
     Call(Call),
     /// A multi-segment path, an unbound name, a local callable or a `use` rename; the id names the
-    /// local callable where the reference names one.
+    /// local callable where the reference names one, and the hiding is `Hiding::Rebound` where a
+    /// block binding can change the module that the path's first segment names.
     Reference(Vec<String>, Option<usize>, Option<Hiding>),
     /// A `use` binding: the name it binds, the path it names from the
     /// import's module, a leading empty segment for a rooted path, and the
