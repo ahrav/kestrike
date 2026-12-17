@@ -288,9 +288,15 @@ impl BuildScratch {
     }
 
     /// On the first error, `made_anew` leaves all directories it created in place, including the failing component if creation succeeded. Each error identifies the component as `the new directory`; create and open errors retain their original `ErrorKind`.
+    ///
+    /// Once `chain.moved` is set, the chain's last directory may stand outside the fixture, so `made_anew` returns an error ahead of its next creation.
     fn made_anew(chain: &mut Chain<'_>, rest: &Path) -> std::io::Result<()> {
         for name in rest {
             let refused = |why: String| format!("the new directory {name:?}: {why}");
+            if chain.moved {
+                let moved = "a directory admitted earlier in the walk moved";
+                return Err(std::io::Error::other(refused(moved.to_owned())));
+            }
             let failed = |error: std::io::Error| {
                 std::io::Error::new(error.kind(), refused(error.to_string()))
             };
@@ -6741,6 +6747,53 @@ fn a_walk_whose_admitted_directory_s_name_reads_as_a_mount_point_or_moves_behind
         assert_eq!(listed(&held), [name], "the held root, {row}");
         assert_eq!(entries(&from), at_name, "the tree at the name, {row}");
     }
+}
+
+#[test]
+fn a_creation_on_a_chain_whose_admitted_directory_moved_is_refused_ahead_of_its_first_directory() {
+    let (scratch, other) = (BuildScratch::new(), BuildScratch::new());
+    let held = scratch.anchored();
+    for dir in ["state", "state/deeper"] {
+        std::fs::create_dir(held.join(dir)).unwrap();
+    }
+    let (from, to) = (held.join("state"), other.anchored().join("moved"));
+    let calls = Cell::new(0);
+    let moving = |dir: &std::fs::File| {
+        let mounted = super::owner::mount_root(dir)?;
+        if calls.replace(calls.get() + 1) == 2 {
+            state::aside(&from, &to)?;
+            std::fs::create_dir(&from)?;
+        }
+        Ok(mounted)
+    };
+    let admitted = scratch.chain(&scratch.root, scratch.device, &moving);
+    let mut chain = admitted.unwrap();
+    let state = BuildScratch::directory(&from).unwrap();
+    let entered = chain.entered(std::ffi::OsStr::new("state"), state);
+    assert_eq!(entered, Ok(()), "premise: the chain enters `state`");
+    let deeper = BuildScratch::directory(&from.join("deeper")).unwrap();
+    let entered = chain.entered(std::ffi::OsStr::new("deeper"), deeper);
+    let another = "the name holds another entry than the opened directory";
+    let moved = format!("the admitted directory \"state\": {another}");
+    assert_eq!(entered, Err(moved), "premise: the third read moves `state`");
+    assert!(chain.moved, "premise: the chain holds the move");
+    assert_eq!(
+        calls.get(),
+        3,
+        "premise: the mount reads ahead of the creation"
+    );
+
+    let made = BuildScratch::made_anew(&mut chain, Path::new("fresh/below"));
+    let made = made.map_err(|error| (error.kind(), error.to_string()));
+    let earlier = "a directory admitted earlier in the walk moved";
+    let refused = format!("the new directory \"fresh\": {earlier}");
+    assert_eq!(listed(&to), ["deeper"], "the moved directory");
+    assert_eq!(listed(&other.anchored()), ["moved"], "the other root");
+    let nothing = Vec::<std::ffi::OsString>::new();
+    assert_eq!(listed(&from), nothing, "the directory at the old name");
+    assert_eq!(listed(&held), ["state"], "the held root");
+    assert_eq!(made, Err((std::io::ErrorKind::Other, refused)));
+    assert_eq!(calls.get(), 3, "the mount reads behind the refusal");
 }
 
 #[test]
