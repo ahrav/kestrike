@@ -91,9 +91,9 @@ block device.
   of a lane-backed formal property without its target's bounds text, its
   record file, its check at a commit the head reaches and, among its record's
   tests, a `tlc` case that the Quint runner lists as expecting `ok` with no
-  mutation and no recipe (the rule reads that declaration and no run of the
-  lane), or over a case of its record that the lane withholds from credit,
-  that the Quint runner does not list or
+  mutation, no recipe and no step (the rule reads that declaration and no
+  run of the lane), or over a case of its record that the lane withholds
+  from credit, that the Quint runner does not list or
   whose expected outcome is not the entry the lane pins for it, a
   row that reads `credited` over such a case of a `quint` record, a held
   property one of whose

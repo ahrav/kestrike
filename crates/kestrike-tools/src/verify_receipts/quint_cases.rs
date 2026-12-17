@@ -39,9 +39,11 @@ pub(super) struct Listed {
     pub property: Option<String>,
     /// Whether the case is a `tlc` or `simulate` case that expects `ok` and applies no mutation.
     pub passes: bool,
-    /// Whether the case is a `tlc` case among those that follows no recipe: a check of every
-    /// state within its bounds, where a `simulate` case samples them and a case with a recipe
-    /// checks the one trace its recipe scripts.
+    /// Whether the case is a `tlc` case among those that follows no recipe and names no step: a
+    /// check of every state within its bounds. A `simulate` case samples them, a case with a
+    /// recipe checks the one trace its recipe scripts, and a case with a step searches under the
+    /// action that step names, which the case's own text may define to admit one scripted
+    /// prefix ahead of the model's steps.
     pub exhaustive: bool,
     /// The outcome that the lane's expected-outcome file pins for the case, as the Quint judge
     /// writes it: `ok` or `violation`, and for a `tlc` case that word, a space and its property.
@@ -122,6 +124,7 @@ fn case(listed: &Value) -> Result<(Listed, Option<Passing>), Fault> {
     let invariant = optional(case, "invariant")?.filter(|name| !name.is_empty());
     let property = invariant.or(optional(case, "temporal")?);
     let tlc = command == "tlc";
+    let step = optional(case, "step")?.filter(|step| !step.is_empty());
     let outcome = match tlc {
         true => format!("{expected} {}", property.as_deref().unwrap_or_default()),
         false => expected.clone(),
@@ -131,7 +134,7 @@ fn case(listed: &Value) -> Result<(Listed, Option<Passing>), Fault> {
         family: word(case, "family")?,
         property,
         passes: checks && mutations.is_empty(),
-        exhaustive: tlc && checks && mutations.is_empty() && recipe.is_empty(),
+        exhaustive: tlc && checks && mutations.is_empty() && recipe.is_empty() && step.is_none(),
         outcome,
         counted: tlc && expected == "ok",
         expected,

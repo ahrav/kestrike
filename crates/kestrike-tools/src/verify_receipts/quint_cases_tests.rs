@@ -68,6 +68,7 @@ pub(super) fn case(name: &str, family: &str, members: &str) -> String {
         ("extra", "\"\""),
         ("mutations", "[]"),
         ("recipe", "[]"),
+        ("step", "null"),
         ("inputs", "{}"),
         ("module", "null"),
     ];
@@ -162,9 +163,9 @@ fn family() -> String {
 }
 
 /// A case passes where it is a `tlc` or `simulate` case that expects `ok` and applies no
-/// mutation, and is an exhaustive check where it is the `tlc` case of those and follows no
-/// recipe. The runner reads the texts of the passing cases it is given from one start that
-/// names each of them, in their order, and an empty selection starts nothing.
+/// mutation, and is an exhaustive check where it is the `tlc` case of those, follows no recipe
+/// and names no step. The runner reads the texts of the passing cases it is given from one
+/// start that names each of them, in their order, and an empty selection starts nothing.
 #[test]
 fn the_runner_reads_the_texts_of_the_passing_cases_it_names_in_one_start() {
     let scratch = Scratch::new("quint-cases");
@@ -227,6 +228,50 @@ fn a_case_that_follows_a_recipe_passes_and_is_no_exhaustive_check() {
         .map(|case| (case.name.as_str(), case.passes, case.exhaustive))
         .collect();
     assert_eq!(read, [("kept", true, true), ("scripted", true, false)]);
+}
+
+/// A `tlc` case that steps under an action its own text scripts passes and is no exhaustive
+/// check: the runner searches the states behind the one prefix that action admits, so it stands
+/// for no check of every state within the case's bounds.
+#[test]
+fn a_case_that_steps_under_a_scripted_prefix_passes_and_is_no_exhaustive_check() {
+    let scratch = Scratch::new("quint-cases");
+    let prefixed = r#""step": "prefixed", "extra": "  action prefix = all { turn == 0, seal }\n  action prefixed = any { prefix, all { turn >= 1, step } }\n", "inputs": {"a.qnt": "module a {}\n"}, "module": "m""#;
+    let cases = format!(
+        "[{}, {}]",
+        case("kept", "a", TEXTS),
+        case("prefixed", "a", prefixed)
+    );
+    let runner = listing(&scratch, &cases);
+    let read: Vec<_> = runner
+        .cases()
+        .unwrap()
+        .iter()
+        .map(|case| (case.name.as_str(), case.passes, case.exhaustive))
+        .collect();
+    assert_eq!(read, [("kept", true, true), ("prefixed", true, false)]);
+}
+
+/// A step that names an action of the model stands for no exhaustive check either: the reader
+/// takes a step by its name, and a name tells no action that scripts a prefix from one that
+/// admits every step of the model. A step that is the empty text is no step, as the runner
+/// takes it.
+#[test]
+fn a_step_that_names_an_action_of_the_model_is_no_exhaustive_check_and_an_empty_one_no_step() {
+    let scratch = Scratch::new("quint-cases");
+    let cases = format!(
+        "[{}, {}]",
+        case("named", "a", &format!(r#""step": "restartStep", {TEXTS}"#)),
+        case("unset", "a", &format!(r#""step": "", {TEXTS}"#))
+    );
+    let runner = listing(&scratch, &cases);
+    let read: Vec<_> = runner
+        .cases()
+        .unwrap()
+        .iter()
+        .map(|case| (case.name.as_str(), case.passes, case.exhaustive))
+        .collect();
+    assert_eq!(read, [("named", true, false), ("unset", true, true)]);
 }
 
 /// Two cases under one name are named once, and the texts are those of the one that passes.
@@ -338,6 +383,7 @@ fn an_output_that_lists_no_cases_is_a_crash() {
             &case("a", "a", r#""command": 7"#),
             "a case's command is no text",
         ),
+        (&case("a", "a", r#""step": 7"#), "a case's step is no text"),
         (
             &case("a", "a", r#""inputs": {"a.qnt": 7}"#),
             "a case's inputs hold a value that is no text",

@@ -362,7 +362,7 @@ fn held_gap<'a>(
     }
     if !record_models(head, record)?.is_ok_and(|(_, exhaustive)| exhaustive) {
         return gap(format!(
-            "its record {linked} names no test that the Quint runner lists as an exhaustive check that passes: a tlc case that expects ok, applies no mutation and follows no recipe"
+            "its record {linked} names no test that the Quint runner lists as an exhaustive check that passes: a tlc case that expects ok, applies no mutation, follows no recipe and names no step"
         ));
     }
     let Some(at) = head.side(commit)? else {
