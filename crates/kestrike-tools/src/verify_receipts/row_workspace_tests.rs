@@ -1,5 +1,6 @@
 //! The workspace arm's unit cases: the reading of the reproducer's exit, a child of the arm in
-//! a scratch copy, and the arm's recipe against the hosted workflow: the steps the arm runs in
+//! a scratch copy, the reading of a failed attempt's streams, and the arm's recipe against the
+//! hosted workflow: the steps the arm runs in
 //! a scratch copy are the steps of the workflow's `workspace` job, under the job's count of
 //! Cargo's jobs.
 
@@ -8,11 +9,12 @@ use std::path::Path;
 
 use super::super::admit::WORKFLOW;
 use super::super::row_copy::Scratch;
-use super::{JOBS, RECIPE, THREADS, child, halt};
+use super::{JOBS, RECIPE, STREAM_LIMIT, THREADS, child, halt, stored};
 use crate::environ;
 use crate::measurement_frame::tracked_tree::{self, commit, repository};
 use crate::ownership::foreign_toolchain_paths;
 use crate::paths::tests::Scratch as Directory;
+use crate::red_green::evidence::STREAMS;
 use crate::red_green::runner::{INTERRUPTED, NOT_REPRODUCED, REPRODUCED, WATCHDOG};
 use crate::temp_dir::make_temp_dir;
 
@@ -118,4 +120,45 @@ fn the_recipe_is_the_workspace_job_s_steps_ahead_of_its_receipt_step() {
             .unwrap_or_else(|| panic!("the workspace job holds, in order: {step}"));
         rest = behind;
     }
+}
+
+/// `failure` is the output of the test harness for `test`, failed with `message`.
+fn failure(test: &str, message: &str) -> String {
+    format!(
+        "\nrunning 1 test\ntest {test} ... FAILED\n\nfailures:\n\n---- {test} stdout ----\n\nthread '{test}' (1) panicked at src/lib.rs:6:5:\n{message}\nnote: run with `RUST_BACKTRACE=1` environment variable to display a backtrace\n\n\nfailures:\n    {test}\n\ntest result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 4 filtered out; finished in 0.00s\n\n"
+    )
+}
+
+/// A failed attempt's streams are read through the verifier's bounded reader, by their names
+/// below the artifacts directory with no link followed. A line of the test's output that holds
+/// the row's text is found; a stream past the bound is refused unread; and a link in a
+/// stream's place is refused, where a read by path would follow it to a file outside the run
+/// and find the row's text there.
+#[test]
+fn a_stream_past_the_bound_or_behind_a_link_is_no_output_the_arm_searches() {
+    let scratch = Directory::new("row-streams");
+    let [artifacts, tree] = ["artifacts", "tree"].map(|name| scratch.0.join(name));
+    let run = artifacts.join("row-1-row");
+    fs::create_dir_all(&run).expect("the run directory is made");
+    let [stdout, stderr] = STREAMS.map(|stream| run.join(format!("attempt-1.{stream}")));
+    let (test, expect) = ("unit::one", "moved by 2");
+    let rejection = failure(test, "the counter moved by 2, the statement has 1");
+    fs::write(&stdout, &rejection).expect("the standard output is written");
+    fs::write(&stderr, "").expect("the standard error is written");
+    let found = stored(&artifacts, &tree, test, expect).expect("both streams read");
+    let line = "the counter moved by 2, the statement has 1";
+    assert_eq!(found.as_deref(), Some(line));
+    let long = vec![b'x'; usize::try_from(STREAM_LIMIT).expect("the bound is a size") + 1];
+    fs::write(&stdout, long).expect("a long standard output is written");
+    let refused = stored(&artifacts, &tree, test, expect).expect_err("a stream past the bound");
+    let reason = refused.reason().to_string();
+    assert!(reason.contains("it holds more than "), "{reason}");
+    let planted = scratch.0.join("planted.txt");
+    fs::write(&planted, &rejection).expect("a file outside the run is written");
+    fs::write(&stdout, "").expect("the standard output is emptied");
+    fs::remove_file(&stderr).expect("the standard error is removed");
+    std::os::unix::fs::symlink(&planted, &stderr).expect("a link takes its place");
+    let refused = stored(&artifacts, &tree, test, expect).expect_err("a link in a stream's place");
+    let reason = refused.reason().to_string();
+    assert!(reason.contains("is a symbolic link"), "{reason}");
 }

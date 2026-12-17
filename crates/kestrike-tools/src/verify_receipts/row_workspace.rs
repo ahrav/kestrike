@@ -13,6 +13,7 @@ use std::path::Path;
 
 use super::admit::{Checkout, INVENTORY};
 use super::command::judged;
+use super::evidence::read_once;
 use super::fault::Fault;
 use super::pointer::WORKSPACE;
 use super::pointer_links::{Selection, record, texts};
@@ -61,6 +62,9 @@ const RUN_NAMES: [&str; 3] = ["GITHUB_RUN_ID", "GITHUB_RUN_ATTEMPT", "EVIDENCE"]
 /// The run id each rerun is given, so that the reproducer's run directory is one plain name
 /// under the artifacts directory beside the copy's worktree.
 const RUN_ID: &str = "row";
+/// The most bytes of one stream of a rerun that the arm reads. A failure's lines stand far
+/// below it.
+const STREAM_LIMIT: u64 = 16 << 20;
 
 /// The arm of the job `workspace`.
 pub(super) struct Workspace;
@@ -214,7 +218,14 @@ fn selected<'a>(run: &Run<'a>) -> Result<Vec<Rerun<'a>>, Fault> {
 /// its ends. A line that holds the text only through what the detail leaves out is none, so a
 /// detail that names a rejection holds the row's text. `None` where no such line holds the
 /// text. Each stream of the attempt is read as the reproducer's own reader takes it, by the
-/// stream's name.
+/// stream's name, through the verifier's bounded reader, by its name below `artifacts` with no
+/// link followed.
+///
+/// # Errors
+///
+/// `artifacts` holds no single run directory; or a stream is no regular file, stands behind
+/// a link or holds more than [`STREAM_LIMIT`] bytes: such a stream is no output the arm
+/// searches, and the run leaves no receipt.
 fn stored(
     artifacts: &Path,
     tree: &Path,
@@ -230,8 +241,8 @@ fn stored(
         )));
     };
     for stream in STREAMS {
-        let file = run.path().join(format!("attempt-1.{stream}"));
-        let output = fs::read(&file).map_err(|error| unread(&file, error))?;
+        let name = Path::new(&run.file_name()).join(format!("attempt-1.{stream}"));
+        let output = read_once(artifacts, name, STREAM_LIMIT)?;
         let kept = unframed(&output, &Text::from(test), stream);
         let holds = |line: &&[u8]| {
             line.windows(expect.len())
@@ -308,7 +319,9 @@ fn step(
     argv.extend(words.map(OsStr::new));
     argv.push(artifacts.as_os_str());
     let ended = child(copy, &name, &argv, environ)?;
-    let said = fs::read_to_string(copy.beside(&format!("{name}.stdout")));
+    let beside = tree.parent().unwrap_or(&tree);
+    let said = read_once(beside, format!("{name}.stdout"), STREAM_LIMIT);
+    let said = said.map(|said| String::from_utf8_lossy(&said).into_owned());
     let said = said.unwrap_or_default();
     let said = said.trim();
     let stopped = |code: &str, why: &str| {
