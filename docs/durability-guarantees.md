@@ -712,115 +712,120 @@ A tenure publishes at most as many captures as the volume's recorded layout has 
 is a refusal ahead of an acknowledgment and no loss: the section on losses holds no row for it, and no
 object's absence is accounted to it. This section restates what its cited places say and decides nothing.
 
-- **The bound.** K is the count of checkpoint slots of the volume's recorded layout
+- **The limit.** K is the count of checkpoint slots of the volume's recorded layout
   (`crates/kestrike/src/failover/records.rs`, `Layout`:
   "The volume's prefix layout: `M` metadata units, `K` checkpoint slots of `S` units, and the entry cap `N_max`."),
   and a tenure of K slots publishes at most K captures (`crates/kestrike/src/storage/checkpoint.rs`, the
-  module's invariants, `QuarantineUntilBarrier`:
-  "exposed reservation per tenure, and a tenure of `K` slots publishes at most `K` captures; a longer tenure needs").
-  It is an upper bound: the tenure reaches K only where every capture's Publish settles as a commit. A stage
-  abandoned after a unit write takes its slot and publishes nothing (the same rule:
-  "`QuarantineUntilBarrier`: a slot this tenure wrote that leaves the set, and the slot of a staged checkpoint"
-  "abandoned after a unit write, is quarantined for the rest of the tenure: an earlier attempt may still land on it,").
-  A stage whose Publish was submitted keeps its slot in the set, and only the settling success of that Publish
-  leaves the slot named (`StagedCheckpoint::abandon`:
-  "staged and free otherwise. A published stage's slot stays in the set: its own Publish's settling success"
-  "leaves it named, and a later settling success or the client's refusal of the Publish before sending"
-  "quarantines it."). While the outcome of a Publish is unknown, its slot and the slot that the store named
-  before it both stay in the set, so neither is free (`PossNamedCoversStore`:
+  module's invariants, `QuarantineUntilBarrier`: "a tenure of `K` slots publishes at most `K` captures").
+  It is an upper limit. A stage is one capture's staged checkpoint, and a stage abandoned after a unit write
+  leaves its slot quarantined and publishes nothing (the same rule: "and the slot of a staged checkpoint"
+  "abandoned after a unit write, is quarantined for the rest of the tenure"). A Publish settles on the
+  acknowledged success of an own write of the shard record. Until then the possibly named set holds the slot
+  of the Publish beside the slot that the store named before it, and a capture can reserve neither
+  (`PossNamedCoversStore`:
   "`PossNamedCoversStore`: [`PossiblyNamed`] holds every slot the store names or an own shard-record write whose"
   "outcome is unknown may name. Submitting a Publish adds its slot. The set shrinks only on the acknowledged success").
+  The settling success leaves in the set the one slot that the committed record names, and quarantines each
+  slot of the tenure's own that it drops (`PossiblyNamed::succeeded`:
+  "`write`, the set becomes `named` alone and every slot it dropped is quarantined; otherwise `write` is marked").
+  So K is reached only where every capture's Publish settles: each stage that wrote a unit must reach its
+  Publish, and that Publish must settle with its own slot named.
 - **The reason.** A slot that the tenure wrote and that leaves the possibly named set is quarantined for the
-  rest of the tenure, because an earlier attempt may still land on it (`QuarantineUntilBarrier`, in the words
-  above). The slot named at the tenure's start goes free when it leaves the set, since no attempt of the
-  tenure reached it (`QuarantineUntilBarrier`:
-  "is that barrier, so [`PossiblyNamed::new`] starts with an empty quarantine, and the slot named at the tenure's"
-  "start, which no attempt of this tenure reached, leaves the set free. Each slot therefore takes at most one";
+  rest of the tenure, because an earlier attempt may still land on it
+  (`crates/kestrike/src/storage/checkpoint.rs`, `QuarantineUntilBarrier`:
+  "a slot this tenure wrote that leaves the set" and "an earlier attempt may still land on it,"). The slot
+  named at the tenure's start goes free when it leaves the set, since no attempt of the tenure reached it. For
+  the attempts of earlier tenures that release rests on the END premise (the same rule:
+  "and the slot named at the tenure's" "start, which no attempt of this tenure reached, leaves the set free.";
   `PossiblyNamed::quarantine_left`:
   "Quarantines each slot of `before` that the set no longer holds, except the slot named at the tenure's start,"
-  "which goes free."). It goes free once. A capture that then takes it makes it a slot that the tenure wrote,
-  and each slot takes at most one exposed reservation in a tenure, so the count is K and not K less one.
-- **At the limit.** A capture start with no free slot is refused before any unit is submitted and before its
-  pass starts. The start takes the set's answer and refuses on it (`PossiblyNamed::free_slot`:
-  "its floor, or when every slot is possibly named or quarantined. A capture start takes `free_slot().is_some()`"
-  "as its `checkpoint_slot_free` and refuses `CaptureError::NoFreeCheckpointSlot` on `false`; a settling success";
+  "which goes free."; `quint/README.md`, the prefix model:
+  "shrink drops; this model adds that exception for the start's slot, which rests"
+  "on the END premise that the tenure's fence ended every earlier attempt. With no"). The start's slot goes
+  free once. The set holds it as the start's slot only while it stays in the set, and a capture that then
+  reserves it makes it a slot that the tenure wrote (`crates/kestrike/src/storage/checkpoint.rs`,
+  `PossiblyNamed`, the field `fenced`: "The slot named at the tenure's start while it stays in the set."). Each
+  slot takes at most one reservation that a unit write exposed, so the start's slot counts among the K
+  (`QuarantineUntilBarrier`: "Each slot therefore takes at most one" "exposed reservation per tenure";
+  `PossiblyNamed::release_stage`: "quarantining its slot when a unit write exposed it.").
+- **At the limit.** A capture start with no free slot is refused before its pass starts, and so before any
+  unit is submitted: the start takes the set's answer and refuses on it
+  (`crates/kestrike/src/storage/checkpoint.rs`, `PossiblyNamed::free_slot`:
+  "A capture start takes `free_slot().is_some()`"
+  "as its `checkpoint_slot_free` and refuses `CaptureError::NoFreeCheckpointSlot` on `false`";
   `crates/kestrike/src/storage/recovery/capture.rs`, `Capture::start`, among the errors of the function that
-  starts a pass: "`NoFreeCheckpointSlot` if `checkpoint_slot_free` is false."), and the placement check
-  refuses a stage in the same state (`crates/kestrike/src/storage/volume/placement.rs`, the module's
-  documentation:
+  starts a pass: "`NoFreeCheckpointSlot` if `checkpoint_slot_free` is false."). The placement check refuses a
+  stage in the same state before any unit is submitted (`crates/kestrike/src/storage/volume/placement.rs`, the
+  module's documentation:
   "The pure checkpoint-slot placement check, which refuses a capture before any unit is submitted when every slot is unavailable or the entry count exceeds `N_max`.").
-  The refusal names three causes, and the limit is the third
+  One refusal covers three causes, and the limit is the third
   (`crates/kestrike/src/storage/recovery/capture.rs`, `CaptureError::NoFreeCheckpointSlot`:
-  "The caller reported no free checkpoint slot to write into: a stage holds the reservation, the layout fails its"
-  "floor, or every slot is possibly named or quarantined."). The duties count the refused start and tell the
-  roll that no slot is free (`crates/kestrike/src/host/duties_capture.rs`, `Duties::captures`:
-  "The tenure's capture counts, each `Some` under a capture policy. `refused` counts refused starts, at most";
-  `bound_refused`:
+  "a stage holds the reservation, the layout fails its" "floor, or every slot is possibly named or quarantined.").
+  The duties count the refused start and report it to the roll (`crates/kestrike/src/host/duties_capture.rs`,
+  `Duties::captures`: "`refused` counts refused starts"; `bound_refused`:
   "Reports a refused start or stage to the roll. `bound`, a start with no free checkpoint slot or a stage refused"
-  "for placement, sets [`Duties::roll_due`] and leaves the roll unpublished.", and in its body
-  "true => Published::NoSlot,"; `crates/kestrike/src/failover/planned/machine.rs`, `Published::NoSlot`:
-  "The capture found no free checkpoint slot."). Duties built through both the capture and the roll builders
-  then roll the tenure once a record read names a standby, and that roll publishes nothing
-  (`crates/kestrike/src/host/duties.rs`, the module's documentation:
-  "[`Duties::roll_due`]. Duties built through both [`Duties::capturing`] and [`Duties::rolling`] then roll the tenure"
-  "once a record read names a standby and the duties' read names that record's checkpoint and cut: stop fills,"
-  "publish a capture unless a capture start with no free checkpoint slot or a stage refused for"
-  "placement set `roll_due`, stop mutations, seal and certify the suffix with a [`Job::Certify`], withdraw for"
-  "`Cause::Planned` and end with [`Rerun::Planned`]. Either placement condition suppresses the roll's Publish for the"
-  "rest of the tenure. Until a roll starts, the tenure keeps serving hits and its log refuses mutations at the bound.";
+  "for placement, sets [`Duties::roll_due`] and leaves the roll unpublished."). Duties built through both the
+  capture and the roll builders then roll the tenure once a record read names a standby and the duties' read
+  names that record's checkpoint and cut (`crates/kestrike/src/host/duties.rs`, the module's documentation:
+  "Duties built through both [`Duties::capturing`] and [`Duties::rolling`] then roll the tenure"
+  "once a record read names a standby and the duties' read names that record's checkpoint and cut").
+  ROLL-START gives every condition of that start, room for the restart's bump among them, and a tenure whose
+  log stayed closed rolls under CLOSED-LOG ROLL (`crates/kestrike/src/host/duties_roll.rs`, the module's
+  invariants:
+  "ROLL-START: a roll starts only for a serving tenure with a capture policy and an idle capture pass, at `Opened`",
+  "standby and room in `E` and `g` for the restart's bump, and the duties' read names that view's checkpoint and"
+  and "roll follows one exhaustion of the tenure's checkpoint slots, a refused pass waiting one view period, and").
+  The roll publishes nothing (`crates/kestrike/src/host/duties.rs`, the module's documentation:
+  "Either placement condition suppresses the roll's Publish for the" "rest of the tenure.";
   `crates/kestrike/src/failover/planned/machine.rs`, `ExitKind::Roll`:
-  "The owner-raised same-host restart at a tenure bound. `publish` is false for a roll raised because no"
+  "`publish` is false for a roll raised because no"
   "checkpoint slot is free: that roll skips the capture and the Publish."). Until a roll starts the tenure
-  serves hits and its log refuses mutations at its bound, as the last sentence of the duties' passage says.
-  Duties with either builder missing start no such roll (`crates/kestrike/src/host/duties.rs`, the module's
-  documentation:
-  "through both `capturing` and `rolling`. With either builder missing no bound roll starts, so `roll_due`, once set,"
-  "holds that host's restart for the rest of the tenure.").
-- **What it costs.** By the bound, a tenure at the limit publishes no later capture. A capture's Publish is
-  what writes a cut into the record (`crates/kestrike/src/storage/checkpoint.rs`, `VerifiedBeforePublish`:
-  "of its cut or is refused, so a published slot names the whole cut. It writes the proof's suffix cut and keeps"),
-  so no later capture of the tenure moves the cut, while the tenure's journal grows toward its bound
-  (`crates/kestrike/src/storage/recovery/suffix.rs`, BARRIER-GATED-REUSE:
-  "BARRIER-GATED-REUSE: the tenure's LSNs lie below `min(floor, start) + J`, `J` the layout's delta blocks and").
-  At that bound the log refuses a mutation, as the duties' passage above says, and every refusal of the suffix
-  stands ahead of any change (the same documentation:
-  "REFUSE-BEFORE-ACK: every refusal precedes any change. An append also refuses once its last block would lie").
-  A refused reservation changes nothing either (`crates/kestrike/src/storage/checkpoint.rs`, `ReserveRefusal`:
-  "Why [`StagedCheckpoint::new`] reserved no slot. A refusal changes nothing."). The refusals stand ahead of
-  any acknowledgment, so the limit drops no acknowledged object. It is no loss, by the rule that opens the
-  section on losses, and no row there names it.
-- **What would lift it.** A barrier inside the tenure that ends the tenure's earlier attempts on a slot
-  (`crates/kestrike/src/storage/checkpoint.rs`, `QuarantineUntilBarrier`:
-  "exposed reservation per tenure, and a tenure of `K` slots publishes at most `K` captures; a longer tenure needs"
-  "an in-tenure barrier that frees the quarantine."). Production runs no such barrier. Under the END premise
-  the next tenure's fence is that barrier, so a tenure's set starts with no slot quarantined (the same rule:
-  "and no in-tenure barrier ends such attempts. Under the preservation model's END premise the next tenure's fence"
-  "is that barrier, so [`PossiblyNamed::new`] starts with an empty quarantine, and the slot named at the tenure's";
-  `PossiblyNamed::new`:
-  "slot quarantined: under the END premise the fence before the tenure's first medium command ended every"
-  "attempt of earlier tenures."). The premise has two cases (`quint/README.md`, the preservation model's
-  premises: "`END` in the model is END-self and END-foreign together."), and `docs/storage-assumptions.md`
-  names each: END-self where the next tenure is a same-host restart that preempts its own key, and
-  END-foreign where the next tenure preempts another host's key, by a takeover or by a restart's lineage arm.
-  The model's index gives its own barrier inside a tenure to the first and the successor's fence to the
-  second (`quint/README.md`, the preservation model's premises:
+  serves hits, and its log refuses mutations at the suffix bound (`crates/kestrike/src/host/duties.rs`, the
+  module's documentation:
+  "Until a roll starts, the tenure keeps serving hits and its log refuses mutations at the bound."). Duties
+  with either builder missing start no such roll (the same documentation:
+  "With either builder missing no bound roll starts").
+- **What it costs.** Once every slot but the one that the store names is quarantined, the tenure publishes no
+  later capture: a quarantined slot stays so for the rest of the tenure, in the rule's words above. A capture's
+  Publish is what writes a cut into the shard record (`crates/kestrike/src/storage/checkpoint.rs`,
+  `VerifiedBeforePublish`: "It writes the proof's suffix cut"), so no later capture of the tenure moves the
+  cut, while the tenure's suffix grows toward its bound (`crates/kestrike/src/storage/recovery/suffix.rs`,
+  BARRIER-GATED-REUSE: "the tenure's LSNs lie below `min(floor, start) + J`"). Every refusal of the suffix
+  stands ahead of any change (the same file, REFUSE-BEFORE-ACK:
+  "REFUSE-BEFORE-ACK: every refusal precedes any change."), and a refused reservation changes nothing
+  (`crates/kestrike/src/storage/checkpoint.rs`, `ReserveRefusal`: "A refusal changes nothing."). The refusals
+  stand ahead of any acknowledgment, so the limit drops no acknowledged object. It is no loss, by the rule
+  that opens the section on losses.
+- **What would lift it.** An in-tenure barrier that ends the tenure's earlier attempts on a slot
+  (`crates/kestrike/src/storage/checkpoint.rs`, `QuarantineUntilBarrier`: "a longer tenure needs"
+  "an in-tenure barrier that frees the quarantine."). Production runs no such barrier (the same rule:
+  "and no in-tenure barrier ends such attempts."). Under the END premise the next tenure's fence is that
+  barrier, so a tenure's set starts with no slot quarantined (the same rule:
+  "Under the preservation model's END premise the next tenure's fence"
+  "is that barrier, so [`PossiblyNamed::new`] starts with an empty quarantine"). The premise is two premises
+  together, each at its own preempt (`quint/README.md`, the preservation model's premises:
+  "`END` in the model is END-self and END-foreign together."; `docs/storage-assumptions.md`, the rows END-self
+  and END-foreign: "At a restart's preempt of its own key" and
+  "At a preempt of another host's key, by a takeover or by a restart's lineage arm"). END-self is the premise
+  where the next tenure is a same-host restart that preempts its own key, and END-foreign where the next
+  tenure preempts another host's key, by a takeover or by a restart's lineage arm. The rules of the grid on
+  the END premises say where one of the two holds beside the other. In the model, the in-tenure barrier uses
+  END-self and the successor's fence uses END-foreign (`quint/README.md`, the preservation model's premises:
   "guest-invisible attempts included. The in-tenure barrier uses it." and
   "those registrations submitted before it. The successor's fence uses it."). Both stay external assumptions,
   and the quarantine stays as the code holds it (`docs/DECISIONS.md`, the decision that opens
   "END-self, END-foreign and NEW-EXCLUSION stay external assumptions":
   "The quarantine rule of `crates/kestrike/src/storage/checkpoint.rs` and the fence gate of `crates/kestrike/src/storage/volume/fence.rs` stay as they are").
-  This section proposes no release of it.
-- **The standing checks.** Three places hold the two halves, the refusal and the roll, and the bound itself.
-  A test holds the refusal ahead of any unit in a layout of three slots
+- **The standing checks.** A test checks the refusal ahead of any unit in a layout of three slots
   (`crates/kestrike/src/storage/checkpoint_tests.rs`, `a_capture_with_no_free_slot_refuses_before_any_unit`:
   "A tenure that starts with a named checkpoint in a three-slot layout settles three captures, the first freeing the"
   "start's slot for the second, and then every slot is named or quarantined: a capture start refuses `NoFreeCheckpointSlot` before its pass begins, the reservation"
-  "refuses, and neither the record nor any slot changes."). A test holds the roll of a tenure with no free
+  "refuses, and neither the record nor any slot changes."). A test checks the roll of a tenure with no free
   slot (`crates/kestrike/src/host/duties_roll_tests.rs`,
-  `a_roll_with_no_free_slot_restarts_on_the_named_checkpoint_and_the_certified_suffix`), and its record says
-  what that roll publishes (`verification/obligations.json`, the record
+  `a_roll_with_no_free_slot_restarts_on_the_named_checkpoint_and_the_certified_suffix`:
+  "assert_rolled(Trigger::Slot);"), and its record says that such a roll skips the Publish
+  (`verification/obligations.json`, the record
   `tenure-roll-restarts-at-e-plus-one-and-resumes-before-the-withdrawal`:
   "a suffix-bound roll publishes and a roll for no free slot or a placement refusal skips the Publish"). The
-  prefix model's index states the same bound for its slots (`quint/README.md`, the prefix model:
-  "on the END premise that the tenure's fence ended every earlier attempt. With no"
+  prefix model's index states the same limit for its slots (`quint/README.md`, the prefix model: "With no"
   "in-tenure barrier, a tenure of `SLOTS` slots publishes at most `SLOTS` captures.").
