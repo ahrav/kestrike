@@ -503,7 +503,8 @@ mod on_files {
     /// that name holds no entry: the refusal stands ahead of any read of the path. Back under their final names
     /// the two files give the seven lines and the record. The refusal goes by the file's name: a file below a
     /// directory of such a name and a file whose name holds the suffix ahead of its end are read. The usage of
-    /// `lines` states the refusal.
+    /// `lines` states the refusal, and that a file at the path a case was given is no proof that its case
+    /// passed: the case's exit status is the verdict.
     #[test]
     fn lines_refuses_a_samples_path_under_the_second_name_of_a_raw_case() {
         let (scratch, paths) = planted("raw-pair-pending");
@@ -568,6 +569,12 @@ mod on_files {
         assert!(
             usage.join(" ").contains(stated),
             "the usage states the refusal"
+        );
+        let shown = "A file at the path a case was given is no proof that its case passed: the case's exit \
+                     status is the verdict.";
+        assert!(
+            usage.join(" ").contains(shown),
+            "the usage states what a file at its final name shows"
         );
     }
 

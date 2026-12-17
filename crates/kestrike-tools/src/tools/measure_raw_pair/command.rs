@@ -110,10 +110,14 @@ are.
 lines reads no verdict of a raw case: it judges the two files it is given, and a samples file holds no mark
 of whether its case passed. A raw case writes its samples file under the path it is given with the suffix
 .pending and gives the file that path as its last act, behind every check of its verdict, by a link that
-replaces no entry. So a file at the path a case was given is the file of a run whose case passed, and a
+replaces no entry. So a file appears at the path a case was given only behind a verdict that passed, and a
 file under the suffix .pending is the file of a run that failed or has not ended: lines refuses a --volume
 or --wire path whose file name ends in .pending, with exit 1 and ahead of any read of the file. The refusal
 goes by the path's file name alone: a copy or a link of such a file under another name is read as it stands.
+A file at the path a case was given is no proof that its case passed: the case's exit status is the
+verdict. Behind the link the case removes the name under the suffix and syncs the directory, and a case
+that fails or is stopped while it settles the name can leave the file at the path. lines is given the
+files of cases that exited 0, and no other.
 On the wire that case is the pinger; that the responder passed as well is read from the responder's own
 status, which no samples file shows.
 --record FILE creates FILE, which holds no entry, with the mode 0644 at most, so that no group and no other

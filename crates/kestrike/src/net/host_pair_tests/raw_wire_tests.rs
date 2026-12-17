@@ -2288,6 +2288,55 @@ fn a_samples_file_takes_its_final_name_only_behind_a_verdict_that_passed() {
     cleared(&[&samples, &second], &[&dir]).unwrap();
 }
 
+/// The directory of the samples path is opened ahead of the link that gives the file its final name: a
+/// directory that is not opened ends the pinger's last act with the file under its second name, whole, and no
+/// entry at the samples path. The directory here lets the running user enter it and make and remove its
+/// entries and not read it, so its open fails where the link and the second name's removal pass. Opened behind
+/// the link and the removal, it left the file under neither name. An account that opens a directory without
+/// its read bit, as root does, has no such directory: the case then holds that the file takes its final name
+/// and writes that the refusal did not run.
+#[test]
+fn a_samples_directory_that_is_not_opened_leaves_the_file_under_its_second_name() {
+    use std::io::Write;
+    use std::os::unix::fs::PermissionsExt;
+    let dir = scratch("raw-wire-unopened");
+    let closed = dir.join("closed");
+    std::fs::create_dir(&closed).unwrap();
+    let samples = closed.join("wire.samples");
+    let second = placed_below(&samples, |_| Ok(())).unwrap();
+    let mut file = created(&second).unwrap();
+    file.write_all(b"a run's lines\n").unwrap();
+    drop(file);
+    let moded = |mode: u32| {
+        std::fs::set_permissions(&closed, std::fs::Permissions::from_mode(mode)).unwrap();
+    };
+    moded(0o300);
+    let unread = std::fs::File::open(&closed).is_err();
+    let ended = concluded(Ok(()), &second, &samples);
+    moded(0o700);
+    if !unread {
+        eprintln!("not run: this account opens a directory without its read bit");
+        assert_eq!(ended, Ok(()));
+        assert_eq!(std::fs::read(&samples).unwrap(), b"a run's lines\n");
+        cleared(&[&samples], &[&closed, &dir]).unwrap();
+        return;
+    }
+    assert_eq!(
+        std::fs::read(&second).ok().as_deref(),
+        Some(&b"a run's lines\n"[..]),
+        "the file keeps its second name"
+    );
+    let named = samples.symlink_metadata();
+    assert!(
+        named.is_err_and(|error| error.kind() == std::io::ErrorKind::NotFound),
+        "no entry is made at the samples path"
+    );
+    let refused = ended.unwrap_err();
+    let unnamed = "the samples file does not take its final name: ";
+    assert!(refused.starts_with(unnamed), "{refused}");
+    cleared(&[&second], &[&closed, &dir]).unwrap();
+}
+
 /// The samples file's flush hands the buffered lines to the file and then syncs the file, and reports a sync that
 /// fails. The file here is the writing end of a pipe, which takes the lines and takes no sync: the flush fails by
 /// the sync's error, and the lines stand in the pipe. Over a file, the lines stand in the buffer until the flush.

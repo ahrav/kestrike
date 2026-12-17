@@ -16,9 +16,12 @@
 //! absolute path that holds no entry, where the raw samples file stands once the pinger passed. The pinger
 //! creates the file under a second name, that path with the suffix [`PENDING`], which holds no entry either,
 //! and gives it the path as its last act, behind every check of its verdict: by a hard link, which replaces no
-//! entry, the second name's removal and a sync of the directory. So a file at `KESTRIKE_RAW_SAMPLES` is the
-//! file of a run whose pinger passed, and a run whose pinger failed leaves its file, whole or in part, under
-//! the second name, or none. A path that ends in that suffix itself is refused. The file's directory and
+//! entry, the second name's removal and a sync of the directory. So the file appears at `KESTRIKE_RAW_SAMPLES`
+//! only behind a verdict that passed, and a run whose pinger failed ahead of that act leaves its file, whole or
+//! in part, under the second name, or none. The pinger's exit status is still the verdict: the removal and the
+//! sync follow the link, so a pinger that fails or is stopped while it settles the name can leave the file at
+//! the path. `measure-raw-pair lines` is given the file of a pinger that exited 0, and no other. A path that
+//! ends in that suffix itself is refused. The file's directory and
 //! every directory above it, on the path as given and on its canonical form, is owned by root or the running
 //! user and writable by neither its group nor others, as [`private_state_dir`] checks it, so a private
 //! directory below a shared one, a sticky `/tmp` among them, is refused. A link on the way is taken where root
@@ -1528,21 +1531,22 @@ fn created(path: &Path) -> std::io::Result<std::fs::File> {
 }
 
 /// Gives the samples file at `second` its final name `samples`, an entry of the same directory, with no
-/// replacement: a hard link, which fails where an entry stands at `samples`, then the second name's removal
-/// and a sync of the directory, so the final name is kept once the call returned.
+/// replacement. The directory is opened first and its handle kept, so two steps that can fail follow the
+/// link: the second name's removal and a sync of the directory, behind which the final name is kept. The link
+/// is a hard link, which fails where an entry stands at `samples`. The final name stands from the link on,
+/// while those two steps can still fail: a case that is stopped behind the link leaves the file at `samples`.
 ///
 /// # Errors
 ///
-/// A link that is not made, with no entry made at `samples`, and a removal or a sync that fails behind the
-/// link. The final name is then removed again, so the run that did not pass leaves no entry there unless that
-/// removal fails as well.
+/// A directory that is not opened and a link that is not made, each with no entry made at `samples`, and a
+/// removal or a sync that fails behind the link. The final name is then removed again, so the run that did
+/// not pass leaves no entry there unless that removal fails as well.
 fn named(second: &Path, samples: &Path) -> Result<(), String> {
-    let linked = std::fs::hard_link(second, samples);
-    linked.map_err(|error| format!("the samples file does not take its final name: {error}"))?;
-    let parent = samples.parent().unwrap_or(samples);
-    let settled = std::fs::remove_file(second)
-        .and_then(|()| std::fs::File::open(parent))
-        .and_then(|directory| directory.sync_all());
+    let unnamed =
+        |error: std::io::Error| format!("the samples file does not take its final name: {error}");
+    let directory = std::fs::File::open(samples.parent().unwrap_or(samples)).map_err(unnamed)?;
+    std::fs::hard_link(second, samples).map_err(unnamed)?;
+    let settled = std::fs::remove_file(second).and_then(|()| directory.sync_all());
     settled.map_err(|error| {
         let _ = std::fs::remove_file(samples);
         format!("the samples file's final name is not settled: {error}")
