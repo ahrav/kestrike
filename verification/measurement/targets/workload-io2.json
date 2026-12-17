@@ -63,11 +63,11 @@
   },
   {
    "path": "crates/kestrike/src/storage/device/spdk/hardware_tests/io2/cell_form.rs",
-   "sha256": "7e532e9a9536376f7ecd80e1ff2655d368da78cdd33a877589cde0befed827cc"
+   "sha256": "bcd29e28960e37b9655ca67324e3b89c68f26476c41542d748d8b3e02aa5fae3"
   },
   {
    "path": "crates/kestrike/src/storage/device/spdk/hardware_tests/io2/cell_form.start.rs",
-   "sha256": "5b90d3b2204dd822e3a4d9aac979204f05b589c726f3bcb74f2ae8b7b2153e88"
+   "sha256": "8de0d46c793d842f8b076aa63cf3ed138eec62ec73d3488f954a508b29c3be4e"
   },
   {
    "path": "crates/kestrike/src/storage/device/spdk/hardware_tests/io2/characterize.rs",
@@ -79,7 +79,7 @@
   },
   {
    "path": "crates/kestrike/src/storage/device/spdk/hardware_tests/io2/measure.rs",
-   "sha256": "e04adc4b0adb39736d3952e1417260e85d1c80cf6b7730f8daed00b61f11ce10"
+   "sha256": "434c353f506a69c7bf65610ba3684079c1dcace00e810c9111e10dd591d29ca5"
   },
   {
    "path": "crates/kestrike/src/storage/device/spdk/hardware_tests/io2/mod.rs",
@@ -87,19 +87,19 @@
   },
   {
    "path": "crates/kestrike/src/storage/device/spdk/hardware_tests/io2/pass.rs",
-   "sha256": "18eeba57220229a0291fc4110349321f13cb6fae9391ad834c0f8e3bc8a4afd3"
+   "sha256": "7c16b2462805f43208f48868b011f8e17c4390db86994cbbb364bfc34b361e8d"
   },
   {
    "path": "crates/kestrike/src/storage/device/spdk/hardware_tests/io2/relay.rs",
-   "sha256": "200f1cccd4e9e2994861e973b7e6f2f18cb55d3c958e8e20c8edaa267f0b4abc"
+   "sha256": "f18de0b96b3bffecba6100c53b53976208b35f3774dd89964c7067d4493d870d"
   },
   {
    "path": "crates/kestrike/src/storage/device/spdk/hardware_tests/io2/stand.rs",
-   "sha256": "55a02fb4118afa7527618c3c571383e50325131f236573507d33b1267ecc2505"
+   "sha256": "44eee2b90810d5f0f57fd284646fe6fb6e88fb2e8d3c73edd2d62321a33e2b37"
   },
   {
    "path": "crates/kestrike/src/storage/device/spdk/hardware_tests/io2/tenure.rs",
-   "sha256": "bd5fc536ca474fd68982d1853c5d817ce51ca5224787d0aebe21a8a60344a831"
+   "sha256": "d8779bef93fd3ada0a0e4fbca7f65f9d4c5658d2add37a0062a9364b90ac128a"
   },
   {
    "path": "verification/measurement/targets/value-rules-io2.md",
