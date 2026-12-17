@@ -524,19 +524,43 @@ for a refused bind, with no owner launched; on the second the owner's process en
 open, behind the lines its command had queued by then, written to its error stream. An operator then finds in the state directory the start's record, the entry `cell-reading` that could
 be neither cut nor removed, and no open record of that start; the start's output, or on the second road its owner's, names the three failures
 and says to remove `cell-reading` ahead of the next start, whose reading replaces the entry by its own
-publish where it stays. A report whose line would pass the 1 MiB that its readers take is not
+publish where it stays. A report whose line would pass the 1 MiB that the readers of that line take is not
 published where it holds no failed piece: the reading tells the two counts, cuts and removes `cell-reading`,
 and `check` reads `check:reading`. One that holds a failed piece is published cut to that bound: `whole`,
 `by_piece`, `same` and `profiles` are empty, `unread` states the cut, and the counts, the record's digest
-and the failed piece stay. `check` reads `check:completed-write` from such a report where its own replay of
-the record has the reading read that piece, so a piece that read with other bytes is not told as a reading
+and the failed piece stay, with the kept reads behind the line. `check` reads `check:completed-write` from such a report where the kept reads, compared with its own replay of
+the record, show a failed piece, so a piece that read with other bytes is not told as a reading
 that could not be made.
 
-`cell-reading` is one line, a JSON object:
+`cell-reading` holds the report's line and, behind it, the reads the reading kept. The line is the file's
+first and keeps the 1 MiB bound of a record's text; the reads behind it are read by the gated module alone,
+through the cell's bounded reader under a bound of the reading's own, 128 MiB. The second line counts the
+kept reads and binds them to the start and to the writes record by the two digests the report's line
+states: `{"kept": n, "started": ..., "writes": ...}`. Then one line a read follows, in the order the reading
+read the pieces: `[start, given, {"len": "sha256", ...}]`, the piece's first byte, the count of bytes the
+read gave, and the SHA-256 of those bytes at each length of an image the record admits for the piece that the
+read reached. A piece with no image has no digest. A read costs about 90 bytes: about 23 MiB for the pieces
+of one gibibyte, and under 105 MiB for the 1,048,576 pieces a replay retains at most, so every file a reading
+writes is inside the bound. A file that is not, byte for byte, a report's line with that line of its kept
+reads and one line a read is no report; a report's line alone is none.
+
+The verdict of a reading is one comparison, of the plan with what each read gave. The reading steps it
+behind each read, and its line states the result: the counts and the failed piece. The check runs the same
+comparison again, over the kept reads and its own replay of the writes record, and holds the report's line
+to it: the line's word is taken for no piece. Where the kept reads show a piece that read short of its
+longest image or as no image the record admits, `check` reads `check:completed-write`, whatever the line
+states. Where the line's `read`, `touched`, `neither` or `failed` is not the comparison's, where the kept
+reads are fewer than the pieces the line counts, are not of the plan's pieces in their order or go past its
+last, and where no read is kept, `check` reads `check:reading`. The kept reads bind the report's verdict to
+the writes record inside the one state directory: a line rewritten over them, or a reading that misstated
+its own reads, no longer passes. They add no defence against an actor who writes that directory as its
+owner, who can write the reads as well as the line; the limit stated above stands.
+
+The report's line is a JSON object:
 
 | Member | Value |
 | --- | --- |
-| `record`, `form`, `run`, `cycle`, `authority`, `coverage` | `cell-reading`, 1, the run and the cycle, `gated`, `store` |
+| `record`, `form`, `run`, `cycle`, `authority`, `coverage` | `cell-reading`, 2, the run and the cycle, `gated`, `store` |
 | `ordinal` | the start that read |
 | `started` | the SHA-256 of that start's own start record, which states its boot and its clock readings; null where the record did not read |
 | `road` | `kernel` or `attach` |
@@ -605,14 +629,15 @@ cell's check leaves: the held directory's last start is still the one that stood
 and its `cell-check.<ordinal>` there is a file written since, which states the check's run, cycle and that
 ordinal with the result the cell printed. That report alone shows only that some check wrote there since
 the hold, so it is held beside the note and not in its place. Without both the case judges no reading.
-It replays `cell-writes` beside the report and holds the
-record's bytes to the digest the report states. Where a fact fails,
+It replays `cell-writes` beside the report, holds the
+record's bytes to the digest the report states, and compares the reads the report keeps with that replay's
+plan: the report's line is held to the comparison, and no piece is judged by the line's word. Where a fact fails,
 the case prints `ok` false with that fact as `reason_code`:
 
 | Code | The fact that fails |
 | --- | --- |
-| `check:reading` | the state directory is not one the cell's rule admits; the cell's own invocation was not seen, by the note of its seams, to judge the held directory and its last start; the cell's check left no report of the held directory's last start with its printed result since the case opened the directory, as a check that judged another directory or another start does not, or a later start stands there; no report stands; the entry is no report's line; the report is of another run, cycle or start, or does not state the digest of the start record that stands for its start, as a report that another start of the same ordinal left does not; the record did not replay for the reading, or does not replay for the check, or is not, byte for byte, the record the report states the reading replayed, or states another start or count of pieces than the report, or does not replay to the count of the pieces due, the count of pieces under two unresolved writes, the lists of the writes compared whole, of those among them over one image and of those compared by piece, and the profiles the report states, or to its count of unjudged pieces less the pieces it read as neither image, of which it states more than the pieces it read hold under a write the profile does not qualify, or states as failed a piece that is none of the pieces of the replay's plan that it counts read (a report cut to its readers' bound is held to none of these lists and counts, and instead to its failed piece being one the replay has the reading read), or another instant than the check's words name, or a writer that left no start record or no tenure record, or whose start record is not the one the record's header states; or neither road gave a read of a piece the reading must read, at the most bytes a write of the record named there |
-| `check:completed-write` | a piece the reading reads, a settled one or one of a judged unit that no completed write stands under, read short of the longest image the record admits for it; a settled piece read with other bytes than the record admits for it; or a judged unit read as a mix of its two writes' pieces; also where the report passed its readers' bound and was published cut to it with that piece. A piece read whole as neither image under a write with no recorded terminal that the profile does not qualify is no such piece: it is unjudged |
+| `check:reading` | the state directory is not one the cell's rule admits; the cell's own invocation was not seen, by the note of its seams, to judge the held directory and its last start; the cell's check left no report of the held directory's last start with its printed result since the case opened the directory, as a check that judged another directory or another start does not, or a later start stands there; no report stands; the entry is no report's line; the report is of another run, cycle or start, or does not state the digest of the start record that stands for its start, as a report that another start of the same ordinal left does not; the record did not replay for the reading, or does not replay for the check, or is not, byte for byte, the record the report states the reading replayed, or states another start or count of pieces than the report, or does not replay to the count of the pieces due, the count of pieces under two unresolved writes, the lists of the writes compared whole, of those among them over one image and of those compared by piece, and the profiles the report states, or to its count of unjudged pieces less the pieces it read as neither image, of which it states more than the pieces it read hold under a write the profile does not qualify, or states as failed a piece that is none of the pieces of the replay's plan that it counts read (a report cut to its readers' bound is held to none of these lists and counts, and instead to its failed piece being one the replay has the reading read), or another instant than the check's words name, or a writer that left no start record or no tenure record, or whose start record is not the one the record's header states; the report keeps no reads, fewer reads than its line counts, or reads that are not of the replay's pieces in their order; its line's counts of the pieces read or its failed piece are not what the comparison of the kept reads with the replay gives; or neither road gave a read of a piece the reading must read, at the most bytes a write of the record named there |
+| `check:completed-write` | by the reads the report keeps, compared with the check's own replay, whatever the report's line states: a piece the reading reads, a settled one or one of a judged unit that no completed write stands under, read short of the longest image the record admits for it; a settled piece read with other bytes than the record admits for it; or a judged unit read as a mix of its two writes' pieces; also where the report passed its readers' bound and was published cut to it with that piece. A piece read whole as neither image under a write with no recorded terminal that the profile does not qualify is no such piece: it is unjudged |
 
 The facts are judged in that order, except that a piece that failed is stated ahead of a piece that stayed
 unread. Where the cell's `ok` is false, the cell's `reason_code` stands. Under `control`, and with no instant,

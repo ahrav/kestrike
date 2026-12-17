@@ -39,10 +39,13 @@
 //!   image, and the reads take the compared pieces ahead of those with no image.
 //!   The gated check
 //!   hands it a record only where that record is, by the digest of its bytes, the one the report states the
-//!   reading replayed, of the instant the check's words name, and replays to the counts, the lists of
-//!   compared writes and the profiles the report states ([`Report::states`]), or is the record of a report
-//!   cut to its readers' bound, which states no list and one failed piece that the replay has the reading
-//!   read ([`Report::cut_of`]). A report of
+//!   reading replayed, of the instant the check's words name. The reading keeps, behind its report's line
+//!   and in the report's own file, what each read gave: the count of bytes and their digest at each length
+//!   the record admits ([`Seen`]). One comparison of the plan with those reads gives the verdict
+//!   ([`compared_with`]): the reading steps it behind each read, and the check runs it again over the kept
+//!   reads and its own replay's plan and holds the report's line to it ([`Report::judged`]), so the line's
+//!   word is taken for no piece. The kept reads bind the line to the record inside one state directory, and
+//!   add no defence against that directory's owner. A report of
 //!   another start, one that states another record, a piece neither road read and a record that did not
 //!   replay read `check:reading`, as the gated `check` reads a report that is missing or does not parse. A
 //!   piece that read short or as no admitted image reads `check:completed-write`. A record replays for a
@@ -123,7 +126,13 @@ pub(crate) const READING: &str = "cell-reading";
 pub(crate) const UNREAD: &str = "check:reading";
 /// The code of a piece that read short or as no image the record admits for it.
 pub(crate) const UNSTORED: &str = "check:completed-write";
-const FORM: u64 = 1;
+const FORM: u64 = 2;
+/// The most bytes of the report's file that a reader of the gated module takes: the report's line, which
+/// keeps the bound of a record's text, and the reads kept behind it, about 90 bytes for each piece with one
+/// image. A replay retains at most 1,048,576 digests of writes, so a reading keeps at most as many pieces'
+/// reads and as many digests, some 110 MB of text: every file a reading writes is inside the bound, and an
+/// entry past it is no report.
+const READING_LIMIT: usize = 128 << 20;
 /// The most bytes of the writes record a reading replays.
 const RECORD_LIMIT: usize = 256 << 20;
 
@@ -1000,12 +1009,79 @@ pub(crate) struct Failed {
     pub(crate) given: u32,
 }
 
+/// What one read of a piece of the plan gave: the count of bytes, and the SHA-256 of those bytes at each
+/// length the record admits for the piece, the lengths of its images that the read reached. A reading keeps
+/// one for each piece it read, in the plan's order, behind its report's line, and the comparison of the plan
+/// with them is the verdict: the reading runs it on what it just read, and the check runs it again on the
+/// kept ones against its own replay.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Seen {
+    pub(crate) start: u64,
+    pub(crate) given: u32,
+    /// Each admitted length the read reached, in ascending order, with the digest of the bytes up to it.
+    pub(crate) images: Vec<(u32, String)>,
+}
+
+impl Seen {
+    /// What a read of `piece` that gave the first `given` bytes of `unit` leaves: a digest at each length
+    /// of an image the record admits for the piece, as far as the read went.
+    fn of(piece: &Judged, unit: &[u8; PIECE], given: usize) -> Self {
+        let admitted = piece.settled.iter().chain(&piece.later);
+        let lengths: BTreeSet<u32> = admitted.map(|image| image.len).collect();
+        let reached = lengths.into_iter().filter(|len| *len as usize <= given);
+        Self {
+            start: piece.start,
+            given: given as u32,
+            images: reached
+                .map(|len| (len, sha256_of(&unit[..len as usize])))
+                .collect(),
+        }
+    }
+
+    /// Whether the read gave the bytes `stated` states: it reached their length and holds their digest.
+    fn holds(&self, stated: &Settled) -> bool {
+        let held = self.images.iter().find(|(len, _)| *len == stated.len);
+        stated.len <= self.given && held.is_some_and(|(_, sha256)| *sha256 == stated.sha256)
+    }
+
+    /// The observation as one line behind a report's line: the start, the bytes given, and each digest by
+    /// its length.
+    fn line(&self) -> String {
+        let images: serde_json::Map<String, Value> = (self.images.iter())
+            .map(|(len, sha256)| (len.to_string(), json!(sha256)))
+            .collect();
+        format!("{}\n", json!([self.start, self.given, images]))
+    }
+
+    /// `parse` reads one line of [`Seen::line`], without its line feed: `None` for a line that is not, byte
+    /// for byte, the line of the observation it states.
+    fn parse(line: &str) -> Option<Self> {
+        let value: Value = serde_json::from_str(line).ok()?;
+        let [start, given, images] = value.as_array()?.as_slice() else {
+            return None;
+        };
+        let image =
+            |(len, sha256): (&String, &Value)| Some((len.parse::<u32>().ok()?, digest(sha256)?));
+        let images: Option<Vec<(u32, String)>> = images.as_object()?.iter().map(image).collect();
+        let mut images = images?;
+        images.sort();
+        let seen = Self {
+            start: start.as_u64()?,
+            given: u32::try_from(given.as_u64()?).ok()?,
+            images,
+        };
+        (seen.line().trim_end_matches('\n') == line).then_some(seen)
+    }
+}
+
 /// What one road read of the pieces a record has the reading read: the count of the compared pieces the
 /// medium gave a read of, the count of the pieces it read whole that the reading judges by nothing
 /// (`touched`), the
 /// count of the compared ones that read whole as neither what the piece stood as nor a later write's under a write the
 /// profile does not qualify, which the reading does not judge, the first of them that read short or as no
-/// image the record admits, and the reason the reads ended ahead of the last piece.
+/// image the record admits, the reason the reads ended ahead of the last piece, and what each read gave
+/// (`seen`), in the plan's order. The counts and the failed piece are the comparison of the plan with
+/// `seen` ([`compared_with`]); a report states them in its line and keeps `seen` behind it.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub(crate) struct Observed {
     pub(crate) read: u64,
@@ -1013,6 +1089,7 @@ pub(crate) struct Observed {
     pub(crate) neither: u64,
     pub(crate) failed: Option<Failed>,
     pub(crate) unread: Option<String>,
+    pub(crate) seen: Vec<Seen>,
 }
 
 impl Observed {
@@ -1021,6 +1098,16 @@ impl Observed {
             unread: Some(why),
             ..Self::default()
         }
+    }
+
+    /// `follow` brings this copy up to `other`, which holds every read this one holds and those made
+    /// since: it takes the reads it lacks and the counts as they stand, at the cost of the new reads alone.
+    fn follow(&mut self, other: &Self) {
+        let known = self.seen.len().min(other.seen.len());
+        self.seen.extend_from_slice(&other.seen[known..]);
+        (self.read, self.touched, self.neither) = (other.read, other.touched, other.neither);
+        self.failed.clone_from(&other.failed);
+        self.unread.clone_from(&other.unread);
     }
 }
 
@@ -1042,60 +1129,53 @@ pub(crate) fn observed(medium: &mut dyn Medium, judged: &[Judged]) -> Observed {
     watched(medium, judged, &mut |_| true)
 }
 
-/// `watched` is [`observed`], and hands `seen` what the reads have observed behind each piece, ahead of the
-/// next read. `seen` returns whether the reads go on: a caller that stopped waiting for them keeps what they
-/// had observed by then, and they end there with no further read.
-fn watched(
-    medium: &mut dyn Medium,
-    judged: &[Judged],
-    seen: &mut dyn FnMut(&Observed) -> bool,
-) -> Observed {
-    let mut observed = Observed::default();
-    let mut unit = Box::new([0_u8; PIECE]);
-    // For each later write judged as one unit: whether a piece read as other than that write's, and the first
-    // piece that read as other than it stood under that write.
-    let mut units: BTreeMap<u64, (bool, Option<Failed>)> = BTreeMap::new();
-    for piece in judged {
-        let given = match medium.read(piece.start, &mut unit) {
-            Ok(given) => given.min(PIECE),
-            Err(why) => {
-                observed.unread = Some(format!("the piece at byte {}: {why}", piece.start));
-                break;
-            }
+/// The comparison of a plan with what reads of its pieces gave, a piece a step. It is the one place a
+/// read's bytes, as the digests the read left, meet the record's: a reading steps it behind each read, and
+/// [`compared_with`] steps it over the reads a report kept.
+#[derive(Default)]
+struct Comparison {
+    observed: Observed,
+    /// For each later write judged as one unit: whether a piece read as other than that write's, and the
+    /// first piece that read as other than it stood under that write.
+    units: BTreeMap<u64, (bool, Option<Failed>)>,
+}
+
+impl Comparison {
+    /// `take` holds what a read of `piece` gave to the images the record admits for the piece
+    /// and returns whether it is a read of the piece: `false` ends the reads there, with the reason in
+    /// `unread`.
+    fn take(&mut self, piece: &Judged, seen: &Seen) -> bool {
+        let (given, named) = (seen.given as usize, piece.named as usize);
+        let scant = || {
+            let at = piece.start;
+            format!(
+                "the piece at byte {at}: a read of {given} of the {named} bytes the record names there"
+            )
         };
-        if let Some(named) = piece.due {
+        let observed = &mut self.observed;
+        if piece.due.is_some() {
             // The record holds no image of the piece: read whole it is judged by nothing, whatever it
             // holds, and a read that gives fewer bytes than the record names there is no read of it.
-            if given < named as usize {
-                observed.unread = Some(format!(
-                    "the piece at byte {}: a read of {given} of the {named} bytes the record names there",
-                    piece.start
-                ));
-                break;
+            if given < named {
+                observed.unread = Some(scant());
+                return false;
             }
             observed.touched += 1;
-            if !seen(&observed) {
-                break;
-            }
-            continue;
+            return true;
         }
-        let reads = |stated: &Settled| {
-            let len = stated.len as usize;
-            given >= len && sha256_of(&unit[..len]) == stated.sha256
-        };
         // A piece no completed write stands under has no digest to read as it stood, and still must read whole.
         // A read is short where it gives fewer bytes than the longest image the record admits for the piece:
         // under a later write's whole piece, the bytes of a completed write's shorter one are no whole read.
         let short = given < piece.extent() as usize;
-        let stood = !short && piece.settled.as_ref().is_none_or(reads);
-        let landed = !short && piece.later.iter().any(reads);
+        let stood = !short && (piece.settled.as_ref()).is_none_or(|stated| seen.holds(stated));
+        let landed = !short && piece.later.iter().any(|stated| seen.holds(stated));
         let mut neither = false;
         let failed = match piece.later.first() {
             // A piece of a unit that reads as neither image fails by itself; one that reads as the later
             // write's fails the unit once another piece reads as other than that write's.
             Some(_) if piece.whole && !stood && !landed => piece.failed(given),
             Some(later) if piece.whole => {
-                let (unlanded, moved) = units.entry(later.write).or_default();
+                let (unlanded, moved) = self.units.entry(later.write).or_default();
                 *unlanded |= !landed;
                 if !stood && moved.is_none() {
                     *moved = piece.failed(given);
@@ -1114,24 +1194,79 @@ fn watched(
         // The images hold the piece's bytes as far as the longest of them. Where a write named more bytes
         // there than any image holds, the record has no image of the rest, and a read that does not give
         // the rest is no read of the piece, as it is none of a piece with no image.
-        let named = piece.named as usize;
         if failed.is_none() && given < named {
-            observed.unread = Some(format!(
-                "the piece at byte {}: a read of {given} of the {named} bytes the record names there",
-                piece.start
-            ));
-            break;
+            observed.unread = Some(scant());
+            return false;
         }
         observed.read += 1;
         observed.neither += u64::from(neither);
         if observed.failed.is_none() {
             observed.failed = failed;
         }
-        if !seen(&observed) {
+        true
+    }
+}
+
+/// `compared_with` is the comparison of `plan` with the reads `seen` holds of its pieces, in the plan's
+/// order: the counts, the first failed piece and, where a read was no read of its piece, the reason, as
+/// the reading that made those reads found them ([`watched`] steps the same comparison). A reading states
+/// that verdict in its report's line and keeps the reads behind it; the check runs this over the kept reads
+/// and its own replay's plan, so a report's line is held to what its reads show. Reads that are fewer
+/// than the plan's pieces leave the rest unread. A read that is not of the plan's piece at its place, and
+/// a read past the plan's last piece, are none of this plan's and end the comparison with the reason.
+pub(crate) fn compared_with(plan: &[Judged], seen: &[Seen]) -> Observed {
+    let mut comparison = Comparison::default();
+    for (at, seen) in seen.iter().enumerate() {
+        let foreign = match plan.get(at) {
+            Some(piece) if piece.start == seen.start => None,
+            Some(piece) => Some(format!(
+                "the read kept at byte {} is none of the piece at byte {}, the plan's next",
+                seen.start, piece.start
+            )),
+            None => Some(format!(
+                "a read is kept at byte {}, past the {} pieces of the plan",
+                seen.start,
+                plan.len()
+            )),
+        };
+        if let Some(why) = foreign {
+            comparison.observed.unread = Some(why);
+            break;
+        }
+        if !comparison.take(&plan[at], seen) {
             break;
         }
     }
-    observed
+    comparison.observed
+}
+
+/// `watched` is [`observed`], and hands `noted` what the reads have observed behind each piece, ahead of the
+/// next read. `noted` returns whether the reads go on: a caller that stopped waiting for them keeps what they
+/// had observed by then, and they end there with no further read.
+fn watched(
+    medium: &mut dyn Medium,
+    judged: &[Judged],
+    noted: &mut dyn FnMut(&Observed) -> bool,
+) -> Observed {
+    let mut comparison = Comparison::default();
+    let mut unit = Box::new([0_u8; PIECE]);
+    for piece in judged {
+        let given = match medium.read(piece.start, &mut unit) {
+            Ok(given) => given.min(PIECE),
+            Err(why) => {
+                let why = format!("the piece at byte {}: {why}", piece.start);
+                comparison.observed.unread = Some(why);
+                break;
+            }
+        };
+        let seen = Seen::of(piece, &unit, given);
+        let read = comparison.take(piece, &seen);
+        comparison.observed.seen.push(seen);
+        if !read || !noted(&comparison.observed) {
+            break;
+        }
+    }
+    comparison.observed
 }
 
 /// The road a reading took to the device.
@@ -1162,7 +1297,8 @@ pub(crate) struct Start {
     pub(crate) ordinal: u64,
 }
 
-/// The reading's report, the one line of `cell-reading`: the start that read, with the SHA-256 of that start's
+/// The reading's report: the first line of `cell-reading`, with the reads the reading kept behind it
+/// ([`Report::filed`]). It states the start that read, with the SHA-256 of that start's
 /// own start record (`started`), and its road, the start whose
 /// tenure the replayed record states with the SHA-256 of that record's bytes as the reading read them, the
 /// count of the pieces that record has the reading read (`due`: every piece it names under a write the
@@ -1306,9 +1442,44 @@ impl Report {
                     true => None,
                     false => Some(unread.as_str()?.to_owned()),
                 },
+                seen: Vec::new(),
             },
         };
         (report.line() == line && report.observed.neither <= report.unjudged).then_some(report)
+    }
+
+    /// `filed` is the text of the report's file: the report's line and, behind it, the reads the reading
+    /// kept. A line states their count and binds them to the start and to the writes record by the two
+    /// digests the report's line states; then one line a read follows, in the plan's order
+    /// ([`Seen::line`]). The report's line is the first line and keeps its own bound; the reads behind it
+    /// are read by the gated module alone, under [`READING_LIMIT`].
+    pub(crate) fn filed(&self) -> String {
+        let kept = json!({
+            "kept": self.observed.seen.len(),
+            "started": self.started,
+            "writes": self.writes,
+        });
+        let reads = self.observed.seen.iter().map(Seen::line);
+        let behind: String = reads.collect();
+        format!("{}{kept}\n{behind}", self.line())
+    }
+
+    /// `read` reads the text of a report's file: `None` for a text that is not, byte for byte, the text
+    /// [`Report::filed`] writes for the report it states with the reads it keeps. So a first line that is no
+    /// report's line, a file with no line of kept reads, a count that is not the count of the lines behind
+    /// it, reads bound to another start record or another writes record than the report's line states, and
+    /// a line that is no read's line are each no report.
+    pub(crate) fn read(text: &str) -> Option<Self> {
+        let mut lines = text.split_inclusive('\n');
+        let mut report = Self::parse(lines.next()?)?;
+        let kept: Value = serde_json::from_str(lines.next()?.strip_suffix('\n')?).ok()?;
+        let count = usize::try_from(kept["kept"].as_u64()?).ok()?;
+        // A count past the lines the text can hold is none of this text's, whatever it would reserve.
+        let seen: Option<Vec<Seen>> = lines
+            .map(|line| Seen::parse(line.strip_suffix('\n')?))
+            .collect();
+        report.observed.seen = seen.filter(|seen| seen.len() == count)?;
+        (report.filed() == text).then_some(report)
     }
 
     /// Whether the reading left something unread: its record did not replay, its reads ended ahead of the last
@@ -1347,55 +1518,59 @@ impl Report {
         }
     }
 
-    /// Whether this is a report cut to its readers' bound over the record `replay` is of ([`Report::cut`]):
-    /// its lists are empty, its `unread` states the cut, and it holds a failed piece that the replay has the
-    /// reading read, by its write, its place and its extent. The check takes such a report in the place of
-    /// one that states the record's lists ([`Report::states`]): the only verdict it can give is that piece's
-    /// failure.
-    pub(crate) fn cut_of(&self, replay: &Replay) -> bool {
+    /// Whether the report's line states of the record what `replay`, the check's own replay of it, gives:
+    /// the count of the pieces the record has the reading read, the count of the pieces under two
+    /// unresolved writes, the writes compared whole, those of them over one image and
+    /// those compared by piece, and each
+    /// attach's profile. A report cut to its readers' bound ([`Report::cut`]) states no list and says so in
+    /// its `unread`; its counts are held all the same. A report that states another of these
+    /// is no report of a reading of that record.
+    pub(crate) fn states(&self, replay: &Replay) -> bool {
+        let (whole, by_piece) = compared(replay.judged());
+        let lists = self.whole == whole
+            && self.by_piece == by_piece
+            && self.same == alike(replay.judged())
+            && self.profiles == replay.profiles;
         let listless = self.whole.is_empty()
             && self.by_piece.is_empty()
             && self.same.is_empty()
             && self.profiles.is_empty();
-        let stated = (self.observed.unread.as_deref()).is_some_and(|why| why.starts_with(CUT));
-        let read = (self.observed.failed.as_ref()).is_some_and(|failed| {
-            let given = failed.given as usize;
-            (replay.judged().iter()).any(|piece| piece.failed(given).as_ref() == Some(failed))
-        });
-        listless && stated && read
+        let cut = (self.observed.unread.as_deref()).is_some_and(|why| why.starts_with(CUT));
+        self.overlapped == replay.overlapped
+            && self.due == replay.plan.len() as u64
+            && (lists || (listless && cut))
     }
 
-    /// Whether the report states of the record what `replay`, the check's own replay of it, gives: the count
-    /// of the pieces under two unresolved writes, the writes compared whole, those of them over one image and
-    /// those compared by piece, each
-    /// attach's profile, and as unjudged the replay's own count with the pieces the reads found to hold
-    /// neither image. Only a piece under a write the profile does not qualify can read so, so the report
-    /// counts no more of them than the pieces it read hold such pieces. A piece it states as failed is one of
-    /// the pieces it states read: the reads take the replay's plan in its order, the compared pieces first,
-    /// so the failed piece is, by
-    /// its write, its place and its extent, one of the first compared pieces of the plan, as many as the
-    /// report counts read. A report that states another of these
-    /// is no report of a reading of that record.
-    pub(crate) fn states(&self, replay: &Replay) -> bool {
-        let (whole, by_piece) = compared(replay.judged());
-        let read = usize::try_from(self.observed.read).unwrap_or(usize::MAX);
-        let open = (replay.judged().iter().take(read)).filter(|piece| piece.unqualified);
-        let due = replay.plan.len() as u64;
-        let failed = (self.observed.failed.as_ref()).is_none_or(|failed| {
-            let given = failed.given as usize;
-            let mut asked = replay.judged().iter().take(read);
-            asked.any(|piece| piece.failed(given).as_ref() == Some(failed))
-        });
-        self.overlapped == replay.overlapped
-            && failed
-            && self.due == due
-            && self.observed.touched <= replay.touched().len() as u64
-            && self.whole == whole
-            && self.by_piece == by_piece
-            && self.same == alike(replay.judged())
-            && self.profiles == replay.profiles
-            && self.observed.neither <= open.count() as u64
-            && replay.unjudged.checked_add(self.observed.neither) == Some(self.unjudged)
+    /// `judged` is the first fact of this report that fails the start `checked` over `replay`, the check's
+    /// own replay of the writes record the report states, or `None` where the reading stands whole. The
+    /// verdict is the comparison of the replay's plan with the reads the report keeps
+    /// ([`compared_with`]), the one the reading ran on those reads, and the report's line is held to it:
+    /// the line's word is taken for no piece. The facts, in their order: [`UNREAD`] for a report of another
+    /// run, cycle or start; [`UNSTORED`] where the kept reads show a piece that read short or as no image
+    /// the record admits, whatever the line states; [`UNREAD`] where the line's counts of the pieces read,
+    /// of those read with no image and of those read as neither image, or its failed piece, are not the
+    /// comparison's, where the kept reads end as no read of a piece, are not of the plan's pieces in their
+    /// order or go past its last, where the
+    /// line does not state the record as the replay gives it ([`Report::states`]), and for a reading that
+    /// left something unread ([`Report::fact`]): kept reads that are fewer than the plan's pieces among
+    /// them, since the line's counts are then short of the record's.
+    pub(crate) fn judged(&self, checked: &Start, replay: &Replay) -> Option<&'static str> {
+        if self.by != *checked {
+            return Some(UNREAD);
+        }
+        let shown = compared_with(&replay.plan, &self.observed.seen);
+        if shown.failed.is_some() {
+            return Some(UNSTORED);
+        }
+        let stated = &self.observed;
+        let counts = (stated.read, stated.touched, stated.neither);
+        let held = counts == (shown.read, shown.touched, shown.neither)
+            && stated.failed.is_none()
+            && shown.unread.is_none()
+            && replay.unjudged.checked_add(shown.neither) == Some(self.unjudged)
+            && self.states(replay);
+        let declared = held.then_some((replay.header.ordinal, replay.compared as u64));
+        self.fact(checked, declared)
     }
 
     /// `fact` is the first fact of this report that fails the start `checked`, or `None` where every piece the
@@ -1421,18 +1596,37 @@ impl Report {
     }
 }
 
-/// `standing` returns the report in `dir`, or `None` where no entry stands at its name.
+/// `standing` returns the report in `dir` with the reads it keeps, or `None` where no entry stands at its
+/// name. It reads the report's file through the cell's bounded reader under [`READING_LIMIT`], the reading's
+/// own bound, and holds the report's line, the file's first, to the bound of a record's text
+/// ([`state::TEXT_LIMIT`]), which every reader of that line keeps.
 ///
 /// # Errors
 ///
-/// The reason, for an entry that does not read through the cell's bounded reader or is no report's line.
+/// The reason, for an entry that does not read inside the bound, whose first line passes the bound of a
+/// record's text, or that is no report's file ([`Report::read`]): a report's line with no reads kept behind
+/// it among them.
 pub(crate) fn standing(dir: &Path) -> Result<Option<Report>, String> {
-    let read = state::read(dir, READING)
+    standing_within(dir, READING_LIMIT)
+}
+
+/// `standing_within` is [`standing`] under a bound of `limit` bytes for the report's file. The reader takes
+/// one byte more than the bound and no further, so an entry past the bound is told from one inside it and
+/// is no report, whatever its head reads as.
+///
+/// # Errors
+///
+/// As [`standing`].
+pub(crate) fn standing_within(dir: &Path, limit: usize) -> Result<Option<Report>, String> {
+    let read = state::read_bounded(dir, READING, limit)
         .map_err(|error| format!("{READING} does not read: {:?}", error.kind()))?;
-    let Some(text) = read else {
+    let Some(bytes) = read else {
         return Ok(None);
     };
-    Report::parse(&text)
+    let text = (bytes.len() <= limit).then(|| String::from_utf8(bytes).ok());
+    let lined = |text: &String| text.find('\n').is_some_and(|end| end < state::TEXT_LIMIT);
+    (text.flatten().filter(lined))
+        .and_then(|text| Report::read(&text))
         .map(Some)
         .ok_or_else(|| format!("{READING} is no report of a reading"))
 }
@@ -1690,7 +1884,10 @@ pub(crate) struct Under<'u> {
 /// with each write's and each read's line held to the road's cap ([`record`]), has `read` read the
 /// pieces the record has it read, and replaces the report in one synced act, the cell's publish, which syncs
 /// the report's file ahead of its rename and the directory behind it. A record with no such piece asks `read`
-/// for nothing, and one that does not replay leaves a report that states why.
+/// for nothing, and one that does not replay leaves a report that states why. The report's counts and its
+/// failed piece are the comparison of the record's plan with the reads the road kept ([`compared_with`]);
+/// the road's own word is taken for the reason its reads ended, and for nothing else. The file holds the
+/// report's line and those reads behind it ([`Report::filed`]).
 ///
 /// # Errors
 ///
@@ -1726,6 +1923,14 @@ pub(crate) fn taken(
                 true => Observed::default(),
                 false => read(&replay.plan),
             };
+            // The report's counts and its failed piece are the comparison of the plan with the reads the
+            // road kept, the one the check runs again over the same reads; the road's own word is taken
+            // only for why its reads ended where the comparison ends them for no reason of its own.
+            let ended = observed.unread;
+            let kept = observed.seen;
+            let mut observed = compared_with(&replay.plan, &kept);
+            observed.seen = kept;
+            observed.unread = observed.unread.or(ended);
             let count = replay.compared as u64;
             let ruled = (compared(replay.judged()), alike(replay.judged()));
             let unjudged = replay.unjudged + observed.neither;
@@ -1760,19 +1965,21 @@ pub(crate) fn taken(
         observed,
     };
     let line = report.line();
-    // The start's owner and the check read the report through the cell's reader of a record's text, which
-    // takes no more than its limit: a longer line would publish and read back to neither. A report that holds
+    // The start's owner and the check read the report's line under the bound of a record's text, which it
+    // keeps: a longer line would publish and read back to neither. A report that holds
     // a failed piece is published cut to that limit, so that a piece read with other bytes is not told as a
-    // reading that could not be made; one with no failed piece is not published.
+    // reading that could not be made; one with no failed piece is not published. The reads kept behind the
+    // line stand under the reading's own bound of the file.
     let over = line.len() > state::TEXT_LIMIT;
+    let filed = |report: &Report| state::publish(dir, READING, report.filed().as_bytes());
     let (report, published) = match (over, report.observed.failed.is_some()) {
         (false, _) => {
-            let published = state::publish(dir, READING, line.as_bytes());
+            let published = filed(&report);
             (report, published)
         }
         (true, true) => {
             let cut = report.cut(line.len());
-            let published = state::publish(dir, READING, cut.line().as_bytes());
+            let published = filed(&cut);
             (cut, published)
         }
         (true, false) => {
@@ -1986,7 +2193,7 @@ const READS_EIGHTHS: u32 = 7;
 /// behind the stop, or `None` where it gave none inside the rest of the bound.
 struct Stopped {
     why: String,
-    ended: Option<Observed>,
+    ended: Option<Box<Observed>>,
 }
 
 /// `within` runs `work` on a thread of its own and has `wait` wait for its answer, so a read the device holds
@@ -2017,7 +2224,7 @@ fn within(
         return Ok(observed);
     }
     stop();
-    let ended = wait(&answer, bound.saturating_sub(reads));
+    let ended = wait(&answer, bound.saturating_sub(reads)).map(Box::new);
     let (reads, rest) = (reads.as_millis(), bound.saturating_sub(reads).as_millis());
     let why = match ended {
         Some(_) => format!("the node's reads gave no answer inside {reads} ms"),
@@ -2117,7 +2324,8 @@ impl Prebind {
                     // A wait that ended while the node opened begins no read: the node is let go unread.
                     Ok(_) if !admitting.open() => Observed::default(),
                     Ok(mut node) => watched(&mut node, &settled, &mut |so_far| {
-                        *noted.lock().unwrap_or_else(PoisonError::into_inner) = so_far.clone();
+                        // The note takes the reads made since the last one, and no copy of the earlier ones.
+                        (noted.lock().unwrap_or_else(PoisonError::into_inner)).follow(so_far);
                         admitting.open()
                     }),
                     Err(why) => Observed::unread(why),
@@ -2138,7 +2346,7 @@ impl Prebind {
                 *at_end = gate.out();
                 // The thread's own answer holds each observation up to the stop; without one, what it noted.
                 let noted = || seen.lock().unwrap_or_else(PoisonError::into_inner).clone();
-                let by_then = stopped.ended.unwrap_or_else(noted);
+                let by_then = stopped.ended.map_or_else(noted, |ended| *ended);
                 match by_then.read + by_then.touched == count || by_then.unread.is_some() {
                     true => by_then,
                     false => Observed {

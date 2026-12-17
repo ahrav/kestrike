@@ -36,8 +36,8 @@ use super::owner_tests::{Doubled, Run, rig, shape, shard_record, tenured_by};
 use super::reading::{
     self, Driven, Failed, Found, Gate, Judged, Medium, Observed, Open, Owed, Prebind, READING,
     Report, Retained, Road, Settled, Start, UNREAD, UNSTORED, Under, Unpublished, Untaken, Wait,
-    alike, compared, direct, launched, node, observed, refusal, replay, replay_within, replayed,
-    standing, timed,
+    alike, compared, compared_with, direct, launched, node, observed, refusal, replay,
+    replay_within, replayed, standing, standing_within, timed,
 };
 use super::sizing;
 use crate::bind::authority_tests::{Setup, owner_setup};
@@ -1151,8 +1151,19 @@ fn the_read_function_holds_each_settled_piece_to_its_digest_and_a_short_read_as_
         neither: 0,
         failed: None,
         unread: None,
+        seen: Vec::new(),
     };
-    assert_eq!(observed(&mut Stored::of(&bytes), &settled), whole);
+    let read = observed(&mut Stored::of(&bytes), &settled);
+    assert_eq!(unseen(&read), whole);
+    // Each read leaves the bytes it gave and their digest at the piece's one admitted length, and the
+    // comparison of the plan with those reads is the verdict the reads gave.
+    let kept: Vec<(u64, u32, usize)> = (read.seen.iter())
+        .map(|seen| (seen.start, seen.given, seen.images.len()))
+        .collect();
+    let each = |at: u64| (at * UNIT, PIECE as u32, 1);
+    assert_eq!(kept, [each(0), each(1), each(2), each(3), each(4)]);
+    assert_eq!(read.seen[4].images[0].0, 512, "the shorter piece's length");
+    assert_eq!(compared_with(&settled, &read.seen), whole);
     let failed = |start: u64, len: u32, given: u32| {
         let write = 0;
         Some(Failed {
@@ -1220,9 +1231,16 @@ fn taken(
 }
 
 /// A report of the start 2 through the kernel's node over the record of nine settled pieces: `read` of them
-/// read, with the first failed piece and the reason the reads ended.
+/// read, with the first failed piece and the reason the reads ended. It keeps the reads a road leaves of
+/// the first `read` pieces over a medium that holds each write's bytes and gives, at the failed piece, the
+/// bytes that piece states it was given.
 fn observing(read: u64, failed: Option<Failed>, unread: Option<&str>) -> Report {
     let unread = unread.map(str::to_owned);
+    let plan = replay(&nine_pieces()).unwrap().plan;
+    let image: Vec<u8> = (0..9).flat_map(piece).collect();
+    let mut medium = Stored::of(&image);
+    medium.short = (failed.as_ref()).map(|failed| (failed.start, failed.given as usize));
+    let seen = observed(&mut medium, &plan[..read as usize]).seen;
     Report {
         by: start(2),
         started: Some(launch(2)),
@@ -1243,7 +1261,25 @@ fn observing(read: u64, failed: Option<Failed>, unread: Option<&str>) -> Report 
             neither: 0,
             failed,
             unread,
+            seen,
         },
+    }
+}
+
+/// The counts and the failed piece of `observed` with the reads it keeps left out: what a case holds a
+/// reading's verdict to where it writes that verdict by hand.
+fn unseen(observed: &Observed) -> Observed {
+    Observed {
+        seen: Vec::new(),
+        ..observed.clone()
+    }
+}
+
+/// `report` with the reads it keeps left out: what its line alone states.
+fn lined(report: &Report) -> Report {
+    Report {
+        observed: unseen(&report.observed),
+        ..report.clone()
     }
 }
 
@@ -1325,7 +1361,7 @@ fn a_report_passes_only_its_own_start_with_every_settled_piece_read_back() {
     let stated: Value = serde_json::from_str(whole.line().trim_end()).unwrap();
     let record = sha256_of(&nine_pieces());
     let members = json!({
-        "record": "cell-reading", "form": 1, "run": RUN, "cycle": CYCLE, "ordinal": 2,
+        "record": "cell-reading", "form": 2, "run": RUN, "cycle": CYCLE, "ordinal": 2,
         "started": launch(2),
         "authority": "gated", "coverage": "store", "road": "kernel", "writer": 1, "writes": record,
         "due": 9, "settled": 9, "unjudged": 0, "overlapped": 0, "whole": [], "by_piece": [], "same": [],
@@ -1341,15 +1377,32 @@ fn a_report_passes_only_its_own_start_with_every_settled_piece_read_back() {
         road: Road::Attach,
         ..whole.clone()
     };
-    assert_eq!(Report::parse(&attached.line()), Some(attached));
-    assert_eq!(Report::parse(&whole.line()), Some(whole.clone()));
+    assert_eq!(Report::parse(&attached.line()), Some(lined(&attached)));
+    assert_eq!(Report::read(&attached.filed()), Some(attached));
+    assert_eq!(Report::parse(&whole.line()), Some(lined(&whole)));
+    assert_eq!(Report::read(&whole.filed()), Some(whole.clone()));
+    // The check judges a report by the reads it keeps, over its own replay of the record: the whole report
+    // passes, each failing one reads its fact, and the whole report's line with no read kept, which is
+    // all a report written by hand states, passes nothing.
+    let replayed = replay(&nine_pieces()).unwrap();
+    assert_eq!(whole.judged(&start(2), &replayed), None);
+    assert_eq!(whole.observed.seen.len(), 9, "a read kept for each piece");
+    let by_hand = lined(&whole);
+    assert_eq!(by_hand.fact(&start(2), DECLARED), None, "by its line alone");
+    assert_eq!(by_hand.judged(&start(2), &replayed), Some(UNREAD));
     for (what, report, fact) in failing_reports() {
         assert_eq!(report.fact(&start(2), DECLARED), Some(fact), "{what}");
-        assert_eq!(Report::parse(&report.line()), Some(report), "{what}");
+        assert_eq!(report.judged(&start(2), &replayed), Some(fact), "{what}");
+        assert_eq!(
+            Report::parse(&report.line()),
+            Some(lined(&report)),
+            "{what}"
+        );
+        assert_eq!(Report::read(&report.filed()), Some(report), "{what}");
     }
     let line = whole.line();
     let altered = [
-        ("\"form\":1", "\"form\":2"),
+        ("\"form\":2", "\"form\":1"),
         (READING, "cell-other"),
         ("\"kernel\"", "\"wire\""),
         ("\"settled\":9", "\"settled\":\"9\""),
@@ -1361,6 +1414,61 @@ fn a_report_passes_only_its_own_start_with_every_settled_piece_read_back() {
     for (from, to) in altered {
         assert_eq!(line.matches(from).count(), 1, "{from}");
         assert_eq!(Report::parse(&line.replacen(from, to, 1)), None, "{to}");
+    }
+    // The report's file is the line and, behind it, a line that counts the kept reads and binds them to
+    // the start record and the writes record the report's line states, then a line a read. Each plant is no
+    // report's file.
+    let filed = whole.filed();
+    let kept = format!(
+        "{}\n",
+        json!({ "kept": 9, "started": launch(2), "writes": record })
+    );
+    assert_eq!(
+        filed.matches(&kept).count(),
+        1,
+        "the line of the kept reads"
+    );
+    let first = whole.observed.seen[0].images[0].1.clone();
+    let plants = [
+        ("no line of kept reads", line.clone()),
+        (
+            "a count of one read more",
+            filed.replacen("\"kept\":9", "\"kept\":10", 1),
+        ),
+        (
+            "a count of one read fewer",
+            filed.replacen("\"kept\":9", "\"kept\":8", 1),
+        ),
+        (
+            "reads bound to another start record",
+            filed.replacen(&kept, &kept.replacen(&launch(2), &launch(1), 1), 1),
+        ),
+        (
+            "reads bound to another writes record",
+            filed.replacen(&kept, &kept.replacen(&record, &launch(1), 1), 1),
+        ),
+        (
+            "a read's line with a member more",
+            filed.replacen(&format!("{{\"4096\":\"{first}\"}}]"), "{},0]", 1),
+        ),
+        ("a last line with no line feed", filed.trim_end().to_owned()),
+        ("a line behind the last read", format!("{filed}{{}}\n")),
+        (
+            "a read's digest at a length that is no number",
+            filed.replacen(
+                &format!("{{\"4096\":\"{first}"),
+                &format!("{{\"x\":\"{first}"),
+                1,
+            ),
+        ),
+        (
+            "a read's digest of another form",
+            filed.replacen(&format!("\"{first}\"}}]"), "\"00\"}]", 1),
+        ),
+    ];
+    for (what, text) in plants {
+        assert_ne!(text, filed, "{what}: the premise");
+        assert_eq!(Report::read(&text), None, "{what}");
     }
 }
 
@@ -1585,11 +1693,20 @@ fn a_reading_that_is_missing_foreign_or_unreadable_reads_check_reading_and_never
     };
     reads("no report", UNREAD, false);
     for (what, report, fact) in failing_reports() {
-        state::publish(dir, READING, report.line().as_bytes()).unwrap();
+        state::publish(dir, READING, report.filed().as_bytes()).unwrap();
         reads(what, fact, true);
     }
-    let whole = whole_report().line();
-    for unparsed in ["", "{}\n", whole.trim_end(), &format!("{whole}{whole}")] {
+    let whole = whole_report().filed();
+    let line = whole_report().line();
+    // The report's line with no reads kept behind it is no report: the check takes no line's word.
+    let doubled = format!("{whole}{whole}");
+    for unparsed in [
+        "",
+        "{}\n",
+        whole.trim_end(),
+        doubled.as_str(),
+        line.as_str(),
+    ] {
         state::publish(dir, READING, unparsed.as_bytes()).unwrap();
         reads("an entry that is no report", UNREAD, false);
     }
@@ -1659,7 +1776,7 @@ fn a_reading_that_is_missing_foreign_or_unreadable_reads_check_reading_and_never
     ];
     for (what, report) in contradicting {
         assert_eq!(report.fact(&start(2), DECLARED), None, "{what}: by itself");
-        state::publish(dir, READING, report.line().as_bytes()).unwrap();
+        state::publish(dir, READING, report.filed().as_bytes()).unwrap();
         reads(what, UNREAD, true);
     }
     state::publish(dir, READING, whole.as_bytes()).unwrap();
@@ -1951,7 +2068,7 @@ fn evidenced(path: &Path, report: Option<&Report>) {
     started(path, 2);
     std::fs::write(path.join(WRITES), nine_pieces()).unwrap();
     if let Some(report) = report {
-        state::publish(path, READING, report.line().as_bytes()).unwrap();
+        state::publish(path, READING, report.filed().as_bytes()).unwrap();
     }
 }
 
@@ -2161,7 +2278,7 @@ fn the_check_judges_the_directory_and_the_start_it_held_ahead_of_the_cell_s_chec
     let replaced = |printed: &mut Vec<u8>, seen: &Witness| {
         let ended = celled(&path, &cell)(printed, seen);
         state::publish(&path, &record_name("start", 2), another.as_bytes()).unwrap();
-        state::publish(&path, READING, its_report.line().as_bytes()).unwrap();
+        state::publish(&path, READING, its_report.filed().as_bytes()).unwrap();
         ended
     };
     let other_start = ran(&path, &replaced);
@@ -2178,7 +2295,7 @@ fn the_check_judges_the_directory_and_the_start_it_held_ahead_of_the_cell_s_chec
         "the other start, checked by itself"
     );
     started(&path, 2);
-    state::publish(&path, READING, whole.line().as_bytes()).unwrap();
+    state::publish(&path, READING, whole.filed().as_bytes()).unwrap();
     assert_eq!(verdict(&checked(&path, None, &cell).0), passed);
     // A lookup of the check report's name that fails states nothing of the name: only an entry that does not
     // stand is an absent report, so a hold whose lookup failed ties nothing.
@@ -2586,7 +2703,9 @@ fn a_removal_whose_directory_sync_fails_is_a_failed_removal_whatever_its_error()
 /// same record with fewer attaches publishes its report. A report past the bound that holds a failed piece is
 /// published cut to the bound, its lists left out and the piece kept, and the check reads
 /// `check:completed-write` from it: a piece that read with other bytes is not told as a reading left unmade.
-/// A cut report whose failed piece is none the check's replay has the reading read reads `check:reading`.
+/// The check takes a cut report's failed piece from the reads it keeps: a line that names another piece still
+/// reads `check:completed-write`, and a cut report over reads that show no failed piece reads
+/// `check:reading`.
 #[test]
 fn a_report_past_the_bytes_its_readers_take_is_not_published() {
     let scratch = Scratch::new();
@@ -2651,7 +2770,8 @@ fn a_report_past_the_bytes_its_readers_take_is_not_published() {
         why.starts_with("the report's lists of compared writes and of profiles are cut"),
         "{why}"
     );
-    // A cut report whose failed piece is none the replay has the reading read is no report of that record.
+    // The check takes the failed piece from the reads the report keeps, whatever piece its line names: a
+    // cut report whose line names another piece still reads the kept reads' failure.
     let elsewhere = Report {
         observed: Observed {
             failed: Some(Failed {
@@ -2660,11 +2780,31 @@ fn a_report_past_the_bytes_its_readers_take_is_not_published() {
             }),
             ..cut.observed.clone()
         },
+        ..cut.clone()
+    };
+    state::publish(dir, READING, elsewhere.filed().as_bytes()).unwrap();
+    let (result, _) = checked(dir, None, &passing_cell());
+    assert_eq!(
+        verdict(&result),
+        (false, UNSTORED),
+        "the kept reads' failed piece"
+    );
+    // A cut report passes by no test: over reads that show no failed piece, its line's failed piece is not
+    // the comparison's, and the check reads a reading that does not stand.
+    let plan = replay(&std::fs::read(dir.join(WRITES)).unwrap())
+        .unwrap()
+        .plan;
+    let unfailed = Report {
+        observed: Observed {
+            seen: observed(&mut Stored::of(&bytes), &plan).seen,
+            ..cut.observed.clone()
+        },
         ..cut
     };
-    state::publish(dir, READING, elsewhere.line().as_bytes()).unwrap();
+    state::publish(dir, READING, unfailed.filed().as_bytes()).unwrap();
     let (result, _) = checked(dir, None, &passing_cell());
-    assert_eq!(verdict(&result), (false, UNREAD), "a piece of no plan");
+    let read = "a cut report over reads that show no failed piece";
+    assert_eq!(verdict(&result), (false, UNREAD), "{read}");
 }
 
 /// The replay retains a digest for each piece of each write line and each attach's profile, and holds both to
@@ -3174,7 +3314,7 @@ fn a_report_with_a_piece_read_as_neither_image_agrees_with_the_check_s_replay() 
         },
         ..report
     };
-    state::publish(scratch.path(), READING, more.line().as_bytes()).unwrap();
+    state::publish(scratch.path(), READING, more.filed().as_bytes()).unwrap();
     let (result, _) = checked(scratch.path(), None, &passing_cell());
     assert_eq!(
         verdict(&result),
@@ -4265,6 +4405,7 @@ fn whole_of(dir: &Path, settled: &[Judged], road: Road) -> Report {
             neither: 0,
             failed: None,
             unread: None,
+            seen: Vec::new(),
         },
     }
 }
@@ -4288,7 +4429,15 @@ fn behind_a_killed_tenure_the_next_start_reads_each_settled_piece_back_and_check
     let node = prebind(&host, &medium, Fault::None);
     assert_eq!(bound(&setup, &scratch, &host, Some(node)), unread);
     let report = standing(&setup.state).unwrap().expect("the start's report");
-    assert_eq!(report, whole_of(&setup.state, &settled, Road::Kernel));
+    assert_eq!(
+        lined(&report),
+        whole_of(&setup.state, &settled, Road::Kernel)
+    );
+    let kept = report.observed.seen.len() as u64;
+    assert_eq!(
+        kept, report.due,
+        "a read kept for each piece the record has the reading read"
+    );
     // The report repeats what the recorded tenure's attach lines state of the profile: the simulated disk's.
     let simulated = json!({
         "sector": 512, "unit": 8, "granularity": 1, "boundary": null, "vendor_boundary": null,
@@ -4383,6 +4532,38 @@ fn a_planted_lost_completed_write_and_a_short_read_each_read_check_completed_wri
             matches!(arming, Arming::Plain),
             "{what}: a failed piece is read"
         );
+        // The report's line alone is replaced by one that states a whole reading, consistent with itself
+        // and with the record, and the reads the reading kept are left as they stand. The check compares
+        // those reads with its own replay again and reads the lost write, whatever the line states.
+        let passing = Report {
+            observed: Observed {
+                failed: None,
+                ..report.observed.clone()
+            },
+            ..report.clone()
+        };
+        assert_eq!(
+            passing.fact(&start(2), declared),
+            None,
+            "{what}: by its line"
+        );
+        state::publish(dir, READING, passing.filed().as_bytes()).unwrap();
+        assert_eq!(
+            standing(dir),
+            Ok(Some(passing)),
+            "{what}: as it was rewritten"
+        );
+        let (result, _) = checked(dir, None, &passing_cell());
+        assert_eq!(
+            verdict(&result),
+            (false, "check:completed-write"),
+            "{what}: a passing line over the reads of a lost write"
+        );
+        // The same line with no read kept behind it, and with the reads of the other pieces alone: no
+        // report, and a reading that does not stand.
+        state::publish(dir, READING, lined(&report).filed().as_bytes()).unwrap();
+        let (result, _) = checked(dir, None, &passing_cell());
+        assert_eq!(verdict(&result), (false, UNREAD), "{what}: no read kept");
     }
     let text = std::fs::read_to_string(dir.join(WRITES)).unwrap();
     let line = (text.split_inclusive('\n'))
@@ -4399,7 +4580,8 @@ fn a_planted_lost_completed_write_and_a_short_read_each_read_check_completed_wri
         &host,
         Some(prebind(&host, &planted, Fault::None)),
     );
-    assert_eq!(standing(dir), Ok(Some(whole_of(dir, &open, Road::Kernel))));
+    let stands = standing(dir).unwrap().expect("the start's report");
+    assert_eq!(lined(&stands), whole_of(dir, &open, Road::Kernel));
     let (result, _) = checked(dir, None, &passing_cell());
     assert_eq!(
         verdict(&result),
@@ -4746,8 +4928,9 @@ fn a_piece_that_read_with_other_bytes_stays_failed_past_a_refused_read_and_past_
         neither: 0,
         failed: None,
         unread: None,
+        seen: Vec::new(),
     };
-    assert_eq!(report.observed, every, "every piece was observed");
+    assert_eq!(unseen(&report.observed), every, "every piece was observed");
     assert_eq!(report.fact(&start(2), Some((1, 3))), None);
     assert!(!owes(&state), "a whole reading owes nothing");
     assert_eq!(*asked.starts.lock().unwrap(), [0, UNIT, 2 * UNIT]);
@@ -5124,8 +5307,19 @@ fn a_refused_kernel_read_takes_the_road_through_the_driver_the_owner_attached() 
     assert_ne!(second.open, Opened::Refused, "{second:?}");
     assert_eq!((&second.stopped, latched), (&Stopped::Clean, false));
     let whole = whole_of(dir, &settled, Road::Attach);
-    assert_eq!(standing(dir), Ok(Some(whole.clone())));
-    assert_eq!(at_open.into_inner(), Some(whole), "at the cache's open");
+    let stands = standing(dir).unwrap().expect("the owner's report");
+    assert_eq!(lined(&stands), whole);
+    assert_eq!(
+        stands.observed.seen.len() as u64,
+        stands.due,
+        "its reads kept"
+    );
+    let at_open = at_open.into_inner();
+    assert_eq!(
+        at_open.as_ref().map(lined),
+        Some(whole),
+        "at the cache's open"
+    );
     assert!(turns.get() > 0, "the reads waited on the device");
     assert_eq!(
         written.get(),
@@ -5561,7 +5755,7 @@ fn a_writes_record_is_held_to_the_start_record_of_the_start_that_created_it() {
     tenured(dir, 1);
     started(dir, 2);
     std::fs::write(dir.join(WRITES), nine_pieces()).unwrap();
-    state::publish(dir, READING, whole_report().line().as_bytes()).unwrap();
+    state::publish(dir, READING, whole_report().filed().as_bytes()).unwrap();
     let (cell, later) = (passing_cell(), Armed::Later(HELD, 1));
     let stored: Vec<u8> = (0..9).flat_map(piece).collect();
     let admitted = || super::commands::written(later, &base(dir));
@@ -6364,7 +6558,7 @@ fn a_failed_publish_cuts_no_report_that_another_name_holds_too() {
     let unsynced = failing(vec![(RecordStep::FileSync, Scripted::Errno(libc::EIO))]);
     assert_eq!(
         std::fs::read_to_string(&kept).unwrap(),
-        earlier.line(),
+        earlier.filed(),
         "the report kept by a hard link keeps its bytes: {unsynced:?}"
     );
     let cut = unsynced.voided.as_ref().map_err(io::Error::kind);
@@ -6391,7 +6585,7 @@ fn a_failed_publish_cuts_no_report_that_another_name_holds_too() {
     assert!(stuck.stands(), "an entry may stand: {stuck:?}");
     for name in [kept.clone(), dir.join(READING)] {
         let held = std::fs::read_to_string(&name).unwrap();
-        assert_eq!(held, earlier.line(), "{name:?} keeps its bytes");
+        assert_eq!(held, earlier.filed(), "{name:?} keeps its bytes");
     }
     // The control: the same failures over a report that the name holds alone cut it to no byte.
     std::fs::remove_file(&kept).unwrap();
@@ -7043,6 +7237,11 @@ fn a_report_cut_to_its_readers_bound_states_none_of_the_four_lists_it_held() {
     let wrong = |settled: &[Judged]| observed(&mut Stored::of(&medium), settled);
     let cut = taken(dir, &start(2), Road::Kernel, wrong).expect("the report cut to the bound");
     assert_eq!(standing(dir), Ok(Some(cut.clone())), "as it was published");
+    assert_eq!(
+        cut.observed.seen.len(),
+        5,
+        "with a read kept for each piece"
+    );
     let none: &[u64] = &[];
     assert_eq!(cut.whole, none, "the writes compared whole");
     assert_eq!(cut.same, none, "those of them over one image");
@@ -7067,4 +7266,242 @@ fn a_report_cut_to_its_readers_bound_states_none_of_the_four_lists_it_held() {
     let (result, tags) = checked(dir, None, &passing_cell());
     assert_eq!(verdict(&result), (false, UNSTORED), "{cut:?}");
     assert_eq!(tags, ["RESULT", "CLOCK", READING_TAG]);
+}
+
+/// The check holds a report's line to the comparison of the reads the report keeps with the check's own
+/// replay of the record: the counts of the pieces read, of those read with no image and of those read as
+/// neither image, and the failed piece, are the comparison's or the reading does not stand. The record has a
+/// mixed plan: two completed writes of one piece each, which the reading compares, and behind them a write
+/// of three pieces with no terminal over space no write settled, which has no image. The reading over a
+/// medium that holds the completed writes passes, and each line written over its kept reads that states
+/// another count, a failed piece, or fewer or other reads than its counts, reads `check:reading`. Over a
+/// medium that lost the second completed write, the kept reads show the failed piece: the check reads
+/// `check:completed-write` for the reading's own line, for a line that states a whole reading, and for a
+/// line that names another piece.
+#[test]
+fn a_report_s_counts_and_failed_piece_are_held_to_the_comparison_of_its_kept_reads() {
+    let (first, second, flying) = (piece(0x11), piece(0x12), pieces_of(0x30, 3));
+    let lines = [
+        write(0, 0, &first),
+        completed(0, true),
+        write(1, UNIT, &second),
+        completed(1, true),
+        write(2, 2 * UNIT, &flying),
+    ];
+    let scratch = Scratch::new();
+    let dir = scratch.path();
+    tenured(dir, 1);
+    started(dir, 2);
+    std::fs::write(dir.join(WRITES), record(&lines)).unwrap();
+    let reading = |image: &[u8]| {
+        let read = |plan: &[Judged]| observed(&mut Stored::of(image), plan);
+        taken(dir, &start(2), Road::Kernel, read).unwrap()
+    };
+    let judged = |report: &Report| {
+        state::publish(dir, READING, report.filed().as_bytes()).unwrap();
+        let (result, _) = checked(dir, None, &passing_cell());
+        let (ok, reason) = verdict(&result);
+        (ok, reason.to_owned())
+    };
+    let image = [&first[..], &second[..], &flying[..]].concat();
+    let whole = reading(&image);
+    let counts = (whole.settled, whole.due, whole.unjudged);
+    assert_eq!(
+        counts,
+        (2, 5, 3),
+        "two compared pieces, three with no image"
+    );
+    let read = (whole.observed.read, whole.observed.touched);
+    assert_eq!((read, whole.observed.seen.len()), ((2, 3), 5));
+    assert_eq!(
+        judged(&whole),
+        (true, "Warm".to_owned()),
+        "as the reading left it"
+    );
+    let stated = |observed: Observed| Report {
+        observed,
+        ..whole.clone()
+    };
+    let kept = &whole.observed;
+    let failed = Some(Failed {
+        write: 1,
+        start: UNIT,
+        len: PIECE as u32,
+        given: PIECE as u32,
+    });
+    let mut scant = kept.seen.clone();
+    scant[3].given = 100;
+    let mut foreign = kept.seen.clone();
+    foreign[1].start = 7 * UNIT;
+    let mut past = kept.seen.clone();
+    past.push(kept.seen[4].clone());
+    let rows = [
+        (
+            "one compared piece fewer than the reads show",
+            stated(Observed {
+                read: 1,
+                ..kept.clone()
+            }),
+        ),
+        (
+            "one piece of no image fewer than the reads show",
+            stated(Observed {
+                touched: 2,
+                ..kept.clone()
+            }),
+        ),
+        (
+            "a failed piece that the reads do not show",
+            stated(Observed {
+                failed: failed.clone(),
+                ..kept.clone()
+            }),
+        ),
+        (
+            "a piece read as neither image where the reads show none",
+            Report {
+                unjudged: 4,
+                ..stated(Observed {
+                    neither: 1,
+                    ..kept.clone()
+                })
+            },
+        ),
+        (
+            "the reads of four pieces under counts of five",
+            stated(Observed {
+                seen: kept.seen[..4].to_vec(),
+                ..kept.clone()
+            }),
+        ),
+        (
+            "a read short of the bytes a write named, with no reason stated",
+            stated(Observed {
+                seen: scant,
+                ..kept.clone()
+            }),
+        ),
+        (
+            "a read of a piece the plan does not hold at its place",
+            stated(Observed {
+                seen: foreign,
+                ..kept.clone()
+            }),
+        ),
+        (
+            "a read past the plan's last piece",
+            stated(Observed {
+                seen: past,
+                ..kept.clone()
+            }),
+        ),
+    ];
+    for (what, report) in rows {
+        assert_eq!(judged(&report), (false, UNREAD.to_owned()), "{what}");
+    }
+    // A medium that lost the second completed write: the reads show it, whatever the line states.
+    let lost = [&first[..], &piece(0xa5)[..], &flying[..]].concat();
+    let found = reading(&lost);
+    assert_eq!(found.observed.failed, failed, "the reading's own line");
+    let unstored = (false, UNSTORED.to_owned());
+    assert_eq!(judged(&found), unstored, "as the reading left it");
+    let passing = Report {
+        observed: Observed {
+            failed: None,
+            ..found.observed.clone()
+        },
+        ..found.clone()
+    };
+    assert_eq!(passing.fact(&start(2), Some((1, 2))), None, "by its line");
+    assert_eq!(
+        judged(&passing),
+        unstored,
+        "a line that states a whole reading"
+    );
+    let elsewhere = Report {
+        observed: Observed {
+            failed: Some(Failed {
+                write: 0,
+                start: 0,
+                len: PIECE as u32,
+                given: PIECE as u32,
+            }),
+            ..found.observed.clone()
+        },
+        ..found.clone()
+    };
+    assert_eq!(
+        judged(&elsewhere),
+        unstored,
+        "a line that names another piece"
+    );
+    // The same reads beside a line of the whole reading: the line's reads are of the other medium.
+    let swapped = stated(found.observed.clone());
+    assert_eq!(
+        judged(&swapped),
+        unstored,
+        "the lost write's reads under the whole line"
+    );
+    // The comparison by itself: reads of another piece, and reads past the plan, end it with the reason.
+    let plan = replay(&record(&lines)).unwrap().plan;
+    let own = compared_with(&plan, &kept.seen);
+    assert_eq!(
+        own,
+        unseen(kept),
+        "the reading's counts are the comparison's"
+    );
+    let mut other = kept.seen.clone();
+    other[1].start = 7 * UNIT;
+    let ended = compared_with(&plan, &other);
+    let why = ended.unread.expect("a read of another piece");
+    assert!(why.contains("is none of the piece at byte 4096"), "{why}");
+    assert_eq!(
+        (ended.read, ended.touched),
+        (1, 0),
+        "the reads ahead of it stand"
+    );
+}
+
+/// The report's file is read under the reading's own bound, and its first line, the report's, under the
+/// bound of a record's text. The reader takes one byte more than the bound and no further: an entry past
+/// the bound is no report, also where the bytes inside the bound read as a report's file, and the check
+/// reads `check:reading` over an entry past the reading's own bound of 128 MiB. A reading writes no such
+/// file, since the reads it keeps are at most as many as the digests a replay retains.
+#[test]
+fn an_entry_past_the_bound_of_the_report_s_file_is_no_report() {
+    let scratch = Scratch::new();
+    let dir = scratch.path();
+    tenured(dir, 1);
+    started(dir, 2);
+    std::fs::write(dir.join(WRITES), nine_pieces()).unwrap();
+    let (whole, filed) = (whole_report(), whole_report().filed());
+    state::publish(dir, READING, filed.as_bytes()).unwrap();
+    let (result, _) = checked(dir, None, &passing_cell());
+    assert_eq!(verdict(&result), (true, "Warm"), "the whole report");
+    // Under a bound of the file's own length the report reads, and under one byte fewer it does not.
+    let own = filed.len();
+    assert_eq!(standing_within(dir, own), Ok(Some(whole.clone())));
+    let refused = standing_within(dir, own - 1).expect_err("one byte past the bound");
+    assert!(refused.contains("is no report of a reading"), "{refused}");
+    // An entry whose bytes inside the bound, and the one more the reader takes, are a report's file, with
+    // more behind them: the head reads as a report, and the entry is none.
+    let longer = format!("{filed}{}", "x".repeat(64));
+    state::publish(dir, READING, longer.as_bytes()).unwrap();
+    let refused = standing_within(dir, own - 1).expect_err("a report's file and more behind it");
+    assert!(refused.contains("is no report of a reading"), "{refused}");
+    // The reading's own bound: the report's file with zero bytes behind it, as a hole, one byte past it.
+    state::publish(dir, READING, filed.as_bytes()).unwrap();
+    let entry = || {
+        let open = std::fs::OpenOptions::new()
+            .write(true)
+            .open(dir.join(READING));
+        open.unwrap()
+    };
+    entry().set_len((128 << 20) + 1).unwrap();
+    let refused = standing(dir).expect_err("an entry past the bound");
+    assert!(refused.contains("is no report of a reading"), "{refused}");
+    let (result, _) = checked(dir, None, &passing_cell());
+    assert_eq!(verdict(&result), (false, UNREAD));
+    entry().set_len(own as u64).unwrap();
+    assert_eq!(standing(dir), Ok(Some(whole)), "cut back to its own length");
 }

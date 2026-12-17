@@ -294,19 +294,22 @@ impl Read {
 }
 
 /// `read` reads the reading for the start the cell's check judged: the start of `held`, in the directory
-/// `held` keeps, once [`tied`] ties both to the cell's check by its printed `result`. It replays the writes
-/// record beside the report, so the report
-/// is held to the start and the count of pieces the record states. The record counts as one that does not
+/// `held` keeps, once [`tied`] ties both to the cell's check by its printed `result`. It reads the report
+/// with the reads the reading kept behind its line, and replays the writes
+/// record beside the report. The verdict is the comparison of that replay's plan with the kept reads, the
+/// one the reading ran on them, and the report's line is held to it ([`reading::Report::judged`]): a line
+/// that states a whole reading over reads that show a piece of no admitted image reads
+/// `check:completed-write`, and a report with no reads kept, or with fewer than its counts state, reads
+/// `check:reading`. The record counts as one that does not
 /// replay where the check does not admit it as the cycle's second start does, or where the report is not of
 /// it: a record whose header states another instant than `instant`, the one the check's words name, or whose
 /// writer left no start record or no tenure record, or another start record than the one the header states
 /// by its digest, which both [`reading::record`] and [`written`] refuse; one that is not, by the digest of its
 /// bytes, the record
-/// the report states it replayed; one that does not replay to what the report states of it beside the count
-/// of its pieces ([`reading::Report::states`]), unless the report is one cut to its readers' bound with a
-/// failed piece that the replay has the reading read ([`reading::Report::cut_of`]), which states no list;
+/// the report states it replayed;
 /// and a report that does not state the digest of the start
-/// record that stands for its start, which another start of the same ordinal would have left.
+/// record that stands for its start, which another start of the same ordinal would have left. The kept
+/// reads are bound to the same two digests by the report's own reader.
 fn read(held: &Held, instant: Instant, result: &Value) -> Read {
     if !tied(held, result) {
         return Read::Missing;
@@ -325,21 +328,21 @@ fn read(held: &Held, instant: Instant, result: &Value) -> Read {
     let launch = &held.launch;
     // The reading that made the report held each line of the record to the bytes of its exercise; the check
     // holds the report to the record by its digest, and so takes the record's lines as that reading did.
-    let declared = reading::record(&dir, by, u64::MAX)
-        .ok()
-        .filter(|replay| {
-            let writer = Armed::Later(instant, replay.header.ordinal);
-            replay.header.instant == instant
-                && written(writer, &base).is_ok()
-                && report.writes.as_ref() == Some(&replay.sha256)
-                && (report.states(replay) || report.cut_of(replay))
-                && launch.is_some()
-                && report.started == *launch
-        })
-        .map(|replay| (replay.header.ordinal, replay.compared as u64));
+    let replayed = reading::record(&dir, by, u64::MAX).ok().filter(|replay| {
+        let writer = Armed::Later(instant, replay.header.ordinal);
+        replay.header.instant == instant
+            && written(writer, &base).is_ok()
+            && report.writes.as_ref() == Some(&replay.sha256)
+            && launch.is_some()
+            && report.started == *launch
+    });
+    let fact = match &replayed {
+        Some(replay) => report.judged(by, replay),
+        None => report.fact(by, None),
+    };
     Read::Stands {
         line: report.line(),
-        fact: report.fact(by, declared),
+        fact,
     }
 }
 
