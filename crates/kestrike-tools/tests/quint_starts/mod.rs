@@ -13,6 +13,11 @@
 //! recording blobs and the pinned programs. It requires the model text to match the recorded blob.
 //! It checks for one row per family case, the all-cases run and the probes, in that order, each with
 //! the reports of its position.
+//!
+//! The recordings of `quint/check.py` cover the families outside `born_in_rust.json`. Each family in
+//! `born_in_rust.json` has exactly one replay holder: `tests/quint_<family>_cli.rs`. The holder quotes
+//! each case name the runner declares for that family, and a `_recorded.json` name in its text fails
+//! `each_family_of_the_run_table_has_one_command_level_replay`.
 
 mod corpus;
 mod probes;
@@ -147,13 +152,24 @@ const NAMED: [(&str, &str); 6] = [
     ("suffix", "quint_suffix.rs"),
 ];
 
-/// `Born` represents one `families` entry in `born_in_rust.json`.
+/// `Born` represents one `families` entry in `born_in_rust.json`, the list of the families outside the
+/// Python runner's recordings. `family` and `models` come from the JSON entry. [`DISPATCH`] supplies
+/// `names`, the runner's case names of the family; `born_in_rust.json` supplies the `cases` count, which
+/// the library's names cases (`src/quint_check/names_tests.rs`) check against the runner.
+///
+/// Recording comparisons cover families outside `born_in_rust.json`. [`RUN_TABLE`] selects the families
+/// `run_case` runs; [`DISPATCH`] defines each family's cases.
+/// Each listed family has exactly one command-level replay holder: `tests/quint_<family>_cli.rs`. The
+/// holder quotes each of the family's case names, and a `_recorded.json` name in its text fails
+/// [`each_family_of_the_run_table_has_one_command_level_replay`]. That test checks source text, and the
+/// file's own cases determine which of the family's cases run.
 pub(crate) struct Born {
     pub(crate) family: String,
     pub(crate) models: Vec<String>,
     pub(crate) names: Vec<String>,
 }
 
+/// `born_in_rust` returns the entries in file order with case names from [`DISPATCH`].
 pub(crate) fn born_in_rust() -> Vec<Born> {
     let list = json::parse_unique(include_str!("born_in_rust.json")).expect("the list is JSON");
     let quint = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../quint");
@@ -182,6 +198,11 @@ pub(crate) fn born_in_rust() -> Vec<Born> {
 /// document of a directory `tests/quint_replay*/`, whose cases that directory's module runs, and
 /// the family's own test file `tests/quint_<family>_replay.rs` or `tests/quint_<family>_cli.rs`,
 /// or the file [`NAMED`] gives it.
+///
+/// For families outside [`born_in_rust`], each test-file holder must name a `_recorded.json` document.
+/// Each family in [`born_in_rust`] uses `tests/quint_<family>_cli.rs` as its holder. This test fails if
+/// the holder's source contains `_recorded.json`, and it requires the source to quote each case name
+/// the runner declares for the family.
 #[test]
 fn each_family_of_the_run_table_has_one_command_level_replay() {
     let tests = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests");
@@ -231,13 +252,13 @@ fn each_family_of_the_run_table_has_one_command_level_replay() {
             continue;
         }
         let source = fs::read_to_string(tests.join(holder)).unwrap();
-        let replays = source.contains("_recorded.json");
+        let names_recording = source.contains("_recorded.json");
         let Some(native) = native else {
-            assert!(replays, "{family}: {holder} names no recording");
+            assert!(names_recording, "{family}: {holder} names no recording");
             continue;
         };
         assert_eq!(holder, format!("quint_{family}_cli.rs"));
-        assert!(!replays, "{family}: {holder} names a recording");
+        assert!(!names_recording, "{family}: {holder} names a recording");
         assert!(!native.names.is_empty(), "{family}");
         for name in &native.names {
             let quoted = format!("\"{name}\"");
