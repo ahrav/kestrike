@@ -25,19 +25,28 @@
 //! file opens, the count of requests in flight at one instant that the stamps and the order of
 //! the rows force, as `run::in_flight` counts it: a request counts from
 //! its start to the instant before its end, ends are applied ahead of starts at one stamp, and
-//! a request of no length holds one slot beside the requests that span its stamp and beside
-//! those that start there on an earlier row. The stamps are whole microseconds, so the count
-//! is a lower bound of the run's own, and in a driver's steady phase, whose rows stand in the
-//! tape's order with each fill behind its miss and not in the order of their starts, the rule
-//! of the earlier row reads that order all the same. The count is 0 for a phase that holds no row; the hit
+//! a request of no length holds one slot beside the requests that span its stamp and, where
+//! the rows stand in the order of their admission, beside those that start there on an
+//! earlier row. A driver's two closed loops and the cell admit in the rows' order. A driver's
+//! steady loop does not: its rows stand in the tape's order with each fill behind its miss,
+//! and a call the client answers `busy` can be admitted behind a call on a later row, so in
+//! that phase a request of no length counts beside the requests that span its stamp alone.
+//! The stamps are whole microseconds, and the count is the least that the file forces: no
+//! run that wrote the file held fewer requests at once, so the count is never above the
+//! run's own. The count is 0 for a phase that holds no row; the hit
 //! gate's file opens no phase, and its one member `steady` counts every GET from its
-//! `admitted_us`; and, for the hit gate's form, its `slots`
+//! `admitted_us`; for a driver's file `in_flight_most`, for each phase the file opens, the
+//! most requests that the stamps admit in flight at one instant, whatever the order of the
+//! rows, as `run::in_flight_most` counts it: a request counts from its start through its end
+//! and starts are applied ahead of ends at one stamp, so no run that wrote the file held
+//! more requests at once. `in_flight` and `in_flight_most` are the lower and the upper bound
+//! of the run's own count, which is exact where the two are equal; and, for the hit gate's form, its `slots`
 //! and under `comparison` the sentence on its byte comparison.
 
 use std::collections::{BTreeMap, BTreeSet};
 
 use super::rows::{ROWS, tallies};
-use super::run::{Form, Run, Stage, in_flight, object};
+use super::run::{Form, Order, Run, Stage, in_flight, in_flight_most, object};
 use crate::hit_gate::{QUANTILES, quantile};
 use crate::measure::samples::Outcome;
 use crate::measure::tape::quoted;
@@ -114,8 +123,23 @@ pub(super) fn text(workload: &Workload, run: &Run) -> String {
         Form::Driven => run.spans.iter().map(|(stage, ..)| *stage).collect(),
         Form::Gate { .. } => vec![Stage::Steady],
     };
-    let flown =
-        |stage: Stage| in_flight(staged(stage).map(|request| (request.start_us, request.end_us)));
+    // A driver's steady loop admits a later call ahead of one it keeps waiting, and every
+    // other loop admits in the rows' order.
+    let flown = |stage: Stage| {
+        let order = match (run.form, stage) {
+            (Form::Driven, Stage::Steady) => Order::Tape,
+            _ => Order::Admission,
+        };
+        let flights = staged(stage).map(|request| (request.start_us, request.end_us));
+        in_flight(flights, order)
+    };
+    let most = |stage: Stage| {
+        in_flight_most(staged(stage).map(|request| (request.start_us, request.end_us)))
+    };
+    let by_stage = |count: &dyn Fn(Stage) -> u64| {
+        let counts = stages.iter();
+        object(counts.map(|stage| (stage.word().to_owned(), count(*stage).to_string())))
+    };
     let rates = run
         .spans
         .iter()
@@ -164,18 +188,14 @@ pub(super) fn text(workload: &Workload, run: &Run) -> String {
             number(gets.map(|get| get.lag_us).max()),
         ),
         ("rates".to_owned(), object(rates)),
-        (
-            "in_flight".to_owned(),
-            object(
-                stages
-                    .into_iter()
-                    .map(|stage| (stage.word().to_owned(), flown(stage).to_string())),
-            ),
-        ),
+        ("in_flight".to_owned(), by_stage(&flown)),
     ];
-    if let Form::Gate { slots } = run.form {
-        members.push(("slots".to_owned(), slots.to_string()));
-        members.push(("comparison".to_owned(), quoted(COMPARISON)));
+    match run.form {
+        Form::Driven => members.push(("in_flight_most".to_owned(), by_stage(&most))),
+        Form::Gate { slots } => {
+            members.push(("slots".to_owned(), slots.to_string()));
+            members.push(("comparison".to_owned(), quoted(COMPARISON)));
+        }
     }
     format!("{}\n", object(members))
 }

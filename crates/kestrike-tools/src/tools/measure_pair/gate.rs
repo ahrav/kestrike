@@ -50,7 +50,7 @@
 
 use std::collections::BTreeSet;
 
-use super::run::{Form, Request, Run, Stage, in_flight, turned};
+use super::run::{Form, Order, Request, Run, Stage, in_flight, turned};
 use crate::hit_gate::{self, DIGEST, HEADER_KEYS, MAX_REQUESTS, NOMINAL, Refusal, Sample, Stratum};
 use crate::json::Value;
 use crate::measure::samples::{LINE_MAX_BYTES, Outcome};
@@ -324,7 +324,8 @@ pub(super) fn read(bytes: Vec<u8>, workload: &Workload) -> Result<Run, String> {
     }
     drop(bytes);
     let flights = run.requests.iter();
-    let most = in_flight(flights.map(|request| (request.start_us, request.end_us)));
+    let flights = flights.map(|request| (request.start_us, request.end_us));
+    let most = in_flight(flights, Order::Admission);
     if most > header.slots {
         let slots = header.slots;
         return Err(format!(

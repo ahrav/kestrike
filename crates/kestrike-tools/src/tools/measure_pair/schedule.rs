@@ -48,7 +48,7 @@
 use std::collections::BTreeSet;
 
 use super::driven::{Closing, Driven, Entry, Span};
-use super::run::{in_flight, turned};
+use super::run::{Order, in_flight, turned};
 use super::tape::{NO_SEED, Tape};
 use crate::measure::samples::Outcome;
 use crate::measure::workload::Workload;
@@ -287,7 +287,8 @@ pub(super) fn held(workload: &Workload, driven: &Driven) -> Result<(), String> {
         }
     }
     for (word, span) in [("load", load), ("saturation", saturation)] {
-        let most = in_flight(span.entries.iter().map(|row| (row.start_us, row.end_us)));
+        let flights = span.entries.iter().map(|row| (row.start_us, row.end_us));
+        let most = in_flight(flights, Order::Admission);
         if most > concurrency {
             return Err(format!(
                 "the {word} phase holds {most} requests in flight, above the workload file's \

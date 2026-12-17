@@ -823,6 +823,134 @@ fn the_record_counts_rows_by_owner_and_takes_its_lag_from_every_steady_get() {
     }
 }
 
+/// The driver's fixture with each steady request cut to 100 microseconds. A GET keeps its
+/// first attempt and its start and ends 100 microseconds behind its start; a fill is first
+/// tried and started 50 microseconds behind its miss's end and ends 100 microseconds later.
+/// No steady request then starts at or ahead of the end of the one before it.
+fn brief(driver: &[String]) -> Vec<String> {
+    let mut lines = driver.to_vec();
+    for at in rows(driver, "steady") {
+        let fill = driver[at].contains("\"fill\"");
+        let start = match fill {
+            true => number(&driver[at - 1], 1) + 150,
+            false => number(&driver[at], 1),
+        };
+        let row = with(&with(&driver[at], 1, start), 2, start + 100);
+        lines[at] = if fill { with(&row, 8, start) } else { row };
+    }
+    lines
+}
+
+/// The record of a driver's file states two counts in flight for each phase, the least that
+/// the file forces and the most that its stamps admit, so the run's own count stands between
+/// the two and is exact where they are equal.
+///
+/// In the steady phase the loop can admit a later call ahead of one the client answered
+/// `busy`, so for `in_flight` a request of no length holds a slot beside the requests that
+/// span its stamp alone, and none beside a request that starts at its stamp, on whichever row
+/// that request stands. For `in_flight_most` a request counts from its start through its end,
+/// starts ahead of ends at one stamp.
+///
+/// A driver's file whose steady requests each last 100 microseconds, none started at or ahead
+/// of the end of the one before it, reads 1 and 1. Three files read 1 and 2. In the first the
+/// hits on steady rows 200 and 201 are first tried and started at one stamp, the earlier ended
+/// 100 microseconds later and the later ended at that stamp as an error: a run that admitted
+/// the later hit first, read it failed and then admitted the earlier one at the same reading
+/// wrote this file and held one request at a time, and a run that admitted both in one pass
+/// wrote it and held two. In the second a fill is first tried and started at the first
+/// attempt of the hit on the row behind it, and that hit starts and ends there. In the third
+/// a fill is first tried and started at its miss's end, a start at another request's end
+/// stamp. The closed loops read their two counts as well, and the load phase's five requests
+/// that meet at one stamp read 4 and 5.
+///
+/// The control is the cell, which admits its GETs in the order of its lines. A hit gate's
+/// file with one GET in flight at a time reads 1; with its GETs 200 and 201 first tried and
+/// admitted at one stamp, the earlier ended 300 microseconds later and the later ended at
+/// that stamp as an error, it reads 2 under its header's two slots, and under a header of one
+/// slot it is refused for its two requests in flight. Its record holds no `in_flight_most`.
+#[test]
+fn a_driver_s_record_states_the_least_and_the_most_requests_in_flight() {
+    let desk = Desk::new();
+    let base = brief(&driver());
+    let steady = rows(&base, "steady");
+    let bounds = |lines: &[String], name: &str| {
+        let (_, record) = recorded(&desk, lines, name);
+        let bound = |member: &str| held(&record, &[member, "steady"]);
+        (bound("in_flight"), bound("in_flight_most"))
+    };
+    let read = |least: &str, most: &str| (least.to_owned(), most.to_owned());
+    assert_eq!(bounds(&base, "brief.json"), read("1", "1"));
+    let (_, record) = recorded(&desk, &base, "phases.json");
+    let least = r#"{"load": 4, "steady": 1, "saturation": 4}"#;
+    let most = r#"{"load": 5, "steady": 1, "saturation": 4}"#;
+    assert_eq!(held(&record, &["in_flight"]), least);
+    assert_eq!(held(&record, &["in_flight_most"]), most);
+
+    let first = steady.start + 200;
+    let hits = base[first..first + 2]
+        .iter()
+        .all(|line| line.contains("\"hit\""));
+    assert!(hits, "steady rows 200 and 201 are hits");
+    let stamp = number(&base[first + 1], 8);
+    let mut tied = base.clone();
+    let earlier = with(&with(&base[first], 8, stamp), 1, stamp);
+    tied[first] = with(&earlier, 2, stamp + 100);
+    tied[first + 1] = with(&with(&base[first + 1], 1, stamp), 2, stamp);
+    let tied = errored(&tied, first + 1);
+    assert_eq!(bounds(&tied, "gets.json"), read("1", "2"));
+
+    let missed = |at: &usize| {
+        base[*at].contains("\"miss\"") && at + 2 < steady.end && base[at + 2].contains("\"hit\"")
+    };
+    let fill = steady.clone().find(missed).expect("a miss ahead of a hit") + 1;
+    let stamp = number(&base[fill + 1], 8);
+    let mut filled = base.clone();
+    let later = with(&with(&base[fill], 8, stamp), 1, stamp);
+    filled[fill] = with(&later, 2, stamp + 100);
+    filled[fill + 1] = with(&with(&base[fill + 1], 1, stamp), 2, stamp);
+    assert_eq!(bounds(&filled, "fill.json"), read("1", "2"));
+
+    let ended = number(&base[fill - 1], 2);
+    let mut met = base.clone();
+    let at_once = with(&with(&base[fill], 8, ended), 1, ended);
+    met[fill] = with(&at_once, 2, ended + 100);
+    assert_eq!(bounds(&met, "met.json"), read("1", "2"));
+
+    let slow = WORKLOAD.replace(
+        "\"requests_per_second\": 400",
+        "\"requests_per_second\": 125",
+    );
+    let desk = Desk::new();
+    desk.put("workload.json", &slow);
+    let slow = Workload::read(slow.as_bytes()).expect("the slower workload reads");
+    let gate = gate_of(&slow, SEED);
+    let slots = |lines: &[String], name: &str| {
+        let (_, record) = recorded(&desk, lines, name);
+        let upper =
+            matches!(&record, Value::Object(object) if object.get("in_flight_most").is_some());
+        assert!(!upper, "the hit gate's record holds one count in flight");
+        held(&record, &["in_flight", "steady"])
+    };
+    assert_eq!(slots(&gate, "gate.json"), "1");
+    let first = 1 + 200;
+    let hits = gate[first..first + 2]
+        .iter()
+        .all(|line| line.contains("\"hit\""));
+    assert!(hits, "the GETs 200 and 201 are hits");
+    let stamp = number(&gate[first + 1], 1);
+    let mut tied = gate.clone();
+    let earlier = with(&with(&gate[first], 1, stamp), 2, stamp);
+    tied[first] = with(&earlier, 3, stamp + 300);
+    let later = with(&with(&gate[first + 1], 2, stamp), 3, stamp);
+    tied[first + 1] = later.replace("\"hit\"", "\"error\"");
+    assert_eq!(slots(&tied, "tied.json"), "2");
+    tied[0] = tied[0].replace("\"slots\":2", "\"slots\":1");
+    let ended = desk.lines(&tied, &[]);
+    assert_eq!((ended.code, ended.out.as_str()), (1, ""), "{:?}", ended.err);
+    let reason = "the file holds 2 requests in flight, above the 1 slots its header states";
+    assert!(ended.err[0].ends_with(reason), "{:?}", ended.err);
+}
+
 /// A closed-loop phase's rate in the record is its rows a second rounded down: 64 load rows
 /// over 6,000 microseconds read 10666, where the quotient is 10,666 and two thirds, which
 /// rounds to 10,667 both to the nearest and up.
