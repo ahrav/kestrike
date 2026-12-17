@@ -778,7 +778,7 @@ fn a_pair_the_five_phases_refuse_cuts_the_capture_tenure_ahead_of_its_zeroing() 
     }
 }
 
-/// A plan that could not load, or whose spans do not fit the clock, starts no capture tenure, by the five phases' checks ahead of their zeroing and their words: a class of no body, though no row of the tape is of it, concurrent fills that pass the staging limit by one byte, and a refill cap or a saturation of more seconds than the clock holds in microseconds, are each cut ahead of the stand's admission and the zeroing. The stand here holds the owner lock of another directory than the one the tenure is asked to run in, so its admission refuses the plan that fits: under each plan at fault the cut is the plan's, the stand is asked for no stretch and no draw, and the directory keeps its owner file and every other entry as it stood.
+/// A plan that could not load, or whose spans do not fit the clock, starts no capture tenure, by the five phases' checks ahead of their zeroing and their words: a class of no body, though no row of the tape is of it, concurrent fills that pass the staging limit by one byte, and a refill cap, a restart span or a saturation of more seconds than the clock holds in microseconds, are each cut ahead of the stand's admission and the zeroing. The stand here holds the owner lock of another directory than the one the tenure is asked to run in, so its admission refuses the plan that fits: under each plan at fault the cut is the plan's, the stand is asked for no stretch and no draw, and the directory keeps its owner file and every other entry as it stood.
 #[test]
 fn a_plan_that_could_not_load_cuts_the_capture_tenure_ahead_of_its_admission_and_its_zeroing() {
     let mut bodiless = plan();
@@ -798,6 +798,10 @@ fn a_plan_that_could_not_load_cuts_the_capture_tenure_ahead_of_its_admission_and
         refill_cap_s: unclocked,
         ..plan()
     };
+    let unrestarted = Plan {
+        restart_span_s: unclocked,
+        ..plan()
+    };
     let unsaturated = Plan {
         saturation_s: unclocked,
         ..plan()
@@ -809,6 +813,10 @@ fn a_plan_that_could_not_load_cuts_the_capture_tenure_ahead_of_its_admission_and
             format!("staged: 2 fills of {past} bytes pass {STAGED_LIMIT}"),
         ),
         (uncapped, "refill_cap_s: a span past the clock".to_owned()),
+        (
+            unrestarted,
+            "restart_span_s: a span past the clock".to_owned(),
+        ),
         (
             unsaturated,
             "saturation_s: a span past the clock".to_owned(),

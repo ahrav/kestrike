@@ -687,11 +687,11 @@ fn ordered<'a, S: Stand<'a>, C: FnMut() -> Option<u64>>(
     stand: &mut S,
     arm: &mut Arm<'_, C>,
 ) -> Result<(), Cut> {
+    staged(arm.plan, arm.slots)?;
+    within_clock(arm.plan)?;
     if !fits(arm.plan, arm.tape) {
         return Err(Cut::new("tape"));
     }
-    staged(arm.plan, arm.slots)?;
-    within_clock(arm.plan)?;
     outlast_us(arm.plan)?;
     // The directory the tenure admits and the descriptor it holds its stand's lock to are taken from one lock, at one ask of the stand; the descriptor stands open until this function returns.
     let (dir, pin) = admitted_pinned(stand, &arm.dir)?;
@@ -718,7 +718,7 @@ fn still_held<'a, S: Stand<'a>>(stand: &S, pin: &Pin) -> Result<PathBuf, Cut> {
     }
 }
 
-/// `captured` runs the capture tenure over `stand` in the state directory `dir`: the zeroing, the draw, then the open, the load, the two capture spans, the pass's end and the stop. `plan` and `tape` are of one workload, by the rule the five phases hold the pair to: a tape with another rate, a load of another count than the plan's population, an open section of another length than the plan's rate over the longer of its steady and its restart span, a row of a class the plan lacks, a get of another class than its key was loaded with, or new keys out of their order cuts the tenure with `tape`. A plan whose concurrent fills pass the staging limit, or with a class of no body, cuts it with the five phases' words for that, a saturation, a restart span or a refill cap that does not fit the clock by itself cuts it with that span's name and `a span past the clock`, and spans whose sum passes the clock cut it with `a span past the clock`. Each of these cuts falls ahead of the stand's admission and the zeroing. `Captured.cut` names the step that ended the tenure early, or what ended the pass early where the tenure itself ran to its stop.
+/// `captured` runs the capture tenure over `stand` in the state directory `dir`: the zeroing, the draw, then the open, the load, the two capture spans, the pass's end and the stop. `plan` and `tape` are of one workload, by the rule the five phases hold the pair to: a tape with another rate, a load of another count than the plan's population, an open section of another length than the plan's rate over the longer of its steady and its restart span, a row of a class the plan lacks, a get of another class than its key was loaded with, or new keys out of their order cuts the tenure with `tape`. The plan's own checks stand ahead of that rule, in the five phases' order, so a plan at fault is cut with its own words whatever the tape: a plan whose concurrent fills pass the staging limit, or with a class of no body, is cut with the five phases' words for that, and a saturation, a restart span or a refill cap that does not fit the clock by itself with that span's name and `a span past the clock`. Behind that rule, spans whose sum passes the clock cut the tenure with `a span past the clock`. Each of these cuts falls ahead of the stand's admission and the zeroing. `Captured.cut` names the step that ended the tenure early, or what ended the pass early where the tenure itself ran to its stop.
 pub(crate) fn captured<'a, S: Stand<'a>>(
     stand: &mut S,
     dir: &Path,
