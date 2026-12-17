@@ -751,6 +751,27 @@ fn no_member_of_the_stand_is_open_beyond_the_module() {
     assert!(body.lines().all(own), "{body}");
 }
 
+/// The frame that runs the stand holds one abort guard, with a deferral scope of the cell's lines directly behind it that is dropped between the stand and the guard, so a panic inside the run reaches the scope's drop ahead of the guard's abort: where the cell's scope writes its queue as it drops in an unwind, the lines a caller's scope queued reach standard error ahead of the abort. The case holds the frame by the stand's source, since the frame runs behind a tenure's bind and its arena, where no case of the module reaches it.
+#[test]
+fn the_frame_that_runs_the_stand_holds_a_deferral_scope_directly_behind_its_abort_guard() {
+    let source = include_str!("stand.rs");
+    assert_eq!(source.matches(" = AbortOnUnwind;").count(), 1, "one frame");
+    let body = &source[source.find("\nfn driven<T>(").expect("the frame")..];
+    let body = &body[..body.find("\n}\n").unwrap()];
+    let guarded = concat!(
+        "\n    let guard = AbortOnUnwind;\n",
+        "    let unwound = super::super::cell::said::Deferred::begin();\n",
+    );
+    assert_eq!(body.matches(guarded).count(), 1, "{body}");
+    assert_eq!(body.matches("Deferred::begin()").count(), 1, "{body}");
+    let ends = "\n    drop(volume);\n    drop(unwound);\n    drop(guard);\n";
+    assert_eq!(body.matches(ends).count(), 1, "{body}");
+    let run = body
+        .find("\n    let ran = run(&mut volume);\n")
+        .expect("the run");
+    assert!(body.find(guarded).unwrap() < run && run < body.find(ends).unwrap());
+}
+
 /// What the cell's bench leaves of its drivers stands in the stand behind it: a bench that left an unproven stop and its I/O figures hands both back, and the stand then refuses its next draw.
 #[test]
 fn the_stand_keeps_what_the_bench_left_of_its_drivers() {
