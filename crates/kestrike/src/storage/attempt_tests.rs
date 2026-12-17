@@ -83,10 +83,19 @@ pub(super) fn service(storage: &Storage<TestPlatform>) -> super::FillServiceRepo
     storage.service_fills(SHARD, TRIES, &mut budget()).unwrap()
 }
 
+/// Shard zero's fill table, of a live storage. A drained storage has released the root mapping the table's words
+/// lie in, so this refuses it ahead of any slice a reader forms into that mapping.
+fn table(storage: &Storage<TestPlatform>) -> &super::image::FillImage {
+    storage
+        .fill_table(SHARD)
+        .expect("a live storage whose shard has a fill table")
+}
+
 /// Every record of shard zero's table, decoded against its next serial.
 pub(super) fn records(storage: &Storage<TestPlatform>) -> Vec<Record> {
-    let table = storage.root_image.fills[0].as_ref().unwrap();
-    // SAFETY: the root mapping is live and only atomics are read.
+    let table = table(storage);
+    // SAFETY: `table` returned, so the storage is live and its root mapping is owned and initialized; the shared
+    // borrow of the storage keeps it so, and only atomics are read.
     let (states, control) = unsafe {
         (
             table.states.as_slice(&storage.root),
@@ -101,7 +110,7 @@ pub(super) fn records(storage: &Storage<TestPlatform>) -> Vec<Record> {
 }
 
 pub(super) fn next_serial(storage: &Storage<TestPlatform>) -> u64 {
-    let table = storage.root_image.fills[0].as_ref().unwrap();
+    let table = table(storage);
     // SAFETY: as for `records`.
     unsafe { &table.control.as_slice(&storage.root)[0] }
         .next_serial
@@ -109,7 +118,7 @@ pub(super) fn next_serial(storage: &Storage<TestPlatform>) -> u64 {
 }
 
 pub(super) fn cursor(storage: &Storage<TestPlatform>) -> usize {
-    let table = storage.root_image.fills[0].as_ref().unwrap();
+    let table = table(storage);
     // SAFETY: as for `records`.
     unsafe { &table.control.as_slice(&storage.root)[0] }
         .cursor
@@ -117,7 +126,7 @@ pub(super) fn cursor(storage: &Storage<TestPlatform>) -> usize {
 }
 
 pub(super) fn plant_serial(storage: &Storage<TestPlatform>, value: u64) {
-    let table = storage.root_image.fills[0].as_ref().unwrap();
+    let table = table(storage);
     // SAFETY: as for `records`; no writer runs.
     unsafe { &table.control.as_slice(&storage.root)[0] }
         .next_serial
@@ -125,7 +134,7 @@ pub(super) fn plant_serial(storage: &Storage<TestPlatform>, value: u64) {
 }
 
 fn plant_custody(storage: &Storage<TestPlatform>, record: usize) {
-    let table = storage.root_image.fills[0].as_ref().unwrap();
+    let table = table(storage);
     // SAFETY: as for `records`; no writer runs.
     unsafe { &table.custody.as_slice(&storage.root)[0] }
         .record
@@ -1043,6 +1052,26 @@ fn the_charge_query_names_what_a_multi_shard_initialization_charges() {
         charges.root + charges.control + charges.index
     );
     assert_eq!(charges.total(), Some(storage.init_peak()));
+}
+
+/// The fill-table readers of this file refuse a drained storage by the table's checked accessor, ahead of any
+/// slice into the root mapping its finalization released. The storage holds a fill table of two records and
+/// drains with every record free, which the test asserts as its premises.
+#[test]
+#[should_panic(expected = "a live storage whose shard has a fill table")]
+fn a_fill_table_reader_refuses_a_drained_storage_ahead_of_its_root_mapping() {
+    let mut storage = ready(2);
+    assert_eq!(
+        records(&storage),
+        vec![Record::Free; 2],
+        "premise: the live storage's fill table reads two free records"
+    );
+    assert_eq!(
+        finalize(&mut storage),
+        Ok(Finalization::Drained),
+        "premise: the storage drains, which releases its root mapping"
+    );
+    records(&storage);
 }
 
 #[test]
