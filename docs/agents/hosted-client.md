@@ -407,7 +407,7 @@ A completed get gives the object's bytes and both lengths, and the manifest's al
 - "If the owner's reply decides the get, the producer's timeout, device error, unavailable, clock unavailable or closed status can give `Failed` (6). Its pressure or contention can give `Pressure` (7); pressure can also be the reader's own."
 - "The endpoint says who answered, not whose work failed. A peer's 17 does not distinguish a producer timeout from the owner's maximum wait."
 - "Caller expiry, cancel, session end and silence are distinct from inheritance. Do not fail over or infer a reader device error from this status."
-- "No later get joins that ended fill. A fresh get can hit, join a newer fill or miss. The runtime does not resubmit. Bound fresh gets; none guarantees success."
+- "No later get joins that ended fill. A fresh get can hit, join a newer fill or miss. The runtime does not resubmit. Bound fresh gets; none guarantees success." That ended fill is one that failed or ended with no result; a fill that ended published can still be joined by a later get whose lookup missed, while its object is the key's mapping.
 - "An owner that stops a fill can answer its follower with status 19 while still serving hits."
 
 Two of the driver's cases hold a get parked behind an upload that stays one fragment short (`crates/kestrike/src/net/driver_tests.rs`): where the producer's wait of 40 milliseconds ends the fill, the reader, whose own wait is 30 seconds, ends `Failed` with status 17 and the endpoint, far ahead of its deadline; where the reader's deadline comes first, it ends `Expired` with no status and no endpoint. Neither returns a byte.
