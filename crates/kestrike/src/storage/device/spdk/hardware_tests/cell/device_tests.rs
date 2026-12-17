@@ -267,6 +267,7 @@ impl BuildScratch {
 
     fn state_held_under(&self, mounted: Mounted<'_>) -> std::io::Result<std::fs::File> {
         let state = Self::directory(&within(&self.root).join("state"))?;
+        Self::boundary(&state, self.device, mounted).map_err(std::io::Error::other)?;
         let parent = std::fs::metadata(within(&state).join(".."))?;
         let found = (parent.dev(), parent.ino());
         let own = (self.device, self.inode);
@@ -276,7 +277,6 @@ impl BuildScratch {
                 found.0, found.1, own.0, own.1
             )));
         }
-        Self::boundary(&state, self.device, mounted).map_err(std::io::Error::other)?;
         Ok(state)
     }
 
@@ -6040,7 +6040,7 @@ fn a_reset_makes_a_directory_at_the_cleanup_s_greatest_depth_and_none_below_it()
 
 /// # Safety
 ///
-/// After `mount_root(dir)` succeeds, the reader that `swapping` returns increments `calls`. If the previous value equals `at` and `dup3` succeeds, `dir`'s descriptor then refers to `to`'s directory. The caller must permit subsequent uses of that descriptor to access `to`'s directory.
+/// After `mount_root(dir)` succeeds, the reader that `swapping` returns increments `calls`. If the previous value equals `at` and `dup3` succeeds, `dir`'s descriptor refers to `to`'s directory. The caller must ensure every holder can use the descriptor with its new target and must close or rebind the descriptor before any use outside the call that received the reader.
 unsafe fn swapping<'s>(
     to: &'s std::fs::File,
     at: u32,
@@ -6283,6 +6283,30 @@ fn a_state_directory_whose_descriptor_names_another_directory_behind_its_mount_r
             "the mount reads of a refused state directory, {what}"
         );
     }
+}
+
+#[test]
+fn a_state_directory_renamed_below_another_root_behind_its_mount_read_is_refused() {
+    let (scratch, other) = (BuildScratch::new(), BuildScratch::new());
+    std::fs::create_dir(scratch.anchored().join("state")).unwrap();
+    let moved = other.anchored().join("moved");
+    let renamed = |dir: &std::fs::File| {
+        let mounted = super::owner::mount_root(dir)?;
+        state::aside(&scratch.anchored().join("state"), &moved)?;
+        Ok(mounted)
+    };
+    let held = scratch.state_held_under(&renamed);
+    let refused = held.map(drop).map_err(|error| error.to_string());
+    let parent = format!(
+        "the opened state directory's parent is device {} inode {}, and the fixture holds device {} inode {}",
+        other.device, other.inode, scratch.device, scratch.inode
+    );
+    assert_eq!(
+        refused,
+        Err(parent),
+        "the state directory below another root"
+    );
+    assert_eq!(listed(&other.anchored()), ["moved"], "the other root");
 }
 
 #[test]
