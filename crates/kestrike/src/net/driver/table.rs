@@ -5,13 +5,13 @@
 //! - BOUNDED: the entries and their buffers are allocated at construction, and the free list, the inbox and the cancel list are threaded through the entries' own links, so no call allocates. A call that finds no free entry is refused `Busy` and changes nothing but the count of such refusals.
 //! - ONE BUFFER: an entry's buffer stands in exactly one place: in its entry, at home or with a queued request; with a [`Lent`]; with the polling side, from the start of its request to the terminal it publishes; in that unread terminal; or in a [`Done`] a take removed. It moves between them and no call copies a byte of it.
 //! - ONE TERMINAL: a request's terminal is written at most once, by whichever comes first of the polling side's [`Table::publish`], a [`Table::take`] at or after the deadline, the polling side's [`Table::next`] at or after the deadline of a request that waits in its entry while admission is open, and [`Table::stop`]. A put that still waits in its entry when one of the last three writes its terminal ends `NotStarted`: no send call was offered a frame of it. A terminal stays as written; a result the polling side publishes behind it is dropped, and counted as [`Counters::late_results`] states. A cancel writes none: it ends its request unread.
-//! - GENERATIONS: a [`Ticket`] names an entry and the entry's generation at the submit. [`Table::new`] starts every entry at generation 1, so no ticket it issues is all zero: the ticket of entry 0 at generation 0 names no request, and a take of it reads `Gone` and a cancel of it false. An entry takes another request only once its buffer is home, no [`Lent`] or [`Done`] of it is out and the polling side owes nothing for it: a request it started is published and reported retired, or returned unstarted. Where a ticket named its generation, the generation then rises by one, and an entry whose last generation a ticket named takes no further request. So no ticket reads the terminal of another request than its own.
+//! - GENERATIONS: a [`Ticket`] names an entry and the entry's generation at the submit. [`Table::new`] starts every entry at generation 1, so no ticket it issues is all zero: the ticket of entry 0 at generation 0 names no request, and a take of it reads `Gone` and a cancel of it false. An entry takes another request only once its buffer is home, no [`Lent`] or [`Done`] of it is out and the polling side owes nothing for it: a request it started is published and reported retired, or returned unstarted. Where a ticket named its generation, the generation then rises by one, and an entry whose last generation a ticket named takes no further request. So, where the polling side pairs each key with its own request's terminal, as "What the table trusts" states, no ticket reads the terminal of another request than its own.
 //!
 //! The handle's side calls [`Table::lend`], [`Table::put`], [`Table::submit`], [`Table::take`], [`Table::cancel`], [`Table::unlend`] and [`Table::release`]; the polling side calls [`Table::next`], [`Table::admitted`], [`Table::publish`], [`Table::retired`] and [`Table::unstarted`]; a stop calls [`Table::close`] and then [`Table::stop`].
 //!
 //! # What the table trusts
 //!
-//! The table checks the state of the entry a call names and no identity of the caller. A [`Ticket`], a [`Lent`] and a [`Done`] are valid with the table that issued them alone. A [`Lent`] or a [`Done`] that is dropped keeps its entry for the table's life, so the handle that wraps the table returns each one. For one [`Work::Start`] the polling side reports under its [`Started`] at most one admission, and then either one publication with one retirement behind it, or the start unstarted. A report whose key names an earlier request of its entry, or an entry that owes none, is refused or ignored and changes nothing; the key does not catch a terminal swapped between two requests that are both with the polling side, which is taken as the named one's. Each call's time is its caller's: the table compares it with a deadline alone, so the caller reads it at or after the `attempted_us` and the admission of every request the call can end.
+//! The table checks the state of the entry a call names and no identity of the caller. A [`Ticket`], a [`Lent`] and a [`Done`] are valid with the table that issued them alone. A [`Lent`] or a [`Done`] that is dropped keeps its entry for the table's life, so the handle that wraps the table returns each one. For one [`Work::Start`] the polling side reports under its [`Started`] either the start unstarted, ahead of any admission, or at most one admission and then one publication with one retirement behind it. A report whose key names an earlier request of its entry, or an entry that owes none, is refused or ignored and changes nothing, and a returned start is held to its entry's request, its instants and the length of its buffer. The key does not catch a terminal swapped between two requests that are both with the polling side, which is taken as the named one's, nor a start returned as another's whose request and instants equal its own. Each call's time is its caller's: the table compares it with a deadline alone, so the caller reads it at or after the `attempted_us` and the admission of every request the call can end.
 //!
 //! # What the late count rests on
 //!
@@ -615,13 +615,21 @@ impl Table {
         true
     }
 
-    /// Takes back the request [`next`](Self::next) handed out under `started`, which the polling side's driver did not take, with its buffer; the polling side owes nothing more for it. A request that is still pending waits in its entry again, ahead of every queued one, and the turn or the take that finds it there at its deadline ends it as a request that never started. One that a take at the deadline, a cancel or the stop ended meanwhile stays ended.
+    /// Takes back the request [`next`](Self::next) handed out under `started`, which the polling side's driver did not take, with its buffer; the polling side owes nothing more for it. A request that is still pending waits in its entry again, ahead of every queued one, also where it returns at or after its deadline, and the next terminal writer ends it as a request that never started: a take or a turn of the open table at or after its deadline writes `Expired`, the stop where it comes first `Stopped`, and each `NotStarted` for a put. One that a take at the deadline, a cancel or the stop ended meanwhile stays ended.
     ///
     /// # Errors
     ///
-    /// `submit` itself, whole, for a key that names no request its entry holds and for an entry whose start is not out: nothing changed.
+    /// `submit` itself, whole, with nothing changed: for a key that names no request its entry holds; for an entry whose start is not out; for a start whose admission was reported, which the driver took; and for a submit that is not the start's own by its key, its request, one of its three instants or the length of its buffer.
     pub fn unstarted(&mut self, started: Started, submit: Submit) -> Result<(), Submit> {
-        let owing = (self.started(started)).filter(|entry| entry.owed == Owed::Terminal);
+        let room = self.limits.metadata_cap as usize + self.limits.body_cap as usize;
+        let owing = (self.started(started))
+            .filter(|entry| entry.owed == Owed::Terminal && entry.admitted_us.is_none())
+            .filter(|entry| (entry.key, entry.request) == (submit.key, submit.request))
+            .filter(|entry| {
+                (entry.intended_us, entry.attempted_us, entry.deadline_us)
+                    == (submit.intended_us, submit.attempted_us, submit.deadline_us)
+            })
+            .filter(|_| submit.buffer.len() == room);
         let Some(entry) = owing else {
             return Err(submit);
         };
@@ -629,7 +637,7 @@ impl Table {
         // ONE BUFFER: a start's buffer is its entry's own, and it comes home with the request.
         (entry.owed, entry.buffer) = (Owed::Nothing, Some(submit.buffer));
         if entry.phase == Phase::Driven {
-            (entry.phase, entry.admitted_us) = (Phase::Queued, None);
+            entry.phase = Phase::Queued;
             self.inbox.push_first(&mut self.entries, at);
             return Ok(());
         }

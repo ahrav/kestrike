@@ -1039,6 +1039,132 @@ fn a_start_that_returns_behind_its_request_s_end_frees_the_entry() {
     );
 }
 
+/// A start whose admission was reported is the driver's and does not go back: `unstarted` refuses it, hands the submit back whole and changes nothing. The put it names stays with the polling side, so its deadline ends it `Expired` with its admission, as a driven put, and no turn hands it out again.
+#[test]
+fn a_start_whose_admission_was_reported_does_not_go_back() {
+    let mut table = Table::new(1, LIMITS);
+    let lent = table.lend(10).unwrap();
+    let ticket = table.put(lent, KEY, put(1, 1, 1), 1, 100, 11).unwrap();
+    let (started, submit) = begin(&mut table, 20);
+    let home = submit.buffer.as_ptr();
+    table.admitted(started, 21);
+    let submit = (table.unstarted(started, submit)).expect_err("an admitted start is the driver's");
+    assert_eq!(
+        (submit.intended_us, submit.buffer.as_ptr()),
+        (1, home),
+        "the submit comes back whole"
+    );
+    assert!(!table.waiting(), "the put waits for no second start");
+    let expired = done(table.take(ticket, 100));
+    assert_eq!(
+        stamps(&expired),
+        (Outcome::Expired, 100, 100, Some(21)),
+        "the admitted put ends as a driven one"
+    );
+    table.release(expired);
+    let unknown = Terminal::of(submit, Outcome::Unknown, 101);
+    assert_eq!(table.publish(started, unknown, 102), Ok(false));
+    assert!(table.retired(started));
+    assert_eq!(table.counters(), counters(0, 0, 0));
+}
+
+/// A returned start is held to its entry's own request. Two starts returned under each other's keys are both refused, and so is a submit that differs from the entry's request in its key, its request, one of its three instants or the length of its buffer; each comes back whole and nothing changes. Each start then returns under its own key, and its put starts again with its own bytes.
+#[test]
+fn a_start_returned_as_another_request_s_is_refused() {
+    let mut table = Table::new(2, LIMITS);
+    let mut lent = table.lend(10).unwrap();
+    lent.buffer()[0] = 0xA;
+    let first = table.put(lent, [1; 32], put(1, 0, 1), 1, 100, 11).unwrap();
+    let mut lent = table.lend(12).unwrap();
+    lent.buffer()[0] = 0xB;
+    let second = table.put(lent, [2; 32], put(1, 0, 1), 2, 100, 13).unwrap();
+    let (a, of_a) = begin(&mut table, 20);
+    let (b, of_b) = begin(&mut table, 20);
+    assert_eq!((a.entry, b.entry), (first.entry, second.entry));
+
+    let of_b =
+        (table.unstarted(a, of_b)).expect_err("the second request's start under the first's key");
+    let of_a =
+        (table.unstarted(b, of_a)).expect_err("the first request's start under the second's key");
+    assert_eq!((of_a.key, of_a.buffer[0]), ([1; 32], 0xA));
+    assert_eq!((of_b.key, of_b.buffer[0]), ([2; 32], 0xB));
+
+    let changes: [(&str, fn(&mut Submit)); 6] = [
+        ("key", |submit| submit.key = [9; 32]),
+        ("request", |submit| submit.request = put(1, 1, 1)),
+        ("intended_us", |submit| submit.intended_us += 1),
+        ("attempted_us", |submit| submit.attempted_us += 1),
+        ("deadline_us", |submit| submit.deadline_us += 1),
+        ("room", |submit| {
+            submit.buffer = vec![0; 15].into_boxed_slice()
+        }),
+    ];
+    for (field, change) in changes {
+        let mut other = Submit {
+            buffer: vec![0; 16].into_boxed_slice(),
+            ..of_a
+        };
+        change(&mut other);
+        assert!(table.unstarted(a, other).is_err(), "{field}");
+    }
+    assert!(!table.waiting(), "no refused return queued a request");
+    assert_eq!(table.counters(), counters(2, 0, 0));
+
+    assert!(table.unstarted(a, of_a).is_ok());
+    assert!(table.unstarted(b, of_b).is_ok());
+    let (again, submit) = begin(&mut table, 21);
+    assert_eq!((again, submit.key, submit.buffer[0]), (b, [2; 32], 0xB));
+    let (again, submit) = begin(&mut table, 21);
+    assert_eq!((again, submit.key, submit.buffer[0]), (a, [1; 32], 0xA));
+}
+
+/// A start that returns waits in its entry for the next terminal writer, also where it returns at or after its deadline. A put that returned ends `NotStarted` at the stop: the driver did not take it. A get that returned past its deadline ends `Expired` at the next turn of the open table. A start that returns behind the stop leaves the stop's terminal as written, readable, and its entry in use until that terminal is taken and released.
+#[test]
+fn a_returned_start_ends_at_the_next_terminal_writer() {
+    let mut table = Table::new(3, LIMITS);
+    let lent = table.lend(10).unwrap();
+    let returned = table.put(lent, KEY, put(1, 1, 1), 1, 100, 11).unwrap();
+    let overdue = get(&mut table, 2, 12, 20).unwrap();
+    let stopped = get(&mut table, 3, 13, 100).unwrap();
+    let (of_put, put_back) = begin(&mut table, 20);
+    let (of_overdue, overdue_back) = begin(&mut table, 20);
+    let (of_stopped, stopped_back) = begin(&mut table, 20);
+
+    assert!(table.unstarted(of_overdue, overdue_back).is_ok());
+    let expired = table.next(40);
+    assert!(
+        matches!(expired, Some(Work::Expired { entry }) if entry == overdue.entry),
+        "the turn past the deadline ends the returned get: {expired:?}"
+    );
+    let expired = done(table.take(overdue, 41));
+    assert_eq!(stamps(&expired), (Outcome::Expired, 40, 40, None));
+    table.release(expired);
+
+    assert!(table.unstarted(of_put, put_back).is_ok());
+    table.stop(50);
+    assert!(table.unstarted(of_stopped, stopped_back).is_ok());
+    assert_eq!(
+        table.counters(),
+        counters(2, 0, 0),
+        "each unread terminal keeps its entry"
+    );
+    let ended = done(table.take(stopped, 51));
+    assert_eq!(
+        stamps(&ended),
+        (Outcome::Stopped, 50, 50, None),
+        "the start that returned behind the stop kept the stop's terminal"
+    );
+    table.release(ended);
+    let unsent = done(table.take(returned, 52));
+    assert_eq!(
+        stamps(&unsent),
+        (Outcome::NotStarted, 50, 50, None),
+        "the returned put waited in its entry at the stop"
+    );
+    table.release(unsent);
+    assert_eq!(table.counters(), counters(0, 0, 0));
+}
+
 /// A report under the key of an earlier request of an entry reaches no later request of that entry. With A retired and B started in the same entry, A's admission stamps nothing of B, A's terminal comes back refused, and A's retirement frees nothing: B's own expiry carries no admission, and its entry stays in use until B's own retirement.
 #[test]
 fn a_report_under_an_earlier_request_s_key_reaches_no_later_request() {
