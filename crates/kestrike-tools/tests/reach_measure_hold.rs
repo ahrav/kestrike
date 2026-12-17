@@ -97,9 +97,35 @@ fn described(tool: u32, child: u32) -> bool {
     entries.flatten().any(|entry| {
         let link = fs::read_link(entry.path());
         let record = PathBuf::from(format!("/proc/{tool}/fdinfo")).join(entry.file_name());
-        link.is_ok_and(|link| link.as_os_str() == "anon_inode:[pidfd]")
+        link.is_ok_and(|link| names_a_pidfd(link.as_os_str()))
             && fs::read_to_string(record).is_ok_and(|text| text.lines().any(|read| read == line))
     })
+}
+
+/// A process descriptor's link reads `anon_inode:[pidfd]`, or `pidfd:[N]` with the decimal inode
+/// number `N` on kernels whose process descriptors live in pidfs.
+fn names_a_pidfd(link: &std::ffi::OsStr) -> bool {
+    let link = link.as_encoded_bytes();
+    let inode = link
+        .strip_prefix(b"pidfd:[")
+        .and_then(|rest| rest.strip_suffix(b"]"));
+    link == b"anon_inode:[pidfd]"
+        || inode.is_some_and(|digits| !digits.is_empty() && digits.iter().all(u8::is_ascii_digit))
+}
+
+#[test]
+fn a_process_descriptor_link_of_an_anonymous_inode_names_a_pidfd() {
+    assert!(names_a_pidfd("anon_inode:[pidfd]".as_ref()));
+    assert!(!names_a_pidfd("anon_inode:[eventfd]".as_ref()));
+    assert!(!names_a_pidfd("anon_inode:[pidfd] ".as_ref()));
+}
+
+#[test]
+fn a_process_descriptor_link_of_pidfs_names_a_pidfd() {
+    assert!(names_a_pidfd("pidfd:[12605462]".as_ref()));
+    assert!(!names_a_pidfd("pidfd:[]".as_ref()));
+    assert!(!names_a_pidfd("pidfd:[1260x]".as_ref()));
+    assert!(!names_a_pidfd("pipe:[12605462]".as_ref()));
 }
 
 fn pipe() -> (OwnedFd, OwnedFd) {
@@ -456,7 +482,7 @@ fn a_child_that_job_control_stopped_takes_its_stop_signal() {
         let lines = "echo $$ > \"$1\"; kill -STOP $$; exec sleep 30";
         words.extend(["3", "4", "sh", "-c", lines, "sh", text(&pid)]);
         let mut hold = Hold::started(&case, &words, false, Stdio::null());
-        let child = case.written("pid");
+        let child = hold.handed(&case, "pid");
         assert!(
             within(PROMPT, || state(child) == Some(b'T')),
             "group {group}: premise: the child stops itself"
@@ -486,7 +512,7 @@ fn a_child_that_outlasts_its_stop_signal_gets_sigkill_at_the_tool_s_bound() {
         text(&member),
     ];
     let mut hold = Hold::started(&case, &words, false, Stdio::null());
-    case.written("pid");
+    hold.handed(&case, "pid");
     let member = case.written("member");
     let began = Instant::now();
     hold.stop();
@@ -583,7 +609,7 @@ fn the_stop_signal_is_the_first_of_term_hup_and_int_that_the_tool_did_not_inheri
                 });
             }
         });
-        case.written("pid");
+        hold.handed(&case, "pid");
         hold.stop();
         let line = hold.line_within(PROMPT);
         assert_eq!(line, Some(format!("{code}\n")), "{code}");
@@ -757,7 +783,7 @@ fn a_group_member_that_outlives_its_leader_ends_before_the_status_line() {
         text(&member),
     ];
     let mut hold = Hold::started(&case, &words, false, Stdio::null());
-    case.written("pid");
+    hold.handed(&case, "pid");
     let member = case.written("member");
     let began = Instant::now();
     hold.stop();
@@ -784,7 +810,7 @@ fn a_tool_that_wakes_past_both_bounds_still_waits_the_reap_behind_its_sigkill() 
     let lines = "trap '' TERM; echo $$ > \"$1\"; exec sleep 300";
     let words = ["--group", "3", "4", "sh", "-c", lines, "sh", text(&pid)];
     let mut hold = Hold::started(&case, &words, false, Stdio::null());
-    let child = case.written("pid");
+    let child = hold.handed(&case, "pid");
     hold.stop();
     let short = Duration::from_secs(5);
     thread::sleep(ESCALATE - short);
@@ -854,7 +880,7 @@ fn a_direct_child_that_the_tool_s_sigkill_ends_reads_125() {
     let lines = "trap '' TERM; echo $$ > \"$1\"; exec sleep 300";
     let words = ["3", "4", "sh", "-c", lines, "sh", text(&pid)];
     let mut hold = Hold::started(&case, &words, false, Stdio::null());
-    let child = case.written("pid");
+    let child = hold.handed(&case, "pid");
     let began = Instant::now();
     hold.name(b"I");
     let line = hold.line_within(ESCALATE + REAP + PROMPT);
@@ -1100,7 +1126,7 @@ fn a_wait_that_fails_behind_the_stop_keeps_the_deadline_of_the_sigkill() {
     let words = ["3", "4", "sh", "-c", lines, "sh", text(&pid)];
     let err = File::create(case.path("err")).expect("the log");
     let mut hold = Hold::started_with(&case, &words, false, err.into(), timed_polls_fail);
-    let child = case.written("pid");
+    let child = hold.handed(&case, "pid");
     let began = Instant::now();
     hold.signal(libc::SIGTERM);
     let late = Duration::from_secs(20);
@@ -1406,7 +1432,7 @@ fn a_stop_byte_behind_64_bytes_of_one_packet_names_the_signal_of_the_answer() {
     command.args([".", "reach-measure", "hold"]).args(words);
     let mut hold = Hold::through(&case, command, (false, Stdio::null()), packets(), |_| {});
     hold.grant();
-    let child = case.written("pid");
+    let child = hold.handed(&case, "pid");
     let mut packet = vec![b'x'; 100];
     packet.push(b'I');
     hold.name(&packet);
@@ -1425,7 +1451,7 @@ fn a_direct_child_that_ends_by_its_own_sigkill_behind_a_failed_one_reads_the_sto
     let words = ["3", "4", "sh", "-c", lines, "sh", text(&pid)];
     let err = File::create(case.path("err")).expect("the log");
     let mut hold = Hold::started_with(&case, &words, false, err.into(), descriptor_signals_fail);
-    let child = case.written("pid");
+    let child = hold.handed(&case, "pid");
     let began = Instant::now();
     hold.stop();
     let line = hold.line_within(ESCALATE + REAP + PROMPT);
@@ -1737,7 +1763,7 @@ fn a_failed_wait_whose_state_reads_fail_still_sends_sigkill_at_the_tool_s_bound(
     let written = within(PROMPT, || pid.exists());
     let log = fs::read_to_string(case.path("err")).unwrap_or_default();
     assert!(written, "premise: the command starts: {log}");
-    let child = case.written("pid");
+    let child = hold.handed(&case, "pid");
     let began = Instant::now();
     hold.stop();
     let line = hold.line_within(ESCALATE + REAP + PROMPT);
