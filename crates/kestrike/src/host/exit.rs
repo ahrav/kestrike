@@ -19,6 +19,13 @@ pub enum Exit {
     /// The process ends, and its next incarnation derives its role from the records alone and runs that role's
     /// sequence, or the wait of a standby or unnamed role; no cause carries a role across incarnations.
     Rerun(Rerun),
+    /// When the sequence holds without requesting a flip, `recovery` identifies the shard record's last known
+    /// `(g, owner, E)`. The holds are DEVICE-FAILURE-HOLD and RECORDED-HOLDER-HOLD. The process ends, and the next
+    /// incarnation's sequence judges the records again. [`bring_up`](super::serve::bring_up) holds at the tenure's
+    /// own `(g, owner, E)` when its bootstrap or replay ended short of `Live` with no flip request, a deposing status
+    /// included. For `MetadataOutcome::ForeignFormat` with `authority.state` outside `{State::Withdrawn,
+    /// State::Closed}`, `serve::short_of_live` returns [`Exit::Retire`] at the tenure's target, and [`Exit::Fault`]
+    /// where the authority's basis is `Basis::Record`.
     Held {
         recovery: Target,
     },
@@ -28,6 +35,12 @@ pub enum Exit {
     /// tenure.
     /// The process ends, and the exit carries no retirement request (ROLE-BOUND).
     Deposed,
+    /// A flip request at `target`, the `(g, owner, E)` the request names. A sequence refusal that requests the flip
+    /// ends `Retire`, and so does a bring-up whose authority stands `State::Withdrawn` with a flip request. A
+    /// bring-up whose volume
+    /// another build formatted (`MetadataOutcome::ForeignFormat`) ends `Retire` at the tenure's own `(g, owner, E)`
+    /// while its authority stands, except on the record basis, where `serve::short_of_live` returns
+    /// [`Exit::Fault`]. On `Retire`, the process parks and retains the volume, leaving the flip request pending.
     Retire(Target),
     /// A sequence refused with neither a flip request nor a hold, or with a hold that recurs on every rerun: a
     /// suffix-only record, nobody holding the reservation beside recorded registrants, or a coverage page that fails
@@ -104,6 +117,7 @@ pub enum Rerun {
     /// undecodable and its poll names no exit; and when an owner poll's `Deposed` verdict finds no later tenure
     /// observed and no exit named by `serve::ended`, as under an open unheld, recorded-holder or unverified
     /// withdrawal. The next incarnation's sequence judges the records and the reservation again.
+    /// A `Cause::HolderVolume` withdrawal, for a holder of another volume, ends in [`Exit::Fault`].
     Withdrawn,
     /// The serving tenure's authority withdrew for a planned exit (`Cause::Planned`), whether it is still open or
     /// closed, with no flip requested and no later tenure observed (`serve::ended`). A roll at the tenure's bound, an
