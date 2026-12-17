@@ -7990,7 +7990,8 @@ const OWN_SYS_BIND: &str =
 /// Where two `proc` mounts stand at `/proc`, the bind shows the directory of the one on top by its parent link,
 /// wherever the table lists that mount, and names its device; a bind on the lower mount is hidden under the upper
 /// one and changes no read. The upper mount is the one on top by that link whichever of the two has the larger
-/// mount ID. The layout holds the record's place, root, parent and device and neither its source nor its access
+/// mount ID. The layout holds the record's place, type, root, parent and device and neither its source nor its
+/// access
 /// mode: a `proc` instance mounted under another source name and the bind ahead of its read-only remount read the
 /// same. The runtime's other default mounts below `/proc`, read-only binds of other entries on
 /// themselves and masks over a directory and over a file, and a mount below `/proc/sys` with the copy the recursive
@@ -8013,6 +8014,10 @@ fn a_bind_of_the_proc_instance_s_sys_directory_on_itself_covers_no_entry_below_i
     let stacked = format!("{OWN_SYS_ROOT}{OWN_SYS_PROC}{upper}{on_upper}");
     let moved = format!("{OWN_SYS_ROOT}{upper}{OWN_SYS_PROC}{on_upper}");
     let hidden = format!("{one}{upper}{on_upper}");
+    let third = format!(
+        "{OWN_SYS_ROOT}{OWN_SYS_PROC}{upper}26 24 0:63 / /proc rw - proc proc rw\n\
+         27 26 0:63 /sys /proc/sys ro - proc proc rw\n"
+    );
     let renumbered = format!(
         "{OWN_SYS_ROOT}24 26 0:62 / /proc rw - proc proc rw\n\
          26 20 0:24 / /proc rw - proc proc rw\n\
@@ -8041,6 +8046,10 @@ fn a_bind_of_the_proc_instance_s_sys_directory_on_itself_covers_no_entry_below_i
             "two proc mounts at the base, the one on top listed first",
         ),
         (&hidden, "two proc mounts at the base, a bind on each"),
+        (
+            &third,
+            "three proc mounts at the base, the bind on the one on top",
+        ),
         (
             &renumbered,
             "two proc mounts at the base, the one on top with the smaller mount ID",
@@ -8075,8 +8084,10 @@ fn a_bind_of_the_proc_instance_s_sys_directory_on_itself_covers_no_entry_below_i
 /// Each table of the loop passes the table's check and holds a mount the admitted layout excludes, and under each
 /// the binder's read of the instance and boot IDs gives no pair and the entry the mount stands over reads as
 /// covered. The whole `proc` mount the bind is attached to is on top at the base by parent links alone: where the
-/// links leave another mount at the base unordered against it, the bind is refused whichever of the two the table
-/// lists first. The tables behind the loop are read through one entry each. A mount on the IPv6 switch's lookup
+/// links leave another mount at the base unordered against it and the table lists the bind behind that mount, the
+/// bind is refused whichever of the two base mounts the table lists first. Listed behind the bind, that mount is
+/// on top by list order, and the rule for a mount at the base judges the entry. The tables behind the loop are
+/// read through the entries named with them. A mount on the IPv6 switch's lookup
 /// that the bind hides changes no read; its copy attached to the bind covers the switch, and the pair, whose
 /// lookup the copy stands off, still reads. Another directory of the instance bound on itself directly below the
 /// base covers its entries. The boot ID spelled through a `..`, below the base or in the base's own spelling,
@@ -8186,9 +8197,18 @@ fn every_other_mount_below_a_base_covers_beside_the_proc_instance_s_own_sys_bind
             "a mount stacked over the admitted bind between it and the entry",
         ),
         (
-            format!("{admitted}24 23 0:40 / /proc/sys/kernel/random/boot_id ro - tmpfs tmpfs rw\n"),
+            format!(
+                "{admitted}24 23 0:40 /boot_id /proc/sys/kernel/random/boot_id ro - tmpfs tmpfs rw\n"
+            ),
             &boot,
             "a mount over the entry itself, on the admitted bind",
+        ),
+        (
+            format!(
+                "{admitted}24 21 0:40 /tag /sys/devices/virtual/dmi/id/board_asset_tag ro - tmpfs tmpfs rw\n"
+            ),
+            &tag,
+            "a mount over the other identifier's entry, beside the admitted bind",
         ),
         (
             format!(
@@ -8260,7 +8280,8 @@ fn every_other_mount_below_a_base_covers_beside_the_proc_instance_s_own_sys_bind
         "another directory of the instance bound on itself directly below the base"
     );
     let stepped = host.proc.join("sys/kernel/../kernel/random/boot_id");
-    fixture.table(&format!("{OWN_SYS_ROOT}{OWN_SYS_PROC}"));
+    let above = host.proc.join("sys/../sys/kernel/random/boot_id");
+    table(OWN_SYS_PROC);
     assert_eq!(
         host.kernel_text(&stepped).as_deref(),
         Some(BOOT),
@@ -8272,12 +8293,25 @@ fn every_other_mount_below_a_base_covers_beside_the_proc_instance_s_own_sys_bind
         None,
         "the boot ID spelled through a parent step, under the admitted bind"
     );
+    assert_eq!(
+        host.kernel_text(&above),
+        None,
+        "the boot ID spelled through a parent step out of the bind and back, under the admitted bind"
+    );
+    table(&format!(
+        "{OWN_SYS_PROC}25 22 0:24 /sys /proc/sys ro - proc proc rw\n24 24 0:24 / /proc rw - proc proc rw\n"
+    ));
+    assert_eq!(
+        host.kernel_text(&boot).as_deref(),
+        Some(BOOT),
+        "a whole proc the links leave unordered at the base, listed behind the bind: on top by list order"
+    );
     let aliased = Host {
         proc: host.proc.join("../proc"),
         ..host.clone()
     };
     let through = aliased.proc.join("sys/kernel/random/boot_id");
-    fixture.table(&format!("{OWN_SYS_ROOT}{OWN_SYS_PROC}"));
+    table(OWN_SYS_PROC);
     assert_eq!(
         aliased.kernel_text(&through).as_deref(),
         Some(BOOT),

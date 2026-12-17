@@ -1979,7 +1979,8 @@ impl Host {
     /// `sys` and at or above the resolved entry path, or at or above a
     /// place where a name is looked up on the way to it, the one
     /// [on top](Mounts::on_top) by parent links decides coverage; list
-    /// order decides only between mounts the links leave unordered. Bind
+    /// order decides only between mounts the links leave unordered, and
+    /// mounts the table leaves [tied](Mounts::tied) count as coverage. Bind
     /// mounts of sysfs subtrees retain the `sysfs` type, so a mount
     /// strictly below `sys` counts as coverage regardless of type, and a
     /// mount at `sys` counts unless it is a `sysfs` mount whose root is
@@ -2000,7 +2001,10 @@ impl Host {
     /// attached to the whole `proc` mount on top at `proc` and on that
     /// mount's device. Parent links alone place that mount on top: a mount
     /// at `proc` that the links leave unordered against it refuses the
-    /// layout. A container runtime keeps `/proc/sys` read-only by
+    /// layout. Where the table lists such a mount behind the bind, that
+    /// mount is the candidate on top by list order, and the rule for a
+    /// mount at `proc` judges the entry. A container runtime keeps
+    /// `/proc/sys` read-only by
     /// binding the directory on itself and remounting the bind read-only,
     /// and that bind has this record. It shows the `sys` directory of the
     /// `proc` instance at `proc`, the directory path lookup reaches without
@@ -2011,9 +2015,11 @@ impl Host {
     /// descent alone. An entry whose path names a `..`, below `proc` or in
     /// the spelling of `proc` itself, counts as covered under the bind: the
     /// lookups step such a name back lexically, where the kernel's step up
-    /// to the thread's root directory enters a mount stacked on it.
+    /// to the thread's root directory enters a mount stacked on it. The
+    /// guard reads the entry's own path: a `..` in the text of a link on
+    /// the way is stepped as every lookup steps it.
     ///
-    /// Every other mount below `proc` counts:
+    /// Every other mount the lookup reaches below `proc` counts:
     ///
     /// - a mount of another type at `proc/sys`;
     /// - a `proc` mount there with another root, another device or another
@@ -2036,9 +2042,9 @@ impl Host {
     /// where no record away from `/` names that parent; the runtime's
     /// other read-only binds and masks below `proc` and `sys` cover the
     /// entries below them; and a mount on top at `sys` passes only as the
-    /// whole `sysfs`, while an entry with no mount at or below `sys` on its
-    /// lookup passes too, so whether `sys` stands there as the whole
-    /// `sysfs` stays unread.
+    /// whole `sysfs`, while a lookup that reaches no mount at or below
+    /// `sys` is judged by no record there, so whether `sys` stands there
+    /// as the whole `sysfs` stays unread.
     fn procfs_covered(&self, mounts: &Mounts<'_>, entry: &Path) -> bool {
         self.covered(mounts, &self.proc, "proc", entry)
     }
@@ -2293,7 +2299,10 @@ impl Host {
                     !table[top].whole(own)
                 } else {
                     let stepped = entry.components().any(|part| part == Component::ParentDir);
-                    base != self.proc || stepped || !mounts.own_sys_bind(&candidates, top, own)
+                    base != self.proc
+                        || own != "proc"
+                        || stepped
+                        || !mounts.own_sys_bind(&candidates, top, own)
                 }
             }
             Top::Ambiguous | Top::Absent => true,
@@ -3382,17 +3391,15 @@ impl<'a> Mounts<'a> {
         let Some(whole) = self.parent(top).filter(based) else {
             return false;
         };
-        let under = |index: usize| {
-            std::iter::successors(self.parent(whole), |&lower| self.parent(lower))
-                .any(|lower| lower == index)
-        };
+        let under: Vec<usize> =
+            std::iter::successors(self.parent(whole), |&lower| self.parent(lower)).collect();
         table[top].shows(own, "/sys")
             && table[whole].whole(own)
             && table[top].device == table[whole].device
             && table[top].point() == table[whole].point().join("sys")
             && (candidates.iter()).all(|&(index, at_base)| {
                 if at_base {
-                    index == whole || under(index)
+                    index == whole || under.contains(&index)
                 } else {
                     index == top
                 }

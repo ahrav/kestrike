@@ -132,7 +132,8 @@
 //!   directory path lookup reaches without it, and `Host::shown` passes
 //!   the paths below it as the kernel's own. The record's place, type,
 //!   root, parent and device make the layout, not its access mode: the
-//!   same bind ahead of its read-only remount passes as well. Every other
+//!   same bind ahead of its read-only remount passes as well. A path that
+//!   names a `..` is refused under the bind. Every other
 //!   bind of a subtree covers, the runtime's read-only binds of other
 //!   directories on themselves included. The admission is derived: its
 //!   evidence is the kernel's path lookup, the runtimes' sources and runs
