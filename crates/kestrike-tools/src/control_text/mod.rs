@@ -1,8 +1,16 @@
 //! Test ids select module scopes by the declarations reachable from each crate root, from a
-//! package's first root alone, from its binary root alone, or from the root of one integration
-//! target. The tools crate's
+//! package's library root alone, from its binary root alone, from the root of one integration
+//! target, or from the root of a target at another file of `src`. The tools crate's
 //! build script declares that crate's tool modules and cases, and `generated` reads them by the
 //! script's rule.
+//!
+//! A strict lookup reads one target through one selected root. It holds a closed list of forms
+//! that it reads as the build reads them, and it refuses a form outside the list: a file or a
+//! module on the way that it cannot read with the file's path, and a declaration that it
+//! cannot read by refusing the cited name for its target. It takes no neighbouring file, no
+//! other spelling and no other declaration in its place. The lenient walk, the library
+//! holder's read through it and a citation with no placed origin search more widely, and their
+//! answer names no exact target.
 
 mod cases;
 mod cfg;
