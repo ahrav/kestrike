@@ -76,7 +76,11 @@ pub(crate) const HAND_OVER_FIRST: &str = "hand-over precedes Starting";
 /// `Starting` status ahead of it.
 pub(crate) const INCARNATIONS_INCREASE: &str = "incarnations increase";
 /// The oracle's rule for an incarnation whose role read and sequence did not follow its own `Starting` status, or
-/// whose `Starting` status followed a store request or a reservation command of the incarnation.
+/// whose `Starting` status followed a store request or a reservation command of the incarnation. The requests
+/// are those the volume's backing store counted for the shard's record and the volume's, and the commands those
+/// the reservation table logged: a read that a fault layer refused ahead of the store, a read of another key and
+/// a command refused ahead of the log are not among them. The phase's own cases hold the first attempted read
+/// of any key and the connect.
 pub(crate) const STARTING_FIRST: &str = "Starting precedes recovery";
 pub(crate) const SUPERVISED_RESTART: &str = "witness supervised-restart-served missing";
 pub(crate) const FINAL_HANDED_OVER: &str = "witness final-status-handed-over missing";
