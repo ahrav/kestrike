@@ -13,6 +13,9 @@
 //!   the cell's own invocation was seen, by the seams the command hands it, to judge that directory and that
 //!   start ([`Witness`]), and where [`tied`] ties both to the report the cell's check left; every other
 //!   reading reads `check:reading`.
+//! - ONE-ARM: The case observes the arm's word once ([`check_under`]) and hands that one value to the cell's
+//!   check and to its own reader of the two words, so the verdict it prints was given under the arm it
+//!   judged the reading by.
 
 use std::fs::File;
 use std::io::{self, Write};
@@ -34,17 +37,17 @@ use super::super::cell::state;
 use super::super::cell::tools::Printed;
 use super::commands::{judging, usage, written};
 use super::hold::Armed;
-use super::instant::Instant;
+use super::instant::{self, Instant};
 use super::reading::{self, Start, UNREAD};
 
-/// The gated check's command: [`check_by`] over the cell's own check with its own seams, for the owner of the
-/// state directory that the cell's check demands. Each seam is the cell's own behind one note: from inside
+/// The gated check's command: [`check_under`] over the cell's own check with its own seams, for the owner of
+/// the state directory that the cell's check demands. Each seam is the cell's own behind one note: from inside
 /// the cell's invocation it notes the state directory that invocation holds ([`Witness::note`]), so the gated
 /// check ties its judgment to the directory and the start the cell's check itself judged, and to no report
 /// that another writer left.
 pub(crate) fn check_command(var: Var<'_>) -> i32 {
     let caller = (0, (own_euid(), &Host::system()));
-    let cell = |printed: &mut Vec<u8>, seen: &Witness| {
+    let cell = |var: Var<'_>, printed: &mut Vec<u8>, seen: &Witness| {
         let answers = |dir: &Path| {
             seen.note(dir);
             answering(dir)
@@ -55,7 +58,24 @@ pub(crate) fn check_command(var: Var<'_>) -> i32 {
         };
         commands::check_as(var, caller, (answers, calls), &mut clock_us, printed)
     };
-    check_by(var, caller.0, cell, &mut Printed)
+    check_under(var, caller.0, cell, &mut Printed)
+}
+
+/// `check_under` is the one composition the command and its cases run: [`check_by`] over the cell's check
+/// `cell`, with the arm's word observed once. The gated check reads the arm for what it judges by, a
+/// reading or none ([`judging`]), and the cell's check reads it again for the rule of its verdict. Read
+/// twice, the two could differ: under a control arm of the first read the case holds no directory and reads
+/// no reading, and would print as its own the passing verdict that the cell's check gave under an event arm
+/// of the second. So the composition observes the word here ([`instant::once`]) and hands the one value to
+/// both: `cell` takes the words it reads from this function, and from no lookup of its own.
+pub(crate) fn check_under(
+    var: Var<'_>,
+    owner: u32,
+    cell: impl FnOnce(Var<'_>, &mut Vec<u8>, &Witness) -> i32,
+    out: &mut impl Write,
+) -> i32 {
+    let var: Var<'_> = &instant::once(var, Reader::name(instant::ARM));
+    check_by(var, owner, |printed, seen| cell(var, printed, seen), out)
 }
 
 /// What the cell's check of one invocation was seen to judge: the state directory it holds, by its device

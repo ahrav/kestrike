@@ -5681,3 +5681,90 @@ fn an_owner_s_record_that_stands_with_no_tenure_record_is_an_entered_tenure() {
         assert_eq!(check(dir), passed, "{kind}: with the entry away");
     }
 }
+
+/// ONE-ARM: a gated command observes the arm's word once and hands its two readers the one value. The
+/// provider here answers one arm at its first call and the other at each later one. Through the check's
+/// composition, the cell's check reads the arm from the words it is handed, as the cell's reader of an
+/// exercise does, and gets the arm the case judged by: under a first answer of `control` the case reads no
+/// reading and prints the verdict a control check gave, and under a first answer of `event` it judges the
+/// reading beside an event check's verdict; the provider is asked once either way. A check that asked again
+/// would print, with no `READING` line, the passing verdict that the cell's check gave under the event arm.
+/// The start and the owner observe the word in their one composition, behind the crash's read and ahead of
+/// the cell's command, whose reader of the exercise and whose kind's reader then take the one value.
+#[test]
+fn a_gated_command_reads_the_arm_once_for_the_cell_s_reader_and_its_own() {
+    use super::super::cell::commands::Var;
+    use super::super::cell::inputs::Reader;
+    use super::check::check_under;
+    let (cell, whole) = (passing_cell(), whole_report());
+    let root = Scratch::new();
+    let path = root.path().join("state");
+    evidenced(&path, Some(&whole));
+    let given = words(&path, None);
+    let changing = |asked: &Cell<u32>, first: &str, later: &str, name: &str| match name {
+        "KESTRIKE_CELL_ARM" => {
+            asked.set(asked.get() + 1);
+            let word = if asked.get() == 1 { first } else { later };
+            Some(OsString::from(word))
+        }
+        name => given(name),
+    };
+    let rows: [(&str, &str, Arm, &[&str]); 2] = [
+        ("control", "event", Arm::Control, &["RESULT", "CLOCK"]),
+        (
+            "event",
+            "control",
+            Arm::Event,
+            &["RESULT", "CLOCK", READING_TAG],
+        ),
+    ];
+    for (first, later, arm, tags) in rows {
+        let (asked, read) = (Cell::new(0), Cell::new(None));
+        let var = |name: &str| changing(&asked, first, later, name);
+        let stand_in = |var: Var<'_>, printed: &mut Vec<u8>, seen: &Witness| {
+            // As the cell's reader of an exercise reads the arm, from the words the check hands it.
+            let word = Reader(var).set("ARM").unwrap();
+            read.set(Arm::parse(word.as_deref()));
+            celled(&path, &cell)(printed, seen)
+        };
+        let mut out = Vec::new();
+        let ended = check_under(&var, own_euid(), stand_in, &mut out);
+        assert_eq!(ended, 0, "{first} first");
+        let (result, printed) = lines_of(out);
+        assert_eq!(
+            read.get(),
+            Some(arm),
+            "{first} first: the arm the cell's check read"
+        );
+        assert_eq!(asked.get(), 1, "{first} first: the arm is asked for once");
+        assert_eq!(verdict(&result), (true, "Warm"), "{first} first");
+        assert_eq!(printed, tags, "{first} first: the lines of that arm");
+    }
+    let asked = Cell::new(0);
+    let var = |name: &str| changing(&asked, "control", "event", name);
+    let seen = super::instant::once(&var, Reader::name(super::instant::ARM));
+    let named = super::instant::named(&seen);
+    assert_eq!(named, Ok(None), "the writes record's reader: control");
+    let word = Reader(&seen).set("ARM").unwrap();
+    let exercised = Arm::parse(word.as_deref());
+    assert_eq!(exercised, Some(Arm::Control), "the cell's reader");
+    assert_eq!(asked.get(), 1, "one observation serves both readers");
+    let source = include_str!("commands.rs");
+    let composed = [
+        ("pub(crate) fn owner_under(", "commands::owner_by("),
+        ("pub(crate) fn start_under<", "commands::start_by("),
+    ];
+    for (command, cell_s) in composed {
+        let (_, body) = source.split_once(command).unwrap();
+        let (body, _) = body.split_once("\n}\n").unwrap();
+        let steps = [
+            "Given::read(&instant::crash_words(var))",
+            "let var: Var<'_> = &instant::once(var, Reader::name(instant::ARM));",
+            cell_s,
+        ];
+        let places = steps.map(|step| body.find(step).unwrap_or_else(|| panic!("{step}")));
+        assert!(places.is_sorted(), "{command}: {places:?}");
+        let observed = body.matches("Reader::name(instant::ARM)").count();
+        assert_eq!(observed, 1, "{command}: one observation of the arm");
+    }
+}

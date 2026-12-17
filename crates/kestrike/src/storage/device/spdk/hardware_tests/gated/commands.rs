@@ -538,6 +538,9 @@ pub(crate) fn owner_under(
         Ok(crash) => crash,
         Err(why) => return usage(&instant::beside(&why)),
     };
+    // The cell's reader of the exercise and the writes record's reader each read the arm's word: both
+    // take the one value observed here, behind the crash's read, which knows no arm.
+    let var: Var<'_> = &instant::once(var, Reader::name(instant::ARM));
     commands::owner_by(var, caller, kind, |exercise, given, binder| match admitted(
         var,
         &exercise.base,
@@ -1154,6 +1157,8 @@ fn start_command(var: Var<'_>) -> i32 {
 /// ([`instant::beside`]). It observes the count of the device's bytes once as well ([`instant::once`]), behind
 /// the crash's read: the cell's admission of that count against the workload and the device and the cap of
 /// the reading through the kernel's node ([`worded`]) are one value, whatever `var` gives for the name later.
+/// It observes the arm's word once in the same place: the cell's start reads it for its exercise and
+/// [`worded`] for what the start arms of the writes record, and both take the one value.
 /// Its owner object is
 /// [`worded`]'s, which reads the start's words of the writes record and hands the owner's unit what `var` names.
 /// Behind the launch it exits as [`behind_launch`] does.
@@ -1169,6 +1174,7 @@ pub(crate) fn start_under<U: super::super::cell::units::Units>(
         Err(why) => return usage(&instant::beside(&why)),
     };
     let var: Var<'_> = &instant::once(var, Reader::name(BYTES));
+    let var: Var<'_> = &instant::once(var, Reader::name(instant::ARM));
     let kind = |binder: Binder, _: Option<&str>| worded(var, Cased(binder, crash));
     commands::start_by(
         var,
