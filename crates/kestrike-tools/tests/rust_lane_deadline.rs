@@ -1719,6 +1719,7 @@ fn the_lab_probe_passes_the_given_status_and_first_line_and_fails_every_other_en
 /// a FIFO left at the name is removed ahead of the open, so the link's target keeps its bytes and the open waits
 /// on no reader. A command that puts a link at the name fails the probe, though the link's target holds the
 /// expected line and the command ended with the expected status, and the lane prints no line of the target.
+/// Where the probe cannot create its log, a directory at the name here, it fails and does not run its command.
 #[test]
 fn the_lab_probe_reads_the_log_it_opened_and_no_file_that_a_link_at_its_name_reaches() {
     let kept = format!("{LAB_LINE}\n{TOKEN}\n");
@@ -1774,4 +1775,86 @@ fn the_lab_probe_reads_the_log_it_opened_and_no_file_that_a_link_at_its_name_rea
     );
     let target = fs::read_to_string(&path).expect("the kept file reads");
     assert_eq!(target, kept, "the probe wrote the link's target");
+    let body = format!(
+        "mkdir \"$EVIDENCE/lab-line.txt\"\nlab_probe lab-line 2 '^' '{LAB_LINE}' bash -c ': > \"$EVIDENCE/ran\"; exit 2'\n"
+    );
+    let (ran, lane, _) = probed(&body, &kept);
+    assert_eq!(ran.code, Some(1), "{}{}", ran.stdout, ran.stderr);
+    assert_eq!(
+        lines_of(&ran.stdout),
+        [
+            "::error::lab-line: the lane could not create lab-line.txt in the evidence, so its command did not run"
+        ],
+        "{}",
+        ran.stdout
+    );
+    assert!(
+        !lane.path("evidence/ran").exists(),
+        "the probe ran its command with no log"
+    );
+}
+
+/// The workspace lane builds the owner binary under the lab step's environment through `step` under
+/// `noclobber`, behind a removal of the log's name: the lines from that removal to the line that turns
+/// `noclobber` off, taken from the lane's text. Over a stand-in build that prints a line and fails, a link or a
+/// FIFO left at the log's name is removed ahead of the open, the link's target keeps its bytes, and the lane
+/// prints the build's own line.
+#[test]
+fn the_owner_binary_s_lab_build_writes_a_log_of_its_own_and_no_file_that_a_link_at_its_name_reaches()
+ {
+    let script = lane_script();
+    let opening = "  rm -f -- \"$EVIDENCE/lab-owner.txt\" ";
+    let closing = "  set +o noclobber\n";
+    let (_, rest) = script
+        .split_once(&format!("\n{opening}"))
+        .expect("the lane removes the name of the owner build's log");
+    let (lines, _) = rest
+        .split_once(closing)
+        .expect("the lane turns noclobber off behind the owner build");
+    let functions = cut(&script, &["fail", "step"]);
+    let kept = format!("{TOKEN}\n");
+    let rows = [
+        (
+            "a symbolic link left at the name",
+            "ln -s \"$KEPT\" \"$EVIDENCE/lab-owner.txt\"\n",
+        ),
+        (
+            "a hard link left at the name",
+            "ln \"$KEPT\" \"$EVIDENCE/lab-owner.txt\"\n",
+        ),
+        (
+            "a FIFO left at the name",
+            "mkfifo \"$EVIDENCE/lab-owner.txt\"\n",
+        ),
+    ];
+    for (row, left) in rows {
+        let program = format!(
+            "set -Eeuo pipefail\nmkdir -p \"$EVIDENCE\"\n{functions}deadline() {{ shift; \"$@\"; }}\n\
+             lab=(bash -c 'echo built; exit 3' bash)\n{left}{opening}{lines}{closing}"
+        );
+        let lane = Lane::new();
+        let path = lane.path("kept.txt");
+        fs::write(&path, &kept).expect("the kept file is written");
+        let mut command = bash(&lane, &program);
+        command.env("KEPT", &path);
+        let ran = waited(command, Streams::Piped, PAUSED, "the owner build's shell");
+        assert_eq!(ran.code, Some(1), "{row}: {}{}", ran.stdout, ran.stderr);
+        let shown = lines_of(&ran.stdout);
+        assert_eq!(
+            shown[1..],
+            [
+                "built",
+                "::error::lab-owner failed; see lab-owner.txt in the evidence"
+            ],
+            "{row}: {}",
+            ran.stdout
+        );
+        let target = fs::read_to_string(&path).expect("the kept file reads");
+        assert_eq!(target, kept, "{row}: the build wrote the link's target");
+        let log = lane.path("evidence/lab-owner.txt");
+        let kind = fs::symlink_metadata(&log).expect("the log's name stands");
+        assert!(kind.file_type().is_file(), "{row}");
+        let written = fs::read_to_string(&log).expect("the build's log reads");
+        assert_eq!(written, "built\n", "{row}");
+    }
 }

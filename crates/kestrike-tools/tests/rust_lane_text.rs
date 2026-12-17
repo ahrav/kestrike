@@ -1584,7 +1584,7 @@ fn the_lab_step_sets_the_lab_cfg_in_two_commands_of_one_package_and_requires_eac
         .split_once("  lab_flags=")
         .expect("workspace runs the lab step");
     let (lab, _) = lab
-        .split_once("  step lab-owner ")
+        .split_once("  rm -f -- \"$EVIDENCE/lab-owner.txt\" ")
         .expect("the lane case of the lab guard stands behind the lab step");
     let step = concat!(
         "\"--cfg kestrike_lab -D warnings\"\n",
@@ -1629,14 +1629,16 @@ fn the_lab_step_sets_the_lab_cfg_in_two_commands_of_one_package_and_requires_eac
 }
 
 /// The lane case of the lab guard stands behind the lab step and ends the lane's commands. It builds the owner
-/// binary under the step's environment and has Cargo start it under that environment through a target runner
+/// binary under the step's environment, through `step` under `noclobber` behind a removal of the log's name, and
+/// has Cargo start it under that environment through a target runner
 /// that empties the program's environment, with no argument, and requires exit status 2 and the lab line as the
 /// first line of its standard error. It then runs three builds of the owner binary's package: with the marker
 /// unset and the step's flags in `RUSTFLAGS`, with the marker unset and those flags in
 /// `CARGO_ENCODED_RUSTFLAGS`, and with the marker empty, and requires of each Cargo's status for a failed build
 /// and its own error line as the first error the build states. The start and the three builds run through
 /// `lab_probe`, which the script defines once: it opens the command's log once, under `noclobber` behind a
-/// removal of the name, reads and prints it through that descriptor alone, compares the line whole and by its
+/// removal of the name, fails where it cannot create the log, reads and prints it through that descriptor alone,
+/// compares the line whole and by its
 /// bytes, and leaves 124 in `exit.txt` behind a command its deadline stopped, with a failure that names the
 /// deadline. Every Cargo command names the one package and
 /// the step's directory, and each `took` line states the deadline its command ran under. The lab line and the
@@ -1650,10 +1652,13 @@ fn the_lane_case_of_the_lab_guard_starts_the_lab_built_binary_and_requires_three
     let script = read(LANE_SCRIPT);
     let lane = function(&script, "workspace");
     let (_, case) = lane
-        .split_once("  step lab-owner ")
+        .split_once("  rm -f -- \"$EVIDENCE/lab-owner.txt\" ")
         .expect("the lane case of the lab guard stands behind the lab step");
     let commands = concat!(
-        "deadline Nm \"${lab[@]}\" build --locked -p kestrike-aws --bin kestrike-owner\n",
+        "2> /dev/null || true\n",
+        "  set -o noclobber\n",
+        "  step lab-owner deadline Nm \"${lab[@]}\" build --locked -p kestrike-aws --bin kestrike-owner\n",
+        "  set +o noclobber\n",
         "  lab_cfg=${lab_flags#--cfg }\n",
         "  lab_cfg=${lab_cfg%% *}\n",
         "  lab_line=\"kestrike-owner: lab build: this binary was compiled under the cfg $lab_cfg; it stays on the lab host that built it and is no release artifact\"\n",
@@ -1677,14 +1682,12 @@ fn the_lane_case_of_the_lab_guard_starts_the_lab_built_binary_and_requires_three
         "  local name=$1 status=$2 first=$3 line=$4 code=0 began=$SECONDS log= reason\n",
         "  shift 4\n",
         "  set -o noclobber\n",
-        "  if rm -f -- \"$EVIDENCE/$name.txt\" 2> /dev/null && { exec {log}> \"$EVIDENCE/$name.txt\"; } 2> /dev/null \\\n",
-        "    && [ -f \"/proc/self/fd/$log\" ]; then\n",
-        "    deadline Nm \"$@\" > /dev/null 2>&\"$log\" {log}>&- || code=$?\n",
-        "  else\n",
-        "    log='' code=1\n",
-        "  fi\n",
+        "  rm -f -- \"$EVIDENCE/$name.txt\" 2> /dev/null && { exec {log}> \"$EVIDENCE/$name.txt\"; } 2> /dev/null \\\n",
+        "    && [ -f \"/proc/self/fd/$log\" ] \\\n",
+        "    || fail \"$name: the lane could not create $name.txt in the evidence, so its command did not run\"\n",
+        "  deadline Nm \"$@\" > /dev/null 2>&\"$log\" {log}>&- || code=$?\n",
         "  echo \"$name took $((SECONDS - began)) s of its Nm deadline\"\n",
-        "  [ -n \"$log\" ] && [ ! -L \"$EVIDENCE/$name.txt\" ] && [ \"$EVIDENCE/$name.txt\" -ef \"/proc/self/fd/$log\" ] \\\n",
+        "  [ ! -L \"$EVIDENCE/$name.txt\" ] && [ \"$EVIDENCE/$name.txt\" -ef \"/proc/self/fd/$log\" ] \\\n",
         "    && [ \"$code\" -eq \"$status\" ] && grep -m 1 -- \"$first\" \"/proc/self/fd/$log\" | grep -qxF -- \"$line\" || {\n",
         "    reason=\"$name exited $code, where it exits $status, or the first line of its standard error that matches '$first' is not '$line'\"\n",
         "    if [ \"$code\" -eq 124 ]; then\n",
@@ -1692,7 +1695,7 @@ fn the_lane_case_of_the_lab_guard_starts_the_lab_built_binary_and_requires_three
         "      printf '124\\n' > \"$EVIDENCE/exit.txt\"\n",
         "      reason=\"$name reached its Nm deadline\"\n",
         "    fi\n",
-        "    if [ -z \"$log\" ] || [ -L \"$EVIDENCE/$name.txt\" ] || [ ! \"$EVIDENCE/$name.txt\" -ef \"/proc/self/fd/$log\" ]; then\n",
+        "    if [ -L \"$EVIDENCE/$name.txt\" ] || [ ! \"$EVIDENCE/$name.txt\" -ef \"/proc/self/fd/$log\" ]; then\n",
         "      echo \"$name: $name.txt in the evidence is a link or a file this command did not create; the lane prints none of its lines\"\n",
         "    else\n",
         "      tail -n 40 \"/proc/self/fd/$log\" || echo \"$name: the lane could not read the log it opened\"\n",
@@ -1704,7 +1707,7 @@ fn the_lane_case_of_the_lab_guard_starts_the_lab_built_binary_and_requires_three
     assert_eq!(script.matches("\nlab_probe() {").count(), 1, "{script}");
     let probing = function(&script, "lab_probe");
     assert_eq!(unlimited(probing), probe);
-    let ran = find_all(r"\n    deadline (\d+m) ", probing);
+    let ran = find_all(r"\n  deadline (\d+m) ", probing);
     let stated = find_all(r" its (\d+m) deadline", probing);
     assert_eq!((ran.len(), stated.len()), (1, 2), "{probing}");
     assert!(stated.iter().all(|limit| *limit == ran[0]), "{probing}");

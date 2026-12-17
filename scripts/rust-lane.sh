@@ -903,7 +903,8 @@ same_features() {
 # quoted line opens with `error`.
 # The command's standard error stands in <name>.txt in the evidence, and its standard output goes nowhere. The
 # function removes what stands at that name and creates the file under `noclobber`, so its open follows no link
-# left there, truncates no file and waits on no FIFO. It runs the command on that one descriptor and reads the
+# left there, truncates no file and waits on no FIFO; where it cannot create the file, the lane fails and the
+# command does not run. It runs the command on that one descriptor and reads the
 # lines of its verdict and the 40 lines of a failure through the descriptor, never by the name, and the name must
 # still be the opened file's behind the command. It prints the line `step` prints behind a command. A command that
 # its deadline stopped ended with 124: the function leaves 124 in exit.txt, as a stopped step does, and the failure
@@ -913,14 +914,12 @@ lab_probe() {
   local name=$1 status=$2 first=$3 line=$4 code=0 began=$SECONDS log= reason
   shift 4
   set -o noclobber
-  if rm -f -- "$EVIDENCE/$name.txt" 2> /dev/null && { exec {log}> "$EVIDENCE/$name.txt"; } 2> /dev/null \
-    && [ -f "/proc/self/fd/$log" ]; then
-    deadline 1m "$@" > /dev/null 2>&"$log" {log}>&- || code=$?
-  else
-    log='' code=1
-  fi
+  rm -f -- "$EVIDENCE/$name.txt" 2> /dev/null && { exec {log}> "$EVIDENCE/$name.txt"; } 2> /dev/null \
+    && [ -f "/proc/self/fd/$log" ] \
+    || fail "$name: the lane could not create $name.txt in the evidence, so its command did not run"
+  deadline 1m "$@" > /dev/null 2>&"$log" {log}>&- || code=$?
   echo "$name took $((SECONDS - began)) s of its 1m deadline"
-  [ -n "$log" ] && [ ! -L "$EVIDENCE/$name.txt" ] && [ "$EVIDENCE/$name.txt" -ef "/proc/self/fd/$log" ] \
+  [ ! -L "$EVIDENCE/$name.txt" ] && [ "$EVIDENCE/$name.txt" -ef "/proc/self/fd/$log" ] \
     && [ "$code" -eq "$status" ] && grep -m 1 -- "$first" "/proc/self/fd/$log" | grep -qxF -- "$line" || {
     reason="$name exited $code, where it exits $status, or the first line of its standard error that matches '$first' is not '$line'"
     if [ "$code" -eq 124 ]; then
@@ -928,7 +927,7 @@ lab_probe() {
       printf '124\n' > "$EVIDENCE/exit.txt"
       reason="$name reached its 1m deadline"
     fi
-    if [ -z "$log" ] || [ -L "$EVIDENCE/$name.txt" ] || [ ! "$EVIDENCE/$name.txt" -ef "/proc/self/fd/$log" ]; then
+    if [ -L "$EVIDENCE/$name.txt" ] || [ ! "$EVIDENCE/$name.txt" -ef "/proc/self/fd/$log" ]; then
       echo "$name: $name.txt in the evidence is a link or a file this command did not create; the lane prints none of its lines"
     else
       tail -n 40 "/proc/self/fd/$log" || echo "$name: the lane could not read the log it opened"
@@ -1126,7 +1125,9 @@ workspace() {
   # The lane case of the guard stands behind the step's two commands, in the step's directory. `lab-owner` builds
   # the owner binary under the step's environment, as a setter's lab build makes it: without the package's
   # dev-dependencies, which give `lab-test`'s build other features of units the kernel library depends on, so
-  # `lab-owner` compiles that library again.
+  # `lab-owner` compiles that library again. It runs through `step` under `noclobber`, behind a removal of its
+  # log's name, so the open of its log follows no link left at that name and truncates no file there, as
+  # `lab_probe`'s does not; the step's two commands keep the open that every step of the lane has.
   # `lab-line` starts the binary with an empty environment and no argument, and the lane requires exit status 2
   # and the lab line, which names the cfg, as the first line of the program's standard error (`lab_probe`). Cargo
   # starts it: `run --quiet` under the step's environment finds the build `lab-owner` made, links the binary at
@@ -1168,7 +1169,10 @@ workspace() {
     grep -qxF "test $lab_case ... ok" "$EVIDENCE/lab-test.txt" \
       || fail "the lab case $lab_case did not run and pass; see lab-test.txt in the evidence"
   done
+  rm -f -- "$EVIDENCE/lab-owner.txt" 2> /dev/null || true
+  set -o noclobber
   step lab-owner deadline 2m "${lab[@]}" build --locked -p kestrike-aws --bin kestrike-owner
+  set +o noclobber
   lab_cfg=${lab_flags#--cfg }
   lab_cfg=${lab_cfg%% *}
   lab_line="kestrike-owner: lab build: this binary was compiled under the cfg $lab_cfg; it stays on the lab host that built it and is no release artifact"
