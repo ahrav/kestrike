@@ -304,7 +304,13 @@ impl<P: Platform> Storage<P> {
                 if !fits {
                     report.beyond_allowance = true;
                     let slot = victim.id.slot().0 as u32;
-                    tables.queue().set_hand(slot);
+                    #[cfg(test)]
+                    let placed = super::outside_order::refused(slot);
+                    #[cfg(not(test))]
+                    let placed = false;
+                    if !placed {
+                        tables.queue().set_hand(slot);
+                    }
                     ahead = slot;
                 }
                 fits
@@ -541,6 +547,10 @@ fn select(
     report: &mut EvictReport,
     ahead: &mut u32,
 ) -> Option<Victim> {
+    #[cfg(test)]
+    if let Some(chosen) = super::outside_order::select(tables, live, visits, report, ahead) {
+        return chosen;
+    }
     let at = tables.queue().start();
     if at != POLICY_NONE && visits != 0 {
         let records = live.records();

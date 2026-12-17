@@ -286,6 +286,8 @@ impl<'a, S: PolicySlot> Queue<'a, S> {
         self.next[slot] = head;
         self.domain.head = slot as u32;
         self.domain.members += 1;
+        #[cfg(test)]
+        super::outside_order::linked(slot, self.domain);
         write(LINKED)
     }
 
@@ -397,6 +399,49 @@ impl<'a, S: PolicySlot> Queue<'a, S> {
         self.slots[slot].set_prev(POLICY_NONE);
         self.next[slot] = POLICY_NONE;
         self.domain.members -= 1;
+        #[cfg(test)]
+        super::outside_order::unlinked(slot);
+    }
+
+    /// The hand as the domain holds it, [`POLICY_NONE`] when it names no member.
+    #[cfg(test)]
+    pub(crate) fn hand(&self) -> u32 {
+        self.domain.hand
+    }
+
+    /// Moves linked `slot` to the tail side of member `before`, or to the head when `before` is [`POLICY_NONE`]. The hand, the bits and the counts stay as they are.
+    #[cfg(test)]
+    pub(crate) fn requeue(&mut self, slot: usize, before: u32) {
+        let prev = self.slots[slot].prev();
+        let next = self.next[slot];
+        if prev == before || before == slot as u32 {
+            return;
+        }
+        if prev == POLICY_NONE {
+            self.domain.head = next;
+        } else {
+            self.next[prev as usize] = next;
+        }
+        if next == POLICY_NONE {
+            self.domain.tail = prev;
+        } else {
+            self.slots[next as usize].set_prev(prev);
+        }
+        let older = match before {
+            POLICY_NONE => self.domain.head,
+            before => self.next[before as usize],
+        };
+        self.next[slot] = older;
+        self.slots[slot].set_prev(before);
+        match before {
+            POLICY_NONE => self.domain.head = slot as u32,
+            before => self.next[before as usize] = slot as u32,
+        }
+        if older == POLICY_NONE {
+            self.domain.tail = slot as u32;
+        } else {
+            self.slots[older as usize].set_prev(slot as u32);
+        }
     }
 
     /// Members from head to tail, for oracles and structural checks.

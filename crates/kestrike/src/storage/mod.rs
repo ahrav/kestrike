@@ -707,6 +707,10 @@ mod extent_return_tests;
 mod failed_tries_tests;
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 mod held_extents_tests;
+#[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
+pub(crate) mod outside_order;
+#[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
+mod outside_order_tests;
 #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
 pub mod store;
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
