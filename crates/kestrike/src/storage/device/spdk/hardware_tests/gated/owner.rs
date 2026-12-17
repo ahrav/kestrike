@@ -125,6 +125,9 @@ thread_local! {
     pub(super) static LANE_REFUSED: Cell<bool> = const { Cell::new(false) };
     /// The store lanes that started on this thread.
     pub(super) static LANE_STARTS: Cell<u32> = const { Cell::new(0) };
+    /// Makes the next accepted tenure lose the store client its incarnation returned, which is what a store lane
+    /// whose end unwound leaves.
+    pub(super) static LANE_END_UNWOUND: Cell<bool> = const { Cell::new(false) };
     pub(super) static LANE_ENDS: RefCell<Option<Box<dyn FnMut()>>> = const { RefCell::new(None) };
     pub(super) static DOMAIN: RefCell<Option<Domain>> = const { RefCell::new(None) };
     pub(super) static SERVICING: RefCell<Option<Box<dyn FnMut()>>> = const { RefCell::new(None) };
@@ -1803,6 +1806,7 @@ where
     let (code, installed, observed) = (open_code(open, fresh), installed.get(), observed.get());
     // Behind an accepted open the duties hold the store lane, so a client that did not come back means the lane's
     // end unwound: no read answers whether the record names the tenure, and the tenure is no clean one.
+    let client = client.filter(|_| !LANE_END_UNWOUND.with(|unwound| unwound.replace(false)));
     let lane_unwound = client.is_none();
     let named_at_end = match (&write, client) {
         (_, None) => Err(LANE_UNWOUND.to_owned()),

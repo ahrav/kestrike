@@ -4813,6 +4813,65 @@ fn a_publish_first_read_behind_a_failed_clock_is_recorded_with_no_turn_beside_a_
     assert!(record(&setup, "cell-gated.1")["first_publish"].is_null());
 }
 
+/// An accepted tenure whose store lane's end unwound is no clean tenure, through the tenure's own result. The
+/// flag takes the store client the incarnation returned, which is what a lane whose end unwound leaves. A
+/// tenure served to its stop request, whose open record was written, ends naming the lane and nothing else. A
+/// tenure whose clock failed ahead of the open record's write has no read that answers whether the shard record
+/// names it: its end names the lane too, and its start record gains no first publish.
+#[test]
+fn a_tenure_served_to_its_stop_whose_store_lane_s_end_unwound_ends_naming_the_lane() {
+    const UNWOUND: &str = "the store lane's end unwound";
+    let arena = shape().arena(TestPlatform::heap(4096));
+    let stepped = |fails_from: u64| {
+        let at = Cell::new(1_000_000_000_u64);
+        move || {
+            at.set(at.get() + 50_000);
+            (at.get() / 1_000 < fails_from).then_some(at.get())
+        }
+    };
+    let unwound = |setup: &Setup, fails_from: u64| {
+        let (mut rig, drivers) = rig(&arena);
+        let ticks = stepped(fails_from);
+        let run = Run {
+            ticks_ns: &ticks,
+            ..Run::of(1)
+        };
+        let _lost = Flag::set(&super::owner::LANE_END_UNWOUND);
+        let tenured = tenured_by(&mut rig, &mut Doubled::new(), setup, run);
+        assert!(
+            !super::owner::LANE_END_UNWOUND.get(),
+            "premise: the tenure's end read the flag: {tenured:?}"
+        );
+        (tenured, (drivers.get(), rig.stops))
+    };
+    let setup = owner_setup();
+    let (tenured, driver) = unwound(&setup, u64::MAX);
+    assert_eq!(
+        (tenured.open, tenured.code.as_str(), &tenured.stopped),
+        (Opened::Cold, "opened fresh", &Stopped::Clean),
+        "{tenured:?}"
+    );
+    assert_eq!(tenured.ended.as_deref(), Some(UNWOUND), "{tenured:?}");
+    assert_eq!(driver, (1, 1), "driver starts and stops");
+    let observed = record(&setup, "cell-gated.1")["first_publish"]["turn_us"]
+        .as_u64()
+        .expect("the turn that observed the Publish");
+
+    let setup = owner_setup();
+    let (tenured, _) = unwound(&setup, observed);
+    assert_eq!(
+        (tenured.open, tenured.code.as_str()),
+        (Opened::Refused, "clock"),
+        "{tenured:?}"
+    );
+    assert!(
+        (tenured.ended.as_deref()).is_some_and(|ended| ended.contains(UNWOUND)),
+        "{tenured:?}"
+    );
+    assert!(shard_record(&setup).checkpoint.is_some());
+    assert!(record(&setup, "cell-gated.1")["first_publish"].is_null());
+}
+
 #[test]
 fn a_store_with_the_bound_volume_s_record_and_no_shard_record_is_refused_store_unchanged() {
     let setup = owner_setup();
