@@ -151,7 +151,8 @@ enum Start {
     Fails,
     /// Unwinds with the client left in its place.
     Unwinds,
-    /// Takes the client, drops it with the lane it started, and fails.
+    /// Takes the client, drops it with the lane it started, and fails with another kind of error than a start
+    /// that leaves the client.
     Drops,
     /// Starts, and hands over a lane with a job outstanding.
     Busy,
@@ -239,7 +240,8 @@ struct Drive<'d> {
     /// Plants a second write of the open's line (`incarnation::TWICE`). The harness then leaves the judgment
     /// by [`one_line`] to the case.
     twice: bool,
-    /// Makes the open writer refuse each open line it is offered, in this way.
+    /// Makes the open writer refuse the open lines it is offered in this way, each of them or the first alone
+    /// as the way states.
     opens_refuse: Option<Refusing>,
     /// The run the incarnation is announced with.
     run: Run,
@@ -259,6 +261,10 @@ enum Refusing {
     Part,
     /// Answers an error that unwinds as it drops.
     Sours,
+    /// Answers `WouldBlock` to its first open line, and takes the line at a later call.
+    Full,
+    /// Answers that it took no byte of its first open line, and takes the line at a later call.
+    Zero,
 }
 
 impl Drive<'_> {
@@ -381,9 +387,9 @@ impl Offer {
 }
 
 /// The open writer of the harness. It keeps each `write` call it was given as an [`Offer`], ahead of its
-/// answer, and the bytes it took. With `refuses` it refuses each offer of the open line's tag in that way,
-/// and takes text of another tag whole. The driver calls no flush: the writer counts each, and [`one_line`]
-/// refuses a count above none.
+/// answer, and the bytes it took. With `refuses` it refuses the offers of the open line's tag in that way, each
+/// of them or the first alone as the way states, and takes text of another tag whole. The driver calls no
+/// flush: the writer counts each, and [`one_line`] refuses a count above none.
 struct Opens {
     bytes: Vec<u8>,
     offered: Vec<Offer>,
@@ -421,6 +427,10 @@ impl std::io::Write for Opens {
             Some(Refusing::Interrupted) if opens == 1 => {
                 return Err(std::io::ErrorKind::Interrupted.into());
             }
+            Some(Refusing::Full) if opens == 1 => {
+                return Err(std::io::ErrorKind::WouldBlock.into());
+            }
+            Some(Refusing::Zero) if opens == 1 => return Ok(0),
             Some(Refusing::Unwinds) => std::panic::resume_unwind(Box::new("the writer unwound")),
             Some(Refusing::Part) => {
                 let part = line.len().saturating_sub(2);
@@ -431,7 +441,7 @@ impl std::io::Write for Opens {
                 let sours = Dropping(Arc::clone(&self.soured));
                 return Err(std::io::Error::other(sours));
             }
-            Some(Refusing::Interrupted) | None => {}
+            Some(Refusing::Interrupted | Refusing::Full | Refusing::Zero) | None => {}
         }
         self.bytes.extend_from_slice(line);
         Ok(line.len())
@@ -646,7 +656,7 @@ fn incarnation(world: &World, link: &Link, drive: Drive<'_>) -> Ran {
             Start::Sours => Err(std::io::Error::other(Dropping(sours))),
             Start::Drops => {
                 drop(inline());
-                Err(std::io::Error::from(std::io::ErrorKind::WouldBlock))
+                Err(std::io::Error::from(std::io::ErrorKind::BrokenPipe))
             }
             Start::Busy => {
                 let mut lane = inline();
@@ -738,8 +748,8 @@ fn incarnation(world: &World, link: &Link, drive: Drive<'_>) -> Ran {
         let (short, drained) = (Rc::clone(&events), Cell::new(0_u32));
         let now = || {
             readings += 1;
-            reading(readings, &control, &stop);
             order.borrow_mut().push("clock");
+            reading(readings, &control, &stop);
             if over.take() {
                 closing();
             }
@@ -1602,7 +1612,14 @@ fn a_fencer_that_keeps_a_command_hands_its_table_to_the_caller_s_stop() {
     let (world, link) = (World::warm(false), Link::default());
     world.registry.borrow_mut().budget = Some(0);
     let ran = incarnation(&world, &link, Drive::plain());
-    let line = open_lines(&ran).concat();
+    assert_eq!(
+        open_lines(&ran),
+        [
+            "open volume=vol-0123456789abcdef0 incarnation=3 refused restart::Check::FirstReport \
+          failed=Failed(None)"
+        ],
+        "the open line keeps the check's field behind its code"
+    );
     let ending = ran.ending.expect("a restart role runs its sequence");
     assert!(
         matches!(ending.exit, Exit::Held { recovery } if recovery.attempts == 4),
@@ -1611,12 +1628,6 @@ fn a_fencer_that_keeps_a_command_hands_its_table_to_the_caller_s_stop() {
     );
     let check = restart::Check::FirstReport(restart::Failed(None));
     assert_eq!(ending.open, Opening::Refused(Cause::Restart(check)));
-    assert_eq!(
-        line,
-        "open volume=vol-0123456789abcdef0 incarnation=3 refused restart::Check::FirstReport \
-         failed=Failed(None)",
-        "the open line keeps the check's field behind its code"
-    );
     assert_eq!(commands(&world.registry), ["report"]);
     assert_eq!(shard_now(&world.store).attempts, 4, "no bump");
     assert_eq!(ran.custody, Some(Handed::Table));
@@ -1739,10 +1750,11 @@ fn paired<F>(short: bool, fallback: Option<F>) -> Result<(), &'static str> {
 #[test]
 fn a_bring_up_held_on_a_refused_warm_load_is_followed_by_exactly_one_fall_back() {
     let (ran, commits, record) = held_load(Short::Clears);
-    let line = open_lines(&ran).concat();
     assert_eq!(
-        line,
-        "open volume=vol-0123456789abcdef0 incarnation=3 refused LoadRefusal::StaleWrite cause=Saved",
+        open_lines(&ran),
+        [
+            "open volume=vol-0123456789abcdef0 incarnation=3 refused LoadRefusal::StaleWrite cause=Saved"
+        ],
         "the open line keeps the refusal's cause behind its code"
     );
     let ending = ran.ending.expect("a restart role runs its sequence");
@@ -1933,11 +1945,12 @@ fn a_bring_up_held_on_a_clock_refusal_writes_its_line_to_the_sink_and_nothing_to
         ..Drive::plain()
     };
     let ran = incarnation(&world, &link, drive);
-    let opened = open_lines(&ran).concat();
     assert_eq!(
-        opened,
-        "open volume=vol-0123456789abcdef0 incarnation=3 refused LoadRefusal::Unrestorable cause=Clock \
-         reason=MissingInput sub_reason=Missing",
+        open_lines(&ran),
+        [
+            "open volume=vol-0123456789abcdef0 incarnation=3 refused LoadRefusal::Unrestorable cause=Clock \
+          reason=MissingInput sub_reason=Missing"
+        ],
         "the open writer takes the refused open's line, its fields behind its code"
     );
     let ending = ran.ending.expect("a restart role runs its sequence");
@@ -2371,16 +2384,17 @@ fn a_restart_s_request_to_retire_ahead_of_its_tenure_publishes_nothing_behind_st
     let unrecorded = vec![registrant(own(), 1, true), registrant(foreign(), 2, false)];
     world.registry = shared_table(unrecorded);
     let ran = incarnation(&world, &link, Drive::plain());
-    let line = open_lines(&ran).concat();
+    assert_eq!(
+        open_lines(&ran),
+        [
+            "open volume=vol-0123456789abcdef0 incarnation=3 refused restart::Check::NotHolding \
+          refusal=ForeignRegistrant"
+        ],
+        "the open line keeps the check's field behind its code"
+    );
     let ending = ran.ending.expect("a restart role runs its sequence");
     assert!(matches!(ending.exit, Exit::Retire(_)), "{:?}", ending.exit);
     assert_eq!(first_word(&ending.open), "restart::Check::NotHolding");
-    assert_eq!(
-        line,
-        "open volume=vol-0123456789abcdef0 incarnation=3 refused restart::Check::NotHolding \
-         refusal=ForeignRegistrant",
-        "the open line keeps the check's field behind its code"
-    );
     assert_eq!(shard_now(&world.store).attempts, 4, "no bump");
     assert_eq!(ran.custody, Some(Handed::Driver));
     assert_eq!(
@@ -2447,10 +2461,10 @@ fn a_refused_volume_attach_is_a_refused_open_that_keeps_the_attach_error() {
 /// line feeds. A line of another tag on the same writer is no open line, and neither is a part that stands
 /// without its line feed.
 fn open_lines(ran: &Ran) -> Vec<&str> {
-    let text = std::str::from_utf8(&ran.opens).expect("the open writer holds text");
-    let whole = text.split_inclusive('\n');
-    let lines = whole.filter_map(|line| line.strip_suffix('\n'));
-    lines.filter(|line| line.starts_with(OPEN)).collect()
+    let whole = ran.opens.split_inclusive(|byte| *byte == b'\n');
+    let lines = whole.filter_map(|line| line.strip_suffix(b"\n"));
+    let texts = lines.map(|line| std::str::from_utf8(line).expect("a whole line is text"));
+    texts.filter(|line| line.starts_with(OPEN)).collect()
 }
 
 /// The rule of ONE-LINE over what an incarnation offered its open writer, whatever the writer took. Each
@@ -2475,10 +2489,23 @@ fn one_line(ran: &Ran) -> Result<(), &'static str> {
     if ran.flushes != 0 {
         return Err("the open writer was flushed");
     }
+    let copied = |taken: &Vec<u8>| {
+        let mut lines = taken.split_inclusive(|byte| *byte == b'\n');
+        lines.any(|line| line.starts_with(OPEN.as_bytes()))
+    };
+    if copied(&ran.lines.0) || copied(&ran.lines.1) {
+        return Err("an open line stands in the record writer or in the sink");
+    }
     let (Some(ending), [open]) = (&ran.ending, &opens[..]) else {
         return Ok(());
     };
-    if ran.order.get(open.at) != Some(&"told") {
+    // No other call stands between the open's call and the report: none behind it at its place in the trace.
+    let mut behind = ran
+        .offered
+        .iter()
+        .skip_while(|offer| !offer.opens())
+        .skip(1);
+    if ran.order.get(open.at) != Some(&"told") || behind.any(|offer| offer.at == open.at) {
         return Err("an open line was offered at another point than the caller's report");
     }
     let line = OpenLine {
@@ -2670,21 +2697,12 @@ fn each_open_writes_exactly_one_open_line() {
         ("a lane that does not start", warm, unstarted),
         ("a retired role", World::retired, Drive::plain()),
     ];
-    let (fixed, numbered) = (inputs(), run(2).1);
     for (row, world, drive) in rows {
         let ran = incarnation(&world(), &Link::default(), drive);
         assert_eq!(one_line(&ran), Ok(()), "{row}");
-        let ending = ran.ending.as_ref().expect("the incarnation ended");
-        let line = OpenLine {
-            volume: fixed.holder().volume,
-            incarnation: numbered,
-            open: &ending.open,
-        };
-        assert_eq!(open_lines(&ran), [line.to_string()], "{row}");
-        assert_eq!(ran.opened.as_ref(), Some(&ending.open), "{row}");
+        assert!(ran.ending.is_some(), "{row}: the incarnation ended");
         let told = ran.events.iter().filter(|event| **event == "told");
-        let opens = ran.offered.iter().filter(|offer| offer.opens());
-        assert_eq!((told.count(), opens.count()), (1, 1), "{row}");
+        assert_eq!(told.count(), 1, "{row}");
     }
 }
 
@@ -2696,7 +2714,12 @@ fn refused_once(ran: &Ran, refusing: Refusing) {
     assert_eq!(ran.offered.len(), 1, "{refusing:?}: one call");
     let part: &[u8] = match refusing {
         Refusing::Part => &ran.offered[0].bytes[..ran.offered[0].bytes.len() - 2],
-        Refusing::Errs | Refusing::Interrupted | Refusing::Unwinds | Refusing::Sours => &[],
+        Refusing::Errs
+        | Refusing::Interrupted
+        | Refusing::Unwinds
+        | Refusing::Sours
+        | Refusing::Full
+        | Refusing::Zero => &[],
     };
     assert_eq!(&ran.opens[..], part, "{refusing:?}");
     assert_eq!(
@@ -2711,8 +2734,9 @@ fn refused_once(ran: &Ran, refusing: Refusing) {
     );
 }
 
-/// A writer that refuses the open's line, by an error, by `Interrupted`, by an unwind, by taking a part of it
-/// or by an error that unwinds as it drops, is offered it once, in one `write` call. The tenure runs its whole
+/// A writer that refuses the open's line, by an error, by `Interrupted`, by an unwind, by taking a part of it,
+/// by an error that unwinds as it drops, by `WouldBlock` or by taking no byte, is offered it once, in one
+/// `write` call. The tenure runs its whole
 /// course as it does over a writer that takes the line, and its caller is still told of the open; so does the
 /// refused restart, to its stop and its park.
 #[test]
@@ -2723,6 +2747,8 @@ fn a_writer_that_refuses_the_open_line_is_offered_it_once_and_the_tenure_serves(
         Refusing::Unwinds,
         Refusing::Part,
         Refusing::Sours,
+        Refusing::Full,
+        Refusing::Zero,
     ];
     for refusing in ways {
         let drive = Drive {
@@ -2741,6 +2767,7 @@ fn a_writer_that_refuses_the_open_line_is_offered_it_once_and_the_tenure_serves(
             (shard_now(&world.store).generation, 10),
             "{refusing:?}: the session pair of attempt 5"
         );
+        drop(world);
         assert_eq!(ran.opened.as_ref(), Some(&ending.open), "{refusing:?}");
         assert_eq!(
             (&ran.events[..], &ending.exit, &ending.left),
@@ -2833,6 +2860,11 @@ fn control_a_planted_second_print_of_the_open_line_fails_the_one_line_rule() {
             ..drive
         };
         let ran = incarnation(&World::warm(false), &Link::default(), twice);
+        let opens: Vec<_> = ran.offered.iter().filter(|offer| offer.opens()).collect();
+        assert!(
+            matches!(&opens[..], [first, second] if first.bytes == second.bytes),
+            "the plant writes the open's line a second time: {opens:?}"
+        );
         assert_eq!(one_line(&ran), count);
     }
     let ended = |world: World| incarnation(&world, &Link::default(), Drive::plain());
@@ -2850,8 +2882,18 @@ fn control_a_planted_second_print_of_the_open_line_fails_the_one_line_rule() {
     split.offered.pop();
     assert_eq!(one_line(&split), whole, "a line without its line feed");
     let mut flushed = ended(World::warm(false));
-    flushed.flushes = 1;
+    let mut writer = Opens::new(&Rc::default(), Some(Refusing::Errs));
+    std::io::Write::flush(&mut writer).expect("the harness's writer flushes");
+    flushed.flushes = writer.flushes;
     assert_eq!(one_line(&flushed), Err("the open writer was flushed"));
+    // The writer that refuses takes text of another tag whole and refuses the open line's tag alone.
+    let (other, open) = (b"another line\n", b"open line\n");
+    let took = std::io::Write::write(&mut writer, other).ok();
+    let refused = std::io::Write::write(&mut writer, open).is_err();
+    assert_eq!(
+        (took, refused, &writer.bytes[..]),
+        (Some(13), true, &other[..])
+    );
     let mut moved = ended(World::warm(false));
     let told = moved.offered[0].at;
     moved.offered[0].at = told + 1;
@@ -2907,6 +2949,49 @@ fn control_a_planted_second_print_of_the_open_line_fails_the_one_line_rule() {
     let others = "a whole line of another tag ahead of the open's line and behind the report";
     assert_eq!(one_line(&beside), Ok(()), "{others}");
     assert_eq!(open_lines(&beside), [warm.trim_end()], "{others}");
+    // A part cut inside a character of more bytes than one, at the writer's end, is no line and fails no read.
+    beside
+        .opens
+        .extend_from_slice(&[b'o', b'p', b'e', b'n', b' ', 0xC3]);
+    assert_eq!(open_lines(&beside), [warm.trim_end()], "a torn tail");
+    let told = beside.offered[1].at;
+    let far = beside.order.len();
+    let texts: [&[u8]; 5] = [
+        b"\n",
+        b"another line",
+        b"another line\nand one more\n",
+        b"\nanother line",
+        b"another line\nopen volume=vol-0123456789abcdef0 incarnation=3 opened warm tenure=3.10\n",
+    ];
+    for text in texts {
+        let call = Offer {
+            at: far,
+            bytes: text.to_vec(),
+        };
+        beside.offered.push(call);
+        assert_eq!(one_line(&beside), whole, "a call of another tag: {text:?}");
+        beside.offered.pop();
+    }
+    let rest = Offer {
+        at: told,
+        bytes: b"0\n".to_vec(),
+    };
+    beside.offered.insert(2, rest);
+    let between = "the rest of a part, offered between the open's call and the report";
+    assert_eq!(one_line(&beside), point, "{between}");
+    beside.offered.remove(2);
+    assert_eq!(one_line(&beside), Ok(()));
+    let copy = warm.as_bytes();
+    beside.lines.0.extend_from_slice(copy);
+    let stray = Err("an open line stands in the record writer or in the sink");
+    assert_eq!(
+        one_line(&beside),
+        stray,
+        "a copy of the line in the record writer"
+    );
+    beside.lines.0.truncate(beside.lines.0.len() - copy.len());
+    beside.lines.1.extend_from_slice(copy);
+    assert_eq!(one_line(&beside), stray, "a copy of the line in the sink");
     let world = World::warm(false);
     rewrite(&world.store, |record| ShardRecord {
         owner: c_host(),
@@ -2920,6 +3005,8 @@ fn control_a_planted_second_print_of_the_open_line_fails_the_one_line_rule() {
     );
     waits.offered.push(offer);
     assert_eq!(one_line(&waits), count, "a role that waits with a line");
+    waits.opens = vec![b'o', b'p', b'e', b'n', b' ', 0xC3];
+    assert!(open_lines(&waits).is_empty(), "a torn tail alone");
 }
 
 /// The serving inputs of a tenure whose capture holds no headroom for a pass, so the duties refuse its policy.
@@ -2959,9 +3046,9 @@ fn a_tenure_whose_duties_are_not_built_is_a_refused_open_told_once_ahead_of_the_
         (
             Start::Drops,
             linked(),
-            fault("lane WouldBlock"),
+            fault("lane BrokenPipe"),
             unstarted,
-            failed,
+            "Exit::Fault lane BrokenPipe",
         ),
         (
             Start::Starts,
@@ -2997,6 +3084,7 @@ fn a_tenure_whose_duties_are_not_built_is_a_refused_open_told_once_ahead_of_the_
             (events, Stopped::Custody(Ok(())), None),
             "{start:?}"
         );
+        assert_eq!(ran.custody, Some(Handed::Driver), "{start:?}");
         assert_eq!(ending.client.is_some(), start != Start::Drops, "{start:?}");
         let unread = if events == started { 1 } else { 2 };
         assert_eq!(
