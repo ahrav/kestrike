@@ -14,7 +14,11 @@
 //!
 //! `<dir>`, the state directory, is an existing directory of this client's
 //! own and, like the mappings file, an absolute path: a unit runs in
-//! another working directory than the steps beside it. A start removes and
+//! another working directory than the steps beside it. Neither path may
+//! read an entry of a proc file system, as `/proc/self/cwd/<dir>` does:
+//! such a path is absolute and names another directory to each process,
+//! and every step refuses it, a start and a stop with exit 1 and a
+//! `check` with `check:state`. A start removes and
 //! replaces the entries `ready` and `end` there and their staging names
 //! `ready.tmp` and `end.tmp`, and keeps the lock file `bind.lock`; keep no
 //! other file under those names. The lock file of `<dir>`, and of

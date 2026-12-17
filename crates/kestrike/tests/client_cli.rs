@@ -3,7 +3,8 @@
 //! whatever the records read and
 //! judges the end record behind them, ends a start that cannot run
 //! ahead of any stage, ends a start whose writes meet the file size limit
-//! by its status, and waits for the state directory's lock where
+//! by its status, refuses a directory named through a process-relative
+//! link, and waits for the state directory's lock where
 //! another holder has it. These tests spawn
 //! the built binary through `CARGO_BIN_EXE_kestrike-client`; a start that
 //! comes up needs a device, and runs in the host exercise.
@@ -1068,6 +1069,69 @@ fn a_check_whose_output_takes_no_byte_holds_no_lock_against_a_start() {
     assert!(fill.iter().all(|byte| *byte == b'.'), "the fill");
     assert_eq!(String::from_utf8_lossy(&taken[filled..]), line);
     assert_eq!(check.wait().unwrap().code(), Some(0));
+}
+
+/// A state directory or a mappings' directory named through a
+/// process-relative link of a proc file system is refused by every step:
+/// `/proc/self/cwd/state` is an absolute path that names another directory
+/// to each process. With the case's root as the child's working directory,
+/// `check` answers `check:state`, `stop` runs its words and exits 1, and a
+/// start exits 1 ahead of every lock, for the state directory and for the
+/// mappings' directory alike; each names the entry of the proc file system
+/// on the error stream. The state directory by its own path is admitted.
+#[test]
+fn a_directory_named_through_a_process_relative_link_is_refused() {
+    let client = Locked::new("linked");
+    client.plant();
+    let run = |words: &[&OsStr]| {
+        let mut command = Command::new(env!("CARGO_BIN_EXE_kestrike-client"));
+        command.env_clear().args(words).current_dir(&client.root);
+        let output = ran(&mut command);
+        let stderr = String::from_utf8_lossy(&output.stderr).into_owned();
+        let stdout = String::from_utf8(output.stdout).unwrap();
+        (output.status.code(), stdout, stderr)
+    };
+    let linked = Path::new("/proc/self/cwd");
+    let (state, bound) = (linked.join("state"), linked.join("bound"));
+    let proc = "is an entry of a proc file system";
+    let check = |state: &Path| run(&["check".as_ref(), "--state".as_ref(), state.as_os_str()]);
+
+    // The control: the state directory by its own path is admitted, and its end record read.
+    let (status, line, said) = check(&client.state);
+    assert_eq!(status, Some(0), "{said}");
+    assert!(!line.contains("check:state"), "{line}");
+    assert!(said.is_empty(), "{said}");
+    let stood = files(&client.state);
+
+    let (status, line, said) = check(&state);
+    assert_eq!(status, Some(0), "{said}");
+    assert_eq!(line, result(false, "\"check:state\""));
+    assert!(said.contains("--state: ") && said.contains(proc), "{said}");
+
+    let stop: [&OsStr; 5] = [
+        "stop".as_ref(),
+        "--state".as_ref(),
+        state.as_os_str(),
+        "--".as_ref(),
+        "true".as_ref(),
+    ];
+    let (status, _, said) = run(&stop);
+    assert_eq!(status, Some(1), "{said}");
+    assert!(said.contains("--state: ") && said.contains(proc), "{said}");
+
+    let (mappings, linked_mappings) = (client.bound.join("mappings"), bound.join("mappings"));
+    for (state, mappings, refusal) in [
+        (&state, &mappings, "--state: "),
+        (&client.state, &linked_mappings, "the mappings' directory: "),
+    ] {
+        let (status, line, said) = run(&start("serve", state, mappings));
+        assert_eq!(status, Some(1), "{refusal}{said}");
+        assert!(said.contains(refusal) && said.contains(proc), "{said}");
+        assert!(line.is_empty(), "{refusal}");
+    }
+    // No refused step took a lock or touched a record.
+    assert_eq!(files(&client.state), stood, "the records stand");
+    assert_eq!(entries(&client.bound), Vec::<String>::new(), "no lock");
 }
 
 /// A `check` whose standard output refuses the line exits 1 and says so on

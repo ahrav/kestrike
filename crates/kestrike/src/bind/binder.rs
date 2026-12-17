@@ -287,14 +287,7 @@ pub(crate) fn private_canonical_outside_proc(
     proc_mounts: &[PathBuf],
 ) -> Result<PathBuf, PathBuf> {
     let trusted = Trusted::read(owner).map_err(|_| state_dir.to_owned())?;
-    canonical_where(state_dir, |component| {
-        if component.starts_with("/proc")
-            || proc_mounts.iter().any(|mount| component.starts_with(mount))
-        {
-            return Err(component.to_owned());
-        }
-        trusted.private(component)
-    })
+    trusted.canonical_outside_proc(state_dir, proc_mounts)
 }
 
 /// The owners the state-directory rule trusts: root and `owner`, each only
@@ -314,6 +307,24 @@ impl Trusted {
     /// Each walk reuses the overflow UID that `Trusted::read` captured.
     pub(crate) fn canonical(self, state_dir: &Path) -> Result<PathBuf, PathBuf> {
         canonical_where(state_dir, |component| self.private(component))
+    }
+
+    /// [`canonical`](Self::canonical), refusing each path the walk reads at
+    /// or below `/proc` or a mount point in `proc_mounts`, naming that
+    /// path, ahead of its owner and mode check.
+    pub(crate) fn canonical_outside_proc(
+        self,
+        state_dir: &Path,
+        proc_mounts: &[PathBuf],
+    ) -> Result<PathBuf, PathBuf> {
+        canonical_where(state_dir, |component| {
+            if component.starts_with("/proc")
+                || proc_mounts.iter().any(|mount| component.starts_with(mount))
+            {
+                return Err(component.to_owned());
+            }
+            self.private(component)
+        })
     }
 
     /// The check returns the metadata from `lstat` when it reports a trusted

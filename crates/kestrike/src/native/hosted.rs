@@ -8,8 +8,10 @@
 //! - WORDS: every input is a word of the command line. The one variable the
 //!   program reads is the service manager's notify socket, which its `main`
 //!   hands to [`run_client`]. The state directory and the mappings file are
-//!   absolute paths, so the unit and the steps run beside it name the same
-//!   files. Both directories are private: only root and the process's user
+//!   absolute paths that read no entry of a proc file system, so the unit
+//!   and the steps run beside it name the same files: a path through
+//!   `/proc/self` is absolute and names another directory to each
+//!   process. Both directories are private: only root and the process's user
 //!   own and can write the state directory, the mappings' directory and
 //!   every directory above them, the rule `kestrike-bind` holds its own
 //!   directory to, so no other user can plant a lock, a mappings file or a
@@ -166,7 +168,7 @@ use super::bringup::{
 use super::dma::DmaPolicy;
 use super::registration::{ArenaRegistration, DeviceStopped, Unregistered};
 use super::watchdog::Supervisor;
-use crate::bind::{HeldDirectory, Mappings, OwnerLock, Trusted};
+use crate::bind::{HeldDirectory, Host, Mappings, OwnerLock, Trusted};
 use crate::net::serving::Serving;
 use crate::storage::device::connect::hold;
 use crate::storage::{
@@ -175,7 +177,7 @@ use crate::storage::{
 };
 
 /// The usage line of every refused command line.
-pub(crate) const USAGE: &str = "usage: kestrike-client serve|start-fail --state <dir> --mappings <bind dir>/mappings --peer <IPv4>:<port>... --pool <kind>:<count>x<bytes>... --page 2M|1G --node <n> --reserve <buffers> --descriptors <count> --batch <datagrams> --port <UDP port> --hugepage-dir <dir> --engine-bytes <bytes> --recovery-ms <n> --teardown-ms <n> --no-iommu allowed|refused\n       kestrike-client stop --state <dir> -- <words>\n       kestrike-client check --state <dir>\n       --state and --mappings take absolute paths; <bind dir> is the directory kestrike-bind wrote; <kind> is packet-receive, packet-header, read-response, receive-write, maintenance or reservation; --batch takes at most 65535";
+pub(crate) const USAGE: &str = "usage: kestrike-client serve|start-fail --state <dir> --mappings <bind dir>/mappings --peer <IPv4>:<port>... --pool <kind>:<count>x<bytes>... --page 2M|1G --node <n> --reserve <buffers> --descriptors <count> --batch <datagrams> --port <UDP port> --hugepage-dir <dir> --engine-bytes <bytes> --recovery-ms <n> --teardown-ms <n> --no-iommu allowed|refused\n       kestrike-client stop --state <dir> -- <words>\n       kestrike-client check --state <dir>\n       --state and --mappings take absolute paths that read no entry of a proc file system; <bind dir> is the directory kestrike-bind wrote; <kind> is packet-receive, packet-header, read-response, receive-write, maintenance or reservation; --batch takes at most 65535";
 
 /// The refusal of a first word that names no step.
 const STEPS: &str = "the first word is serve, stop, start-fail or check";
@@ -1364,9 +1366,19 @@ fn trust() -> Result<Trusted, String> {
 }
 
 /// Refuses `directory` unless only owners `trusted` admits own and can
-/// write it and every directory above it.
+/// write it and every directory above it, and unless its path reads no
+/// entry of a proc file system: such an entry, as `/proc/self/cwd`, names
+/// another directory to each process that reads it.
 fn private(directory: &Path, trusted: Trusted) -> Result<(), String> {
-    trusted.canonical(directory).map(drop).map_err(|entry| {
+    let mounts = Host::system().proc_mounts();
+    let mounts = mounts.map_err(|error| format!("the mount table: {error}"))?;
+    let admitted = trusted.canonical_outside_proc(directory, &mounts);
+    admitted.map(drop).map_err(|entry| {
+        if entry.starts_with("/proc") || mounts.iter().any(|mount| entry.starts_with(mount)) {
+            return format!(
+                "{entry:?} is an entry of a proc file system, which names another directory to another process"
+            );
+        }
         format!("{entry:?} is to stand, owned and writable by root and this user alone")
     })
 }
