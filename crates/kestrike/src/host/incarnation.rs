@@ -28,7 +28,11 @@
 //! - STOP-BEFORE-WAIT: the caller's stop takes the custody an incarnation leaves, the transport beside the disk
 //!   side, before the store lane ends and before a park begins, so a stalled store job holds no driver back. An
 //!   incarnation that took no custody of a disk and parks hands its transport alone to the stop ahead of its
-//!   park, since a parked process holds no device. A park follows only a stop that returned `Ok`. An
+//!   park, since a parked process holds no device. Where the caller's stage attached its controller ahead of the
+//!   records and no connect took it, the caller's stop quiesces that controller to its proven stop as well: that
+//!   withheld attach is the one device work ahead of the records, the connect's admin commands on this host's own
+//!   controller, with no host identifier, no reservation command and no read or write. A park follows only a
+//!   stop that returned `Ok`. An
 //!   incarnation that took no custody and does not park, and a role that waits, return the transport in the
 //!   result with no stop. The last driver call of a custody's release, the one that consumes a quiesced volume
 //!   or shuts an owner down, runs inside an unwind boundary: where it unwinds, the stop takes what the unwind
@@ -143,7 +147,10 @@ pub enum Begun<'a, P: Platform, D: Disk> {
     /// volume's record ([`MISREAD`]), the record's reach is none the reserving fencer serves, or [`recover`]
     /// ended.
     Ended(Box<Unbegun<'a, D>>),
-    /// The records name this host standby or name it in no role. No sequence ran and no device was touched.
+    /// The records name this host standby or name it in no role. No sequence ran and no device command was
+    /// issued. A controller the caller's stage attached ahead of the records, by the withheld attach (the
+    /// connect's admin commands on this host's own controller, with no host identifier, no reservation command
+    /// and no read or write), is still the caller's, for its stop.
     Waits(Role),
 }
 
@@ -375,7 +382,8 @@ pub enum Held<'s, 'a, 'm, P: Platform, D: Disk, T> {
     Owner(Box<(Owner<'s, 'a, 'm, P, D, T>, Blockers)>),
     /// The transport alone, of an incarnation that took no custody of a disk and whose exit parks. A fencer that
     /// released no disk says nothing of the device behind the transport its caller built, and a parked process
-    /// holds no device, so the caller's stop takes the transport ahead of the park.
+    /// holds no device, so the caller's stop takes the transport ahead of the park, and stops with it a
+    /// controller that the caller's stage attached ahead of the records and no connect took.
     Transport(T),
     /// What is left of a custody whose consuming release unwound. A volume's release behind a drain that quiesced
     /// and an owner's last shutdown close and poll the driver once more, and an unwind there drops the volume or
@@ -851,10 +859,14 @@ pub enum Stopped<Z, T> {
 #[must_use = "the end carries the stop's result, the unpublished status and the store client"]
 pub enum Incarnated<S, L, Z, T> {
     /// The records name this host standby or name it in no role: the incarnation published its `Starting` status,
-    /// ran no sequence and touched no device, and returns its store client and its transport. The wait of such a
+    /// ran no sequence and issued no device command, and returns its store client and its transport. The one
+    /// device work ahead of the records is the withheld attach of the caller's stage, where the caller made one:
+    /// the connect's admin commands on this host's own controller, with no host identifier, no reservation
+    /// command and no read or write. The wait of such a
     /// role is [`stand_by`](super::recover::stand_by), which the driver does not run. The driver consumed the
     /// incarnation's fencer, its serving clock and the standby's gate, so a caller that meets this variant can
-    /// run no recovery from it. No disk was connected; the transport comes back unstopped, and its device is the
+    /// run no recovery from it. No connect ran; the transport comes back unstopped, and its device, as a
+    /// controller the caller's stage attached, is the
     /// caller's to stop. The standby arm's change replaces the variant with its branch and carries
     /// the gate into it.
     Waits {

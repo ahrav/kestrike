@@ -9,8 +9,11 @@
 //! - HOST-GATE: building a [`Fencer`] requires a [`HostGate`].
 //! - RecordsBeforeDevice, CAS-BEFORE-DEVICE: the connect closure runs at the sequence's first device call:
 //!   `Device::start` of the restart and the takeover, and the fresh path's host-ID step, which follows its
-//!   acknowledged `E` bump. A sequence that refuses before that call leaves the device untouched; the takeover
-//!   starts only after its acknowledged compare-and-swap.
+//!   acknowledged `E` bump. A sequence that refuses before that call issued no device command through its fencer; the
+//!   takeover starts only after its acknowledged compare-and-swap. Where the caller's stage attached the controller
+//!   ahead of the records, that withheld attach is the one device work ahead of the call: the connect's admin
+//!   commands on this host's own controller, with no host identifier, no reservation command and no read or write.
+//!   The connect closure of such a caller installs the authority on that attachment and makes no second attach.
 //! - The connect closure carries the device work before the first reservation command (see [`Connected`]): the
 //!   fencer builds its table over the driver the closure returned ready, and the host-ID step compares the supplied
 //!   host ID with the host ID of the pair the closure returned. A closure that attached and then failed a readiness

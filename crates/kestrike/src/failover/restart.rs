@@ -49,7 +49,9 @@
 //! Invariants:
 //!
 //! - RecordsBeforeDevice: the sequence issues no device command before steps 1 and 2 pass, so a host that no longer
-//!   owns the volume, or a volume the records retire, receives nothing from it.
+//!   owns the volume, or a volume the records retire, receives nothing from it. The one device work a caller may
+//!   do ahead of the two steps is the withheld attach of its own stage: the connect's admin commands on this
+//!   host's own controller, with no host identifier, no reservation command and no read or write.
 //! - INSTANCE-BOUND: step 2 and the volume record read after each Report refuse `Local::Binding` with no flip when the
 //!   entry of this host's live attach binds an instance other than the holder's, so a process on an instance other
 //!   than the one the reconciler recorded for the attach takes no tenure from it. An entry that binds none, an
