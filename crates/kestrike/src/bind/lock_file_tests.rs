@@ -7,6 +7,8 @@
 //!   holder refuses it.
 //! - LOCK-FILE: ahead of that change `acquire` refuses a lock file that is no inode of its own, one with a
 //!   second name or on another mount than its directory, and leaves the mode of its inode as it stood.
+//! - LOCK-FILE: with the lock in hand `acquire` reads the lock file's mode back and refuses, giving the lock
+//!   back, a file on which a group or other permission bit still stands.
 //! - A second `OwnerLock::acquire` of a directory whose lock is held ends with an error of the bare kind
 //!   `WouldBlock`, which `BindError::Lock` displays as `Lock(Kind(WouldBlock))`.
 //!
@@ -223,4 +225,47 @@ fn a_lock_file_on_another_mount_than_its_directory_is_refused_by_the_judgment_of
         said,
         "the lock file bind.lock stands on another mount than its directory"
     );
+}
+
+/// A lock file whose mode reads wider than `0o600` behind the change `acquire` made is refused with
+/// `PermissionDenied`, and the refused call gives its lock back: the file's lock is free behind it. No file
+/// system of the host takes a change of mode without an error and does not make it, so the case sets the mode
+/// back to `0o644` between the change and the read behind it, through the step `acquire` makes with the lock
+/// in hand. An acquisition whose change holds then takes the lock. The judgment itself admits a mode with no
+/// group and no other bit and refuses each mode with one.
+#[test]
+fn a_lock_file_whose_mode_reads_wider_behind_its_change_is_refused_and_its_lock_given_back() {
+    let dir = scratch("unchanged");
+    let _live = Live::enter();
+    let entry = dir.join("bind.lock");
+    fs::write(&entry, b"").unwrap();
+    fs::set_permissions(&entry, fs::Permissions::from_mode(0o644)).unwrap();
+    let widened = entry.clone();
+    let ahead = super::replay_control::ahead_of("ownerLockHeld", move || {
+        fs::set_permissions(&widened, fs::Permissions::from_mode(0o644)).unwrap();
+    });
+    let refused = OwnerLock::acquire(&dir).map(drop);
+    drop(ahead);
+    let stood = mode(&dir);
+    let free = fs::File::open(&entry).and_then(|file| Ok(file.try_lock()?));
+    let later = OwnerLock::acquire(&dir).map(drop).map(|()| mode(&dir));
+    let _ = fs::remove_dir_all(&dir);
+    let kind = refused.as_ref().err().map(io::Error::kind);
+    assert_eq!(kind, Some(io::ErrorKind::PermissionDenied), "{refused:?}");
+    let said = refused.err().map(|error| error.to_string());
+    assert_eq!(
+        said.as_deref(),
+        Some("the lock file bind.lock reads mode 644 behind its change to 600")
+    );
+    assert_eq!(stood, 0o644, "the file as the refused call found it");
+    free.expect("the refused call gave its lock back");
+    assert_eq!(later.unwrap(), 0o600, "a change of mode that holds");
+    for closed in [0o600, 0o400, 0o700, 0o000] {
+        OwnerLock::closed(closed).expect("no group and no other bit");
+    }
+    for open in [0o640, 0o604, 0o610, 0o601, 0o666, 0o1644] {
+        let refused = OwnerLock::closed(open).map_err(|error| error.kind());
+        let denied = Err(io::ErrorKind::PermissionDenied);
+        assert_eq!(refused, denied, "mode {open:o}");
+    }
 }

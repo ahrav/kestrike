@@ -28,6 +28,10 @@
 //!   directory's owner that an earlier acquisition left at a wider mode
 //!   is tightened by the first acquisition that opens it, one the lock's
 //!   holder then refuses included, and refuses no caller for its mode.
+//!   With the lock in hand it reads the mode back on that descriptor and
+//!   refuses, giving the lock back, a file on which a group or other
+//!   permission bit still stands: a file system can take a change of
+//!   mode without an error and not make it.
 //!
 //! Each PCI address has one exclusive device lock, `<bdf>.lock`, named by the
 //! address's canonical sysfs name. Every holder of a
@@ -166,6 +170,9 @@ impl OwnerLock {
     ///   where it has another count of names than one or stands on another mount than the directory,
     ///   then the error of the mode's change where its mode is not `0o600` and the caller may not
     ///   change it.
+    /// - The error of the locked file's metadata read, then `PermissionDenied` where the mode it reads
+    ///   holds a group or other permission bit behind that change, as on a file system that takes a
+    ///   change of mode without an error and does not make it.
     /// - The error of `fs::canonicalize` on `state_dir`, then the lookup error of the canonical path or of
     ///   `state_dir`, each `NotFound` for a path that names no entry by then.
     /// - `Other` when the final entry of the canonical path or the directory resolved from `state_dir` differs
@@ -277,11 +284,30 @@ impl OwnerLock {
         file.set_permissions(fs::Permissions::from_mode(LOCK_MODE))
     }
 
+    /// LOCK-FILE: judges `mode`, which a lock file's descriptor reads behind the change of its mode to `0o600`.
+    ///
+    /// # Errors
+    ///
+    /// `PermissionDenied` where a group or other permission bit stands in `mode`.
+    pub(super) fn closed(mode: u32) -> io::Result<()> {
+        if mode & 0o077 == 0 {
+            return Ok(());
+        }
+        let open = format!(
+            "the lock file {LOCK_NAME} reads mode {:o} behind its change to {LOCK_MODE:o}",
+            mode & 0o7777
+        );
+        Err(io::Error::new(io::ErrorKind::PermissionDenied, open))
+    }
+
     /// `checked` requires the caller to hold the lock on `file`. It returns the canonical path of `given`
-    /// when that path and `given` each name `directory` and the `bind.lock` entry of `directory` is `file`.
+    /// when `file` reads a mode no other user can open it by, that path and `given` each name `directory`
+    /// and the `bind.lock` entry of `directory` is `file`.
     fn checked(given: &Path, directory: &HeldDirectory, file: &File) -> io::Result<PathBuf> {
         #[cfg(test)]
         super::replay_control::act_ahead_of("ownerLockHeld");
+        // LOCK-FILE: the mode is read back on the locked descriptor, since the change's return is no proof of it.
+        Self::closed(file.metadata()?.mode())?;
         let canonical = fs::canonicalize(given)?;
         #[cfg(test)]
         super::replay_control::act_ahead_of("ownerLockNames");
