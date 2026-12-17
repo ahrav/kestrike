@@ -447,6 +447,12 @@ impl Scripted {
     pub(crate) fn on_connect(hook: Box<dyn FnOnce()>) {
         SCRIPT.with_borrow_mut(|script| script.connecting = Some(hook));
     }
+
+    /// `hook` runs inside this thread's next scripted admin poll, after the poll's own completions and before the
+    /// poll answers. A hook that never returns models a poll that stays inside the native layer.
+    pub(crate) fn on_admin_poll(hook: Box<dyn FnOnce()>) {
+        SCRIPT.with_borrow_mut(|script| script.polling = Some(hook));
+    }
 }
 
 // SAFETY: accepted submits queue their callback; completion polls, admin

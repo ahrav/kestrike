@@ -797,7 +797,8 @@ fn each_root(roots: &[u64], line: impl Fn(u64) -> String) -> Result<Vec<String>,
         match crate::sim::unwind::caught(|| line(root)) {
             Ok(line) => lines.push(line),
             Err(panic) => {
-                // A tenure that panicked inside its `serve` call left the write guard armed with its record. The
+                // A tenure that panics inside its `serve` call leaves its record on the thread, and at the unwind
+                // its `serve` restores the flag the tenure found, so the `arm` below finds the flag clear. The
                 // thread was unarmed with an empty record at entry, and a tenure that ends moves its record into
                 // its world, so the record is this root's.
                 write_guard::arm(false);
@@ -871,7 +872,8 @@ fn the_held_write_histories_pass_and_their_control_fails_on_the_pinned_roots() {
 }
 
 /// C takes the shard over, serves, publishes a fill whose payload write the armed guard checks, and panics with
-/// `text` inside its `serve` call, so the thread keeps the guard armed with the tenure's record. With `overlap` the
+/// `text` inside its `serve` call: at the unwind `serve` restores the flag the tenure found, and the tenure's
+/// record stays on the thread. With `overlap` the
 /// warm bootstrap's hold skips the restore of the cut's extents into the allocator, the allocator control's plant:
 /// the fill places over a restored payload unit and the record holds that W1 conflict.
 fn a_tenure_panics_behind_its_fill(overlap: bool, text: &str) {
@@ -892,7 +894,8 @@ fn a_tenure_panics_behind_its_fill(overlap: bool, text: &str) {
 
 /// A root whose run panics is reported with the panic's text between the lines of the roots that passed, in the
 /// order of a root list that is not ascending, and the roots behind it still run: the write guard that a tenure
-/// panicking inside its `serve` call leaves armed, with the record of the fill's write it checked, is cleared. Behind
+/// panicking inside its `serve` call armed is cleared (the tenure's `serve` restores the flag the tenure found, and
+/// `each_root` takes the record of the fill's write the tenure checked). Behind
 /// a clean record the root reads unsuccessful where a premise did not form and failed otherwise. A tenure whose
 /// guard recorded an overlap reads failed with that record, though its panic names a premise. The clearing runs at
 /// the unwind and not ahead of the next root: behind a list whose last root panics, the thread is disarmed and the
@@ -1028,8 +1031,8 @@ fn a_caller_whose_guard_record_is_not_taken_is_refused_and_keeps_its_record() {
             crate::sim::unwind::caught(|| a_tenure_panics_behind_its_fill(overlap, "planted"));
         assert!(panicked.is_err(), "the tenure panics inside its serve call");
         assert!(
-            write_guard::arm(false),
-            "the panicking tenure leaves the guard armed"
+            !write_guard::armed(),
+            "the panicking tenure's serve call restores the unarmed flag it found"
         );
         let left = write_guard::seen();
         let conflict = left.first.map(|conflict| conflict.rule);
