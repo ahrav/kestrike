@@ -474,12 +474,16 @@ fn unequal<'c>(entries: &Value, controls: &'c [Value]) -> Vec<&'c str> {
         .collect()
 }
 
-/// Each control that an obligation record of the Quint job cites has one recorded row. The tree's
+/// A recorded family has one row per control cited by a Quint job obligation record. The tree's
 /// registry states for that control the text the row recorded from the receipt verifier's
 /// `control_text`, which equals [`outcome`] for the case built from the row's `case` field. The
 /// rows that the recorded document's member `written` lists were written by hand: for each of
 /// them this test holds the row's `control_text` to [`outcome`] for the row's case and to the
 /// registry's entry, and the row's `shard` to the shard in which [`shard_cases`] selects the case.
+///
+/// The comparison covers cited controls of recorded families. For each family listed in
+/// `tests/quint_starts/born_in_rust.json`, `tests/quint_<family>_cli.rs` checks registry entries against
+/// the tool's listing, and the receipt verifier checks each control's violation text at admission.
 #[test]
 fn each_cited_control_entry_is_its_control_text() {
     let obligations = tree_json("verification/obligations.json");
