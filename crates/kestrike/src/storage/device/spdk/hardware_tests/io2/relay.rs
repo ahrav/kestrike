@@ -23,6 +23,12 @@ pub(crate) const NONE: [&str; 5] = [
 
 pub(crate) const TEXT_LIMIT: usize = 256;
 
+/// The refusal of a targets file with a row that holds the retired member `target`; the row's place in the file follows it.
+pub(crate) const RETIRED: &str = "the targets file: a row holds the retired member target";
+
+/// The refusal of a targets file with a row whose `id` repeats the `id` of an earlier row; the later row's place in the file follows it.
+pub(crate) const REPEATED: &str = "the targets file: a row repeats the id of an earlier row";
+
 /// The targets files of the two judge runs.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Copies {
@@ -31,6 +37,8 @@ pub(crate) struct Copies {
 }
 
 /// `copies` gives each judge run the rows of a targets file that its arm measures, by their `id`: a row of a measure in [`NONE`] goes to the arm "none"'s copy as it stands, and a row of a measure in [`CAPTURED`] with `-capture` behind it goes to the capture arm's copy under the id without the suffix, its other members as they stand. Every other row of the file's kind is another case's and stands in neither copy, whatever its id ends in. A row whose id does not open with the file's kind and a dot, or whose name behind the dot is empty or holds a byte outside the cell's alphabet of a measure's name (lower-case ASCII letters, digits and hyphens), names no measure and is no row of that kind: it refuses the file for both arms, as the judge refuses a file with such a row. A name of that alphabet that neither arm lists, a misspelt one among them, is taken as another case's row. Both copies hold the two root keys `kind` and `targets` alone, so a file whose root holds another key is refused here, as the judge refuses it.
+///
+/// The judge refuses a whole file for two more faults of a row, and the split holds every row to both ahead of its routing, the rows that stand in neither copy among them: a row that holds the retired member `target`, with or without an `id`, and a row whose `id` repeats the `id` of an earlier row. Either refuses the file for both arms, by its own words with the row's place in the file. A split that left such a row out would turn a file the judge refuses whole into two copies its runs take. The ids are compared whole, so a row and its twin under `-capture` both stand.
 ///
 /// The file is read by the cell's reader, once for each copy, whose grammar is the judge's: a file with a key twice in one object, at the root or in any row, or with an integer past 64 bits, is refused here as the judge refuses it, and a row of a file that reader takes is refused for no number in it and for no key beside its `id`. Each copy is written from the reader's tree by [`written`]: a row's members stand in the file's order, and an integer and a decimal stand as the file spelled them, in a row of either arm, so no figure of a row passes through a binary float.
 pub(crate) fn copies(targets: &[u8]) -> Result<Copies, String> {
@@ -47,7 +55,7 @@ pub(crate) enum Copied {
     Capture,
 }
 
-/// One arm's copy of a targets file, by the rule of [`copies`], which is this for each arm. The whole file is read and held to the same grammar for either arm, so a file is refused for both or for neither; of the rows, only the arm's own are taken up and written. A run makes the arm "none"'s copy ahead of that arm's judge run and the capture arm's behind its verdict, so no row of the capture arm is written inside the arm "none"'s window.
+/// One arm's copy of a targets file, by the rule of [`copies`], which is this for each arm. The whole file is read and held to the same grammar for either arm, and every row to the judge's two refusals over a whole file ([`RETIRED`], [`REPEATED`]), so a file is refused for both or for neither; of the rows, only the arm's own are taken up and written. A run makes the arm "none"'s copy ahead of that arm's judge run and the capture arm's behind its verdict, so no row of the capture arm is written inside the arm "none"'s window.
 pub(crate) fn copy_of(targets: &[u8], arm: Copied) -> Result<Vec<u8>, String> {
     use json::Value as Read;
     let unread =
@@ -62,10 +70,14 @@ pub(crate) fn copy_of(targets: &[u8], arm: Copied) -> Result<Vec<u8>, String> {
         return Err(unread());
     };
     let mut own = Vec::new();
-    for row in rows {
+    let mut seen = std::collections::HashSet::new();
+    for (at, row) in rows.iter().enumerate() {
         let Read::Object(members) = row else {
             return Err(unread());
         };
+        if members.iter().any(|(name, _)| name == "target") {
+            return Err(format!("{RETIRED}: targets[{at}]"));
+        }
         let id = members.iter().find_map(|(name, value)| match value {
             Read::Text(id) if name == "id" => Some(id),
             _ => None,
@@ -79,6 +91,10 @@ pub(crate) fn copy_of(targets: &[u8], arm: Copied) -> Result<Vec<u8>, String> {
         else {
             return Err(unread());
         };
+        // The whole id, so a row and its twin under the suffix are two rows.
+        if !id.is_some_and(|id| seen.insert(id.as_str())) {
+            return Err(format!("{REPEATED}: targets[{at}]"));
+        }
         match (arm, name.strip_suffix(SUFFIX)) {
             (Copied::Capture, Some(twin)) if CAPTURED.contains(&twin) => {
                 let twin = Read::Text(format!("{kind}.{twin}"));

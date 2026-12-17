@@ -9,8 +9,8 @@ use super::super::cell::record::Ended;
 use super::super::cell::samples::{FILE_LIMIT, Samples};
 use super::pass::{Flight, GAP_S};
 use super::relay::{
-    CAPTURED, Copied, Copies, NONE, SUFFIX, Saturated, Windowed, amended, capture_withheld, copies,
-    copy_of, line_value, none_withheld, record, renamed,
+    CAPTURED, Copied, Copies, NONE, REPEATED, RETIRED, SUFFIX, Saturated, Windowed, amended,
+    capture_withheld, copies, copy_of, line_value, none_withheld, record, renamed,
 };
 use super::tenure::{Captured, Counted, SHARE_PERCENT, Spanned};
 
@@ -201,6 +201,90 @@ fn a_row_that_is_no_row_of_the_file_s_kind_refuses_the_file_for_both_arms() {
             }
         }
     }
+}
+
+/// The case's eight rows, the arm "none"'s five and the capture arm's three, each with one value.
+fn eight() -> Vec<Value> {
+    let row = |id: String| json!({"id": id, "value": 1});
+    let none = NONE.iter().map(|name| row(format!("io2.{name}")));
+    let capture = (CAPTURED.iter()).map(|name| row(format!("io2.{name}-capture")));
+    none.chain(capture).collect()
+}
+
+/// A targets file of the kind `io2` that holds `rows`.
+fn filed(rows: &[Value]) -> Vec<u8> {
+    json!({"kind": "io2", "targets": rows})
+        .to_string()
+        .into_bytes()
+}
+
+/// A row that holds the retired member `target` refuses the file for both arms, by the split's words for it with the row's place in the file, through the pair and through each arm's copy: a row of a measure that neither arm lists, which the split leaves out of both copies where it is well formed, with the member as a text, as null and as a number, a row with the member and no `id`, and a row of each arm. Each stands beside the case's other rows and by itself. The judge refuses the whole file for such a row, so a split that left the row out would hand its two runs copies of a file the judge refuses. A row of a measure that neither arm lists, with no such member, is left out as before.
+#[test]
+fn a_retired_member_refuses_the_file_for_both_arms_also_on_a_row_that_neither_arm_keeps() {
+    let eight = eight();
+    let plain = copies(&filed(&eight)).expect("premise: the eight rows");
+    let mut beside = eight.clone();
+    beside.insert(4, json!({"id": "io2.origin-load", "value": 1}));
+    assert_eq!(copies(&filed(&beside)), Ok(plain), "a row of neither arm");
+    for retired in [
+        json!({"id": "io2.origin-load", "target": "io2.origin-load", "value": 1}),
+        json!({"id": "io2.origin-load", "target": null}),
+        json!({"id": "io2.hit-throughput-journal", "value": 1, "target": 7}),
+        json!({"target": "io2.origin-load", "value": 1}),
+        json!({"id": "io2.fill-throughput", "target": "io2.fill-throughput"}),
+        json!({"id": "io2.hit-throughput-capture", "target": "io2.hit-throughput"}),
+    ] {
+        let others = eight.iter().filter(|row| row["id"] != retired["id"]);
+        let mut beside: Vec<Value> = others.cloned().collect();
+        beside.insert(4, retired.clone());
+        for (rows, at) in [(beside, 4), (vec![retired.clone()], 0)] {
+            let file = filed(&rows);
+            let refusal = Some(format!("{RETIRED}: targets[{at}]"));
+            assert_eq!(copies(&file).err(), refusal, "{retired}");
+            for arm in [Copied::None, Copied::Capture] {
+                assert_eq!(copy_of(&file, arm).err(), refusal, "{retired}: {arm:?}");
+            }
+        }
+    }
+}
+
+/// A row whose `id` repeats the `id` of an earlier row refuses the file for both arms, by the split's words for it with the later row's place in the file, through the pair and through each arm's copy: two rows of a measure that neither arm lists, which the split leaves out of both copies where the row stands once, two of a journal twin, and two of one arm's measure, which would stand twice in that arm's copy alone. Each pair stands apart among the case's other rows and by itself. The judge refuses the whole file for such a row. The ids are compared whole: the case's eight rows hold three measures and their twins under `-capture`, and a row beside one whose id it opens, or whose id it ends, stands as well.
+#[test]
+fn a_repeated_id_refuses_the_file_for_both_arms_also_on_a_row_that_neither_arm_keeps() {
+    let eight = eight();
+    let plain = copies(&filed(&eight)).expect("premise: the eight rows");
+    let row = |id: &str, value: u64| json!({"id": id, "value": value});
+    for id in [
+        "io2.origin-load",
+        "io2.hit-latency-p50-journal",
+        "io2.fill-throughput",
+        "io2.hit-throughput-capture",
+    ] {
+        let others = eight.iter().filter(|row| row["id"] != id);
+        let mut apart: Vec<Value> = others.cloned().collect();
+        apart.insert(2, row(id, 1));
+        apart.push(row(id, 2));
+        let last = apart.len() - 1;
+        for (rows, at) in [(apart, last), (vec![row(id, 1), row(id, 1)], 1)] {
+            let file = filed(&rows);
+            let refusal = Some(format!("{REPEATED}: targets[{at}]"));
+            assert_eq!(copies(&file).err(), refusal, "{id}");
+            for arm in [Copied::None, Copied::Capture] {
+                assert_eq!(copy_of(&file, arm).err(), refusal, "{id}: {arm:?}");
+            }
+        }
+    }
+    let mut unique = eight.clone();
+    for id in [
+        "io2.origin-load",
+        "io2.origin-load-capture",
+        "io2.origin-loa",
+        "io2.load",
+        "io2.hit-throughput-capture-capture",
+    ] {
+        unique.push(row(id, 1));
+    }
+    assert_eq!(copies(&filed(&unique)), Ok(plain), "ids that differ");
 }
 
 /// A number of a targets file stands in a copy as the file spelled it, and no number or key of a row refuses a file the judge's grammar takes. A value of more digits than a binary float holds and an integer past the floats' exact range stand in the arm "none"'s copy digit for digit. A decimal past every float's range, in a capture row and in a row that neither arm measures, and a member under a key that a JSON library keeps for its own raw values, refuse nothing: the capture row stands in its copy with both, and the arm "none"'s copy is the same bytes with those rows in the file and without them.
