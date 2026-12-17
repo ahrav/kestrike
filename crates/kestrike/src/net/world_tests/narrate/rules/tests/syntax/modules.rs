@@ -72,14 +72,13 @@ fn target_root(path: &str) -> bool {
         })
 }
 
-/// A file that no declaration owns and that `target_root` reads as a crate
-/// root loads its child modules from its own directory, as a file loaded
-/// through an explicit path does.
+/// A file that `target_root` reads as a crate root loads its child modules
+/// from its own directory, as a file loaded through an explicit path does,
+/// alongside any lookup modes that `owners` supplies for `source`.
 fn lookup_mode(owners: &BTreeMap<&str, Modes>, source: &str) -> Modes {
-    owners.get(source).copied().unwrap_or(Modes {
-        explicit: target_root(source),
-        plain: false,
-    })
+    let mut mode = owners.get(source).copied().unwrap_or_default();
+    mode.explicit |= target_root(source);
+    mode
 }
 
 fn fallback(path: &str) -> String {

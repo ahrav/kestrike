@@ -6850,6 +6850,25 @@ fn a_binary_root_loads_its_child_modules_from_its_own_directory() {
         ("bin/tool/child.rs", child),
     ];
     assert_ast_rules(ast_fixture(&owned, false).scan(), &["uncataloged"]);
+    let both = "mod bin { mod tool { mod main; } }\n#[cfg(any())] #[path = \"bin/tool/child.rs\"] mod unused;";
+    let dual = [
+        ("lib.rs", both),
+        ("bin/tool/main.rs", "mod child;"),
+        ("bin/tool/child.rs", child),
+    ];
+    for prune in [false, true] {
+        assert_ast_rules(ast_fixture(&dual, prune).scan(), &["uncataloged"]);
+    }
+    let two = [
+        ("lib.rs", both),
+        ("bin/tool/main.rs", "mod child;"),
+        ("bin/tool/child.rs", child),
+        ("bin/tool/main/child.rs", child),
+    ];
+    assert_ast_refusals(
+        &ast_fixture(&two, false).scan(),
+        &["bin/tool/main.rs:1:5: ambiguous module file"],
+    );
 }
 
 #[test]
