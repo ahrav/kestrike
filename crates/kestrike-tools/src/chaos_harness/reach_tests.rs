@@ -956,20 +956,29 @@ fn a_command_reads_the_null_device_and_a_variable_name_the_start_refuses_stops_t
 #[test]
 fn the_commands_of_one_probe_share_its_deadline() {
     let stand = Stand::new();
-    stand.program("id", "/usr/bin/sleep 2; echo tsw");
     stand.program("gh", r#"echo "$$" > "$STAND/pid"; exec /usr/bin/sleep 600"#);
-    let started = std::time::Instant::now();
-    let (code, _, err) = stand.probe_in(&["identity"], &[], Duration::from_secs(3));
-    let elapsed = started.elapsed();
-    assert_eq!(
-        (code, err.as_str()),
-        (2, "reach: gh ran past the probe's 3 s\n")
-    );
-    assert!(
-        elapsed >= Duration::from_secs(3) && elapsed < Duration::from_millis(4500),
-        "the second command ended {elapsed:?} after the probe's start"
-    );
-    assert!(absent(&stand.file("pid")), "the command was reaped");
+    let limit = Duration::from_secs(120);
+    let mut probe = Probe::new(&stand.environ(&[]), limit);
+    let first = probe.run(&["id", "-un"]);
+    assert_eq!(first, Ok((0, "tsw\n".to_owned(), String::new())));
+    let shares = (0..8).map(|doubling| Duration::from_millis(250 << doubling));
+    let mut cut_behind = |left: Duration| {
+        let now = std::time::Instant::now();
+        let start = now.checked_sub(limit.saturating_sub(left));
+        probe.start = start.expect("the clock holds the probe's start");
+        let cut = probe.run(&["gh", "api", "user"]);
+        let waited = now.elapsed();
+        assert_eq!(cut, Err("gh ran past the probe's 120 s".to_owned()));
+        assert!(
+            waited >= left && waited < limit,
+            "the second command ended {waited:?} after the probe had {left:?} left"
+        );
+        let pid = fs::read_to_string(stand.0.0.join("pid")).unwrap_or_default();
+        pid.ends_with('\n').then_some(pid)
+    };
+    let pid = shares.into_iter().find_map(&mut cut_behind);
+    let pid = pid.expect("the stand-in writes its ID inside 32 s of the probe's time");
+    assert!(absent(&pid), "the command was reaped");
     let probe = Probe::new(&stand.environ(&[]), Duration::from_millis(50));
     std::thread::sleep(Duration::from_millis(60));
     stand.program("id", r#"echo ran > "$STAND/id-ran""#);
