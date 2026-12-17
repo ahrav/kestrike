@@ -106,6 +106,9 @@ beside a capture that does not agree: no capture, a cut or a judge there that is
 that is no text, a pass.intact that is not true, or other spans than steady and saturation, in that order and
 each with its length_us, in_flight_us and released_us as unsigned whole numbers, of which one span or both
 fall short of the printed arm's rule.
+Exit 1 as well, at every exit, for a record whose capture states a pass.ended that is a text beside a cut of
+its own that is null, a pair no run writes, and at exit 0 for a capture arm stated as printed, or as withheld
+with the word share beside no cut of the record, whose capture states a pass.ended that is not null.
 Exit 1 as well, at every exit, for a record whose seen contradicts its own members: a flag of true beside a
 targets_sha256 that is not null, beside a figure that is null, or with the id of its line, first-recovered-hit
 or refill-time behind the kind's word and a dot, absent from arms.none.targets; a flag of false beside a
@@ -291,7 +294,7 @@ fn spans_held(capture: &Value) -> Option<bool> {
     }
 }
 
-/// For exit 0, `capture_stands` validates a capture arm stated as printed and, when the record's top-level `cut` is null (`cut` is false), an arm withheld as `share`. Both require a `capture` object with null `cut` and `judge`, a string `samples_sha256` and `pass.intact` set to true: [`capture_withheld`](super::relay::capture_withheld) gives `cut`, `pass` and `samples` precedence over `share`, and the measure case runs the capture judge only for an arm that stands. [`spans_held`] must return `Some(true)` for a printed arm and `Some(false)` for `share`. The check returns `Ok` for an arm withheld with another word, whose `capture` states what kept its lines back, and for `share` beside a top-level cut, where `resulted` reports [`CUT`].
+/// For exit 0, `capture_stands` validates a capture arm stated as printed and, when the record's top-level `cut` is null (`cut` is false), an arm withheld as `share`. Both require a `capture` object with null `cut`, `judge` and `pass.ended`, a string `samples_sha256` and `pass.intact` set to true: [`capture_withheld`](super::relay::capture_withheld) gives `cut`, `pass` and `samples` precedence over `share`, and the measure case runs the capture judge only for an arm that stands. [`spans_held`] must return `Some(true)` for a printed arm and `Some(false)` for `share`. The check returns `Ok` for an arm withheld with another word, whose `capture` states what kept its lines back, and for `share` beside a top-level cut, where `resulted` reports [`CUT`].
 fn capture_stands(record: &Value, cut: bool) -> Result<(), String> {
     let arm = &record["arms"]["capture"];
     let (held, stated) = match (arm["printed"] == true, arm["withheld"] == "share") {
@@ -312,6 +315,9 @@ fn capture_stands(record: &Value, cut: bool) -> Result<(), String> {
             return refused(&format!("a capture.{mark} that is not null"));
         }
     }
+    if capture["pass"].get("ended") != Some(&Value::Null) {
+        return refused("a capture.pass.ended that is not null");
+    }
     if !capture["samples_sha256"].is_string() {
         return refused("no digest of its samples");
     }
@@ -323,6 +329,15 @@ fn capture_stands(record: &Value, cut: bool) -> Result<(), String> {
         (false, true) => refused("spans that are not its two, each held by the pass"),
         (false, false) => refused("spans that are not its two, one or both short of the share"),
     }
+}
+
+/// At every exit, `ended_stands` requires a present, non-null `capture.cut` when `capture.pass.ended` is a string.
+fn ended_stands(record: &Value) -> Result<(), String> {
+    let capture = &record["capture"];
+    if capture["pass"]["ended"].is_string() && capture["cut"].is_null() {
+        return Err("the record's capture states a pass.ended beside a cut of null".to_owned());
+    }
+    Ok(())
 }
 
 /// At every exit, a non-null `targets_sha256` requires both `seen` flags to be null. With `targets_sha256` null, a true flag requires a numeric figure and its `<kind>.<line>` ID in `arms.none.targets`. Those conditions require `seen.refill_time` to be true but permit `seen.first_recovered_hit` to be true, false, or null.
@@ -419,6 +434,7 @@ pub(super) fn resulted(text: &str, (run, cycle): (&str, u64), kind: &str) -> Res
         capture_stands(&record, cut)?;
     }
     seen_stands(&record, kind)?;
+    ended_stands(&record)?;
     // A figure is restated only where the record states its event as seen; the figure itself is held to a time in seconds either way.
     let hit = seen(&record, "first_recovered_hit")? == Some(true);
     let refilled = seen(&record, "refill_time")? == Some(true);

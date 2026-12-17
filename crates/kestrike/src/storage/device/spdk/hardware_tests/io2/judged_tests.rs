@@ -1757,3 +1757,84 @@ fn a_capture_arm_withheld_as_share_states_the_two_spans_of_a_tenure_with_no_cut(
         assert_eq!(released, share_withheld(), "{at}: a span that released");
     }
 }
+
+const EARLY: &str = "capture-proof Released";
+
+#[test]
+fn a_printed_capture_arm_beside_a_pass_ended_that_is_not_null_is_refused() {
+    let dir = holding();
+    let state = dir.path();
+    let ok = (0, Some((json!(true), json!("Unloadable"))));
+    let whole = whole();
+    let pass = &whole["capture"]["pass"];
+    assert_eq!(pass.get("ended"), Some(&Value::Null), "{pass}");
+    assert_eq!(changed(state, &|_| {}), ok, "the whole record");
+    let text = changed(state, &|record| {
+        record["capture"]["pass"]["ended"] = EARLY.into();
+    });
+    assert_eq!(text, (1, None), "an early end of the pass");
+    let unstated = changed(state, &|record| {
+        let pass = record["capture"]["pass"].as_object_mut().unwrap();
+        pass.remove("ended");
+    });
+    assert_eq!(unstated, (1, None), "no pass.ended");
+    assert_eq!(changed(state, &|_| {}), ok, "the whole record once more");
+}
+
+#[test]
+fn a_capture_arm_withheld_as_share_beside_a_pass_ended_that_is_not_null_is_refused() {
+    let text = shared(&|record| record["capture"]["pass"]["ended"] = EARLY.into());
+    assert_eq!(text, (1, None), "an early end of the pass");
+    let unstated = shared(&|record| {
+        let pass = record["capture"]["pass"].as_object_mut().unwrap();
+        pass.remove("ended");
+    });
+    assert_eq!(unstated, (1, None), "no pass.ended");
+    assert_eq!(shared(&|_| {}), share_withheld(), "the published record");
+}
+
+#[test]
+fn a_capture_cut_of_null_beside_a_pass_ended_that_is_a_text_is_refused_at_every_exit() {
+    let dir = holding();
+    let state = dir.path();
+    let reads = |reason: &str| (0, Some((json!(false), json!(reason))));
+    let refused_judge = |record: &mut Value| {
+        record["arms"]["capture"] = arm_stated(Some("judge"), &[], Some(&OWED_CAPTURE));
+        record["capture"]["judge"] = "made: refused".into();
+    };
+    let undelivered = |record: &mut Value| {
+        record["exit"] = 1.into();
+        record["undelivered"] = "BrokenPipe".into();
+    };
+    let judge = changed(state, &|record| refused_judge(record));
+    assert_eq!(judge, reads("judged:lines"), "a refused capture judge");
+    let judge = changed(state, &|record| {
+        refused_judge(record);
+        record["capture"]["pass"]["ended"] = EARLY.into();
+    });
+    assert_eq!(judge, (1, None), "exit 0: an early end beside no cut");
+    let exit = changed(state, &|record| undelivered(record));
+    assert_eq!(exit, reads("judged:cut"), "a record of exit 1");
+    let exit = changed(state, &|record| {
+        undelivered(record);
+        record["capture"]["pass"]["ended"] = EARLY.into();
+    });
+    assert_eq!(exit, (1, None), "exit 1: an early end beside no cut");
+}
+
+#[test]
+fn a_run_whose_pass_ended_early_states_both_texts_and_reads_judged_lines() {
+    let run = Run::new(Some(FIRST_US + 600_000));
+    let inputs = inputs(run.state.path(), false);
+    judge(&inputs, 0);
+    let record = published(&inputs, run.ended(&inputs, Ok(&run.none), true));
+    assert_eq!((&record["exit"], &record["cut"]), (&json!(0), &Value::Null));
+    assert_eq!(record["arms"]["capture"]["withheld"], "cut");
+    let capture = &record["capture"];
+    assert!(capture["cut"].is_string(), "{capture}");
+    assert_eq!(capture["pass"]["ended"], capture["cut"], "{capture}");
+    let (exit, result) = checked(run.state.path());
+    let result = result.expect("a RESULT line");
+    let stated = (&result["ok"], &result["reason_code"]);
+    assert_eq!((exit, stated), (0, (&json!(false), &json!("judged:lines"))));
+}
