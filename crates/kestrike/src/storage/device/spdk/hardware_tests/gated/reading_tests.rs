@@ -6399,3 +6399,59 @@ fn a_failed_publish_cuts_no_report_that_another_name_holds_too() {
     let entry = std::fs::read(dir.join(READING)).expect("the entry whose removal failed");
     assert_eq!(entry.len(), 0, "cut to no byte");
 }
+
+/// One reader takes a record's header, under the bound of a line, and each reader of a record's bytes uses
+/// it: the replay, and the owner's look at the record a report states ([`reading::owed`]). A record whose
+/// first line passes that bound gives neither a header, and neither decodes the line. The owner's look is
+/// measured by what its thread allocates: a decode of a line allocates at least the line's bytes, and the
+/// look at a record whose first line passes the bound allocates no more than the look at a record of as
+/// many bytes whose first line is three bytes and no header. The first line here is a header's with one
+/// member more, of twice the bound.
+#[test]
+fn a_first_line_past_the_bound_of_a_line_is_decoded_by_no_reader_of_the_record() {
+    let scratch = Scratch::new();
+    let dir = scratch.path().join("state");
+    let unread = observing(4, None, Some("the piece at byte 16384: Other errno 52"));
+    evidenced(&dir, Some(&unread));
+    let owed = reading::owed(&dir, &start(2));
+    assert!(owed.is_some(), "beside the record the report states");
+    let pad = 2 * hold::LINE_LIMIT;
+    let member = format!("{{\"pad\":\"{}\",", "a".repeat(pad));
+    let long = header(1).line().replacen('{', &member, 1).into_bytes();
+    assert!(long.ends_with(b"}\n") && !long[..hold::LINE_LIMIT].contains(&b'\n'));
+    let short = [b"{}\n".as_slice(), &vec![b'a'; long.len() - 3]].concat();
+    let looked = |record: &[u8]| {
+        std::fs::write(dir.join(WRITES), record).unwrap();
+        let before = crate::instrument::allocated_bytes();
+        let owed = reading::owed(&dir, &start(2));
+        let allocated = crate::instrument::allocated_bytes().wrapping_sub(before);
+        assert!(
+            owed.is_none(),
+            "a record with no header is none a report states"
+        );
+        allocated
+    };
+    let (bounded, passing) = (looked(&short), looked(&long));
+    assert!(
+        passing < bounded + hold::LINE_LIMIT,
+        "the look decodes no first line past the bound: it allocated {passing} bytes, and {bounded} over \
+         a record of as many bytes with a short first line"
+    );
+    let before = crate::instrument::allocated_bytes();
+    let replayed = replay(&long).map(|replay| replay.header);
+    let allocated = crate::instrument::allocated_bytes().wrapping_sub(before);
+    let refused = format!("{WRITES} opens with no header of the record");
+    assert_eq!(replayed, Err(refused), "the replay refuses the record");
+    assert!(
+        allocated < hold::LINE_LIMIT,
+        "the replay: {allocated} bytes"
+    );
+    // Both take the header through the one reader, and neither decodes a first line by itself.
+    let source = include_str!("reading.rs");
+    assert_eq!(source.matches("Header::parse(").count(), 0, "one reader");
+    for reader in ["\npub(crate) fn replay_within(", "\nfn recorded_as("] {
+        let body = &source[source.find(reader).unwrap()..];
+        let body = &body[..body.find("\n}\n").unwrap()];
+        assert_eq!(body.matches("Header::of(").count(), 1, "{reader}: {body}");
+    }
+}

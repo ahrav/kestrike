@@ -870,12 +870,10 @@ pub(crate) fn replay_within(
     record: &[u8],
     (pieces, attaches, writes): (usize, usize, usize),
 ) -> Result<Replay, String> {
-    let mut lines = record.split_inclusive(|byte| *byte == b'\n');
-    let header = (lines.next())
-        .filter(|line| line.len() <= LINE_LIMIT)
-        .and_then(|line| std::str::from_utf8(line).ok())
-        .and_then(Header::parse)
-        .ok_or_else(|| format!("{WRITES} opens with no header of the record"))?;
+    let header =
+        Header::of(record).ok_or_else(|| format!("{WRITES} opens with no header of the record"))?;
+    // The header's line is the record's first, which the header's reader held to the bound of a line.
+    let lines = (record.split_inclusive(|byte| *byte == b'\n')).skip(1);
     let mut retained = Retained::default();
     let mut reach: Option<(u64, usize)> = None;
     for (at, line) in lines.enumerate() {
@@ -2222,12 +2220,16 @@ pub(crate) struct Owed {
 
 /// `recorded_as` is the writes record that stands in `dir` as a report states one: the start its header
 /// states and the SHA-256 of its bytes. `None` where no record stands, where it does not read inside
-/// [`RECORD_LIMIT`] bytes, and where its first line is no header.
+/// [`RECORD_LIMIT`] bytes, and where its first line is no header. The record's bound is held first and the
+/// header is read under the bound of a line ([`Header::of`]), as the replay reads it: a first line that
+/// passes that bound is decoded by neither.
 fn recorded_as(dir: &Path) -> Option<(u64, String)> {
     let bytes = state::read_bounded(dir, WRITES, RECORD_LIMIT).ok()??;
-    let line = bytes.split_inclusive(|byte| *byte == b'\n').next()?;
-    let header = Header::parse(std::str::from_utf8(line).ok()?)?;
-    (bytes.len() <= RECORD_LIMIT).then(|| (header.ordinal, sha256_of(&bytes)))
+    if bytes.len() > RECORD_LIMIT {
+        return None;
+    }
+    let header = Header::of(&bytes)?;
+    Some((header.ordinal, sha256_of(&bytes)))
 }
 
 /// `owed` returns the reading the owner of the start `by` makes through its driver. It returns `None` where no

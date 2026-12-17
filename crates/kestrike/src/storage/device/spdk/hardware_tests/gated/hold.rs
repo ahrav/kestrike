@@ -133,6 +133,19 @@ impl Header {
         (header.line() == line).then_some(header)
     }
 
+    /// `of` reads the header of the record whose bytes `record` opens with, under the bound of a line: the
+    /// first line, with its line feed, inside the first [`LINE_LIMIT`] bytes, as [`Header::parse`] takes
+    /// it. Every reader of a record's bytes takes its header here, so none decodes a first line ahead of
+    /// the bound: the look for the line feed ends at the bound, and a first line that passes it is not
+    /// read as text and not decoded.
+    ///
+    /// `None` for bytes that hold no line feed inside the bound, and as [`Header::parse`].
+    pub(crate) fn of(record: &[u8]) -> Option<Self> {
+        let within = &record[..record.len().min(LINE_LIMIT)];
+        let feed = within.iter().position(|byte| *byte == b'\n')?;
+        Self::parse(std::str::from_utf8(&within[..=feed]).ok()?)
+    }
+
     /// `created` holds the header to the start that created its record: the start record that stands in `dir`
     /// at the header's ordinal is, by its SHA-256, the one the header states. The ordinal alone names no
     /// start: a start behind a wipe that left the record draws it again, and leaves another start record.
@@ -213,9 +226,7 @@ pub(crate) fn standing(dir: &Path) -> Result<Option<Header>, String> {
     let Some(bytes) = read else {
         return Ok(None);
     };
-    let line = bytes.split_inclusive(|byte| *byte == b'\n').next();
-    (line.and_then(|line| std::str::from_utf8(line).ok()))
-        .and_then(Header::parse)
+    Header::of(&bytes)
         .map(Some)
         .ok_or_else(|| format!("{WRITES} opens with no header of the record"))
 }
