@@ -684,7 +684,8 @@ fn a_provision_refused_ahead_of_its_first_write_writes_nothing() {
 /// and under any spelling of that directory, as a file of the store directory,
 /// or as a staging name anywhere, a record's own staging name among them, is refused, and so is a
 /// configuration at such a place or at a relative path. Another name in the state directory is admitted, and
-/// so is an entry's name in another directory. A
+/// so is an entry's name in another directory. A path that runs through a link whose name `init` or `reset`
+/// removes is refused, and the link stands. A
 /// key file reached through a directory another user can write, or through a process's own view, by its path
 /// or through a link into it, is refused at that directory or at the path below the `proc` file system. A state directory that is absent and clients whose keys the ring refuses
 /// are refused. No refusal writes a byte or takes the owner lock.
@@ -774,6 +775,29 @@ fn a_configuration_whose_path_or_key_file_is_misplaced_is_refused_ahead_of_the_l
     );
     fs::remove_file(&store).unwrap();
     fs::DirBuilder::new().mode(0o700).create(&store).unwrap();
+    // A path that runs through a link under a name the commands remove: a local record's name in the state
+    // directory, and a staging name anywhere. The same link under another name is a path like any other, and
+    // each link stands as it was.
+    let files = rig.files.path("");
+    let record = state.join("authority-refused-0a1b");
+    let staged = rig.files.path("earlier.tmp");
+    let plain = rig.files.path("earlier");
+    for link in [&record, &staged, &plain] {
+        symlink(&files, link).unwrap();
+    }
+    assert_eq!(
+        with_keys(record.join("principals.1")),
+        Some(Unplaced::Link(Place::Keys, record.clone()))
+    );
+    assert_eq!(
+        with_keys(staged.join("principals.1")),
+        Some(Unplaced::Link(Place::Keys, staged.clone()))
+    );
+    assert_eq!(with_keys(plain.join("principals.1")), None);
+    for link in [&record, &staged, &plain] {
+        assert_eq!(fs::read_link(link).unwrap(), files, "the link stands");
+        fs::remove_file(link).unwrap();
+    }
     // A directory another user can write.
     let open = rig.files.path("open");
     fs::create_dir(&open).unwrap();

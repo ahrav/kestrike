@@ -484,6 +484,16 @@ fn a_bad_configuration_or_command_line_exits_2_ahead_of_the_owner_lock() {
             .expect("the store directory");
         store.join("principals.1")
     };
+    // A key file reached through a link of the state directory under a retained record's name, which a reset
+    // removes: the link and the directory it names stand as they were behind both commands.
+    let linked: &dyn Fn(&Path) -> PathBuf = &|state| {
+        let target = state.join("elsewhere");
+        let mut private = std::fs::DirBuilder::new();
+        private.mode(0o700).create(&target).expect("a directory");
+        let link = state.join("authority-refused-0a1b");
+        std::os::unix::fs::symlink(&target, &link).expect("a link");
+        link.join("principals.1")
+    };
     let rows = [
         ("staged", Some(staged), "staging name"),
         (
@@ -492,6 +502,7 @@ fn a_bad_configuration_or_command_line_exits_2_ahead_of_the_owner_lock() {
             "an entry of the owner's state directory",
         ),
         ("stored", Some(stored), "at or below the store directory"),
+        ("linked", Some(linked), "runs through the link"),
     ];
     for (row, keys, refusal) in rows {
         let (files, state, config) = lab_host(row, keys);
