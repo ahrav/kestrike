@@ -369,8 +369,8 @@ fn a_directory_the_contract_refuses_is_refused_under_a_held_lock_before_the_lock
 }
 
 /// Under the lock, both open paths reject a state directory whose mode
-/// changed to `0o750` or whose path now names a replacement, before any
-/// sync or new entry.
+/// changed to `0o750`, whose parent directory became group-writable or
+/// whose path now names a replacement, before any sync or new entry.
 #[test]
 fn a_change_completed_before_the_lock_call_is_refused_before_the_first_write() {
     type Open = fn(&Path) -> Result<Store, Error>;
@@ -388,6 +388,24 @@ fn a_change_completed_before_the_lock_call_is_refused_before_the_first_write() {
         let (opened, reached) = traced(chmod, || open(&case.state));
         assert!(
             matches!(opened, Err(Error::Refused(Refusal::Mode(0o750)))),
+            "{opened:?}"
+        );
+        assert!(reached.contains(&Step::Lock), "{reached:?}");
+        assert!(!reached.contains(&Step::Sync), "{reached:?}");
+        assert_eq!(snapshot(&case.state), before);
+
+        let case = Case::new();
+        let before = snapshot(&case.state);
+        let (root, parent) = (case.root.clone(), case.root.display().to_string());
+        let shared = move |at| {
+            if at == Step::Lock {
+                fs::set_permissions(&root, fs::Permissions::from_mode(0o770))
+                    .expect("the mode changes");
+            }
+        };
+        let (opened, reached) = traced(shared, || open(&case.state));
+        assert!(
+            matches!(&opened, Err(Error::Refused(Refusal::Ancestor(ancestor))) if *ancestor == parent),
             "{opened:?}"
         );
         assert!(reached.contains(&Step::Lock), "{reached:?}");
