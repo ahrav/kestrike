@@ -4019,6 +4019,17 @@ fn every_startup_refusal_leaves_the_budget_unchanged() {
             &receive,
             OwnerError::Requests,
         ),
+        (
+            OwnerConfig {
+                serve: ServeConfig {
+                    replies: (1 << 31) + 1,
+                    ..OWNER.serve
+                },
+                ..OWNER
+            },
+            &receive,
+            OwnerError::Requests,
+        ),
         (OWNER, &receive, OwnerError::Borrowed),
         (
             OwnerConfig {

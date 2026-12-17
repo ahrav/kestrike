@@ -624,7 +624,7 @@ impl ServeCore {
             .checked_add((batch as usize).checked_mul(size_of::<Staged>())?)
     }
 
-    /// The entries of `peers` reply rings of `replies` entries each, or the first bound that geometry passes, in the order of [`ReplyBound`]'s variants. Within the three bounds every `u32` of the rings' arithmetic is exact. A geometry past one of them holds at least `2^31` entries, more than a hundred gigabytes of rings. The bound's name leaves this module nowhere: [`charge`](Self::charge) answers `None` for each, and no error, status or report carries it.
+    /// The entries of `peers` reply rings of `replies` entries each, or the first bound that geometry passes, in the order of [`ReplyBound`]'s variants. Within the three bounds every `u32` of the rings' arithmetic is exact. With a peer or more, a geometry past one of them holds at least `2^31` entries, more than a hundred gigabytes of rings. The bound's name leaves this module nowhere: [`charge`](Self::charge) answers `None` and [`replies_fit`](Self::replies_fit) `false` for each, and no error, status or report carries it.
     fn reply_entries(replies: u32, peers: u16) -> Result<usize, ReplyBound> {
         let entries = u64::from(replies) * u64::from(peers);
         if replies > 1 << 31 {
@@ -637,6 +637,11 @@ impl ServeCore {
             return Err(ReplyBound::Count);
         }
         Ok(entries as usize)
+    }
+
+    /// Whether `peers` reply rings of `replies` entries each lie within the bounds of the rings' arithmetic, so an owner's start names the refused field ahead of its charge.
+    pub(super) fn replies_fit(replies: u32, peers: u16) -> bool {
+        Self::reply_entries(replies, peers).is_ok()
     }
 
     /// The clamp keeps one slot's rows within the [`HELD_CHUNKS`] chunk slots of a request.

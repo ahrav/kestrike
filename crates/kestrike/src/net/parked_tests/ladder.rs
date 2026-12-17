@@ -276,25 +276,35 @@ fn a_get_at_the_retry_counts_end_ends_three_resends_behind_its_last_answer() {
         .core
         .seed_attempts(&mut client.requests, id, u32::MAX);
     client.parked(SESSION, &parked(wire, KEY));
-    let mut resends = 0;
+    let mut sent = Vec::new();
     while client.outcome(id).is_none() {
         assert!(
-            resends <= ATTEMPTS,
-            "a GET at the retry count's end resends {resends} times behind its last answer and waits on"
+            sent.len() <= ATTEMPTS as usize,
+            "a GET at the retry count's end resends {} times behind its last answer and waits on",
+            sent.len()
         );
         let due = client.deadline().expect("an undecided GET has a timer");
         client.tick(due);
         client.check_timers();
-        resends += client.poll(due, 8, |_| true) as u32;
+        client.poll(due, 8, |ask| {
+            sent.push(ask.header.kind);
+            true
+        });
     }
+    let ended =
+        (client.core.terminal(&client.requests, id)).map(|ended| (ended.outcome, ended.decided_by));
     assert_eq!(
-        (client.outcome(id), resends, client.report().parked_answers),
+        (ended, sent, client.report().parked_answers),
         (
-            Some(Outcome::Failed(Status::OwnerUnavailable)),
-            ATTEMPTS + 1,
+            Some((Outcome::Failed(Status::OwnerUnavailable), Decider::Wait)),
+            vec![Kind::Get, Kind::Get, Kind::Get, Kind::Cancel],
             1
         ),
-        "the GET's end, its frames behind the answer (three resends and its CANCEL) and the answers counted"
+        "the GET's end by its reader's wait, its frames behind the answer and the answers counted"
+    );
+    assert!(
+        client.close(id),
+        "the ended GET retires behind its CANCEL, which frees its wire slot"
     );
 }
 

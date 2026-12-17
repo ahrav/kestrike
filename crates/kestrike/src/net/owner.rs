@@ -222,7 +222,7 @@ pub enum OwnerError {
     },
     /// The batch is below two, which bootstrap replies and the transfer core share, or the batch and the transport's posted receive ring together exceed the receive pool's control reserve.
     Batch,
-    /// The peers number zero or more than `u16::MAX`, the request slots are zero or above the table's maximum, the per-peer share is zero, the peers' shares exceed the slots, the serve slots fall below the caps' slot count, or `config.serve.replies` is zero.
+    /// The peers number zero or more than `u16::MAX`, the request slots are zero or above the table's maximum, the per-peer share is zero, the peers' shares exceed the slots, the serve slots fall below the caps' slot count, or `config.serve.replies` is zero, above `2^31`, or above `u32::MAX` entries over the peers, the bounds of the reply rings' arithmetic.
     Requests,
     /// One of these PUT limits is out of range:
     /// - the peers' PUT shares exceed `put.puts`;
@@ -1400,6 +1400,7 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
             || shares > u64::from(slots)
             || config.serve.slots < config.caps.slots
             || config.serve.replies == 0
+            || !ServeCore::replies_fit(config.serve.replies, peers)
         {
             return refuse(OwnerError::Requests, bundle, transport);
         }
