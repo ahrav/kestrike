@@ -751,7 +751,9 @@ pub struct Composition<'r, 's, 'a, 'm, 'l, P: Platform, C, T, S: Store, L: Water
     /// regular file past the process's file size limit is answered with `SIGXFSZ`, whose default action ends
     /// the process with its custody held, outside every unwind boundary: a caller whose writer reaches a file
     /// sets that signal ignored for the process, or blocks it on the thread that writes, ahead of the
-    /// incarnation, so that the write fails as a write.
+    /// incarnation, so that the write fails as a write. A block stays on its thread for the thread's life,
+    /// since the kernel keeps a refused write's signal pending there and an unblock would deliver it. `record`
+    /// and `sink` are written on the same thread, and what this paragraph asks of a writer it asks of theirs.
     pub opens: &'r mut dyn std::io::Write,
     /// The drain bound of each teardown, in microseconds of the turn clock. A drain ends on it only as that
     /// clock's readings advance.
