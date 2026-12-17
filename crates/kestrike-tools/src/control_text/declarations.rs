@@ -348,11 +348,7 @@ impl<'c> Depths<'c> {
                     self.foreign += 1;
                     self.opened.push(false);
                 }
-                b'}' | b')' | b']' => {
-                    if self.opened.pop() == Some(false) {
-                        self.foreign -= 1;
-                    }
-                }
+                b'}' | b')' | b']' if self.opened.pop() == Some(false) => self.foreign -= 1,
                 _ => (),
             }
         }

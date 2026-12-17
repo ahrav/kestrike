@@ -270,6 +270,10 @@ pub(crate) fn crate_roots(package: &Path) -> Result<Vec<(&'static str, String)>,
     Ok(roots)
 }
 
+/// Each span of a spliced text that holds a sibling file's text, in the text's order, with
+/// that file's path.
+type Inserted = Vec<(Range<usize>, PathBuf)>;
+
 /// A root of a target under `src` as a strict walk reads it: its text with the sibling files
 /// it includes at its own scope in the place of their includes.
 #[derive(Clone, Debug)]
@@ -539,7 +543,7 @@ impl Siblings {
         text: &str,
         module: bool,
         opened: &mut dyn FnMut(&Path),
-    ) -> Result<(String, Vec<(Range<usize>, PathBuf)>), PathError> {
+    ) -> Result<(String, Inserted), PathError> {
         let masked = code(text);
         let groups = LazyCell::new(|| enclosed(&masked));
         let mut depths = Depths::new(&masked);
