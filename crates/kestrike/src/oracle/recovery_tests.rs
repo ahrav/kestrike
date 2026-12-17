@@ -763,10 +763,12 @@ fn retained_set_after_host_loss() {
 /// activated tenure was invoked behind the hit's response, with a complete
 /// delivery as with a bare lookup, and an expired lookup fails as a hit
 /// does. It passes where a publication of the activated tenure invoked
-/// before it may supply it, and where the publishing tenure answered it.
+/// before it may supply it, and where the publishing tenure answered it. A
+/// publication that takes hold only in a later tenure supplies no hit that
+/// the activated tenure answers: the hit fails.
 #[test]
 fn a_live_only_restore_or_hit_fails_only_where_no_other_origin_explains_it() {
-    use super::tenure_golden::{CUT, T1};
+    use super::tenure_golden::{C1, CUT, T1, T2};
     let live_only = "a recovery restored a live-only entry";
     let timed_out = Outcome::NoInformation(NoInformation::TimedOut);
     let passes = |history: History| {
@@ -857,6 +859,14 @@ fn a_live_only_restore_or_hit_fails_only_where_no_other_origin_explains_it() {
     passes(read(|s, timed_out| {
         let fresh = s.begin_publish(K, A, BODY, None);
         s.close_custody(fresh, timed_out);
+        hit(s, K, A);
+    }));
+    fails(read(|s, timed_out| {
+        s.activate(RECOVERED, Some(T2), Some(CUT));
+        let above = s.begin_publish(K, A, BODY, None);
+        s.close_custody(above, timed_out);
+        s.in_tenure(Some(T1));
+        s.by_client(Some(C1));
         hit(s, K, A);
     }));
 

@@ -524,7 +524,7 @@ pub(crate) static OBLIGATIONS: [ObligationSpec; 8] = [
             "a retained entry outside every damage set lost on host loss, even when every lookup misses",
             "a recovery-time stale refusal standing in for a recorded eviction",
             "a restore of an entry its cut never captured",
-            "a restore of a captured live-only entry, recorded or shown by a hit or an expired lookup that no publication of the activated tenure or above it, invoked before the lookup's response, explains",
+            "a restore of a captured live-only entry, recorded or shown by a hit or an expired lookup that no publication of the activated tenure, invoked before the lookup's response, explains",
             "a cold start after a capture without whole-volume damage before the first lookup",
             "an activation naming a cut no capture recorded, after a capture, without whole-volume damage before the first lookup",
             "admission or recovery derived from a qualified fact under a mismatched profile, identity, boundary or incarnation, or recorded before its predecessors",

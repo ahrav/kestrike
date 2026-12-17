@@ -79,9 +79,10 @@
 //! be the restore's origin. A hit or an expired lookup in the activated
 //! tenure of a live-only entry's key and label fails as a restore of it
 //! when no publication of them that may take hold in the activated tenure
-//! or above it was invoked before the lookup's response: only the cut's
-//! member explains the answer, whether or not a restore row records it
-//! (`Retained::LiveOnlyRead`).
+//! was invoked before the lookup's response: only the cut's member
+//! explains the answer, whether or not a restore row records it
+//! (`Retained::LiveOnlyRead`). A publication that takes hold above the
+//! activated tenure supplies no answer of that tenure.
 //!
 //! A publication that takes hold in the activated tenure or above it is not
 //! the one that cut captured, so it counts on neither side: its witness
@@ -153,7 +154,8 @@
 //!   that hit, and the other one is read as possibly removed in an order
 //!   that exists only if it never landed: the omission of a required entry
 //!   passes, a wrong pass.
-//! - A publication invoked before a hit's response excuses the hit even
+//! - A publication of the activated tenure invoked before a hit's response
+//!   excuses the hit even
 //!   where it could not have supplied it, because its deadline had passed
 //!   at the hit's sample, the tenure's clock orders it behind the hit, or an
 //!   invalidation covered it ahead of the hit: a hit that only the
@@ -2067,8 +2069,8 @@ fn judge_cold_start(
 /// never captured or a captured live-only entry ([`Owed::Omission`]). A hit
 /// or an expired lookup in the tenure of a captured live-only entry's key
 /// and label fails as a restore of it when no publication of them that may
-/// take hold in that tenure or above it was invoked before the lookup's
-/// response: only the cut's member explains the answer.
+/// take hold in that tenure was invoked before the lookup's response: only
+/// the cut's member explains the answer.
 fn judge_cut(
     rows: &[&Row],
     log: &ActivationLog,
@@ -2156,7 +2158,7 @@ fn judge_cut(
                         && publications(&live, log, entry)
                             .iter()
                             .all(|&(row, segment)| {
-                                segment < tenure || hit.interval().1 <= row.interval().0
+                                segment != tenure || hit.interval().1 <= row.interval().0
                             })
                 })
         })
