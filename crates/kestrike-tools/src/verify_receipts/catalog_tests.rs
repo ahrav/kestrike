@@ -42,6 +42,24 @@ jobs:
     needs: rust-gate
 ";
 
+/// The jobs of the lanes whose command compiles one build, each on a runner of one
+/// architecture, behind [`WORKFLOW`]: a record of such a lane is read for the build on its
+/// job's runner. The `asan` job of [`WORKFLOW`] takes its runner here.
+const RUNNERS: &str = concat!(
+    "  asan:\n    runs-on: [self-hosted, linux, x64, heavy]\n",
+    "  miri:\n    runs-on: [self-hosted, linux, x64, heavy]\n",
+    "  sweep:\n    runs-on: [self-hosted, linux, x64, heavy]\n",
+    "  loom:\n    runs-on: [self-hosted, linux, x64, heavy]\n",
+    "  kani:\n    runs-on: [self-hosted, linux, x64, heavy]\n",
+    "  nightly:\n    runs-on: [self-hosted, linux, x64, ",
+    "\"${{ github.event_name == 'push' && 'build' || 'heavy' }}\"]\n",
+);
+
+/// The jobs of [`WORKFLOW`] with the lanes' jobs of [`RUNNERS`].
+fn lane_jobs() -> Vec<(Text, super::catalog::WorkflowJob)> {
+    workflow_jobs(&format!("{WORKFLOW}{RUNNERS}")).unwrap()
+}
+
 #[test]
 fn a_job_reads_its_needs_timeout_budget_upload_and_credit_from_its_lines() {
     let jobs = workflow_jobs(WORKFLOW).unwrap();
@@ -526,7 +544,7 @@ fn judging(
     );
     let quint = listing(&top, "[]");
     let mut judge = Catalog::new(&top.0, &quint, inventory, &[], &[]);
-    let jobs = workflow_jobs(WORKFLOW).unwrap();
+    let jobs = lane_jobs();
     let refusals = judge.refusals(&json::parse(&catalog).unwrap(), &jobs)?;
     let kept = refusals
         .into_iter()
@@ -1652,7 +1670,6 @@ fn a_record_of_another_lane_is_judged_in_the_holder_s_crate_though_another_crate
         ),
     ];
     let scoped = [
-        ("missing-job", "job 'miri' is not a workflow job"),
         (
             "nonexistent-test",
             "gone::t is no #[test] fn under its module path in the library of the k sources",
@@ -1756,8 +1773,10 @@ fn a_record_of_a_lane_that_runs_one_library_is_read_from_its_crate_s_roots() {
         ("missing-violation".to_owned(), reason)
     };
     let judged = |job: &str, bodies: &[&str]| {
+        // The lanes are jobs of the workflow, each on its runner; `other` is no job of it.
         let unknown = format!("job '{job}' is not a workflow job");
         let mut expected = vec![("missing-job".to_owned(), unknown)];
+        expected.retain(|_| job == "other");
         expected.extend(bodies.iter().map(|body| absent(body)));
         expected
     };
@@ -1835,39 +1854,30 @@ fn a_record_of_a_lane_that_runs_one_library_is_asked_of_that_library_s_file_alon
         let controls = format!("[{}]", controls.join(", "));
         [record("r", "miri", tests, &controls, "r")]
     };
-    let unknown = (
-        "missing-job".to_owned(),
-        "job 'miri' is not a workflow job".to_owned(),
-    );
     let judged = |inventory: &Value, records: &[String]| {
         of_record(&judged_in(&LIBRARY_SOURCES, inventory, records), "r")
     };
     let held = lane(r#"["m::t"]"#, &[control("m::t", "assert!(library())")]);
-    assert_eq!(judged(&inventory, &held), std::slice::from_ref(&unknown));
+    assert_eq!(judged(&inventory, &held), []);
     let outside = lane(r#"["deep::nested", "only::binary"]"#, &[]);
     let untested = |test: &str| {
         let place = "is no #[test] fn under its module path in the library of the k sources";
         ("nonexistent-test".to_owned(), format!("{test} {place}"))
     };
-    let expected = [
-        unknown.clone(),
-        untested("deep::nested"),
-        untested("only::binary"),
-    ];
+    let expected = [untested("deep::nested"), untested("only::binary")];
     assert_eq!(judged(&inventory, &outside), expected);
     let unnamed = json::parse(&LIBRARY.replace(r#""crate": "k", "#, "")).unwrap();
     let reason = "m::t is cited by a lane that runs one crate's library, and the inventory's \
                   miri entry names no crate";
     let refused = ("nonexistent-test".to_owned(), reason.to_owned());
     let found = judged(&unnamed, &held);
-    assert_eq!(found[..2], [unknown.clone(), refused]);
+    assert_eq!(found[..1], [refused]);
     // The binary root's function is no text of the lane's control either: a control on the
     // name that the binary root alone holds is refused for its name and for its violation,
     // which that function holds.
     let binary = control("only::binary", "assert!(main_root())");
     let text = "'assert!(main_root())' is absent from the attributes and body of only::binary";
     let expected = [
-        unknown,
         untested("only::binary"),
         ("missing-violation".to_owned(), text.to_owned()),
     ];
@@ -2428,6 +2438,21 @@ const LANES_SOURCES: [(&str, &str); 5] = [
 /// The refusals of the one record of `job` that cites `tests` with `controls` under [`LANES`],
 /// by their codes of a test and of a violation: the job's module is `model` for `loom`.
 fn by_its_lane(job: &str, tests: &[&str], controls: &[String]) -> Vec<(String, String)> {
+    let qualified = ["nightly", "homeless"];
+    by_a_lane(LANES, &LANES_SOURCES, &qualified, job, tests, controls)
+}
+
+/// The refusals of the one record of `job` that cites `tests` with `controls` under
+/// `inventory`, whose qualified lanes are `qualified`, in a checkout of `sources`, by their
+/// codes of a test and of a violation: the job's module is `model` for `loom`.
+fn by_a_lane(
+    inventory: &str,
+    sources: &[(&str, &str)],
+    qualified: &[&str],
+    job: &str,
+    tests: &[&str],
+    controls: &[String],
+) -> Vec<(String, String)> {
     let cited: Vec<String> = tests.iter().map(|test| format!("\"{test}\"")).collect();
     let (cited, controls) = (cited.join(", "), controls.join(", "));
     let mut record = record(
@@ -2441,17 +2466,17 @@ fn by_its_lane(job: &str, tests: &[&str], controls: &[String]) -> Vec<(String, S
         record = record.replacen('{', "{\"module\": \"model\", ", 1);
     }
     let top = Scratch::new("catalog-lanes");
-    for (name, text) in LANES_SOURCES {
+    for (name, text) in sources {
         let path = top.0.join(name);
         fs::create_dir_all(path.parent().unwrap()).unwrap();
         fs::write(path, text).unwrap();
     }
-    let inventory = json::parse(LANES).unwrap();
+    let inventory = json::parse(inventory).unwrap();
     let catalog = format!(r#"{{"baseline": "b1", "records": [{record}]}}"#);
     let quint = listing(&top, "[]");
-    let qualified = [Text::from("nightly"), Text::from("homeless")];
+    let qualified: Vec<Text> = qualified.iter().map(|lane| Text::from(*lane)).collect();
     let mut judge = Catalog::new(&top.0, &quint, &inventory, &[], &qualified);
-    let jobs = workflow_jobs(WORKFLOW).unwrap();
+    let jobs = lane_jobs();
     let refusals = judge.refusals(&json::parse(&catalog).unwrap(), &jobs);
     let kept = refusals.unwrap().into_iter().filter(|refusal| {
         ["nonexistent-test", "missing-violation"].contains(&refusal.code)
@@ -2513,6 +2538,153 @@ fn a_citation_that_no_list_places_is_read_from_the_target_its_lane_s_entry_names
         &[control("m::t", "assert!(library())")],
     );
     assert_eq!(found, expected);
+}
+
+/// An inventory whose lanes each cite the tests of one library: the lanes that run it under
+/// Miri, the `loom` module, the `asan` entry, a qualified lane whose entry names no `arch`,
+/// one that names `aarch64` and one that names an architecture no lane host has.
+const ARCHED: &str = r#"{"baseline": "b1",
+  "miri": {"crate": "k", "tests": ["m::arm", "m::intel"], "ignored": []},
+  "miri_sweep": {"tests": ["m::arm", "m::intel"]},
+  "loom": {"model": {"target": "k", "ignored": [], "tests": ["m::arm", "m::intel"]}},
+  "asan": {"targets": ["k"], "ignored": {},
+           "required": {"k": {"modules": ["m"],
+                              "tests": ["m::arm_sanitized", "m::intel_sanitized"]}}},
+  "qualified": {
+    "nightly": {"crate": "k", "target": "k", "rows": [{"tests": ["m::arm", "m::intel"]}]},
+    "pinned": {"crate": "k", "target": "k", "arch": "aarch64",
+               "rows": [{"tests": ["m::arm", "m::intel"]}]},
+    "foreign": {"crate": "k", "target": "k", "arch": "riscv64",
+                "rows": [{"tests": ["m::intel"]}]},
+    "hosted": {"crate": "k", "target": "k", "rows": [{"tests": ["m::intel"]}]}},
+  "ordinary": {"k": {"targets": ["k"], "ignored": {}}}}"#;
+
+/// The sources of [`ARCHED`]: a test and a Kani harness that the build for each architecture
+/// holds alone, and under the sanitizer's `cfg` a test for each architecture.
+const ARCHED_SOURCES: [(&str, &str); 3] = [
+    ("crates/k/Cargo.toml", "[package]\nname = \"k\"\n"),
+    (
+        "crates/k/src/lib.rs",
+        concat!(
+            "mod m {\n",
+            "    #[cfg(target_arch = \"aarch64\")]\n    #[test]\n    fn arm() {\n",
+            "        assert!(arm_only())\n    }\n\n",
+            "    #[cfg(target_arch = \"x86_64\")]\n    #[test]\n    fn intel() {\n",
+            "        assert!(intel_only())\n    }\n\n",
+            "    #[cfg(all(kestrike_asan, target_arch = \"aarch64\"))]\n    #[test]\n",
+            "    fn arm_sanitized() {\n        assert!(arm_report())\n    }\n\n",
+            "    #[cfg(all(kestrike_asan, target_arch = \"x86_64\"))]\n    #[test]\n",
+            "    fn intel_sanitized() {\n        assert!(intel_report())\n    }\n\n",
+            "    #[cfg(all(kani, target_arch = \"aarch64\"))]\n    #[kani::proof]\n",
+            "    fn arm_harness() {\n        assert!(arm_proof())\n    }\n\n",
+            "    #[cfg(all(kani, target_arch = \"x86_64\"))]\n    #[kani::proof]\n",
+            "    fn intel_harness() {\n        assert!(intel_proof())\n    }\n}\n",
+        ),
+    ),
+    ("verification/kani/expected.json", r#"{"package": "k"}"#),
+];
+
+/// A lane whose command compiles one build is read for that build on the architecture of its
+/// job's runner, and for no other. The jobs of `miri`, `sweep`, `loom`, `asan` and `kani` run
+/// on x86-64 hosts: a test, a sanitizer's test and a harness that only the aarch64 build
+/// holds are refused, with their controls, and the ones the x86-64 build holds are admitted.
+/// The sanitizer's test is admitted under the sanitizer's `cfg`, which the plain build does
+/// not set. A qualified lane is read on its runner's architecture, or on the one its entry
+/// names. Where nothing establishes the architecture, a job with no runner of a known
+/// architecture or an entry that names one no lane host has, the citation is refused and no
+/// build is read in its place.
+#[test]
+fn a_lane_s_record_is_read_for_the_one_build_its_command_compiles() {
+    use super::lane::{Arch, Build};
+
+    let qualified = ["nightly", "pinned", "foreign", "hosted"];
+    let judged = |job: &str, test: &str, violation: &str| {
+        let controls = [control(test, violation)];
+        by_a_lane(ARCHED, &ARCHED_SOURCES, &qualified, job, &[test], &controls)
+    };
+    let absent = |test: &str, violation: &str, target: &str| {
+        let place = "is no #[test] fn under its module path in the";
+        let name = format!("{test} {place} {target} of the k sources");
+        let name = ("nonexistent-test".to_owned(), name);
+        let text = format!("'{violation}' is absent from the attributes and body of {test}");
+        vec![name.clone(), name, ("missing-violation".to_owned(), text)]
+    };
+    for job in ["miri", "sweep"] {
+        let refused = absent("m::arm", "assert!(arm_only())", "library");
+        assert_eq!(
+            judged(job, "m::arm", "assert!(arm_only())"),
+            refused,
+            "{job}"
+        );
+        assert_eq!(
+            judged(job, "m::intel", "assert!(intel_only())"),
+            [],
+            "{job}"
+        );
+    }
+    for job in ["loom", "nightly"] {
+        let refused = absent("m::arm", "assert!(arm_only())", "target k");
+        assert_eq!(
+            judged(job, "m::arm", "assert!(arm_only())"),
+            refused,
+            "{job}"
+        );
+        assert_eq!(
+            judged(job, "m::intel", "assert!(intel_only())"),
+            [],
+            "{job}"
+        );
+    }
+    let refused = absent("m::arm_sanitized", "assert!(arm_report())", "target k");
+    let found = judged("asan", "m::arm_sanitized", "assert!(arm_report())");
+    assert_eq!(found, refused);
+    let found = judged("asan", "m::intel_sanitized", "assert!(intel_report())");
+    assert_eq!(found, []);
+    // The entry's architecture is the lane's: the aarch64 lane holds the aarch64 test alone.
+    assert_eq!(judged("pinned", "m::arm", "assert!(arm_only())"), []);
+    let refused = absent("m::intel", "assert!(intel_only())", "target k");
+    assert_eq!(
+        judged("pinned", "m::intel", "assert!(intel_only())"),
+        refused
+    );
+    for job in ["foreign", "hosted"] {
+        let found = judged(job, "m::intel", "assert!(intel_only())");
+        let [(code, reason), ..] = &found[..] else {
+            panic!("{job}: the citation is refused");
+        };
+        assert_eq!(code, "nonexistent-test", "{job}");
+        let words = "nothing establishes that build's architecture";
+        assert!(reason.contains(words), "{job}: {reason}");
+        assert_eq!(found.len(), 3, "{job}: {found:?}");
+    }
+    // A harness of the `kani` lane is a case of the checker's declaration, and its control
+    // is read from the library of the declaration's package under the lane's one build.
+    let top = Scratch::new("catalog-arched");
+    for (name, text) in ARCHED_SOURCES {
+        let path = top.0.join(name);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(path, text).unwrap();
+    }
+    let inventory = json::parse(ARCHED).unwrap();
+    let quint = listing(&top, "[]");
+    let mut judge = Catalog::new(&top.0, &quint, &inventory, &[], &[]);
+    let runner = lane_jobs().into_iter().find(|(job, _)| *job == "kani");
+    let builds = judge.builds_of("kani", runner.and_then(|(_, job)| job.arch));
+    let x86_64 = Build {
+        arch: Arch::X86_64,
+        mode: Mode::Kani,
+    };
+    assert_eq!(builds, Builds::One(x86_64));
+    let mut text = |harness: &str| {
+        let harness = Text::from(harness);
+        let text = judge.resolved_text(&harness, "kani", Resolved::Case, builds);
+        text.unwrap().expect("a case has a text").to_string()
+    };
+    assert_eq!(text("m::arm_harness"), "");
+    assert!(text("m::intel_harness").contains("assert!(intel_proof())"));
+    for lane in ["miri", "sweep", "loom", "asan", "kani"] {
+        assert_eq!(judge.builds_of(lane, None), Builds::Unread, "{lane}");
+    }
 }
 
 /// The inventory of the cases on a target that runs its own harness: the holder's crate `k`

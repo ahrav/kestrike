@@ -398,6 +398,18 @@ fn a_fifo_at_the_catalog_s_path_is_refused_with_no_wait_for_a_writer() {
     );
 }
 
+/// The architecture of the hosts the workflow runs `job` on, as `jobs` read its runner.
+fn runner_of(
+    jobs: &[(
+        crate::json::Text,
+        crate::verify_receipts::catalog::WorkflowJob,
+    )],
+    job: &str,
+) -> Option<crate::verify_receipts::lane::Arch> {
+    let found = jobs.iter().find(|(name, _)| *name == job);
+    found.and_then(|(_, job)| job.arch)
+}
+
 /// The checkout's records of the lanes `miri` and `sweep` run the library of the crate that the
 /// inventory's `miri` entry names. Each test they cite is placed in that library, is a test
 /// function in its file under those lanes' build, and has one text there for its controls.
@@ -410,6 +422,8 @@ fn each_citation_of_a_lane_that_runs_the_kernel_s_library_is_a_test_of_that_libr
     let read = Checkout::read(&top).unwrap();
     let required = Required::read(&read.inventory, &read.catalog, &read.fuzz).unwrap();
     let mut catalog = read.catalog();
+    let jobs = read.jobs().unwrap();
+    let runner = |job: &str| runner_of(&jobs, job);
     let mut cited = 0;
     for record in records(&read.catalog) {
         let Value::Object(fields) = record else {
@@ -425,7 +439,7 @@ fn each_citation_of_a_lane_that_runs_the_kernel_s_library_is_a_test_of_that_libr
             let resolved = required.resolved(&test, job);
             let placed = matches!(resolved, Resolved::Library(Some(krate)) if krate.to_str() == Some("kestrike"));
             assert!(placed, "{test:?}");
-            let builds = catalog.builds_of(lane);
+            let builds = catalog.builds_of(lane, runner(lane));
             let unresolved = catalog.unresolved(&test, resolved, builds);
             assert_eq!(unresolved, Ok(None), "{test:?}");
             let text = catalog.resolved_text(&test, lane, required.resolved(&test, job), builds);
@@ -454,6 +468,8 @@ fn each_citation_of_a_second_target_of_the_kernel_is_held_by_that_target_s_sourc
     let read = Checkout::read(&top).unwrap();
     let required = Required::read(&read.inventory, &read.catalog, &read.fuzz).unwrap();
     let mut catalog = read.catalog();
+    let jobs = read.jobs().unwrap();
+    let runner = |job: &str| runner_of(&jobs, job);
     let mut cited: BTreeMap<String, usize> = BTreeMap::new();
     for record in records(&read.catalog) {
         let Value::Object(fields) = record else {
@@ -468,7 +484,8 @@ fn each_citation_of_a_second_target_of_the_kernel_is_held_by_that_target_s_sourc
             };
             let target = format!("{:?}/{:?}", place.krate, place.target);
             let resolved = required.resolved(&test, job);
-            let builds = catalog.builds_of(job.to_str().unwrap());
+            let word = job.to_str().unwrap();
+            let builds = catalog.builds_of(word, runner(word));
             let unresolved = catalog.unresolved(&test, resolved, builds);
             assert_eq!(unresolved, Ok(None), "{test:?}");
             *cited.entry(target).or_default() += 1;
@@ -505,6 +522,8 @@ fn each_citation_of_the_checkout_is_placed_in_one_target_or_is_a_checker_s_case(
     let read = Checkout::read(&top).unwrap();
     let required = Required::read(&read.inventory, &read.catalog, &read.fuzz).unwrap();
     let mut catalog = read.catalog();
+    let jobs = read.jobs().unwrap();
+    let runner = |job: &str| runner_of(&jobs, job);
     let mut placed: BTreeMap<&str, usize> = BTreeMap::new();
     for record in records(&read.catalog) {
         let Value::Object(fields) = record else {
@@ -514,7 +533,7 @@ fn each_citation_of_the_checkout_is_placed_in_one_target_or_is_a_checker_s_case(
             continue;
         };
         let word = job.to_str().unwrap();
-        let builds = catalog.builds_of(word);
+        let builds = catalog.builds_of(word, runner(word));
         for test in cited_tests(record) {
             let kind = match required.resolved(&test, job) {
                 Resolved::Unplaced | Resolved::Shared(..) => panic!("{word}: {test:?}"),

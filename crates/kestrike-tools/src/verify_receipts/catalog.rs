@@ -52,6 +52,11 @@ static JOB_LINE: LazyLock<Regex> = LazyLock::new(|| compiled(&format!(r"\A  (?:{
 static NEEDS: LazyLock<Regex> = LazyLock::new(|| compiled(r"\A    needs: \[?([^\]]+)\]?\z"));
 static TIMEOUT: LazyLock<Regex> = LazyLock::new(|| compiled(r"\A    timeout-minutes: (\d+)\z"));
 static BUDGET: LazyLock<Regex> = LazyLock::new(|| compiled(r"timeout --kill-after=\d+s (\d+)m"));
+/// A job's `runs-on` line; group 1 holds the runner's labels as the line writes them.
+static RUNS_ON: LazyLock<Regex> = LazyLock::new(|| compiled(r"\A    runs-on: (.+)\z"));
+
+/// The runner labels that name an architecture, with the architecture each names.
+const RUNNERS: [(&str, Arch); 2] = [("x64", Arch::X86_64), ("arm64", Arch::Aarch64)];
 
 #[derive(Debug)]
 pub(super) struct WorkflowJob {
@@ -60,6 +65,8 @@ pub(super) struct WorkflowJob {
     pub budget: Integer,
     pub upload: bool,
     pub credit: bool,
+    /// The architecture of the hosts the job runs on, where its `runs-on` line names one.
+    pub arch: Option<Arch>,
 }
 
 impl WorkflowJob {
@@ -89,7 +96,8 @@ fn decimal(digits: &str) -> Result<Integer, Fault> {
 /// `str.splitlines` semantics. Two spaces followed by a job name and `:` open a job; a repeated
 /// header resumes the job with that name. A line beginning with six spaces and `- ` opens a step.
 /// A job's last `needs:` and `timeout-minutes:` line at an indent of four set its needs and
-/// timeout, and every `timeout --kill-after=Ns Mm` of its lines adds `M` to its budget. A job
+/// timeout, and every `timeout --kill-after=Ns Mm` of its lines adds `M` to its budget. A job's
+/// last `runs-on:` line at an indent of four sets its architecture by [`runner_arch`]. A job
 /// uploads where one step holds `uses: actions/upload-artifact`, `if: always()` and
 /// `if-no-files-found: error`, and credits where one step holds [`CREDIT_STEP`] and `if: always()`.
 ///
@@ -117,6 +125,7 @@ pub(super) fn workflow_jobs(text: &str) -> Result<Vec<(Text, WorkflowJob)>, Faul
                     budget: Integer::from(0u64),
                     upload: false,
                     credit: false,
+                    arch: None,
                 };
                 jobs.push((name, job, Vec::new()));
                 jobs.len() - 1
@@ -167,12 +176,30 @@ fn read_line(
     if let Some(found) = TIMEOUT.captures(line) {
         job.timeout = Some(decimal(&found[1])?);
     }
+    if let Some(found) = RUNS_ON.captures(line) {
+        job.arch = runner_arch(&found[1]);
+    }
     for found in BUDGET.captures_iter(line) {
         let minutes = decimal(&found[1])?;
         job.budget = Integer::sum([&job.budget, &minutes])
             .ok_or_else(|| Fault::new("ValueError", "a job's step budget holds too many digits"))?;
     }
     Ok(())
+}
+
+/// The architecture that `labels`, the value of a job's `runs-on` line, names: the one
+/// architecture whose label of [`RUNNERS`] stands among the labels as a whole word. Labels
+/// that name no architecture, or both, name none: such a job's hosts are of no one
+/// architecture the reader can state, as a hosted image's or a matrix expression's.
+fn runner_arch(labels: &str) -> Option<Arch> {
+    let separators = |c: char| c.is_whitespace() || matches!(c, '[' | ']' | ',' | '"' | '\'');
+    let mut named = RUNNERS
+        .iter()
+        .filter(|(label, _)| labels.split(separators).any(|word| word == *label));
+    match (named.next(), named.next()) {
+        (Some(&(_, arch)), None) => Some(arch),
+        _ => None,
+    }
 }
 
 /// `names` is the set of texts a Python `set` of `value` holds.
@@ -470,23 +497,31 @@ impl<'a> Catalog<'a> {
         Ok(Text::from(text))
     }
 
-    /// The builds a record of `job` is read for: the test build under Miri for the lanes that
-    /// run one crate's library under it, the `loom` lane's build, the build of the `kani`
-    /// lane's harnesses, the `asan` lane's build under address sanitizer, the one architecture
-    /// that the entry of a qualified lane names as its `arch`, and the workspace lane's test
-    /// build on each architecture for every other job.
-    pub(super) fn builds_of(&self, job: &str) -> Builds {
+    /// The builds a record of `job` is read for, where `runner` is the architecture of the
+    /// hosts the workflow runs the job on. A lane that names a build of its own is read for
+    /// that build on the runner's architecture alone, since its command compiles for no other:
+    /// the test build under Miri for the lanes that run one crate's library under it, the
+    /// `loom` lane's build, the build of the `kani` lane's harnesses and the `asan` lane's
+    /// build under address sanitizer. A qualified lane is read for the workspace lane's test
+    /// build on the one architecture that its entry names as its `arch`, or, for an entry
+    /// that names none, on the runner's. Each of those lanes is [`Builds::Unread`] where that
+    /// architecture is not established: a job the workflow gives no runner of one known
+    /// architecture, and an entry whose `arch` is no architecture of the lane's hosts. No
+    /// build is read in the place of the one the lane's command compiles. Every other job is
+    /// read for the workspace lane's test build on each architecture.
+    pub(super) fn builds_of(&self, job: &str, runner: Option<Arch>) -> Builds {
+        let own = |mode| runner.map_or(Builds::Unread, |arch| Builds::One(Build { arch, mode }));
         if MIRI_SELECTIONS.iter().any(|(lane, _)| *lane == job) {
-            return Builds::Each(Mode::Miri);
+            return own(Mode::Miri);
         }
         if job == LOOM {
-            return Builds::Each(Mode::Loom);
+            return own(Mode::Loom);
         }
         if job == KANI {
-            return Builds::Each(Mode::Kani);
+            return own(Mode::Kani);
         }
         if job == ASAN {
-            return Builds::Each(Mode::Asan);
+            return own(Mode::Asan);
         }
         let entry = match self.inventory {
             Value::Object(inventory) => match inventory.get("qualified") {
@@ -495,12 +530,26 @@ impl<'a> Catalog<'a> {
             },
             _ => None,
         };
+        let Some(entry) = entry else {
+            return Builds::Each(Mode::Plain);
+        };
         let arch = match entry {
-            Some(Value::Object(entry)) => text_of(entry.get("arch")),
+            Value::Object(entry) => entry.get("arch"),
             _ => None,
         };
-        let named = arch.and_then(|arch| Arch::LANE.into_iter().find(|one| *arch == one.name()));
-        named.map_or(Builds::Each(Mode::Plain), Builds::One)
+        match arch {
+            None => own(Mode::Plain),
+            Some(arch) => {
+                let named = text_of(Some(arch))
+                    .and_then(|arch| Arch::LANE.into_iter().find(|one| *arch == one.name()));
+                named.map_or(Builds::Unread, |arch| {
+                    Builds::One(Build {
+                        arch,
+                        mode: Mode::Plain,
+                    })
+                })
+            }
+        }
     }
 
     /// Whether the manifest of `krate` declares `target` as a test target with
@@ -774,12 +823,16 @@ impl Origin {
     }
 }
 
-/// The builds a read from one root asks for a record, by the lane that cites: the lane's
-/// build on each architecture of the lane's hosts, or on the one architecture its entry names.
+/// The builds a read from one root asks for a record, by the lane that cites: the workspace
+/// lane's build on each architecture of the lane's hosts, the one build that the citing
+/// lane's command compiles, or none where that build's architecture is not established.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub(super) enum Builds {
     Each(Mode),
-    One(Arch),
+    One(Build),
+    /// The citing lane's command compiles one build, and nothing establishes its
+    /// architecture: no build is read, and a citation that needs a source is refused.
+    Unread,
 }
 
 impl Builds {
@@ -787,10 +840,8 @@ impl Builds {
     fn each(self) -> Vec<Build> {
         match self {
             Self::Each(mode) => Arch::LANE.map(|arch| Build { arch, mode }).to_vec(),
-            Self::One(arch) => vec![Build {
-                arch,
-                mode: Mode::Plain,
-            }],
+            Self::One(build) => vec![build],
+            Self::Unread => Vec::new(),
         }
     }
 }
@@ -924,7 +975,9 @@ impl Catalog<'_> {
     /// lane's build, and is refused where the inventory names no crate for the lane or the
     /// crate's manifest roots no library the reader takes. A cited id of a target that runs
     /// its own harness is asked of the table of cases in that target's root, and is refused
-    /// where the table holds no such case or is in a form the reader does not read.
+    /// where the table holds no such case or is in a form the reader does not read. A test
+    /// that a source answers for is refused where `builds` is [`Builds::Unread`]: its lane's
+    /// command compiles one build, and nothing establishes that build's architecture.
     ///
     /// # Errors
     ///
@@ -942,6 +995,18 @@ impl Catalog<'_> {
         builds: Builds,
     ) -> Result<Option<Text>, Fault> {
         let head = || text!(*test, " is no #[test] fn under its module path in the ");
+        // A citation that a source answers for needs the one build its lane's command compiles.
+        let sourced = !matches!(
+            resolved,
+            Resolved::Unplaced | Resolved::Case | Resolved::Library(None) | Resolved::Shared(..)
+        );
+        if sourced && builds == Builds::Unread {
+            let unread = " is cited by a lane whose command compiles one build, and nothing \
+                          establishes that build's architecture: the workflow gives the \
+                          lane's job no runner of one known architecture, or the lane's entry \
+                          names an arch the reader does not know";
+            return Ok(Some(text!(*test, unread)));
+        }
         let (place, holder) = match resolved {
             Resolved::Unplaced => {
                 let unplaced = " is placed by no required target and by no entry of the lane \
@@ -1161,7 +1226,7 @@ impl Catalog<'_> {
             }
         }
         let (declared, ignored) = self.known_tests(job, module)?;
-        let builds = self.builds_of(word);
+        let builds = self.builds_of(word, job_of(word).and_then(|job| job.arch));
         let controls = super::values::items(member(record, "controls")?, "controls")?;
         let cited = super::values::items(member(record, "tests")?, "tests")?
             .iter()
