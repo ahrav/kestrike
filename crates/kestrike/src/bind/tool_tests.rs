@@ -437,23 +437,24 @@ fn a_refused_descriptor_leaves_stop_and_the_drop_one_kill_by_pid_each_behind_a_w
             let error = stopping.run().expect_err("the run past its bound");
             assert_eq!(error.kind(), ErrorKind::FileTooLarge, "{error}");
             let stopped = tool::acts();
-            let reaped = match stopped[..] {
-                [UNOPENED, RUNNING, BY_PID, UNOPENED, RUNNING] => false,
-                [UNOPENED, RUNNING, BY_PID, UNOPENED, EXITED] => true,
-                _ => panic!("the stop: {stopped:?}"),
+            // The open of the descriptor is refused again behind the kill, and the stop waits on
+            // by PID until the exit.
+            let [UNOPENED, RUNNING, BY_PID, UNOPENED, running @ .., EXITED] = &stopped[..] else {
+                panic!("the stop: {stopped:?}");
             };
+            assert!(
+                running.iter().all(|act| *act == RUNNING),
+                "the stop: {stopped:?}"
+            );
             assert_eq!(
                 stop_record(&error),
                 Some(Stopped {
                     pid,
                     bound: Bound::Stdout,
-                    reaped,
+                    reaped: true,
                 }),
                 "{error}"
             );
-            if !reaped {
-                assert_eq!(ended(pid), (libc::CLD_KILLED, libc::SIGKILL), "the stop");
-            }
             assert!(!is_child(pid), "the stop left {pid} unreaped");
             drop(stopping);
             assert_eq!(tool::acts(), [], "the drop acted on a stopped tool");
@@ -478,14 +479,68 @@ fn a_refused_descriptor_leaves_stop_and_the_drop_one_kill_by_pid_each_behind_a_w
                 .run()
                 .expect_err("the run of a tool past its pipes");
             assert_eq!(refused.raw_os_error(), Some(libc::ENOSYS), "{refused}");
-            assert_eq!(
-                tool::acts(),
-                [UNOPENED, RUNNING],
-                "the run of a tool past its pipes"
+            // The wait for the exit fails on the refused open, and the run kills the tool by PID
+            // behind a wait and waits on by PID until the exit, ahead of its answer.
+            let ran = tool::acts();
+            let [
+                UNOPENED,
+                RUNNING,
+                UNOPENED,
+                RUNNING,
+                BY_PID,
+                UNOPENED,
+                running @ ..,
+                EXITED,
+            ] = &ran[..]
+            else {
+                panic!("the run of a tool past its pipes: {ran:?}");
+            };
+            assert!(
+                running.iter().all(|act| *act == RUNNING),
+                "the run of a tool past its pipes: {ran:?}"
             );
+            assert!(!is_child(pid), "the run left {pid} unreaped");
             drop(outlived);
-            assert_eq!(tool::acts(), KILLED_AND_REAPED, "the drop behind that run");
-            assert!(!is_child(pid), "the drop left {pid} unreaped");
+            assert_eq!(tool::acts(), [], "the drop acted on a tool the run settled");
+        },
+    );
+}
+
+/// A run that fails leaves no live tool to the drop, whose reap has no
+/// bound: where the capture of its output fails and where its wait for
+/// the exit fails, the run sends the tool its kill and awaits its reap
+/// inside the cleanup bound, and answers the error it met first. The tool
+/// here sleeps for a minute. A filter answers each `poll` of this thread
+/// with `EPERM`, so the capture fails at its first `poll` with the tool
+/// alive; the run answers that error with the tool reaped, inside the
+/// cleanup bound, and the drop behind it neither signals nor waits.
+#[test]
+fn a_run_whose_capture_fails_kills_and_reaps_its_live_tool_ahead_of_its_answer() {
+    exact_child::run(
+        "bind::tool_tests::a_run_whose_capture_fails_kills_and_reaps_its_live_tool_ahead_of_its_answer",
+        CHILD_DEADLINE,
+        || {
+            let child = spawn_sh("exec sleep 60");
+            let pid = child.id();
+            let mut running = Running::new(child);
+            assert_eq!(tool::acts(), [OPENED, RUNNING], "new");
+            running.feed("");
+            #[cfg(target_arch = "x86_64")]
+            refuse(libc::SYS_poll, libc::EPERM);
+            refuse(libc::SYS_ppoll, libc::EPERM);
+            let started = Instant::now();
+            let error = running.run().expect_err("a run whose capture cannot poll");
+            let took = started.elapsed();
+            assert_eq!(error.raw_os_error(), Some(libc::EPERM), "{error}");
+            let acts = tool::acts();
+            assert!(!is_child(pid), "the run left {pid} unreaped: {acts:?}");
+            assert!(
+                acts.first() == Some(&BY_DESCRIPTOR) && reaped_through_descriptor(&acts[1..]),
+                "one signal, then waits through the descriptor alone: {acts:?}"
+            );
+            assert!(took < LIMITS.cleanup, "the run took {took:?}");
+            drop(running);
+            assert_eq!(tool::acts(), [], "the drop acted on a tool the run settled");
         },
     );
 }
@@ -756,8 +811,11 @@ fn a_wait_whose_poll_fails_ends_ahead_of_its_interval_and_fails_a_run_with_an_in
 /// no pause between its waits. The tool here writes past its
 /// standard-output bound and is stopped; the case's hooks answer the
 /// stop's waits behind its signal as a tool that still runs and fail the
-/// pause between them with `EPERM`. The stop's wait ends at that pause,
-/// behind two waits, and the stop records the reap as incomplete.
+/// pause between them with `EPERM`. The stop's wait in `poll` ends at that
+/// pause, behind two waits, and the stop waits on with no `poll` on the
+/// tool's descriptor, one wait a pause, until the hook lets a wait find
+/// the exit: it records the tool as reaped. A wait that went on in `poll`
+/// behind the pause that failed would take two waits a pause.
 #[test]
 fn a_wait_for_a_tool_s_exit_ends_with_the_error_of_a_pause_that_fails() {
     exact_child::run(
@@ -776,20 +834,25 @@ fn a_wait_for_a_tool_s_exit_ends_with_the_error_of_a_pause_that_fails() {
             tool::refuse_pauses_behind_signal(None);
             tool::hold_behind_signal(0);
             let held = polled(By::Descriptor, Found::Running);
+            let mut waits = vec![BY_DESCRIPTOR];
+            waits.extend([held; 8]);
+            waits.push(polled(By::Descriptor, Found::Exited));
             assert_eq!(
                 (tool::acts(), tool::pauses()),
-                (vec![BY_DESCRIPTOR, held, held], 1),
-                "(the stop's signal and waits, its pauses)"
+                (waits, 7),
+                "(the stop's signal and waits, its pauses): two waits ahead of the first pause, then \
+                 one wait a pause"
             );
             assert_eq!(
                 stop_record(&error),
                 Some(Stopped {
                     pid,
                     bound: Bound::Stdout,
-                    reaped: false,
+                    reaped: true,
                 }),
                 "{error}"
             );
+            assert!(!is_child(pid), "the stop left {pid} unreaped");
         },
     );
 }

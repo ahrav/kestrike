@@ -70,20 +70,23 @@
 //! (`waitid` with `P_PIDFD`, which needs Linux 5.4), and only an exit or a
 //! death report settles the tool. The drop's
 //! reap of a killed tool blocks in `waitid` until the exit, for a caller
-//! that drops a runner whose run it did not finish; the capture of an ENI's
+//! that drops a runner it did not run: a run that returns, with whatever
+//! answer, has reaped its tool or given it up inside its bounds, and
+//! leaves no tool to that drop. The capture of an ENI's
 //! network state finishes each program it has fed and leaves no fed
 //! program to that drop. Behind a failed
-//! read of standard output, the run awaits the tool it killed in `poll` on
+//! read of standard output, a failed `poll` or `fcntl` of the capture and
+//! an error of the wait for the exit, the run awaits the tool it killed in `poll` on
 //! the confirmed descriptor, as a stop does. Where that wait cannot be
-//! made, the run waits on without blocking, a millisecond apart, until the
+//! made, the run and the stop wait on without blocking, a millisecond apart, until the
 //! tool's exit or the cleanup bound: through the confirmed descriptor
 //! where `poll` on it fails, with no wait by PID while that descriptor
 //! stands, and by PID where the kill went by PID and the open of the
 //! descriptor stays refused. The pause between two of those waits is a
 //! `poll` with no descriptor, of a millisecond at most: a `poll` that fails
 //! ends the pause at once and the next wait follows it, and a timer slack
-//! the caller inherited can lengthen each pause. That run answers the read's
-//! error, which records no tool left unreaped.
+//! the caller inherited can lengthen each pause. That run answers the
+//! error it met first, which records no tool left unreaped.
 //! After a wait
 //! error other than `ECHILD`, the runner stops signaling and waiting for
 //! the tool. Subsequent wait calls return that error.
@@ -430,14 +433,16 @@ impl Running {
     /// the exit. A tool never fed reads an empty input. A run past a bound
     /// ends in the stop's kill and bounded reap, which gives up the
     /// runner's handle with [`Stopped::reaped`] recording whether its exit
-    /// was observed; a run that returns on a [`pidfd`], `poll` or `fcntl`
-    /// error keeps an unsettled tool for the drop's kill and reap, and a
-    /// run whose read of standard output fails sends the tool its kill and
+    /// was observed. A run that fails with its tool unsettled, on a
+    /// `poll` or `fcntl` error of its capture, on a failed read of
+    /// standard output or on an error of its wait for the exit, a
+    /// [`pidfd`] error among them, sends the tool its kill and
     /// awaits its reap for up to the cleanup bound, as a stop does, and in waits that do
     /// not block where `poll` on the confirmed descriptor fails or the kill
     /// went by PID and the descriptor stays refused
     /// ([`settle_unread`](Self::settle_unread)), before it answers the
-    /// read's error.
+    /// error it met first. So a run that returns, with whatever answer,
+    /// leaves no tool to the drop's reap, which has no bound.
     /// Once its pipes close, a run whose tool a failed wait settled, at
     /// [`new`](Self::new) or later, returns that wait's error, and the tool
     /// gets no further signal or wait; a bound passed while a background
@@ -468,15 +473,23 @@ impl Running {
         } = match capture(&mut tool.child, &mut self.input, deadline, self.stdout) {
             Ok(captured) => captured,
             Err(Capture::Stopped(bound)) => return Err(self.stop(bound)),
-            Err(Capture::Failed(error)) => return Err(error),
-            Err(Capture::Unread(error)) => {
+            Err(Capture::Failed(error) | Capture::Unread(error)) => {
                 // The tool may still run: it is sent its kill and its reap awaited for up to the
-                // cleanup bound, and the run answers the read's error.
+                // cleanup bound, and the run answers the error it met.
                 self.settle_unread();
                 return Err(error);
             }
         };
-        let Some(status) = tool.exit(deadline)? else {
+        let exited = match tool.exit(deadline) {
+            Ok(exited) => exited,
+            Err(error) => {
+                // The wait failed with the tool unsettled, or settled it with its error: a tool a
+                // signal reaches is killed and its reap awaited inside the cleanup bound.
+                self.settle_unread();
+                return Err(error);
+            }
+        };
+        let Some(status) = exited else {
             return Err(self.stop(Bound::Deadline));
         };
         if !status.success() {
@@ -505,8 +518,11 @@ impl Running {
     /// bound, and returns the refusal recording both. A tool already
     /// settled gets no signal and no wait: a reaped one reads as reaped and
     /// a released one as unreaped. A wait that fails with `ECHILD` records
-    /// the reap as incomplete, and so does a repeated open of the descriptor
-    /// refused after a kill by PID.
+    /// the reap as incomplete. Where the wait in `poll` on the tool's
+    /// descriptor answers an error with the tool unsettled, or the open of
+    /// the descriptor is refused again behind a kill by PID, the stop waits
+    /// on without blocking until the exit or the bound
+    /// ([`Tool::reap_killed`]), and records the reap those waits reach.
     ///
     /// Where [`Tool::terminate`] fails, and where the wait for the reap
     /// leaves the tool in [`Process::Unwaited`], `stop` returns the error
@@ -522,8 +538,7 @@ impl Running {
                 return unstopped(&tool, bound, &error);
             }
             if !tool.settled() {
-                let until = Instant::now() + LIMITS.cleanup;
-                let _ended = tool.exit(until);
+                tool.reap_killed(Instant::now() + LIMITS.cleanup);
             }
             if let Process::Unwaited(error) = &tool.process {
                 return unstopped(&tool, bound, error);
@@ -537,14 +552,16 @@ impl Running {
         .error()
     }
 
-    /// Kills the tool behind a failed read of its standard output and
+    /// Kills the tool behind a failure of its run that leaves it
+    /// unsettled, a failed capture, a failed read of its standard output
+    /// or a failed wait for its exit, and
     /// awaits its reap for the cleanup bound, as [`stop`](Self::stop) does,
     /// and gives up the runner's handle. A stop's refusal records whether
-    /// the tool was reaped, and the read's error this run answers records
-    /// nothing of the tool. So where that wait answers an error with the
-    /// tool unsettled, and a stop gives the tool up, the run waits on
+    /// the tool was reaped, and the error this run answers records
+    /// nothing of the tool. Where the wait in `poll` answers an error with the
+    /// tool unsettled, the run waits on
     /// without blocking until the exit or the bound
-    /// ([`Tool::reap_unpolled`]): through the confirmed descriptor where
+    /// ([`Tool::reap_killed`]): through the confirmed descriptor where
     /// `poll` on it failed, and by PID where the kill went by PID and the
     /// open of the descriptor is refused again. A tool no signal reaches,
     /// and one a failed wait settled, stay as they are.
@@ -555,10 +572,7 @@ impl Running {
         if tool.settled() || tool.terminate().is_err() || tool.settled() {
             return;
         }
-        let until = Instant::now() + LIMITS.cleanup;
-        if tool.exit(until).is_err() {
-            tool.reap_unpolled(until);
-        }
+        tool.reap_killed(Instant::now() + LIMITS.cleanup);
     }
 }
 
@@ -685,6 +699,16 @@ impl Tool {
                 pause(left)?;
                 self.settle_if_exited();
             }
+        }
+    }
+
+    /// Awaits, until `deadline`, the reap of a tool that was sent its
+    /// kill: in `poll` on its descriptor ([`exit`](Self::exit)), and, where
+    /// that wait answers an error with the tool unsettled, in waits that do
+    /// not block ([`reap_unpolled`](Self::reap_unpolled)).
+    fn reap_killed(&mut self, deadline: Instant) {
+        if self.exit(deadline).is_err() {
+            self.reap_unpolled(deadline);
         }
     }
 

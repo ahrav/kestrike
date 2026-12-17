@@ -91,7 +91,12 @@
 //! `route replace` needs the object and the kernel removes it with the
 //! device. The capture supports Linux 5.14 and later: an earlier kernel
 //! also derives a `broadcast` entry for a prefix's network address, which
-//! refuses with `"routes"`.
+//! refuses with `"routes"`. The capture finishes both of its `ip` programs
+//! ahead of its first judgment of either listing, so each of its answers
+//! waits for both programs to end, inside each program's bounds. Its
+//! refusals keep their order among themselves; a resolution of the ENI
+//! that counts the capture inside its deadline answers `"deadline"` ahead
+//! of the capture's refusal where a program runs past that deadline.
 //!
 //! Release replays `NetState` alone: the MTU, the link state, each recorded
 //! address through `addr replace` and each recorded main-table route,
@@ -1124,9 +1129,17 @@ impl Host {
         // reads the kernel while `ip IP_SHOW` does. Each is finished here,
         // inside the bounds of its run, ahead of the first judgment of
         // either listing: a refusal below returns with no program left to
-        // its drop, whose reap of a killed tool has no bound. The IPv6
+        // its drop, whose reap of a killed tool has no bound, and a finish
+        // that fails has reaped its tool or given it up inside its own
+        // cleanup bound. The two finishes follow one another, so the pair
+        // ends within the later program's deadline and one cleanup bound for
+        // each of the two. The IPv6
         // run's failure is judged where its listing is read, behind every
-        // judgment of the IPv4 listing.
+        // judgment of the IPv4 listing. Each answer of the capture waits for
+        // both programs to end: a refusal of the IPv4 listing is answered
+        // behind the IPv6 program's end, and a resolution of the ENI that
+        // counts the capture inside its deadline answers `deadline` ahead of
+        // that refusal where the IPv6 program runs past it.
         let (ip, ip6) = (ip.feed(&input), ip6.feed(&input6));
         let (output, output6) = (ip.finish(), ip6.finish());
         let output = output.map_err(|_| EniError::Unverifiable("ip"))?;
