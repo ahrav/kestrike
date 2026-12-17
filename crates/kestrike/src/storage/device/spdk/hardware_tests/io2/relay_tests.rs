@@ -832,6 +832,57 @@ fn a_recovery_figure_at_or_above_the_bound_of_a_tie_is_not_stated() {
     assert_eq!(refill.0.to_string(), "8589934591.007812");
 }
 
+/// A recovery figure of more than six places behind its point is not stated, also below the bound of a tie, where two figures of seven places can read as one double. `536870912.0039062` and `536870912.0039063` read as one double, 2^29 + 2^-8, and the record's writer states that double by the first spelling whichever the judge wrote. The text the record is written with is held against the judge's token: for each figure here it states the member as that token, its trailing zeros dropped, or as null. Each figure of seven places is refused by its member's name and written as null. A figure of six places below the bound is stated with its own digits as before, and a figure whose seventh place is a zero is one of six places.
+#[test]
+fn a_recovery_figure_of_more_than_six_places_is_not_stated_below_the_bound_either() {
+    let [low, high] = ["536870912.0039062", "536870912.0039063"]
+        .map(|token| token.parse::<f64>().expect("a decimal"));
+    let tie = 536_870_912.0 + 1.0 / 256.0;
+    assert!(low == high && low == tie, "premise: one double");
+    let spelled = (tie.to_string(), json!(tie).to_string());
+    let parted = (
+        "536870912.0039063".to_owned(),
+        "536870912.0039062".to_owned(),
+    );
+    assert_eq!(
+        spelled, parted,
+        "premise: the check's formatter, the writer"
+    );
+    for seven in [
+        "536870912.0039063",
+        "536870912.0039062",
+        "60.2500001",
+        "0.0000001",
+    ] {
+        let [first, refill] = recovery(seven, seven);
+        let members = [("first_recovered_hit", first), ("refill_time", refill)];
+        for (member, (stated, read)) in members {
+            let written = stated.to_string();
+            assert!(
+                written == "null" || written == seven,
+                "{member}: the record writes {written} for the judge's {seven}"
+            );
+            assert_eq!(stated, Value::Null, "{member}: no figure of {seven}");
+            let refusal = read.expect_err("a figure of seven places");
+            let named = refusal.starts_with(&format!("{member}: ")) && refusal.contains(seven);
+            assert!(named, "{refusal}");
+        }
+    }
+    for six in [
+        "536870912.003906",
+        "536870912.0039060",
+        "60.250001",
+        "8589934591.999999",
+    ] {
+        let [first, refill] = recovery(six, six);
+        for (stated, read) in [first, refill] {
+            assert_eq!(read.as_ref(), Ok(&stated), "the record states {six}");
+            let digits = six.trim_end_matches('0');
+            assert_eq!(stated.to_string(), digits, "the record's text for {six}");
+        }
+    }
+}
+
 /// A recovery figure of twenty significant digits, which a double rounds, is refused by its member's name: the record states null for it and no rounded figure, and the other member's figure stands.
 #[test]
 fn a_recovery_figure_of_twenty_significant_digits_is_refused_by_its_member_s_name() {
