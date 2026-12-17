@@ -176,12 +176,17 @@
 //! such a window through 300 windows, so it can wait 30 seconds, with the
 //! time of its 300 passes on top, and the three readings together three
 //! times that: a bind of a volume on a host that keeps starting tasks can
-//! run more than 90 seconds before it answers, and it holds its device
-//! locks and its record that long.
+//! run more than 90 seconds before it answers, and it holds its owner
+//! lock, its device locks and its record that long. A check also reads
+//! the host's count of device events ahead of its three readings and
+//! behind them and refuses the bind as `loops` where that count moved, so
+//! a check that waits longer leaves such an event more time to fall
+//! inside it.
 //! A reading that has no answer refuses the bind before any driver write,
 //! and the tool prints `identity: unverifiable what=<label>` with the
-//! label of the reading's cause. The list of labels is closed, and the
-//! first reading that has no answer names the label. Ahead of the first
+//! label of the reading's cause. The list of labels is closed, and of a
+//! check's three readings the first that has no answer names the label.
+//! Ahead of the first
 //! reading each check tests the tool's capability and user namespace,
 //! and a tool without them prints the capability's label, whatever a
 //! reading would meet. The
@@ -194,16 +199,19 @@
 //! lacks `CAP_SYS_PTRACE` or runs outside the initial user namespace, or
 //! `/proc` does not show which; `processes-walker`, a thread of the
 //! reading failed to start or panicked; `processes-unread`, any other read
-//! failed. A reading of the rings: `rings-moving`, as for the
+//! failed, or the host refused the tool the wait behind a pass. A reading
+//! of the rings: `rings-moving`, as for the
 //! descriptors; `rings-listing`, every listing of the process table the
 //! reading allows found a new process; `rings-threads`, no two listings
 //! of a process's threads agreed within the reading's bound;
 //! `rings-reads`, a ring showed no whole listing of its registered files
 //! at every read; `rings-passes`, a task's descriptors showed a sign of a
 //! moved ring in every pass, a number that vanished or rings at other
-//! numbers; `rings-unread`, any other read failed.
+//! numbers; `rings-unread`, any other read failed or the wait behind a
+//! pass was refused.
 //! Either reading: `processes-covered`, a mount covers an entry of `/proc`
-//! that the readings judge. Under a `moving`, `listing` or `threads`
+//! that the readings judge, or the tool cannot tell where `/proc` stands
+//! among the mounts. Under a `moving`, `listing` or `threads`
 //! label, run the bind again once the starts have stopped.
 //!
 //! Behind the second check the kernel counts the open files of the
@@ -408,7 +416,11 @@ use kestrike::bind::{
     prepare_state_dir,
 };
 
-/// Seconds the metadata session token stays valid: past the slowest bind, whose next-hop solicitations run five rounds of one second.
+/// Seconds the metadata session token stays valid. A bind that names a volume and an ENI reads the service
+/// for the ENI a second time behind the volume's second check and its move, and that check is the longest
+/// part of a bind: three readings of the processes that each wait through up to 300 windows of one pass and
+/// 100 ms, 90 seconds of waiting with the time of 900 passes on top. The token outlasts that check while
+/// its passes average under 3.9 seconds.
 const TOKEN_TTL: u32 = 3600;
 
 /// What a validated request does.

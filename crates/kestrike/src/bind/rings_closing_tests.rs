@@ -51,7 +51,7 @@ const CHILD_DEADLINE: Duration = Duration::from_secs(60);
 fn changed_behind_the_rounds(
     fixture: &Fixture,
     change: impl FnOnce() + Send,
-) -> Option<Vec<String>> {
+) -> Result<Vec<String>, Unanswered> {
     hold_ring(fixture, &HOLDER.to_string(), 5, &ring_info(&["file"]));
     assert_eq!(
         fixture.host.registered(|_| true),
@@ -64,7 +64,7 @@ fn changed_behind_the_rounds(
         .map(|_| Step::at(&stat, &started, || ()))
         .collect();
     steps.push(Step::at(&stat, &started, change));
-    let (answer, made) = played(steps, || fixture.host.registered(|_| true));
+    let (answer, made) = played(steps, || fixture.host.registered_through(|_| true, true));
     assert_eq!(
         made, ROUND_LISTINGS,
         "premise: the rounds listed the process table four times, and the host made its \
@@ -85,8 +85,9 @@ fn a_table_that_turns_unreadable_behind_the_rounds_fails_the_ring_pass() {
         fs::write(&table, "").unwrap();
     });
     assert_eq!(
-        answer, None,
-        "the pass answered over a table it could not read"
+        answer,
+        Err(Unanswered::Unread),
+        "the pass answered over a table it could not read, or gave another cause"
     );
 }
 
@@ -108,7 +109,11 @@ fn a_process_table_that_cannot_be_listed_behind_the_rounds_fails_the_ring_pass()
     let refused = fs::read_dir(table).is_err();
     mode(0o755);
     assert!(refused, "premise: the process table refused a listing");
-    assert_eq!(answer, None, "the pass answered without a closing listing");
+    assert_eq!(
+        answer,
+        Err(Unanswered::Unread),
+        "the pass answered without a closing listing, or gave another cause"
+    );
 }
 
 /// The ring pass ends only on two equal counts of the tasks the host has

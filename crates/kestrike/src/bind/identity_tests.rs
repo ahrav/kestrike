@@ -987,6 +987,31 @@ fn a_caller_the_walk_would_refuse_reads_the_capability_label_ahead_of_the_first_
         refused.map_err(|refusal| format!("kestrike-bind: {}", BindError::Identity(refusal))),
         Err("kestrike-bind: identity: unverifiable what=processes-capability".to_owned())
     );
+    // The check a bind makes first, without closing passes, tests its
+    // caller the same way.
+    assert_eq!(
+        (capability.host)
+            .check_unused_through("nvme1n1", false)
+            .map(drop),
+        Err(IdentityError::Unverifiable("processes-capability")),
+        "a caller without the capability, in the check without closing passes"
+    );
+    // A cover of an entry the readings judge still answers first: the
+    // test of the caller stands behind the test for a cover.
+    let covered = Fixture::new(4096);
+    covered.file(
+        "proc/self/status",
+        "Name:\ttest\nCapEff:\t000001fffff7ffff\n",
+    );
+    covered.mounts(
+        "/dev/nvme0n1p1 / xfs rw 0 0\nproc /proc proc rw 0 0\nsysfs /sys sysfs rw 0 0\n\
+         tmpfs /proc/stat tmpfs rw 0 0\n",
+    );
+    assert_eq!(
+        covered.host.check_unused("nvme1n1").map(drop),
+        Err(IdentityError::Unverifiable("processes-covered")),
+        "a cover answers ahead of the test of the caller"
+    );
     let namespace = Fixture::new(4096);
     namespace.process(55);
     namespace.file("proc/55/fd", "");
@@ -1549,6 +1574,41 @@ fn a_walker_that_panics_fails_the_walk() {
     assert_eq!(
         (fixture.host).opened_through(|_| panic!("the matcher panics"), true),
         Err(Unanswered::Walker)
+    );
+}
+
+/// A walker thread that cannot start fails the walk as a failed walker. A
+/// filter answers this thread's calls that start a thread with `EAGAIN`,
+/// as a host at its limit of threads does, so no walker starts and the
+/// table of the one process that holds the device stays unread. The walk
+/// runs without closing passes, so no pass of the calling thread reads
+/// that table in a walker's place: it has no answer, where the same walk
+/// ahead of the filter names the device, and the check prints the cause
+/// under the walker label.
+#[test]
+fn a_walker_that_cannot_start_fails_the_walk_under_the_walker_label() {
+    exact_child::run(
+        "bind::identity_tests::a_walker_that_cannot_start_fails_the_walk_under_the_walker_label",
+        CHILD_DEADLINE,
+        || {
+            let fixture = Fixture::new(4096);
+            let device = fixture.host.dev.join("nvme1n1");
+            fixture.open(7, &device);
+            let held = Host::node(&device).unwrap();
+            assert_eq!(
+                (fixture.host).opened_through(|node| node == held, false),
+                Ok(vec![held]),
+                "premise: a walk whose walkers start names the device"
+            );
+            super::tool_tests::refuse(libc::SYS_clone3, libc::EAGAIN);
+            super::tool_tests::refuse(libc::SYS_clone, libc::EAGAIN);
+            let refused = (fixture.host).opened_through(|node| node == held, false);
+            assert_eq!(refused, Err(Unanswered::Walker));
+            assert_eq!(
+                refused.map_err(|cause| printed(walk_label(cause))),
+                Err("kestrike-bind: identity: unverifiable what=processes-walker".to_owned())
+            );
+        },
     );
 }
 

@@ -346,7 +346,9 @@ impl fmt::Display for IdentityError {
 impl std::error::Error for IdentityError {}
 
 /// The label [`IdentityError::Unverifiable`] carries when a mount covers an
-/// entry of `proc` that the process readings judge.
+/// entry of `proc` that the process readings judge, or when the check
+/// cannot resolve such an entry or place `proc` in the mount table and so
+/// cannot tell: the cover test fails closed under this one label.
 pub(super) const COVERED: &str = "processes-covered";
 
 /// The label [`IdentityError::Unverifiable`] carries for a descriptor walk
@@ -669,7 +671,8 @@ impl Host {
     /// start or panicked; `"processes-unread"` for any other failed or
     /// malformed read, among them an unreadable count of entered tasks and
     /// a process that a listing finds without a start tick under an ID an
-    /// earlier one found without one. Each ring reading
+    /// earlier one found without one, and for a wait behind a closing pass
+    /// that the host refused. Each ring reading
     /// (`Host::registered_through`): `"rings-moving"` as the walk's;
     /// `"rings-listing"` when every listing a run's rounds allow found a
     /// process no earlier one listed; `"rings-threads"` when its
@@ -678,11 +681,14 @@ impl Host {
     /// `fdinfo` showed no whole listing of the ring's registered files;
     /// `"rings-passes"` when every pass it allows over one task's table
     /// showed a sign of a moved ring; `"rings-unread"` for
-    /// any other failed read, an unreadable descriptor table among them.
+    /// any other failed read, an unreadable descriptor table among them,
+    /// and for a refused wait as the walk's.
     /// `"processes-covered"` when the mount table names a mount at a
     /// process's directory or inside it, or one that covers the kernel's
     /// release, the host's last task ID, its uptime or its count of
-    /// entered tasks.
+    /// entered tasks, or when one of those entries cannot be resolved or
+    /// `proc` cannot be placed in the mount table, so the check cannot
+    /// tell.
     ///
     /// `Unverifiable` when the namespace's sysfs device number (`"dev"`)
     /// is missing or not `major:minor`, when the partition
