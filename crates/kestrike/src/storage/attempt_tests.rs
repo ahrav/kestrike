@@ -146,8 +146,13 @@ fn plant_custody(storage: &Storage<TestPlatform>, record: usize) {
 }
 
 /// One shard with `fills` free records, finalized to drained: the storage has released its root mapping and its
-/// index mapping.
+/// index mapping. `fills` is one or more: the live premise reads the shard's fill table, and a storage of no fill
+/// record has none.
 pub(super) fn drained(fills: usize) -> Storage<TestPlatform> {
+    assert!(
+        fills > 0,
+        "premise: the fixture's live reading needs a fill table, so one fill record at least"
+    );
     let mut storage = ready(fills);
     assert_eq!(
         records(&storage),
