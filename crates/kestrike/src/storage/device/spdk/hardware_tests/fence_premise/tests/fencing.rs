@@ -10,7 +10,7 @@ use super::super::super::cell::tools::hex;
 use super::super::issue::{close, fence};
 use super::super::pace::Pace;
 use super::super::reading::{Trial, Word};
-use super::super::scan::{Scan, Scans};
+use super::super::scan::{Landing, Scan, Scans};
 use super::super::session::{Side, pair, take};
 use super::super::stamp::{BLOCK, Form, Stamp, UNIT};
 use super::super::writer::Class;
@@ -993,7 +993,8 @@ fn a_closing_landing_cites_the_saved_last_image_and_saves_no_image_twice() {
     };
     let sides = &closing["scans"]["landing"]["scans"];
     let file = |side: usize| sides[side]["file"]["image"].as_str().map(str::to_owned);
-    assert_eq!(file(0).as_deref(), last.to_str(), "{sides}");
+    let last_name = last.file_name().and_then(|name| name.to_str());
+    assert_eq!(file(0).as_deref(), last_name, "{sides}");
     let closing_file = file(1).expect("the closing image was saved");
     assert!(closing_file.ends_with(".trial-0.closing.image"), "{sides}");
     // The slot's file, saved once by the window's landing, still holds the image of its scan.
@@ -1001,12 +1002,15 @@ fn a_closing_landing_cites_the_saved_last_image_and_saves_no_image_twice() {
     assert_eq!((held[..] == later.digest, slot_file != last), (true, true));
 }
 
-/// An image's path that is no UTF-8 is written into the record's line with those bytes replaced: the line is
-/// built whatever the record directory's name holds.
+/// A line cites an image by its file's name, which stands beside the record: with a record directory whose path
+/// is no UTF-8, the trial's line and the `LANDING` line hold the name's exact text and none of the path, so the
+/// citation names the file that stands on disk.
 #[test]
-fn an_image_path_that_is_no_utf8_is_written_into_the_line() {
+fn an_image_is_cited_by_its_files_name_whatever_the_record_directorys_path_holds() {
     use std::os::unix::ffi::OsStrExt;
-    let path = std::ffi::OsStr::from_bytes(b"/records\xff/trial-0.last.image");
+    let name = "fence-premise.issuer.0000000000000007.trial-0.last.image";
+    let path = [b"/records\xff/", name.as_bytes()].concat();
+    let path = std::path::PathBuf::from(std::ffi::OsStr::from_bytes(&path));
     let scan = Scan {
         slot: Some(0),
         start: 0,
@@ -1014,10 +1018,18 @@ fn an_image_path_that_is_no_utf8_is_written_into_the_line() {
         digest: [0; 32],
     };
     let mut scans = Scans::default();
-    let _ = scans.last.insert((scan, Ok(path.into())));
-    assert_eq!(
-        scans.json()["last_image"]["image"],
-        json!("/records\u{fffd}/trial-0.last.image")
+    let _ = scans.last.insert((scan, Ok(path.clone())));
+    assert_eq!(scans.json()["last_image"]["image"], json!(name));
+    let landing = Landing {
+        block: 4,
+        stamp: None,
+        scans: [(scan, Ok(path.clone())), (scan, Ok(path))],
+    };
+    let line = landing.line();
+    let cited = format!("scans=scan-0@0..{MS}:{name},scan-0@0..{MS}:{name}");
+    assert!(
+        line.ends_with(&cited) && !line.contains("records"),
+        "{line}"
     );
 }
 

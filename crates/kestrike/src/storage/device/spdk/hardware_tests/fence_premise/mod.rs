@@ -35,7 +35,8 @@
 //! A side says `READY <form> <trial>` behind its first completed write, `TRIAL <form> <trial> <word>` with its
 //! counts at each trial's end, a `LANDING` line for each landing, and a closing `RESULT` with the four words'
 //! counts and the record's SHA-256. A fencing side's `LANDING` holds the block, its stamp and both scans, each
-//! with its times and its image's file; a writer's holds the block and the sequence number of a write the device
+//! with its times and the name of its image's file, which stands beside the record; a writer's holds the block
+//! and the sequence number of a write the device
 //! served behind the first refused completion. A side's word speaks for what that side recorded, the holder's for
 //! its writes and the issuer's for its fence and its scans: the cell joins the two sides' lines by trial. A side
 //! ends at status 0 only with no landing and no failure; at the first of either it starts no further trial. No

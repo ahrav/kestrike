@@ -44,10 +44,17 @@ impl Scan {
 /// The file an image was saved to, or why the save failed, in words.
 pub(super) type Saved = Result<PathBuf, String>;
 
+/// An image's file as a line cites it: by its name, which stands beside the record. A side makes the name from
+/// its record's stem and its own words, so the citation is the name's exact text whatever the record directory's
+/// path holds, bytes that are no UTF-8 among them.
+fn cited(path: &Path) -> String {
+    let name = path.file_name().unwrap_or(path.as_os_str());
+    name.to_string_lossy().into_owned()
+}
+
 fn saved(image: &Saved) -> Value {
     match image {
-        // A path that is no UTF-8 is written with those bytes replaced, so the line is built whatever the record directory's name holds.
-        Ok(path) => json!({"image": path.to_string_lossy()}),
+        Ok(path) => json!({"image": cited(path)}),
         Err(why) => json!({"unsaved": why}),
     }
 }
@@ -65,7 +72,7 @@ pub(super) struct Landing {
 
 impl Landing {
     /// What the trial's `LANDING` line says of this landing: the block, its stamp as
-    /// `form/nonce/trial/sequence/block`, and both scans with their times and image files.
+    /// `form/nonce/trial/sequence/block`, and both scans with their times and the names of their image files.
     pub(super) fn line(&self) -> String {
         let stamp = self.stamp.as_ref().map_or("none".to_owned(), |stamp| {
             let (form, nonce, trial) = (stamp.form.name(), stamp.nonce, stamp.trial);
@@ -75,10 +82,9 @@ impl Landing {
             )
         });
         let side = |(scan, image): &(Scan, Saved)| {
-            let image = image.as_ref().map_or_else(
-                |why| format!("unsaved ({why})"),
-                |path| path.display().to_string(),
-            );
+            let image = image
+                .as_ref()
+                .map_or_else(|why| format!("unsaved ({why})"), |path| cited(path));
             format!("{}@{}..{}:{image}", scan.name(), scan.start, scan.end)
         };
         let [earlier, later] = &self.scans;
@@ -229,7 +235,9 @@ impl Scans {
                 .take_while(|(before, after)| before == after)
                 .count();
             let save = |scan: &Scan, image| view.images.save(view.trial, &scan.name(), image);
-            // An image is saved once: the earlier side of a closing scan is the file that already holds it.
+            // The earlier side of a closing scan is the file that already holds its image, so a closing landing
+            // saves that image no second time. A window's landing on the trial's last scan leaves that scan's
+            // image in two files, the slot's and the window's last, which the watch saves whatever landed.
             let before = earlier.file.clone();
             let before = before.map_or_else(|| save(&earlier.scan, &earlier.image), Ok);
             self.landing = Some(Landing {
