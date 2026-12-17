@@ -13,7 +13,7 @@ use crate::pre_push_checks::push::Run;
 use crate::restart::{executable, shell_word};
 use crate::rust_lane::{cancel::cancel, receipt::credit_command};
 use crate::rust_lane_hosts::uname;
-use crate::rust_lane_workflows::workflow::lane_commands;
+use crate::rust_lane_workflows::workflow::job_lane_commands;
 
 const COPIED: &[&str] = &[
     SCRIPT,
@@ -240,7 +240,8 @@ impl Fixture {
 
     pub fn cancel(&self, job: &str, env: &[(&str, OsString)]) -> String {
         let workflow = read(WORKFLOW);
-        let commands = lane_commands(&workflow);
+        let commands = job_lane_commands(&workflow, job)
+            .unwrap_or_else(|refusal| panic!("the workflow's lane steps: {refusal}"));
         let mut env = env.to_vec();
         env.extend([
             ("HOME", self.lane.path("home").into()),
