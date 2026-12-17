@@ -610,17 +610,18 @@ fn a_restart_authority_refuses_instance_where_a_mount_covers_the_host_s_instance
     );
 }
 
+/// The result and the record steps of a path that runs no compare-and-swap.
+fn stepped<T>(run: impl FnOnce() -> Result<T, AdmissionError>) -> Fresh {
+    let (admitted, steps) = scripted(vec![], || run().map(drop));
+    (admitted.map_err(FreshError::Admission), vec![], steps)
+}
+
 /// Under the same covers the admission refuses `Instance` on its public read and on its prepare, fresh and standby
 /// paths with no record step reached, no compare-and-swap run and the local record's bytes and file unchanged: the
 /// refusal stands ahead of the record's write and the compare-and-swap.
 #[test]
 fn each_admission_path_refuses_instance_before_any_write_where_a_mount_covers_the_host_s_instance_or_boot()
  {
-    /// The result and the record steps of a path that runs no compare-and-swap.
-    fn stepped<T>(run: impl FnOnce() -> Result<T, AdmissionError>) -> Fresh {
-        let (admitted, steps) = scripted(vec![], || run().map(drop));
-        (admitted.map_err(FreshError::Admission), vec![], steps)
-    }
     /// A path's name, its run and whether the local record's bytes and file stand as they stood.
     type Row = (&'static str, Fresh, bool);
     type Run = (&'static str, fn(&mut Setup) -> Fresh);
@@ -681,6 +682,82 @@ fn the_fresh_records_persist_refuses_instance_before_any_write_where_a_mount_cov
         rows,
         [refused.clone(), refused],
         "under the board asset tag's cover, then under the boot ID's"
+    );
+}
+
+/// Under the same covers the fresh path, the standby's persist and the fresh records' persist each refuse
+/// `Instance` with no host ID drawn, no record step reached and the local record's bytes and file unchanged: the
+/// refusal stands ahead of the draw. Each setup holds the record of another attachment, over which an admitted run
+/// draws a host ID, and a script counts the thread's entropy draws and answers each with `DRAWN`. The control rows
+/// run the same paths over the same setup on a host with no cover: each draws once and writes a record that
+/// carries `DRAWN`, so a draw ahead of a refusal would count.
+#[cfg(target_os = "linux")]
+#[test]
+fn each_drawing_path_refuses_instance_ahead_of_its_host_id_draw_where_a_mount_covers_the_host_s_instance_or_boot()
+ {
+    use crate::entropy::syscall_tests::counted;
+    use crate::failover::fresh::LocalRecords;
+    use crate::failover::fresh::tests::holder;
+    const DRAWN: [u8; 16] = [7; 16];
+    /// A path's name, its run, the host ID draws it made and whether the local record's bytes and file stand as
+    /// they stood, beside the local record behind the run.
+    type Row = (
+        (&'static str, Fresh, usize, bool),
+        Result<LocalRecord, RecordError>,
+    );
+    type Run = (&'static str, fn(&mut Setup) -> Fresh);
+    let paths: [Run; 3] = [
+        ("fresh", |setup| setup.fresh(0)),
+        ("standby", |setup| {
+            let key = record().pair().key;
+            stepped(|| (setup.lock).persist_standby(&setup.host.host, &Placement, key))
+        }),
+        ("persist", |setup| {
+            let key = record().pair().key;
+            stepped(|| fresh_records(setup).persist(&holder(), 0, key))
+        }),
+    ];
+    let observed = |cover: Option<&str>, (path, run): Run| -> Row {
+        let mut setup = Setup::earlier();
+        if let Some(table) = cover {
+            setup.host.mounts(table);
+            assert_covered(&setup, table);
+        }
+        let before = snapshot(&setup);
+        let (ran, draws) = counted(DRAWN, || run(&mut setup));
+        let unchanged = snapshot(&setup) == before;
+        ((path, ran, draws, unchanged), local(&setup))
+    };
+    let mut rows: Vec<Row> = Vec::new();
+    for table in covering_tables() {
+        rows.extend(paths.map(|path| observed(Some(&table), path)));
+    }
+    let refused = |(path, _): Run| -> Row {
+        let refusal = Err(FreshError::Admission(AdmissionError::Instance));
+        (
+            (path, (refusal, vec![], vec![]), 0, true),
+            Ok(earlier_record()),
+        )
+    };
+    let expected: Vec<Row> = paths.into_iter().chain(paths).map(refused).collect();
+    assert_eq!(
+        rows, expected,
+        "each path under the board asset tag's cover, then under the boot ID's"
+    );
+    let (binding, key) = (record().binding().clone(), record().pair().key);
+    let written = LocalRecord::fresh(binding, key, || Some(DRAWN)).unwrap();
+    let admitted = |(path, _): Run| -> Row {
+        let order = match path {
+            "fresh" => vec!["record", "cas"],
+            _ => vec![],
+        };
+        let ran = (Ok(()), order, WRITE.to_vec());
+        ((path, ran, 1, false), Ok(written.clone()))
+    };
+    assert_eq!(
+        paths.map(|path| observed(None, path)),
+        paths.map(admitted),
+        "control: each path on a host with no cover draws once and writes the drawn record"
     );
 }
 

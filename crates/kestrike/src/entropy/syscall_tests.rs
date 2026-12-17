@@ -116,6 +116,29 @@ fn delivered(answer: &Answer) -> (isize, i32) {
     };
     (result, libc::EBUSY)
 }
+/// Runs `run` with a script on this thread that answers each draw with a
+/// complete fill of `fill`, and returns `run`'s value beside the number of
+/// draws `run` made. A case of another module counts a path's draws through
+/// it. The script holds eight answers, and a ninth draw panics as an
+/// exhausted script does.
+pub(crate) fn counted<T>(fill: [u8; 16], run: impl FnOnce() -> T) -> (T, usize) {
+    let answer = Answer {
+        result: 16,
+        errno: libc::EBUSY,
+        prefix: fill.to_vec(),
+    };
+    SCRIPT.with(|slot| {
+        assert!(slot.borrow().is_none(), "the thread holds a script");
+        *slot.borrow_mut() = Some(Script {
+            pending: VecDeque::from(vec![answer; 8]),
+            reached: vec![],
+        });
+    });
+    let _installed = Installed;
+    let value = run();
+    let draws = SCRIPT.with(|slot| slot.borrow().as_ref().unwrap().reached.len());
+    (value, draws)
+}
 fn run(name: &str) {
     let begun = Instant::now();
     let (interruptions, terminal, expected) = if let Some(n) = name.strip_prefix("short-") {
