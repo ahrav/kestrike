@@ -5,7 +5,7 @@ use std::io::Write;
 use std::path::Path;
 use std::sync::LazyLock;
 
-use super::case_tests::{array, object, text};
+use super::case_tests::{array, count, object, text, texts};
 use super::dispatch::{ORDER, family_names};
 use super::*;
 use crate::json::{self, Object, Value};
@@ -14,7 +14,41 @@ pub(super) fn rows(member: &str) -> Vec<Value> {
     recorded_tests::rows(include_str!("names_recorded.json"), member).unwrap()
 }
 
+const NAMES_SHA256: &str = "fedf1506e783331a4c50c27d518c7a13c189854aaac0bd5175ac1ea338d1b60a";
+
+/// `Born` represents one `families` entry in `tests/quint_starts/born_in_rust.json`.
+pub(super) struct Born {
+    pub(super) family: String,
+    pub(super) cases: usize,
+    pub(super) models: Vec<String>,
+}
+
+pub(super) fn born() -> Vec<Born> {
+    let list = include_str!("../../tests/quint_starts/born_in_rust.json");
+    let list = json::parse_unique(list).unwrap();
+    let row = |row: &Value| {
+        let member = |key| object(row).get(key).unwrap();
+        let cases = count(member("cases")).unwrap().to_string();
+        Born {
+            family: text(member("family")).into(),
+            cases: cases.parse().unwrap(),
+            models: texts(member("models")),
+        }
+    };
+    let families = object(&list).get("families").unwrap();
+    array(families).iter().map(row).collect()
+}
+
+/// `recorded` preserves input order for items from families outside `born`.
+pub(super) fn recorded<T>(items: Vec<T>, family: impl Fn(&T) -> &str) -> Vec<T> {
+    let born = born();
+    let listed = |item: &T| born.iter().any(|b| b.family == family(item));
+    items.into_iter().filter(|item| !listed(item)).collect()
+}
+
 static NAMES: LazyLock<Vec<(String, String)>> = LazyLock::new(|| {
+    let whole = crate::python::hexdigest(include_bytes!("names_recorded.json"));
+    assert_eq!(whole, NAMES_SHA256, "the names recording changed");
     let rows = rows("names");
     assert_eq!(
         rows.len(),
@@ -46,26 +80,74 @@ fn module_order_and_registered_cases_follow_recorded_names() {
         modules.push(module);
     }
     modules.dedup();
-    assert_eq!(modules, ORDER.iter().map(|g| g[0]).collect::<Vec<_>>());
+    let born = born();
+    let listed = |family: &str| born.iter().any(|b| b.family == family);
+    let order = ORDER.iter().map(|g| g[0]).filter(|module| !listed(module));
+    assert_eq!(modules, order.collect::<Vec<_>>());
     let recorded: BTreeSet<_> = NAMES.iter().map(|(f, _)| f.as_str()).collect();
-    assert_eq!(family_names().count(), recorded.len());
-    assert_eq!(family_names().collect::<BTreeSet<_>>(), recorded);
-    let registered: BTreeSet<_> = DISPATCH.0.iter().map(|r| r.0).collect();
-    assert!(registered.is_subset(&recorded));
+    assert_eq!(recorded.len(), 45);
+    let mut wanted: Vec<_> = recorded.iter().copied().collect();
+    wanted.extend(born.iter().map(|b| b.family.as_str()));
+    wanted.sort_unstable();
+    assert!(
+        wanted.windows(2).all(|pair| pair[0] < pair[1]),
+        "{wanted:?}"
+    );
+    let tables = [
+        ("DISPATCH", DISPATCH.0.iter().map(|r| r.0).collect()),
+        ("ORDER", family_names().collect()),
+        ("RUN_TABLE", RUN_TABLE.to_vec()),
+    ];
+    for (table, mut names) in tables as [(&str, Vec<&str>); 3] {
+        names.sort_unstable();
+        assert_eq!(names, wanted, "{table}");
+    }
     assert!(DISPATCH.0.windows(2).all(|pair| pair[0].0 < pair[1].0));
-    let expected: Vec<_> = NAMES
-        .iter()
-        .filter(|(f, _)| registered.contains(f.as_str()))
-        .cloned()
-        .collect();
     let generated = DISPATCH.cases(&source()).unwrap();
+    for family in &born {
+        let own = generated.iter().map(Case::fields);
+        let own = own.filter(|f| f.family == family.family).count();
+        assert!(own > 0 && own == family.cases, "{}: {own}", family.family);
+    }
+    let generated = self::recorded(generated, |case| &case.fields().family);
     assert_eq!(
         generated
             .iter()
             .map(|c| (c.fields().family.clone(), c.fields().name.clone()))
             .collect::<Vec<_>>(),
-        expected
+        *NAMES
     );
+}
+
+#[test]
+fn the_registry_and_the_models_on_disk_hold_each_listed_count_and_file() {
+    let pin =
+        json::parse_unique(include_str!("../../../../verification/quint/expected.json")).unwrap();
+    let member = |key| object(&pin).get(key).unwrap();
+    let mut tests: Vec<&str> = array(member("tests")).iter().map(text).collect();
+    let cases = object(member("cases")).iter();
+    let mut cases: Vec<&str> = cases.map(|(name, _)| name.to_str().unwrap()).collect();
+    let generated = DISPATCH.cases(&source()).unwrap();
+    let mut names: Vec<&str> = generated.iter().map(|c| c.fields().name.as_str()).collect();
+    for held in [&mut tests, &mut cases, &mut names] {
+        held.sort_unstable();
+    }
+    assert_eq!(tests, names);
+    assert_eq!(cases, names);
+    for family in born() {
+        let prefix = format!("{}-", family.family);
+        let own = generated.iter().map(Case::fields);
+        let own = own.filter(|f| f.family == family.family);
+        assert!(own.clone().all(|f| f.name.starts_with(&prefix)), "{prefix}");
+        let prefixed = names.iter().filter(|name| name.starts_with(&prefix));
+        assert_eq!(
+            (own.count(), prefixed.count()),
+            (family.cases, family.cases)
+        );
+        for model in &family.models {
+            assert!(source().join(model).is_file(), "{model}");
+        }
+    }
 }
 
 fn outcome(case: &Case) -> String {

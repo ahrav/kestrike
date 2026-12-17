@@ -1452,7 +1452,9 @@ fn a_run_table_family_s_recording_holds_in_a_tree_without_its_module() {
         ("window", include_str!("window_recorded.json"), 63),
     ];
     let named = documents.iter().map(|(name, ..)| *name);
-    let held = RUN_TABLE.iter().filter(|name| !OWN_CASES.contains(name));
+    let born = names_tests::born();
+    let own = |name: &&str| OWN_CASES.contains(name) || born.iter().any(|b| b.family == *name);
+    let held = RUN_TABLE.iter().filter(|name| !own(name));
     assert!(named.eq(held.copied()), "{RUN_TABLE:?}");
     let dir = Scratch::new("retired-module");
     modelled(&dir.0, &documents.map(|(name, ..)| format!("{name}.qnt")));

@@ -83,6 +83,14 @@ fn top() -> &'static Path {
     Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/../.."))
 }
 
+const LISTING_SHA256: &str = "978e395549f06558b46737b1e6dceb558e7d31a96ca47812b58e5afa368e377b";
+
+fn recorded_only(listing: Vec<Value>) -> Vec<Value> {
+    use crate::quint_check::case_tests::{object, text};
+    use crate::quint_check::names_tests::recorded;
+    recorded(listing, |case| text(object(case).get("family").unwrap()))
+}
+
 /// The frozen listing records each case by its name and the SHA-256 of its JSON text, and each
 /// projected join case by its position, its name and its module.
 #[test]
@@ -92,6 +100,7 @@ fn the_listing_holds_the_frozen_listing_row_by_row() {
     use crate::quint_check::{recorded_tests, sweep_tests};
 
     const RECORD: &str = include_str!("sweep_listing_recorded.json");
+    assert_eq!(hexdigest(RECORD.as_bytes()), LISTING_SHA256);
     for (path, id) in recorded_tests::blobs(RECORD).unwrap() {
         assert_eq!(sweep_tests::frozen_blob(&path), id, "{path}");
     }
@@ -100,7 +109,7 @@ fn the_listing_holds_the_frozen_listing_row_by_row() {
     assert_eq!(projections.len(), 25);
     assert_eq!(digests.len(), 2721);
 
-    let listing = listed(top(), RUN_TABLE).unwrap();
+    let listing = recorded_only(listed(top(), RUN_TABLE).unwrap());
     let names: Vec<_> = listing
         .iter()
         .map(|case| text_of(object(case), "name"))
@@ -209,6 +218,7 @@ fn a_listing_of_named_cases_holds_the_frozen_rows_of_those_cases() {
     use crate::quint_check::recorded_tests;
 
     const RECORD: &str = include_str!("sweep_listing_recorded.json");
+    assert_eq!(hexdigest(RECORD.as_bytes()), LISTING_SHA256);
     let digests = recorded_tests::rows(RECORD, "rows").unwrap();
     let projections = recorded_tests::rows(RECORD, "joins").unwrap();
     let [_, joined, _] = array(&projections[0]) else {
@@ -245,7 +255,7 @@ fn a_listing_of_named_cases_holds_the_frozen_rows_of_those_cases() {
         .collect();
     assert_eq!(listed, recorded);
 
-    let fields = listed_fields(top()).unwrap();
+    let fields = recorded_only(listed_fields(top()).unwrap());
     assert_eq!(fields.len(), digests.len());
     for case in &named {
         let Value::Object(mut emptied) = case.clone() else {

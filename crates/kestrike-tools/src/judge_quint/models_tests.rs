@@ -523,6 +523,14 @@ fn checkout() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("../..")
 }
 
+fn born_models() -> Vec<String> {
+    let list = include_str!("../../tests/quint_starts/born_in_rust.json");
+    let list = json::parse_unique(list).expect("the list is JSON");
+    let families = array(get(object(&list), "families")).iter();
+    let models = families.flat_map(|family| array(get(object(family), "models")));
+    models.map(|model| string(model).to_owned()).collect()
+}
+
 /// `tracked` returns what `git ls-files -z` lists for `roots` of the checkout, sorted.
 fn tracked(roots: &[&str]) -> Vec<PathBuf> {
     let child = git_spawned(&caller_environ(), |git| {
@@ -565,7 +573,11 @@ fn the_checkout_lists_every_model_under_quint_the_manifests_and_the_tracked_file
         .map(|name| Path::new(MODELS).join(name))
         .collect();
     quint.sort_by_cached_key(|path| Text::from_os(path.as_os_str()));
-    assert_eq!(quint.len(), 47);
+    let born = born_models();
+    assert_eq!(quint.len(), 47 + born.len());
+    for model in &born {
+        assert!(quint.contains(&Path::new(MODELS).join(model)), "{model}");
+    }
     assert!(
         quint
             .iter()
