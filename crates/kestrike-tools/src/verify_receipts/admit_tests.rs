@@ -460,9 +460,10 @@ fn the_admission_lists_the_quint_records_as_saved_join_only_until_the_upload_lis
     .join(", ");
     let catalog = json::parse(&format!(r#"{{"records": [{records}]}}"#)).expect("a catalog");
     // Each shape lists its paths below the join's evidence directory.
-    let shapes: [(&[&str], bool); 9] = [
+    let shapes: [(&[&str], bool); 10] = [
         (&["receipt.json", "shards"], true),
         (&["shards", "receipt.json"], true),
+        (&["receipt.json", "shards "], true),
         (&["receipt.json", "shards/ "], true),
         (&["receipt.json", "shards /"], false),
         (&["receipt.json", "shards/report.json"], false),
