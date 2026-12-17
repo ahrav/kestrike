@@ -428,6 +428,8 @@ pub(crate) mod sha_one;
 mod shaper_held_count_tests;
 mod slot_index;
 #[cfg(test)]
+mod slow_reader_tests;
+#[cfg(test)]
 mod sources_refusal_tests;
 #[cfg(test)]
 mod stale_session_data_tests;

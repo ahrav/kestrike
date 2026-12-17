@@ -390,6 +390,30 @@ pub(crate) fn storage_budgeted(
     (charges, storage.map(ticked))
 }
 
+/// Like [`storage_filling`], `storage_allowing` uses one index shard. For `shape`, `body_cap` limits body bytes per
+/// object and `read_ahead` sets volume read-ahead in commands. The retired allowance is `allowance` times the
+/// largest object's charge, and `low_units` is the structural floor of [`PUTS`] PUTs.
+pub(crate) fn storage_allowing(
+    shape: Shape,
+    read_ops: u32,
+    body_cap: usize,
+    read_ahead: u8,
+    allowance: u64,
+    object_rights: usize,
+) -> Storage<TestPlatform> {
+    let mut config = sized_config((object_rights, CHUNK_LEN, read_ahead, 64), read_ops, shape);
+    config.body_cap = body_cap;
+    config.volume.maintenance = None;
+    let largest = largest_charge(&config);
+    config.volume.maintenance = Some(floor_marks(&config, PUTS, allowance * largest));
+    sharded(
+        &config,
+        super::publish_tests::BATCH_MAX,
+        &[shape.slots],
+        &[PUTS as usize],
+    )
+}
+
 /// [`storage_windowed`] at the fixture's batch size whose one index shard
 /// keeps `fills` fill records, so that many fills of distinct keys are in
 /// progress at once.
