@@ -35,8 +35,11 @@
 //! release names the ENI by the word `if<N>` and tells its routes by its
 //! link line's name, and it finds another device under either only in the
 //! link listing it reads. That listing hides such a device behind a link's
-//! alias that holds a newline, and a listing the kernel interrupted, which
-//! `ip` prints with a warning and ends with success, is read as whole.
+//! alias that holds a newline. A listing `ip` flags as interrupted, with
+//! a warning on its standard error and an exit of success, is a failed
+//! read: a bind refuses, and a release fails at its `network` step with
+//! the mappings file kept, ahead of the commands that would rest on the
+//! listing. A listing that was cut and carries no flag is read as whole.
 //! Another device's alias that holds a backslash ahead of the words
 //! `altname if<N>`
 //! reads as that alternative name, since `ip` prints the alias's backslash

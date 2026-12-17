@@ -108,6 +108,77 @@ fn a_run_whose_error_read_fails_still_returns_the_tool_s_output() {
     assert_eq!(output.as_deref(), Ok("listed\n"));
 }
 
+/// A listing run is judged by its standard error beside its exit: the tool
+/// prints a line and ends with status 0, and the run fails as `InvalidData`
+/// with an error that names `ip`'s sentence where the tool's standard error
+/// holds that sentence, alone or among other lines. The same run succeeds
+/// where standard error holds other text, the sentence cut short among it,
+/// and a run that is no listing run succeeds beside the whole sentence, as
+/// a run of `ip` that writes does. A nonzero exit answers as it does for
+/// every run, with the tool's standard error.
+#[test]
+fn a_listing_run_fails_where_its_standard_error_holds_ip_s_sentence_and_no_other_run_does() {
+    let flagged = tool::DUMP_INTERRUPTED;
+    assert_eq!(flagged, "Dump was interrupted and may be inconsistent.");
+    let run = |listing: bool, stderr: &str, status: u8| {
+        let script = format!("echo listed; printf '%s' '{stderr}' >&2; exit {status}");
+        let running = Running::new(spawn_sh_quiet(&script));
+        let mut running = match listing {
+            true => running.listing(),
+            false => running,
+        };
+        running.feed("");
+        (running.run()).map_err(|error| (error.kind(), error.to_string()))
+    };
+    let refused = Err((
+        ErrorKind::InvalidData,
+        format!("`ip` flagged its listing: {flagged}"),
+    ));
+    let listed = Ok("listed\n".to_owned());
+    let among = format!("a line ahead\n{flagged}\na line behind\n");
+    let short = "Dump was interrupted and may be\n";
+    assert_eq!(
+        [
+            run(true, &format!("{flagged}\n"), 0),
+            run(true, &among, 0),
+            run(true, "a line that flags no listing\n", 0),
+            run(true, short, 0),
+            run(true, "", 0),
+            run(false, &format!("{flagged}\n"), 0),
+            run(true, &format!("{flagged}\n"), 1),
+        ],
+        [
+            refused.clone(),
+            refused,
+            listed.clone(),
+            listed.clone(),
+            listed.clone(),
+            listed,
+            Err((ErrorKind::Other, format!("{flagged}\n"))),
+        ],
+        "(a listing run beside the sentence, beside it among other lines, beside another line, beside the \
+         sentence cut short, beside nothing; a run that is no listing run beside the sentence; a listing \
+         run that ends with status 1)"
+    );
+}
+
+/// A listing run whose read of standard error fails cannot tell whether
+/// `ip` flagged the listing, and fails with that read's error, where a run
+/// that is no listing run goes on
+/// ([`a_run_whose_error_read_fails_still_returns_the_tool_s_output`]). The
+/// tool prints a line and exits 0, and the run reads a directory in the
+/// place of its error pipe.
+#[test]
+fn a_listing_run_whose_error_read_fails_returns_the_read_s_error() {
+    let mut child = spawn_sh_quiet("echo listed");
+    let directory: OwnedFd = std::fs::File::open("/").expect("open /").into();
+    child.stderr = Some(directory.into());
+    let mut running = Running::new(child).listing();
+    running.feed("");
+    let error = (running.run()).expect_err("a listing run whose standard error cannot be read");
+    assert_eq!(error.raw_os_error(), Some(libc::EISDIR), "{error}");
+}
+
 /// A run given a standard-output bound of its own captures up to that
 /// bound and is stopped at the first byte past it, as a run with none is
 /// stopped past the envelope's. The tool prints one byte more than the

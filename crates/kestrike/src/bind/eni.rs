@@ -245,7 +245,9 @@ const READS: [Duration; 4] = [
 ];
 
 /// The `ip IP_SHOW` and `ip IP_SHOW6` programs a network read feeds and
-/// finishes.
+/// finishes, each a listing run ([`Kernel::start_listing`]): a listing
+/// `ip` flags as interrupted fails its run, and the read refuses as it
+/// refuses a failed run.
 pub(crate) struct IpShows<'k> {
     ip: Box<dyn Started + 'k>,
     ip6: Box<dyn Started + 'k>,
@@ -254,8 +256,8 @@ pub(crate) struct IpShows<'k> {
 impl<'k> IpShows<'k> {
     pub(crate) fn start(kernel: &'k dyn Kernel) -> io::Result<Self> {
         Ok(Self {
-            ip: kernel.start("ip", &IP_SHOW)?,
-            ip6: kernel.start("ip", &IP_SHOW6)?,
+            ip: kernel.start_listing("ip", &IP_SHOW)?,
+            ip6: kernel.start_listing("ip", &IP_SHOW6)?,
         })
     }
 }
@@ -1398,7 +1400,9 @@ impl Host {
 /// unresolved, as does one whose
 /// entry is `STALE`, `DELAY`, `PROBE`, `FAILED`, `INCOMPLETE` or `NONE`;
 /// `ip` prints kernel state zero, `NONE`, as an empty state list. A refused
-/// entry returns `Neighbor`. An unreadable listing, an entry named by a
+/// entry returns `Neighbor`. An unreadable listing, one `ip` flags as
+/// interrupted among them (the read is a listing run, [`Kernel::list_at`]),
+/// an entry named by a
 /// malformed address, or a `netdev` that `batch` cannot pass as one word
 /// returns `Unverifiable("neighbors")`.
 fn read_neighbors(
@@ -1413,7 +1417,7 @@ fn read_neighbors(
     let show = batch([&proxies[..], &entries[..]].map(|command| command.iter().copied()))
         .ok_or_else(unreadable)?;
     let table = kernel
-        .run_at("ip", &["-4", "-o", "-batch", "-"], &show, at)
+        .list_at("ip", &["-4", "-o", "-batch", "-"], &show, at)
         .map_err(|_| unreadable())?;
     for line in table.lines().filter(|line| !line.trim().is_empty()) {
         // `ip` ends a word at ASCII whitespace alone, so a protocol name holding
@@ -2881,9 +2885,13 @@ pub(crate) fn replay_order(route: &str) -> u8 {
 ///   as holding the word, and a release fails at its `network` step with
 ///   the record kept while the alias stands. The ENI's own link line is
 ///   not read for the word, so its own alias fails no release.
-/// - A link listing the kernel interrupted is read as whole. `ip` prints
-///   such a listing with a warning on its standard error and ends with
-///   success, and a device it left out goes unseen.
+/// - A link listing that was cut and carries no flag is read as whole,
+///   and a device it left out goes unseen. A listing `ip` flags as
+///   interrupted, with a warning on its standard error ahead of an exit
+///   with success, fails the read
+///   ([`DUMP_INTERRUPTED`](super::tool::DUMP_INTERRUPTED)): the release
+///   fails at its `network` step with the record kept, and its rerun
+///   lists again.
 /// - A table names file of the host that names a routing table `all`
 ///   narrows the read. Both route listings, and a bind's capture, ask for
 ///   `table all`; `ip` looks the word up among the table names first, and

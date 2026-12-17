@@ -17,7 +17,12 @@
 //! bytes read ahead of it are no complete output: the run first sends the
 //! tool its kill, where a signal reaches it, and awaits its reap for up to
 //! the cleanup bound. A failed read of standard
-//! error closes that stream and the run goes on. A tool past either bound is killed, then awaited for
+//! error closes that stream and the run goes on. A run that ends with
+//! status 0 succeeds whatever its standard error holds, unless it is a
+//! listing run ([`Running::listing`]), which standard error judges as
+//! well: a listing run that ends with status 0 fails where the read of its
+//! standard error failed, and where what it captured there holds
+//! [`DUMP_INTERRUPTED`]. A tool past either bound is killed, then awaited for
 //! its reap for up to the cleanup bound, so a refused run returns within
 //! the deadline plus that bound. The refusal is a [`Stopped`] that records
 //! the tool's PID, the bound it passed and whether the reap completed.
@@ -145,6 +150,13 @@ pub(crate) const LIMITS: Limits = Limits {
     cleanup: Duration::from_secs(5),
 };
 
+/// The sentence `ip` prints on its standard error, ahead of an exit with
+/// status 0, for a listing in which the kernel flagged a reply as
+/// interrupted: what the listing reads changed between two of its replies,
+/// and an entry that stood throughout may be missing from it. The words
+/// are those of iproute2 6.10.0.
+pub(crate) const DUMP_INTERRUPTED: &str = "Dump was interrupted and may be inconsistent.";
+
 /// The bound a stopped tool passed.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Bound {
@@ -221,6 +233,9 @@ pub(crate) struct Running {
     input: Input,
     /// The most standard-output bytes the run captures.
     stdout: usize,
+    /// Whether the run is a listing run, which its standard error judges
+    /// beside its exit.
+    listing: bool,
 }
 
 /// A started tool and what the runner knows of its process.
@@ -298,6 +313,8 @@ impl Input {
 /// One of the tool's two output pipes while the run still uses it.
 struct Pipe<T> {
     pipe: Option<T>,
+    /// The error of the read that closed the pipe ahead of its end.
+    unread: Option<io::Error>,
 }
 
 impl<T: AsRawFd> Pipe<T> {
@@ -310,7 +327,7 @@ impl<T: AsRawFd> Pipe<T> {
         if let Some(pipe) = &pipe {
             nonblocking(pipe.as_raw_fd())?;
         }
-        Ok(Self { pipe })
+        Ok(Self { pipe, unread: None })
     }
 
     fn fd(&self) -> Option<RawFd> {
@@ -358,6 +375,7 @@ impl Running {
             started,
             input: Input::default(),
             stdout: LIMITS.stdout,
+            listing: false,
         }
     }
 
@@ -367,6 +385,18 @@ impl Running {
     /// of its own holds inside [`LIMITS`].
     pub(crate) fn within(mut self, stdout: usize) -> Self {
         self.stdout = stdout;
+        self
+    }
+
+    /// This tool with its run a listing run: a run of `ip` whose standard
+    /// output the caller judges as a listing of the kernel's state. Such a
+    /// run that ends with status 0 fails where its standard error holds
+    /// [`DUMP_INTERRUPTED`], and where the read of its standard error
+    /// failed, which leaves that sentence unread if `ip` printed it. A run
+    /// of `ip` that writes is no listing run: the sentence behind its
+    /// commands does not undo them.
+    pub(crate) fn listing(mut self) -> Self {
+        self.listing = true;
         self
     }
 
@@ -411,7 +441,8 @@ impl Running {
     /// child holds a pipe comes first. A tool that exits while a background
     /// child it started holds an output pipe open runs to the deadline.
     ///
-    /// A nonzero exit takes precedence over an error writing the input.
+    /// A nonzero exit takes precedence over an error writing the input,
+    /// and so does a listing run's failure on its standard error.
     ///
     /// # Errors
     ///
@@ -419,23 +450,29 @@ impl Running {
     /// error of a write that left the input short, `TimedOut` with a
     /// [`Stopped`] at the deadline, `FileTooLarge` with a [`Stopped`] for
     /// an output past its bound, or a [`pidfd`], `poll`, `fcntl`, output
-    /// read, wait or signal error.
+    /// read, wait or signal error. For a [listing](Self::listing) run that
+    /// ends with status 0, the error of a failed read of its standard
+    /// error, and `InvalidData` naming [`DUMP_INTERRUPTED`] where its
+    /// captured standard error holds that sentence.
     pub(crate) fn run(&mut self) -> io::Result<String> {
         let deadline = self.started + LIMITS.total;
         let tool = self.tool.as_mut().ok_or(io::ErrorKind::Other)?;
         drop(tool.child.stdin.take());
-        let (stdout, stderr) =
-            match capture(&mut tool.child, &mut self.input, deadline, self.stdout) {
-                Ok(captured) => captured,
-                Err(Capture::Stopped(bound)) => return Err(self.stop(bound)),
-                Err(Capture::Failed(error)) => return Err(error),
-                Err(Capture::Unread(error)) => {
-                    // The tool may still run: it is sent its kill and its reap awaited for up to the
-                    // cleanup bound, and the run answers the read's error.
-                    self.settle_unread();
-                    return Err(error);
-                }
-            };
+        let Captured {
+            stdout,
+            stderr,
+            unread,
+        } = match capture(&mut tool.child, &mut self.input, deadline, self.stdout) {
+            Ok(captured) => captured,
+            Err(Capture::Stopped(bound)) => return Err(self.stop(bound)),
+            Err(Capture::Failed(error)) => return Err(error),
+            Err(Capture::Unread(error)) => {
+                // The tool may still run: it is sent its kill and its reap awaited for up to the
+                // cleanup bound, and the run answers the read's error.
+                self.settle_unread();
+                return Err(error);
+            }
+        };
         let Some(status) = tool.exit(deadline)? else {
             return Err(self.stop(Bound::Deadline));
         };
@@ -443,6 +480,18 @@ impl Running {
             return Err(io::Error::other(
                 String::from_utf8_lossy(&stderr).into_owned(),
             ));
+        }
+        if self.listing {
+            // The sentence may stand in what a failed read left unread.
+            if let Some(error) = unread {
+                return Err(error);
+            }
+            if memchr::memmem::find(&stderr, DUMP_INTERRUPTED.as_bytes()).is_some() {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidData,
+                    format!("`ip` flagged its listing: {DUMP_INTERRUPTED}"),
+                ));
+            }
         }
         self.input.written()?;
         Ok(String::from_utf8(stdout)
@@ -683,10 +732,19 @@ enum Capture {
     Unread(io::Error),
 }
 
+/// What a capture took of the tool's two output streams.
+struct Captured {
+    stdout: Vec<u8>,
+    stderr: Vec<u8>,
+    /// The error of a read of standard error that failed and closed that
+    /// stream ahead of its end.
+    unread: Option<io::Error>,
+}
+
 /// Writes the unsent part of `input` to `child` and drains both its output
 /// streams until every pipe closes, by `deadline`, standard output within
 /// `limit` bytes and standard error within its bound in [`LIMITS`], and
-/// returns the two streams. The write's outcome
+/// returns what it took of the two streams. The write's outcome
 /// shows in [`Input::written`].
 ///
 /// # Errors
@@ -700,7 +758,7 @@ fn capture(
     input: &mut Input,
     deadline: Instant,
     limit: usize,
-) -> Result<(Vec<u8>, Vec<u8>), Capture> {
+) -> Result<Captured, Capture> {
     let failed = Capture::Failed;
     let mut stdout = Pipe::new(child.stdout.take()).map_err(failed)?;
     let mut stderr = Pipe::new(child.stderr.take()).map_err(failed)?;
@@ -731,14 +789,19 @@ fn capture(
             Bound::Stderr,
         )?;
     }
-    Ok((out, err))
+    Ok(Captured {
+        stdout: out,
+        stderr: err,
+        unread: stderr.unread,
+    })
 }
 
 /// Reads what `pipe` holds when `ready`, appending it to `captured`, whose
 /// capacity stays within `limit`, and closes the pipe at its end, and the
-/// standard-error pipe at a read error as well: the run's answer rests on
-/// the tool's exit and its standard output, and standard error is the text
-/// of a failure alone.
+/// standard-error pipe at a read error as well, which it keeps in
+/// [`Pipe::unread`]: the run's answer rests on the tool's exit and its
+/// standard output, and standard error is the text of a failure, and what
+/// judges a listing run beside its exit.
 ///
 /// # Errors
 ///
@@ -777,7 +840,10 @@ fn drain<T: Read>(
         }
         Err(error) if blocked(&error) => {}
         Err(error) if bound == Bound::Stdout => return Err(Capture::Unread(error)),
-        Err(_) => pipe.pipe = None,
+        Err(error) => {
+            pipe.pipe = None;
+            pipe.unread = Some(error);
+        }
     }
     Ok(())
 }

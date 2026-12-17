@@ -700,10 +700,10 @@ fn the_eni_s_routes_in_the_complete_listing_are_told_by_its_link_line_s_name() {
 /// device behind it, and a word with the replacement character stands for
 /// each name that differs from it in bytes that are no UTF-8, which the
 /// tool's runner decodes to that character. A device the link lines do not
-/// show, as a listing the kernel interrupted leaves one out, may hold the
-/// name such a word reads as, and its route under a recorded key would
-/// read as the ENI's and be written over by a replace. The read takes no
-/// name out of such a word and refuses: here the ENI's line reads
+/// show, as a listing that was cut and carries no flag leaves one out, may
+/// hold the name such a word reads as, and its route under a recorded key
+/// would read as the ENI's and be written over by a replace. The read
+/// takes no name out of such a word and refuses: here the ENI's line reads
 /// `data@blue` beside a route under `data@blue` and beside one under
 /// `data`, and `ens` with the replacement character beside a route under
 /// that word. The control, the plain word `ens6` beside a route under it,

@@ -86,12 +86,69 @@ pub trait Kernel {
     ///
     /// As [`run`](Self::run).
     fn run_at(&self, program: &str, args: &[&str], input: &str, at: Instant) -> io::Result<String> {
-        let started = self.start(program, args)?;
-        let wait = at.saturating_duration_since(self.now());
-        if !wait.is_zero() {
-            self.settle(wait);
-        }
-        started.feed(input).finish()
+        finish_at(self, self.start(program, args)?, input, at)
+    }
+
+    /// Starts `program` as [`start`](Self::start) does, for a listing run:
+    /// a run of `ip` whose standard output the caller judges as a listing
+    /// of the kernel's state. Where the implementation captures a run's
+    /// standard error, a listing run that ends with status 0 fails where
+    /// `ip` wrote there that the kernel flagged the listing as interrupted.
+    /// A run of `ip` that writes is no listing run. An implementation
+    /// that captures no standard error starts the program as `start` does.
+    ///
+    /// # Errors
+    ///
+    /// The spawn error.
+    fn start_listing<'k>(
+        &'k self,
+        program: &str,
+        args: &[&str],
+    ) -> io::Result<Box<dyn Started + 'k>> {
+        self.start(program, args)
+    }
+
+    /// Runs `program` as [`run`](Self::run) does, as a listing run
+    /// ([`start_listing`](Self::start_listing)).
+    ///
+    /// # Errors
+    ///
+    /// As [`run`](Self::run), and the implementation's refusal of a
+    /// listing `ip` flagged.
+    fn list(&self, program: &str, args: &[&str], input: &str) -> io::Result<String> {
+        self.run(program, args, input)
+    }
+
+    /// Runs `program` as [`run_within`](Self::run_within) does, as a
+    /// listing run ([`start_listing`](Self::start_listing)).
+    ///
+    /// # Errors
+    ///
+    /// As [`list`](Self::list).
+    fn list_within(
+        &self,
+        program: &str,
+        args: &[&str],
+        input: &str,
+        stdout: usize,
+    ) -> io::Result<String> {
+        self.run_within(program, args, input, stdout)
+    }
+
+    /// Runs `program` as [`run_at`](Self::run_at) does, as a listing run
+    /// ([`start_listing`](Self::start_listing)).
+    ///
+    /// # Errors
+    ///
+    /// As [`list`](Self::list).
+    fn list_at(
+        &self,
+        program: &str,
+        args: &[&str],
+        input: &str,
+        at: Instant,
+    ) -> io::Result<String> {
+        self.run_at(program, args, input, at)
     }
 
     /// Sends `hop` one empty datagram through `netdev`, so the kernel
@@ -187,6 +244,21 @@ pub trait Started {
         Self: 's;
 }
 
+/// Waits on `kernel` until `at`, then feeds `started` its `input` and
+/// finishes it.
+fn finish_at<K: Kernel + ?Sized>(
+    kernel: &K,
+    started: Box<dyn Started + '_>,
+    input: &str,
+    at: Instant,
+) -> io::Result<String> {
+    let wait = at.saturating_duration_since(kernel.now());
+    if !wait.is_zero() {
+        kernel.settle(wait);
+    }
+    started.feed(input).finish()
+}
+
 /// A program acting on the input [`Started::feed`] gave it.
 pub trait Fed {
     /// Returns the program's standard output once it exits.
@@ -194,8 +266,10 @@ pub trait Fed {
     /// # Errors
     ///
     /// `Other` for a nonzero exit, the error of a write that left the
-    /// input short, or the implementation's refusal of a run past its
-    /// bounds, after which the program's effect on the host is unknown.
+    /// input short, the implementation's refusal of a run past its
+    /// bounds, after which the program's effect on the host is unknown,
+    /// or its refusal of a listing `ip` flagged, for a program started as
+    /// a listing run ([`Kernel::start_listing`]).
     fn finish(self: Box<Self>) -> io::Result<String>;
 }
 
@@ -226,7 +300,11 @@ impl Fed for Running {
     /// its deadline or an output bound; that tool's effect on the host is
     /// unknown, and the caller reconciles it under the binder's safety
     /// procedure; or a `pidfd_open`, `poll`, `fcntl`, wait or signal error,
-    /// or the error of a failed read of the tool's output.
+    /// or the error of a failed read of the tool's output; or, for a
+    /// listing run that ends with status 0, `InvalidData` where its
+    /// standard error holds the sentence `ip` prints for a listing the
+    /// kernel flagged as interrupted, and the error of a failed read of
+    /// its standard error.
     fn finish(mut self: Box<Self>) -> io::Result<String> {
         self.run()
     }
@@ -281,6 +359,42 @@ impl Kernel for SysfsKernel {
         let mut running = Self::spawn(program, args)?.within(stdout);
         running.feed(input);
         running.run()
+    }
+
+    /// The run is a listing run of the tool runner (`Running::listing`),
+    /// as each run below is.
+    fn start_listing<'k>(
+        &'k self,
+        program: &str,
+        args: &[&str],
+    ) -> io::Result<Box<dyn Started + 'k>> {
+        Ok(Box::new(Self::spawn(program, args)?.listing()))
+    }
+
+    fn list(&self, program: &str, args: &[&str], input: &str) -> io::Result<String> {
+        self.start_listing(program, args)?.feed(input).finish()
+    }
+
+    fn list_within(
+        &self,
+        program: &str,
+        args: &[&str],
+        input: &str,
+        stdout: usize,
+    ) -> io::Result<String> {
+        let mut running = Self::spawn(program, args)?.within(stdout).listing();
+        running.feed(input);
+        running.run()
+    }
+
+    fn list_at(
+        &self,
+        program: &str,
+        args: &[&str],
+        input: &str,
+        at: Instant,
+    ) -> io::Result<String> {
+        finish_at(self, self.start_listing(program, args)?, input, at)
     }
 
     fn solicit(&self, netdev: &str, hop: Ipv4Addr) -> io::Result<()> {

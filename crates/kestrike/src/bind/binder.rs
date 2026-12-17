@@ -1230,7 +1230,8 @@ impl<K: Kernel> Binder<K> {
     /// already stands behind that route, and would otherwise write over the
     /// first route there: the recorded route then gets no command where the device's own
     /// listing already holds it, and `route append` where it does not, which
-    /// adds it behind the other route. A failed read of the routes, a
+    /// adds it behind the other route. A failed read of the routes, a read
+    /// `ip` flags as interrupted among them, a
     /// line of either route listing the reader cannot read, a read whose
     /// link lines stand out of their order or lead two lines with `index`,
     /// a read that lists no device at `index` and one that lists another
@@ -1249,7 +1250,12 @@ impl<K: Kernel> Binder<K> {
     /// takes it behind the read's link lines takes the route commands. A
     /// word another device holds at the first listing, and a first listing
     /// that does not lead exactly one line with the index, fail the step as
-    /// `NotFound` before any command runs.
+    /// `NotFound` before any command runs. A first listing `ip` flags as
+    /// interrupted may lack the device that holds the word, and fails the
+    /// step as a failed read before any command runs; so does the route
+    /// read `ip` flags, ahead of every route command. Both are listing
+    /// runs ([`Kernel::list`]); the batches that write are not, and no
+    /// sentence on their standard error fails them.
     pub(super) fn restore_net_at(&self, binding: &EniBinding, index: u32) -> Result<(), BindError> {
         let failed = |error| BindError::Step {
             step: "network",
@@ -1260,7 +1266,7 @@ impl<K: Kernel> Binder<K> {
         let netdev = device.as_str();
         let listing = self
             .kernel
-            .run("ip", &["-o", "link", "show"], "")
+            .list("ip", &["-o", "link", "show"], "")
             .map_err(failed)?;
         if held_elsewhere(&listing, netdev, index) {
             return Err(failed(io::ErrorKind::NotFound.into()));
@@ -1313,7 +1319,7 @@ impl<K: Kernel> Binder<K> {
         // The read prints every link line beside the routes, so its run captures up to twice one run's bound.
         let shown = self
             .kernel
-            .run_within("ip", &IP_SHOW, &shows, HostRoutes::STDOUT)
+            .list_within("ip", &IP_SHOW, &shows, HostRoutes::STDOUT)
             .map_err(failed)?;
         let host = HostRoutes::read(&shown, index).map_err(failed)?;
         let routes = ordered.iter().filter_map(|route| {

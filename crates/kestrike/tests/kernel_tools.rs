@@ -150,6 +150,62 @@ fn a_deferred_run_delivers_its_input_at_the_instant() {
     assert!(failed.unwrap_err().to_string().contains("no-such-option"));
 }
 
+/// A listing run is a run of `ip` whose output its caller judges as a
+/// listing. Where the tool, here `sh`, ends with status 0 with the sentence
+/// on its standard error that `ip` prints for a listing the kernel flagged
+/// as interrupted, each of the kernel's four listing forms fails as
+/// `InvalidData` with an error that names the sentence. Each of the four
+/// forms for every other run returns the same tool's output, as a run of
+/// `ip` that writes is not judged by the sentence, and each listing form
+/// returns it beside another line on standard error.
+#[test]
+fn a_listing_run_that_prints_ip_s_interrupted_dump_sentence_fails_in_each_listing_form() {
+    const SENTENCE: &str = "Dump was interrupted and may be inconsistent.";
+    let flagged = format!("cat; echo '{SENTENCE}' >&2");
+    let noted = "cat; echo 'a line that flags no listing' >&2";
+    let kernel = SysfsKernel;
+    let before = children();
+    let answers = |script: &str| {
+        let args = ["-c", script];
+        let now = Instant::now();
+        let kind = |run: io::Result<String>| run.map_err(|error| error.kind());
+        let listings = [
+            kernel.list("sh", &args, "show\n"),
+            kernel.list_within("sh", &args, "show\n", 1 << 20),
+            kernel.list_at("sh", &args, "show\n", now),
+            (kernel.start_listing("sh", &args)).and_then(|run| run.feed("show\n").finish()),
+        ];
+        let others = [
+            kernel.run("sh", &args, "set\n"),
+            kernel.run_within("sh", &args, "set\n", 1 << 20),
+            kernel.run_at("sh", &args, "set\n", now),
+            (kernel.start("sh", &args)).and_then(|run| run.feed("set\n").finish()),
+        ];
+        (listings.map(kind), others.map(kind))
+    };
+    let refused = || Err(io::ErrorKind::InvalidData);
+    let listed = || Ok("show\n".to_owned());
+    let set = || Ok("set\n".to_owned());
+    assert_eq!(
+        [answers(&flagged), answers(noted)],
+        [
+            (
+                [refused(), refused(), refused(), refused()],
+                [set(), set(), set(), set()]
+            ),
+            (
+                [listed(), listed(), listed(), listed()],
+                [set(), set(), set(), set()]
+            ),
+        ],
+        "(the four listing forms, the four forms for every other run) beside the sentence and beside \
+         another line"
+    );
+    let named = kernel.list("sh", &["-c", &flagged], "").unwrap_err();
+    assert!(named.to_string().ends_with(SENTENCE), "{named}");
+    assert_eq!(children(), before, "each tool is reaped");
+}
+
 /// Runs of tools that stall, ignore their input, flood a stream or fail,
 /// each inside the production envelope: 1 MiB of each stream, 30 seconds
 /// from spawn and 5 seconds of reaping after a kill.
