@@ -467,9 +467,15 @@ fn a_state_directory_entry_on_a_served_type_or_an_unread_type_is_refused() {
         );
     }
     assert_eq!(
-        prepared.map_err(|error| error.kind()),
-        Err(io::ErrorKind::PermissionDenied),
-        "preparation under a served type is refused"
+        prepared.map_err(|error| (error.kind(), error.to_string())),
+        Err((
+            io::ErrorKind::PermissionDenied,
+            format!(
+                "{} must be root's or the owner's, writable by them alone, on a local file system type",
+                state.display()
+            )
+        )),
+        "preparation under a served type is refused, and its message names the file system type"
     );
     assert!(!made_exists, "the refused preparation made nothing");
 }

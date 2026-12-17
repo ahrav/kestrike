@@ -121,6 +121,7 @@
 //!   that another owner's directory, when given, records. A release takes
 //!   every recorded device's lock, then refuses when a given other owner's
 //!   directory records one of those devices, before it restores anything.
+//!   The state directory must reside on a local file system type.
 //! - A file or directory under `proc` or `sys` is evidence only as the
 //!   kernel's own. A mount the tool's mount table lists over one, as a
 //!   container runtime's tmpfs and bind mounts are, shows the mount's text

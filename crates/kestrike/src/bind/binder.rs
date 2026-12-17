@@ -251,20 +251,6 @@ pub fn mappings_path(state_dir: &Path) -> PathBuf {
 /// that the caller's user namespace leaves unmapped as the overflow user ID
 /// of `/proc/sys/kernel/overflowuid`, so the check rejects an owner that
 /// reads as that ID even when the ID equals root or `owner`.
-///
-/// # Errors
-///
-/// `state_dir` itself when `/proc/sys/kernel/overflowuid` cannot be read or
-/// holds text other than decimal digits and one line feed; then the first
-/// path, walking up the ancestors of `state_dir` as given and then those of
-/// its canonical form, whose `lstat` fails or reports an owner other than
-/// root or `owner`, an owner equal to the overflow user ID, or a non-link
-/// with a group or other write bit; `state_dir` itself when its canonical
-/// form or, for a relative path, the working directory cannot be resolved;
-/// otherwise the first such entry the resolution reads, from the root down,
-/// spelled by the link-free path that reaches it. A final component spelled
-/// with a trailing `/`, `//` or `/.` makes `lstat` read the entry that a
-/// final link names.
 pub fn private_state_dir(state_dir: &Path, owner: u32) -> Result<(), PathBuf> {
     private_canonical(state_dir, owner).map(drop)
 }
@@ -441,6 +427,8 @@ fn canonical_where(
 /// `prepare_state_dir` returns `PermissionDenied` with a message naming the
 /// failing component. `prepare_state_dir` propagates unhandled directory
 /// creation errors.
+/// The message states the owner, write bits and file system type that the
+/// rule requires of the failing component.
 pub fn prepare_state_dir(state_dir: &Path, owner: u32) -> io::Result<()> {
     use std::os::unix::fs::DirBuilderExt;
     let trusted = Trusted::read(owner)?;
@@ -448,7 +436,7 @@ pub fn prepare_state_dir(state_dir: &Path, owner: u32) -> io::Result<()> {
         io::Error::new(
             io::ErrorKind::PermissionDenied,
             format!(
-                "{} must be a root-owned directory only root can write",
+                "{} must be root's or the owner's, writable by them alone, on a local file system type",
                 component.display()
             ),
         )
