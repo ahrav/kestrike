@@ -39,7 +39,7 @@ mod walk_tests;
 
 pub use cfg::{Formula, Refusal, cfg_formula, cfg_truth, cfg_weigh};
 pub(crate) use generated::spliced;
-pub(crate) use items::listed_name;
+pub(crate) use items::{listed_name, live_text};
 pub use reader::{Reader, control_text, declares_test};
 pub(crate) use roots::{Root, Siblings, placed_root, source_root};
 pub(crate) use walk::{Declared, Input, gated_listing_walk};

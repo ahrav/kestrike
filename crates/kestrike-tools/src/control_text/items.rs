@@ -10,7 +10,7 @@ use unicode_normalization::UnicodeNormalization;
 use super::declarations::{inline_spans, masked_name_end, outermost, spaces};
 use super::generated::{KEYWORDS, attributed};
 use super::walk::Gate;
-use crate::classes::{SPACE, WORD, compiled, is_word};
+use crate::classes::{SPACE, WORD, compiled, is_word, word_edges};
 use crate::{production_text::closing, rust_text};
 
 fn prefix() -> String {
@@ -520,4 +520,47 @@ fn inner_attributed(code: &str, open: usize) -> bool {
     let rest = code[open + 1..].trim_start_matches(spaces);
     let marked = rest.strip_prefix('#');
     marked.is_some_and(|rest| rest.trim_start_matches(spaces).starts_with('!'))
+}
+
+/// `live_text` returns `item`, the text of one function from the line start of its run of
+/// attributes through its body, as the build reads it for a control's violation: each
+/// comment is blank, so a violation's words in a comment are no text of the function, and a
+/// string literal keeps its text, as an assertion's message does. The answer keeps the
+/// length and the line feeds of `item`.
+///
+/// `None` where the body holds an attribute that names `cfg` behind the run the header
+/// owns, on a statement, an expression or a nested item: what stands below such an attribute
+/// is compiled in some builds alone, the reader weighs no attribute of a body, and a text
+/// taken from the function could be one the lane's build never compiles.
+pub(crate) fn live_text(item: &str) -> Option<String> {
+    let masked = rust_text::code(item);
+    let body = run_end(&masked);
+    let mut at = body;
+    while let Some(found) = masked[at..].find('#') {
+        let open = at + found;
+        let rest = masked[open + 1..].trim_start_matches(spaces);
+        let rest = rest.strip_prefix('!').unwrap_or(rest);
+        let rest = rest.trim_start_matches(spaces);
+        at = open + 1;
+        if !rest.starts_with('[') {
+            continue;
+        }
+        let bracket = masked.len() - rest.len();
+        let close = balancing(masked.as_bytes(), bracket).unwrap_or(masked.len() - 1);
+        let inside = &masked[bracket..=close];
+        let gated = |word: &str| {
+            let mut named = inside.match_indices(word);
+            named.any(|(start, _)| word_edges(inside, start, start + word.len()))
+        };
+        if gated("cfg") || gated("cfg_attr") {
+            return None;
+        }
+    }
+    let mut live = item.to_owned();
+    for (kind, start, end) in rust_text::lexemes(item) {
+        if kind == rust_text::Lexeme::Comment {
+            live.replace_range(start..end, &rust_text::blank(&item[start..end]));
+        }
+    }
+    Some(live)
 }

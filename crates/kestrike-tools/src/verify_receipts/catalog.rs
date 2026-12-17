@@ -23,7 +23,7 @@ use super::starts::{REJUDGE, Starts};
 use super::values::{holds, member, members};
 use super::workspace::{GATE, Job, structure_gaps};
 use crate::classes::{WORD, compiled};
-use crate::control_text::{Reader, Start};
+use crate::control_text::{Reader, Start, live_text};
 use crate::json::{Integer, Object, Text, Value};
 use crate::selector::{self, custom_harnesses, selection_of};
 use crate::text::text;
@@ -470,6 +470,8 @@ impl<'a> Catalog<'a> {
     /// it holds it as a test: a plain function of the name in a build that holds no such test
     /// is no text of the test, and does not stand against the text of the build that does.
     /// A harness of the `kani` lane is no libtest function, and its text is the function's.
+    /// The text is the function's as the build reads it, by [`live_text`]: its comments are
+    /// blank, and a function whose body holds a statement under a `cfg` gives no text.
     ///
     /// # Errors
     ///
@@ -507,7 +509,9 @@ impl<'a> Catalog<'a> {
         }
         let text = match texts.pop() {
             None => String::new(),
-            Some(text) if texts.iter().all(|other| *other == text) => text,
+            Some(text) if texts.iter().all(|other| *other == text) => {
+                live_text(&text).unwrap_or_default()
+            }
             Some(_) => String::new(),
         };
         self.texts.insert(key, text.clone());

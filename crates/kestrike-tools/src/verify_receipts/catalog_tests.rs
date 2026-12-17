@@ -2310,6 +2310,63 @@ fn a_control_is_judged_against_the_test_s_text_in_the_builds_that_hold_the_test(
     assert!(words.contains("feature = \"wide\""), "{words}");
 }
 
+/// The inventory of [`LIVE_SOURCES`]: the integration target `live` of the crate `far`.
+const LIVE: &str = r#"{"baseline": "b1", "loom": {}, "qualified": {}, "ordinary": {
+  "k": {"required": {"k": {"catalog": "workspace", "tests": ["m::t"]}}, "ignored": {}},
+  "far": {"required": {"live": {"tests": ["commented", "documented", "dead", "spoken"]}},
+          "ignored": {}}}}"#;
+
+/// Four tests: one holds the violation's words in a comment of its body, one in the
+/// documentation above its header, one in a statement under a `cfg`, and one in the message
+/// of an assertion the build compiles.
+const LIVE_SOURCES: [(&str, &str); 4] = [
+    ("crates/k/Cargo.toml", "[package]\nname = \"k\"\n"),
+    (
+        "crates/k/src/lib.rs",
+        "mod m {\n    #[test]\n    fn t() {\n        assert!(true)\n    }\n}\n",
+    ),
+    ("crates/far/Cargo.toml", "[package]\nname = \"far\"\n"),
+    (
+        "crates/far/tests/live.rs",
+        concat!(
+            "#[test]\nfn commented() {\n    // assert!(violated())\n    holds();\n}\n\n",
+            "/// The control: assert!(violated())\n#[test]\nfn documented() {\n",
+            "    /* assert!(violated()) */\n    holds();\n}\n\n",
+            "#[test]\nfn dead() {\n    #[cfg(any())]\n    assert!(violated());\n",
+            "    holds();\n}\n\n",
+            "#[test]\nfn spoken() {\n    assert!(holds(), \"the invariant is violated\");\n}\n",
+        ),
+    ),
+];
+
+/// A control's violation is matched in the text of its test as the build reads it. Words
+/// that stand only in a comment of the body or in the documentation above the header are no
+/// text of the function, and a function whose body holds a statement under a `cfg` gives no
+/// text, since the statement may stand in no build of the lane: each such control is
+/// refused, though the test itself is credited. The message of an assertion the build
+/// compiles is the function's text, and its control is admitted.
+#[test]
+fn a_control_s_violation_is_matched_in_the_code_the_build_compiles_and_in_no_comment() {
+    let inventory = json::parse(LIVE).unwrap();
+    let judged = |test: &str, violation: &str| {
+        let records = [cites("a", &[test], &[control(test, violation)])];
+        of_record(&judged_in(&LIVE_SOURCES, &inventory, &records), "a")
+    };
+    let absent = |test: &str, violation: &str| {
+        let reason = format!("'{violation}' is absent from the attributes and body of {test}");
+        [("missing-violation".to_owned(), reason)]
+    };
+    for test in ["commented", "documented"] {
+        let found = judged(test, "assert!(violated())");
+        assert_eq!(found, absent(test, "assert!(violated())"), "{test}");
+        assert_eq!(judged(test, "holds();"), [], "{test}");
+    }
+    for violation in ["assert!(violated())", "holds();"] {
+        assert_eq!(judged("dead", violation), absent("dead", violation));
+    }
+    assert_eq!(judged("spoken", "the invariant is violated"), []);
+}
+
 const KERNEL: &str = r#"{"baseline": "b1", "loom": {}, "qualified": {}, "ordinary": {
   "k": {"required": {
       "k": {"catalog": "workspace", "tests": ["m::t"]},
