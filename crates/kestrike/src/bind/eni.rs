@@ -77,10 +77,23 @@
 //! listing of every table prints with its `table` word, the capture judges
 //! the IPv6 listings by a witness of their own, and refuses with
 //! `"tables"` where no route of either, with no `encap` block, lists a
-//! `table`. A namespace with no IPv6 address may hold no IPv6 route at
-//! all, and there the IPv6 listings refuse nothing: an IPv6 route of the
-//! device that such a namespace holds in a table the listing left out is
-//! not seen. The capture drops what the kernel derives: the `secondary` and `dynamic`
+//! `table`. A namespace with no IPv6 address can hold an IPv6 route all
+//! the same: a device that is up with IPv6 enabled takes one, and holds
+//! the kernel's `multicast ff00::/8` in the local table once its link is
+//! ready, a route through a nexthop object stays where its device has
+//! IPv6 disabled, and a multipath route with another next hop that lives
+//! stays where the device of one goes down. Where the IPv6 listings hold
+//! no witness and the namespace no address, the capture therefore reads,
+//! behind both programs' end, the kernel's own listing of the routes of
+//! every IPv6 table, `ipv6_route` (see `settled_table`), which no table's
+//! name narrows. Where that listing holds a route, or cannot be read, the
+//! capture refuses with `"tables"`, as beside an address; where it holds
+//! nothing but the entry the kernel keeps at each table's root (see
+//! `null_entry6`), no listing left an IPv6 route out, and the IPv6
+//! listings refuse nothing. A namespace with no IPv6 address that holds
+//! an IPv6 route and none outside the main table therefore refuses beside
+//! listings of every table, as a namespace does whose only IPv6 addresses
+//! hold no local-table entry. The capture drops what the kernel derives: the `secondary` and `dynamic`
 //! flags, the `valid_lft` and `preferred_lft` lifetimes, which replay renews
 //! to forever, the `linkdown` and `dead` route flags, the local table's
 //! `proto kernel` entries of the device's local and broadcast addresses, and
@@ -249,6 +262,21 @@ fn settled_table(net: &Path, table: &str) -> io::Result<String> {
     Err(io::Error::other(
         "no two listings of the table under a still census agreed",
     ))
+}
+
+/// Whether `line` of `ipv6_route` under `proc/thread-self/net` reads as the entry the kernel keeps at the root of
+/// each IPv6 table beside the table's routes, and lists with them: the destination `::/0` at the metric `ffffffff`
+/// with the flags `00200200`, those of a reject route that is not up. The kernel puts the next hop of a route with
+/// the reject flag on the loopback device, so a route a caller wrote that lists in the same words is no route of
+/// an ENI, and a bind leaves it where it stands.
+fn null_entry6(line: &str) -> bool {
+    let fields: Vec<&str> = line.split_whitespace().collect();
+    fields.len() == 10
+        && fields[0].len() == 32
+        && fields[0].bytes().all(|digit| digit == b'0')
+        && fields[1] == "00"
+        && fields[5] == "ffffffff"
+        && fields[8] == "00200200"
 }
 
 /// The `if_inet6` scope bits of host, link and site addresses. An address
@@ -989,7 +1017,8 @@ impl Host {
     /// with the detail [`EniError::Unverifiable`] names, no route of the
     /// IPv4 route listings shows them to be of every table, or none of the
     /// IPv6 route listings in a network namespace that holds an IPv6
-    /// address (`"tables"`), or the host's uevent
+    /// address, or that holds none and whose IPv6 route table the kernel
+    /// lists a route in or cannot be read (`"tables"`), or the host's uevent
     /// counter is unreadable, is not a number or moved while the state was
     /// read (`"name"`).
     pub fn net_state(&self, kernel: &dyn Kernel, netdev: &str) -> Result<NetState, EniError> {
@@ -1035,7 +1064,10 @@ impl Host {
 
     /// The one pass of [`net_state_from`](Self::net_state_from): the
     /// device's sysfs entries, the IPv6 address table and the `ip`
-    /// listings, each read by the name `netdev`.
+    /// listings, each read by the name `netdev`, and behind them, where
+    /// the IPv6 listings hold no witness of their tables in a network
+    /// namespace with no IPv6 address, the kernel's IPv6 route table,
+    /// which decides whether that witness is asked.
     fn net_state_pass(&self, shows: IpShows<'_>, netdev: &str) -> Result<NetState, EniError> {
         let IpShows { ip, ip6 } = shows;
         // A listing by device holds the device's routes without their `dev` word, and before `ip` 6.10 leaves
@@ -1387,9 +1419,19 @@ impl Host {
         // own, in names files it reads on its own, so its listings are judged by a witness of their own:
         // each address of the namespace has an entry in the local table, so where the namespace holds an
         // IPv6 address a listing of every table holds a route that lists its table. A namespace with no
-        // IPv6 address may hold no IPv6 route, and its listings refuse nothing.
+        // IPv6 address can hold an IPv6 route all the same, of this device among them. The kernel's own
+        // listing of the routes of every IPv6 table takes no table's name, so where no witness stands and
+        // the namespace holds no address that listing decides, read here, behind both programs' end: with
+        // a route in it, or unread, the witness is asked; with nothing but the entries the kernel keeps at
+        // its tables' roots, no listing left a route out, and the IPv6 listings refuse nothing.
         let addressed6 = v6_addresses.lines().any(|line| !line.trim().is_empty());
-        if !witnessed || (addressed6 && !witnessed6) {
+        let routed6 = || {
+            ipv6 && match self.shown_table("ipv6_route") {
+                Ok(table) => table.lines().any(|line| !null_entry6(line)),
+                Err(_) => true,
+            }
+        };
+        if !witnessed || (!witnessed6 && (addressed6 || routed6())) {
             return Err(EniError::Unverifiable("tables"));
         }
         Ok(NetState {
