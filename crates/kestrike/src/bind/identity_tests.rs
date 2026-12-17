@@ -7990,8 +7990,9 @@ const OWN_SYS_BIND: &str =
 /// Where two `proc` mounts stand at `/proc`, the bind shows the directory of the one on top by its parent link,
 /// wherever the table lists that mount, and names its device; a bind on the lower mount is hidden under the upper
 /// one and changes no read. The upper mount is the one on top by that link whichever of the two has the larger
-/// mount ID. The layout holds the record's place, type, root, parent and device and neither its source nor its
-/// access
+/// mount ID. A mount of another type under the `proc` mount at `/proc` changes no read either: the mount on top
+/// there decides, and the layout asks of a mount under it only that the parent links place it there. The layout
+/// holds the record's place, type, root, parent and device and neither its source nor its access
 /// mode: a `proc` instance mounted under another source name and the bind ahead of its read-only remount read the
 /// same. The runtime's other default mounts below `/proc`, read-only binds of other entries on
 /// themselves and masks over a directory and over a file, and a mount below `/proc/sys` with the copy the recursive
@@ -8024,6 +8025,11 @@ fn a_bind_of_the_proc_instance_s_sys_directory_on_itself_covers_no_entry_below_i
          27 24 0:62 /sys /proc/sys ro - proc proc rw\n"
     );
     let sourced = one.replace(" - proc proc ", " - proc none ");
+    let over_foreign = format!(
+        "{OWN_SYS_ROOT}22 20 0:40 / /proc rw - tmpfs tmpfs rw\n\
+         24 22 0:24 / /proc rw - proc proc rw\n\
+         25 24 0:24 /sys /proc/sys ro - proc proc rw\n"
+    );
     let writable = format!(
         "{OWN_SYS_ROOT}{OWN_SYS_PROC}23 22 0:24 /sys /proc/sys rw,nosuid,nodev,noexec,relatime - proc proc rw\n"
     );
@@ -8058,6 +8064,10 @@ fn a_bind_of_the_proc_instance_s_sys_directory_on_itself_covers_no_entry_below_i
             &sourced,
             "a proc instance mounted under another source name",
         ),
+        (
+            &over_foreign,
+            "a proc mount over a foreign mount at the base, the bind on the proc mount",
+        ),
         (&writable, "the bind ahead of its read-only remount"),
         (
             &defaults,
@@ -8083,7 +8093,11 @@ fn a_bind_of_the_proc_instance_s_sys_directory_on_itself_covers_no_entry_below_i
 /// The bind of the `proc` instance's `sys` directory on itself is the one mount below a base that covers nothing.
 /// Each table of the loop passes the table's check and holds a mount the admitted layout excludes, and under each
 /// the binder's read of the instance and boot IDs gives no pair and the entry the mount stands over reads as
-/// covered. The whole `proc` mount the bind is attached to is on top at the base by parent links alone: where the
+/// covered. The record's device and root are compared whole: the bind is refused on a device that shares only the
+/// base mount's minor number, or whose text begins or extends the base mount's, and on a root whose path ends in
+/// `sys` or whose escape does not decode. A subtree of the instance stacked at
+/// the base over the whole `proc` hides the bind, and the rule for a mount at the base judges the entry. The
+/// whole `proc` mount the bind is attached to is on top at the base by parent links alone: where the
 /// links leave another mount at the base unordered against it and the table lists the bind behind that mount, the
 /// bind is refused whichever of the two base mounts the table lists first. Listed behind the bind, that mount is
 /// on top by list order, and the rule for a mount at the base judges the entry. The tables behind the loop are
@@ -8092,7 +8106,9 @@ fn a_bind_of_the_proc_instance_s_sys_directory_on_itself_covers_no_entry_below_i
 /// lookup the copy stands off, still reads. Another directory of the instance bound on itself directly below the
 /// base covers its entries. The boot ID spelled through a `..`, below the base or in the base's own spelling,
 /// reads under the whole `proc` alone and counts as covered under the admitted bind, which answers for a descent
-/// alone. A `sysfs` and a `debugfs`
+/// alone. The place is `sys` below the base wherever the base stands: under a host whose `proc` base is another
+/// directory, the bind at `sys` below that base reads and the same record on another device covers. A `sysfs`
+/// and a `debugfs`
 /// record of the admitted shape below their own bases cover their entries, since the layout is the `proc` base's
 /// alone. A mount over a directory whose link leads to the boot ID, listed ahead of the admitted bind, covers the
 /// link: a link is the entry of the mount that holds it, so the bind on top of the listing does not speak for it.
@@ -8123,6 +8139,21 @@ fn every_other_mount_below_a_base_covers_beside_the_proc_instance_s_own_sys_bind
             "the sys directory of another proc instance: the same record on another device",
         ),
         (
+            format!("{OWN_SYS_PROC}23 22 1:24 /sys /proc/sys ro - proc proc rw\n"),
+            &boot,
+            "the same record on another device with the same minor number",
+        ),
+        (
+            format!("{OWN_SYS_PROC}23 22 0:2 /sys /proc/sys ro - proc proc rw\n"),
+            &boot,
+            "the same record on a device whose text begins the base mount's",
+        ),
+        (
+            format!("{OWN_SYS_PROC}23 22 0:240 /sys /proc/sys ro - proc proc rw\n"),
+            &boot,
+            "the same record on a device whose text the base mount's begins",
+        ),
+        (
             format!("{OWN_SYS_PROC}23 22 0:24 /sys/kernel /proc/sys ro - proc proc rw\n"),
             &boot,
             "another directory of the instance: another root on the same device",
@@ -8131,6 +8162,16 @@ fn every_other_mount_below_a_base_covers_beside_the_proc_instance_s_own_sys_bind
             format!("{OWN_SYS_PROC}23 22 0:24 / /proc/sys ro - proc proc rw\n"),
             &boot,
             "the whole instance at the same place",
+        ),
+        (
+            format!("{OWN_SYS_PROC}23 22 0:24 /kernel/sys /proc/sys ro - proc proc rw\n"),
+            &boot,
+            "another directory of the instance whose path ends in sys",
+        ),
+        (
+            format!("{OWN_SYS_PROC}23 22 0:24 /sys\\ /proc/sys ro - proc proc rw\n"),
+            &boot,
+            "the same record with a root whose escape does not decode",
         ),
         (
             format!("{OWN_SYS_PROC}23 22 0:40 / /proc/sys ro - tmpfs tmpfs rw\n"),
@@ -8185,6 +8226,11 @@ fn every_other_mount_below_a_base_covers_beside_the_proc_instance_s_own_sys_bind
             format!("{admitted}24 23 0:40 / /proc/sys rw - tmpfs tmpfs rw\n"),
             &boot,
             "a mount stacked over the admitted bind at the same place",
+        ),
+        (
+            format!("{admitted}24 22 0:24 /self /proc rw - proc proc rw\n"),
+            &boot,
+            "a subtree of the instance stacked at the base over the whole proc, which hides the admitted bind",
         ),
         (
             format!("{admitted}24 23 0:24 /sys /proc/sys ro - proc proc rw\n"),
@@ -8322,6 +8368,37 @@ fn every_other_mount_below_a_base_covers_beside_the_proc_instance_s_own_sys_bind
         aliased.kernel_text(&through),
         None,
         "the boot ID below a base spelled through a parent step, under the admitted bind"
+    );
+    let elsewhere = Host {
+        proc: fixture.root.join("host/proc"),
+        ..host.clone()
+    };
+    let moved = elsewhere.proc.join("sys/kernel/random/boot_id");
+    fixture.file("host/proc/sys/kernel/random/boot_id", &format!("{BOOT}\n"));
+    let planted = super::identity::PLANTED_ROOT;
+    let root_id = fs::read_to_string(host.proc.join(planted)).unwrap();
+    fixture.file(&format!("host/proc/{planted}"), &root_id);
+    let relocated = |device: &str| {
+        let rows = format!(
+            "{OWN_SYS_ROOT}22 20 0:24 / /host/proc rw - proc proc rw\n\
+             23 22 {device} /sys /host/proc/sys ro - proc proc rw\n"
+        );
+        fixture.file("host/proc/thread-self/mountinfo", &rows);
+        let text = elsewhere.mount_table().unwrap();
+        let checked = super::identity::Mounts::of(&text, &elsewhere).is_ok();
+        assert!(checked, "premise: the table's check passes {rows:?}");
+    };
+    relocated("0:24");
+    assert_eq!(
+        elsewhere.kernel_text(&moved).as_deref(),
+        Some(BOOT),
+        "the admitted bind at sys below a proc base that stands at another place"
+    );
+    relocated("0:62");
+    assert_eq!(
+        elsewhere.kernel_text(&moved),
+        None,
+        "the same record on another device, below a proc base that stands at another place"
     );
     fixture.file("sys/sys/state", "1\n");
     let state = host.sys.join("sys/state");
