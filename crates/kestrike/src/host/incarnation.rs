@@ -78,7 +78,7 @@ use crate::failover::fresh::Refusals;
 use crate::failover::planned::{Deadline, RequestKey};
 use crate::failover::reconcile::StandbyGate;
 use crate::failover::records::{Execution, Host, Reach, ShardRecord, VolumeRecord};
-use crate::failover::report::{Phase, RecoveryRefusal, RecoveryStatus};
+use crate::failover::report::{Ended as Label, Phase, RecoveryRefusal, RecoveryStatus};
 use crate::failover::single_reach::{HoldRecords, HoldSource, SingleReachCheck};
 use crate::net::ownership::{ActivatedEpoch, ShardGeneration};
 use crate::net::{Blockers, Datagrams, Owner, Shutdown};
@@ -113,6 +113,10 @@ pub struct Announce<'l> {
     pub link: &'l Link,
     /// The process id and incarnation the supervisor gave this run, which every status of it carries.
     pub run: Run,
+    /// The exit label of the volume's last end, as the starter gave it to this run, and `None` for a first
+    /// start. The `Starting` status and each ordinary status of the run carry it; a held status and a parked
+    /// one carry the label of this run's own exit in its place.
+    pub ended: Option<Label>,
     /// The tries of the `Starting` publication and of each hand-over of a final status.
     pub tries: NonZeroU32,
     /// How long [`begin`] waits for the agent to take the `Starting` status before its role read, in microseconds
@@ -277,7 +281,10 @@ where
     let Ok(started) = contain(&mut now_us) else {
         return unwound();
     };
-    let starting = Status::idle(shard, holder.volume, announce.run, Phase::Starting);
+    let starting = Status {
+        ended: announce.ended,
+        ..Status::idle(shard, holder.volume, announce.run, Phase::Starting)
+    };
     if retried(tries, || cell.publish(starting)).is_err() {
         return ended(Exit::Fault(UNANNOUNCED.to_owned()));
     }
@@ -667,7 +674,7 @@ fn dutied<'l, S, L, P>(
     (started, built): Building<'_, 'l, S, L, P>,
     records: Records<'l>,
     serving: Serving,
-    (link, run, recovery): (&'l Link, Run, RecoveryStatus),
+    (link, run, recovery, ended): (&'l Link, Run, RecoveryStatus, Option<Label>),
     (budget, now_us): (&mut EngineBudget, u64),
 ) -> Result<(), Exit>
 where
@@ -706,6 +713,7 @@ where
             run,
             status_us,
             recovery: Some(recovery),
+            ended,
         });
     }
     Ok(())
@@ -1079,7 +1087,7 @@ where
             }
         };
         let records = Records { holder, instance };
-        let linking = (announce.link, run, *recovery);
+        let linking = (announce.link, run, *recovery, announce.ended);
         // The lane's start, the reading the duties are built at and the duties' build each have an unwind
         // boundary of their own, and each ends the tenure through the owner's teardown. A started lane stands
         // outside the reading's boundary and outside the build's: where the reading unwinds, or the lane came

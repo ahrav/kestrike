@@ -1404,6 +1404,7 @@ where
         announce: Announce {
             link: &link,
             run: crate::host::link::tests::run(std::process::id()),
+            ended: None,
             tries: std::num::NonZeroU32::MIN,
             taken_us: 0,
         },

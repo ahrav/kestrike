@@ -492,6 +492,7 @@
                        ["duties_status.rs", "let Some(linking) = self.linking.as_ref() else {"],
                        ["duties_status.rs", "if !last && now < linking.status_at && linking.phase == Some(phase) {"],
                        ["duties_status.rs", "let (link, run) = (linking.linked.link, linking.linked.run);"],
+                       ["duties_status.rs", "let label = linking.linked.ended;"],
                        ["duties_status.rs", "let Some(linking) = self.linking.as_mut() else {"],
                        ["duties_status.rs", "linking.ending = Some(status);"],
                        ["duties_status.rs", "linking.unpublished = (!published).then_some(status);"],

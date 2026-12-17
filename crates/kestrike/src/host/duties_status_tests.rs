@@ -42,6 +42,7 @@ fn linked<'w>(link: &'w Link) -> Linked<'w> {
         run: run(),
         status_us: VIEW_US,
         recovery: Some(RecoveryStatus::NO_ATTEMPT),
+        ended: None,
     }
 }
 

@@ -19,7 +19,7 @@
 
 use super::super::link::{Inbound, Link, Request, Run, Status};
 use super::Duties;
-use crate::failover::report::{Observed, Phase, RecoveryStatus};
+use crate::failover::report::{Ended, Observed, Phase, RecoveryStatus};
 use crate::failover::serving::{Event, State};
 use crate::net::{Datagrams, Owner};
 use crate::storage::store::{Store, WatermarkLog};
@@ -37,6 +37,9 @@ pub struct Linked<'l> {
     /// zero as [`STATUS_US`].
     pub status_us: u64,
     pub recovery: Option<RecoveryStatus>,
+    /// The exit label of the volume's last end, as the starter gave it to this run, and `None` for a first
+    /// start. Every status these duties publish carries it.
+    pub ended: Option<Ended>,
 }
 
 /// A part of [`Observed`] a planted control publishes as zero or clear while the duties hold none.
@@ -245,6 +248,7 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
             return;
         }
         let (link, run) = (linking.linked.link, linking.linked.run);
+        let label = linking.linked.ended;
         let observed = self.observed();
         let authority = owner.authority_report();
         let reads = owner.volume_report();
@@ -258,6 +262,7 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
             completions: owner.answered(),
             pending: u64::from(commands) + u64::from(owner.census().live()),
             entry: owner.report_entry_at(authority, now, &observed),
+            ended: label,
             ..Status::idle(
                 owner.tenure().shard(),
                 self.records.holder.volume,
@@ -266,12 +271,15 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
             )
         };
         let status = match self.misbound(owner) {
-            Some(_) => Status::idle(
-                owner.tenure().shard(),
-                self.records.holder.volume,
-                run,
-                phase,
-            ),
+            Some(_) => Status {
+                ended: label,
+                ..Status::idle(
+                    owner.tenure().shard(),
+                    self.records.holder.volume,
+                    run,
+                    phase,
+                )
+            },
             None => status,
         };
         let published = link.status.publish(status);

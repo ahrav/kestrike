@@ -273,6 +273,8 @@ struct Drive<'d> {
     untrusted: bool,
     /// The caller's vetting step.
     vet: Vet,
+    /// The exit label of the volume's last end that the run is started with ([`Announce::ended`]).
+    ended: Option<Label>,
 }
 
 impl Drive<'_> {
@@ -311,6 +313,7 @@ impl Drive<'_> {
             stops_in_park: None,
             untrusted: false,
             vet: Box::new(admitted),
+            ended: None,
         }
     }
 }
@@ -411,6 +414,7 @@ fn incarnation(world: &World, link: &Link, drive: Drive<'_>) -> Ran {
         stops_in_park,
         untrusted,
         vet,
+        ended,
     } = drive;
     let (disk, control) = world.driver();
     let pair = world.pair();
@@ -471,6 +475,7 @@ fn incarnation(world: &World, link: &Link, drive: Drive<'_>) -> Ran {
         announce: Announce {
             link,
             run: run(2),
+            ended,
             tries: NonZeroU32::new(tries).expect("a try"),
             taken_us,
         },
@@ -952,6 +957,7 @@ fn begun(
     let announce = Announce {
         link,
         run: run(2),
+        ended: None,
         tries: NonZeroU32::new(tries).expect("a try"),
         taken_us: 0,
     };
@@ -1115,6 +1121,7 @@ fn the_wait_for_the_agent_s_take_ends_at_the_take_or_after_one_status_period() {
         let announce = Announce {
             link: &link,
             run: run(2),
+            ended: None,
             tries: NonZeroU32::MIN,
             taken_us: u64::MAX,
         };
@@ -1689,6 +1696,7 @@ fn the_phases_stepped_one_turn_a_call_settle_a_held_load_as_the_blocking_driver_
     let announce = Announce {
         link: &link,
         run: run(2),
+        ended: None,
         tries: NonZeroU32::MIN,
         taken_us: 0,
     };
@@ -2124,7 +2132,7 @@ fn build_at<R>(
         instance: &|_| None,
     };
     let gates = (&HostGate::qualified(), StandbyGate::qualified());
-    let linking = (&link, run(2), RecoveryStatus::NO_ATTEMPT);
+    let linking = (&link, run(2), RecoveryStatus::NO_ATTEMPT, None);
     let (mut started, mut built) = (Some(Lane::inline(client, &volume)), None);
     let building = (&mut started, &mut built);
     dutied(gates, building, records, serving, linking, (budget, now_us))?;
@@ -3477,6 +3485,7 @@ fn started<R: HoldSource + HoldRecords>(
     let announce = Announce {
         link: &link,
         run: run(2),
+        ended: None,
         tries: NonZeroU32::MIN,
         taken_us: 0,
     };
@@ -3615,6 +3624,7 @@ fn a_clock_reading_or_an_instance_lookup_that_unwinds_ahead_of_the_sequence_ends
         let announce = Announce {
             link: &link,
             run: run(2),
+            ended: None,
             tries: NonZeroU32::MIN,
             taken_us: match ahead {
                 Ahead::Wait => STATUS_US,
@@ -3775,6 +3785,7 @@ fn a_vetting_step_that_refuses_or_unwinds_ends_the_incarnation_ahead_of_every_wr
         let announce = Announce {
             link: &link,
             run: run(2),
+            ended: None,
             tries: NonZeroU32::MIN,
             taken_us: 0,
         };
@@ -3906,6 +3917,70 @@ fn records_the_vetting_step_refuses_are_a_refused_open_and_a_role_with_no_sequen
     let ran = incarnation(&world, &link, drive);
     let ending = ran.ending.expect("a retired role ends its incarnation");
     assert_eq!(ending.exit, Exit::Retired);
+}
+
+/// A run carries the exit label its starter gave it in each status it publishes while it runs: the `Starting`
+/// status, the ordinary statuses of its duties, and the status of its last turn, whether the cell took it or it
+/// returns unpublished. A parked status carries the label of the run's own exit in its place.
+#[test]
+fn the_statuses_of_a_run_carry_the_exit_label_its_starter_gave_it() {
+    let given = Some(Label::Held);
+    for held in [false, true] {
+        let world = World::warm(false);
+        let link: &'static Link = Box::leak(Box::default());
+        let seen: Rc<RefCell<Vec<(Phase, Option<Label>)>>> = Rc::default();
+        let taken = Rc::clone(&seen);
+        let hold: Rc<RefCell<Option<Hold>>> = Rc::default();
+        let holding = Rc::clone(&hold);
+        let drive = Drive {
+            ended: given,
+            entered: true,
+            reading: Box::new(move |_, _, _| {
+                if let Some(status) = (!held).then(|| link.status.take()).flatten() {
+                    taken.borrow_mut().push((status.phase, status.ended));
+                }
+            }),
+            started: Box::new(move || {
+                if held {
+                    *holding.borrow_mut() = Some(Box::new(link.status.hold()));
+                }
+            }),
+            ..Drive::plain()
+        };
+        let ran = incarnation(&world, link, drive);
+        drop(hold.borrow_mut().take());
+        let ending = ran.ending.expect("a restart role runs its sequence");
+        assert_eq!(ending.exit, Exit::Stopped, "{held}");
+        if held {
+            let last = (ending.unpublished).expect("the last turn's status returns unpublished");
+            assert_eq!((last.phase, last.ended), (Phase::Serving, given), "{held}");
+            continue;
+        }
+        // The readings behind the last turn took its status from the cell, or it still stands there.
+        let mut seen = seen.take();
+        seen.extend((link.status.take()).map(|status| (status.phase, status.ended)));
+        assert_eq!(seen.first(), Some(&(Phase::Starting, given)), "{seen:?}");
+        assert_eq!(seen.last(), Some(&(Phase::Serving, given)), "{seen:?}");
+        assert!(
+            seen.len() > 1 && seen.iter().all(|(_, label)| *label == given),
+            "the ordinary statuses of the run: {seen:?}"
+        );
+    }
+
+    let (world, link) = (World::warm(false), Link::default());
+    let drive = Drive {
+        ended: given,
+        exit: Some(Exit::Retired),
+        ..Drive::plain()
+    };
+    let ran = incarnation(&world, &link, drive);
+    let ending = ran.ending.expect("a restart role runs its sequence");
+    let parked = link.status.take().expect("the parked status");
+    assert_eq!(
+        (parked.phase, parked.ended),
+        (Phase::Parked, Some(Label::from(&ending.exit)))
+    );
+    assert_ne!(parked.ended, given);
 }
 
 /// A restart role over a record of another reach than `Shared` is refused ahead of its sequence: the reserving

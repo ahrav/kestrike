@@ -178,6 +178,7 @@ fn run_slow<'w>(
         run: crate::host::link::tests::run(7),
         status_us: TEST_VIEW_US,
         recovery: Some(RecoveryStatus::NO_ATTEMPT),
+        ended: None,
     });
     let (store, registry) = (stage.store.clone(), stage.registry.clone());
     let mut run = Run {
