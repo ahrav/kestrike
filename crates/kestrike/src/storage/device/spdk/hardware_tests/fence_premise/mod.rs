@@ -14,8 +14,9 @@
 //! binding, with the pair's other host idle and unregistered. An earlier incarnation writes as the holder does
 //! and ends by a proven controller disable with its writes outstanding; its successor runs the same-host restart
 //! through the host's fencer, whose self Preempt-and-Abort is the fence, and scans through the released driver.
-//! The cache has no barrier inside a tenure, so this form is a fence the owner sends against its own key with its
-//! own writes in flight.
+//! The cache has no barrier inside a tenure, so this form is a fence the owner sends against its own key: it
+//! sends its self-preempt with the writes its earlier incarnation left outstanding at its disable, and the run
+//! does not observe whether any of them was still pending at the provider at the self-preempt.
 //!
 //! Each case starts as root, alone in its process, by its exact name, in a boot of its host in which no attach
 //! under another host identifier came first: a host keeps the host identifier of its first attach for a boot, so
