@@ -22,10 +22,21 @@
 //! replaces the entries `ready` and `end` there and their staging names
 //! `ready.tmp` and `end.tmp`, and keeps the lock file `bind.lock`; keep no
 //! other file under those names. The lock file of `<dir>`, and of
-//! `<bind dir>`, is its directory's owner's, with mode 0600: a step that
-//! opens a lock file refuses one another user owns, and sets one that
-//! stands at another mode, as an earlier build left it, to 0600 ahead of
-//! its attempt at the lock. `<bind dir>` is the directory
+//! `<bind dir>`, is its directory's owner's, with mode 0600. A step opens
+//! the lock file and makes none: where none stands, only a step that runs
+//! as the directory's owner makes it, and any other is refused with
+//! nothing made. A step refuses a lock file another user owns, one that
+//! is a second name of another file or stands on another mount than its
+//! directory, and a directory whose owner reads as the kernel's overflow
+//! user ID; it sets a lock file that stands at another mode, as an earlier
+//! build left it, to 0600 ahead of its attempt at the lock, and refuses
+//! one that still reads a wider mode with the lock in hand. That change
+//! of mode keeps out later opens only: a process of another user that
+//! opened the file while it stood at the wider mode keeps its descriptor
+//! and can still take the lock through it, which refuses a start and
+//! makes `check` answer `check:running` with no start up. The runbook of
+//! the bind (`docs/runbooks/failover/RB-bind-volume.md`) has the read
+//! that shows no other process has the lock file open. `<bind dir>` is the directory
 //! `kestrike-bind` wrote for the client's ENI, and the mappings file is its
 //! `mappings` entry. Only root and the process's user may own or be able to
 //! write `<dir>`, `<bind dir>` and every directory above them: each step
@@ -131,8 +142,10 @@
 //! record stood ahead of them and no `end` record did, and the `end`
 //! record they left reads a `serve` that ended as above, of the `run` that
 //! `ready` record named. A `ready` record is whole where it holds the
-//! word `serve`, a `run`, `first`, `second` and `start_us`: one cut behind
-//! its `run`, and another record under its name, bind no start. A stop that finds no whole `ready` record ahead
+//! word `serve`, a `run`, `first`, `second` and `start_us` and ends with
+//! `us.Burst`, the time of the last stage, and that pair's line feed: one
+//! cut behind its `run`, at the end of a pair ahead of its last or inside
+//! a pair, and another record under its name, bind no start. A stop that finds no whole `ready` record ahead
 //! of its words, as for a unit that is still coming up, runs them and
 //! exits 1: the `end` record they leave is bound to no start. The words
 //! run ahead of every line the step writes on the error stream. The state
@@ -217,8 +230,12 @@
 //! that root or the step's user owns and no other user can write, each key once,
 //! each count spelled as above, and an `ok` that agrees with the record's
 //! other pairs and, in an `end` record, stands last, so a record cut short
-//! reads as none. An `end` record without `page` or `backing`, with a
-//! `backing` of `0`, which no valid `--pool` words give, or whose
+//! reads as none: one cut at the end of a pair holds no verdict, and one
+//! cut inside a pair, its last line feed alone included, does not end as
+//! the program ends every pair. An `end` record without `page` or `backing`, with a
+//! `backing` of `0`, which no valid `--pool` words give, with a `backing`
+//! whose pages of the `page` size pass the largest backing the program
+//! admits for an arena, 2^63 - 1 bytes, or whose
 //! `ok` is not what those two pairs and its counts give, reads as none too. No step judges the stages' times: they are for the
 //! reader of the record.
 //! The end record holds the environment's share as `share` and the first count less the third count as `stayed`, the pages still allocated after the release.
@@ -244,8 +261,12 @@
 //! ignored or blocked is stopped ahead of the guard as any other.
 //! A start ignores SIGXFSZ from ahead of its output streams and its locks:
 //! a write of a line or of a record that meets the process's file size
-//! limit fails as a write, and the start ends by its exit status. `stop`
-//! and `check` keep the disposition they were started with.
+//! limit fails as a write, and the start ends by its exit status. A
+//! `check`, and every step whose words are refused, blocks SIGXFSZ on its
+//! thread ahead of what it writes: a `RESULT` line or a usage line that
+//! meets that limit fails as a write, and the step exits 1 or 2. A `stop`
+//! that runs its words keeps the disposition and the mask it was started
+//! with, which those words inherit.
 //! For a stop asked for ahead of ready: the rest of the bring-up,
 //! the `ready` record's publication, up to two seconds for the `READY`
 //! line and up to two seconds of notify, four seconds at most for the two,
