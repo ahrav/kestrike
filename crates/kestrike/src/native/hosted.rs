@@ -11,13 +11,14 @@
 //!   absolute paths that read no entry of a proc file system, so the unit
 //!   and the steps run beside it name the same files: a path through
 //!   `/proc/self` is absolute and names another directory to each
-//!   process. Both directories are private: only root and the process's user
+//!   process. Both directories are private: only root and the step's user,
+//!   the effective user of the thread that runs the step,
 //!   own and can write the state directory, the mappings' directory and
 //!   every directory above them, the rule `kestrike-bind` holds its own
 //!   directory to, so no other user can plant a lock, a mappings file or a
 //!   record. An owner that reads as the kernel's overflow user ID is one
 //!   an unmapped user may be, and is trusted for no directory and no file,
-//!   root and the process's user included: a step reads that ID once,
+//!   root and the step's user included: a step reads that ID once,
 //!   holds its directories, its records and the mappings file to the one
 //!   rule, and is refused where it cannot read it. Each step opens the
 //!   state directory once and reaches its
@@ -88,7 +89,7 @@
 //!   and renamed, so the state directory holds `ready`, `end`, their
 //!   staging names `ready.tmp` and `end.tmp`, and the lock's `bind.lock`. A
 //!   reader takes only a record the writer can have made: a regular file
-//!   that root or the process's user owns and no other user can write,
+//!   that root or the step's user owns and no other user can write,
 //!   each key once, each count as the writer spells it, each pair ended
 //!   by the writer's line feed, the last among them, and a verdict
 //!   that agrees with the record's own facts, its page size and backing
@@ -107,13 +108,22 @@
 //!   first count until its end line is written or its wait for that line
 //!   has ended, so the service manager's
 //!   stop ends the body and the one release path runs. The guard stands
-//!   behind the locks: a stop that arrives ahead of it ends the process by
+//!   behind the locks: a stop that arrives ahead of it, and behind the
+//!   start's own set of SIGTERM's action, ends the process by
 //!   the signal, with no count read and no record written, and the kernel
 //!   gives back a lock the process held; a stop inside the wait for the
 //!   state directory's lock finds the records as the start found them.
 //!   A start sets SIGTERM to its default action and opens it ahead of its
-//!   first lock, so this holds whatever disposition and mask of SIGTERM
-//!   the process was started with. The action is the process's: a start
+//!   first lock and behind the parse of its words, so from there on this
+//!   holds whatever disposition and mask of SIGTERM the process was
+//!   started with. Two stops ahead of the guard are lost, and end nothing.
+//!   One reaches a start that was launched with SIGTERM ignored while it
+//!   still parses its words, ahead of that set: the kernel discards it.
+//!   The other reaches a start that is the first process of its PID
+//!   namespace: the kernel sends that process no signal whose action is
+//!   the default, so no stop ahead of the guard ends it. Each such start
+//!   goes on to its guard, and a stop behind the guard reaches its
+//!   handler. The action is the process's: a start
 //!   sets it only under the claim its guard later holds, so a second
 //!   start in a process where a start's guard stands is refused at once,
 //!   ahead of the change and of every lock, and takes no live start's
@@ -1399,15 +1409,20 @@ pub(crate) fn guarded<P: Platform, S: Stages<P>>(
 }
 
 /// The rule of trust one step holds its directories, its records and the
-/// mappings file to: root and this process's user, each only where it
-/// differs from the kernel's overflow user ID. A step reads it once.
+/// mappings file to: root and the step's user, each only where it differs
+/// from the kernel's overflow user ID. The step's user is the calling
+/// thread's effective user, which procfs reports as the owner of
+/// `/proc/thread-self`, as the device lock and the host's file rules read
+/// it: `/proc/self` names the thread group's leader, whose credentials
+/// can differ from the thread's that opens and makes the step's files. A
+/// step reads the rule once.
 ///
 /// # Errors
 ///
 /// The line of a user or an overflow user ID that cannot be read.
 fn trust() -> Result<Trusted, String> {
-    let own = std::fs::metadata("/proc/self");
-    let own = own.map_err(|error| format!("this process's user: {error}"))?;
+    let own = std::fs::metadata("/proc/thread-self");
+    let own = own.map_err(|error| format!("this thread's user: {error}"))?;
     Trusted::read(own.uid()).map_err(|error| format!("the rule of owner: {error}"))
 }
 
@@ -1489,7 +1504,10 @@ fn taken(directory: &Path, what: &str, wait: Duration) -> Result<OwnerLock, Stri
 /// which a start does ahead of its first lock: a process started with
 /// SIGTERM ignored would lose a stop that arrives ahead of the guard, and
 /// one started with it blocked would keep that stop pending past its
-/// locks and the removal of the records. The action is the process's, so
+/// locks and the removal of the records. A stop that reached a start
+/// launched with SIGTERM ignored ahead of this call is lost all the same,
+/// and the default action ends no process that is the first of its PID
+/// namespace. The action is the process's, so
 /// it is set only under the claim a start's guard holds, taken here and
 /// given back as this returns: a start in a process where another start's
 /// guard stands is refused ahead of the change, and that guard's handler
