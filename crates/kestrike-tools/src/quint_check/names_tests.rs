@@ -10,11 +10,23 @@ use super::dispatch::{ORDER, family_names};
 use super::*;
 use crate::json::{self, Object, Value};
 
-pub(super) fn rows(member: &str) -> Vec<Value> {
-    recorded_tests::rows(include_str!("names_recorded.json"), member).unwrap()
+/// The digest covers the whole text of the names recording, its JSON whitespace included.
+const NAMES_SHA256: &str = "fedf1506e783331a4c50c27d518c7a13c189854aaac0bd5175ac1ea338d1b60a";
+
+fn pinned(text: &str) -> Result<&str, String> {
+    let whole = crate::python::hexdigest(text.as_bytes());
+    if whole == NAMES_SHA256 {
+        Ok(text)
+    } else {
+        Err(format!("the names recording changed: {whole}"))
+    }
 }
 
-const NAMES_SHA256: &str = "fedf1506e783331a4c50c27d518c7a13c189854aaac0bd5175ac1ea338d1b60a";
+/// `rows` panics on a digest mismatch before parsing the recording.
+pub(super) fn rows(member: &str) -> Vec<Value> {
+    let text = pinned(include_str!("names_recorded.json")).unwrap();
+    recorded_tests::rows(text, member).unwrap()
+}
 
 /// `Born` represents one `families` entry in `tests/quint_starts/born_in_rust.json`.
 pub(super) struct Born {
@@ -47,8 +59,6 @@ pub(super) fn recorded<T>(items: Vec<T>, family: impl Fn(&T) -> &str) -> Vec<T> 
 }
 
 static NAMES: LazyLock<Vec<(String, String)>> = LazyLock::new(|| {
-    let whole = crate::python::hexdigest(include_bytes!("names_recorded.json"));
-    assert_eq!(whole, NAMES_SHA256, "the names recording changed");
     let rows = rows("names");
     assert_eq!(
         rows.len(),
@@ -70,6 +80,21 @@ static NAMES: LazyLock<Vec<(String, String)>> = LazyLock::new(|| {
 
 fn source() -> std::path::PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("../../quint")
+}
+
+/// Appending a newline preserves the parsed rows but changes the digest.
+#[test]
+fn a_changed_names_recording_is_refused_ahead_of_its_rows() {
+    let text = include_str!("names_recorded.json");
+    assert_eq!(pinned(text), Ok(text));
+    let changed = format!("{text}\n");
+    let same = recorded_tests::rows(&changed, "names").unwrap();
+    assert_eq!(same, recorded_tests::rows(text, "names").unwrap());
+    let refusal = pinned(&changed).unwrap_err();
+    assert!(
+        refusal.starts_with("the names recording changed: "),
+        "{refusal}"
+    );
 }
 
 #[test]
