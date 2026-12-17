@@ -4,6 +4,12 @@
 //! formal ledger, commits it as the root and runs the built tool on it. A case states the
 //! falsifier it refutes, what the admission would pass without the rule, and the refusals the
 //! report holds by code, record and a part of the reason.
+//!
+//! A falsifier that opens with a label speaks of that point of the rule:
+//! - PT1: a row's `judge` names its own ledger and id, and a record of the catalog under its job.
+//! - PT2: a lane-backed property's record and files stand, and a held status has its evidence form.
+//! - PT3: a run reads the ledgers named or listed, none otherwise, and drops no ledger or line.
+//! - PT4: against the merge base, a credit keeps its items, enters at the low status, rises alone.
 
 use std::ffi::OsString;
 use std::fs;
@@ -734,7 +740,7 @@ const J_DASH: &str = r#""scripts/tool.sh verify-receipts row --ledger verificati
 const J_OWN: &str = r#""scripts/tool.sh verify-receipts row --ledger verification/e/ledger.json --row e-unit-one-holds --job workspace --record unit-one""#;
 const J_RENAMED: &str = r#""scripts/tool.sh verify-receipts row --ledger verification/e/ledger.json --row e-renamed --job workspace --record unit-one""#;
 
-/// The table: each falsifier of PT1 to PT3 and of the readings beside them (what a named file
+/// The table: each falsifier of PT1 to PT4 and of the readings beside them (what a named file
 /// is, the list of ledgers, the entries the rule cannot read as a link), refused by name.
 #[rustfmt::skip]
 const CASES: &[Case] = &[

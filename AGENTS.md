@@ -98,7 +98,13 @@ block device.
   row that reads `credited` over such a case of a `quint` record, a held
   property one of whose
   compared items differs from that commit's, a ledger the base holds and the
-  head lacks, and a line the base's list holds and the head's lacks. Against
+  head lacks, and a line the base's list holds and the head's lacks. A
+  commit the head reaches is one its history holds: a commit of the change's
+  own branch is one, and stays one on `main` where the change lands as one
+  merge commit, as the decision under "Landing" in `docs/DECISIONS.md` has
+  it. A landing that makes the branch's commits again, a rebase or a squash,
+  leaves the check's commit out of `main`'s history, and the same tree is
+  then refused with `ledger-held`. Against
   the merge base it also refuses a change under a standing credit: a
   `credited` row of which a member other than its `status` or an item of its
   record differs, unless the head's row reads `open`; a row that comes to
