@@ -63,11 +63,11 @@
   },
   {
    "path": "crates/kestrike/src/storage/device/spdk/hardware_tests/io2/cell_form.rs",
-   "sha256": "d4908d93e6eef8a5eddf584a5fa85dceba305f3b180d14a7aa83ef7d62613565"
+   "sha256": "37d16fc5a99c7555f1bde9bf5efc66c8e25ad82eba7f8af2ac79f7957dd9fbf8"
   },
   {
    "path": "crates/kestrike/src/storage/device/spdk/hardware_tests/io2/cell_form.start.rs",
-   "sha256": "84ad1e9d329f1376eb5376da74ef7ce0228c9b9394256af7cc20c9b1e4809d0b"
+   "sha256": "3cf8a873a84d4cc49dcb79ec59721caf9158debf6d0da5f4d0f829622b93ef85"
   },
   {
    "path": "crates/kestrike/src/storage/device/spdk/hardware_tests/io2/characterize.rs",
@@ -91,7 +91,7 @@
   },
   {
    "path": "crates/kestrike/src/storage/device/spdk/hardware_tests/io2/relay.rs",
-   "sha256": "1e6c6a2075d6f5360f8f0939c15cf930ea3fecc24aa282dfa5dea71d4cabe50b"
+   "sha256": "b11822874d6ba8b41e95078f56705bedd75389a49f46ef9c132b6e43bf0107b3"
   },
   {
    "path": "crates/kestrike/src/storage/device/spdk/hardware_tests/io2/stand.rs",
@@ -99,7 +99,7 @@
   },
   {
    "path": "crates/kestrike/src/storage/device/spdk/hardware_tests/io2/tenure.rs",
-   "sha256": "514eb3114762bb5d4de066d9d1a713676f54753f2778d43b5699c36482995d0f"
+   "sha256": "46332a5c8a931829ebae22e5350ae05c343fc3cf5e9213c2a5304fe818190f13"
   },
   {
    "path": "verification/measurement/targets/value-rules-io2.md",
