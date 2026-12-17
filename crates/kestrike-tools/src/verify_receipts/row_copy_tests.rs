@@ -1,8 +1,29 @@
-//! The scratch copy's unit cases: the one-line change of a mutant, and the end of a run behind
-//! its copy's removal.
+//! The scratch copy's unit cases: the one-line change of a mutant, the end of a run behind its
+//! copy's removal, and a Git directory as Git names it.
 
-use super::row_copy::{closing, mutated};
+use std::fs;
+
+use super::row_copy::{closing, git_path, mutated};
 use super::row_receipt::refusal;
+use crate::measurement_frame::tracked_tree::{environ, output};
+use crate::paths::tests::Scratch;
+
+/// RW4: the receipt's place is held outside the Git directory that Git names, so the name is
+/// read as Git prints it, less its one line feed: a Git directory whose name ends with a
+/// space keeps the space, where a reading that cut white space would name a sibling.
+#[test]
+fn a_git_directory_is_read_by_its_whole_name() {
+    let scratch = Scratch::new("row-git-path");
+    let (top, kept) = (scratch.0.join("top"), scratch.0.join("git "));
+    fs::create_dir(&top).expect("the checkout's directory is made");
+    let environ = environ();
+    let separate = format!("--separate-git-dir={}", kept.display());
+    let made = output(&top, &environ, &["init", "--quiet", &separate]);
+    assert!(made.status.success(), "{made:?}");
+    let named = git_path(&top, &environ, "--absolute-git-dir").expect("Git names its directory");
+    assert_eq!(named, kept.canonicalize().expect("the directory resolves"));
+    assert!(named.to_string_lossy().ends_with("git "));
+}
 
 /// RW4: a run whose scratch copy could not be removed ends as a refusal, whatever the run
 /// said, so that no receipt is written beside a copy left behind; a removal that passed

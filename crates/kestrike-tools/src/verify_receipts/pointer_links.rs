@@ -4,6 +4,8 @@
 //! named record in a catalog. [`judge_of`] is the one reading of a judge's words: the pointer
 //! rule and the command `row` both take a row's judge through it.
 
+use std::collections::HashSet;
+
 use super::admit::CATALOG;
 use super::arguments::taken_as_values;
 use super::fault::Fault;
@@ -139,10 +141,11 @@ impl<'a> Judge<'a> {
                 tests,
             } => {
                 values.extend([*package, *target]);
-                let once = |at: usize| !tests[..at].contains(&tests[at]);
+                let mut seen = HashSet::new();
                 !tests.is_empty()
-                    && tests.iter().all(|test| of(test, "_:"))
-                    && (0..tests.len()).all(once)
+                    && tests
+                        .iter()
+                        .all(|test| of(test, "_:") && seen.insert(*test))
             }
         };
         tests && values.iter().all(|value| of(value, "_./:-")) && taken_as_values(&values)

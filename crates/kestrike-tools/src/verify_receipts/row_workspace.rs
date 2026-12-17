@@ -42,6 +42,25 @@ const RECIPE: [&str; 2] = [
 /// The count of Cargo's jobs that the hosted workflow gives the lane's step, the one count at
 /// which the lane holds its compilers to their bound.
 const JOBS: (&str, &str) = ("CARGO_BUILD_JOBS", "2");
+/// The count of test threads that the hosted workflow gives each of its jobs, under which the
+/// lane's bounds are measured.
+const THREADS: (&str, &str) = ("RUST_TEST_THREADS", "4");
+/// The files of a workflow's step that the caller's environment may name. No child of the arm
+/// inherits them, so a child writes none of the caller's files.
+const STEP_FILES: [&str; 5] = [
+    "GITHUB_STEP_SUMMARY",
+    "GITHUB_OUTPUT",
+    "GITHUB_ENV",
+    "GITHUB_PATH",
+    "GITHUB_STATE",
+];
+/// What a rerun's children do not inherit beside [`STEP_FILES`]: the workflow run's id and
+/// attempt, by which the reproducer names its run directory, and the stored lane run's
+/// evidence.
+const RUN_NAMES: [&str; 3] = ["GITHUB_RUN_ID", "GITHUB_RUN_ATTEMPT", "EVIDENCE"];
+/// The run id each rerun is given, so that the reproducer's run directory is one plain name
+/// under the artifacts directory beside the copy's worktree.
+const RUN_ID: &str = "row";
 
 /// The arm of the job `workspace`.
 pub(super) struct Workspace;
@@ -161,10 +180,41 @@ fn tests<'a>(run: &Run<'a>) -> Result<Vec<Rerun<'a>>, Fault> {
     Ok(resolved)
 }
 
+/// `selected` is the [`tests`] of the run's selection where a mutant run can rest on them.
+///
+/// # Errors
+///
+/// The selection holds no test to rerun, as a record of controls alone does, so that every
+/// test passing would say nothing of the mutant; or the row's expected text is part of a
+/// selected test's id, which each line that names the failed test holds, so that the row's own
+/// check would not be what rejects. The reproducer refuses such a text alike.
+fn selected<'a>(run: &Run<'a>) -> Result<Vec<Rerun<'a>>, Fault> {
+    let tests = tests(run)?;
+    if tests.is_empty() {
+        return Err(refusal(format!(
+            "the selection {} holds no test to rerun, so no run of it rejects a mutant",
+            run.judge.subject()
+        )));
+    }
+    match tests
+        .iter()
+        .find(|rerun| rerun.test.contains(run.mutant.expect))
+    {
+        None => Ok(tests),
+        Some(rerun) => Err(refusal(format!(
+            "the row's expected text is part of the id of the test {}, which each line that names the failed test holds",
+            rerun.test
+        ))),
+    }
+}
+
 /// `stored` is the line of a failed test's stored output, in the one run directory under
-/// `artifacts`, that holds `expect` outside the lines the harness prints around a failure, with
-/// the worktree's own path cut from it; `None` where no such line holds the text. Each stream
-/// of the attempt is read as the reproducer's own reader takes it, by the stream's name.
+/// `artifacts`, that holds `expect` outside the lines the harness prints around a failure, as
+/// the detail publishes it: with the worktree's own path cut from it and the white space at
+/// its ends. A line that holds the text only through what the detail leaves out is none, so a
+/// detail that names a rejection holds the row's text. `None` where no such line holds the
+/// text. Each stream of the attempt is read as the reproducer's own reader takes it, by the
+/// stream's name.
 fn stored(
     artifacts: &Path,
     tree: &Path,
@@ -187,9 +237,14 @@ fn stored(
             line.windows(expect.len())
                 .any(|part| part == expect.as_bytes())
         };
-        if let Some(line) = kept.as_bytes().split(|byte| *byte == b'\n').find(holds) {
+        let published = |line: &[u8]| {
             let line = String::from_utf8_lossy(line).replace(&format!("{}/", tree.display()), "");
-            return Ok(Some(line.trim().to_owned()));
+            let line = line.trim();
+            line.contains(expect).then(|| line.to_owned())
+        };
+        let lines = kept.as_bytes().split(|byte| *byte == b'\n');
+        if let Some(line) = lines.filter(holds).find_map(published) {
+            return Ok(Some(line));
         }
     }
     Ok(None)
@@ -245,6 +300,8 @@ fn step(
         "1",
         "--lane",
         "row",
+        "--run-id",
+        RUN_ID,
         "--artifacts",
     ];
     let mut argv = vec![OsStr::new(SELF_IMAGE), tree.as_os_str()];
@@ -270,6 +327,7 @@ fn step(
             Some(line) => Step::Ended(Verdict {
                 outcome: Outcome::Mismatch,
                 detail: format!("{test} FAILED: {line}"),
+                said: String::new(),
             }),
         },
         Ended::Exit(status) => match halt(status) {
@@ -285,7 +343,8 @@ fn step(
 }
 
 /// `rerun` applies the row's mutant in the copy and reruns each of `tests` in order through
-/// the reproducer, with a build directory beside the copy's worktree. It ends as a mismatch at
+/// the reproducer, with a build directory beside the copy's worktree and without the caller's
+/// step files, run names and evidence. It ends as a mismatch at
 /// the first failed test whose stored output holds the row's expected text, as credited where
 /// every test passes, a surviving mutant, and as incomplete at an interruption or the
 /// reproducer's watchdog.
@@ -313,6 +372,9 @@ fn rerun(run: &Run<'_>, copy: &Scratch<'_>, tests: &[Rerun<'_>]) -> Result<Verdi
     let mut environ = run.environ.clone();
     let built = copy.beside("target");
     environ::set(&mut environ, "CARGO_TARGET_DIR", built.into());
+    for name in STEP_FILES.iter().chain(&RUN_NAMES) {
+        environ::remove(&mut environ, name);
+    }
     let (mut ended, mut unrelated) = (None, None);
     for (at, selected) in tests.iter().enumerate() {
         match step(run, copy, &environ, at, *selected)? {
@@ -339,6 +401,7 @@ fn rerun(run: &Run<'_>, copy: &Scratch<'_>, tests: &[Rerun<'_>]) -> Result<Verdi
             Ok(Verdict {
                 outcome: Outcome::Credited,
                 detail: format!("the mutant survived at {commit}; {passed}"),
+                said: String::new(),
             })
         }
     }
@@ -358,9 +421,10 @@ impl Arm for Workspace {
     }
 
     /// The lane's steps run in the copy's worktree with `EVIDENCE` naming `evidence`, the
-    /// workflow's count of Cargo's jobs, no step summary of the caller's and a home directory
+    /// workflow's count of Cargo's jobs and of test threads, none of the caller's step files and a home directory
     /// beside the worktree, under which the lane script keeps its build directory; the
-    /// toolchain and Cargo homes stay the caller's. A step's status decides nothing: the
+    /// toolchain and Cargo homes stay the caller's, and so do the workflow's pins of the
+    /// toolchains and of the native install, which name a host's own places. A step's status decides nothing: the
     /// evidence states the run's end, and the receipt step saves the lane's receipt from it,
     /// read from the copy.
     fn recipe(
@@ -383,7 +447,10 @@ impl Arm for Workspace {
         environ::set(&mut environ, "HOME", home.into());
         environ::set(&mut environ, "EVIDENCE", evidence.into());
         environ::set(&mut environ, JOBS.0, JOBS.1.into());
-        environ::remove(&mut environ, "GITHUB_STEP_SUMMARY");
+        environ::set(&mut environ, THREADS.0, THREADS.1.into());
+        for name in STEP_FILES {
+            environ::remove(&mut environ, name);
+        }
         for (at, step) in RECIPE.iter().enumerate() {
             let argv = ["/bin/sh", "-c", step].map(OsStr::new);
             if let Ended::Signal(signal) = child(copy, &format!("lane-{at}"), &argv, &environ)? {
@@ -400,13 +467,14 @@ impl Arm for Workspace {
     }
 
     /// A record's test that no one required target of the declared inventory lists is
-    /// refused: the reproducer takes a test by its package and target.
+    /// refused: the reproducer takes a test by its package and target. So are a selection with
+    /// no test and an expected text that is part of a selected test's id.
     fn planned(&self, run: &Run<'_>) -> Result<(), Fault> {
-        tests(run).map(drop)
+        selected(run).map(drop)
     }
 
     fn mutant(&self, run: &Run<'_>) -> Result<Verdict, Fault> {
-        let tests = tests(run)?;
+        let tests = selected(run)?;
         Scratch::within(run.top, run.environ, run.commit, |copy| {
             rerun(run, copy, &tests)
         })

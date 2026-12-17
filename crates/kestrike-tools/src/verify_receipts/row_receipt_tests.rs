@@ -21,8 +21,10 @@ fn each_outcome_has_its_exit_and_its_word() {
     }
 }
 
-/// A `/` that opens a name at the text's start or behind a character no name holds names a
-/// place outside the tree; a `/` between two names or behind a dot is part of a relative path.
+/// A word that opens with `/` and holds a character behind it names a place outside the tree,
+/// at the text's start or behind white space or a mark that stands around a path, a URL's
+/// `//host` among them; a `/` inside a word, whatever stands beside it, is part of a relative
+/// path, and a `/` alone names nothing.
 #[test]
 fn a_text_names_a_place_outside_the_tree_by_a_slash_that_opens_a_name() {
     for text in [
@@ -31,6 +33,9 @@ fn a_text_names_a_place_outside_the_tree_by_a_slash_that_opens_a_name() {
         "at //host/x",
         "left: /a",
         "(/usr/lib)",
+        "read /@cache/run.txt",
+        "at https://example.org/x",
+        "--out=/var/x",
     ] {
         assert!(absolute(text), "{text}");
     }
@@ -41,6 +46,8 @@ fn a_text_names_a_place_outside_the_tree_by_a_slash_that_opens_a_name() {
         "./a/b",
         "../a",
         "ends with /",
+        "tests/c++/fixture.rs holds 2",
+        "a+/b",
         "",
     ] {
         assert!(!absolute(text), "{text}");
@@ -89,6 +96,34 @@ fn a_place_is_cleared_outside_the_closed_directories_alone() {
                 .contains("names no file in a directory")
         );
     }
+}
+
+/// RW4: a run removes a regular file at its receipt's place and no other kind of entry. A link
+/// that stands there is refused and stays, with the file it names, and so is a directory.
+#[test]
+fn a_place_that_holds_no_regular_file_is_refused_and_left() {
+    let scratch = Scratch::new("row-receipt-kind");
+    let [open, kept] = ["open", "kept.json"].map(|name| scratch.0.join(name));
+    fs::create_dir(&open).expect("a directory is made");
+    fs::write(&kept, "a file outside the place").expect("a file is written");
+    let link = open.join("link.json");
+    std::os::unix::fs::symlink(&kept, &link).expect("a link is made");
+    fs::create_dir(open.join("directory.json")).expect("a directory is made");
+    for name in ["link.json", "directory.json"] {
+        let refused = placed(&open.join(name), &[]).expect_err("no regular file");
+        assert!(
+            refused
+                .reason()
+                .to_string()
+                .contains("names an entry that is no regular file"),
+            "{refused}"
+        );
+    }
+    let entry = fs::symlink_metadata(&link).expect("the link stands");
+    assert!(entry.file_type().is_symlink());
+    let read = fs::read_to_string(&kept).expect("the linked file stands");
+    assert_eq!(read, "a file outside the place");
+    assert!(open.join("directory.json").is_dir());
 }
 
 /// A receipt is one object of `key` and `run`: the key holds the row, the mode, the judge's

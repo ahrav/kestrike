@@ -147,9 +147,14 @@ block device.
   directory `EVIDENCE` names, with the receipt the lane's receipt step saved
   there, through the read-only path of `credit`; with no `EVIDENCE` it runs
   the lane's own recipe in a clean scratch copy of `HEAD`, which takes the
-  lane's whole time. It exits 0 for a credited row, 1 for a mismatch, 3 for
+  lane's whole time. A scratch copy stands under `TMPDIR`, which names a
+  directory that the caller alone controls: one that another user owns or
+  can write, a plain `/tmp` among them, is exit 2. The recipe takes the
+  lane's pins of the toolchains and of the native install from the caller's
+  environment. It exits 0 for a credited row, 1 for a mismatch, 3 for
   an incomplete run and 2 for a tool failure. `--receipt FILE` names the one
-  file it writes, outside the tree, and `--mutant` applies the row's
+  file it writes, outside the tree, and `--mutant` first judges the same
+  evidence live, then applies the row's
   one-line mutant in a scratch copy and reruns the selection's tests through
   `reproduce-test`: exit 1 is then the row's own check rejecting the mutant
   with the row's expected text, and exit 0 a surviving mutant. The head, the

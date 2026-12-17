@@ -49,37 +49,38 @@ impl Outcome {
     }
 }
 
-/// Whether `text` names a place outside the tree: a `/` ahead of a character of a name that
-/// stands at the text's start or behind a character no name holds, as in `/tmp/x`, `"/home"`
-/// and `//host`. A `/` between two names, as in `crates/kestrike`, and one behind a dot are
-/// parts of a relative path.
+/// Whether `text` names a place outside the tree: one of its words opens with `/` and holds a
+/// character behind it, as in `/tmp/x`, `"/home"`, `//host` and `/@cache/run.txt`. A word is
+/// cut at white space and at the marks that stand around a path in a message: quotes,
+/// brackets, `=`, `,`, `;` and `:`, so the `//host` of a URL is such a word. A `/` inside a
+/// word, as in `crates/kestrike` and `tests/c++/x.rs`, is part of a relative path, and a `/`
+/// that stands alone names nothing.
 pub(super) fn absolute(text: &str) -> bool {
-    let named = |character: char| character.is_alphanumeric() || "_.-".contains(character);
-    let mut before = None;
-    let mut characters = text.chars().peekable();
-    while let Some(character) = characters.next() {
-        let opens = !before.is_some_and(named) && characters.peek().copied().is_some_and(named);
-        if character == '/' && opens {
-            return true;
-        }
-        before = Some(character);
-    }
-    false
+    let cut = |c: char| c.is_whitespace() || "\"'`()[]{}<>=,;:".contains(c);
+    text.split(cut)
+        .any(|word| word.len() > 1 && word.starts_with('/'))
 }
 
-/// `placed` resolves the path of a receipt to write and removes a file that stands there, so
-/// that behind the run a file at the place is the run's own receipt.
+/// `placed` resolves the path of a receipt to write and removes a regular file that stands
+/// there, so that behind the run a file at the place is the run's own receipt.
 ///
 /// # Errors
 ///
-/// The path names no file in a directory that stands, or its place lies inside one of
-/// `closed`: the checkout's top, its Git directories and the lane's evidence. A refused path is
-/// not removed.
+/// The path names no file in a directory that stands, as the system reaches it by the path as
+/// it is given, so that no `..` behind a name that does not stand resolves to another place;
+/// its place lies inside one of
+/// `closed`: the checkout's top, its Git directories and the lane's evidence, or an entry that
+/// is no regular file stands there: a link, a directory, a FIFO, a socket or a device. A
+/// refused path is not removed.
 pub(super) fn placed(receipt: &Path, closed: &[PathBuf]) -> Result<PathBuf, Fault> {
     let shown = receipt.display();
     let unplaced = || refusal(format!("--receipt {shown} names no file in a directory"));
     let parent = receipt.parent().filter(|parent| *parent != Path::new(""));
-    let parent = realpath(parent.unwrap_or_else(|| Path::new("."))).map_err(|_| unplaced())?;
+    let given = parent.unwrap_or_else(|| Path::new("."));
+    if !given.is_dir() {
+        return Err(unplaced());
+    }
+    let parent = realpath(given).map_err(|_| unplaced())?;
     let place = parent.join(receipt.file_name().ok_or_else(unplaced)?);
     if !parent.is_dir() {
         return Err(unplaced());
@@ -92,6 +93,15 @@ pub(super) fn placed(receipt: &Path, closed: &[PathBuf]) -> Result<PathBuf, Faul
                 "--receipt {shown} lies inside {inside}: a receipt is written outside the tree, its Git directories and the lane's evidence"
             )));
         }
+    }
+    let found = match fs::symlink_metadata(&place) {
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(place),
+        found => found.map_err(|error| Fault::system(&place, &error))?,
+    };
+    if !found.file_type().is_file() {
+        return Err(refusal(format!(
+            "--receipt {shown} names an entry that is no regular file, which a run does not remove"
+        )));
     }
     match fs::remove_file(&place) {
         Err(error) if error.kind() != std::io::ErrorKind::NotFound => {

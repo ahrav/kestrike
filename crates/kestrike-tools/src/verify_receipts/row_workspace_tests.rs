@@ -8,11 +8,13 @@ use std::path::Path;
 
 use super::super::admit::WORKFLOW;
 use super::super::row_copy::Scratch;
-use super::{JOBS, RECIPE, child, halt};
+use super::{JOBS, RECIPE, THREADS, child, halt};
 use crate::environ;
 use crate::measurement_frame::tracked_tree::{self, commit, repository};
+use crate::ownership::foreign_toolchain_paths;
 use crate::paths::tests::Scratch as Directory;
 use crate::red_green::runner::{INTERRUPTED, NOT_REPRODUCED, REPRODUCED, WATCHDOG};
+use crate::temp_dir::make_temp_dir;
 
 /// The reproducer's interruption and its watchdog end a rerun as incomplete, each under its
 /// own code; a passed and a failed test are its verdicts, and every other exit is none.
@@ -28,15 +30,32 @@ fn the_reproducer_s_interruption_and_watchdog_alone_halt_a_rerun() {
 
 /// A scratch copy of a commit that the repository lacks is refused ahead of its directory, and
 /// a child that cannot start in a copy is a refusal that names the child; the copy's removal
-/// then leaves the temporary directory empty and the repository with its one worktree.
+/// then leaves the temporary directory empty and the repository with its one worktree. The
+/// temporary directory stands beside the test executable, in the build's own directory, since
+/// a copy is made only under a directory the caller alone controls, which the system's shared
+/// one is not; where the build's directory is one another user can write, the copy is refused
+/// there as well, and the case holds that refusal.
 #[test]
 fn a_child_that_cannot_start_is_refused_by_name_and_the_copy_is_removed() {
     let repository = repository("row-child", &[("a.txt", b"a\n")]);
     let top = repository.0.as_path();
     let head = commit(top, "a commit");
-    let scratch = Directory::new("row-child-tmp");
+    let beside = std::env::current_exe().expect("the test executable's path");
+    let beside = beside.parent().expect("the executable's directory");
+    let scratch = make_temp_dir("row-child-tmp-", beside).expect("a directory beside it");
+    let scratch = Directory(scratch);
     let mut environ = tracked_tree::environ();
     environ::set(&mut environ, "TMPDIR", scratch.0.clone().into());
+    let shared = foreign_toolchain_paths(&scratch.0).expect("the directory's owners read");
+    if !shared.is_empty() {
+        let refused = Scratch::within(top, &environ, &head, |_| Ok(()));
+        let reason = refused.expect_err("no copy").reason().to_string();
+        assert!(
+            reason.starts_with("no scratch copy: another user owns or can write "),
+            "{reason}"
+        );
+        return;
+    }
     let held = || {
         fs::read_dir(&scratch.0)
             .expect("the directory lists")
@@ -68,11 +87,20 @@ fn a_child_that_cannot_start_is_refused_by_name_and_the_copy_is_removed() {
 
 /// The `workspace` job of the hosted workflow runs the lane under its limit and Cargo's job
 /// count, then the lane's summary, then the receipt step, in that order, and the arm's recipe
-/// holds the first two word for word.
+/// holds the first two word for word. The workflow gives each job its count of test threads,
+/// and the arm's recipe holds that count.
 #[test]
 fn the_recipe_is_the_workspace_job_s_steps_ahead_of_its_receipt_step() {
     let top = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
     let workflow = fs::read_to_string(top.join(WORKFLOW)).expect("the hosted workflow reads");
+    let (shared, _) = workflow
+        .split_once("\njobs:\n")
+        .expect("the workflow holds its jobs");
+    let threads = format!("\n  {}: \"{}\"\n", THREADS.0, THREADS.1);
+    assert!(
+        shared.contains(&threads),
+        "the workflow's environment holds {threads:?}"
+    );
     let (_, job) = workflow
         .split_once("\n  workspace:\n")
         .expect("the workflow holds the workspace job");

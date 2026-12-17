@@ -75,14 +75,19 @@ const UNFROZEN: &str = "e-names-an-unfrozen-project";
 const UNTRACKED: &str = "e-states-an-untracked-file";
 const OTHER_ARM: &str = "e-names-a-lane-with-no-arm";
 const FORMLESS: &str = "e-holds-a-judge-of-no-form";
+const SLASHED: &str = "e-names-a-directory-of-its-target-s-name";
+const EXPECT_CONTROL: &str = "e-expects-a-control-character";
+const EXPECT_PLACE: &str = "e-expects-a-place-in-the-copy";
+const EXPECT_ID: &str = "e-expects-its-test-s-id";
 /// A statement file that the checkout holds behind its commit, in no commit.
 const LATER: &str = "verification/e/later.md";
 const ASSUMED: &str = r#"["one caller", "verification/obligations.json, record ledger-one"]"#;
 const UNRESOLVED: &str = r#"["verification/obligations.json, record no-such-record"]"#;
 /// The project files: the one beside the ledger, whose item names the mutant's target alone;
-/// one a judge names, whose item is a directory above the target; and one that covers the
-/// ledger's directory and no file of the crate.
-const PROJECTS: [(&str, &str); 3] = [
+/// one a judge names, whose item is a directory above the target; one that covers the
+/// ledger's directory and no file of the crate; and one whose item is a directory of the
+/// target's own name, which freezes no file of that name.
+const PROJECTS: [(&str, &str); 4] = [
     (
         "verification/e/project.yaml",
         "frozen_paths:\n  - crates/replay/src/lib.rs\n",
@@ -95,6 +100,10 @@ const PROJECTS: [(&str, &str); 3] = [
         "verification/unfrozen.yaml",
         "frozen_paths:\n  - verification/e/\n",
     ),
+    (
+        "verification/slashed.yaml",
+        "frozen_paths:\n  - crates/replay/src/lib.rs/\n",
+    ),
 ];
 
 /// `ledger` is the fixture's ledger with `mutant` as each row's old and new text: two rows on
@@ -102,7 +111,10 @@ const PROJECTS: [(&str, &str); 3] = [
 /// another job, three that assume a record and one whose assumptions are a text, one whose
 /// mutant holds no expected text, two whose judge names its project file and one that names a
 /// project file no commit holds, one whose statement file no commit holds, one of a lane no
-/// arm serves, and one whose judge holds a word that is none of the form.
+/// arm serves, one whose judge holds a word that is none of the form, one whose project file
+/// names a directory of the target's name, and three whose mutant expects a text that no
+/// rejection may rest on: one with a control character, one that the copy's own path completes
+/// and one that is part of its test's id.
 fn ledger(mutant: [&str; 2]) -> String {
     let record = |id: &str, record: &str| format!("--row {id} --job workspace --record {record}");
     let tests = |id: &str, tests: &str| {
@@ -113,6 +125,10 @@ fn ledger(mutant: [&str; 2]) -> String {
     let plain = |id: &str, judge: String| row(id, &judge, within, "[]", mutant);
     let assumes = |id: &str, strength: &str, assumed: &str| {
         row(id, &record(id, "unit-one"), strength, assumed, mutant)
+    };
+    let expects = |id: &str, expect: &str| {
+        let own = r#""expect": "the counter moved by 2""#;
+        plain(id, record(id, "unit-one")).replace(own, &format!(r#""expect": "{expect}""#))
     };
     let rows = [
         plain(ONE, record(ONE, "unit-one")),
@@ -127,6 +143,10 @@ fn ledger(mutant: [&str; 2]) -> String {
         plain(NO_PROJECT, project(NO_PROJECT, "verification/none.yaml")),
         plain(NO_MUTANT, record(NO_MUTANT, "unit-one"))
             .replace(r#""expect": "the counter moved by 2""#, r#""expect": """#),
+        plain(SLASHED, project(SLASHED, PROJECTS[3].0)),
+        expects(EXPECT_CONTROL, r"moved\u0000by"),
+        expects(EXPECT_PLACE, "moved by 2 in /"),
+        expects(EXPECT_ID, "unit::one"),
         plain(NAMED, project(NAMED, PROJECTS[1].0)),
         plain(UNFROZEN, project(UNFROZEN, PROJECTS[2].0)),
         plain(UNTRACKED, record(UNTRACKED, "unit-one")).replace(STATEMENT, LATER),
@@ -139,12 +159,13 @@ fn ledger(mutant: [&str; 2]) -> String {
 /// The stand-in of the lane's recipe, behind the declarations the verifier reads from the lane
 /// script. Started as the lane, it requires a clean worktree in a directory `tree` of a scratch
 /// copy under the case's temporary directory, the home directory, the evidence directory and
-/// a temporary directory of its own beside it, the workflow's count of Cargo's jobs and no
-/// step summary, and writes the recorded evidence; with `ROW_STANDIN=interrupt` it sends
+/// a temporary directory of its own beside it, the workflow's count of Cargo's jobs and of
+/// test threads and no step summary, and writes the recorded evidence; with `ROW_STANDIN=interrupt` it sends
 /// SIGTERM to the command that started the lane's step, the parent of the `timeout` that runs
 /// this script, and waits to be stopped; with `ROW_STANDIN=trace` it leaves a file in the
 /// receipts' directory, so a case that holds that directory to its one receipt shows that the
-/// lane did not run.
+/// lane did not run; with `ROW_STANDIN=move-head` it adds an empty commit to the checkout the
+/// command judges, which changes no file and no index entry, and writes the evidence.
 const LANE: &str = r#"
 case "${1-}:${ROW_STANDIN-}" in
   workspace:trace) : > "${PWD%/tmp/verify-receipts-row-*/tree}/out/the-lane-ran" ;;
@@ -156,9 +177,14 @@ case "${1-}:${ROW_STANDIN-}" in
     [ "$HOME" = "${PWD%/tree}/home" ] && [ "$EVIDENCE" = "${PWD%/tree}/evidence" ] || exit 1
     [ "$TMPDIR" = "${PWD%/tree}/tmp" ] && [ -d "$TMPDIR" ] || exit 1
     case "$PWD" in */tmp/verify-receipts-row-*/tree) ;; *) exit 1 ;; esac
-    [ "${CARGO_BUILD_JOBS-}" = 2 ] && [ -z "${GITHUB_STEP_SUMMARY-}" ] || exit 1
+    [ "${CARGO_BUILD_JOBS-}" = 2 ] && [ "${RUST_TEST_THREADS-}" = 4 ] || exit 1
+    [ -z "${GITHUB_STEP_SUMMARY-}" ] || exit 1
     [ -z "$(git status --porcelain)" ] || exit 1
-    mkdir -p "$EVIDENCE" && cp fixture/e/* "$EVIDENCE"/ ;;
+    mkdir -p "$EVIDENCE" && cp fixture/e/* "$EVIDENCE"/
+    if [ "${ROW_STANDIN-}" = move-head ]; then
+      git -C "${PWD%/tmp/verify-receipts-row-*/tree}/checkout" -c user.name=lane -c user.email=lane@example.invalid \
+        commit -q --allow-empty -m "a commit behind the run's start" || exit 1
+    fi ;;
 esac
 "#;
 
@@ -294,7 +320,10 @@ struct Case {
     /// Whether `EVIDENCE` names the evidence directory; without it the command runs the lane.
     stored: bool,
     /// The variable `ROW_STANDIN` of the run, which the stand-ins of the lane and of Git read,
-    /// where not empty; `empty-evidence` sets no such variable and an empty `EVIDENCE`.
+    /// where not empty; `empty-evidence` sets no such variable and an empty `EVIDENCE`. Three
+    /// values change the fixture ahead of the run: `shared-tmp` lets every user write the
+    /// temporary directory, `replace` puts the ledger's blob in the statement's place by a
+    /// replace ref, and `assume-unchanged` marks the statement file in the index.
     standin: &'static str,
     /// The row the command names.
     row: &'static str,
@@ -397,8 +426,9 @@ fn fixture(case: &Case, top: &Path, git_directory: &Path) -> (String, Value) {
 
 /// `ran` builds the case's checkout and the lane run's evidence, and runs `row` on them with
 /// the stand-ins of Git, of Cargo and of the compiler first on the search path, a home
-/// directory and a temporary directory of the case's own, and a step summary named in the
-/// work directory, which no run writes.
+/// directory and a temporary directory of the case's own, a step summary named in the work
+/// directory, which no run writes, and a workflow run's id that names a place in the receipts'
+/// directory, where no rerun may make its run directory.
 fn ran(case: &Case) -> Ran {
     let (scratch, _removed) = CommandLine.scratch();
     let [top, work, out, tmp, home] =
@@ -408,6 +438,17 @@ fn ran(case: &Case) -> Ran {
     }
     let git_directory = scratch.join("git");
     let (head, evidence) = fixture(case, &top, &git_directory);
+    if case.standin == "shared-tmp" {
+        let shared = std::os::unix::fs::PermissionsExt::from_mode(0o777);
+        fs::set_permissions(&tmp, shared).expect("the temporary directory is shared");
+    }
+    if case.standin == "replace" {
+        let blob = |path: &str| {
+            let id = git(&top, &["rev-parse", &format!("HEAD:{path}")]).expect("a blob's id");
+            String::from_utf8_lossy(&id).trim().to_owned()
+        };
+        git(&top, &["replace", &blob(STATEMENT), &blob(LEDGER)]).expect("a replace ref");
+    }
     let Value::Object(evidence) = evidence else {
         panic!("the recorded run holds its evidence");
     };
@@ -459,6 +500,10 @@ fn ran(case: &Case) -> Ran {
         case.name
     );
     edited(&top, case.change);
+    if case.standin == "assume-unchanged" {
+        let marked = ["update-index", "--assume-unchanged", STATEMENT];
+        git(&top, &marked).expect("the index marks the file");
+    }
     executable(&work.join("bin/git"), GIT);
     executable(&work.join("bin/cargo"), CARGO);
     executable(&work.join("bin/replay-tests"), TESTS);
@@ -498,6 +543,8 @@ fn ran(case: &Case) -> Ran {
         ("HOME".into(), home.clone().into()),
         ("TMPDIR".into(), tmp.clone().into()),
         ("GITHUB_STEP_SUMMARY".into(), work.join("summary.md").into()),
+        ("GITHUB_RUN_ID".into(), out.join("run").into()),
+        ("GITHUB_RUN_ATTEMPT".into(), "2".into()),
     ];
     if case.stored {
         environ.push(("EVIDENCE".into(), directory.clone().into()));
@@ -660,6 +707,12 @@ const CANCELLED: &[Edit] = &[(
     "finished in 0.01s\n",
     "finished in 0.01s\nTerminated\n",
 )];
+/// The suite's output with a marker of a killed run that names a place of the lane's host.
+const KILLED: &[Edit] = &[(
+    "e/run.txt",
+    "finished in 0.01s\n",
+    "finished in 0.01s\n  process didn't exit successfully: /work/target/debug/deps/replay-0a1b (signal: 9, SIGKILL: kill)\n",
+)];
 const CONTRACT: &[Edit] = &[(
     "e/contract.txt",
     "test unit::one ... ok",
@@ -685,6 +738,13 @@ const BASELINE: &[Edit] = &[(
     r#""baseline": "2222222222222222222222222222222222222222""#,
 )];
 const TRACKED: &[Edit] = &[(STATEMENT, "unit one holds", "unit one held")];
+/// The catalog with the first record's test taken out, so that the record holds its control
+/// alone.
+const NO_TESTS: &[Edit] = &[(
+    "verification/obligations.json",
+    "\"tests\": [\n        \"unit::one\"\n      ],\n      \"controls\": [\n        {",
+    "\"tests\": [],\n      \"controls\": [\n        {",
+)];
 const OTHER_REVISION: &str = "0123456789abcdef0123456789abcdef01234567";
 /// The stand-in lane without its copy of the evidence, so the clean-tree run leaves none.
 const NO_EVIDENCE: &[Edit] = &[("scripts/rust-lane.sh", "cp fixture/e/* \"$EVIDENCE\"/", ":")];
@@ -729,6 +789,18 @@ const CASES: &[Case] = &[
     Case { name: "a lane run that was cancelled",
         shows: "an interrupted run; exit 3",
         evidence: CANCELLED, exit: 3, said: "unit-one: workspace timeout: ", leaves: "incomplete", ..GOOD },
+    Case { name: "a cancelled lane run whose marker names a place of its host",
+        shows: "RW2: an incomplete run's key holds the refusal's code and no text of the lane's own run, so the run stays exit 3 and its key holds no path",
+        evidence: KILLED, exit: 3, said: "unit-one: workspace timeout: ", leaves: "incomplete", ..GOOD },
+    Case { name: "a replaced object of the judged commit",
+        shows: "one full commit: a replace ref of the repository gives the judgment no byte, so the receipt's digests are the commit's own",
+        standin: "replace", said: CREDITED, ..GOOD },
+    Case { name: "a tracked change behind an index mark",
+        shows: "one full commit: Git's status shows no change of a file the index marks as unchanged; exit 2",
+        change: TRACKED, standin: "assume-unchanged", said: "the index marks an entry as other than a plain tracked file", ..REFUSED },
+    Case { name: "a receipt behind a directory that does not stand",
+        shows: "RW4: a place that the system does not reach by the path as given resolves to no other place; exit 2 with nothing written",
+        receipt: "{out}/none/../r.json", said: "names no file in a directory", ..REFUSED },
     Case { name: "a lane-level refusal",
         shows: "RW1: exit 0 on a run the credit refuses; exit 2",
         evidence: CONTRACT, said: "unit-one: workspace missing-result: the protocol contract case", ..REFUSED },
@@ -781,8 +853,8 @@ const CASES: &[Case] = &[
         words: &["row", "--ledger", LEDGER, "--row", ONE, "--job", "workspace", "--record", "/unit-one"], receipt: "",
         said: "the command's words hold an absolute path, /unit-one", ..REFUSED },
     Case { name: "a job given twice",
-        shows: "exit 2 for a shared option given twice: the last is not taken for the judge's",
-        words: &["{judge}", "--job", "workspace"], receipt: "", said: "row takes --job once", ..REFUSED },
+        shows: "exit 2 for a shared option given twice: the last is not taken for the judge's; RW4: an earlier receipt at the place is cleared ahead of the refusal of the words",
+        words: &["{judge}", "--job", "workspace"], said: "row takes --job once", ..REFUSED },
     Case { name: "a receipt named twice",
         shows: "exit 2 for two receipts: the last is not taken for the place",
         words: &["{judge}", "--receipt", "a.json", "--receipt", "b.json"], receipt: "",
@@ -837,6 +909,9 @@ const CASES: &[Case] = &[
     Case { name: "a row whose mutant holds no expected text",
         shows: "exit 2 for a row with no text of its own check to reject its mutant",
         row: NO_MUTANT, said: "holds a mutant with no expected text", ..REFUSED },
+    Case { name: "a row whose expected text holds a control character",
+        shows: "RW3: a mutant receipt with no line that holds the text: a NUL stands for each line the reader of an expected failure text leaves out, so such a text would match every failure",
+        row: EXPECT_CONTROL, said: "holds a mutant whose expected text holds a control character", ..REFUSED },
     Case { name: "an option of another command",
         shows: "exit 2 for words that are not the judge's, ahead of the reading of the receipt's place",
         words: &["{judge}", "--evidence", "e"], receipt: "", said: "--evidence is no option of row", ..REFUSED },
@@ -916,8 +991,8 @@ const SCRATCH: &[Case] = &[
         mutant: [OLD, "fetch_add(7, Ordering::Relaxed)"],
         said: "the reproducer gave no verdict on unit::one: exit ", ..UNJUDGED },
     Case { name: "a cancelled lane run under --mutant",
-        shows: "a live exit 3 passes through under --mutant, and no mutant is run",
-        evidence: CANCELLED, mutated: true, exit: 3, said: "unit-one: workspace timeout: ", leaves: "incomplete", ..GOOD },
+        shows: "a live exit 3 passes through under --mutant, and no mutant is run; RW3: a mutant receipt from an unapplied line, so the run leaves none",
+        evidence: CANCELLED, mutated: true, exit: 3, said: "unit-one: workspace timeout: ", leaves: "", ..GOOD },
     Case { name: "an unfrozen target with no stored lane run",
         shows: "the mutant: what refuses a mutant run is read ahead of the lane's run, which would leave its trace",
         row: UNFROZEN, stored: false, standin: "trace",
@@ -963,9 +1038,34 @@ const SCRATCH: &[Case] = &[
         standin: "interrupt-copy", mutated: true, exit: 3,
         said: "unit-one: workspace interrupted: the rerun of unit::one stopped: signal 15", leaves: "incomplete", ..GOOD },
     Case { name: "a signal while the lane's copy is removed",
-        shows: "an interrupted run: a signal recorded by the end of the live judgment ends the run ahead of the mutant's copy; exit 3",
+        shows: "an interrupted run: a signal recorded by the end of the live judgment ends the run ahead of the mutant's copy; exit 3, and no mutant receipt from a line that was never applied",
         stored: false, standin: "interrupt-removal", mutated: true, exit: 3,
-        said: "unit-one: workspace interrupted: signal 15 ahead of the mutant's run", leaves: "incomplete", ..GOOD },
+        said: "unit-one: workspace interrupted: signal 15 ahead of the mutant's run", leaves: "", ..GOOD },
+    Case { name: "a project file whose item names a directory of the target's name",
+        shows: "the mutant: the target is frozen by the pointer rule's own reading of the list, under which a directory's item freezes no file of its name; exit 2",
+        row: SLASHED,
+        said: "no item of frozen_paths of the project file verification/slashed.yaml covers the mutant's target crates/replay/src/lib.rs", ..UNJUDGED },
+    Case { name: "a rejection whose published line loses the row's text",
+        shows: "RW3: a mutant receipt with no line that holds the text: the text stands in the test's line only through the copy's own path, which the detail leaves out",
+        row: EXPECT_PLACE, mutant: [OLD, "fetch_add(4, Ordering::Relaxed)"],
+        said: "unit::one failed without the row's expected text in its stored output", ..UNJUDGED },
+    Case { name: "an expected text that is part of its test's id",
+        shows: "RW3: a rejection from another failure: each line that names the failed test holds such a text, so the row's own check is not what rejects; exit 2 ahead of any run",
+        row: EXPECT_ID, mutant: [OLD, "fetch_add(3, Ordering::Relaxed)"],
+        said: "is part of the id of the test unit::one", ..UNJUDGED },
+    Case { name: "a record that holds no test to rerun",
+        shows: "RW3: a surviving mutant where no test ran: a record of controls alone is refused ahead of any run",
+        committed: NO_TESTS, said: "holds no test to rerun", ..UNJUDGED },
+    Case { name: "a checkout whose head moves during the lane's run",
+        shows: "one full commit: the checkout's head is held to the judged commit behind the run as ahead of it; exit 2",
+        stored: false, standin: "move-head", said: "HEAD names another commit than at the run's start", ..REFUSED },
+    Case { name: "a temporary directory that another user can write",
+        shows: "RW4: a scratch copy under a directory another user can write, where a build reads that user's Cargo configuration and the removal goes by a name that user can replace; exit 2 ahead of the copy",
+        stored: false, standin: "shared-tmp", said: "no scratch copy: another user owns or can write", ..REFUSED },
+    Case { name: "a signal while the lane's copy is removed, with no mutant asked",
+        shows: "an interrupted run: a signal recorded by the end of the judgment ends the run as incomplete, not as the verdict it interrupted; exit 3",
+        stored: false, standin: "interrupt-removal", exit: 3,
+        said: "unit-one: workspace interrupted: signal 15 ahead of the verdict", leaves: "incomplete", ..GOOD },
 ];
 
 fn differing(cases: &[Case]) -> Vec<String> {

@@ -57,6 +57,12 @@ fn judged(top: &Path, values: &Values, environ: &Environ, results: Option<&[u8]>
 /// 0 credited, 1 a mismatch, 3 an incomplete run, and 2 a tool failure or a refused request. A
 /// write or flush error on either nonempty stream takes precedence and returns 120. The return
 /// code alone reports a delivery error.
+///
+/// A `row` run that makes a scratch copy, a clean-tree run or a mutant run, takes the
+/// process's signals: it installs handlers of SIGINT, SIGTERM and SIGHUP, leaves them
+/// installed, and a signal it recorded stays recorded. Such a run belongs in a process of its
+/// own, as the tool's executable gives it; a caller that goes on in the same process inherits
+/// the handlers and the recorded signal.
 pub fn serve(
     top: &Path,
     args: &[OsString],

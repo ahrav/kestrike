@@ -18,8 +18,9 @@
 //! run stops: a grandchild still running ten seconds behind its SIGTERM loses its supervisor
 //! and can outlive the copy.
 
-use std::ffi::OsStr;
+use std::ffi::{OsStr, OsString};
 use std::fs;
+use std::os::unix::ffi::OsStringExt;
 use std::path::{Path, PathBuf};
 
 use sha1::Sha1;
@@ -28,6 +29,7 @@ use super::contract::git_read;
 use super::fault::Fault;
 use super::row_receipt::refusal;
 use crate::environ::{self, Environ};
+use crate::ownership::foreign_toolchain_paths;
 use crate::paths::realpath;
 use crate::red_green::tree::{EXECUTABLE, Entries, FILE, blob_id, named_entries, tree_difference};
 use crate::temp_dir::make_temp_dir;
@@ -41,6 +43,19 @@ pub(super) fn git(top: &Path, environ: &Environ, words: &[&str]) -> Result<Strin
     let printed = git_read(top, environ, &words)?.ok_or_else(failed)?;
     let printed = String::from_utf8(printed).map_err(|_| failed())?;
     Ok(printed.trim_end().to_owned())
+}
+
+/// `git_path` is the directory that `git -C <top> rev-parse <directory>` prints, as Git names
+/// it: the printed bytes less the one line feed at their end, so that a directory whose name
+/// ends with white space, or is no UTF-8, keeps its name.
+pub(super) fn git_path(top: &Path, environ: &Environ, directory: &str) -> Result<PathBuf, Fault> {
+    let words = ["rev-parse", directory].map(OsStr::new);
+    let failed = || refusal(format!("git rev-parse {directory} failed"));
+    let mut printed = git_read(top, environ, &words)?.ok_or_else(failed)?;
+    if printed.pop() != Some(b'\n') || printed.is_empty() {
+        return Err(failed());
+    }
+    Ok(PathBuf::from(OsString::from_vec(printed)))
 }
 
 /// `closing` is the end of a run in a scratch copy behind the copy's removal: the run's own
@@ -105,11 +120,16 @@ impl<'a> Scratch<'a> {
 
     /// `new` makes a directory under the temporary directory `environ` names, `/tmp` where it
     /// names none, and adds `commit` there as a detached worktree of the repository at `top`,
-    /// with hooks off.
+    /// with hooks off. The temporary directory is one that the caller alone controls, by the
+    /// rule the tool's other worktree runners hold their roots to: a build in the copy reads
+    /// the Cargo and rustup configuration of each directory above it, the lane's home
+    /// directory stands there, and the removal goes by the copy's name.
     ///
     /// # Errors
     ///
-    /// The temporary directory stands inside `top`, Git lists no tree of `commit`, the
+    /// The temporary directory stands inside `top`, another user owns or can write it, a
+    /// directory above it or a Cargo or rustup configuration entry there, which holds for a
+    /// plain `/tmp`, Git lists no tree of `commit`, the
     /// directory cannot be made, Git refuses the worktree, or the copy's `HEAD` or a file of it
     /// differs from `commit`. What was made by then is removed, and the refusal names a removal
     /// that failed.
@@ -119,6 +139,13 @@ impl<'a> Scratch<'a> {
         let root = realpath(root).map_err(|error| unmade(&error))?;
         if root.starts_with(realpath(top).map_err(|error| unmade(&error))?) {
             return Err(unmade(&"the temporary directory stands inside the tree"));
+        }
+        let foreign = foreign_toolchain_paths(&root).map_err(|error| unmade(&error))?;
+        if let Some(entry) = foreign.first() {
+            let entry = entry.display();
+            return Err(unmade(&format!(
+                "another user owns or can write {entry}, and so can configure Cargo or rustup in the copy or put another directory in the copy's place; set TMPDIR to a directory only you control"
+            )));
         }
         let listing = ["ls-tree", "-r", "-z", "--full-tree", commit].map(OsStr::new);
         let listed = git_read(top, environ, &listing)?;
