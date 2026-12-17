@@ -1,3 +1,7 @@
+//! `Index::value` resolves rule expressions against the bindings that patterns put in scope.
+//!
+//! A pattern binding shadows any enclosing binding with the same name during scope lookup.
+//!
 //! Initializers read the enclosing bindings before their patterns enter scope.
 
 use super::*;
@@ -12,7 +16,7 @@ pub(super) fn peel(mut expr: &Expr) -> &Expr {
     }
 }
 
-pub(super) fn single_name(pat: &Pat) -> Option<&Ident> {
+pub(super) fn single_name(pat: &Pat) -> Option<&syn::PatIdent> {
     match pat {
         // A subpattern can bind names of its own, a macro's among them.
         Pat::Ident(pat)
@@ -21,12 +25,25 @@ pub(super) fn single_name(pat: &Pat) -> Option<&Ident> {
                 .as_ref()
                 .is_none_or(|(_, sub)| matches!(**sub, Pat::Wild(_))) =>
         {
-            Some(&pat.ident)
+            Some(pat)
         }
         Pat::Paren(pat) => single_name(&pat.pat),
         Pat::Type(pat) => single_name(&pat.pat),
         _ => None,
     }
+}
+
+pub(super) fn borrows_mut(pat: &Pat) -> bool {
+    struct Found(bool);
+    impl<'ast> Visit<'ast> for Found {
+        fn visit_pat_ident(&mut self, pat: &'ast syn::PatIdent) {
+            self.0 |= pat.by_ref.is_some() && pat.mutability.is_some();
+            visit::visit_pat_ident(self, pat);
+        }
+    }
+    let mut found = Found(false);
+    found.visit_pat(pat);
+    found.0
 }
 
 type Slot = (usize, Option<usize>);
@@ -113,9 +130,11 @@ impl Index {
     pub(super) fn bind(&mut self, ident: &Ident, binding: Binding) {
         if let Some(scope) = self.scopes.last_mut() {
             let names = match &binding {
-                Binding::Callable(_, true)
+                Binding::Callable(_, Callee::Item)
                 | Binding::Rule(_, true)
-                | Binding::Undetermined(_, Hiding::Import | Hiding::MacroInput) => &mut scope.items,
+                | Binding::Undetermined(_, Hiding::Import | Hiding::MacroInput | Hiding::Gated) => {
+                    &mut scope.items
+                }
                 _ => &mut scope.locals,
             };
             names.insert(name(ident), binding);
@@ -193,7 +212,7 @@ impl Index {
         let mut collect = |pat: &syn::PatIdent, path: Option<&[Slot]>| {
             borrowed |= pat.by_ref.is_some() && pat.mutability.is_some();
             let value = if conditional {
-                Value::Unknown("conditional rule binding")
+                Value::Unknown(CONDITIONAL)
             } else {
                 path.map_or(Value::Unknown("unsupported binding pattern"), |path| {
                     self.value(expr, path)
@@ -258,11 +277,12 @@ impl Index {
                 self.condition(&expr.left);
                 self.condition(&expr.right);
             }
-            Expr::Let(expr) => {
-                self.visit_expr(&expr.expr);
-                self.visit_pat(&expr.pat);
-                self.binders(&expr.pat, &expr.expr);
-                self.mask(&expr.pat);
+            Expr::Let(node) => {
+                self.mark_place(expr);
+                self.visit_expr(&node.expr);
+                self.visit_pat(&node.pat);
+                self.binders(&node.pat, &node.expr);
+                self.mask(&node.pat);
             }
             _ => self.visit_expr(expr),
         }
@@ -364,10 +384,15 @@ impl Index {
                         Binding::Undetermined(_, Hiding::MacroPattern) => {
                             Value::Unknown("a macro pattern can bind the rule")
                         }
-                        Binding::Undetermined(_, Hiding::Conditional | Hiding::ConditionalItem) => {
-                            Value::Unknown("conditional rule binding")
-                        }
+                        Binding::Undetermined(
+                            _,
+                            Hiding::Conditional | Hiding::ConditionalItem | Hiding::Gated,
+                        ) => Value::Unknown(CONDITIONAL),
+                        Binding::Undetermined(_, Hiding::Rebound) => Value::Unknown(QUALIFIER),
                     };
+                }
+                if expr.path.leading_colon.is_none() && parts.len() > 1 && self.rebound(&parts[0]) {
+                    return Value::Unknown(QUALIFIER);
                 }
                 if rule_name(name) {
                     Value::Constant(parts, expr.path.span().into())

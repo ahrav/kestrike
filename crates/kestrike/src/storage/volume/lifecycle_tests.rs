@@ -1644,6 +1644,61 @@ fn release_hands_back_the_attached_driver() {
     assert_eq!(arena.release().map_err(|_| ()), Ok(Released::Complete));
 }
 
+#[test]
+fn release_hands_back_the_driver_installed_through_the_loan() {
+    use super::super::device::{Disk, QuiesceStatus};
+    let storage = storage(4);
+    let arena = arena();
+    let (mut volume, first_control) = attach(&storage, &arena, TICK);
+    assert_eq!(
+        volume.close(),
+        QuiesceProgress::Quiesced(Quiesced::AllReturned)
+    );
+    let (second, second_control) = super::volume_tests::device(11);
+    let lent = volume
+        .disk_mut()
+        .expect("a closed table with nothing pending or abandoned lends the driver");
+    let mut first = std::mem::replace(lent, second);
+    let (first_calls, second_calls) = (first_control.driver_calls(), second_control.driver_calls());
+    let placed = record(0, 0, CHUNK, SESSION, 1);
+    assert_eq!(
+        volume.read_raw(&placed.read, u64::MAX).map(drop),
+        Err(ReadRefusal::Closed),
+        "the closed volume refuses a read over the installed driver"
+    );
+    assert_eq!(
+        second_control.driver_calls(),
+        second_calls,
+        "the refused read reached the installed driver with no call"
+    );
+    let (proof, mut released) = volume.release_driver().map_err(|_| ()).expect("released");
+    assert_eq!(proof, Quiesced::AllReturned);
+    assert_eq!(
+        first_control.driver_calls(),
+        first_calls,
+        "the release made no call on the replaced driver"
+    );
+    let second_calls = second_control.driver_calls();
+    assert_eq!(
+        released.quiesce(),
+        QuiesceStatus::Pending,
+        "the released driver still runs"
+    );
+    assert_eq!(
+        (first_control.driver_calls(), second_control.driver_calls()),
+        (first_calls, second_calls + 1),
+        "the released driver is the installed one: its quiesce reached the second device"
+    );
+    assert_eq!(first.quiesce(), QuiesceStatus::Pending);
+    assert_eq!(
+        (first_control.driver_calls(), second_control.driver_calls()),
+        (first_calls + 1, second_calls + 1),
+        "the replaced driver answers the caller that holds it"
+    );
+    drop((released, first));
+    assert_eq!(arena.release().map_err(|_| ()), Ok(Released::Complete));
+}
+
 crate::sim::round::generated_corpus!(generated_orders_keep_every_listed_outcome:
     a_device_gone_refusal_loses_the_volume_and_ends_every_admitted_read_once,
     a_driver_that_unwinds_in_a_tick_loses_the_volume_and_its_read_ends_once,

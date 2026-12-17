@@ -32,6 +32,9 @@ pub(in super::super) struct Corpus {
     /// and each root whose files `include!` that file. Separate roots share
     /// module labels, so a match across them names no item.
     roots: Vec<BTreeSet<String>>,
+    /// The module groups whose constants a macro of an enclosing block can
+    /// declare.
+    guarded: Vec<String>,
 }
 
 impl Corpus {
@@ -199,6 +202,15 @@ impl Corpus {
                 set
             })
             .collect();
+        let guarded = files
+            .iter()
+            .flat_map(|file| {
+                let group = &modules[&file.path];
+                file.guarded
+                    .iter()
+                    .map(move |module| format!("{group}{module}"))
+            })
+            .collect();
         let mut corpus = Self {
             roots,
             pruned: files
@@ -209,6 +221,7 @@ impl Corpus {
             modules,
             module_errors,
             module_names,
+            guarded,
         };
         if prune && corpus.module_errors.is_empty() {
             corpus.prune();
@@ -247,6 +260,11 @@ impl Corpus {
 
     fn group(&self, file: usize, inline: &str) -> String {
         format!("{}{inline}", self.modules[&self.files[file].path])
+    }
+
+    fn guarded(&self, file: usize) -> bool {
+        let group = &self.modules[&self.files[file].path];
+        self.guarded.iter().any(|module| group.starts_with(module))
     }
 
     fn prune(&mut self) {
@@ -592,6 +610,8 @@ impl Corpus {
 
 type Helper = (usize, usize, usize);
 
+const GUARDED: &str = "an enclosing block's macro can declare constants of this module";
+
 struct Solver<'a> {
     corpus: &'a Corpus,
     report: Report,
@@ -665,6 +685,9 @@ impl<'a> Solver<'a> {
     }
 
     fn resolve(&mut self, file: usize, site: &Site, value: &Value) {
+        if self.corpus.guarded(file) {
+            return self.error(file, site, GUARDED);
+        }
         let mut pending = vec![value];
         let mut seen = BTreeSet::new();
         while let Some(value) = pending.pop() {
@@ -683,6 +706,9 @@ impl<'a> Solver<'a> {
                 Value::Binding(_) => self.error(file, site, "rule binding can be changed"),
                 Value::Diverges => {}
                 Value::Unknown(reason) => self.error(file, site, reason),
+                Value::Declared(name) => {
+                    self.constant(file, site, site.place, std::slice::from_ref(name), true)
+                }
             }
         }
     }
@@ -695,7 +721,7 @@ impl<'a> Solver<'a> {
     fn bound_constant(&mut self, file: usize, site: &Site, place: Place, path: &[String]) {
         let mut readings = [site.place, place].map(|at| {
             let saved = std::mem::take(&mut self.report);
-            self.constant(file, site, at, path);
+            self.constant(file, site, at, path, false);
             std::mem::replace(&mut self.report, saved)
         });
         let [at_use, at_read] = &mut readings;
@@ -718,7 +744,14 @@ impl<'a> Solver<'a> {
 
     /// Resolves a constant path read at `place`, in the module and the
     /// blocks that contain the read.
-    fn constant(&mut self, file: usize, sink: &Site, place: Place, path: &[String]) {
+    fn constant(
+        &mut self,
+        file: usize,
+        sink: &Site,
+        place: Place,
+        path: &[String],
+        declared: bool,
+    ) {
         let site = &Site {
             place,
             owner: sink.owner,
@@ -813,6 +846,7 @@ impl<'a> Solver<'a> {
         };
         let mut matches = Vec::new();
         let mut hidden = Vec::new();
+        let mut guarded = Vec::new();
         for (other, at, event) in self.corpus.events() {
             match event {
                 Event::Const {
@@ -825,6 +859,13 @@ impl<'a> Solver<'a> {
                     && (qualified.is_none() || self.corpus.same_root(file, other)) =>
                 {
                     let target = self.corpus.group(other, &at.inline);
+                    if self.corpus.guarded(other)
+                        && (path.len() == 1
+                            || qualified.as_ref() == Some(&target)
+                            || path_group_matches(&group, path, &target))
+                    {
+                        guarded.push((other, at));
+                    }
                     if qualified.as_ref().is_none_or(|group| group == &target) {
                         // Ancestry binds no name: a bare name reads its own
                         // module's declaration, then a glob import's module,
@@ -892,15 +933,24 @@ impl<'a> Solver<'a> {
             }
         }
         matches.sort_unstable_by_key(|matched| matched.0);
+        // An opaque macro in the same inline module can declare the rule constant's name even
+        // when the read's own module has a unique match.
+        let beside = hidden.iter().any(|(other, at, ..)| {
+            *other == file
+                && !at.inline.is_empty()
+                && self.corpus.group(*other, &at.inline) == group
+        });
         // A block glob stands nearer than the module's own items, so the
         // own constant is no sure reading beside one.
-        let selected_here = !block_glob
+        let selected_here = !beside
+            && !block_glob
             && matches.first().is_some_and(|(rank, here, ..)| {
                 *here && matches.get(1).is_none_or(|other| other.0 != *rank)
             });
+        let relative = path.len() > 1 && !matches!(path[0].as_str(), "crate" | "self" | "super");
         let mut obstructed = false;
         for (other, at, macro_name, shadows) in hidden {
-            if !selected_here || shadows {
+            if shadows || !selected_here && !declared {
                 self.error(
                     other,
                     at,
@@ -909,8 +959,29 @@ impl<'a> Solver<'a> {
                 obstructed = true;
             }
         }
+        if declared {
+            if !obstructed {
+                self.error(file, sink, MACRO_CONSTANT);
+            }
+            return;
+        }
+        if !guarded.is_empty() && (relative || !selected_here) {
+            for &(other, at) in &guarded {
+                self.error(other, at, GUARDED);
+            }
+            obstructed = true;
+        }
         if obstructed {
             return;
+        }
+        let guards = &self.corpus.guarded;
+        if guarded.is_empty()
+            && path.len() > 1
+            && guards.iter().any(|module| {
+                qualified.as_ref() == Some(module) || path_group_matches(&group, path, module)
+            })
+        {
+            return self.error(file, sink, GUARDED);
         }
         // A block glob of a module outside the scan can bind the name.
         if block_globs.iter().any(Option::is_none) {
@@ -1452,6 +1523,44 @@ impl<'a> Solver<'a> {
             }
         }
     }
+}
+
+/// Whether the module prefix of `path`, read from `group`, can name
+/// `target`. A prefix starting with `crate`, `self` or `super` must exactly
+/// match `target` once resolved; any other prefix matches the module names
+/// at the end of `target`, each the part of a segment ahead of a block
+/// module's `@` offset.
+fn path_group_matches(group: &str, path: &[String], target: &str) -> bool {
+    let mut base: Vec<_> = group.split_terminator('/').collect();
+    let mut prefix = path[..path.len() - 1].iter().map(String::as_str).peekable();
+    match prefix.peek().copied() {
+        Some("crate") => {
+            base.clear();
+            prefix.next();
+        }
+        Some("self") => {
+            prefix.next();
+        }
+        Some("super") => {
+            while prefix.peek() == Some(&"super") {
+                if base.pop().is_none() {
+                    return false;
+                }
+                prefix.next();
+            }
+        }
+        _ => {
+            let module = |segment: &str| {
+                let name = segment.split_once('@').map_or(segment, |(name, _)| name);
+                format!("{name}/")
+            };
+            let name: String = prefix.map(module).collect();
+            let target: String = target.split_terminator('/').map(module).collect();
+            return target == name || target.ends_with(&format!("/{name}"));
+        }
+    }
+    base.extend(prefix);
+    target.split_terminator('/').eq(base)
 }
 
 fn path_group(group: &str, prefix: &[String]) -> Option<String> {

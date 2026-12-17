@@ -22,7 +22,6 @@ fn a_bare_constant_reads_its_import_and_never_its_ancestry() {
     for child in [
         "use crate::sibling::RULE_TEXT;\nfn run() { Failure::Violation(0, RULE_TEXT); }",
         "use super::super::sibling::{RULE_TEXT};\nfn run() { Failure::Violation(0, RULE_TEXT); }",
-        "fn run() { use crate::sibling::RULE_TEXT; Failure::Violation(0, RULE_TEXT); }",
     ] {
         let report = scan(child);
         assert_eq!(
@@ -32,6 +31,12 @@ fn a_bare_constant_reads_its_import_and_never_its_ancestry() {
         );
         assert!(report.failures.is_empty(), "{child}: {report:?}");
     }
+    // A block import binds the name in its block, so the read fails the
+    // scan.
+    assert_ast_refusals(
+        &scan("fn run() { use crate::sibling::RULE_TEXT; Failure::Violation(0, RULE_TEXT); }"),
+        &["parent/child.rs:1:43: unsupported named rule source"],
+    );
     assert_ast_refusals(
         &scan("fn run() { Failure::Violation(0, RULE_TEXT); }"),
         &["parent/child.rs:1:12: ambiguous rule constant RULE_TEXT"],
@@ -215,7 +220,7 @@ fn raise() {
     assert_eq!(report.rules, ["local".into()].into(), "{report:?}");
     assert_eq!(
         report.failures,
-        ["lib.rs:6:9: cannot resolve rule constant path labels::RULE_TEXT"]
+        ["lib.rs:6:9: a block item can rebind the module of the rule path"]
     );
 }
 #[test]
@@ -376,6 +381,7 @@ fn raise() {
         false,
     )
     .scan();
-    assert_eq!(report.rules, ["imported".into()].into(), "{report:?}");
-    assert!(report.failures.is_empty(), "{report:?}");
+    // The block import binds the name in the block, so the read credits
+    // neither constant and fails the scan.
+    assert_ast_refusals(&report, &["lib.rs:5:5: unsupported named rule source"]);
 }

@@ -8,6 +8,8 @@ use std::sync::{Arc, atomic::AtomicBool};
 
 use proc_macro2::Span;
 
+pub(super) const MACRO_CONSTANT: &str = "a macro's input declares the rule constant";
+
 #[derive(Copy, Clone, PartialEq, Eq, PartialOrd, Ord)]
 pub(super) struct Place {
     pub(super) line: usize,
@@ -30,6 +32,7 @@ impl fmt::Display for Place {
     }
 }
 
+/// An event's source place, the index of its owner in `File::owners`, and its inline modules.
 pub(super) struct Site {
     pub(super) place: Place,
     pub(super) owner: usize,
@@ -53,6 +56,8 @@ pub(super) enum Value {
     Diverges,
     /// The message describes why the expression's rule value is unknown.
     Unknown(&'static str),
+    /// A rule-named constant that a macro of an enclosing block can declare.
+    Declared(String),
 }
 
 pub(super) struct Bound {
@@ -60,6 +65,7 @@ pub(super) struct Bound {
     pub(super) changed: AtomicBool,
 }
 
+/// An entry of `File::functions`, which the first index of `Value::Parameter` names.
 pub(super) struct Function {
     pub(super) name: String,
     pub(super) site: Site,
@@ -74,6 +80,7 @@ pub(super) struct Function {
     pub(super) returns: Vec<(Site, Value)>,
 }
 
+/// `local` is the callable a local binding names; `shadowed` marks a callee a rule binding hides.
 pub(super) struct Call {
     pub(super) path: Vec<String>,
     pub(super) args: Vec<Value>,
@@ -105,6 +112,10 @@ pub(super) enum Hiding {
     /// A statement macro of the block, whose expansion can declare or
     /// import a function of the name.
     MacroInput,
+    /// A block constant, which a `cfg` can remove.
+    Gated,
+    /// Rebinding the module can change which helper the path identifies.
+    Rebound,
 }
 
 impl fmt::Display for Hiding {
@@ -115,13 +126,17 @@ impl fmt::Display for Hiding {
             Self::Conditional => "a conditional binding",
             Self::ConditionalItem => "a conditional item",
             Self::MacroInput => "a block macro's declaration",
+            Self::Gated => "a gated block constant",
+            Self::Rebound => "a helper of a rebound module",
         })
     }
 }
 
 /// One fact of a source file that rule attribution reads.
 pub(super) enum Event {
+    /// A site that raises a rule, with the `Value` its rule resolves from.
     Sink(Value),
+    /// A constant declaration; `value` holds its initializer where that is a cooked string literal.
     Const {
         name: String,
         value: Option<String>,
@@ -129,7 +144,10 @@ pub(super) enum Event {
         string_type: bool,
         conditional: bool,
     },
+    /// A call, whose arguments can reach a helper's rule parameter.
     Call(Call),
+    /// A multi-segment path, an unbound name, a local callable or a `use` rename; the id names the
+    /// local callable where the reference names one.
     Reference(Vec<String>, Option<usize>),
     /// A `use` binding: the name it binds, the path it names from the
     /// import's module, a leading empty segment for a rooted path, and the
@@ -145,6 +163,7 @@ pub(super) enum Event {
         /// cannot decide.
         conditional: bool,
     },
+    /// `HistoryName` records the final segment of a path.
     HistoryName(String),
     /// A name that an `if let` or `while let` pattern binds in function
     /// `function`, with the words of its scrutinee and of the initializers
@@ -154,11 +173,15 @@ pub(super) enum Event {
         function: Option<usize>,
         words: BTreeSet<String>,
     },
+    /// The value of a cooked string literal.
     Text(String),
+    /// Unparsed tokens, or a constant header in parsed macro input as a possible declaration.
     Opaque {
         name: String,
         words: BTreeSet<String>,
+        /// The constant names the tokens can declare.
         constants: BTreeSet<String>,
+        /// Whether the tokens spell a rule sink.
         sink: bool,
         module: bool,
         item: bool,
@@ -173,25 +196,22 @@ pub(super) enum Event {
     },
     /// A statement macro's invocation in a block: the last segment of the
     /// macro's path and the block that holds the invocation.
-    Invocation {
-        name: String,
-        block: (Place, Place),
-    },
+    Invocation { name: String, block: (Place, Place) },
+    /// The scanner records the failure message at the failing span.
     Error(String),
     /// The scan reads the name as the library's macro, or as the library's
     /// method where `method` holds.
-    Library {
-        name: String,
-        method: bool,
-    },
+    Library { name: String, method: bool },
 }
 
+/// An entry of `File::owners`, which `Site::owner` indexes; `words` counts each word it owns.
 #[derive(Default)]
 pub(super) struct Owner {
     pub(super) candidate: Option<String>,
     pub(super) words: BTreeMap<String, usize>,
 }
 
+/// Under `owners[0]`, each function, constant or static of inherited visibility opens an owner.
 pub(super) struct File {
     pub(super) path: String,
     pub(super) found: Vec<(Site, Event)>,
@@ -214,4 +234,8 @@ pub(super) struct File {
     /// The scan treats matching library macro names as potentially
     /// shadowed.
     pub(super) macros: BTreeSet<String>,
+    /// The labels of the out-of-line modules a block declares where a macro
+    /// of an enclosing block can declare constants: the expansion can
+    /// declare constants of each such module.
+    pub(super) guarded: Vec<String>,
 }
