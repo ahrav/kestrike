@@ -16,7 +16,7 @@ use super::declarations::{Declaration, Scan, declarations, disabled};
 #[cfg(doc)]
 use super::generated::spliced;
 use super::roots::{
-    crate_roots, open_source_with, placed_root, source_root, spliced_text, target_root,
+    Root, crate_roots, open_source_with, placed_root, source_root, spliced_text, target_root,
 };
 
 /// Where a lookup starts in the packages it reads.
@@ -166,8 +166,15 @@ pub(super) const STATE_LIMIT: usize = 1 << 16;
 
 pub(crate) enum Input {
     Body(String, PathBuf, PathBuf),
+    /// A root with its sibling includes, the directory its modules resolve under and its
+    /// file: a [`Input::Body`] whose declarations inside a sibling's text stand in that
+    /// sibling's file.
+    Root(Root, PathBuf, PathBuf),
     Override(PathBuf),
-    Conventional { flat: PathBuf, directory: PathBuf },
+    Conventional {
+        flat: PathBuf,
+        directory: PathBuf,
+    },
     Unknown,
 }
 
@@ -259,7 +266,8 @@ pub(super) fn scopes_with(
 /// file that holds a carriage return with no line feed behind it, with the flat file's path
 /// for a module declared with no path attribute whose flat file and `mod.rs` both stand, and
 /// with the file of the scope for a declaration or a scope whose attributes `gate` has no
-/// meaning for; the
+/// meaning for: the sibling file for a declaration inside the text of a sibling that the
+/// root includes, and not the root; the
 /// walk over a package's roots takes the flat file there. Otherwise the errors of
 /// [`module_scopes`].
 pub(super) fn scopes_from(
@@ -297,7 +305,7 @@ pub(super) fn scopes_from(
                 return Ok(Vec::new());
             };
             let source = package.join("src");
-            ("src", Input::Body(body, source.clone(), source.join(file)))
+            ("src", Input::Root(body, source.clone(), source.join(file)))
         }
         (_, Some(target)) => {
             let Some((source, body)) = target_root(&package, target)? else {
@@ -310,7 +318,7 @@ pub(super) fn scopes_from(
                 return Ok(Vec::new());
             };
             let source = package.join("src");
-            (root, Input::Body(body, source.clone(), source.join(root)))
+            (root, Input::Root(body, source.clone(), source.join(root)))
         }
     };
     let mut names: Vec<_> = test.split("::").collect();
@@ -395,8 +403,8 @@ fn unweighed(source: &Path, attributes: &str) -> PathError {
 }
 
 /// Each declaration of one name in one scope text as one walk reads it, with the run of
-/// attributes its header owns.
-type Children = Rc<[(String, Child)]>;
+/// attributes its header owns and the offset its header starts at.
+type Children = Rc<[(String, usize, Child)]>;
 
 struct Scanned {
     scan: Scan,
@@ -442,7 +450,7 @@ impl Declared {
         }
         let children: Children = declarations(body, &scanned.scan, name, walk)
             .into_iter()
-            .map(|(run, declaration)| {
+            .map(|(run, at, declaration)| {
                 let child = match declaration {
                     Declaration::Unknown => Child::Unknown,
                     Declaration::File(path) => Child::File(path.map(str::to_owned)),
@@ -450,7 +458,7 @@ impl Declared {
                         Child::Inline(text.to_owned(), path.map(str::to_owned))
                     }
                 };
-                (run.to_owned(), child)
+                (run.to_owned(), at, child)
             })
             .collect();
         let names = scanned.names.entry(walk).or_default();
@@ -544,12 +552,17 @@ fn walked(
     let mut charged = 1_usize;
     let mut found = Vec::new();
     while let Some((input, names)) = pending.pop() {
+        let mut inserted = Vec::new();
         let (body, directory, attr_dir, source) = match input {
             Input::Unknown => {
                 found.push(String::new());
                 continue;
             }
             Input::Body(text, dir, source) => (text, dir.clone(), dir, source),
+            Input::Root(root, dir, source) => {
+                inserted = root.inserted;
+                (root.text, dir.clone(), dir, source)
+            }
             Input::Override(target) => {
                 let Some(file) = opened(&target)? else {
                     continue;
@@ -613,21 +626,23 @@ fn walked(
         // Rust names a module's default file and directory by its identifier without `r#`.
         let place = if walk.strict() { word_of(name) } else { name };
         // Reading each queued file on pop puts its descendants ahead of the next sibling's fault.
-        for (run, decl) in declared.children(&body, name, walk).iter().rev() {
+        for (run, at, decl) in declared.children(&body, name, walk).iter().rev() {
+            // A declaration inside a sibling's text stands in that sibling's file.
+            let file = Root::file(&inserted, *at, &source);
             if let Some(gate) = &mut gate
                 && !run.is_empty()
             {
                 match gate(run) {
                     Some(true) => {}
                     Some(false) => continue,
-                    None => return Err(unweighed(&source, run)),
+                    None => return Err(unweighed(file, run)),
                 }
             }
             charged += 1;
             if charged > STATE_LIMIT {
                 let words = format!("the walk reaches more than {STATE_LIMIT} module scopes");
                 let error = io::Error::new(io::ErrorKind::InvalidData, words);
-                return Err(PathError::new(&source, error));
+                return Err(PathError::new(file, error));
             }
             let child = match decl {
                 Child::Unknown => Input::Unknown,
@@ -636,7 +651,7 @@ fn walked(
                         || child_path(&directory, place),
                         |p| child_path(&attr_dir, p),
                     );
-                    Input::Body(text.clone(), dir, source.clone())
+                    Input::Body(text.clone(), dir, file.to_owned())
                 }
                 Child::File(Some(p)) => Input::Override(child_path(&attr_dir, p)),
                 Child::File(None) => Input::Conventional {

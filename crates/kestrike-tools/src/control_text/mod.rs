@@ -41,7 +41,7 @@ pub use cfg::{Formula, Refusal, cfg_formula, cfg_truth, cfg_weigh};
 pub(crate) use generated::spliced;
 pub(crate) use items::listed_name;
 pub use reader::{Reader, control_text, declares_test};
-pub(crate) use roots::{placed_root, source_root};
+pub(crate) use roots::{Root, placed_root, source_root};
 pub(crate) use walk::{Declared, Input, gated_listing_walk};
 pub use walk::{Gate, Scope, Start, module_scopes};
 

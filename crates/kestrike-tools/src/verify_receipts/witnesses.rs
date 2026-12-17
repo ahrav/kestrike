@@ -6,6 +6,7 @@
 use std::collections::HashMap;
 use std::ffi::OsStr;
 use std::fs;
+use std::ops::Range;
 use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
 
@@ -16,7 +17,7 @@ use super::rooting::{Rooting, names_library, rooting};
 use super::shared::{READ_LIMIT, spelled};
 use super::values::listed;
 use crate::classes::is_word;
-use crate::control_text::{module_scopes, placed_root, source_root, spliced};
+use crate::control_text::{Root, module_scopes, placed_root, source_root, spliced};
 use crate::json::Value;
 use crate::ownership;
 use crate::python;
@@ -108,6 +109,9 @@ fn root_text(path: &Path) -> Result<String, Fault> {
 /// Cargo's `Running` header.
 pub struct LibtestRoot {
     text: String,
+    /// Each span of `text` that holds the text of a sibling file the root includes, with that
+    /// file's path.
+    inserted: Vec<(Range<usize>, PathBuf)>,
     directory: PathBuf,
     source: PathBuf,
     target: String,
@@ -128,7 +132,7 @@ impl LibtestRoot {
     }
 
     pub fn lane(&self) -> LaneRoot<'_> {
-        LaneRoot::new(&self.text, &self.directory, &self.source)
+        LaneRoot::new(&self.text, &self.directory, &self.source).with_siblings(&self.inserted)
     }
 
     /// `listings` returns the target's `--list` and `--list --ignored` output, respectively.
@@ -205,14 +209,14 @@ pub fn libtest_root(top: &Path, krate: &str, target: &str) -> Result<LibtestRoot
         Rooting::Source(ref path) => {
             // The path names one file directly in `src`, by its last component.
             let file = path.rsplit('/').next().unwrap_or(path);
-            let text = source_root(&package, file)?
+            let read = source_root(&package, file)?
                 .ok_or_else(|| Fault::new("IndexError", "list index out of range"))?;
             let directory = package.join("src");
-            (text, directory.clone(), directory.join(file), path.clone())
+            (read, directory.clone(), directory.join(file), path.clone())
         }
         Rooting::First | Rooting::Binary => {
             let binary = matches!(rooted, Rooting::Binary);
-            let (name, text) = placed_root(&package, binary)?
+            let (name, read) = placed_root(&package, binary)?
                 .ok_or_else(|| Fault::new("IndexError", "list index out of range"))?;
             let directory = package.join("src");
             let listed = match &rooted {
@@ -220,7 +224,7 @@ pub fn libtest_root(top: &Path, krate: &str, target: &str) -> Result<LibtestRoot
                 _ if library => "unittests src/lib.rs".to_owned(),
                 _ => "src/lib.rs".to_owned(),
             };
-            (text, directory.clone(), directory.join(name), listed)
+            (read, directory.clone(), directory.join(name), listed)
         }
         Rooting::Tests | Rooting::Elsewhere(_) | Rooting::Unbuilt | Rooting::Unread(_) => {
             let directory = package.join("tests");
@@ -230,11 +234,16 @@ pub fn libtest_root(top: &Path, krate: &str, target: &str) -> Result<LibtestRoot
             if let Some(words) = rooted.refusal(krate, target, "a target's listing") {
                 return Err(Fault::new("ValueError", words));
             }
-            (spliced(text, &source)?, directory, source, listed)
+            let read = Root {
+                text: spliced(text, &source)?,
+                inserted: Vec::new(),
+            };
+            (read, directory, source, listed)
         }
     };
     Ok(LibtestRoot {
-        text,
+        text: text.text,
+        inserted: text.inserted,
         directory,
         source,
         target: target.to_owned(),

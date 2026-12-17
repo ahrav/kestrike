@@ -6,6 +6,7 @@ use std::collections::HashMap;
 use std::ffi::CString;
 use std::fs::{File, Metadata};
 use std::io::{self, Read};
+use std::ops::Range;
 #[cfg(target_os = "linux")]
 use std::os::fd::AsRawFd;
 use std::os::unix::ffi::OsStrExt;
@@ -262,10 +263,38 @@ pub(crate) fn crate_roots(package: &Path) -> Result<Vec<(&'static str, String)>,
     for name in ["lib.rs", "main.rs"] {
         let root = source.join(name);
         if let Some(text) = read_with(&root, Walk::Roots)? {
-            roots.push((name, spliced(&text, &source, package, &root, Walk::Roots)?));
+            let read = spliced(&text, &source, package, &root, Walk::Roots)?;
+            roots.push((name, read.text));
         }
     }
     Ok(roots)
+}
+
+/// A root of a target under `src` as a strict walk reads it: its text with the sibling files
+/// it includes in the place of their includes.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct Root {
+    pub text: String,
+    /// Each span of `text` that holds a sibling file's text, in the text's order, with that
+    /// file's path: a declaration inside such a span stands in the sibling file, and a
+    /// refusal of it names that file and not the root that includes it.
+    pub inserted: Vec<(Range<usize>, PathBuf)>,
+}
+
+impl Root {
+    /// The file that holds offset `at` of the root's text: the sibling whose text stands
+    /// there, or `root`, the root's own file.
+    pub(crate) fn file<'p>(
+        inserted: &'p [(Range<usize>, PathBuf)],
+        at: usize,
+        root: &'p Path,
+    ) -> &'p Path {
+        let behind = inserted.partition_point(|(span, _)| span.end <= at);
+        match inserted.get(behind) {
+            Some((span, file)) if span.contains(&at) => file,
+            _ => root,
+        }
+    }
 }
 
 /// The one root of `package` that a placed test of its library, or with `binary` of a target at
@@ -277,15 +306,15 @@ pub(crate) fn crate_roots(package: &Path) -> Result<Vec<(&'static str, String)>,
 pub(crate) fn placed_root(
     package: &Path,
     binary: bool,
-) -> Result<Option<(&'static str, String)>, PathError> {
+) -> Result<Option<(&'static str, Root)>, PathError> {
     let source = package.join("src");
     let name = if binary { "main.rs" } else { "lib.rs" };
     let root = source.join(name);
     let Some(text) = read_with(&root, Walk::Placed)? else {
         return Ok(None);
     };
-    let text = spliced(&text, &source, package, &root, Walk::Placed)?;
-    Ok(Some((name, text)))
+    let read = spliced(&text, &source, package, &root, Walk::Placed)?;
+    Ok(Some((name, read)))
 }
 
 /// The root of a target of `package` whose manifest path is the file `name` directly in `src`,
@@ -295,7 +324,7 @@ pub(crate) fn placed_root(
 /// # Errors
 ///
 /// The errors of [`placed_root`].
-pub(crate) fn source_root(package: &Path, name: &str) -> Result<Option<String>, PathError> {
+pub(crate) fn source_root(package: &Path, name: &str) -> Result<Option<Root>, PathError> {
     let source = package.join("src");
     let root = source.join(name);
     let Some(text) = read_with(&root, Walk::Placed)? else {
@@ -349,13 +378,16 @@ pub(crate) fn source_root(package: &Path, name: &str) -> Result<Option<String>, 
 /// root's path where a file read passes that sum. The delimiters ahead of the includes
 /// are read in one pass over the root, for the includes inside an opaque token tree as for
 /// the ones that are spliced.
+///
+/// The answer holds each span of the spliced text that a sibling's text fills, with the
+/// sibling's path.
 fn spliced(
     text: &str,
     source: &Path,
     package: &Path,
     root: &Path,
     walk: Walk,
-) -> Result<String, PathError> {
+) -> Result<Root, PathError> {
     spliced_with(text, source, package, root, walk, &mut |_| {})
 }
 
@@ -439,7 +471,7 @@ pub(super) fn spliced_with(
     root: &Path,
     walk: Walk,
     opened: &mut dyn FnMut(&Path),
-) -> Result<String, PathError> {
+) -> Result<Root, PathError> {
     let masked = code(text);
     let groups = LazyCell::new(|| enclosed(&masked));
     let mut depths = Depths::new(&masked);
@@ -452,6 +484,7 @@ pub(super) fn spliced_with(
         charged: 0,
     };
     let mut whole = String::new();
+    let mut inserted = Vec::new();
     let mut copied = 0;
     let mut bytes = text.len() as u64;
     for found in INCLUDE.captures_iter(text) {
@@ -510,9 +543,13 @@ pub(super) fn spliced_with(
             return Err(PathError::new(root, error));
         }
         whole.push_str(&text[copied..call.start()]);
+        inserted.push((whole.len()..whole.len() + body.len(), file));
         whole.push_str(body);
         copied = call.end();
     }
     whole.push_str(&text[copied..]);
-    Ok(whole)
+    Ok(Root {
+        text: whole,
+        inserted,
+    })
 }

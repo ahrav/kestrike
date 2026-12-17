@@ -83,7 +83,7 @@ pub(super) enum Declaration<'a> {
 
 /// One declaration of a name with the run of attributes its header owns, as the source writes
 /// it: the text a walk's gate weighs ahead of following the declaration.
-pub(super) type Gated<'a> = (&'a str, Declaration<'a>);
+pub(super) type Gated<'a> = (&'a str, usize, Declaration<'a>);
 
 pub(super) fn spaces(c: char) -> bool {
     text::is_space(c as u32)
@@ -547,7 +547,7 @@ pub(super) fn declarations<'a>(
                 Override::Default => None,
                 Override::File(path) => Some(path),
                 Override::Unread => {
-                    result.push((run, Declaration::Unknown));
+                    result.push((run, header.start(), Declaration::Unknown));
                     continue;
                 }
             }
@@ -563,17 +563,25 @@ pub(super) fn declarations<'a>(
                 .match_indices("path")
                 .any(|(i, _)| word_edges(attrs.as_str(), i, i + 4))
         {
-            result.push((run, Declaration::Unknown));
+            result.push((run, header.start(), Declaration::Unknown));
         } else if rest.starts_with(';') {
-            result.push((run, Declaration::File(path)));
+            result.push((run, header.start(), Declaration::File(path)));
         } else if walk == Walk::Placed {
             // The pattern of an inline module's span takes no decomposed name, so a placed
             // walk takes the module's text from the group its brace opens.
             if let Some(body) = scan.braced(delimiter) {
-                result.push((run, Declaration::Inline(&source[body], path)));
+                result.push((
+                    run,
+                    header.start(),
+                    Declaration::Inline(&source[body], path),
+                ));
             }
         } else if let Some(r) = enclosing(delimiter) {
-            result.push((run, Declaration::Inline(&source[at..r.end - 1], path)));
+            result.push((
+                run,
+                header.start(),
+                Declaration::Inline(&source[at..r.end - 1], path),
+            ));
         }
     }
     result

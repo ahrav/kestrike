@@ -413,3 +413,40 @@ fn the_compiled_ignores_are_the_declared_ones_in_their_order() {
         "kestrike/unit on x86_64: the sources compile the ignores [], and the inventory declares [\"it's\"]"
     );
 }
+
+/// The listing reader walks a root with its sibling's declarations in the place of the
+/// include. A module of the sibling whose gate the lane's tables give no value for is a
+/// fault that opens with the sibling file's path, where the fault held no path at all; a
+/// module of the sibling behind a gate the tables weigh is read and its test is compiled.
+#[test]
+fn a_listing_s_refused_gate_names_the_sibling_file_that_holds_its_declaration() {
+    use super::lane::unweighed;
+
+    let scratch = Scratch::new("witness-sibling-gates");
+    let top = &scratch.0;
+    let wide = "#[cfg(feature = \"wide\")]\n";
+    let tree = format!("{wide}mod gated;\n#[cfg(test)]\nmod known;\n");
+    written(
+        top,
+        &[
+            ("crates/k/Cargo.toml", b"[package]\nname = \"k\"\n"),
+            ("crates/k/src/lib.rs", b"include!(\"mod.rs\");\n"),
+            ("crates/k/src/mod.rs", tree.as_bytes()),
+            ("crates/k/src/known.rs", b"#[test]\nfn t() {}\n"),
+        ],
+    );
+    let root = libtest_root(top, "k", "k").unwrap();
+    let lane = root.lane();
+    let Err(fault) = lane.scope_views(&["gated"], Arch::X86_64) else {
+        panic!("the gate of gated is weighed");
+    };
+    assert!(unweighed(&fault), "{fault}");
+    let place = format!("{}: cfg(feature", top.join("crates/k/src/mod.rs").display());
+    let (_, reason) = told(&fault);
+    assert!(reason.starts_with(&place), "{reason}");
+    assert!(lane.scope_views(&["known"], Arch::X86_64).is_ok());
+    assert_eq!(
+        lane.lane_compiles("known::t", Arch::X86_64, false),
+        Ok(true)
+    );
+}

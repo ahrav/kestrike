@@ -10,7 +10,7 @@
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 use std::ops::Range;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::LazyLock;
 
@@ -18,14 +18,15 @@ use regex::Regex;
 
 use super::fault::Fault;
 use super::items::{ATTRIBUTE, Items, Kind};
+use super::shared::spelled;
 use super::views::rust_views;
 use crate::classes::{SPACE, captures_bounded, compiled};
 use crate::control_text::{
-    Declared, Formula, Input, Refusal, cfg_formula, cfg_truth, cfg_weigh, gated_listing_walk,
+    Declared, Formula, Input, Refusal, Root, cfg_formula, cfg_truth, cfg_weigh, gated_listing_walk,
 };
 use crate::json::Value;
 use crate::python;
-use crate::text::{Text, words};
+use crate::text::{Text, text, words};
 
 /// An architecture of the hosts that run the workspace lane.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -466,6 +467,9 @@ impl Build {
 /// while the module files under the directory stay as they are.
 pub struct LaneRoot<'a> {
     text: &'a str,
+    /// Each span of `text` that holds the text of a sibling file the root includes, with
+    /// that file's path.
+    inserted: &'a [(Range<usize>, PathBuf)],
     directory: &'a Path,
     source: &'a Path,
     scopes: RefCell<HashMap<(Vec<String>, Arch), Read>>,
@@ -478,11 +482,20 @@ impl<'a> LaneRoot<'a> {
     pub fn new(text: &'a str, directory: &'a Path, source: &'a Path) -> Self {
         Self {
             text,
+            inserted: &[],
             directory,
             source,
             scopes: RefCell::new(HashMap::new()),
             declared: RefCell::new(Declared::default()),
         }
+    }
+
+    /// This root with `inserted`, each span of its text that holds the text of a sibling file
+    /// it includes, with that file's path: a fault of a declaration inside such a span names
+    /// the sibling file.
+    pub fn with_siblings(mut self, inserted: &'a [(Range<usize>, PathBuf)]) -> Self {
+        self.inserted = inserted;
+        self
     }
 
     /// The one scope the module path `names` leads to from the root in the lane's build on a
@@ -496,7 +509,9 @@ impl<'a> LaneRoot<'a> {
     ///
     /// A [`no_scope`] fault with `the module path '<path>' resolves to <n> module scopes` where
     /// the walk gives no scope text or two that differ. The fault of [`attributes_hold`] for a
-    /// declaration on the way whose attributes it cannot weigh. The walk's fault for a module
+    /// declaration on the way whose attributes it cannot weigh, with the path of the file
+    /// that holds the declaration ahead of its reason: the root, a module file, or the
+    /// sibling file whose text stands in the place of its include. The walk's fault for a module
     /// file it
     /// fails to read and for a path of 128 names or more, and the views' fault for a block
     /// comment that never closes. If the walk finds a lone carriage return in a module file, it
@@ -507,8 +522,11 @@ impl<'a> LaneRoot<'a> {
         if let Some(read) = self.scopes.borrow().get(&key) {
             return read.clone();
         }
-        let first = Input::Body(
-            self.text.to_owned(),
+        let first = Input::Root(
+            Root {
+                text: self.text.to_owned(),
+                inserted: self.inserted.to_vec(),
+            },
             self.directory.to_owned(),
             self.source.to_owned(),
         );
@@ -522,7 +540,12 @@ impl<'a> LaneRoot<'a> {
         let declared = &mut self.declared.borrow_mut();
         let walked = gated_listing_walk(first, names, declared, &mut gate);
         if let Some(fault) = refused {
-            return Err(fault);
+            // The walk names the file that holds the declaration its gate refused.
+            let Err(error) = &walked else {
+                return Err(fault);
+            };
+            let reason = text!(spelled(error.path()), ": ", *fault.reason());
+            return Err(Fault::new(fault.class(), reason));
         }
         let texts = walked?;
         let distinct: HashSet<&str> = texts.iter().map(String::as_str).collect();

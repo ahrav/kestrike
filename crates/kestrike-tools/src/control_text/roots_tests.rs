@@ -7,12 +7,18 @@ use std::os::unix::fs::symlink;
 use std::os::unix::net::UnixStream;
 use std::path::Path;
 
+use crate::ownership::PathError;
 use crate::paths::tests::Scratch;
 
 use super::roots::{
     crate_roots, open_source, open_source_with, placed_root, read_source, sibling_text,
     sibling_with, source_text,
 };
+
+/// The library root of `package` as [`placed_root`] reads it, by its name and its text.
+fn placed_text(package: &Path) -> Result<Option<(&'static str, String)>, PathError> {
+    Ok(placed_root(package, false)?.map(|(name, root)| (name, root.text)))
+}
 
 fn flags(file: &File) -> i32 {
     // SAFETY: `file` holds the descriptor open and F_GETFL reads no third argument.
@@ -418,13 +424,13 @@ fn a_placed_root_refuses_a_sibling_with_a_lone_carriage_return_ahead_of_a_line_e
     let body = source.join("body.rs");
     fs::write(&body, "#[test]\r\nfn t() {}\r\n").unwrap();
     let read = ("lib.rs", "#[test]\nfn t() {}\n\n".to_owned());
-    assert_eq!(placed_root(&package, false).unwrap(), Some(read));
+    assert_eq!(placed_text(&package).unwrap(), Some(read));
     fs::write(
         &body,
         "#[test]\r\nfn t() {}\r\n// note\r\r\nfn hidden() {}\n",
     )
     .unwrap();
-    let refused = placed_root(&package, false).unwrap_err();
+    let refused = placed_text(&package).unwrap_err();
     assert_eq!(refused.path(), body);
     assert_eq!(refused.error().kind(), std::io::ErrorKind::InvalidData);
     assert_eq!(
@@ -456,15 +462,12 @@ fn a_placed_root_preserves_an_include_inside_parentheses_or_brackets() {
             format!("discard!{open}\n#[cfg(any())]\ninclude!(\"returned.rs\");\n{close};\n");
         fs::write(&lib, format!("{inert}include!(\"body.rs\");\n")).unwrap();
         let read = ("lib.rs", format!("{inert}#[test]\nfn t() {{}}\n\n"));
-        assert_eq!(
-            placed_root(&package, false).expect(open),
-            Some(read.clone())
-        );
+        assert_eq!(placed_text(&package).expect(open), Some(read.clone()));
         assert_eq!(crate_roots(&package).expect(open), [read], "{open}");
     }
     let held = "mod held {\n    #[cfg(any())]\n    include!(\"body.rs\");\n}\n";
     fs::write(&lib, held).unwrap();
-    let refused = placed_root(&package, false).unwrap_err();
+    let refused = placed_text(&package).unwrap_err();
     assert_eq!(refused.path(), lib);
     let words = refused.error().to_string();
     assert!(
@@ -474,7 +477,7 @@ fn a_placed_root_preserves_an_include_inside_parentheses_or_brackets() {
     assert_eq!(crate_roots(&package).unwrap_err().path(), lib);
     fs::write(&lib, held.replace("    #[cfg(any())]\n", "")).unwrap();
     let read = ("lib.rs", "mod held {\n#[test]\nfn t() {}\n\n}\n".to_owned());
-    assert_eq!(placed_root(&package, false).unwrap(), Some(read.clone()));
+    assert_eq!(placed_text(&package).unwrap(), Some(read.clone()));
     assert_eq!(crate_roots(&package).unwrap(), [read]);
 }
 
@@ -500,16 +503,13 @@ fn a_root_preserves_an_attributed_include_inside_a_macro_definition() {
     ] {
         fs::write(&lib, format!("{defined}include!(\"body.rs\");\n")).unwrap();
         let read = ("lib.rs", format!("{defined}#[test]\nfn t() {{}}\n\n"));
-        assert_eq!(
-            placed_root(&package, false).expect(&defined),
-            Some(read.clone())
-        );
+        assert_eq!(placed_text(&package).expect(&defined), Some(read.clone()));
         assert_eq!(crate_roots(&package).expect(&defined), [read], "{defined}");
     }
     let plain = "macro_rules! unused {\n() => {\n    include!(\"returned.rs\");\n};\n}\n";
     fs::write(&lib, plain).unwrap();
     let read = ("lib.rs", plain.to_owned());
-    assert_eq!(placed_root(&package, false).unwrap(), Some(read));
+    assert_eq!(placed_text(&package).unwrap(), Some(read));
     let spliced = "macro_rules! unused {\n() => {\n// note\rfn hidden() {}\n\n};\n}\n";
     assert_eq!(
         crate_roots(&package).unwrap(),
@@ -534,7 +534,7 @@ fn a_placed_root_leaves_an_include_whose_literal_holds_a_backslash_as_written() 
     fs::write(source.join("plain.rs"), "#[test]\nfn t() {}\n").unwrap();
     let kept = "include!(\"a\\x2ers\");\n#[test]\nfn t() {}\n\n";
     let read = ("lib.rs", kept.to_owned());
-    assert_eq!(placed_root(&package, false).unwrap(), Some(read));
+    assert_eq!(placed_text(&package).unwrap(), Some(read));
     let opened = "#[test]\nfn decoy() {}\n\n#[test]\nfn t() {}\n\n";
     assert_eq!(
         crate_roots(&package).unwrap(),
@@ -565,10 +565,7 @@ fn a_placed_root_imports_a_sibling_at_the_scope_of_a_module_alone() {
     let root = format!("{opaque}{}", modules("include!(\"body.rs\");\n"));
     fs::write(source.join("lib.rs"), root).unwrap();
     let read = format!("{opaque}{}", modules("#[test]\nfn t() {}\n\n"));
-    assert_eq!(
-        placed_root(&package, false).unwrap(),
-        Some(("lib.rs", read))
-    );
+    assert_eq!(placed_text(&package).unwrap(), Some(("lib.rs", read)));
     let roots = crate_roots(&package).unwrap();
     let [(_, text)] = &roots[..] else {
         panic!("one root, not {roots:?}");
@@ -605,10 +602,7 @@ fn a_placed_root_leaves_a_sibling_that_declares_a_module_out_of_an_inline_module
     let read = format!(
         "mod held {{\n{listed}}}\nmod plain {{\n#[test]\nfn t() {{}}\n\n}}\nmod child;\n\n"
     );
-    assert_eq!(
-        placed_root(&package, false).unwrap(),
-        Some(("lib.rs", read))
-    );
+    assert_eq!(placed_text(&package).unwrap(), Some(("lib.rs", read)));
     let k = OsStr::new("k");
     let mut reader = Reader::new(&scratch.0);
     let library = Start::Library;
@@ -659,7 +653,7 @@ fn a_placed_root_refuses_a_sibling_that_closes_or_leaves_open_a_scope_of_its_inc
     ] {
         fs::write(&lib, root).unwrap();
         fs::write(&part, body).unwrap();
-        let refused = placed_root(&package, false).unwrap_err();
+        let refused = placed_text(&package).unwrap_err();
         assert_eq!(refused.path(), part, "{moved}");
         assert_eq!(refused.error().kind(), std::io::ErrorKind::InvalidData);
         let mut reader = Reader::new(&scratch.0);
@@ -678,7 +672,7 @@ fn a_placed_root_refuses_a_sibling_that_closes_or_leaves_open_a_scope_of_its_inc
     let kept = reader.declares_test_from("held::kept", k, Start::Library);
     assert!(kept.unwrap());
     let kernel = checkout().join("crates/kestrike");
-    let (_, library) = placed_root(&kernel, false).unwrap().unwrap();
+    let (_, library) = placed_text(&kernel).unwrap().unwrap();
     assert!(library.contains("\npub mod storage;\n"));
     assert!(source_root(&kernel, "worker.rs").unwrap().is_some());
 }
@@ -708,7 +702,10 @@ fn a_strict_splice_opens_each_sibling_file_once_whatever_the_count_of_its_includ
     let mut opened = |path: &Path| opens.push(path.to_owned());
     let spliced = spliced_with(&text, &source, &package, &root, Walk::Placed, &mut opened);
     let inline = "mod plain {\n#[test]\nfn t() {}\n\n}\n".repeat(2);
-    assert_eq!(spliced.unwrap(), format!("{held}{inline}mod child;\n\n"));
+    assert_eq!(
+        spliced.unwrap().text,
+        format!("{held}{inline}mod child;\n\n")
+    );
     assert_eq!(opens, [listing, body]);
 }
 
@@ -733,9 +730,48 @@ fn a_strict_splice_charges_each_sibling_file_it_reads_spliced_or_left_as_written
     }
     let read = |text: &str| spliced_with(text, &source, &package, &root, Walk::Placed, &mut |_| {});
     let one = "mod a {\ninclude!(\"first.rs\");\n}\n".repeat(4);
-    assert_eq!(read(&one).unwrap(), one);
+    assert_eq!(read(&one).unwrap().text, one);
     let two = format!("{one}mod b {{\ninclude!(\"second.rs\");\n}}\n");
     let refused = read(&two).unwrap_err();
     assert_eq!(refused.path(), root);
     assert_eq!(refused.error().kind(), std::io::ErrorKind::FileTooLarge);
+}
+
+/// A root holds a sibling's declarations in the place of its include, and each stands in the
+/// sibling's file. A module of the sibling whose gate the reader's build cannot weigh is
+/// refused with the sibling's path, at the sibling's own scope and inside an inline module of
+/// it, and a gated module behind the include in the root's own text with the root's path. A
+/// module of the sibling whose gate the build weighs is followed.
+#[test]
+fn a_gate_the_reader_cannot_weigh_names_the_sibling_file_that_holds_its_declaration() {
+    use std::ffi::OsStr;
+
+    use super::{Reader, Start};
+
+    let scratch = Scratch::new("sibling-gates");
+    let source = scratch.0.join("crates/k/src");
+    fs::create_dir_all(&source).unwrap();
+    let wide = "#[cfg(feature = \"wide\")]\n";
+    let root = format!("include!(\"mod.rs\");\n{wide}mod own;\n");
+    fs::write(source.join("lib.rs"), root).unwrap();
+    let tree =
+        format!("{wide}mod gated;\n#[cfg(test)]\nmod known;\nmod outer {{\n{wide}mod inner;\n}}\n");
+    fs::write(source.join("mod.rs"), tree).unwrap();
+    fs::write(source.join("known.rs"), "#[test]\nfn t() {}\n").unwrap();
+    let k = OsStr::new("k");
+    let mut reader = Reader::new(&scratch.0);
+    let mut gate = |attributes: &str| (!attributes.contains("feature")).then_some(true);
+    let mut declares =
+        |id: &str| reader.declares_test_in(id, k, Start::Library, "probe", &mut gate);
+    for (id, file) in [
+        ("gated::t", "mod.rs"),
+        ("outer::inner::t", "mod.rs"),
+        ("own::t", "lib.rs"),
+    ] {
+        let refused = declares(id).unwrap_err();
+        assert_eq!(refused.path(), source.join(file), "{id}");
+        let words = refused.error().to_string();
+        assert!(words.contains("feature = \"wide\""), "{id}: {words}");
+    }
+    assert!(declares("known::t").unwrap());
 }
