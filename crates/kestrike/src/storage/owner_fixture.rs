@@ -5,8 +5,8 @@ use super::SlotState;
 use super::StorageCharges;
 use super::StorageConfig;
 use super::completed::Completed;
-use super::device::sim::Event;
-use super::device::{BufferArena, CommandToken, Operation};
+use super::device::sim::{Capture, Captured, Event};
+use super::device::{BufferArena, CommandToken, DeviceRange, Operation};
 use super::layout::IO_UNIT;
 use super::owner::Storage;
 use super::publish_tests::{TRIES, budget, index_config, storage_config, storage_from};
@@ -691,21 +691,26 @@ pub(crate) fn writes_logged_from(control: &SimControl, from: u64) -> Vec<Command
         .collect()
 }
 
+/// Yields each write of `capture` whose device range starts at or past byte `from`, in submission order.
+pub(crate) fn captured_writes_from(
+    capture: &Capture,
+    from: u64,
+) -> impl Iterator<Item = (CommandToken, DeviceRange)> {
+    capture.events.iter().filter_map(move |event| match *event {
+        Captured::Submitted {
+            token,
+            operation: Operation::Write,
+            device,
+            ..
+        } if device.start() >= from => Some((token, device)),
+        _ => None,
+    })
+}
+
 /// Write tokens the device accepted at or past byte `from`, in submission order: with `from` the payload's first byte, the payload writes alone.
 pub(crate) fn writes_from(control: &SimControl, from: u64) -> Vec<CommandToken> {
-    control
-        .capture()
-        .events
-        .iter()
-        .filter_map(|event| match *event {
-            super::device::sim::Captured::Submitted {
-                token,
-                operation: Operation::Write,
-                device,
-                ..
-            } if device.start() >= from => Some(token),
-            _ => None,
-        })
+    captured_writes_from(&control.capture(), from)
+        .map(|(token, _)| token)
         .collect()
 }
 

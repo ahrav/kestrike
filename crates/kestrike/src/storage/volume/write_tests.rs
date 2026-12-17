@@ -21,7 +21,7 @@ use super::super::grace_tests::refs;
 use super::super::ledger::SlotPartition;
 use super::super::lookup_tests::lookup;
 use super::super::owner::{Pool, Storage};
-use super::super::owner_fixture::{key_chain, write_tokens};
+use super::super::owner_fixture::{captured_writes_from, key_chain, write_tokens};
 use super::super::publish_tests::{RETRIES, TRIES, budget, key};
 use super::super::record::HeaderMismatch;
 use super::super::recovery::CaptureEntry;
@@ -1040,19 +1040,10 @@ fn held_write(layout: Layout, late: Late, refill: Key, sibling: Sibling, mode: M
     );
     // Fill A's write commands as the device's capture of the commands it accepted holds them, in submission order:
     // each write at or past the extent's first byte, as its token with the byte range it submitted.
-    let commands: Vec<(CommandToken, Range<usize>)> = (dev.control.capture().events.iter())
-        .filter_map(|event| match *event {
-            Captured::Submitted {
-                token,
-                operation: Operation::Write,
-                device,
-                ..
-            } if device.start() >= extent.start as u64 => {
-                Some((token, device.start() as usize..device.end() as usize))
-            }
-            _ => None,
-        })
-        .collect();
+    let commands: Vec<(CommandToken, Range<usize>)> =
+        captured_writes_from(&dev.control.capture(), extent.start as u64)
+            .map(|(token, device)| (token, device.start() as usize..device.end() as usize))
+            .collect();
     let [
         (faulted, ref faulted_range),
         (plain, ref plain_range),
