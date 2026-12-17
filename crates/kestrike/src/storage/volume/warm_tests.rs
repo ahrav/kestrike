@@ -3753,7 +3753,9 @@ fn loaded_under(pages: &[CoveragePage; 2]) -> (Counts, Vec<Shown>) {
 /// The rule that what a load showed breaks against a reference: `pages`, the values of the coverage pages in page
 /// order, and `published`, the bytes the writer published under each captured key, in the key order of `shown`. The
 /// judge reads a key's page with `page_of` and a value's `saturated` flag and entries, and never the coverage's own
-/// exclusion rule. A key on a saturated page must read missing. Nothing excludes a key whose page is not saturated and
+/// exclusion rule. A key on a saturated page must read missing. The reference holds the coverage alone, so the judge
+/// takes each captured key for an entry that the load restores unless its coverage excludes it, neither live-only
+/// nor expired, as both entries of [`written`] are: nothing excludes such a key whose page is not saturated and
 /// holds no entry of the key, so the load must serve it its published bytes. The judge rules on no captured key that
 /// an entry of an unsaturated page names: the coverage excludes such a key at version 0 under any interval and at a
 /// later version under an interval that contains it, and the reference holds no captured version. It asserts that
