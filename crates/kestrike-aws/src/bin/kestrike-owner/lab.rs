@@ -5,7 +5,9 @@
 //! - `init --config FILE`, once a host: it loads the configuration, admits the places of the configuration
 //!   and of its key file, takes the state directory's owner lock, and writes, each only where absent, the
 //!   principal key file, the host key and the assignment the host signs for its own instance and the volume of
-//!   its mappings. It never writes the configuration.
+//!   its mappings. A file that stands is kept only where a start accepts it: over a key file the key source
+//!   refuses, or an assignment that does not verify, `init` ends short and writes nothing. It never writes the
+//!   configuration.
 //! - `reset --config FILE`, at the start of a cycle: it loads the configuration, admits the places of the
 //!   configuration and of its key file as `init` does, takes the owner lock, which refuses while an owner
 //!   holds it, and empties the store's records, its watermark and the volume's local records. It keeps the

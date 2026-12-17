@@ -612,6 +612,48 @@ fn init_under_another_instance_or_a_held_lock_fails_with_status_1_and_writes_not
     }
 }
 
+/// `init` over a file that stands and that no start accepts fails with status 1, names the file with the
+/// loader's refusal and changes no byte of either directory: a principal key file the key source refuses,
+/// and an assignment that does not verify under the host key.
+#[test]
+fn init_over_a_kept_file_no_start_accepts_fails_with_status_1_and_writes_nothing() {
+    let (files, state, config) = lab_host("kept", None);
+    let words = ["init", "--config", config.to_str().expect("a path of text")];
+    let (status, ..) = invoked(&words, Some(INSTANCE));
+    assert_eq!(status, Some(DONE));
+    let stand =
+        "of the three files these stand: the principal key file, the host key, the assignment";
+    let keys = files.join("principals.1");
+    let loaded = std::fs::read(&keys).expect("the key file");
+    std::fs::write(&keys, b"no key line\n").expect("another key file");
+    let before = snapshot([&files, &state]);
+    let refused = format!(
+        "kestrike-owner: init: the principal key file that stands is one no start loads (Line(1)); it is \
+         kept as it stands and nothing is written; {stand}\n"
+    );
+    assert_eq!(
+        invoked(&words, Some(INSTANCE)),
+        (Some(FAILED), String::new(), refused)
+    );
+    assert_eq!(snapshot([&files, &state]), before);
+    std::fs::write(&keys, &loaded).expect("the key file again");
+    let assignment = state.join("assignment");
+    let mut other = std::fs::read(&assignment).expect("the assignment");
+    *other.last_mut().expect("an assignment's last byte") ^= 1;
+    std::fs::write(&assignment, &other).expect("another assignment");
+    let before = snapshot([&files, &state]);
+    let (status, out, err) = invoked(&words, Some(INSTANCE));
+    assert_eq!((status, out.as_str()), (Some(FAILED), ""), "{err}");
+    let opening = "kestrike-owner: init: the assignment that stands does not verify under the host key \
+                   that stands (Assignment(";
+    let closing = format!("); it is kept as it stands and nothing is written; {stand}\n");
+    assert!(err.starts_with(opening) && err.ends_with(&closing), "{err}");
+    assert_eq!(snapshot([&files, &state]), before);
+    for dir in [files, state] {
+        std::fs::remove_dir_all(dir).expect("the directory's removal");
+    }
+}
+
 /// `reset` refuses with status 1 while an owner holds the state directory's lock and removes nothing. With the
 /// lock free it empties the store's watermark and the volume's local record, keeps the key file, the host key,
 /// the assignment and the mappings byte for byte, and seeds nothing: the store directory stands empty. The

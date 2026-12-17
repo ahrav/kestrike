@@ -61,7 +61,9 @@ owner's state directory or a staging name, stands at or below the store director
 removes, or reaches its file through a process's own view; `reset` refuses the same places ahead of the owner
 lock. Where a write or a sync fails and the file's name links a file, `init` stops and reports the file as
 standing with its publication unconfirmed; where the name cannot be read behind the failure it says so; it
-reports no earlier state as kept, and the next `init` syncs the directory of each file it keeps. A later change
+reports no earlier state as kept, and the next `init` syncs the directory of each file it keeps. A file that
+stands is kept only where a start accepts it: `init` loads a key file that stands and verifies an assignment
+that stands, and where either refuses it ends with status 1, names the file and writes nothing. A later change
 of the keys is no `init`'s. Its writer writes the whole new key file under a name no configuration has named,
 syncs that file and its directory, and then replaces the configuration, whose `keys` line names the new file,
 by one synced rename with its directory synced: that rename is the one publication point of both files. The

@@ -17,6 +17,11 @@
 //!   the state directory under the owner lock, and replaces no file, so a second run changes no byte. It
 //!   creates no directory. The lock it writes under is the lock of the state directory whose places were
 //!   admitted; under another directory's lock it writes nothing.
+//! - KEPT-LOADS: a file that stands is kept only where a start accepts it. Ahead of the first write the key
+//!   source loads a key file that stands, for the configuration's clients and its PUT grant, and the host key
+//!   that stands verifies an assignment that stands; where either refuses, the provision ends there, names the
+//!   file with the loader's own refusal and writes nothing, so a run that ends with every file written or kept
+//!   left three files a start loads.
 //! - ONE-WRITER: each file goes through the bind module's record writer: a staging file beside its place,
 //!   created exclusively and closed to group and others ahead of its first byte, synced, renamed into place,
 //!   and the directory synced behind the rename. The principal key file is written first.
@@ -249,6 +254,10 @@ enum Unprovisioned {
     Look(File),
     /// An assignment stands and no host key does: a new key would leave the assignment unverifiable.
     Orphaned,
+    /// KEPT-LOADS: the key source refuses the principal key file that stands, so no start loads it.
+    KeptKeys(KeysError),
+    /// KEPT-LOADS: the assignment that stands does not verify under the host key that stands.
+    KeptAssignment(AdmissionError),
     /// The host key that stands is no private file of 32 bytes of the directory's owner.
     HostKey,
     /// The system's entropy refused a draw for the host key.
@@ -276,6 +285,14 @@ impl fmt::Display for Unprovisioned {
             Self::Look(file) => write!(f, "the name of {file} cannot be read"),
             Self::Orphaned => f.write_str(
                 "an assignment stands with no host key, and a new key would not verify it",
+            ),
+            Self::KeptKeys(refusal) => write!(
+                f,
+                "the principal key file that stands is one no start loads ({refusal:?}); it is kept as it stands and nothing is written"
+            ),
+            Self::KeptAssignment(refusal) => write!(
+                f,
+                "the assignment that stands does not verify under the host key that stands ({refusal:?}); it is kept as it stands and nothing is written"
             ),
             Self::HostKey => f.write_str("the host key is no private file of 32 bytes"),
             Self::Entropy(refusal) => write!(f, "the host key's entropy failed: {refusal:?}"),
@@ -328,12 +345,15 @@ fn settled(
 }
 
 /// A provision whose places [`Provision::admitted`] accepted: the canonical form of the state directory they
-/// were admitted for, the key file's path and its bytes.
+/// were admitted for, the key file's path and its bytes, and the configuration's clients and PUT grant, under
+/// which a key file that stands is loaded.
 #[derive(Debug)]
 struct Provision {
     state: PathBuf,
     keys: PathBuf,
     text: Vec<u8>,
+    principals: Vec<u32>,
+    put: Vec<u32>,
 }
 
 /// The lab assignment of the host `instance` for `volume`: the instance as its own owner, and every other
@@ -387,6 +407,8 @@ impl Provision {
             state,
             keys: config.keys.clone(),
             text,
+            principals,
+            put: config.put.clone(),
         })
     }
 
@@ -422,9 +444,10 @@ impl Provision {
     /// # Errors
     ///
     /// Ahead of the first write, in order: `Lock`; `Directory`; `Mappings`; `Instance`; `Look` for the key
-    /// file, the host key and the assignment; `Orphaned`; `Entropy` for a host key to draw, or `HostKey` for
-    /// one to read; `Assignment`. Then, for each file in the order written, `Unwritten`, `Unconfirmed` or
-    /// `Unread`.
+    /// file, the host key and the assignment; `Orphaned`; `KeptKeys` for a key file that stands and
+    /// `KeptAssignment` for an assignment that stands (KEPT-LOADS); `Entropy` for a host key to draw, or
+    /// `HostKey` for one to read; `Assignment`. Then, for each file in the order written, `Unwritten`,
+    /// `Unconfirmed` or `Unread`.
     fn written(
         &self,
         lock: &OwnerLock,
@@ -452,6 +475,14 @@ impl Provision {
             [absent(FILES[0])?, absent(FILES[1])?, absent(FILES[2])?];
         if host_key_absent && !unassigned {
             return Err(Unprovisioned::Orphaned);
+        }
+        if !keys_absent {
+            let loaded = PrincipalKeys::load(&self.keys, &self.principals, &self.put);
+            loaded.map(drop).map_err(Unprovisioned::KeptKeys)?;
+        }
+        if !unassigned {
+            let verified = lock.verified_assignment();
+            verified.map(drop).map_err(Unprovisioned::KeptAssignment)?;
         }
         // Every byte the writes need is made ahead of the first write, so a refusal leaves no file written.
         let mut key = [0; 32];
@@ -572,7 +603,8 @@ pub fn lab_provision(path: &Path, config: &Config, host: &Host) -> Result<LabPro
 impl LabProvision {
     /// Writes, each only where absent, the principal key file, the host key from the system's entropy and the
     /// assignment signed under that key for `instance`, the host's own, under `lock`, the owner lock of the
-    /// configuration's state directory (ONLY-WHEN-ABSENT, ONE-WRITER). Returns the line for the caller's
+    /// configuration's state directory (ONLY-WHEN-ABSENT, ONE-WRITER). A file that stands is kept only where
+    /// a start accepts it (KEPT-LOADS). Returns the line for the caller's
     /// operator: each of the three files, in the order written, with whether it was written or kept.
     ///
     /// The caller reads `instance` from the host's identity. The provision takes it as given and holds it to

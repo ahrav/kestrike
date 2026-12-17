@@ -189,20 +189,80 @@ fn a_provision_writes_three_files_the_loaders_accept_and_a_second_run_changes_no
     );
 }
 
-/// ONLY-WHEN-ABSENT: a key file that stands is kept whatever it holds. A file of other bytes under the key
-/// file's name stays byte for byte, and the two files behind it are written.
+/// ONLY-WHEN-ABSENT and KEPT-LOADS: a key file that stands is kept as it stands. One of other keys that the
+/// key source loads for the configuration stays byte for byte, and the two files behind it are written. One
+/// the key source refuses ends the provision ahead of its first write: the line names the file and the
+/// loader's refusal, and neither directory changes.
 #[test]
-fn a_key_file_that_stands_is_kept_whatever_it_holds() {
+fn a_key_file_that_stands_is_kept_where_the_key_source_loads_it_and_ends_the_provision_where_not() {
     let rig = Rig::new();
     let (provision, config) = rig.provision();
-    let other = b"another key file\n";
-    drop(rig.files.file("principals.1", other, 0o600));
+    let other = format!("11={}\n12={}\n", "ab".repeat(32), "cd".repeat(32));
+    drop(rig.files.file("principals.1", other.as_bytes(), 0o600));
     let lock = rig.lock();
     assert_eq!(
         provision.written(&lock, INSTANCE, draws()),
         Ok([false, true, true])
     );
-    assert_eq!(fs::read(&config.keys).unwrap(), other);
+    assert_eq!(fs::read(&config.keys).unwrap(), other.as_bytes());
+
+    let rig = Rig::new();
+    let (provision, _) = rig.provision();
+    drop(rig.files.file("principals.1", b"no key line\n", 0o600));
+    let lock = rig.lock();
+    let before = rig.entries();
+    let ended = provision.written(&lock, INSTANCE, draws());
+    assert_eq!(ended, Err(Unprovisioned::KeptKeys(KeysError::Line(1))));
+    assert_eq!(rig.entries(), before, "nothing is written");
+    assert_eq!(
+        line(ended, || provision.stand(&lock)),
+        Err(
+            "the principal key file that stands is one no start loads (Line(1)); it is kept as it stands \
+             and nothing is written; of the three files these stand: the principal key file"
+                .to_owned()
+        )
+    );
+}
+
+/// KEPT-LOADS: an assignment that stands and does not verify under the host key that stands ends the
+/// provision ahead of its first write, with the three files as they stood, the key file's directory unsynced
+/// and no byte changed.
+#[test]
+fn an_assignment_that_stands_and_does_not_verify_ends_the_provision_with_nothing_written() {
+    let rig = Rig::new();
+    let (provision, _) = rig.provision();
+    let lock = rig.lock();
+    assert_eq!(provision.written(&lock, INSTANCE, draws()), Ok([true; 3]));
+    let signed = fs::read(rig.state.path("assignment")).unwrap();
+    let mut other = signed.clone();
+    *other.last_mut().expect("an assignment's last byte") ^= 1;
+    fs::write(rig.state.path("assignment"), &other).unwrap();
+    let before = rig.entries();
+    let (ended, reached) =
+        scripted_run(&[], |_| {}, || provision.written(&lock, INSTANCE, no_draw));
+    assert!(
+        matches!(
+            ended,
+            Err(Unprovisioned::KeptAssignment(AdmissionError::Assignment(_)))
+        ),
+        "{ended:?}"
+    );
+    assert!(
+        reached.is_empty(),
+        "no step of a write or a sync: {reached:?}"
+    );
+    assert_eq!(rig.entries(), before, "nothing is written");
+    let text = line(ended, || provision.stand(&lock)).unwrap_err();
+    let opening =
+        "the assignment that stands does not verify under the host key that stands (Assignment(";
+    let closing = "); it is kept as it stands and nothing is written; of the three files these stand: the \
+                   principal key file, the host key, the assignment";
+    assert!(
+        text.starts_with(opening) && text.ends_with(closing),
+        "{text}"
+    );
+    fs::write(rig.state.path("assignment"), &signed).unwrap();
+    assert_eq!(provision.written(&lock, INSTANCE, no_draw), Ok([false; 3]));
 }
 
 /// ONLY-WHEN-ABSENT under the lock of the admitted state directory alone: under another directory's owner
