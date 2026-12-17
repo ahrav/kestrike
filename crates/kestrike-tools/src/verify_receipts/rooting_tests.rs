@@ -996,6 +996,100 @@ fn the_library_is_the_first_root_where_the_manifest_leaves_its_name_and_path() {
     assert!(!names_library("far-kit", "far-kit") && !names_library("far", "probe"));
 }
 
+/// Cargo builds a library's test executable under the library's key: `lib.name`, or the
+/// package name by default, with `-` replaced by `_`. When a binary or integration test
+/// shares the library's key, [`rooting`] returns [`Rooting::Unread`] for the duplicate target
+/// regardless of the crate directory's name. When only the library matches the key and the
+/// key differs from the crate directory's name, [`rooting`] returns [`Rooting::Unread`]
+/// identifying the explicit `lib.name` or the default package name. When only a binary
+/// matches the key, [`rooting`] returns [`Rooting::Binary`]. When only the library matches
+/// and the key equals the crate directory's name, [`rooting`] returns [`Rooting::First`].
+#[test]
+fn a_library_counts_under_its_own_key_in_a_crate_directory_of_any_name() {
+    let renamed = format!("{OPEN}\n[lib]\nname = \"probe\"\n");
+    let near = "[package]\nname = \"near\"\n";
+    let binary = "\n[[bin]]\nname = \"probe\"\npath = \"src/main.rs\"\n";
+    let both: &[&str] = &["src/lib.rs", "src/main.rs"];
+    let beside: &[&str] = &["src/lib.rs", "tests/probe.rs"];
+    let twice = |target: &str, other: &str| {
+        unread(&format!(
+            "declares the target {target} more than once: its library and the {other}"
+        ))
+    };
+    let shared = [
+        (
+            format!("{renamed}{binary}"),
+            both,
+            "probe",
+            twice("probe", "[[bin]] table probe at src/main.rs"),
+        ),
+        (
+            renamed.clone(),
+            beside,
+            "probe",
+            twice("probe", "inferred test tests/probe.rs"),
+        ),
+        (
+            near.to_owned(),
+            &["src/lib.rs", "tests/near.rs"][..],
+            "near",
+            twice("near", "inferred test tests/near.rs"),
+        ),
+        (
+            near.to_owned(),
+            both,
+            "near",
+            twice("near", "inferred bin src/main.rs"),
+        ),
+        (
+            renamed.clone(),
+            &["src/lib.rs"][..],
+            "probe",
+            unread("names its library probe"),
+        ),
+        (
+            format!("{OPEN}\n[lib]\nname = \"pro-be\"\n"),
+            &["src/lib.rs", "tests/pro_be.rs"][..],
+            "pro_be",
+            twice("pro_be", "inferred test tests/pro_be.rs"),
+        ),
+        (
+            near.to_owned(),
+            &["src/lib.rs"][..],
+            "near",
+            unread("names its package near"),
+        ),
+    ];
+    for (manifest, files, target, expected) in shared {
+        let found = asked(&manifest, files, target);
+        assert_eq!(found, Ok(expected), "{manifest} {files:?}");
+    }
+    let other = format!("{OPEN}\n[lib]\nname = \"core\"\n");
+    let alone = [
+        (format!("{OPEN}{binary}"), both, "probe", Rooting::Binary),
+        (format!("{other}{binary}"), both, "probe", Rooting::Binary),
+        (OPEN.to_owned(), beside, "probe", Rooting::Tests),
+        (other, beside, "probe", Rooting::Tests),
+        (
+            near.to_owned(),
+            &["src/main.rs"][..],
+            "near",
+            Rooting::Binary,
+        ),
+        (
+            near.to_owned(),
+            &["tests/near.rs"][..],
+            "near",
+            Rooting::Tests,
+        ),
+        (OPEN.to_owned(), &["src/lib.rs"][..], "far", Rooting::First),
+    ];
+    for (manifest, files, target, expected) in alone {
+        let found = asked(&manifest, files, target);
+        assert_eq!(found, Ok(expected), "{manifest} {files:?}");
+    }
+}
+
 /// With `package.autolib = false`, Cargo requires `[lib]` to declare the library even when a
 /// `[[bin]]` target shares its name. The `[lib].path` field defaults to `src/lib.rs`. Test
 /// target discovery is independent of `package.autolib`.

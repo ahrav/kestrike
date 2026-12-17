@@ -516,6 +516,24 @@ struct Candidate {
     rooting: Rooting,
 }
 
+/// When the crate directory has a different name, `renamed` supplies the reason for
+/// [`Rooting::Unread`] if the library's key matches `target`. Cargo builds the library's test
+/// executable under that key, so the library counts toward `target`. A `[lib]` table or a
+/// regular `src/lib.rs` file establishes the library target.
+fn renamed(declared: &Declared, package: &Path, target: &str) -> Result<Option<String>, PathError> {
+    let Some(library) = &declared.library else {
+        return Ok(None);
+    };
+    let keyed = |name: &str| name.replace('-', "_") == target;
+    let clause = match &library.name {
+        Some(name) if keyed(name) => format!("names its library {name}"),
+        None if keyed(&declared.package) => format!("names its package {}", declared.package),
+        _ => return Ok(None),
+    };
+    let stands = library.table || ownership::is_file(&package.join("src/lib.rs"))?;
+    Ok(stands.then_some(clause))
+}
+
 fn pathless(
     declared: &Declared,
     package: &Path,
@@ -652,6 +670,10 @@ fn candidates(
             }
             _ => {}
         }
+    } else if let Some(clause) = renamed(declared, package, target)? {
+        let shown = "its library".to_owned();
+        let rooting = Rooting::Unread(clause);
+        found.push(Candidate { shown, rooting });
     }
     found.extend(tabled(declared, package, target)?);
     for kind in ["test", "bin"] {
@@ -675,6 +697,11 @@ fn candidates(
 /// explicit `[lib]` table to recognize the library; otherwise it returns [`Rooting::Unread`].
 /// [`Rooting::First`] requires a regular `src/lib.rs`. Without that file the library's lookup
 /// delegates to [`plain_binary`], and a table that names `src/lib.rs` yields
+/// [`Rooting::Unread`].
+/// `rooting` counts the library under its normalized key: `lib.name`, or the package name by
+/// default, with `-` replaced by `_`. When the library key differs from the crate directory's
+/// name, a sole library candidate yields [`Rooting::Unread`] with a clause that names the
+/// library or the package, and a further candidate under the same key yields the count's
 /// [`Rooting::Unread`].
 /// `rooting` uses `package.autotests` alone to determine automatic test discovery, including
 /// for 2015-edition crates with explicit `[[test]]` tables. For a target
