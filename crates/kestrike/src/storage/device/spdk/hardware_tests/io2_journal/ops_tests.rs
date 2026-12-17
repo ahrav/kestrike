@@ -150,7 +150,7 @@ fn first_block(plan: &Planned, cut: u64) -> u64 {
     (units - journal + cut % journal) * IO_UNIT as u64
 }
 
-/// Seals the open block of `storage`'s log and fails each write of the unit at `unit` at the device, and no other command, through 64 turns of `step`, which steps the tenure with no operation started. Returns the writes it failed, in the order of their submission.
+/// Seals the open block of `storage`'s log and fails each write of the unit at `unit` at the device, and no other command, through 64 turns of `step`, the caller's step of the tenure, which starts no operation. Returns the writes it failed, in the order of their submission.
 fn failed(
     step: &mut dyn FnMut(),
     (control, storage): (&SimControl, &Storage<TestPlatform>),
