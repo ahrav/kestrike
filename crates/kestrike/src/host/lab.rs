@@ -2,10 +2,10 @@
 //! module is declared under the lab cfg alone, so no default build compiles it, and each item it names stands
 //! under that cfg in the file that declares it.
 //!
-//! - [`lab_client`]: the client of the state directory's file store, the first store of a lab owner on one
-//!   host. It refuses a mapping of another reach than `Shared`.
+//! - [`lab_client`]: the client of the state directory's file store, which one host reads and writes. It
+//!   refuses a mapping of another reach than `Shared`.
 //! - [`LabListing`]: the configured listing, which names the configuration's own attachment in place of a
-//!   control plane's listing.
+//!   control plane's listing; `Config::listing` is its one constructor.
 //! - [`LabStop`]: the guard of the process's SIGTERM and the flag its handler sets, which an incarnation reads
 //!   as its stop request.
 //! - [`lab_clock`]: the fixture clock's fixed trusted reading, for an owner and a standby alike.

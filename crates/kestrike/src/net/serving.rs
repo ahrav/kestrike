@@ -221,8 +221,9 @@ impl Drop for Serving {
 
 /// The stop request of a lab owner process: the guard of the process's SIGTERM and the flag its handler sets.
 /// While the value lives, SIGTERM's action is the close handler and the signal is open on the thread that
-/// installed it, as [`Serving`] states; dropping it on that thread restores the action the install replaced.
-/// At most one guard holds the disposition, a [`Serving`] of the same process among them.
+/// installed it. The value is neither `Send` nor `Sync`: its drop runs on the installing thread, blocks the
+/// signal again where that thread had it blocked and restores the action the install replaced. At most one
+/// guard of the process holds the disposition, the crate's own serving guard among them.
 #[cfg(kestrike_lab)]
 pub struct LabStop {
     /// Restores the action the install replaced when the value drops.
@@ -237,16 +238,18 @@ impl LabStop {
     ///
     /// # Errors
     ///
-    /// As [`Serving::installed_on`] states: `ErrorKind::Other` while another guard holds the disposition, and
-    /// the error number of a refused `sigaction` or `pthread_sigmask`.
+    /// `ErrorKind::Other`, with no error number, while another guard holds the disposition; and the error
+    /// number of a refused `sigaction` or `pthread_sigmask`, behind which the signal's action stands as it
+    /// stood.
     pub fn install() -> std::io::Result<Self> {
         Serving::try_installed().map(|serving| Self { _serving: serving })
     }
 
-    /// The flag the handler sets: it reads `true` once a SIGTERM reached the handler since the install. It is
-    /// the process's one request word, which outlives the guard: a caller reads it as its stop request for as
-    /// long as this guard lives, and the next install clears it.
-    pub fn flag(&self) -> &'static AtomicBool {
+    /// The flag the handler sets: it reads `true` once a SIGTERM reached the handler since the install. The
+    /// borrow ends with the guard, so no caller reads the flag behind the drop that restores the replaced
+    /// action, where no handler sets it. The word itself is the process's one request word, which the next
+    /// install clears.
+    pub fn flag(&self) -> &AtomicBool {
         &REQUESTED
     }
 }

@@ -575,6 +575,18 @@ impl Config {
             attachment,
         })
     }
+
+    /// The configured listing of `volume`: the listing a lab owner reads in place of a control plane's, which
+    /// names this configuration's `attachment` and no other record. It is the one constructor of the listing,
+    /// so no caller builds one from an instance of another source, the host's verified one among them, which
+    /// the listing's check compares it with.
+    #[cfg(kestrike_lab)]
+    pub fn listing(&self, volume: VolumeId) -> LabListing {
+        LabListing {
+            volume,
+            attachment: self.attachment,
+        }
+    }
 }
 
 /// The configured listing: the attachment records of one volume as the owner's configuration states them, one
@@ -588,15 +600,6 @@ impl Config {
 pub struct LabListing {
     volume: VolumeId,
     attachment: InstanceId,
-}
-
-#[cfg(kestrike_lab)]
-impl LabListing {
-    /// The listing of `volume` that names `attachment`, the instance of the owner's configuration, and no other
-    /// record.
-    pub fn new(volume: VolumeId, attachment: InstanceId) -> Self {
-        Self { volume, attachment }
-    }
 }
 
 #[cfg(kestrike_lab)]

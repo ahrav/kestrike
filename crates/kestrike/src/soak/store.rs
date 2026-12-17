@@ -805,15 +805,16 @@ pub(crate) fn gated_client(
 /// wrapper: it preserves the shard record's presence and contents and creates no record, so a volume's records
 /// come from the lab's own seeding. The client's lifetime is independent of `lock`, so a lane thread can own the
 /// client while the caller retains the lock, which holds the store's one-writer exclusion for the process.
-///
-/// The store's requests reach files of this host alone, so one host reads and writes it: it is the first store
-/// of a lab owner on one host, and the exchange two hosts read replaces this constructor.
+/// The store's requests reach files of this host alone, so one host reads and writes it.
 ///
 /// # Errors
 ///
-/// A mapping whose [`reach`] is not `Shared` is refused ahead of the store directory, by the comparison
-/// [`open`] makes of a record's reach, with the code of that refusal: a lab owner fences through reservations
-/// alone. Otherwise the failures of [`held`] and of `Client::open`.
+/// In order, each as the text its caller prints to its operator, since no incarnation has begun and no open
+/// line names it: a mapping whose [`reach`] is not `Shared`, by the comparison the bound soak makes before it
+/// opens its store (`policy::admitted`) and with that refusal's text and code, since a lab owner fences
+/// through reservations alone; a mapping the driver does not attach, by the rule and with the text of
+/// [`open`]'s own check, so a record whose kind and identity state no ownership mechanism yields no client;
+/// then the failures of [`held`] and of `Client::open`. The first two stand ahead of the store directory.
 #[cfg(kestrike_lab)]
 pub fn lab_client(
     lock: &OwnerLock,
@@ -825,13 +826,8 @@ pub fn lab_client(
     ),
     String,
 > {
-    let mapped = reach(nvme);
-    if mapped != Reach::Shared {
-        let code = OpenReason::SingleReach(SingleReachCheck::Reach(mapped));
-        return Err(format!(
-            "soak store: the mappings record a device of {mapped:?} reach, {code}; a lab owner serves a volume of shared reach"
-        ));
-    }
+    super::policy::admitted(nvme, reach(nvme)).map_err(|refused| refused.to_string())?;
+    attachable(nvme)?;
     let (store, log, shard, host) = held(lock)?;
     let client = Client::open(store, log).map_err(|error| unopened(error).text())?;
     Ok((client, (shard, host, NAMESPACE)))
