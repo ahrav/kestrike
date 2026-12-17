@@ -144,11 +144,14 @@ members.warm_install_run: raw-read-p50 as hit-latency-p50 and hit-latency-p50-ca
 hit-latency-p99 and hit-latency-p99-capture, raw-write-p99 as fill-latency-p99, raw-read-rate as
 hit-throughput and hit-throughput-capture, and raw-write-rate as fill-throughput. A latency line carries the
 raw line's value, low and high as measure-judge fio printed them. The raw jobs move whole blocks of 4096
-bytes and a rate row counts bodies, so a rate line carries the raw rate in bodies a second: fio's bytes a
-second times the sum of the classes' bodies over the sum of their whole-block lengths, at the workload's
-weights, rounded down. The conversion is the same for every run and adjusts no figure to a check. The tools
-hand fio each whole-block length's share of the jobs in whole percents, so a workload whose weights give a
-length no whole percent is refused by the workload's variable: its raw jobs would draw another mix.
+bytes and a rate row counts the bytes of bodies, so a rate line carries the raw rate in body bytes a second:
+fio's bytes a second times the sum of the classes' bodies over the sum of their whole-block lengths, at the
+workload's weights, rounded down. The factor takes the kind's weights, so a printed rate is the body bytes a
+second that the kind's mix carries at fio's byte rate, and it is exact where the job's requests hold the
+classes at those weights; low and high are one window each. The conversion is the same for every run and
+adjusts no figure to a check. The tools hand fio each whole-block length's share of the jobs in whole
+percents, so a workload whose weights give a length no whole percent is refused by the workload's variable:
+its raw jobs would draw another mix.
 RECORD states form, the run, the cycle, the kind, the seed, the class, the commit, the digests of the test
 executable, of the sealed tools and of the workload file, rustc, the load averages with their source at the
 start and the end, under working the open-loop rate the tools pace the rated jobs from, the device's node
@@ -163,9 +166,10 @@ fio_left that the runner ended its capture of fio-run in an error, unstopped tha
 stands behind the run or could not be removed, and exit the run's status. The record is printed and not
 published in the state directory.
 Exit 0 with the eight lines and RECORD; exit 1 with RECORD and no MEASURE line for a run that a tool, a
-check or the limit ended, and where standard output refuses a line; exit 2 with this text for a refused
-variable, class, kind, state or device, for a mark of an unproven stop that stands at the start, and for a
-caller that is not root in the host's PID namespace.";
+check or the limit ended. Exit 1 also where standard output refuses a write: the lines written ahead of the
+refused write stand, RECORD can be missing or cut short, and such an output is no characterization. Exit 2
+with this text for a refused variable, class, kind, state or device, for a mark of an unproven stop that
+stands at the start, and for a caller that is not root in the host's PID namespace.";
 
 fn usage(why: &str) -> i32 {
     said::said(format_args!("characterize: {why}\n{USAGE}\n{NOTE}"));
@@ -215,7 +219,7 @@ pub(super) fn fio_of(
     Ok((path, sha256))
 }
 
-/// The limit a run needs at the least: the seconds of the raw run's five timed jobs, three of `steady_s` and two of `saturation_s`. The job that fills the span ahead of them has no stated length, so a limit that passes this floor can still end the run. A limit below it is refused by its variable ahead of every act, since a run that the limit ends leaves the fio it started running.
+/// The limit a run needs at the least: the seconds of the raw run's five timed jobs, three of `steady_s` and two of `saturation_s`. The job that fills the span ahead of them has no stated length, so a limit that passes this floor can still end the run. A limit below it is refused by its variable behind the signal's setting, the reads of the workload, the shared input checks and the admission of the class, and ahead of every tool's start and every write, since a run that the limit ends leaves the fio it started running.
 pub(super) fn limit_admitted(
     limit_s: u64,
     (steady_s, saturation_s): (u64, u64),
@@ -318,7 +322,7 @@ impl Sums {
         (self.bodies, self.blocks)
     }
 
-    /// `rate`, whole-block bytes a second, in bodies a second: the rate times the bodies over the blocks, rounded down.
+    /// `rate`, whole-block bytes a second, in body bytes a second: the rate times the bodies over the blocks, rounded down.
     fn in_bodies(&self, rate: u64) -> u64 {
         let bodies = u128::from(rate) * u128::from(self.bodies) / u128::from(self.blocks);
         u64::try_from(bodies).unwrap_or(u64::MAX)
@@ -337,7 +341,7 @@ fn rate_figures(rest: &str) -> Option<[u64; 3]> {
     Some([whole(value)?, whole(low)?, whole(high)?])
 }
 
-/// The eight lines of a run from `raw`, the judge's raw lines of `kind`, with what `RECORD` states of the two rate lines: each row of the arm "none" and then each row of the capture arm, under its target's id, with the figures of its raw counterpart in [`RAW`] and the member `install_run`. A capture row takes the figure of its twin, since both arms meet one device. A latency row takes its counterpart's value, low and high as the judge printed them. A rate row takes them in the row's own unit, bodies a second: fio's whole-block bytes a second times the bodies over the blocks of `sums`, each rounded down. The conversion is the same for every run and takes no figure of a run but the rate itself. The second value holds the two sums and, for each raw rate line, fio's figures and the figures printed. A raw line that no row takes is dropped, and a row whose counterpart the judge did not print, or whose rate line holds another form than three whole numbers, refuses every line.
+/// The eight lines of a run from `raw`, the judge's raw lines of `kind`, with what `RECORD` states of the two rate lines: each row of the arm "none" and then each row of the capture arm, under its target's id, with the figures of its raw counterpart in [`RAW`] and the member `install_run`. A capture row takes the figure of its twin, since both arms meet one device. A latency row takes its counterpart's value, low and high as the judge printed them. A rate row takes them in the row's own unit, body bytes a second: fio's whole-block bytes a second times the bodies over the blocks of `sums`, each rounded down. The conversion is the same for every run and takes no figure of a run but the rate itself. The second value holds the two sums and, for each raw rate line, fio's figures and the figures printed. A raw line that no row takes is dropped, and a row whose counterpart the judge did not print, or whose rate line holds another form than three whole numbers, refuses every line.
 pub(super) fn under_targets(
     raw: &[String],
     kind: &str,

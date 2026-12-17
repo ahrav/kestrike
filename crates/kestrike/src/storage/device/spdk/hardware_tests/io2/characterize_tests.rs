@@ -270,7 +270,7 @@ fn the_raw_lines_of_a_recorded_output_stand_under_the_eight_target_ids_with_the_
     );
 }
 
-/// Under a rate row's id the raw rate is printed in bodies a second: fio's whole-block bytes a second times the classes' bodies over their whole-block lengths, at the kind's weights. A raw rate of exactly a number of commands a second times the whole-block mean prints that number times the mean body, the value a rate row's limit states for it, and not more. A class table with one class changed moves both sums and the printed figure. A latency line is printed as the judge printed it, whatever the sums, and the record's part states the two sums with fio's own figures and the printed ones.
+/// Under a rate row's id the raw rate is printed in body bytes a second: fio's whole-block bytes a second times the classes' bodies over their whole-block lengths, at the kind's weights. A raw rate of exactly a number of commands a second times the whole-block mean prints that number times the mean body, the value a rate row's limit states for it, and not more. A class table with one class changed moves both sums and the printed figure. A latency line is printed as the judge printed it, whatever the sums, and the record's part states the two sums with fio's own figures and the printed ones.
 #[test]
 fn a_raw_rate_is_printed_in_bodies_and_a_raw_latency_as_the_judge_printed_it() {
     let kind = Sums::of(&KIND_CLASSES).unwrap();
