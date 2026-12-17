@@ -19,12 +19,15 @@
 //!   retire that a fresh acquisition or a bring-up short of `Live` ended with, which publishes a parked status
 //!   with the exit's label and no entry. A park reads the role through the store client: an exit that parks
 //!   behind a lane whose end unwound has no client left and runs no park, which the result shows as an exit
-//!   that parks beside no park's end and no client.
+//!   that parks beside no park's end and no client. An unwind of the caller's `stop` or `park`, or of
+//!   [`bring_up`]'s setup ahead of its first turn, is no exit: it leaves through [`incarnate`].
 //! - FALLBACK-PAIRED: a bring-up that ends short of `Live` reaches [`settle`], which calls [`fall_back`] exactly
-//!   once, inside an unwind boundary, ahead of the hand-over and of the custody's release.
-//! - FOUR-BUILDERS: serving duties come from [`Duties::new`] and each of the builders `capturing`, `rolling`,
-//!   `requesting` and `linked` whose inputs the caller gave. A refused capture policy ends the tenure before it
-//!   serves.
+//!   once, inside an unwind boundary, ahead of the hand-over and of the custody's release. A bring-up whose
+//!   setup unwinds ahead of its first turn ends with nothing returned and reaches no fallback (ONE-EXIT).
+//! - FOUR-BUILDERS: serving duties come from [`Duties::over`], which [`Duties::new`] wraps, and from the in-place
+//!   form of each of the builders `capturing`, `rolling`, `requesting` and `linked` whose inputs the caller gave
+//!   (`set_capturing`, `set_rolling`, `set_requesting` and `set_linked`, which the by-value builders wrap). A
+//!   refused capture policy ends the tenure before it serves.
 //! - STOP-BEFORE-WAIT: the caller's stop takes the custody an incarnation leaves, the transport beside the disk
 //!   side, before the store lane ends and before a park begins, so a stalled store job holds no driver back. An
 //!   incarnation that took no custody of a disk and parks hands its transport alone to the stop ahead of its
@@ -32,16 +35,17 @@
 //!   incarnation that took no custody and does not park, and a role that waits, return the transport in the
 //!   result with no stop. The last driver call of a custody's release, the one that consumes a quiesced volume
 //!   or shuts an owner down, runs inside an unwind boundary: where it unwinds, the stop takes what the unwind
-//!   left ([`Held::Unwound`]) and the incarnation ends [`Rerun::Unwound`].
+//!   left ([`Held::Unwound`]) and the incarnation ends [`Rerun::Unwound`]. The order holds for the lane the
+//!   caller's `lane` closure hands back: a lane that the closure started and then lost ends inside the closure.
 //! - CAUSE-KEPT: a refused open's [`Cause`] is the value the refusing step returned, where the step returns a
 //!   typed value ([`cause`](super::cause) lists them); a record of another reach is refused with the check
 //!   [`begin`] builds for it. The other ends ahead of a tenure and of serving carry no value of their own, and
-//!   their cause is the exit: a fault that holds the refusal's text for a `Starting` status the cell refused,
-//!   records the caller's vetting step refused, serving periods that pass their window, a lane that failed to
-//!   start and a capture policy that was refused; and a rerun, which holds no text, for a role read that failed
-//!   and for an unwind of the role read,
-//!   of the caller's code ahead of the sequence, of a bring-up's own turn, of the lane's start, of the reading
-//!   behind it or of the duties' build.
+//!   their cause is the exit: a fault that holds the refusal's text for a `Starting` status the cell refused, a
+//!   volume read that returned another volume's record, records the caller's vetting step refused, serving
+//!   periods that pass their window, a lane that failed to start or that started with a job outstanding, and a
+//!   capture policy that was refused; and a rerun, which holds no text, for a role read that failed and for an
+//!   unwind of the role read, of the caller's code ahead of the sequence, of a bring-up's own turn, of the
+//!   lane's start, of the reading behind it or of the duties' build.
 //!
 //! What ends each wait of an incarnation: [`begin`]'s wait for the agent's take polls `now_us` and yields the
 //! thread between readings; a sequence's device steps are timed on [`Device::clock`]; the bring-up and the drains
@@ -198,7 +202,8 @@ pub struct Unbegun<'a, D: Disk> {
     pub refusal: Option<RecoveryRefusal>,
     /// What the sequence's fencer released.
     pub device: Release<'a, D>,
-    /// The role the records named for the host, `None` where the incarnation ended ahead of its role read.
+    /// The role the records named for the host, `None` where the incarnation ended ahead of its role read or on
+    /// an unwind of the caller's code ahead of the sequence.
     pub role: Option<Role>,
     /// The role a park behind this end waits in. `None` where the incarnation ended ahead of its role read,
     /// through an exit that does not park.
@@ -857,10 +862,14 @@ pub enum Incarnated<S, L, Z, T> {
 /// caller's stop. Each of these ends goes through the owner's teardown and the caller's stop. A teardown's last
 /// shutdown, behind these ends and behind the serving loop, runs inside an unwind boundary as [`settle`]'s
 /// release does: where it unwinds the incarnation ends [`Rerun::Unwound`] and the stop takes
-/// [`Held::Unwound`]. A started lane whose duties were not built ends
+/// [`Held::Unwound`]. A lane that `lane` handed back and whose duties were not built ends
 /// behind the caller's stop too and returns its client: the lane behind a reading that unwound, a lane that
 /// came from its start with a job outstanding, which ends the tenure with the fault [`OUTSTANDING`], and the
-/// lane a builder of the duties that unwound left, on its own or inside the duties as far as they stand.
+/// lane a builder of the duties that unwound left, on its own or inside the duties as far as they stand. The
+/// driver orders the lane that `lane` hands back in `Ok`, and no other: `lane` returns its lane straight behind
+/// the start, with no fallible work and no job submitted behind it. A lane that the closure started and then
+/// lost, by an error or an unwind of its own, ends inside the closure, ahead of the stop, and a threaded lane
+/// with a job at work is joined there.
 /// `opened` takes the open's outcome exactly once for each open, at the point the open ends: an accepted open
 /// behind the duties' build and ahead of the first serving turn, and a refused one ahead of the caller's stop and
 /// of a park. A caller that reports an open reports it from that call, since the result returns only once the
@@ -872,7 +881,8 @@ pub enum Incarnated<S, L, Z, T> {
 /// left the owner in, publishes its ending status behind the hook ([`Duties::end_turn`]), so a park behind it
 /// carries that turn's entry; that holds for a turn the duties ended as well, where the state the hook left
 /// names another exit than the one the duties' status was built under, and the status built behind the hook
-/// replaces theirs.
+/// replaces theirs. A hook that changes the owner's state on such a turn and leaves the exit as it was, as a
+/// withdrawal that names no exit does, leaves the duties' status as the turn's ending status.
 /// Duties with no status link publish none, and a park behind them carries the
 /// exit's label and no entry. A serving turn reads the stop request once, behind the hook: a turn that reads it
 /// set publishes its ending status too and ends the tenure, [`Exit::Stopped`] where no exit of the owner's
@@ -887,8 +897,9 @@ pub enum Incarnated<S, L, Z, T> {
 /// side: the driver parks on that word and checks no device itself.
 /// Where it returns an error no park follows, the incarnation issues no later device command, and the result
 /// carries the error; the custody stays as the closure left it. The stop's error returns behind the lane's end,
-/// which waits for the lane's job in flight: a view's two store reads, each under the periods' store deadline,
-/// or a listing under the periods' listing deadline. The driver
+/// which waits for the whole job the lane runs, of whichever kind the duties submitted: each store call of it
+/// under the periods' store deadline and a listing call under the periods' listing deadline, with no bound on
+/// the job as a whole. The driver
 /// adds no bound of its own. A stop closure that unwinds takes the custody it was handed with it: the driver
 /// cannot return what the closure's frame held. `park` waits until a view period passed, as [`wait`] takes it,
 /// or until `bound_us` microseconds of it passed, whichever comes first, and returns whether the view period
@@ -901,7 +912,9 @@ pub enum Incarnated<S, L, Z, T> {
 /// park. `opened` runs inside an unwind boundary: a report of a refused open that unwinds is
 /// discarded, and a report of an accepted open that unwinds ends the tenure [`Rerun::Unwound`] before it serves,
 /// through the owner's teardown, the caller's stop and the lane's end. `stop` and `park` run outside every unwind
-/// boundary of the incarnation: an unwind of either leaves through `incarnate`.
+/// boundary of the incarnation: an unwind of either leaves through `incarnate`. So does an unwind of
+/// [`bring_up`]'s setup ahead of its first turn, where the attach-shape check, the volume's attach and the owner's
+/// start call the disk and the transport: the driver and the transport drop in the frame that unwound.
 ///
 /// The open is accepted once the owner is `Live` and its duties are built, as [`Opening::accepted`] states.
 /// Every other end is a refused open with its [`Cause`]: the one [`begin`] or [`settle`] returned, or else the
@@ -1093,8 +1106,8 @@ where
         // outside the reading's boundary and outside the build's: where the reading unwinds, or the lane came
         // with a job outstanding, the lane is kept; and the builders work on the lane and on the duties in
         // two places of this frame, so duties that refused their capture policy and a builder that unwound
-        // leave the lane in one of them, on its own or inside the duties as far as they stand. Every started
-        // lane therefore ends behind the caller's stop.
+        // leave the lane in one of them, on its own or inside the duties as far as they stand. Every lane that
+        // `lane` hands back therefore ends behind the caller's stop.
         let unwound = Exit::Rerun(Rerun::Unwound);
         unstarted = Some(client);
         // The caller's error leaves the boundary as its kind alone, so the error drops inside it: a payload

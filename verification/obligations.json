@@ -4494,7 +4494,7 @@
       "id": "a-bring-up-is-paired-with-fall-back",
       "property": "P6; FALLBACK-PAIRED",
       "transition": "host::incarnation::incarnate over a warm volume whose suffix block fails its check: the restart, a bring_up that holds on the refused warm load with a verdict of drop, and settle with a clear that commits, a clear the store refuses behind another writer's move while the cell is held, and a log that unwinds behind the clear",
-      "invariant": "a bring-up that ends short of Live reaches exactly one fall_back before its custody is released: the shard record shows the restart's bump and one clear, the refused open's cause is the load's refusal and cause as OpenReason prints them, and the driver reaches the caller's stop once; a clear the store refuses keeps the checkpoint named and the held final status comes back to the caller unpublished where the cell refuses its hand-over; a fallback that unwinds ends Rerun::Unwound with nothing handed over and the owner still tears down to its driver; every incarnation the cases of the module run carries a fallback's outcome exactly where its bring-up ended short of Live",
+      "invariant": "a bring-up that ends short of Live reaches exactly one fall_back before its custody is released: the shard record shows the restart's bump and one clear, the refused open's cause is the load's refusal and cause as OpenReason prints them, and the driver reaches the caller's stop once; a clear the store refuses keeps the checkpoint named and the held final status comes back to the caller unpublished where the cell refuses its hand-over; a fallback that unwinds ends Rerun::Unwound with nothing handed over and the owner still tears down to its driver; every incarnation the cases of the module run carries a fallback's outcome exactly where its bring-up ended short of Live; a bring-up whose setup unwinds ahead of its first turn returns nothing to the incarnation, which the unwind leaves through, and reaches no fall_back",
       "job": "workspace",
       "tests": [
         "host::incarnation::tests::a_bring_up_held_on_a_refused_warm_load_is_followed_by_exactly_one_fall_back",
@@ -4513,7 +4513,7 @@
       "id": "a-duties-hold-the-four-builders",
       "property": "P7; FOUR-BUILDERS",
       "transition": "the duties host::incarnation builds for a Live owner from its serving inputs, over an inline lane, with each of the sixteen sets of the four builders' inputs given: the capture policy, the roll cap, the request intake and the status link",
-      "invariant": "serving duties are built through Duties::new and through each of the four builders whose inputs the caller gave, and through no builder whose inputs it did not give; the capture policy's side list is charged to the engine budget the caller gave, which no other builder charges, and a budget that cannot hold it refuses the duties",
+      "invariant": "serving duties are built through Duties::over, which Duties::new wraps, and through the in-place form of each of the four builders whose inputs the caller gave (set_capturing, set_rolling, set_requesting and set_linked, which the by-value builders wrap), and through no builder whose inputs it did not give; the capture policy's side list is charged to the engine budget the caller gave, which no other builder charges, and a budget that cannot hold it refuses the duties",
       "job": "workspace",
       "tests": [
         "host::incarnation::tests::the_duties_hold_each_of_the_four_builders_whose_inputs_the_caller_gave",

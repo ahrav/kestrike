@@ -2343,7 +2343,7 @@ fn uncaptured() -> Serving {
 /// caller's hook runs in no turn and the owner tears down to its driver. A start that fails or unwinds with the
 /// client still in its place leaves it there, and the client returns; a start that took the client and dropped
 /// it returns none; duties that refused their policy hold the started lane, which ends behind the caller's stop
-/// and returns its client, as every started lane does.
+/// and returns its client, as every lane the start hands back does.
 #[test]
 fn a_tenure_whose_duties_are_not_built_is_a_refused_open_told_once_ahead_of_the_stop() {
     let fault = |text: &str| Exit::Fault(text.to_owned());

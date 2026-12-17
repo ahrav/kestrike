@@ -1873,7 +1873,8 @@ enum Write {
 struct Serving<'m, 'c> {
     wire: Wire<'m, 'c>,
     /// `Server` stores the socket's path under `Scope::dir` and, on drop, retires the entry at that path where it
-    /// is still the socket this server bound, ignoring the result; an entry another process put there stays.
+    /// is still the entry the server opened right behind its bind, ignoring the result; an entry put there later
+    /// stays.
     server: Option<Server>,
     ended: Vec<(u64, Outcome)>,
     drain: Option<Drain>,
