@@ -179,7 +179,16 @@ impl Corpus {
         }
         let mut moved = BTreeSet::new();
         for (target, labels) in placed {
-            if !modules.contains_key(&target) || chain_roots.get(&target) != Some(&target) {
+            if !modules.contains_key(&target) {
+                continue;
+            }
+            // An external `mod` declaration loads the file's items into the
+            // declared child module, and an `include!` of the same file loads
+            // them into the includer's module as well.
+            if chain_roots.get(&target) != Some(&target) {
+                module_errors.push(format!(
+                    "{target}: an included file stands in more than one module"
+                ));
                 continue;
             }
             let nested = labels.iter().any(|(_, nested)| *nested);

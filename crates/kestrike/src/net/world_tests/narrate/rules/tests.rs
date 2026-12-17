@@ -6898,6 +6898,31 @@ fn an_included_file_that_includes_or_declares_a_module_fails_the_scan() {
     }
 }
 
+/// The scan refuses a file that an external `mod` declaration and an
+/// `include!` both name: each loads the file's items into its own module.
+#[test]
+fn a_file_that_a_module_declaration_and_an_include_both_name_fails_the_scan() {
+    for (root, file, source) in [
+        (
+            "mod frag; mod other { pub const RULE_TEXT: &str = \"glob\"; } use other::*; include!(\"frag.rs\"); pub fn run() -> Failure { Failure::Violation(0, RULE_TEXT) }",
+            "frag.rs",
+            "pub const RULE_TEXT: &str = \"fragment\";",
+        ),
+        (
+            "pub const RULE_TEXT: &str = \"root\";\nmod part;\nmod outer { pub const RULE_TEXT: &str = \"outer\"; mod inner { include!(\"part.rs\"); } }",
+            "part.rs",
+            "pub fn raise() { Failure::Violation(0, super::RULE_TEXT); }",
+        ),
+    ] {
+        assert_ast_refusals(
+            &ast_fixture(&[("lib.rs", root), (file, source)], false).scan(),
+            &[&format!(
+                "{file}: an included file stands in more than one module"
+            )],
+        );
+    }
+}
+
 /// The scan refuses a cross-file read of `crate::labels::RULE_TEXT` when a
 /// macro invocation in the crate root, or a `macro_rules!` definition
 /// invoked there, holds tokens that declare `mod labels` with
