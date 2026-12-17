@@ -1295,7 +1295,11 @@ fn a_library_place_of_another_crate_is_read_where_the_manifest_roots_the_library
         (renamed.as_str(), "names its library core"),
         (taken.as_str(), "names its library core"),
         (other, "names its package near"),
-        (twice.as_str(), "declares the target far more than once"),
+        (
+            twice.as_str(),
+            "declares the target far more than once: its library and the [[test]] table far at \
+             tests/far.rs",
+        ),
     ];
     for (manifest, words) in refused {
         let files = [

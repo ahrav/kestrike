@@ -64,7 +64,6 @@ fn a_target_no_table_declares_is_rooted_by_discovery_alone() {
     let metadata = "\n[package.metadata.x]\nname = \"probe\"\npath = \"src/main.rs\"\n";
     let others = "\n[[bench]]\nname = \"probe\"\npath = \"benches/probe.rs\"\n\n\
                   [[example]]\nname = \"probe\"\npath = \"src/main.rs\"\n\n\
-                  [[bin]]\nname = \"probe\"\n\n\
                   [[test]]\nname = \"other\"\npath = \"tests/other.rs\"\n";
     let rows = [
         (OPEN.to_owned(), FLAT, Rooting::Tests),
@@ -134,11 +133,11 @@ fn a_target_one_table_declares_is_rooted_by_that_table() {
             Rooting::Source("src/unit.rs".to_owned()),
         ),
         (
-            format!("{OPEN}{}", table("bin", "\"./src/unit.rs\"")),
+            format!("{CLOSED}{}", table("bin", "\"./src/unit.rs\"")),
             Rooting::Source("./src/unit.rs".to_owned()),
         ),
         (
-            format!("{OPEN}{}", table("bin", "\"src/main.rs\"")),
+            format!("{CLOSED}{}", table("bin", "\"src/main.rs\"")),
             Rooting::Binary,
         ),
         (
@@ -230,17 +229,33 @@ fn a_path_s_comparison_keeps_three_components_of_a_path_of_any_length() {
 #[test]
 fn a_declaration_that_roots_no_reader_is_refused_beside_a_flat_file() {
     let untyped = "gives the target probe a path that is no string";
-    let twice = "declares the target probe more than once";
+    let twice = "declares the target probe more than once: the [[test]] table probe at \
+                 tests/probe.rs and the [[test]] table probe";
     let flat = table("test", "\"tests/probe.rs\"");
     let rows = [
-        (table("test", "[\"tests/probe.rs\"]"), untyped),
-        (table("test", "5"), untyped),
-        (table("bin", "{ file = \"src/main.rs\" }"), untyped),
-        (format!("{flat}{flat}"), twice),
-        (format!("{flat}\n[[test]]\nname = \"probe\"\n"), twice),
-        (format!("{flat}{}", table("bin", "\"src/main.rs\"")), twice),
+        (table("test", "[\"tests/probe.rs\"]"), untyped.to_owned()),
+        (table("test", "5"), untyped.to_owned()),
+        (
+            table("bin", "{ file = \"src/main.rs\" }"),
+            untyped.to_owned(),
+        ),
+        (
+            format!("{flat}{flat}"),
+            format!("{twice} at tests/probe.rs"),
+        ),
+        (
+            format!("{flat}\n[[test]]\nname = \"probe\"\n"),
+            twice.to_owned(),
+        ),
+        (
+            format!("{flat}{}", table("bin", "\"src/main.rs\"")),
+            "declares the target probe more than once: the [[test]] table probe at \
+             tests/probe.rs and the [[bin]] table probe at src/main.rs"
+                .to_owned(),
+        ),
     ];
     for (tables, clause) in rows {
+        let clause = clause.as_str();
         let manifest = format!("{OPEN}{tables}");
         let found = rooted(&manifest, FLAT).unwrap();
         assert_eq!(found, unread(clause), "{manifest}");
@@ -637,6 +652,137 @@ fn a_library_is_rooted_at_src_lib_rs_where_it_stands_and_a_plain_package_at_its_
 }
 
 #[test]
+fn a_target_is_found_under_its_key_and_rooted_by_its_one_unclaimed_candidate() {
+    let spelled = |members: &str| format!("\n[[test]]\nname = \"pro-be\"\n{members}");
+    let at = "path = \"tests/pro_be.rs\"\n";
+    let hyphen: &[&str] = &["tests/pro-be.rs"];
+    let flat: &[&str] = &["tests/pro_be.rs"];
+    let two = "declares the target pro_be more than once: the";
+    let rows = [
+        (
+            format!("{CLOSED}{}", spelled("")),
+            hyphen,
+            elsewhere(hyphen[0]),
+        ),
+        (format!("{CLOSED}{}", spelled(at)), flat, Rooting::Tests),
+        (format!("{OPEN}{}", spelled(at)), flat, Rooting::Tests),
+        (format!("{CLOSED}{}", spelled("")), flat, Rooting::Unbuilt),
+        (OPEN.to_owned(), hyphen, elsewhere(hyphen[0])),
+        (OPEN.to_owned(), flat, Rooting::Tests),
+        (
+            OPEN.to_owned(),
+            &["tests/pro-be.rs", "tests/pro_be.rs"][..],
+            unread(&format!(
+                "{two} inferred test tests/pro-be.rs and the inferred test tests/pro_be.rs"
+            )),
+        ),
+        (
+            format!("{OPEN}{}", spelled("")),
+            flat,
+            unread(&format!(
+                "{two} [[test]] table pro-be and the inferred test tests/pro_be.rs"
+            )),
+        ),
+    ];
+    for (manifest, files, expected) in rows {
+        let found = asked(&manifest, files, "pro_be");
+        assert_eq!(found, Ok(expected), "{manifest} {files:?}");
+    }
+    let other = |path: &str| format!("{OPEN}\n[[test]]\nname = \"other\"\npath = \"{path}\"\n");
+    let both: &[&str] = &["tests/probe.rs", "tests/probe/main.rs"];
+    let nested = elsewhere("tests/probe/main.rs");
+    assert_eq!(rooted(&other("tests/probe.rs"), both), Ok(nested));
+    let claimed = other("tests/probe/main.rs");
+    assert_eq!(rooted(&claimed, both), Ok(Rooting::Tests));
+    let twice = "leaves probe to tests/probe.rs and tests/probe/main.rs, which both stand";
+    assert_eq!(rooted(&other("tests/other.rs"), both), Ok(unread(twice)));
+}
+
+#[test]
+fn a_binary_of_the_key_counts_where_its_tests_are_on_and_owns_its_file_where_they_are_off() {
+    let binary = |members: &str| format!("\n[[bin]]\nname = \"probe\"\n{members}");
+    let tool = |path: &str| format!("\n[[bin]]\nname = \"tool\"\npath = \"{path}\"\n");
+    let source: &[&str] = &["src/bin/probe.rs"];
+    let beside: &[&str] = &["tests/probe.rs", "src/bin/probe.rs"];
+    let two = "declares the target probe more than once: the";
+    let test = "inferred test tests/probe.rs";
+    let unsourced = "gives the bin target probe no path, and the reader finds no source for it";
+    let rows = [
+        (
+            format!("{OPEN}{}", table("bin", "\"src/probe.rs\"")),
+            FLAT,
+            unread(&format!(
+                "{two} [[bin]] table probe at src/probe.rs and the {test}"
+            )),
+        ),
+        (format!("{OPEN}{}", binary("")), FLAT, unread(unsourced)),
+        (
+            format!("{OPEN}{}", binary("")),
+            beside,
+            unread(&format!("{two} [[bin]] table probe and the {test}")),
+        ),
+        (
+            OPEN.to_owned(),
+            beside,
+            unread(&format!(
+                "{two} {test} and the inferred bin src/bin/probe.rs"
+            )),
+        ),
+        (
+            format!("{OPEN}{}", binary("test = 1\n")),
+            FLAT,
+            unread("gives the bin target probe a test member that is no boolean"),
+        ),
+        (
+            format!("{OPEN}{}", tool("/src/bin/probe.rs")),
+            beside,
+            unread(
+                "roots the bin target tool at /src/bin/probe.rs, which is no package-relative \
+                 file path, and leaves probe to discovery",
+            ),
+        ),
+        (
+            format!("{CLOSED}{}", binary("")),
+            &["src/bin/probe.rs", "src/bin/probe/main.rs"][..],
+            unread("leaves probe to src/bin/probe.rs and src/bin/probe/main.rs, which both stand"),
+        ),
+        (
+            format!("{CLOSED}{}", binary("")),
+            source,
+            elsewhere(source[0]),
+        ),
+        (OPEN.to_owned(), source, elsewhere(source[0])),
+        (
+            format!("{OPEN}{}", binary("test = false\n")),
+            beside,
+            Rooting::Tests,
+        ),
+        (
+            format!("{OPEN}{}", binary("test = false\n")),
+            FLAT,
+            Rooting::Tests,
+        ),
+        (
+            format!("{OPEN}{}", tool("./src/bin//probe.rs")),
+            beside,
+            Rooting::Tests,
+        ),
+        (
+            format!("{OPEN}{}", tool("/src/bin/probe.rs")),
+            FLAT,
+            Rooting::Tests,
+        ),
+        (format!("{OPEN}autobins = false\n"), beside, Rooting::Tests),
+    ];
+    for (manifest, files, expected) in rows {
+        let found = rooted(&manifest, files);
+        assert_eq!(found, Ok(expected), "{manifest} {files:?}");
+    }
+    let nested: &[&str] = &["src/bin/pro-be/main.rs"];
+    assert_eq!(asked(OPEN, nested, "pro_be"), Ok(elsewhere(nested[0])));
+}
+
+#[test]
 fn the_targets_of_this_checkout_keep_their_roots() {
     let top = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
     let source = |path: &str| Rooting::Source(path.to_owned());
@@ -666,6 +812,21 @@ fn the_targets_of_this_checkout_keep_their_roots() {
         ("kestrike-aws", "kestrike_aws", Rooting::First),
         ("kestrike-aws", "owner_cli", Rooting::Tests),
         ("spdk-sys", "spdk_sys", Rooting::First),
+        ("campaign-monitor", "campaign_monitor", Rooting::First),
+        ("sim-host", "sim_host", Rooting::First),
+        ("campaign-supervisor", "campaign_supervisor", Rooting::First),
+        ("campaign-supervisor", "campaign", Rooting::Binary),
+        ("campaign-supervisor", "hardware", Rooting::Tests),
+        (
+            "kestrike",
+            "kestrike_bind",
+            elsewhere("src/bin/kestrike-bind.rs"),
+        ),
+        (
+            "kestrike-aws",
+            "kestrike_owner",
+            elsewhere("src/bin/kestrike-owner/main.rs"),
+        ),
     ];
     for (krate, target, expected) in rows {
         let found = rooting(&top, krate, target);
@@ -691,7 +852,7 @@ fn the_library_is_the_first_root_where_the_manifest_leaves_its_name_and_path() {
     }
     let test = "\n[[test]]\nname = \"far\"\n";
     let binary = "\n[[bin]]\nname = \"far\"\npath = \"src/main.rs\"\n";
-    let twice = "declares the target far more than once";
+    let twice = "declares the target far more than once: its library and the";
     let refused = [
         (
             format!("{OPEN}\n[lib]\npath = \"src/actual.rs\"\n"),
@@ -721,17 +882,63 @@ fn the_library_is_the_first_root_where_the_manifest_leaves_its_name_and_path() {
             "[package]\nname = \"near\"\n\n[lib]\nname = \"core\"\n".to_owned(),
             "names its library core",
         ),
-        (format!("{OPEN}{test}"), twice),
-        (format!("{OPEN}{binary}"), twice),
-        (format!("{OPEN}\n[[bin]]\nname = \"far\"\n"), twice),
-        (
-            format!("{OPEN}\n[[bin]]\nname = \"far\"\ntest = false\n"),
-            twice,
-        ),
     ];
     for (manifest, clause) in refused {
         assert_eq!(library("far", &manifest), Ok(unread(clause)), "{manifest}");
     }
+    let refused = [
+        (
+            format!("{OPEN}{test}"),
+            format!("{twice} [[test]] table far"),
+        ),
+        (
+            format!("{OPEN}{binary}"),
+            format!("{twice} [[bin]] table far at src/main.rs"),
+        ),
+        (
+            format!("{OPEN}\n[[bin]]\nname = \"far\"\n"),
+            "gives the bin target far no path, and the reader finds no source for it".to_owned(),
+        ),
+        (
+            format!("{OPEN}\n[[bin]]\nname = \"far\"\ntest = 0\n"),
+            "gives the bin target far a test member that is no boolean".to_owned(),
+        ),
+    ];
+    for (manifest, clause) in refused {
+        let clause = clause.as_str();
+        assert_eq!(library("far", &manifest), Ok(unread(clause)), "{manifest}");
+    }
+    let both: &[&str] = &["src/lib.rs", "src/main.rs"];
+    let pathless = format!("{OPEN}\n[[bin]]\nname = \"far\"\n");
+    let inferred = format!("{twice} inferred bin src/main.rs");
+    let rows = [
+        (pathless.clone(), format!("{twice} [[bin]] table far")),
+        (
+            format!("{pathless}test = true\n"),
+            format!("{twice} [[bin]] table far"),
+        ),
+        (OPEN.to_owned(), inferred.clone()),
+        (
+            format!("{OPEN}\n[[bin]]\nname = \"tool\"\npath = \"src/tool.rs\"\n"),
+            inferred,
+        ),
+    ];
+    for (manifest, clause) in rows {
+        let found = sourced("far", &manifest, both);
+        assert_eq!(found, Ok(unread(&clause)), "{manifest}");
+    }
+    let owned = [
+        format!("{pathless}test = false\n"),
+        format!("{OPEN}{binary}test = false\n"),
+        format!("{OPEN}\n[[bin]]\nname = \"tool\"\npath = \"./src//main.rs\"\n"),
+        format!("{OPEN}autobins = false\n"),
+    ];
+    for manifest in owned {
+        let found = sourced("far", &manifest, both);
+        assert_eq!(found, Ok(Rooting::First), "{manifest}");
+    }
+    let disabled = format!("{pathless}test = false\n");
+    assert_eq!(library("far", &disabled), Ok(Rooting::First));
     let unread = [
         ("[package]\nname = 5\n", "package.name is no string"),
         ("lib = 5\n\n[package]\n", "lib is no table"),
