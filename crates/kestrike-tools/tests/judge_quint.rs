@@ -357,8 +357,7 @@ fn the_two_shards_share_no_name_and_hold_each_name_of_the_registry() {
 /// `recorded_shard` returns the SHA-256 of the standard output that the replay document's row
 /// `shard_0_lists_its_cases` holds for `shard --shard 0`.
 fn recorded_shard() -> String {
-    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/judge_quint_replay_recorded.json");
-    let text = fs::read_to_string(&path).expect("the replay document reads");
+    let text = crate::judge_quint_replay::text();
     let Ok(Value::Object(document)) = json::parse_unique(&text) else {
         panic!("the replay document is no JSON object");
     };

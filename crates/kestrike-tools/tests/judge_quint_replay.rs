@@ -2215,7 +2215,7 @@ fn properties_gives_what_the_verifier_s_function_gave_on_each_model() {
     );
 }
 
-fn text() -> String {
+pub(crate) fn text() -> String {
     let path = Path::new(env!("CARGO_MANIFEST_DIR")).join(RECORDED);
     let text = fs::read_to_string(path).expect("the recorded document reads");
     assert_eq!(hexdigest(text.as_bytes()), RECORDED_SHA256, "{RECORDED}");
