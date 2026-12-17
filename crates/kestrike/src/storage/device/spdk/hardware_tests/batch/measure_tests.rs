@@ -19,7 +19,7 @@ use super::super::cell::sim::Sim;
 use super::super::cell::state;
 use super::super::cell::tools::children_awaited;
 use super::given::given;
-use super::given_tests::Inputs;
+use super::given_tests::{Inputs, on_a_thread, on_low_cpus, pair, unread_affinity};
 use super::judged_tests::{self, opened};
 use super::measure::{Admission, Closing, REFUSAL, bound, measured, recorded, sealed, sealed_dir};
 use super::record;
@@ -40,7 +40,7 @@ fn counted(made: &Cell<u32>) -> impl Fn(Binder) -> Result<Box<dyn Steps>, String
     }
 }
 
-/// A missing variable, an unknown row and a refused count exit 2 ahead of any act: `given` refuses each, the binder is never asked and the state directory is not made. An input that is the entry at a kept name of a state directory that stands exits 2 the same way, with that directory's one entry as it stood. Each row holds the refusal the command returned with its exit 2, by the reason the command said its usage text under: the name of the row's own variable. A command that took the row's inputs would be refused further on, as one that is not root, in other words. The case runs in a child of its own, since `measured` sets the process's dispositions of two signals. The parent sets the disposition of a child's end to the default ahead of the child, as the cell's cases with a child do, so a test executable that was started with that signal ignored still collects the child.
+/// A missing variable, an unknown row and a refused count exit 2 ahead of any act: `given` refuses each, the binder is never asked and the state directory is not made. An input that is the entry at a kept name of a state directory that stands exits 2 the same way, with that directory's one entry as it stood. Each row holds the refusal the command returned with its exit 2, by the reason the command said its usage text under: the name of the row's own variable. A command that took the row's inputs would be refused further on, as one that is not root, in other words. The case runs in a child of its own, since `measured` sets the process's dispositions of two signals. The parent sets the disposition of a child's end to the default ahead of the child, as the cell's cases with a child do, so a test executable that was started with that signal ignored still collects the child. The child runs the command on a thread of two low CPUs: the command reads its thread's CPUs ahead of its first variable, and returns a variable's refusal only behind a pair that the driver's lcore bound admits.
 #[test]
 fn a_missing_variable_and_an_unknown_row_exit_2_ahead_of_any_device_act() {
     let id = concat!(
@@ -48,7 +48,7 @@ fn a_missing_variable_and_an_unknown_row_exit_2_ahead_of_any_device_act() {
         "a_missing_variable_and_an_unknown_row_exit_2_ahead_of_any_device_act",
     );
     assert_eq!(children_awaited(), Ok(()));
-    crate::exact_child::run(id, std::time::Duration::from_secs(60), || {
+    let refusals = || {
         let named = |short: &str| Some(format!("KESTRIKE_CELL_{short}"));
         let refused = [
             (Inputs::new("ebs").without("ROW"), "ROW"),
@@ -61,7 +61,7 @@ fn a_missing_variable_and_an_unknown_row_exit_2_ahead_of_any_device_act() {
             (Inputs::new("ebs").with("FILLS", "0"), "FILLS"),
         ];
         for (inputs, short) in refused {
-            assert!(given(&inputs.var()).is_err(), "the inputs' refusal");
+            assert!(given(&inputs.var(), pair()).is_err(), "the inputs' refusal");
             let made = Cell::new(0);
             REFUSAL.set(None);
             assert_eq!(measured(&inputs.var(), &counted(&made)), 2);
@@ -88,14 +88,46 @@ fn a_missing_variable_and_an_unknown_row_exit_2_ahead_of_any_device_act() {
             let left: Vec<_> = std::fs::read_dir(inputs.state()).unwrap().collect();
             assert!(kept.exists() && left.len() == 1, "{short}: the entry stays");
         }
-    });
+    };
+    crate::exact_child::run(id, Duration::from_secs(60), || on_low_cpus(refusals));
+}
+
+/// A refused read of the thread's CPUs exits 2 ahead of the first variable. The case runs in a child of its own, as the case of a variable's refusal does. The child runs the command on a thread whose every read of its permitted CPUs fails, over variables that `given` takes whole: the command returns 2 under the read's own reason, asks for no variable and no binder, and the state directory is not made. A refusal of `startable` leaves by the same arm, whose place ahead of `given` the text case of the command holds.
+#[test]
+fn a_refused_read_of_the_thread_s_cpus_exits_2_ahead_of_the_first_variable() {
+    let id = concat!(
+        "storage::device::spdk::hardware_tests::batch::measure_tests::",
+        "a_refused_read_of_the_thread_s_cpus_exits_2_ahead_of_the_first_variable",
+    );
+    assert_eq!(children_awaited(), Ok(()));
+    let unread = || {
+        let inputs = Inputs::new("ebs");
+        let whole = given(&inputs.var(), pair()).map(drop);
+        assert_eq!(whole, Ok(()), "premise: the inputs are whole");
+        let answer = unread_affinity();
+        assert_eq!(answer, Some(libc::EINVAL), "premise: the filter's answer");
+        let (made, asked) = (Cell::new(0), Cell::new(0));
+        let var = inputs.var();
+        let counting = |name: &str| {
+            asked.set(asked.get() + 1);
+            var(name)
+        };
+        REFUSAL.set(None);
+        assert_eq!(measured(&counting, &counted(&made)), 2);
+        let reason = "recovery-cpus: the read of the thread's permitted CPUs: InvalidInput";
+        assert_eq!(REFUSAL.take().as_deref(), Some(reason));
+        assert_eq!(asked.get(), 0, "no variable is read");
+        assert_eq!(made.get(), 0, "the binder is not asked");
+        assert!(!inputs.state().exists(), "the state directory is not made");
+    };
+    crate::exact_child::run(id, Duration::from_secs(60), || on_a_thread(unread));
 }
 
 /// A workload file whose kind is not `ebs` is refused by the cell's gate under the cell's admission, with the gate's words and exit 2, and so is an ENI. The gate refuses the kind word that `given` read of each such file behind one call of the admission, admits `ebs`, and refuses an ENI with the admission unasked; `bound` returns the gate's status with nothing written.
 #[test]
 fn a_workload_of_another_kind_is_refused_by_the_standing_gate_with_nothing_written() {
     let gate = |inputs: &Inputs| {
-        let given = given(&inputs.var()).unwrap();
+        let given = given(&inputs.var(), pair()).unwrap();
         let (state, made) = (&given.base.state, Cell::new(0));
         let var = inputs.var();
         let gated = kind_gate(&var, Host::system(), state, &given.kind, &counted(&made));
@@ -376,7 +408,7 @@ fn the_cell_s_bench_behind_an_unproven_stop_refuses_every_stretch_and_draw() {
     );
 }
 
-/// The case holds the callback of SPDK's log ahead of every other act of `command`: `command` is the hold, the queued run, the hold's drop and the status, under one safety note, and the case alone calls it. `measured` reads the CPUs of its thread into the shape behind the inputs' check and ahead of `bound`, which hands the shape to the environment's start. Directly ahead of `bound` stands the gate of the cell's measure command: a caller that is not root, or that is not in the host's PID namespace, gets the usage text.
+/// The case holds the callback of SPDK's log ahead of every other act of `command`: `command` is the hold, the queued run, the hold's drop and the status, under one safety note, and the case alone calls it. `measured` reads the CPUs of its thread, and holds them to the driver's lcore bound, ahead of the inputs' check, which takes the pair into the shape, and ahead of `bound`, which hands the shape to the environment's start. Directly ahead of `bound` stands the gate of the cell's measure command: a caller that is not root, or that is not in the host's PID namespace, gets the usage text.
 #[test]
 fn the_command_holds_the_log_ahead_of_the_run() {
     let command = body(OWN, "\nfn command(", "\n}\n");
@@ -401,9 +433,9 @@ fn the_command_holds_the_log_ahead_of_the_run() {
         &measured,
         &[
             "limits_as_errors().and_then(|()|children_awaited())",
-            "letmutgiven=matchgiven(var){Ok(given)=>given,Err(reason)=>returnusage(&reason),};",
-            "matchcpus().and_then(|pair|startable(&pair).map(|()|pair)){",
-            "Ok(pair)=>given.batch.shape.cpus=Some(pair),Err(reason)=>returnusage(&reason),}",
+            "letpair=matchcpus().and_then(|pair|startable(&pair).map(|()|pair)){",
+            "Ok(pair)=>pair,Err(reason)=>returnusage(&reason),};",
+            "letgiven=matchgiven(var,pair){Ok(given)=>given,Err(reason)=>returnusage(&reason),};",
             concat!(
                 "lethost=Host::system();ifown_euid()!=0||!host.in_initial_pid_namespace()",
                 ".is_ok_and(|own|own){returnusage(\"\");}bound(var,host,&given,kind)",

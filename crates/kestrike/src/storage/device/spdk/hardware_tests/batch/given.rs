@@ -6,6 +6,7 @@ use super::super::cell::binding;
 use super::super::cell::commands::Var;
 use super::super::cell::inputs::{Base, Reader, Workload};
 use super::super::cell::measure::{UNSTOPPED, clock_us};
+use super::super::cell::owner::Cpus;
 use super::super::cell::pattern::Pattern;
 use super::super::cell::phases::Plan;
 use super::super::cell::shape::dry_checked;
@@ -179,12 +180,12 @@ pub(super) fn held_inputs(given: &Given, held: &Path) -> Result<(), String> {
     Reader::held("WORKLOAD", unchanged(&given.workload, workload))
 }
 
-/// `given` reads the variables through the cell's [`Reader`] and the workload file through [`Workload::parse`]. Of the file it takes the classes, the weights, the population and the concurrency. The state directory is spelled by its components alone, so the cell's checks of its last entry read that entry and not, behind a last slash, the directory a link there names. The manifest and the workload file are each opened by [`Kept::opened`], against the state directory as it stands, and the workload file's bytes are read by the descriptor that walk hands out. The shape passes the build's attach checks as the cell's measure command applies them, and row `hit` takes a shape with a warm guard alone, since its second open must read warm. The shape holds no CPUs: the command reads them on its own thread behind this check.
+/// `given` reads the variables through the cell's [`Reader`] and the workload file through [`Workload::parse`]. Of the file it takes the classes, the weights, the population and the concurrency. The state directory is spelled by its components alone, so the cell's checks of its last entry read that entry and not, behind a last slash, the directory a link there names. The manifest and the workload file are each opened by [`Kept::opened`], against the state directory as it stands, and the workload file's bytes are read by the descriptor that walk hands out. The shape holds `cpus` from its plan on: the pair that the command read on its own thread, which runs the owner, ahead of this check. On that pair the shape passes the build's attach checks as the cell's measure command applies them, and row `hit` takes a shape with a warm guard alone, since its second open must read warm.
 ///
 /// # Errors
 ///
 /// The name of the first variable that is missing or refused, with the reason where the workload file gives one or where the volume's bytes hold no payload behind the shape's metadata; the bytes variable's name alone where the volume holds more units than the format's locators name; `device-directory view` with the error's kind where the cell's device directory cannot be read; the refusal of the shape's attach checks; or `the clock` where the monotonic clock gives no limit.
-pub(super) fn given(var: Var<'_>) -> Result<Given, String> {
+pub(super) fn given(var: Var<'_>, cpus: Cpus) -> Result<Given, String> {
     let reader = Reader(var);
     let base = reader.base()?;
     let upward = |part| part == std::path::Component::ParentDir;
@@ -210,7 +211,8 @@ pub(super) fn given(var: Var<'_>) -> Result<Given, String> {
     let bytes = captured(&file)?;
     let named = |error: String| format!("{}: {error}", Reader::name("WORKLOAD"));
     let workload = Workload::parse(&bytes).map_err(named)?;
-    let Plan { shape, .. } = workload.plan(&base.run, base.bytes, limit_us);
+    let Plan { mut shape, .. } = workload.plan(&base.run, base.bytes, limit_us);
+    shape.cpus = Some(cpus);
     // The batch holds the volume's bytes to no member of the workload file, so a volume too small for the shape's metadata is the bytes variable's refusal.
     shape
         .prefix()

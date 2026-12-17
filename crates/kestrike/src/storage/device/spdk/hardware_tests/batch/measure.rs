@@ -188,7 +188,7 @@ pub(super) fn recorded(dir: Option<&Path>, name: &str, sealed: Result<String, Ve
     i32::from(written.is_err())
 }
 
-/// `bound` passes the kind's gate, binds the volume as the cell's measure command does, runs the batch inside the frame, releases the volume and publishes the record of a run that ran whole. It makes its admission under the state directory's lifecycle lock, as the cell's measure command does, and keeps that lock until its tenure's run holds the owner lock, or until it has handed the device back where no tenure runs. Behind the admission it opens the directory the admission lock holds, as an [`Admission`] that lives to the run's end, and ahead of its first removal there it reads the inputs again, by [`held_inputs`], against that directory. The frame holds the directory of the tenure's lock, and the publication the directory of the lock it publishes under, to that directory's device and inode. It returns the command's status. The shape of `given` holds the CPUs of the thread that runs the owner, which [`measured`] reads into it: the environment's start refuses a shape that holds none.
+/// `bound` passes the kind's gate, binds the volume as the cell's measure command does, runs the batch inside the frame, releases the volume and publishes the record of a run that ran whole. It makes its admission under the state directory's lifecycle lock, as the cell's measure command does, and keeps that lock until its tenure's run holds the owner lock, or until it has handed the device back where no tenure runs. Behind the admission it opens the directory the admission lock holds, as an [`Admission`] that lives to the run's end, and ahead of its first removal there it reads the inputs again, by [`held_inputs`], against that directory. The frame holds the directory of the tenure's lock, and the publication the directory of the lock it publishes under, to that directory's device and inode. It returns the command's status. The shape of `given` holds the CPUs of the thread that runs the owner, which [`measured`] reads ahead of the inputs' check, which sets them into it: the environment's start refuses a shape that holds none.
 pub(super) fn bound(var: Var<'_>, host: Host, given: &Given, kind: Kind<'_>) -> i32 {
     let binder = match kind_gate(var, host, &given.base.state, &given.kind, kind) {
         Ok(binder) => binder,
@@ -311,19 +311,19 @@ pub(super) fn bound(var: Var<'_>, host: Host, given: &Given, kind: Kind<'_>) -> 
     exit
 }
 
-/// `measured` checks the inputs, reads the CPUs of its own thread, which runs the owner, ahead of the environment's start that pins it, and hands the run to [`bound`] as root in the host's PID namespace. Each refusal here returns 2 ahead of any act on the device or the state directory.
+/// `measured` reads the CPUs of its own thread, which runs the owner, ahead of its first variable and of the environment's start that pins it, checks the inputs on them, and hands the run to [`bound`] as root in the host's PID namespace. Each refusal here returns 2 ahead of any act on the device or the state directory.
 pub(super) fn measured(var: Var<'_>, kind: Kind<'_>) -> i32 {
     if let Err(reason) = limits_as_errors().and_then(|()| children_awaited()) {
         return usage(&reason);
     }
-    let mut given = match given(var) {
+    let pair = match cpus().and_then(|pair| startable(&pair).map(|()| pair)) {
+        Ok(pair) => pair,
+        Err(reason) => return usage(&reason),
+    };
+    let given = match given(var, pair) {
         Ok(given) => given,
         Err(reason) => return usage(&reason),
     };
-    match cpus().and_then(|pair| startable(&pair).map(|()| pair)) {
-        Ok(pair) => given.batch.shape.cpus = Some(pair),
-        Err(reason) => return usage(&reason),
-    }
     let host = Host::system();
     if own_euid() != 0 || !host.in_initial_pid_namespace().is_ok_and(|own| own) {
         return usage("measure runs as root in the host's PID namespace");

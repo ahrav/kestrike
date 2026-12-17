@@ -9,6 +9,7 @@ use std::time::Duration;
 use super::super::cell::binding::{self, OwnerLock};
 use super::super::cell::measure::clock_us;
 use super::super::cell::ops::Class;
+use super::super::cell::owner::{Cpus, cpus_of};
 use super::super::cell::pattern::Pattern;
 use super::super::cell::tools::sha256_of;
 use super::given::{Given, given, held_inputs};
@@ -17,6 +18,7 @@ use super::requests::{Batch, Row};
 use super::run_tests::Scratch;
 use crate::bind::configfs_pin_tests::{MOUNT_FAILED, NO_MOUNT, in_a_copy};
 use crate::bind::fixture::{not_run, run_body};
+use crate::storage::CpuSet;
 
 /// The cell's fixture workload: two classes with the weights 1 and 3, 8 objects and 2 requests in flight.
 const WORKLOAD: &str = include_str!("../cell/fixtures/workload.json");
@@ -80,7 +82,64 @@ impl Inputs {
     }
 }
 
-/// `given` takes the row, the seed and the two counts as stated, and of the workload file the classes, the weights, the population and the concurrency, with the file's kind word and SHA-256. The seed is any 64-bit number, in the file's seed list or not. The pattern is the cell's pattern of the seed over the fills, the file's classes and the file's weights. The limit is the clock's reading at the call and `KESTRIKE_CELL_LIMIT_S` seconds. The shape holds no CPUs, which the command reads on the thread that runs the owner.
+/// The pair the cases hand to `given`: the owner's CPU 7 and the recovery's CPU 3, which no thread of a case read.
+pub(super) fn pair() -> Cpus {
+    cpus_of(Ok(CpuSet::from_cpus(&[3, 7]).unwrap()), Ok(7)).unwrap()
+}
+
+/// `on_a_thread` runs `run` on a thread of its own and returns its value, or resumes its panic: a filter or a CPU mask that `run` sets on its thread ends with that thread.
+pub(super) fn on_a_thread<T: Send>(run: impl FnOnce() -> T + Send) -> T {
+    std::thread::scope(|scope| {
+        let ended = scope.spawn(run).join();
+        ended.unwrap_or_else(|panic| std::panic::resume_unwind(panic))
+    })
+}
+
+/// `on_low_cpus` runs `run` on a thread of its own that may use the caller's two lowest permitted CPUs alone, both below the driver's lcore bound, so a command that reads its thread's CPUs there reads a pair it can start on.
+///
+/// # Panics
+///
+/// Where fewer than two of the caller's permitted CPUs stand below the bound, with the bound and the permitted set.
+pub(super) fn on_low_cpus<T: Send>(run: impl FnOnce() -> T + Send) -> T {
+    let bound = usize::try_from(spdk_sys::RTE_MAX_LCORE).unwrap();
+    let permitted = CpuSet::current().unwrap();
+    let low: Vec<usize> = (permitted.cpus().filter(|&cpu| cpu < bound))
+        .take(2)
+        .collect();
+    assert_eq!(
+        low.len(),
+        2,
+        "premise: two permitted CPUs below the driver's lcore bound {bound}: {permitted:?}"
+    );
+    on_a_thread(move || {
+        CpuSet::from_cpus(&low).unwrap().apply_current().unwrap();
+        run()
+    })
+}
+
+/// `unread_affinity` installs on the calling thread a seccomp filter that answers `sched_getaffinity` with `EINVAL` and admits every other call, and returns the error number of the thread's next read of its permitted CPUs. The filter stays in force for the rest of the thread's life.
+pub(super) fn unread_affinity() -> Option<i32> {
+    let statement = |code: u32, jt: u8, k: u32| libc::sock_filter {
+        code: u16::try_from(code).unwrap(),
+        jt,
+        jf: 0,
+        k,
+    };
+    let read = u32::try_from(libc::SYS_sched_getaffinity).unwrap();
+    let invalid = libc::SECCOMP_RET_ERRNO | u32::try_from(libc::EINVAL).unwrap();
+    // The system call's number is the first word of `seccomp_data`. A matching call jumps over the admitting statement.
+    let filter = [
+        statement(libc::BPF_LD | libc::BPF_W | libc::BPF_ABS, 0, 0),
+        statement(libc::BPF_JMP | libc::BPF_JEQ | libc::BPF_K, 1, read),
+        statement(libc::BPF_RET, 0, libc::SECCOMP_RET_ALLOW),
+        statement(libc::BPF_RET, 0, invalid),
+    ];
+    crate::seccomp::install(&filter, 0);
+    let unread = CpuSet::current().err();
+    unread.and_then(|error| error.raw_os_error())
+}
+
+/// `given` takes the row, the seed and the two counts as stated, and of the workload file the classes, the weights, the population and the concurrency, with the file's kind word and SHA-256. The seed is any 64-bit number, in the file's seed list or not. The pattern is the cell's pattern of the seed over the fills, the file's classes and the file's weights. The limit is the clock's reading at the call and `KESTRIKE_CELL_LIMIT_S` seconds. The shape holds the pair the call was handed.
 #[test]
 fn given_takes_the_sizes_the_weights_the_population_and_the_concurrency_of_the_workload() {
     let inputs = Inputs::new("ebs").with("SEED", u64::MAX.to_string());
@@ -88,7 +147,7 @@ fn given_takes_the_sizes_the_weights_the_population_and_the_concurrency_of_the_w
     for limit_s in [7_200u64, 45] {
         let inputs = Inputs::new("ebs").with("LIMIT_S", limit_s.to_string());
         let before = clock_us().unwrap();
-        let limit_us = given(&inputs.var()).unwrap().batch.limit_us;
+        let limit_us = given(&inputs.var(), pair()).unwrap().batch.limit_us;
         let after = clock_us().unwrap();
         let start = limit_us - limit_s * 1_000_000;
         assert!(
@@ -96,7 +155,7 @@ fn given_takes_the_sizes_the_weights_the_population_and_the_concurrency_of_the_w
             "{limit_s}: {before} {start} {after}"
         );
     }
-    let given = given(&inputs.var()).unwrap();
+    let given = given(&inputs.var(), pair()).unwrap();
     let batch = &given.batch;
     assert_eq!(
         (batch.row, batch.pattern.keys, batch.hits),
@@ -111,7 +170,7 @@ fn given_takes_the_sizes_the_weights_the_population_and_the_concurrency_of_the_w
     assert_eq!(batch.pattern, weighted, "the file's weights");
     let shape = &batch.shape;
     assert_eq!((shape.keys, shape.concurrency, shape.bytes), (8, 2, BYTES));
-    assert!(shape.cpus.is_none() && shape.record.is_none());
+    assert!(shape.cpus == Some(pair()) && shape.record.is_none());
     let drawn: Vec<usize> = (0..64).map(|key| batch.pattern.class(key)).collect();
     assert!(drawn.contains(&0) && drawn.contains(&1), "{drawn:?}");
     let bytes = WORKLOAD.replace("made-warm", "ebs");
@@ -146,7 +205,29 @@ fn the_fills_are_the_variable_s_and_the_shape_s_keys_the_population() {
 }
 
 fn given_of(inputs: Inputs) -> Result<Batch, String> {
-    given(&inputs.var()).map(|given| given.batch)
+    given(&inputs.var(), pair()).map(|given| given.batch)
+}
+
+/// A pair handed to `given` is the pair of the shape that the checks ran on. The case runs `given` on a thread whose every read of its permitted CPUs fails, on two pairs that no thread read. Each call passes and returns a shape that holds the handed pair, so the plans behind `prefix` and `dry_checked` took their recovery CPUs from that pair: a plan of a shape with no pair reads the thread's permitted CPUs.
+#[test]
+fn a_pair_handed_to_given_is_the_pair_of_the_shape_its_checks_ran_on() {
+    let inputs = Inputs::new("ebs");
+    let unread = || {
+        let answer = unread_affinity();
+        assert_eq!(answer, Some(libc::EINVAL), "premise: the filter's answer");
+        let other = cpus_of(Ok(CpuSet::from_cpus(&[1, 2, 5]).unwrap()), Ok(2)).unwrap();
+        for handed in [pair(), other] {
+            let read = given(&inputs.var(), handed).unwrap_or_else(|why| panic!("{why}"));
+            assert_eq!(read.batch.shape.cpus, Some(handed));
+        }
+        let behind = CpuSet::current().err().map(|error| error.kind());
+        let refused = Some(std::io::ErrorKind::InvalidInput);
+        assert_eq!(
+            behind, refused,
+            "premise: the filter stays behind the checks"
+        );
+    };
+    on_a_thread(unread);
 }
 
 /// An input that is the entry at a name the state directory keeps is refused under any path name. A hard link of the workload file, and of the manifest, at a name of the cell's records or of this module's has the file's device and inode, and `given` names the variable whose file it is, though the file's own path stands in another directory under a name of its own. A hard link at a name the state directory does not keep, one at such a name that is no text, and a copy of the file at a kept name are no such entry, and the inputs pass. A symbolic link to the file at a kept name is no such entry either, but the fixed names at which a step of the run removes or replaces an entry, and the name of the run's own record, are looked up through any link: there the input is refused. At the name of another cycle's record, which the state directory keeps by its prefix, the link is followed by no gate and the input passes.
@@ -167,30 +248,45 @@ fn an_input_that_is_the_entry_at_a_kept_state_name_is_refused_under_any_path() {
             let file = inputs.dir().join("input");
             std::fs::copy(inputs.dir().join("workload.json"), &file).unwrap();
             let inputs = inputs.with(short, &file);
-            assert!(given(&inputs.var()).is_ok(), "{name} {short}: no state yet");
+            assert!(
+                given(&inputs.var(), pair()).is_ok(),
+                "{name} {short}: no state yet"
+            );
             std::fs::create_dir(inputs.state()).unwrap();
-            assert!(given(&inputs.var()).is_ok(), "{name} {short}: no entry");
+            assert!(
+                given(&inputs.var(), pair()).is_ok(),
+                "{name} {short}: no entry"
+            );
             let entry = inputs.state().join(name);
             std::fs::hard_link(&file, &entry).unwrap();
-            let refused = given(&inputs.var()).map(drop);
+            let refused = given(&inputs.var(), pair()).map(drop);
             assert_eq!(refused.err(), named(short), "{name}: a hard link");
             std::fs::remove_file(&entry).unwrap();
             std::os::unix::fs::symlink(&file, &entry).unwrap();
-            let linked = given(&inputs.var()).map(drop).err();
+            let linked = given(&inputs.var(), pair()).map(drop).err();
             let own = (name != "cell-batch.batch-7.5").then(|| named(short));
             assert_eq!(linked, own.flatten(), "{name} {short}: a link to it");
             std::fs::remove_file(&entry).unwrap();
             std::fs::copy(&file, &entry).unwrap();
-            assert!(given(&inputs.var()).is_ok(), "{name} {short}: a copy");
+            assert!(
+                given(&inputs.var(), pair()).is_ok(),
+                "{name} {short}: a copy"
+            );
             std::fs::hard_link(&file, inputs.state().join("notes")).unwrap();
-            assert!(given(&inputs.var()).is_ok(), "{name} {short}: a free name");
+            assert!(
+                given(&inputs.var(), pair()).is_ok(),
+                "{name} {short}: a free name"
+            );
             let no_text = std::ffi::OsStr::from_bytes(b"notes\xff");
             std::fs::hard_link(&file, inputs.state().join(no_text)).unwrap();
-            assert!(given(&inputs.var()).is_ok(), "{name} {short}: no text");
+            assert!(
+                given(&inputs.var(), pair()).is_ok(),
+                "{name} {short}: no text"
+            );
             // The twin of the name that is no text: one that starts as this module's records do is kept by its bytes.
             let kept_bytes = std::ffi::OsStr::from_bytes(b"cell-batch.\xff");
             std::fs::hard_link(&file, inputs.state().join(kept_bytes)).unwrap();
-            let refused = given(&inputs.var()).map(drop);
+            let refused = given(&inputs.var(), pair()).map(drop);
             assert_eq!(refused.err(), named(short), "{name}: a kept name, no text");
         }
     }
@@ -209,11 +305,11 @@ fn an_input_named_in_a_state_directory_stands_there_and_is_judged_by_its_name_in
         let inputs = inputs
             .with("STATE", link.join("state"))
             .with("WC_MANIFEST", &file);
-        let absent = given(&inputs.var()).map(drop);
+        let absent = given(&inputs.var(), pair()).map(drop);
         assert_eq!(absent.err(), named("WC_MANIFEST"), "{manifest}: absent");
         std::fs::create_dir(real.join("state")).unwrap();
         std::fs::write(&file, "{}").unwrap();
-        let stands = given(&inputs.var()).map(drop);
+        let stands = given(&inputs.var(), pair()).map(drop);
         let refused = kept.then(|| named("WC_MANIFEST")).flatten();
         assert_eq!(stands.err(), refused, "{manifest}: in the directory");
     }
@@ -231,7 +327,7 @@ fn the_inputs_are_read_again_against_the_directory_the_lock_holds() {
         !inputs.state().exists(),
         "the first gate lists no directory"
     );
-    let given = given(&inputs.var()).unwrap();
+    let given = given(&inputs.var(), pair()).unwrap();
     assert_eq!(given.workload, workload);
     let state = inputs.state();
     std::fs::create_dir(&state).unwrap();
@@ -272,7 +368,7 @@ fn an_input_that_the_record_s_name_resolves_to_in_the_held_directory_is_refused(
     let (workload, manifest) = (inputs.dir().join("workload.json"), inputs.dir().join("wc"));
     std::fs::write(&manifest, "{}").unwrap();
     let inputs = inputs.with("WC_MANIFEST", &manifest);
-    let given = given(&inputs.var()).unwrap();
+    let given = given(&inputs.var(), pair()).unwrap();
     let state = inputs.state();
     std::fs::create_dir(&state).unwrap();
     std::fs::set_permissions(&state, PermissionsExt::from_mode(0o700)).unwrap();
@@ -355,7 +451,7 @@ fn refusal(short: &str) -> Result<(), String> {
 
 /// What the first gate says of `inputs` as they stand.
 fn first(inputs: &Inputs) -> Result<(), String> {
-    given(&inputs.var()).map(drop)
+    given(&inputs.var(), pair()).map(drop)
 }
 
 /// What the second gate says of the file at `path`, as if the first gate had opened that file by that path for the variable `short`: `read` with the path and the file's device and inode in the input's place.
@@ -377,7 +473,7 @@ fn an_input_moved_to_the_record_s_name_behind_the_first_gate_is_refused_at_the_s
         for replaced in [false, true] {
             let inputs = Inputs::new("ebs");
             let (short, path) = input(&inputs, index);
-            let read = given(&inputs.var()).unwrap();
+            let read = given(&inputs.var(), pair()).unwrap();
             let (_lock, held) = locked(&inputs);
             assert_eq!(held_inputs(&read, &held), Ok(()), "{short}: unchanged");
             let bytes = std::fs::read(&path).unwrap();
@@ -401,7 +497,7 @@ fn an_input_that_is_absent_no_regular_file_or_a_link_at_its_last_name_is_refused
         for change in ["absent", "a directory", "a link"] {
             let inputs = Inputs::new("ebs");
             let (short, path) = input(&inputs, index);
-            let read = given(&inputs.var()).unwrap();
+            let read = given(&inputs.var(), pair()).unwrap();
             let (_lock, held) = locked(&inputs);
             let aside = inputs.dir().join("aside");
             std::fs::rename(&path, &aside).unwrap();
@@ -429,7 +525,7 @@ fn an_input_moved_into_the_store_with_a_link_at_its_old_name_is_refused_at_both_
             let path = dir.join("input");
             std::fs::rename(&plain, &path).unwrap();
             let inputs = inputs.with(short, &path);
-            let read = given(&inputs.var()).unwrap();
+            let read = given(&inputs.var(), pair()).unwrap();
             let (_lock, held) = locked(&inputs);
             assert_eq!(held_inputs(&read, &held), Ok(()), "{short}: unchanged");
             let nested = inputs.state().join("soak-store").join("nested");
@@ -466,7 +562,7 @@ fn a_free_link_to_an_absent_target_is_followed_by_neither_gate() {
     std::fs::hard_link(&notes, &route).unwrap();
     assert_eq!(inode(&route), inode(&notes), "one link under two names");
     let inputs = inputs.with("WORKLOAD", route.join("input"));
-    let read = given(&inputs.var()).unwrap();
+    let read = given(&inputs.var(), pair()).unwrap();
     let (_lock, held) = locked(&inputs);
     assert_eq!(held_inputs(&read, &held), Ok(()));
 }
@@ -482,7 +578,7 @@ fn inode(path: &Path) -> u64 {
 fn an_entry_replaced_at_a_kept_name_during_the_scan_is_reserved_by_the_identity_the_listing_took() {
     let inputs = Inputs::new("ebs");
     let workload = inputs.dir().join("workload.json");
-    let read = given(&inputs.var()).unwrap();
+    let read = given(&inputs.var(), pair()).unwrap();
     let (_lock, held) = locked(&inputs);
     let entry = inputs.state().join("cell-record");
     let (free, link) = (inputs.dir().join("free"), inputs.dir().join("link"));
@@ -514,7 +610,7 @@ fn an_entry_replaced_at_a_kept_name_during_the_scan_is_reserved_by_the_identity_
 #[test]
 fn a_kept_entry_that_is_gone_at_its_read_refuses_the_listing_at_both_gates() {
     let inputs = Inputs::new("ebs");
-    let read = given(&inputs.var()).unwrap();
+    let read = given(&inputs.var(), pair()).unwrap();
     let (_lock, held) = locked(&inputs);
     let aside = inputs.dir().join("aside");
     let state = inputs.state();
@@ -568,7 +664,7 @@ fn a_hard_link_of_a_file_below_a_kept_directory_is_refused_at_both_gates() {
         for index in 0..2 {
             let inputs = Inputs::new("ebs");
             let (short, path) = input(&inputs, index);
-            let read = given(&inputs.var()).unwrap();
+            let read = given(&inputs.var(), pair()).unwrap();
             let (_lock, held) = locked(&inputs);
             let linked = inputs.state().join(entry);
             std::fs::create_dir_all(linked.parent().unwrap()).unwrap();
@@ -599,7 +695,7 @@ fn a_state_directory_whose_listing_passes_its_bounds_is_refused_at_both_gates() 
     let many = || {
         refused("it holds more than 4096 entries, its own and those below the directories it keeps")
     };
-    let read = given(&inputs.var()).unwrap();
+    let read = given(&inputs.var(), pair()).unwrap();
     let (_lock, held) = locked(&inputs);
     let store = inputs.state().join("soak-store");
     let mut deepest = store.clone();
@@ -650,7 +746,7 @@ fn a_file_below_a_hard_link_of_the_link_at_a_kept_name_is_refused_at_both_gates(
         std::fs::hard_link(&notes, &route).unwrap();
         assert_eq!(inode(&route), inode(&notes), "one link under two names");
         let inputs = inputs.with(short, route.join("input"));
-        let read = given(&inputs.var()).unwrap();
+        let read = given(&inputs.var(), pair()).unwrap();
         let (_lock, held) = locked(&inputs);
         assert_eq!(held_inputs(&read, &held), Ok(()), "{short}: a free link");
         let samples = inputs.state().join("cell-samples");
@@ -685,7 +781,7 @@ fn an_input_at_a_free_name_of_the_state_directory_passes_both_gates() {
             let path = state.join(through).join("input");
             std::fs::rename(&plain, &path).unwrap();
             let inputs = inputs.with(short, &path);
-            let read = given(&inputs.var()).unwrap();
+            let read = given(&inputs.var(), pair()).unwrap();
             let (_lock, held) = locked(&inputs);
             assert_eq!(held_inputs(&read, &held), Ok(()), "{short} {through}");
         }
@@ -698,7 +794,7 @@ fn an_input_spelled_with_a_parent_component_is_judged_by_the_route_it_walks() {
     for index in 0..2 {
         let inputs = Inputs::new("ebs");
         let (short, path) = input(&inputs, index);
-        let read = given(&inputs.var()).unwrap();
+        let read = given(&inputs.var(), pair()).unwrap();
         let (_lock, held) = locked(&inputs);
         let (state, beside) = (inputs.state(), inputs.dir().join("beside"));
         for made in [&beside, &state.join("notes")] {
@@ -730,7 +826,7 @@ fn a_directory_renamed_onto_the_state_path_with_an_input_in_it_is_refused_at_the
             std::fs::rename(&plain, &path).unwrap();
             let inputs = inputs.with(short, &path);
             assert!(!inputs.state().exists(), "premise: no state directory");
-            let read = given(&inputs.var()).expect("the first gate");
+            let read = given(&inputs.var(), pair()).expect("the first gate");
             std::fs::rename(&made, inputs.state()).unwrap();
             if linked {
                 std::os::unix::fs::symlink(inputs.state(), &made).unwrap();
@@ -747,7 +843,7 @@ fn a_directory_renamed_onto_the_state_path_with_an_input_in_it_is_refused_at_the
 #[test]
 fn a_kept_directory_replaced_inside_the_listing_refuses_the_state_directory_at_both_gates() {
     let inputs = Inputs::new("ebs");
-    let read = given(&inputs.var()).unwrap();
+    let read = given(&inputs.var(), pair()).unwrap();
     let (_lock, held) = locked(&inputs);
     let (state, aside) = (inputs.state(), inputs.dir().join("aside"));
     let store = state.join("soak-store");
@@ -858,7 +954,7 @@ fn inputs_through_second_mounts(inputs: &Inputs) -> i32 {
         }
     }
 
-    let read = given(&inputs.var()).unwrap();
+    let read = given(&inputs.var(), pair()).unwrap();
     let (_lock, held) = locked(inputs);
     let rows = [
         (alias.join("cell-record"), true, "a kept name"),
@@ -956,7 +1052,7 @@ fn an_input_reached_through_a_second_mount_is_refused_where_the_state_directory_
 #[test]
 fn given_takes_neither_the_rate_the_durations_nor_the_seed_list() {
     let inputs = Inputs::new("ebs");
-    let first = given(&inputs.var()).unwrap();
+    let first = given(&inputs.var(), pair()).unwrap();
     let changed = [
         ("\"requests_per_second\": 3", "\"requests_per_second\": 9"),
         ("\"steady_s\": 2", "\"steady_s\": 5"),
@@ -970,7 +1066,7 @@ fn given_takes_neither_the_rate_the_durations_nor_the_seed_list() {
     }
     let path = inputs.dir().join("other.json");
     std::fs::write(&path, &other).unwrap();
-    let second = given(&inputs.with("WORKLOAD", path).var()).unwrap();
+    let second = given(&inputs.with("WORKLOAD", path).var(), pair()).unwrap();
     assert_ne!(first.workload_sha256, second.workload_sha256);
     let shaped =
         |given: &super::given::Given| (given.batch.shape.clone(), given.batch.pattern.clone());
@@ -1042,7 +1138,10 @@ fn a_missing_or_refused_variable_is_named() {
         for made in [inputs.dir().join("sub"), inputs.state()] {
             std::fs::create_dir(made).unwrap();
         }
-        assert!(given(&inputs.var()).is_ok(), "premise: the plain spelling");
+        assert!(
+            given(&inputs.var(), pair()).is_ok(),
+            "premise: the plain spelling"
+        );
         let spelled = format!("{}/{tail}", inputs.dir().display());
         let inputs = inputs.with("STATE", &spelled);
         let read = super::super::cell::inputs::Reader(&inputs.var()).base();
