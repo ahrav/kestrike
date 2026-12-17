@@ -329,6 +329,12 @@ pub(crate) fn quint_blocks(top: &Path, catalog: &Value) -> Result<Object, Fault>
 /// the directory, a name that only opens or only ends with `shards`, a directory `shards`
 /// under another parent, and a glob.
 ///
+/// The answer is of the list's text and not of the artifact. It reads the leading run of lines
+/// that open with `${{` and no line behind the first that opens otherwise, a blank or a
+/// comment among them, and it expands no glob. False therefore means that those lines name no
+/// such directory, and an upload whose list a glob or a later line completes can still carry
+/// the shard runs.
+///
 /// # Errors
 ///
 /// `quint_shards_uploaded` returns a `Crash` fault for a workflow with no upload step of the form

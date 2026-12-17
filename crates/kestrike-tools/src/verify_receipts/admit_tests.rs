@@ -436,12 +436,14 @@ fn quint_workflow(paths: &[&str]) -> String {
     format!("{AHEAD_OF_LIST}{listed}{BEHIND_LIST}")
 }
 
-/// The admission reads the upload of the Quint join's evidence by its path list alone. The
-/// upload carries the shard runs where a listed line names the directory `shards` directly
-/// behind its leading expression once the blanks and the separators behind it are dropped, as
-/// the upload action drops them: the blanks at the line's end first, so a blank ahead of a
-/// separator stays part of the name. A directory `shards` under another parent and a glob
-/// that ends in `shards` are other paths.
+/// The admission reads the upload of the Quint join's evidence by the text of its path list
+/// alone: the leading run of lines that open with an expression, which every planted list is.
+/// It answers that the list names the shard runs' directory where a line names the directory
+/// `shards` directly behind its leading expression once the blanks and the separators behind
+/// it are dropped, as the upload action drops them: the blanks at the line's end first, so a
+/// blank ahead of a separator stays part of the name. A directory `shards` under another
+/// parent and a glob answer false, a glob the action would expand to the shard runs among
+/// them.
 /// Under every other list the admission names, under `saved-join-only` and sorted, the two
 /// Quint records that no gate withholds, and neither the record a gate withholds, the record
 /// of another job nor the Quint record that lacks the members of a record.
@@ -491,11 +493,11 @@ fn the_admission_lists_the_quint_records_as_saved_join_only_until_the_upload_lis
         (&["receipt.json", "quint-shards"], false),
         (&["receipt.json"], false),
     ];
-    for (paths, carried) in shapes {
+    for (paths, answered) in shapes {
         fs::write(&workflow, quint_workflow(paths)).expect("the workflow is written");
-        assert_eq!(uploaded(&scratch.0), Ok(carried), "{paths:?}");
+        assert_eq!(uploaded(&scratch.0), Ok(answered), "{paths:?}");
         let named = saved_join_only(&scratch.0, &catalog, &[]).expect("the records are read");
-        let wanted: &[&str] = if carried { &[] } else { &["ahead", "joined"] };
+        let wanted: &[&str] = if answered { &[] } else { &["ahead", "joined"] };
         assert_eq!(named, wanted, "{paths:?}");
     }
     let plain = AHEAD_OF_LIST.replace(
