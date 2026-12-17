@@ -73,7 +73,8 @@ of null and, for either arm, another owed than the rows a run with no targets fi
 well for a record whose own members contradict its exit 0: a teardown, unstopped, release, judge, limit,
 undelivered or unsynced that is not null, where an absent unsynced reads as null; a measures, the record's
 count of lines,
-that is no unsigned whole number or is less than the number of arms the record states as printed; a
+that is no unsigned whole number or is less than the number of arms the record states as printed or than the
+number of target ids its two arms state as relayed; a
 verdict that is not null beside such an arm; a kernel_read that is null; or, under
 gets_reported_from_draining, a phase with a hit or with no count of them. A record of another exit is held
 to none of these, and reads judged:cut: a run whose lines or RECORD were not delivered states exit 1 and, under
@@ -107,6 +108,7 @@ struct Arm<'r> {
     whole: bool,
     /// The ids the arm states as owed, in the record's order, or `None` for an `owed` of null.
     owed: Option<Vec<&'r str>>,
+    relayed: u64,
 }
 
 /// A `candidate` record uses a string `targets_sha256` for the sealed targets file's digest and reports each arm's `owed` ids or null. Every other class uses null for `targets_sha256` and reports both arms' `owed` ids in the order [`Owed::plain`](super::relay::Owed::plain) defines for `kind`.
@@ -169,11 +171,12 @@ fn arm<'r>(arms: &'r Value, name: &str) -> Result<Arm<'r>, String> {
         withheld,
         whole,
         owed,
+        relayed: targets.len() as u64,
     })
 }
 
-/// For exit 0, `consistent` requires null failure marks in [`MARKS`] and an unsigned integer `measures` at least as large as the printed-arm count. When `printed > 0`, it also requires a null `verdict`. It requires a `kernel_read` that is not null and, under `gets_reported_from_draining`, a count of 0 hits for each of the five phases: the cell's merge refuses an exit of 0 beside each of these as well.
-fn consistent(record: &Value, printed: u64) -> Result<(), String> {
+/// For exit 0, `consistent` requires null failure marks in [`MARKS`], a non-null `kernel_read`, and an unsigned integer `measures` at least as large as `max(printed, relayed)`. If `printed > 0`, `verdict` must be null. Under `gets_reported_from_draining`, each of the five phases must have 0 hits.
+fn consistent(record: &Value, printed: u64, relayed: u64) -> Result<(), String> {
     for mark in MARKS {
         let value = match mark {
             "unsynced" => record.get(mark).unwrap_or(&Value::Null),
@@ -187,6 +190,10 @@ fn consistent(record: &Value, printed: u64) -> Result<(), String> {
         .ok_or("the record's measures is no count of lines")?;
     if lines < printed {
         let below = format!("is below the number of its printed arms, {printed}");
+        return Err(format!("the record's measures, {lines}, {below}"));
+    }
+    if lines < relayed {
+        let below = format!("is below the {relayed} ids its arms state as relayed");
         return Err(format!("the record's measures, {lines}, {below}"));
     }
     if printed > 0 && !stated(record, "verdict")?.is_null() {
@@ -285,6 +292,7 @@ pub(super) fn resulted(text: &str, (run, cycle): (&str, u64), kind: &str) -> Res
         consistent(
             &record,
             u64::from(none.printed) + u64::from(capture.printed),
+            none.relayed + capture.relayed,
         )?;
     }
     let whole = none.printed && capture.printed && none.whole && capture.whole;

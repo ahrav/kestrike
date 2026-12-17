@@ -577,6 +577,7 @@ fn a_cut_or_an_exit_comes_ahead_of_the_share_rule_and_that_ahead_of_a_missing_li
         let mut ids: Vec<&str> = NONE_IDS.iter().rev().copied().collect();
         ids.push("made.origin-load");
         record["arms"]["none"] = arm_stated(None, &ids, Some(&OWED_NONE));
+        record["measures"] = 11.into();
     });
     assert_eq!(more, (json!(true), json!("Unloadable")));
 }
@@ -591,7 +592,7 @@ fn changed(state: &Path, change: &dyn Fn(&mut Value)) -> (i32, Option<(Value, Va
     (exit, result.map(read))
 }
 
-/// For an exit-0 record, the checker requires `measures` to be an unsigned JSON integer at least as large as the number of arms marked `printed`.
+/// For an exit-0 record, the checker requires `measures` to be an unsigned JSON integer at least as large as the number of arms marked `printed` and as the number of target ids the two arms list under `targets`.
 #[test]
 fn a_record_of_exit_0_with_fewer_lines_than_its_printed_arms_is_refused() {
     let dir = holding();
@@ -610,12 +611,21 @@ fn a_record_of_exit_0_with_fewer_lines_than_its_printed_arms_is_refused() {
     assert_eq!(whole["arms"], arms);
     let ok = (0, Some((json!(true), json!("Unloadable"))));
     assert_eq!(changed(state, &|_| {}), ok, "the whole record");
-    for lines in [0, 1] {
+    for lines in [0, 1, 2, 9] {
         let short = changed(state, &|record| record["measures"] = lines.into());
-        assert_eq!(short, (1, None), "{lines} lines beside two printed arms");
+        assert_eq!(short, (1, None), "{lines} lines beside ten relayed ids");
     }
-    let two = changed(state, &|record| record["measures"] = 2.into());
-    assert_eq!(two, ok, "one line an arm");
+    let more = changed(state, &|record| record["measures"] = 11.into());
+    assert_eq!(more, ok, "a line more than the relayed ids");
+    let missing = (0, Some((json!(false), json!("judged:lines"))));
+    let sparse = |lines: u64| {
+        changed(state, &|record| {
+            record["arms"]["none"] = arm_stated(None, &NONE_IDS[4..], Some(&OWED_NONE));
+            record["measures"] = lines.into();
+        })
+    };
+    assert_eq!(sparse(6), missing, "six lines beside three ids an arm");
+    assert_eq!(sparse(5), (1, None), "five lines beside three ids an arm");
 
     let share = (0, Some((json!(false), json!("judged:capture-withheld"))));
     let one_arm = |lines: u64| {
@@ -624,8 +634,11 @@ fn a_record_of_exit_0_with_fewer_lines_than_its_printed_arms_is_refused() {
             record["measures"] = lines.into();
         })
     };
-    assert_eq!(one_arm(0), (1, None), "no line beside one printed arm");
-    assert_eq!(one_arm(1), share, "one line beside one printed arm");
+    for lines in [0, 1, 6] {
+        let short = one_arm(lines);
+        assert_eq!(short, (1, None), "{lines} lines beside one arm's seven ids");
+    }
+    assert_eq!(one_arm(7), share, "the arm none's seven lines alone");
     let no_line = changed(state, &|record| {
         record["arms"]["none"] = unrelayed("lines");
         record["arms"]["capture"] = withheld("share");
