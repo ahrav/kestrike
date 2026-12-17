@@ -7,14 +7,16 @@ use std::sync::LazyLock;
 
 use serde_json::{Value, json};
 
-use super::super::cell::binding::OwnerLock;
+use super::super::cell::binding::{BOOT, Host, INSTANCE, OwnerLock};
 use super::super::cell::inputs::{CLASSES, Inputs, Workload};
 use super::super::cell::measure::clock_us;
 use super::super::cell::record::{Binding, Ended};
 use super::super::cell::tools::{Pinned, Tools, sha256_of};
+use super::admission::admitted;
 use super::characterize::{
     Collected, JOB, OUTPUT, RAW, RAW_BLOCK, RECEIPT, Raw, Stated, Stopped, Sums, class_admitted,
-    executable_sha256, fio_of, limit_admitted, printed, unbound, under_targets, volume_admitted,
+    executable_sha256, fio_of, limit_admitted, node_of, printed, unbound, under_targets,
+    volume_admitted,
 };
 use super::measure::CAPTURE_SAMPLES;
 use super::measure_tests::{inputs, quoted};
@@ -50,6 +52,9 @@ static WORKLOAD: LazyLock<Pinned> =
 fn workload_sha256() -> String {
     sha256_of(WORKLOAD_BYTES)
 }
+
+/// The device number a case states for the volume's kernel node, which the stand-in's receipt names as a block device's.
+const NODE: u64 = 66_305;
 
 /// The tools' golden workload file, whose recorded fio output [`OUTPUT_RECORDED`] is.
 const WORKLOAD_GOLDEN: &str =
@@ -88,12 +93,12 @@ struct StandIn<'s> {
 }
 
 impl StandIn<'_> {
-    /// A stand-in whose two tools end with exit 0 and whose receipt names the case's workload digest and the digest of the recorded output.
+    /// A stand-in whose two tools end with exit 0 and whose receipt names the case's workload digest, the digest of the recorded output and a block device of the case's number.
     fn whole() -> Self {
         let output = sha256_of(OUTPUT_RECORDED.as_bytes());
         let workload = workload_sha256();
         let receipt = format!(
-            r#"{{"form": 1, "workload_sha256": "{workload}", "output_sha256": "{output}"}}"#
+            r#"{{"form": 1, "workload_sha256": "{workload}", "device": {{"rdev": {NODE}, "type": "block"}}, "output_sha256": "{output}"}}"#
         );
         Self {
             lines: RAW_LINES,
@@ -190,6 +195,7 @@ fn raw<'r>(
         tools,
         fio: fio.0,
         fio_sha256: fio.1,
+        rdev: NODE,
         workload: &WORKLOAD,
         sealing: None,
         limit_us,
@@ -507,7 +513,7 @@ fn a_run_over_a_recorded_fio_output_prints_the_eight_lines_and_its_record() {
     assert_eq!(String::from_utf8(out).unwrap(), text);
 }
 
-/// A run that a tool or a check behind it ends prints `RECORD` and no line, with exit 1 and what ended it under `cut`: a `fio-run` that exits otherwise than 0, behind which no judge starts; a judge that exits otherwise than 0, that prints a line the cell refuses, or that prints no line of a row's counterpart; a `fio-run` that left no receipt, a receipt of another workload file and one of another output, each read behind `fio-run` with no judge started; fio's file changed behind its digest, ahead of the judge; tools whose image was refused; and a name of the run that stands, which `fio-run` refuses with nothing removed. None of them states a fio left running or the limit.
+/// A run that a tool or a check behind it ends prints `RECORD` and no line, with exit 1 and what ended it under `cut`: a `fio-run` that exits otherwise than 0, behind which no judge starts; a judge that exits otherwise than 0, that prints a line the cell refuses, or that prints no line of a row's counterpart; a `fio-run` that left no receipt, a receipt of another workload file, one of another output, one of a regular file, one of a block device of another number and one that states a member twice, the second time as the run's, each read behind `fio-run` with no judge started; fio's file changed behind its digest, ahead of the judge; tools whose image was refused; and a name of the run that stands, which `fio-run` refuses with nothing removed. None of them states a fio left running or the limit.
 #[test]
 fn a_run_that_a_tool_ends_prints_its_record_and_no_line_with_exit_1() {
     let lacking: String = (RAW_LINES.lines())
@@ -523,8 +529,46 @@ fn a_run_that_a_tool_ends_prints_its_record_and_no_line_with_exit_1() {
     };
     let foreign = receipt_of(&workload_sha256());
     let unread = receipt_of(&sha256_of(OUTPUT_RECORDED.as_bytes()));
+    let regular = receipt_of("\"type\": \"block\"")
+        .map(|receipt| receipt.replace(&other, "\"type\": \"regular\""));
+    let renumbered = receipt_of(&format!("\"rdev\": {NODE}"))
+        .map(|receipt| receipt.replace(&other, "\"rdev\": 66306"));
+    // The member that names the output stands twice: first with another digest, then with the run's, which a reader that keeps the last member would take.
+    let twice = StandIn::whole().receipt.map(|receipt| {
+        receipt.replacen(
+            "{\"form\": 1, ",
+            &format!("{{\"form\": 1, \"output_sha256\": \"{other}\", "),
+            1,
+        )
+    });
+    let another_device =
+        "the receipt names another device than the block node of the probed volume";
     let whole = StandIn::whole;
-    let cases: [(StandIn<'_>, &str, usize); 7] = [
+    let cases: [(StandIn<'_>, &str, usize); 10] = [
+        (
+            StandIn {
+                receipt: regular,
+                ..whole()
+            },
+            another_device,
+            1,
+        ),
+        (
+            StandIn {
+                receipt: renumbered,
+                ..whole()
+            },
+            another_device,
+            1,
+        ),
+        (
+            StandIn {
+                receipt: twice,
+                ..whole()
+            },
+            "the receipt behind fio-run: ",
+            1,
+        ),
         (
             StandIn {
                 statuses: (1, 0),
@@ -993,4 +1037,18 @@ fn an_output_and_a_receipt_swapped_under_the_judge_reach_neither_the_judge_nor_t
     assert_eq!(read[3], sha256_of(whole.as_bytes()), "and its receipt");
     assert_eq!(ended.record["raw"]["output_sha256"], json!(read[2]));
     assert_eq!(ended.record["raw"]["receipt_sha256"], json!(read[3]));
+}
+
+/// The node that `fio-run` is handed is held to the probed volume ahead of every tool: over a host that shows no controller of the probed serial, the check is refused by the device's variable as a node that is no block device of that volume, and gives no device number.
+#[test]
+fn a_node_that_the_host_shows_as_no_block_device_of_the_probed_volume_is_refused() {
+    let (root, state) = (Dir::new(), Dir::new());
+    let host = Host::rooted(root.path(), INSTANCE, BOOT);
+    let steps = admitted(&|_| None, host, state.path(), "io2");
+    let steps = steps.unwrap_or_else(|refused| panic!("{refused}"));
+    let refused = node_of(&steps, ("vol0123456789abcdef", "nvme1n1")).unwrap_err();
+    assert_eq!(
+        refused,
+        "KESTRIKE_CELL_DEVICE: the node at the device's name is no block device of the volume the probe read"
+    );
 }
