@@ -331,6 +331,11 @@ struct Ran(u8, String, String);
 
 /// `ran` builds the case's history over the fixture and runs `admit` with its arguments.
 fn ran(case: &Case) -> Ran {
+    ran_under(case, &[])
+}
+
+/// `ran_under` is [`ran`] with each variable of `more` in the environment of the tool's run.
+fn ran_under(case: &Case, more: &[(&str, &str)]) -> Ran {
     let (scratch, _removed) = CommandLine.scratch();
     let top = scratch.join("checkout");
     fs::create_dir(&top).expect("the checkout's directory is made");
@@ -422,8 +427,10 @@ fn ran(case: &Case) -> Ran {
         .chain(case.args.iter().copied())
         .map(word)
         .collect();
-    let (code, stdout, stderr) =
-        CommandLine.run(&top, &args, &[("PATH".into(), "/usr/bin:/bin".into())]);
+    let named = |(name, value): &(&str, &str)| (OsString::from(name), OsString::from(value));
+    let mut environ = vec![("PATH".into(), "/usr/bin:/bin".into())];
+    environ.extend(more.iter().map(named));
+    let (code, stdout, stderr) = CommandLine.run(&top, &args, &environ);
     for edit in &large {
         if let Sparse(path, _) = edit {
             planted(&top, path, Value::Null);
@@ -620,6 +627,14 @@ const CONTROL_EDIT: &[Edit] = &[Set(
     r#""ok""#,
 )];
 const FROZEN: &str = "\"verification/e/statements/one.md\", under the base's frozen_paths, differs from the base, and these rows read credited: e-unit-one-holds";
+/// A project file with an entry for a directory ahead of the fixture's own, and the name that
+/// entry holds without its slash, which is no file under the directory.
+const TWO_ENTRIES: &str =
+    "frozen_paths:\n  - verification/e/others/\n  - verification/e/statements/\n";
+const STEM: &str = "verification/e/others";
+/// A row that reads credited under an id with a line feed, which no head's ledger can hold.
+const LINE_FED: &str = r#"{"id": "x\ny", "status": "credited", "judge": "a judge"}"#;
+const LINE_FED_SIBLING: &str = "a base row that reads credited under an id with a line feed, beside a credited row that the head drops";
 /// The fixture's second row, credited and open, and the rows of its ledger with that row so.
 const ROW_HELD: &str = r#"{"id": "e-unit-one-holds", "status": "credited", "judge": "scripts/tool.sh verify-receipts row --ledger verification/e/ledger.json --row e-unit-one-holds --job workspace --record unit-one"}"#;
 const ROW_FREE: &str = r#"{"id": "e-unit-one-holds", "status": "open", "judge": "scripts/tool.sh verify-receipts row --ledger verification/e/ledger.json --row e-unit-one-holds --job workspace --record unit-one"}"#;
@@ -1762,6 +1777,13 @@ const CASES: &[Case] = &[
         falsifier: "a base's credited entry under an id that no head's ledger can hold is demanded of every head",
         base: &[&[Set(E, "rows/2", r#"{"id": "", "status": "credited", "judge": "a judge"}"#)]],
         head: &[&[Set(E, "rows", ROWS_FREE)]], ..BASE_E },
+    Case { name: "a base row that reads credited under an id with a line feed, beside a head without it",
+        falsifier: "a base's credited entry under an id with a control character, which no head's ledger can hold, is demanded of every head",
+        base: &[&[Set(E, "rows/2", LINE_FED)]], head: &[&[Set(E, "rows", ROWS_FREE)]], ..BASE_E },
+    Case { name: LINE_FED_SIBLING,
+        falsifier: "a base entry whose id holds a line feed sheds the credit of its valid sibling, or stands in a refusal as it is written",
+        base: &[ROW_CREDITED, &[Set(E, "rows/2", LINE_FED)]], head: &[&[Set(E, "rows", ONE_ROW)]],
+        refused: &[("ledger-change", ROW, "the head holds no such row")], ..BASE_E },
     Case { name: "a row comes to read credited over a record with a case that is blocked at the base and at the head",
         falsifier: "PT4: a row's first credit stands over a case the lane withholds, since the block is the same on both sides",
         base: &[&[Set(EXPECTED, BLOCKED, r#""an external gate""#)]], head: &[&[Set(E, "rows/0/status", CREDITED)]],
@@ -1792,6 +1814,29 @@ const CASES: &[Case] = &[
         base: &[ROW_CREDITED, &[Write(E_PROJECT, "frozen_paths:\n  - verification/e/statements/\n  - verification/e/others\n")]],
         head: &[&[Write("verification/e/others", "a file\n")]],
         refused: &[("ledger-change", E, "\"verification/e/others\", under the base's frozen_paths, is a file Git does not track")], ..BASE_E },
+    Case { name: "a tracked file of a directory entry's own name changes beside a file under a second entry",
+        falsifier: "PT4: a tracked file at the bare name of an entry for a directory counts as a file under it, and its change is the one the refusal names",
+        base: &[ROW_CREDITED, &[Write(E_PROJECT, TWO_ENTRIES), Write(STEM, "a file\n")]],
+        head: &[&[Append(STEM, "changed\n")], FROZEN_EDIT],
+        refused: &[("ledger-change", E, FROZEN)], ..BASE_E },
+    Case { name: "a tracked link of a directory entry's own name changes beside a file under a second entry",
+        falsifier: "PT4: a link at the bare name of an entry for a directory counts as a file under it, and its change is the one the refusal names",
+        base: &[ROW_CREDITED, &[Write(E_PROJECT, TWO_ENTRIES), Link(STEM, "statements/one.md")]],
+        head: &[&[Link(STEM, "ledger.json")], FROZEN_EDIT],
+        refused: &[("ledger-change", E, FROZEN)], ..BASE_E },
+    Case { name: "a marked file of a directory entry's own name beside a marked file under a second entry",
+        falsifier: "PT4: an entry the index marks at the bare name of an entry for a directory counts as a file under it, and is the one the refusal names",
+        base: &[ROW_CREDITED, &[Write(E_PROJECT, TWO_ENTRIES), Write(STEM, "a file\n")]],
+        index: &[&["update-index", "--assume-unchanged", STEM, E_FROZEN]],
+        refused: &[("ledger-change", E, "\"verification/e/statements/one.md\", under the base's frozen_paths, stands in the index as unchanged, skipped or unmerged")], ..BASE_E },
+    Case { name: "a marked file of a directory entry's own name holds other bytes than the base's",
+        falsifier: "a file at the bare name of an entry for a directory is held to the base's bytes as a file under it, where the index's mark keeps Git's comparison from it",
+        base: &[ROW_CREDITED, &[Write(E_PROJECT, TWO_ENTRIES), Write(STEM, "a file\n")]],
+        index: &[&["update-index", "--assume-unchanged", STEM]], head: &[&[Append(STEM, "changed\n")]], ..BASE_E },
+    Case { name: "a marked link of a directory entry's own name names another target than the base's",
+        falsifier: "a link at the bare name of an entry for a directory is held to the base's target as a link under it, where the index's mark keeps Git's comparison from it",
+        base: &[ROW_CREDITED, &[Write(E_PROJECT, TWO_ENTRIES), Link(STEM, "statements/one.md")]],
+        index: &[&["update-index", "--assume-unchanged", STEM]], head: &[&[Link(STEM, "ledger.json")]], ..BASE_E },
     Case { name: "a file Git does not track whose name differs from a frozen file's by the case of its letters, in a repository that folds case",
         falsifier: "PT4: a setting that folds the case of names hides a new file of a frozen directory from Git's listing",
         base: &[ROW_CREDITED], index: &[&["config", "core.ignoreCase", "true"]],
@@ -1863,6 +1908,53 @@ fn the_pointer_rule_refuses_each_falsifier_by_name() {
     for (at, case) in CASES.iter().enumerate() {
         let named_once = CASES[..at].iter().all(|other| other.name != case.name);
         assert!(named_once && !case.falsifier.is_empty(), "{}", case.name);
+    }
+}
+
+/// A base entry whose id holds a line feed stands in no refusal, as it is written or in an
+/// escaped form: the refusal of the row's case names the entry's valid sibling alone.
+#[test]
+fn a_base_id_with_a_line_feed_stands_in_no_refusal() {
+    let sibling = CASES.iter().find(|case| case.name == LINE_FED_SIBLING);
+    let Ran(code, stdout, _) = ran(sibling.expect("the table holds the row"));
+    let shown = ["x\ny", r"x\ny", r"x\\ny"]
+        .iter()
+        .any(|id| stdout.contains(id));
+    assert!(code == 1 && !shown, "exit {code}, report {stdout}");
+}
+
+/// The rule's reads of a commit stand under each variable that sets Git's pathspec mode, of
+/// which Git refuses two beside the literal mode the rule's children ask for: at the command
+/// line, the read of a held property's files at the commit its check names gives the judgment
+/// it gives without the variable, a pass and a refusal. The comparison of the frozen paths
+/// with a base is held to the same in the library's cases, which hand the rule its base: the
+/// admission's own read of a base's contract stands ahead of the rule.
+#[test]
+fn a_pathspec_mode_of_the_environment_changes_no_judgment_at_a_check_s_commit() {
+    let cases = [
+        Case {
+            name: "a held property whose files stand as at its check's commit",
+            head: &[CREDIT],
+            ..ON_F
+        },
+        Case {
+            name: "a held property whose model differs at its check's commit",
+            head: &[CREDIT, MODEL_EDIT],
+            refused: &[("ledger-held", P, "the file quint/binder.qnt at the commit")],
+            ..ON_F
+        },
+    ];
+    for case in &cases {
+        assert_eq!(difference(case, &ran(case)), None);
+        for mode in [
+            "GIT_LITERAL_PATHSPECS",
+            "GIT_GLOB_PATHSPECS",
+            "GIT_NOGLOB_PATHSPECS",
+            "GIT_ICASE_PATHSPECS",
+        ] {
+            let under = ran_under(case, &[(mode, "1")]);
+            assert_eq!(difference(case, &under), None, "{mode}");
+        }
     }
 }
 
@@ -2030,6 +2122,29 @@ fn an_expected_outcome_file_behind_a_link_is_a_crash_beside_a_credit() {
         credited.1.contains(reason) || credited.2.contains(reason),
         "{credited:?}"
     );
+    // The lane's blocks are read from the rule's one copy of the file, which no link leads to:
+    // behind a link, a file whose `blocked` mapping names a case of the record ends in the same
+    // crash beside a held status and beside a credited row, where a reader of the file's
+    // ordinary pathname would decide through the link that the record holds a blocked case.
+    const GATE: Edit = Set(EXPECTED, BLOCKED, r#""an external gate""#);
+    let gated = [
+        Case {
+            head: &[&[GATE], CREDIT, &[Aside(EXPECTED)]],
+            ..ON_F
+        },
+        Case {
+            head: &[
+                &[GATE, Set(E, "rows/0/status", CREDITED)],
+                &[Aside(EXPECTED)],
+            ],
+            ..ON_E
+        },
+    ];
+    for case in &gated {
+        let ended = ran(case);
+        let named = ended.1.contains(reason) || ended.2.contains(reason);
+        assert!(ended.0 == 2 && named, "{ended:?}");
+    }
     let missing = ran(&Case {
         head: &[
             CREDIT,

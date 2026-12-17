@@ -490,6 +490,43 @@ fn a_blocked_mapping_the_lane_refuses_is_a_crash_of_the_rule_s_own_reading() {
     }
 }
 
+/// What one query of a record's blocked cases asks of the allocator does not grow with the
+/// catalog. With the declaration and the queried record fixed, a side whose catalog holds
+/// three hundred further records that name the same gated case asks for the bytes that a side
+/// with the one record asks for, the side's one read of the declaration among them, so no
+/// copy of the catalog and no gate kept for another record stays behind the query.
+#[test]
+fn a_block_query_asks_for_no_byte_more_beside_a_larger_catalog() {
+    let scratch = Scratch::new("pointer-block-bytes");
+    let top = &scratch.0;
+    let expected = top.join("verification/quint/expected.json");
+    fs::create_dir_all(expected.parent().unwrap()).unwrap();
+    let declared = r#"{"tests": ["good"], "blocked": {"good": "a gate"}}"#;
+    fs::write(&expected, declared).unwrap();
+    const NAMED: &str = r#""job": "quint", "tests": ["good"], "controls": []"#;
+    let record = object(&format!(r#"{{"id": "r", {NAMED}}}"#));
+    let environ = environ();
+    let asked = |others: usize| {
+        let other = |at: usize| format!(r#", {{"id": "r{at}", {NAMED}}}"#);
+        let others: String = (0..others).map(other).collect();
+        let catalog = format!(r#"{{"records": [{{"id": "r", {NAMED}}}{others}]}}"#);
+        let catalog = json::parse(&catalog).unwrap();
+        let side = Registered::tree(Tree::new(top, &environ).side, &catalog);
+        let counted = || {
+            side.blocked(&record)
+                .map(|found| found.map(|(_, count)| count))
+        };
+        let (found, bytes) = crate::heap::asked(counted);
+        assert_eq!(found.unwrap(), Some(1));
+        bytes
+    };
+    let (alone, among) = (asked(0), asked(300));
+    assert!(
+        alone > 0 && among == alone,
+        "{alone} bytes beside no other record and {among} beside 300"
+    );
+}
+
 /// The list is read where both of its readers give the same entries, each as it is written, and
 /// is refused in each form they read differently, where Git would read an item as a pattern,
 /// where it reads empty and past its bounds. A key that only holds the list's key in its name
@@ -701,7 +738,7 @@ fn a_pathspec_mode_of_the_environment_reaches_no_git_child_of_the_rule() {
     )
     .unwrap();
     let bin = Scratch::new("pointer-modes-bin");
-    for mode in ["GIT_GLOB_PATHSPECS", "GIT_ICASE_PATHSPECS"] {
+    for mode in crate::git::PATHSPEC_MODES {
         let mut given = stand_in(&bin.0, &bin.0.join("git.log"), "");
         given.push((mode.into(), "1".into()));
         assert_eq!(said(top, &given, &[], &base).unwrap(), [""; 0], "{mode}");
@@ -779,4 +816,160 @@ fn a_case_the_runner_lists_more_than_once_resolves_to_no_case() {
         r#"its record names the case "twice", whose inputs the Quint runner does not list"#;
     let refused = said(&[kept, twice], r#"{"name": "another", "inputs": {}}"#);
     assert_eq!(refused, [format!("{head}{reason}")]);
+}
+
+/// `held` makes a repository whose one commit holds a formal ledger with the property `p`,
+/// which reads `unchecked` over the Quint record `m` with the one test `twice`, and whose
+/// working tree holds the property as `held-bounded` with its check at that commit and its
+/// record file. It returns the repository with the catalog and the commit's id.
+fn held(label: &str) -> (Scratch, Value, String) {
+    const CATALOG: &str =
+        r#"{"records": [{"id": "m", "job": "quint", "tests": ["twice"], "controls": []}]}"#;
+    let ledger = |status: &str, bounds: &str, check: &str| {
+        format!(
+            r#"{{"targets": [{{"id": "t", "backend": "quint", "artifact": "quint", "bounds": "b",
+              "paths": ["quint/a.qnt", "crates/kestrike-tools/src/quint_check/a.rs"]}}],
+             "properties": [{{"id": "p", "target": "t", "name": "P", "status": {status},
+              "bounds": {bounds}, "check": {check},
+              "intent": {{"ref": "verification/obligations.json, record m"}}}}]}}"#
+        )
+    };
+    let unchecked = ledger(r#""unchecked""#, "null", "null");
+    let files: [(&str, &[u8]); 5] = [
+        ("formal/ledger.json", unchecked.as_bytes()),
+        ("quint/a.qnt", b"module a {}\n"),
+        ("crates/kestrike-tools/src/quint_check/a.rs", b"\n"),
+        ("verification/obligations.json", CATALOG.as_bytes()),
+        (
+            "verification/quint/expected.json",
+            br#"{"cases": {"twice": {"outcome": "ok Inv", "distinct": 1}}}"#,
+        ),
+    ];
+    let scratch = repository(label, &files);
+    let base = commit(&scratch.0, "base");
+    let check = format!(r#""quint:m@{base}""#);
+    let held = ledger(r#""held-bounded""#, r#""b""#, &check);
+    fs::write(scratch.0.join("formal/ledger.json"), held).unwrap();
+    let filed = scratch.0.join("formal/records/properties");
+    fs::create_dir_all(&filed).unwrap();
+    let record = format!(r#"{{"status": "held-bounded", "bounds": "b", "check": {check}}}"#);
+    fs::write(filed.join("p.json"), record).unwrap();
+    (scratch, json::parse(CATALOG).unwrap(), base)
+}
+
+/// `held_said` is what the rule says of the ledger of [`held`] under `environ`, where the
+/// Quint runner lists `cases`.
+fn held_said(top: &Path, catalog: &Value, environ: &Environ, cases: &[String]) -> Vec<String> {
+    let listed = Scratch::new("pointer-held-runner");
+    let quint = super::quint_cases_tests::listing(&listed, &format!("[{}]", cases.join(", ")));
+    let named = [OsString::from("formal/ledger.json")];
+    let pointed = judgment(top, environ, catalog, &quint, &named, None).unwrap();
+    let said = |refusal: &Refusal| format!("{}: {}", refusal.code, refusal.reason);
+    pointed.refusals.iter().map(said).collect()
+}
+
+/// A held property's test that the Quint runner lists twice, once as an exhaustive check and
+/// once as a sampled one, is refused for the repeated name in either order of the two entries:
+/// neither entry's check stands for the name. The name's one exhaustive entry is the control,
+/// under which the held status passes, and its one sampled entry is no exhaustive check.
+#[test]
+fn a_held_property_s_test_that_the_runner_lists_twice_is_refused_in_either_order() {
+    use super::quint_cases_tests::case;
+    let (scratch, catalog, _) = held("pointer-held-twice");
+    let environ = environ();
+    let said = |cases: &[String]| held_said(&scratch.0, &catalog, &environ, cases);
+    let checked = case("twice", "a", r#""invariant": "Inv""#);
+    let sampled = case("twice", "a", r#""command": "simulate", "invariant": "Inv""#);
+    assert_eq!(said(std::slice::from_ref(&checked)), [""; 0]);
+    let head = "formal/ledger.json: property p: ";
+    let twice = format!(
+        r#"ledger-link: {head}its record names the case "twice", which the Quint runner lists more than once"#
+    );
+    for listed in [
+        [checked.clone(), sampled.clone()],
+        [sampled.clone(), checked],
+    ] {
+        assert_eq!(said(&listed), [twice.as_str()]);
+    }
+    let unchecked = format!(
+        "ledger-held: {head}its record m names no test that the Quint runner lists as an exhaustive check"
+    );
+    let refused = said(&[sampled]);
+    assert!(
+        refused.len() == 1 && refused[0].starts_with(&unchecked),
+        "{refused:?}"
+    );
+}
+
+/// The read of a held property's files at the commit its check names stands under each
+/// variable that sets Git's pathspec mode: the judgment is the one without the variable, a
+/// pass where the files stand as at that commit and the refusal that names the file where one
+/// differs from that commit's.
+#[test]
+fn a_held_property_is_judged_at_its_check_s_commit_alike_under_each_pathspec_mode() {
+    use super::quint_cases_tests::case;
+    let (scratch, catalog, base) = held("pointer-held-modes");
+    let top = scratch.0.as_path();
+    let listed = [case("twice", "a", r#""invariant": "Inv""#)];
+    let said = |mode: Option<&str>| {
+        let mut given = environ();
+        given.extend(mode.map(|mode| (mode.into(), "1".into())));
+        held_said(top, &catalog, &given, &listed)
+    };
+    let modes = crate::git::PATHSPEC_MODES.map(Some);
+    for mode in [None].into_iter().chain(modes) {
+        assert_eq!(said(mode), [""; 0], "{mode:?}");
+    }
+    fs::write(top.join("quint/a.qnt"), "module a { }\n").unwrap();
+    let differs = format!(
+        "ledger-held: formal/ledger.json: property p: the file quint/a.qnt at the commit {base} its check names differs from the working tree's"
+    );
+    for mode in [None].into_iter().chain(modes) {
+        assert_eq!(said(mode), [differs.as_str()], "{mode:?}");
+    }
+}
+
+/// The comparison of the frozen paths with a base stands under each variable that sets Git's
+/// pathspec mode: beside a credited row the judgment is the one without the variable, a pass
+/// where each frozen file stands as the base holds it and the refusal that names the file
+/// where one differs.
+#[test]
+fn the_frozen_paths_are_compared_with_a_base_alike_under_each_pathspec_mode() {
+    const CATALOG: &str =
+        r#"{"records": [{"id": "unit-one", "job": "workspace", "tests": [], "controls": []}]}"#;
+    const FROZEN: &str = "verification/e/statements/one.md";
+    let row = br#"{"rows": [{"id": "r", "status": "credited", "judge": "scripts/tool.sh verify-receipts row --ledger verification/e/ledger.json --row r --job workspace --record unit-one"}]}"#;
+    let files: [(&str, &[u8]); 4] = [
+        (LINE, row),
+        (
+            "verification/e/project.yaml",
+            b"frozen_paths:\n  - verification/e/statements/\n",
+        ),
+        (FROZEN, b"the statement\n"),
+        ("verification/obligations.json", CATALOG.as_bytes()),
+    ];
+    let scratch = repository("pointer-frozen-modes", &files);
+    let top = scratch.0.as_path();
+    let base = commit(top, "base");
+    let catalog = json::parse(CATALOG).unwrap();
+    let said = |mode: Option<&str>| {
+        let mut given = environ();
+        given.extend(mode.map(|mode| (mode.into(), "1".into())));
+        let quint = Runner::new(Starts::own(top));
+        let named = [OsString::from(LINE)];
+        let pointed = judgment(top, &given, &catalog, &quint, &named, Some(&base)).unwrap();
+        let said = |refusal: &Refusal| format!("{}: {}", refusal.code, refusal.reason);
+        pointed.refusals.iter().map(said).collect::<Vec<_>>()
+    };
+    let modes = crate::git::PATHSPEC_MODES.map(Some);
+    for mode in [None].into_iter().chain(modes) {
+        assert_eq!(said(mode), [""; 0], "{mode:?}");
+    }
+    fs::write(top.join(FROZEN), "another statement\n").unwrap();
+    let differs = format!(
+        "ledger-change: {LINE}: \"{FROZEN}\", under the base's frozen_paths, differs from the base, and these rows read credited: r"
+    );
+    for mode in [None].into_iter().chain(modes) {
+        assert_eq!(said(mode), [differs.as_str()], "{mode:?}");
+    }
 }
