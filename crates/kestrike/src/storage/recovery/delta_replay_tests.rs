@@ -2132,21 +2132,28 @@ fn the_counts_accumulate_across_suffixes_of_two_sessions() {
 
 /// Pins what the replay does with a whole REMOVE that no correct writer produces: one in an earlier tenure's suffix
 /// whose identity carries a later tenure's session. Tenure A's suffix holds the REMOVE of X, whose identity carries the
-/// session of tenure B, the reader's; B's suffix holds the INSERT of X; each suffix is one block that passes its
-/// identity and checksum checks and is certified to its end. The replay applies the REMOVE: the checkpoint's P is the
-/// one live entry, so B's intact insert is absent, X's identity is the report's one exclusion, and the report gives no
-/// damage cause, reads installable and otherwise equals a default report. P fits the reader's limits and carries A's
-/// session, which the reader admits; the batch replay withholds a checkpoint entry that fails either check and names
-/// it in the report. A replay that refuses such a record changes the test with it. In the control the REMOVE names
-/// X's key, allocation and version under A's own session: X is live beside P, that identity is the one exclusion, and
-/// the judge fails by its first reading.
+/// session of tenure B, the reader's; B's suffix holds the INSERT of X, whose expiry pair is present and well-formed;
+/// each suffix is one block that passes its identity and checksum checks and is certified to its end. The replay
+/// applies the REMOVE: the checkpoint's P is the one live entry, so B's intact insert is absent, X's identity is the
+/// report's one exclusion, and the report gives no damage cause, reads installable and otherwise equals a default
+/// report. P fits the reader's limits and carries A's session, which the reader admits; the batch replay withholds a
+/// checkpoint entry that fails either check and names it in the report. A replay that refuses such a record changes
+/// the test with it. In the control the REMOVE names X's key, allocation and version under A's own session: X is live
+/// beside P, that identity is the one exclusion, and the judge fails by its first reading.
 #[test]
 fn pins_that_the_replay_today_applies_a_removal_that_names_a_later_tenures_identity_and_names_no_damage()
  {
     const LIVE: &str = "the live entries are not the checkpoint entry alone";
     let earlier = SESSION - 2;
-    let (mut p, x) = (owner(0, &[(2, 1)]), owner(1, &[(4, 1)]));
+    let (mut p, mut x) = (owner(0, &[(2, 1)]), owner(1, &[(4, 1)]));
     p.session = earlier;
+    // X's pair is present and well-formed: a warm load omits an entry with the absent pair as a live-only binding,
+    // whatever the replay returns for it.
+    (x.deadline_ns, x.lifetime_ms) = (5_000_000_000, 1_000);
+    assert!(
+        !crate::storage::portable::recovery::malformed((x.deadline_ns, x.lifetime_ms)),
+        "premise: X's pair is present and well-formed"
+    );
     // A's suffix at LSN 0 holds the REMOVE of `named` and B's at LSN 1 the INSERT of X, over the checkpoint's P.
     let replayed = |named: Identity| {
         let records = [Record::Remove {
@@ -2212,7 +2219,8 @@ fn pins_that_the_replay_today_applies_a_removal_that_names_a_later_tenures_ident
 /// key and another allocation, fits the reader's limits and carries the pair, and behind it the REMOVE of N. The replay
 /// names no damage: no entry is live, O's and N's identities are the exclusions in that order, the report gives no
 /// damage cause, reads installable and otherwise equals a default report, and the whole load equals that of the same
-/// blocks with a well-formed pair. O fits the reader's limits and carries the reader's session; the batch replay
+/// blocks with a well-formed pair. Each block the test writes decodes to the record it packs, so each pair reaches the
+/// replay. O fits the reader's limits and carries the reader's own session, which the reader admits; the batch replay
 /// withholds a checkpoint entry that fails either check and names it in the report. A replay that refuses such a
 /// record changes the test with it. The first control's history holds the REMOVE alone: its suffix is one block at
 /// sequence 0, certified to its end, O is live, N's identity is the one exclusion, and the judge fails by its first
@@ -2250,11 +2258,18 @@ fn pins_that_the_replay_today_names_no_damage_under_a_replace_with_a_malformed_p
         "premise: the histories differ in N's pair"
     );
     // One suffix from LSN 0 over the checkpoint's O, certified to its end: a block for each record, whose sequence
-    // number is its place among `records`.
+    // number is its place among `records` and which decodes to that record.
     let replayed = |records: &[Record]| {
         let mut medium = Medium::default();
         for (at, record) in (0..).zip(records) {
-            let head = medium.write(at, packed_at(block(at), [(at, record)]));
+            let units = packed_at(block(at), [(at, record)]);
+            let decoded = super::delta_tests::unpacked(at, &units);
+            assert_eq!(
+                decoded,
+                [(0, record.clone())],
+                "premise: the block decodes to its record"
+            );
+            let head = medium.write(at, units);
             assert_eq!(head, at + 1, "premise: one block a record");
         }
         let head = records.len() as u64;
